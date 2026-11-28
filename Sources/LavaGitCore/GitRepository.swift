@@ -385,7 +385,7 @@ public struct GitRepository: Sendable, Equatable {
         }
     }
 
-    private static func headTree(_ repo: OpaquePointer) -> OpaquePointer? {
+    static func headTree(_ repo: OpaquePointer) -> OpaquePointer? {
         var object: OpaquePointer?
         guard git_revparse_single(&object, repo, "HEAD^{tree}") == 0 else { return nil }
         return object

@@ -584,4 +584,55 @@ final class GitRepositoryTests: XCTestCase {
         try FileManager.default.removeItem(at: linked)
         XCTAssertEqual(try repo.worktrees().count, 1)
     }
+
+    // MARK: - Stash and patch
+
+    func testStashTakesOnlyTheNamedPathsAndPopPutsThemBack() throws {
+        try git_("config", "user.name", "Test")
+        try git_("config", "user.email", "test@example.invalid")
+        try write("one\ntwo\n", "b.txt")
+        try git_("add", "b.txt")
+        try git_("commit", "-q", "-m", "second")
+        let repo = try XCTUnwrap(GitRepository.containing(directory))
+        try write("one\nTWO\n", "a.txt")
+        try write("ONE\ntwo\n", "b.txt")
+        try git_("add", "b.txt")
+        try write("new\n", "c.txt")
+        XCTAssertEqual(try repo.stashCount(), 0)
+
+        try repo.stash(["b.txt", "c.txt"], message: "two of them")
+        XCTAssertEqual(try repo.stashCount(), 1)
+        XCTAssertEqual(try read("a.txt"), "one\nTWO\n", "a path not named is left alone")
+        XCTAssertEqual(try read("b.txt"), "one\ntwo\n")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.appendingPathComponent("c.txt").path),
+                       "an untracked file goes with the stash")
+
+        try repo.popStash()
+        XCTAssertEqual(try repo.stashCount(), 0)
+        XCTAssertEqual(try read("b.txt"), "ONE\ntwo\n")
+        XCTAssertEqual(try read("c.txt"), "new\n")
+        let staged = try repo.status().first { $0.path == "b.txt" }
+        XCTAssertEqual(staged?.staged, .modified, "what was staged comes back staged")
+    }
+
+    func testPopWithNoStashFails() throws {
+        let repo = try XCTUnwrap(GitRepository.containing(directory))
+        XCTAssertThrowsError(try repo.popStash())
+    }
+
+    func testPatchOfStagedUnstagedAndUntracked() throws {
+        let repo = try XCTUnwrap(GitRepository.containing(directory))
+        try write("one\nTWO\n", "a.txt")
+        try write("fresh\n", "n.txt")
+        let unstaged = try repo.patch(["a.txt", "n.txt"], staged: false)
+        XCTAssertTrue(unstaged.contains("diff --git a/a.txt b/a.txt"))
+        XCTAssertTrue(unstaged.contains("-two\n+TWO"))
+        XCTAssertTrue(unstaged.contains("+++ b/n.txt"))
+        XCTAssertTrue(unstaged.contains("+fresh"))
+        XCTAssertEqual(try repo.patch(["a.txt"], staged: true), "", "nothing is staged yet")
+        try git_("add", "a.txt")
+        let staged = try repo.patch(["a.txt"], staged: true)
+        XCTAssertTrue(staged.contains("-two\n+TWO"))
+        XCTAssertFalse(try repo.patch(["n.txt"], staged: false).contains("a.txt"), "only the paths asked for")
+    }
 }

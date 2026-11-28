@@ -39,8 +39,9 @@ struct SourceControlPanel: View {
         let colors = GitMarkColors(appearance)
         // Read here, not in the rows the lazy list builds, so a move of the
         // selection alone redraws its highlight and buttons.
-        let selected = model.selected
+        let selection = model.selection
         let session = self.session, project = self.project
+        let menuStyle = TabContextMenu.style(theme: theme)
         return VStack(flexGrow: 1, spacing: 0) {
             header(theme: theme)
             if !project.isInRepository {
@@ -60,7 +61,8 @@ struct SourceControlPanel: View {
                 ) {
                     ScrollView(.vertical, position: model.scroll) {
                         LazyVStack(rows, rowHeight: rowH) { entry in
-                            row(entry, selected: entry.id == selected,
+                            row(entry, selected: selection.contains(entry.id),
+                                focused: entry.id == selection.focus,
                                 font: font, colors: colors, theme: theme, rowH: rowH)
                         }
                     }
@@ -104,6 +106,28 @@ struct SourceControlPanel: View {
                            font: session.fonts.status,
                            onHover: { [hover = model.commitHover] inside in hover.card(inside) })
                     .agentId("scm-commit-card")
+            }
+        }
+        .overlay(
+            isPresented: Binding(get: { model.menu != nil }, set: { if !$0 { model.menu = nil } }),
+            placement: SourceControlMenu.placement(model.menu?.x ?? 0, model.menu?.y ?? 0),
+            style: menuStyle.overlayStyle
+        ) {
+            if let menu = model.menu {
+                SourceControlMenu(session: session, project: project, items: menu.items, style: menuStyle) {
+                    model.menu = nil
+                }
+            }
+        }
+        .overlay(
+            isPresented: Binding(get: { model.commitMenu != nil }, set: { if !$0 { model.commitMenu = nil } }),
+            placement: SourceControlMenu.placement(model.commitMenu?.x ?? 0, model.commitMenu?.y ?? 0),
+            style: menuStyle.overlayStyle
+        ) {
+            if let menu = model.commitMenu {
+                CommitMenu(session: session, project: project, anchor: menu, style: menuStyle) {
+                    model.commitMenu = nil
+                }
             }
         }
         .agentId("source-control-panel")
@@ -261,8 +285,18 @@ struct SourceControlPanel: View {
         let byline = commit.authorLabel(userEmail: log.userEmail) + ", " + BlameDate.relative(commit.date, now: now)
         let isCommit = entry.file == nil
         return Canvas(label: isCommit ? "scm-commit" : "scm-commit-file",
-                      width: .pct(100), height: .pt(rowH), onTap: {
+                      width: .pct(100), height: .pt(rowH), onGesture: { gesture in
+            // On the press, as the row always answered; a right press opens
+            // the menu instead (an `onTap` would have taken that too).
+            guard gesture.phase == .began else { return }
             model.commitHover.dismiss()
+            if gesture.button == PointerButton.right {
+                model.selectedCommitRow = entry.id
+                model.commitMenu = CommitMenu.Anchor(commit: commit, file: entry.file,
+                                                     x: gesture.windowX, y: gesture.windowY)
+                return
+            }
+            guard gesture.button == PointerButton.left else { return }
             if let file = entry.file, let changes = model.commitChanges[commit.oid] {
                 session.compareCommitFile(commit.oid, changes: changes, file: file)
             } else {
@@ -351,19 +385,23 @@ struct SourceControlPanel: View {
             }
         case .item(let item):
             let url = project.repository?.root.appendingPathComponent(item.path)
+            // A row's buttons act on every selected row when it is one of
+            // them, as VS Code's do — its own group's, since that is what the
+            // button means.
+            let targets = Self.targets(of: item, project: project).filter { $0.group == item.group }
             var out: [RowAction] = []
             if item.change != .deleted, let url {
                 out.append(RowAction(glyph: Glyph.file) { session.open([url]) })
             }
             switch item.group {
             case .staged:
-                out.append(RowAction(glyph: Glyph.minus) { session.unstage([item]) })
+                out.append(RowAction(glyph: Glyph.minus) { session.unstage(targets) })
             case .changes, .conflicts:
                 if item.group == .changes {
-                    out.append(RowAction(glyph: Glyph.discard) { session.requestDiscard(item) })
+                    out.append(RowAction(glyph: Glyph.discard) { session.requestDiscard(targets) })
                 }
                 // Staging a conflicted file is how git is told it is resolved.
-                out.append(RowAction(glyph: Glyph.plus) { session.stage([item]) })
+                out.append(RowAction(glyph: Glyph.plus) { session.stage(targets) })
             }
             return out
         }
@@ -373,16 +411,20 @@ struct SourceControlPanel: View {
     private static let letterWidth: Float = 26
 
     private func row(
-        _ row: SourceControlList.Row, selected: Bool, font: UIFont?, colors: GitMarkColors,
+        _ row: SourceControlList.Row, selected: Bool, focused: Bool, font: UIFont?, colors: GitMarkColors,
         theme: Theme, rowH: Float
     ) -> some View {
         let model = project.sourceControl
         let key = row.id
-        let actions = model.hovered == key || selected ? actions(for: row) : []
-        let session = self.session
+        let actions = model.hovered == key || focused ? actions(for: row) : []
+        let session = self.session, project = self.project
         return Canvas(
             label: "scm-row", width: .pct(100), height: .pt(rowH),
             onGesture: { gesture in
+                if gesture.phase == .began, gesture.button == PointerButton.right {
+                    Self.openMenu(on: row, x: gesture.windowX, y: gesture.windowY, project: project)
+                    return
+                }
                 guard gesture.phase == .ended, gesture.button == 0,
                       gesture.localX >= 0, gesture.localX < gesture.frame.w,
                       gesture.localY >= 0, gesture.localY < gesture.frame.h else { return }
@@ -398,8 +440,11 @@ struct SourceControlPanel: View {
                     if model.collapsed.contains(group) { model.collapsed.remove(group) }
                     else { model.collapsed.insert(group) }
                 case .item(let item):
-                    model.selected = key
-                    session.compareChange(item)
+                    let extend = Self.extend(gesture.mods)
+                    model.selection.click(key, extend: extend, order: Self.itemOrder(project))
+                    // Ctrl and Shift choose rows; only a plain click opens one.
+                    if extend == .none { session.compareChange(item) }
+                    model.listFocused = true
                 }
             },
             onHover: { inside in
@@ -472,6 +517,60 @@ struct SourceControlPanel: View {
 }
 
 extension SourceControlPanel {
+    // MARK: - Selection
+
+    /// The file rows in list order: what a Shift range runs over. Group
+    /// headers are not selectable alongside files.
+    fileprivate static func itemOrder(_ project: ProjectSession) -> [String] {
+        SourceControlList(project.changes).rows(collapsed: project.sourceControl.collapsed).compactMap {
+            if case .item = $0 { return $0.id } else { return nil }
+        }
+    }
+
+    fileprivate static func items(_ ids: [String], project: ProjectSession) -> [SourceControlList.Item] {
+        let byID = Dictionary(
+            SourceControlList(project.changes).rows(collapsed: []).compactMap { row -> (String, SourceControlList.Item)? in
+                if case .item(let item) = row { return (row.id, item) } else { return nil }
+            },
+            uniquingKeysWith: { first, _ in first }
+        )
+        return ids.compactMap { byID[$0] }
+    }
+
+    /// Every selected file when `item` is one of them, else `item` alone.
+    fileprivate static func targets(of item: SourceControlList.Item, project: ProjectSession) -> [SourceControlList.Item] {
+        let selection = project.sourceControl.selection
+        let id = SourceControlList.Row.item(item).id
+        guard selection.contains(id) else { return [item] }
+        return items(selection.selected(in: itemOrder(project)), project: project)
+    }
+
+    fileprivate static func extend(_ mods: Int32) -> ListSelection.Extend {
+        let shift = mods & KeyMods.shift != 0, control = mods & KeyMods.control != 0
+        switch (shift, control) {
+        case (true, true): return .addRange
+        case (true, false): return .range
+        case (false, true): return .toggle
+        case (false, false): return .none
+        }
+    }
+
+    /// A right click: on a file, the selection it lands in (or that file,
+    /// now selected); on a group's header, all of the group's files.
+    fileprivate static func openMenu(on row: SourceControlList.Row, x: Float, y: Float, project: ProjectSession) {
+        let model = project.sourceControl
+        let order = itemOrder(project)
+        let targets: [SourceControlList.Item]
+        switch row {
+        case .header(let group, _):
+            targets = SourceControlList(project.changes).items(group)
+        case .item:
+            targets = items(model.selection.contextTargets(row.id, order: order), project: project)
+        }
+        guard !targets.isEmpty else { return }
+        model.menu = SourceControlMenu.Anchor(items: targets, x: x, y: y)
+    }
+
     // MARK: - Keyboard
 
     /// From the message into the list: the first file is selected and its
@@ -498,6 +597,9 @@ extension SourceControlPanel {
         _ event: KeyEvent, session: EditorSession, project: ProjectSession, rowHeight: Float
     ) -> Bool {
         let model = project.sourceControl
+        if event.mods == KeyMods.shift || event.mods == KeyMods.control {
+            return handleSelectionKey(event, project: project, rowHeight: rowHeight)
+        }
         guard event.mods == 0 else { return false }
         let list = SourceControlList(project.changes)
         let rows = list.rows(collapsed: model.collapsed)
@@ -547,12 +649,43 @@ extension SourceControlPanel {
         return true
     }
 
+    /// Shift with Up, Down, Home or End grows the selection from the anchor,
+    /// over files only; Ctrl+A selects every file.
+    private static func handleSelectionKey(_ event: KeyEvent, project: ProjectSession, rowHeight: Float) -> Bool {
+        let model = project.sourceControl
+        let order = itemOrder(project)
+        guard !order.isEmpty else { return false }
+        if event.mods == KeyMods.control {
+            guard event.key == KeyCode.a else { return false }
+            model.selection.select(order.first)
+            model.selection.click(order.last!, extend: .range, order: order)
+            return true
+        }
+        let current = model.selection.focus.flatMap { order.firstIndex(of: $0) }
+        let target: Int
+        switch event.key {
+        case KeyCode.up: target = max(0, (current ?? 0) - 1)
+        case KeyCode.down: target = min(order.count - 1, (current ?? -1) + 1)
+        case KeyCode.home: target = 0
+        case KeyCode.end: target = order.count - 1
+        default: return false
+        }
+        if current == nil { model.selection.select(order[target]) }
+        model.selection.extend(to: order[target], order: order)
+        let rows = SourceControlList(project.changes).rows(collapsed: model.collapsed)
+        if let index = rows.firstIndex(where: { $0.id == order[target] }) {
+            model.scroll.keepRowInSight(index, rowHeight: rowHeight, viewportHeight: model.viewportHeight)
+        }
+        return true
+    }
+
     private static func act(
         on item: SourceControlList.Item, key: Int32, list: SourceControlList,
         session: EditorSession, project: ProjectSession, rowHeight: Float
     ) {
         let model = project.sourceControl
         let id = SourceControlList.Row.item(item).id
+        let targets = Self.targets(of: item, project: project)
         switch key {
         case KeyCode.enter:
             guard item.change != .deleted, let root = project.repository?.root else { return }
@@ -561,13 +694,19 @@ extension SourceControlPanel {
             FrameTasks.after { [controller = session.controller] in controller.focus() }
         case KeyCode.space:
             // Chosen before the list changes: the status comes back from a
-            // worker, and by then this row is gone from its group.
+            // worker, and by then this row is gone from its group. Several
+            // selected: they all go, and the selection with them.
+            if targets.count > 1 {
+                session.stage(targets.filter { $0.group != .staged })
+                session.unstage(targets.filter { $0.group == .staged })
+                model.selected = id
+                return
+            }
             let next = list.selectionAfterRemoving(id, collapsed: model.collapsed)
             if item.group == .staged { session.unstage([item]) } else { session.stage([item]) }
             if let next { select(next, session: session, project: project, rowHeight: rowHeight) }
         case KeyCode.delete:
-            guard item.group == .changes else { return }
-            session.requestDiscard(item)
+            session.requestDiscard(targets)
         default:
             break
         }

@@ -43,13 +43,13 @@ struct EditorWorkspaceWindow: View {
             }
         }
         .overlay(
-            isPresented: Binding(get: { session.project?.sourceControl.pendingDiscard != nil },
-                                 set: { if !$0 { session.project?.sourceControl.pendingDiscard = nil } }),
+            isPresented: Binding(get: { session.project?.sourceControl.pendingDiscard.isEmpty == false },
+                                 set: { if !$0 { session.project?.sourceControl.pendingDiscard = [] } }),
             placement: DiscardDialog.placement,
             style: DiscardDialog.style(session: session, theme: appearance.theme)
         ) {
-            if let item = session.project?.sourceControl.pendingDiscard {
-                DiscardDialog(session: session, item: item, appearance: appearance)
+            if let items = session.project?.sourceControl.pendingDiscard, !items.isEmpty {
+                DiscardDialog(session: session, items: items, appearance: appearance)
             }
         }
         .overlay(
@@ -124,7 +124,7 @@ struct EditorWorkspaceWindow: View {
 /// Escape cancels.
 struct DiscardDialog: View {
     let session: EditorSession
-    let item: SourceControlList.Item
+    let items: [SourceControlList.Item]
     let appearance: EditorAppearance
 
     static let placement = OverlayPlacement { context in
@@ -140,7 +140,7 @@ struct DiscardDialog: View {
         style.onKey = { event in
             switch event.key {
             case KeyCode.enter: session.confirmDiscard()
-            case KeyCode.escape: session.project?.sourceControl.pendingDiscard = nil
+            case KeyCode.escape: session.project?.sourceControl.pendingDiscard = []
             default: return false
             }
             return true
@@ -150,19 +150,35 @@ struct DiscardDialog: View {
 
     var body: some View {
         let session = self.session
-        let untracked = item.isUntracked
-        let title = untracked ? "Move \(item.name) to the Trash?" : "Discard the changes to \(item.name)?"
-        let detail = untracked
-            ? "It is not tracked, so git cannot bring it back. It can still be restored from the Trash."
-            : "They are not staged, so git cannot bring them back."
+        let untracked = items.filter(\.isUntracked).count
+        let tracked = items.count - untracked
+        let title: String, detail: String
+        if items.count == 1, let item = items.first {
+            title = untracked == 1 ? "Move \(item.name) to the Trash?" : "Discard the changes to \(item.name)?"
+            detail = untracked == 1
+                ? "It is not tracked, so git cannot bring it back. It can still be restored from the Trash."
+                : "They are not staged, so git cannot bring them back."
+        } else {
+            title = untracked == 0 ? "Discard the changes to \(items.count) files?"
+                : tracked == 0 ? "Move \(items.count) files to the Trash?"
+                : "Discard the changes to \(items.count) files?"
+            var parts: [String] = []
+            if tracked > 0 { parts.append("The changes are not staged, so git cannot bring them back.") }
+            if untracked > 0 {
+                parts.append(untracked == items.count
+                    ? "They are not tracked; they can still be restored from the Trash."
+                    : "\(untracked) of them are not tracked and go to the Trash, where they can be restored.")
+            }
+            detail = parts.joined(separator: " ")
+        }
         return VStack(width: .pt(400), spacing: 12) {
             Text(title, color: .primary, font: session.fonts.tabSelected)
             Text(detail, color: .muted, font: session.fonts.status)
             HStack(alignment: .center, spacing: 8) {
                 Spacer()
-                Button("Cancel") { session.project?.sourceControl.pendingDiscard = nil }
+                Button("Cancel") { session.project?.sourceControl.pendingDiscard = [] }
                     .agentId("scm-discard-cancel")
-                Button(untracked ? "Move to Trash" : "Discard") { session.confirmDiscard() }
+                Button(tracked == 0 ? "Move to Trash" : "Discard") { session.confirmDiscard() }
                     .agentId("scm-discard-confirm")
             }
         }

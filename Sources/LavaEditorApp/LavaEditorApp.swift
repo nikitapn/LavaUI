@@ -207,6 +207,12 @@ struct LavaEditorApp {
                     "Switch Branch or Worktree…", id: "git.switch",
                     isEnabled: session.project?.isInRepository == true
                 ) { session.openBranchPicker() }
+                // What Stash Changes on the Source Control panel put aside,
+                // back: the newest stash, as `git stash pop --index`.
+                MenuItem(
+                    "Pop Stash", id: "git.stash-pop",
+                    isEnabled: session.project?.isInRepository == true
+                ) { session.popStash() }
                 MenuSeparator()
                 MenuItem(
                     session.visibleDiff == nil ? "Compare with HEAD" : "Close Comparison",

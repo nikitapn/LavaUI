@@ -20,13 +20,23 @@ final class SourceControlModel {
     var committed: String?
     var collapsed: Set<SourceControlList.Group> = []
     /// Asked before it happens: discarding is the one action here that loses
-    /// work.
-    var pendingDiscard: SourceControlList.Item?
+    /// work. Empty when nothing is being asked.
+    var pendingDiscard: [SourceControlList.Item] = []
     var hovered: String?
-    /// The row last clicked. Its buttons stay up as VS Code keeps them on the
-    /// selected row — the pointer can then leave it, and a click that opened
-    /// a diff leaves the stage / discard buttons where the user is looking.
-    var selected: String?
+    /// The rows selected — Ctrl and Shift add to it (`ListSelection`).
+    var selection = ListSelection()
+    /// The row last clicked or reached. Its buttons stay up as VS Code keeps
+    /// them on the selected row — the pointer can then leave it, and a click
+    /// that opened a diff leaves the stage / discard buttons where the user
+    /// is looking. Setting it selects that row alone.
+    var selected: String? {
+        get { selection.focus }
+        set { selection.select(newValue) }
+    }
+    /// The right-click menu on the changes, while it is open.
+    var menu: SourceControlMenu.Anchor?
+    /// The right-click menu on COMMITS, while it is open.
+    var commitMenu: CommitMenu.Anchor?
     /// Whether the list, or the message box, holds the keyboard — set to
     /// move it between the two (Down from the message, Up from the top row).
     var listFocused = false
@@ -65,32 +75,95 @@ extension EditorSession {
         runGit { try $0.unstage(paths) }
     }
 
-    /// Asks first; `confirmDiscard` does it.
-    func requestDiscard(_ item: SourceControlList.Item) {
-        project?.sourceControl.pendingDiscard = item
+    /// Asks first; `confirmDiscard` does it. Only unstaged changes can be
+    /// discarded, so the others among `items` are left out.
+    func requestDiscard(_ items: [SourceControlList.Item]) {
+        let discardable = items.filter { $0.group == .changes }
+        guard !discardable.isEmpty else { return }
+        project?.sourceControl.pendingDiscard = discardable
     }
 
-    /// Puts an edited file back as the index has it, or — for a file git does
-    /// not track — moves it to the Trash rather than deleting it, so that a
-    /// wrong click can still be undone from the file manager.
+    /// Puts edited files back as the index has them, or — for files git does
+    /// not track — moves them to the Trash rather than deleting them, so that
+    /// a wrong click can still be undone from the file manager.
     func confirmDiscard() {
-        guard let project, let repository = project.repository,
-              let item = project.sourceControl.pendingDiscard else { return }
-        project.sourceControl.pendingDiscard = nil
-        let url = repository.root.appendingPathComponent(item.path)
-        if item.isUntracked {
+        guard let project, let repository = project.repository else { return }
+        let items = project.sourceControl.pendingDiscard
+        guard !items.isEmpty else { return }
+        project.sourceControl.pendingDiscard = []
+        for item in items where item.isUntracked {
+            let url = repository.root.appendingPathComponent(item.path)
             do {
                 try TrashCan().trash(url.path)
             } catch {
                 project.sourceControl.error = "Could not move \(item.name) to the Trash: \(error.localizedDescription)"
+                project.refreshStatus()
                 return
             }
             closeUntouched(url)
+        }
+        let tracked = items.filter { !$0.isUntracked }
+        guard !tracked.isEmpty else {
             project.refreshStatus()
             return
         }
-        runGit(then: { [weak self] in self?.reloadUntouched(url) }) {
-            try $0.discard([item.path])
+        let urls = tracked.map { repository.root.appendingPathComponent($0.path) }
+        let paths = tracked.map(\.path)
+        runGit(then: { [weak self] in urls.forEach { self?.reloadUntouched($0) } }) {
+            try $0.discard(paths)
+        }
+    }
+
+    /// Puts `items` aside in a stash, as `git stash push -u -- <paths>`:
+    /// staged and unstaged halves alike, and nothing else.
+    func stash(_ items: [SourceControlList.Item]) {
+        guard let root = project?.repository?.root else { return }
+        let paths = Array(Set(items.flatMap(\.paths))).sorted()
+        guard !paths.isEmpty else { return }
+        let urls = paths.map { root.appendingPathComponent($0) }
+        let count = Set(items.map(\.path)).count
+        runGit(then: { [weak self] in
+            urls.forEach { self?.reloadUntouched($0) }
+            self?.notice = "Stashed \(count == 1 ? "1 file" : "\(count) files") — Git → Pop Stash brings them back"
+        }) {
+            try $0.stash(paths)
+        }
+    }
+
+    /// The newest stash back, and dropped: `git stash pop --index`.
+    func popStash() {
+        guard let project else { return }
+        let open = documents.compactMap { $0.isModified ? nil : $0.url }.filter(project.contains)
+        runGit(then: { [weak self] in open.forEach { self?.reloadUntouched($0) } }) {
+            guard try $0.stashCount() > 0 else {
+                throw GitError.failed(command: "stash pop", message: "There is no stash to pop.")
+            }
+            try $0.popStash()
+            return nil
+        }
+    }
+
+    /// `items`' changes as one patch on the clipboard — the staged halves
+    /// against HEAD, then the unstaged ones against the index, as
+    /// `git diff --cached` and `git diff` would print them.
+    func copyPatch(_ items: [SourceControlList.Item]) {
+        guard let repository = project?.repository else { return }
+        let staged = items.filter { $0.group == .staged }.flatMap(\.paths)
+        let unstaged = items.filter { $0.group != .staged }.flatMap(\.paths)
+        let owner = SessionRef(session: self)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try repository.patch(staged, staged: true) + repository.patch(unstaged, staged: false) }
+            MainQueue.async {
+                switch result {
+                case .success(let patch) where patch.isEmpty:
+                    owner.session.notice = "There is no text change to copy."
+                case .success(let patch):
+                    ClipboardBridge.write(patch)
+                    owner.session.notice = "Copied the patch"
+                case .failure(let error):
+                    owner.session.notice = "git: \(error)"
+                }
+            }
         }
     }
 
