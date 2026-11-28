@@ -82,7 +82,10 @@ struct DiffPane: View {
                         onZoom: { session.zoom(by: $0) },
                         lineGaps: alignment.old.gaps.map { EditorLineGap(line: $0.line, rows: $0.rows) },
                         rangeFills: alignment.old.words.map { EditorRangeFill(range: $0, color: colors.removedWord) },
-                        scrollLink: model.scrollLink
+                        scrollLink: model.scrollLink,
+                        // The changes along both bars, at the same heights:
+                        // the blank rows pad both sides to one length.
+                        overviewMarks: true
                     )
                     .flexGrow(1)
                     .agentId("diff-old")
@@ -113,7 +116,8 @@ struct DiffPane: View {
                         // The document's own history when this side is the
                         // document, so edits made here undo after Done.
                         stateStore: model.isEditable ? session.editorStates : nil,
-                        stateKey: model.documentID
+                        stateKey: model.documentID,
+                        overviewMarks: true
                     )
                     .flexGrow(1)
                     .agentId("diff-new")

@@ -3299,6 +3299,21 @@ extension DrawList {
                 x: x, y: y, w: w, h: h,
                 color: style.scrollbarColor, thickness: style.scrollbarWidth
             )
+            // Over the thumb, as VS Code draws its overview ruler: a change
+            // under the thumb is where the reader is, not something to hide.
+            if leaf.showsOverviewMarks {
+                let t = min(Scrollbar.hitThickness - Scrollbar.margin, max(1, style.scrollbarWidth))
+                let left = x + w - t - Scrollbar.margin
+                for mark in leaf.overviewMarks(font: font, track: m.track) {
+                    let (mx, mw): (Float, Float)
+                    switch mark.lane {
+                    case .left: (mx, mw) = (left, t / 2)
+                    case .right: (mx, mw) = (left + t / 2, t / 2)
+                    case .full: (mx, mw) = (left, t)
+                    }
+                    rect(x: mx, y: y + mark.y, w: mw, h: mark.h, color: mark.color)
+                }
+            }
         }
         if let m = leaf.horizontalScrollbar(font: font) {
             scrollbarThumb(

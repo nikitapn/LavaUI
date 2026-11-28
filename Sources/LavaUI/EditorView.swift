@@ -773,6 +773,10 @@ public struct EditorView: PrimitiveView {
     public var zone: EditorZoneAnchor?
     /// Optional text after the caret line. See `EditorLineEndHint`.
     public var lineEndHint: EditorLineEndHint?
+    /// Ticks along the vertical scrollbar for the gutter's change bars
+    /// (`lineMarks`), errors and warnings (`decorations`) and search
+    /// matches — where in the whole file they are, as an overview ruler.
+    public var overviewMarks: Bool
 
     /// Creates an editor bound to `text`. Every parameter matches the property of the same name.
     public init(
@@ -809,8 +813,10 @@ public struct EditorView: PrimitiveView {
         stateStore: EditorStateStore? = nil,
         stateKey: AnyHashable? = nil,
         zone: EditorZoneAnchor? = nil,
-        lineEndHint: EditorLineEndHint? = nil
+        lineEndHint: EditorLineEndHint? = nil,
+        overviewMarks: Bool = false
     ) {
+        self.overviewMarks = overviewMarks
         self.zone = zone
         self.lineEndHint = lineEndHint
         self.stateStore = stateStore
@@ -1025,6 +1031,7 @@ public struct EditorView: PrimitiveView {
             leaf.lineEndHint?.reportHover(nil)
         }
         leaf.lineEndHint = lineEndHint
+        leaf.showsOverviewMarks = overviewMarks
         leaf.lineMarks = lineMarks.sorted { $0.lines.lowerBound < $1.lines.lowerBound }
         leaf.onDecorationTap = onDecorationTap
         leaf.lineGaps = lineGaps

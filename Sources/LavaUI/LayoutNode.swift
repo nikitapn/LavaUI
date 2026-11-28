@@ -659,6 +659,10 @@ final class LeafNode: YogaBoxNode {
     var keyInterceptor: ((KeyEvent) -> Bool)?
     /// Whole-line marks, sorted by first line. See `EditorLineMark`.
     var lineMarks: [EditorLineMark] = []
+    /// `EditorView(overviewMarks:)`: changes, problems and search matches as
+    /// ticks along the vertical scrollbar. See `overviewMarks(font:track:)`.
+    var showsOverviewMarks = false
+    private var overviewCache: (key: OverviewKey, marks: [OverviewMark])?
     /// `Canvas(focusID:)`: the focus id this node stands for.
     var focusAlias: NodeID?
     /// `EditorView(rangeFills:)`: backgrounds behind character ranges.
@@ -1032,6 +1036,71 @@ final class LeafNode: YogaBoxNode {
             track: viewportHeight, content: content,
             offset: Float(scrollY), maxOffset: Float(maxScrollY(lineHeight: font.lineHeight))
         )
+    }
+
+    /// The ticks along the vertical scrollbar: the gutter's change bars in
+    /// its left half, errors and warnings in its right half, search matches
+    /// across it — where each is in the whole document, at the scale the
+    /// thumb is drawn at. `y` and `h` are from the top of the track.
+    ///
+    /// Merged by pixel row, the more severe winning, so ten thousand matches
+    /// are at most a track's height of ticks; and kept until something it
+    /// depends on changes — the text, the rows, the marks, the matches, the
+    /// track — so a frame that only moves the caret or scrolls reuses it.
+    func overviewMarks(font: UIFont, track: Float) -> [OverviewMark] {
+        let state = editing
+        let matches = search.matches
+        let key = OverviewKey(
+            revision: state.revision, rows: state.layout.count, gaps: rowGaps.total,
+            track: track, lineHeight: font.lineHeight, inset: textInset, marks: lineMarks,
+            decorations: decorations.count, firstDecoration: decorations.first?.range,
+            lastDecoration: decorations.last?.range, matches: matches.count,
+            firstMatch: matches.first, lastMatch: matches.last
+        )
+        if let cache = overviewCache, cache.key == key { return cache.marks }
+        let lineH = font.lineHeight
+        let content = Float(state.layout.count + rowGaps.total) * lineH + textInset * 2
+        guard content > 0, track > 0 else { return [] }
+        let scale = track / content
+        func y(ofRow row: Int) -> Float {
+            (textInset + Float(documentY(ofRow: row, lineHeight: lineH))) * scale
+        }
+        let rowCount = state.layout.count
+        // Keyed by lane and pixel row; `rank` decides who keeps a pixel.
+        var buckets: [Int: OverviewMark] = [:]
+        func add(_ mark: OverviewMark) {
+            let key = mark.lane.rawValue << 24 | Int(mark.y.rounded(.down))
+            if let held = buckets[key], held.rank <= mark.rank, held.h >= mark.h { return }
+            buckets[key] = mark
+        }
+        for mark in lineMarks {
+            guard let color = mark.bar, rowCount > 0 else { continue }
+            let first = firstRow(ofLine: min(mark.lines.lowerBound, max(0, logicalLineCount - 1)))
+            let last = mark.lines.isEmpty ? first
+                : (mark.lines.upperBound < logicalLineCount ? firstRow(ofLine: mark.lines.upperBound) - 1 : rowCount - 1)
+            let top = mark.lines.lowerBound >= logicalLineCount ? y(ofRow: rowCount - 1) + lineH * scale : y(ofRow: first)
+            let bottom = mark.lines.isEmpty ? top : y(ofRow: max(first, last)) + lineH * scale
+            add(OverviewMark(lane: .left, y: top, h: max(2, bottom - top), color: color, rank: 2))
+        }
+        for decoration in decorations {
+            guard decoration.severity == .error || decoration.severity == .warning else { continue }
+            let row = state.layout.rowIndex(ofOffset: decoration.range.lowerBound)
+            let color = decoration.color ?? decoration.severity.defaultColor
+            add(OverviewMark(lane: .right, y: y(ofRow: row), h: max(2, lineH * scale), color: color,
+                             rank: decoration.severity == .error ? 0 : 1))
+        }
+        if !matches.isEmpty, let match = codeStyle?.currentSearchMatch {
+            let color = Color(r: match.r, g: match.g, b: match.b, a: 0.9)
+            for range in matches {
+                let row = state.layout.rowIndex(ofOffset: range.lowerBound)
+                add(OverviewMark(lane: .full, y: y(ofRow: row), h: max(2, lineH * scale), color: color, rank: 3))
+            }
+        }
+        // Search under the rest, so a change or a problem on the same line
+        // still shows.
+        let marks = buckets.values.sorted { ($0.lane == .full ? 0 : 1, $0.y) < ($1.lane == .full ? 0 : 1, $1.y) }
+        overviewCache = (key, marks)
+        return marks
     }
 
     /// Horizontal scrollbar geometry. Always nil while wrapping, where there
@@ -3244,3 +3313,32 @@ final class ForEachFragmentNode<ID: Hashable>: AnyViewNode {
 }
 
 #endif
+
+
+/// One tick on the editor's vertical scrollbar. See `LeafNode.overviewMarks`.
+struct OverviewMark: Equatable {
+    enum Lane: Int { case left, right, full }
+    let lane: Lane
+    let y: Float
+    let h: Float
+    let color: Color
+    /// Lower wins a shared pixel: an error over a warning over a change.
+    let rank: Int
+}
+
+/// What the overview marks were computed from.
+struct OverviewKey: Equatable {
+    let revision: UInt64
+    let rows: Int
+    let gaps: Int
+    let track: Float
+    let lineHeight: Float
+    let inset: Float
+    let marks: [EditorLineMark]
+    let decorations: Int
+    let firstDecoration: Range<Int>?
+    let lastDecoration: Range<Int>?
+    let matches: Int
+    let firstMatch: Range<Int>?
+    let lastMatch: Range<Int>?
+}

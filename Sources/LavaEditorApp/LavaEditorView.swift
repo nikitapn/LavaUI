@@ -156,7 +156,8 @@ struct LavaEditorView: View {
                     stateStore: session.editorStates,
                     stateKey: session.active.id,
                     zone: session.chatAnchor,
-                    lineEndHint: session.inlineBlameHint()
+                    lineEndHint: session.inlineBlameHint(),
+                    overviewMarks: true
                 )
                 .flexGrow(1)
                 .theme(appearance.documentTheme)
