@@ -157,8 +157,14 @@ extension DrawList {
         let padX: Float = 8
         let padY: Float = 4
         let gap: Float = 6
-        let w = font.shapedRun(text).width + padX * 2
-        let h = font.lineHeight + padY * 2
+        // Wrapped to a readable width: a commit's message as a tooltip was
+        // one line as wide as its longest paragraph, running off the window.
+        let wrapWidth = max(80, min(Self.tooltipMaxWidth, viewportW - 16)) - padX * 2
+        let lines = Self.tooltipLines(text, maxLines: Self.tooltipMaxLines) {
+            font.wrapLines($0, availWidth: wrapWidth)
+        }
+        let w = (lines.map { font.shapedRun($0).width }.max() ?? 0) + padX * 2
+        let h = Float(lines.count) * font.lineHeight + padY * 2
         let (x, y) = Self.tooltipOrigin(
             placement: placement, w: w, h: h, gap: gap,
             anchorX: anchorX, anchorY: anchorY, anchorW: anchorW, anchorH: anchorH,
@@ -172,10 +178,38 @@ extension DrawList {
         )
         roundedRect(x: x, y: y, w: w, h: h, color: theme.panel, radius: theme.cornerRadius)
         // `text` adds 4 of its own to the pen.
-        self.text(
-            text, x: x + padX - 4, y: y + padY, w: w, h: font.lineHeight,
-            color: theme.textPrimary, font: font
-        )
+        for (row, line) in lines.enumerated() where !line.isEmpty {
+            self.text(
+                line, x: x + padX - 4, y: y + padY + Float(row) * font.lineHeight, w: w,
+                h: font.lineHeight, color: theme.textPrimary, font: font
+            )
+        }
+    }
+
+    /// Widest a tooltip grows before it wraps.
+    static let tooltipMaxWidth: Float = 420
+    /// A tooltip is a glance, not a document: past this it ends in "…".
+    /// Something to read in full wants a card it can be scrolled and
+    /// selected in.
+    static let tooltipMaxLines = 16
+
+    /// `text`'s lines as a tooltip draws them: each of its own lines wrapped
+    /// by `wrap`, blank ones kept — a subject and its body stay apart — and
+    /// cut to `maxLines`, the last one ending in "…" when anything was cut.
+    static func tooltipLines(
+        _ text: String, maxLines: Int, wrap: (String) -> [String]
+    ) -> [String] {
+        var lines: [String] = []
+        for paragraph in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let piece = String(paragraph).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            lines += piece.isEmpty ? [""] : wrap(piece)
+            if lines.count > maxLines { break }
+        }
+        while lines.last?.isEmpty == true { lines.removeLast() }
+        guard lines.count > maxLines else { return lines.isEmpty ? [text] : lines }
+        lines = Array(lines.prefix(maxLines))
+        lines[maxLines - 1] += "…"
+        return lines
     }
 
     /// Where a `w`×`h` label goes: the preferred side, the opposite one when

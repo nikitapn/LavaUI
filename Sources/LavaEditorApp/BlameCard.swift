@@ -11,7 +11,7 @@ struct BlameCard: View {
         let theme = appearance.documentTheme
         let relative = BlameDate.relative(card.commit.date, now: card.now)
         let exact = BlameDate.exact(card.commit.date)
-        let message = "\(card.author), \(relative) (\(exact))\n\(card.commit.shortOID)\n\n\(card.commit.message)"
+        let message = "\(card.author), \(relative) (\(exact))\n\(card.commit.shortOID)\n\n\(card.commit.reflowedMessage)"
         return VStack(flexGrow: 1, padding: 8, spacing: 4) {
             EditorView(text: .constant(message), isReadOnly: true,
                        style: CodeStyle(text: theme.textPrimary, currentLine: .clear),
