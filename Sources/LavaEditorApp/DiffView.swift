@@ -15,7 +15,6 @@ struct DiffColors {
     let filler: Color
     /// The hatching over them.
     let stripe: Color
-    let divider: Color
 
     init(_ appearance: EditorAppearance) {
         let theme = appearance.theme
@@ -34,7 +33,6 @@ struct DiffColors {
             filler = theme.inset
             stripe = Color(rgb24: 0x34_37_3f)
         }
-        divider = theme.border
     }
 }
 
@@ -67,7 +65,13 @@ struct DiffPane: View {
         let font = session.documentFont(tabSize: indentation.tabSize)
         return VStack(flexGrow: 1, spacing: 0) {
             toolbar(theme: theme, colors: colors)
-            HStack(flexGrow: 1, spacing: 0) {
+            // A split, not two halves: one side is often the one being read
+            // — a long line, a file worth widening — and the share is
+            // remembered for the next comparison.
+            HSplitView(
+                fraction: Binding(get: { session.diffFraction }, set: { session.diffFraction = $0 }),
+                minLeading: 160, minTrailing: 160
+            ) {
                 column(title: model.oldTitle, theme: theme) {
                     EditorView(
                         text: .constant(model.oldText),
@@ -90,7 +94,7 @@ struct DiffPane: View {
                     .flexGrow(1)
                     .agentId("diff-old")
                 }
-                Divider(.vertical, style: DividerStyle(thickness: 1, spacing: 0, color: colors.divider)).agentId("diff-divider")
+            } trailing: {
                 column(title: model.newTitle + (model.isEditable ? "" : " · read-only"), theme: theme) {
                     EditorView(
                         text: newText,
@@ -143,15 +147,19 @@ struct DiffPane: View {
     ) -> some View {
         VStack(spacing: 0) {
             HStack(padding: 6, alignment: .center, spacing: 0) {
-                Text(title, color: .secondary, font: session.fonts.status)
+                // One line, cut with "…": a title that wrapped on the
+                // narrower side pushed that editor a row down, and the two
+                // sides stopped lining up.
+                Text(title, color: .secondary, font: session.fonts.status, lineLimit: 1)
                     .padding(.leading, 6)
                     .flexShrink(1)
+                    .tooltip(title)
                 Spacer()
             }
             .background(theme.panel)
             content()
         }
-        .frame(width: .pct(50))
+        .flexGrow(1)
         .flexShrink(1)
     }
 

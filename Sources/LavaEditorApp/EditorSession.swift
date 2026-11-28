@@ -109,6 +109,11 @@ final class EditorSession {
     @ObservationIgnored let chatAnchor = EditorZoneAnchor(line: 0)
     /// Git → Switch Branch or Worktree…, while it is up. See `BranchPicker`.
     var branchPicker: BranchPicker?
+    /// The diff view's old side's share of its width, remembered across
+    /// comparisons and launches. Written when a drag of the divider ends.
+    var diffFraction: Float = Float(AppSettings.double(forKey: "diffFraction") ?? 0.5) {
+        didSet { if diffFraction != oldValue { AppSettings.set(Double(diffFraction), forKey: "diffFraction") } }
+    }
     /// Alt+X's list of commands, while it is up. See `CommandPalette`.
     var commandPalette: CommandPalette?
     let findFile = FindFileState()
