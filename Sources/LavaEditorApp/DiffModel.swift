@@ -106,6 +106,14 @@ final class DiffModel {
 
     /// The next (or previous) hunk after the current one, wrapping round,
     /// made current. Nil when nothing differs.
+    /// Where a change's block starts, in rows of the aligned sides: its
+    /// first line on the new side, below every blank row above it. A blank
+    /// row is placed at the end of the shorter half of a change, so the
+    /// block's own does not count.
+    func topSlot(of hunk: DiffHunk) -> Int {
+        hunk.new.lowerBound + alignment.new.gaps.reduce(0) { $1.line < hunk.new.lowerBound ? $0 + $1.rows : $0 }
+    }
+
     func step(forward: Bool) -> DiffHunk? {
         let count = diff.hunks.count
         guard count > 0 else { return nil }

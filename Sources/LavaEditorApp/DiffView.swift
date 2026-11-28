@@ -161,15 +161,8 @@ struct DiffPane: View {
         }
     }
 
-    /// Where each change's block starts, in rows of the aligned sides: its
-    /// first line on the new side, below every blank row above it. A blank
-    /// row is placed at the end of the shorter half of a change, so the
-    /// block's own does not count.
     private static func topRows(_ model: DiffModel) -> [Int] {
-        let gaps = model.alignment.new.gaps
-        return model.diff.hunks.map { hunk in
-            hunk.new.lowerBound + gaps.reduce(0) { $1.line < hunk.new.lowerBound ? $0 + $1.rows : $0 }
-        }
+        model.diff.hunks.map(model.topSlot(of:))
     }
 
     /// A strip at the inner edge of the new side with each change's

@@ -2778,6 +2778,7 @@ extension DrawList {
         leaf.viewportHeight = h
         leaf.viewportWidth = w
         leaf.textViewportWidth = max(0, w - leaf.gutterWidth - inset * 2)
+        leaf.scrollLink?.applyPendingReveal(leaf, font: font)
 
         // A scroll offset outlives what justified it. The buffer can be
         // replaced by a shorter one (an editor bound to whichever document is

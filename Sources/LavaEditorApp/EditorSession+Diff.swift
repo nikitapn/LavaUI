@@ -231,8 +231,12 @@ extension EditorSession {
             ? starts[hunk.new.lowerBound]
             : (starts.last ?? 0) + (lines.lines.last?.count ?? 0)
         let controller = diff.newController
-        // Not mounted yet when the comparison has only just opened.
+        // Not mounted yet when the comparison has only just opened. Then the
+        // pair opens on the change in its first frame (the link, which the
+        // first side drawn takes), and the caret follows a frame later —
+        // by then the change is on screen, so that reveal does not scroll.
         if !controller.reveal(range: offset..<offset) {
+            diff.scrollLink.reveal(slot: diff.topSlot(of: hunk))
             FrameTasks.after { controller.reveal(range: offset..<offset) }
         }
     }

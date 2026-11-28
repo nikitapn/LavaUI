@@ -557,6 +557,8 @@ public final class EditorStateStore {
 public final class EditorScrollLink {
     private var members: [Weak] = []
     private var applying = false
+    /// A row to open on, waiting for a member that knows its height.
+    private var pendingSlot: Int?
 
     private struct Weak { weak var leaf: LeafNode? }
 
@@ -602,6 +604,31 @@ public final class EditorScrollLink {
     /// The widest row of any member, for a horizontal range they share.
     func widestRow(font: UIFont) -> Float {
         members.compactMap { $0.leaf?.widestRowWidth(font: font) }.max() ?? 0
+    }
+
+    /// Opens the members centred on `slot` — a row counting blank rows,
+    /// which is the same row on every member: they are padded to one length.
+    ///
+    /// For a pair that has only just been created. Until a member has been
+    /// laid out nothing knows how tall it is, and a reveal made through its
+    /// controller a frame later drew one frame at the top (or wherever the
+    /// last comparison was) first — a blink on every file opened. This is
+    /// taken in the emit that draws the first frame, by whichever member is
+    /// drawn first, and reaches the others through `moved` before they draw.
+    public func reveal(slot: Int) {
+        pendingSlot = max(0, slot)
+        ViewInvalidation.markNeedsRedraw()
+    }
+
+    /// From the emitter, once `leaf.viewportHeight` is the box it was given.
+    func applyPendingReveal(_ leaf: LeafNode, font: UIFont) {
+        guard let slot = pendingSlot, leaf.viewportHeight > 0 else { return }
+        pendingSlot = nil
+        let line = Double(font.lineHeight)
+        let visible = Double(max(font.lineHeight, leaf.viewportHeight - leaf.textInset * 2))
+        let target = Double(slot) * line - max(0, (visible - line) / 2)
+        leaf.scrollY = min(max(0, target), leaf.maxScrollY(lineHeight: font.lineHeight))
+        leaf.scrollX = 0
     }
 
     func moved(_ source: LeafNode) {
