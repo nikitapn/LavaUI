@@ -212,6 +212,17 @@ final class GitRepositoryTests: XCTestCase {
         """)
     }
 
+    func testStageContentsWritesTheIndexAndLeavesTheFile() throws {
+        let repo = try XCTUnwrap(GitRepository.containing(directory))
+        let file = directory.appendingPathComponent("a.txt")
+        try "one\nTWO\nTHREE\n".write(to: file, atomically: true, encoding: .utf8)
+        // Stage half of it: the index gets one change, the file keeps both.
+        try repo.stageContents("one\nTWO\n", of: "a.txt")
+        XCTAssertEqual(try repo.contents(of: file, at: .index), .text("one\nTWO\n"))
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "one\nTWO\nTHREE\n")
+        XCTAssertEqual(try repo.contents(of: file, at: .head), .text("one\ntwo\n"))
+    }
+
     func testBlameDateRelativeUnits() {
         let now = Date(timeIntervalSince1970: 100_000_000)
         let day: TimeInterval = 86400

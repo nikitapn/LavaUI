@@ -96,6 +96,10 @@ struct DiffPane: View {
                 }
             } trailing: {
                 column(title: model.newTitle + (model.isEditable ? "" : " · read-only"), theme: theme) {
+                  HStack(flexGrow: 1, spacing: 0) {
+                    if model.sides != .other {
+                        hunkButtons(model: model, font: font, theme: theme)
+                    }
                     EditorView(
                         text: newText,
                         isReadOnly: !model.isEditable || session.active.hasInvalidUTF8,
@@ -125,10 +129,95 @@ struct DiffPane: View {
                     )
                     .flexGrow(1)
                     .agentId("diff-new")
+                  }
                 }
             }
         }
         .background(theme.inset)
+    }
+
+    // MARK: - Per-change buttons
+
+    /// Lucide's arrow-right, plus and minus.
+    private static let revertGlyph: [IconShape] = [.path("M5 12h14"), .path("m12 5 7 7-7 7")]
+    private static let stageGlyph: [IconShape] = [.path("M5 12h14"), .path("M12 5v14")]
+    private static let unstageGlyph: [IconShape] = [.path("M5 12h14")]
+    private static let buttonSize: Float = 20
+
+    /// What a change's buttons are, top to bottom: → puts the old lines back
+    /// into the file (only where the new side is the file), + stages the
+    /// change, − takes a staged one out of the index.
+    private static func buttons(for model: DiffModel) -> [(glyph: [IconShape], tip: String, run: (EditorSession, DiffHunk) -> Void)] {
+        switch model.sides {
+        case .workingTree:
+            var out: [(glyph: [IconShape], tip: String, run: (EditorSession, DiffHunk) -> Void)] = []
+            if model.isEditable { out.append((revertGlyph, "Revert Change", { $0.revertHunk($1) })) }
+            out.append((stageGlyph, "Stage Change", { $0.stageHunk($1) }))
+            return out
+        case .staged:
+            return [(unstageGlyph, "Unstage Change", { $0.stageHunk($1) })]
+        case .other:
+            return []
+        }
+    }
+
+    /// Where each change's block starts, in rows of the aligned sides: its
+    /// first line on the new side, below every blank row above it. A blank
+    /// row is placed at the end of the shorter half of a change, so the
+    /// block's own does not count.
+    private static func topRows(_ model: DiffModel) -> [Int] {
+        let gaps = model.alignment.new.gaps
+        return model.diff.hunks.map { hunk in
+            hunk.new.lowerBound + gaps.reduce(0) { $1.line < hunk.new.lowerBound ? $0 + $1.rows : $0 }
+        }
+    }
+
+    /// A strip at the inner edge of the new side with each change's
+    /// buttons at its first row, moving with the editors' scroll — VS
+    /// Code's, between its two sides.
+    private func hunkButtons(model: DiffModel, font: UIFont?, theme: Theme) -> some View {
+        let session = self.session
+        let buttons = Self.buttons(for: model)
+        let size = Self.buttonSize
+        let lineH = font?.lineHeight ?? 18
+        let link = model.scrollLink
+        func layout(_ frame: CanvasFrame) -> [(y: Float, hunk: DiffHunk)] {
+            let tops = Self.topRows(model)
+            return zip(tops, model.diff.hunks).map { top, hunk in
+                (frame.y + link.textInset + Float(top) * lineH - link.offsetY, hunk)
+            }
+        }
+        return Canvas(
+            label: "diff-hunk-buttons", width: .pt(size + 8), height: .pct(100),
+            onGesture: { gesture in
+                guard gesture.phase == .began, gesture.button == 0 else { return }
+                let y = gesture.frame.y + gesture.localY
+                for (top, hunk) in layout(gesture.frame) {
+                    for (i, button) in buttons.enumerated() {
+                        let by = top + Float(i) * (size + 2)
+                        if y >= by, y < by + size {
+                            button.run(session, hunk)
+                            return
+                        }
+                    }
+                }
+            }
+        ) { list, frame in
+            list.pushClip(x: frame.x, y: frame.y, w: frame.w, h: frame.h)
+            defer { list.popClip() }
+            let height = Float(buttons.count) * (size + 2) - 2
+            for (top, _) in layout(frame) where top + height > frame.y && top < frame.y + frame.h {
+                list.roundedRect(x: frame.x + 4, y: top, w: size, h: height,
+                                 color: theme.selectionFill, radius: 5)
+                for (i, button) in buttons.enumerated() {
+                    list.strokeIcon(button.glyph, x: frame.x + 4 + 3, y: top + Float(i) * (size + 2) + 3,
+                                    size: size - 6, color: theme.textPrimary, strokeWidth: 2)
+                }
+            }
+        }
+        .cursor(.pointer)
+        .tooltip(buttons.map(\.tip).joined(separator: " · "))
+        .agentId("diff-hunk-buttons")
     }
 
     private static func marks(

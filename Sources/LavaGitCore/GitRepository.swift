@@ -184,6 +184,31 @@ public struct GitRepository: Sendable, Equatable {
         }
     }
 
+    /// Writes `text` into the index as `path`'s staged contents, leaving the
+    /// working tree alone — what staging or unstaging one change of a file
+    /// is: the caller works out the whole file the index should hold.
+    /// Keeps the entry's mode (an executable stays executable); a file the
+    /// index does not have yet becomes a plain one.
+    public func stageContents(_ text: String, of path: String) throws {
+        try withIndex("stage contents") { _, index in
+            var entry = git_index_entry()
+            if let existing = git_index_get_bypath(index, path, 0) {
+                entry.mode = existing.pointee.mode
+            } else {
+                entry.mode = UInt32(GIT_FILEMODE_BLOB.rawValue)
+            }
+            let bytes = Array(text.utf8)
+            try path.withCString { name in
+                entry.path = name
+                try bytes.withUnsafeBytes { buffer in
+                    try LibGit.check("stage contents") {
+                        git_index_add_from_buffer(index, &entry, buffer.baseAddress, buffer.count)
+                    }
+                }
+            }
+        }
+    }
+
     /// Takes `paths` out of the index, back to what HEAD has — leaving the
     /// working tree alone. Before the first commit there is no HEAD to go
     /// back to, so the files are simply untracked again.

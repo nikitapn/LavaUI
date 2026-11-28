@@ -587,6 +587,18 @@ public final class EditorScrollLink {
         applying = was
     }
 
+    /// The members' vertical scroll offset, for something drawn beside
+    /// them that has to move with their rows — a diff's column of
+    /// per-change buttons. Read it while painting: a scroll redraws.
+    public var offsetY: Float {
+        Float(members.lazy.compactMap(\.leaf).first?.scrollY ?? 0)
+    }
+
+    /// Space above the first row inside a member, for the same use.
+    public var textInset: Float {
+        members.lazy.compactMap(\.leaf).first?.textInset ?? 0
+    }
+
     /// The widest row of any member, for a horizontal range they share.
     func widestRow(font: UIFont) -> Float {
         members.compactMap { $0.leaf?.widestRowWidth(font: font) }.max() ?? 0

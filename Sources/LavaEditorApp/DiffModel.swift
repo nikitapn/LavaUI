@@ -25,7 +25,22 @@ final class DiffModel {
     /// deleted file. Only its language is read from it.
     let url: URL?
 
-    let oldText: String
+    private(set) var oldText: String
+
+    /// What the comparison is between, which says what its per-change
+    /// buttons can do. Only git's two halves of a working change have them:
+    /// a working-tree change can be reverted in the file or staged, a staged
+    /// one unstaged. HEAD against the buffer, two files, a commit and an
+    /// assistant's proposal have none.
+    enum Sides: Equatable {
+        case other
+        /// The index against the working file at `path`, in the repository.
+        case workingTree(path: String)
+        /// HEAD against the index at `path`.
+        case staged(path: String)
+    }
+
+    var sides: Sides = .other
     /// The new side as last diffed. For an editable diff the editor shows the
     /// document's own text, which may be a pause ahead of this.
     private(set) var newText: String
@@ -65,6 +80,16 @@ final class DiffModel {
     /// How long the last re-diff took. Under a frame's share, the session
     /// re-diffs in the keystroke's own frame; over it, after typing pauses.
     @ObservationIgnored private(set) var lastUpdateSeconds: Double = 0
+
+    /// Re-diffs against a new old side — the index, after one change of
+    /// the file was staged from here.
+    func update(old text: String) {
+        guard text != oldText else { return }
+        oldText = text
+        diff = TextDiff(old: text, new: newText)
+        alignment = DiffAlignment(diff)
+        if let current = currentHunk, current >= diff.hunks.count { currentHunk = nil }
+    }
 
     /// Re-diffs against an edited new side.
     func update(new text: String) {

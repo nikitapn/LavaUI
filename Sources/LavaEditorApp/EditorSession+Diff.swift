@@ -147,12 +147,71 @@ extension EditorSession {
             open([url], mode: .preview)
             documentID = active.id
         }
-        show(DiffModel(
+        let model = DiffModel(
             old: old, new: new, oldTitle: oldTitle, newTitle: newTitle,
             highlighter: language.highlighter, documentID: documentID,
             // Staged is the index, not the buffer; a deleted file has none.
             isEditable: item.group != .staged && documentID != nil, url: url
-        ))
+        )
+        // Per-change buttons need both sides to be what git calls them; an
+        // untracked or deleted file is all one change, staged or not whole.
+        if !item.isUntracked, item.change != .deleted, item.originalPath == nil {
+            model.sides = item.group == .staged ? .staged(path: item.path) : .workingTree(path: item.path)
+        }
+        show(model)
+    }
+
+    // MARK: - One change at a time
+
+    /// The change's old lines back into the file in front, as one undo step
+    /// — "→" beside a change of a working-tree comparison.
+    func revertHunk(_ hunk: DiffHunk) {
+        guard let diff = visibleDiff, diff.isEditable, case .workingTree = diff.sides,
+              diff.documentID == active.id else { return }
+        let reverted = HunkApply.revert(hunk, old: diff.diff.old, new: TextLines(active.text))
+        // Through the diff's own editor: while the document is in a diff,
+        // that is the editor showing it, and the main one is not mounted.
+        if replaceWholeText(with: reverted, through: diff.newController) { diff.update(new: active.text) }
+    }
+
+    /// Writes the index with this one change of the working file staged —
+    /// or, in a staged comparison, this one change taken back out — and
+    /// re-diffs the comparison against the index git now has.
+    func stageHunk(_ hunk: DiffHunk) {
+        guard let diff = visibleDiff, let project, let repository = project.repository else { return }
+        let path: String, index: String
+        switch diff.sides {
+        case .workingTree(let p):
+            path = p
+            index = HunkApply.apply(hunk, old: diff.diff.old, new: diff.diff.new)
+        case .staged(let p):
+            path = p
+            index = HunkApply.revert(hunk, old: diff.diff.old, new: diff.diff.new)
+        case .other:
+            return
+        }
+        let owner = SessionRef(session: self)
+        let staged: Bool = { if case .staged = diff.sides { return true } else { return false } }()
+        // The comparison is found again on the way back, not carried: one
+        // closed or replaced meanwhile is left alone.
+        let comparison = ObjectIdentifier(diff)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try repository.stageContents(index, of: path) }
+            MainQueue.async {
+                let session = owner.session
+                switch result {
+                case .failure(let error):
+                    session.notice = "git: \(error)"
+                case .success:
+                    // The index is the old side of a working-tree comparison
+                    // and the new side of a staged one.
+                    if let diff = session.diff, ObjectIdentifier(diff) == comparison {
+                        if staged { diff.update(new: index) } else { diff.update(old: index) }
+                    }
+                    session.project?.refreshStatus()
+                }
+            }
+        }
     }
 
     func closeDiff() {

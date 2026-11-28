@@ -772,10 +772,12 @@ final class EditorSession {
     /// Makes the document in front read `new`, through the editor as one
     /// undo step, replacing only the span that differs. False when nothing
     /// was applied — the editor is not mounted, or the text is already `new`.
+    /// `editor` is the one showing the document: the main editor, or a
+    /// comparison's new side while the document is in a diff.
     @discardableResult
-    func replaceWholeText(with new: String) -> Bool {
+    func replaceWholeText(with new: String, through editor: EditorController? = nil) -> Bool {
         guard let splice = TextSplice.between(active.text, new),
-              controller.replace([splice.range], with: splice.replacement) == 1 else { return false }
+              (editor ?? controller).replace([splice.range], with: splice.replacement) == 1 else { return false }
         revision &+= 1
         markModified()
         if find.isOpen { runSearch() }
