@@ -170,7 +170,7 @@ struct LavaEditorView: View {
                     isPresented: Binding(get: { session.isBlameCardVisible },
                                          set: { if !$0 { session.dismissBlameCard() } }),
                     placement: BlameCard.placement(session.blame.anchor),
-                    style: blameCardStyle(appearance)
+                    style: CommitCard.style(appearance)
                 ) {
                     if let card = session.blame.card {
                         BlameCard(card: card, state: session.blame, appearance: appearance,
@@ -181,13 +181,6 @@ struct LavaEditorView: View {
         }
         .padding(.top, 6)
         .background(appearance.theme.inset)
-    }
-
-    private func blameCardStyle(_ appearance: EditorAppearance) -> OverlayStyle {
-        let theme = appearance.documentTheme
-        var style = OverlayStyle(background: theme.panel, border: theme.border, cornerRadius: 8, padding: 0)
-        style.dismissesOnOutsidePress = false
-        return style
     }
 
     private func documentStyle(_ appearance: EditorAppearance) -> CodeStyle {

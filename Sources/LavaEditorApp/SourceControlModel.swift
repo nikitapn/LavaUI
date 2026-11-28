@@ -47,6 +47,8 @@ final class SourceControlModel {
     /// The commit or file row last clicked: `oid`, or `oid` + newline + path.
     var selectedCommitRow: String?
     @ObservationIgnored let commitScroll = ScrollPosition()
+    /// The card a COMMITS row shows when the pointer rests on it.
+    let commitHover = CommitHover()
 }
 
 /// The panel's actions. Every git call runs on a worker — a commit runs the
@@ -260,5 +262,96 @@ extension EditorSession {
             documentID: nil, isEditable: false,
             url: repository.root.appendingPathComponent(file.path)
         ))
+    }
+}
+
+/// When a COMMITS row shows its card, and where.
+///
+/// After the pointer has rested on the row for `delay` — long, on purpose:
+/// passing over the list on the way somewhere else must not throw cards at
+/// it. Then the card stays while the pointer is on the row or in the card,
+/// and closes `grace` after it is in neither, which is the time crossing
+/// from one to the other takes.
+/// Used on the frame loop only; the overlay's placement, which must be
+/// `@Sendable`, reads it there.
+@Observable
+final class CommitHover: @unchecked Sendable {
+    static let delay: Double = 1.5
+    static let grace: Double = 0.15
+
+    struct Shown: Equatable {
+        let oid: String
+        /// Where the pointer was when it opened: what the card sits beside.
+        let point: CGPoint
+    }
+
+    var shown: Shown?
+    /// The open card's text, for selecting and copying in it.
+    let editor = EditorController()
+    @ObservationIgnored private var hovered: String?
+    @ObservationIgnored private var overCard = false
+    @ObservationIgnored private var deadline: Double?
+
+    /// The pointer went onto `oid`'s row, or off it.
+    func row(_ oid: String, inside: Bool) {
+        if inside {
+            hovered = oid
+            if let shown, shown.oid != oid { self.shown = nil }
+        } else if hovered == oid {
+            hovered = nil
+        }
+        reschedule()
+    }
+
+    func card(_ inside: Bool) {
+        guard shown != nil else { return }
+        overCard = inside
+        reschedule()
+    }
+
+    func dismiss() {
+        shown = nil
+        hovered = nil
+        overCard = false
+        deadline = nil
+    }
+
+    private func reschedule() {
+        deadline = nil
+        let delay: Double
+        if shown == nil {
+            guard hovered != nil else { return }
+            delay = Self.delay
+        } else {
+            guard hovered == nil, !overCard else { return }
+            delay = Self.grace
+        }
+        deadline = FrameScheduler.now() + delay
+        // A deadline is the event here, so it has to be a frame, not a wake:
+        // nothing else draws while the pointer rests.
+        FrameScheduler.requestRedraw(in: delay)
+    }
+
+    /// Once a frame while the panel is drawn: opens or closes the card when
+    /// its deadline has passed.
+    func tick() {
+        guard let deadline else { return }
+        let remaining = deadline - FrameScheduler.now()
+        if remaining > 0 {
+            FrameScheduler.requestRedraw(in: remaining)
+            return
+        }
+        self.deadline = nil
+        let hovered = self.hovered
+        let point = PointerState.window
+        // After the frame: `shown` is observed, and this runs during paint.
+        FrameTasks.after { [weak self] in
+            guard let self else { return }
+            if self.shown == nil, let hovered {
+                self.shown = Shown(oid: hovered, point: CGPoint(x: CGFloat(point.x), y: CGFloat(point.y)))
+            } else if self.shown != nil, self.hovered == nil, !self.overCard {
+                self.shown = nil
+            }
+        }
     }
 }

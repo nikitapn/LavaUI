@@ -85,6 +85,28 @@ struct SourceControlPanel: View {
                 }
             }
         }
+        .overlayLayer {
+            Canvas(label: "scm-commit-hover", width: .pct(100), height: .pct(100)) { [model] _, _ in
+                model.commitHover.tick()
+            }
+        }
+        .overlay(
+            isPresented: Binding(get: { model.commitHover.shown != nil },
+                                 set: { if !$0 { model.commitHover.dismiss() } }),
+            placement: CommitCard.placement { [hover = model.commitHover] in
+                hover.shown.map { CGRect(x: $0.point.x + 12, y: $0.point.y - 10, width: 1, height: 20) }
+            },
+            style: CommitCard.style(appearance)
+        ) {
+            if let shown = model.commitHover.shown, let log = project.log,
+               let commit = log.commits.first(where: { $0.oid == shown.oid }) {
+                CommitCard(commit: commit, author: commit.authorLabel(userEmail: log.userEmail), now: Date(),
+                           controller: model.commitHover.editor, appearance: appearance,
+                           font: session.fonts.status,
+                           onHover: { [hover = model.commitHover] inside in hover.card(inside) })
+                    .agentId("scm-commit-card")
+            }
+        }
         .agentId("source-control-panel")
     }
 
@@ -257,13 +279,18 @@ struct SourceControlPanel: View {
         let session = self.session
         let model = project.sourceControl
         let byline = commit.authorLabel(userEmail: log.userEmail) + ", " + BlameDate.relative(commit.date, now: now)
-        return Canvas(label: entry.file == nil ? "scm-commit" : "scm-commit-file",
+        let isCommit = entry.file == nil
+        return Canvas(label: isCommit ? "scm-commit" : "scm-commit-file",
                       width: .pct(100), height: .pt(rowH), onTap: {
+            model.commitHover.dismiss()
             if let file = entry.file, let changes = model.commitChanges[commit.oid] {
                 session.compareCommitFile(commit.oid, changes: changes, file: file)
             } else {
                 session.toggleCommit(commit.oid)
             }
+        }, onHover: { inside in
+            // Only a commit's own row has a card: its files are paths.
+            if isCommit { model.commitHover.row(commit.oid, inside: inside) }
         }) { list, frame in
             guard let font else { return }
             if selected {
@@ -318,9 +345,9 @@ struct SourceControlPanel: View {
         .cornerRadius(5)
         .hoverSnap()
         .cursor(.pointer)
-        .tooltip(entry.file == nil
-                 ? "\(String(commit.oid.prefix(8))) · \(byline)\n\n\(commit.reflowedMessage)"
-                 : entry.file!.path)
+        // A commit has its card instead (`CommitHover`), which waits longer
+        // and can be read in full; a file keeps its path as a tooltip.
+        .tooltip(entry.file?.path ?? "")
         .agentId(entry.file == nil ? "scm-commit/\(commit.oid)" : "scm-commit-file/\(entry.id)")
     }
 
