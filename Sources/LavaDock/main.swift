@@ -115,6 +115,9 @@ struct DockContextMenu {
     /// stands for. Read from the desktop entry when the menu opened, so what
     /// is clicked is what was shown even if the entry changed in between.
     var actions: [DesktopAction] = []
+    /// The application's jump list items, flattened in menu order — the
+    /// same reason as `actions`.
+    var jumps: [JumpList.Item] = []
 }
 
 /// What the rows on that menu mean.
@@ -131,6 +134,8 @@ enum DockMenu {
     /// The nth `[Desktop Action …]` on the menu. Based well clear of the ids
     /// above so a menu with no actions and one with several cannot overlap.
     static let actionBase: UInt32 = 100
+    /// The nth jump list item, across all its sections (`JumpList`).
+    static let jumpBase: UInt32 = 1000
 }
 
 @Observable
@@ -785,6 +790,15 @@ final class DockModel {
 
     /// Runs one of an application's desktop actions. Nothing to fall back on
     /// if the entry has gone: an action only ever came from one.
+    func launch(_ item: JumpList.Item, of id: String) {
+        guard let entry = entryInfo(for: id) else { return }
+        if !entry.launch(arguments: item.arguments) {
+            FileHandle.standardError.write(
+                Data("dock: \(id): \(item.title) failed\n".utf8)
+            )
+        }
+    }
+
     func launch(_ action: DesktopAction, of id: String) {
         guard let entry = entryInfo(for: id) else { return }
         if !entry.launch(action: action) {
@@ -1173,8 +1187,13 @@ struct DockView: View {
         // Read at open rather than at paint: it is one file, and a menu that
         // is about to be shown is exactly the moment to find out what is in
         // it. See `DesktopEntry.actions()`.
-        let actions = model.entryInfo(for: entry.appId)?.actions() ?? []
-        let items = menuItems(for: entry, actions: actions)
+        let info = model.entryInfo(for: entry.appId)
+        let actions = info?.actions() ?? []
+        // The application's recent things, read now for the same reason. By
+        // the entry's id, which is what the application writes it under —
+        // a window's app id can be spelled differently.
+        let jumps = info.flatMap { JumpList.read(appId: $0.id) }?.visible() ?? []
+        let items = menuItems(for: entry, actions: actions, jumps: jumps)
         // Nothing to offer: an anonymous window cannot be pinned, it is
         // already running, and its entry — if it has one — lists no actions.
         guard !items.isEmpty else { return }
@@ -1207,7 +1226,8 @@ struct DockView: View {
         // wait for.
         guard serial != 0 else { return }
         model.menu = DockContextMenu(
-            appId: entry.appId, serial: serial, actions: actions
+            appId: entry.appId, serial: serial, actions: actions,
+            jumps: jumps.flatMap(\.items)
         )
         ViewInvalidation.markNeedsRedraw()
     }
@@ -1215,7 +1235,7 @@ struct DockView: View {
     /// The rows, in the order they are shown. Empty means "no menu worth
     /// opening", which is what an anonymous running window has.
     private func menuItems(
-        for entry: DockEntry, actions: [DesktopAction]
+        for entry: DockEntry, actions: [DesktopAction], jumps: [JumpList.Section]
     ) -> [LavaIDL.MenuItem] {
         var items: [LavaIDL.MenuItem] = []
         func row(_ id: UInt32, _ title: String) -> LavaIDL.MenuItem {
@@ -1233,18 +1253,46 @@ struct DockView: View {
         for (index, action) in actions.enumerated() {
             items.append(row(DockMenu.actionBase + UInt32(index), action.name))
         }
-        if entry.canPin {
-            if !items.isEmpty {
-                items.append(LavaIDL.MenuItem(
-                    id: 0, title: "", kind: .separator,
-                    checked: false, enabled: false, shortcut: "", parent: 0, icon: ""
-                ))
+        func separator() {
+            guard !items.isEmpty else { return }
+            items.append(LavaIDL.MenuItem(
+                id: 0, title: "", kind: .separator,
+                checked: false, enabled: false, shortcut: "", parent: 0, icon: ""
+            ))
+        }
+        // What it can be started into, a caption over each list. The detail
+        // — the folder it is in — goes in the shortcut column, dimmed at the
+        // right, where macOS's dock puts nothing and a name alone would leave
+        // two "src" folders indistinguishable.
+        var jumpIndex: UInt32 = 0
+        for section in jumps {
+            separator()
+            items.append(LavaIDL.MenuItem(
+                id: 0, title: section.title, kind: .heading,
+                checked: false, enabled: false, shortcut: "", parent: 0, icon: ""
+            ))
+            for item in section.items {
+                var jump = row(DockMenu.jumpBase + jumpIndex, item.title)
+                jump.shortcut = Self.shortened(item.detail ?? "")
+                items.append(jump)
+                jumpIndex += 1
             }
+        }
+        if entry.canPin {
+            separator()
             items.append(entry.pinned
                 ? row(DockMenu.unpin, "Unpin")
                 : row(DockMenu.pin, "Pin"))
         }
         return items
+    }
+
+    /// A detail kept to its last 40 characters: the end of a path is the
+    /// part that tells two apart, and one long path would otherwise widen
+    /// the whole menu to fit it.
+    static func shortened(_ detail: String, limit: Int = 40) -> String {
+        guard detail.count > limit else { return detail }
+        return "…" + detail.suffix(limit - 1)
     }
 
     /// What the user picked, or 0 for a menu they dismissed.
@@ -1268,6 +1316,10 @@ struct DockView: View {
             model.pin(menu.appId)
         case DockMenu.unpin:
             model.unpin(menu.appId)
+        case DockMenu.jumpBase...:
+            let index = Int(chosen - DockMenu.jumpBase)
+            guard index < menu.jumps.count else { return }
+            model.launch(menu.jumps[index], of: menu.appId)
         default:
             let index = Int(chosen &- DockMenu.actionBase)
             guard index >= 0, index < menu.actions.count else { return }

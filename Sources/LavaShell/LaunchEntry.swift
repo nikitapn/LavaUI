@@ -184,6 +184,37 @@ extension DesktopEntry {
         return true
     }
 
+    /// Starts the application with `arguments` after its `Exec=` — a jump
+    /// list item (`JumpList`). The field codes are dropped as for a launch
+    /// with nothing: the arguments are the application's own, not files to
+    /// put where `%U` stands, which would turn a path into a `file://` URL.
+    @discardableResult
+    public func launch(
+        arguments: [String], terminalProgram: String = "alacritty"
+    ) -> Bool {
+        guard !arguments.isEmpty else { return launch(terminalProgram: terminalProgram) }
+        var entry = self
+        entry.exec = command().map(Self.quoted).joined(separator: " ")
+            + " " + arguments.map(Self.quoted).joined(separator: " ")
+        return entry.launch(terminalProgram: terminalProgram)
+    }
+
+    /// One argument as `Exec=` quotes it, so `command()` reads it back
+    /// unchanged: inside double quotes, with `"`, `` ` ``, `$` and `\`
+    /// escaped and `%` doubled.
+    static func quoted(_ argument: String) -> String {
+        var out = "\""
+        for character in argument {
+            switch character {
+            case "\"", "`", "$", "\\": out.append("\\"); out.append(character)
+            case "%": out.append("%%")
+            default: out.append(character)
+            }
+        }
+        out.append("\"")
+        return out
+    }
+
     /// Runs one of the entry's `[Desktop Action …]` items.
     ///
     /// The action replaces the `Exec` line and nothing else: `Path`,

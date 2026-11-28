@@ -305,10 +305,7 @@ final class EditorSession {
         documents = [EditorDocument(id: takeID(), url: nil, text: "")]
         projectSearch.buffers = { [weak self] root in self?.searchBuffers(under: root) ?? [] }
         startLanguageServers()
-        for kind in RecentProjectKind.allCases {
-            let paths = AppSettings.value(forKey: kind.settingsKey, as: [String].self) ?? []
-            recentProjectPaths[kind] = RecentProjectPaths.normalized(paths)
-        }
+        recentProjectPaths = RecentProjects.load()
         startEditorSettings()
     }
 
