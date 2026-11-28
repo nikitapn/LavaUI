@@ -40,6 +40,8 @@ struct SourceControlPanel: View {
         // Read here, not in the rows the lazy list builds, so a move of the
         // selection alone redraws its highlight and buttons.
         let selection = model.selection
+        // And the row under the pointer, whose buttons are drawn only there.
+        let hovered = model.hovered
         let session = self.session, project = self.project
         let menuStyle = TabContextMenu.style(theme: theme)
         return VStack(flexGrow: 1, spacing: 0) {
@@ -61,8 +63,7 @@ struct SourceControlPanel: View {
                 ) {
                     ScrollView(.vertical, position: model.scroll) {
                         LazyVStack(rows, rowHeight: rowH) { entry in
-                            row(entry, selected: selection.contains(entry.id),
-                                focused: entry.id == selection.focus,
+                            row(entry, selected: selection.contains(entry.id), hovered: entry.id == hovered,
                                 font: font, colors: colors, theme: theme, rowH: rowH)
                         }
                     }
@@ -432,12 +433,14 @@ struct SourceControlPanel: View {
     private static let letterWidth: Float = 26
 
     private func row(
-        _ row: SourceControlList.Row, selected: Bool, focused: Bool, font: UIFont?, colors: GitMarkColors,
+        _ row: SourceControlList.Row, selected: Bool, hovered: Bool, font: UIFont?, colors: GitMarkColors,
         theme: Theme, rowH: Float
     ) -> some View {
         let model = project.sourceControl
         let key = row.id
-        let actions = model.hovered == key || focused ? actions(for: row) : []
+        // Under the pointer only: on the selected rows too, a selection of
+        // several was a column of buttons down the list.
+        let actions = hovered ? actions(for: row) : []
         let session = self.session, project = self.project
         return Canvas(
             label: "scm-row", width: .pct(100), height: .pt(rowH),

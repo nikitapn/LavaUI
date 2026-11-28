@@ -25,10 +25,8 @@ final class SourceControlModel {
     var hovered: String?
     /// The rows selected — Ctrl and Shift add to it (`ListSelection`).
     var selection = ListSelection()
-    /// The row last clicked or reached. Its buttons stay up as VS Code keeps
-    /// them on the selected row — the pointer can then leave it, and a click
-    /// that opened a diff leaves the stage / discard buttons where the user
-    /// is looking. Setting it selects that row alone.
+    /// The row last clicked or reached: where the keys act. Setting it
+    /// selects that row alone.
     var selected: String? {
         get { selection.focus }
         set { selection.select(newValue) }
