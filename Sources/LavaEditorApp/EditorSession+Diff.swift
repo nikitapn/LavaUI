@@ -205,6 +205,10 @@ extension EditorSession {
         }
     }
 
+    /// A comparison of two commits' copies — the COMMITS list's — which no
+    /// tab stands behind.
+    func showCommitDiff(_ model: DiffModel) { show(model) }
+
     private func show(_ model: DiffModel) {
         notice = nil
         diff = model

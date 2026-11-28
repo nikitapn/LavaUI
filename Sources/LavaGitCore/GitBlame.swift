@@ -11,6 +11,52 @@ public struct GitBlameCommit: Sendable, Equatable {
     public var shortOID: String { String(oid.prefix(8)) }
     public var subject: String { String(message.prefix { !$0.isNewline }) }
 
+    /// The message with its paragraphs unwrapped, for text that wraps by
+    /// itself — a tooltip, a card. Commit messages are broken at about 72
+    /// columns by convention, and wrapping those lines again at another
+    /// width leaves a stub at the end of each one. A line that starts a list
+    /// item (`-`, `*`, `1.`) or is indented — code, a table — keeps its own
+    /// line, as does anything after a blank line.
+    public var reflowedMessage: String {
+        var paragraphs: [String] = []
+        var current: String?
+        // Only plain prose takes the next line: code and list items keep
+        // their lines, and what follows them starts a line of its own.
+        var currentJoins = false
+        func isBlock(_ line: Substring) -> Bool {
+            guard let first = line.first else { return false }
+            if first == " " || first == "\t" { return true }
+            if line.hasPrefix("- ") || line.hasPrefix("* ") || line.hasPrefix("+ ") { return true }
+            let digits = line.prefix { $0.isNumber }
+            return !digits.isEmpty && (line.dropFirst(digits.count).hasPrefix(". ")
+                || line.dropFirst(digits.count).hasPrefix(") "))
+        }
+        for line in message.trimmingCharacters(in: .whitespacesAndNewlines)
+            .split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty {
+                if let current { paragraphs.append(current) }
+                paragraphs.append("")
+                current = nil
+                currentJoins = false
+            } else if let open = current, currentJoins, !isBlock(line) {
+                current = open + " " + trimmed
+            } else {
+                if let current { paragraphs.append(current) }
+                let block = isBlock(line)
+                current = block && (line.first == " " || line.first == "\t") ? String(line) : trimmed
+                currentJoins = !block
+            }
+        }
+        if let current { paragraphs.append(current) }
+        // Several blank lines in a row are one paragraph break.
+        var out: [String] = []
+        for paragraph in paragraphs where !(paragraph.isEmpty && out.last?.isEmpty == true) {
+            out.append(paragraph)
+        }
+        return out.joined(separator: "\n")
+    }
+
     public func authorLabel(userEmail: String?) -> String {
         if let userEmail, !userEmail.isEmpty, email.caseInsensitiveCompare(userEmail) == .orderedSame {
             return "You"
@@ -162,12 +208,12 @@ extension GitRepository {
         }
     }
 
-    private static func hex(_ oid: inout git_oid) -> String {
+    static func hex(_ oid: inout git_oid) -> String {
         // libgit2 owns a thread-local buffer, so copy before the next call.
         String(cString: git_oid_tostr_s(&oid))
     }
 
-    private static func userEmail(in repo: OpaquePointer) -> String? {
+    static func userEmail(in repo: OpaquePointer) -> String? {
         var config: OpaquePointer?
         guard git_repository_config(&config, repo) == 0, let config else { return nil }
         defer { git_config_free(config) }
@@ -177,7 +223,7 @@ extension GitRepository {
         return buffer.ptr.map { String(cString: $0) }
     }
 
-    private static func blameCommit(_ key: String, id: inout git_oid, in repo: OpaquePointer) throws -> GitBlameCommit {
+    static func blameCommit(_ key: String, id: inout git_oid, in repo: OpaquePointer) throws -> GitBlameCommit {
         let commit = try LibGit.check("blame commit") { git_commit_lookup(&$0, repo, &id) }
         defer { git_commit_free(commit) }
         let signature = git_commit_author(commit).pointee

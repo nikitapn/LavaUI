@@ -1,4 +1,5 @@
 import Foundation
+import LavaGitCore
 import LavaProjectCore
 import LavaUI
 
@@ -51,21 +52,37 @@ struct SourceControlPanel: View {
                 if let item = model.pendingDiscard { discardQuestion(item, theme: theme) }
                 if let error = model.error { line(error, color: colors.deleted, id: "scm-error") }
                 if let done = model.committed { line("Committed \(done)", color: colors.added, id: "scm-committed") }
-                ScrollView(.vertical, position: model.scroll) {
-                    LazyVStack(rows, rowHeight: rowH) { entry in
-                        row(entry, selected: entry.id == selected,
-                            font: font, colors: colors, theme: theme, rowH: rowH)
+                // The changes over the commits, as VS Code stacks its
+                // sections; the split collapses rather than going away, so
+                // the changes keep their scroll as COMMITS opens and closes.
+                VSplitView(
+                    fraction: Binding(get: { model.commitsFraction }, set: { model.commitsFraction = $0 }),
+                    minTop: 60, minBottom: 80, collapsesBottom: model.commitsCollapsed
+                ) {
+                    ScrollView(.vertical, position: model.scroll) {
+                        LazyVStack(rows, rowHeight: rowH) { entry in
+                            row(entry, selected: entry.id == selected,
+                                font: font, colors: colors, theme: theme, rowH: rowH)
+                        }
+                    }
+                    .flexGrow(1)
+                    .onFrame { [model] frame in model.viewportHeight = frame.h }
+                    // A click on a row gives the list the keyboard; the arrows
+                    // then walk it, showing each file's diff as they reach it.
+                    .focusable(onKey: { event in
+                        Self.handleKey(event, session: session, project: project, rowHeight: rowH)
+                    })
+                    .focused(Binding(get: { model.listFocused }, set: { model.listFocused = $0 }))
+                    .agentId("scm-rows")
+                } bottom: {
+                    VStack(flexGrow: 1, spacing: 0) {
+                        commitsHeader(font: font, theme: theme, rowH: rowH)
+                        commitsList(font: font, colors: colors, theme: theme, rowH: rowH)
                     }
                 }
-                .flexGrow(1)
-                .onFrame { [model] frame in model.viewportHeight = frame.h }
-                // A click on a row gives the list the keyboard; the arrows
-                // then walk it, showing each file's diff as they reach it.
-                .focusable(onKey: { event in
-                    Self.handleKey(event, session: session, project: project, rowHeight: rowH)
-                })
-                .focused(Binding(get: { model.listFocused }, set: { model.listFocused = $0 }))
-                .agentId("scm-rows")
+                if model.commitsCollapsed {
+                    commitsHeader(font: font, theme: theme, rowH: rowH)
+                }
             }
         }
         .agentId("source-control-panel")
@@ -160,6 +177,151 @@ struct SourceControlPanel: View {
         .cursor(.pointer)
         .tooltip(tooltip)
         .agentId(id)
+    }
+
+    // MARK: - Commits
+
+    /// A row of the COMMITS list: a commit, or one of an opened commit's files.
+    private struct CommitEntry: Identifiable {
+        let id: String
+        let commit: Int
+        let file: GitCommitFile?
+    }
+
+    private func commitsHeader(font: UIFont?, theme: Theme, rowH: Float) -> some View {
+        let model = project.sourceControl
+        let collapsed = model.commitsCollapsed
+        let branch = project.branch ?? ""
+        return Canvas(label: "scm-commits-header", width: .pct(100), height: .pt(rowH),
+                      onTap: { model.commitsCollapsed.toggle() }) { list, frame in
+            guard let font else { return }
+            let midY = frame.y + frame.h / 2
+            let textY = frame.y + (frame.h - font.lineHeight) / 2
+            let chevron: IconShape = collapsed ? .path("m9 18 6-6-6-6") : .path("m6 9 6 6 6-6")
+            list.strokeIcon([chevron], x: frame.x + 9, y: midY - 7, size: 14, color: theme.textSecondary)
+            list.text("COMMITS", x: frame.x + 26 - 4, y: textY, w: frame.w, h: font.lineHeight,
+                      color: theme.textPrimary, font: font)
+            if !branch.isEmpty {
+                let x = frame.x + 26 + font.shapedRun("COMMITS").width + 8
+                list.text(branch, x: x - 4, y: textY, w: max(0, frame.w - x), h: font.lineHeight,
+                          color: theme.textDim, font: font)
+            }
+        }
+        .hoverBackground(theme.hover)
+        .hoverInset(horizontal: 6, vertical: 1)
+        .cornerRadius(5)
+        .hoverSnap()
+        .cursor(.pointer)
+        .agentId("scm-commits-header")
+    }
+
+    @ViewBuilder
+    private func commitsList(font: UIFont?, colors: GitMarkColors, theme: Theme, rowH: Float) -> some View {
+        let model = project.sourceControl
+        if let log = project.log, !log.commits.isEmpty {
+            // Read here, not in the rows the lazy list builds, so an opened
+            // commit's files and the selection redraw by themselves.
+            let expanded = model.expandedCommits
+            let changes = model.commitChanges
+            let selected = model.selectedCommitRow
+            let entries = log.commits.enumerated().flatMap { index, commit -> [CommitEntry] in
+                var out = [CommitEntry(id: commit.oid, commit: index, file: nil)]
+                if expanded.contains(commit.oid), let files = changes[commit.oid]?.files {
+                    out += files.map { CommitEntry(id: commit.oid + "\n" + $0.path, commit: index, file: $0) }
+                }
+                return out
+            }
+            let now = Date()
+            ScrollView(.vertical, position: model.commitScroll) {
+                LazyVStack(entries, rowHeight: rowH) { entry in
+                    commitRow(entry, log: log, expanded: expanded.contains(log.commits[entry.commit].oid),
+                              selected: entry.id == selected, now: now,
+                              font: font, colors: colors, theme: theme, rowH: rowH)
+                }
+            }
+            .flexGrow(1)
+            .agentId("scm-commits")
+        } else {
+            Text(project.log == nil ? "Reading commits…" : "No commits yet.", color: .muted,
+                 font: session.fonts.status)
+                .padding(EdgeInsets(top: 4, leading: 26, bottom: 8, trailing: 14))
+            Spacer()
+        }
+    }
+
+    private func commitRow(
+        _ entry: CommitEntry, log: GitLog, expanded: Bool, selected: Bool, now: Date,
+        font: UIFont?, colors: GitMarkColors, theme: Theme, rowH: Float
+    ) -> some View {
+        let commit = log.commits[entry.commit]
+        let session = self.session
+        let model = project.sourceControl
+        let byline = commit.authorLabel(userEmail: log.userEmail) + ", " + BlameDate.relative(commit.date, now: now)
+        return Canvas(label: entry.file == nil ? "scm-commit" : "scm-commit-file",
+                      width: .pct(100), height: .pt(rowH), onTap: {
+            if let file = entry.file, let changes = model.commitChanges[commit.oid] {
+                session.compareCommitFile(commit.oid, changes: changes, file: file)
+            } else {
+                session.toggleCommit(commit.oid)
+            }
+        }) { list, frame in
+            guard let font else { return }
+            if selected {
+                list.roundedRect(x: frame.x + 6, y: frame.y + 1, w: frame.w - 12, h: frame.h - 2,
+                                 color: theme.selectionFill, radius: 5)
+            }
+            let midY = frame.y + frame.h / 2
+            let textY = frame.y + (frame.h - font.lineHeight) / 2
+            if let file = entry.file {
+                // One of the commit's files: name in its change's colour,
+                // the folder dimmed, the letter at the end.
+                let ink: Color
+                switch file.change {
+                case .added, .copied: ink = colors.added
+                case .deleted: ink = colors.deleted
+                default: ink = colors.modified
+                }
+                let name = (file.path as NSString).lastPathComponent
+                let folder = (file.path as NSString).deletingLastPathComponent
+                let right = frame.x + frame.w - Self.letterWidth
+                let nameX = frame.x + 44
+                let nameW = font.shapedRun(name).width
+                list.pushClip(x: nameX, y: frame.y, w: max(0, right - nameX - 4), h: frame.h)
+                list.text(name, x: nameX - 4, y: textY, w: nameW + 8, h: font.lineHeight, color: ink, font: font)
+                let detail = file.oldPath.map { "← \($0)" } ?? folder
+                if !detail.isEmpty {
+                    list.text(detail, x: nameX + nameW + 8 - 4, y: textY, w: right, h: font.lineHeight,
+                              color: theme.textDim, font: font)
+                }
+                list.popClip()
+                let letter = file.change.letter
+                let lw = font.shapedRun(letter).width
+                list.text(letter, x: frame.x + frame.w - 14 - lw - 4, y: textY, w: lw + 8,
+                          h: font.lineHeight, color: ink, font: font)
+            } else {
+                let chevron: IconShape = expanded ? .path("m6 9 6 6 6-6") : .path("m9 18 6-6-6-6")
+                list.strokeIcon([chevron], x: frame.x + 9, y: midY - 7, size: 14, color: theme.textSecondary)
+                let x = frame.x + 26
+                let right = frame.x + frame.w - 10
+                let subject = commit.subject
+                let subjectW = font.shapedRun(subject).width
+                list.pushClip(x: x, y: frame.y, w: max(0, right - x), h: frame.h)
+                list.text(subject, x: x - 4, y: textY, w: subjectW + 8, h: font.lineHeight,
+                          color: theme.textPrimary, font: font)
+                list.text(byline, x: x + subjectW + 10 - 4, y: textY, w: right, h: font.lineHeight,
+                          color: theme.textDim, font: font)
+                list.popClip()
+            }
+        }
+        .hoverBackground(selected ? .clear : theme.hover)
+        .hoverInset(horizontal: 6, vertical: 1)
+        .cornerRadius(5)
+        .hoverSnap()
+        .cursor(.pointer)
+        .tooltip(entry.file == nil
+                 ? "\(String(commit.oid.prefix(8))) · \(byline)\n\n\(commit.reflowedMessage)"
+                 : entry.file!.path)
+        .agentId(entry.file == nil ? "scm-commit/\(commit.oid)" : "scm-commit-file/\(entry.id)")
     }
 
     // MARK: - Rows

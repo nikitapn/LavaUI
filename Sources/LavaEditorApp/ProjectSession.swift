@@ -23,6 +23,8 @@ final class ProjectSession {
     /// What git reports as changed — staged, unstaged, untracked, in
     /// conflict; never ignored. Paths are the repository's, not the tree's.
     private(set) var changes: [GitStatusEntry] = []
+    /// The commits from HEAD, for the Source Control panel's COMMITS list.
+    private(set) var log: GitLog?
     /// The row the keyboard and the highlight are on.
     var selected: String?
     /// The row whose name is being edited in place (F2), and the name so far.
@@ -245,7 +247,13 @@ final class ProjectSession {
         let owner = ProjectRef(project: self)
         let repositoryPath = self.repositoryPath
         let projectPath = self.projectPath
+        let previousLog = log
         DispatchQueue.global(qos: .utility).async {
+            // The commit list, read again only when HEAD moved: a status
+            // refresh runs on every save, and the log would be the same.
+            let head = try? repository.headOID()
+            let log = head == previousLog?.head && previousLog != nil
+                ? previousLog : (try? repository.log(limit: 300))
             let entries = (try? repository.status(ignored: true)) ?? []
             let changes = entries.filter { $0.kind != .ignored }
             let branch = try? repository.branch()
@@ -258,6 +266,7 @@ final class ProjectSession {
                 if project.decorations != decorations { project.decorations = decorations }
                 if project.branch != branch { project.branch = branch }
                 if project.changes != changes { project.changes = changes }
+                if project.log != log { project.log = log }
                 if project.statusAgain {
                     project.statusAgain = false
                     project.refreshStatus()

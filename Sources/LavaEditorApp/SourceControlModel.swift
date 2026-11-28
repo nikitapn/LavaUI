@@ -34,6 +34,19 @@ final class SourceControlModel {
     @ObservationIgnored let scroll = ScrollPosition()
     /// The list's visible height, from layout: what a page is.
     @ObservationIgnored var viewportHeight: Float = 0
+
+    // MARK: COMMITS
+
+    var commitsCollapsed = false
+    /// The changes list's share of the panel while COMMITS is open.
+    var commitsFraction: Float = 0.45
+    /// Commits opened to show their files, by id.
+    var expandedCommits: Set<String> = []
+    /// What each opened commit changed, read once on a worker.
+    var commitChanges: [String: GitCommitChanges] = [:]
+    /// The commit or file row last clicked: `oid`, or `oid` + newline + path.
+    var selectedCommitRow: String?
+    @ObservationIgnored let commitScroll = ScrollPosition()
 }
 
 /// The panel's actions. Every git call runs on a worker — a commit runs the
@@ -181,4 +194,71 @@ extension ProjectSession {
 struct SendableBox<T>: @unchecked Sendable {
     let value: T
     init(_ value: T) { self.value = value }
+}
+
+/// The COMMITS list: opening a commit, and a file of one in the diff view.
+extension EditorSession {
+    /// Opens or closes `oid`'s list of files, reading it the first time.
+    func toggleCommit(_ oid: String) {
+        guard let project, let repository = project.repository else { return }
+        let model = project.sourceControl
+        model.selectedCommitRow = oid
+        if model.expandedCommits.remove(oid) != nil { return }
+        model.expandedCommits.insert(oid)
+        guard model.commitChanges[oid] == nil else { return }
+        let owner = SessionRef(session: self)
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Result { try repository.changes(in: oid) }
+            MainQueue.async {
+                guard let model = owner.session.project?.sourceControl else { return }
+                switch result {
+                case .success(let changes): model.commitChanges[oid] = changes
+                case .failure(let error):
+                    model.expandedCommits.remove(oid)
+                    owner.session.notice = "git: \(error)"
+                }
+            }
+        }
+    }
+
+    /// `file` as `oid` left it, against its first parent, read-only in the
+    /// diff view — what a click on a commit's file shows.
+    func compareCommitFile(_ oid: String, changes: GitCommitChanges, file: GitCommitFile) {
+        guard let project, let repository = project.repository else { return }
+        project.sourceControl.selectedCommitRow = oid + "\n" + file.path
+        func read(_ path: String, at commit: String) throws -> String? {
+            switch try repository.contents(of: repository.root.appendingPathComponent(path), at: .commit(commit)) {
+            case .text(let text): return text
+            case .absent: return ""
+            case .binary: return nil
+            }
+        }
+        let short = String(oid.prefix(8))
+        let before = file.oldPath ?? file.path
+        let old: String?, new: String?
+        do {
+            if file.change == .added || changes.parent == nil {
+                old = ""
+            } else {
+                old = try read(before, at: changes.parent!)
+            }
+            new = file.change == .deleted ? "" : try read(file.path, at: oid)
+        } catch {
+            notice = "git: \(error)"
+            return
+        }
+        guard let old, let new else {
+            notice = "\(file.path) is not text, so there is nothing to show line by line."
+            return
+        }
+        let parentTitle = changes.parent.map { String($0.prefix(8)) } ?? "nothing"
+        showCommitDiff(DiffModel(
+            old: old, new: new,
+            oldTitle: file.change == .added ? "Added in \(short)" : "\(parentTitle) · \(before)",
+            newTitle: file.change == .deleted ? "Deleted in \(short)" : "\(short) · \(file.path)",
+            highlighter: Language.of(URL(fileURLWithPath: file.path)).highlighter,
+            documentID: nil, isEditable: false,
+            url: repository.root.appendingPathComponent(file.path)
+        ))
+    }
 }

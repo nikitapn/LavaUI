@@ -134,6 +134,84 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertTrue(folders.contains(git + "/refs/heads"))
     }
 
+    func testLogIsNewestFirstWithALimit() throws {
+        try "three\n".write(to: directory.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+        try git_("add", "b.txt")
+        try git_("commit", "-q", "-m", "second\n\nwith a body")
+        let repo = try XCTUnwrap(GitRepository.containing(directory))
+        let log = try repo.log(limit: 10)
+        XCTAssertEqual(log.commits.map(\.subject), ["second", "first"])
+        XCTAssertEqual(log.commits.first?.message, "second\n\nwith a body\n")
+        XCTAssertEqual(log.head, log.commits.first?.oid)
+        XCTAssertEqual(log.commits.first?.author, "Test")
+        XCTAssertFalse(log.hasMore)
+        let one = try repo.log(limit: 1)
+        XCTAssertEqual(one.commits.map(\.subject), ["second"])
+        XCTAssertTrue(one.hasMore)
+    }
+
+    func testChangesAgainstTheFirstParent() throws {
+        let repo = try XCTUnwrap(GitRepository.containing(directory))
+        // The first commit has no parent: everything in it is added.
+        let first = try XCTUnwrap(try repo.log(limit: 1).commits.first)
+        let root = try repo.changes(in: first.oid)
+        XCTAssertNil(root.parent)
+        XCTAssertEqual(root.files, [GitCommitFile(path: "a.txt", oldPath: nil, change: .added)])
+
+        // Modified, added, deleted and renamed in one commit.
+        try "one\nTWO\n".write(to: directory.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "keep\n".write(to: directory.appendingPathComponent("gone.txt"), atomically: true, encoding: .utf8)
+        let long = (0..<40).map { "line \($0)" }.joined(separator: "\n") + "\n"
+        try long.write(to: directory.appendingPathComponent("old.txt"), atomically: true, encoding: .utf8)
+        try git_("add", ".")
+        try git_("commit", "-q", "-m", "setup")
+        try "one\nTWO\nthree\n".write(to: directory.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try git_("rm", "-q", "gone.txt")
+        try git_("mv", "old.txt", "new.txt")
+        try "fresh\n".write(to: directory.appendingPathComponent("fresh.txt"), atomically: true, encoding: .utf8)
+        try git_("add", ".")
+        try git_("commit", "-q", "-m", "mixed")
+        let log = try repo.log(limit: 2)
+        let changes = try repo.changes(in: log.commits[0].oid)
+        XCTAssertEqual(changes.parent, log.commits[1].oid)
+        let byPath = Dictionary(uniqueKeysWithValues: changes.files.map { ($0.path, $0) })
+        XCTAssertEqual(byPath["a.txt"]?.change, .modified)
+        XCTAssertEqual(byPath["gone.txt"]?.change, .deleted)
+        XCTAssertEqual(byPath["fresh.txt"]?.change, .added)
+        XCTAssertEqual(byPath["new.txt"]?.change, .renamed)
+        XCTAssertEqual(byPath["new.txt"]?.oldPath, "old.txt")
+        XCTAssertEqual(changes.files.count, 4)
+    }
+
+    func testReflowedMessageJoinsParagraphsAndKeepsLists() {
+        let commit = GitBlameCommit(oid: "0", author: "A", email: "a@b", date: Date(), message: """
+        Subject line
+
+        The first paragraph was
+        broken at seventy-two
+        columns.
+
+
+        - an item that
+          goes on
+        - another
+            indented code
+        After the code.
+
+        """)
+        XCTAssertEqual(commit.reflowedMessage, """
+        Subject line
+
+        The first paragraph was broken at seventy-two columns.
+
+        - an item that
+          goes on
+        - another
+            indented code
+        After the code.
+        """)
+    }
+
     func testBlameDateRelativeUnits() {
         let now = Date(timeIntervalSince1970: 100_000_000)
         let day: TimeInterval = 86400
