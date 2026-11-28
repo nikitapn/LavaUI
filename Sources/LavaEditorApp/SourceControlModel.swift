@@ -296,6 +296,39 @@ extension EditorSession {
         }
     }
 
+    /// `path` as `revision` has it, in a read-only tab — "HEAD · a.txt" —
+    /// or the tab already showing it. `label` is what the tab calls the
+    /// revision: "HEAD", a commit's short hash.
+    func openRevision(_ path: String, at revision: GitRepository.Revision, label: String, key: String) {
+        guard let repository = project?.repository else { return }
+        let optionID = "revision:" + key + ":" + path
+        if let existing = documents.firstIndex(where: { $0.preview?.optionID == optionID }) {
+            activate(existing)
+            return
+        }
+        let url = repository.root.appendingPathComponent(path)
+        let text: String
+        do {
+            switch try repository.contents(of: url, at: revision) {
+            case .text(let found): text = found
+            case .absent:
+                notice = "\(path) is not in \(label)."
+                return
+            case .binary:
+                notice = "\(path) is not text."
+                return
+            }
+        } catch {
+            notice = "git: \(error)"
+            return
+        }
+        if visibleDiff != nil { closeDiff() }
+        stashPosition()
+        let preview = DocumentPreview(revision: RevisionText(text: text, url: url), label: label, key: key + ":" + path)
+        documents.append(EditorDocument(id: takeID(), url: nil, text: "", preview: preview))
+        activate(documents.count - 1)
+    }
+
     /// `file` as `oid` left it, against its first parent, read-only in the
     /// diff view — what a click on a commit's file shows.
     func compareCommitFile(_ oid: String, changes: GitCommitChanges, file: GitCommitFile) {

@@ -35,6 +35,9 @@ final class DocumentPreview {
         case chat(SessionTranscript)
         /// An agent's own terminal UI (the Agents view). No source tab either.
         case terminal(AgentTerminal)
+        /// A file as a revision has it — HEAD, a commit — read-only. No
+        /// source tab: the working file, if there is one, is its own tab.
+        case text(RevisionText)
         #if canImport(LavaEditorExtensionAPI)
         case surface(EmbeddedPreview)
         #endif
@@ -80,6 +83,17 @@ final class DocumentPreview {
         sourceName = name
         agentBranch = terminal.session.workingDirectory.flatMap { Self.branchLabel(in: $0) }
         content = .terminal(terminal)
+    }
+
+    /// A read-only tab of `text`: "HEAD · a.txt". `key` names what it shows,
+    /// so asking for the same revision of the same file again finds it.
+    init(revision text: RevisionText, label: String, key: String) {
+        sourceID = -1
+        optionID = "revision:" + key
+        title = label
+        sourceName = text.url.lastPathComponent
+        agentBranch = nil
+        content = .text(text)
     }
 
     private static func branchLabel(in directory: URL) -> String? {
@@ -242,3 +256,17 @@ private final class PreviewService: MarkdownPreviewProviderServant, @unchecked S
     }
 }
 #endif
+
+/// What a revision tab shows: the text, the path it is the text of (which
+/// picks the colours), and an editor of its own so its scroll and selection
+/// are not the document's.
+final class RevisionText {
+    let text: String
+    let url: URL
+    let controller = EditorController()
+
+    init(text: String, url: URL) {
+        self.text = text
+        self.url = url
+    }
+}

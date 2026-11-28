@@ -102,6 +102,27 @@ struct LavaEditorView: View {
                     AgentTerminalView(session: session, terminal: terminal, appearance: appearance)
                 case .chat(let transcript):
                     SessionTranscriptView(session: session, transcript: transcript, appearance: appearance)
+                case .text(let revision):
+                    // Read-only, as the diff's sides are: no caret edits, no
+                    // language server, the file's colours.
+                    EditorView(
+                        text: .constant(revision.text),
+                        isReadOnly: true,
+                        highlighter: Language.of(revision.url).highlighter,
+                        style: documentStyle(appearance),
+                        font: session.documentFont,
+                        showLineNumbers: session.showLineNumbers,
+                        wraps: session.wraps,
+                        visibleLines: 24,
+                        controller: revision.controller,
+                        onZoom: { session.zoom(by: $0) },
+                        stateStore: session.editorStates,
+                        stateKey: session.active.id,
+                        overviewMarks: true
+                    )
+                    .flexGrow(1)
+                    .theme(appearance.documentTheme)
+                    .agentId("revision-editor")
                 case .markdown(let text):
                     ScrollView(.vertical) {
                         VStack(padding: 20, spacing: 0) { MarkdownView(text, font: session.documentFont) }

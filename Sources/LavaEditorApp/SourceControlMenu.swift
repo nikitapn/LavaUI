@@ -25,7 +25,7 @@ struct SourceControlMenu: View {
     let dismiss: () -> Void
 
     private enum Action: String {
-        case openChanges, openFile, stage, unstage, discard, stash
+        case openChanges, openFile, openHead, stage, unstage, discard, stash
         case containingFolder, reveal, copyPatch, copyPath, copyRelative
     }
 
@@ -49,6 +49,8 @@ struct SourceControlMenu: View {
         var entries: [MenuEntry] = [
             Self.item(.openChanges, "Open Changes", enabled: one != nil),
             Self.item(.openFile, openable.count > 1 ? "Open Files" : "Open File", enabled: !openable.isEmpty),
+            // A file new since HEAD has no HEAD copy.
+            Self.item(.openHead, "Open File (HEAD)", enabled: one.map { !$0.isUntracked && $0.change != .added } ?? false),
             .separator,
         ]
         if !toStage.isEmpty { entries.append(Self.item(.stage, "Stage Changes")) }
@@ -75,6 +77,10 @@ struct SourceControlMenu: View {
                 case .openFile:
                     if session.visibleDiff != nil { session.closeDiff() }
                     session.open(Self.unique(openable.map(\.path)).map { root.appendingPathComponent($0) })
+                case .openHead:
+                    if let one {
+                        session.openRevision(one.originalPath ?? one.path, at: .head, label: "HEAD", key: "HEAD")
+                    }
                 case .stage: session.stage(toStage)
                 case .unstage: session.unstage(toUnstage)
                 case .discard: session.requestDiscard(toDiscard)
@@ -136,7 +142,7 @@ struct CommitMenu: View {
 
     private enum Action: String {
         case toggle, copyHash, copyMessage
-        case openChanges, openFile, containingFolder, reveal, copyPath, copyRelative
+        case openChanges, openFile, openAtCommit, containingFolder, reveal, copyPath, copyRelative
     }
 
     private static func item(_ action: Action, _ title: String, enabled: Bool = true) -> MenuEntry {
@@ -161,6 +167,7 @@ struct CommitMenu: View {
             entries = [
                 Self.item(.openChanges, "Open Changes", enabled: model.commitChanges[commit.oid] != nil),
                 Self.item(.openFile, "Open File", enabled: exists),
+                Self.item(.openAtCommit, "Open File at This Commit", enabled: file.change != .deleted),
                 .separator,
                 Self.item(.containingFolder, "Open Containing Folder", enabled: exists),
                 Self.item(.reveal, "Reveal in Explorer View", enabled: exists),
@@ -195,6 +202,11 @@ struct CommitMenu: View {
                     if let url {
                         if session.visibleDiff != nil { session.closeDiff() }
                         session.open([url])
+                    }
+                case .openAtCommit:
+                    if let file = anchor.file {
+                        session.openRevision(file.path, at: .commit(commit.oid),
+                                             label: commit.shortOID, key: commit.oid)
                     }
                 case .containingFolder:
                     if let url, !TabContextMenu.launchExplorer(at: url.deletingLastPathComponent()) {
