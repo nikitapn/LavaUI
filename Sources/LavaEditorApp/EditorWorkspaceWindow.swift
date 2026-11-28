@@ -1,3 +1,4 @@
+import LavaProjectCore
 import LavaUI
 
 /// The window's root: the editor, and the question asked before a workspace
@@ -39,6 +40,16 @@ struct EditorWorkspaceWindow: View {
                             .agentId("workspace-save")
                     }
                 }
+            }
+        }
+        .overlay(
+            isPresented: Binding(get: { session.project?.sourceControl.pendingDiscard != nil },
+                                 set: { if !$0 { session.project?.sourceControl.pendingDiscard = nil } }),
+            placement: DiscardDialog.placement,
+            style: DiscardDialog.style(session: session, theme: appearance.theme)
+        ) {
+            if let item = session.project?.sourceControl.pendingDiscard {
+                DiscardDialog(session: session, item: item, appearance: appearance)
             }
         }
         .overlay(
@@ -102,5 +113,59 @@ struct EditorWorkspaceWindow: View {
                 AgentLaunchView(session: session, launch: launch, appearance: appearance)
             }
         }
+    }
+}
+
+/// Asked before discarding a file's changes — the one action in Source
+/// Control that loses work. A dialog over the window rather than a card in
+/// the panel, which pushed the list down under the pointer that had just
+/// clicked it: modal, so nothing behind it takes a click until it is
+/// answered. Enter discards, as Delete then Enter always has from the list;
+/// Escape cancels.
+struct DiscardDialog: View {
+    let session: EditorSession
+    let item: SourceControlList.Item
+    let appearance: EditorAppearance
+
+    static let placement = OverlayPlacement { context in
+        let size = context.idealSize
+        return OverlayFrame(x: max(0, (context.viewport.width - size.width) / 2),
+                            y: max(0, (context.viewport.height - size.height) / 2),
+                            width: size.width, height: size.height)
+    }
+
+    static func style(session: EditorSession, theme: Theme) -> OverlayStyle {
+        var style = OverlayStyle(background: theme.panel, border: theme.border,
+                                 padding: 16, scrim: Color(r: 0, g: 0, b: 0, a: 0.35), modal: true)
+        style.onKey = { event in
+            switch event.key {
+            case KeyCode.enter: session.confirmDiscard()
+            case KeyCode.escape: session.project?.sourceControl.pendingDiscard = nil
+            default: return false
+            }
+            return true
+        }
+        return style
+    }
+
+    var body: some View {
+        let session = self.session
+        let untracked = item.isUntracked
+        let title = untracked ? "Move \(item.name) to the Trash?" : "Discard the changes to \(item.name)?"
+        let detail = untracked
+            ? "It is not tracked, so git cannot bring it back. It can still be restored from the Trash."
+            : "They are not staged, so git cannot bring them back."
+        return VStack(width: .pt(400), spacing: 12) {
+            Text(title, color: .primary, font: session.fonts.tabSelected)
+            Text(detail, color: .muted, font: session.fonts.status)
+            HStack(alignment: .center, spacing: 8) {
+                Spacer()
+                Button("Cancel") { session.project?.sourceControl.pendingDiscard = nil }
+                    .agentId("scm-discard-cancel")
+                Button(untracked ? "Move to Trash" : "Discard") { session.confirmDiscard() }
+                    .agentId("scm-discard-confirm")
+            }
+        }
+        .agentId("scm-discard-dialog")
     }
 }

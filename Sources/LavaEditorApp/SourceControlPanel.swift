@@ -49,7 +49,6 @@ struct SourceControlPanel: View {
                     .padding(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
             } else {
                 commitBox(list: list, model: model, theme: theme)
-                if let item = model.pendingDiscard { discardQuestion(item, theme: theme) }
                 if let error = model.error { line(error, color: colors.deleted, id: "scm-error") }
                 if let done = model.committed { line("Committed \(done)", color: colors.added, id: "scm-committed") }
                 // The changes over the commits, as VS Code stacks its
@@ -160,25 +159,6 @@ struct SourceControlPanel: View {
             .agentId("scm-commit")
         }
         .padding(EdgeInsets(top: 0, leading: 12, bottom: 10, trailing: 12))
-    }
-
-    private func discardQuestion(_ item: SourceControlList.Item, theme: Theme) -> some View {
-        let question = item.isUntracked
-            ? "Move \(item.name) to the Trash? It is not tracked, so git cannot bring it back."
-            : "Discard the changes to \(item.name)? They are not staged, so git cannot bring them back."
-        let session = self.session, project = self.project
-        return VStack(padding: 10, spacing: 8) {
-            Text(question, color: .primary, font: session.fonts.status)
-            HStack(alignment: .center, spacing: 8) {
-                Button(item.isUntracked ? "Move to Trash" : "Discard") { session.confirmDiscard() }
-                    .agentId("scm-discard-confirm")
-                Button("Cancel") { project.sourceControl.pendingDiscard = nil }
-                    .agentId("scm-discard-cancel")
-            }
-        }
-        .background(theme.inset)
-        .cornerRadius(8)
-        .padding(EdgeInsets(top: 0, leading: 12, bottom: 8, trailing: 12))
     }
 
     private func line(_ text: String, color: Color, id: String) -> some View {
@@ -511,24 +491,13 @@ extension SourceControlPanel {
     /// they reach shows its diff with the keyboard left here. On a file,
     /// Space stages or unstages it and moves on to the next in its group,
     /// Delete asks to discard it, and Enter opens it to work in; on a group,
-    /// Enter and Space fold it. While a discard is being asked about, Enter
-    /// answers yes and Escape no. Up from the top row goes to the message.
+    /// Enter and Space fold it. Up from the top row goes to the message.
+    /// The discard question is a dialog with its own keys — see
+    /// `DiscardDialog`.
     fileprivate static func handleKey(
         _ event: KeyEvent, session: EditorSession, project: ProjectSession, rowHeight: Float
     ) -> Bool {
         let model = project.sourceControl
-        if model.pendingDiscard != nil {
-            switch event.key {
-            case KeyCode.enter:
-                session.confirmDiscard()
-                return true
-            case KeyCode.escape:
-                model.pendingDiscard = nil
-                return true
-            default:
-                break
-            }
-        }
         guard event.mods == 0 else { return false }
         let list = SourceControlList(project.changes)
         let rows = list.rows(collapsed: model.collapsed)
