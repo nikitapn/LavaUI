@@ -50,6 +50,17 @@ struct LavaPDFApp {
                         MenuItem(
                             "Open…", id: "file.open", shortcut: KeyShortcut(KeyCode.o, .primary)
                         ) { session.openDialog() }
+                        Menu("Open Recent", id: "file.recent") {
+                            if session.recentFiles.isEmpty {
+                                MenuItem("No Recent Documents", id: "file.recent.empty", isEnabled: false) {}
+                            }
+                            for (index, path) in session.recentFiles.enumerated() {
+                                MenuItem(path, id: "file.recent.\(index)") { session.openRecent(path) }
+                            }
+                            MenuSeparator()
+                            MenuItem("Clear Recent", id: "file.recent.clear",
+                                     isEnabled: !session.recentFiles.isEmpty) { session.clearRecentFiles() }
+                        }
                     }
                     Menu("Edit", id: "edit") {
                         MenuItem("Copy", id: "edit.copy") { session.copySelection() }

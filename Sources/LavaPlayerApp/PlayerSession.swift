@@ -1,4 +1,5 @@
 import Foundation
+import LavaShell
 import LavaHost
 import LavaPlayerCore
 import LavaUI
@@ -23,8 +24,14 @@ final class PlayerSession: @unchecked Sendable {
     private(set) var playlist = Playlist()
     private(set) var state = Player.State()
     private(set) var error: String?
-    private(set) var recentFiles = Array(
-        (AppSettings.value(forKey: recentFilesKey, as: [String].self) ?? []).prefix(10)
+    /// Kept in the jump list, so the dock's menu offers the same files
+    /// (`JumpListRecents`). Carried over once from settings.json.
+    private static let recents = JumpListRecents(
+        appId: "LavaPlayer", sectionID: "files", title: "Recent Files"
+    )
+    private(set) var recentFiles = PlayerSession.recents.load(
+        legacy: { AppSettings.value(forKey: recentFilesKey, as: [String].self) },
+        forgetLegacy: { AppSettings.remove(recentFilesKey) }
     )
     private(set) var resumePlayback = AppSettings.bool(forKey: resumePlaybackKey) ?? false
     private(set) var mpvVersion: String?
@@ -148,12 +155,7 @@ final class PlayerSession: @unchecked Sendable {
 
     private func rememberOpenedFile() {
         guard let path = currentFile else { return }
-        var updated: [String] = []
-        AppSettings.update([String].self, forKey: Self.recentFilesKey) { stored in
-            updated = Array(([path] + (stored ?? []).filter { $0 != path }).prefix(10))
-            return updated
-        }
-        recentFiles = updated
+        recentFiles = Self.recents.record(path)
         LavaHost.noteOpened(path, appId: "LavaPlayer")
     }
 
@@ -168,8 +170,7 @@ final class PlayerSession: @unchecked Sendable {
     }
 
     func clearRecentFiles() {
-        recentFiles = []
-        AppSettings.set(recentFiles, forKey: Self.recentFilesKey)
+        recentFiles = Self.recents.clear()
     }
 
     func revealCurrentFile() {

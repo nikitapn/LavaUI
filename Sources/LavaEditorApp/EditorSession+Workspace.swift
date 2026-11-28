@@ -36,60 +36,28 @@ enum RecentProjectKind: CaseIterable {
 /// offers the same lists as File → Open Recent, and nothing keeps a second
 /// copy that could disagree.
 enum RecentProjects {
-    /// The desktop entry's id, which is what the dock looks the list up by.
-    static let appId = "LavaEditor"
+    static func list(_ kind: RecentProjectKind) -> JumpListRecents {
+        // A workspace by its name, as the title bar calls it.
+        JumpListRecents(appId: "LavaEditor", sectionID: kind.sectionID, title: kind.sectionTitle,
+                        itemTitle: kind == .workspace ? JumpListRecents.baseName : nil)
+    }
 
+    /// Workspaces first, so a new file lists them above folders, as File →
+    /// Open Recent has them. The first run since the lists lived in
+    /// settings.json carries them over.
     static func load() -> [RecentProjectKind: [String]] {
-        var stored = JumpList.read(appId: appId)
-        // First run since the lists lived in settings.json: carry them over
-        // once, and forget the old keys so nothing reads them again.
-        let missing = RecentProjectKind.allCases.filter { stored?[section: $0.sectionID] == nil }
-        if !missing.isEmpty {
-            stored = JumpList.update(appId: appId) { list in
-                for kind in missing where list[section: kind.sectionID] == nil {
-                    let old = AppSettings.value(forKey: kind.settingsKey, as: [String].self) ?? []
-                    list.set(section(kind, RecentProjectPaths.normalized(old)))
-                }
-                order(&list)
-            }
-            for kind in missing { AppSettings.remove(kind.settingsKey) }
-        }
         var out: [RecentProjectKind: [String]] = [:]
-        for kind in RecentProjectKind.allCases {
-            let paths = stored?[section: kind.sectionID]?.items.compactMap { $0.path ?? $0.arguments.first } ?? []
-            out[kind] = RecentProjectPaths.normalized(paths)
+        for kind in [RecentProjectKind.workspace, .folder] {
+            out[kind] = list(kind).load(
+                legacy: { AppSettings.value(forKey: kind.settingsKey, as: [String].self) },
+                forgetLegacy: { AppSettings.remove(kind.settingsKey) }
+            )
         }
         return out
     }
 
-    /// Changes one list under the file's lock, from what is in the file now
-    /// — another window may have recorded something since this one read it.
     static func update(_ kind: RecentProjectKind, _ change: ([String]) -> [String]) -> [String] {
-        var updated: [String] = []
-        JumpList.update(appId: appId) { list in
-            let current = list[section: kind.sectionID]?.items.compactMap { $0.path ?? $0.arguments.first } ?? []
-            updated = RecentProjectPaths.normalized(change(RecentProjectPaths.normalized(current)))
-            list.set(section(kind, updated))
-            order(&list)
-        }
-        return updated
-    }
-
-    private static func section(_ kind: RecentProjectKind, _ paths: [String]) -> JumpList.Section {
-        JumpList.Section(id: kind.sectionID, title: kind.sectionTitle, items: paths.map { path in
-            // A workspace by its name, as the title bar calls it.
-            kind == .workspace
-                ? .opening(path, title: URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent)
-                : .opening(path)
-        })
-    }
-
-    /// Workspaces above folders, as File → Open Recent has them.
-    private static func order(_ list: inout JumpList) {
-        let rank = [RecentProjectKind.workspace.sectionID: 0, RecentProjectKind.folder.sectionID: 1]
-        list.sections = list.sections.enumerated().sorted { a, b in
-            (rank[a.element.id] ?? 2, a.offset) < (rank[b.element.id] ?? 2, b.offset)
-        }.map(\.element)
+        list(kind).update(change)
     }
 }
 

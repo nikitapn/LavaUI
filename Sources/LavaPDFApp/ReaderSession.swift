@@ -1,4 +1,5 @@
 import Foundation
+import LavaShell
 import LavaHost
 import LavaPDFCore
 import LavaUI
@@ -22,6 +23,12 @@ final class ReaderSession: @unchecked Sendable {
     // MARK: - What is open
 
     private(set) var path: String?
+    /// Documents opened, most recent first — File → Open Recent and the
+    /// dock's menu, from one file (`JumpListRecents`).
+    private static let recents = JumpListRecents(
+        appId: "LavaPDF", sectionID: "documents", title: "Recent Documents"
+    )
+    private(set) var recentFiles: [String] = ReaderSession.recents.load()
     private(set) var fileName = ""
     private(set) var pageCount = 0
     private(set) var openError: String?
@@ -155,6 +162,7 @@ final class ReaderSession: @unchecked Sendable {
             applyMode()
             currentPage = 0
             LavaHost.noteOpened(path, appId: "LavaPDF")
+            recentFiles = Self.recents.record(path)
         } catch .locked {
             // Asked for rather than reported: a locked file is one the user
             // can open, and the document already on screen, if any, stays
@@ -170,6 +178,19 @@ final class ReaderSession: @unchecked Sendable {
             }
         }
         ViewInvalidation.markDirty()
+    }
+
+    func openRecent(_ path: String) {
+        guard FileManager.default.fileExists(atPath: path) else {
+            openError = "\((path as NSString).lastPathComponent) does not exist"
+            ViewInvalidation.markDirty()
+            return
+        }
+        open(path: path)
+    }
+
+    func clearRecentFiles() {
+        recentFiles = Self.recents.clear()
     }
 
     func openDialog() {

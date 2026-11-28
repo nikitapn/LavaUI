@@ -82,4 +82,35 @@ final class JumpListTests: XCTestCase {
             XCTAssertEqual(copy.command(), ["editor", "--new", argument], argument)
         }
     }
+
+    func testRecentsMigrateOnceRecordAndClear() {
+        let recents = JumpListRecents(appId: "App", sectionID: "files", title: "Recent Files", limit: 3,
+                                      itemTitle: JumpListRecents.baseName, directory: directory)
+        var forgot = 0
+        XCTAssertEqual(recents.load(legacy: { ["/a/x.txt", "relative", "/a/x.txt", "/b/./y.txt"] },
+                                    forgetLegacy: { forgot += 1 }), ["/a/x.txt", "/b/y.txt"])
+        XCTAssertEqual(forgot, 1)
+        // The section is there now: the old copy is not asked for again.
+        XCTAssertEqual(recents.load(legacy: { ["/other"] }, forgetLegacy: { forgot += 1 }),
+                       ["/a/x.txt", "/b/y.txt"])
+        XCTAssertEqual(forgot, 1)
+        XCTAssertEqual(recents.record("/c/z.txt"), ["/c/z.txt", "/a/x.txt", "/b/y.txt"])
+        XCTAssertEqual(recents.record("/b/y.txt"), ["/b/y.txt", "/c/z.txt", "/a/x.txt"])
+        XCTAssertEqual(recents.record("/d/w.txt"), ["/d/w.txt", "/b/y.txt", "/c/z.txt"])
+        let section = JumpList.read(appId: "App", in: directory)?[section: "files"]
+        XCTAssertEqual(section?.title, "Recent Files")
+        XCTAssertEqual(section?.items.first?.title, "w")
+        XCTAssertEqual(recents.clear(), [])
+        XCTAssertEqual(recents.load(legacy: { ["/again"] }), [])
+    }
+
+    func testTwoRecentListsShareOneFile() {
+        let a = JumpListRecents(appId: "App", sectionID: "a", title: "A", directory: directory)
+        let b = JumpListRecents(appId: "App", sectionID: "b", title: "B", directory: directory)
+        a.record("/one")
+        b.record("/two")
+        a.record("/three")
+        XCTAssertEqual(JumpList.read(appId: "App", in: directory)?.sections.map(\.id), ["a", "b"])
+        XCTAssertEqual(b.load(), ["/two"])
+    }
 }

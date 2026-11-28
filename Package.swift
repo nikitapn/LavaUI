@@ -547,7 +547,7 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "TraceLoomApp",
-        dependencies: ["LavaUI", "LavaHost", "TraceLoomCore"],
+        dependencies: ["LavaUI", "LavaHost", "TraceLoomCore", "LavaShell"],
         resources: [.process("Resources")],
         swiftSettings: interopCxx
     ),
@@ -616,12 +616,12 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "LavaPDFApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaPDFCore"],
+        dependencies: ["LavaUI", "LavaHost", "LavaPDFCore", "LavaShell"],
         swiftSettings: interopCxx
     ),
     .executableTarget(
         name: "LavaPlayerApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaPlayerCore", "CLavaVideo", "CMpv"],
+        dependencies: ["LavaUI", "LavaHost", "LavaPlayerCore", "CLavaVideo", "CMpv", "LavaShell"],
         swiftSettings: interopCxx
     ),
     .executableTarget(

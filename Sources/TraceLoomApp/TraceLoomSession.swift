@@ -1,4 +1,5 @@
 import Foundation
+import LavaShell
 import LavaUI
 import Observation
 import TraceLoomCore
@@ -34,8 +35,15 @@ final class TraceLoomSession {
     /// Where `saveWorkspace()` writes without asking. Nil until a workspace is
     /// opened or saved once.
     var workspaceURL: URL?
-    private(set) var recentWorkspaces: [String] = Array(
-        (AppSettings.value(forKey: "recentWorkspaces", as: [String].self) ?? []).prefix(10)
+    /// Kept in the jump list, so the dock's menu offers the same
+    /// workspaces (`JumpListRecents`). Carried over once from settings.json.
+    private static let recents = JumpListRecents(
+        appId: "TraceLoom", sectionID: "workspaces", title: "Recent Workspaces",
+        itemTitle: JumpListRecents.baseName
+    )
+    private(set) var recentWorkspaces: [String] = TraceLoomSession.recents.load(
+        legacy: { AppSettings.value(forKey: "recentWorkspaces", as: [String].self) },
+        forgetLegacy: { AppSettings.remove("recentWorkspaces") }
     )
 
     /// Non-nil while a file load is in flight (status line under the header).
@@ -274,16 +282,12 @@ final class TraceLoomSession {
     // MARK: - Workspaces
 
     func clearRecentWorkspaces() {
-        recentWorkspaces = []
-        AppSettings.set(recentWorkspaces, forKey: "recentWorkspaces")
+        recentWorkspaces = Self.recents.clear()
     }
 
     private func rememberWorkspace(_ url: URL) {
         let path = url.standardizedFileURL.resolvingSymlinksInPath().path
-        recentWorkspaces.removeAll { $0 == path }
-        recentWorkspaces.insert(path, at: 0)
-        recentWorkspaces = Array(recentWorkspaces.prefix(10))
-        AppSettings.set(recentWorkspaces, forKey: "recentWorkspaces")
+        recentWorkspaces = Self.recents.record(path)
     }
 
     /// Title-bar-ish name for the open workspace, for the header.

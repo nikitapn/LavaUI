@@ -172,3 +172,94 @@ extension JumpList {
         return list
     }
 }
+
+// MARK: - A recent list kept in one
+
+/// One application's list of recent paths, kept as a section of its jump
+/// list and nowhere else — the shape every "Open Recent" here has. Reads and
+/// changes go through the file under its lock, so two windows (two
+/// processes) recording at once keep both.
+public struct JumpListRecents: Sendable {
+    public let appId: String
+    public let sectionID: String
+    public let title: String
+    public let limit: Int
+    /// What a row calls a path. Nil: its file name.
+    public let itemTitle: (@Sendable (String) -> String)?
+    public let directory: URL
+
+    public init(
+        appId: String, sectionID: String, title: String, limit: Int = 10,
+        itemTitle: (@Sendable (String) -> String)? = nil,
+        directory: URL = JumpList.directory()
+    ) {
+        self.appId = appId
+        self.sectionID = sectionID
+        self.title = title
+        self.limit = limit
+        self.itemTitle = itemTitle
+        self.directory = directory
+    }
+
+    /// The name without its extension — a workspace by what it is called.
+    @Sendable public static func baseName(_ path: String) -> String {
+        URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+    }
+
+    /// The list, most recent first. The first time the section is missing,
+    /// `legacy` is asked for wherever the list used to be kept and that is
+    /// written into the jump list; `forgetLegacy` then runs, so nothing
+    /// reads the old copy again.
+    public func load(legacy: () -> [String]? = { nil }, forgetLegacy: () -> Void = {}) -> [String] {
+        if let section = JumpList.read(appId: appId, in: directory)?[section: sectionID] {
+            return normalized(paths(of: section))
+        }
+        let old = legacy() ?? []
+        let migrated = update { current in current.isEmpty ? old : current }
+        forgetLegacy()
+        return migrated
+    }
+
+    /// Changes the list from what is in the file now — another window may
+    /// have recorded something since this one read it. Returns the new list.
+    @discardableResult
+    public func update(_ change: ([String]) -> [String]) -> [String] {
+        var updated: [String] = []
+        JumpList.update(appId: appId, in: directory) { list in
+            let current = list[section: sectionID].map { normalized(paths(of: $0)) } ?? []
+            updated = normalized(change(current))
+            list.set(JumpList.Section(id: sectionID, title: title, items: updated.map { path in
+                .opening(path, title: itemTitle?(path))
+            }))
+        }
+        return updated
+    }
+
+    /// `path` to the front.
+    @discardableResult
+    public func record(_ path: String) -> [String] {
+        update { [path] + $0 }
+    }
+
+    @discardableResult
+    public func clear() -> [String] {
+        update { _ in [] }
+    }
+
+    private func paths(of section: JumpList.Section) -> [String] {
+        section.items.compactMap { $0.path ?? $0.arguments.first }
+    }
+
+    /// Absolute, standardized, each once, at most `limit`.
+    public func normalized(_ paths: [String]) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for path in paths where path.hasPrefix("/") {
+            let standard = URL(fileURLWithPath: path).standardizedFileURL.path
+            guard seen.insert(standard).inserted else { continue }
+            out.append(standard)
+            if out.count == limit { break }
+        }
+        return out
+    }
+}
