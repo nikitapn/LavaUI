@@ -55,7 +55,12 @@ final class SourceControlModel {
     /// What each opened commit changed, read once on a worker.
     var commitChanges: [String: GitCommitChanges] = [:]
     /// The commit or file row last clicked: `oid`, or `oid` + newline + path.
-    var selectedCommitRow: String?
+    var selectedCommitRow: String? {
+        get { commitSelection.focus }
+        set { commitSelection.select(newValue) }
+    }
+    /// The COMMITS rows selected, with Ctrl and Shift as in the changes.
+    var commitSelection = ListSelection()
     @ObservationIgnored let commitScroll = ScrollPosition()
     /// The card a COMMITS row shows when the pointer rests on it.
     let commitHover = CommitHover()

@@ -123,13 +123,24 @@ struct SourceControlMenu: View {
     }
 }
 
-/// The right-click menu on COMMITS: a commit's hash and message, or one of
-/// its files — the change it made, the file as it is now, where it is.
+/// The right-click menu on COMMITS: commits' hashes and messages, or files
+/// of them — the change, the file now, the file as the commit left it,
+/// where it is. On every selected row of the kind clicked, when the click
+/// landed among them.
 struct CommitMenu: View {
+    /// One row: a commit, or one of its files.
+    struct Target {
+        let commit: GitBlameCommit
+        let file: GitCommitFile?
+    }
+
     struct Anchor {
         let commit: GitBlameCommit
         /// A file row of the commit; nil for the commit's own row.
         let file: GitCommitFile?
+        /// What the menu acts on, in list order: the row clicked, or every
+        /// selected row of its kind.
+        let targets: [Target]
         let x: Float
         let y: Float
     }
@@ -156,68 +167,79 @@ struct CommitMenu: View {
 
     private func makePanel() -> MenuDropdownPanel {
         let root = project.repository?.root
-        let commit = anchor.commit
         let model = project.sourceControl
+        let targets = anchor.targets.isEmpty ? [Target(commit: anchor.commit, file: anchor.file)] : anchor.targets
+        let many = targets.count > 1
+        let files = targets.compactMap { target in target.file.map { (commit: target.commit, file: $0) } }
+        // The files as they are in the working tree now, which a later
+        // commit may have moved or deleted.
+        let paths = SourceControlMenu.unique(files.map(\.file.path))
+        let existing = paths.filter { path in
+            root.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(path).path) } ?? false
+        }
+        let atCommit = files.filter { $0.file.change != .deleted }
         let entries: [MenuEntry]
-        if let file = anchor.file {
-            // The file as it is in the working tree now, which a later commit
-            // may have moved or deleted.
-            let current = root.map { $0.appendingPathComponent(file.path) }
-            let exists = current.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+        if anchor.file != nil {
             entries = [
-                Self.item(.openChanges, "Open Changes", enabled: model.commitChanges[commit.oid] != nil),
-                Self.item(.openFile, "Open File", enabled: exists),
-                Self.item(.openAtCommit, "Open File at This Commit", enabled: file.change != .deleted),
+                Self.item(.openChanges, "Open Changes",
+                          enabled: !many && model.commitChanges[anchor.commit.oid] != nil),
+                Self.item(.openFile, many ? "Open Files" : "Open File", enabled: !existing.isEmpty),
+                Self.item(.openAtCommit, many ? "Open Files at Their Commits" : "Open File at This Commit",
+                          enabled: !atCommit.isEmpty),
                 .separator,
-                Self.item(.containingFolder, "Open Containing Folder", enabled: exists),
-                Self.item(.reveal, "Reveal in Explorer View", enabled: exists),
+                Self.item(.containingFolder, "Open Containing Folder", enabled: !many && !existing.isEmpty),
+                Self.item(.reveal, "Reveal in Explorer View", enabled: !many && !existing.isEmpty),
                 .separator,
-                Self.item(.copyPath, "Copy Path"),
-                Self.item(.copyRelative, "Copy Relative Path"),
+                Self.item(.copyPath, many ? "Copy Paths" : "Copy Path"),
+                Self.item(.copyRelative, many ? "Copy Relative Paths" : "Copy Relative Path"),
             ]
         } else {
             entries = [
-                Self.item(.toggle, model.expandedCommits.contains(commit.oid) ? "Hide Files" : "Show Files"),
+                Self.item(.toggle, model.expandedCommits.contains(anchor.commit.oid) ? "Hide Files" : "Show Files",
+                          enabled: !many),
                 .separator,
-                Self.item(.copyHash, "Copy Commit Hash"),
-                Self.item(.copyMessage, "Copy Commit Message"),
+                Self.item(.copyHash, many ? "Copy Commit Hashes" : "Copy Commit Hash"),
+                Self.item(.copyMessage, many ? "Copy Commit Messages" : "Copy Commit Message"),
             ]
         }
+        let commit = anchor.commit
         let panel = MenuDropdownPanel(
             entries: entries,
             onActivate: { [session, anchor] id in
                 dismiss()
                 guard let action = Action(rawValue: id.raw), let root else { return }
-                let url = anchor.file.map { root.appendingPathComponent($0.path) }
                 switch action {
                 case .toggle: session.toggleCommit(commit.oid)
-                case .copyHash: ClipboardBridge.write(commit.oid)
+                case .copyHash:
+                    ClipboardBridge.write(targets.map(\.commit.oid).joined(separator: "\n"))
                 case .copyMessage:
-                    ClipboardBridge.write(commit.message.trimmingCharacters(in: .whitespacesAndNewlines))
+                    // Newest first, as listed, a blank line between them.
+                    ClipboardBridge.write(targets.map {
+                        $0.commit.message.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }.joined(separator: "\n\n"))
                 case .openChanges:
                     if let file = anchor.file, let changes = model.commitChanges[commit.oid] {
                         session.compareCommitFile(commit.oid, changes: changes, file: file)
                     }
                 case .openFile:
-                    if let url {
-                        if session.visibleDiff != nil { session.closeDiff() }
-                        session.open([url])
-                    }
+                    if session.visibleDiff != nil { session.closeDiff() }
+                    session.open(existing.map { root.appendingPathComponent($0) })
                 case .openAtCommit:
-                    if let file = anchor.file {
-                        session.openRevision(file.path, at: .commit(commit.oid),
-                                             label: commit.shortOID, key: commit.oid)
+                    for target in atCommit {
+                        session.openRevision(target.file.path, at: .commit(target.commit.oid),
+                                             label: target.commit.shortOID, key: target.commit.oid)
                     }
                 case .containingFolder:
-                    if let url, !TabContextMenu.launchExplorer(at: url.deletingLastPathComponent()) {
+                    if let path = existing.first, !TabContextMenu.launchExplorer(
+                        at: root.appendingPathComponent(path).deletingLastPathComponent()) {
                         session.notice = "Could not launch LavaExplorer"
                     }
                 case .reveal:
-                    if let url { session.revealInExplorer(url) }
+                    if let path = existing.first { session.revealInExplorer(root.appendingPathComponent(path)) }
                 case .copyPath:
-                    if let url { ClipboardBridge.write(url.path) }
+                    ClipboardBridge.write(paths.map { root.appendingPathComponent($0).path }.joined(separator: "\n"))
                 case .copyRelative:
-                    if let file = anchor.file { ClipboardBridge.write(file.path) }
+                    ClipboardBridge.write(paths.joined(separator: "\n"))
                 }
             },
             style: style

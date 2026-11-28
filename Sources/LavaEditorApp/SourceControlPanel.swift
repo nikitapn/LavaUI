@@ -249,7 +249,7 @@ struct SourceControlPanel: View {
             // commit's files and the selection redraw by themselves.
             let expanded = model.expandedCommits
             let changes = model.commitChanges
-            let selected = model.selectedCommitRow
+            let selection = model.commitSelection
             let entries = log.commits.enumerated().flatMap { index, commit -> [CommitEntry] in
                 var out = [CommitEntry(id: commit.oid, commit: index, file: nil)]
                 if expanded.contains(commit.oid), let files = changes[commit.oid]?.files {
@@ -258,10 +258,11 @@ struct SourceControlPanel: View {
                 return out
             }
             let now = Date()
+            let order = entries.map(\.id)
             ScrollView(.vertical, position: model.commitScroll) {
                 LazyVStack(entries, rowHeight: rowH) { entry in
                     commitRow(entry, log: log, expanded: expanded.contains(log.commits[entry.commit].oid),
-                              selected: entry.id == selected, now: now,
+                              selected: selection.contains(entry.id), order: order, now: now,
                               font: font, colors: colors, theme: theme, rowH: rowH)
                 }
             }
@@ -276,7 +277,7 @@ struct SourceControlPanel: View {
     }
 
     private func commitRow(
-        _ entry: CommitEntry, log: GitLog, expanded: Bool, selected: Bool, now: Date,
+        _ entry: CommitEntry, log: GitLog, expanded: Bool, selected: Bool, order: [String], now: Date,
         font: UIFont?, colors: GitMarkColors, theme: Theme, rowH: Float
     ) -> some View {
         let commit = log.commits[entry.commit]
@@ -291,12 +292,22 @@ struct SourceControlPanel: View {
             guard gesture.phase == .began else { return }
             model.commitHover.dismiss()
             if gesture.button == PointerButton.right {
-                model.selectedCommitRow = entry.id
-                model.commitMenu = CommitMenu.Anchor(commit: commit, file: entry.file,
+                // The selected rows of the kind clicked — commits, or files —
+                // when it lands among them; else this row alone.
+                let ids = model.commitSelection.contextTargets(entry.id, order: order)
+                let targets = ids.compactMap { Self.commitTarget($0, log: log, model: model) }
+                    .filter { ($0.file == nil) == isCommit }
+                model.commitMenu = CommitMenu.Anchor(commit: commit, file: entry.file, targets: targets,
                                                      x: gesture.windowX, y: gesture.windowY)
                 return
             }
             guard gesture.button == PointerButton.left else { return }
+            let extend = Self.extend(gesture.mods)
+            if extend != .none {
+                // Ctrl and Shift choose rows; only a plain click opens one.
+                model.commitSelection.click(entry.id, extend: extend, order: order)
+                return
+            }
             if let file = entry.file, let changes = model.commitChanges[commit.oid] {
                 session.compareCommitFile(commit.oid, changes: changes, file: file)
             } else {
@@ -363,6 +374,16 @@ struct SourceControlPanel: View {
         // and can be read in full; a file keeps its path as a tooltip.
         .tooltip(entry.file?.path ?? "")
         .agentId(entry.file == nil ? "scm-commit/\(commit.oid)" : "scm-commit-file/\(entry.id)")
+    }
+
+    /// A COMMITS row's id — `oid`, or `oid` + newline + path — as what it
+    /// names. Nil for a row that has gone (its commit's files not read).
+    fileprivate static func commitTarget(_ id: String, log: GitLog, model: SourceControlModel) -> CommitMenu.Target? {
+        let parts = id.split(separator: "\n", maxSplits: 1).map(String.init)
+        guard let commit = log.commits.first(where: { $0.oid == parts.first }) else { return nil }
+        guard parts.count == 2 else { return CommitMenu.Target(commit: commit, file: nil) }
+        guard let file = model.commitChanges[commit.oid]?.files.first(where: { $0.path == parts[1] }) else { return nil }
+        return CommitMenu.Target(commit: commit, file: file)
     }
 
     // MARK: - Rows
