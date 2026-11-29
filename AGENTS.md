@@ -1484,6 +1484,7 @@ so headless test runs skip it too.
 | `docs/lavashot.md` | LavaShot: the capture path, the export trick, what is missing |
 | `docs/lavaplayer.md` | LavaPlayer: how a frame reaches the screen, seeking, subtitles and tracks, keys |
 | `docs/lavaexplorer.md` | LavaExplorer: browse and open, what it will not do yet |
+| `docs/lavaeditor-remote.md` | LavaEditor remote workspaces: a sketch — the host over NPRPC/QUIC, the seam under the disk, phases, macOS |
 | `docs/retained-scene-tree.md` | Retained tree / invalidation notes |
 | `docs/nprpc-client-stream-gap.md` | Historical SHM stream bug (resolved) |
 | `docs/install.md` | Debian/Arch bootstrap, NPRPC, Docker, QEMU VM |
