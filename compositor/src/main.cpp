@@ -7313,9 +7313,14 @@ class SurfaceRegistry : public lava::CompositorHost {
     for (const auto &s : surfaces_) {
       const ClientSurface &other = *s;
       if (other.id == id) continue;
-      // Another panel is furniture, not a window: a dock does not hide from
-      // the panel, and two panels that overlap have already agreed to.
-      if (other.panel) continue;
+      // Furniture is not a window: a dock does not hide from the panel, and
+      // two panels that overlap have already agreed to. Nor from a menu or a
+      // panel's popup — they are drawn above every panel, and the menu
+      // surface outlives each menu, hidden, at the last one's frame. Counted,
+      // a right-click near the dock (its own menu, always) left the dock
+      // hidden behind a menu that was no longer there, until a menu opened
+      // somewhere else moved the surface away.
+      if (other.furniture()) continue;
       // Minimized is not on screen, and neither is another workspace's.
       if (other.minimized) continue;
       if (workspaces_ != nullptr && other.workspace != workspaces_->current) {

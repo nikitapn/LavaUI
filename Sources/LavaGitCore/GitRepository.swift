@@ -201,7 +201,7 @@ public struct GitRepository: Sendable, Equatable {
             try path.withCString { name in
                 entry.path = name
                 try bytes.withUnsafeBytes { buffer in
-                    try LibGit.check("stage contents") {
+                    _ = try LibGit.check("stage contents") {
                         git_index_add_from_buffer(index, &entry, buffer.baseAddress, buffer.count)
                     }
                 }
