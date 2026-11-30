@@ -210,15 +210,35 @@ extension LavaLSPCoreTests {
         print("\(language): \(capabilities.positionEncoding.rawValue), diagnostic: \(diagnostic.message), definitions: \(locations.count), semantic tokens: \(tokens.count), exit: \(exit.status)")
     }
 
+    /// The seam: the client starts its server only through the processes it
+    /// was given, and every byte both ways goes through what they returned.
+    @Test func serverStartsThroughTheGivenProcesses() async throws {
+        let workspace = try temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let processes = CountingProcesses()
+        let events = Inbox<LSPEvent>()
+        let client = fakeClient("incremental", root: workspace, events: events, processes: processes)
+        defer { client.stop() }
+        client.start()
+        _ = try await ready(events)
+        #expect(processes.launches == 1)
+        #expect(processes.directory?.path == workspace.standardizedFileURL.path)
+        #expect(processes.written > 0)
+        #expect(processes.read > 0)
+        let exit = try await stop(client, events: events)
+        #expect(exit == ServerExit(status: 0, signaled: false))
+    }
+
     private struct Echo: Decodable, Sendable { let value: String }
 
     private func fakeClient(_ mode: String, root: URL, events: Inbox<LSPEvent>,
-                            restart: RestartPolicy = .disabled) -> LSPClient {
+                            restart: RestartPolicy = .disabled,
+                            processes: any WorkspaceProcesses = LocalWorkspaceProcesses()) -> LSPClient {
         LSPClient(config: .init(name: "Fake",
                                 command: ["/usr/bin/env", "python3", "-I", "-c", FakeLanguageServer.script, mode],
                                 languages: ["swift"], initializationOptions: .object(["test": .bool(true)]),
                                 settings: .object(["editor": .object(["option": .integer(7)])])),
-                  root: root, restart: restart, onEvent: events.append)
+                  root: root, restart: restart, processes: processes, onEvent: events.append)
     }
 
     private func ready(_ events: Inbox<LSPEvent>) async throws -> ServerCapabilities {
@@ -291,5 +311,56 @@ private final class Inbox<Event: Sendable>: @unchecked Sendable {
             try await Task.sleep(for: .milliseconds(20))
         }
         throw Deadline(operation: description)
+    }
+}
+
+/// Local processes, counted: how many were started, where, and how many
+/// bytes went each way.
+private final class CountingProcesses: WorkspaceProcesses, @unchecked Sendable {
+    private let lock = NSLock()
+    private var counts = (launches: 0, written: 0, read: 0)
+    private var started: URL?
+
+    var launches: Int { lock.withLock { counts.launches } }
+    var written: Int { lock.withLock { counts.written } }
+    var read: Int { lock.withLock { counts.read } }
+    var directory: URL? { lock.withLock { started } }
+
+    func languageServer(
+        command: [String], directory: URL,
+        output: @escaping @Sendable (Data) -> Void,
+        diagnostics: @escaping @Sendable (Data) -> Void,
+        failed: @escaping @Sendable (String) -> Void,
+        exited: @escaping @Sendable (ServerExit) -> Void
+    ) throws -> any WorkspaceProcess {
+        lock.withLock {
+            counts.launches += 1
+            started = directory
+        }
+        let process = try LocalWorkspaceProcesses().languageServer(
+            command: command, directory: directory,
+            output: { [weak self] bytes in
+                self?.lock.withLock { self?.counts.read += bytes.count }
+                output(bytes)
+            },
+            diagnostics: diagnostics, failed: failed, exited: exited)
+        return Counted(process, owner: self)
+    }
+
+    fileprivate func wrote(_ count: Int) { lock.withLock { counts.written += count } }
+
+    private final class Counted: WorkspaceProcess, @unchecked Sendable {
+        let process: any WorkspaceProcess
+        weak var owner: CountingProcesses?
+        init(_ process: any WorkspaceProcess, owner: CountingProcesses) {
+            self.process = process
+            self.owner = owner
+        }
+        func write(_ data: Data) throws {
+            try process.write(data)
+            owner?.wrote(data.count)
+        }
+        func closeInput() { process.closeInput() }
+        func kill() { process.kill() }
     }
 }

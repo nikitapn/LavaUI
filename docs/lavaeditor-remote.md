@@ -168,6 +168,11 @@ that drops mid-save leaves the old file as it was. The editor still waits
 for the whole file before showing it, as it does locally — streaming changes
 the wire, not the document model.
 
+One thing in the client is the laptop's and must not be: `initialize` sends
+the editor's pid as `processId`, which clangd and sourcekit-lsp watch to exit
+when it is gone. On a host that pid is a stranger's or nobody's, so the host
+rewrites it to its own (or the remote `WorkspaceProcesses` sends null).
+
 The LSP client deliberately stays on the laptop. `LavaLSPCore` already
 handles a server answering empty before it has loaded the build, refreshes,
 crash quarantine, the semantic-token cache and its warming — all of that is
@@ -192,13 +197,18 @@ implementation.
 | `ProjectSearchEngine` (ripgrep), and its re-reads of files whose edits were saved or discarded | `WorkspaceSearch.search` | done |
 | `GitRepository`: the gutter's HEAD copy, Compare with HEAD, the diff view, Source Control, COMMITS, blame, the branch picker | `WorkspaceGit` → `WorkspaceRepository` (`GitRepository` the local one) | done |
 | The Agents view's worktrees and agent tabs' branch labels | with the agents, which run on the laptop | |
-| `LanguageServers` spawning a process, its warming list (`rg --files`) and reads | `WorkspaceProcesses.languageServer` | |
+| `LanguageServers` spawning a process | `WorkspaceProcesses.languageServer` (bytes; the client stays here) | done |
+| Choosing a server (root markers, compile databases), warming's list and reads | `ServerFiles` from `WorkspaceFiles`, `WorkspaceSearch.files` | done |
 | `TerminalSession` spawning a PTY | `WorkspaceProcesses.terminal` | |
 
-`WorkspaceFiles`, `WorkspaceSearch` (`Sources/LavaProjectCore`) and
-`WorkspaceGit` (`Sources/LavaGitCore`) are synchronous, as every caller is;
-`EditorSession.files`, `.workspaceSearch` and `.git` are the window's, and
-the `Local…` implementations today's code, which the host will run too.
+`WorkspaceFiles`, `WorkspaceSearch` (`Sources/LavaProjectCore`),
+`WorkspaceGit` (`Sources/LavaGitCore`) and `WorkspaceProcesses`
+(`Sources/LavaLSPCore`) are synchronous, as every caller is;
+`EditorSession.files`, `.workspaceSearch`, `.git` and `.processes` are the
+window's, and the `Local…` implementations today's code, which the host will
+run too. LavaLSPCore depends on none of the others, so choosing a server asks
+its three questions of the disk — exists, modified, read — as `ServerFiles`
+closures the app builds from the window's files.
 A repository crosses as `any WorkspaceRepository`; what it answers with —
 statuses, logs, blame, contents at a revision — are LavaGitCore's value
 types already. Unsaved buffers stay out of

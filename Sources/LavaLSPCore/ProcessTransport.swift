@@ -1,101 +1,49 @@
 import Foundation
-#if os(Linux)
-import Glibc
-#else
-import Darwin
-#endif
 
+/// JSON-RPC over a language server's standard streams: the framing, the
+/// queue writes go out on, and the tail of what it says on stderr. The
+/// process itself is a `WorkspaceProcess`, here or on a remote host.
 final class ProcessTransport: @unchecked Sendable {
-    private let process = Process()
-    private let input = Pipe()
-    private let output = Pipe()
-    private let errors = Pipe()
+    private let process: any WorkspaceProcess
     private let writer = DispatchQueue(label: "LavaLSP.stdin")
-    private let stderr = StderrTail()
+    private let stderr: StderrTail
 
     var stderrLog: String { stderr.text }
 
-    init(command: [String], root: URL,
+    init(command: [String], root: URL, processes: any WorkspaceProcesses,
          receive: @escaping @Sendable (JSON) -> Void,
          fail: @escaping @Sendable (String) -> Void,
          exited: @escaping @Sendable (ServerExit) -> Void) throws {
-        guard let executable = command.first, !executable.isEmpty else { throw LSPClientError.emptyCommand }
-        if executable.contains("/") {
-            process.executableURL = URL(fileURLWithPath: executable, relativeTo: root).absoluteURL
-            process.arguments = Array(command.dropFirst())
-        } else {
-            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-            process.arguments = command
-        }
-        process.currentDirectoryURL = root
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = errors
-        let readers = DispatchGroup()
-        readers.enter()
-        readers.enter()
-        process.terminationHandler = { process in
-            let status = ServerExit(status: process.terminationStatus,
-                                    signaled: process.terminationReason == .uncaughtSignal)
-            Thread.detachNewThread {
-                // Deliver replies already in the pipe before failing pending requests.
-                // A descendant may have inherited a pipe, so EOF gets a deadline.
-                _ = readers.wait(timeout: .now() + .milliseconds(500))
-                exited(status)
-            }
-        }
-        try process.run()
-
-        let stdout = output.fileHandleForReading
-        Thread.detachNewThread {
-            defer {
-                try? stdout.close()
-                readers.leave()
-            }
-            var framer = LSPFramer()
-            do {
-                try Self.read(stdout) { bytes in
-                    try framer.append(bytes) { body in
+        let framer = FramerBox()
+        let tail = StderrTail()
+        stderr = tail
+        process = try processes.languageServer(
+            command: command, directory: root,
+            output: { bytes in
+                // A framing error ends the stream for this transport: what
+                // follows a broken frame cannot be found again.
+                guard !framer.broken else { return }
+                do {
+                    try framer.framer.append(bytes) { body in
                         receive(try JSONDecoder().decode(JSON.self, from: body))
                     }
+                } catch {
+                    framer.broken = true
+                    fail(String(describing: error))
                 }
-            } catch {
-                fail(String(describing: error))
-            }
-        }
-
-        let diagnostics = errors.fileHandleForReading
-        let tail = stderr
-        Thread.detachNewThread {
-            defer {
-                try? diagnostics.close()
-                readers.leave()
-            }
-            try? Self.read(diagnostics) { tail.append($0) }
-        }
+            },
+            diagnostics: { tail.append($0) },
+            failed: fail,
+            exited: exited
+        )
     }
 
     func send(_ message: JSON, fail: @escaping @Sendable (String) -> Void) {
-        let handle = input.fileHandleForWriting
+        let process = process
         writer.async {
-            // A server can exit between queuing a write and reaching the pipe.
-            var blocked = sigset_t()
-            var previous = sigset_t()
-            sigemptyset(&blocked)
-            sigaddset(&blocked, SIGPIPE)
-            pthread_sigmask(SIG_BLOCK, &blocked, &previous)
-            defer {
-                var pending = sigset_t()
-                sigpending(&pending)
-                if sigismember(&pending, SIGPIPE) == 1 && sigismember(&previous, SIGPIPE) == 0 {
-                    var signal: Int32 = 0
-                    sigwait(&blocked, &signal)
-                }
-                pthread_sigmask(SIG_SETMASK, &previous, nil)
-            }
             do {
                 let body = try JSONEncoder().encode(message)
-                try handle.write(contentsOf: LSPFramer.frame(body))
+                try process.write(LSPFramer.frame(body))
             } catch {
                 fail(String(describing: error))
             }
@@ -103,37 +51,19 @@ final class ProcessTransport: @unchecked Sendable {
     }
 
     func closeInput() {
-        let handle = input.fileHandleForWriting
-        writer.async { try? handle.close() }
+        let process = process
+        writer.async { process.closeInput() }
     }
 
     func kill() {
-        if process.isRunning {
-            #if os(Linux)
-            _ = Glibc.kill(process.processIdentifier, SIGKILL)
-            #else
-            _ = Darwin.kill(process.processIdentifier, SIGKILL)
-            #endif
-        }
+        process.kill()
     }
+}
 
-    private static func read(_ handle: FileHandle, receive: (Data) throws -> Void) throws {
-        var buffer = [UInt8](repeating: 0, count: 16 * 1024)
-        while true {
-            #if os(Linux)
-            let count = Glibc.read(handle.fileDescriptor, &buffer, buffer.count)
-            #else
-            let count = Darwin.read(handle.fileDescriptor, &buffer, buffer.count)
-            #endif
-            if count > 0 {
-                try receive(Data(buffer.prefix(count)))
-            } else if count == 0 {
-                return
-            } else if errno != EINTR {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-        }
-    }
+/// The framer, touched only from the one thread stdout is read on.
+private final class FramerBox: @unchecked Sendable {
+    var framer = LSPFramer()
+    var broken = false
 }
 
 private final class StderrTail: @unchecked Sendable {

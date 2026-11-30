@@ -1,5 +1,6 @@
 import Foundation
 import LavaGitCore
+import LavaLSPCore
 import LavaDiffCore
 import LavaEditorSettings
 import LavaProjectCore
@@ -311,6 +312,8 @@ final class EditorSession {
     /// Where this window's repositories are opened — libgit2, next to the
     /// objects. See `files`.
     let git: any WorkspaceGit = LocalWorkspaceGit()
+    /// Where this window's language servers run. See `files`.
+    let processes: any WorkspaceProcesses = LocalWorkspaceProcesses()
 
     init(editor: Editor? = nil) {
         fontEditor = editor
@@ -318,6 +321,9 @@ final class EditorSession {
         documents = [EditorDocument(id: takeID(), url: nil, text: "")]
         projectSearch.buffers = { [weak self] root in self?.searchBuffers(under: root) ?? [] }
         projectSearch.engine = workspaceSearch
+        languageServers.processes = processes
+        languageServers.files = files
+        languageServers.search = workspaceSearch
         startLanguageServers()
         recentProjectPaths = RecentProjects.load()
         startEditorSettings()

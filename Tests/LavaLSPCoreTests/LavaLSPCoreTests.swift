@@ -188,6 +188,19 @@ import Testing
         #expect(defaultRoot?.root == workspace)
     }
 
+    /// Markers are looked for only through the files given — for a remote
+    /// folder, the host's — and never on this machine's disk.
+    @Test func selectionReadsMarkersThroughTheGivenFiles() async throws {
+        let root = URL(fileURLWithPath: "/remote/project")
+        let present: Set<String> = ["/remote/project/nested/Package.swift"]
+        let files = ServerFiles(exists: { present.contains($0.path) }, modified: { _ in nil }, read: { _ in nil })
+        let config = LanguageServerConfig(name: "Swift", command: ["sourcekit-lsp"], languages: ["swift"],
+                                          rootMarkers: ["Package.swift"])
+        let selected = await LanguageServerConfig.select(
+            for: root.appendingPathComponent("nested/src/main.swift"), in: root, configs: [config], files: files)
+        #expect(selected?.root.path == "/remote/project/nested")
+    }
+
     /// The two C-family servers, as the editor's defaults configure them.
     private var cFamily: [LanguageServerConfig] {
         [

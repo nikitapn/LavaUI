@@ -19,11 +19,14 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
     }
 
     /// First matching language wins. Pass the editor's language ID when it differs from the extension.
+    /// `files` is where the markers and compile databases are looked for:
+    /// the machine the folder is on.
     public static func select(for file: URL, in workspaceRoot: URL, configs: [Self],
-                              language: String? = nil) async -> (config: Self, root: URL)? {
+                              language: String? = nil,
+                              files: ServerFiles = .local) async -> (config: Self, root: URL)? {
         await withCheckedContinuation { result in
             DispatchQueue.global(qos: .utility).async {
-                result.resume(returning: match(file, workspaceRoot, configs, language))
+                result.resume(returning: match(file, workspaceRoot, configs, language, files))
             }
         }
     }
@@ -44,7 +47,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
     /// header is never in a compile database, so a database claims it when
     /// it lists a file in the header's folder or the one above.
     private static func match(_ file: URL, _ workspaceRoot: URL, _ configs: [Self],
-                              _ language: String?) -> (config: Self, root: URL)? {
+                              _ language: String?, _ files: ServerFiles) -> (config: Self, root: URL)? {
         let language = (language ?? file.pathExtension).lowercased()
         let candidates = configs.filter { $0.languages.contains { $0.lowercased() == language } }
         guard let first = candidates.first else { return nil }
@@ -56,7 +59,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
             for directory in ancestors {
                 for marker in config.rootMarkers where marker.hasSuffix("compile_commands.json") {
                     let database = directory.appendingPathComponent(marker)
-                    if CompileDatabases.covers(file, database: database) { return (config, directory) }
+                    if CompileDatabases.covers(file, database: database, files: files) { return (config, directory) }
                 }
             }
         }
@@ -65,7 +68,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
         for config in candidates {
             let markers = config.rootMarkers.filter { !Self.weakMarkers.contains($0) && !$0.hasSuffix("compile_commands.json") }
             for (depth, directory) in ancestors.enumerated() where best.map({ depth < $0.depth }) ?? true {
-                if markers.contains(where: { FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path) }) {
+                if markers.contains(where: { files.exists(directory.appendingPathComponent($0)) }) {
                     best = (config, directory, depth)
                     break
                 }
@@ -74,7 +77,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
         if let best { return (best.config, best.root) }
         // 3. The first, rooted where any of its markers is.
         for directory in ancestors where first.rootMarkers.contains(where: {
-            FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+            files.exists(directory.appendingPathComponent($0))
         }) {
             return (first, directory)
         }
@@ -114,8 +117,8 @@ enum CompileDatabases {
 
     /// Whether `database` lists `file` — or, for a header, a file in the
     /// header's folder or the one above it.
-    static func covers(_ file: URL, database: URL) -> Bool {
-        guard let entry = entry(for: database) else { return false }
+    static func covers(_ file: URL, database: URL, files: ServerFiles) -> Bool {
+        guard let entry = entry(for: database, files: files) else { return false }
         let path = file.path
         if entry.files.contains(path) { return true }
         guard isHeader(file) else { return false }
@@ -128,11 +131,10 @@ enum CompileDatabases {
         ["h", "hh", "hpp", "hxx", "inl", "ipp"].contains(file.pathExtension.lowercased())
     }
 
-    private static func entry(for database: URL) -> Entry? {
-        guard let attributes = try? FileManager.default.attributesOfItem(atPath: database.path),
-              let modified = attributes[.modificationDate] as? Date else { return nil }
+    private static func entry(for database: URL, files: ServerFiles) -> Entry? {
+        guard let modified = files.modified(database) else { return nil }
         if let cached = lock.withLock({ cache[database.path] }), cached.modified == modified { return cached }
-        guard let data = try? Data(contentsOf: database),
+        guard let data = files.read(database),
               let list = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
         var files = Set<String>()
         var folders = Set<String>()
@@ -155,4 +157,32 @@ enum CompileDatabases {
         lock.withLock { cache[database.path] = entry }
         return entry
     }
+}
+
+/// What choosing a server reads of the disk — root markers, compile
+/// databases — as three questions, so the answers can come from the machine
+/// the folder is on. Closures rather than a protocol of the editor's, which
+/// this module does not depend on.
+public struct ServerFiles: Sendable {
+    /// Whether anything is at the URL, links followed.
+    public var exists: @Sendable (URL) -> Bool
+    /// When the file was last written, or nil when there is none.
+    public var modified: @Sendable (URL) -> Date?
+    /// The file's bytes, or nil.
+    public var read: @Sendable (URL) -> Data?
+
+    public init(exists: @escaping @Sendable (URL) -> Bool,
+                modified: @escaping @Sendable (URL) -> Date?,
+                read: @escaping @Sendable (URL) -> Data?) {
+        self.exists = exists
+        self.modified = modified
+        self.read = read
+    }
+
+    /// This machine's disk.
+    public static let local = ServerFiles(
+        exists: { FileManager.default.fileExists(atPath: $0.path) },
+        modified: { (try? FileManager.default.attributesOfItem(atPath: $0.path))?[.modificationDate] as? Date },
+        read: { try? Data(contentsOf: $0) }
+    )
 }

@@ -62,6 +62,7 @@ public final class LSPClient: @unchecked Sendable {
 
     private let config: LanguageServerConfig
     private let root: URL
+    private let processes: any WorkspaceProcesses
     private let restart: RestartPolicy
     private let onEvent: @Sendable (LSPEvent) -> Void
     private let stateQueue = DispatchQueue(label: "LavaLSP.state")
@@ -77,9 +78,13 @@ public final class LSPClient: @unchecked Sendable {
     private var documents: [String: Document] = [:]
     private var stopCallbacks: [@Sendable () -> Void] = []
 
+    /// `processes` starts the server — here, or on the host of a remote
+    /// folder; everything else the client does is the same either way.
     public init(config: LanguageServerConfig, root: URL, restart: RestartPolicy = .disabled,
+                processes: any WorkspaceProcesses = LocalWorkspaceProcesses(),
                 onEvent: @escaping @Sendable (LSPEvent) -> Void = { _ in }) {
         self.config = config
+        self.processes = processes
         self.root = URL(fileURLWithPath: root.path, isDirectory: true).standardizedFileURL
         self.restart = restart
         self.onEvent = onEvent
@@ -206,7 +211,7 @@ public final class LSPClient: @unchecked Sendable {
         generation = UUID()
         let generation = generation
         do {
-            transport = try ProcessTransport(command: config.command, root: root, receive: { [weak self] message in
+            transport = try ProcessTransport(command: config.command, root: root, processes: processes, receive: { [weak self] message in
                 self?.stateQueue.async { [weak self] in
                     guard let self, self.generation == generation, self.transport != nil else { return }
                     self.receive(message)

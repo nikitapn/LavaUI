@@ -34,6 +34,12 @@ final class LanguageServers {
     /// Asked for after a server lookup finishes, so the document it was for
     /// gets opened without waiting for an edit.
     @ObservationIgnored var requestSync: () -> Void = {}
+    /// Where servers run, and where choosing one and warming read and list
+    /// files: the window's, supplied by the session. A remote folder's
+    /// servers run on its host; the clients stay here.
+    @ObservationIgnored var processes: any WorkspaceProcesses = LocalWorkspaceProcesses()
+    @ObservationIgnored var files: any WorkspaceFiles = LocalWorkspaceFiles()
+    @ObservationIgnored var search: any WorkspaceSearch = LocalWorkspaceSearch()
 
     struct Key: Hashable {
         let name: String
@@ -349,10 +355,11 @@ final class LanguageServers {
             warm.inFlight = path
             let cache = tokenCache
             let owner = LanguageServersRef(self)
+            let files = files
             DispatchQueue.global(qos: .utility).async {
                 var read: String?
                 if !cache.isCurrent(path: path, server: key.name),
-                   let data = FileManager.default.contents(atPath: path), data.count <= Self.warmLargestFile {
+                   let data = try? files.read(URL(fileURLWithPath: path)), data.count <= Self.warmLargestFile {
                     read = String(data: data, encoding: .utf8)
                 }
                 let text = read
@@ -376,8 +383,9 @@ final class LanguageServers {
     private func listForWarming(_ root: String) {
         let tabs = warm.tabs.filter { $0.hasPrefix(root + "/") }
         let owner = LanguageServersRef(self)
+        let search = search
         DispatchQueue.global(qos: .utility).async {
-            let files = (ProjectFiles.list(root: URL(fileURLWithPath: root)) ?? [])
+            let files = (search.files(root: URL(fileURLWithPath: root)) ?? [])
                 .filter { Self.languageID(for: URL(fileURLWithPath: $0)) != nil }
             let ordered = SemanticTokenWarmup.order(files: files, tabs: tabs)
             MainQueue.async {
@@ -548,10 +556,11 @@ final class LanguageServers {
         let file = url.standardizedFileURL
         let root = workspaceRoot ?? file.deletingLastPathComponent()
         let owner = LanguageServersRef(self)
+        let disk = Self.serverFiles(files)
         // `select` walks the disk for root markers, off the main thread.
         Task.detached {
             let match = await LanguageServerConfig.select(
-                for: file, in: root, configs: configs, language: language
+                for: file, in: root, configs: configs, language: language, files: disk
             )
             MainQueue.async {
                 guard let servers = owner.servers else { return }
@@ -576,10 +585,19 @@ final class LanguageServers {
         requestSync()
     }
 
+    /// What choosing a server asks of the disk, answered by the window's files.
+    private static func serverFiles(_ files: any WorkspaceFiles) -> ServerFiles {
+        ServerFiles(
+            exists: { files.exists($0, followingLinks: true) },
+            modified: { files.info($0, followingLinks: true)?.modified },
+            read: { try? files.read($0) }
+        )
+    }
+
     private func start(_ config: LanguageServerConfig, root: URL, key: Key) -> Server {
         let owner = LanguageServersRef(self)
         let client = LSPClient(
-            config: config, root: root, restart: RestartPolicy(maxRetries: 3)
+            config: config, root: root, restart: RestartPolicy(maxRetries: 3), processes: processes
         ) { event in
             MainQueue.async { owner.servers?.handle(event, from: key) }
         }
