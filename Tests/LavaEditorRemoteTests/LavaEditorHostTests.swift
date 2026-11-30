@@ -1,5 +1,6 @@
 import Foundation
 import LavaEditorHostAPI
+@testable import LavaEditorRemote
 import NPRPC
 import XCTest
 
@@ -76,6 +77,17 @@ final class LavaEditorHostTests: XCTestCase {
             data.append(contentsOf: chunk)
         }
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "hello from the host\n")
+
+        // The same laptop on a new connection — an editor started again
+        // while the host still counts the old one's — gets the folder
+        // without asking to take it over. (`localhost`: a new address is a
+        // new connection, and a new session.)
+        let again2 = try await Task.detached {
+            try RemoteWorkspace.connect(reference: try SSHBootstrap.pointing(reference, at: "localhost"),
+                                        root: root.path, machine: "laptop")
+        }.value
+        let listedAgain = try await Task.detached { try again2.files.list(root).map(\.name) }.value
+        XCTAssertEqual(listedAgain, ["note.txt"])
     }
 
     func testRefusesAClientItDoesNotList() async throws {
@@ -109,5 +121,59 @@ final class LavaEditorHostTests: XCTestCase {
         } catch let error as RpcError {
             XCTAssertEqual(error.kind, .connectionFailure, "\(error)")
         }
+    }
+
+    func testAnotherBuildTakesThePlaceOfTheRunningHost() throws {
+        guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+            throw XCTSkip("build lava-editor-host first")
+        }
+        let fixture = HostTestFixture.shared
+        let folder = fixture.scratch.appendingPathComponent("builds")
+        let runtime = folder.appendingPathComponent("runtime")
+        try FileManager.default.createDirectory(at: runtime, withIntermediateDirectories: true)
+        chmod(runtime.path, 0o700)
+        // Two builds, as two hash folders hold them.
+        let old = folder.appendingPathComponent("old-host"), new = folder.appendingPathComponent("new-host")
+        try? FileManager.default.removeItem(at: old)
+        try? FileManager.default.removeItem(at: new)
+        try FileManager.default.copyItem(at: binary, to: old)
+        try FileManager.default.copyItem(at: binary, to: new)
+
+        func detach(_ build: URL) throws -> String {
+            let process = Process()
+            process.executableURL = build
+            process.arguments = ["--state", fixture.state.path, "--hostname", "127.0.0.1", "--detach"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["XDG_RUNTIME_DIR"] = runtime.path
+            process.environment = environment
+            let output = Pipe()
+            process.standardOutput = output
+            try process.run()
+            let line = output.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        func runningBinary() throws -> String {
+            let pid = try String(contentsOf: runtime.appendingPathComponent("lava-editor-host/host.lock"),
+                                 encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+            return try FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(pid)/exe")
+        }
+        defer {
+            let stop = Process()
+            stop.executableURL = new
+            stop.arguments = ["--state", fixture.state.path, "--stop"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["XDG_RUNTIME_DIR"] = runtime.path
+            stop.environment = environment
+            try? stop.run()
+            stop.waitUntilExit()
+        }
+
+        let first = try detach(old)
+        XCTAssertEqual(try runningBinary(), old.path)
+        XCTAssertEqual(try detach(old), first, "the same build finds the running host")
+        let second = try detach(new)
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(try runningBinary(), new.path)
     }
 }

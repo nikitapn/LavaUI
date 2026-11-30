@@ -49,6 +49,8 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
     let folder: String
     /// What the editor holding it called its machine.
     let machine: String
+    /// Its client certificate's, when it came over authenticated QUIC.
+    let fingerprint: String?
     let lease: WorkspaceLease
     /// Set once activated; returned to the same session asking again.
     var reference = NPRPCObject()
@@ -56,9 +58,10 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
     private let lock = NSLock()
     private var children: [String: NPRPCObject] = [:]
 
-    init(root: String, machine: String, activator: SessionActivator) {
+    init(root: String, machine: String, fingerprint: String?, activator: SessionActivator) {
         self.folder = root
         self.machine = machine
+        self.fingerprint = fingerprint
         self.lease = WorkspaceLease(root: root)
         self.activator = activator
         super.init()

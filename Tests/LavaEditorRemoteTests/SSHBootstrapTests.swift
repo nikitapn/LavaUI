@@ -104,6 +104,22 @@ final class SSHBootstrapTests: XCTestCase {
                                                     machine: "laptop")
         XCTAssertEqual(try workspace.files.list(root).map(\.name), ["hello.txt"])
 
+        // A second laptop, added while the host runs: the host reads
+        // clients.pem again before the bootstrap says where to connect. A
+        // new address, so the connection is a new one with the new identity.
+        let other = RemoteIdentity(folder: scratch.appendingPathComponent("other-laptop"))
+        // The same name as the first: two laptops called alike must both get in.
+        try other.ensureCertificate(named: ProcessInfo.processInfo.hostName)
+        let second = try SSHBootstrap(destination: "devbox", identity: other, hostBinary: binary,
+                                      ssh: ssh.path).start()
+        XCTAssertEqual(second.reference, started.reference)
+        try fixture.rpc.configureQuicClientTls(caFile: other.hosts.path, certFile: other.certificate.path,
+                                               keyFile: other.key.path)
+        let viaLocalhost = try SSHBootstrap.pointing(second.reference, at: "localhost")
+        let otherWorkspace = try RemoteWorkspace.connect(reference: viaLocalhost, root: root.path,
+                                                         machine: "other", takeOver: true)
+        XCTAssertEqual(try otherWorkspace.files.list(root).map(\.name), ["hello.txt"])
+
         // A replace stops that host and starts another.
         let replaced = try bootstrap.start(replace: true)
         XCTAssertNotEqual(replaced.reference, started.reference)

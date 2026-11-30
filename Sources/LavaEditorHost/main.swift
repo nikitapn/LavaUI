@@ -151,16 +151,46 @@ if detach {
     exit(0)
 }
 
+let trustedFile = runtime + "/host.trusted"
+
 if flock(lock, LOCK_EX | LOCK_NB) != 0 {
-    // Running already: its reference, once it has written one.
-    for _ in 0..<50 {
-        if let running = try? String(contentsOfFile: referenceFile, encoding: .utf8), !running.isEmpty {
-            print(running.trimmingCharacters(in: .whitespacesAndNewlines))
-            exit(0)
-        }
-        usleep(100_000)
+    // Running already. The bootstrap may just have added a client to
+    // clients.pem, which a running host has not read: it reloads on SIGHUP
+    // and says so in host.trusted, which is waited for before anyone is
+    // told where to connect.
+    let text = (try? String(contentsOfFile: lockFile, encoding: .utf8)) ?? ""
+    let running = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    // Another build of the host: this one takes its place, or a fix never
+    // reaches a machine whose host keeps running. (Two laptops with
+    // different builds would take turns; rare enough for now.)
+    let ownBinary = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe")
+    if running > 0, let theirs = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/\(running)/exe"),
+       let ownBinary, theirs != ownBinary {
+        stopRunning()
     }
-    fail("another host holds \(runtime)/host.lock but published no reference")
+    if running > 0, flock(lock, LOCK_EX | LOCK_NB) != 0 {
+        let pid = running
+        let before = try? String(contentsOfFile: trustedFile, encoding: .utf8)
+        kill(pid, SIGHUP)
+        for _ in 0..<60 {
+            if let now = try? String(contentsOfFile: trustedFile, encoding: .utf8), now != before { break }
+            // A host from before SIGHUP meant reload ends on it instead:
+            // this one serves in its place.
+            if flock(lock, LOCK_EX | LOCK_NB) == 0 { break }
+            usleep(50_000)
+        }
+    }
+    if flock(lock, LOCK_EX | LOCK_NB) != 0 {
+        // Its reference, once it has written one.
+        for _ in 0..<50 {
+            if let running = try? String(contentsOfFile: referenceFile, encoding: .utf8), !running.isEmpty {
+                print(running.trimmingCharacters(in: .whitespacesAndNewlines))
+                exit(0)
+            }
+            usleep(100_000)
+        }
+        fail("another host holds \(runtime)/host.lock but published no reference")
+    }
 }
 // The pid, for `--stop` and `--replace` to find.
 ftruncate(lock, 0)
@@ -177,25 +207,14 @@ guard let trusted = try? String(contentsOfFile: clients, encoding: .utf8),
     fail("no trusted clients in \(clients); the editor's ssh bootstrap adds them")
 }
 
-if access(certificate, R_OK) != 0 || access(key, R_OK) != 0 {
-    // Self-signed: the editor pins this certificate itself, so no
-    // authority is involved.
-    let openssl = Process()
-    openssl.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    openssl.arguments = ["openssl", "req", "-x509", "-newkey", "ec",
-                         "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
-                         "-subj", "/CN=\(HostCertificate.serverName)",
-                         "-addext", "subjectAltName=DNS:\(HostCertificate.serverName)",
-                         "-keyout", key, "-out", certificate]
-    openssl.standardOutput = FileHandle.nullDevice
-    openssl.standardError = FileHandle.nullDevice
-    do {
-        try openssl.run()
-        openssl.waitUntilExit()
-    } catch {
-        fail("cannot run openssl to make the host's certificate: \(error)")
-    }
-    guard openssl.terminationStatus == 0 else { fail("openssl could not make the host's certificate") }
+// Self-signed: the editor pins this certificate itself, so no authority is
+// involved. Made again if an older one shares its subject with other hosts'.
+do {
+    try SelfSignedCertificate.ensure(certificate: URL(fileURLWithPath: certificate),
+                                     key: URL(fileURLWithPath: key), name: HostCertificate.serverName,
+                                     alternativeName: HostCertificate.serverName)
+} catch {
+    fail("cannot make the host's certificate: \(error)")
 }
 
 // MARK: Serving
@@ -250,8 +269,21 @@ FileHandle.standardOutput.write(Data((reference + "\n").utf8))
 let devNull = open("/dev/null", O_WRONLY)
 if devNull >= 0 { dup2(devNull, 1) }
 
+// SIGHUP: clients.pem (or the host's own certificate) changed — read them
+// again, then say so, for the starter waiting on it.
+Glibc.signal(SIGHUP, SIG_IGN)
+let reload = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .main)
+reload.setEventHandler {
+    if !rpc.reloadCertificates() {
+        FileHandle.standardError.write(Data("lava-editor-host: could not reload \(clients)\n".utf8))
+    }
+    try? Data("\(UInt64.random(in: 0...UInt64.max))\n".utf8)
+        .write(to: URL(fileURLWithPath: trustedFile), options: .atomic)
+}
+reload.resume()
+
 // Until told to stop. The lock goes with the process.
-let stops = [SIGTERM, SIGINT, SIGHUP].map { signal in
+let stops = [SIGTERM, SIGINT].map { signal in
     Glibc.signal(signal, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: signal, queue: .main)
     source.setEventHandler {
@@ -261,6 +293,6 @@ let stops = [SIGTERM, SIGINT, SIGHUP].map { signal in
     source.resume()
     return source
 }
-withExtendedLifetime((rpc, server, stops)) {
+withExtendedLifetime((rpc, server, stops, reload)) {
     dispatchMain()
 }

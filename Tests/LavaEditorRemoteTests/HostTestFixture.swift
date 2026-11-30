@@ -61,7 +61,7 @@ final class HostTestFixture: @unchecked Sendable {
         openssl.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         openssl.arguments = ["openssl", "req", "-x509", "-newkey", "ec",
                              "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1",
-                             "-subj", "/CN=\(name)", "-addext", "subjectAltName=DNS:\(name)",
+                             "-subj", "/CN=\(name)/serialNumber=\(UInt64.random(in: 0...UInt64.max))", "-addext", "subjectAltName=DNS:\(name)",
                              "-keyout", base.appendingPathExtension("key").path,
                              "-out", base.appendingPathExtension("pem").path]
         openssl.standardOutput = FileHandle.nullDevice

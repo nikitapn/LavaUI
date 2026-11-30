@@ -45,26 +45,12 @@ public struct RemoteIdentity: Sendable {
         try Data(bundle.utf8).write(to: hosts, options: .atomic)
     }
 
-    /// Makes this laptop's certificate the first time — self-signed, since a
-    /// host trusts it by being given it, not by who signed it.
+    /// Makes this laptop's certificate the first time — or again, when the
+    /// one there shares its subject with others (`SelfSignedCertificate`).
     public func ensureCertificate(named name: String) throws {
-        let manager = FileManager.default
-        try manager.createDirectory(at: folder, withIntermediateDirectories: true,
-                                    attributes: [.posixPermissions: 0o700])
-        guard !manager.fileExists(atPath: certificate.path) || !manager.fileExists(atPath: key.path) else { return }
-        let openssl = Process()
-        openssl.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        openssl.arguments = ["openssl", "req", "-x509", "-newkey", "ec",
-                             "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "3650",
-                             "-subj", "/CN=\(name)", "-keyout", key.path, "-out", certificate.path]
-        openssl.standardOutput = FileHandle.nullDevice
-        openssl.standardError = FileHandle.nullDevice
-        try openssl.run()
-        openssl.waitUntilExit()
-        guard openssl.terminationStatus == 0 else {
-            throw HostUnreachable(message: "openssl could not make this laptop's certificate")
-        }
-        chmod(key.path, 0o600)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try SelfSignedCertificate.ensure(certificate: certificate, key: key, name: name)
     }
 }
 

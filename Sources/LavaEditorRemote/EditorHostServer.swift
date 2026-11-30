@@ -113,14 +113,21 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
         }
 
         let session = sessionContext
+        let fingerprint = quicClientFingerprint
         return try lock.withLock { () throws -> NPRPCObject in
             let machine = clients[key]?.machine ?? "another editor"
             if let holder = held[path], let current = holder.workspace, !current.lease.isRevoked {
                 if holder.session == key { return current.reference }
-                guard takeOver else { throw WorkspaceTaken(machine: current.machine) }
+                // The same laptop's certificate is the same laptop: an editor
+                // started again after one that exited, whose connection this
+                // host has not yet noticed is gone. Not a second editor to
+                // refuse.
+                let sameLaptop = fingerprint != nil && current.fingerprint == fingerprint
+                guard takeOver || sameLaptop else { throw WorkspaceTaken(machine: current.machine) }
                 current.lease.revoke(takenBy: machine)
             }
-            let workspace = WorkspaceServantImpl(root: path, machine: machine, activator: activator)
+            let workspace = WorkspaceServantImpl(root: path, machine: machine, fingerprint: fingerprint,
+                                                 activator: activator)
             workspace.reference = try activator.activate(workspace, for: session, path: path)
             held[path] = Holder(workspace: workspace, session: key)
             return workspace.reference

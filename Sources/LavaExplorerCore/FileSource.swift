@@ -27,6 +27,13 @@ public struct FileAccessError: Error, Equatable, Sendable {
     }
 }
 
+/// The message is the system's or the Trash's own wording, which is what a
+/// caller showing `localizedDescription` wants — without this it read "The
+/// operation could not be completed".
+extension FileAccessError: LocalizedError {
+    public var errorDescription: String? { message }
+}
+
 /// The machine's own directories, through `FileManager`.
 public struct LocalFileSource: FileSource {
     public init() {}

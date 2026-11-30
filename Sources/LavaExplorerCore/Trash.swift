@@ -209,6 +209,18 @@ public struct TrashCan: Sendable {
 
     /// Which trash a file on `device` goes to, created if need be.
     func directory(for path: String, device: UInt64) throws -> TrashDirectory {
+        // On a machine nobody has logged into graphically — a server a remote
+        // editor works on — there may be no ~/.local/share at all. The XDG
+        // spec has the data directory made, private, by whoever needs it.
+        let parent = (home.root as NSString).deletingLastPathComponent
+        if !FileManager.default.fileExists(atPath: parent) {
+            do {
+                try FileManager.default.createDirectory(atPath: parent, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            } catch {
+                throw FileAccessError(path: parent, message: error.localizedDescription)
+            }
+        }
         try Self.makeDirectory(home.root, private: true)
         try Self.makeDirectory(home.files, private: true)
         try Self.makeDirectory(home.info, private: true)

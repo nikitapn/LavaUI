@@ -101,6 +101,40 @@ What it settled:
   them all, then set on the running `Rpc`.
 - **The reference is pointed at `ssh -G`'s `hostname`**, keeping the port:
   the host names itself by `gethostname`, which the laptop may not resolve.
+- **A running host reads `clients.pem` again on SIGHUP**, which `--detach`
+  sends it and waits for (`host.trusted` changes) before printing the
+  reference: a laptop added while the host ran was otherwise refused at the
+  handshake. A host from before SIGHUP meant reload exits on it instead,
+  and the new one serves in its place.
+- **A host started from another binary replaces the running one**, or a fix
+  never reaches a machine whose host keeps running. Two laptops with
+  different builds would take turns replacing it; rare enough for now.
+- **Every certificate's subject is unique** (a random `serialNumber` beside
+  the CN; `SelfSignedCertificate`). A bundle of self-signed anchors is
+  searched by subject, and only the first anchor of a name is tried: two
+  laptops both called `laptop`, or two hosts both `lava-editor-host`, and
+  only the first could connect. Older certificates without one are made
+  again on next use.
+- **The same laptop opening a folder it already holds gets it** without
+  `--take-over`: the same client certificate is the same laptop, and the
+  usual case is an editor started again after one that exited, whose
+  connection the host has not yet noticed is gone (QUIC's idle timeout,
+  30 s). Another laptop is still asked.
+- **The binary has to run there**: a debug build links
+  `libswiftSwiftOnoneSupport.so`, which a machine with only the Swift
+  runtime lacks. Until the host is built with the static SDK, the editor
+  carries a release one (`LAVA_EDITOR_HOST_BINARY` points at another).
+
+Checked against a Debian container over real ssh: the tree, Source Control,
+and discarding an untracked file — which found the bug below, the missing
+`~/.local/share` on a server, and the shared certificate subjects.
+
+**An exception reply was malformed whenever it outgrew its first buffer**
+(nprpc d9a35c6, npidl's Swift servants): the header went into memory the
+growing buffer had left, the client read the message's text as a frame
+length and dropped the connection — and every object of the session with
+it, so the next calls on the new connection were "Object not found" and
+"trying to access secured object". Short errors fit and never showed it.
 
 Tested against a stand-in `ssh` that runs each command here with a home of
 its own (`LAVA_EDITOR_SSH`): first contact copies, trusts, starts and pins;

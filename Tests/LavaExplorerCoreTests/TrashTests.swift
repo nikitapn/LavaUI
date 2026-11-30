@@ -83,6 +83,21 @@ private final class Desk {
         #expect(listed.first?.deletionDate == when)
     }
 
+    /// A server nobody has logged into graphically has no ~/.local/share:
+    /// trashing there makes it, private, rather than failing.
+    @Test func aHomeWithNoDataFolderGetsOne() throws {
+        let desk = try Desk()
+        try FileManager.default.removeItem(atPath: desk.home + "/.local")
+        let path = try desk.file(desk.home + "/notes.txt")
+
+        let item = try desk.can().trash(path)
+
+        #expect(!desk.exists(path))
+        #expect(item.trashedPath == desk.home + "/.local/share/Trash/files/notes.txt")
+        let attributes = try FileManager.default.attributesOfItem(atPath: desk.home + "/.local/share")
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o700)
+    }
+
     @Test func twoFilesOfOneNameEachKeepTheirOwn() throws {
         let desk = try Desk()
         let can = desk.can()
