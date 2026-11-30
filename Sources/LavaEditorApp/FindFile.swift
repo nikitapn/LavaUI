@@ -20,7 +20,7 @@ final class FindFileState: @unchecked Sendable {
     @ObservationIgnored private var projects: [URL: ProjectIndex] = [:]
     @ObservationIgnored private var refreshing: Set<URL> = []
 
-    func loadProject(_ root: URL, into picker: FindFile) {
+    func loadProject(_ root: URL, into picker: FindFile, search: any WorkspaceSearch) {
         let cached = projects[root]
         if let cached {
             picker.useProject(cached)
@@ -28,7 +28,7 @@ final class FindFileState: @unchecked Sendable {
         }
         guard refreshing.insert(root).inserted else { return }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let index = ProjectFiles.list(root: root).map { ProjectIndex(root: root, absolutePaths: $0) }
+            let index = search.files(root: root).map { ProjectIndex(root: root, absolutePaths: $0) }
             MainQueue.async { [weak self] in
                 guard let self else { return }
                 self.refreshing.remove(root)
@@ -289,7 +289,7 @@ extension EditorSession {
                               files: files)
         findFile.picker = picker
         picker.focusAtEnd()
-        if let root = picker.projectRoot { findFile.loadProject(root, into: picker) }
+        if let root = picker.projectRoot { findFile.loadProject(root, into: picker, search: workspaceSearch) }
     }
 
     func closeFindFile() {

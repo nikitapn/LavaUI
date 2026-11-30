@@ -44,6 +44,8 @@ final class SearchPanelModel {
     /// The documents with unsaved edits under a root, as they are now. The
     /// session supplies it; called on the main thread only.
     @ObservationIgnored var buffers: (URL) -> [ProjectSearchBuffer] = { _ in [] }
+    /// What searches the disk. The session supplies the window's.
+    @ObservationIgnored var engine: any WorkspaceSearch = LocalWorkspaceSearch()
 
     @ObservationIgnored let scroll = ScrollPosition()
     @ObservationIgnored private var request: ProjectSearchCancellation?
@@ -108,9 +110,10 @@ final class SearchPanelModel {
         request = token
         let owner = SearchPanelRef(self)
         let snapshot = buffers(root)
+        let engine = engine
         DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + (immediate ? 0 : 0.25)) {
             let outcome = Result {
-                let disk = try ProjectSearchEngine.search(root: root, options: options, cancellation: token)
+                let disk = try engine.search(root: root, options: options, cancellation: token)
                 return (disk, Self.overlays(for: snapshot, options: options))
             }
             MainQueue.async {
@@ -202,11 +205,12 @@ final class SearchPanelModel {
         let epoch = self.epoch
         let options = self.options
         let owner = SearchPanelRef(self)
+        let engine = engine
         DispatchQueue.global(qos: .userInitiated).async {
             let fresh = Self.overlays(for: changed, options: options)
             // A failure leaves the walk's older answer for those paths, which
             // is what the panel showed before the buffer existed.
-            let reread = gone.isEmpty ? nil : try? ProjectSearchEngine.search(
+            let reread = gone.isEmpty ? nil : try? engine.search(
                 root: root, options: options, cancellation: ProjectSearchCancellation(), paths: gone
             )
             MainQueue.async {

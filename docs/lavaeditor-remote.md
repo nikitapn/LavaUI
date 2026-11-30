@@ -186,17 +186,20 @@ implementation.
 | `EditorDocument.load` / save, Revert File, the diff's reads, re-reads after a checkout or an agent's edit | `WorkspaceFiles.read` / `write` | done |
 | `ProjectTree` listing, Find File's folders and details | `WorkspaceFiles.list` / `info` | done |
 | New File, New Folder, Rename, Move to Trash, discarding untracked files | `WorkspaceFiles` | done |
-| `ProjectFiles.list` (`rg --files`) | `WorkspaceSearch` | |
+| `ProjectFiles.list` (`rg --files`) for Find File's project list | `WorkspaceSearch.files` | done |
 | `FolderWatcher` (inotify) on the tree's open folders and `.git` | `WorkspaceFiles.watcher` | done |
 | Blame's watch on where HEAD lives (`headFolders`) | `WorkspaceGit`, as `HeadMoved` | |
-| `ProjectSearchEngine` (ripgrep) | `WorkspaceSearch` | |
+| `ProjectSearchEngine` (ripgrep), and its re-reads of files whose edits were saved or discarded | `WorkspaceSearch.search` | done |
 | `GitRepository` | `WorkspaceGit` (a protocol; `GitRepository` the local one) | |
-| `LanguageServers` spawning a process, and its warming reads | `WorkspaceProcesses.languageServer` | |
+| `LanguageServers` spawning a process, its warming list (`rg --files`) and reads | `WorkspaceProcesses.languageServer` | |
 | `TerminalSession` spawning a PTY | `WorkspaceProcesses.terminal` | |
 
-`WorkspaceFiles` (`Sources/LavaProjectCore/WorkspaceFiles.swift`) is
-synchronous, as every caller is; `EditorSession.files` is the window's, and
-`LocalWorkspaceFiles` today's code, which the host will run too. What is the
+`WorkspaceFiles` and `WorkspaceSearch` (`Sources/LavaProjectCore`) are
+synchronous, as every caller is; `EditorSession.files` and
+`.workspaceSearch` are the window's, and the `Local…` implementations
+today's code, which the host will run too. Unsaved buffers stay out of
+search: the panel searches them itself and lays them over the answer,
+whichever machine it came from. What is the
 laptop's whatever the folder — settings, caches, session and workspace
 files, extensions, the home folder's tools — stays off it on purpose.
 

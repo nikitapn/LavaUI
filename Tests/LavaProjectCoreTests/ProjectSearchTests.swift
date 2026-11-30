@@ -173,6 +173,35 @@ final class ProjectSearchTests: XCTestCase {
         wait(for: [finished], timeout: 3)
     }
 
+    /// The seam answers as the engine does: the same files, and a search
+    /// limited by `paths` reads only those.
+    func testLocalWorkspaceSearchListsAndSearchesWithRipgrep() throws {
+        _ = try XCTUnwrapOrSkip(ProjectSearchEngine.findRipgrep())
+        let root = try scratch()
+        try write("skipped/\n", ".gitignore", in: root)
+        try write("needle\n", "a.txt", in: root)
+        try write("needle needle\n", "src/b.txt", in: root)
+        try write("needle\n", "skipped/c.txt", in: root)
+        let search: any WorkspaceSearch = LocalWorkspaceSearch()
+
+        let base = root.standardizedFileURL.path
+        XCTAssertEqual(Set(try XCTUnwrap(search.files(root: root))), [base + "/a.txt", base + "/src/b.txt"])
+
+        var options = ProjectSearchOptions()
+        options.query = "needle"
+        let all = try search.search(root: root, options: options, cancellation: .init())
+        XCTAssertEqual(Set(all.files.map(\.path)), ["a.txt", "src/b.txt"])
+        XCTAssertEqual(all.count, 3)
+        let one = try search.search(root: root, options: options, cancellation: .init(), paths: ["src/b.txt"])
+        XCTAssertEqual(one.files.map(\.path), ["src/b.txt"])
+
+        let cancelled = ProjectSearchCancellation()
+        cancelled.cancel()
+        XCTAssertThrowsError(try search.search(root: root, options: options, cancellation: cancelled)) {
+            XCTAssertTrue($0 is CancellationError)
+        }
+    }
+
     private func scratch() throws -> URL {
         let path = FileManager.default.temporaryDirectory
             .appendingPathComponent("lava-search-\(UUID().uuidString)", isDirectory: true)

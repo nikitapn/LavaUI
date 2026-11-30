@@ -304,12 +304,16 @@ final class EditorSession {
     /// (docs/lavaeditor-remote.md). Settings, caches and the session's own
     /// files are this machine's whatever this is, and do not go through it.
     let files: any WorkspaceFiles = LocalWorkspaceFiles()
+    /// Where this window's folder is searched and its files listed — ripgrep,
+    /// next to the files. See `files`.
+    let workspaceSearch: any WorkspaceSearch = LocalWorkspaceSearch()
 
     init(editor: Editor? = nil) {
         fontEditor = editor
         fonts = EditorFonts(editor: editor)
         documents = [EditorDocument(id: takeID(), url: nil, text: "")]
         projectSearch.buffers = { [weak self] root in self?.searchBuffers(under: root) ?? [] }
+        projectSearch.engine = workspaceSearch
         startLanguageServers()
         recentProjectPaths = RecentProjects.load()
         startEditorSettings()
