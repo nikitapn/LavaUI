@@ -102,9 +102,7 @@ twice.
   11 ms; that was printing `type(of: error)`, whose first metadata demangling
   is slow under the interpreter. Extension code should avoid reflection on
   hot paths.
-- **Size.** The guest is 12.7 MB stripped, nearly all of it Foundation
-  (`JSONDecoder` from FoundationEssentials). A guest SDK that keeps to the
-  standard library would be far smaller.
+- **Size.** See below: 6.06 MB without Foundation.
 
 ## Under Wasmtime
 
@@ -146,6 +144,34 @@ the guest, so the engine only delivers events. Every scenario passes:
   time, so it made 408 calls into the guest to WasmKit's 3,099 for the
   same bytes, and its timers are plain sleeping threads rather than
   `DispatchQueue.asyncAfter`, hence the tighter ticks.
+
+## Without Foundation
+
+The guest now links only the standard library, `_Concurrency` and the SDK.
+JSON is `JSONValue` (`guest/Sources/HostAsync/JSONValue.swift`), a small
+parser over bytes, instead of FoundationEssentials' `JSONDecoder`. The LSP
+framer finds `\r\n\r\n` with a byte search: `firstRange(of:)` links all
+of Swift's regex engine (`_StringProcessing` and `_RegexParser`, 4,700
+functions).
+
+| Guest | Stripped size |
+| --- | ---: |
+| With FoundationEssentials | 12.7 MB |
+| Standard library only, `firstRange(of:)` still in | 7.6 MB |
+| Standard library only (now) | 6.06 MB |
+| Floor: one `log` call and nothing else | 5.57 MB |
+
+The floor is the whole standard library and its Unicode tables. Its
+archive is not built for dead-stripping, so `-Osize`, `-function-sections`
+and `--gc-sections` change almost nothing (6.05 MB). The SDK, the
+concurrency runtime and this model add about 0.5 MB to it. Only Embedded
+Swift goes below the floor, and LavaUI cannot be built for it.
+
+| | 12.7 MB guest | 6.06 MB guest |
+| --- | ---: | ---: |
+| WasmKit, ready to run | 49 ms | 26 ms |
+| Wasmtime, cold compile | 2,140 ms | 972 ms |
+| Wasmtime, from its cache | 142 ms | 62 ms |
 
 ## Caveats
 

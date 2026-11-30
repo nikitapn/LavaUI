@@ -1,4 +1,3 @@
-import FoundationEssentials
 import HostAsync
 
 /// A model as ADR 004 has one: plain `async` Swift on one thread, driven by
@@ -101,10 +100,9 @@ enum Model {
         var framer = Framer()
         reading: for try await bytes in server.output {
             for message in framer.append(bytes) {
-                guard let reply = try? JSONDecoder().decode(InitializeReply.self, from: Data(message)),
-                      reply.id == 1 else { continue }
-                let name = reply.result?.serverInfo?.name ?? "?"
-                let version = reply.result?.serverInfo?.version ?? "?"
+                guard let reply = JSONValue.parse(message), reply["id"]?.number == 1 else { continue }
+                let name = reply["result"]?["serverInfo"]?["name"]?.string ?? "?"
+                let version = reply["result"]?["serverInfo"]?["version"]?.string ?? "?"
                 Host.log("lsp: \(name) \(version) answered initialize in \(started.duration(to: .now))")
                 break reading
             }
@@ -120,24 +118,26 @@ enum Model {
         Array("Content-Length: \(json.utf8.count)\r\n\r\n\(json)".utf8)
     }
 
-    struct InitializeReply: Decodable {
-        struct Result: Decodable {
-            struct ServerInfo: Decodable { var name: String; var version: String? }
-            var serverInfo: ServerInfo?
-        }
-        var id: Int?
-        var result: Result?
-    }
-
     /// `Content-Length` framing.
     struct Framer {
+        /// `Collection.firstRange(of:)` would do, and links all of Swift's
+        /// regex engine (_StringProcessing, _RegexParser: 4,700 functions).
+        static func find(_ needle: [UInt8], in haystack: [UInt8]) -> Range<Int>? {
+            guard haystack.count >= needle.count else { return nil }
+            for start in 0...(haystack.count - needle.count)
+            where haystack[start..<(start + needle.count)].elementsEqual(needle) {
+                return start..<(start + needle.count)
+            }
+            return nil
+        }
+
         private var buffer: [UInt8] = []
 
         mutating func append(_ bytes: [UInt8]) -> [[UInt8]] {
             buffer += bytes
             var messages: [[UInt8]] = []
             let separator: [UInt8] = Array("\r\n\r\n".utf8)
-            while let end = buffer.firstRange(of: separator) {
+            while let end = Self.find(separator, in: buffer) {
                 let header = String(decoding: buffer[..<end.lowerBound], as: UTF8.self)
                 guard let length = header.split(separator: "\r\n").compactMap({ line -> Int? in
                     let parts = line.split(separator: ":", maxSplits: 1)
