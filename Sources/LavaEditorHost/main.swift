@@ -5,9 +5,14 @@
 // object reference — the only line on stdout.
 //
 //   lava-editor-host [--port N] [--hostname NAME] [--state DIR]
+//                    [--detach] [--replace] [--stop]
 //
 // A second start while one runs prints the running host's reference and
 // exits, so the bootstrap never has to know which case it is in.
+// `--detach` serves from a new session and returns once the reference is
+// printed — what an ssh command needs, which must end for the bootstrap to
+// go on. `--replace` stops a running host first (one speaking another
+// protocol); `--stop` only stops it.
 
 import Foundation
 import Glibc
@@ -22,6 +27,8 @@ func fail(_ message: String, status: Int32 = 1) -> Never {
     exit(status)
 }
 
+func errorText() -> String { String(cString: strerror(errno)) }
+
 // MARK: Arguments
 
 var port: UInt16 = 0
@@ -34,6 +41,11 @@ let environment = ProcessInfo.processInfo.environment
 let home = environment["HOME"] ?? NSHomeDirectory()
 var state = (environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.config")
     + "/lava-editor-host"
+var detach = false
+var replace = false
+var stopOnly = false
+/// What a detached child is started with: everything but the modes.
+var serveArguments: [String] = []
 
 var arguments = CommandLine.arguments.dropFirst()
 while let argument = arguments.popFirst() {
@@ -41,12 +53,21 @@ while let argument = arguments.popFirst() {
     case "--port":
         guard let value = arguments.popFirst().flatMap(UInt16.init) else { fail("--port takes a number") }
         port = value
+        serveArguments += [argument, String(value)]
     case "--hostname":
         guard let value = arguments.popFirst() else { fail("--hostname takes a name") }
         hostname = value
+        serveArguments += [argument, value]
     case "--state":
         guard let value = arguments.popFirst() else { fail("--state takes a folder") }
         state = value
+        serveArguments += [argument, value]
+    case "--detach":
+        detach = true
+    case "--replace":
+        replace = true
+    case "--stop":
+        stopOnly = true
     case "--version":
         print(version)
         exit(0)
@@ -59,15 +80,77 @@ while let argument = arguments.popFirst() {
 
 umask(0o077)
 guard mkdir(state, 0o700) == 0 || errno == EEXIST else {
-    fail("cannot make \(state): \(String(cString: strerror(errno)))")
+    fail("cannot make \(state): \(errorText())")
 }
 let runtime = environment["XDG_RUNTIME_DIR"].flatMap { $0.isEmpty ? nil : $0 + "/lava-editor-host" } ?? state
 guard mkdir(runtime, 0o700) == 0 || errno == EEXIST else {
-    fail("cannot make \(runtime): \(String(cString: strerror(errno)))")
+    fail("cannot make \(runtime): \(errorText())")
 }
 let referenceFile = runtime + "/host.ior"
-let lock = open(runtime + "/host.lock", O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
-guard lock >= 0 else { fail("cannot open the lock: \(String(cString: strerror(errno)))") }
+let lockFile = runtime + "/host.lock"
+let lock = open(lockFile, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+guard lock >= 0 else { fail("cannot open the lock: \(errorText())") }
+
+/// Ends the running host, if one is: the lock holds its pid.
+func stopRunning() {
+    guard flock(lock, LOCK_EX | LOCK_NB) != 0 else {
+        flock(lock, LOCK_UN)
+        return
+    }
+    let text = (try? String(contentsOfFile: lockFile, encoding: .utf8)) ?? ""
+    guard let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0 else {
+        fail("a host holds \(lockFile) but did not write its pid")
+    }
+    kill(pid, SIGTERM)
+    for _ in 0..<100 {
+        if flock(lock, LOCK_EX | LOCK_NB) == 0 {
+            flock(lock, LOCK_UN)
+            return
+        }
+        usleep(50_000)
+    }
+    fail("the running host (pid \(pid)) did not stop")
+}
+
+if stopOnly || replace { stopRunning() }
+if stopOnly { exit(0) }
+
+if detach {
+    // This process returns once the reference is printed; the host itself
+    // is a child in a session of its own, so the ssh command that ran this
+    // can end without taking it along. Its stderr goes to host.log.
+    var pipeEnds: [Int32] = [0, 0]
+    guard pipe(&pipeEnds) == 0 else { fail("pipe: \(errorText())") }
+    let log = open(state + "/host.log", O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0o600)
+    var actions = posix_spawn_file_actions_t()
+    posix_spawn_file_actions_init(&actions)
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
+    posix_spawn_file_actions_adddup2(&actions, pipeEnds[1], 1)
+    if log >= 0 { posix_spawn_file_actions_adddup2(&actions, log, 2) }
+    // Nothing else the starter had open goes along: a descriptor of the
+    // ssh session's own pipes held by the host keeps that session — and the
+    // bootstrap waiting on it — open for as long as the host runs.
+    posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+    var attributes = posix_spawnattr_t()
+    posix_spawnattr_init(&attributes)
+    posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETSID))
+    let executable = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
+        ?? CommandLine.arguments[0]
+    let argv = ([executable] + serveArguments).map { strdup($0) } + [nil]
+    var child: pid_t = 0
+    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, environ)
+    guard spawned == 0 else { fail("cannot start the host: \(String(cString: strerror(spawned)))") }
+    close(pipeEnds[1])
+    var line = Data()
+    var byte: UInt8 = 0
+    while read(pipeEnds[0], &byte, 1) == 1, byte != UInt8(ascii: "\n") { line.append(byte) }
+    guard !line.isEmpty else {
+        fail("the host did not start; see \(state)/host.log")
+    }
+    FileHandle.standardOutput.write(line + Data("\n".utf8))
+    exit(0)
+}
+
 if flock(lock, LOCK_EX | LOCK_NB) != 0 {
     // Running already: its reference, once it has written one.
     for _ in 0..<50 {
@@ -79,6 +162,9 @@ if flock(lock, LOCK_EX | LOCK_NB) != 0 {
     }
     fail("another host holds \(runtime)/host.lock but published no reference")
 }
+// The pid, for `--stop` and `--replace` to find.
+ftruncate(lock, 0)
+_ = "\(getpid())\n".withCString { write(lock, $0, strlen($0)) }
 
 // MARK: Certificates
 
@@ -159,6 +245,10 @@ do {
     fail("cannot write \(referenceFile): \(error)")
 }
 FileHandle.standardOutput.write(Data((reference + "\n").utf8))
+// Detached, stdout was the starter's pipe, which is gone once it has the
+// line.
+let devNull = open("/dev/null", O_WRONLY)
+if devNull >= 0 { dup2(devNull, 1) }
 
 // Until told to stop. The lock goes with the process.
 let stops = [SIGTERM, SIGINT, SIGHUP].map { signal in

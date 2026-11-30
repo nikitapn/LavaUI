@@ -72,6 +72,41 @@ behind an IDL, plus a process table.
    drop UDP. Same IDL, same stubs, a different endpoint; the tunnel is the
    authentication there.
 
+Steps 1 to 5 are `SSHBootstrap` (`Sources/LavaEditorRemote/SSHBootstrap.swift`),
+run by `LavaEditor --remote <destination> /path/on/host`; 6 is not built yet.
+What it settled:
+
+- **Four kinds of ssh call**, none of them anything a login shell has to
+  parse beyond plain words: `sh -s` with a script on stdin (the probe, then
+  trust-and-start, which carries the laptop's certificate as a heredoc),
+  `mkdir -p .cache/…` and `cat > .cache/…/lava-editor-host.part` for the
+  upload, and `ssh -G` for the address. A fish login shell sees nothing it
+  could misread. Each runs with `BatchMode=yes`: nothing can answer a
+  password prompt, so the user's keys or agent have to let it in.
+- **The binary's folder is the first 16 hex digits of its SHA-256**, so a
+  different build is copied and an identical one never is. It is copied
+  only to a machine whose `uname -sm` is this one's — the editor carries
+  one binary.
+- **`lava-editor-host --detach`** starts the host in a session of its own
+  and returns once it has printed the reference; or prints the running
+  one's. The child closes every descriptor above stderr. Without that it
+  held one of the ssh session's pipes and the session never ended — the
+  bootstrap waited on it for as long as the host ran. `--replace` stops a
+  running host first, which the editor asks for once when `Hello` raises
+  `ProtocolMismatch`; `--stop` only stops it. The lock file holds the pid.
+- **The laptop's certificate** goes into `clients.pem` only if its body is
+  not there already. **The host's** comes back and is pinned as
+  `~/.config/lavaeditor/remote/hosts/<destination>.pem`, replacing what was
+  pinned for that name — it came over ssh — and `hosts.pem` is rebuilt from
+  them all, then set on the running `Rpc`.
+- **The reference is pointed at `ssh -G`'s `hostname`**, keeping the port:
+  the host names itself by `gethostname`, which the laptop may not resolve.
+
+Tested against a stand-in `ssh` that runs each command here with a home of
+its own (`LAVA_EDITOR_SSH`): first contact copies, trusts, starts and pins;
+a second copies nothing and finds the same host; a replace starts another;
+the editor then opens the folder. Not yet against a real second machine.
+
 ## One host per user, objects per session
 
 A host runs as the Unix user who logged in and serves every connection of
@@ -376,9 +411,11 @@ the remote side.
    the laptop.
 2. **The host with files, search and git.** Open a remote folder: the tree,
    documents, saving, search, Source Control, blame, the diff view. The IDL
-   is written (`idl/editor_host.npidl`), the host serves it, and the editor
-   opens a folder through it (both below) — by hand for now, with
-   `--remote`. Next is the ssh bootstrap, which does that hand work.
+   is written (`idl/editor_host.npidl`), the host serves it, and
+   `LavaEditor --remote <ssh destination> /path` sets everything up over
+   ssh and opens the folder (Connecting, and below). What is left: opening
+   a remote folder from inside a running editor (Open Folder…, recents as
+   `WorkspaceLocation`s) and the TCP fallback.
 3. **Language servers and terminals** over `bidi_stream`s.
 4. **Extensions** on the remote side.
 5. **Reconnecting**: unsaved buffers survive a dropped connection (they are
