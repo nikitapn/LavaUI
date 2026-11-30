@@ -180,7 +180,7 @@ extension EditorSession {
         var newRoot = newTop
         if let inside = repository.relativePath(of: project.tree.root), !inside.isEmpty {
             let candidate = newTop.appendingPathComponent(inside, isDirectory: true)
-            if Self.isDirectory(candidate) { newRoot = candidate }
+            if files.isDirectory(candidate) { newRoot = candidate }
         }
 
         stashPosition()
@@ -196,7 +196,7 @@ extension EditorSession {
                 continue
             }
             let target = newTop.appendingPathComponent(relative).standardizedFileURL
-            guard FileManager.default.fileExists(atPath: target.path) else {
+            guard files.exists(target, followingLinks: true) else {
                 closing.insert(document.id)
                 continue
             }
@@ -280,16 +280,16 @@ extension EditorSession {
             let document = documents[index]
             guard let url = document.url, !document.isModified, document.preview == nil,
                   repository.relativePath(of: url) != nil else { continue }
-            guard FileManager.default.fileExists(atPath: url.path) else {
+            guard files.exists(url, followingLinks: true) else {
                 vanished.append(document.id)
                 continue
             }
             guard document.isLoaded else { continue }
-            if let data = try? Data(contentsOf: url), data == Data(document.text.utf8) {
+            if let data = try? files.read(url), data == Data(document.text.utf8) {
                 refreshBaseline(index)
                 continue
             }
-            _ = documents[index].load()
+            _ = documents[index].load(from: files)
             if index == activeIndex { controller.restore(documents[index].position ?? .start) }
             refreshBaseline(index)
         }

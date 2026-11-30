@@ -276,8 +276,8 @@ extension EditorSession {
         for index in documents.indices {
             let document = documents[index]
             guard let url = document.url, document.isLoaded, !document.isModified, document.preview == nil,
-                  let data = try? Data(contentsOf: url), data != Data(document.text.utf8) else { continue }
-            _ = documents[index].load()
+                  let data = try? files.read(url), data != Data(document.text.utf8) else { continue }
+            _ = documents[index].load(from: files)
             if index == activeIndex { controller.restore(documents[index].position ?? .start) }
             refreshBaseline(index)
         }

@@ -99,7 +99,12 @@ final class FindFile: @unchecked Sendable {
         return FileManager.default.homeDirectoryForCurrentUser
     }
 
-    init(base: URL, projectRoot: URL?, returnFocus: CommandPalette.ReturnFocus) {
+    /// Where folders are listed and paths described: the window's files.
+    let files: any WorkspaceFiles
+
+    init(base: URL, projectRoot: URL?, returnFocus: CommandPalette.ReturnFocus,
+         files: any WorkspaceFiles = LocalWorkspaceFiles()) {
+        self.files = files
         self.base = base
         self.projectRoot = projectRoot
         self.returnFocus = returnFocus
@@ -134,7 +139,7 @@ final class FindFile: @unchecked Sendable {
             let path = FindFilePath(text)
             if !path.query.isEmpty {
                 let literal = path.destination(relativeTo: base, home: home)
-                if !FileManager.default.fileExists(atPath: literal.path),
+                if files.info(literal, followingLinks: true) == nil,
                    total == 1, let row = rows.first, row.isDirectory {
                     edited = path.completing(row.name, directory: true)
                 }
@@ -175,7 +180,7 @@ final class FindFile: @unchecked Sendable {
 
     func details(for row: Row) -> FindFileDetails? {
         if let cached = details[row.url] { return cached }
-        let value = FindFileDetails.read(row.url)
+        let value = FindFileDetails.read(row.url, files: files)
         details[row.url] = .some(value)
         return value
     }
@@ -225,7 +230,7 @@ final class FindFile: @unchecked Sendable {
         let folder = path.directory(relativeTo: base, home: home)
         if folder != directory {
             directory = folder
-            entries = (try? FindFileEntry.list(in: folder)) ?? []
+            entries = (try? FindFileEntry.list(in: folder, files: files)) ?? []
             directoryFilter = FilePathFilter(entries.map(\.name))
         }
         let result = directoryFilter.rank(path.query)
@@ -280,7 +285,8 @@ extension EditorSession {
         } else {
             returnFocus = .node(FocusManager.focusedID)
         }
-        let picker = FindFile(base: base, projectRoot: mode == .project ? root : nil, returnFocus: returnFocus)
+        let picker = FindFile(base: base, projectRoot: mode == .project ? root : nil, returnFocus: returnFocus,
+                              files: files)
         findFile.picker = picker
         picker.focusAtEnd()
         if let root = picker.projectRoot { findFile.loadProject(root, into: picker) }
@@ -306,28 +312,25 @@ extension EditorSession {
             return
         }
         guard let url = chosen?.url ?? picker.destination else { return }
-        let files = FileManager.default
-        var isDirectory: ObjCBool = false
-        if files.fileExists(atPath: url.path, isDirectory: &isDirectory) {
-            if isDirectory.boolValue {
+        // Followed, so a link to a folder enters it and a link to a file opens.
+        if let info = files.info(url, followingLinks: true) {
+            if info.kind == .directory {
                 picker.enterDirectory(url)
                 return
             }
         } else if chosen == nil {
-            let parent = url.deletingLastPathComponent()
-            guard files.fileExists(atPath: parent.path, isDirectory: &isDirectory), isDirectory.boolValue else {
+            guard files.isDirectory(url.deletingLastPathComponent()) else {
                 picker.message = "Parent directory does not exist."
                 return
             }
             do {
-                try Data().write(to: url, options: .withoutOverwriting)
+                try files.createFile(url)
             } catch {
                 picker.message = "Could not create \(url.lastPathComponent): \(error.localizedDescription)"
                 return
             }
         }
-        let resolved = url.resolvingSymlinksInPath()
-        guard (try? files.attributesOfItem(atPath: resolved.path)[.type]) as? FileAttributeType == .typeRegular else {
+        guard files.isFile(url) else {
             picker.message = "Could not open \(url.lastPathComponent) as a file."
             return
         }

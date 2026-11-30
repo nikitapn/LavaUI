@@ -175,7 +175,7 @@ struct CommitMenu: View {
         // commit may have moved or deleted.
         let paths = SourceControlMenu.unique(files.map(\.file.path))
         let existing = paths.filter { path in
-            root.map { FileManager.default.fileExists(atPath: $0.appendingPathComponent(path).path) } ?? false
+            root.map { session.files.exists($0.appendingPathComponent(path), followingLinks: true) } ?? false
         }
         let atCommit = files.filter { $0.file.change != .deleted }
         let entries: [MenuEntry]

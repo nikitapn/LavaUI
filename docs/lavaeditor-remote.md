@@ -180,15 +180,23 @@ What changes first, and with no behaviour change: everything that touches the
 disk goes through one protocol, with today's code as its local
 implementation.
 
-| Today | Through |
-|---|---|
-| `ProjectTree` listing, `ProjectFiles.list` (`rg --files`) | `WorkspaceFiles.list` |
-| `FolderWatcher` (inotify) | `WorkspaceFiles.watch` |
-| `ProjectSearchEngine` (ripgrep) | `WorkspaceSearch` |
-| `EditorDocument.load` / save, Revert File, reloads after a discard | `WorkspaceFiles.read` / `write` |
-| `GitRepository` | `WorkspaceGit` (a protocol; `GitRepository` the local one) |
-| `LanguageServers` spawning a process | `WorkspaceProcesses.languageServer` |
-| `TerminalSession` spawning a PTY | `WorkspaceProcesses.terminal` |
+| Today | Through | |
+|---|---|---|
+| `EditorDocument.load` / save, Revert File, the diff's reads, re-reads after a checkout or an agent's edit | `WorkspaceFiles.read` / `write` | done |
+| `ProjectTree` listing, Find File's folders and details | `WorkspaceFiles.list` / `info` | done |
+| New File, New Folder, Rename, Move to Trash, discarding untracked files | `WorkspaceFiles` | done |
+| `ProjectFiles.list` (`rg --files`) | `WorkspaceSearch` | |
+| `FolderWatcher` (inotify) | `WorkspaceFiles.watch` | |
+| `ProjectSearchEngine` (ripgrep) | `WorkspaceSearch` | |
+| `GitRepository` | `WorkspaceGit` (a protocol; `GitRepository` the local one) | |
+| `LanguageServers` spawning a process, and its warming reads | `WorkspaceProcesses.languageServer` | |
+| `TerminalSession` spawning a PTY | `WorkspaceProcesses.terminal` | |
+
+`WorkspaceFiles` (`Sources/LavaProjectCore/WorkspaceFiles.swift`) is
+synchronous, as every caller is; `EditorSession.files` is the window's, and
+`LocalWorkspaceFiles` today's code, which the host will run too. What is the
+laptop's whatever the folder — settings, caches, session and workspace
+files, extensions, the home folder's tools — stays off it on purpose.
 
 Locations become a `WorkspaceLocation` — a host (or none) and a path — rather
 than a bare `URL` wherever a document, a tab, a recent folder or a jump list

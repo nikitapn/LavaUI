@@ -13,7 +13,7 @@ extension EditorSession {
 
     func openFolder(_ url: URL) {
         let root = url.standardizedFileURL
-        guard Self.isDirectory(root) else {
+        guard files.isDirectory(root) else {
             notice = "\(root.path) is not a folder."
             return
         }
@@ -37,9 +37,9 @@ extension EditorSession {
     /// error worth a notice at startup; the sidebar simply is not there.
     func restoreProject(_ path: String, expanded: Set<String>) {
         let root = URL(fileURLWithPath: path, isDirectory: true)
-        guard Self.isDirectory(root) else { return }
+        guard files.isDirectory(root) else { return }
         project?.close()
-        let project = ProjectSession(root: root, expanded: expanded)
+        let project = ProjectSession(root: root, expanded: expanded, files: files)
         let owner = SessionRef(session: self)
         // A commit, a checkout or a reset moved HEAD under every open file.
         project.onRepositoryChanged = {
@@ -91,31 +91,24 @@ extension EditorSession {
         } else {
             parent = ""
         }
-        let directory = project.tree.url(of: parent).path
-        // `lstat`, not `fileExists`: a dangling link still holds its name.
-        func exists(_ path: String) -> Bool {
-            var info = stat()
-            return lstat(path, &info) == 0
-        }
+        let directoryURL = project.tree.url(of: parent)
+        let directory = directoryURL.path
+        // A dangling link still holds its name, which `exists` counts.
+        let files = files
+        func exists(_ path: String) -> Bool { files.exists(URL(fileURLWithPath: path), followingLinks: false) }
         let made: String
         do {
             if folder {
-                made = try NewFolder.make(
-                    named: NewFolder.freeName(in: directory, exists: exists), in: directory
-                )
+                made = try files.makeFolder(
+                    named: NewFolder.freeName(in: directory, exists: exists), in: directoryURL
+                ).path
             } else {
                 var name = "untitled"
                 if exists(directory + "/" + name) {
                     name = CopyNaming.keepBoth(name, isDirectory: false, in: directory, exists: exists)
                 }
                 made = directory + "/" + name
-                // Exclusive, so a file that appeared since the check is not
-                // emptied out.
-                let fd = Glibc.open(made, O_WRONLY | O_CREAT | O_EXCL, 0o644)
-                guard fd >= 0 else {
-                    throw FileAccessError(path: made, message: String(cString: strerror(errno)))
-                }
-                Glibc.close(fd)
+                try files.createFile(URL(fileURLWithPath: made))
             }
         } catch {
             notice = "Could not make a new \(folder ? "folder" : "file"): \(Self.describe(error))"
@@ -135,21 +128,20 @@ extension EditorSession {
     func commitRename() {
         guard let project, let path = project.renaming else { return }
         let old = project.tree.url(of: path)
-        let newPath: String
+        let new: URL
         do {
-            newPath = try Rename.rename(old.path, to: project.renameText)
+            new = try files.rename(old, to: project.renameText)
         } catch {
             notice = "Could not rename \(old.lastPathComponent): \(Self.describe(error))"
             return
         }
         project.renaming = nil
         project.treeFocused = true
-        let new = URL(fileURLWithPath: newPath)
         let wasCreating = project.creating == path
         project.creating = nil
         defer {
             // A file just made is made to be written in.
-            if wasCreating, !Self.isDirectory(new), let relative = project.tree.path(of: new) {
+            if wasCreating, !files.isDirectory(new), let relative = project.tree.path(of: new) {
                 project.selected = relative
                 open([new], mode: .treeDoubleClick)
                 FrameTasks.after { [controller] in controller.focus() }
@@ -193,15 +185,7 @@ extension EditorSession {
     /// that existed for two seconds is not something anyone wants back.
     private func discardIfEmpty(_ path: String) {
         guard let project else { return }
-        let url = project.tree.url(of: path)
-        let removed: Bool
-        if Self.isDirectory(url) {
-            removed = rmdir(url.path) == 0
-        } else {
-            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? -1
-            removed = size == 0 && unlink(url.path) == 0
-        }
-        if removed { project.removed(path) }
+        if files.removeIfEmpty(project.tree.url(of: path)) { project.removed(path) }
     }
 
     /// Moves the selected row to the Trash (Delete). The Trash is the undo,
@@ -212,7 +196,7 @@ extension EditorSession {
         guard let project, let path = project.selected, !path.isEmpty else { return }
         let url = project.tree.url(of: path).standardizedFileURL
         do {
-            try TrashCan().trash(url.path)
+            try files.trash(url)
         } catch {
             notice = "Could not move \(url.lastPathComponent) to the Trash: \(Self.describe(error))"
             return
@@ -272,11 +256,5 @@ extension EditorSession {
     func followActive() {
         guard let project, let url = active.url else { return }
         project.reveal(url)
-    }
-
-    static func isDirectory(_ url: URL) -> Bool {
-        var isDirectory: ObjCBool = false
-        return FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory)
-            && isDirectory.boolValue
     }
 }

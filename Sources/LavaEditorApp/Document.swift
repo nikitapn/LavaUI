@@ -97,10 +97,10 @@ struct EditorDocument: EditorTab {
     /// failure, leaving the buffer alone.
     ///
     /// Invalid UTF-8 is displayed with replacement characters in read-only mode.
-    mutating func load() -> Bool {
+    mutating func load(from files: any WorkspaceFiles) -> Bool {
         guard let url else { return true }
         do {
-            let data = try Data(contentsOf: url)
+            let data = try files.read(url)
             let decoded = String(data: data, encoding: .utf8)
             hasInvalidUTF8 = decoded == nil
             text = decoded ?? String(decoding: data, as: UTF8.self)
@@ -118,13 +118,13 @@ struct EditorDocument: EditorTab {
 
     /// Writes `text` to `target`, adopting it as this document's file.
     ///
-    /// `.atomic` so a failed write leaves the previous contents rather than a
-    /// truncated file: the failure mode of a plain write is losing the version
-    /// that was already safe on disk.
-    mutating func save(to target: URL) -> String? {
+    /// All or nothing (`WorkspaceFiles.write`), so a failed write leaves the
+    /// previous contents rather than a truncated file: the failure mode of a
+    /// plain write is losing the version that was already safe on disk.
+    mutating func save(to target: URL, files: any WorkspaceFiles) -> String? {
         if let saveUnavailable { return saveUnavailable }
         do {
-            try Data(text.utf8).write(to: target, options: .atomic)
+            try files.write(Data(text.utf8), to: target)
             url = target
             isModified = false
             loadError = nil

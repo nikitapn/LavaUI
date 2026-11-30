@@ -299,6 +299,12 @@ final class EditorSession {
     @ObservationIgnored
     private var lineCountCache: (document: Int, bytes: Int, revision: Int, lines: Int)?
 
+    /// Where this window's documents and folder are read and written. Local
+    /// for now; a window on a remote folder will get the host's instead
+    /// (docs/lavaeditor-remote.md). Settings, caches and the session's own
+    /// files are this machine's whatever this is, and do not go through it.
+    let files: any WorkspaceFiles = LocalWorkspaceFiles()
+
     init(editor: Editor? = nil) {
         fontEditor = editor
         fonts = EditorFonts(editor: editor)
@@ -572,7 +578,7 @@ final class EditorSession {
               !documents[index].isLoaded,
               documents[index].loadError == nil
         else { return }
-        if !documents[index].load() {
+        if !documents[index].load(from: files) {
             notice = "\(documents[index].name): \(documents[index].loadError ?? "could not be read")"
         } else if let url = documents[index].url {
             rememberFile(url)
@@ -702,7 +708,7 @@ final class EditorSession {
             guard let url = FileDialog.saveFile(title: "Save As", defaultName: document.name) else { return false }
             target = url
         }
-        if let error = documents[index].save(to: target) {
+        if let error = documents[index].save(to: target, files: files) {
             notice = "Could not save \(target.lastPathComponent): \(error)"
             return false
         }
@@ -719,7 +725,7 @@ final class EditorSession {
     func reload() {
         guard documents.indices.contains(activeIndex),
               documents[activeIndex].url != nil else { return }
-        if documents[activeIndex].load() {
+        if documents[activeIndex].load(from: files) {
             controller.restore(documents[activeIndex].position ?? .start)
             refreshBaseline(activeIndex)
             notice = "Reloaded \(documents[activeIndex].name)"
@@ -745,7 +751,7 @@ final class EditorSession {
         guard canRevert, let url = active.url else { return }
         let data: Data
         do {
-            data = try Data(contentsOf: url)
+            data = try files.read(url)
         } catch {
             notice = "Could not revert: \(error.localizedDescription)"
             return
@@ -1255,15 +1261,15 @@ final class EditorSession {
             .filter { !$0.hasPrefix("-") }
             .map(fileURL)
         if let workspace = urls.first(where: {
-            $0.pathExtension.lowercased() == EditorWorkspace.pathExtension && !Self.isDirectory($0)
+            $0.pathExtension.lowercased() == EditorWorkspace.pathExtension && !files.isDirectory($0)
         }) {
             openWorkspace(workspace)
             return
         }
         // A folder on the command line is the project, as `code .` makes it.
-        if let folder = urls.first(where: { $0.hasDirectoryPath || Self.isDirectory($0) }) {
+        if let folder = urls.first(where: { $0.hasDirectoryPath || files.isDirectory($0) }) {
             openFolder(folder)
-            urls.removeAll { $0.hasDirectoryPath || Self.isDirectory($0) }
+            urls.removeAll { $0.hasDirectoryPath || files.isDirectory($0) }
         }
         open(urls)
     }

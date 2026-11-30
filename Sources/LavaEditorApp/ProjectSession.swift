@@ -63,8 +63,8 @@ final class ProjectSession {
 
     var name: String { tree.root.lastPathComponent }
 
-    init(root: URL, expanded: Set<String> = []) {
-        tree = ProjectTree(root: root)
+    init(root: URL, expanded: Set<String> = [], files: any WorkspaceFiles = LocalWorkspaceFiles()) {
+        tree = ProjectTree(root: root, files: files)
         tree.restore(expanded: expanded)
         rows = tree.rows
         let owner = ProjectRef(project: self)

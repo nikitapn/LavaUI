@@ -11,13 +11,10 @@ public struct FindFileEntry: Equatable, Sendable {
     }
 
     /// Keep the directory order ready for an empty query.
-    public static func list(in directory: URL) throws -> [Self] {
-        let files = FileManager.default
-        return try files.contentsOfDirectory(atPath: directory.path).map { name in
-            var isDirectory: ObjCBool = false
-            files.fileExists(atPath: directory.appendingPathComponent(name).path, isDirectory: &isDirectory)
-            return Self(name: name, isDirectory: isDirectory.boolValue)
-        }.sorted {
+    public static func list(
+        in directory: URL, files: any WorkspaceFiles = LocalWorkspaceFiles()
+    ) throws -> [Self] {
+        try files.list(directory).map { Self(name: $0.name, isDirectory: $0.isDirectory) }.sorted {
             if $0.isDirectory != $1.isDirectory { return $0.isDirectory }
             let order = $0.name.compare($1.name, options: .caseInsensitive)
             return order == .orderedSame ? $0.name < $1.name : order == .orderedAscending
@@ -30,12 +27,15 @@ public struct FindFileDetails: Equatable, Sendable {
     public let size: String
     public let modified: String
 
-    public static func read(_ url: URL, now: Date = Date()) -> Self? {
-        var info = stat()
-        guard url.path.withCString({ lstat($0, &info) }) == 0 else { return nil }
-        return Self(permissions: permissionText(info.st_mode),
-                    size: sizeText(Int64(info.st_size)),
-                    modified: modifiedText(Date(timeIntervalSince1970: Double(info.st_mtim.tv_sec)), now: now))
+    public static func read(
+        _ url: URL, files: any WorkspaceFiles = LocalWorkspaceFiles(), now: Date = Date()
+    ) -> Self? {
+        guard let info = files.info(url, followingLinks: false) else { return nil }
+        // Whole seconds, as before: the listing shows minutes at most.
+        let modified = Date(timeIntervalSince1970: info.modified.timeIntervalSince1970.rounded(.down))
+        return Self(permissions: permissionText(mode_t(info.mode)),
+                    size: sizeText(info.size),
+                    modified: modifiedText(modified, now: now))
     }
 
     public static func permissionText(_ mode: mode_t) -> String {

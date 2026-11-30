@@ -47,9 +47,12 @@ public struct ProjectTree: Sendable {
     public private(set) var listings: [String: [ProjectNode]] = [:]
     /// Expanded folders, by path. The root is always open.
     public private(set) var expanded: Set<String> = [""]
+    /// Where the folders are read from.
+    public let files: any WorkspaceFiles
 
-    public init(root: URL) {
+    public init(root: URL, files: any WorkspaceFiles = LocalWorkspaceFiles()) {
         self.root = root.standardizedFileURL
+        self.files = files
     }
 
     /// The URL of a path in the tree.
@@ -72,24 +75,17 @@ public struct ProjectTree: Sendable {
     /// Reads one folder: folders first, then files, each in natural order.
     /// Nil when it cannot be read — gone, or not ours to read.
     public static func list(
-        _ directory: URL, path: String, hidden: Set<String>
+        _ directory: URL, path: String, hidden: Set<String>,
+        files source: any WorkspaceFiles = LocalWorkspaceFiles()
     ) -> [ProjectNode]? {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: directory.path) else {
-            return nil
-        }
+        // Links are followed: a link to a folder opens like one. A loop is
+        // harmless here, because nothing is listed until it is clicked. A
+        // dangling link is listed as a file — its name is still worth seeing.
+        guard let entries = try? source.list(directory) else { return nil }
         var folders: [ProjectNode] = []
         var files: [ProjectNode] = []
-        for name in names where !hidden.contains(name) {
-            var isDirectory: ObjCBool = false
-            let full = directory.appendingPathComponent(name).path
-            // Follows symlinks: a link to a folder opens like one. A loop is
-            // harmless here, because nothing is listed until it is clicked.
-            guard FileManager.default.fileExists(atPath: full, isDirectory: &isDirectory) else {
-                // A dangling link still has a name worth seeing.
-                files.append(ProjectNode(name: name, path: join(path, name), isDirectory: false))
-                continue
-            }
-            let node = ProjectNode(name: name, path: join(path, name), isDirectory: isDirectory.boolValue)
+        for entry in entries where !hidden.contains(entry.name) {
+            let node = ProjectNode(name: entry.name, path: join(path, entry.name), isDirectory: entry.isDirectory)
             if node.isDirectory { folders.append(node) } else { files.append(node) }
         }
         folders.sort { FileName.compare($0.name, $1.name) }
@@ -112,7 +108,7 @@ public struct ProjectTree: Sendable {
     /// takes its listing, and everything under it, with it.
     @discardableResult
     public mutating func reload(_ path: String) -> Bool {
-        guard let nodes = Self.list(url(of: path), path: path, hidden: hidden) else {
+        guard let nodes = Self.list(url(of: path), path: path, hidden: hidden, files: files) else {
             let had = listings[path] != nil
             forget(path)
             return had

@@ -1,6 +1,7 @@
 import Foundation
 import LavaEditorSettings
 import LavaExplorerCore
+import LavaProjectCore
 import LavaUI
 
 /// File I/O and diagnostics are driven by the frame loop, like the project tree.
@@ -82,7 +83,8 @@ extension EditorSession {
         // Watch ancestors to catch a settings directory created or replaced by another editor.
         [file, file.resolvingSymlinksInPath()].flatMap { file -> [String] in
             var directory = file.deletingLastPathComponent()
-            while !isDirectory(directory) {
+            // Settings are this machine's whatever folder the window has.
+            while !LocalWorkspaceFiles().isDirectory(directory) {
                 let parent = directory.deletingLastPathComponent()
                 guard parent.path != directory.path else { return [] }
                 directory = parent

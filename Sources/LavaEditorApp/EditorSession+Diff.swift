@@ -68,7 +68,11 @@ extension EditorSession {
     func compare(_ old: URL, with new: URL) {
         let oldText: String
         do {
-            oldText = try String(contentsOf: old, encoding: .utf8)
+            guard let text = String(data: try files.read(old), encoding: .utf8) else {
+                notice = "\(old.lastPathComponent) is not valid UTF-8, so there is nothing to compare."
+                return
+            }
+            oldText = text
         } catch {
             notice = "Could not read \(old.path): \(error.localizedDescription)"
             return
@@ -124,7 +128,7 @@ extension EditorSession {
                 }) {
                     new = open.text
                 } else {
-                    new = (try? Data(contentsOf: url)).flatMap { String(data: $0, encoding: .utf8) }
+                    new = (try? files.read(url)).flatMap { String(data: $0, encoding: .utf8) }
                 }
                 // The index, which equals HEAD for a file with nothing staged —
                 // "Staged" would claim a staged change that is not there.
@@ -143,7 +147,7 @@ extension EditorSession {
         // A file that still exists opens in its tab with the diff over it,
         // so Done lands in the file; a deleted one has no tab to open.
         var documentID: Int?
-        if item.change != .deleted, FileManager.default.fileExists(atPath: url.path) {
+        if item.change != .deleted, files.exists(url, followingLinks: true) {
             open([url], mode: .preview)
             documentID = active.id
         }

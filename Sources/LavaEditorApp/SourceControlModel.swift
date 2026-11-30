@@ -97,7 +97,7 @@ extension EditorSession {
         for item in items where item.isUntracked {
             let url = repository.root.appendingPathComponent(item.path)
             do {
-                try TrashCan().trash(url.path)
+                try files.trash(url)
             } catch {
                 project.sourceControl.error = "Could not move \(item.name) to the Trash: \(error.localizedDescription)"
                 project.refreshStatus()
@@ -245,7 +245,7 @@ extension EditorSession {
         let target = url.standardizedFileURL
         for index in documents.indices
         where documents[index].url?.standardizedFileURL == target && !documents[index].isModified {
-            if documents[index].isLoaded { _ = documents[index].load() }
+            if documents[index].isLoaded { _ = documents[index].load(from: files) }
             refreshBaseline(index)
             if index == activeIndex { controller.restore(documents[index].position ?? .start) }
         }
