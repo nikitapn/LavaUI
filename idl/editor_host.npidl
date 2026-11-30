@@ -1,0 +1,421 @@
+/// LavaEditor's remote host: what an editor on one machine asks of a folder
+/// on another. The design is docs/lavaeditor-remote.md; this is its contract.
+///
+/// Every interface mirrors one of the editor's seams — `WorkspaceFiles`,
+/// `WorkspaceSearch`, `WorkspaceGit`/`WorkspaceRepository`,
+/// `WorkspaceProcesses`, `WorkspaceTerminals` — so the editor's remote side
+/// of each is a thin adapter, and the host's side is the editor's own
+/// `Local…` implementation behind a servant.
+///
+/// Paths are absolute, on the host. Times are seconds since 1970 as `f64`.
+/// Bytes are `vector<u8>`; anything that can be large streams rather than
+/// returning in one reply, so no call works in testing and breaks on a big
+/// file.
+///
+/// One host per user per machine. `EditorHost` is its one persistent object;
+/// everything else is handed out per session by `OpenWorkspace` and released
+/// with the session, while what a workspace keeps running — language
+/// servers, shells, watches — belongs to the host and outlives a dropped
+/// connection for a grace period.
+module lava.editorhost;
+
+alias Bytes = vector<u8>;
+
+/// A path could not be read, written or found. `message` is the system's
+/// own wording (strerror), as the editor would show for a local file.
+exception HostError {
+  path: string;
+  message: string;
+}
+
+// MARK: - The host
+
+message ClientHello {
+  /// The editor's protocol version; the host refuses one it does not speak.
+  protocolVersion: u32;
+  /// What the editor calls the machine it runs on, shown to another editor
+  /// that tries to open the same folder ("open on <name>").
+  machine: string;
+}
+
+message HostHello {
+  protocolVersion: u32;
+  /// The host binary's version, for the editor to offer an update.
+  version: string;
+  /// The Unix user the host runs as, and their home — Find File's `~`.
+  user: string;
+  home: string;
+  /// `uname -sm`: what the host was built for.
+  system: string;
+}
+
+/// Raised by `Hello` when the editor's `protocolVersion` is not the host's —
+/// `HostProtocolVersion.current` in Swift, bumped on any change to this file
+/// a host and an editor of different builds could disagree about. The editor
+/// then copies its own host binary over and starts that instead.
+exception ProtocolMismatch {
+  host: u32;
+}
+
+/// The folder is open in another editor, which is named by what it said in
+/// its `ClientHello`. Asked again with `takeOver`, it is this one's instead.
+exception WorkspaceTaken {
+  machine: string;
+}
+
+interface EditorHost {
+  HostHello Hello(client: in ClientHello) raises(ProtocolMismatch);
+
+  /// A `Workspace` for `root`, this session's. A folder is open in one editor
+  /// at a time: another editor holding it raises `WorkspaceTaken`, unless
+  /// `takeOver`, when that editor's workspace hears `takenOver` and this one
+  /// gets the folder — its language servers and shells included.
+  void OpenWorkspace(root: in string, takeOver: in boolean, workspace: out object)
+    raises(HostError, WorkspaceTaken);
+}
+
+// MARK: - A workspace
+
+enum WorkspaceEventKind: u32 {
+  /// Another editor took the folder over; this workspace's objects stop
+  /// answering. The editor says so and offers to take it back.
+  takenOver,
+  /// The host is going away — updated, or the machine shutting down.
+  hostClosing,
+}
+
+message WorkspaceEvent {
+  kind: WorkspaceEventKind;
+  /// For `takenOver`: the machine that has it now.
+  machine: string;
+}
+
+interface Workspace {
+  /// The root it was opened with, resolved on the host.
+  string Root();
+  void Files(files: out object);
+  void Search(search: out object);
+  void Git(git: out object);
+  void Processes(processes: out object);
+  void Terminals(terminals: out object);
+  /// What happens to the workspace from outside this editor. Open for as
+  /// long as the editor shows the folder.
+  stream<WorkspaceEvent> Events();
+}
+
+// MARK: - Files (WorkspaceFiles)
+
+enum FileKind: u32 { file, directory, symlink, other }
+
+message FileInfo {
+  kind: FileKind;
+  /// The whole `st_mode`, type bits included.
+  mode: u32;
+  size: i64;
+  modified: f64;
+}
+
+message DirectoryEntry {
+  name: string;
+  /// A folder, or a link to one.
+  isDirectory: boolean;
+}
+
+/// The folders a watch covers, from the editor; replaces the last set.
+message WatchedFolders {
+  paths: vector<string>;
+}
+
+/// Folders that changed, after a burst went quiet.
+message ChangedFolders {
+  paths: vector<string>;
+}
+
+interface RemoteFiles {
+  /// The file's bytes, in chunks. Raises before the first chunk when it
+  /// cannot be read.
+  stream<Bytes> Read(path: in string) raises(HostError);
+
+  /// A write in three steps, so a connection dropped half way never leaves
+  /// half a file: `BeginWrite` checks the file is still what the editor
+  /// last saw (`expectedModified`, when given) and returns a token; the bytes
+  /// stream into a file beside it; `CommitWrite` renames that over the
+  /// original and answers with what is there now. A token never committed is
+  /// cleaned up when its session ends.
+  u64 BeginWrite(path: in string, expectedModified?: in f64) raises(HostError);
+  void WriteData(token: in u64, data: client_stream<Bytes>);
+  FileInfo CommitWrite(token: in u64) raises(HostError);
+
+  void CreateFile(path: in string) raises(HostError);
+  string MakeFolder(name: in string, directory: in string) raises(HostError);
+  string Rename(path: in string, name: in string) raises(HostError);
+  void Trash(path: in string) raises(HostError);
+  boolean RemoveIfEmpty(path: in string);
+
+  vector<DirectoryEntry> List(directory: in string) raises(HostError);
+  /// Nothing in `info` when nothing is there.
+  void Info(path: in string, followingLinks: in boolean, info?: out FileInfo);
+
+  /// inotify on the host. The editor sends the set of folders to watch
+  /// whenever it changes; the host answers with debounced sets of folders
+  /// that changed — a burst is one message, however many files it wrote.
+  bidi_stream<WatchedFolders, ChangedFolders> Watch(quietMs: in u32, patienceMs: in u32);
+}
+
+// MARK: - Search (WorkspaceSearch)
+
+message SearchOptions {
+  query: string;
+  caseSensitive: boolean;
+  wholeWord: boolean;
+  regularExpression: boolean;
+  include: string;
+  exclude: string;
+}
+
+message MatchRange {
+  start: u32;
+  end: u32;
+}
+
+/// One matching line: the editor builds its preview from the text, so
+/// what it shows is computed the same way as for a local search.
+message SearchLine {
+  number: u32;
+  text: string;
+  /// Character columns in `text`.
+  matches: vector<MatchRange>;
+}
+
+message SearchFile {
+  /// Relative to the root searched.
+  path: string;
+  lines: vector<SearchLine>;
+  count: u32;
+}
+
+/// A batch of files. The last batch of a search says whether it stopped at
+/// the limit.
+message SearchBatch {
+  files: vector<SearchFile>;
+  capped: boolean;
+}
+
+exception SearchFailed {
+  /// ripgrep's first line of complaint, or that it is not installed.
+  message: string;
+}
+
+/// A batch of absolute paths.
+message PathBatch {
+  paths: vector<string>;
+}
+
+interface RemoteSearch {
+  /// The files under `root` as ripgrep walks it, in batches of paths.
+  stream<PathBatch> Files(root: in string) raises(SearchFailed);
+
+  /// Matches under `root`, at most `limit`; `paths`, relative to `root`,
+  /// limits it to those files. Cancelling the stream stops ripgrep.
+  stream<SearchBatch> Search(root: in string, options: in SearchOptions, limit: in u32,
+                             paths?: in vector<string>) raises(SearchFailed);
+}
+
+// MARK: - Git (WorkspaceGit, WorkspaceRepository)
+
+exception GitFailed {
+  message: string;
+}
+
+/// A checkout refused: files it would overwrite, a branch checked out
+/// elsewhere, or a merge in progress — what the branch picker lists.
+enum CheckoutRefusalKind: u32 { wouldOverwrite, checkedOutElsewhere, operationInProgress }
+
+exception CheckoutRefused {
+  kind: CheckoutRefusalKind;
+  paths: vector<string>;
+  branch: string;
+  worktree: string;
+}
+
+enum ChangeKind: u32 {
+  unmodified, modified, typeChanged, added, deleted, renamed, copied, updatedUnmerged
+}
+
+enum StatusKind: u32 { tracked, untracked, conflicted, ignored }
+
+message StatusEntry {
+  path: string;
+  originalPath?: string;
+  kind: StatusKind;
+  staged: ChangeKind;
+  unstaged: ChangeKind;
+}
+
+enum RevisionKind: u32 { head, index, commit }
+
+message Revision {
+  kind: RevisionKind;
+  /// For `commit`: any commit-ish git understands.
+  commit: string;
+}
+
+enum ContentsKind: u32 { text, absent, binary }
+
+message Contents {
+  kind: ContentsKind;
+  text: string;
+}
+
+message Commit {
+  oid: string;
+  author: string;
+  email: string;
+  date: f64;
+  message: string;
+}
+
+message Log {
+  head?: string;
+  commits: vector<Commit>;
+  userEmail?: string;
+  hasMore: boolean;
+}
+
+enum CommitFileChange: u32 { added, modified, deleted, renamed, copied, typeChanged }
+
+message CommitFile {
+  path: string;
+  oldPath?: string;
+  change: CommitFileChange;
+}
+
+message CommitChanges {
+  parent?: string;
+  files: vector<CommitFile>;
+}
+
+/// Zero-based lines `start..<end` of the committed file, and the commit, by
+/// its index in `Blame.commits`.
+message BlameHunk {
+  start: u32;
+  end: u32;
+  commit: u32;
+}
+
+message Blame {
+  hunks: vector<BlameHunk>;
+  commits: vector<Commit>;
+  userEmail?: string;
+}
+
+message Branch {
+  name: string;
+  isHead: boolean;
+  upstream?: string;
+  ahead: i32;
+  behind: i32;
+  subject: string;
+  date: f64;
+}
+
+message Worktree {
+  name: string;
+  root: string;
+  branch?: string;
+  isMain: boolean;
+  isLocked: boolean;
+}
+
+interface RemoteGit {
+  /// The working tree containing `path`; nothing in `repository` when it is
+  /// in none. The repository object is this session's.
+  void Repository(path: in string, repository?: out object);
+}
+
+interface RemoteRepository {
+  string Root();
+
+  vector<StatusEntry> Status(ignored: in boolean) raises(GitFailed);
+  Contents ContentsAt(path: in string, revision: in Revision) raises(GitFailed);
+  void HeadOID(oid?: out string) raises(GitFailed);
+  boolean HasCommits() raises(GitFailed);
+  /// Watched through `RemoteFiles.Watch`, like any other folder.
+  vector<string> HeadFolders() raises(GitFailed);
+  Log ReadLog(limit: in u32) raises(GitFailed);
+  CommitChanges Changes(oid: in string) raises(GitFailed);
+  /// The host keeps the commits it has read for this repository, as the
+  /// editor's blame worker does locally.
+  void ReadBlame(path: in string, oid: in string, blame?: out Blame) raises(GitFailed);
+  string Patch(paths: in vector<string>, staged: in boolean) raises(GitFailed);
+
+  void Stage(paths: in vector<string>) raises(GitFailed);
+  void Unstage(paths: in vector<string>) raises(GitFailed);
+  void Discard(paths: in vector<string>) raises(GitFailed);
+  void StageContents(text: in string, path: in string) raises(GitFailed);
+  /// What the commit made, as the editor shows it.
+  string MakeCommit(message: in string, all: in boolean) raises(GitFailed);
+  void Stash(paths: in vector<string>, message?: in string) raises(GitFailed);
+  u32 StashCount() raises(GitFailed);
+  void PopStash() raises(GitFailed);
+
+  void CurrentBranch(name?: out string) raises(GitFailed);
+  vector<Branch> Branches() raises(GitFailed);
+  boolean HasLocalBranch(name: in string) raises(GitFailed);
+  void Checkout(branch: in string) raises(GitFailed, CheckoutRefused);
+  vector<Worktree> Worktrees() raises(GitFailed);
+  void AddWorktree(directory: in string, branch: in string, createBranch: in boolean)
+    raises(GitFailed);
+}
+
+// MARK: - Language servers (WorkspaceProcesses)
+
+enum ServerOutputKind: u32 { stdout, stderr, exited, failed }
+
+/// What a server says, in the order it said it. `exited` comes last, after
+/// its output was delivered (or half a second after it ended, since a child
+/// it left behind can hold the pipe open).
+message ServerOutput {
+  kind: ServerOutputKind;
+  data: Bytes;
+  /// For `exited`.
+  status: i32;
+  signaled: boolean;
+  /// For `failed`: what went wrong reading it.
+  message: string;
+}
+
+interface RemoteProcesses {
+  /// Starts `command` in `directory` with its standard streams piped: what
+  /// the editor writes is its stdin, and closing the writer closes it;
+  /// cancelling the reader kills it.
+  ///
+  /// The host rewrites `processId` in the `initialize` request to its own:
+  /// servers exit when that process is gone, and the editor's pid means
+  /// nothing on this machine.
+  bidi_stream<Bytes, ServerOutput> LanguageServer(command: in vector<string>, directory: in string)
+    raises(HostError);
+}
+
+// MARK: - Terminals (WorkspaceTerminals)
+
+message TerminalInput {
+  /// Keystrokes and pastes for the shell.
+  data?: Bytes;
+  /// A new size, when the editor's panel changed.
+  cols?: u32;
+  rows?: u32;
+}
+
+message TerminalOutput {
+  data?: Bytes;
+  /// The shell's exit status; nothing follows.
+  exited?: i32;
+}
+
+interface RemoteTerminals {
+  /// `$SHELL` in a new PTY on the host. The screen stays in the editor:
+  /// what crosses is bytes and a size. Cancelling the reader ends the shell.
+  bidi_stream<TerminalInput, TerminalOutput> Shell(cols: in u32, rows: in u32, directory?: in string)
+    raises(HostError);
+}

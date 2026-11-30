@@ -683,6 +683,7 @@ var targets: [Target] = [
 
 if haveNprpc {
     products.append(.library(name: "LavaEditorExtensionAPI", targets: ["LavaEditorExtensionAPI"]))
+    products.append(.library(name: "LavaEditorHostAPI", targets: ["LavaEditorHostAPI"]))
     if haveSwiftParser {
         targets.append(.testTarget(name: "SwiftTestExtensionTests", dependencies: ["SwiftTestExtension"],
                                    swiftSettings: interopCxx + syntaxSettings, linkerSettings: syntaxLinker))
@@ -699,6 +700,12 @@ if haveNprpc {
                       swiftSettings: interopCxx),
         Target.testTarget(name: "LavaEditorExtensionAPITests", dependencies: ["LavaEditorExtensionAPI"],
                           swiftSettings: interopCxx),
+        // idl/editor_host.npidl: what LavaEditor asks of a folder on another
+        // machine, and what the host there answers. Generated, like the
+        // extension API's.
+        Target.target(name: "LavaEditorHostAPI",
+                      dependencies: [.product(name: "NPRPC", package: "nprpc_swift")],
+                      swiftSettings: interopCxx),
         Target.target(name: "FormatJSON", dependencies: ["LavaEditorExtensionAPI", "LavaUI"],
                       path: "Examples/EditorExtensions", exclude: ["README.md", "extension.json"],
                       swiftSettings: interopCxx),

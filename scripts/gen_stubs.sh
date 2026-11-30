@@ -33,6 +33,12 @@ echo "npidl --swift  →  Sources/LavaIDL"
 mkdir -p "$ROOT/Sources/LavaEditorExtensionAPI/Generated"
 "$NPIDL" --swift --output-dir "$ROOT/Sources/LavaEditorExtensionAPI/Generated" "$ROOT/idl/editor_extension.npidl"
 
+# LavaEditor's remote host (docs/lavaeditor-remote.md): one contract, the
+# editor's proxies and the host's servants, both Swift.
+mkdir -p "$ROOT/Sources/LavaEditorHostAPI/Generated"
+echo "npidl --swift  →  Sources/LavaEditorHostAPI/Generated (editor host)"
+"$NPIDL" --swift --output-dir "$ROOT/Sources/LavaEditorHostAPI/Generated" "$ROOT/idl/editor_host.npidl"
+
 # The compositor is C++ and serves the same interface the Swift clients call.
 # One IDL, two languages, generated from one command so they cannot drift.
 mkdir -p "$ROOT/compositor/src/gen"

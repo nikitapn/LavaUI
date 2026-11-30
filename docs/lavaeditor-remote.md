@@ -119,10 +119,32 @@ certificate: NPRPC's `SessionContext` carries the client certificate's
 SHA-256 (`quic_client_fingerprint`, `quicClientFingerprint` in Swift), the
 client identity everything else can use.
 
-## The host's interfaces (IDL sketch)
+## The host's interfaces
 
-One object per concern, so that each can be versioned and tested on its own.
-Shapes, not final signatures.
+The contract is `idl/editor_host.npidl` (module `lava.editorhost`), generated
+into the `LavaEditorHostAPI` target by `scripts/gen_stubs.sh`. One object per
+concern, each mirroring one of the editor's seams, so the editor's remote side
+is a thin adapter and the host's side is the editor's own `Local…` code behind
+a servant. `EditorHost` is persistent: `Hello` checks the protocol version
+(`HostProtocolVersion.current`), and `OpenWorkspace` hands out this session's
+`Workspace`, which hands out the rest. Decisions the sketch below did not have:
+
+- **A write is three calls**: `BeginWrite` (checks the mtime, returns a token),
+  `WriteData` (a `client_stream` into a file beside the original), and
+  `CommitWrite` (the rename, answering with the new `FileInfo`). A client
+  stream's method returns nothing, so the commit is its own call — which is
+  also what makes a dropped connection harmless.
+- **Search lines carry their text**, not a preview: a line's identity is a
+  hash of its text that differs between processes, so the editor builds the
+  preview and the hash itself.
+- **Batches are messages** (`PathBatch`, `SearchBatch`): `stream<vector<string>>`
+  crashes npidl, and a batch wants room for a flag anyway (`capped`).
+- **Fields avoid Swift keywords** — npidl does not escape them, so a field
+  named `protocol` does not compile.
+- **Language servers' output is one ordered stream** of stdout, stderr and the
+  exit, so "exit after the output drained" needs no second channel.
+
+The sketch it grew from:
 
 ```text
 interface RemoteFileSystem {
@@ -258,7 +280,11 @@ the remote side.
    `GitRepository` and local processes directly is the agents', which run on
    the laptop.
 2. **The host with files, search and git.** Open a remote folder: the tree,
-   documents, saving, search, Source Control, blame, the diff view.
+   documents, saving, search, Source Control, blame, the diff view. The IDL
+   is written (`idl/editor_host.npidl`); next is the host binary serving it,
+   then the editor's remote adapters. First to prove: a Swift servant
+   returning a session's object through `out object`, which nothing in nprpc
+   has exercised from Swift yet.
 3. **Language servers and terminals** over `bidi_stream`s.
 4. **Extensions** on the remote side.
 5. **Reconnecting**: unsaved buffers survive a dropped connection (they are

@@ -30,5 +30,6 @@ build-tracy
 # is `scripts/gen_stubs.sh`.
 /Sources/LavaIDL/
 /Sources/LavaEditorExtensionAPI/Generated/
+/Sources/LavaEditorHostAPI/Generated/
 /compositor/src/gen/
 /indexer/src/gen/
