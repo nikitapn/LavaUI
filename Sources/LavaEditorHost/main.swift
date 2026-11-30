@@ -265,6 +265,12 @@ final class Serving: @unchecked Sendable {
     var server: EditorHostServer?
 }
 let serving = Serving()
+// This process was started by a non-interactive ssh command, whose PATH has
+// little: ripgrep in ~/.cargo/bin, a toolchain in /opt, are on a login
+// shell's. Read once, before anything runs: the host's own searches use its
+// PATH, and language servers start with the whole environment.
+let login = loginEnvironment()
+if let path = login?["PATH"] { setenv("PATH", path, 1) }
 do {
     let rpc = try RpcBuilder()
         .setLogLevel(.warn)
@@ -275,9 +281,7 @@ do {
         .build()
     try rpc.startThreadPool(8)
     serving.rpc = rpc
-    // Servers find their toolchain on a login shell's PATH: this process
-    // was started by a non-interactive ssh command, whose PATH has little.
-    let processes = HostProcessTable(grace: grace, environment: { loginEnvironment() })
+    let processes = HostProcessTable(grace: grace, environment: { login })
     serving.server = try EditorHostServer(rpc: rpc, flags: .quic, version: version, processes: processes)
 } catch {
     fail("cannot serve on UDP port \(port): \(error)")

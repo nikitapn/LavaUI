@@ -72,6 +72,11 @@ interface EditorHost {
   /// gets the folder — its language servers and shells included.
   void OpenWorkspace(root: in string, takeOver: in boolean, workspace: out object)
     raises(HostError, WorkspaceTaken);
+
+  /// Of the programs the editor runs here — `rg` for search and Find File,
+  /// `clangd`, `sourcekit-lsp` — those not on the PATH a login shell of this
+  /// user has, which is the one the host runs them with.
+  vector<string> MissingTools();
 }
 
 // MARK: - A workspace

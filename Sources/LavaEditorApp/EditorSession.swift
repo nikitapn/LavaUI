@@ -119,6 +119,11 @@ final class EditorSession {
     }
     /// Alt+X's list of commands, while it is up. See `CommandPalette`.
     var commandPalette: CommandPalette?
+    /// File → Open Remote Folder…'s minibuffer, while it is up.
+    var remoteOpening: RemoteOpening?
+    /// For a remote window: whether its host is answering. The status bar
+    /// says so beside the host's name.
+    var remoteStatus: RemoteStatus = .connected
     let findFile = FindFileState()
     /// The menu bar's builder, which is where the palette's commands come
     /// from. Set by the app before it runs.
@@ -322,6 +327,12 @@ final class EditorSession {
     /// files and folders, the dock's jump list — which name local paths.
     let remoteHost: String?
     var isRemote: Bool { remoteHost != nil }
+
+    enum RemoteStatus: Equatable {
+        case connected
+        case reconnecting
+        case failed(String)
+    }
 
     init(editor: Editor? = nil, seam: WorkspaceSeam = .local) {
         files = seam.files

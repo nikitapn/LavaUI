@@ -29,6 +29,9 @@ struct EditorAppearance {
     var thumb: Color { usesPaper ? Color(rgb24: 0xdc_d3_c4) : theme.border }
     var languageFill: Color { usesPaper ? Color(rgb24: 0xf0_fa_e1) : theme.canvas }
     var languageText: Color { usesPaper ? Color(rgb24: 0x3d_47_2b) : theme.textPrimary }
+    /// A remote window's host answering: the green of the window controls'
+    /// maximize on paper.
+    var connected: Color { usesPaper ? Color(rgb24: 0x7a_8a_5e) : Color(rgb24: 0x5f_b3_6a) }
 
     var windowControls: WindowControlsStyle {
         guard usesPaper else { return WindowControlsStyle(size: 13) }

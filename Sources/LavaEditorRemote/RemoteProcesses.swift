@@ -30,7 +30,8 @@ public final class RemoteWorkspaceProcesses: WorkspaceProcesses, @unchecked Send
                 try await session.processes.languageServer(command: command, directory: path)
             }
         } catch let error as HostError {
-            throw HostFailure(message: error.message)
+            throw HostFailure(message: error.message.contains("not installed")
+                ? "\(error.message) \(HostTools.summary)" : error.message)
         }
         return RemoteProcessChannel(id: id, connection: connection, events: { event in
             switch event.kind {

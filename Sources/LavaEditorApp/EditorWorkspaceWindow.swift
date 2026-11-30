@@ -89,6 +89,20 @@ struct EditorWorkspaceWindow: View {
             }
         }
         .overlay(
+            isPresented: Binding(get: { session.remoteOpening != nil }, set: { presented in
+                if !presented, session.remoteOpening != nil { session.closeRemoteFolderPrompt() }
+            }),
+            placement: session.remoteOpening.map(RemoteOpenView.placement(for:))
+                ?? OverlayPlacement { _ in OverlayFrame(x: 0, y: 0, width: 1, height: 1) },
+            style: session.remoteOpening.map {
+                RemoteOpenView.style(session: session, opening: $0, theme: appearance.theme)
+            } ?? OverlayStyle()
+        ) {
+            if let opening = session.remoteOpening {
+                RemoteOpenView(session: session, opening: opening, appearance: appearance)
+            }
+        }
+        .overlay(
             isPresented: Binding(get: { session.findFile.picker != nil }, set: { presented in
                 if !presented { session.closeFindFile() }
             }),

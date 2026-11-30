@@ -29,7 +29,9 @@ final class SearchServantImpl: RemoteSearchServant, @unchecked Sendable {
     override func files(root: String) throws -> AsyncStream<[String]> {
         try check()
         guard let paths = local.files(root: URL(fileURLWithPath: root)) else {
-            throw SearchFailed(message: "ripgrep could not list \(root). Is rg installed on the host?")
+            throw SearchFailed(message: HostTools.find("rg") == nil
+                ? "ripgrep (rg) is not installed on the host."
+                : "ripgrep could not list \(root).")
         }
         return AsyncStream { continuation in
             for start in stride(from: 0, to: paths.count, by: Self.pathBatch) {
@@ -47,6 +49,8 @@ final class SearchServantImpl: RemoteSearchServant, @unchecked Sendable {
             result = try local.search(root: URL(fileURLWithPath: root), options: options.local,
                                       cancellation: ProjectSearchCancellation(), limit: Int(limit),
                                       paths: paths)
+        } catch ProjectSearchError.missingRipgrep {
+            throw SearchFailed(message: "ripgrep (rg) is not installed on the host.")
         } catch {
             throw SearchFailed(message: error.localizedDescription)
         }

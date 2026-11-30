@@ -59,6 +59,30 @@ public final class HostProcessTable: @unchecked Sendable {
     }
 }
 
+/// The programs the editor runs on a host, and what a host lacking them
+/// means — said in the editor's window when it connects, and when one fails
+/// to start.
+public enum HostTools {
+    public static let required = ["rg", "clangd", "sourcekit-lsp"]
+
+    public static let summary = "A remote host needs ripgrep (rg) for search and Find File, "
+        + "clangd for C and C++, and the Swift toolchain (sourcekit-lsp) for Swift."
+
+    /// `name`, as `env` would find it on `PATH`.
+    public static func find(_ name: String,
+                            path: String? = ProcessInfo.processInfo.environment["PATH"]) -> String? {
+        for folder in (path ?? "/usr/bin:/bin").split(separator: ":") where !folder.isEmpty {
+            let candidate = "\(folder)/\(name)"
+            if FileManager.default.isExecutableFile(atPath: candidate) { return candidate }
+        }
+        return nil
+    }
+
+    static func missing() -> [String] {
+        required.filter { find($0) == nil }
+    }
+}
+
 /// A login shell's environment: what a language server on `PATH` needs, when
 /// the host itself was started by a non-interactive `ssh` command. Nil when
 /// the shell would not say within a few seconds.
@@ -66,7 +90,8 @@ public func loginEnvironment() -> [String: String]? {
     let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/sh"
     let process = Process()
     process.executableURL = URL(fileURLWithPath: shell)
-    process.arguments = ["-l", "-c", "env -0"]
+    // By its path: the login PATH this is reading may well not have it.
+    process.arguments = ["-l", "-c", "/usr/bin/env -0"]
     let output = Pipe()
     process.standardOutput = output
     process.standardError = FileHandle.nullDevice
@@ -106,6 +131,13 @@ final class ProcessesServantImpl: RemoteProcessesServant, @unchecked Sendable {
 
     override func languageServer(command: [String], directory: String) throws -> UInt64 {
         try lease.check(directory)
+        // Said now, by name, rather than as `env`'s exit 127 three restarts
+        // later.
+        if let name = command.first, !name.contains("/"),
+           HostTools.find(name, path: table.serverEnvironment?["PATH"]
+                                    ?? ProcessInfo.processInfo.environment["PATH"]) == nil {
+            throw HostError(path: directory, message: "\(name) is not installed on the host (not on its PATH).")
+        }
         let process = HostProcess(id: table.newId(), root: lease.root, owner: owner, kind: .server,
                                   table: table)
         let local = LocalWorkspaceProcesses(environment: table.serverEnvironment)

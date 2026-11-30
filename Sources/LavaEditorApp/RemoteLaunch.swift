@@ -28,9 +28,11 @@ enum RemoteLaunch {
         arguments.removeSubrange(flag...(flag + 1))
         let takeOver = arguments.contains("--take-over")
         arguments.removeAll { $0 == "--take-over" }
-        guard let root = arguments.first(where: { !$0.hasPrefix("-") }), root.hasPrefix("/") else {
-            fail("--remote needs the folder to open, as an absolute path on the host")
+        guard let root = arguments.first(where: { !$0.hasPrefix("-") }),
+              root.hasPrefix("/") || root == "~" || root.hasPrefix("~/") else {
+            fail("--remote needs the folder to open, as an absolute path on the host or one under ~")
         }
+
 
         let machine = ProcessInfo.processInfo.hostName
         let identity = RemoteIdentity()
@@ -69,6 +71,16 @@ enum RemoteLaunch {
                 let workspace = try RemoteWorkspace.connect(reference: reference, root: root, machine: machine,
                                                             takeOver: takeOver, reach: reach)
                 let host = bootstrap?.destination ?? workspace.hostName
+                // A `~` path is the host's, resolved there: what the window
+                // opens is what it resolved to.
+                if let index = arguments.firstIndex(of: root) { arguments[index] = workspace.root.path }
+                if let bootstrap {
+                    RemoteFolders.record(RemoteFolder(destination: bootstrap.destination,
+                                                      path: workspace.root.path))
+                }
+                // What a window that started this one waits for
+                // (`RemoteOpening`).
+                FileHandle.standardError.write(Data("\(RemoteOpening.connectedLine)\(host)\n".utf8))
                 return Connected(workspace: workspace, seam: .remote(workspace, host: host))
             } catch let mismatch as ProtocolMismatch {
                 // A host from another build is running there: this build's
@@ -122,16 +134,29 @@ enum RemoteLaunch {
     static func watch(_ connected: Connected, session: EditorSession) {
         let ref = SessionRef(session: session)
         let host = connected.workspace.hostName
+        let name = connected.seam.host ?? host
         connected.workspace.onConnection { state in
             MainQueue.async {
                 switch state {
                 case .lost:
-                    ref.session.notice = "Lost the connection to \(host) — reconnecting…"
+                    ref.session.remoteStatus = .reconnecting
+                    ref.session.notice = "Lost the connection to \(name) — reconnecting…"
                 case .restored:
-                    ref.session.notice = "Reconnected to \(host)."
+                    ref.session.remoteStatus = .connected
+                    ref.session.notice = "Reconnected to \(name)."
                 case .failed(let reason):
-                    ref.session.notice = "Could not reconnect to \(host): \(reason)"
+                    ref.session.remoteStatus = .failed(reason)
+                    ref.session.notice = "Could not reconnect to \(name): \(reason)"
                 }
+            }
+        }
+        // Said once, up front, rather than as each feature fails.
+        let workspace = connected.workspace
+        Thread.detachNewThread {
+            guard let missing = workspace.missingTools(), !missing.isEmpty else { return }
+            let names = missing.joined(separator: ", ")
+            MainQueue.async {
+                ref.session.notice = "\(name) has no \(names). \(HostTools.summary)"
             }
         }
         connected.workspace.watchEvents { machine in

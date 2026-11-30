@@ -65,6 +65,12 @@ public final class RemoteWorkspace: @unchecked Sendable {
         terminals = RemoteWorkspaceTerminals(connection)
     }
 
+    /// Of `rg`, `clangd` and `sourcekit-lsp`, those the host has not got;
+    /// nil when it could not be asked. Waits for the answer.
+    public func missingTools() -> [String]? {
+        try? connection.missingTools()
+    }
+
     /// Hears the connection go and come back, on a thread of its own.
     public func onConnection(_ handler: @escaping @Sendable (RemoteConnectionState) -> Void) {
         connection.onState(handler)

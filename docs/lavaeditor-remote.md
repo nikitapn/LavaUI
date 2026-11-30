@@ -417,10 +417,38 @@ host's `clients.pem`. The TLS settings go onto the process's running
 the selection extensions start it first at launch.
 
 A remote window leaves this laptop's records alone — the saved session,
-recent files and folders, the dock's jump list, `lastWorkspace` — which
-name local paths (`EditorSession.isRemote`). Its language servers and
-shells run on the host, never here against a folder that is not here.
-Another editor taking the folder over puts a notice in the window.
+recent files and folders, `lastWorkspace` — which name local paths
+(`EditorSession.isRemote`). Its language servers and shells run on the
+host, never here against a folder that is not here. Another editor taking
+the folder over puts a notice in the window.
+
+**Opening one from the editor**: File → Open Remote Folder… (or Alt+X) is a
+minibuffer for `host:/path`, `host:~/path` or a host alone (its home), with
+the recent remote folders under it (`Sources/LavaEditorApp/RemoteFolders.swift`).
+The folder opens in a new window — a window's seam is fixed for its life —
+which is this editor started again with `--remote`; the minibuffer follows
+that process's stderr, kept in `$XDG_CACHE_HOME/lavaeditor/remote/<host>.log`,
+showing the bootstrap's steps until the new window prints that it connected,
+or the reason it exited. A folder open on another machine offers to take it
+over (Enter again). The same laptop is not another machine: a second window
+on a folder one already has takes it from that window, which says so.
+Recent remote folders are the jump list's "Remote Folders" section, written
+by the remote window once connected; each item is the editor's own
+`--remote <host> <path>`, with no local path for the dock to find missing,
+so the dock offers them as File → Open Recent Remote Folder does.
+
+**A remote window says so**: the status bar starts with the host's name and
+a dot — green while it answers, the accent colour while reconnecting, red
+when it could not — and the title is `LavaEditor — <host>`.
+
+**What the host lacks is said up front.** `EditorHost.MissingTools` names
+whichever of `rg`, `clangd` and `sourcekit-lsp` is not on the host's PATH,
+and the window says so when it connects, with what each is for. A server
+missing there is refused by name rather than started to fail; a search
+says ripgrep is not installed on the host. The host's PATH is a login
+shell's (read once at start, `/usr/bin/env -0` under `$SHELL -l`): it was
+started by a non-interactive ssh command, whose PATH misses `~/.cargo/bin`
+and toolchains in `/opt`.
 
 Checked headless against a host on the same machine: the tree, a document
 with its gutter against HEAD, saving (the mode kept, nothing left beside
@@ -508,9 +536,10 @@ the remote side.
    documents, saving, search, Source Control, blame, the diff view. The IDL
    is written (`idl/editor_host.npidl`), the host serves it, and
    `LavaEditor --remote <ssh destination> /path` sets everything up over
-   ssh and opens the folder (Connecting, and below). What is left: opening
-   a remote folder from inside a running editor (Open Folder…, recents as
-   `WorkspaceLocation`s) and the TCP fallback.
+   ssh and opens the folder (Connecting, and below), and so does File →
+   Open Remote Folder…, with recent remote folders in the menu and the
+   dock. Not planned for now: a TCP fallback for networks that block UDP,
+   which would need more of nprpc than a proxy over ssh is worth.
 3. **Language servers and terminals** on the host — done (November 2026,
    Language servers and shells above), with the grace period and the
    editor reattaching.
@@ -581,7 +610,8 @@ Settled: authentication is mutual TLS set up over `ssh` (Connecting), there
 is one host per user per machine with objects per session (above), and files
 always stream (the IDL sketch).
 
-- **The semantic-token cache**: keyed by host and path locally, or kept on
-  the host next to the files it describes.
-- **ripgrep and the language servers missing** on the remote: say so in the
-  editor, or ship static `rg` alongside the host.
+- **The semantic-token cache** stays on the laptop, keyed by path as for a
+  local file: a folder on another machine is rarely at the same path as
+  one here, and a stale entry is only checked against the text anyway.
+- **ripgrep and the language servers missing** on the remote: the editor
+  says so (above); nothing is shipped alongside the host.

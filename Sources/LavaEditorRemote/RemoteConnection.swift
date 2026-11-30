@@ -73,6 +73,9 @@ final class RemoteConnection: @unchecked Sendable {
                           generation: Int) async throws -> Session {
         let hello = try await editorHost.hello(
             client: ClientHello(protocolVersion: HostProtocolVersion.current, machine: machine))
+        // `~` is the host's home, which only the host knows.
+        var root = root
+        if root == "~" || root.hasPrefix("~/") { root = hello.home + root.dropFirst() }
         let workspace = try narrowed(try await editorHost.openWorkspace(root: root, takeOver: takeOver),
                                      to: Workspace.self)
         let resolved = try await workspace.root()
@@ -103,6 +106,12 @@ final class RemoteConnection: @unchecked Sendable {
     }
 
     var current: Session { lock.withLock { session } }
+
+    /// What the host has not got of the programs the editor runs there.
+    func missingTools() throws -> [String] {
+        let editorHost = lock.withLock { self.editorHost }
+        return try waitFor(30) { try await editorHost.missingTools() }
+    }
     var hostName: String { lock.withLock { editorHost.endpoint.hostname } }
 
     /// Hears every reconnect, on the thread that made it.

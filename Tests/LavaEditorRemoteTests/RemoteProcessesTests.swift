@@ -162,6 +162,22 @@ final class RemoteProcessesTests: XCTestCase {
         shell.stop()
     }
 
+    /// What the host lacks is said up front, and a server it lacks is
+    /// refused by name rather than started to fail with `env`'s 127.
+    func testAMissingServerIsNamed() throws {
+        let (workspace, root) = try open()
+        let missing = try XCTUnwrap(workspace.missingTools())
+        XCTAssertEqual(missing, HostTools.required.filter { HostTools.find($0) == nil })
+
+        XCTAssertThrowsError(try workspace.processes.languageServer(
+            command: ["no-such-language-server"], directory: root,
+            output: { _ in }, diagnostics: { _ in }, failed: { _ in }, exited: { _ in })) { error in
+            let message = String(describing: error)
+            XCTAssertTrue(message.contains("no-such-language-server is not installed on the host"), message)
+            XCTAssertTrue(message.contains("sourcekit-lsp"), message)
+        }
+    }
+
     /// A window whose connection went no longer counts: its workspace goes
     /// with its session, and with no process left the host is idle — what
     /// `lava-editor-host --idle-exit` exits on.

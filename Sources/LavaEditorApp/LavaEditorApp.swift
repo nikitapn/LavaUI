@@ -32,7 +32,7 @@ struct LavaEditorApp {
         let remote = RemoteLaunch.connect(&arguments)
         if let remote {
             seam = remote.seam
-            title = "LavaEditor — \(remote.workspace.hostName)"
+            title = "LavaEditor — \(remote.seam.host ?? remote.workspace.hostName)"
         }
         #endif
         if !LavaHost.isClient { Theme.current = .paper }
@@ -121,6 +121,10 @@ struct LavaEditorApp {
                     shortcut: KeyShortcut(KeyCode.o, [.primary, .shift])
                 ) { session.openFolderDialog() }
                 recentProjects(session, kind: .folder)
+                MenuItem("Open Remote Folder…", id: "file.open-remote-folder") {
+                    session.openRemoteFolderPrompt()
+                }
+                recentRemoteFolders(session)
                 MenuItem("Open Workspace…", id: "file.open-workspace") {
                     session.openWorkspaceDialog()
                 }
@@ -332,6 +336,26 @@ struct LavaEditorApp {
             case .item(let item): return item.shortcut.map { [$0] } ?? []
             case .submenu(let menu): return shortcuts(in: menu)
             case .separator: return []
+            }
+        }
+    }
+
+    /// Each opens in a new window, as Open Remote Folder… does.
+    private static func recentRemoteFolders(_ session: EditorSession) -> Menu {
+        let id = "file.recent-remote"
+        let folders = RemoteFolders.load()
+        return Menu("Open Recent Remote Folder", id: id) {
+            if folders.isEmpty {
+                MenuItem("No Recent Remote Folders", id: "\(id).empty", isEnabled: false) {}
+            }
+            for (index, folder) in folders.enumerated() {
+                MenuItem(folder.label, id: "\(id).\(index)") {
+                    session.openRemoteFolder(folder)
+                }
+            }
+            MenuSeparator()
+            MenuItem("Clear Recent Remote Folders", id: "\(id).clear", isEnabled: !folders.isEmpty) {
+                RemoteFolders.clear()
             }
         }
     }

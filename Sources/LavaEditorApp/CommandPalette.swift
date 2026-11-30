@@ -121,7 +121,8 @@ extension EditorSession {
     /// commands: one per path, and a palette full of paths buries the
     /// commands. Their "Clear" items stay.
     private static func isListEntry(_ id: String) -> Bool {
-        for prefix in ["file.recent.", "file.recent-folders.", "file.recent-workspaces."] where id.hasPrefix(prefix) {
+        for prefix in ["file.recent.", "file.recent-folders.", "file.recent-workspaces.", "file.recent-remote."]
+        where id.hasPrefix(prefix) {
             return id.dropFirst(prefix.count).allSatisfy(\.isNumber)
         }
         return false

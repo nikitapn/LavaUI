@@ -391,6 +391,9 @@ struct LavaEditorView: View {
     private func statusBar(_ appearance: EditorAppearance) -> some View {
         let theme = appearance.theme
         return HStack(height: .pt(46), padding: 0, alignment: .center, spacing: 6) {
+            if let host = session.remoteHost {
+                remoteChip(host: host, appearance)
+            }
             if let preview = session.active.preview {
                 Text(preview.tabTitle, color: theme.textSecondary, font: session.fonts.status)
                 statusNotice(theme: theme)
@@ -417,6 +420,31 @@ struct LavaEditorView: View {
         }
         .padding(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 14))
         .background(theme.panel)
+    }
+
+    /// Which machine the folder is on, and whether it is answering: a
+    /// remote window must not pass for a local one.
+    private func remoteChip(host: String, _ appearance: EditorAppearance) -> some View {
+        let theme = appearance.theme
+        let (dot, state): (Color, String) = switch session.remoteStatus {
+        case .connected: (appearance.connected, "connected")
+        case .reconnecting: (theme.accent, "reconnecting…")
+        case .failed(let reason): (DiagnosticSeverity.error.defaultColor, "not connected: \(reason)")
+        }
+        let root = session.project?.tree.root.path ?? ""
+        return HStack(padding: 0, alignment: .center, spacing: 7) {
+            HStack(padding: 0) {}
+                .frame(width: .pt(7), height: .pt(7))
+                .background(dot)
+                .cornerRadius(3.5)
+            Text(host, color: appearance.languageText, font: session.fonts.statusEmphasis, lineLimit: 1)
+        }
+        .padding(EdgeInsets(top: 4, leading: 10, bottom: 4, trailing: 10))
+        .background(appearance.languageFill)
+        .cornerRadius(12)
+        .flexShrink(0)
+        .tooltip("\(host):\(root) — \(state)")
+        .agentId("status-remote")
     }
 
     /// Errors and warnings in every file the editor knows about, as VS

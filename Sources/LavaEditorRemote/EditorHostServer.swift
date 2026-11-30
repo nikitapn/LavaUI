@@ -164,6 +164,10 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
         }
     }
 
+    override func missingTools() -> [String] {
+        HostTools.missing()
+    }
+
     /// `uname -sm`.
     private static let system: String = {
         var name = utsname()
