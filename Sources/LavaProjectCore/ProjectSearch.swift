@@ -79,14 +79,20 @@ struct ProjectSearchGlobs {
 
 public struct ProjectSearchLine: Sendable {
     public let number: Int
+    /// The whole line, as searched. A remote host sends this, and the
+    /// preview and the hash below are made from it on the editor's side —
+    /// a string's hash differs between processes.
+    public let text: String
     /// Character columns in the source line and in the bounded preview.
     public let matches: [Range<Int>]
     public let preview: String
     public let highlights: [Range<Int>]
     private let sourceHash: Int
 
-    init(number: Int, text: String, matches: [Range<Int>]) {
+    /// `matches` are character columns in `text`; there is at least one.
+    public init(number: Int, text: String, matches: [Range<Int>]) {
         self.number = number
+        self.text = text
         self.matches = matches
         sourceHash = text.hashValue
 
@@ -146,6 +152,17 @@ public struct ProjectSearchFile: Sendable {
     public let path: String
     public internal(set) var lines: [ProjectSearchLine] = []
     public internal(set) var count = 0
+
+    init(path: String) {
+        self.path = path
+    }
+
+    /// A file's matches as another search found them — a remote host's.
+    public init(path: String, lines: [ProjectSearchLine], count: Int) {
+        self.path = path
+        self.lines = lines
+        self.count = count
+    }
 }
 
 public struct ProjectSearchResult: Sendable {
@@ -154,6 +171,13 @@ public struct ProjectSearchResult: Sendable {
     public internal(set) var capped = false
 
     public init() {}
+
+    /// A result another search produced — a remote host's.
+    public init(files: [ProjectSearchFile], count: Int, capped: Bool) {
+        self.files = files
+        self.count = count
+        self.capped = capped
+    }
 
     /// This result with each path in `files` answered by the file given for it
     /// instead — an unsaved buffer's matches over what is on disk, or a fresh

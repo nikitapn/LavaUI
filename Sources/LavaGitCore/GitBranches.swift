@@ -16,6 +16,17 @@ public struct GitBranch: Sendable, Equatable {
     public let subject: String
     /// The tip's commit time, for putting the recent branches first.
     public let date: Date
+
+    public init(name: String, isHead: Bool, upstream: String?, ahead: Int, behind: Int,
+                subject: String, date: Date) {
+        self.name = name
+        self.isHead = isHead
+        self.upstream = upstream
+        self.ahead = ahead
+        self.behind = behind
+        self.subject = subject
+        self.date = date
+    }
 }
 
 /// One working tree of a repository: the main one, or one `git worktree add`

@@ -684,6 +684,8 @@ var targets: [Target] = [
 if haveNprpc {
     products.append(.library(name: "LavaEditorExtensionAPI", targets: ["LavaEditorExtensionAPI"]))
     products.append(.library(name: "LavaEditorHostAPI", targets: ["LavaEditorHostAPI"]))
+    products.append(.library(name: "LavaEditorRemote", targets: ["LavaEditorRemote"]))
+    products.append(.executable(name: "lava-editor-host", targets: ["LavaEditorHost"]))
     if haveSwiftParser {
         targets.append(.testTarget(name: "SwiftTestExtensionTests", dependencies: ["SwiftTestExtension"],
                                    swiftSettings: interopCxx + syntaxSettings, linkerSettings: syntaxLinker))
@@ -706,6 +708,22 @@ if haveNprpc {
         Target.target(name: "LavaEditorHostAPI",
                       dependencies: [.product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
+        // Remote workspaces, both ends: the host's servants over the editor's
+        // own `Local…` code, and the conversions to and from the wire. No
+        // engine — the host runs on machines with no screen.
+        Target.target(name: "LavaEditorRemote",
+                      dependencies: ["LavaEditorHostAPI", "LavaProjectCore", "LavaGitCore",
+                                     "LavaExplorerCore",
+                                     .product(name: "NPRPC", package: "nprpc_swift")],
+                      swiftSettings: interopCxx),
+        Target.executableTarget(name: "LavaEditorHost",
+                                dependencies: ["LavaEditorRemote", "LavaEditorHostAPI",
+                                               .product(name: "NPRPC", package: "nprpc_swift")],
+                                swiftSettings: interopCxx),
+        Target.testTarget(name: "LavaEditorRemoteTests",
+                          dependencies: ["LavaEditorRemote", "LavaEditorHostAPI", "LavaProjectCore",
+                                         "LavaGitCore", .product(name: "NPRPC", package: "nprpc_swift")],
+                          swiftSettings: interopCxx),
         Target.target(name: "FormatJSON", dependencies: ["LavaEditorExtensionAPI", "LavaUI"],
                       path: "Examples/EditorExtensions", exclude: ["README.md", "extension.json"],
                       swiftSettings: interopCxx),

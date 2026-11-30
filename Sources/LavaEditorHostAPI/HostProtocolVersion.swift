@@ -4,3 +4,12 @@
 public enum HostProtocolVersion {
     public static let current: UInt32 = 1
 }
+
+/// The name every host's certificate is made for, and the one an editor
+/// checks it against (`RpcBuilder.quicClientServerName`). A host is reached
+/// at whatever address the laptop has for it, which its certificate cannot
+/// know; what identifies it is the certificate itself, pinned by the
+/// bootstrap.
+public enum HostCertificate {
+    public static let serverName = "lava-editor-host"
+}

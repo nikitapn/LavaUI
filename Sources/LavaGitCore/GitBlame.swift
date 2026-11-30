@@ -8,6 +8,14 @@ public struct GitBlameCommit: Sendable, Equatable {
     public let date: Date
     public let message: String
 
+    public init(oid: String, author: String, email: String, date: Date, message: String) {
+        self.oid = oid
+        self.author = author
+        self.email = email
+        self.date = date
+        self.message = message
+    }
+
     public var shortOID: String { String(oid.prefix(8)) }
     public var subject: String { String(message.prefix { !$0.isNewline }) }
 
@@ -102,13 +110,25 @@ public enum BlameDate {
 
 /// Immutable attribution for a file at a particular commit.
 public struct GitBlame: Sendable {
-    struct Hunk: Sendable {
-        let lines: Range<Int>
-        let commit: GitBlameCommit
+    /// Zero-based lines of the committed file, and who last changed them.
+    public struct Hunk: Sendable {
+        public let lines: Range<Int>
+        public let commit: GitBlameCommit
+
+        public init(lines: Range<Int>, commit: GitBlameCommit) {
+            self.lines = lines
+            self.commit = commit
+        }
     }
 
-    let hunks: [Hunk]
+    /// In line order, not overlapping.
+    public let hunks: [Hunk]
     public let userEmail: String?
+
+    public init(hunks: [Hunk], userEmail: String?) {
+        self.hunks = hunks
+        self.userEmail = userEmail
+    }
 
     /// The commit responsible for a zero-based line of the committed file.
     public subscript(line: Int) -> GitBlameCommit? {

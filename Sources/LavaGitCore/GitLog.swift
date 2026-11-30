@@ -12,6 +12,13 @@ public struct GitLog: Sendable, Equatable {
     public let userEmail: String?
     /// More commits exist past `commits`.
     public let hasMore: Bool
+
+    public init(head: String?, commits: [GitBlameCommit], userEmail: String?, hasMore: Bool) {
+        self.head = head
+        self.commits = commits
+        self.userEmail = userEmail
+        self.hasMore = hasMore
+    }
 }
 
 /// One file a commit changed, against its first parent.
@@ -39,6 +46,12 @@ public struct GitCommitFile: Sendable, Equatable, Identifiable {
     public let change: Change
 
     public var id: String { path }
+
+    public init(path: String, oldPath: String?, change: Change) {
+        self.path = path
+        self.oldPath = oldPath
+        self.change = change
+    }
 }
 
 /// What a commit changed: its files, and the parent they are compared with
@@ -46,6 +59,11 @@ public struct GitCommitFile: Sendable, Equatable, Identifiable {
 public struct GitCommitChanges: Sendable, Equatable {
     public let parent: String?
     public let files: [GitCommitFile]
+
+    public init(parent: String?, files: [GitCommitFile]) {
+        self.parent = parent
+        self.files = files
+    }
 }
 
 extension GitRepository {

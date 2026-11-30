@@ -137,8 +137,9 @@ a servant. `EditorHost` is persistent: `Hello` checks the protocol version
 - **Search lines carry their text**, not a preview: a line's identity is a
   hash of its text that differs between processes, so the editor builds the
   preview and the hash itself.
-- **Batches are messages** (`PathBatch`, `SearchBatch`): `stream<vector<string>>`
-  crashes npidl, and a batch wants room for a flag anyway (`capped`).
+- **Results come in batches**: `Files` streams `vector<string>`, a few hundred
+  paths a message rather than one; `SearchBatch` is a message because the last
+  one says whether the search stopped at its limit (`capped`).
 - **Fields avoid Swift keywords** — npidl does not escape them, so a field
   named `protocol` does not compile.
 - **Language servers' output is one ordered stream** of stdout, stderr and the
@@ -201,6 +202,59 @@ crash quarantine, the semantic-token cache and its warming — all of that is
 editor policy, and moving it would mean a second copy of it on the host. The
 host only pipes bytes to the server process. Paths in LSP messages need no
 translation: the remote server sees the remote paths the editor uses.
+
+## The host
+
+`Sources/LavaEditorRemote` is both ends of the wire that are not generated:
+the conversions between the editor's value types and the IDL's (`Wire.swift`),
+and the host's servants, each over the editor's own `Local…` code.
+`Sources/LavaEditorHost` is the `lava-editor-host` binary around them. Tests
+run the servants in-process over shared memory and TCP — two transports are
+two sessions, which is what a take-over needs — and start the real binary
+for QUIC (`Tests/LavaEditorRemoteTests`).
+
+```text
+lava-editor-host [--port N] [--hostname NAME] [--state DIR]
+```
+
+- **State** is `~/.config/lava-editor-host/`: `clients.pem`, which the
+  bootstrap fills and without which the host will not start, and the host's
+  own `host.pem` and `host.key`, made with `openssl` on first start.
+- **One per user**: `$XDG_RUNTIME_DIR/lava-editor-host/host.lock` is held for
+  the host's life, and `host.ior` holds its reference. A second start prints
+  the running host's reference and exits, so the bootstrap runs the same
+  command either way. The reference is the only line on stdout.
+- **The certificate's name is fixed**, `lava-editor-host`
+  (`HostCertificate.serverName`), and the editor checks against it
+  (`RpcBuilder.quicClientServerName`, added to nprpc for this) rather than
+  the address it dialled: a host is reached at whatever address the laptop
+  has for it, which its certificate cannot know, and what identifies it is
+  the certificate itself, pinned by the bootstrap.
+- **Everything below `EditorHost` is the session's**: activated on a
+  transient POA with the caller's context and `privateSession`, so another
+  client cannot call it and the session's disconnect releases it. A
+  workspace hands out one `Files`, `Search`, `Git` per session, and `Git`
+  one repository object per working tree, because a Swift proxy does not
+  release its reference — asked again, the same object comes back, and
+  nothing grows with use.
+- **A take-over revokes** the old workspace's lease: its objects refuse with
+  the new machine's name, its watches stop, and its `Events` stream says
+  `takenOver`. The same session opening the same folder again gets the same
+  workspace.
+- **A read is the whole file before the first chunk**, and a search runs
+  ripgrep to its end before the first batch, so a failure is raised rather
+  than cutting the answer short. The cost: cancelling a search does not stop
+  ripgrep on the host (a search is capped at its limit, so that is at most
+  one walk).
+- **Language servers and terminals** answer "not yet" until phase 3: the
+  objects exist so the contract is whole.
+
+Two things in nprpc's Swift runtime had to change first, both found here:
+a servant's `sessionContext` was a field on the servant, so two clients'
+calls at once could read each other's session (now per thread); and an
+activated Swift servant was never released, so a transient object's servant
+outlived its session and no deinit ever said the client had gone (now
+released when the POA lets go).
 
 ## The seam in the editor
 
@@ -281,10 +335,9 @@ the remote side.
    the laptop.
 2. **The host with files, search and git.** Open a remote folder: the tree,
    documents, saving, search, Source Control, blame, the diff view. The IDL
-   is written (`idl/editor_host.npidl`); next is the host binary serving it,
-   then the editor's remote adapters. First to prove: a Swift servant
-   returning a session's object through `out object`, which nothing in nprpc
-   has exercised from Swift yet.
+   is written (`idl/editor_host.npidl`) and the host serves it (below); next
+   are the editor's remote adapters — `WorkspaceFiles` and the rest over the
+   generated proxies — and the ssh bootstrap.
 3. **Language servers and terminals** over `bidi_stream`s.
 4. **Extensions** on the remote side.
 5. **Reconnecting**: unsaved buffers survive a dropped connection (they are

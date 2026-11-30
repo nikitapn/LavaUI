@@ -93,11 +93,12 @@ message WorkspaceEvent {
 interface Workspace {
   /// The root it was opened with, resolved on the host.
   string Root();
-  void Files(files: out object);
-  void Search(search: out object);
-  void Git(git: out object);
-  void Processes(processes: out object);
-  void Terminals(terminals: out object);
+  /// Each is this session's, made on first ask and the same one after.
+  void Files(files: out object) raises(HostError);
+  void Search(search: out object) raises(HostError);
+  void Git(git: out object) raises(HostError);
+  void Processes(processes: out object) raises(HostError);
+  void Terminals(terminals: out object) raises(HostError);
   /// What happens to the workspace from outside this editor. Open for as
   /// long as the editor shows the folder.
   stream<WorkspaceEvent> Events();
@@ -144,7 +145,9 @@ interface RemoteFiles {
   /// cleaned up when its session ends.
   u64 BeginWrite(path: in string, expectedModified?: in f64) raises(HostError);
   void WriteData(token: in u64, data: client_stream<Bytes>);
-  FileInfo CommitWrite(token: in u64) raises(HostError);
+  /// A coroutine: it waits for `WriteData`'s stream to have been read to
+  /// its end, which can still be under way when this call arrives.
+  [coroutine] FileInfo CommitWrite(token: in u64) raises(HostError);
 
   void CreateFile(path: in string) raises(HostError);
   string MakeFolder(name: in string, directory: in string) raises(HostError);
@@ -206,14 +209,10 @@ exception SearchFailed {
   message: string;
 }
 
-/// A batch of absolute paths.
-message PathBatch {
-  paths: vector<string>;
-}
-
 interface RemoteSearch {
-  /// The files under `root` as ripgrep walks it, in batches of paths.
-  stream<PathBatch> Files(root: in string) raises(SearchFailed);
+  /// The files under `root` as ripgrep walks it, in batches of absolute
+  /// paths.
+  stream<vector<string>> Files(root: in string) raises(SearchFailed);
 
   /// Matches under `root`, at most `limit`; `paths`, relative to `root`,
   /// limits it to those files. Cancelling the stream stops ripgrep.
@@ -329,7 +328,7 @@ message Worktree {
 
 interface RemoteGit {
   /// The working tree containing `path`; nothing in `repository` when it is
-  /// in none. The repository object is this session's.
+  /// in none. The repository object is this session's, one per working tree.
   void Repository(path: in string, repository?: out object);
 }
 
