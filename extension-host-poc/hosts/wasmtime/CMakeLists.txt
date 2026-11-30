@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.25)
+project(WasmtimeExtensionHost LANGUAGES CXX)
+
+set(WASMTIME_ROOT "" CACHE PATH "Unpacked Wasmtime 40.0.4 C API")
+option(SANITIZE "Sanitize the C++ host and ABI bridge" OFF)
+find_package(nlohmann_json 3.12.0 EXACT REQUIRED)
+find_package(Threads REQUIRED)
+find_library(WASMTIME_LIBRARY NAMES wasmtime PATHS "${WASMTIME_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+
+add_executable(wasmtime-extension-host main.cpp runtime.cpp)
+target_compile_features(wasmtime-extension-host PRIVATE cxx_std_20)
+target_include_directories(wasmtime-extension-host SYSTEM PRIVATE "${WASMTIME_ROOT}/include")
+target_link_libraries(wasmtime-extension-host PRIVATE "${WASMTIME_LIBRARY}" nlohmann_json::nlohmann_json Threads::Threads)
+target_compile_options(wasmtime-extension-host PRIVATE -Wall -Wextra -Wpedantic)
+if(SANITIZE)
+    target_compile_options(wasmtime-extension-host PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(wasmtime-extension-host PRIVATE -fsanitize=address,undefined)
+endif()
