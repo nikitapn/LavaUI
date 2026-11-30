@@ -55,7 +55,7 @@ class DocsToolSelectionTests(unittest.TestCase):
         # A sanitizer build newer than release caused the production failure.
         for path in (self.asan, tsan):
             os.utime(path, (2_000_000_000, 2_000_000_000))
-        self.tool(".build_lava_shm/npidl/npidl")
+        self.tool(".build_relwith_debinfo/npidl/npidl")
         self.bin = self.root / "bin"
         self.executable(self.bin / "swift")
         self.log = self.root / "calls.jsonl"
@@ -94,10 +94,6 @@ class DocsToolSelectionTests(unittest.TestCase):
     def test_release_fallback(self):
         self.normal.unlink()
         self.assert_extractor(self.tool(".build_release/npdoc/npdoc"))
-
-    def test_shm_fallback(self):
-        self.normal.unlink()
-        self.assert_extractor(self.tool(".build_lava_shm/npdoc/npdoc"))
 
     def test_relative_configured_build(self):
         custom = self.tool(".build_custom/npdoc/npdoc")

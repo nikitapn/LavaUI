@@ -27,30 +27,46 @@ ref="${LAVA_NPRPC_REF}"
 # none. `insteadOf` on the nprpc repo is *not* inherited by the `git clone`
 # that creates each submodule (separate process). Rewrite the URLs that
 # `submodule init` copied into .git/config, then update.
+# The submodules a full-transport build compiles in (scripts/build-nprpc.sh):
+# glaze and unordered_dense everywhere, zlib and brotli for HTTP, ngtcp2 for
+# QUIC, nghttp3 (and its sfparse) for HTTP/3. A submodule already checked out
+# is left as it is, so a developer's own nprpc tree is never moved.
+lava_nprpc_submodules=(
+  third_party/glaze third_party/unordered_dense
+  third_party/zlib third_party/brotli
+  third_party/ngtcp2 third_party/nghttp3
+)
+
 init_lava_submodules() {
   local root=$1 sm key url
-  for sm in third_party/glaze third_party/unordered_dense; do
-    if [[ -d $root/$sm && ! -e $root/$sm/.git && ! -f $root/$sm/CMakeLists.txt ]]; then
-      rm -rf "$root/$sm"
-    fi
+  local -a wanted=()
+  for sm in "${lava_nprpc_submodules[@]}"; do
+    [[ -e $root/$sm/.git ]] && continue
+    # A plain copy (rsync, a tarball) that has the sources but no .git.
+    [[ -f $root/$sm/CMakeLists.txt ]] && continue
+    [[ -d $root/$sm ]] && rm -rf "${root:?}/$sm"
+    wanted+=("$sm")
   done
-  git -C "$root" submodule init third_party/glaze third_party/unordered_dense
-  while IFS= read -r key; do
-    [[ -n $key ]] || continue
-    url="$(git -C "$root" config --get "$key")"
-    case "$url" in
-      git@github.com:*)
-        git -C "$root" config "$key" "https://github.com/${url#git@github.com:}"
-        ;;
-      ssh://git@github.com/*)
-        git -C "$root" config "$key" "https://github.com/${url#ssh://git@github.com/}"
-        ;;
-    esac
-  done < <(git -C "$root" config --name-only --get-regexp \
-    '^submodule\.third_party/(glaze|unordered_dense)\.url$' || true)
-  lava_git_https -C "$root" submodule update --depth 1 \
-    third_party/glaze \
-    third_party/unordered_dense
+  if [[ ${#wanted[@]} -gt 0 ]]; then
+    git -C "$root" submodule init "${wanted[@]}"
+    while IFS= read -r key; do
+      [[ -n $key ]] || continue
+      url="$(git -C "$root" config --get "$key")"
+      case "$url" in
+        git@github.com:*)
+          git -C "$root" config "$key" "https://github.com/${url#git@github.com:}"
+          ;;
+        ssh://git@github.com/*)
+          git -C "$root" config "$key" "https://github.com/${url#ssh://git@github.com/}"
+          ;;
+      esac
+    done < <(git -C "$root" config --name-only --get-regexp '^submodule\..*\.url$' || true)
+    lava_git_https -C "$root" submodule update --depth 1 "${wanted[@]}"
+  fi
+  # nghttp3 vendors its structured-field parser as a submodule of its own.
+  if [[ ! -f $root/third_party/nghttp3/lib/sfparse/sfparse.h ]]; then
+    lava_git_https -C "$root/third_party/nghttp3" submodule update --init --depth 1 lib/sfparse
+  fi
 }
 
 # Already usable somewhere meson will find it.

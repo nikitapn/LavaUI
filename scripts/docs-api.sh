@@ -40,7 +40,6 @@ if [[ -z ${NPDOC:-} ]]; then
   candidates+=(
     "$NPRPC_ROOT_DIR/.build_relwith_debinfo/npdoc/npdoc"
     "$NPRPC_ROOT_DIR/.build_release/npdoc/npdoc"
-    "$NPRPC_ROOT_DIR/.build_lava_shm/npdoc/npdoc"
   )
   for candidate in "${candidates[@]}"; do
     if [[ -x $candidate ]]; then

@@ -63,9 +63,11 @@ seatd
 wayland-protocols
 xwayland
 
-# ── NPRPC (shared-memory control plane; no QUIC/HTTP3) ─────────────────────
+# ── NPRPC (every transport: shared memory, TCP, HTTP, WebSocket, QUIC) ─────
 libboost-dev
 libboost-program-options-dev
+# TLS for HTTPS/WSS and for QUIC (ngtcp2's OpenSSL backend needs 3.5+).
+libssl-dev
 
 # ── apps ───────────────────────────────────────────────────────────────────
 libpulse-dev

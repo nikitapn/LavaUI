@@ -28,8 +28,8 @@ why.
 
 It finds npdoc and npidl in the nprpc checkout (`third-party/nprpc` or
 `../nprpc`); `NPDOC=` and `NPIDL=` override that. For npdoc it prefers
-`NPRPC_BUILD_DIR`, then `.build_relwith_debinfo`, `.build_release` and
-`.build_lava_shm`. It does not select the newest `.build*` executable, which
+`NPRPC_BUILD_DIR`, then `.build_relwith_debinfo` and `.build_release`.
+It does not select the newest `.build*` executable, which
 could be an ASan/TSan build. npdoc exists only where nprpc's CMake found
 libclang, md4c and Boost.ProgramOptions.
 

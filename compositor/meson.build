@@ -116,11 +116,9 @@ lava_ui_fonts = meson.project_source_root() / 'Sources/LavaUI/Resources/fonts'
 #   -Dnprpc_root=…, then third-party/nprpc, then ../nprpc, then libnprpc
 #   on the default linker path (a cmake --install).
 #
-# .build_lava_shm comes first on purpose. It is the transport-stripped build
-# scripts/build-nprpc.sh produces for us; nprpc's own .build_relwith_debinfo
-# is the full-transport one its README points `swift test` at. Both trees
-# used to claim .build_relwith_debinfo, so whichever built last decided
-# whether the Swift IntegrationTests could open a TCP/QUIC listener at all.
+# .build_relwith_debinfo is the one build: scripts/build-nprpc.sh configures
+# it with every transport, and nprpc_swift's Package.swift links the same
+# directory, so the compositor and every Swift client load one libnprpc.
 nprpc_opt = get_option('nprpc_root')
 nprpc_candidates = []
 if nprpc_opt != ''
@@ -144,7 +142,7 @@ cpp = meson.get_compiler('cpp')
 if nprpc_root != ''
   nprpc_lib_dirs = []
   foreach d : [
-    nprpc_root / '.build_lava_shm',
+    nprpc_root / '.build_relwith_debinfo',
     nprpc_root / 'lib',
     nprpc_root / 'lib64',
     nprpc_root / 'lib/x86_64-linux-gnu',

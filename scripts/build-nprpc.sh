@@ -6,15 +6,19 @@
 #                                             # if the prefix is /usr/local)
 #   PREFIX=/opt/nprpc scripts/build-nprpc.sh --install
 #
-# QUIC, HTTP/3, SSR, JS, tests and the SNI router stay off: the compositor
-# only needs shared-memory RPC plus npidl for stub regeneration. System
-# OpenSSL and Boost are enough; we do not pull BoringSSL or MsQuic.
+# The full transport build, in nprpc's own .build_relwith_debinfo: shared
+# memory for the desktop's control plane, and TCP, HTTP, WebSocket, TLS, QUIC
+# and HTTP/3 for everything that talks over a network — NPRPC Monitor, and
+# LavaEditor's remote workspaces (docs/lavaeditor-remote.md). One library for
+# the desktop, the monitor and nprpc's own Swift tests; there used to be a
+# shared-memory-only .build_lava_shm beside it, and which of the two a
+# product linked depended on which existed.
 #
-# That is also why we build into .build_lava_shm rather than nprpc's
-# .build_relwith_debinfo: its README points `swift test` at that directory
-# and the Swift IntegrationTests need the transports we switch off here.
-# Sharing one directory meant the last build to run silently decided
-# whether those tests could run.
+# QUIC's TLS is system OpenSSL 3.5 or newer (ngtcp2's ossl backend); ngtcp2,
+# nghttp3, zlib and brotli are nprpc submodules, which fetch-nprpc.sh checks
+# out. SSR, JS, the SNI router and the tests stay off unless the tree was
+# already configured with them: an existing tree keeps its own options and
+# only has missing transports turned on.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -25,7 +29,7 @@ do_install=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help)
-      sed -n '2,14p' "$0" | sed 's/^# \?//'
+      sed -n '2,21p' "$0" | sed 's/^# \?//'
       exit 0
       ;;
     --install) do_install=1; shift ;;
@@ -36,7 +40,7 @@ done
 "$here/fetch-nprpc.sh"
 root="$(lava_find_nprpc_root)" || lava_die "nprpc sources not found (fetch-nprpc.sh failed?)"
 
-build="${NPRPC_BUILD_DIR:-$root/.build_lava_shm}"
+build="${NPRPC_BUILD_DIR:-$root/.build_relwith_debinfo}"
 if [[ $build != /* ]]; then
   build="$root/$build"
 fi
@@ -57,26 +61,42 @@ if [[ -f $build/CMakeCache.txt ]]; then
   fi
 fi
 
+transports=(
+  -DNPRPC_ENABLE_TCP=ON
+  -DNPRPC_ENABLE_HTTP=ON
+  -DNPRPC_ENABLE_WEBSOCKET=ON
+  -DNPRPC_ENABLE_SSL=ON
+  -DNPRPC_ENABLE_QUIC=ON
+  -DNPRPC_ENABLE_HTTP3=ON
+)
+
 if [[ ! -f $build/build.ninja && ! -f $build/Makefile ]]; then
   lava_info "configuring nprpc in $build"
   cmake -G Ninja -S "$root" -B "$build" \
     -DCMAKE_C_COMPILER="$cc" \
     -DCMAKE_CXX_COMPILER="$cxx" \
-    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_BUILD_TYPE=RelWithDebInfo \
     -DBUILD_SHARED_LIBS=ON \
     -DNPRPC_BUILD_TOOLS=ON \
-    -DNPRPC_ENABLE_TCP=OFF \
-    -DNPRPC_ENABLE_HTTP=OFF \
-    -DNPRPC_ENABLE_HTTP3=OFF \
-    -DNPRPC_ENABLE_WEBSOCKET=OFF \
-    -DNPRPC_ENABLE_QUIC=OFF \
-    -DNPRPC_ENABLE_SSL=OFF \
+    "${transports[@]}" \
     -DNPRPC_ENABLE_SSR=OFF \
     -DNPRPC_BUILD_JS=OFF \
     -DNPRPC_BUILD_ROUTER=OFF \
     -DNPRPC_USE_BORINGSSL=OFF \
     -DNPRPC_BUILD_DEV_DOCKER=OFF \
     -DNPRPC_BUILD_TESTS=OFF
+else
+  # A tree configured before (by hand, or as the old shared-memory-only
+  # build): turn on what is missing and leave the rest as it was.
+  missing=0
+  for t in "${transports[@]}"; do
+    name="${t#-D}"; name="${name%=ON}"
+    grep -q "^$name:BOOL=ON\$" "$build/CMakeCache.txt" || missing=1
+  done
+  if [[ $missing -eq 1 ]]; then
+    lava_info "enabling every transport in $build"
+    cmake -S "$root" -B "$build" "${transports[@]}"
+  fi
 fi
 
 lava_info "building nprpc (-j$jobs)"

@@ -6,8 +6,8 @@
 #   scripts/after-upgrade.sh --check          # only report broken links, build nothing
 #
 # Order matters: nprpc first, because both the compositor and the Swift
-# client products link libnprpc.so out of .build_lava_shm (nprpc_swift's
-# Package.swift prefers it, as meson does).
+# client products link libnprpc.so out of .build_relwith_debinfo (nprpc_swift's
+# Package.swift and meson both use it).
 #
 # The Swift build is a full one (every source touched), not an incremental
 # one. An upgrade changes system headers under the C module maps — FreeType,
@@ -63,7 +63,7 @@ broken_links() {
   done
   local root
   if root="$(lava_find_nprpc_root)"; then
-    [[ -e $root/.build_lava_shm/libnprpc.so ]] && files+=("$root/.build_lava_shm/libnprpc.so")
+    [[ -e $root/.build_relwith_debinfo/libnprpc.so ]] && files+=("$root/.build_relwith_debinfo/libnprpc.so")
   fi
   for f in "${files[@]}"; do
     ldd "$f" 2>/dev/null | awk -v f="$f" '/not found/ { print f ": " $1 }'
