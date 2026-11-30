@@ -109,14 +109,19 @@ is interrupted by the fuel or epoch deadline, which discards the instance.
 Long work is therefore never a blocking call. A model starts it through a
 host capability and hears about its progress as events.
 
-- **Swift concurrency.** The SDK installs a global executor driven by the
-  host (`swift_task_enqueueGlobal_hook`): after each event the host
-  delivers, the SDK runs queued jobs until none is left, then returns.
-  Continuations waiting on an event resume when that event arrives, so
-  `async`/`await` works on one thread. JavaScriptKit's event loop runs
-  Swift concurrency in the browser the same way. Timers are a host
-  capability. Prototype this first: it decides whether extension code
-  reads as `async` Swift or as callbacks.
+- **Swift concurrency.** The SDK's executor is the guest's default and main
+  executor, installed with SE-0471's executor factory
+  (`_createExecutors`), and is a `SchedulingExecutor` for `Task.sleep`.
+  After each event the host delivers, the SDK runs queued jobs until none
+  is left, then returns. Continuations waiting on an event resume when it
+  arrives, so `async`/`await` works on one thread. A delayed job waits on a
+  host timer. The runtime's older enqueue hooks, which JavaScriptKit's event
+  loop sets, are not enough: since Swift 6.2 `Task.sleep` never reaches
+  them. Prototyped in [async/](../async/README.md). A ticker, an 8 MiB echo
+  through `cat` with write backpressure, `clangd`'s `initialize`, and a
+  cancelled sleep all interleave on one thread as they would natively. The
+  factory and executor protocols are SPI in Swift 6.4, so the SDK pins its
+  toolchain and keeps the executor internal.
 - **Processes.** The host starts a native process, holds its pipes and does
   the blocking reads and writes on its own threads. `write(handle, bytes)`
   queues on the host and returns at once. Past the queue's limit the call
