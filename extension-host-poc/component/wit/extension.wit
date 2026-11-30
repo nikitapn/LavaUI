@@ -1,0 +1,36 @@
+package lava:editor@0.1.0;
+
+interface logging {
+    log: func(message: string);
+}
+
+interface text-command {
+    record snapshot {
+        revision: u64,
+        text: string,
+    }
+
+    /// Half-open offsets into the original snapshot in UTF-8 bytes.
+    record text-edit {
+        start-byte: u32,
+        end-byte: u32,
+        replacement: string,
+    }
+
+    record edit-plan {
+        revision: u64,
+        edits: list<text-edit>,
+    }
+
+    enum command-error {
+        empty-document,
+        resource-limit,
+    }
+
+    run: func(document: snapshot) -> result<edit-plan, command-error>;
+}
+
+world extension {
+    import logging;
+    export text-command;
+}

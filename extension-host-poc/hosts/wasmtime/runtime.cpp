@@ -207,29 +207,6 @@ struct Callbacks {
     }
 };
 
-// Bound parser recursion before passing guest-controlled bytes to JSON.
-bool jsonDepthWithin(std::string_view data, uint32_t limit) {
-    uint32_t depth = 0;
-    bool quoted = false, escaped = false;
-    for (const char byte : data) {
-        if (quoted) {
-            if (escaped) escaped = false;
-            else if (byte == '\\') escaped = true;
-            else if (byte == '"') quoted = false;
-            continue;
-        }
-        switch (byte) {
-            case '"': quoted = true; break;
-            case '[':
-            case '{': if (++depth > limit) return false; break;
-            case ']':
-            case '}': if (depth-- == 0) return false; break;
-            default: break;
-        }
-    }
-    return depth == 0 && !quoted;
-}
-
 Runtime::Runtime(const Policy& policy, bool metered) : metered(metered), policy(policy) {
     auto* config = wasm_config_new();
     wasmtime_config_consume_fuel_set(config, metered);

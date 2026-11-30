@@ -1,0 +1,4 @@
+module LavaEditorWIT {
+    header "bindings.h"
+    export *
+}

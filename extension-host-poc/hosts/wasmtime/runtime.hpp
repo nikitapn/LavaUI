@@ -1,51 +1,8 @@
 #pragma once
 
-#include <wasmtime.h>
-#include <nlohmann/json.hpp>
+#include "host_support.hpp"
 
-#include <array>
-#include <chrono>
-#include <cstdint>
-#include <memory>
-#include <map>
-#include <stdexcept>
 #include <span>
-#include <string>
-#include <thread>
-#include <vector>
-
-using Json = nlohmann::json;
-using Clock = std::chrono::steady_clock;
-
-inline auto elapsed(Clock::time_point start) {
-    return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
-}
-
-bool jsonDepthWithin(std::string_view data, uint32_t limit);
-
-struct Failure : std::runtime_error {
-    std::string status;
-    Failure(std::string status, std::string diagnostic)
-        : std::runtime_error(std::move(diagnostic)), status(std::move(status)) {}
-};
-
-struct Policy {
-    int abi;
-    uint32_t maxPayload, maxFrame, maxModule, maxMemory, maxTable, maxInstances, maxCachedModules;
-    uint32_t maxJSONDepth, maxLogs, maxLogBytes, epochMilliseconds, deadlineMilliseconds;
-    uint64_t fuel;
-    std::map<std::string, std::string> exports;
-    std::map<std::string, std::map<std::string, std::string>> imports;
-};
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Policy, abi, maxPayload, maxFrame, maxModule, maxMemory,
-                                  maxTable, maxInstances, maxCachedModules, maxJSONDepth, maxLogs, maxLogBytes,
-                                  epochMilliseconds, deadlineMilliseconds, fuel, exports, imports)
-
-template<class T, auto Delete>
-struct Deleter { void operator()(T* value) const { Delete(value); } };
-
-template<class T, auto Delete>
-using Owned = std::unique_ptr<T, Deleter<T, Delete>>;
 
 struct Compiled {
     Owned<wasmtime_module_t, wasmtime_module_delete> module;
@@ -82,6 +39,10 @@ class Runtime {
     bool metered;
 
 public:
+    using Module = Compiled;
+    using Instance = Guest;
+    static bool allowsPermission(const Json& permission) { return permission == "document.read"; }
+
     const Policy& policy;
     Runtime(const Policy& policy, bool metered);
     std::shared_ptr<const Compiled> compile(const std::vector<uint8_t>& bytes);

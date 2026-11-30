@@ -1,4 +1,8 @@
+#if defined(LAVA_COMPONENT_HOST)
+#include "component_runtime.hpp"
+#else
 #include "runtime.hpp"
+#endif
 
 #include <algorithm>
 #include <cstdlib>
@@ -6,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <map>
+#include <span>
 #include <string_view>
 
 using namespace std::chrono_literals;
@@ -14,9 +19,9 @@ using namespace std::literals;
 namespace {
 
 struct Entry {
-    std::shared_ptr<const Compiled> compiled;
+    std::shared_ptr<const Runtime::Module> compiled;
     bool documentAllowed;
-    std::unique_ptr<Guest> guest;
+    std::unique_ptr<Runtime::Instance> guest;
     int64_t generation;
     std::vector<Clock::time_point> failures;
 };
@@ -38,7 +43,7 @@ Json failureResponse(const Failure& failure) {
 
 class Host {
     Runtime runtime;
-    std::vector<std::pair<std::vector<uint8_t>, std::shared_ptr<const Compiled>>> cache;
+    std::vector<std::pair<std::vector<uint8_t>, std::shared_ptr<const Runtime::Module>>> cache;
     std::map<std::string, Entry> entries;
     const Policy& policy;
     bool testControls;
@@ -50,8 +55,9 @@ class Host {
         const auto& manifest = params.at("manifest");
         const auto path = manifest.value("entrypoint", ""s);
         const auto permissions = manifest.value("permissions", Json());
+        const auto unsupported = [](const auto& permission) { return !Runtime::allowsPermission(permission); };
         if (manifest.value("id", ""s) != id || manifest.at("abi") != policy.abi || !path.starts_with('/') ||
-            !permissions.is_array() || std::ranges::any_of(permissions, [](const auto& p) { return p != "document.read"; }))
+            !permissions.is_array() || std::ranges::any_of(permissions, unsupported))
             throw Failure("validation_error", "Invalid manifest");
 
         if (!std::filesystem::is_regular_file(path)) throw Failure("validation_error", "Expected a regular module file");
@@ -70,7 +76,7 @@ class Host {
         if (!file.eof()) throw Failure("host_error", "Cannot read module");
         auto hit = std::ranges::find(cache, bytes, [](const auto& item) -> const auto& { return item.first; });
         const bool warm = hit != cache.end();
-        std::shared_ptr<const Compiled> compiled;
+        std::shared_ptr<const Runtime::Module> compiled;
         if (warm) {
             compiled = hit->second;
             std::rotate(hit, hit + 1, cache.end());

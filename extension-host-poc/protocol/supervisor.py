@@ -31,7 +31,8 @@ def manifest(extension, fixture="Demo", permissions=()):
 class Supervisor:
     def __init__(self, engine, *, metered=True, test_controls=False, log=None,
                  invoke_timeout=1.25, load_timeout=45):
-        self.argv = [str(HOSTS[engine]), str(POLICY_PATH)]
+        executable = HOSTS[engine] if isinstance(engine, str) else engine
+        self.argv = [str(executable), str(POLICY_PATH)]
         if not metered:
             self.argv.append("--unmetered")
         if test_controls:

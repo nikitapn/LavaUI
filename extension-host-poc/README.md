@@ -47,3 +47,4 @@ LavaUI guest views would require a separate WASI renderer/layout seam.
 - [Supervisor protocol](protocol/README.md)
 - [Benchmark results](benchmarks/README.md)
 - [Runtime decision](docs/adr-001-runtime.md)
+- [Component Model prototype](component/README.md)

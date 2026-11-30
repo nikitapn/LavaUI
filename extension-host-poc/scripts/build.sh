@@ -45,6 +45,10 @@ if [[ ! -f $build/deps/$wasmtime_dist/lib/libwasmtime.so ]]; then
     tar -xf "$build/deps/wasmtime.tar.xz" -C "$build/deps"
 fi
 
+if [[ ${1:-} == --dependencies-only ]]; then
+    exit 0
+fi
+
 guest_flags=(--package-path guests --build-system native --swift-sdks-path "$build/sdks"
              --scratch-path "$build/guest-native" --swift-sdk "$sdk" -c release)
 swift build "${guest_flags[@]}" -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor \

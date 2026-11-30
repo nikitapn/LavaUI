@@ -118,8 +118,9 @@ distribution contains component construction, linking and calls. A Rust
 worker is also an option when generated host bindings are valuable.
 WasmKit 0.5.0 exposes preliminary Component Model support behind a
 non-default trait. Its core-WASM measurements here do not establish
-component compatibility. Swift's component toolchain has preliminary WIT
-support and needs an end-to-end guest build in the next experiment.
+component compatibility. Swift's native WIT tooling is preliminary. The
+[component prototype](../component/README.md) verifies Embedded Swift
+through Clang interop with the WIT-generated C bindings.
 [Wasmtime component API](https://docs.wasmtime.dev/api/wasmtime/component/index.html)
 [WasmKit feature status](https://github.com/swiftwasm/WasmKit/blob/0.5.0/README.md#status)
 [Swift WebAssembly vision](https://github.com/swiftlang/swift-evolution/blob/main/visions/webassembly.md)
