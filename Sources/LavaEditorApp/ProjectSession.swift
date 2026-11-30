@@ -38,7 +38,7 @@ final class ProjectSession {
     var treeFocused = false
     @ObservationIgnored var typeAhead = ProjectTypeAhead()
 
-    @ObservationIgnored private(set) var repository: GitRepository?
+    @ObservationIgnored private(set) var repository: (any WorkspaceRepository)?
     /// `repository != nil`, observed: the repository is found on a worker
     /// after the tree is up, and a view that asked before then has to hear.
     private(set) var isInRepository = false
@@ -63,7 +63,8 @@ final class ProjectSession {
 
     var name: String { tree.root.lastPathComponent }
 
-    init(root: URL, expanded: Set<String> = [], files: any WorkspaceFiles = LocalWorkspaceFiles()) {
+    init(root: URL, expanded: Set<String> = [], files: any WorkspaceFiles = LocalWorkspaceFiles(),
+         git: any WorkspaceGit = LocalWorkspaceGit()) {
         tree = ProjectTree(root: root, files: files)
         tree.restore(expanded: expanded)
         rows = tree.rows
@@ -72,7 +73,7 @@ final class ProjectSession {
             MainQueue.async { owner.project.foldersChanged(changed) }
         }
         DispatchQueue.global(qos: .userInitiated).async {
-            let repository = GitRepository.containing(root)
+            let repository = git.repository(containing: root)
             MainQueue.async {
                 owner.project.adopt(repository)
             }
@@ -213,7 +214,7 @@ final class ProjectSession {
 
     // MARK: - Git
 
-    private func adopt(_ repository: GitRepository?) {
+    private func adopt(_ repository: (any WorkspaceRepository)?) {
         self.repository = repository
         isInRepository = repository != nil
         guard let repository else { return }

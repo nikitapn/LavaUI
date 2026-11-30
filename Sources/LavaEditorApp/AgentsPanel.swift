@@ -43,7 +43,7 @@ final class AgentsModel {
         tick(project.repository, root: project.tree.root, identity: identity, shouldContinue: shouldContinue)
     }
 
-    private func tick(_ repository: GitRepository?, root: URL, identity: ObjectIdentifier,
+    private func tick(_ repository: (any WorkspaceRepository)?, root: URL, identity: ObjectIdentifier,
                       shouldContinue: @escaping () -> Bool) {
         let cache = self.cache
         let ref = AgentsRef(self)
@@ -72,7 +72,7 @@ final class AgentsModel {
         }
     }
 
-    static func scan(_ repository: GitRepository?, root: URL, cache: CodexSessions.MetaCache) -> [AgentWorktree] {
+    static func scan(_ repository: (any WorkspaceRepository)?, root: URL, cache: CodexSessions.MetaCache) -> [AgentWorktree] {
         let worktrees = (try? repository?.worktrees()) ?? [
             GitWorktree(name: root.lastPathComponent, root: root, branch: nil, isMain: true, isLocked: false),
         ]

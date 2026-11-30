@@ -144,7 +144,7 @@ interface RemoteGit {
   Status(); Contents(path, revision); Stage; Unstage; Discard;
   StageContents; Commit; Log(limit); Changes(oid); Blame(path, oid);
   Branches; Worktrees; Checkout; Stash; PopStash; Patch;
-  HeadMoved() -> stream<HeadState>;              // what headFolders + inotify do now
+  HeadFolders();                                 // watched through RemoteFileSystem.Watch
 }
 
 interface RemoteProcesses {
@@ -188,16 +188,20 @@ implementation.
 | New File, New Folder, Rename, Move to Trash, discarding untracked files | `WorkspaceFiles` | done |
 | `ProjectFiles.list` (`rg --files`) for Find File's project list | `WorkspaceSearch.files` | done |
 | `FolderWatcher` (inotify) on the tree's open folders and `.git` | `WorkspaceFiles.watcher` | done |
-| Blame's watch on where HEAD lives (`headFolders`) | `WorkspaceGit`, as `HeadMoved` | |
+| Blame's watch on where HEAD lives | `headFolders` from the repository, watched through `WorkspaceFiles.watcher` | done |
 | `ProjectSearchEngine` (ripgrep), and its re-reads of files whose edits were saved or discarded | `WorkspaceSearch.search` | done |
-| `GitRepository` | `WorkspaceGit` (a protocol; `GitRepository` the local one) | |
+| `GitRepository`: the gutter's HEAD copy, Compare with HEAD, the diff view, Source Control, COMMITS, blame, the branch picker | `WorkspaceGit` → `WorkspaceRepository` (`GitRepository` the local one) | done |
+| The Agents view's worktrees and agent tabs' branch labels | with the agents, which run on the laptop | |
 | `LanguageServers` spawning a process, its warming list (`rg --files`) and reads | `WorkspaceProcesses.languageServer` | |
 | `TerminalSession` spawning a PTY | `WorkspaceProcesses.terminal` | |
 
-`WorkspaceFiles` and `WorkspaceSearch` (`Sources/LavaProjectCore`) are
-synchronous, as every caller is; `EditorSession.files` and
-`.workspaceSearch` are the window's, and the `Local…` implementations
-today's code, which the host will run too. Unsaved buffers stay out of
+`WorkspaceFiles`, `WorkspaceSearch` (`Sources/LavaProjectCore`) and
+`WorkspaceGit` (`Sources/LavaGitCore`) are synchronous, as every caller is;
+`EditorSession.files`, `.workspaceSearch` and `.git` are the window's, and
+the `Local…` implementations today's code, which the host will run too.
+A repository crosses as `any WorkspaceRepository`; what it answers with —
+statuses, logs, blame, contents at a revision — are LavaGitCore's value
+types already. Unsaved buffers stay out of
 search: the panel searches them itself and lays them over the answer,
 whichever machine it came from. What is the
 laptop's whatever the folder — settings, caches, session and workspace

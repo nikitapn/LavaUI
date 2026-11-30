@@ -4,12 +4,17 @@ import LavaGitCore
 import LavaUI
 
 struct GitHead: Equatable, Sendable {
-    let repository: GitRepository
+    let repository: any WorkspaceRepository
     let oid: String
 
-    static func read(containing url: URL) -> GitHead? {
-        guard let repository = GitRepository.containing(url), let oid = try? repository.headOID() else { return nil }
+    static func read(containing url: URL, git: any WorkspaceGit) -> GitHead? {
+        guard let repository = git.repository(containing: url), let oid = try? repository.headOID() else { return nil }
         return GitHead(repository: repository, oid: oid)
+    }
+
+    /// The same commit of the same working tree.
+    static func == (a: GitHead, b: GitHead) -> Bool {
+        a.oid == b.oid && a.repository.root == b.repository.root
     }
 }
 
@@ -43,8 +48,9 @@ extension EditorSession {
         let generation = baselineGeneration
         baselineRequests[id] = generation
         let owner = SessionRef(session: self)
+        let git = git
         DispatchQueue.global(qos: .userInitiated).async {
-            let head = GitHead.read(containing: url)
+            let head = GitHead.read(containing: url, git: git)
             var baseline: GitBaseline?
             if let head, case .text(let text)? = try? head.repository.contents(of: url, at: .commit(head.oid)) {
                 baseline = GitBaseline(head: head, lines: DiffBaseline(TextLines(text).lines),

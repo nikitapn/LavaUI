@@ -204,7 +204,7 @@ extension EditorSession {
     /// status. `report` shows what `work` returned as the last commit.
     private func runGit(
         then done: (() -> Void)? = nil, report: Bool = false,
-        _ work: @escaping @Sendable (GitRepository) throws -> Any?
+        _ work: @escaping @Sendable (any WorkspaceRepository) throws -> Any?
     ) {
         guard let project, let repository = project.repository else { return }
         let model = project.sourceControl

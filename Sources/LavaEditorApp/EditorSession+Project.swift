@@ -39,7 +39,7 @@ extension EditorSession {
         let root = URL(fileURLWithPath: path, isDirectory: true)
         guard files.isDirectory(root) else { return }
         project?.close()
-        let project = ProjectSession(root: root, expanded: expanded, files: files)
+        let project = ProjectSession(root: root, expanded: expanded, files: files, git: git)
         let owner = SessionRef(session: self)
         // A commit, a checkout or a reset moved HEAD under every open file.
         project.onRepositoryChanged = {

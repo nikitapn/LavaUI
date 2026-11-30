@@ -2,6 +2,7 @@ import Foundation
 import LavaDiffCore
 import LavaExplorerCore
 import LavaGitCore
+import LavaProjectCore
 import LavaUI
 import Observation
 
@@ -45,7 +46,7 @@ final class BlameState: @unchecked Sendable {
     @ObservationIgnored private var deadline: Double?
     @ObservationIgnored private var watchedFile: URL?
 
-    func attribution(_ key: BlameKey, repository: GitRepository) -> GitBlame? {
+    func attribution(_ key: BlameKey, repository: any WorkspaceRepository) -> GitBlame? {
         if let cached = files[key] { return cached }
         guard requests[key] == nil else { return nil }
         let request = UUID()
@@ -65,16 +66,20 @@ final class BlameState: @unchecked Sendable {
 
     /// Says when HEAD of the repository holding `file` moves — a commit,
     /// checkout or reset in a terminal — so the blame on screen is redone.
-    /// Event-driven: inotify on the folders git writes when HEAD moves
-    /// (`GitRepository.headFolders`), and HEAD is read only after one of them
-    /// changed. Standalone files and linked worktrees have no project watcher
+    /// Event-driven: a watch, through the window's files, on the folders git
+    /// writes when HEAD moves (`WorkspaceRepository.headFolders`), and HEAD is
+    /// read only after one of them changed — on the host, for a remote
+    /// folder, like everything else here. Standalone files and linked worktrees have no project watcher
     /// of their own, which is why this exists; it used to read HEAD every 3
     /// seconds, waking the loop for as long as blame was on.
-    func watchHead(of file: URL?, onRead: @escaping (GitHead?) -> Void) {
+    func watchHead(
+        of file: URL?, files: any WorkspaceFiles, git: any WorkspaceGit,
+        onRead: @escaping (GitHead?) -> Void
+    ) {
         guard file != watchedFile else { return }
         watchedFile = file
         headWatch?.stop()
-        headWatch = file.map { HeadWatch(file: $0, onRead: onRead) }
+        headWatch = file.map { HeadWatch(file: $0, files: files, git: git, onRead: onRead) }
     }
 
     @ObservationIgnored private var headWatch: HeadWatch?
@@ -84,17 +89,19 @@ final class BlameState: @unchecked Sendable {
     /// frame loop; a watch replaced meanwhile says nothing.
     private final class HeadWatch: @unchecked Sendable {
         private let file: URL
+        private let git: any WorkspaceGit
         private let onRead: (GitHead?) -> Void
-        private var watcher: FolderWatcher?
+        private var watcher: (any WorkspaceWatcher)?
         private var stopped = false
         private let lock = NSLock()
 
-        init(file: URL, onRead: @escaping (GitHead?) -> Void) {
+        init(file: URL, files: any WorkspaceFiles, git: any WorkspaceGit, onRead: @escaping (GitHead?) -> Void) {
             self.file = file
+            self.git = git
             self.onRead = onRead
             // `index` is rewritten by every `git status`, in the folder HEAD
             // lives in, so changes come in bursts; one read per burst.
-            watcher = FolderWatcher(quiet: 0.2, patience: 1.0) { [weak self] _ in self?.changed() }
+            watcher = files.watcher(quiet: 0.2, patience: 1.0) { [weak self] _ in self?.changed() }
             DispatchQueue.global(qos: .utility).async { [weak self] in self?.rewatch() }
         }
 
@@ -106,7 +113,7 @@ final class BlameState: @unchecked Sendable {
         /// The folders to watch now: a checkout may have moved HEAD to a
         /// branch whose file is somewhere else.
         private func rewatch() {
-            guard let repository = GitRepository.containing(file),
+            guard let repository = git.repository(containing: file),
                   let folders = try? repository.headFolders() else { return }
             watcher?.watch(folders)
         }
@@ -114,7 +121,7 @@ final class BlameState: @unchecked Sendable {
         private func changed() {
             guard !lock.withLock({ stopped }) else { return }
             rewatch()
-            let head = GitHead.read(containing: file)
+            let head = GitHead.read(containing: file, git: git)
             let ref = HeadWatchRef(self)
             MainQueue.async {
                 guard let watch = ref.watch, !watch.lock.withLock({ watch.stopped }) else { return }
@@ -203,7 +210,7 @@ extension EditorSession {
 
     func watchBlameHead() {
         let file = canShowBlame ? active.url : nil
-        blame.watchHead(of: file) { [weak self] head in
+        blame.watchHead(of: file, files: files, git: git) { [weak self] head in
             guard let self, self.active.url == file, self.canShowBlame,
                   self.baselineRequests[self.active.id] == nil,
                   self.baselineHeads[self.active.id] != head else { return }

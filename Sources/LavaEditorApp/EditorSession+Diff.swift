@@ -29,7 +29,7 @@ extension EditorSession {
             notice = "Save the file first: an untitled buffer has no history to compare with."
             return
         }
-        guard let repository = GitRepository.containing(url) else {
+        guard let repository = git.repository(containing: url) else {
             notice = "\(document.name) is not in a git repository."
             return
         }

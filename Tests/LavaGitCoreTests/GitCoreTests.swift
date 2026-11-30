@@ -55,6 +55,29 @@ final class GitRepositoryTests: XCTestCase {
         XCTAssertNil(GitRepository.containing(URL(fileURLWithPath: "/")))
     }
 
+    /// The seam: found through the locator and used only as the protocol,
+    /// the repository answers as `GitRepository` does — the defaults too.
+    func testWorkspaceGitFindsTheTreeAndAnswersThroughTheProtocol() throws {
+        try localIdentity()
+        let git: any WorkspaceGit = LocalWorkspaceGit()
+        let file = directory.appendingPathComponent("a.txt")
+        let repo = try XCTUnwrap(git.repository(containing: file))
+        XCTAssertEqual(repo.root.resolvingSymlinksInPath(), directory.resolvingSymlinksInPath())
+        XCTAssertNil(git.repository(containing: URL(fileURLWithPath: "/")))
+        XCTAssertEqual(repo.relativePath(of: file), "a.txt")
+
+        try write("one\nTWO\n", "a.txt")
+        XCTAssertEqual(try repo.contents(of: file), .text("one\ntwo\n"))
+        XCTAssertEqual(try repo.status().map(\.path), ["a.txt"])
+        try repo.stage(["a.txt"])
+        XCTAssertEqual(try repo.contents(of: file, at: .index), .text("one\nTWO\n"))
+        let before = try repo.headOID()
+        _ = try repo.commit(message: "through the protocol")
+        XCTAssertNotEqual(try repo.headOID(), before)
+        XCTAssertEqual(try repo.log(limit: 1).commits.first?.subject, "through the protocol")
+        XCTAssertFalse(try repo.headFolders().isEmpty)
+    }
+
     func testContentsAtHeadAndIndex() throws {
         let repo = try XCTUnwrap(GitRepository.containing(directory))
         let file = directory.appendingPathComponent("a.txt")

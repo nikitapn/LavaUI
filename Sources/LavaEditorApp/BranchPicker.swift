@@ -273,7 +273,7 @@ extension EditorSession {
 
     /// Every unmodified tab of this tree read again — the checkout may have
     /// changed it — and closed when the branch does not have its file.
-    private func reloadAfterCheckout(_ repository: GitRepository) {
+    private func reloadAfterCheckout(_ repository: any WorkspaceRepository) {
         stashPosition()
         var vanished: [Int] = []
         for index in documents.indices {

@@ -1,4 +1,5 @@
 import Foundation
+import LavaGitCore
 import LavaDiffCore
 import LavaEditorSettings
 import LavaProjectCore
@@ -307,6 +308,9 @@ final class EditorSession {
     /// Where this window's folder is searched and its files listed — ripgrep,
     /// next to the files. See `files`.
     let workspaceSearch: any WorkspaceSearch = LocalWorkspaceSearch()
+    /// Where this window's repositories are opened — libgit2, next to the
+    /// objects. See `files`.
+    let git: any WorkspaceGit = LocalWorkspaceGit()
 
     init(editor: Editor? = nil) {
         fontEditor = editor

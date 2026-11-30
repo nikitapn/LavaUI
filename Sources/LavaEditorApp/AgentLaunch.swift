@@ -21,7 +21,7 @@ final class AgentLaunch {
 
     let id = UUID()
     let agent: AgentSession.Agent
-    let repository: GitRepository
+    let repository: any WorkspaceRepository
     var destination = Destination.current
     var branch = ""
     var branchFocused = false
@@ -30,7 +30,7 @@ final class AgentLaunch {
     var creating = false
     var error: String?
 
-    init(agent: AgentSession.Agent, repository: GitRepository) {
+    init(agent: AgentSession.Agent, repository: any WorkspaceRepository) {
         self.agent = agent
         self.repository = repository
     }
@@ -103,7 +103,7 @@ extension EditorSession {
             if launch.main == nil {
                 createAgentWorktree(launch, at: directory, branch: "main", createBranch: false)
             } else {
-                let repository = GitRepository(root: directory, executable: launch.repository.executable)
+                let repository = GitRepository(root: directory)
                 guard (try? repository.branch()) == "main" else {
                     launch.error = "The main branch is no longer checked out there."
                     return
