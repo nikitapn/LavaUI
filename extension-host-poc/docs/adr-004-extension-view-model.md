@@ -1,0 +1,158 @@
+# ADR 004. Run extension views in LavaEditor and models with the workspace
+
+**Status** Accepted for editor integration.
+
+## Context
+
+A view should respond to input while the workspace host is busy or
+disconnected. The same extension also needs to run workspace operations on
+the machine that owns the files and tools. [ADR 002](adr-002-wasm-view-layout.md)
+establishes guest-side layout and native draw replay.
+[ADR 003](adr-003-swift-guests.md) establishes the Swift-only core-WASM ABI.
+This decision adds the same view and model boundary for local and remote
+workspaces.
+
+## Decision
+
+Build and package the extension once. A Swift package can contain a view
+target, a model target, and a shared module of extension-defined message
+types. An extension with both roles ships `view.wasm` and `model.wasm`.
+LavaEditor chooses where to instantiate the model when it opens the
+workspace. The view uses the same API in either mode.
+
+| Workspace | View | Model | Delivery |
+| --- | --- | --- | --- |
+| Local | WASM store inside LavaEditor | Separate WASM store inside LavaEditor | In-process message queue |
+| Remote | WASM store inside LavaEditor | WASM store in the workspace extension host | Generic NPRPC messaging over the workspace connection |
+
+The view owns focus, selection, scrolling, drag, animations, Yoga layout,
+and draw capture. Font measurement, shaping, and image services used for
+drawing run on the editor's machine. LavaEditor validates and replays the
+frame through its existing rendering path. Keeping the producer local
+supersedes the earlier plan to send remote extension draw lists over the
+workspace connection.
+[Embedded frame validation](../../Sources/LavaUI/EmbeddedDrawFrame.swift)
+[Earlier remote extensions plan](../../docs/lavaeditor-remote.md#extensions)
+
+The model owns workspace operations and their authoritative state. It runs
+on a queue separate from view execution when it is inside LavaEditor. The
+view reads the latest local snapshot and sends semantic actions
+asynchronously. For example, expanding a group in a test panel can update
+the view immediately. Running its tests sends an action to the model,
+which publishes progress as the tests finish. The editor can draw the
+next frame while that action is pending.
+[Workspace service boundary](../../Sources/LavaEditorApp/WorkspaceSeam.swift)
+
+## View and model messages
+
+The extension defines the payloads for its actions, replies, snapshots,
+and updates. The SDK's initial codec is Foundation's binary property list
+encoder and decoder for shared Swift `Codable` types. A paired view and
+model may choose another encoding and agree on their payload schema
+version. The extension's payload schema and the SDK's core-WASM ABI have
+separate versions.
+[Foundation PropertyListEncoder](https://developer.apple.com/documentation/foundation/propertylistencoder)
+
+### One channel per view and model
+
+A view and its model share a single channel, and either side may send any
+message at any time. The host does not distinguish requests, replies and
+updates. An extension that wants a reply matched to its request uses a
+correlation helper in the SDK, written in Swift on top of the channel.
+The host guarantees three things, which every extension would otherwise
+reinvent:
+
+- **Whole messages, in order.** One `send(bytes)` arrives as exactly one
+  `onMessage(bytes)` on the other side, never split or joined, in the
+  order sent.
+- **A reset event.** Both sides hear `onReset` when the channel starts
+  over — a remote connection dropped and came back, or the model instance
+  was replaced. Bytes alone cannot tell a view its snapshot is stale.
+- **Bounded queues.** Each direction holds a bounded number of bytes. A
+  view's `send` fails at once when its queue is full and never blocks, so
+  a stalled model cannot freeze input. A model's `send` may wait for
+  room, since the model runs on its own queue. Dropping or merging
+  intermediate updates, such as keeping only the latest snapshot, is the
+  extension's choice.
+
+LavaEditor delivers the channel in process for a local workspace. For a
+remote one, the extension host carries it as a stream over the workspace's
+NPRPC connection. The local case uses the same encoded messages as the
+remote one rather than a direct call, so that a local test exercises the
+remote behaviour. Host capabilities for workspace access are granted
+separately from message delivery.
+
+The SDK makes the extra code small: the shared module's `Codable` message
+types and a `Channel<ViewMessage, ModelMessage>` reduce the common case
+to `channel.send(.runTests(group))` and a `switch` in the receiving
+handler.
+
+### On reset
+
+On `onReset`, replace the view's model snapshot and discard updates from
+the previous session. Preserve transient view state where it still applies
+to the fresh snapshot. Retry actions with side effects only when the
+extension defines how to resolve or safely repeat them. LavaEditor owns
+unsaved document text and checks the document revision before applying an
+edit sent back by a model.
+[ADR 003 document contract](adr-003-swift-guests.md#decision)
+
+## Single-threaded instances
+
+Swift for WASI has no threads (`wasi-threads` is experimental), so each
+view and model instance is single-threaded and driven by the host. The
+host calls in — `onMessage`, `onReset`, a frame, a timer, a process event
+— and each call returns promptly. Separate view and model instances keep
+the view responsive whatever the model is doing. A call that runs too long
+is interrupted by the fuel or epoch deadline, which discards the instance.
+
+Long work is therefore never a blocking call. A model starts it through a
+host capability and hears about its progress as events.
+
+- **Swift concurrency.** The SDK installs a global executor driven by the
+  host (`swift_task_enqueueGlobal_hook`): after each event the host
+  delivers, the SDK runs queued jobs until none is left, then returns.
+  Continuations waiting on an event resume when that event arrives, so
+  `async`/`await` works on one thread. JavaScriptKit's event loop runs
+  Swift concurrency in the browser the same way. Timers are a host
+  capability. Prototype this first: it decides whether extension code
+  reads as `async` Swift or as callbacks.
+- **Processes.** The host starts a native process, holds its pipes and does
+  the blocking reads and writes on its own threads. `write(handle, bytes)`
+  queues on the host and returns at once. Past the queue's limit the call
+  says so, and a `writable` event follows once the queue drains. Output
+  arrives as `onOutput(handle, stdout|stderr, bytes)`, then
+  `onExit(handle, status)`. The SDK turns these into an `AsyncStream`, so
+  a model can write `for await chunk in server.output { … }`.
+- **Forwarding a language server.** A model can start a native LSP server
+  through that capability, frame its messages (`Content-Length`) in Swift,
+  and pass them to the view over the channel or to the editor. This is for
+  protocols the editor does not speak: a debug adapter, a test runner's
+  stream, or requests its LSP client does not make. An extension that only
+  provides a language server declares the command in its manifest
+  instead. The editor's own client then runs it through
+  `WorkspaceProcesses`, on the host for a remote folder, with its
+  restarts, semantic-token cache, problem list and reattaching. No
+  language-server bytes pass through WASM in that case.
+
+## Model lifetime
+
+A model is stateful on the host, like a language server: a test run in
+progress is its state. A dropped connection detaches the model instead of
+ending it. The model keeps running for the same grace period as the host's
+language servers and shells (`HostProcessTable`, 60 s), and only the
+laptop that started it may reattach. On reattach both sides hear
+`onReset`. The view asks for a fresh snapshot, and the test run has
+carried on meanwhile. A model the host no longer has is started again,
+and its view hears `onReset` the same way.
+
+## First integration check
+
+Run the same extension bundle against a local workspace and a remote one.
+Give the model a deliberately slow operation and verify that input,
+scrolling, and repaint continue in the view while the reply is pending.
+Check that both placements decode the same payloads, that a reconnect
+refreshes the model snapshot, and that frame replay works in both
+`LAVA_CLIENT` rendering modes. Start a native process from the model and
+read its output with `for await`, to confirm that the host-driven executor
+resumes the model on output events.
