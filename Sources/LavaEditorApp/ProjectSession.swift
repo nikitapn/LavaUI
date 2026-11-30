@@ -45,7 +45,7 @@ final class ProjectSession {
     /// Where the project sits relative to its repository; see `GitDecorations`.
     @ObservationIgnored private var repositoryPath: String? = ""
     @ObservationIgnored private var projectPath = ""
-    @ObservationIgnored private var watcher: FolderWatcher?
+    @ObservationIgnored private var watcher: (any WorkspaceWatcher)?
     @ObservationIgnored private var statusRunning = false
     @ObservationIgnored private var statusAgain = false
     /// Told when the repository changed under the editor — a commit, a
@@ -68,7 +68,7 @@ final class ProjectSession {
         tree.restore(expanded: expanded)
         rows = tree.rows
         let owner = ProjectRef(project: self)
-        watcher = FolderWatcher { changed in
+        watcher = files.watcher(quiet: 0.15, patience: 1.0) { changed in
             MainQueue.async { owner.project.foldersChanged(changed) }
         }
         DispatchQueue.global(qos: .userInitiated).async {
@@ -182,10 +182,7 @@ final class ProjectSession {
     private var gitDirectory: String? {
         guard let repository else { return nil }
         let dir = repository.root.appendingPathComponent(".git").path
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: dir, isDirectory: &isDirectory),
-              isDirectory.boolValue else { return nil }
-        return dir
+        return tree.files.isDirectory(URL(fileURLWithPath: dir)) ? dir : nil
     }
 
     private func foldersChanged(_ changed: Set<String>) {

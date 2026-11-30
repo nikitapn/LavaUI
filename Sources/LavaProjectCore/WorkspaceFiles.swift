@@ -18,7 +18,7 @@ import LavaExplorerCore
 ///
 /// Synchronous on purpose, for now: every caller is today, and a round trip
 /// on a network that is worth editing over costs what a cold read off a disk
-/// does. Watching, which waits, will be a stream of its own.
+/// does. Watching, which waits, is the one call that reports back later.
 public protocol WorkspaceFiles: Sendable {
     /// The file's bytes.
     func read(_ url: URL) throws -> Data
@@ -44,7 +44,31 @@ public protocol WorkspaceFiles: Sendable {
     /// What is at `url`, or nil when nothing is. `followingLinks: false`
     /// describes a link itself, so one that leads nowhere still exists.
     func info(_ url: URL, followingLinks: Bool) -> WorkspaceFileInfo?
+    /// Something that reports which of a set of folders changed, or nil when
+    /// nothing can watch here — the folders then refresh only when asked.
+    ///
+    /// State in, state out, never events: the caller says which folders it
+    /// wants watched, and hears a set of folders that changed after a burst
+    /// has gone `quiet`, at most `patience` after it began. That is what
+    /// keeps a remote watch cheap — a build writing a thousand files is one
+    /// message, not a thousand. `onChange` runs on a thread of the watcher's.
+    func watcher(
+        quiet: TimeInterval, patience: TimeInterval,
+        onChange: @escaping @Sendable (Set<String>) -> Void
+    ) -> (any WorkspaceWatcher)?
 }
+
+/// A watch made by `WorkspaceFiles.watcher`.
+public protocol WorkspaceWatcher: AnyObject, Sendable {
+    /// Watches exactly `paths` (folders, absolute) from now on: new ones are
+    /// added, ones no longer wanted dropped. Cheap when nothing changed.
+    func watch(_ paths: Set<String>)
+    /// No more reports. The watcher cannot be started again.
+    func stop()
+}
+
+/// inotify, on this machine.
+extension FolderWatcher: WorkspaceWatcher {}
 
 extension WorkspaceFiles {
     /// Whether anything is at `url`. Not following links, a link that leads
@@ -165,5 +189,12 @@ public struct LocalWorkspaceFiles: WorkspaceFiles {
             Double(raw.st_mtim.tv_sec) + Double(raw.st_mtim.tv_nsec) / 1_000_000_000)
         return WorkspaceFileInfo(kind: kind, mode: UInt32(raw.st_mode), size: Int64(raw.st_size),
                                  modified: modified)
+    }
+
+    public func watcher(
+        quiet: TimeInterval, patience: TimeInterval,
+        onChange: @escaping @Sendable (Set<String>) -> Void
+    ) -> (any WorkspaceWatcher)? {
+        FolderWatcher(quiet: quiet, patience: patience, onChange: onChange)
     }
 }

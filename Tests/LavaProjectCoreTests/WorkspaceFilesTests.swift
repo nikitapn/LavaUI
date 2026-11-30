@@ -97,6 +97,22 @@ final class WorkspaceFilesTests: XCTestCase {
         XCTAssertNil(files.info(url("missing"), followingLinks: false))
     }
 
+    func testWatcherReportsTheFolderThatChanged() throws {
+        let folder = try files.makeFolder(named: "Watched", in: root)
+        let quiet = try files.makeFolder(named: "Quiet", in: root)
+        let reported = expectation(description: "a change")
+        let seen = Locked<Set<String>>([])
+        let watcher = try XCTUnwrap(files.watcher(quiet: 0.05, patience: 0.5) { changed in
+            seen.update { $0.formUnion(changed) }
+            reported.fulfill()
+        })
+        defer { watcher.stop() }
+        watcher.watch([folder.path, quiet.path])
+        try files.createFile(folder.appendingPathComponent("new.txt"))
+        wait(for: [reported], timeout: 5)
+        XCTAssertEqual(seen.value, [folder.path])
+    }
+
     /// The point of the seam: the tree and Find File list whatever they are
     /// given, and never the disk behind its back.
     func testTreeAndFindFileListThroughTheSeam() throws {
@@ -120,6 +136,14 @@ final class WorkspaceFilesTests: XCTestCase {
     }
 }
 
+private final class Locked<Value>: @unchecked Sendable {
+    private var stored: Value
+    private let lock = NSLock()
+    init(_ value: Value) { stored = value }
+    var value: Value { lock.withLock { stored } }
+    func update(_ change: (inout Value) -> Void) { lock.withLock { change(&stored) } }
+}
+
 /// Folders that exist only in a dictionary.
 private struct FakeFiles: WorkspaceFiles {
     let listings: [String: [WorkspaceEntry]]
@@ -138,4 +162,8 @@ private struct FakeFiles: WorkspaceFiles {
         return entries
     }
     func info(_ url: URL, followingLinks: Bool) -> WorkspaceFileInfo? { nil }
+    func watcher(
+        quiet: TimeInterval, patience: TimeInterval,
+        onChange: @escaping @Sendable (Set<String>) -> Void
+    ) -> (any WorkspaceWatcher)? { nil }
 }

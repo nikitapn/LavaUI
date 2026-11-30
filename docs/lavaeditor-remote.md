@@ -131,7 +131,8 @@ interface RemoteFileSystem {
   Read(path) -> stream<FileChunk>;               // FileInfo first, then bytes
   Write(path, expectedMTime) -> client_stream<bytes> -> FileInfo;
   Trash / Rename / CreateFile / CreateFolder;
-  Watch(paths) -> stream<FileEvent>;             // inotify on the host
+  Watch() -> bidi_stream<folders, changed>;      // inotify on the host: the set to
+                                                 // watch in, debounced changed sets out
 }
 
 interface RemoteSearch {
@@ -186,7 +187,8 @@ implementation.
 | `ProjectTree` listing, Find File's folders and details | `WorkspaceFiles.list` / `info` | done |
 | New File, New Folder, Rename, Move to Trash, discarding untracked files | `WorkspaceFiles` | done |
 | `ProjectFiles.list` (`rg --files`) | `WorkspaceSearch` | |
-| `FolderWatcher` (inotify) | `WorkspaceFiles.watch` | |
+| `FolderWatcher` (inotify) on the tree's open folders and `.git` | `WorkspaceFiles.watcher` | done |
+| Blame's watch on where HEAD lives (`headFolders`) | `WorkspaceGit`, as `HeadMoved` | |
 | `ProjectSearchEngine` (ripgrep) | `WorkspaceSearch` | |
 | `GitRepository` | `WorkspaceGit` (a protocol; `GitRepository` the local one) | |
 | `LanguageServers` spawning a process, and its warming reads | `WorkspaceProcesses.languageServer` | |
