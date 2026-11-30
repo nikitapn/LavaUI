@@ -44,7 +44,14 @@ public protocol WorkspaceProcess: AnyObject, Sendable {
 
 /// Processes on this machine.
 public struct LocalWorkspaceProcesses: WorkspaceProcesses {
-    public init() {}
+    /// What servers start with; nil for this process's own. A remote host
+    /// passes a login shell's, since it was started by `ssh` with a
+    /// non-login `PATH` that has no toolchain on it.
+    public var environment: [String: String]?
+
+    public init(environment: [String: String]? = nil) {
+        self.environment = environment
+    }
 
     public func languageServer(
         command: [String], directory: URL,
@@ -53,7 +60,7 @@ public struct LocalWorkspaceProcesses: WorkspaceProcesses {
         failed: @escaping @Sendable (String) -> Void,
         exited: @escaping @Sendable (ServerExit) -> Void
     ) throws -> any WorkspaceProcess {
-        try LocalProcess(command: command, directory: directory, output: output,
+        try LocalProcess(command: command, directory: directory, environment: environment, output: output,
                          diagnostics: diagnostics, failed: failed, exited: exited)
     }
 }
@@ -64,7 +71,7 @@ final class LocalProcess: WorkspaceProcess, @unchecked Sendable {
     private let stdout = Pipe()
     private let stderr = Pipe()
 
-    init(command: [String], directory: URL,
+    init(command: [String], directory: URL, environment: [String: String]? = nil,
          output: @escaping @Sendable (Data) -> Void,
          diagnostics: @escaping @Sendable (Data) -> Void,
          failed: @escaping @Sendable (String) -> Void,
@@ -78,6 +85,11 @@ final class LocalProcess: WorkspaceProcess, @unchecked Sendable {
             process.arguments = command
         }
         process.currentDirectoryURL = directory
+        if var environment {
+            // `/usr/bin/env` looks the command up on this PATH.
+            environment["PWD"] = directory.path
+            process.environment = environment
+        }
         process.standardInput = input
         process.standardOutput = stdout
         process.standardError = stderr

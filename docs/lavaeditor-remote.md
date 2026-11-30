@@ -39,7 +39,7 @@ or processes moves to the host.
 The headless half of the editor is already mostly separate modules, which is
 what makes this tractable: `LavaProjectCore` (tree, search, file listing),
 `LavaGitCore` (libgit2), `LavaLSPCore` (the language-server client and its
-config), and the terminal session in `LavaTerminal`. The host is those modules
+config), and the PTY in `LavaTermCore`. The host is those modules
 behind an IDL, plus a process table.
 
 ## Connecting
@@ -171,12 +171,13 @@ period:
 
 - **Session handles** — the `Workspace` and its four objects — are created
   through `ctx` and die with the connection.
-- **Workspace state** — language servers, PTYs, watchers, the git
-  repository — belongs to the host, keyed by the folder's `realpath`, and is
-  counted by the handles using it. When the count reaches zero a grace
-  period (a minute) starts, so a dropped Wi-Fi does not kill the servers and
-  shells; a reconnect calls `OpenWorkspace` again and gets the same state.
-  The host exits a while after its last workspace goes.
+- **Processes** — language servers and shells — belong to the host
+  (`HostProcessTable`), not to the session that started them. A dropped
+  connection detaches them and a grace period (a minute, `--grace`) starts,
+  so a dropped Wi-Fi does not kill the servers and shells; the same laptop
+  reconnecting attaches to them again (Language servers and shells, below).
+  Watches and repositories are cheap to open again and are the session's.
+  The host does not exit on its own yet: it runs until stopped.
 
 **A folder is open in one editor at a time.** In one editor process, opening
 it again focuses the window that has it. From a second laptop it is a
@@ -283,7 +284,7 @@ two sessions, which is what a take-over needs — and start the real binary
 for QUIC (`Tests/LavaEditorRemoteTests`).
 
 ```text
-lava-editor-host [--port N] [--hostname NAME] [--state DIR]
+lava-editor-host [--port N] [--hostname NAME] [--state DIR] [--grace SECONDS]
 ```
 
 - **State** is `~/.config/lava-editor-host/`: `clients.pem`, which the
@@ -315,8 +316,64 @@ lava-editor-host [--port N] [--hostname NAME] [--state DIR]
   than cutting the answer short. The cost: cancelling a search does not stop
   ripgrep on the host (a search is capped at its limit, so that is at most
   one walk).
-- **Language servers and terminals** answer "not yet" until phase 3: the
-  objects exist so the contract is whole.
+- **Language servers and shells** run on the host, outliving the
+  connection (below).
+
+### Language servers and shells
+
+`RemoteProcesses` (`Sources/LavaEditorRemote/HostProcesses.swift`) starts
+both: `LanguageServer(command, directory)` and `Shell(cols, rows,
+directory)` each return an id, and `Attach(id, next)` is a `bidi_stream` of
+input one way and numbered events the other. Starting and attaching are
+separate so that a process outlives its stream:
+
+- **It belongs to the host.** A connection that drops ends the stream and
+  detaches the process; it runs on for the grace period, and is ended then
+  if nobody attached. Only `Stop` ends it sooner. Only the laptop that
+  started it may attach — its certificate's fingerprint, or its name over a
+  transport without one — and another laptop taking the folder over ends
+  the old one's processes, which its editor has no client state for.
+- **Nothing is lost or doubled across a drop.** Output events are numbered
+  and kept until the editor says it has them (`received`, every 32 events or
+  256 KiB); an attach asks from the first one it lacks. Input is counted
+  where it lands on the host, and every event says how much (`inputTaken`);
+  the editor keeps what the host has not confirmed and sends it again after
+  `attached`, along with a closed stdin and the terminal's size. So the LSP
+  client, whose framing a lost byte would break, sees a pause and nothing
+  else — and so does a shell, which keeps its variables, its jobs and its
+  scrollback.
+- **Backpressure, not loss.** The host keeps at most 16 MiB of a server's
+  output (4 MiB of a shell's) that the editor has not confirmed; past that it
+  stops reading the process, which blocks on its output as a program does in
+  a paused terminal. Stream writes wait for the reader's credits both ways.
+- **Servers see the host, not the laptop.** `processId` in `initialize` is
+  rewritten to the host's pid (clangd and sourcekit-lsp exit when it goes),
+  and servers start in a login shell's environment, read once: the host was
+  started by a non-interactive ssh command whose `PATH` has no toolchain.
+  Shells are login shells in a PTY on the host (`PtySession`, moved to
+  `LavaTermCore` for this — `LavaTerminal` has the UI).
+
+On the editor's side `RemoteProcessChannel` is one process across
+sessions: it attaches on each new session, and a stream that ends with no
+exit is how an idle window notices the connection went. A server the host
+no longer has — the grace period ran out, the host was replaced — reaches
+the LSP client as an exit, which restarts it on whatever host answers now;
+a shell prints why it ended.
+
+Checked headless against the real host through the stand-in ssh: clangd
+started there (a child of the host, its diagnostics in the window), a shell
+in the project with the host's `HOME`; the host paused for 40 s, past the
+idle timeout — "Lost the connection", then "Reconnected", the same shell
+with its variable set and the same clangd answering an edit; and the editor
+killed outright, after which the host ended both 90 s later (the idle
+timeout and the grace). `Tests/LavaEditorRemoteTests/RemoteProcessesTests`
+cuts a TCP connection through a proxy in the test, twice while a server is
+being written to, and checks every byte came back once, in order.
+
+Two transports did not end a session's streams when its connection went —
+nprpc's TCP on both sides, and QUIC on the server's — so a servant reading
+a stream from a client that had gone waited forever. Both do now (nprpc
+d3b6883, 4691f30), as shared memory already did.
 
 Two things in nprpc's Swift runtime had to change first, both found here:
 a servant's `sessionContext` was a field on the servant, so two clients'
@@ -356,10 +413,9 @@ the selection extensions start it first at launch.
 
 A remote window leaves this laptop's records alone — the saved session,
 recent files and folders, the dock's jump list, `lastWorkspace` — which
-name local paths (`EditorSession.isRemote`). Until phase 3 it starts no
-language servers and no shells, rather than starting them here against a
-folder that is not here; the status bar says so. Another editor taking the
-folder over puts a notice in the window.
+name local paths (`EditorSession.isRemote`). Its language servers and
+shells run on the host, never here against a folder that is not here.
+Another editor taking the folder over puts a notice in the window.
 
 Checked headless against a host on the same machine: the tree, a document
 with its gutter against HEAD, saving (the mode kept, nothing left beside
@@ -385,12 +441,12 @@ implementation.
 | The Agents view's worktrees and agent tabs' branch labels | with the agents, which run on the laptop | |
 | `LanguageServers` spawning a process | `WorkspaceProcesses.languageServer` (bytes; the client stays here) | done |
 | Choosing a server (root markers, compile databases), warming's list and reads | `ServerFiles` from `WorkspaceFiles`, `WorkspaceSearch.files` | done |
-| `TerminalSession` spawning a PTY | `WorkspaceTerminals` (`Sources/LavaTerminal`; bytes and a size, the screen stays here) | done |
+| `TerminalSession` spawning a PTY | `WorkspaceTerminals` (`Sources/LavaTermCore`; bytes and a size, the screen stays here) | done |
 
 `WorkspaceFiles`, `WorkspaceSearch` (`Sources/LavaProjectCore`),
 `WorkspaceGit` (`Sources/LavaGitCore`) and `WorkspaceProcesses`
 (`Sources/LavaLSPCore`) are synchronous, as every caller is, and
-`WorkspaceTerminals` (`Sources/LavaTerminal`) hands back a shell that
+`WorkspaceTerminals` (`Sources/LavaTermCore`) hands back a shell that
 streams; `EditorSession.files`, `.workspaceSearch`, `.git`, `.processes` and
 `.workspaceTerminals` are the window's, and the `Local…` implementations today's code, which the host will
 run too. LavaLSPCore depends on none of the others, so choosing a server asks
@@ -450,11 +506,11 @@ the remote side.
    ssh and opens the folder (Connecting, and below). What is left: opening
    a remote folder from inside a running editor (Open Folder…, recents as
    `WorkspaceLocation`s) and the TCP fallback.
-3. **Language servers and terminals** over `bidi_stream`s.
+3. **Language servers and terminals** on the host — done (November 2026,
+   Language servers and shells above), with the grace period and the
+   editor reattaching.
 4. **Extensions** on the remote side.
-5. **Reconnecting** — the editor's half is done (below). Left for phase 3:
-   the host's grace period keeping language servers and shells for a
-   session that comes back, and the editor reattaching to both.
+5. **Reconnecting** — done (below; processes with phase 3).
 
 ## Reconnecting
 

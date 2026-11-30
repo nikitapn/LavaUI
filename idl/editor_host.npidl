@@ -97,8 +97,8 @@ interface Workspace {
   void Files(files: out object) raises(HostError);
   void Search(search: out object) raises(HostError);
   void Git(git: out object) raises(HostError);
+  /// Language servers and shells, both.
   void Processes(processes: out object) raises(HostError);
-  void Terminals(terminals: out object) raises(HostError);
   /// What happens to the workspace from outside this editor. Open for as
   /// long as the editor shows the folder.
   stream<WorkspaceEvent> Events();
@@ -367,54 +367,75 @@ interface RemoteRepository {
     raises(GitFailed);
 }
 
-// MARK: - Language servers (WorkspaceProcesses)
+// MARK: - Language servers and shells (WorkspaceProcesses, WorkspaceTerminals)
+//
+// A process the editor starts here belongs to the host, not to the session
+// that started it: a dropped connection detaches it, and it keeps running
+// for a grace period, its output kept, until an editor of the same laptop
+// attaches again and carries on where it was. Nothing is lost either way:
+// events are numbered and kept until the editor says it has them, and input
+// is counted, so after an attach each side sends again what the other did
+// not get. A process with nobody attached and the most output kept that is
+// allowed stops being read — it blocks on its output, as a program in a
+// paused terminal does.
 
-enum ServerOutputKind: u32 { stdout, stderr, exited, failed }
+message ProcessInput {
+  /// For its stdin, or the shell's terminal.
+  data?: Bytes;
+  /// Closes its stdin, after everything before it.
+  endOfInput?: boolean;
+  /// A shell's new size.
+  cols?: u32;
+  rows?: u32;
+  /// How many events the editor has: the host may forget those.
+  received?: u64;
+}
 
-/// What a server says, in the order it said it. `exited` comes last, after
-/// its output was delivered (or half a second after it ended, since a child
-/// it left behind can hold the pipe open).
-message ServerOutput {
-  kind: ServerOutputKind;
+enum ProcessEventKind: u32 {
+  /// First on every attach: `inputTaken` says where to send input from.
+  attached,
+  /// Its output — a shell's terminal is `stdout`.
+  stdout,
+  stderr,
+  /// It ended; nothing follows. After its output was delivered — or half a
+  /// second after it ended, since a child it left behind can hold the pipe
+  /// open.
+  exited,
+  /// Reading it went wrong; `exited` follows.
+  failed,
+  /// The host no longer has it — the grace period ran out, the host
+  /// restarted — or no longer has the events asked for. Nothing follows.
+  lost
+}
+
+/// Numbered from 0 in the order the host made them, `attached` aside, which
+/// is not counted.
+message ProcessEvent {
+  kind: ProcessEventKind;
   data: Bytes;
   /// For `exited`.
   status: i32;
   signaled: boolean;
-  /// For `failed`: what went wrong reading it.
+  /// For `failed` and `lost`.
   message: string;
+  /// Input bytes the host has taken, in total: what the editor may forget,
+  /// and where it sends from again after an attach.
+  inputTaken: u64;
 }
 
 interface RemoteProcesses {
-  /// Starts `command` in `directory` with its standard streams piped: what
-  /// the editor writes is its stdin, and closing the writer closes it;
-  /// cancelling the reader kills it.
+  /// Starts `command` in `directory` with its standard streams piped, in
+  /// the environment a login shell of this user has. Returns its id.
   ///
   /// The host rewrites `processId` in the `initialize` request to its own:
   /// servers exit when that process is gone, and the editor's pid means
   /// nothing on this machine.
-  bidi_stream<Bytes, ServerOutput> LanguageServer(command: in vector<string>, directory: in string)
-    raises(HostError);
-}
-
-// MARK: - Terminals (WorkspaceTerminals)
-
-message TerminalInput {
-  /// Keystrokes and pastes for the shell.
-  data?: Bytes;
-  /// A new size, when the editor's panel changed.
-  cols?: u32;
-  rows?: u32;
-}
-
-message TerminalOutput {
-  data?: Bytes;
-  /// The shell's exit status; nothing follows.
-  exited?: i32;
-}
-
-interface RemoteTerminals {
-  /// `$SHELL` in a new PTY on the host. The screen stays in the editor:
-  /// what crosses is bytes and a size. Cancelling the reader ends the shell.
-  bidi_stream<TerminalInput, TerminalOutput> Shell(cols: in u32, rows: in u32, directory?: in string)
-    raises(HostError);
+  u64 LanguageServer(command: in vector<string>, directory: in string) raises(HostError);
+  /// `$SHELL` as a login shell in a new terminal of `cols` × `rows`.
+  u64 Shell(cols: in u32, rows: in u32, directory?: in string) raises(HostError);
+  /// Its events from number `next` on, and input from the editor. Ending the
+  /// stream detaches; only `Stop` ends the process.
+  bidi_stream<ProcessInput, ProcessEvent> Attach(id: in u64, next: in u64);
+  /// Ends it, and the host forgets it. Nothing if it is gone already.
+  void Stop(id: in u64);
 }

@@ -2,7 +2,7 @@
 /// exchanges. Bumped on any change a host and an editor of different builds
 /// could disagree about; npidl has no constants, so it lives here.
 public enum HostProtocolVersion {
-    public static let current: UInt32 = 1
+    public static let current: UInt32 = 2
 }
 
 /// The name every host's certificate is made for, and the one an editor

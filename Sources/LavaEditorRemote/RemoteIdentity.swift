@@ -1,6 +1,5 @@
 import Foundation
 import LavaEditorHostAPI
-import LavaLSPCore
 
 /// This laptop's side of the trust a host and an editor share
 /// (docs/lavaeditor-remote.md → Connecting): its own certificate, which a
@@ -51,26 +50,5 @@ public struct RemoteIdentity: Sendable {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         try SelfSignedCertificate.ensure(certificate: certificate, key: key, name: name)
-    }
-}
-
-/// Language servers for a remote folder run on its host (phase 3). Until
-/// then a remote window starts none — never one on this machine, which
-/// would read a folder that is not here.
-public struct RemoteWorkspaceProcesses: WorkspaceProcesses {
-    public let host: String
-
-    public init(host: String) {
-        self.host = host
-    }
-
-    public func languageServer(
-        command: [String], directory: URL,
-        output: @escaping @Sendable (Data) -> Void,
-        diagnostics: @escaping @Sendable (Data) -> Void,
-        failed: @escaping @Sendable (String) -> Void,
-        exited: @escaping @Sendable (ServerExit) -> Void
-    ) throws -> any WorkspaceProcess {
-        throw HostFailure(message: "Language servers do not run on \(host) yet.")
     }
 }

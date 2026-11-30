@@ -1,5 +1,6 @@
 import Foundation
 import XCTest
+import LavaTermCore
 @testable import LavaTerminal
 
 final class WorkspaceTerminalsTests: XCTestCase {

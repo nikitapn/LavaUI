@@ -2,6 +2,7 @@ import Foundation
 import LavaGitCore
 import LavaLSPCore
 import LavaProjectCore
+import LavaTermCore
 import LavaTerminal
 #if canImport(LavaEditorRemote)
 import LavaEditorRemote
@@ -24,23 +25,10 @@ struct WorkspaceSeam {
     }
 
     #if canImport(LavaEditorRemote)
-    /// A folder on `host`. Language servers and shells are not on the host
-    /// yet (phase 3), and never fall back to this machine.
+    /// A folder on `host`, with its language servers and shells there too.
     static func remote(_ workspace: RemoteWorkspace, host: String) -> WorkspaceSeam {
         WorkspaceSeam(files: workspace.files, search: workspace.search, git: workspace.git,
-                      processes: RemoteWorkspaceProcesses(host: host), terminals: NoTerminals(),
-                      host: host)
+                      processes: workspace.processes, terminals: workspace.terminals, host: host)
     }
     #endif
-}
-
-/// A window whose shells cannot run anywhere yet: the panel opens none.
-struct NoTerminals: WorkspaceTerminals {
-    func shell(
-        cols: Int, rows: Int, directory: String?,
-        onData: @escaping @Sendable (Data) -> Void,
-        onExit: @escaping @Sendable (Int32) -> Void
-    ) -> (any WorkspaceTerminal)? {
-        nil
-    }
 }

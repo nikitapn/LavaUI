@@ -4,8 +4,11 @@
 // whose certificates the bootstrap put in `clients.pem`, and prints its
 // object reference — the only line on stdout.
 //
-//   lava-editor-host [--port N] [--hostname NAME] [--state DIR]
+//   lava-editor-host [--port N] [--hostname NAME] [--state DIR] [--grace SECONDS]
 //                    [--detach] [--replace] [--stop]
+//
+// `--grace`: how long a language server or shell runs on after the editor
+// that started it lost its connection (60 s), for it to attach again.
 //
 // A second start while one runs prints the running host's reference and
 // exits, so the bootstrap never has to know which case it is in.
@@ -41,6 +44,7 @@ let environment = ProcessInfo.processInfo.environment
 let home = environment["HOME"] ?? NSHomeDirectory()
 var state = (environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.config")
     + "/lava-editor-host"
+var grace: TimeInterval = 60
 var detach = false
 var replace = false
 var stopOnly = false
@@ -62,6 +66,12 @@ while let argument = arguments.popFirst() {
         guard let value = arguments.popFirst() else { fail("--state takes a folder") }
         state = value
         serveArguments += [argument, value]
+    case "--grace":
+        guard let value = arguments.popFirst().flatMap(TimeInterval.init), value >= 0 else {
+            fail("--grace takes a number of seconds")
+        }
+        grace = value
+        serveArguments += [argument, String(value)]
     case "--detach":
         detach = true
     case "--replace":
@@ -256,7 +266,10 @@ do {
         .build()
     try rpc.startThreadPool(8)
     serving.rpc = rpc
-    serving.server = try EditorHostServer(rpc: rpc, flags: .quic, version: version)
+    // Servers find their toolchain on a login shell's PATH: this process
+    // was started by a non-interactive ssh command, whose PATH has little.
+    let processes = HostProcessTable(grace: grace, environment: { loginEnvironment() })
+    serving.server = try EditorHostServer(rpc: rpc, flags: .quic, version: version, processes: processes)
 } catch {
     fail("cannot serve on UDP port \(port): \(error)")
 }

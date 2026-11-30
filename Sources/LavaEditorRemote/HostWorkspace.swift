@@ -55,16 +55,27 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
     /// Set once activated; returned to the same session asking again.
     var reference = NPRPCObject()
     private let activator: SessionActivator
+    private let processTable: HostProcessTable
     private let lock = NSLock()
     private var children: [String: NPRPCObject] = [:]
 
-    init(root: String, machine: String, fingerprint: String?, activator: SessionActivator) {
+    init(root: String, machine: String, fingerprint: String?, activator: SessionActivator,
+         processes: HostProcessTable) {
         self.folder = root
         self.machine = machine
         self.fingerprint = fingerprint
         self.lease = WorkspaceLease(root: root)
         self.activator = activator
+        self.processTable = processes
         super.init()
+    }
+
+    /// Who may attach to the processes this workspace starts: the laptop's
+    /// certificate, or — over a transport without one — its name.
+    var owner: String { Self.owner(machine: machine, fingerprint: fingerprint) }
+
+    static func owner(machine: String, fingerprint: String?) -> String {
+        fingerprint.map { "certificate:" + $0 } ?? "machine:" + machine
     }
 
     override func root() -> String { folder }
@@ -94,11 +105,7 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
     }
 
     override func processes() throws -> NPRPCObject {
-        try child("processes") { ProcessesUnavailable() }
-    }
-
-    override func terminals() throws -> NPRPCObject {
-        try child("terminals") { TerminalsUnavailable() }
+        try child("processes") { ProcessesServantImpl(table: processTable, lease: lease, owner: owner) }
     }
 
     override func events() -> AsyncStream<WorkspaceEvent> {
@@ -108,22 +115,5 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
                 continuation.finish()
             }
         }
-    }
-}
-
-// Phase 3 (docs/lavaeditor-remote.md): language servers and shells on the
-// host. Until then the objects exist, so the contract is whole, and say so.
-
-final class ProcessesUnavailable: RemoteProcessesServant, @unchecked Sendable {
-    override func languageServer(command: [String], directory: String,
-                                 stream: NPRPCBidiStream<ServerOutput, Bytes>) async throws {
-        throw HostError(path: directory, message: "This host does not run language servers yet.")
-    }
-}
-
-final class TerminalsUnavailable: RemoteTerminalsServant, @unchecked Sendable {
-    override func shell(cols: UInt32, rows: UInt32, directory: String?,
-                        stream: NPRPCBidiStream<TerminalOutput, TerminalInput>) async throws {
-        throw HostError(path: directory ?? "", message: "This host does not run terminals yet.")
     }
 }

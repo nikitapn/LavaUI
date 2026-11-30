@@ -20,11 +20,13 @@ public final class EditorHostServer: @unchecked Sendable {
     /// - Parameters:
     ///   - flags: the transports objects are reachable on.
     ///   - version: this build's version, which `Hello` reports.
-    public init(rpc: Rpc, flags: ObjectActivationFlags, version: String) throws {
+    ///   - processes: the language servers and shells, which outlive sessions.
+    public init(rpc: Rpc, flags: ObjectActivationFlags, version: String,
+                processes: HostProcessTable = HostProcessTable()) throws {
         let persistent = try rpc.createPoa(maxObjects: 1)
         let sessions = try rpc.createPoa(maxObjects: 4096, lifetime: .transient)
         let activator = SessionActivator(poa: sessions, flags: flags)
-        servant = HostServant(activator: activator, version: version)
+        servant = HostServant(activator: activator, version: version, processes: processes)
         let oid = try persistent.activateObject(servant, flags: flags)
         guard let reference = NPRPCObject.fromObjectId(oid) else {
             throw RuntimeError(message: "EditorHost: no reference for the activated object")
@@ -62,6 +64,7 @@ struct HostClient: Sendable {
 final class HostServant: EditorHostServant, @unchecked Sendable {
     private let activator: SessionActivator
     private let version: String
+    private let processes: HostProcessTable
     private let lock = NSLock()
     /// Keyed by the session context's address. An address can be reused by
     /// a later session, which says `Hello` again before anything else.
@@ -74,9 +77,10 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
         let session: UInt
     }
 
-    init(activator: SessionActivator, version: String) {
+    init(activator: SessionActivator, version: String, processes: HostProcessTable) {
         self.activator = activator
         self.version = version
+        self.processes = processes
         super.init()
     }
 
@@ -127,7 +131,10 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
                 current.lease.revoke(takenBy: machine)
             }
             let workspace = WorkspaceServantImpl(root: path, machine: machine, fingerprint: fingerprint,
-                                                 activator: activator)
+                                                 activator: activator, processes: processes)
+            // Another laptop's servers and shells are no use to this one;
+            // the same laptop's are kept for it to attach to again.
+            processes.stopAll(root: path, except: workspace.owner)
             workspace.reference = try activator.activate(workspace, for: session, path: path)
             held[path] = Holder(workspace: workspace, session: key)
             return workspace.reference

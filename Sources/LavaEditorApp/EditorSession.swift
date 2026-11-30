@@ -4,6 +4,7 @@ import LavaLSPCore
 import LavaDiffCore
 import LavaEditorSettings
 import LavaProjectCore
+import LavaTermCore
 import LavaTerminal
 import LavaText
 import LavaUI

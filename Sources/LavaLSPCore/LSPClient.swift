@@ -3,6 +3,13 @@ import Foundation
 public struct ServerExit: Sendable, Equatable {
     public let status: Int32
     public let signaled: Bool
+
+    /// For a `WorkspaceProcesses` of another machine's, which hears the
+    /// exit from there.
+    public init(status: Int32, signaled: Bool) {
+        self.status = status
+        self.signaled = signaled
+    }
 }
 
 public struct RestartPolicy: Sendable {

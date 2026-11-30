@@ -1,5 +1,4 @@
 import Foundation
-import LavaTermCore
 
 #if os(Linux)
 import Glibc
@@ -239,10 +238,16 @@ public final class PtySession: @unchecked Sendable {
             return
         }
         isRunning = false
-        if childPid > 0, waitpid(childPid, &status, WNOHANG) == childPid {
-            childPid = -1
-        }
+        let pid = childPid
+        childPid = -1
         lock.unlock()
+        // Waited for, not polled: the end of the PTY's output comes as the
+        // shell closes its side, which can be a moment before it has
+        // exited — and a poll then read no status at all, so `exit 3`
+        // was reported as 0.
+        if pid > 0 {
+            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        }
         let code = (status & 0xff00) >> 8
         onExit(Int32(code))
     }
@@ -259,4 +264,18 @@ func openpty(
     _ termp: UnsafeMutableRawPointer?,
     _ winp: UnsafeMutablePointer<winsize>?
 ) -> Int32
+#endif
+
+// The fallback's calls. Glibc's module exposes them only to code built
+// with C++ interop (which defines _XOPEN_SOURCE); this target has none, so
+// that the host and other headless code can link it.
+#if os(Linux)
+@_silgen_name("posix_openpt")
+func posix_openpt(_ flags: Int32) -> Int32
+@_silgen_name("grantpt")
+func grantpt(_ fd: Int32) -> Int32
+@_silgen_name("unlockpt")
+func unlockpt(_ fd: Int32) -> Int32
+@_silgen_name("ptsname")
+func ptsname(_ fd: Int32) -> UnsafeMutablePointer<CChar>?
 #endif

@@ -6,7 +6,8 @@ import LavaProjectCore
 import NPRPC
 
 /// A folder on another machine, open in this editor: the editor's seam —
-/// `WorkspaceFiles`, `WorkspaceSearch`, `WorkspaceGit` — over a host's
+/// `WorkspaceFiles`, `WorkspaceSearch`, `WorkspaceGit`, `WorkspaceProcesses`,
+/// `WorkspaceTerminals` — over a host's
 /// objects (docs/lavaeditor-remote.md). A window given these instead of the
 /// `Local…` ones edits the remote folder and knows nothing else about it.
 ///
@@ -18,6 +19,9 @@ public final class RemoteWorkspace: @unchecked Sendable {
     public let files: RemoteWorkspaceFiles
     public let search: RemoteWorkspaceSearch
     public let git: RemoteWorkspaceGit
+    /// Language servers and shells, run on the host.
+    public let processes: RemoteWorkspaceProcesses
+    public let terminals: RemoteWorkspaceTerminals
     let connection: RemoteConnection
 
     /// What the host said about itself, the last time it was connected to.
@@ -57,6 +61,8 @@ public final class RemoteWorkspace: @unchecked Sendable {
         files = RemoteWorkspaceFiles(connection)
         search = RemoteWorkspaceSearch(connection)
         git = RemoteWorkspaceGit(connection)
+        processes = RemoteWorkspaceProcesses(connection)
+        terminals = RemoteWorkspaceTerminals(connection)
     }
 
     /// Hears the connection go and come back, on a thread of its own.

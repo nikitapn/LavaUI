@@ -356,12 +356,4 @@ final class EditorHostServerTests: XCTestCase {
             XCTAssertTrue(error.message.contains("desktop"), error.message)
         }
     }
-
-    func testLanguageServersAndShellsSaySoForNow() async throws {
-        let root = try folder()
-        let workspace = try await workspace(root)
-        let processesObject = try await workspace.processes()
-        let processes = try XCTUnwrap(narrow(processesObject, to: RemoteProcesses.self))
-        XCTAssertThrowsError(try processes.languageServer(command: ["clangd"], directory: root.path))
-    }
 }

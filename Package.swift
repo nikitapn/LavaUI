@@ -168,7 +168,14 @@ var targets: [Target] = [
     ),
     .target(name: "TraceLoomCore"),
     .target(name: "SpotifyCore"),
-    .target(name: "LavaTermCore"),
+    // The terminal's parser and screen, and the PTY — no engine, so the
+    // remote workspace host runs shells with it.
+    .target(
+        name: "LavaTermCore",
+        linkerSettings: [
+            .linkedLibrary("util", .when(platforms: [.linux])),
+        ]
+    ),
     .target(name: "WeatherCore"),
     // Which pictures are next to this one, and where the picture sits in
     // the window. No engine — see Sources/LavaViewCore.
@@ -663,7 +670,7 @@ var targets: [Target] = [
         swiftSettings: interopCxx
     ),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
-    .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal"], swiftSettings: interopCxx),
+    .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),
     .testTarget(name: "WeatherCoreTests", dependencies: ["WeatherCore"]),
     .testTarget(name: "LavaViewCoreTests", dependencies: ["LavaViewCore"]),
     .testTarget(name: "LavaDiffCoreTests", dependencies: ["LavaDiffCore"]),
@@ -714,7 +721,7 @@ if haveNprpc {
         // engine — the host runs on machines with no screen.
         Target.target(name: "LavaEditorRemote",
                       dependencies: ["LavaEditorHostAPI", "LavaProjectCore", "LavaGitCore",
-                                     "LavaExplorerCore", "LavaLSPCore",
+                                     "LavaExplorerCore", "LavaLSPCore", "LavaTermCore",
                                      .product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
         Target.executableTarget(name: "LavaEditorHost",
@@ -723,7 +730,7 @@ if haveNprpc {
                                 swiftSettings: interopCxx),
         Target.testTarget(name: "LavaEditorRemoteTests",
                           dependencies: ["LavaEditorRemote", "LavaEditorHostAPI", "LavaProjectCore",
-                                         "LavaGitCore", .product(name: "NPRPC", package: "nprpc_swift")],
+                                         "LavaGitCore", "LavaLSPCore", "LavaTermCore", .product(name: "NPRPC", package: "nprpc_swift")],
                           swiftSettings: interopCxx),
         Target.target(name: "FormatJSON", dependencies: ["LavaEditorExtensionAPI", "LavaUI"],
                       path: "Examples/EditorExtensions", exclude: ["README.md", "extension.json"],
