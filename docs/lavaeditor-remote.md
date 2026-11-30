@@ -52,20 +52,72 @@ behind an IDL, plus a process table.
    `lava-editor-host` as one file with no toolchain on the remote. libgit2
    links in; `rg`, `sourcekit-lsp` and `clangd` are the remote's own, found
    the way the local editor finds them today.
-3. **Start and hand over.** `ssh` starts the host with `--listen`, and the
-   host prints one line on stdout: a port, a one-time token, and its
-   self-signed certificate's fingerprint. The `ssh` session is the trust
-   anchor for all three.
-4. **Connect over QUIC.** NPRPC speaks QUIC natively (ngtcp2), with
+3. **Trust, set up over `ssh`.** Mutual TLS, as NPRPC's telemetry clients
+   already do it (`quic_client_ca_file`). The `ssh` keys themselves cannot be
+   reused — OpenSSH keys are not X.509, and they often live in `ssh-agent` or
+   on a hardware key where TLS cannot reach them — so `ssh` is the anchor
+   that *sets up* the certificates instead: each laptop makes a client
+   certificate once, the bootstrap appends it to the host's trusted-clients
+   file (`~/.config/lava-editor-host/clients.pem`; OpenSSL takes self-signed
+   certificates listed there as trust anchors), and brings the host's own
+   certificate fingerprint back to pin. No token. Revoking a laptop is
+   deleting its entry.
+4. **Start or find the host.** One host per user per machine (below). The
+   bootstrap starts it if none is running, and either way it prints its
+   port on stdout.
+5. **Connect over QUIC.** NPRPC speaks QUIC natively (ngtcp2), with
    multiplexed streams — a big search result does not hold up a keystroke's
-   completion request. The editor pins the fingerprint, presents the token
-   once, and keeps the connection. QUIC survives the laptop changing networks.
-5. **Fallback: TCP through the `ssh` connection** (`-L`), for networks that
-   drop UDP. Same IDL, same stubs, a different endpoint.
+   completion request. QUIC survives the laptop changing networks.
+6. **Fallback: TCP through the `ssh` connection** (`-L`), for networks that
+   drop UDP. Same IDL, same stubs, a different endpoint; the tunnel is the
+   authentication there.
 
-The host lives while a connection does, plus a grace period (a minute) so a
-dropped Wi-Fi does not kill the language servers and terminals. It exits
-when the period runs out.
+## One host per user, objects per session
+
+A host runs as the Unix user who logged in and serves every connection of
+that user — several windows, several laptops, several folders. Another user
+on the machine is another Unix account and gets their own host; a host
+running as one user never serves another's files.
+
+The host publishes one persistent object, and everything else is handed out
+per session:
+
+```text
+interface RemoteHost {                                  // persistent
+  OpenWorkspace(root) -> Workspace;                     // transient, this session's
+}
+interface Workspace {
+  Files() -> RemoteFileSystem; Search() -> RemoteSearch;
+  Git() -> RemoteGit;          Processes() -> RemoteProcesses;
+}
+```
+
+NPRPC does this today: `Poa::activate_object(servant, flags, ctx)` with the
+caller's `SessionContext` puts the object in that session's `ref_list`, which
+is released when the client disconnects. What it lacks against CORBA — a
+servant manager creating objects on first request — is not needed here.
+
+Two layers, because releasing on disconnect would otherwise fight the grace
+period:
+
+- **Session handles** — the `Workspace` and its four objects — are created
+  through `ctx` and die with the connection.
+- **Workspace state** — language servers, PTYs, watchers, the git
+  repository — belongs to the host, keyed by the folder's `realpath`, and is
+  counted by the handles using it. When the count reaches zero a grace
+  period (a minute) starts, so a dropped Wi-Fi does not kill the servers and
+  shells; a reconnect calls `OpenWorkspace` again and gets the same state.
+  The host exits a while after its last workspace goes.
+
+**A folder is open in one editor at a time.** In one editor process, opening
+it again focuses the window that has it. From a second laptop it is a
+take-over — "open on <laptop>; open it here?" — and the old session loses
+the workspace while servers and terminals carry over. Sharing is not an
+option: the LSP client is local, and two editors would send one server
+conflicting `didOpen`s and edits. Naming the other laptop needs the client's
+certificate fingerprint in `SessionContext`, which today has only the bool
+`quic_client_authenticated` — a small NPRPC change, and it is the client
+identity everything else can use.
 
 ## The host's interfaces (IDL sketch)
 
@@ -76,8 +128,8 @@ Shapes, not final signatures.
 interface RemoteFileSystem {
   Stat(path) -> FileInfo;
   List(dir) -> vector<DirEntry>;                 // the project tree's lazy listing
-  Read(path, maxBytes) -> bytes;                 // a document load
-  Write(path, bytes, expectedMTime) -> FileInfo; // atomic rename; refuses if changed
+  Read(path) -> stream<FileChunk>;               // FileInfo first, then bytes
+  Write(path, expectedMTime) -> client_stream<bytes> -> FileInfo;
   Trash / Rename / CreateFile / CreateFolder;
   Watch(paths) -> stream<FileEvent>;             // inotify on the host
 }
@@ -102,6 +154,18 @@ interface RemoteProcesses {
   SpawnTerminal(cwd, size) -> bidi_stream<TerminalInput, TerminalOutput>;
 }
 ```
+
+**Files always stream**, whatever their size. A call that returns bytes and
+sometimes fits works in testing and breaks on somebody's large log — the
+lesson of the shared-memory reply cap in AGENTS.md — and one path for every
+file brings cancel, progress and backpressure with it. A QUIC stream is
+cheap, so a small file costs about what one call would, and NPRPC's
+server streams are pulled, which suits reading. A write checks
+`expectedMTime` when it opens, goes into a temporary file, and is renamed
+over the original only when the client says it is complete: a connection
+that drops mid-save leaves the old file as it was. The editor still waits
+for the whole file before showing it, as it does locally — streaming changes
+the wire, not the document model.
 
 The LSP client deliberately stays on the laptop. `LavaLSPCore` already
 handles a server answering empty before it has loaded the build, refreshes,
@@ -192,13 +256,10 @@ on choices made here:
 
 ## Open questions
 
-- **Auth beyond the token**: whether the host should also check the
-  connecting client's certificate, as NPRPC Monitor does with telemetry
-  clients.
-- **Several windows on one host**: one host per connection, or one per user
-  per machine that every window shares (one set of language servers).
-- **Large files**: `Read` with a cap and a stream for anything larger, or
-  always a stream.
+Settled: authentication is mutual TLS set up over `ssh` (Connecting), there
+is one host per user per machine with objects per session (above), and files
+always stream (the IDL sketch).
+
 - **The semantic-token cache**: keyed by host and path locally, or kept on
   the host next to the files it describes.
 - **ripgrep and the language servers missing** on the remote: say so in the
