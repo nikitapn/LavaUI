@@ -46,12 +46,14 @@ next frame while that action is pending.
 ## View and model messages
 
 The extension defines the payloads for its actions, replies, snapshots,
-and updates. The SDK's initial codec is Foundation's binary property list
-encoder and decoder for shared Swift `Codable` types. A paired view and
+and updates. The SDK's codec is BinaryCoding ([async/coding](../async/coding)):
+shared Swift `Codable` types to compact, self-describing bytes, with only
+the standard library, since a guest without Foundation is half the size
+([async/README.md](../async/README.md)). It is 46% of JSON's size and 70% of
+a binary property list's, and it treats its input as untrusted. A paired view and
 model may choose another encoding and agree on their payload schema
 version. The extension's payload schema and the SDK's core-WASM ABI have
 separate versions.
-[Foundation PropertyListEncoder](https://developer.apple.com/documentation/foundation/propertylistencoder)
 
 ### One channel per view and model
 

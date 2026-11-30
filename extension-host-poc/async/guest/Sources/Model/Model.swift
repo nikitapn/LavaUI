@@ -1,3 +1,4 @@
+import BinaryCoding
 import HostAsync
 
 /// A model as ADR 004 has one: plain `async` Swift on one thread, driven by
@@ -23,6 +24,7 @@ enum Model {
         }
         await ticker.value
         if await !cancelledSleepEndsAtOnce() { failures += 1 }
+        if !messagesRoundTrip() { failures += 1 }
         Host.log("model: done, \(failures) failed")
         return Int32(failures)
     }
@@ -48,6 +50,33 @@ enum Model {
         try? await Task.sleep(for: .milliseconds(400))
         Host.log("cancel: its timer fired meanwhile, and nothing ran twice")
         return outcome == "CancellationError"
+    }
+
+    /// What a model would send its view: encoded and decoded in the guest.
+    struct Progress: Codable, Equatable {
+        enum State: String, Codable { case running, passed, failed }
+        var group: String
+        var finished: [String: State]
+        var output: [UInt8]
+        var fraction: Double
+    }
+
+    static func messagesRoundTrip() -> Bool {
+        let progress = Progress(
+            group: "ParserTests",
+            finished: Dictionary(uniqueKeysWithValues: (0..<200).map { ("test\($0)", $0 % 9 == 0 ? .failed : .passed) }),
+            output: Array("Test Case 'ParserTests.test3' failed\n".utf8), fraction: 0.4)
+        do {
+            let started = ContinuousClock.now
+            let bytes = try BinaryEncoder().encode(progress)
+            let back = try BinaryDecoder().decode(Progress.self, from: bytes)
+            Host.log("coding: \(bytes.count) bytes, round trip in \(started.duration(to: .now)), "
+                     + (back == progress ? "equal" : "DIFFERENT"))
+            return back == progress
+        } catch {
+            Host.log("coding: failed: \(error)")
+            return false
+        }
     }
 
     static func tick() async {

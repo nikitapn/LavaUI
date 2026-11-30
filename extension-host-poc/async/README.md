@@ -173,6 +173,37 @@ Swift goes below the floor, and LavaUI cannot be built for it.
 | Wasmtime, cold compile | 2,140 ms | 972 ms |
 | Wasmtime, from its cache | 142 ms | 62 ms |
 
+## Messages without Foundation: BinaryCoding
+
+`async/coding` is the codec a view and its model use on their channel:
+`Codable` to bytes and back with nothing but the standard library, built
+for the guest and natively (`swift test --package-path async/coding`). The
+format is described in `Sources/BinaryCoding/Format.swift`.
+
+- **Self-describing, with tagged values.** A decoder checks every type and
+  steps over a field it does not know, so peers a field apart still talk.
+  Order does not matter, and an integer reads into any type it fits.
+- **Key names once per message**, in a table, referred to by index.
+  Integers are LEB128, signed ones zigzagged. `[UInt8]` is written whole.
+- **Untrusted input.** Lengths are checked against the bytes left, nesting
+  is bounded (256), and strings must be valid UTF-8. The tests decode
+  every truncation of a message and 20,000 random and corrupted ones
+  without a trap.
+
+10,000 rows of a test-result struct, natively in release:
+
+| | Size | Encode | Decode |
+| --- | ---: | ---: | ---: |
+| BinaryCoding | 426 KB | 32.5 ms | 23.3 ms |
+| Foundation `JSONEncoder` | 918 KB | 21.5 ms | 26.6 ms |
+| Foundation binary property list | 609 KB | | |
+
+In the guest it adds 90 KB, for 6.15 MB. The model round-trips a
+200-entry progress message (3,470 bytes) in 1.2 ms under Wasmtime and
+22 ms under WasmKit. Encoding allocates a reference per value, which is
+where it loses to JSON; writing straight to bytes is the optimisation if
+that ever matters.
+
 ## Caveats
 
 - `_createExecutors`, `ExecutorFactory`, `MainExecutor` and
