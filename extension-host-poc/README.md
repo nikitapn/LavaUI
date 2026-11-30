@@ -48,3 +48,5 @@ LavaUI guest views would require a separate WASI renderer/layout seam.
 - [Benchmark results](benchmarks/README.md)
 - [Runtime decision](docs/adr-001-runtime.md)
 - [Component Model prototype](component/README.md)
+- [View layout in the guest](docs/adr-002-wasm-view-layout.md)
+- [Swift guests without the Component Model](docs/adr-003-swift-guests.md)

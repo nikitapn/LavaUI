@@ -1,6 +1,6 @@
 # ADR 001. Use WasmKit for the first native editor integration experiment
 
-**Status** Accepted for the core-WASM experiment. Component runtime selection remains open.
+**Status** Accepted for the core-WASM experiment. The Component Model section is superseded by [ADR 003](adr-003-swift-guests.md).
 
 ## Context
 
