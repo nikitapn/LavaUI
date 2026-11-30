@@ -82,6 +82,7 @@ extension EditorSession {
     }
 
     func rememberProjectPath(_ url: URL, kind: RecentProjectKind) {
+        guard !isRemote else { return }
         recentProjectPaths[kind] = RecentProjects.update(kind) { RecentProjectPaths.recording(url, in: $0) }
     }
 

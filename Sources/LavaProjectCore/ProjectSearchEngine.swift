@@ -29,6 +29,10 @@ public final class ProjectSearchCancellation: @unchecked Sendable {
         }
     }
 
+    /// Whether `cancel` was called — for a search that runs elsewhere and
+    /// can only be told after the fact.
+    public var isCancelled: Bool { lock.withLock { cancelled } }
+
     func check() throws {
         if lock.withLock({ cancelled }) { throw CancellationError() }
     }

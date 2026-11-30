@@ -77,7 +77,7 @@ final class EditorSession {
     /// reachable through Open Recent.
     var workspaceURL: URL? {
         didSet {
-            AppSettings.set(workspaceURL?.path ?? "", forKey: "lastWorkspace")
+            if !isRemote { AppSettings.set(workspaceURL?.path ?? "", forKey: "lastWorkspace") }
             if oldValue != workspaceURL { scheduleSettingsReload() }
         }
     }
@@ -301,23 +301,34 @@ final class EditorSession {
     @ObservationIgnored
     private var lineCountCache: (document: Int, bytes: Int, revision: Int, lines: Int)?
 
-    /// Where this window's documents and folder are read and written. Local
-    /// for now; a window on a remote folder will get the host's instead
-    /// (docs/lavaeditor-remote.md). Settings, caches and the session's own
-    /// files are this machine's whatever this is, and do not go through it.
-    let files: any WorkspaceFiles = LocalWorkspaceFiles()
+    /// Where this window's documents and folder are read and written: this
+    /// machine's, or a host's for a remote folder (docs/lavaeditor-remote.md).
+    /// Settings, caches and the session's own files are this machine's
+    /// whatever this is, and do not go through it.
+    let files: any WorkspaceFiles
     /// Where this window's folder is searched and its files listed — ripgrep,
     /// next to the files. See `files`.
-    let workspaceSearch: any WorkspaceSearch = LocalWorkspaceSearch()
+    let workspaceSearch: any WorkspaceSearch
     /// Where this window's repositories are opened — libgit2, next to the
     /// objects. See `files`.
-    let git: any WorkspaceGit = LocalWorkspaceGit()
+    let git: any WorkspaceGit
     /// Where this window's language servers run. See `files`.
-    let processes: any WorkspaceProcesses = LocalWorkspaceProcesses()
+    let processes: any WorkspaceProcesses
     /// Where the terminal panel's shells run. See `files`.
-    let workspaceTerminals: any WorkspaceTerminals = LocalWorkspaceTerminals()
+    let workspaceTerminals: any WorkspaceTerminals
+    /// The host this window's folder is on; nil for this machine. A remote
+    /// window leaves this machine's own records alone — its session, recent
+    /// files and folders, the dock's jump list — which name local paths.
+    let remoteHost: String?
+    var isRemote: Bool { remoteHost != nil }
 
-    init(editor: Editor? = nil) {
+    init(editor: Editor? = nil, seam: WorkspaceSeam = .local) {
+        files = seam.files
+        workspaceSearch = seam.search
+        git = seam.git
+        processes = seam.processes
+        workspaceTerminals = seam.terminals
+        remoteHost = seam.host
         fontEditor = editor
         fonts = EditorFonts(editor: editor)
         documents = [EditorDocument(id: takeID(), url: nil, text: "")]
@@ -409,6 +420,7 @@ final class EditorSession {
     /// Called after the editor emits, including scroll-only redraws. Reading
     /// the controller here avoids polling or observed writes on every frame.
     func checkpointSession() {
+        guard !isRemote else { return }
         hasCheckpointed = true
         SessionPersistence.shared.checkpoint(sessionSnapshot(), workspace: workspaceURL)
     }
@@ -610,6 +622,7 @@ final class EditorSession {
     }
 
     private func rememberFile(_ url: URL) {
+        guard !isRemote else { return }
         // Match open()'s identity so reopening a recent path finds its tab.
         let path = url.standardizedFileURL.path
         var updated: [String] = []

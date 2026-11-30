@@ -24,14 +24,28 @@ struct LavaEditorApp {
         // The windowed renderer changes directory to load its assets.
         let launchDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath,
                                   isDirectory: true)
+        var arguments = Array(CommandLine.arguments.dropFirst())
+        var seam = WorkspaceSeam.local
+        var title = "LavaEditor"
+        #if canImport(LavaEditorRemote)
+        // Before the window, which needs to know whose folder it shows.
+        let remote = RemoteLaunch.connect(&arguments)
+        if let remote {
+            seam = remote.seam
+            title = "LavaEditor — \(remote.workspace.hostName)"
+        }
+        #endif
         if !LavaHost.isClient { Theme.current = .paper }
-        guard let editor = LavaHost.open(title: "LavaEditor", width: 1040, height: 640) else { exit(1) }
+        guard let editor = LavaHost.open(title: title, width: 1040, height: 640) else { exit(1) }
         LavaHost.setMinimumSize(editor: editor, width: 480, height: 280)
 
-        let session = EditorSession(editor: editor)
+        let session = EditorSession(editor: editor, seam: seam)
         let fontDialog = EditorFontDialog()
-        session.restoreSession()
-        session.openArguments(Array(CommandLine.arguments.dropFirst()), relativeTo: launchDirectory)
+        if !session.isRemote { session.restoreSession() }
+        session.openArguments(arguments, relativeTo: launchDirectory)
+        #if canImport(LavaEditorRemote)
+        if let remote { RemoteLaunch.watch(remote, session: session) }
+        #endif
 
         session.commandMenu = { menuBar(session: session, fontDialog: fontDialog, editor: editor) }
 

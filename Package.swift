@@ -569,6 +569,7 @@ var targets: [Target] = [
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
             "LavaShell",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"), "LavaEditorExtensionAPI",
+                           "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
         resources: [.copy("Resources")],
         swiftSettings: interopCxx
@@ -713,7 +714,7 @@ if haveNprpc {
         // engine — the host runs on machines with no screen.
         Target.target(name: "LavaEditorRemote",
                       dependencies: ["LavaEditorHostAPI", "LavaProjectCore", "LavaGitCore",
-                                     "LavaExplorerCore",
+                                     "LavaExplorerCore", "LavaLSPCore",
                                      .product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
         Target.executableTarget(name: "LavaEditorHost",

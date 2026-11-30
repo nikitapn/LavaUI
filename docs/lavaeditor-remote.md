@@ -256,6 +256,47 @@ activated Swift servant was never released, so a transient object's servant
 outlived its session and no deinit ever said the client had gone (now
 released when the POA lets go).
 
+## The editor's side
+
+`RemoteWorkspace` (`Sources/LavaEditorRemote/RemoteWorkspace.swift`) is the
+seam over a host: `RemoteWorkspaceFiles`, `RemoteWorkspaceSearch`,
+`RemoteWorkspaceGit` and its `RemoteWorkspaceRepository`, each the
+generated proxies plus `Wire.swift`'s conversions. The seam is synchronous,
+so every call waits for its answer (bounded, so a host gone quiet is an
+error, not a hung window); the editor already makes the slow ones from
+workers. A failure keeps the type the editor handles locally — a
+`FileAccessError` for a path, `ProjectSearchError.failed` for a search,
+`GitCheckoutError` for a refused checkout — with the host's wording, and
+a git failure is a `HostFailure` carrying git's own message. Proxies wait
+30 s (files), 60 s (git) and 120 s (search) rather than nprpc's 1 s.
+
+A window is local or remote for its life: `EditorSession(seam:)` takes a
+`WorkspaceSeam`, built once at launch.
+
+```text
+LavaEditor --remote <reference, or a file holding it> /path/on/host [file…] [--take-over]
+```
+
+connects before the window opens. The laptop's certificate is
+`~/.config/lavaeditor/remote/client.pem` (made on first use, `RemoteIdentity`),
+and the hosts it trusts are `hosts.pem` beside it — until the bootstrap
+exists, the host's `host.pem` goes there by hand and `client.pem` into the
+host's `clients.pem`. The TLS settings go onto the process's running
+`Rpc` (`configureQuicClientTls`, `configureQuicClientServerName`), since
+the selection extensions start it first at launch.
+
+A remote window leaves this laptop's records alone — the saved session,
+recent files and folders, the dock's jump list, `lastWorkspace` — which
+name local paths (`EditorSession.isRemote`). Until phase 3 it starts no
+language servers and no shells, rather than starting them here against a
+folder that is not here; the status bar says so. Another editor taking the
+folder over puts a notice in the window.
+
+Checked headless against a host on the same machine: the tree, a document
+with its gutter against HEAD, saving (the mode kept, nothing left beside
+the file), a file made outside appearing in the tree, project search,
+Source Control's changes and COMMITS, and a commit from the panel.
+
 ## The seam in the editor
 
 What changes first, and with no behaviour change: everything that touches the
@@ -335,9 +376,9 @@ the remote side.
    the laptop.
 2. **The host with files, search and git.** Open a remote folder: the tree,
    documents, saving, search, Source Control, blame, the diff view. The IDL
-   is written (`idl/editor_host.npidl`) and the host serves it (below); next
-   are the editor's remote adapters — `WorkspaceFiles` and the rest over the
-   generated proxies — and the ssh bootstrap.
+   is written (`idl/editor_host.npidl`), the host serves it, and the editor
+   opens a folder through it (both below) — by hand for now, with
+   `--remote`. Next is the ssh bootstrap, which does that hand work.
 3. **Language servers and terminals** over `bidi_stream`s.
 4. **Extensions** on the remote side.
 5. **Reconnecting**: unsaved buffers survive a dropped connection (they are
