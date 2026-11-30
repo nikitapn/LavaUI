@@ -103,7 +103,7 @@ extension EditorSession {
         if terminal.font == nil, let editor = imageEditor {
             terminal.font = TerminalFont.load(into: editor, pixelSize: documentFont?.pixelSize ?? 15)
         }
-        let session = TerminalSession(workingDirectory: directory ?? terminalDirectory())
+        let session = TerminalSession(workingDirectory: directory ?? terminalDirectory(), terminals: workspaceTerminals)
         session.keysBeforeShortcuts = true
         session.declinesKey = TerminalPanel.editorKeeps
         terminal.append(session)

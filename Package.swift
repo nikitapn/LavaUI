@@ -662,6 +662,7 @@ var targets: [Target] = [
         swiftSettings: interopCxx
     ),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
+    .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal"], swiftSettings: interopCxx),
     .testTarget(name: "WeatherCoreTests", dependencies: ["WeatherCore"]),
     .testTarget(name: "LavaViewCoreTests", dependencies: ["LavaViewCore"]),
     .testTarget(name: "LavaDiffCoreTests", dependencies: ["LavaDiffCore"]),

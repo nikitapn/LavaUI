@@ -314,6 +314,8 @@ final class EditorSession {
     let git: any WorkspaceGit = LocalWorkspaceGit()
     /// Where this window's language servers run. See `files`.
     let processes: any WorkspaceProcesses = LocalWorkspaceProcesses()
+    /// Where the terminal panel's shells run. See `files`.
+    let workspaceTerminals: any WorkspaceTerminals = LocalWorkspaceTerminals()
 
     init(editor: Editor? = nil) {
         fontEditor = editor

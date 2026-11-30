@@ -199,13 +199,14 @@ implementation.
 | The Agents view's worktrees and agent tabs' branch labels | with the agents, which run on the laptop | |
 | `LanguageServers` spawning a process | `WorkspaceProcesses.languageServer` (bytes; the client stays here) | done |
 | Choosing a server (root markers, compile databases), warming's list and reads | `ServerFiles` from `WorkspaceFiles`, `WorkspaceSearch.files` | done |
-| `TerminalSession` spawning a PTY | `WorkspaceProcesses.terminal` | |
+| `TerminalSession` spawning a PTY | `WorkspaceTerminals` (`Sources/LavaTerminal`; bytes and a size, the screen stays here) | done |
 
 `WorkspaceFiles`, `WorkspaceSearch` (`Sources/LavaProjectCore`),
 `WorkspaceGit` (`Sources/LavaGitCore`) and `WorkspaceProcesses`
-(`Sources/LavaLSPCore`) are synchronous, as every caller is;
-`EditorSession.files`, `.workspaceSearch`, `.git` and `.processes` are the
-window's, and the `Local…` implementations today's code, which the host will
+(`Sources/LavaLSPCore`) are synchronous, as every caller is, and
+`WorkspaceTerminals` (`Sources/LavaTerminal`) hands back a shell that
+streams; `EditorSession.files`, `.workspaceSearch`, `.git`, `.processes` and
+`.workspaceTerminals` are the window's, and the `Local…` implementations today's code, which the host will
 run too. LavaLSPCore depends on none of the others, so choosing a server asks
 its three questions of the disk — exists, modified, read — as `ServerFiles`
 closures the app builds from the window's files.
@@ -252,8 +253,10 @@ the remote side.
 
 ## Phases
 
-1. **The seam**, locally. No new feature; the editor reads the disk through
-   the protocols above.
+1. **The seam**, locally — done (November 2026). No new feature; the editor
+   reaches its folder only through the protocols above. What is left on
+   `GitRepository` and local processes directly is the agents', which run on
+   the laptop.
 2. **The host with files, search and git.** Open a remote folder: the tree,
    documents, saving, search, Source Control, blame, the diff view.
 3. **Language servers and terminals** over `bidi_stream`s.

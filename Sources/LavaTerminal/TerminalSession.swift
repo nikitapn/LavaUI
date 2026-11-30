@@ -48,7 +48,7 @@ public final class TerminalSession: @unchecked Sendable {
     /// When the next autoscroll step is due, on `ProcessInfo.systemUptime`.
     @ObservationIgnored private var nextAutoscroll: TimeInterval = 0
 
-    private var pty: PtySession?
+    private var pty: (any WorkspaceTerminal)?
     @ObservationIgnored private let inbox = PtyInbox()
     private var lastCols = 80
     private var lastRows = 24
@@ -63,9 +63,12 @@ public final class TerminalSession: @unchecked Sendable {
 
     /// Where the shell starts, or this process's directory when nil.
     public let workingDirectory: URL?
+    /// Where the shell runs: here, or on the host of a remote folder.
+    private let terminals: any WorkspaceTerminals
 
-    public init(workingDirectory: URL? = nil) {
+    public init(workingDirectory: URL? = nil, terminals: any WorkspaceTerminals = LocalWorkspaceTerminals()) {
         self.workingDirectory = workingDirectory
+        self.terminals = terminals
     }
 
     public func start(onExit: @escaping @Sendable () -> Void) {
@@ -74,7 +77,8 @@ public final class TerminalSession: @unchecked Sendable {
         // there, and OSC 7 will refine it once the shell reports in.
         pathLabel = Self.displayPath(
             cwd: workingDirectory?.path ?? FileManager.default.currentDirectoryPath, title: "")
-        let session = PtySession(
+        let session = terminals.shell(
+            cols: screen.cols, rows: screen.rows, directory: workingDirectory?.path,
             onData: { [weak self] data in
                 guard let self else { return }
                 if self.inbox.push(data) {
@@ -92,7 +96,7 @@ public final class TerminalSession: @unchecked Sendable {
                 }
             }
         )
-        if session.start(cols: screen.cols, rows: screen.rows, directory: workingDirectory?.path) {
+        if let session {
             pty = session
             statusLine = "shell · \(screen.cols)×\(screen.rows)"
             bump()
@@ -105,8 +109,7 @@ public final class TerminalSession: @unchecked Sendable {
     /// The shell's process id while it runs — for telling which terminal a
     /// program found by its own pid is running in.
     public var shellPid: pid_t? {
-        guard let pid = pty?.childPid, pid > 0 else { return nil }
-        return pid
+        pty?.shellPid
     }
 
     public func stop() {
@@ -120,7 +123,7 @@ public final class TerminalSession: @unchecked Sendable {
     }
 
     public func write(_ string: String) {
-        pty?.write(string)
+        pty?.write(Data(string.utf8))
     }
 
     // MARK: - Selection
