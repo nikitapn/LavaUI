@@ -114,10 +114,10 @@ it again focuses the window that has it. From a second laptop it is a
 take-over — "open on <laptop>; open it here?" — and the old session loses
 the workspace while servers and terminals carry over. Sharing is not an
 option: the LSP client is local, and two editors would send one server
-conflicting `didOpen`s and edits. Naming the other laptop needs the client's
-certificate fingerprint in `SessionContext`, which today has only the bool
-`quic_client_authenticated` — a small NPRPC change, and it is the client
-identity everything else can use.
+conflicting `didOpen`s and edits. The other laptop is named by its
+certificate: NPRPC's `SessionContext` carries the client certificate's
+SHA-256 (`quic_client_fingerprint`, `quicClientFingerprint` in Swift), the
+client identity everything else can use.
 
 ## The host's interfaces (IDL sketch)
 
