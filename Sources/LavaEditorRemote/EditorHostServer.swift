@@ -16,6 +16,13 @@ public final class EditorHostServer: @unchecked Sendable {
     /// The `EditorHost` object, for the bootstrap to print.
     public let reference: NPRPCObject
     private let servant: HostServant
+    private let processes: HostProcessTable
+    private let activity = HostActivity()
+
+    /// Nothing for the host to do: no window holds a workspace — a session
+    /// that went releases its own — and no language server or shell is
+    /// left, not even one waiting out its grace period.
+    public var isIdle: Bool { activity.workspaces == 0 && processes.count == 0 }
 
     /// - Parameters:
     ///   - flags: the transports objects are reachable on.
@@ -26,13 +33,26 @@ public final class EditorHostServer: @unchecked Sendable {
         let persistent = try rpc.createPoa(maxObjects: 1)
         let sessions = try rpc.createPoa(maxObjects: 4096, lifetime: .transient)
         let activator = SessionActivator(poa: sessions, flags: flags)
-        servant = HostServant(activator: activator, version: version, processes: processes)
+        self.processes = processes
+        servant = HostServant(activator: activator, version: version, processes: processes,
+                              activity: activity)
         let oid = try persistent.activateObject(servant, flags: flags)
         guard let reference = NPRPCObject.fromObjectId(oid) else {
             throw RuntimeError(message: "EditorHost: no reference for the activated object")
         }
         self.reference = reference
     }
+}
+
+/// How many workspaces are open: each counts from `OpenWorkspace` until its
+/// servant goes, which is when its session does.
+final class HostActivity: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open = 0
+
+    var workspaces: Int { lock.withLock { open } }
+    func opened() { lock.withLock { open += 1 } }
+    func closed() { lock.withLock { open -= 1 } }
 }
 
 /// Activates servants for the session being dispatched.
@@ -65,6 +85,7 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
     private let activator: SessionActivator
     private let version: String
     private let processes: HostProcessTable
+    private let activity: HostActivity
     private let lock = NSLock()
     /// Keyed by the session context's address. An address can be reused by
     /// a later session, which says `Hello` again before anything else.
@@ -77,10 +98,11 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
         let session: UInt
     }
 
-    init(activator: SessionActivator, version: String, processes: HostProcessTable) {
+    init(activator: SessionActivator, version: String, processes: HostProcessTable, activity: HostActivity) {
         self.activator = activator
         self.version = version
         self.processes = processes
+        self.activity = activity
         super.init()
     }
 
@@ -131,7 +153,8 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
                 current.lease.revoke(takenBy: machine)
             }
             let workspace = WorkspaceServantImpl(root: path, machine: machine, fingerprint: fingerprint,
-                                                 activator: activator, processes: processes)
+                                                 activator: activator, processes: processes,
+                                                 activity: activity)
             // Another laptop's servers and shells are no use to this one;
             // the same laptop's are kept for it to attach to again.
             processes.stopAll(root: path, except: workspace.owner)

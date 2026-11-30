@@ -56,18 +56,25 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
     var reference = NPRPCObject()
     private let activator: SessionActivator
     private let processTable: HostProcessTable
+    private let activity: HostActivity
     private let lock = NSLock()
     private var children: [String: NPRPCObject] = [:]
 
     init(root: String, machine: String, fingerprint: String?, activator: SessionActivator,
-         processes: HostProcessTable) {
+         processes: HostProcessTable, activity: HostActivity) {
         self.folder = root
         self.machine = machine
         self.fingerprint = fingerprint
         self.lease = WorkspaceLease(root: root)
         self.activator = activator
         self.processTable = processes
+        self.activity = activity
         super.init()
+        activity.opened()
+    }
+
+    deinit {
+        activity.closed()
     }
 
     /// Who may attach to the processes this workspace starts: the laptop's

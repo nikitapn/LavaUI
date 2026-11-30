@@ -5,10 +5,12 @@
 // object reference — the only line on stdout.
 //
 //   lava-editor-host [--port N] [--hostname NAME] [--state DIR] [--grace SECONDS]
-//                    [--detach] [--replace] [--stop]
+//                    [--idle-exit SECONDS] [--detach] [--replace] [--stop]
 //
 // `--grace`: how long a language server or shell runs on after the editor
 // that started it lost its connection (60 s), for it to attach again.
+// `--idle-exit`: how long the host waits, with no workspace open and no
+// process left, before it exits (600 s); the bootstrap starts another.
 //
 // A second start while one runs prints the running host's reference and
 // exits, so the bootstrap never has to know which case it is in.
@@ -45,6 +47,7 @@ let home = environment["HOME"] ?? NSHomeDirectory()
 var state = (environment["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? home + "/.config")
     + "/lava-editor-host"
 var grace: TimeInterval = 60
+var idleExit: TimeInterval = 600
 var detach = false
 var replace = false
 var stopOnly = false
@@ -71,6 +74,12 @@ while let argument = arguments.popFirst() {
             fail("--grace takes a number of seconds")
         }
         grace = value
+        serveArguments += [argument, String(value)]
+    case "--idle-exit":
+        guard let value = arguments.popFirst().flatMap(TimeInterval.init), value > 0 else {
+            fail("--idle-exit takes a number of seconds")
+        }
+        idleExit = value
         serveArguments += [argument, String(value)]
     case "--detach":
         detach = true
@@ -301,21 +310,43 @@ reload.setEventHandler {
 }
 reload.resume()
 
-// Until told to stop. Clients are told the connection is over — the
-// runtime's teardown closes each one — so an editor reconnects at once
-// rather than when its idle timeout notices. The lock goes with the process.
+// Until told to stop, or idle for `idleExit`. Clients are told the
+// connection is over — the runtime's teardown closes each one — so an editor
+// reconnects at once rather than when its idle timeout notices. The lock
+// goes with the process.
+func shutDown() -> Never {
+    unlink(referenceFile)
+    serving.server = nil
+    serving.rpc = nil
+    exit(0)
+}
 let stops = [SIGTERM, SIGINT].map { signal in
     Glibc.signal(signal, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: signal, queue: .main)
-    source.setEventHandler {
-        unlink(referenceFile)
-        serving.server = nil
-        serving.rpc = nil
-        exit(0)
-    }
+    source.setEventHandler { shutDown() }
     source.resume()
     return source
 }
-withExtendedLifetime((stops, reload)) {
+
+// Idle: no window, no process. Looked at a few times per period rather than
+// told, which is precise enough for minutes. Starting counts as a moment of
+// activity, so the bootstrap's editor has the whole period to connect.
+var idleSince = Date()
+let idleTimer = DispatchSource.makeTimerSource(queue: .main)
+let idleCheck = min(5, idleExit / 4)
+idleTimer.schedule(deadline: .now() + idleCheck, repeating: idleCheck)
+idleTimer.setEventHandler {
+    guard serving.server?.isIdle == true else {
+        idleSince = Date()
+        return
+    }
+    if Date().timeIntervalSince(idleSince) >= idleExit {
+        FileHandle.standardError.write(Data("lava-editor-host: idle for \(Int(idleExit)) s, exiting\n".utf8))
+        shutDown()
+    }
+}
+idleTimer.resume()
+
+withExtendedLifetime((stops, reload, idleTimer)) {
     dispatchMain()
 }

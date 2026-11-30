@@ -162,6 +162,26 @@ final class RemoteProcessesTests: XCTestCase {
         shell.stop()
     }
 
+    /// A window whose connection went no longer counts: its workspace goes
+    /// with its session, and with no process left the host is idle — what
+    /// `lava-editor-host --idle-exit` exits on.
+    func testAWindowThatWentLeavesTheHostIdle() throws {
+        let server = try XCTUnwrap(Self.server)
+        let (workspace, _) = try open()
+        XCTAssertFalse(server.isIdle)
+
+        // Gone, and not coming back for a while: nothing in this window
+        // reconnects on its own (no watch, no process), and nothing else
+        // here may hold the host.
+        Self.proxy!.refuse(for: 5)
+        Self.proxy!.cut()
+        let deadline = Date().addingTimeInterval(10)
+        while !server.isIdle && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertTrue(server.isIdle)
+        withExtendedLifetime(workspace) {}
+        Thread.sleep(forTimeInterval: 5)
+    }
+
     /// Away longer than the grace period: the host ended it, and the editor
     /// is told it is gone — for a server, as an exit, which the client
     /// answers by starting it again.

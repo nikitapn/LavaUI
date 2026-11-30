@@ -16,10 +16,10 @@ final class LavaEditorHostTests: XCTestCase {
 
     /// Starts the host and returns it with the line it printed.
     private func start(state: URL = HostTestFixture.shared.state,
-                       runtime: URL? = nil) throws -> (Process, String) {
+                       runtime: URL? = nil, _ extra: String...) throws -> (Process, String) {
         let process = Process()
         process.executableURL = binary
-        process.arguments = ["--state", state.path, "--hostname", "127.0.0.1"]
+        process.arguments = ["--state", state.path, "--hostname", "127.0.0.1"] + extra
         if let runtime {
             var environment = ProcessInfo.processInfo.environment
             environment["XDG_RUNTIME_DIR"] = runtime.path
@@ -36,6 +36,46 @@ final class LavaEditorHostTests: XCTestCase {
             line.append(chunk)
         }
         return (process, String(decoding: line, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Nobody connected, nothing running: the host goes by itself, and takes
+    /// its reference with it. One a window holds stays.
+    func testAnIdleHostExits() async throws {
+        guard FileManager.default.isExecutableFile(atPath: binary.path) else {
+            throw XCTSkip("build lava-editor-host first")
+        }
+        let fixture = HostTestFixture.shared
+        func runtime(_ name: String) throws -> URL {
+            let folder = fixture.scratch.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            chmod(folder.path, 0o700)
+            return folder
+        }
+
+        let alone = try runtime("idle-alone")
+        let (idle, _) = try start(runtime: alone, "--idle-exit", "1")
+        let deadline = Date().addingTimeInterval(10)
+        while idle.isRunning && Date() < deadline { try await Task.sleep(nanoseconds: 100_000_000) }
+        XCTAssertFalse(idle.isRunning, "an idle host stays")
+        if idle.isRunning { idle.terminate() }
+        idle.waitUntilExit()
+        XCTAssertEqual(idle.terminationStatus, 0)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: alone.appendingPathComponent("lava-editor-host/host.ior").path))
+
+        let (busy, reference) = try start(runtime: try runtime("idle-busy"), "--idle-exit", "1")
+        defer {
+            busy.terminate()
+            busy.waitUntilExit()
+        }
+        let root = fixture.scratch.appendingPathComponent("idle-busy-project")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let workspace = try await Task.detached {
+            try RemoteWorkspace.connect(reference: reference, root: root.path, machine: "laptop")
+        }.value
+        try await Task.sleep(nanoseconds: 3_000_000_000)
+        XCTAssertTrue(busy.isRunning, "a host with a window open exited")
+        withExtendedLifetime(workspace) {}
     }
 
     func testServesOverQuicToAKnownClient() async throws {

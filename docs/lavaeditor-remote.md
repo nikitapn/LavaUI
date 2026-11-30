@@ -177,7 +177,11 @@ period:
   so a dropped Wi-Fi does not kill the servers and shells; the same laptop
   reconnecting attaches to them again (Language servers and shells, below).
   Watches and repositories are cheap to open again and are the session's.
-  The host does not exit on its own yet: it runs until stopped.
+- **The host itself** exits once it has been idle for ten minutes
+  (`--idle-exit`): no workspace open — a window's goes with its session —
+  and no process left, not even one in its grace period. The next window
+  to reach for it finds nothing at the address it had and runs the
+  bootstrap, which starts another.
 
 **A folder is open in one editor at a time.** In one editor process, opening
 it again focuses the window that has it. From a second laptop it is a
@@ -285,6 +289,7 @@ for QUIC (`Tests/LavaEditorRemoteTests`).
 
 ```text
 lava-editor-host [--port N] [--hostname NAME] [--state DIR] [--grace SECONDS]
+                 [--idle-exit SECONDS]
 ```
 
 - **State** is `~/.config/lava-editor-host/`: `clients.pem`, which the
