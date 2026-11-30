@@ -239,10 +239,15 @@ func freePort() -> UInt16 {
 if port == 0 { port = freePort() }
 guard port != 0 else { fail("found no free UDP port; pass --port") }
 
-let rpc: Rpc
-let server: EditorHostServer
+/// What serves, held where stopping can let go of it: the runtime's
+/// teardown is what tells every client the connection is over.
+final class Serving: @unchecked Sendable {
+    var rpc: Rpc?
+    var server: EditorHostServer?
+}
+let serving = Serving()
 do {
-    rpc = try RpcBuilder()
+    let rpc = try RpcBuilder()
         .setLogLevel(.warn)
         .withHostname(hostname)
         .withQuic(port)
@@ -250,12 +255,13 @@ do {
         .requireClientCertificates(caFile: clients)
         .build()
     try rpc.startThreadPool(8)
-    server = try EditorHostServer(rpc: rpc, flags: .quic, version: version)
+    serving.rpc = rpc
+    serving.server = try EditorHostServer(rpc: rpc, flags: .quic, version: version)
 } catch {
     fail("cannot serve on UDP port \(port): \(error)")
 }
 
-let reference = server.reference.toString()
+let reference = serving.server!.reference.toString()
 do {
     let temporary = referenceFile + ".new"
     try Data((reference + "\n").utf8).write(to: URL(fileURLWithPath: temporary))
@@ -274,7 +280,7 @@ if devNull >= 0 { dup2(devNull, 1) }
 Glibc.signal(SIGHUP, SIG_IGN)
 let reload = DispatchSource.makeSignalSource(signal: SIGHUP, queue: .main)
 reload.setEventHandler {
-    if !rpc.reloadCertificates() {
+    if serving.rpc?.reloadCertificates() == false {
         FileHandle.standardError.write(Data("lava-editor-host: could not reload \(clients)\n".utf8))
     }
     try? Data("\(UInt64.random(in: 0...UInt64.max))\n".utf8)
@@ -282,17 +288,21 @@ reload.setEventHandler {
 }
 reload.resume()
 
-// Until told to stop. The lock goes with the process.
+// Until told to stop. Clients are told the connection is over — the
+// runtime's teardown closes each one — so an editor reconnects at once
+// rather than when its idle timeout notices. The lock goes with the process.
 let stops = [SIGTERM, SIGINT].map { signal in
     Glibc.signal(signal, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: signal, queue: .main)
     source.setEventHandler {
         unlink(referenceFile)
+        serving.server = nil
+        serving.rpc = nil
         exit(0)
     }
     source.resume()
     return source
 }
-withExtendedLifetime((rpc, server, stops, reload)) {
+withExtendedLifetime((stops, reload)) {
     dispatchMain()
 }

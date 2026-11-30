@@ -452,9 +452,48 @@ the remote side.
    `WorkspaceLocation`s) and the TCP fallback.
 3. **Language servers and terminals** over `bidi_stream`s.
 4. **Extensions** on the remote side.
-5. **Reconnecting**: unsaved buffers survive a dropped connection (they are
-   local already), the host's grace period keeps servers and shells, and the
-   editor reattaches to both.
+5. **Reconnecting** — the editor's half is done (below). Left for phase 3:
+   the host's grace period keeping language servers and shells for a
+   session that comes back, and the editor reattaching to both.
+
+## Reconnecting
+
+Every object a host hands out is its session's, so a dropped connection
+leaves a window holding nothing that answers. `RemoteConnection`
+(`Sources/LavaEditorRemote/RemoteConnection.swift`) is the window's hold on
+the folder across that: every seam call goes through it, and one that fails
+because the session is gone — `RpcError` `connectionFailure` or
+`noEndpoint`, or `ExceptionObjectNotExist`/`ExceptionBadAccess` from a host
+that no longer knows its objects — reconnects and runs once more on the new
+session's objects. Not a timeout: a slow search is not run twice.
+
+- **Same host first, for 5 s**: a laptop that slept past the idle timeout
+  finds its host still there, and `hello` + `OpenWorkspace` on the
+  persistent `EditorHost` are all it takes (40 ms on loopback, no ssh).
+  Then **`reach`**: the ssh bootstrap again, for a host that was replaced
+  or a machine that restarted.
+- **One reconnect at a time**; calls that failed meanwhile retry on its
+  session. A call still waiting on the old session is given up as soon as a
+  newer one exists — it waits on a port nobody answers, and the window
+  would wait with it — which is safe, since its session's objects are gone
+  and it can have done nothing.
+- **Watches open again** on each new session with the folders they had, and
+  a watch's stream ending under it is how a window nobody is typing in
+  notices first: it reconnects from the background, backing off up to 30 s
+  while there is no network. A repository finds its tree again by its root.
+  Events (`takenOver`) are listened for again.
+- **The window says so**: "Lost the connection to … — reconnecting…",
+  "Reconnected to …", or why it could not.
+- **A stopping host closes its connections** (nprpc 08b67d3, `CONNECTION_CLOSE`
+  before the socket goes; the host drops its runtime on SIGTERM), so a
+  replaced host is noticed at once instead of after the idle timeout.
+
+Checked against the Debian container: paused for 45 s (a laptop asleep:
+neither side hears the other), the window said it had lost the connection,
+and on its own after resuming said it was back, with a file made there
+meanwhile in its tree. `Tests/LavaEditorRemoteTests/ReconnectTests` covers a
+host that went away (found through `reach`) and one still there that has
+forgotten the window (found without).
 
 ## macOS
 

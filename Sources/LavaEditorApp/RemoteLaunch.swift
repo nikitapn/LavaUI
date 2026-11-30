@@ -53,11 +53,21 @@ enum RemoteLaunch {
         }
         configureTls(identity)
 
+        // When the host stops answering at that reference — it was replaced,
+        // or the machine restarted — the bootstrap finds or starts it again.
+        var reach: (@Sendable () throws -> String)?
+        if let bootstrap {
+            reach = { @Sendable () throws -> String in
+                let started = try bootstrap.start()
+                try trust(identity)
+                return started.reference
+            }
+        }
         var replaced = false
         while true {
             do {
                 let workspace = try RemoteWorkspace.connect(reference: reference, root: root, machine: machine,
-                                                            takeOver: takeOver)
+                                                            takeOver: takeOver, reach: reach)
                 let host = bootstrap?.destination ?? workspace.hostName
                 return Connected(workspace: workspace, seam: .remote(workspace, host: host))
             } catch let mismatch as ProtocolMismatch {
@@ -94,18 +104,36 @@ enum RemoteLaunch {
     /// bootstrap pinned a new host certificate.
     private static func configureTls(_ identity: RemoteIdentity) {
         do {
-            let rpc = try ClientRpcRuntime.start()
-            try rpc.configureQuicClientTls(caFile: identity.hosts.path, certFile: identity.certificate.path,
-                                           keyFile: identity.key.path)
-            try rpc.configureQuicClientServerName(HostCertificate.serverName)
+            try trust(identity)
         } catch {
             fail("cannot configure the RPC runtime: \(error)")
         }
     }
 
-    /// Tells the window when another editor takes its folder.
+    private static func trust(_ identity: RemoteIdentity) throws {
+        let rpc = try ClientRpcRuntime.start()
+        try rpc.configureQuicClientTls(caFile: identity.hosts.path, certFile: identity.certificate.path,
+                                       keyFile: identity.key.path)
+        try rpc.configureQuicClientServerName(HostCertificate.serverName)
+    }
+
+    /// Tells the window when another editor takes its folder, and when the
+    /// connection goes and comes back.
     static func watch(_ connected: Connected, session: EditorSession) {
         let ref = SessionRef(session: session)
+        let host = connected.workspace.hostName
+        connected.workspace.onConnection { state in
+            MainQueue.async {
+                switch state {
+                case .lost:
+                    ref.session.notice = "Lost the connection to \(host) — reconnecting…"
+                case .restored:
+                    ref.session.notice = "Reconnected to \(host)."
+                case .failed(let reason):
+                    ref.session.notice = "Could not reconnect to \(host): \(reason)"
+                }
+            }
+        }
         connected.workspace.watchEvents { machine in
             MainQueue.async {
                 ref.session.notice = "This folder was opened on \(machine). Edits here can no longer be saved."

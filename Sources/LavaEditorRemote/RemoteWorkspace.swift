@@ -13,34 +13,29 @@ import NPRPC
 /// The seam is synchronous, as every caller of it is, so each call waits for
 /// its answer here; the editor already makes the slow ones from workers.
 public final class RemoteWorkspace: @unchecked Sendable {
-    /// What the host said about itself.
-    public let host: HostHello
     /// The folder, as the host resolved it.
     public let root: URL
-    /// The address the host was reached at, to name it in the window.
-    public let hostName: String
     public let files: RemoteWorkspaceFiles
     public let search: RemoteWorkspaceSearch
     public let git: RemoteWorkspaceGit
-    private let workspace: Workspace
+    let connection: RemoteConnection
+
+    /// What the host said about itself, the last time it was connected to.
+    public var host: HostHello { connection.current.hello }
+    /// The address the host was reached at, to name it in the window.
+    public var hostName: String { connection.hostName }
 
     /// Says hello and opens `root` on `editorHost`. `machine` is what another
     /// editor is told holds the folder; `takeOver` takes it from one that
     /// does. Throws the IDL's `WorkspaceTaken`, `ProtocolMismatch` or
-    /// `HostError` as they are.
+    /// `HostError` as they are. `reach` gives a new reference when the host
+    /// stops answering at this one — the ssh bootstrap again; without it, a
+    /// dropped connection is retried only against the same host.
     public static func open(_ editorHost: EditorHost, root: String, machine: String,
-                            takeOver: Bool = false) async throws -> RemoteWorkspace {
-        let host = try await editorHost.hello(
-            client: ClientHello(protocolVersion: HostProtocolVersion.current, machine: machine))
-        let workspace = try narrowed(try await editorHost.openWorkspace(root: root, takeOver: takeOver),
-                                     to: Workspace.self)
-        let resolved = try await workspace.root()
-        let files = try narrowed(try await workspace.files(), to: RemoteFiles.self)
-        let search = try narrowed(try await workspace.search(), to: RemoteSearch.self)
-        let git = try narrowed(try await workspace.git(), to: RemoteGit.self)
-        return RemoteWorkspace(host: host, hostName: editorHost.endpoint.hostname,
-                               root: URL(fileURLWithPath: resolved), workspace: workspace,
-                               files: files, search: search, git: git)
+                            takeOver: Bool = false,
+                            reach: (@Sendable () throws -> String)? = nil) async throws -> RemoteWorkspace {
+        RemoteWorkspace(try await RemoteConnection.open(editorHost, root: root, machine: machine,
+                                                        takeOver: takeOver, reach: reach))
     }
 
     /// `open`, from a reference the host printed, waiting for the answer —
@@ -48,47 +43,52 @@ public final class RemoteWorkspace: @unchecked Sendable {
     /// process's `Rpc` must be running, with this laptop's certificate and
     /// the host's pinned (`RemoteIdentity`).
     public static func connect(reference: String, root: String, machine: String,
-                               takeOver: Bool = false) throws -> RemoteWorkspace {
-        guard let object = NPRPCObject.fromString(reference) else {
-            throw HostUnreachable(message: "Not a host's reference: \(reference.prefix(40))…")
-        }
-        let editorHost = try narrowed(object, to: EditorHost.self)
-        // The first call opens the QUIC connection and its handshake.
-        editorHost.timeout = 15_000
+                               takeOver: Bool = false,
+                               reach: (@Sendable () throws -> String)? = nil) throws -> RemoteWorkspace {
+        let editorHost = try RemoteConnection.editorHost(reference)
         return try waitFor(60) {
-            try await open(editorHost, root: root, machine: machine, takeOver: takeOver)
+            try await open(editorHost, root: root, machine: machine, takeOver: takeOver, reach: reach)
         }
     }
 
-    private init(host: HostHello, hostName: String, root: URL, workspace: Workspace, files: RemoteFiles,
-                 search: RemoteSearch, git: RemoteGit) {
-        self.host = host
-        self.hostName = hostName
-        self.root = root
-        self.workspace = workspace
-        // A proxy waits a second by default. A listing is quick, but a big
-        // save, a commit with hooks or a search over a large tree is not.
-        files.timeout = 30_000
-        search.timeout = 120_000
-        git.timeout = 60_000
-        self.files = RemoteWorkspaceFiles(files)
-        self.search = RemoteWorkspaceSearch(search)
-        self.git = RemoteWorkspaceGit(git)
+    private init(_ connection: RemoteConnection) {
+        self.connection = connection
+        root = URL(fileURLWithPath: connection.current.root)
+        files = RemoteWorkspaceFiles(connection)
+        search = RemoteWorkspaceSearch(connection)
+        git = RemoteWorkspaceGit(connection)
+    }
+
+    /// Hears the connection go and come back, on a thread of its own.
+    public func onConnection(_ handler: @escaping @Sendable (RemoteConnectionState) -> Void) {
+        connection.onState(handler)
     }
 
     /// The machine another editor took the folder over from, once it does;
-    /// `onTakenOver` runs on a thread of its own, at most once.
+    /// `onTakenOver` runs on a thread of its own, at most once. Listens again
+    /// on each new session.
     public func watchEvents(onTakenOver: @escaping @Sendable (String) -> Void) {
-        guard let events = try? workspace.events() else { return }
-        Task.detached {
-            do {
-                for try await event in events where event.kind == .takenOver {
-                    onTakenOver(event.machine)
-                    return
-                }
-            } catch {}
+        let once = Once()
+        let listen: @Sendable (RemoteConnection.Session) -> Void = { session in
+            guard let events = try? session.workspace.events() else { return }
+            Task.detached {
+                do {
+                    for try await event in events where event.kind == .takenOver {
+                        if once.first() { onTakenOver(event.machine) }
+                        return
+                    }
+                } catch {}
+            }
         }
+        _ = connection.whenReconnected(listen)
+        listen(connection.current)
     }
+}
+
+private final class Once: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func first() -> Bool { lock.withLock { defer { done = true }; return !done } }
 }
 
 // MARK: - Waiting
@@ -139,16 +139,15 @@ public struct HostFailure: Error, CustomStringConvertible, LocalizedError {
 public final class RemoteWorkspaceFiles: WorkspaceFiles, @unchecked Sendable {
     /// Bytes per message of a write.
     static let chunk = 256 * 1024
-    private let remote: RemoteFiles
+    private let connection: RemoteConnection
 
-    init(_ remote: RemoteFiles) {
-        self.remote = remote
+    init(_ connection: RemoteConnection) {
+        self.connection = connection
     }
 
     private func call<T>(_ body: @escaping @Sendable (RemoteFiles) async throws -> T) throws -> T {
-        let remote = remote
         do {
-            return try waitFor { try await body(remote) }
+            return try connection.call { try await body($0.files) }
         } catch let error as HostError {
             throw FileAccessError(path: error.path, message: error.message)
         }
@@ -222,49 +221,81 @@ public final class RemoteWorkspaceFiles: WorkspaceFiles, @unchecked Sendable {
         quiet: TimeInterval, patience: TimeInterval,
         onChange: @escaping @Sendable (Set<String>) -> Void
     ) -> (any WorkspaceWatcher)? {
-        let quietMs = UInt32(max(0, quiet * 1000))
-        let patienceMs = UInt32(max(0, patience * 1000))
-        guard let stream = try? remote.watch(quietMs: quietMs, patienceMs: patienceMs) else { return nil }
-        return RemoteWatcher(stream: stream, onChange: onChange)
+        RemoteWatcher(connection: connection, quietMs: UInt32(max(0, quiet * 1000)),
+                      patienceMs: UInt32(max(0, patience * 1000)), onChange: onChange)
     }
 }
 
 /// inotify on the host: the folders go out, the changed ones come back.
+///
+/// The stream belongs to a session, so it is opened again on each new one,
+/// with the folders it was last asked for; and a stream ending while the
+/// window still wants it is the first sign of a dropped connection in a
+/// window nobody is typing in, so it starts the reconnect.
 final class RemoteWatcher: WorkspaceWatcher, @unchecked Sendable {
-    private let stream: NPRPCBidiStream<WatchedFolders, ChangedFolders>
+    private let connection: RemoteConnection
+    private let quietMs: UInt32
+    private let patienceMs: UInt32
+    private let onChange: @Sendable (Set<String>) -> Void
     private let lock = NSLock()
+    private var stream: NPRPCBidiStream<WatchedFolders, ChangedFolders>?
     private var watched: Set<String> = []
     private var stopped = false
+    private var listener = 0
 
-    init(stream: NPRPCBidiStream<WatchedFolders, ChangedFolders>,
+    init(connection: RemoteConnection, quietMs: UInt32, patienceMs: UInt32,
          onChange: @escaping @Sendable (Set<String>) -> Void) {
-        self.stream = stream
+        self.connection = connection
+        self.quietMs = quietMs
+        self.patienceMs = patienceMs
+        self.onChange = onChange
+        listener = connection.whenReconnected { [weak self] session in self?.open(on: session) }
+        open(on: connection.current)
+    }
+
+    private func open(on session: RemoteConnection.Session) {
+        let (folders, old) = lock.withLock { () -> (Set<String>, NPRPCBidiStream<WatchedFolders, ChangedFolders>?) in
+            (watched, stream)
+        }
+        old?.reader.cancel()
+        guard !lock.withLock({ stopped }),
+              let stream = try? session.files.watch(quietMs: quietMs, patienceMs: patienceMs) else { return }
+        lock.withLock { self.stream = stream }
+        if !folders.isEmpty { try? stream.writer.write(WatchedFolders(paths: folders.sorted())) }
         let reader = stream.reader
-        Task.detached {
+        let onChange = onChange
+        let generation = session.generation
+        Task.detached { [weak self] in
             do {
                 for try await changed in reader { onChange(Set(changed.paths)) }
             } catch {}
+            // Ended: by `stop` or a newer session — or because the
+            // connection went, which nothing else may have noticed yet.
+            guard let self, !self.lock.withLock({ self.stopped }),
+                  self.connection.current.generation == generation else { return }
+            self.connection.reconnectSoon(after: generation)
         }
     }
 
     func watch(_ paths: Set<String>) {
-        let send = lock.withLock { () -> Bool in
-            guard !stopped, paths != watched else { return false }
+        let stream = lock.withLock { () -> NPRPCBidiStream<WatchedFolders, ChangedFolders>? in
+            guard !stopped, paths != watched else { return nil }
             watched = paths
-            return true
+            return self.stream
         }
-        guard send else { return }
-        try? stream.writer.write(WatchedFolders(paths: paths.sorted()))
+        try? stream?.writer.write(WatchedFolders(paths: paths.sorted()))
     }
 
     func stop() {
-        let first = lock.withLock { () -> Bool in
-            defer { stopped = true }
-            return !stopped
+        let stream = lock.withLock { () -> NPRPCBidiStream<WatchedFolders, ChangedFolders>?? in
+            guard !stopped else { return nil }
+            stopped = true
+            return .some(self.stream)
         }
-        guard first else { return }
-        stream.writer.close()
-        stream.reader.cancel()
+        guard let stream else { return }
+        connection.stopListening(listener)
+        stream?.writer.close()
+        stream?.reader.cancel()
     }
 
     deinit { stop() }
@@ -274,18 +305,17 @@ final class RemoteWatcher: WorkspaceWatcher, @unchecked Sendable {
 
 /// `WorkspaceSearch` on a host: ripgrep runs there, next to the files.
 public final class RemoteWorkspaceSearch: WorkspaceSearch, @unchecked Sendable {
-    private let remote: RemoteSearch
+    private let connection: RemoteConnection
 
-    init(_ remote: RemoteSearch) {
-        self.remote = remote
+    init(_ connection: RemoteConnection) {
+        self.connection = connection
     }
 
     public func files(root: URL) -> [String]? {
-        let remote = remote
         let path = root.path
-        return try? waitFor {
+        return try? connection.call { session in
             var paths: [String] = []
-            for try await batch in try remote.files(root: path) { paths += batch }
+            for try await batch in try session.search.files(root: path) { paths += batch }
             return paths
         }
     }
@@ -297,16 +327,15 @@ public final class RemoteWorkspaceSearch: WorkspaceSearch, @unchecked Sendable {
         root: URL, options: ProjectSearchOptions, cancellation: ProjectSearchCancellation,
         limit: Int, paths: [String]?
     ) throws -> ProjectSearchResult {
-        let remote = remote
         let path = root.path
         let wire = SearchOptions(options)
         let limit = UInt32(clamping: limit)
         let result: ProjectSearchResult
         do {
-            result = try waitFor {
+            result = try connection.call { session in
                 var files: [ProjectSearchFile] = []
                 var capped = false
-                for try await batch in try remote.search(root: path, options: wire, limit: limit, paths: paths) {
+                for try await batch in try session.search.search(root: path, options: wire, limit: limit, paths: paths) {
                     files += batch.files.map(\.local)
                     capped = capped || batch.capped
                 }
@@ -325,33 +354,54 @@ public final class RemoteWorkspaceSearch: WorkspaceSearch, @unchecked Sendable {
 
 /// `WorkspaceGit` on a host: libgit2 runs there, next to the objects.
 public final class RemoteWorkspaceGit: WorkspaceGit, @unchecked Sendable {
-    private let remote: RemoteGit
+    private let connection: RemoteConnection
 
-    init(_ remote: RemoteGit) {
-        self.remote = remote
+    init(_ connection: RemoteConnection) {
+        self.connection = connection
     }
 
     public func repository(containing url: URL) -> (any WorkspaceRepository)? {
-        let remote = remote
         let path = url.path
-        return try? waitFor { () -> RemoteWorkspaceRepository? in
-            guard let object = try await remote.repository(path: path) else { return nil }
-            let repository = try narrowed(object, to: RemoteRepository.self)
-            repository.timeout = remote.timeout
+        let connection = connection
+        return try? connection.call { session -> RemoteWorkspaceRepository? in
+            guard let repository = try await RemoteWorkspaceRepository.find(path, in: session) else { return nil }
             let root = try await repository.root()
-            return RemoteWorkspaceRepository(repository, root: URL(fileURLWithPath: root))
+            return RemoteWorkspaceRepository(connection, root: URL(fileURLWithPath: root),
+                                             found: (session.generation, repository))
         }
     }
 }
 
-/// One working tree on a host.
+/// One working tree on a host. Its object is a session's, so a new session
+/// finds the tree again by its root.
 public final class RemoteWorkspaceRepository: WorkspaceRepository, @unchecked Sendable {
     public let root: URL
-    private let remote: RemoteRepository
+    private let connection: RemoteConnection
+    private let lock = NSLock()
+    private var found: (generation: Int, repository: RemoteRepository)
 
-    init(_ remote: RemoteRepository, root: URL) {
-        self.remote = remote
+    init(_ connection: RemoteConnection, root: URL, found: (Int, RemoteRepository)) {
+        self.connection = connection
         self.root = root
+        self.found = found
+    }
+
+    static func find(_ path: String, in session: RemoteConnection.Session) async throws -> RemoteRepository? {
+        guard let object = try await session.git.repository(path: path) else { return nil }
+        let repository = try narrowed(object, to: RemoteRepository.self)
+        repository.timeout = session.git.timeout
+        return repository
+    }
+
+    /// This tree's object in `session`.
+    private func repository(in session: RemoteConnection.Session) async throws -> RemoteRepository {
+        let known = lock.withLock { found }
+        if known.generation == session.generation { return known.repository }
+        guard let repository = try await Self.find(root.path, in: session) else {
+            throw HostFailure(message: "\(root.path) is no longer a git working tree.")
+        }
+        lock.withLock { found = (session.generation, repository) }
+        return repository
     }
 
     /// Paths are the host's, already as it resolved them: nothing here can
@@ -365,9 +415,8 @@ public final class RemoteWorkspaceRepository: WorkspaceRepository, @unchecked Se
     }
 
     private func call<T>(_ body: @escaping @Sendable (RemoteRepository) async throws -> T) throws -> T {
-        let remote = remote
         do {
-            return try waitFor { try await body(remote) }
+            return try connection.call { [self] session in try await body(try await repository(in: session)) }
         } catch let failure as GitFailed {
             throw HostFailure(message: failure.message)
         } catch let refusal as CheckoutRefused {
