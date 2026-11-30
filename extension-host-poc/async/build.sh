@@ -14,4 +14,14 @@ swift build --package-path async/guest --build-system native --scratch-path "$bu
 swift build --package-path async/host --build-system native -c release \
     --scratch-path "$build/async-host" --cache-path "$build/swift-cache" --force-resolved-versions
 
-echo "Run: $build/async-host/release/async-extension-host $build/async-guest/wasm32-unknown-wasip1/release/Model.wasm"
+# The same host over Wasmtime's C API, from the core prototype's download
+# (scripts/build.sh --dependencies-only fetches it).
+wasmtime_root="$build/deps/wasmtime-v40.0.4-x86_64-linux-c-api"
+if [[ -f $wasmtime_root/lib/libwasmtime.so ]]; then
+    cmake -S async/wasmtime -B "$build/async-wasmtime" -DCMAKE_BUILD_TYPE=Release -DWASMTIME_ROOT="$wasmtime_root"
+    cmake --build "$build/async-wasmtime"
+fi
+
+model="$build/async-guest/wasm32-unknown-wasip1/release/Model.wasm"
+echo "Run: $build/async-host/release/async-extension-host $model"
+echo "     $build/async-wasmtime/async-extension-host-wasmtime $model"

@@ -36,8 +36,19 @@ Swift 6.4.3 and its `swift-6.4.3-RELEASE_wasm` SDK (`swift sdk list`).
 .build/async-host/release/async-extension-host .build/async-guest/wasm32-unknown-wasip1/release/Model.wasm
 ```
 
-Run these from `extension-host-poc/`. The host uses the WasmKit 0.5.0 that
-the [core prototype](../README.md) pinned, from its dependency cache.
+Run these from `extension-host-poc/`. The WasmKit host uses the WasmKit
+0.5.0 that the [core prototype](../README.md) pinned, from its dependency
+cache. The Wasmtime host (`async/wasmtime`, C++ over the 40.0.4 C API) is
+built when the core prototype's Wasmtime download is there
+(`scripts/build.sh --dependencies-only`):
+
+```sh
+.build/async-wasmtime/async-extension-host-wasmtime .build/async-guest/wasm32-unknown-wasip1/release/Model.wasm
+```
+
+`WASMTIME_CACHE_CONFIG` names a Wasmtime cache configuration file, a TOML
+`[cache]` table with a `directory`, to keep the compiled module between
+runs.
 
 ## How it works
 
@@ -94,6 +105,47 @@ twice.
 - **Size.** The guest is 12.7 MB stripped, nearly all of it Foundation
   (`JSONDecoder` from FoundationEssentials). A guest SDK that keeps to the
   standard library would be far smaller.
+
+## Under Wasmtime
+
+The same `Model.wasm`, unchanged, under a host of the same shape over
+Wasmtime's C API (`async/wasmtime/async_host.cpp`). The executor lives in
+the guest, so the engine only delivers events. Every scenario passes:
+
+```text
+ 2141.5 ms  model: started
+ 2157.8 ms  echo: 8388608 of 8388608 bytes back, intact, cat exited 0, the writer waited for room 5 times
+ 2172.3 ms  lsp: clangd clangd version 23.1.5 linux x86_64-pc-linux-gnu answered initialize in 0.014114675 seconds
+ 2172.9 ms  lsp: server exited 0
+ 2182.6 ms  tick 1
+ …
+ 2384.1 ms  tick 6
+ 2404.5 ms  cancel: the sleeper ended with CancellationError 3.4292e-05 seconds after cancel()
+ 2804.8 ms  cancel: its timer fired meanwhile, and nothing ran twice
+ 2804.8 ms  host: the guest finished with 0 after 408 calls into it, 28.0 ms inside them; 9 timers
+```
+
+| | WasmKit 0.5.0 | Wasmtime 40.0.4 |
+| --- | ---: | ---: |
+| Ready to run (compile and instantiate) | 49 ms | 2,140 ms cold, 142 ms from its cache |
+| Time inside the guest, whole run | 313 ms | 18–28 ms |
+| 8 MiB echo through `cat` | ≈270 ms | 16 ms |
+| `clangd` `initialize`, request to answer | 31 ms | 13–14 ms |
+| Tick spacing asked for 40 ms | 44 ms | 40.3 ms |
+| Cancelled sleep resumed after `cancel()` | 0.9 ms | 0.04 ms |
+
+- **Guest work is ~15× faster under Wasmtime's JIT.** The echo and the
+  language server are done before the first tick, so this run shows no
+  interleaving. The WasmKit run shows it, and the executor is the same
+  code.
+- **Wasmtime pays at start.** It compiles the 12.7 MB module with Cranelift
+  every time unless its cache is configured; with the cache, 142 ms,
+  matching [ADR 001](../docs/adr-001-runtime.md)'s 146 ms. WasmKit compiles
+  lazily and is ready in 49 ms, then interprets.
+- **The hosts differ only in plumbing.** The C++ host reads 64 KiB at a
+  time, so it made 408 calls into the guest to WasmKit's 3,099 for the
+  same bytes, and its timers are plain sleeping threads rather than
+  `DispatchQueue.asyncAfter`, hence the tighter ticks.
 
 ## Caveats
 
