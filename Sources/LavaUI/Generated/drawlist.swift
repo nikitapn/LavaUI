@@ -13,7 +13,12 @@ public enum DrawCommandKind: UInt32, Codable, Sendable {
   case circle = 3
   /// x,y = p0; w,h = p1
   case line = 4
-  /// x,y,w,h = scissor rect
+  /// x,y,w,h = scissor rect. param bit 0: the rect is fixed to the window —
+  /// the renderer does not move it with the scene nodes around it, so
+  /// content a node scrolls is cut at a place that stays put (a current tab
+  /// running down into its card stops at the card's edge however far the
+  /// strip has scrolled). Clear, the rect moves with the content, as
+  /// anything drawn inside a node does.
   case pushClip = 5
   /// Ends the innermost clip.
   case popClip = 6
@@ -58,7 +63,12 @@ public enum DrawCommandKind: UInt32, Codable, Sendable {
   /// in the middle means there is no single point the whole boundary fans
   /// from). aux is a bit set: 1 is that ring layout, 2 says the two edges
   /// that end the shape — a wedge's straight sides — are shared with a
-  /// neighbour, so the renderer must not fade them (`pushMesh`).
+  /// neighbour, so the renderer must not fade them (`pushMesh`). 4 and 8
+  /// say the same of the start and end side alone, and more: that side lies
+  /// *under* a neighbour drawn later, so it runs half a pixel past the seam
+  /// for that neighbour's fade to land on. A side with neither is faded as
+  /// any edge — which, over a neighbour drawn earlier, is the seam's one
+  /// antialiased edge. See `DrawList.PieSliceEdges`.
   case mesh = 12
   /// Connected 1px line strip. param = first vertex index, w = vertex count,
   /// into the same MeshVertex side buffer used by Mesh.
