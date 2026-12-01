@@ -39,6 +39,7 @@ func start() -> Int32 {
     if let loaded = UIFont(path: fonts + "/Figtree-SemiBold.ttf", pixelSize: font.pixelSize),
        loaded.registerWithEngine(editor) {
         bold = loaded
+        bold.useFallbacks(HostFonts.fallbacks(pixelSize: bold.pixelSize), into: editor)
     } else {
         bold = font
     }
