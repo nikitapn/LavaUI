@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import CanvasResources
 
@@ -733,3 +734,4 @@ public enum LavaApp {
         }()
     }
 }
+#endif

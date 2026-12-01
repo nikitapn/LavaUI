@@ -1,3 +1,4 @@
+#if !os(WASI)
 import CxxCanvas
 import Foundation
 
@@ -144,3 +145,4 @@ extension Editor: GPUResourceHost {
         set { remoteResources = newValue === self ? nil : newValue }
     }
 }
+#endif

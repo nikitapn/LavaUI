@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import LavaMenu
 
@@ -248,3 +249,4 @@ public enum ImportedMenu {
         return entries(under: -1, children: children)
     }
 }
+#endif

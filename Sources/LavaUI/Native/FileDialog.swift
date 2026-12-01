@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 
 /// Native "open"/"save" file picker.
@@ -226,3 +227,4 @@ public enum FileDialog {
         return nil
     }
 }
+#endif

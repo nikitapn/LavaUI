@@ -1,3 +1,4 @@
+#if !os(WASI)
 import CxxCanvas
 import Foundation
 
@@ -64,3 +65,4 @@ public enum GLibPump {
         }
     }
 }
+#endif

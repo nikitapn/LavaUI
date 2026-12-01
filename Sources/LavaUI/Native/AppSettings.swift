@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 
 /// Cross-platform, file-backed key/value settings for LavaUI apps.
@@ -402,3 +403,4 @@ public enum AppSettings {
         return arr.first
     }
 }
+#endif

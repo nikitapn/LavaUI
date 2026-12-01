@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import LavaFontCore
 import Observation
@@ -616,3 +617,4 @@ private final class FontChooserState: @unchecked Sendable {
         return font
     }
 }
+#endif

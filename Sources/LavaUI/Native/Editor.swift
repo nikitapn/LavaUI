@@ -1,3 +1,4 @@
+#if !os(WASI)
 import CxxCanvas
 import CxxStdlib
 import Foundation
@@ -1103,3 +1104,4 @@ extension ImageTurn {
         }
     }
 }
+#endif

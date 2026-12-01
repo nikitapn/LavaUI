@@ -1,18 +1,31 @@
+#if os(WASI)
+// The guest's LavaResources: where LavaUI's bundled fonts are, said as the
+// host's path. A guest has no filesystem of its own — a font is named by a
+// path and the host opens it (`resource_register_font`, `font_load`) — so
+// this is a name the host resolves to its own copy of LavaUI's resources.
+
+public enum LavaResources {
+    public static var root: String { "/lavaui" }
+    public static var fontsDirectory: String { root + "/fonts" }
+}
+
+public enum BundledFont {
+    /// Not checked here: only the host can see whether it is there.
+    public static func path(_ name: String) -> String? {
+        LavaResources.fontsDirectory + "/" + name + ".ttf"
+    }
+}
+#else
 import Foundation
+import LavaUIResources
 
 /// SwiftPM resource bundle for LavaUI defaults (fonts).
 ///
 /// Engine SPIR-V is `CanvasResources` in the canvas package; app-owned images
 /// belong on the executable's own `Bundle.module`.
 public enum LavaResources {
-    /// Directory containing `fonts/` (and anything else declared on the
-    /// LavaUI target's `resources:`).
-    public static var root: String {
-        if let url = Bundle.module.resourceURL {
-            return url.path
-        }
-        return FileManager.default.currentDirectoryPath
-    }
+    /// Directory containing `fonts/` (backed by `LavaUIResources`).
+    public static var root: String { LavaUIResources.root }
 
     /// The bundled `fonts` directory under `root`.
     public static var fontsDirectory: String {
@@ -36,3 +49,4 @@ public enum BundledFont {
         return FileManager.default.fileExists(atPath: path) ? path : nil
     }
 }
+#endif

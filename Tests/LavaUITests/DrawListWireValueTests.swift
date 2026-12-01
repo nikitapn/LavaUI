@@ -1,4 +1,5 @@
 import CxxCanvas
+import LavaGuestCanvas
 @testable import LavaUI
 import XCTest
 
@@ -72,6 +73,32 @@ final class DrawListWireValueTests: XCTestCase {
         XCTAssertEqual(SwiftKind.wheel.rawValue, CxxKind.wheel.rawValue)
         XCTAssertEqual(SwiftKind.hoverSnap.rawValue, CxxKind.hoverSnap.rawValue)
     }
+
+    func testGuestCanvasStructLayoutsMatchCxxCanvas() {
+        XCTAssertTrue(LavaGuestCanvas.canvas.layoutChecked)
+
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.size, MemoryLayout<CxxCanvas.canvas.DrawCommand>.size)
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.stride, MemoryLayout<CxxCanvas.canvas.DrawCommand>.stride)
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.kind), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.kind))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.x), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.x))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.y), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.y))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.w), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.w))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.h), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.h))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.color), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.color))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.param), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.param))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.DrawCommand>.offset(of: \.aux), MemoryLayout<CxxCanvas.canvas.DrawCommand>.offset(of: \.aux))
+
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GlyphInstance>.size, MemoryLayout<CxxCanvas.canvas.GlyphInstance>.size)
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GlyphInstance>.stride, MemoryLayout<CxxCanvas.canvas.GlyphInstance>.stride)
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GlyphInstance>.offset(of: \.glyphId), MemoryLayout<CxxCanvas.canvas.GlyphInstance>.offset(of: \.glyphId))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GlyphInstance>.offset(of: \.fontId), MemoryLayout<CxxCanvas.canvas.GlyphInstance>.offset(of: \.fontId))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GlyphInstance>.offset(of: \.x), MemoryLayout<CxxCanvas.canvas.GlyphInstance>.offset(of: \.x))
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GlyphInstance>.offset(of: \.y), MemoryLayout<CxxCanvas.canvas.GlyphInstance>.offset(of: \.y))
+
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.MeshVertex>.size, MemoryLayout<CxxCanvas.canvas.MeshVertex>.size)
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.SpatialVertex>.size, MemoryLayout<CxxCanvas.canvas.SpatialVertex>.size)
+        XCTAssertEqual(MemoryLayout<LavaGuestCanvas.canvas.GradientDesc>.size, MemoryLayout<CxxCanvas.canvas.GradientDesc>.size)
+    }
 }
 
 extension DrawListWireValueTests {
@@ -137,7 +164,7 @@ extension DrawListWireValueTests {
 
     func testEmbeddedFramesValidateBeforeReplay() {
         func command(_ kind: LavaUI.DrawKind, width: Float = 0, aux: Float = 0, resource: UInt32 = 0) -> [UInt8] {
-            var item = canvas.DrawCommand()
+            var item = CxxCanvas.canvas.DrawCommand()
             item.kind = kind.rawValue
             item.h = 16
             item.w = width
@@ -174,13 +201,13 @@ extension DrawListWireValueTests {
     /// A glyph names slot 0, the viewport's face, or one of the producer's
     /// registered faces; replay draws each with the editor's face for it.
     func testEmbeddedFramesUseTheirFontMap() throws {
-        var text = canvas.DrawCommand()
+        var text = CxxCanvas.canvas.DrawCommand()
         text.kind = DrawKind.text.rawValue
         text.w = 2
         text.h = 16
         let commands = withUnsafeBytes(of: &text) { Array($0) }
         func glyph(font: UInt32) -> [UInt8] {
-            var item = canvas.GlyphInstance()
+            var item = CxxCanvas.canvas.GlyphInstance()
             item.glyphId = 42
             item.fontId = font
             return withUnsafeBytes(of: &item) { Array($0) }
@@ -201,7 +228,7 @@ extension DrawListWireValueTests {
         }
         let fonts = replayed.glyphs.withUnsafeBytes { buffer in
             stride(from: 0, to: buffer.count, by: 16).map {
-                buffer.loadUnaligned(fromByteOffset: $0, as: canvas.GlyphInstance.self).fontId
+                buffer.loadUnaligned(fromByteOffset: $0, as: CxxCanvas.canvas.GlyphInstance.self).fontId
             }
         }
         XCTAssertEqual(fonts, [7, 9])

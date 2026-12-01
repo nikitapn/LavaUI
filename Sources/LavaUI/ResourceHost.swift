@@ -1,7 +1,9 @@
-#if !os(WASI)
+#if os(WASI)
+import LavaGuestCanvas
+#else
+import CxxCanvas
 import Foundation
 #endif
-import CxxCanvas
 
 /// Who names the things that live on a GPU.
 ///

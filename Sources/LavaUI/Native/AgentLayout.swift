@@ -1,3 +1,4 @@
+#if !os(WASI)
 #if canImport(CYoga)
 import CYoga
 import Foundation
@@ -373,4 +374,5 @@ extension LayoutHost {
         return [entry]
     }
 }
+#endif
 #endif

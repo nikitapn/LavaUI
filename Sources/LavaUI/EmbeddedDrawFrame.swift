@@ -1,4 +1,8 @@
+#if os(WASI)
+import LavaGuestCanvas
+#else
 import CxxCanvas
+#endif
 
 /// A validated subset of the native draw-list wire format for an embedded
 /// producer. Resource IDs belong to the producer until replay.

@@ -1,4 +1,8 @@
+#if os(WASI)
+import LavaGuestCanvas
+#else
 import CxxCanvas
+#endif
 
 /// Element counts for one frame — used both for "how much fits" and for "how
 /// much was written", because those two are compared constantly and one type

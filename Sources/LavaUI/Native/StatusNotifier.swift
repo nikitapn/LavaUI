@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import Observation
 
@@ -297,3 +298,4 @@ public final class StatusNotifierTray {
         return (out, ow, oh)
     }
 }
+#endif

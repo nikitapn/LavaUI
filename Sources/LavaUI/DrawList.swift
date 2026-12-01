@@ -1,4 +1,8 @@
+#if os(WASI)
+import LavaGuestCanvas
+#else
 import CxxCanvas
+#endif
 import CYoga
 #if os(WASI)
 import WASILibc

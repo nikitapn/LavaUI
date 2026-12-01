@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import Observation
 
@@ -207,3 +208,4 @@ public final class Notifications {
         return String(c).uppercased()
     }
 }
+#endif

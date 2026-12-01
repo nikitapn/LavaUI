@@ -1,3 +1,4 @@
+#if !os(WASI)
 import CxxCanvas
 import Foundation
 
@@ -162,3 +163,4 @@ extension FrameCapacity {
         return c
     }
 }
+#endif

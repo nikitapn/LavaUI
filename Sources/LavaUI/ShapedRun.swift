@@ -1,4 +1,8 @@
+#if os(WASI)
+import LavaGuestCanvas
+#else
 import CxxCanvas
+#endif
 
 /// A shaped line plus the two mappings text editing needs.
 ///

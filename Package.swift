@@ -63,8 +63,9 @@ let syntaxLinker: [LinkerSetting] = haveSwiftParser
 // `Trace` in LavaUI call it. Without it `Trace.zone` is just its closure.
 let tracyMode = ProcessInfo.processInfo.environment["LAVA_TRACY"] ?? ""
 let tracyEnabled = tracyMode == "1" || tracyMode == "on" || tracyMode == "full"
-let lavaUISwiftSettings: [SwiftSetting] = interopCxx
-    + (tracyEnabled ? [.define("LAVA_TRACY")] : [])
+let lavaUISwiftSettings: [SwiftSetting] = [
+    .interoperabilityMode(.Cxx, .when(platforms: [.linux])),
+] + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])
 
 var packageDependencies: [Package.Dependency] = [
     .package(path: "canvas"),
@@ -510,10 +511,33 @@ var targets: [Target] = [
                             Target.Dependency("LavaIDL")] : []),
         swiftSettings: interopCxx
     ),
+    // Bundled fonts for native LavaUI apps, kept in their own target (like
+    // CanvasResources) so LavaUI has no `resources:` and SwiftPM does not
+    // synthesize a Foundation-importing `Bundle.module` accessor on WASI.
+    .target(
+        name: "LavaUIResources",
+        resources: [
+            .copy("Resources/fonts"),
+        ]
+    ),
+    // The `lava_ui_v1` host imports a WASI LavaUI guest calls (fonts, theme,
+    // document, frames).
+    .target(name: "CLavaUIHost"),
+    // Swift stand-ins for the engine's draw-command structs, font calls and
+    // `std.string` when LavaUI builds for WASI without C++ interop. The pure
+    // struct layouts also build natively so tests can assert byte parity with
+    // `CxxCanvas`.
+    .target(
+        name: "LavaGuestCanvas",
+        dependencies: [
+            .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
+        ]
+    ),
     .target(
         name: "LavaUI",
         dependencies: [
-            "LavaFontCore",
+            .target(name: "LavaFontCore", condition: .when(platforms: [.linux])),
+            .target(name: "LavaUIResources", condition: .when(platforms: [.linux])),
             "LavaText",
             "LavaMenu",
             .product(
@@ -523,8 +547,7 @@ var targets: [Target] = [
             ),
             .product(
                 name: "CYoga",
-                package: "canvas",
-                condition: .when(platforms: [.linux])
+                package: "canvas"
             ),
             .product(
                 name: "CanvasResources",
@@ -536,9 +559,8 @@ var targets: [Target] = [
                 package: "canvas",
                 condition: .when(platforms: [.linux])
             ),
-        ],
-        resources: [
-            .copy("Resources/fonts"),
+            .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
+            "LavaGuestCanvas",
         ],
         swiftSettings: lavaUISwiftSettings
     ),
@@ -699,7 +721,7 @@ var targets: [Target] = [
     .testTarget(name: "TraceLoomCoreTests", dependencies: ["TraceLoomCore"]),
     .testTarget(
         name: "LavaUITests",
-        dependencies: ["LavaUI"],
+        dependencies: ["LavaUI", "LavaGuestCanvas"],
         swiftSettings: interopCxx
     ),
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),

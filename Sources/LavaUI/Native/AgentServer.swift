@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 
 #if canImport(Glibc)
@@ -708,4 +709,5 @@ public final class AgentServer: @unchecked Sendable {
 private func sysClose(_ fd: Int32) -> Int32 { close(fd) }
 #else
 private func sysClose(_ fd: Int32) -> Int32 { Darwin.close(fd) }
+#endif
 #endif

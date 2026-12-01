@@ -1,5 +1,9 @@
+#if os(WASI)
+import LavaGuestCanvas
+#else
 import CxxCanvas
 import CxxStdlib
+#endif
 
 /// A shaped glyph, plus which face has to draw it.
 ///

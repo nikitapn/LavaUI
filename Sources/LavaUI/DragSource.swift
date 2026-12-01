@@ -73,7 +73,11 @@ public enum FileDrag {
 }
 
 #if canImport(CYoga)
+#if os(WASI)
+import LavaGuestCanvas
+#else
 import CxxCanvas
+#endif
 import CYoga
 
 /// One `.onFileDrag` registration.

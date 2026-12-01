@@ -1,3 +1,4 @@
+#if !os(WASI)
 import Foundation
 import LavaMenu
 
@@ -670,3 +671,4 @@ public enum MenuShortcutLabel {
         }
     }
 }
+#endif
