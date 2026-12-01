@@ -108,7 +108,12 @@ final class DocumentPreview {
         snapshot = nil
     }
 
-    func refresh(source: EditorDocument, option: PreviewOption?) {
+    func refresh(
+        source: EditorDocument,
+        option: PreviewOption?,
+        workspaceRoot: String = "",
+        workspaceExtensions: (any WorkspaceExtensions)? = nil
+    ) {
         if sourceName != source.name { sourceName = source.name }
         guard let option else {
             invalidate()
@@ -134,7 +139,22 @@ final class DocumentPreview {
                 if case .guestView(let running) = content {
                     view = running
                 } else {
-                    view = GuestViewPreview(module: provider.library)
+                    let modelConfig: GuestViewPreview.ModelConfig?
+                    if let modelURL = provider.model, let workspaceExtensions {
+                        let root = workspaceRoot.isEmpty
+                            ? (source.url?.deletingLastPathComponent().path ?? FileManager.default.currentDirectoryPath)
+                            : workspaceRoot
+                        modelConfig = GuestViewPreview.ModelConfig(
+                            extensionID: provider.extensionID,
+                            instanceKey: "\(provider.command.id):\(sourceID)",
+                            module: modelURL,
+                            workspaceRoot: root,
+                            runtime: workspaceExtensions
+                        )
+                    } else {
+                        modelConfig = nil
+                    }
+                    view = GuestViewPreview(module: provider.library, model: modelConfig)
                     content = .guestView(view)
                 }
                 view.setDocument(path: source.url?.path ?? "", text: source.text)
@@ -211,7 +231,8 @@ extension EditorSession {
         guard documents.indices.contains(activeIndex), let preview = documents[activeIndex].preview,
               let source = documents.first(where: { $0.id == preview.sourceID }) else { return }
         let option = previewOptions(for: source).first { $0.id == preview.optionID }
-        preview.refresh(source: source, option: option)
+        let root = project?.tree.root.path ?? workspaceURL?.deletingLastPathComponent().path ?? ""
+        preview.refresh(source: source, option: option, workspaceRoot: root, workspaceExtensions: workspaceExtensions)
     }
 }
 

@@ -64,10 +64,38 @@ final class GuestViewPreview: @unchecked Sendable {
         ]
     }()
 
+    /// Configuration for a paired `model.wasm` that runs beside this view
+    /// (locally or on `LavaEditorHost`).
+    struct ModelConfig: Sendable {
+        let extensionID: String
+        let instanceKey: String
+        let module: URL
+        let workspaceRoot: String
+        let runtime: any WorkspaceExtensions
+    }
+
+    private enum ChannelEvent {
+        case reset
+        case message([UInt8])
+    }
+
+    private static let maximumPendingChannelMessages = 256
+    private static let maximumPendingChannelBytes = 8 << 20
+
     private let module: URL
+    private let modelConfig: ModelConfig?
     private let queue = DispatchQueue(label: "lavaeditor.guest-view", qos: .userInitiated)
     /// The queue's alone.
     private var guest: (view: ViewGuest, face: GuestFonts.Face)?
+
+    /// Protects channel lifecycle and incoming model → view events delivered
+    /// from the model's queue or remote RPC stream.
+    private let channelLock = NSLock()
+    private var channel: (any ExtensionModelChannel)?
+    private var pendingChannelEvents: [ChannelEvent] = []
+    private var pendingChannelBytes = 0
+    private var modelError: String?
+    private var closed = false
 
     /// The last request the queue rendered; the queue's alone.
     private var rendered: Request?
@@ -86,8 +114,131 @@ final class GuestViewPreview: @unchecked Sendable {
     private var frame: Frame?
     private var error: String?
 
-    init(module: URL) {
+    init(module: URL, model: ModelConfig? = nil) {
         self.module = module
+        self.modelConfig = model
+    }
+
+    deinit {
+        close()
+    }
+
+    func close() {
+        let activeChannel: (any ExtensionModelChannel)? = channelLock.withLock {
+            closed = true
+            pendingChannelEvents.removeAll()
+            pendingChannelBytes = 0
+            let current = channel
+            channel = nil
+            return current
+        }
+        activeChannel?.close()
+    }
+
+    private func ensureChannelStarted() -> Bool {
+        guard let modelConfig else { return false }
+        var alreadyOpen = false
+        let shouldOpen: Bool = channelLock.withLock {
+            if closed { return false }
+            if channel != nil {
+                alreadyOpen = true
+                return false
+            }
+            return true
+        }
+        if alreadyOpen { return true }
+        guard shouldOpen else { return false }
+        let opened = modelConfig.runtime.openModel(
+            extensionID: modelConfig.extensionID,
+            instanceKey: modelConfig.instanceKey,
+            modelURL: modelConfig.module,
+            workspaceRoot: modelConfig.workspaceRoot,
+            onMessage: { [weak self] bytes in
+                self?.enqueueChannelEvent(.message(bytes))
+            },
+            onReset: { [weak self] in
+                self?.enqueueChannelEvent(.reset)
+            },
+            onError: { [weak self] message in
+                self?.recordModelError(message)
+            }
+        )
+        let keep: Bool = channelLock.withLock {
+            if closed || channel != nil { return false }
+            channel = opened
+            return true
+        }
+        if !keep {
+            opened.close()
+        }
+        return false
+    }
+
+    private func sendToModel(_ bytes: [UInt8]) -> Int32 {
+        let active: (any ExtensionModelChannel)? = channelLock.withLock {
+            closed ? nil : channel
+        }
+        return active?.send(bytes) ?? -1
+    }
+
+    private func resetModel() {
+        let active: (any ExtensionModelChannel)? = channelLock.withLock {
+            closed ? nil : channel
+        }
+        active?.reset()
+    }
+
+    private func enqueueChannelEvent(_ event: ChannelEvent) {
+        let notify: Bool = channelLock.withLock {
+            guard !closed else { return false }
+            switch event {
+            case .reset:
+                pendingChannelEvents.removeAll(keepingCapacity: true)
+                pendingChannelBytes = 0
+                pendingChannelEvents.append(.reset)
+                return true
+            case .message(let bytes):
+                guard bytes.count <= ViewGuest.maximumChannelMessageBytes,
+                      pendingChannelEvents.count < Self.maximumPendingChannelMessages,
+                      pendingChannelBytes + bytes.count <= Self.maximumPendingChannelBytes
+                else { return false }
+                pendingChannelEvents.append(.message(bytes))
+                pendingChannelBytes += bytes.count
+                return true
+            }
+        }
+        if notify {
+            MainQueue.async { [weak self] in self?.channelActivity() }
+        }
+    }
+
+    private func recordModelError(_ message: String) {
+        let notify: Bool = channelLock.withLock {
+            guard !closed, modelError == nil else { return false }
+            modelError = message
+            return true
+        }
+        if notify {
+            MainQueue.async { [weak self] in self?.channelActivity() }
+        }
+    }
+
+    private func channelActivity() {
+        let failure: String? = channelLock.withLock { modelError }
+        if let failure, error == nil {
+            error = failure
+            events.removeAll()
+            ViewInvalidation.markDirty()
+            return
+        }
+        if wanted != nil {
+            schedule()
+        }
+        ViewInvalidation.markDirty()
+    }
+
+    private var hasPendingChannelEvents: Bool {
+        channelLock.withLock { !pendingChannelEvents.isEmpty }
     }
 
     /// The tab's text, unsaved edits included. Reaches the running view at
@@ -182,8 +333,17 @@ final class GuestViewPreview: @unchecked Sendable {
             }
             let fonts = GuestFonts(systemFonts: Self.allowedFontDirectories, viewport: request.face)
             let view = try ViewGuest(wasm: Array(data), fonts: fonts, theme: request.theme)
+            view.onChannelSend = { [weak self] bytes in
+                self?.sendToModel(bytes) ?? -1
+            }
             try view.run()
             guest = (view, request.face)
+            if ensureChannelStarted() {
+                // Model was already running (e.g. font-change view restart):
+                // reset both sides so the model pushes a fresh snapshot.
+                _ = try view.deliverChannelReset()
+                resetModel()
+            }
         }
         guard let view = guest?.view else { throw Failure("The view did not start.") }
         view.theme = request.theme
@@ -198,6 +358,20 @@ final class GuestViewPreview: @unchecked Sendable {
         var wants = false
         if !restarted {
             for event in events { wants = try view.input(event) || wants }
+        }
+        let channelBatch: [ChannelEvent] = channelLock.withLock {
+            let items = pendingChannelEvents
+            pendingChannelEvents.removeAll(keepingCapacity: true)
+            pendingChannelBytes = 0
+            return items
+        }
+        for event in channelBatch {
+            switch event {
+            case .reset:
+                wants = try view.deliverChannelReset() || wants
+            case .message(let bytes):
+                wants = try view.deliverChannelMessage(bytes) || wants
+            }
         }
         guard wants || rendered != request else { return nil }
         guard let submitted = try view.render(width: request.width, height: request.height, scale: request.scale)
@@ -237,8 +411,8 @@ final class GuestViewPreview: @unchecked Sendable {
         case .success(nil):
             break
         }
-        // The tab changed, or input arrived, while this was being done.
-        if wanted != request || !events.isEmpty { schedule() }
+        // The tab changed, or input/model messages arrived, while this was being done.
+        if wanted != request || !events.isEmpty || hasPendingChannelEvents { schedule() }
     }
 
     private struct Failure: Error, CustomStringConvertible {

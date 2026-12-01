@@ -322,6 +322,8 @@ final class EditorSession {
     let processes: any WorkspaceProcesses
     /// Where the terminal panel's shells run. See `files`.
     let workspaceTerminals: any WorkspaceTerminals
+    /// Where paired WASM extension models run. See `files`.
+    let workspaceExtensions: any WorkspaceExtensions
     /// The host this window's folder is on; nil for this machine. A remote
     /// window leaves this machine's own records alone — its session, recent
     /// files and folders, the dock's jump list — which name local paths.
@@ -340,6 +342,7 @@ final class EditorSession {
         git = seam.git
         processes = seam.processes
         workspaceTerminals = seam.terminals
+        workspaceExtensions = seam.extensions
         remoteHost = seam.host
         fontEditor = editor
         fonts = EditorFonts(editor: editor)

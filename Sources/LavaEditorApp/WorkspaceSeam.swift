@@ -16,19 +16,22 @@ struct WorkspaceSeam {
     var git: any WorkspaceGit
     var processes: any WorkspaceProcesses
     var terminals: any WorkspaceTerminals
+    var extensions: any WorkspaceExtensions
     /// The host's name, for a remote folder.
     var host: String?
 
     static var local: WorkspaceSeam {
         WorkspaceSeam(files: LocalWorkspaceFiles(), search: LocalWorkspaceSearch(), git: LocalWorkspaceGit(),
-                      processes: LocalWorkspaceProcesses(), terminals: LocalWorkspaceTerminals(), host: nil)
+                      processes: LocalWorkspaceProcesses(), terminals: LocalWorkspaceTerminals(),
+                      extensions: LocalWorkspaceExtensions(), host: nil)
     }
 
     #if canImport(LavaEditorRemote)
     /// A folder on `host`, with its language servers and shells there too.
     static func remote(_ workspace: RemoteWorkspace, host: String) -> WorkspaceSeam {
         WorkspaceSeam(files: workspace.files, search: workspace.search, git: workspace.git,
-                      processes: workspace.processes, terminals: workspace.terminals, host: host)
+                      processes: workspace.processes, terminals: workspace.terminals,
+                      extensions: PendingRemoteWorkspaceExtensions(), host: host)
     }
     #endif
 }

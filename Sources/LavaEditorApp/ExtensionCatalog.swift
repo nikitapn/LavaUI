@@ -43,6 +43,9 @@ struct InstalledCommand: Sendable {
     /// The file that serves the command: the library for a native kind, the
     /// WASM module for `viewSurface`.
     let library: URL
+    /// Optional paired `model.wasm` for a `viewSurface` extension (ADR 004):
+    /// runs locally or on `LavaEditorHost` for remote workspaces.
+    let model: URL?
     let command: ExtensionCommand
 
     var menuID: String { "extensions.run.\(extensionID)/\(command.id)" }
@@ -55,6 +58,8 @@ private struct ExtensionManifest: Decodable {
     let library: String?
     /// A WASM module (`.wasm`), for `viewSurface`.
     let view: String?
+    /// Optional paired WASM model module (`.wasm`), for `viewSurface`.
+    let model: String?
     let commands: [ExtensionCommand]
 
     func validate(in bundle: URL) throws -> [InstalledCommand] {
@@ -69,10 +74,12 @@ private struct ExtensionManifest: Decodable {
         let native = commands.contains { $0.kind != .viewSurface }
         let views = commands.contains { $0.kind == .viewSurface }
         guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
+              file(model, suffix: ".wasm"),
               !native || library != nil, !views || view != nil,
+              model == nil || views,
               !commands.isEmpty, Set(commands.map(\.id)).count == commands.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, commands or schema version.") }
+        else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
         for command in commands {
             guard let shortcut = command.shortcut else { continue }
             guard command.isMenuCommand else {
@@ -92,8 +99,14 @@ private struct ExtensionManifest: Decodable {
         }
         let libraryURL = try regularFile(native ? library : nil)
         let viewURL = try regularFile(views ? view : nil)
+        let modelURL = try regularFile(views ? model : nil)
         return commands.map {
-            InstalledCommand(extensionID: id, library: ($0.kind == .viewSurface ? viewURL : libraryURL)!, command: $0)
+            InstalledCommand(
+                extensionID: id,
+                library: ($0.kind == .viewSurface ? viewURL : libraryURL)!,
+                model: $0.kind == .viewSurface ? modelURL : nil,
+                command: $0
+            )
         }
     }
 }
