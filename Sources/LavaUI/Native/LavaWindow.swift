@@ -864,6 +864,10 @@ public final class LavaWindow {
                 scope.swallowShortcutText = true
                 break
             }
+            if !isPress {
+                FocusManager.handleKeyRelease(key)
+                break
+            }
             if isPress, FocusManager.handle(key) {
                 break
             }

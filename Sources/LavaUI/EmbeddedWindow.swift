@@ -195,8 +195,11 @@ public final class EmbeddedWindow {
             Tooltips.dismiss()
             _ = HeldModifiers.noteKey(code, isPress: isPress, mods: mods)
             FocusManager.releaseIfGone { host.contains($0) }
-            guard isPress else { return }
             let key = KeyEvent(key: code, mods: mods, isRepeat: isRepeat)
+            guard isPress else {
+                FocusManager.handleKeyRelease(key)
+                return
+            }
             if let root = host.rootNode,
                let modal = OverlayScan.presented(in: root).last(where: \.modal),
                modal.onKey != nil || modal.onUnfocusedText != nil {

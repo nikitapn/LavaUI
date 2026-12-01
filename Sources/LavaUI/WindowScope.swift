@@ -129,6 +129,7 @@ public final class WindowScope {
 
     var focused: NodeID?
     var keyHandler: ((KeyEvent) -> Bool)?
+    var keyReleaseHandler: ((KeyEvent) -> Void)?
     var charHandler: ((Character) -> Bool)?
     /// `FocusManager.focus(keysBeforeShortcuts:)`.
     var keysBeforeShortcuts = false

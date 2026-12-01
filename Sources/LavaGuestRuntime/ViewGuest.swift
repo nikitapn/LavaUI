@@ -287,11 +287,16 @@ public final class ViewGuest {
         case .key(let key, let m, let isPress, let isRepeat):
             (kind, x, y, dx, dy, code, mods, flags) = (5, 0, 0, 0, 0, key, m, (isPress ? 1 : 0) | (isRepeat ? 2 : 0))
         case .text(let character):
-            // A character the guest reads is one scalar; the rest of a
-            // cluster (an emoji's modifiers) follows as more events.
+            // Multi-scalar clusters (combining marks, emoji ZWJ sequences) send
+            // `flags = 1` on every leading scalar and `flags = 0` on the last so
+            // `GuestApp` reassembles one `Character`. Single-scalar characters
+            // send `flags = 0`, matching older guests unchanged.
+            let scalars = Array(character.unicodeScalars)
             var wants = false
-            for scalar in character.unicodeScalars {
-                wants = try call(inputs, [i(6), f(0), f(0), f(0), f(0), i(Int32(bitPattern: scalar.value)), i(0), i(0)]) == 1
+            for (index, scalar) in scalars.enumerated() {
+                let more: Int32 = index + 1 < scalars.count ? 1 : 0
+                wants = try call(inputs, [i(6), f(0), f(0), f(0), f(0),
+                                          i(Int32(bitPattern: scalar.value)), i(0), i(more)]) == 1
                     || wants
             }
             return wants

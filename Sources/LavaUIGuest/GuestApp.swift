@@ -29,6 +29,9 @@ public enum GuestApp {
     nonisolated(unsafe) private static var window: EmbeddedWindow?
     nonisolated(unsafe) private static var themeGeneration: UInt32 = 0
     nonisolated(unsafe) private static var documentGeneration: UInt32 = 0
+    /// Buffers leading scalars of a multi-scalar grapheme cluster (`kind == 6`,
+    /// `flags & 1 != 0`) until the final scalar arrives (`flags & 1 == 0`).
+    nonisolated(unsafe) private static var pendingScalars: [Unicode.Scalar] = []
 
     /// Takes the document when it has changed since the last look. A view
     /// reading `HostDocument.current` is built again with it; its state stays.
@@ -116,11 +119,34 @@ public enum GuestApp {
     ///
     /// `kind`: 0 press, 1 release, 2 move, 3 leave, 4 wheel, 5 key, 6 text,
     /// 7 focus. `code` is the button, the key, the character's scalar, or
-    /// focus (1) and blur (0); `flags` bit 0 is a key press, bit 1 a repeat.
+    /// focus (1) and blur (0); for `kind == 5`, `flags` bit 0 is a key press,
+    /// bit 1 a repeat; for `kind == 6`, `flags` bit 0 means more scalars of
+    /// the same grapheme cluster follow.
     public static func input(kind: Int32, x: Float, y: Float, dx: Float, dy: Float, code: Int32, mods: Int32,
                              flags: Int32) -> Int32 {
-        guard let window, let event = EmbeddedInput(kind: kind, x: x, y: y, dx: dx, dy: dy, code: code,
-                                                    mods: mods, flags: flags) else { return -1 }
+        guard let window else { return -1 }
+        if kind == 6 {
+            guard let scalar = Unicode.Scalar(UInt32(bitPattern: code)) else {
+                pendingScalars.removeAll(keepingCapacity: true)
+                return -1
+            }
+            if flags & 1 != 0 {
+                if pendingScalars.count < 64 { pendingScalars.append(scalar) }
+                return 0
+            }
+            if pendingScalars.isEmpty {
+                window.handle(.text(Character(scalar)))
+            } else {
+                if pendingScalars.count < 64 { pendingScalars.append(scalar) }
+                let text = String(String.UnicodeScalarView(pendingScalars))
+                pendingScalars.removeAll(keepingCapacity: true)
+                for character in text { window.handle(.text(character)) }
+            }
+            return window.needsFrame ? 1 : 0
+        }
+        if !pendingScalars.isEmpty { pendingScalars.removeAll(keepingCapacity: true) }
+        guard let event = EmbeddedInput(kind: kind, x: x, y: y, dx: dx, dy: dy, code: code,
+                                        mods: mods, flags: flags) else { return -1 }
         window.handle(event)
         return window.needsFrame ? 1 : 0
     }

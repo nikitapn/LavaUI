@@ -259,4 +259,33 @@ final class EmbeddedWindowTests: XCTestCase {
         window.handle(.wheel(x: 20, y: 10, dx: 0, dy: -1, mods: 0))
         XCTAssertEqual(log.hovered, [0, 2])
     }
+
+    func testKeyReleaseReachesFocusedHandler() throws {
+        let (editor, font) = try fixture()
+        final class KeyLog {
+            var presses: [Int32] = []
+            var releases: [Int32] = []
+        }
+        let log = KeyLog()
+        let focusID = NodeID.generate()
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "key-release")) {
+            Canvas(label: "Target", width: .pt(100), height: .pt(40), onGesture: { gesture in
+                if gesture.phase == .began {
+                    FocusManager.focus(
+                        focusID,
+                        onKey: { log.presses.append($0.key); return true },
+                        onKeyRelease: { log.releases.append($0.key) },
+                        onChar: { _ in false }
+                    )
+                }
+            }, focusID: focusID) { _, _ in }
+        }
+        _ = window.frame(width: 120, height: 60, scale: 1)
+        window.handle(.press(x: 10, y: 10, button: 0, mods: 0))
+        window.handle(.release(x: 10, y: 10, button: 0))
+        window.handle(.key(code: KeyCode.a, mods: 0, isPress: true, isRepeat: false))
+        window.handle(.key(code: KeyCode.a, mods: 0, isPress: false, isRepeat: false))
+        XCTAssertEqual(log.presses, [KeyCode.a])
+        XCTAssertEqual(log.releases, [KeyCode.a])
+    }
 }

@@ -137,4 +137,40 @@ final class ViewGuestLimitsTests: XCTestCase {
         XCTAssertNil(try fine.render(width: 10, height: 10, scale: 1))
         XCTAssertNil(fine.stopped)
     }
+
+    func testMultiScalarTextMarksContinuationFlag() throws {
+        // Guest records the last (code, flags) seen by lava_input: returns 1
+        // only when it receives the final scalar (flags == 0) after seeing a
+        // leading scalar with flags == 1.
+        let wat = """
+        (module
+          (memory (export "memory") 1)
+          (global $sawContinuation (mut i32) (i32.const 0))
+          (func (export "lava_start") (result i32) (i32.const 0))
+          (func (export "lava_frame") (param f32 f32 f32) (result i32) (i32.const 0))
+          (func (export "lava_input")
+            (param $kind i32) (param f32) (param f32) (param f32) (param f32)
+            (param $code i32) (param $mods i32) (param $flags i32) (result i32)
+            (if (i32.eq (local.get $kind) (i32.const 6))
+              (then
+                (if (i32.eq (local.get $flags) (i32.const 1))
+                  (then
+                    (global.set $sawContinuation (i32.const 1))
+                    (return (i32.const 0))))
+                (if (i32.and (i32.eq (local.get $flags) (i32.const 0))
+                             (i32.eq (global.get $sawContinuation) (i32.const 1)))
+                  (then
+                    (global.set $sawContinuation (i32.const 0))
+                    (return (i32.const 1))))))
+            (i32.const 0)))
+        """
+        let guest = try ViewGuest(wasm: try wat2wasm(wat), limits: limits)
+        try guest.run()
+        // Single-scalar ASCII: flags == 0, sawContinuation == 0 -> returns false.
+        XCTAssertFalse(try guest.input(.text("a")))
+        // Multi-scalar combining character ("e" + U+0301): first sends flags=1, second flags=0 -> true!
+        let combined: Character = "e\u{0301}"
+        XCTAssertEqual(combined.unicodeScalars.count, 2)
+        XCTAssertTrue(try guest.input(.text(combined)))
+    }
 }

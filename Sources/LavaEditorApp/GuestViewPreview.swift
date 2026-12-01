@@ -434,6 +434,8 @@ struct GuestViewCanvas: View {
                 // is: its keys and characters go to the guest.
                 FocusManager.focus(preview.focusID, onKey: { [weak preview] key in
                     preview?.input(.key(code: key.key, mods: key.mods, isPress: true, isRepeat: key.isRepeat)) ?? false
+                }, onKeyRelease: { [weak preview] key in
+                    _ = preview?.input(.key(code: key.key, mods: key.mods, isPress: false, isRepeat: false))
                 }, onChar: { [weak preview] character in preview?.input(.text(character)) ?? false })
                 preview.syncFocus(true)
                 preview.input(.press(x: gesture.localX, y: gesture.localY, button: gesture.button, mods: gesture.mods))

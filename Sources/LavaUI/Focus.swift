@@ -31,6 +31,7 @@ public enum FocusManager {
         keysBeforeShortcuts: Bool = false,
         hasTextSelection: (() -> Bool)? = nil,
         onKey: @escaping (KeyEvent) -> Bool,
+        onKeyRelease: ((KeyEvent) -> Void)? = nil,
         onChar: @escaping (Character) -> Bool
     ) {
         let scope = WindowScope.currentOrMain
@@ -43,6 +44,7 @@ public enum FocusManager {
         }
         scope.focused = id
         scope.keyHandler = onKey
+        scope.keyReleaseHandler = onKeyRelease
         scope.charHandler = onChar
         scope.keysBeforeShortcuts = keysBeforeShortcuts
         scope.hasTextSelection = hasTextSelection
@@ -77,6 +79,7 @@ public enum FocusManager {
         if moved { ViewInvalidation.markDirty() }
         scope.focused = nil
         scope.keyHandler = nil
+        scope.keyReleaseHandler = nil
         scope.charHandler = nil
         scope.keysBeforeShortcuts = false
         scope.hasTextSelection = nil
@@ -157,6 +160,11 @@ public enum FocusManager {
         let scope = WindowScope.currentOrMain
         if let handler = scope.keyHandler { return handler(event) }
         return scope.defaultKeyHandler?(event) ?? false
+    }
+
+    /// Routes a key release to the focused node if it opted in via `onKeyRelease`.
+    public static func handleKeyRelease(_ event: KeyEvent) {
+        WindowScope.currentOrMain.keyReleaseHandler?(event)
     }
 
     /// Routes a typed character to the focused node, or to the default handler
