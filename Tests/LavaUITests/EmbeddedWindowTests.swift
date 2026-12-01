@@ -157,21 +157,40 @@ final class EmbeddedWindowTests: XCTestCase {
         // Hovering a Button lights its hover tint.
         window.handle(.move(x: 12, y: 12))
         XCTAssertTrue(window.needsFrame)
-        XCTAssertEqual(commands(window.frame(width: 200, height: 100, scale: 1)).count, plain + 1)
+        let hoveredFrame = window.frame(width: 200, height: 100, scale: 1)
+        let hoveredCommands = commands(hoveredFrame)
+        XCTAssertEqual(hoveredCommands.count, plain + 1)
 
-        // Press and release on the Button fires its action.
+        // Pressing (holding) the Button replaces the hover tint with its press tint.
         window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
+        XCTAssertTrue(window.needsFrame)
+        let pressedFrame = window.frame(width: 200, height: 100, scale: 1)
+        let pressedCommands = commands(pressedFrame)
+        XCTAssertEqual(pressedCommands.count, plain + 1)
+        XCTAssertNotEqual(pressedCommands.last?.color, hoveredCommands.last?.color,
+                          "held Button should draw its press tint instead of hover tint")
+
+        // Releasing on the Button fires its action and restores the hover tint.
         window.handle(.release(x: 12, y: 12, button: 0))
         XCTAssertEqual(counter.presses, 1)
+        let releasedCommands = commands(window.frame(width: 200, height: 100, scale: 1))
+        XCTAssertEqual(releasedCommands.last?.color, hoveredCommands.last?.color)
 
-        // Pressing on the Button and dragging off before release cancels it.
+        // Pressing on the Button and dragging off removes the press tint and cancels on release.
         window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
+        _ = window.frame(width: 200, height: 100, scale: 1)
         window.handle(.move(x: 180, y: 80))
+        XCTAssertEqual(commands(window.frame(width: 200, height: 100, scale: 1)).count, plain,
+                       "dragging off a held Button removes its press tint")
         window.handle(.release(x: 180, y: 80, button: 0))
         XCTAssertEqual(counter.presses, 1, "dragging off cancels a Button")
 
-        // A synthetic press/release without a prior move still fires.
+        // Leaving while holding a Button cancels it without firing.
+        window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
         window.handle(.leave)
+        XCTAssertEqual(counter.presses, 1, "leaving while holding a Button cancels it")
+
+        // A synthetic press/release without a prior move still fires.
         _ = window.frame(width: 200, height: 100, scale: 1)
         window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
         window.handle(.release(x: 12, y: 12, button: 0))

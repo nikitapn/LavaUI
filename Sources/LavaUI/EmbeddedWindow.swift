@@ -7,10 +7,10 @@
 //
 // What a window does that this does not: no menu bar, no cursor shapes, no
 // file drags out to the desktop, no renderer. The last is the one that
-// shows. A window's hover tint and wheel scrolling are the renderer's, on
-// scene nodes a flat frame does not have; here the producer does both —
-// it scrolls by the offset it bakes into the frame, and draws the hovered
-// node's tint (`emitDetached(flattenScene:)`). A press tint is not drawn.
+// shows. A window's hover/press tints and wheel scrolling are the renderer's,
+// on scene nodes a flat frame does not have; here the producer does both —
+// it scrolls by the offset it bakes into the frame, and draws the hovered or
+// pressed node's tint (`emitDetached(flattenScene:)`).
 
 /// One input event, in the view's coordinates.
 public enum EmbeddedInput: Equatable, Sendable {
@@ -162,12 +162,14 @@ public final class EmbeddedWindow {
             }
         case .leave:
             pointer = nil
-            PointerCapture.release()
-            PointerRelease.fire()
             HeldModifiers.clear()
-            if hasHoverTint(HoverState.current) { ViewInvalidation.markNeedsRedraw() }
+            if hasHoverTint(HoverState.current) || PointerCapture.isActive { ViewInvalidation.markNeedsRedraw() }
+            // Clear hover before releasing capture so leaving while holding a
+            // `Button` cancels it rather than firing its click action.
             HoverState.clear()
             HoverRegions.update(hovered: nil, in: host.rootNode)
+            PointerCapture.release()
+            PointerRelease.fire()
             PointerState.left()
         case .wheel(let x, let y, let dx, let dy, let mods):
             pointer = (x, y)

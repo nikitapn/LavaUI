@@ -1984,7 +1984,8 @@ public final class DrawList {
                         )
                     } else {
                         flatHoverTint(
-                            leaf.id, x: x, y: y, w: w, h: h, tint: interaction.hover,
+                            leaf.id, x: x, y: y, w: w, h: h,
+                            tint: interaction.hover, pressTint: interaction.press,
                             cornerRadius: leaf.cornerRadius, inset: leaf.hoverInset
                         )
                     }
@@ -2029,25 +2030,31 @@ public final class DrawList {
         return flags
     }
 
-    /// The hover tint a renderer lays over a hovered node, drawn here instead
-    /// when the frame is flat (`emitDetached(flattenScene:)`) and has no node
-    /// for a renderer to tint: an embedded view's, whose producer resolves
-    /// hover itself (`EmbeddedWindow`). Over the node's own paint, inset and
-    /// rounded as the renderer's is, and not while something is dragged.
+    /// The hover or press tint a renderer lays over a hovered/pressed node,
+    /// drawn here instead when the frame is flat (`emitDetached(flattenScene:)`)
+    /// and has no node for a renderer to tint: an embedded view's, whose
+    /// producer resolves hover and pointer capture itself (`EmbeddedWindow`).
+    /// Over the node's own paint, inset and rounded as the renderer's is, and
+    /// not while something is dragged. Matching the C++ renderer, `pressTint`
+    /// replaces `tint` while the node holds pointer capture and the pointer
+    /// remains inside it.
     private func flatHoverTint(
-        _ id: NodeID, x: Float, y: Float, w: Float, h: Float, tint: Color?,
+        _ id: NodeID, x: Float, y: Float, w: Float, h: Float,
+        tint: Color?, pressTint: Color? = nil,
         cornerRadius: Float, inset: HoverInset
     ) {
-        guard flattensSceneNodes, let tint, HoverState.current == id,
+        guard flattensSceneNodes, HoverState.current == id,
               !(DragGestureRouter.isActive || ScrollbarDrag.isActive || hoverBlocked)
         else { return }
+        let pressed = PointerCapture.holder == id
+        guard let activeTint = (pressed ? pressTint : nil) ?? tint else { return }
         let tx = x + inset.horizontal, ty = y + inset.vertical
         let tw = max(0, w - 2 * inset.horizontal), th = max(0, h - 2 * inset.vertical)
         guard tw > 0, th > 0 else { return }
         if cornerRadius > 0 {
-            roundedRect(x: tx, y: ty, w: tw, h: th, color: tint, radius: cornerRadius)
+            roundedRect(x: tx, y: ty, w: tw, h: th, color: activeTint, radius: cornerRadius)
         } else {
-            rect(x: tx, y: ty, w: tw, h: th, color: tint)
+            rect(x: tx, y: ty, w: tw, h: th, color: activeTint)
         }
     }
 
