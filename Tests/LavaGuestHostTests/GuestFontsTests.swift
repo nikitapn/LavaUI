@@ -65,6 +65,9 @@ final class GuestFontsTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(handle, 0)
         let native = try XCTUnwrap(UIFont(path: nativeRegular, pixelSize: 14))
 
+        XCTAssertEqual(fonts.digest(handle).map { String(decoding: $0, as: UTF8.self) }, native.contentDigest)
+        XCTAssertNil(fonts.digest(99))
+
         let text = "ParserTests — 2 of 3 passed, ✓ office"
         let m = fonts.measure(handle, bytes(text), availWidth: 0, mode: 0)
         XCTAssertEqual(m[0], native.measure(text).width)

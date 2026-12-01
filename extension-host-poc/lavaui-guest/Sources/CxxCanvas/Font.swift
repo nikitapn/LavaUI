@@ -46,10 +46,14 @@ extension canvas {
 
         public func isLoaded() -> Bool { handle >= 0 }
 
-        /// What identifies the face's bytes. Natively a hash of the file;
-        /// here the host's handle, which names one loaded face for the
-        /// guest's life.
-        public func contentDigest() -> std.string { std.string("guest-face-\(handle)") }
+        /// What identifies the face's bytes: the hash of its file, which only
+        /// the host can read.
+        public func contentDigest() -> std.string {
+            var out = [UInt8](repeating: 0, count: 64)
+            let length = out.withUnsafeMutableBytes { lava_font_digest(handle, $0.baseAddress, UInt32($0.count)) }
+            guard length >= 0, Int(length) <= out.count else { return std.string("") }
+            return std.string(String(decoding: out.prefix(Int(length)), as: UTF8.self))
+        }
 
         public mutating func setFeatures(_ features: std.string) -> Bool {
             var bytes = Array(features.value.utf8)

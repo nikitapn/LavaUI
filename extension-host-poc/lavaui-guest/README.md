@@ -42,7 +42,7 @@ From this directory, with Swift 6.4.3 and its WASM SDK:
 
 ```sh
 swift build --build-system native --swift-sdk swift-6.4.3-RELEASE_wasm -c release --product Demo \
-    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor -Xlinker --export=lava_start -Xlinker --strip-all
+    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor -Xlinker --export=lava_start -Xlinker --export=lava_frame -Xlinker --strip-all
 cd .. && swift build --package-path lavaui-guest/host --build-system native -c release \
     --scratch-path .build/lavaui-guest-host
 .build/lavaui-guest-host/release/LavaUIHost lavaui-guest/.build/wasm32-unknown-wasip1/release/Demo.wasm

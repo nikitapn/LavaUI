@@ -119,6 +119,12 @@ public final class GuestFonts {
         face.raw.setTracking(tracking)
     }
 
+    /// `font_digest`: SHA-256 of the face's file, in hex; nil for no face.
+    public func digest(_ handle: Int32) -> [UInt8]? {
+        guard let face = face(handle) else { return nil }
+        return Array(String(face.raw.contentDigest()).utf8)
+    }
+
     /// `font_measure`: width, height, ascent, descent. `mode` is Yoga's.
     public func measure(_ handle: Int32, _ text: [UInt8], availWidth: Float, mode: Int32) -> [Float] {
         guard let face = face(handle), let text = Self.string(text) else { return [0, 0, 0, 0] }

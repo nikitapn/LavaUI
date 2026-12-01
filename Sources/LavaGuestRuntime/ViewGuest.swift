@@ -1,0 +1,216 @@
+import LavaGuestHost
+import LavaUI
+internal import WasmKit
+internal import WasmKitWASI
+
+/// A LavaUI extension view running in a WASM store inside the editor
+/// (ADR 004), over WasmKit (ADR 001). The guest lays its view out with
+/// LavaUI and records frames; its font calls are answered by `fonts`, the
+/// editor's faces, and each frame it submits is kept for the editor to
+/// validate and replay (`latestFrame`).
+///
+/// The guest's exports:
+/// - `lava_start() -> i32`, once, 0 for success;
+/// - `lava_frame(width: f32, height: f32, scale: f32) -> i32`, a frame at
+///   that size, submitted through `frame_submit` before it returns.
+///
+/// Its imports are `lava_ui_v1` (CLavaUIHost.h in
+/// extension-host-poc/lavaui-guest) and WASI with no directories, no
+/// environment and one argument. Single-threaded: call it from one queue.
+public final class ViewGuest {
+    /// A frame as the guest submitted it, in the engine's layouts: the input
+    /// to `EmbeddedDrawFrame`.
+    public struct Frame: Equatable, Sendable {
+        public let commands: [UInt8]
+        public let glyphs: [UInt8]
+    }
+
+    public enum Failure: Error, CustomStringConvertible {
+        case missingExport(String)
+        case trapped(String)
+        case refused(Int32)
+
+        public var description: String {
+            switch self {
+            case .missingExport(let name): "the guest exports no \(name)"
+            case .trapped(let message): "the guest trapped: \(message)"
+            case .refused(let status): "the guest returned \(status)"
+            }
+        }
+    }
+
+    public let fonts: GuestFonts
+    /// The last frame submitted.
+    public private(set) var latestFrame: Frame?
+
+    private let instance: Instance
+    /// Closed when the guest goes; WasmKit traps on one freed open.
+    private let wasi: WASIBridgeToHost
+    private let memory: Memory?
+    private let start: Function
+    private let frame: Function
+
+    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts()) throws {
+        self.fonts = fonts
+        let engine = Engine()
+        let store = Store(engine: engine)
+        var imports = Imports()
+        let wasi = try WASIBridgeToHost(args: ["view"], environment: [:], preopens: [WASIBridgeToHost.Preopen]())
+        wasi.link(to: &imports, store: store)
+        // The import closures reach the instance's memory through this box,
+        // filled once the instance exists.
+        let link = Link()
+        Self.define(&imports, store: store, link: link, fonts: fonts)
+
+        let instance: Instance
+        let start: Function, frame: Function
+        do {
+            instance = try parseWasm(bytes: wasm).instantiate(store: store, imports: imports)
+            guard let found = instance.exports[function: "lava_start"] else { throw Failure.missingExport("lava_start") }
+            guard let frames = instance.exports[function: "lava_frame"] else {
+                throw Failure.missingExport("lava_frame")
+            }
+            (start, frame) = (found, frames)
+            try wasi.initialize(instance)
+        } catch {
+            try? wasi.close()
+            throw error
+        }
+        self.wasi = wasi
+        self.instance = instance
+        self.memory = instance.exports[memory: "memory"]
+        self.start = start
+        self.frame = frame
+        link.memory = memory
+        link.submit = { [weak self] in self?.latestFrame = $0 }
+    }
+
+    deinit {
+        try? wasi.close()
+    }
+
+    /// Runs `lava_start`.
+    public func run() throws {
+        let status = try call(start, [])
+        guard status == 0 else { throw Failure.refused(status) }
+    }
+
+    /// A frame at `width` × `height`: the one the guest submitted.
+    public func render(width: Float, height: Float, scale: Float) throws -> Frame? {
+        latestFrame = nil
+        let status = try call(frame, [.f32(width.bitPattern), .f32(height.bitPattern), .f32(scale.bitPattern)])
+        guard status == 0 else { throw Failure.refused(status) }
+        return latestFrame
+    }
+
+    private func call(_ function: Function, _ arguments: [Value]) throws -> Int32 {
+        do {
+            let results = try function(arguments)
+            if case .i32(let raw)? = results.first { return Int32(bitPattern: raw) }
+            return 0
+        } catch {
+            throw Failure.trapped(String(describing: error))
+        }
+    }
+
+    // MARK: - lava_ui_v1
+
+    private final class Link {
+        var memory: Memory?
+        var submit: (Frame) -> Void = { _ in }
+
+        /// Guest memory. WasmKit checks the range; one outside it is the
+        /// guest's bug, answered as empty rather than trusted.
+        func bytes(_ address: UInt32, _ count: UInt32) -> [UInt8] {
+            guard count > 0, let memory else { return [] }
+            return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: Int(count)) {
+                Array($0)
+            }) ?? []
+        }
+
+        func store(_ address: UInt32, _ data: [UInt8]) {
+            guard !data.isEmpty, let memory else { return }
+            _ = try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: data.count) { buffer in
+                for (index, byte) in data.enumerated() { buffer[index] = byte }
+            }
+        }
+
+        func store(_ address: UInt32, words: [UInt32]) {
+            store(address, words.flatMap { word in (0..<4).map { UInt8(truncatingIfNeeded: word >> (8 * $0)) } })
+        }
+
+        /// Writes `data` when it fits in `capacity`; the guest asks again with
+        /// room when it does not. Returns what it takes.
+        func offer(_ data: [UInt8], at address: UInt32, capacity: UInt32) -> [Value] {
+            if data.count <= Int(capacity) { store(address, data) }
+            return [.i32(UInt32(data.count))]
+        }
+    }
+
+    private static func define(_ imports: inout Imports, store: Store, link: Link, fonts: GuestFonts) {
+        func i32(_ value: Value) -> UInt32 { if case .i32(let raw) = value { return raw }; return 0 }
+        func s32(_ value: Value) -> Int32 { Int32(bitPattern: i32(value)) }
+        func f32(_ value: Value) -> Float { if case .f32(let raw) = value { return Float(bitPattern: raw) }; return 0 }
+        func nulSeparated(_ items: [[UInt8]]) -> [UInt8] { items.flatMap { $0 + [UInt8(0)] } }
+
+        func define(_ name: String, _ parameters: [ValueType], _ results: [ValueType],
+                    _ body: @escaping ([Value]) -> [Value]) {
+            imports.define(module: "lava_ui_v1", name: name,
+                           Function(store: store, type: FunctionType(parameters: parameters, results: results)) {
+                _, arguments in
+                // A guest that calls with the wrong count has failed type
+                // checking already; this is only the shape WasmKit hands us.
+                guard arguments.count == parameters.count else { return results.map { _ in .i32(0) } }
+                return body(arguments)
+            })
+        }
+
+        define("font_load", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            [.i32(UInt32(bitPattern: fonts.load(path: link.bytes(i32(a[0]), i32(a[1])), size26_6: i32(a[2]),
+                                                faceIndex: i32(a[3]), raster: i32(a[4]))))]
+        }
+        define("font_digest", [.i32, .i32, .i32], [.i32]) { a in
+            guard let digest = fonts.digest(s32(a[0])) else { return [.i32(UInt32(bitPattern: -1))] }
+            return link.offer(digest, at: i32(a[1]), capacity: i32(a[2]))
+        }
+        define("font_set_features", [.i32, .i32, .i32], [.i32]) { a in
+            [.i32(UInt32(bitPattern: fonts.setFeatures(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])))))]
+        }
+        define("font_set_tracking", [.i32, .f32], []) { a in
+            fonts.setTracking(s32(a[0]), f32(a[1]))
+            return []
+        }
+        define("font_measure", [.i32, .i32, .i32, .f32, .i32, .i32], []) { a in
+            let m = fonts.measure(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])), availWidth: f32(a[3]), mode: s32(a[4]))
+            link.store(i32(a[5]), words: m.map(\.bitPattern))
+            return []
+        }
+        define("font_shape", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            let words = fonts.shape(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])))
+            let count = words.count / 5
+            if count <= Int(s32(a[4])) { link.store(i32(a[3]), words: words) }
+            return [.i32(UInt32(count))]
+        }
+        define("font_wrap", [.i32, .i32, .i32, .f32, .i32, .i32], [.i32]) { a in
+            let lines = fonts.wrap(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])), availWidth: f32(a[3]))
+            return link.offer(nulSeparated(lines), at: i32(a[4]), capacity: i32(a[5]))
+        }
+        define("font_fallbacks", [.i32, .i32], [.i32]) { a in
+            link.offer(nulSeparated(fonts.fallbackPaths()), at: i32(a[0]), capacity: i32(a[1]))
+        }
+        define("resource_register_font", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            [.i32(fonts.register(path: link.bytes(i32(a[0]), i32(a[1])), size26_6: i32(a[2]), faceIndex: i32(a[3]),
+                                 raster: i32(a[4])))]
+        }
+        // Images are the next service; a guest asking gets none.
+        define("resource_register_image", [.i32, .i32, .i32, .i32, .i32], [.i32]) { _ in [.i32(0)] }
+        define("resource_release_image", [.i32, .i32], []) { _ in [] }
+        define("frame_submit", Array(repeating: .i32, count: 10), []) { a in
+            // The embedded format: commands are 32 bytes, glyphs 16; the
+            // validator bounds the counts. Read no more than it would accept.
+            let commands = min(i32(a[1]), 32768), glyphs = min(i32(a[3]), 65536)
+            link.submit(Frame(commands: link.bytes(i32(a[0]), commands * 32), glyphs: link.bytes(i32(a[2]), glyphs * 16)))
+            return []
+        }
+    }
+}

@@ -36,6 +36,10 @@ let nprpcPath: String = {
 let haveNprpc = FileManager.default.fileExists(atPath: nprpcPath + "/Package.swift")
 
 let interopCxx: [SwiftSetting] = [.interoperabilityMode(.Cxx)]
+// For LavaGuestRuntime and every C++-interop target that imports it. With
+// C++ interop on, WasmKit's C header (_CWasmKit.h) is read as C++, which has
+// no `_Bool`; an internal import does not keep it from clients.
+let wasmKitUnderCxx: [SwiftSetting] = [.unsafeFlags(["-Xcc", "-D_Bool=bool"])]
 
 // Use the host parser already shipped by compatible Swift toolchains.
 let swiftSyntaxHost: String = {
@@ -73,6 +77,9 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/tree-sitter-python.git", exact: "0.23.6"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-c.git", exact: "0.23.6"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-cpp.git", exact: "0.23.4"),
+    // The WASM runtime extension views run in (extension-host-poc, ADR 001
+    // and ADR 004).
+    .package(url: "https://github.com/swiftwasm/WasmKit.git", exact: "0.5.0"),
 ]
 if haveNprpc {
     packageDependencies.append(.package(path: nprpcPath))
@@ -107,6 +114,7 @@ var products: [Product] = [
     .executable(name: "lavactl", targets: ["LavaCtl"]),
     .library(name: "LavaUI", targets: ["LavaUI"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
+    .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
     .library(name: "LavaHost", targets: ["LavaHost"]),
     .library(name: "LavaText", targets: ["LavaText"]),
     .library(name: "LavaMenu", targets: ["LavaMenu"]),
@@ -544,6 +552,19 @@ var targets: [Target] = [
             .product(name: "CxxCanvas", package: "canvas", condition: .when(platforms: [.linux])),
         ],
         swiftSettings: interopCxx
+    ),
+    // A LavaUI extension view in a WASM store inside the editor: the
+    // guest's imports over LavaGuestHost. WasmKit is imported internally, so
+    // nothing above this sees it.
+    .target(
+        name: "LavaGuestRuntime",
+        dependencies: [
+            "LavaGuestHost",
+            "LavaUI",
+            .product(name: "WasmKit", package: "WasmKit"),
+            .product(name: "WasmKitWASI", package: "WasmKit"),
+        ],
+        swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
     .target(

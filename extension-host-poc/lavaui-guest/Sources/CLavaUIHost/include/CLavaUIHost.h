@@ -21,6 +21,11 @@ void lava_font_set_tracking(int32_t font, float tracking);
 LAVA_UI_IMPORT("font_measure")
 void lava_font_measure(int32_t font, const void *_Nullable text, uint32_t length, float avail_width, int32_t mode,
                        float *_Nonnull out);
+/// The face's identity: SHA-256 of its file's bytes, in hex — the digest the
+/// editor's renderer keys faces by. Writes it when it fits in `capacity` and
+/// returns its length; -1 for no such face.
+LAVA_UI_IMPORT("font_digest")
+int32_t lava_font_digest(int32_t font, void *_Nullable out, uint32_t capacity);
 /// Shapes `text`, writing up to `capacity` glyphs of five 32-bit words each
 /// (glyph id, cluster, x, y, advance). Returns how many there are, which
 /// may be more than were written.

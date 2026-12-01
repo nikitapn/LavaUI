@@ -2,13 +2,18 @@ import CLavaUIHost
 import CxxCanvas
 import LavaUI
 
-/// A guest-side LavaUI view, laid out with Yoga and recorded into a draw
-/// list inside the WASI guest — ADR 002's first experiment, up to the frame
-/// the editor would replay. The faces are the editor's: every measurement
-/// and every glyph comes from its FreeType and HarfBuzz.
+// A guest-side LavaUI view (ADR 002, ADR 004): laid out with Yoga and
+// recorded into a draw list inside the WASI guest, with the editor's fonts.
+// `lava_start` sets up once; `lava_frame` records a frame at the size the
+// editor's tab has, and hands it over with `frame_submit`.
+
+nonisolated(unsafe) var editor: Editor?
+nonisolated(unsafe) var viewportFont: UIFont?
+nonisolated(unsafe) var boldFont: UIFont?
+
 @_cdecl("lava_start")
 func start() -> Int32 {
-    let editor = Editor()
+    let guestEditor = Editor()
     let fonts = LavaResources.fontsDirectory
     guard let font = UIFont(path: fonts + "/" + DemoFonts.regular, pixelSize: DemoFonts.size),
           let bold = UIFont(path: fonts + "/" + DemoFonts.semiBold, pixelSize: DemoFonts.size) else {
@@ -17,18 +22,25 @@ func start() -> Int32 {
     }
     // The editor's fallback chain, as an app attaches its own: Figtree has
     // no ✓ or ✗.
-    font.useFallbacks(HostFonts.fallbacks(pixelSize: DemoFonts.size), into: editor)
+    font.useFallbacks(HostFonts.fallbacks(pixelSize: DemoFonts.size), into: guestEditor)
     // The viewport's face is slot 0, as for a native extension. Any other
     // face is registered, and its glyphs carry the id the editor gave it.
-    guard bold.registerWithEngine(editor) else {
+    guard bold.registerWithEngine(guestEditor) else {
         print("demo: the host would not register the bold face")
         return 1
     }
+    print("demo: faces \(font.contentDigest.prefix(12))… and \(bold.contentDigest.prefix(12))…, bold is font \(bold.engineId)")
+    editor = guestEditor
+    viewportFont = font
+    boldFont = bold
+    return 0
+}
 
-    let captured = DrawList.captureEmbedded(editor: editor, width: 320, height: 160, scale: 1, font: font,
-                                            view: demoView(bold: bold))
-    print("demo: \(captured.commands.count / 32) commands, \(captured.glyphs.count / 16) glyphs, "
-          + "the bold face is font \(bold.engineId)")
+@_cdecl("lava_frame")
+func frame(width: Float, height: Float, scale: Float) -> Int32 {
+    guard let editor, let viewportFont, let boldFont else { return 1 }
+    let captured = DrawList.captureEmbedded(editor: editor, width: width, height: height, scale: scale,
+                                            font: viewportFont, view: demoView(bold: boldFont))
     captured.commands.withUnsafeBytes { commands in
         captured.glyphs.withUnsafeBytes { glyphs in
             lava_frame_submit(commands.baseAddress, UInt32(captured.commands.count / 32),
