@@ -83,7 +83,7 @@ public final class GuestFonts {
     /// The file `guestPath` names, or nil if a guest may not open it: under
     /// one of the roots, absolute, and with no `.` or `..` to climb out.
     public func resolve(_ guestPath: String) -> String? {
-        guard guestPath.hasPrefix("/") else { return nil }
+        guard guestPath.hasPrefix("/"), !guestPath.utf8.contains(0) else { return nil }
         let parts = guestPath.split(separator: "/", omittingEmptySubsequences: true)
         guard !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
         for root in roots {
@@ -101,8 +101,9 @@ public final class GuestFonts {
     }
 
     private static func guestPath(of hostPath: String, roots: [(guest: String, host: String)]) -> String? {
+        guard hostPath.hasPrefix("/"), !hostPath.utf8.contains(0) else { return nil }
         let parts = hostPath.split(separator: "/", omittingEmptySubsequences: true)
-        guard hostPath.hasPrefix("/"), !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        guard !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
         for root in roots {
             let prefix = root.host.split(separator: "/", omittingEmptySubsequences: true)
             guard parts.count > prefix.count, Array(parts.prefix(prefix.count)) == prefix else { continue }

@@ -2151,7 +2151,8 @@ void RenderWindow::replayDrawList(const canvas::DrawList &list, float viewW,
       // producer bumps it on every edit and caret move, which is what holds
       // the caret solid while somebody types.
       const double now = blinkClock();
-      const double half = (cmd.aux > 0.f ? double(cmd.aux) : 1.0) / 2.0;
+      const double period = cmd.aux > 0.f ? std::clamp(double(cmd.aux), 0.1, 60.0) : 1.0;
+      const double half = period / 2.0;
       if (!blinkActive_ || cmd.param != blinkGeneration_) {
         blinkActive_ = true;
         blinkGeneration_ = cmd.param;

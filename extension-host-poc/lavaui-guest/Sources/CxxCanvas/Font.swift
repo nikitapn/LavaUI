@@ -142,7 +142,7 @@ extension canvas {
         }
 
         public func wrapLineAt(_ index: Int32, _ out: UnsafeMutablePointer<CChar>?, _ capacity: Int32) -> Bool {
-            guard let out, Int(index) < lines.count, capacity > 0 else { return false }
+            guard let out, index >= 0, Int(index) < lines.count, capacity > 0 else { return false }
             let line = lines[Int(index)]
             let n = min(line.count, Int(capacity) - 1)
             for offset in 0..<n { out[offset] = CChar(bitPattern: line[offset]) }

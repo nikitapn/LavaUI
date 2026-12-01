@@ -1517,19 +1517,60 @@ public final class DrawList {
 
     /// Emits a tree that belongs to no window, with its top-left at 0,0.
     ///
-    /// A drag chip. Not `emitTree`, which also starts a frame for the window
-    /// — resetting node visibility, ageing scene ids, beginning a profile —
-    /// and doing any of that between two of the window's own frames would
-    /// have the next one misjudge what it last drew. Overlays are left out: a
-    /// chip is a picture, and nothing on it can be opened.
-    func emitDetached(_ root: any AnyViewNode, width: Float, height: Float, flattenScene: Bool = false) {
+    /// A drag chip or an embedded view (`EmbeddedWindow`). Not `emitTree`,
+    /// which also starts a frame for the window — resetting node visibility,
+    /// ageing scene ids, beginning a profile — and doing any of that between
+    /// two of the window's own frames would have the next one misjudge what it
+    /// last drew. Overlays are omitted by default (a chip is a static picture)
+    /// and laid out and emitted when `emitOverlays` is true.
+    func emitDetached(
+        _ root: any AnyViewNode, width: Float, height: Float,
+        flattenScene: Bool = false, emitOverlays: Bool = false
+    ) {
         flattensSceneNodes = flattenScene
-        defer { flattensSceneNodes = false }
+        defer {
+            flattensSceneNodes = false
+            hoverBlocked = false
+        }
         pendingOverlays.removeAll(keepingCapacity: true)
         cullStack.removeAll(keepingCapacity: true)
         cullStack.append(CullRect(x0: 0, y0: 0, x1: width, y1: height))
         retainedShift = (0, 0)
+        hoverBlocked = emitOverlays && OverlayScan.presented(in: root).contains(where: \.modal)
         emitNode(root, ox: 0, oy: 0)
+        hoverBlocked = false
+        if emitOverlays {
+            var pendingIndex = 0
+            while pendingIndex < pendingOverlays.count {
+                let pending = pendingOverlays[pendingIndex]
+                pendingIndex += 1
+                let att = pending.attachment
+                guard att.isPresented() else { continue }
+                let savedAlpha = alphaMultiplier
+                alphaMultiplier = pending.opacity
+                defer { alphaMultiplier = savedAlpha }
+                att.layoutAndPlace(
+                    anchorX: pending.x, anchorY: pending.y,
+                    anchorW: pending.w, anchorH: pending.h,
+                    viewportW: width, viewportH: height
+                )
+                guard let overlayRoot = att.root else { continue }
+                if let scrim = att.scrim {
+                    rect(x: 0, y: 0, w: width, h: height, color: scrim)
+                }
+                if let border = att.border {
+                    roundedRect(
+                        x: att.origin.x - 1, y: att.origin.y - 1,
+                        w: att.size.w + 2, h: att.size.h + 2,
+                        color: border, radius: att.cornerRadius + 1
+                    )
+                }
+                let savedCull = cullStack
+                cullStack = [CullRect(x0: 0, y0: 0, x1: width, y1: height)]
+                emitNode(overlayRoot, ox: att.origin.x, oy: att.origin.y)
+                cullStack = savedCull
+            }
+        }
         pendingOverlays.removeAll(keepingCapacity: true)
         cullStack.removeAll(keepingCapacity: true)
     }

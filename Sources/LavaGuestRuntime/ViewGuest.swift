@@ -171,15 +171,18 @@ public final class ViewGuest {
         var memory: Memory?
         var theme = Theme.dark
         var themeGeneration: UInt32 = 1
-        var submit: (Frame) -> Void = { _ in }
+        var submit: (Frame?) -> Void = { _ in }
 
-        /// Guest memory. WasmKit checks the range; one outside it is the
-        /// guest's bug, answered as empty rather than trusted.
-        func bytes(_ address: UInt32, _ count: UInt32) -> [UInt8] {
-            guard count > 0, let memory else { return [] }
-            return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: Int(count)) {
+        /// Guest memory, up to `limit` bytes. Returns nil when the range is
+        /// outside guest memory or exceeds `limit`, rather than allocating
+        /// unbounded memory or silently truncating.
+        func bytes(_ address: UInt32, _ count: UInt32, limit: Int = GuestFonts.maximumTextBytes) -> [UInt8]? {
+            guard Int(count) <= limit else { return nil }
+            guard count > 0 else { return [] }
+            guard let memory else { return nil }
+            return try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: Int(count)) {
                 Array($0)
-            }) ?? []
+            }
         }
 
         func store(_ address: UInt32, _ data: [UInt8]) {
@@ -220,33 +223,41 @@ public final class ViewGuest {
         }
 
         define("font_load", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
-            [.i32(UInt32(bitPattern: fonts.load(path: link.bytes(i32(a[0]), i32(a[1])), size26_6: i32(a[2]),
-                                                faceIndex: i32(a[3]), raster: i32(a[4]))))]
+            guard let path = link.bytes(i32(a[0]), i32(a[1])) else { return [.i32(UInt32(bitPattern: -1))] }
+            return [.i32(UInt32(bitPattern: fonts.load(path: path, size26_6: i32(a[2]),
+                                                       faceIndex: i32(a[3]), raster: i32(a[4]))))]
         }
         define("font_digest", [.i32, .i32, .i32], [.i32]) { a in
             guard let digest = fonts.digest(s32(a[0])) else { return [.i32(UInt32(bitPattern: -1))] }
             return link.offer(digest, at: i32(a[1]), capacity: i32(a[2]))
         }
         define("font_set_features", [.i32, .i32, .i32], [.i32]) { a in
-            [.i32(UInt32(bitPattern: fonts.setFeatures(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])))))]
+            guard let features = link.bytes(i32(a[1]), i32(a[2])) else { return [.i32(UInt32(bitPattern: -1))] }
+            return [.i32(UInt32(bitPattern: fonts.setFeatures(s32(a[0]), features)))]
         }
         define("font_set_tracking", [.i32, .f32], []) { a in
             fonts.setTracking(s32(a[0]), f32(a[1]))
             return []
         }
         define("font_measure", [.i32, .i32, .i32, .f32, .i32, .i32], []) { a in
-            let m = fonts.measure(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])), availWidth: f32(a[3]), mode: s32(a[4]))
+            guard let text = link.bytes(i32(a[1]), i32(a[2])) else {
+                link.store(i32(a[5]), words: [0, 0, 0, 0])
+                return []
+            }
+            let m = fonts.measure(s32(a[0]), text, availWidth: f32(a[3]), mode: s32(a[4]))
             link.store(i32(a[5]), words: m.map(\.bitPattern))
             return []
         }
         define("font_shape", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
-            let words = fonts.shape(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])))
+            guard let text = link.bytes(i32(a[1]), i32(a[2])) else { return [.i32(0)] }
+            let words = fonts.shape(s32(a[0]), text)
             let count = words.count / 5
             if count <= Int(s32(a[4])) { link.store(i32(a[3]), words: words) }
             return [.i32(UInt32(count))]
         }
         define("font_wrap", [.i32, .i32, .i32, .f32, .i32, .i32], [.i32]) { a in
-            let lines = fonts.wrap(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])), availWidth: f32(a[3]))
+            guard let text = link.bytes(i32(a[1]), i32(a[2])) else { return [.i32(0)] }
+            let lines = fonts.wrap(s32(a[0]), text, availWidth: f32(a[3]))
             return link.offer(nulSeparated(lines), at: i32(a[4]), capacity: i32(a[5]))
         }
         define("font_viewport", [.i32, .i32, .i32], [.i32]) { a in
@@ -258,8 +269,8 @@ public final class ViewGuest {
             link.offer(nulSeparated(fonts.fallbackPaths()), at: i32(a[0]), capacity: i32(a[1]))
         }
         define("resource_register_font", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
-            [.i32(fonts.register(path: link.bytes(i32(a[0]), i32(a[1])), size26_6: i32(a[2]), faceIndex: i32(a[3]),
-                                 raster: i32(a[4])))]
+            guard let path = link.bytes(i32(a[0]), i32(a[1])) else { return [.i32(0)] }
+            return [.i32(fonts.register(path: path, size26_6: i32(a[2]), faceIndex: i32(a[3]), raster: i32(a[4])))]
         }
         define("theme_generation", [], [.i32]) { _ in [.i32(link.themeGeneration)] }
         define("theme_get", [.i32, .i32], [.i32]) { a in
@@ -270,9 +281,17 @@ public final class ViewGuest {
         define("resource_release_image", [.i32, .i32], []) { _ in [] }
         define("frame_submit", Array(repeating: .i32, count: 10), []) { a in
             // The embedded format: commands are 32 bytes, glyphs 16; the
-            // validator bounds the counts. Read no more than it would accept.
-            let commands = min(i32(a[1]), 32768), glyphs = min(i32(a[3]), 65536)
-            link.submit(Frame(commands: link.bytes(i32(a[0]), commands * 32), glyphs: link.bytes(i32(a[2]), glyphs * 16)))
+            // validator bounds the counts. Reject an over-limit or OOB
+            // submission rather than silently truncating it into a valid frame.
+            let commandCount = i32(a[1]), glyphCount = i32(a[3])
+            guard commandCount <= 32768, glyphCount <= 65536,
+                  let commands = link.bytes(i32(a[0]), commandCount * 32, limit: 32768 * 32),
+                  let glyphs = link.bytes(i32(a[2]), glyphCount * 16, limit: 65536 * 16)
+            else {
+                link.submit(nil)
+                return []
+            }
+            link.submit(Frame(commands: commands, glyphs: glyphs))
             return []
         }
     }

@@ -28,10 +28,12 @@ public enum EmbeddedInput: Equatable, Sendable {
 public final class EmbeddedWindow {
     public let editor: Editor
     private let scope: WindowScope
+    private let ownsScopeRegistration: Bool
     private let host = LayoutHost()
     private let installRoot: () -> Void
     private var installed = false
     private var size: (width: Float, height: Float) = (0, 0)
+    private var pointer: (x: Float, y: Float)?
     private var focused = false
 
     /// One wheel notch, in pixels: the renderer's `kPixelsPerNotch`.
@@ -46,15 +48,23 @@ public final class EmbeddedWindow {
                          root: @escaping () -> V) {
         self.editor = editor
         self.scope = scope
-        WindowScope.register(scope)
+        // `.main` is the shared fallback scope when no window is registered;
+        // only register/unregister distinct scopes so replacing a `.main`
+        // window cannot unregister `.main` out from under its replacement.
+        ownsScopeRegistration = scope !== WindowScope.main
+        if ownsScopeRegistration { WindowScope.register(scope) }
         let host = host
         installRoot = { host.setRoot(root().font(font)) }
     }
 
     deinit {
+        var ids: Set<NodeID> = []
+        if let root = host.rootNode { Self.collectIDs(root, into: &ids) }
+        NodeRegistries.forget(ids)
+        AnimationDriver.unregisterAll(in: scope)
         // A scope left registered keeps receiving broadcast invalidation,
         // and makes every later window look like one of several.
-        WindowScope.unregister(scope)
+        if ownsScopeRegistration { WindowScope.unregister(scope) }
     }
 
     /// Whether a frame would differ from the last: state changed, or
@@ -77,10 +87,13 @@ public final class EmbeddedWindow {
             if resized || level >= .layout || level >= .body {
                 size = (width, height)
                 _ = host.calculateLayout(width: width, height: height)
+                if let p = pointer {
+                    resolveHover(x: p.x, y: p.y, markRedraw: false)
+                }
             }
             guard let root = host.rootNode else { return ([], []) }
             return DrawList.captureEmbedded(editor: editor, scale: scale) {
-                $0.emitDetached(root, width: width, height: height, flattenScene: true)
+                $0.emitDetached(root, width: width, height: height, flattenScene: true, emitOverlays: true)
             }
         }
     }
@@ -96,6 +109,8 @@ public final class EmbeddedWindow {
         guard installed else { return }
         switch event {
         case .press(let x, let y, let button, let mods):
+            pointer = (x, y)
+            PointerState.set(x: x, y: y)
             Tooltips.dismiss()
             HeldModifiers.notePress(mods: mods)
             let overlays = host.presentedOverlaysForPress()
@@ -104,6 +119,7 @@ public final class EmbeddedWindow {
                 ViewInvalidation.markNeedsRedraw()
                 return
             }
+            resolveHover(x: x, y: y, markRedraw: false)
             DragGestureRouter.press(source: host.dragGestureSource(x: x, y: y, originY: 0, button: button),
                                     button: button, x: x, y: y)
             if button == 0, let target = host.focusTarget(x: x, y: y, originY: 0) {
@@ -118,35 +134,44 @@ public final class EmbeddedWindow {
                 ViewInvalidation.markNeedsRedraw()
             }
         case .release(let x, let y, _):
+            pointer = (x, y)
+            PointerState.set(x: x, y: y)
             if DragGestureRouter.release(x: x, y: y) { ViewInvalidation.markNeedsRedraw() }
-            PointerCapture.release()
+            if PointerCapture.isActive {
+                // Keep release-time checks (`Button`) aligned with the release
+                // point, and mark a redraw if an action mutates live-read state.
+                resolveHover(x: x, y: y, markRedraw: true)
+                PointerCapture.release()
+                ViewInvalidation.markNeedsRedraw()
+            } else {
+                PointerCapture.release()
+            }
             PointerRelease.fire()
         case .move(let x, let y):
+            pointer = (x, y)
             PointerState.set(x: x, y: y)
             if DragGestureRouter.move(x: x, y: y, captured: PointerCapture.isActive) {
                 ViewInvalidation.markNeedsRedraw()
             } else if PointerCapture.isActive {
                 PointerCapture.move(x: x, y: y)
+                // Keep hover updated during capture so dragging off a `Button`
+                // cancels it on release, matching a renderer's `.nodeHover`.
+                resolveHover(x: x, y: y, markRedraw: true)
             } else {
-                // No renderer answers what is hovered: the walk does.
-                let hovered = host.hitTestHover(x: x, y: y)
-                if hovered != HoverState.current {
-                    HoverState.set(hovered)
-                    HoverRegions.update(hovered: hovered, in: host.rootNode)
-                    // The tint is drawn here, not by a renderer: a new
-                    // hovered node is a new frame.
-                    ViewInvalidation.markNeedsRedraw()
-                }
+                resolveHover(x: x, y: y, markRedraw: true)
             }
         case .leave:
+            pointer = nil
             PointerCapture.release()
             PointerRelease.fire()
             HeldModifiers.clear()
-            if HoverState.current != nil { ViewInvalidation.markNeedsRedraw() }
+            if hasHoverTint(HoverState.current) { ViewInvalidation.markNeedsRedraw() }
             HoverState.clear()
             HoverRegions.update(hovered: nil, in: host.rootNode)
             PointerState.left()
         case .wheel(let x, let y, let dx, let dy, let mods):
+            pointer = (x, y)
+            PointerState.set(x: x, y: y)
             Tooltips.dismiss()
             let chain = host.hitTestScrollChain(x: x, y: y)
             if ScrollRouter.deliver(to: chain, dx: dx, dy: dy, mods: mods) { return }
@@ -159,6 +184,7 @@ public final class EmbeddedWindow {
                 let current = scroll.axis == .horizontal ? before.x : before.y
                 scroll.adoptRendererOffset(x: current + delta, y: current + delta)
                 if scroll.childOffset != before {
+                    resolveHover(x: x, y: y, markRedraw: false)
                     ViewInvalidation.markNeedsRedraw()
                     return
                 }
@@ -170,20 +196,76 @@ public final class EmbeddedWindow {
             guard isPress else { return }
             let key = KeyEvent(key: code, mods: mods, isRepeat: isRepeat)
             if let root = host.rootNode,
-               let modal = OverlayScan.presented(in: root).last(where: \.modal), modal.onKey != nil {
-                if modal.onKey?(key) != true { FocusManager.handle(key) }
+               let modal = OverlayScan.presented(in: root).last(where: \.modal),
+               modal.onKey != nil || modal.onUnfocusedText != nil {
+                if modal.onKey?(key) != true, hasFocus(in: modal) {
+                    FocusManager.handle(key)
+                }
                 return
             }
-            if code == KeyCode.escape, host.dismissOverlays() { return }
+            if code == KeyCode.escape, host.dismissOverlays() {
+                ViewInvalidation.markNeedsRedraw()
+                return
+            }
             FocusManager.handle(key)
         case .text(let character):
             FocusManager.releaseIfGone { host.contains($0) }
-            FocusManager.handle(character: character)
+            if let root = host.rootNode,
+               let modal = OverlayScan.presented(in: root).last(where: \.modal),
+               modal.onKey != nil || modal.onUnfocusedText != nil,
+               !hasFocus(in: modal) {
+                modal.onUnfocusedText?(character)
+            } else {
+                FocusManager.handle(character: character)
+            }
         case .focus(let isFocused):
             // Losing the editor's focus takes the view's with it: a field
             // keeps no caret in a tab that does not have the keyboard.
             if focused, !isFocused { FocusManager.clear() }
             focused = isFocused
+        }
+    }
+
+    /// Resolves what the renderer would call hovered at `(x, y)` — matching
+    /// `isRendererInteractive` (including `Button`, `.hoverRegion`, and
+    /// clickable stacks) while still running `Canvas.onPointerMove` targets.
+    private func resolveHover(x: Float, y: Float, markRedraw: Bool) {
+        if LocalHoverTargets.isInUse { _ = host.hitTestHover(x: x, y: y) }
+        let hovered = host.hitTestSceneHover(x: x, y: y)
+        let previous = HoverState.current
+        if hovered != previous {
+            HoverState.set(hovered)
+            HoverRegions.update(hovered: hovered, in: host.rootNode)
+            // Only ask for a frame when a visible hover tint changes; nodes
+            // that are interactive only for a cursor shape (e.g. `TextField`)
+            // draw identically either way.
+            if markRedraw, hasHoverTint(previous) || hasHoverTint(hovered) {
+                ViewInvalidation.markNeedsRedraw()
+            }
+        }
+    }
+
+    private func hasHoverTint(_ id: NodeID?) -> Bool {
+        guard let id, let found = Self.node(id, in: host.rootNode) else { return false }
+        if let leaf = found as? LeafNode {
+            if leaf.kind == .button, leaf.buttonStyle != nil, leaf.isEnabled { return true }
+            return (leaf.hoverFill?.a ?? 0) > 0.01
+        }
+        if let stack = found as? StackNode { return (stack.hoverFill?.a ?? 0) > 0.01 }
+        if let styled = found as? StyleBoxNode { return (styled.hoverFill?.a ?? 0) > 0.01 }
+        return false
+    }
+
+    private func hasFocus(in modal: OverlayAttachment) -> Bool {
+        guard let id = FocusManager.focusedID else { return false }
+        return Self.node(id, in: modal.root) != nil
+    }
+
+    private static func collectIDs(_ node: any AnyViewNode, into ids: inout Set<NodeID>) {
+        ids.insert(node.id)
+        for child in node.childNodes { collectIDs(child, into: &ids) }
+        if let presenter = node as? OverlayBoxNode, let overlayRoot = presenter.attachment.root {
+            collectIDs(overlayRoot, into: &ids)
         }
     }
 

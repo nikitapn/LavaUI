@@ -29,6 +29,7 @@ final class GuestViewPreview: @unchecked Sendable {
     private struct Rendered: @unchecked Sendable {
         let drawing: EmbeddedDrawFrame
         let fonts: [UInt32: UIFont]
+        let restarted: Bool
     }
 
     private struct Frame {
@@ -41,6 +42,18 @@ final class GuestViewPreview: @unchecked Sendable {
     /// The largest module the editor reads: a LavaUI view guest is about
     /// 8 MB stripped.
     static let maximumModuleBytes = 64 << 20
+
+    /// System and user font roots the editor may expose to a guest so a
+    /// user-installed `documentFont` still matches slot 0 (`font_viewport`).
+    private static let allowedFontDirectories: [String] = {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        return [
+            "/usr/share/fonts",
+            "/usr/local/share/fonts",
+            home + "/.local/share/fonts",
+            home + "/.fonts",
+        ]
+    }()
 
     private let module: URL
     private let queue = DispatchQueue(label: "lavaeditor.guest-view", qos: .userInitiated)
@@ -74,11 +87,7 @@ final class GuestViewPreview: @unchecked Sendable {
             wantedFont = font
             schedule()
         }
-        let hasFocus = FocusManager.isFocused(focusID)
-        if hasFocus != focused {
-            focused = hasFocus
-            input(.focus(hasFocus))
-        }
+        syncFocus(FocusManager.isFocused(focusID))
         if let frame, error == nil {
             // The last frame stays up while the next is laid out.
             let clip = CanvasFrame(x: box.x, y: box.y, w: min(box.w, frame.request.width),
@@ -90,6 +99,14 @@ final class GuestViewPreview: @unchecked Sendable {
                       color: foreground, font: font)
             list.popClip()
         }
+    }
+
+    /// Keeps the guest's keyboard focus in step with the tab's, only
+    /// advancing `focused` once the event is actually queued (so a focus edge
+    /// before the first frame or after a restart is retried, not lost).
+    func syncFocus(_ hasFocus: Bool) {
+        guard hasFocus != focused else { return }
+        if input(.focus(hasFocus)) { focused = hasFocus }
     }
 
     /// Queues `event` for the view, in the canvas's coordinates — the
@@ -128,12 +145,16 @@ final class GuestViewPreview: @unchecked Sendable {
             guest = nil
             rendered = nil
             restarted = true
-            let size = (try? module.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            guard size <= Self.maximumModuleBytes else {
+            guard let size = try module.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size <= Self.maximumModuleBytes else {
                 throw Failure("The view module is larger than \(Self.maximumModuleBytes >> 20) MiB.")
             }
-            let view = try ViewGuest(wasm: Array(try Data(contentsOf: module)),
-                                     fonts: GuestFonts(viewport: request.face), theme: request.theme)
+            let data = try Data(contentsOf: module)
+            guard data.count <= Self.maximumModuleBytes else {
+                throw Failure("The view module is larger than \(Self.maximumModuleBytes >> 20) MiB.")
+            }
+            let fonts = GuestFonts(systemFonts: Self.allowedFontDirectories, viewport: request.face)
+            let view = try ViewGuest(wasm: Array(data), fonts: fonts, theme: request.theme)
             try view.run()
             guest = (view, request.face)
         }
@@ -153,7 +174,7 @@ final class GuestViewPreview: @unchecked Sendable {
                                               fontIDs: Set(fonts.keys))
         else { throw Failure("The view drew a frame the editor will not replay.") }
         rendered = request
-        return Rendered(drawing: drawing, fonts: fonts)
+        return Rendered(drawing: drawing, fonts: fonts, restarted: restarted)
     }
 
     private func finish(_ result: Result<Rendered?, Error>, request: Request, font: UIFont) {
@@ -165,6 +186,10 @@ final class GuestViewPreview: @unchecked Sendable {
             ViewInvalidation.markDirty()
         case .success(let rendered?):
             frame = Frame(drawing: rendered.drawing, request: request, font: font, fonts: rendered.fonts)
+            if rendered.restarted {
+                focused = false
+                syncFocus(FocusManager.isFocused(focusID))
+            }
             ViewInvalidation.markDirty()
         case .success(nil):
             break
@@ -193,6 +218,7 @@ struct GuestViewCanvas: View {
                 FocusManager.focus(preview.focusID, onKey: { [weak preview] key in
                     preview?.input(.key(code: key.key, mods: key.mods, isPress: true, isRepeat: key.isRepeat)) ?? false
                 }, onChar: { [weak preview] character in preview?.input(.text(character)) ?? false })
+                preview.syncFocus(true)
                 preview.input(.press(x: gesture.localX, y: gesture.localY, button: gesture.button, mods: gesture.mods))
             case .moved:
                 preview.input(.move(x: gesture.localX, y: gesture.localY))

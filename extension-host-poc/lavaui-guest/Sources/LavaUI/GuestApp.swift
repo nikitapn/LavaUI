@@ -13,17 +13,26 @@ public enum GuestApp {
     public static func adoptEditorTheme() {
         let generation = lava_theme_generation()
         guard generation != themeGeneration else { return }
-        themeGeneration = generation
-        var out = [UInt8](repeating: 0, count: 512)
-        let length = out.withUnsafeMutableBytes { lava_theme_get($0.baseAddress, UInt32($0.count)) }
-        guard length > 0, Int(length) <= out.count, let theme = ThemeWire.decode(Array(out.prefix(Int(length))))
-        else { return }
-        Theme.current = theme
+        var capacity = 512
+        while true {
+            var out = [UInt8](repeating: 0, count: capacity)
+            let length = out.withUnsafeMutableBytes { lava_theme_get($0.baseAddress, UInt32($0.count)) }
+            guard length > 0 else { return }
+            if Int(length) > capacity {
+                capacity = Int(length)
+                continue
+            }
+            guard let theme = ThemeWire.decode(Array(out.prefix(Int(length)))) else { return }
+            themeGeneration = generation
+            Theme.current = theme
+            return
+        }
     }
 
     /// Keeps `root` alive as the view, laid out in `font` (slot 0).
     public static func start<V: View>(editor: Editor, font: UIFont, root: @escaping () -> V) {
         adoptEditorTheme()
+        window = nil
         window = EmbeddedWindow(editor: editor, font: font, root: root)
     }
 

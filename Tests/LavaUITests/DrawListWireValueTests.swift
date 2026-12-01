@@ -136,11 +136,12 @@ extension DrawListWireValueTests {
     }
 
     func testEmbeddedFramesValidateBeforeReplay() {
-        func command(_ kind: LavaUI.DrawKind, width: Float = 0, resource: UInt32 = 0) -> [UInt8] {
+        func command(_ kind: LavaUI.DrawKind, width: Float = 0, aux: Float = 0, resource: UInt32 = 0) -> [UInt8] {
             var item = canvas.DrawCommand()
             item.kind = kind.rawValue
             item.h = 16
             item.w = width
+            item.aux = aux
             item.param = resource
             return withUnsafeBytes(of: &item) { Array($0) }
         }
@@ -155,7 +156,11 @@ extension DrawListWireValueTests {
         XCTAssertFalse(accepts(text + text, glyphs: glyph))
         XCTAssertFalse(accepts(image))
         XCTAssertFalse(accepts(command(.imageSurface)))
-        XCTAssertTrue(accepts(command(.blinkRect, width: 2)), "a focused field's caret")
+        XCTAssertTrue(accepts(command(.blinkRect, width: 2)), "a focused field's caret (default period)")
+        XCTAssertTrue(accepts(command(.blinkRect, width: 2, aux: 1.0)), "valid explicit blink period")
+        XCTAssertFalse(accepts(command(.blinkRect, width: 2, aux: 1e-6)), "sub-millisecond blink spins renderer")
+        XCTAssertFalse(accepts(command(.blinkRect, width: 2, aux: 0.05)), "below minimum blink period")
+        XCTAssertFalse(accepts(command(.blinkRect, width: 2, aux: 61)), "above maximum blink period")
         XCTAssertFalse(accepts(command(.beginNode) + command(.endNode)))
         XCTAssertFalse(accepts(command(.strokedRect, width: 16, resource: 0)))
         XCTAssertFalse(accepts(command(.strokedRect, width: 16, resource: 0x0100_0000)))

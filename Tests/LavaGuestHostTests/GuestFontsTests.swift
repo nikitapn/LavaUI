@@ -19,9 +19,11 @@ final class GuestFontsTests: XCTestCase {
         for refused in [
             "/lavaui", "/lavaui/", "/lavaui/../etc/passwd", "/lavaui/fonts/./A.ttf", "lavaui/fonts/A.ttf",
             "/etc/passwd", "/usr/share/fontsX/A.ttf", "/usr/share/fonts/../../../etc/shadow", "/lavauix/A.ttf",
+            "/lavaui/fonts/A.ttf\0extra",
         ] {
             XCTAssertNil(fonts.resolve(refused), refused)
         }
+        XCTAssertNil(fonts.guestPath(of: "/opt/lava/fonts/A.ttf\0extra"))
     }
 
     func testOffersTheChainAsTheGuestNamesIt() {

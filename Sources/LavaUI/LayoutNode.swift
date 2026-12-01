@@ -2716,7 +2716,9 @@ public final class LayoutHost {
     private func sceneHoverWalk(
         _ node: any AnyViewNode, x: Float, y: Float, ox: Float, oy: Float
     ) -> NodeID? {
-        if let box = node as? YogaBoxNode, box.transitionState?.isLeaving == true {
+        if let box = node as? YogaBoxNode,
+           box.transitionState?.isLeaving == true || box.isHidden || box.ignoresInput
+        {
             return nil
         }
         guard let box = node as? YogaBoxNode, let yref = box.yoga else {

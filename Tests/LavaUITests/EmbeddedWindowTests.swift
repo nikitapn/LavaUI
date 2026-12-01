@@ -142,4 +142,102 @@ final class EmbeddedWindowTests: XCTestCase {
         XCTAssertTrue(window.needsFrame)
         XCTAssertEqual(commands(window.frame(width: 200, height: 100, scale: 1)).count, plain)
     }
+
+    func testButtonClicksHoverAndDragCancel() throws {
+        let (editor, font) = try fixture()
+        final class Counter { var presses = 0 }
+        let counter = Counter()
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "button")) {
+            VStack {
+                Button("Go") { counter.presses += 1 }
+            }
+        }
+        let plain = commands(window.frame(width: 200, height: 100, scale: 1)).count
+
+        // Hovering a Button lights its hover tint.
+        window.handle(.move(x: 12, y: 12))
+        XCTAssertTrue(window.needsFrame)
+        XCTAssertEqual(commands(window.frame(width: 200, height: 100, scale: 1)).count, plain + 1)
+
+        // Press and release on the Button fires its action.
+        window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
+        window.handle(.release(x: 12, y: 12, button: 0))
+        XCTAssertEqual(counter.presses, 1)
+
+        // Pressing on the Button and dragging off before release cancels it.
+        window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
+        window.handle(.move(x: 180, y: 80))
+        window.handle(.release(x: 180, y: 80, button: 0))
+        XCTAssertEqual(counter.presses, 1, "dragging off cancels a Button")
+
+        // A synthetic press/release without a prior move still fires.
+        window.handle(.leave)
+        _ = window.frame(width: 200, height: 100, scale: 1)
+        window.handle(.press(x: 12, y: 12, button: 0, mods: 0))
+        window.handle(.release(x: 12, y: 12, button: 0))
+        XCTAssertEqual(counter.presses, 2)
+    }
+
+    func testOverlaysEmitAndDismissWithEscape() throws {
+        let (editor, font) = try fixture()
+        final class Box { var picked = 0 }
+        let box = Box()
+        struct PopoverDemo: View {
+            let box: Box
+            @State private var open = false
+            var body: some View {
+                VStack {
+                    Text("Open", onClick: { open = true })
+                        .overlay(isPresented: $open) {
+                            Text("PopupItem", onClick: {
+                                box.picked += 1
+                                open = false
+                            })
+                        }
+                }
+            }
+        }
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "overlay")) {
+            PopoverDemo(box: box)
+        }
+        let closedGlyphs = glyphs(window.frame(width: 200, height: 120, scale: 1))
+        XCTAssertEqual(closedGlyphs, 4, "\"Open\"")
+
+        // Click "Open": overlay content is now laid out and emitted.
+        window.handle(.press(x: 8, y: 8, button: 0, mods: 0))
+        window.handle(.release(x: 8, y: 8, button: 0))
+        let openFrame = window.frame(width: 200, height: 120, scale: 1)
+        XCTAssertEqual(glyphs(openFrame), 4 + 9, "\"Open\" + \"PopupItem\"")
+        XCTAssertNotNil(EmbeddedDrawFrame(commands: openFrame.commands, glyphs: openFrame.glyphs, imageIDs: []))
+
+        // Escape dismisses the overlay and stops emitting it.
+        window.handle(.key(code: KeyCode.escape, mods: 0, isPress: true, isRepeat: false))
+        XCTAssertTrue(window.needsFrame)
+        XCTAssertEqual(glyphs(window.frame(width: 200, height: 120, scale: 1)), 4)
+    }
+
+    func testWheelUpdatesHoverUnderStationaryPointer() throws {
+        let (editor, font) = try fixture()
+        final class HoverLog { var hovered: [Int] = [] }
+        let log = HoverLog()
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "wheel-hover")) {
+            ScrollView(.vertical, showsIndicator: false) {
+                VStack(spacing: 0) {
+                    ForEach(0..<10, id: \.self) { index in
+                        Text("Row \(index)", onClick: {})
+                            .onHover { if $0 { log.hovered.append(index) } }
+                            .frame(width: .pct(100), height: .pt(40))
+                            .flexShrink(0)
+                    }
+                }
+            }
+        }
+        _ = window.frame(width: 120, height: 100, scale: 1)
+        window.handle(.move(x: 20, y: 10))
+        XCTAssertEqual(log.hovered, [0])
+
+        // Scrolling down one notch (72 px) moves row 2 under (20, 10).
+        window.handle(.wheel(x: 20, y: 10, dx: 0, dy: -1, mods: 0))
+        XCTAssertEqual(log.hovered, [0, 2])
+    }
 }
