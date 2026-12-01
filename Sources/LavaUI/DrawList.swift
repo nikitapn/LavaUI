@@ -1826,6 +1826,12 @@ public final class DrawList {
                             ),
                             cornerRadius: styled.cornerRadius
                         )
+                    } else {
+                        flatHoverTint(
+                            styled.id, x: x, y: y, w: w, h: h,
+                            tint: hoverTint(base: styled.fillColor, target: styled.hoverFill),
+                            cornerRadius: styled.cornerRadius, inset: styled.hoverInset
+                        )
                     }
                 }
                 return
@@ -1880,6 +1886,12 @@ public final class DrawList {
                             hoverTint: hoverTint(base: fill, target: stack.hoverFill),
                             cornerRadius: stack.cornerRadius
                         )
+                    } else {
+                        flatHoverTint(
+                            stack.id, x: x, y: y, w: w, h: h,
+                            tint: hoverTint(base: fill, target: stack.hoverFill),
+                            cornerRadius: stack.cornerRadius, inset: stack.hoverInset
+                        )
                     }
                 }
                 return
@@ -1925,6 +1937,11 @@ public final class DrawList {
                             pressTint: interaction.press,
                             cornerRadius: leaf.cornerRadius
                         )
+                    } else {
+                        flatHoverTint(
+                            leaf.id, x: x, y: y, w: w, h: h, tint: interaction.hover,
+                            cornerRadius: leaf.cornerRadius, inset: leaf.hoverInset
+                        )
                     }
                 }
                 return
@@ -1965,6 +1982,28 @@ public final class DrawList {
         if claimsWheel { flags.insert(.wheel) }
         if hoverSnap { flags.insert(.hoverSnap) }
         return flags
+    }
+
+    /// The hover tint a renderer lays over a hovered node, drawn here instead
+    /// when the frame is flat (`emitDetached(flattenScene:)`) and has no node
+    /// for a renderer to tint: an embedded view's, whose producer resolves
+    /// hover itself (`EmbeddedWindow`). Over the node's own paint, inset and
+    /// rounded as the renderer's is, and not while something is dragged.
+    private func flatHoverTint(
+        _ id: NodeID, x: Float, y: Float, w: Float, h: Float, tint: Color?,
+        cornerRadius: Float, inset: HoverInset
+    ) {
+        guard flattensSceneNodes, let tint, HoverState.current == id,
+              !(DragGestureRouter.isActive || ScrollbarDrag.isActive || hoverBlocked)
+        else { return }
+        let tx = x + inset.horizontal, ty = y + inset.vertical
+        let tw = max(0, w - 2 * inset.horizontal), th = max(0, h - 2 * inset.vertical)
+        guard tw > 0, th > 0 else { return }
+        if cornerRadius > 0 {
+            roundedRect(x: tx, y: ty, w: tw, h: th, color: tint, radius: cornerRadius)
+        } else {
+            rect(x: tx, y: ty, w: tw, h: th, color: tint)
+        }
     }
 
     /// Returns the smallest source-over tint that turns a uniform `base` into

@@ -70,6 +70,17 @@ uint32_t lava_resource_register_image(const void *_Nullable path, uint32_t lengt
 LAVA_UI_IMPORT("resource_release_image")
 void lava_resource_release_image(const void *_Nullable key, uint32_t length);
 
+// The editor's look.
+
+/// Which theme is current: a number that changes when the editor's theme
+/// does. Cheap; a guest asks before each frame.
+LAVA_UI_IMPORT("theme_generation")
+uint32_t lava_theme_generation(void);
+/// The editor's theme in `ThemeWire`'s bytes, written when they fit in
+/// `capacity`. Returns their length.
+LAVA_UI_IMPORT("theme_get")
+int32_t lava_theme_get(void *_Nullable out, uint32_t capacity);
+
 // Frames.
 
 /// One finished frame: the commands and the side buffers they index into,

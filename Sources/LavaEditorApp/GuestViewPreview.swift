@@ -20,6 +20,9 @@ final class GuestViewPreview: @unchecked Sendable {
         var height: Float
         var scale: Float
         var face: GuestFonts.Face
+        /// The editor's theme, which the view draws in; a change reaches a
+        /// running guest without a restart.
+        var theme: Theme
     }
 
     /// Made on the queue and never changed after: handed to the UI loop.
@@ -64,7 +67,8 @@ final class GuestViewPreview: @unchecked Sendable {
 
     func paint(_ list: DrawList, box: CanvasFrame, font: UIFont, foreground: Color) {
         guard box.w > 0, box.h > 0 else { return }
-        let request = Request(width: box.w, height: box.h, scale: list.displayScale, face: GuestFonts.Face(font))
+        let request = Request(width: box.w, height: box.h, scale: list.displayScale, face: GuestFonts.Face(font),
+                              theme: Theme.current)
         if request != wanted {
             wanted = request
             wantedFont = font
@@ -129,11 +133,12 @@ final class GuestViewPreview: @unchecked Sendable {
                 throw Failure("The view module is larger than \(Self.maximumModuleBytes >> 20) MiB.")
             }
             let view = try ViewGuest(wasm: Array(try Data(contentsOf: module)),
-                                     fonts: GuestFonts(viewport: request.face))
+                                     fonts: GuestFonts(viewport: request.face), theme: request.theme)
             try view.run()
             guest = (view, request.face)
         }
         guard let view = guest?.view else { throw Failure("The view did not start.") }
+        view.theme = request.theme
         // Input meant for a view that has just been started again is about
         // a frame it never drew.
         var wants = false

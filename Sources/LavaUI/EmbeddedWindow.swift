@@ -8,8 +8,9 @@
 // What a window does that this does not: no menu bar, no cursor shapes, no
 // file drags out to the desktop, no renderer. The last is the one that
 // shows. A window's hover tint and wheel scrolling are the renderer's, on
-// scene nodes a flat frame does not have; here the producer scrolls, by the
-// offset it bakes into the frame (`emitDetached(flattenScene:)`).
+// scene nodes a flat frame does not have; here the producer does both —
+// it scrolls by the offset it bakes into the frame, and draws the hovered
+// node's tint (`emitDetached(flattenScene:)`). A press tint is not drawn.
 
 /// One input event, in the view's coordinates.
 public enum EmbeddedInput: Equatable, Sendable {
@@ -132,12 +133,16 @@ public final class EmbeddedWindow {
                 if hovered != HoverState.current {
                     HoverState.set(hovered)
                     HoverRegions.update(hovered: hovered, in: host.rootNode)
+                    // The tint is drawn here, not by a renderer: a new
+                    // hovered node is a new frame.
+                    ViewInvalidation.markNeedsRedraw()
                 }
             }
         case .leave:
             PointerCapture.release()
             PointerRelease.fire()
             HeldModifiers.clear()
+            if HoverState.current != nil { ViewInvalidation.markNeedsRedraw() }
             HoverState.clear()
             HoverRegions.update(hovered: nil, in: host.rootNode)
             PointerState.left()

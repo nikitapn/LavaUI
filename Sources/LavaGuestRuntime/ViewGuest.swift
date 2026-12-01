@@ -43,6 +43,19 @@ public final class ViewGuest {
     }
 
     public let fonts: GuestFonts
+
+    /// The theme the guest's view draws in: the editor's. Setting it
+    /// reaches the guest at its next frame (`theme_generation`), with no
+    /// restart.
+    public var theme: Theme {
+        get { link.theme }
+        set {
+            guard newValue != link.theme else { return }
+            link.theme = newValue
+            link.themeGeneration &+= 1
+        }
+    }
+    private let link: Link
     /// The last frame submitted.
     public private(set) var latestFrame: Frame?
 
@@ -54,7 +67,7 @@ public final class ViewGuest {
     private let frame: Function
     private let inputs: Function?
 
-    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts()) throws {
+    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts(), theme: Theme = Theme.current) throws {
         self.fonts = fonts
         let engine = Engine()
         let store = Store(engine: engine)
@@ -64,6 +77,8 @@ public final class ViewGuest {
         // The import closures reach the instance's memory through this box,
         // filled once the instance exists.
         let link = Link()
+        link.theme = theme
+        self.link = link
         Self.define(&imports, store: store, link: link, fonts: fonts)
 
         let instance: Instance
@@ -154,6 +169,8 @@ public final class ViewGuest {
 
     private final class Link {
         var memory: Memory?
+        var theme = Theme.dark
+        var themeGeneration: UInt32 = 1
         var submit: (Frame) -> Void = { _ in }
 
         /// Guest memory. WasmKit checks the range; one outside it is the
@@ -243,6 +260,10 @@ public final class ViewGuest {
         define("resource_register_font", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
             [.i32(fonts.register(path: link.bytes(i32(a[0]), i32(a[1])), size26_6: i32(a[2]), faceIndex: i32(a[3]),
                                  raster: i32(a[4])))]
+        }
+        define("theme_generation", [], [.i32]) { _ in [.i32(link.themeGeneration)] }
+        define("theme_get", [.i32, .i32], [.i32]) { a in
+            link.offer(ThemeWire.encode(link.theme), at: i32(a[0]), capacity: i32(a[1]))
         }
         // Images are the next service; a guest asking gets none.
         define("resource_register_image", [.i32, .i32, .i32, .i32, .i32], [.i32]) { _ in [.i32(0)] }

@@ -121,4 +121,25 @@ final class EmbeddedWindowTests: XCTestCase {
         let rows = commands(window.frame(width: 100, height: 100, scale: 1)).filter { $0.kind == DrawKind.rect.rawValue }
         XCTAssertEqual(rows.last.map { $0.y + $0.h }, 100, "clamped at the end")
     }
+
+    /// No renderer tints a flat frame: the hovered node's tint is drawn into
+    /// it, and goes when the pointer does.
+    func testTheHoveredNodeIsTintedInTheFrame() throws {
+        let (editor, font) = try fixture()
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "hover")) {
+            VStack { Text("row", onClick: {}) }
+        }
+        let plain = commands(window.frame(width: 200, height: 100, scale: 1)).count
+        window.handle(.move(x: 150, y: 80))
+        XCTAssertFalse(window.needsFrame, "nothing hovered, nothing to draw")
+        window.handle(.move(x: 3, y: 8))
+        XCTAssertTrue(window.needsFrame)
+        let hovered = commands(window.frame(width: 200, height: 100, scale: 1))
+        XCTAssertEqual(hovered.count, plain + 1)
+        window.handle(.move(x: 4, y: 8))
+        XCTAssertFalse(window.needsFrame, "the same node, the same frame")
+        window.handle(.leave)
+        XCTAssertTrue(window.needsFrame)
+        XCTAssertEqual(commands(window.frame(width: 200, height: 100, scale: 1)).count, plain)
+    }
 }

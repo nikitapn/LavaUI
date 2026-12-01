@@ -42,7 +42,9 @@ let wasm = Array(try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments
 // guest asks for it (`HostFonts.viewport()`) rather than choosing its own.
 let viewportFace = GuestFonts.Face(path: LavaResources.root + "/fonts/" + DemoFonts.regular,
                                    size26_6: UInt32(DemoFonts.size * 64))
-let guest = try ViewGuest(wasm: wasm, fonts: GuestFonts(viewport: viewportFace))
+// Both sides in the editor's windowed theme; it changes to Dark below.
+Theme.current = .paper
+let guest = try ViewGuest(wasm: wasm, fonts: GuestFonts(viewport: viewportFace), theme: .paper)
 print("host: instantiated in \(milliseconds(since: started))")
 started = Date()
 try guest.run()
@@ -172,7 +174,16 @@ func click(_ point: (x: Float, y: Float), _ step: String) throws {
 // MARK: - The script
 
 try compare("first frame")
-try click(target(glyphs: 5, "Run 1"), "click Run")
+let plain = lastNative.commands.count / 32
+let run = target(glyphs: 5, "Run 1")
+try send(.move(x: run.x, y: run.y), "hover Run")
+guard native.needsFrame else { fail("hovering Run asks for no frame") }
+try compare("hovering Run")
+guard lastNative.commands.count / 32 == plain + 1 else { fail("hovering Run drew no tint") }
+try send(.leave, "leave")
+try compare("the pointer gone")
+guard lastNative.commands.count / 32 == plain else { fail("the tint stayed after the pointer left") }
+try click(run, "click Run")
 try compare("Run 2")
 try click(target(glyphs: 21, "✗ testRejectsTrailing"), "click the failing row")
 try compare("the failing row expanded")
@@ -186,6 +197,11 @@ try compare("erased")
 try send(.focus(false), "blur")
 try send(.text("x"), "type while blurred")
 try compare("typing while blurred went nowhere")
+
+// The editor's theme changes under a running view: no restart.
+Theme.current = .dark
+guest.theme = .dark
+try compare("the editor went dark")
 
 // Input that changes nothing asks for nothing.
 try send(.move(x: width - 4, y: height - 4), "a move over nothing")

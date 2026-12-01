@@ -10,16 +10,19 @@ its own FreeType and HarfBuzz, and the guest's frame comes out identical to
 the same view laid out natively.
 
 ```text
-host: instantiated in 41.8 ms
-host: lava_start in 19.6 ms, input taken
-host: first frame: identical — 15 commands, 171 glyphs; guest frame in 72.4 ms
-host: Run 2: identical — 15 commands, 171 glyphs; guest frame in 3.9 ms
-host: the failing row expanded: identical — 17 commands, 225 glyphs; guest frame in 2.2 ms
-host: the filter focused: identical — 18 commands, 225 glyphs; guest frame in 9.8 ms
-host: typed "nest": identical — 14 commands, 125 glyphs; guest frame in 9.0 ms
-host: erased: identical — 18 commands, 225 glyphs; guest frame in 2.2 ms
-host: typing while blurred went nowhere: identical — 17 commands, 225 glyphs; guest frame in 2.0 ms
-host: a move over nothing asks for no frame (a typed frame took 9.0 ms)
+host: instantiated in 46.5 ms
+host: lava_start in 22.2 ms, input taken
+host: first frame: identical — 15 commands, 171 glyphs; guest frame in 74.4 ms
+host: hovering Run: identical — 16 commands, 171 glyphs; guest frame in 0.2 ms
+host: the pointer gone: identical — 15 commands, 171 glyphs; guest frame in 0.1 ms
+host: Run 2: identical — 16 commands, 171 glyphs; guest frame in 4.0 ms
+host: the failing row expanded: identical — 18 commands, 225 glyphs; guest frame in 2.2 ms
+host: the filter focused: identical — 18 commands, 225 glyphs; guest frame in 10.0 ms
+host: typed "nest": identical — 14 commands, 125 glyphs; guest frame in 9.3 ms
+host: erased: identical — 18 commands, 225 glyphs; guest frame in 2.3 ms
+host: typing while blurred went nowhere: identical — 17 commands, 225 glyphs; guest frame in 2.1 ms
+host: the editor went dark: identical — 17 commands, 225 glyphs; guest frame in 2.1 ms
+host: a move over nothing asks for no frame (a typed frame took 9.3 ms)
 host: replayed with the editor's faces [100, 101, 102]
 ```
 
@@ -168,8 +171,20 @@ a flat frame has no scene nodes for the renderer to act on:
   72 px as the renderer's, and the frame bakes it in. A widget that claims
   the wheel (`ScrollRouter`) still gets it first.
 - **Hover** is resolved by a hit-test walk on each move (`HoverState`),
-  since no renderer reports it. The renderer's hover *tint* is not drawn:
-  that is a tint over a scene node, and there is none.
+  since no renderer reports it, and the hovered node's **tint** is drawn
+  into the frame (`DrawList.flatHoverTint`): the colour the renderer would
+  lay over the node, inset and rounded as it would, over the node's own
+  paint, and not while something is dragged. A move onto another node is a
+  new frame (0.1–0.2 ms in the guest: no body, no layout); a move within
+  one is none. The press tint, a held button's, is not drawn.
+
+**The editor's theme.** The guest draws in the editor's `Theme`, not
+LavaUI's default: `theme_get` hands it over as `ThemeWire` bytes (LavaUI,
+compiled on both sides; colours as four floats, so exact), and
+`theme_generation` is a counter the guest's `GuestApp` reads before each
+frame. When it moves, the guest sets `Theme.current`, which re-runs
+whatever read it — the editor switching themes reaches a running view with
+its state intact. `ViewGuest.theme` is what the editor sets.
 
 The caret is the renderer's `blinkRect`, which the validator now accepts: a
 focused field costs the guest no frames while it blinks.
@@ -205,7 +220,8 @@ the guest's viewport face (`font_viewport`, `HostFonts.viewport()`), so the
 guest lays out with the editor's own font; a change of face starts the guest
 again.
 
-Checked headless under a test compositor, in both rendering modes — the
+Checked headless under a test compositor, in both rendering modes, input,
+theme (Paper windowed) and hover tints included — the
 compositor's renderer (`LAVA_CLIENT=1`) and the editor's own: the demo
 draws in the editor's monospace face, its title in the SemiBold it
 registered, and ✓ ✗ from Noto Sans Symbols 2 through the fallback chain.
@@ -218,9 +234,7 @@ asks for one.
 
 Not yet:
 
-- **Hover tints and the theme.** No hover feedback is drawn (above), and a
-  guest uses LavaUI's default theme, not the editor's: the demo's filter
-  field is dark in a light view.
+- **The press tint** of a held button (above).
 - **Key releases**, and characters of more than one scalar, which arrive as
   one event per scalar.
 - **The document.** The view does not read the tab it previews.
@@ -291,8 +305,8 @@ not attributed.
 
 ## What is next
 
-- **The document** to the view, the editor's **theme** and hover tints,
-  then bounds on a guest's time and memory (see In the editor).
+- **The document** to the view, then bounds on a guest's time and memory
+  (see In the editor).
 - **From spike to targets.** The stand-ins become a real target, with LavaUI
   split into a part with no engine and the engine's part, instead of
   symlinks and a file list here.

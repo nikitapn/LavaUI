@@ -6,15 +6,31 @@ import CLavaUIHost
 
 public enum GuestApp {
     nonisolated(unsafe) private static var window: EmbeddedWindow?
+    nonisolated(unsafe) private static var themeGeneration: UInt32 = 0
+
+    /// Takes the editor's theme when it has changed since the last look:
+    /// `Theme.current` re-runs whatever reads it.
+    public static func adoptEditorTheme() {
+        let generation = lava_theme_generation()
+        guard generation != themeGeneration else { return }
+        themeGeneration = generation
+        var out = [UInt8](repeating: 0, count: 512)
+        let length = out.withUnsafeMutableBytes { lava_theme_get($0.baseAddress, UInt32($0.count)) }
+        guard length > 0, Int(length) <= out.count, let theme = ThemeWire.decode(Array(out.prefix(Int(length))))
+        else { return }
+        Theme.current = theme
+    }
 
     /// Keeps `root` alive as the view, laid out in `font` (slot 0).
     public static func start<V: View>(editor: Editor, font: UIFont, root: @escaping () -> V) {
+        adoptEditorTheme()
         window = EmbeddedWindow(editor: editor, font: font, root: root)
     }
 
     /// `lava_frame`: a frame at the size the editor's tab has, submitted.
     public static func frame(width: Float, height: Float, scale: Float) -> Int32 {
         guard let window else { return 1 }
+        adoptEditorTheme()
         let captured = window.frame(width: width, height: height, scale: scale)
         captured.commands.withUnsafeBytes { commands in
             captured.glyphs.withUnsafeBytes { glyphs in
