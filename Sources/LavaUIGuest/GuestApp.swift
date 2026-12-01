@@ -1,3 +1,4 @@
+@_exported import LavaBinaryCoding
 @_exported import LavaUI
 
 /// The document a view is about: the tab it previews, as the editor has it —
@@ -90,6 +91,7 @@ public enum GuestApp {
         guard let window else { return 1 }
         adoptEditorTheme()
         adoptDocument()
+        GuestChannel.drain()
         let captured = window.frame(width: width, height: height, scale: scale)
         captured.commands.withUnsafeBytes { commands in
             captured.glyphs.withUnsafeBytes { glyphs in
@@ -99,6 +101,14 @@ public enum GuestApp {
             }
         }
         return 0
+    }
+
+    /// `lava_channel_event`: drains messages and resets delivered by the paired
+    /// model, returning 1 when the view wants a new frame.
+    public static func channelEvent() -> Int32 {
+        guard let window else { return 0 }
+        GuestChannel.drain()
+        return window.needsFrame ? 1 : 0
     }
 
     /// `lava_input`: one event, as scalars. Returns 1 when the view wants a
@@ -131,6 +141,68 @@ extension EmbeddedInput {
             self = .text(Character(scalar))
         case 7: self = .focus(code != 0)
         default: return nil
+        }
+    }
+}
+
+/// The view's end of the single ordered view↔model channel (ADR 004).
+public enum GuestChannel {
+    nonisolated(unsafe) private static var messageHandler: (([UInt8]) -> Void)?
+    nonisolated(unsafe) private static var resetHandler: (() -> Void)?
+
+    /// Registers a handler for incoming model messages. Triggering
+    /// `ViewInvalidation.markGlobalsChanged()` (or mutating `@Observable`
+    /// state) schedules a frame.
+    public static func onMessage(_ handler: @escaping ([UInt8]) -> Void) {
+        messageHandler = handler
+    }
+
+    /// Registers a handler for channel resets (initial attach or reconnect).
+    public static func onReset(_ handler: @escaping () -> Void) {
+        resetHandler = handler
+    }
+
+    /// Sends one whole message to the paired model without blocking.
+    /// Returns true if accepted, false if full or detached.
+    @discardableResult
+    public static func send(_ bytes: [UInt8]) -> Bool {
+        var bytes = bytes
+        let status = bytes.withUnsafeMutableBytes {
+            lava_channel_send($0.baseAddress, UInt32($0.count))
+        }
+        return status == 0
+    }
+
+    /// Encodes `value` with `BinaryEncoder` and sends it to the paired model.
+    @discardableResult
+    public static func send<T: Encodable>(_ value: T) -> Bool {
+        guard let bytes = try? BinaryEncoder().encode(value) else { return false }
+        return send(bytes)
+    }
+
+    static func drain() {
+        var capacity = 4096
+        while true {
+            var kind: UInt32 = 0
+            var out = [UInt8](repeating: 0, count: capacity)
+            let length = out.withUnsafeMutableBytes { buffer in
+                lava_channel_poll(&kind, buffer.baseAddress, UInt32(buffer.count))
+            }
+            switch kind {
+            case 0:
+                return
+            case 1:
+                guard length >= 0 else { return }
+                if Int(length) > capacity {
+                    capacity = Int(length)
+                    continue
+                }
+                messageHandler?(Array(out.prefix(Int(length))))
+            case 2:
+                resetHandler?()
+            default:
+                return
+            }
         }
     }
 }

@@ -108,3 +108,18 @@ void lava_frame_submit(const void *_Nullable commands, uint32_t command_count,
                        const void *_Nullable mesh_vertices, uint32_t mesh_vertex_count,
                        const void *_Nullable spatial_vertices, uint32_t spatial_vertex_count,
                        const void *_Nullable gradients, uint32_t gradient_count);
+
+// View<->Model channel (ADR 004).
+
+/// Sends one whole message from the view to its paired model. Non-blocking:
+/// returns 0 if accepted, 1 if the outbound queue is full, -1 if no model
+/// channel is attached.
+LAVA_UI_IMPORT("channel_send")
+int32_t lava_channel_send(const void *_Nullable bytes, uint32_t length);
+
+/// Polls the next queued event from the paired model.
+/// Sets `*kind`: 0 = empty, 1 = message (written to `out` and consumed when
+/// it fits in `capacity`; returns required byte length), 2 = reset (consumed,
+/// returns 0).
+LAVA_UI_IMPORT("channel_poll")
+int32_t lava_channel_poll(uint32_t *_Nonnull kind, void *_Nullable out, uint32_t capacity);

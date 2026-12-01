@@ -1,0 +1,647 @@
+import Dispatch
+import Foundation
+import Glibc
+@_spi(Fuzzing) internal import WasmKit
+internal import WasmKitWASI
+
+/// A WASM extension model running inside a bounded WasmKit store (ADR 004).
+///
+/// Engine-free (no `LavaUI`, no Vulkan/GLFW) so the exact same runtime runs
+/// inside `LavaEditor` for local workspaces and inside `LavaEditorHost` on
+/// headless remote servers.
+///
+/// The guest's imports are `lava_model_v1` (`Sources/CLavaModelHost`) and WASI
+/// with no preopened directories. Its exports are:
+/// - `lava_start()`
+/// - `lava_alloc(length: i32) -> i32`, `lava_free(ptr: i32, length: i32)`
+/// - `lava_event(kind: i32, handle: i32, value: i64, ptr: i32, length: i32)`
+///
+/// All calls into the guest run on one serial queue; blocking work (child
+/// process I/O, timers) runs on host threads and posts events back.
+public final class ModelGuest: @unchecked Sendable {
+    public struct Limits: Equatable, Sendable {
+        /// Longest any single event delivery may run inside the guest.
+        public var callSeconds: Double
+        /// Longest instantiation and `lava_start` may run.
+        public var startSeconds: Double
+        /// Maximum linear memory the guest may grow to.
+        public var memoryBytes: Int
+        /// Maximum table elements.
+        public var tableElements: Int
+        /// Maximum concurrent child processes a single model may spawn.
+        public var maxProcesses: Int
+
+        public init(callSeconds: Double = 2, startSeconds: Double = 5, memoryBytes: Int = 256 << 20,
+                    tableElements: Int = 1 << 20, maxProcesses: Int = 8) {
+            self.callSeconds = callSeconds
+            self.startSeconds = startSeconds
+            self.memoryBytes = memoryBytes
+            self.tableElements = tableElements
+            self.maxProcesses = maxProcesses
+        }
+
+        public static let standard: Limits = {
+            #if DEBUG
+            Limits(callSeconds: 20, startSeconds: 50)
+            #else
+            Limits()
+            #endif
+        }()
+    }
+
+    public enum Failure: Error, Equatable, CustomStringConvertible, Sendable {
+        case missingExport(String)
+        case trapped(String)
+        case timedOut(seconds: Double)
+        case outOfMemory(limitBytes: Int)
+        case closed
+
+        public var description: String {
+            switch self {
+            case .missingExport(let name): "the model exports no \(name)"
+            case .trapped(let message): "the model trapped: \(message)"
+            case .timedOut(let seconds):
+                "the model ran for more than \(seconds < 1 ? "\(Int(seconds * 1000)) ms" : "\(Int(seconds)) s") without returning"
+            case .outOfMemory(let limit): "the model wanted more than \(limit >> 20) MiB of memory"
+            case .closed: "the model was stopped"
+            }
+        }
+    }
+
+    public static let maximumChannelMessageBytes = 4 << 20
+    private static let maximumQueuedMessages = 256
+    private static let maximumQueuedBytes = 8 << 20
+    private static let tickSeconds = 0.01
+    private static let ignoreSigpipe: Void = { signal(SIGPIPE, SIG_IGN) }()
+
+    private enum EventKind: Int32 {
+        case stdout = 1
+        case stderr = 2
+        case exited = 3
+        case writable = 4
+        case timer = 5
+        case channelMessage = 6
+        case channelReset = 7
+    }
+
+    public let limits: Limits
+    public let workspaceRoot: String
+
+    private let queue = DispatchQueue(label: "lavaeditor.model-guest", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var stoppedFailure: Failure?
+    private var closed = false
+    private var queuedChannel: [[UInt8]] = []
+    private var queuedChannelBytes = 0
+    private var drainScheduled = false
+
+    private let store: Store
+    private let limiter: Limiter
+    private let ticker: DispatchSourceTimer
+    private let instance: Instance
+    private let wasi: WASIBridgeToHost
+    private let memory: Memory?
+    private let fnStart: Function
+    private let fnAlloc: Function
+    private let fnFree: Function
+    private let fnEvent: Function
+    private let link: Link
+
+    private var processes: [Int32: HostedProcess] = [:]
+    private var nextHandle: Int32 = 1
+    private var nextTimer: Int32 = 1
+
+    private let onMessage: @Sendable ([UInt8]) -> Void
+    private let onLog: (@Sendable (String) -> Void)?
+    private let onStopped: (@Sendable (Failure) -> Void)?
+    private let onExit: (@Sendable (Int32) -> Void)?
+
+    public var isStopped: Bool {
+        stateLock.withLock { stoppedFailure != nil || closed }
+    }
+
+    public init(
+        wasm: [UInt8],
+        workspaceRoot: String,
+        limits: Limits = .standard,
+        onMessage: @escaping @Sendable ([UInt8]) -> Void = { _ in },
+        onLog: (@Sendable (String) -> Void)? = nil,
+        onStopped: (@Sendable (Failure) -> Void)? = nil,
+        onExit: (@Sendable (Int32) -> Void)? = nil
+    ) throws {
+        _ = Self.ignoreSigpipe
+        self.limits = limits
+        self.workspaceRoot = workspaceRoot
+        self.onMessage = onMessage
+        self.onLog = onLog
+        self.onStopped = onStopped
+        self.onExit = onExit
+
+        let engine = Engine(configuration: EngineConfiguration(epochInterruption: true))
+        let store = Store(engine: engine)
+        let limiter = Limiter(limits)
+        store.resourceLimiter = limiter
+        self.store = store
+        self.limiter = limiter
+
+        let epoch = engine.epochTicker
+        let ticker = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "lavaeditor.model-epoch"))
+        let tick = DispatchTimeInterval.milliseconds(Int(Self.tickSeconds * 1000))
+        ticker.schedule(deadline: .now() + tick, repeating: tick, leeway: .milliseconds(2))
+        ticker.setEventHandler { epoch.increment() }
+        ticker.resume()
+        self.ticker = ticker
+
+        var imports = Imports()
+        let wasi = try WASIBridgeToHost(args: ["model"], environment: [:], preopens: [WASIBridgeToHost.Preopen]())
+        wasi.link(to: &imports, store: store)
+
+        let link = Link(workspaceRoot: Array(workspaceRoot.utf8))
+        self.link = link
+        Self.define(&imports, store: store, link: link)
+
+        let instance: Instance
+        let fnStart: Function, fnAlloc: Function, fnFree: Function, fnEvent: Function
+        do {
+            Self.arm(store, seconds: limits.startSeconds)
+            instance = try parseWasm(bytes: wasm).instantiate(store: store, imports: imports)
+            guard let s = instance.exports[function: "lava_start"] else { throw Failure.missingExport("lava_start") }
+            guard let a = instance.exports[function: "lava_alloc"] else { throw Failure.missingExport("lava_alloc") }
+            guard let f = instance.exports[function: "lava_free"] else { throw Failure.missingExport("lava_free") }
+            guard let e = instance.exports[function: "lava_event"] else { throw Failure.missingExport("lava_event") }
+            (fnStart, fnAlloc, fnFree, fnEvent) = (s, a, f, e)
+            try wasi.initialize(instance)
+        } catch {
+            try? wasi.close()
+            ticker.cancel()
+            throw Self.classify(error, limits: limits, limiter: limiter, seconds: limits.startSeconds)
+        }
+
+        self.wasi = wasi
+        self.instance = instance
+        self.memory = instance.exports[memory: "memory"]
+        self.fnStart = fnStart
+        self.fnAlloc = fnAlloc
+        self.fnFree = fnFree
+        self.fnEvent = fnEvent
+        link.memory = memory
+
+        link.onLog = { [weak self] text in self?.onLog?(text) }
+        link.onProcessStart = { [weak self] argv in self?.startProcess(argv) ?? -1 }
+        link.onProcessWrite = { [weak self] handle, data in self?.processes[handle]?.write(data) ?? -1 }
+        link.onProcessCloseInput = { [weak self] handle in _ = self?.processes[handle]?.write(nil) }
+        link.onProcessStop = { [weak self] handle in self?.stopProcess(handle) }
+        link.onTimerStart = { [weak self] ns in self?.startTimer(nanoseconds: ns) ?? -1 }
+        link.onChannelSend = { [weak self] bytes in
+            guard let self, !self.isStopped else { return -1 }
+            self.onMessage(bytes)
+            return 0
+        }
+        link.onFinish = { [weak self] status in self?.onExit?(status) }
+    }
+
+    deinit {
+        ticker.cancel()
+        for process in processes.values { process.terminate() }
+        processes.removeAll()
+        try? wasi.close()
+    }
+
+    /// Runs `lava_start` asynchronously on the model's serial queue.
+    public func start() {
+        queue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.runGuarded(seconds: self.limits.startSeconds) {
+                _ = try self.fnStart([])
+            }
+        }
+    }
+
+    /// Enqueues one whole view → model message without blocking.
+    /// Returns 0 = queued, 1 = queue full, -1 = stopped or too large.
+    @discardableResult
+    public func sendMessage(_ bytes: [UInt8]) -> Int32 {
+        guard bytes.count <= Self.maximumChannelMessageBytes else { return -1 }
+        let shouldSchedule: Bool
+        stateLock.lock()
+        if stoppedFailure != nil || closed {
+            stateLock.unlock()
+            return -1
+        }
+        if queuedChannel.count >= Self.maximumQueuedMessages
+            || queuedChannelBytes + bytes.count > Self.maximumQueuedBytes
+        {
+            stateLock.unlock()
+            return 1
+        }
+        queuedChannel.append(bytes)
+        queuedChannelBytes += bytes.count
+        shouldSchedule = !drainScheduled
+        drainScheduled = true
+        stateLock.unlock()
+
+        if shouldSchedule {
+            queue.async { [weak self] in self?.drainChannelMessages() }
+        }
+        return 0
+    }
+
+    /// Clears stale queued inbound messages and delivers a channel reset event
+    /// so the model pushes a fresh snapshot to the newly attached view.
+    public func sendReset() {
+        stateLock.lock()
+        if stoppedFailure != nil || closed {
+            stateLock.unlock()
+            return
+        }
+        queuedChannel.removeAll(keepingCapacity: true)
+        queuedChannelBytes = 0
+        stateLock.unlock()
+
+        queue.async { [weak self] in
+            guard let self, !self.isStopped else { return }
+            self.deliver(.channelReset, handle: 0)
+        }
+    }
+
+    /// Permanently stops the model and terminates any child processes it started.
+    public func stop() {
+        let alreadyClosed: Bool = stateLock.withLock {
+            let was = closed
+            closed = true
+            queuedChannel.removeAll()
+            queuedChannelBytes = 0
+            return was
+        }
+        guard !alreadyClosed else { return }
+        ticker.cancel()
+        queue.async { [weak self] in
+            guard let self else { return }
+            for process in self.processes.values { process.terminate() }
+            self.processes.removeAll()
+        }
+    }
+
+    // MARK: - Queue-confined execution
+
+    private func drainChannelMessages() {
+        while true {
+            stateLock.lock()
+            if stoppedFailure != nil || closed || queuedChannel.isEmpty {
+                drainScheduled = false
+                stateLock.unlock()
+                return
+            }
+            let next = queuedChannel.removeFirst()
+            queuedChannelBytes -= next.count
+            stateLock.unlock()
+
+            deliver(.channelMessage, handle: 0, bytes: next)
+        }
+    }
+
+    private func post(_ kind: EventKind, handle: Int32, value: Int64 = 0, bytes: [UInt8] = [],
+                      then: (@Sendable () -> Void)? = nil) {
+        queue.async { [weak self] in
+            defer { then?() }
+            guard let self, !self.isStopped else { return }
+            if kind == .exited {
+                self.processes.removeValue(forKey: handle)
+            }
+            self.deliver(kind, handle: handle, value: value, bytes: bytes)
+        }
+    }
+
+    private func deliver(_ kind: EventKind, handle: Int32, value: Int64 = 0, bytes: [UInt8] = []) {
+        guard !isStopped else { return }
+        runGuarded(seconds: limits.callSeconds) {
+            var address: UInt32 = 0
+            if !bytes.isEmpty {
+                guard let memory = self.memory,
+                      case .i32(let allocated)? = try self.fnAlloc([.i32(UInt32(bytes.count))]).first
+                else { return }
+                address = allocated
+                try memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: bytes.count) { buffer in
+                    for (index, byte) in bytes.enumerated() { buffer[index] = byte }
+                }
+            }
+            _ = try self.fnEvent([
+                .i32(UInt32(bitPattern: kind.rawValue)),
+                .i32(UInt32(bitPattern: handle)),
+                .i64(UInt64(bitPattern: value)),
+                .i32(address),
+                .i32(UInt32(bytes.count)),
+            ])
+            if address != 0 {
+                _ = try self.fnFree([.i32(address), .i32(UInt32(bytes.count))])
+            }
+        }
+    }
+
+    private func runGuarded(seconds: Double, _ body: () throws -> Void) {
+        guard !isStopped else { return }
+        Self.arm(store, seconds: seconds)
+        do {
+            try body()
+        } catch {
+            let failure = Self.classify(error, limits: limits, limiter: limiter, seconds: seconds)
+            let notify: Bool = stateLock.withLock {
+                guard stoppedFailure == nil, !closed else { return false }
+                stoppedFailure = failure
+                queuedChannel.removeAll()
+                queuedChannelBytes = 0
+                return true
+            }
+            ticker.cancel()
+            for process in processes.values { process.terminate() }
+            processes.removeAll()
+            if notify { onStopped?(failure) }
+        }
+    }
+
+    private func startProcess(_ argv: [String]) -> Int32 {
+        guard !argv.isEmpty, processes.count < limits.maxProcesses else { return -1 }
+        let handle = nextHandle
+        nextHandle &+= 1
+        do {
+            let process = try HostedProcess(
+                handle: handle,
+                argv: argv,
+                directory: workspaceRoot,
+                post: { [weak self] kind, handle, value, bytes, then in
+                    self?.post(kind, handle: handle, value: value, bytes: bytes, then: then)
+                }
+            )
+            processes[handle] = process
+            return handle
+        } catch {
+            return -1
+        }
+    }
+
+    private func stopProcess(_ handle: Int32) {
+        processes[handle]?.terminate()
+    }
+
+    private func startTimer(nanoseconds: UInt64) -> Int32 {
+        let id = nextTimer
+        nextTimer &+= 1
+        let clamped = Int(min(nanoseconds, UInt64(Int.max)))
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + .nanoseconds(clamped)) { [weak self] in
+            self?.post(.timer, handle: id)
+        }
+        return id
+    }
+
+    // MARK: - Bounds
+
+    private static func arm(_ store: Store, seconds: Double) {
+        store.setEpochDeadline(ticksBeyondCurrent: UInt64((seconds / tickSeconds).rounded(.up)) + 1)
+    }
+
+    private static func classify(_ error: Error, limits: Limits, limiter: Limiter, seconds: Double) -> Failure {
+        if let failure = error as? Failure { return failure }
+        let detail = String(describing: error)
+        if detail.contains("epoch deadline reached") { return .timedOut(seconds: seconds) }
+        if limiter.refused { return .outOfMemory(limitBytes: limits.memoryBytes) }
+        return .trapped(detail)
+    }
+
+    private final class Limiter: ResourceLimiter, @unchecked Sendable {
+        let limits: Limits
+        private(set) var refused = false
+
+        init(_ limits: Limits) { self.limits = limits }
+
+        func limitMemoryGrowth(to desired: Int) throws -> Bool {
+            guard desired <= limits.memoryBytes else {
+                refused = true
+                return false
+            }
+            return true
+        }
+
+        func limitTableGrowth(to desired: Int) throws -> Bool {
+            guard desired <= limits.tableElements else {
+                refused = true
+                return false
+            }
+            return true
+        }
+    }
+
+    // MARK: - Hosted child processes
+
+    private final class HostedProcess: @unchecked Sendable {
+        static let inputLimit = 1 << 20
+        static let outputWindow = 16
+
+        let handle: Int32
+        private let process = Process()
+        private let stdin = Pipe(), stdout = Pipe(), stderr = Pipe()
+        private let condition = NSCondition()
+        private var queued: [[UInt8]?] = []
+        private var queuedBytes = 0
+        private var full = false
+        private var gone = false
+
+        init(
+            handle: Int32,
+            argv: [String],
+            directory: String,
+            post: @escaping @Sendable (EventKind, Int32, Int64, [UInt8], (@Sendable () -> Void)?) -> Void
+        ) throws {
+            self.handle = handle
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+            process.arguments = argv
+            if !directory.isEmpty {
+                process.currentDirectoryURL = URL(fileURLWithPath: directory)
+            }
+            process.standardInput = stdin
+            process.standardOutput = stdout
+            process.standardError = stderr
+            try process.run()
+
+            let readers = DispatchGroup()
+            for (pipe, kind) in [(stdout, EventKind.stdout), (stderr, .stderr)] {
+                readers.enter()
+                Thread.detachNewThread { [handle] in
+                    let window = DispatchSemaphore(value: Self.outputWindow)
+                    let file = pipe.fileHandleForReading
+                    while true {
+                        let data = file.availableData
+                        if data.isEmpty { break }
+                        window.wait()
+                        post(kind, handle, 0, Array(data)) { window.signal() }
+                    }
+                    readers.leave()
+                }
+            }
+            Thread.detachNewThread { [self] in writeLoop(post: post) }
+            let process = self.process
+            Thread.detachNewThread { [self, handle] in
+                process.waitUntilExit()
+                readers.wait()
+                condition.lock()
+                gone = true
+                condition.broadcast()
+                condition.unlock()
+                post(.exited, handle, Int64(process.terminationStatus), [], nil)
+            }
+        }
+
+        func write(_ data: [UInt8]?) -> Int32 {
+            condition.lock()
+            defer { condition.unlock() }
+            guard !gone else { return -1 }
+            queued.append(data)
+            queuedBytes += data?.count ?? 0
+            condition.broadcast()
+            if queuedBytes > Self.inputLimit {
+                full = true
+                return 1
+            }
+            return 0
+        }
+
+        func terminate() {
+            condition.lock()
+            gone = true
+            queued.removeAll()
+            queuedBytes = 0
+            condition.broadcast()
+            condition.unlock()
+            if process.isRunning {
+                process.terminate()
+            }
+        }
+
+        private func writeLoop(
+            post: @escaping @Sendable (EventKind, Int32, Int64, [UInt8], (@Sendable () -> Void)?) -> Void
+        ) {
+            let file = stdin.fileHandleForWriting
+            while true {
+                condition.lock()
+                while queued.isEmpty && !gone { condition.wait() }
+                if queued.isEmpty {
+                    condition.unlock()
+                    try? file.close()
+                    return
+                }
+                let next = queued.removeFirst()
+                condition.unlock()
+                guard let next else {
+                    try? file.close()
+                    return
+                }
+                do { try file.write(contentsOf: Data(next)) } catch { return }
+                condition.lock()
+                queuedBytes -= next.count
+                let announce = full && queuedBytes <= Self.inputLimit / 2
+                if announce { full = false }
+                condition.unlock()
+                if announce { post(.writable, handle, 0, [], nil) }
+            }
+        }
+    }
+
+    // MARK: - lava_model_v1
+
+    private final class Link {
+        var memory: Memory?
+        let workspaceRoot: [UInt8]
+        var onLog: (String) -> Void = { _ in }
+        var onProcessStart: ([String]) -> Int32 = { _ in -1 }
+        var onProcessWrite: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
+        var onProcessCloseInput: (Int32) -> Void = { _ in }
+        var onProcessStop: (Int32) -> Void = { _ in }
+        var onTimerStart: (UInt64) -> Int32 = { _ in -1 }
+        var onChannelSend: ([UInt8]) -> Int32 = { _ in -1 }
+        var onFinish: (Int32) -> Void = { _ in }
+
+        init(workspaceRoot: [UInt8]) {
+            self.workspaceRoot = workspaceRoot
+        }
+
+        func bytes(_ address: UInt32, _ count: UInt32, limit: Int = ModelGuest.maximumChannelMessageBytes) -> [UInt8]? {
+            guard Int(count) <= limit else { return nil }
+            guard count > 0 else { return [] }
+            guard let memory else { return nil }
+            return try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: Int(count)) {
+                Array($0)
+            }
+        }
+
+        func store(_ address: UInt32, _ data: [UInt8]) {
+            guard !data.isEmpty, let memory else { return }
+            _ = try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: data.count) { buffer in
+                for (index, byte) in data.enumerated() { buffer[index] = byte }
+            }
+        }
+
+        func offer(_ data: [UInt8], at address: UInt32, capacity: UInt32) -> [Value] {
+            if data.count <= Int(capacity) { store(address, data) }
+            return [.i32(UInt32(data.count))]
+        }
+    }
+
+    private static func define(_ imports: inout Imports, store: Store, link: Link) {
+        func i32(_ value: Value) -> UInt32 { if case .i32(let raw) = value { return raw }; return 0 }
+        func s32(_ value: Value) -> Int32 { Int32(bitPattern: i32(value)) }
+        func i64(_ value: Value) -> UInt64 { if case .i64(let raw) = value { return raw }; return 0 }
+
+        func define(_ name: String, _ parameters: [ValueType], _ results: [ValueType],
+                    _ body: @escaping ([Value]) -> [Value]) {
+            imports.define(module: "lava_model_v1", name: name,
+                           Function(store: store, type: FunctionType(parameters: parameters, results: results)) {
+                _, arguments in
+                guard arguments.count == parameters.count else { return results.map { _ in .i32(0) } }
+                return body(arguments)
+            })
+        }
+
+        define("log", [.i32, .i32], []) { a in
+            if let data = link.bytes(i32(a[0]), i32(a[1]), limit: 65536) {
+                link.onLog(String(decoding: data, as: UTF8.self))
+            }
+            return []
+        }
+        define("workspace_root", [.i32, .i32], [.i32]) { a in
+            link.offer(link.workspaceRoot, at: i32(a[0]), capacity: i32(a[1]))
+        }
+        define("process_start", [.i32, .i32], [.i32]) { a in
+            guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: 65536) else {
+                return [.i32(UInt32(bitPattern: -1))]
+            }
+            let argv = raw.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
+            return [.i32(UInt32(bitPattern: link.onProcessStart(argv)))]
+        }
+        define("process_write", [.i32, .i32, .i32], [.i32]) { a in
+            guard let data = link.bytes(i32(a[1]), i32(a[2]), limit: 1 << 20) else {
+                return [.i32(UInt32(bitPattern: -1))]
+            }
+            return [.i32(UInt32(bitPattern: link.onProcessWrite(s32(a[0]), data)))]
+        }
+        define("process_close_input", [.i32], []) { a in
+            link.onProcessCloseInput(s32(a[0]))
+            return []
+        }
+        define("process_stop", [.i32], []) { a in
+            link.onProcessStop(s32(a[0]))
+            return []
+        }
+        define("timer_start", [.i64], [.i32]) { a in
+            [.i32(UInt32(bitPattern: link.onTimerStart(i64(a[0]))))]
+        }
+        define("channel_send", [.i32, .i32], [.i32]) { a in
+            guard let data = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumChannelMessageBytes) else {
+                return [.i32(UInt32(bitPattern: -1))]
+            }
+            return [.i32(UInt32(bitPattern: link.onChannelSend(data)))]
+        }
+        define("finish", [.i32], []) { a in
+            link.onFinish(s32(a[0]))
+            return []
+        }
+    }
+}

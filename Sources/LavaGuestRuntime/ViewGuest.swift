@@ -121,6 +121,18 @@ public final class ViewGuest {
     }
     /// The largest document the guest is given: the editor's preview limit.
     public static let maximumDocumentBytes = 8 << 20
+    /// The largest single message that may cross the view↔model channel.
+    public static let maximumChannelMessageBytes = 4 << 20
+    /// Bounded incoming channel queue (model → view).
+    private static let maximumIncomingMessages = 256
+    private static let maximumIncomingBytes = 8 << 20
+
+    /// Called when the view sends a message over `channel_send`. Non-blocking:
+    /// return 0 = accepted, 1 = queue full, -1 = no channel attached.
+    public var onChannelSend: (([UInt8]) -> Int32)? {
+        get { link.onChannelSend }
+        set { link.onChannelSend = newValue }
+    }
 
     /// The document the view is about — the tab it previews. Setting it
     /// reaches the guest at its next frame (`document_generation`), with no
@@ -146,6 +158,7 @@ public final class ViewGuest {
     private let start: Function
     private let frame: Function
     private let inputs: Function?
+    private let channelEvents: Function?
 
     public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts(), theme: Theme = Theme.current,
                 limits: Limits = .standard) throws {
@@ -200,6 +213,7 @@ public final class ViewGuest {
         self.start = start
         self.frame = frame
         self.inputs = instance.exports[function: "lava_input"]
+        self.channelEvents = instance.exports[function: "lava_channel_event"]
         link.memory = memory
         link.submit = { [weak self] in self?.latestFrame = $0 }
     }
@@ -231,6 +245,31 @@ public final class ViewGuest {
 
     /// Whether the guest takes input at all.
     public var takesInput: Bool { inputs != nil }
+
+    /// Whether the guest exports `lava_channel_event`.
+    public var takesChannelEvents: Bool { channelEvents != nil }
+
+    /// Enqueues one model → view message and notifies the view if it exports
+    /// `lava_channel_event`. Returns true when the view wants a new frame.
+    @discardableResult
+    public func deliverChannelMessage(_ bytes: [UInt8]) throws -> Bool {
+        guard bytes.count <= Self.maximumChannelMessageBytes else { return false }
+        link.enqueueChannel(.message(bytes))
+        return try drainChannelEvent()
+    }
+
+    /// Enqueues a channel reset (attach or reconnect) and notifies the view.
+    /// Returns true when the view wants a new frame.
+    @discardableResult
+    public func deliverChannelReset() throws -> Bool {
+        link.enqueueChannel(.reset)
+        return try drainChannelEvent()
+    }
+
+    private func drainChannelEvent() throws -> Bool {
+        guard let channelEvents else { return true }
+        return try call(channelEvents, []) == 1
+    }
 
     /// Delivers `event`; true when the view wants a new frame.
     @discardableResult
@@ -322,6 +361,11 @@ public final class ViewGuest {
     // MARK: - lava_ui_v1
 
     private final class Link {
+        enum ChannelItem {
+            case message([UInt8])
+            case reset
+        }
+
         var memory: Memory?
         var theme = Theme.dark
         var themeGeneration: UInt32 = 1
@@ -330,6 +374,47 @@ public final class ViewGuest {
         /// 0 until a document is set: a view outside a preview has none.
         var documentGeneration: UInt32 = 0
         var submit: (Frame?) -> Void = { _ in }
+        var onChannelSend: (([UInt8]) -> Int32)?
+        private var channelQueue: [ChannelItem] = []
+        private var channelBytes = 0
+
+        func enqueueChannel(_ item: ChannelItem) {
+            let size: Int = switch item {
+            case .message(let bytes): bytes.count
+            case .reset: 0
+            }
+            // A reset supersedes stale messages from the previous session.
+            if case .reset = item {
+                channelQueue.removeAll(keepingCapacity: true)
+                channelBytes = 0
+            }
+            guard channelQueue.count < ViewGuest.maximumIncomingMessages,
+                  channelBytes + size <= ViewGuest.maximumIncomingBytes
+            else { return }
+            channelQueue.append(item)
+            channelBytes += size
+        }
+
+        func pollChannel(kindAddress: UInt32, outAddress: UInt32, capacity: UInt32) -> Int32 {
+            guard let first = channelQueue.first else {
+                store(kindAddress, words: [0])
+                return 0
+            }
+            switch first {
+            case .reset:
+                channelQueue.removeFirst()
+                store(kindAddress, words: [2])
+                return 0
+            case .message(let data):
+                store(kindAddress, words: [1])
+                if data.count <= Int(capacity) {
+                    store(outAddress, data)
+                    channelQueue.removeFirst()
+                    channelBytes -= data.count
+                }
+                return Int32(data.count)
+            }
+        }
 
         /// Guest memory, up to `limit` bytes. Returns nil when the range is
         /// outside guest memory or exceeds `limit`, rather than allocating
@@ -444,6 +529,16 @@ public final class ViewGuest {
         // Images are the next service; a guest asking gets none.
         define("resource_register_image", [.i32, .i32, .i32, .i32, .i32], [.i32]) { _ in [.i32(0)] }
         define("resource_release_image", [.i32, .i32], []) { _ in [] }
+        define("channel_send", [.i32, .i32], [.i32]) { a in
+            guard let data = link.bytes(i32(a[0]), i32(a[1]), limit: ViewGuest.maximumChannelMessageBytes),
+                  let handler = link.onChannelSend
+            else { return [.i32(UInt32(bitPattern: -1))] }
+            return [.i32(UInt32(bitPattern: handler(data)))]
+        }
+        define("channel_poll", [.i32, .i32, .i32], [.i32]) { a in
+            [.i32(UInt32(bitPattern: link.pollChannel(kindAddress: i32(a[0]), outAddress: i32(a[1]),
+                                                      capacity: i32(a[2]))))]
+        }
         define("frame_submit", Array(repeating: .i32, count: 10), []) { a in
             // The embedded format: commands are 32 bytes, glyphs 16; the
             // validator bounds the counts. Reject an over-limit or OOB

@@ -119,6 +119,7 @@ var products: [Product] = [
     .library(name: "LavaModelGuest", targets: ["LavaModelGuest"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
+    .library(name: "LavaModelRuntime", targets: ["LavaModelRuntime"]),
     .library(name: "LavaHost", targets: ["LavaHost"]),
     .library(name: "LavaText", targets: ["LavaText"]),
     .library(name: "LavaMenu", targets: ["LavaMenu"]),
@@ -621,6 +622,16 @@ var targets: [Target] = [
         ],
         swiftSettings: interopCxx + wasmKitUnderCxx
     ),
+    // An engine-free WASM extension model runtime (ADR 004): runs `model.wasm`
+    // over WasmKit with workspace root, child processes, timers, and the
+    // view<->model channel. Usable in both LavaEditor and headless LavaEditorHost.
+    .target(
+        name: "LavaModelRuntime",
+        dependencies: [
+            .product(name: "WasmKit", package: "WasmKit"),
+            .product(name: "WasmKitWASI", package: "WasmKit"),
+        ]
+    ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
     .target(
         name: "LavaHost",
@@ -763,6 +774,10 @@ var targets: [Target] = [
         name: "LavaGuestRuntimeTests",
         dependencies: ["LavaGuestRuntime", "LavaGuestHost", "LavaUI", .product(name: "WAT", package: "WasmKit")],
         swiftSettings: interopCxx + wasmKitUnderCxx
+    ),
+    .testTarget(
+        name: "LavaModelRuntimeTests",
+        dependencies: ["LavaModelRuntime", .product(name: "WAT", package: "WasmKit")]
     ),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
     .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),
