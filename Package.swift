@@ -114,6 +114,7 @@ var products: [Product] = [
     .executable(name: "LavaChooser", targets: ["LavaChooser"]),
     .executable(name: "lavactl", targets: ["LavaCtl"]),
     .library(name: "LavaUI", targets: ["LavaUI"]),
+    .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
     .library(name: "LavaHost", targets: ["LavaHost"]),
@@ -563,6 +564,19 @@ var targets: [Target] = [
             "LavaGuestCanvas",
         ],
         swiftSettings: lavaUISwiftSettings
+    ),
+    // The guest SDK a WASI LavaUI view extension depends on: re-exports
+    // `LavaUI` and supplies `GuestApp`, `HostDocument`, and `HostFonts` over
+    // `lava_ui_v1`.
+    .target(
+        name: "LavaUIGuest",
+        dependencies: [
+            "LavaUI",
+            .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
+        ],
+        swiftSettings: [
+            .interoperabilityMode(.Cxx, .when(platforms: [.linux])),
+        ]
     ),
     // What the editor answers a LavaUI extension guest with (fonts, and the
     // font map its frames replay through). No WebAssembly runtime: the one
