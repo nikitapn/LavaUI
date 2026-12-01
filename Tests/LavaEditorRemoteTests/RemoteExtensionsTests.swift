@@ -1,5 +1,6 @@
 import Foundation
 import Glibc
+import LavaBinaryCoding
 import LavaEditorHostAPI
 @testable import LavaEditorRemote
 import NPRPC
@@ -193,6 +194,177 @@ final class RemoteExtensionsTests: XCTestCase {
         XCTAssertEqual(channel.send(Array("after-drop".utf8)), 0)
         XCTAssertTrue(events.wait(resets: 2, messages: 4, timeout: 5), "after send: \(events.summary)")
         XCTAssertEqual(events.messages[3], "after-drop")
+    }
+
+    /// End-to-end test of the real compiled `Examples/SwiftTestRunner/model.wasm`
+    /// running on `EditorHostServer`: discovers tests in a real temporary SwiftPM
+    /// package via `swift test list`, runs them via `swift test`, streams live
+    /// pass/fail snapshots, survives a dropped TCP connection, and replays the
+    /// final snapshot on reconnect.
+    func testRealSwiftTestRunnerModelRunsOverRemoteHost() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let modelURL = repoRoot.appendingPathComponent("Examples/SwiftTestRunner/model.wasm")
+        guard FileManager.default.fileExists(atPath: modelURL.path) else {
+            throw XCTSkip("Run Examples/SwiftTestRunner/build.sh to build model.wasm")
+        }
+
+        let (workspace, root) = try open()
+        // Create a tiny SwiftPM package inside the remote workspace root.
+        let testsDir = root.appendingPathComponent("Tests/SampleTests")
+        try FileManager.default.createDirectory(at: testsDir, withIntermediateDirectories: true)
+        try """
+        // swift-tools-version: 6.0
+        import PackageDescription
+        let package = Package(
+            name: "SamplePkg",
+            targets: [
+                .testTarget(name: "SampleTests"),
+            ]
+        )
+        """.write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+        try """
+        import XCTest
+        final class SampleTests: XCTestCase {
+            func testPasses() { XCTAssertEqual(2 + 2, 4) }
+            func testFails() { XCTAssertEqual(2 + 2, 5, "math mismatch") }
+        }
+        """.write(to: testsDir.appendingPathComponent("SampleTests.swift"), atomically: true, encoding: .utf8)
+
+        let collector = SnapshotCollector()
+        let channel = workspace.extensions.openModel(
+            extensionID: "examples.swift-test-runner",
+            instanceKey: "runner:1",
+            modelURL: modelURL,
+            workspaceRoot: root.path,
+            onMessage: { bytes in
+                if let msg = try? BinaryDecoder().decode(WireModelToView.self, from: bytes) {
+                    switch msg {
+                    case .snapshot(let snap): collector.record(snap)
+                    }
+                }
+            },
+            onReset: { collector.recordReset() },
+            onError: { collector.recordError($0) }
+        )
+        defer { channel.close() }
+
+        // 1. Model auto-discovers both tests on initial reset.
+        let discovered = collector.wait(timeout: 60) { _, _, snap in
+            !snap.busy && snap.tests.count == 2
+        }
+        let initial = try XCTUnwrap(discovered, "discovery failed; state=\(collector.summary)")
+        XCTAssertEqual(initial.workspaceRoot, root.path)
+        XCTAssertEqual(Set(initial.tests.map(\.name)), ["testPasses", "testFails"])
+        XCTAssertTrue(initial.error.isEmpty, initial.error)
+
+        // 2. Run all tests via BinaryCoding ViewToModel.runAll(filter: "").
+        let runCmd = try BinaryEncoder().encode(WireViewToModel.runAll(filter: ""))
+        XCTAssertEqual(channel.send(runCmd), 0)
+
+        let finished = collector.wait(timeout: 60) { _, _, snap in
+            !snap.busy
+                && snap.tests.first(where: { $0.name == "testPasses" })?.status == 2
+                && snap.tests.first(where: { $0.name == "testFails" })?.status == 3
+        }
+        let ran = try XCTUnwrap(finished, "run failed; state=\(collector.summary)")
+        let failedEntry = try XCTUnwrap(ran.tests.first(where: { $0.name == "testFails" }))
+        XCTAssertFalse(failedEntry.output.isEmpty, "expected XCTAssert failure detail in output")
+
+        // 3. Cut the TCP connection — remote model stays alive and replays the
+        //    finished snapshot on reconnect!
+        let resetsBefore = collector.resets
+        let countBefore = collector.snapshotCount
+        Self.proxy?.cut()
+
+        let replayed = collector.wait(timeout: 15) { resets, count, snap in
+            resets > resetsBefore
+                && count > countBefore
+                && snap.tests.first(where: { $0.name == "testPasses" })?.status == 2
+                && snap.tests.first(where: { $0.name == "testFails" })?.status == 3
+        }
+        XCTAssertNotNil(replayed, "replayed snapshot after drop missing; state=\(collector.summary)")
+        XCTAssertTrue(collector.errors.isEmpty, "unexpected errors: \(collector.errors)")
+    }
+}
+
+private struct WireTestEntry: Codable, Sendable {
+    var id: String
+    var suite: String
+    var name: String
+    var status: UInt8
+    var duration: String
+    var output: String
+}
+
+private struct WireRunnerSnapshot: Codable, Sendable {
+    var workspaceRoot: String
+    var phase: String
+    var busy: Bool
+    var tests: [WireTestEntry]
+    var logTail: String
+    var error: String
+}
+
+private enum WireViewToModel: Codable, Sendable {
+    case discover
+    case runAll(filter: String)
+    case runOne(id: String)
+    case cancel
+}
+
+private enum WireModelToView: Codable, Sendable {
+    case snapshot(WireRunnerSnapshot)
+}
+
+private final class SnapshotCollector: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var _resets = 0
+    private var _snapshots: [WireRunnerSnapshot] = []
+    private var _errors: [String] = []
+
+    var resets: Int { condition.withLock { _resets } }
+    var snapshotCount: Int { condition.withLock { _snapshots.count } }
+    var errors: [String] { condition.withLock { _errors } }
+    var summary: String {
+        condition.withLock {
+            let last = _snapshots.last.map { "phase=\($0.phase) busy=\($0.busy) tests=\($0.tests.map { "\($0.name):\($0.status)" }) err=\($0.error)" } ?? "none"
+            return "resets=\(_resets) count=\(_snapshots.count) last=[\(last)] errors=\(_errors)"
+        }
+    }
+
+    func recordReset() {
+        condition.withLock {
+            _resets += 1
+            condition.broadcast()
+        }
+    }
+
+    func record(_ snapshot: WireRunnerSnapshot) {
+        condition.withLock {
+            _snapshots.append(snapshot)
+            condition.broadcast()
+        }
+    }
+
+    func recordError(_ error: String) {
+        condition.withLock {
+            _errors.append(error)
+            condition.broadcast()
+        }
+    }
+
+    func wait(timeout: TimeInterval, matching predicate: (Int, Int, WireRunnerSnapshot) -> Bool) -> WireRunnerSnapshot? {
+        let deadline = Date().addingTimeInterval(timeout)
+        condition.lock()
+        defer { condition.unlock() }
+        while true {
+            if let last = _snapshots.last, predicate(_resets, _snapshots.count, last) { return last }
+            if !_errors.isEmpty { return nil }
+            if !condition.wait(until: deadline) { return nil }
+        }
     }
 }
 

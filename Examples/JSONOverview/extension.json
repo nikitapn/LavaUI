@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "examples.json-overview",
+  "view": "view.wasm",
+  "commands": [
+    {
+      "id": "overview",
+      "title": "JSON Overview",
+      "kind": "viewSurface",
+      "languages": ["json"],
+      "fileExtensions": ["json"]
+    }
+  ]
+}

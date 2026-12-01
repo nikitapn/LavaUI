@@ -1,0 +1,466 @@
+import LavaModelGuest
+import SwiftTestProtocol
+
+@_cdecl("lava_start")
+func start() {
+    ModelHost.start {
+        await TestRunnerModel().run()
+    }
+}
+
+/// Runs inside `model.wasm` next to the workspace (locally in LavaEditor OR
+/// remotely on LavaEditorHost). Single-threaded on `ModelHostExecutor`, so all
+/// state mutations are race-free without locks.
+private final class TestRunnerModel: @unchecked Sendable {
+    private var snapshot = RunnerSnapshot(
+        workspaceRoot: ModelHost.workspaceRoot,
+        phase: "Ready",
+        busy: false,
+        tests: [],
+        logTail: "",
+        error: ""
+    )
+    private var hasDiscoveredOnce = false
+    private var activeProcess: HostProcess?
+    private var activeTask: Task<Void, Never>?
+    private var cancelledCurrent = false
+    private var logLines: [String] = []
+    private var discoveredBuffer: [TestEntry] = []
+    private var discoveredSeen: Set<String> = []
+    private var runCurrentIndex: Int?
+    private var runTouched: Set<Int> = []
+
+    func run() async {
+        let decoder = BinaryDecoder()
+        for await event in ModelChannel.events {
+            switch event {
+            case .reset:
+                pushSnapshot()
+                if !hasDiscoveredOnce && !snapshot.busy {
+                    hasDiscoveredOnce = true
+                    startDiscover()
+                }
+            case .message(let bytes):
+                guard let command = try? decoder.decode(ViewToModel.self, from: bytes) else {
+                    ModelHost.log("SwiftTestModel: ignored undecodable command (\(bytes.count) bytes)")
+                    continue
+                }
+                handle(command)
+            }
+        }
+    }
+
+    private func handle(_ command: ViewToModel) {
+        switch command {
+        case .discover:
+            hasDiscoveredOnce = true
+            startDiscover()
+        case .runAll(let filter):
+            startRun(filter: filter, singleID: nil)
+        case .runOne(let id):
+            startRun(filter: "", singleID: id)
+        case .cancel:
+            cancelActive()
+        }
+    }
+
+    private func cancelActive() {
+        guard snapshot.busy else { return }
+        cancelledCurrent = true
+        activeProcess?.stop()
+        snapshot.phase = "Cancelling…"
+        pushSnapshot()
+    }
+
+    private func startDiscover() {
+        guard !snapshot.busy else { return }
+        cancelledCurrent = false
+        logLines.removeAll()
+        snapshot.busy = true
+        snapshot.phase = "Discovering tests…"
+        snapshot.error = ""
+        snapshot.logTail = ""
+        pushSnapshot()
+
+        activeTask = Task { [self] in
+            discoveredBuffer.removeAll()
+            discoveredSeen.removeAll()
+            let previousByID = Dictionary(uniqueKeysWithValues: snapshot.tests.map { ($0.id, $0) })
+
+            let code = await runHostCommand(["swift", "test", "list"]) { line in
+                self.appendLog(line)
+                if let entry = Self.parseTestListLine(line), self.discoveredSeen.insert(entry.id).inserted {
+                    var item = entry
+                    if let prev = previousByID[entry.id] {
+                        item.status = prev.status
+                        item.duration = prev.duration
+                        item.output = prev.output
+                    }
+                    self.discoveredBuffer.append(item)
+                }
+            }
+
+            snapshot.busy = false
+            snapshot.logTail = logLines.suffix(12).joined(separator: "\n")
+            if cancelledCurrent {
+                snapshot.phase = "Cancelled"
+            } else if code != 0 {
+                snapshot.phase = "Discovery failed (exit \(code))"
+                snapshot.error = Self.firstDiagnostic(in: logLines)
+                    ?? "`swift test list` exited with status \(code)."
+            } else {
+                snapshot.tests = discoveredBuffer
+                snapshot.phase = discoveredBuffer.isEmpty
+                    ? "No SwiftPM tests found"
+                    : "Found \(discoveredBuffer.count) tests"
+                snapshot.error = ""
+            }
+            pushSnapshot()
+        }
+    }
+
+    private func startRun(filter: String, singleID: String?) {
+        guard !snapshot.busy else { return }
+        cancelledCurrent = false
+        logLines.removeAll()
+
+        let targets: [Int]
+        let swiftFilter: String?
+        if let singleID {
+            targets = snapshot.tests.indices.filter { snapshot.tests[$0].id == singleID }
+            swiftFilter = "^" + Self.escapeRegex(singleID) + "$"
+        } else {
+            let trimmed = Self.trim(filter)
+            if trimmed.isEmpty {
+                targets = Array(snapshot.tests.indices)
+                swiftFilter = nil
+            } else {
+                let lower = trimmed.lowercased()
+                targets = snapshot.tests.indices.filter {
+                    snapshot.tests[$0].id.lowercased().contains(lower)
+                }
+                swiftFilter = trimmed
+            }
+        }
+
+        for idx in targets {
+            snapshot.tests[idx].status = .running
+            snapshot.tests[idx].duration = ""
+            snapshot.tests[idx].output = ""
+        }
+        snapshot.busy = true
+        snapshot.error = ""
+        snapshot.logTail = ""
+        snapshot.phase = singleID.map { "Running \($0)…" } ?? "Running \(targets.count) tests…"
+        pushSnapshot()
+
+        var argv = ["swift", "test"]
+        if let swiftFilter, !swiftFilter.isEmpty {
+            argv += ["--filter", swiftFilter]
+        }
+
+        activeTask = Task { [self] in
+            runCurrentIndex = targets.count == 1 ? targets.first : nil
+            runTouched.removeAll()
+
+            let code = await runHostCommand(argv) { line in
+                self.appendLog(line)
+                if let update = Self.parseTestRunLine(line) {
+                    if let idx = self.findTestIndex(matching: update.name) {
+                        self.runCurrentIndex = idx
+                        self.runTouched.insert(idx)
+                        self.snapshot.tests[idx].status = update.status
+                        if !update.duration.isEmpty {
+                            self.snapshot.tests[idx].duration = update.duration
+                        }
+                        self.snapshot.logTail = self.logLines.suffix(12).joined(separator: "\n")
+                        self.pushSnapshot()
+                    }
+                } else if Self.looksLikeFailureDetail(line), let idx = self.runCurrentIndex {
+                    let existing = self.snapshot.tests[idx].output
+                    if existing.count < 2048 {
+                        self.snapshot.tests[idx].output = existing.isEmpty ? line : existing + "\n" + line
+                    }
+                }
+            }
+
+            // Reconcile any targeted tests that never reported a terminal line.
+            for idx in targets where snapshot.tests[idx].status == .running {
+                if cancelledCurrent {
+                    snapshot.tests[idx].status = .idle
+                } else if code == 0 {
+                    snapshot.tests[idx].status = runTouched.contains(idx) ? .passed : .skipped
+                } else {
+                    snapshot.tests[idx].status = .failed
+                    if snapshot.tests[idx].output.isEmpty {
+                        snapshot.tests[idx].output = Self.firstDiagnostic(in: logLines) ?? "Failed (exit \(code))"
+                    }
+                }
+            }
+
+            snapshot.busy = false
+            snapshot.logTail = logLines.suffix(12).joined(separator: "\n")
+            if cancelledCurrent {
+                snapshot.phase = "Cancelled"
+            } else {
+                let passed = targets.filter { snapshot.tests[$0].status == .passed }.count
+                let failed = targets.filter { snapshot.tests[$0].status == .failed }.count
+                if code != 0 && failed == 0 {
+                    snapshot.phase = "Build or test failed (exit \(code))"
+                    snapshot.error = Self.firstDiagnostic(in: logLines)
+                        ?? "`swift test` exited with status \(code)."
+                } else {
+                    snapshot.phase = failed == 0
+                        ? "Passed (\(passed)/\(targets.count))"
+                        : "Finished: \(passed) passed, \(failed) failed"
+                }
+            }
+            pushSnapshot()
+        }
+    }
+
+    private func runHostCommand(_ argv: [String], onLine: @escaping @Sendable (String) -> Void) async -> Int32 {
+        let process: HostProcess
+        do {
+            process = try HostProcess.start(argv)
+        } catch {
+            appendLog("Failed to spawn \(argv.joined(separator: " "))")
+            return -1
+        }
+        activeProcess = process
+
+        let stdoutTask = Task {
+            await Self.readLines(from: process.output, onLine: onLine)
+        }
+        let stderrTask = Task {
+            await Self.readLines(from: process.errors, onLine: onLine)
+        }
+
+        let status = await process.exitStatus
+        await stdoutTask.value
+        await stderrTask.value
+        if activeProcess === process {
+            activeProcess = nil
+        }
+        return status
+    }
+
+    private static func readLines(from stream: AsyncStream<[UInt8]>, onLine: (String) -> Void) async {
+        var buffer: [UInt8] = []
+        for await chunk in stream {
+            buffer.append(contentsOf: chunk)
+            var start = 0
+            for i in 0..<buffer.count where buffer[i] == 0x0A {
+                var end = i
+                if end > start && buffer[end - 1] == 0x0D { end -= 1 }
+                let line = String(decoding: buffer[start..<end], as: UTF8.self)
+                onLine(line)
+                start = i + 1
+            }
+            if start > 0 {
+                buffer.removeFirst(start)
+            }
+        }
+        if !buffer.isEmpty {
+            let line = String(decoding: buffer, as: UTF8.self)
+            onLine(line)
+        }
+    }
+
+    private func appendLog(_ line: String) {
+        let clean = Self.stripANSI(line)
+        guard !clean.isEmpty else { return }
+        logLines.append(clean)
+        if logLines.count > 120 {
+            logLines.removeFirst(logLines.count - 120)
+        }
+    }
+
+    private func pushSnapshot() {
+        _ = try? ModelChannel.send(ModelToView.snapshot(snapshot))
+    }
+
+    // MARK: - Output parsers (stdlib-only, no Foundation)
+
+    private static func parseTestListLine(_ raw: String) -> TestEntry? {
+        let line = trim(stripANSI(raw))
+        guard !line.isEmpty, !line.contains(" "), !line.hasPrefix("["), !line.hasPrefix("/") else {
+            return nil
+        }
+        guard let slash = line.firstIndex(of: "/") else { return nil }
+        let suite = String(line[..<slash])
+        let name = String(line[line.index(after: slash)...])
+        guard !suite.isEmpty, !name.isEmpty, suite.contains(".") else { return nil }
+        return TestEntry(id: line, suite: suite, name: name)
+    }
+
+    private struct RunUpdate {
+        let name: String
+        let status: TestStatus
+        let duration: String
+    }
+
+    /// Parses both XCTest (`Test Case 'Suite.testFoo' passed (0.002 seconds)`)
+    /// and Swift Testing (`Test foo() passed after 0.001 seconds`) lines.
+    private static func parseTestRunLine(_ raw: String) -> RunUpdate? {
+        let line = trim(stripANSI(raw))
+        // XCTest format: Test Case 'Suite.testName' started/passed/failed/skipped ...
+        if let quoteStart = firstRange(of: "Test Case '", in: line) {
+            let afterStart = line[quoteStart.upperBound...]
+            guard let quoteEnd = afterStart.firstIndex(of: "'") else { return nil }
+            let rawName = String(afterStart[..<quoteEnd])
+            let rest = String(afterStart[afterStart.index(after: quoteEnd)...])
+            if rest.contains(" started") {
+                return RunUpdate(name: rawName, status: .running, duration: "")
+            } else if rest.contains(" passed") {
+                return RunUpdate(name: rawName, status: .passed, duration: extractParens(rest))
+            } else if rest.contains(" failed") {
+                return RunUpdate(name: rawName, status: .failed, duration: extractParens(rest))
+            } else if rest.contains(" skipped") {
+                return RunUpdate(name: rawName, status: .skipped, duration: "")
+            }
+            return nil
+        }
+
+        // Swift Testing format: "◇ Test foo() started." / "✔ Test foo() passed after 0.001 seconds."
+        if let testRange = firstRange(of: "Test ", in: line) {
+            let after = line[testRange.upperBound...]
+            for (keyword, status) in [
+                (" passed after ", TestStatus.passed),
+                (" failed after ", TestStatus.failed),
+                (" skipped", TestStatus.skipped),
+                (" started", TestStatus.running),
+            ] {
+                if let kw = firstRange(of: keyword, in: after) {
+                    let rawName = trim(String(after[..<kw.lowerBound])).trimmingQuotes()
+                    guard !rawName.isEmpty else { return nil }
+                    let duration: String
+                    if keyword.contains("after") {
+                        duration = trim(String(after[kw.upperBound...])).trimmingTrailingDot()
+                    } else {
+                        duration = ""
+                    }
+                    return RunUpdate(name: rawName, status: status, duration: duration)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func findTestIndex(matching rawName: String) -> Int? {
+        // Direct match (e.g. "Target.Suite/testFoo")
+        if let exact = snapshot.tests.firstIndex(where: { $0.id == rawName }) {
+            return exact
+        }
+        // XCTest reports "Suite.testFoo" (without target prefix, dot instead of slash)
+        if let dot = rawName.lastIndex(of: ".") {
+            let suitePart = String(rawName[..<dot])
+            let methodPart = String(rawName[rawName.index(after: dot)...])
+            if let match = snapshot.tests.firstIndex(where: {
+                $0.name == methodPart && ($0.suite == suitePart || $0.suite.hasSuffix("." + suitePart))
+            }) {
+                return match
+            }
+        }
+        // Swift Testing short name match (e.g. "testFoo()")
+        return snapshot.tests.firstIndex(where: { $0.name == rawName || $0.id.hasSuffix("/" + rawName) })
+    }
+
+    private static func looksLikeFailureDetail(_ raw: String) -> Bool {
+        let line = stripANSI(raw)
+        return line.contains("error:") || line.contains("XCTAssert")
+            || line.contains("Expectation failed") || line.contains("Issue recorded")
+    }
+
+    private static func firstDiagnostic(in lines: [String]) -> String? {
+        if let match = lines.last(where: {
+            $0.contains("error:") || $0.contains("XCTAssert") || $0.contains("Expectation failed")
+        }) {
+            return String(match.prefix(320))
+        }
+        return lines.last.map { String($0.prefix(320)) }
+    }
+
+    private static func extractParens(_ text: String) -> String {
+        guard let open = text.firstIndex(of: "("),
+              let close = text[open...].firstIndex(of: ")") else { return "" }
+        return String(text[text.index(after: open)..<close])
+    }
+
+    private static func firstRange(of needle: String, in haystack: Substring) -> Range<Substring.Index>? {
+        guard !needle.isEmpty else { return nil }
+        var idx = haystack.startIndex
+        while idx < haystack.endIndex {
+            if haystack[idx...].hasPrefix(needle) {
+                return idx..<haystack.index(idx, offsetBy: needle.count)
+            }
+            idx = haystack.index(after: idx)
+        }
+        return nil
+    }
+
+    private static func firstRange(of needle: String, in haystack: String) -> Range<String.Index>? {
+        firstRange(of: needle, in: haystack[...])
+    }
+
+    private static func trim(_ text: String) -> String {
+        let trimmed = text.drop { $0 == " " || $0 == "\t" || $0 == "\r" || $0 == "\n" }
+        var end = trimmed.endIndex
+        while end > trimmed.startIndex {
+            let prev = trimmed.index(before: end)
+            let ch = trimmed[prev]
+            if ch == " " || ch == "\t" || ch == "\r" || ch == "\n" {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return String(trimmed[..<end])
+    }
+
+    private static func stripANSI(_ text: String) -> String {
+        var out = ""
+        var i = text.startIndex
+        while i < text.endIndex {
+            if text[i] == "\u{1B}" {
+                let next = text.index(after: i)
+                if next < text.endIndex && text[next] == "[" {
+                    i = text.index(after: next)
+                    while i < text.endIndex {
+                        let v = text[i].asciiValue ?? 0
+                        i = text.index(after: i)
+                        if v >= 0x40 && v <= 0x7E { break }
+                    }
+                    continue
+                }
+            }
+            out.append(text[i])
+            i = text.index(after: i)
+        }
+        return out
+    }
+
+    private static func escapeRegex(_ text: String) -> String {
+        let special: Set<Character> = ["\\", ".", "+", "*", "?", "(", ")", "[", "]", "{", "}", "^", "$", "|"]
+        var out = ""
+        for ch in text {
+            if special.contains(ch) { out.append("\\") }
+            out.append(ch)
+        }
+        return out
+    }
+}
+
+private extension String {
+    func trimmingQuotes() -> String {
+        var s = self[...]
+        if s.first == "\"" { s = s.dropFirst() }
+        if s.last == "\"" { s = s.dropLast() }
+        return String(s)
+    }
+
+    func trimmingTrailingDot() -> String {
+        if hasSuffix(".") { return String(dropLast()) }
+        return self
+    }
+}

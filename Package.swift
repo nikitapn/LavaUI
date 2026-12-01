@@ -772,7 +772,8 @@ var targets: [Target] = [
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
     .testTarget(
         name: "LavaGuestRuntimeTests",
-        dependencies: ["LavaGuestRuntime", "LavaGuestHost", "LavaUI", .product(name: "WAT", package: "WasmKit")],
+        dependencies: ["LavaGuestRuntime", "LavaGuestHost", "LavaUI", "LavaBinaryCoding",
+                       .product(name: "WAT", package: "WasmKit")],
         swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     .testTarget(
@@ -842,7 +843,7 @@ if haveNprpc {
         Target.testTarget(name: "LavaEditorRemoteTests",
                           dependencies: ["LavaEditorRemote", "LavaEditorHostAPI", "LavaProjectCore",
                                          "LavaGitCore", "LavaLSPCore", "LavaTermCore",
-                                         "LavaModelRuntime",
+                                         "LavaModelRuntime", "LavaBinaryCoding",
                                          .product(name: "WAT", package: "WasmKit"),
                                          .product(name: "NPRPC", package: "nprpc_swift")],
                           swiftSettings: interopCxx + wasmKitUnderCxx),

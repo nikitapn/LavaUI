@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "examples.swift-test-runner",
+  "view": "view.wasm",
+  "model": "model.wasm",
+  "commands": [
+    {
+      "id": "runner",
+      "title": "Swift Test Runner",
+      "kind": "viewSurface",
+      "languages": ["swift"],
+      "fileExtensions": ["swift"]
+    }
+  ]
+}

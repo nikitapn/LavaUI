@@ -33,3 +33,8 @@ build-tracy
 /Sources/LavaEditorHostAPI/Generated/
 /compositor/src/gen/
 /indexer/src/gen/
+
+# Built WASM artifacts from Examples/*/build.sh
+/Examples/*/view.wasm
+/Examples/*/model.wasm
+/Examples/*/Package.resolved
