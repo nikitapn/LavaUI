@@ -119,9 +119,20 @@ final class GuestViewPreview: @unchecked Sendable {
     /// starts so bundled images register once on the host/compositor.
     private weak var resourceHost: (any GPUResourceHost)?
 
-    init(module: URL, model: ModelConfig? = nil) {
+    /// Where the view's and the model's output and failures are written.
+    private let log: ExtensionLogSink?
+    /// `extension-id/view`, as the log names this view.
+    private let logOrigin: String
+    private let modelLogOrigin: String
+    let extensionID: String
+
+    init(module: URL, model: ModelConfig? = nil, extensionID: String = "extension", log: ExtensionLogSink? = nil) {
         self.module = module
         self.modelConfig = model
+        self.log = log
+        self.extensionID = extensionID
+        self.logOrigin = "\(extensionID)/view"
+        self.modelLogOrigin = "\(extensionID)/model"
     }
 
     deinit {
@@ -153,6 +164,7 @@ final class GuestViewPreview: @unchecked Sendable {
         }
         if alreadyOpen { return true }
         guard shouldOpen else { return false }
+        let log = log, origin = modelLogOrigin
         let opened = modelConfig.runtime.openModel(
             extensionID: modelConfig.extensionID,
             instanceKey: modelConfig.instanceKey,
@@ -166,6 +178,9 @@ final class GuestViewPreview: @unchecked Sendable {
             },
             onError: { [weak self] message in
                 self?.recordModelError(message)
+            },
+            onLog: { line in
+                log?.write(line, from: origin)
             }
         )
         let keep: Bool = channelLock.withLock {
@@ -224,6 +239,7 @@ final class GuestViewPreview: @unchecked Sendable {
             return true
         }
         if notify {
+            log?.failure(message, from: modelLogOrigin)
             MainQueue.async { [weak self] in self?.channelActivity() }
         }
     }
@@ -319,6 +335,11 @@ final class GuestViewPreview: @unchecked Sendable {
             let result = Result {
                 try self.work(request, events: batch, document: document, module: module, resources: resources)
             }
+            if let view = self.guest?.view, let log = self.log {
+                for line in view.takeOutput(flush: (try? result.get()) == nil) {
+                    log.write(line, from: self.logOrigin)
+                }
+            }
             MainQueue.async { [weak self] in self?.finish(result, request: request, font: font) }
         }
     }
@@ -408,10 +429,12 @@ final class GuestViewPreview: @unchecked Sendable {
             default:
                 error = "The view failed: \(failure)"
             }
+            log?.failure(error ?? "\(failure)", from: logOrigin)
             events.removeAll()
             ViewInvalidation.markDirty()
         case .failure(let failure):
             error = "The view failed: \(failure)"
+            log?.failure(error ?? "\(failure)", from: logOrigin)
             events.removeAll()
             ViewInvalidation.markDirty()
         case .success(let rendered?):

@@ -32,7 +32,8 @@ protocol WorkspaceExtensions: Sendable {
         workspaceRoot: String,
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
-        onError: @escaping @Sendable (String) -> Void
+        onError: @escaping @Sendable (String) -> Void,
+        onLog: @escaping @Sendable (GuestLogLine) -> Void
     ) -> any ExtensionModelChannel
 }
 
@@ -47,7 +48,8 @@ struct LocalWorkspaceExtensions: WorkspaceExtensions {
         workspaceRoot: String,
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
-        onError: @escaping @Sendable (String) -> Void
+        onError: @escaping @Sendable (String) -> Void,
+        onLog: @escaping @Sendable (GuestLogLine) -> Void
     ) -> any ExtensionModelChannel {
         LocalExtensionModelChannel(
             extensionID: extensionID,
@@ -55,7 +57,8 @@ struct LocalWorkspaceExtensions: WorkspaceExtensions {
             workspaceRoot: workspaceRoot,
             onMessage: onMessage,
             onReset: onReset,
-            onError: onError
+            onError: onError,
+            onLog: onLog
         )
     }
 }
@@ -76,7 +79,8 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
         workspaceRoot: String,
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
-        onError: @escaping @Sendable (String) -> Void
+        onError: @escaping @Sendable (String) -> Void,
+        onLog: @escaping @Sendable (GuestLogLine) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -94,9 +98,7 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
                     wasm: Array(data),
                     workspaceRoot: workspaceRoot,
                     onMessage: onMessage,
-                    onLog: { line in
-                        FileHandle.standardError.write(Data("[\(extensionID)/model] \(line)\n".utf8))
-                    },
+                    onLog: onLog,
                     onStopped: { [weak self] failure in
                         guard let self else { return }
                         let wasClosed = self.lock.withLock { self.closed }
@@ -209,7 +211,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
         workspaceRoot: String,
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
-        onError: @escaping @Sendable (String) -> Void
+        onError: @escaping @Sendable (String) -> Void,
+        onLog: @escaping @Sendable (GuestLogLine) -> Void
     ) -> any ExtensionModelChannel {
         RemoteChannelBox(remote.openModel(
             extensionID: extensionID,
@@ -218,7 +221,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
             workspaceRoot: workspaceRoot,
             onMessage: onMessage,
             onReset: onReset,
-            onError: onError
+            onError: onError,
+            onLog: onLog
         ))
     }
 

@@ -367,8 +367,8 @@ final class HostModelInstance: @unchecked Sendable {
             onMessage: { [weak self] bytes in
                 self?.enqueueMessage(bytes)
             },
-            onLog: { line in
-                FileHandle.standardError.write(Data("[\(extensionID)/model] \(line)\n".utf8))
+            onLog: { [weak self] line in
+                self?.enqueueLog(line)
             },
             onStopped: { [weak self] failure in
                 self?.recordFailure(failure.description)
@@ -393,6 +393,19 @@ final class HostModelInstance: @unchecked Sendable {
         }
         outbound.append(ExtensionChannelIn(kind: .payload, data: Bytes(bytes), message: ""))
         outboundBytes += bytes.count
+        condition.broadcast()
+    }
+
+    /// A line for the editor's Extensions log. It shares the outbound queue
+    /// with the model's messages but only half of it, so a model printing in
+    /// a loop cannot crowd out what its view is waiting for; past that, and
+    /// while no view is attached, lines are dropped.
+    private func enqueueLog(_ line: GuestLogLine) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !stopped, terminalFailure == nil, attachedNow,
+              outbound.count < Self.maximumQueuedOutbound / 2 else { return }
+        outbound.append(ExtensionChannelIn(kind: .log, data: Bytes([line.source.rawValue]), message: line.text))
         condition.broadcast()
     }
 

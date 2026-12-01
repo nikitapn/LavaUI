@@ -108,11 +108,30 @@ final class DocumentPreview {
         snapshot = nil
     }
 
+    /// The extension serving this preview, when it is a running WASM view.
+    var guestExtensionID: String? {
+        guard case .guestView(let running) = content else { return nil }
+        return running.extensionID
+    }
+
+    /// Stops a running WASM view, and its model, so the next refresh starts
+    /// it again from the module as it is on disk now. False for anything
+    /// else, which the next refresh renders again anyway.
+    @discardableResult
+    func restartGuest() -> Bool {
+        guard case .guestView(let running) = content else { return false }
+        running.close()
+        content = .message("Reloading…")
+        invalidate()
+        return true
+    }
+
     func refresh(
         source: EditorDocument,
         option: PreviewOption?,
         workspaceRoot: String = "",
-        workspaceExtensions: (any WorkspaceExtensions)? = nil
+        workspaceExtensions: (any WorkspaceExtensions)? = nil,
+        log: ExtensionLogSink? = nil
     ) {
         if sourceName != source.name { sourceName = source.name }
         guard let option else {
@@ -154,7 +173,8 @@ final class DocumentPreview {
                     } else {
                         modelConfig = nil
                     }
-                    view = GuestViewPreview(module: provider.library, model: modelConfig)
+                    view = GuestViewPreview(module: provider.library, model: modelConfig,
+                                            extensionID: provider.extensionID, log: log)
                     content = .guestView(view)
                 }
                 view.setDocument(path: source.url?.path ?? "", text: source.text)
@@ -255,7 +275,7 @@ extension EditorSession {
             guard let source = documents.first(where: { $0.id == preview.sourceID }) else { return false }
             let option = previewOptions(for: source).first { $0.id == preview.optionID }
             preview.refresh(source: source, option: option, workspaceRoot: root,
-                            workspaceExtensions: workspaceExtensions)
+                            workspaceExtensions: workspaceExtensions, log: extensionLog.sink)
             return true
         }
         if let side = sidePreview, !refresh(side) {

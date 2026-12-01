@@ -12,8 +12,9 @@ import Observation
 @Observable
 final class TerminalPanel {
     var isOpen = false
-    /// What the panel shows: the terminals, or the Problems list.
-    enum Content { case terminal, problems }
+    /// What the panel shows: the terminals, the Problems list, or what
+    /// extensions wrote.
+    enum Content { case terminal, problems, extensions }
     var content: Content = .terminal
     private(set) var tabs: [TerminalSession] = []
     var active = 0

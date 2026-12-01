@@ -92,7 +92,11 @@ private struct ExtensionManifest: Decodable {
         func regularFile(_ name: String?) throws -> URL? {
             guard let name else { return nil }
             let url = bundle.appendingPathComponent(name)
-            guard (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+            // A link to a file is fine — an extension being developed is
+            // installed as links into its build output, so a rebuild is
+            // what the editor runs (and what its watch notices).
+            let target = url.resolvingSymlinksInPath()
+            guard (try target.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
                 throw SelectionExtension.Failure(message: "Expected a file named \(name).")
             }
             return url
@@ -115,12 +119,17 @@ struct ExtensionCatalog {
     var commands: [InstalledCommand] = []
     var errors: [String] = []
 
-    static func discover() -> Self {
-        let files = FileManager.default
+    /// Where extensions are installed: one folder each.
+    static var directory: URL {
         let base = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
             .flatMap { $0.hasPrefix("/") ? URL(fileURLWithPath: $0) : nil }
-            ?? files.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
-        let directory = base.appendingPathComponent("lavaeditor/extensions")
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share")
+        return base.appendingPathComponent("lavaeditor/extensions")
+    }
+
+    static func discover() -> Self {
+        let files = FileManager.default
+        let directory = Self.directory
         var catalog = Self()
         let bundles: [URL]
         do {

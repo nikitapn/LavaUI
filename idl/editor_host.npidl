@@ -466,6 +466,10 @@ enum ExtensionEventKind: u32 {
   failed,
   /// The host no longer runs this model (grace expired or host restarted).
   lost,
+  /// One line the model wrote, in `message`; `data` is one byte saying
+  /// where: 0 `lava_model_log`, 1 stdout, 2 stderr. For the editor's
+  /// Extensions log. Dropped rather than queued while no view is attached.
+  log,
 }
 
 message ExtensionChannelOut {

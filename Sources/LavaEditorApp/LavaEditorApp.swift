@@ -277,6 +277,7 @@ struct LavaEditorApp {
                     "Problems", id: "view.problems",
                     shortcut: KeyShortcut(KeyCode.m, [.primary, .shift])
                 ) { session.toggleProblems() }
+                MenuItem("Extension Log", id: "view.extension-log") { session.showExtensionLog() }
                 MenuItem(
                     "Terminal", id: "view.terminal",
                     shortcut: KeyShortcut(KeyCode.graveAccent, .primary)
@@ -326,6 +327,9 @@ struct LavaEditorApp {
             }
             MenuItem("Reload Extensions", id: "extensions.reload") {
                 session.reloadExtensions()
+            }
+            MenuItem("Show Extension Log", id: "extensions.log") {
+                session.showExtensionLog()
             }
         }
     }

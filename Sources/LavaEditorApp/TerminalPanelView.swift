@@ -2,7 +2,7 @@ import Foundation
 import LavaTerminal
 import LavaUI
 
-/// The panel under the editor: its two views, Problems and Terminal, and —
+/// The panel under the editor: its views, Problems, Extensions and Terminal, and —
 /// on the terminal — a strip naming each one, and the one in front.
 struct TerminalPanelView: View {
     @Bindable var session: EditorSession
@@ -12,7 +12,10 @@ struct TerminalPanelView: View {
         let theme = appearance.theme
         let panel = session.terminal
         let showsProblems = panel.content == .problems
+        let showsLog = panel.content == .extensions
+        let showsTerminal = panel.content == .terminal
         let problemCount = session.problemList.count
+        let failures = session.extensionLog.unseenFailures
         return VStack(flexGrow: 1, spacing: 0) {
             HStack(padding: 5, alignment: .center, spacing: 4) {
                 // The panel's two views. Problems does not need a shell, so
@@ -21,11 +24,14 @@ struct TerminalPanelView: View {
                 pill(problemCount > 0 ? "PROBLEMS \(problemCount)" : "PROBLEMS",
                      isActive: showsProblems, theme: theme) { session.showProblems() }
                     .agentId("panel-problems")
-                pill("TERMINAL", isActive: !showsProblems, theme: theme) {
+                pill(failures > 0 ? "EXTENSIONS \(failures)" : "EXTENSIONS",
+                     isActive: showsLog, theme: theme) { session.showExtensionLog() }
+                    .agentId("panel-extensions")
+                pill("TERMINAL", isActive: showsTerminal, theme: theme) {
                     if panel.tabs.isEmpty { session.newTerminal() } else { session.selectTerminal(panel.active) }
                 }
                 .agentId("panel-terminal")
-                if !showsProblems {
+                if showsTerminal {
                     Text("·", color: .muted, font: session.fonts.status)
                     ForEach(Array(panel.tabs.enumerated()), id: \.offset) { index, terminal in
                         tab(index, terminal, isActive: index == panel.active, theme: theme)
@@ -34,7 +40,15 @@ struct TerminalPanelView: View {
                         .agentId("terminal-new")
                 }
                 Spacer()
-                if !showsProblems, let current = panel.current {
+                if showsLog {
+                    pill("Reload", isActive: false, theme: theme) { session.reloadExtensions() }
+                        .agentId("extension-log-reload")
+                    pill("Copy", isActive: false, theme: theme) { session.copyExtensionLog() }
+                        .agentId("extension-log-copy")
+                    pill("Clear", isActive: false, theme: theme) { session.extensionLog.clear() }
+                        .agentId("extension-log-clear")
+                }
+                if showsTerminal, let current = panel.current {
                     pill("Kill", isActive: false, theme: theme) { session.closeTerminal(current) }
                         .agentId("terminal-kill")
                 }
@@ -44,6 +58,9 @@ struct TerminalPanelView: View {
             .background(theme.panel)
             if showsProblems {
                 ProblemsView(session: session, appearance: appearance)
+                    .flexGrow(1)
+            } else if showsLog {
+                ExtensionLogView(session: session, appearance: appearance)
                     .flexGrow(1)
             } else if let current = panel.current, let font = panel.font ?? FontStore.default {
                 TerminalGrid(

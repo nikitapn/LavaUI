@@ -2,6 +2,7 @@ import Foundation
 import Glibc
 import LavaBinaryCoding
 import LavaEditorHostAPI
+import LavaModelRuntime
 @testable import LavaEditorRemote
 import NPRPC
 import WAT
@@ -114,6 +115,48 @@ final class RemoteExtensionsTests: XCTestCase {
             ModuleSHA256.hex(Array("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".utf8)),
             "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
         )
+    }
+
+    func testAModelsOutputOnTheHostReachesTheEditor() throws {
+        // On each reset (a view attached): "on host" to stdout, "warned" to
+        // stderr, "noted" through lava_model_log.
+        let wat = #"""
+        (module
+          (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
+          (import "lava_model_v1" "log" (func $log (param i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 100) "on host\0a")
+          (data (i32.const 120) "warned\0a")
+          (data (i32.const 140) "noted")
+          (func $print (param $fd i32) (param $at i32) (param $n i32)
+            (i32.store (i32.const 0) (local.get $at))
+            (i32.store (i32.const 4) (local.get $n))
+            (drop (call $write (local.get $fd) (i32.const 0) (i32.const 1) (i32.const 8))))
+          (func (export "lava_start"))
+          (func (export "lava_alloc") (param i32) (result i32) (i32.const 2048))
+          (func (export "lava_free") (param i32 i32))
+          (func (export "lava_event") (param $kind i32) (param i32 i64 i32 i32)
+            (if (i32.eq (local.get $kind) (i32.const 7))
+              (then
+                (call $print (i32.const 1) (i32.const 100) (i32.const 8))
+                (call $print (i32.const 2) (i32.const 120) (i32.const 7))
+                (call $log (i32.const 140) (i32.const 5)))))
+        )
+        """#
+        let modelURL = HostTestFixture.shared.scratch
+            .appendingPathComponent("logger-\(UInt64.random(in: 1...UInt64.max)).wasm")
+        try Data(try wat2wasm(wat)).write(to: modelURL)
+        let (workspace, root) = try open()
+        let lock = NSLock()
+        nonisolated(unsafe) var lines: [String] = []
+        let channel = workspace.extensions.openModel(
+            extensionID: "test.logger", instanceKey: "tab:1", modelURL: modelURL, workspaceRoot: root.path,
+            onMessage: { _ in }, onReset: {}, onError: { XCTFail("model failed: \($0)") },
+            onLog: { line in lock.withLock { lines.append("\(line.source):\(line.text)") } })
+        defer { channel.close() }
+        let deadline = Date().addingTimeInterval(10)
+        while lock.withLock({ lines.count }) < 3, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertEqual(Set(lock.withLock { lines }), ["stdout:on host", "stderr:warned", "log:noted"])
     }
 
     func testUploadOpenAndMessageRoundTripOverHost() throws {

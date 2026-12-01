@@ -245,6 +245,9 @@ final class EditorSession {
     let terminal = TerminalPanel()
     /// The Problems view in the same panel. See `ProblemsModel`.
     let problems = ProblemsModel()
+    /// What extensions wrote, the panel's third view. See `ExtensionLog`.
+    let extensionLog = ExtensionLog()
+    @ObservationIgnored let extensionFiles = ExtensionFiles()
 
     /// Undo history, caret and selection per document, so switching tabs or
     /// opening a comparison does not throw them away. Keyed by document id.
@@ -359,6 +362,7 @@ final class EditorSession {
         startLanguageServers()
         recentProjectPaths = RecentProjects.load()
         startEditorSettings()
+        startExtensionWatcher()
     }
 
     func applyEditorPreferences(_ preferences: EditorPreferences) {
@@ -1186,28 +1190,6 @@ final class EditorSession {
             select(offset..<offset)
         }
         if let message = outcome.message, !message.isEmpty { notice = message }
-    }
-
-    func reloadExtensions() {
-        ExtensionHost.reload()
-        extensions = ExtensionCatalog.discover()
-        problems.clearExtensions()
-        for tab in documents { tab.preview?.invalidate() }
-        refreshActivePreview()
-        actionSnapshot = nil
-        refreshLineActions()
-        // A shortcut the editor already uses stays the editor's; say so,
-        // or the extension's author is left wondering why the key is dead.
-        let builtIn = Set(commandMenu().resolve().model.menus
-            .filter { $0.id.raw != "extensions" }
-            .flatMap(\.allItems).compactMap(\.shortcut))
-        let clashes = extensions.commands.compactMap { installed -> String? in
-            guard let shortcut = installed.command.keyShortcut, builtIn.contains(shortcut) else { return nil }
-            return "\(installed.command.title): \(shortcut.label) is the editor's own, so it was left off."
-        }
-        let problems = extensions.errors + clashes
-        notice = problems.isEmpty ? "Loaded \(extensions.commands.count) extension commands"
-            : problems.joined(separator: "\n")
     }
 
     func formatSelection(using installed: InstalledCommand) {

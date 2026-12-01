@@ -1,5 +1,6 @@
 import Foundation
 import LavaEditorHostAPI
+import LavaModelRuntime
 import NPRPC
 
 /// Runs paired WASM extension models (`model.wasm`) on the remote host next to
@@ -24,7 +25,8 @@ public final class RemoteWorkspaceExtensions: @unchecked Sendable {
         workspaceRoot: String,
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
-        onError: @escaping @Sendable (String) -> Void
+        onError: @escaping @Sendable (String) -> Void,
+        onLog: @escaping @Sendable (GuestLogLine) -> Void = { _ in }
     ) -> RemoteModelChannel {
         RemoteModelChannel(
             connection: connection,
@@ -34,7 +36,8 @@ public final class RemoteWorkspaceExtensions: @unchecked Sendable {
             workspaceRoot: workspaceRoot,
             onMessage: onMessage,
             onReset: onReset,
-            onError: onError
+            onError: onError,
+            onLog: onLog
         )
     }
 }
@@ -45,6 +48,7 @@ public final class RemoteModelChannel: @unchecked Sendable {
     private let onMessage: @Sendable ([UInt8]) -> Void
     private let onReset: @Sendable () -> Void
     private let onError: @Sendable (String) -> Void
+    private let onLog: @Sendable (GuestLogLine) -> Void
 
     private let lock = NSLock()
     private var modelID: UInt64?
@@ -61,9 +65,11 @@ public final class RemoteModelChannel: @unchecked Sendable {
         workspaceRoot: String,
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
-        onError: @escaping @Sendable (String) -> Void
+        onError: @escaping @Sendable (String) -> Void,
+        onLog: @escaping @Sendable (GuestLogLine) -> Void
     ) {
         self.connection = connection
+        self.onLog = onLog
         self.onMessage = onMessage
         self.onReset = onReset
         self.onError = onError
@@ -244,6 +250,10 @@ public final class RemoteModelChannel: @unchecked Sendable {
         case .lost:
             fail(event.message.isEmpty ? "The host no longer runs this extension model." : event.message)
             return false
+        case .log:
+            let source = event.data.first.flatMap { GuestLogLine.Source(rawValue: $0) } ?? .log
+            onLog(GuestLogLine(source, event.message))
+            return true
         }
     }
 
