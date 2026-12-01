@@ -12,7 +12,10 @@ internal import WasmKitWASI
 /// The guest's exports:
 /// - `lava_start() -> i32`, once, 0 for success;
 /// - `lava_frame(width: f32, height: f32, scale: f32) -> i32`, a frame at
-///   that size, submitted through `frame_submit` before it returns.
+///   that size, submitted through `frame_submit` before it returns;
+/// - `lava_input(kind, x, y, dx, dy, code, mods, flags) -> i32`, optional:
+///   one event (`EmbeddedInput`, as `GuestApp.input` reads it), answering
+///   whether the view wants a new frame.
 ///
 /// Its imports are `lava_ui_v1` (CLavaUIHost.h in
 /// extension-host-poc/lavaui-guest) and WASI with no directories, no
@@ -49,6 +52,7 @@ public final class ViewGuest {
     private let memory: Memory?
     private let start: Function
     private let frame: Function
+    private let inputs: Function?
 
     public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts()) throws {
         self.fonts = fonts
@@ -81,6 +85,7 @@ public final class ViewGuest {
         self.memory = instance.exports[memory: "memory"]
         self.start = start
         self.frame = frame
+        self.inputs = instance.exports[function: "lava_input"]
         link.memory = memory
         link.submit = { [weak self] in self?.latestFrame = $0 }
     }
@@ -101,6 +106,38 @@ public final class ViewGuest {
         let status = try call(frame, [.f32(width.bitPattern), .f32(height.bitPattern), .f32(scale.bitPattern)])
         guard status == 0 else { throw Failure.refused(status) }
         return latestFrame
+    }
+
+    /// Whether the guest takes input at all.
+    public var takesInput: Bool { inputs != nil }
+
+    /// Delivers `event`; true when the view wants a new frame.
+    @discardableResult
+    public func input(_ event: EmbeddedInput) throws -> Bool {
+        guard let inputs else { return false }
+        func f(_ value: Float) -> Value { .f32(value.bitPattern) }
+        func i(_ value: Int32) -> Value { .i32(UInt32(bitPattern: value)) }
+        let (kind, x, y, dx, dy, code, mods, flags): (Int32, Float, Float, Float, Float, Int32, Int32, Int32)
+        switch event {
+        case .press(let px, let py, let button, let m): (kind, x, y, dx, dy, code, mods, flags) = (0, px, py, 0, 0, button, m, 0)
+        case .release(let px, let py, let button): (kind, x, y, dx, dy, code, mods, flags) = (1, px, py, 0, 0, button, 0, 0)
+        case .move(let px, let py): (kind, x, y, dx, dy, code, mods, flags) = (2, px, py, 0, 0, 0, 0, 0)
+        case .leave: (kind, x, y, dx, dy, code, mods, flags) = (3, 0, 0, 0, 0, 0, 0, 0)
+        case .wheel(let px, let py, let wx, let wy, let m): (kind, x, y, dx, dy, code, mods, flags) = (4, px, py, wx, wy, 0, m, 0)
+        case .key(let key, let m, let isPress, let isRepeat):
+            (kind, x, y, dx, dy, code, mods, flags) = (5, 0, 0, 0, 0, key, m, (isPress ? 1 : 0) | (isRepeat ? 2 : 0))
+        case .text(let character):
+            // A character the guest reads is one scalar; the rest of a
+            // cluster (an emoji's modifiers) follows as more events.
+            var wants = false
+            for scalar in character.unicodeScalars {
+                wants = try call(inputs, [i(6), f(0), f(0), f(0), f(0), i(Int32(bitPattern: scalar.value)), i(0), i(0)]) == 1
+                    || wants
+            }
+            return wants
+        case .focus(let isFocused): (kind, x, y, dx, dy, code, mods, flags) = (7, 0, 0, 0, 0, isFocused ? 1 : 0, 0, 0)
+        }
+        return try call(inputs, [i(kind), f(x), f(y), f(dx), f(dy), i(code), i(mods), i(flags)]) == 1
     }
 
     private func call(_ function: Function, _ arguments: [Value]) throws -> Int32 {

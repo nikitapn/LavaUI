@@ -44,9 +44,16 @@ final class GuestViewPreview: @unchecked Sendable {
     /// The queue's alone.
     private var guest: (view: ViewGuest, face: GuestFonts.Face)?
 
+    /// The last request the queue rendered; the queue's alone.
+    private var rendered: Request?
+
+    let focusID = NodeID.generate()
     private var wanted: Request?
     /// The face `wanted` names, to replay slot 0 with.
     private var wantedFont: UIFont?
+    /// Input not yet delivered, in order.
+    private var events: [EmbeddedInput] = []
+    private var focused = false
     private var busy = false
     private var frame: Frame?
     private var error: String?
@@ -63,6 +70,11 @@ final class GuestViewPreview: @unchecked Sendable {
             wantedFont = font
             schedule()
         }
+        let hasFocus = FocusManager.isFocused(focusID)
+        if hasFocus != focused {
+            focused = hasFocus
+            input(.focus(hasFocus))
+        }
         if let frame, error == nil {
             // The last frame stays up while the next is laid out.
             let clip = CanvasFrame(x: box.x, y: box.y, w: min(box.w, frame.request.width),
@@ -76,20 +88,42 @@ final class GuestViewPreview: @unchecked Sendable {
         }
     }
 
+    /// Queues `event` for the view, in the canvas's coordinates — the
+    /// frame's. A run of moves is one move, the last.
+    @discardableResult
+    func input(_ event: EmbeddedInput) -> Bool {
+        guard error == nil, frame != nil else { return false }
+        if case .move = event, case .move? = events.last {
+            events[events.count - 1] = event
+        } else {
+            // A view that has stopped taking input stops being sent it.
+            guard events.count < 256 else { return false }
+            events.append(event)
+        }
+        schedule()
+        return true
+    }
+
     private func schedule() {
         guard !busy, error == nil, let request = wanted, let font = wantedFont else { return }
         busy = true
+        let batch = events
+        events.removeAll(keepingCapacity: true)
         queue.async { [weak self, module] in
             guard let self else { return }
-            let result = Result { try self.render(request, module: module) }
+            let result = Result { try self.work(request, events: batch, module: module) }
             MainQueue.async { [weak self] in self?.finish(result, request: request, font: font) }
         }
     }
 
-    /// On the queue.
-    private func render(_ request: Request, module: URL) throws -> Rendered {
+    /// On the queue: the events, then a frame if the view wants one or the
+    /// request changed.
+    private func work(_ request: Request, events: [EmbeddedInput], module: URL) throws -> Rendered? {
+        var restarted = false
         if guest?.face != request.face {
             guest = nil
+            rendered = nil
+            restarted = true
             let size = (try? module.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             guard size <= Self.maximumModuleBytes else {
                 throw Failure("The view module is larger than \(Self.maximumModuleBytes >> 20) MiB.")
@@ -100,27 +134,38 @@ final class GuestViewPreview: @unchecked Sendable {
             guest = (view, request.face)
         }
         guard let view = guest?.view else { throw Failure("The view did not start.") }
+        // Input meant for a view that has just been started again is about
+        // a frame it never drew.
+        var wants = false
+        if !restarted {
+            for event in events { wants = try view.input(event) || wants }
+        }
+        guard wants || rendered != request else { return nil }
         guard let submitted = try view.render(width: request.width, height: request.height, scale: request.scale)
         else { throw Failure("The view drew no frame.") }
         let fonts = view.fonts.fontMap
         guard let drawing = EmbeddedDrawFrame(commands: submitted.commands, glyphs: submitted.glyphs, imageIDs: [],
                                               fontIDs: Set(fonts.keys))
         else { throw Failure("The view drew a frame the editor will not replay.") }
+        rendered = request
         return Rendered(drawing: drawing, fonts: fonts)
     }
 
-    private func finish(_ result: Result<Rendered, Error>, request: Request,
-                        font: UIFont) {
+    private func finish(_ result: Result<Rendered?, Error>, request: Request, font: UIFont) {
         busy = false
         switch result {
         case .failure(let failure):
             error = "The view failed: \(failure)"
-        case .success(let rendered):
+            events.removeAll()
+            ViewInvalidation.markDirty()
+        case .success(let rendered?):
             frame = Frame(drawing: rendered.drawing, request: request, font: font, fonts: rendered.fonts)
+            ViewInvalidation.markDirty()
+        case .success(nil):
+            break
         }
-        ViewInvalidation.markDirty()
-        // The tab changed size or face while this one was laid out.
-        if wanted != request { schedule() }
+        // The tab changed, or input arrived, while this was being done.
+        if wanted != request || !events.isEmpty { schedule() }
     }
 
     private struct Failure: Error, CustomStringConvertible {
@@ -135,7 +180,28 @@ struct GuestViewCanvas: View {
     let foreground: Color
 
     var body: some View {
-        Canvas(label: "Extension view", width: .pct(100), flexGrow: 1) { list, box in
+        Canvas(label: "Extension view", width: .pct(100), flexGrow: 1, onGesture: { [preview] gesture in
+            switch gesture.phase {
+            case .began:
+                // The keyboard is the view's once it is pressed, as a field's
+                // is: its keys and characters go to the guest.
+                FocusManager.focus(preview.focusID, onKey: { [weak preview] key in
+                    preview?.input(.key(code: key.key, mods: key.mods, isPress: true, isRepeat: key.isRepeat)) ?? false
+                }, onChar: { [weak preview] character in preview?.input(.text(character)) ?? false })
+                preview.input(.press(x: gesture.localX, y: gesture.localY, button: gesture.button, mods: gesture.mods))
+            case .moved:
+                preview.input(.move(x: gesture.localX, y: gesture.localY))
+            case .ended:
+                preview.input(.release(x: gesture.localX, y: gesture.localY, button: gesture.button))
+            }
+        }, onWheel: { dx, dy, x, y in
+            preview.input(.wheel(x: x, y: y, dx: dx, dy: dy, mods: 0))
+        }, onHover: { inside in
+            if !inside { preview.input(.leave) }
+        }, onPointerMove: { x, y in
+            preview.input(.move(x: x, y: y))
+            return nil
+        }, focusID: preview.focusID) { list, box in
             preview.paint(list, box: box, font: font, foreground: foreground)
         }
         .agentId("extension-view")

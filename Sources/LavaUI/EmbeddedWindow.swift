@@ -1,0 +1,194 @@
+// A LavaUI view that lives between frames and is drawn into embedded frames
+// (`EmbeddedDrawFrame`): what an extension's view is, in a WASM guest or in a
+// native worker. Unlike `DrawList.captureEmbedded(…, view:)`, which lays a
+// fresh tree out for one picture, the tree here is kept — `@State`, focus and
+// scroll positions survive — and input reaches it through the same
+// `LayoutHost` walks and routers `LavaWindow` uses.
+//
+// What a window does that this does not: no menu bar, no cursor shapes, no
+// file drags out to the desktop, no renderer. The last is the one that
+// shows. A window's hover tint and wheel scrolling are the renderer's, on
+// scene nodes a flat frame does not have; here the producer scrolls, by the
+// offset it bakes into the frame (`emitDetached(flattenScene:)`).
+
+/// One input event, in the view's coordinates.
+public enum EmbeddedInput: Equatable, Sendable {
+    case press(x: Float, y: Float, button: Int32, mods: Int32)
+    case release(x: Float, y: Float, button: Int32)
+    case move(x: Float, y: Float)
+    case leave
+    case wheel(x: Float, y: Float, dx: Float, dy: Float, mods: Int32)
+    /// `KeyCode`s, as the editor's own windows receive them.
+    case key(code: Int32, mods: Int32, isPress: Bool, isRepeat: Bool)
+    case text(Character)
+    case focus(Bool)
+}
+
+public final class EmbeddedWindow {
+    public let editor: Editor
+    private let scope: WindowScope
+    private let host = LayoutHost()
+    private let installRoot: () -> Void
+    private var installed = false
+    private var size: (width: Float, height: Float) = (0, 0)
+    private var focused = false
+
+    /// One wheel notch, in pixels: the renderer's `kPixelsPerNotch`.
+    static let pixelsPerNotch: Float = 72
+
+    /// - Parameters:
+    ///   - editor: Where fonts and images are registered.
+    ///   - font: The face the view's text uses unless it names its own —
+    ///     slot 0 of the frames, which the editor replays with its own face.
+    ///   - scope: This view's window scope: its invalidation, focus, state.
+    public init<V: View>(editor: Editor, font: UIFont, scope: WindowScope = .main,
+                         root: @escaping () -> V) {
+        self.editor = editor
+        self.scope = scope
+        WindowScope.register(scope)
+        let host = host
+        installRoot = { host.setRoot(root().font(font)) }
+    }
+
+    deinit {
+        // A scope left registered keeps receiving broadcast invalidation,
+        // and makes every later window look like one of several.
+        WindowScope.unregister(scope)
+    }
+
+    /// Whether a frame would differ from the last: state changed, or
+    /// something asked for a redraw.
+    public var needsFrame: Bool {
+        WindowScope.withCurrent(scope) { ViewInvalidation.isDirty } || !installed
+    }
+
+    /// The view at `width` × `height`, as an embedded frame's bytes. Body and
+    /// layout run only as far as invalidation, or a new size, asks.
+    public func frame(width: Float, height: Float, scale: Float) -> (commands: [UInt8], glyphs: [UInt8]) {
+        guard width.isFinite, height.isFinite, width > 0, height > 0 else { return ([], []) }
+        return WindowScope.withCurrent(scope) {
+            let level = ViewInvalidation.consume()
+            let resized = size.width != width || size.height != height
+            if !installed || level >= .body {
+                ViewInvalidation.runBodyWork(forceRoot: !installed) { installRoot() }
+                installed = true
+            }
+            if resized || level >= .layout || level >= .body {
+                size = (width, height)
+                _ = host.calculateLayout(width: width, height: height)
+            }
+            guard let root = host.rootNode else { return ([], []) }
+            return DrawList.captureEmbedded(editor: editor, scale: scale) {
+                $0.emitDetached(root, width: width, height: height, flattenScene: true)
+            }
+        }
+    }
+
+    /// Delivers `event`; `needsFrame` says whether it changed anything.
+    public func handle(_ event: EmbeddedInput) {
+        WindowScope.withCurrent(scope) { dispatch(event) }
+    }
+
+    // What `LavaWindow.processInputEvent` does for the same events, minus
+    // the window's own concerns (menus, cursors, file drags, renderer hover).
+    private func dispatch(_ event: EmbeddedInput) {
+        guard installed else { return }
+        switch event {
+        case .press(let x, let y, let button, let mods):
+            Tooltips.dismiss()
+            HeldModifiers.notePress(mods: mods)
+            let overlays = host.presentedOverlaysForPress()
+            if let action = host.outsideOverlayPress(in: overlays, x: x, y: y, originX: 0, originY: 0) {
+                action()
+                ViewInvalidation.markNeedsRedraw()
+                return
+            }
+            DragGestureRouter.press(source: host.dragGestureSource(x: x, y: y, originY: 0, button: button),
+                                    button: button, x: x, y: y)
+            if button == 0, let target = host.focusTarget(x: x, y: y, originY: 0) {
+                FocusableRouter.focus(target)
+            }
+            for id in host.pressObservers(x: x, y: y, originY: 0) {
+                PressObserverRouter.notify(id, button: button)
+            }
+            if let action = host.clickAction(x: x, y: y, originX: 0, originY: 0, mods: mods, button: button,
+                                             overlays: overlays) {
+                action()
+                ViewInvalidation.markNeedsRedraw()
+            }
+        case .release(let x, let y, _):
+            if DragGestureRouter.release(x: x, y: y) { ViewInvalidation.markNeedsRedraw() }
+            PointerCapture.release()
+            PointerRelease.fire()
+        case .move(let x, let y):
+            PointerState.set(x: x, y: y)
+            if DragGestureRouter.move(x: x, y: y, captured: PointerCapture.isActive) {
+                ViewInvalidation.markNeedsRedraw()
+            } else if PointerCapture.isActive {
+                PointerCapture.move(x: x, y: y)
+            } else {
+                // No renderer answers what is hovered: the walk does.
+                let hovered = host.hitTestHover(x: x, y: y)
+                if hovered != HoverState.current {
+                    HoverState.set(hovered)
+                    HoverRegions.update(hovered: hovered, in: host.rootNode)
+                }
+            }
+        case .leave:
+            PointerCapture.release()
+            PointerRelease.fire()
+            HeldModifiers.clear()
+            HoverState.clear()
+            HoverRegions.update(hovered: nil, in: host.rootNode)
+            PointerState.left()
+        case .wheel(let x, let y, let dx, let dy, let mods):
+            Tooltips.dismiss()
+            let chain = host.hitTestScrollChain(x: x, y: y)
+            if ScrollRouter.deliver(to: chain, dx: dx, dy: dy, mods: mods) { return }
+            // The renderer would scroll the innermost container that can
+            // move; here that is the producer's own offset.
+            for id in chain {
+                guard let scroll = Self.node(id, in: host.rootNode) as? ScrollNode else { continue }
+                let delta = (scroll.axis == .horizontal ? (dx != 0 ? dx : dy) : dy) * -Self.pixelsPerNotch
+                let before = scroll.childOffset
+                let current = scroll.axis == .horizontal ? before.x : before.y
+                scroll.adoptRendererOffset(x: current + delta, y: current + delta)
+                if scroll.childOffset != before {
+                    ViewInvalidation.markNeedsRedraw()
+                    return
+                }
+            }
+        case .key(let code, let mods, let isPress, let isRepeat):
+            Tooltips.dismiss()
+            _ = HeldModifiers.noteKey(code, isPress: isPress, mods: mods)
+            FocusManager.releaseIfGone { host.contains($0) }
+            guard isPress else { return }
+            let key = KeyEvent(key: code, mods: mods, isRepeat: isRepeat)
+            if let root = host.rootNode,
+               let modal = OverlayScan.presented(in: root).last(where: \.modal), modal.onKey != nil {
+                if modal.onKey?(key) != true { FocusManager.handle(key) }
+                return
+            }
+            if code == KeyCode.escape, host.dismissOverlays() { return }
+            FocusManager.handle(key)
+        case .text(let character):
+            FocusManager.releaseIfGone { host.contains($0) }
+            FocusManager.handle(character: character)
+        case .focus(let isFocused):
+            // Losing the editor's focus takes the view's with it: a field
+            // keeps no caret in a tab that does not have the keyboard.
+            if focused, !isFocused { FocusManager.clear() }
+            focused = isFocused
+        }
+    }
+
+    private static func node(_ id: NodeID, in node: (any AnyViewNode)?) -> (any AnyViewNode)? {
+        guard let node else { return nil }
+        if node.id == id { return node }
+        for child in node.childNodes {
+            if let found = Self.node(id, in: child) { return found }
+        }
+        if let presenter = node as? OverlayBoxNode { return Self.node(id, in: presenter.attachment.root) }
+        return nil
+    }
+}

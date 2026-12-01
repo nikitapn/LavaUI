@@ -41,6 +41,10 @@ public struct EmbeddedDrawFrame {
                 clipDepth -= 1
             case .rect, .roundedRect:
                 guard c.w >= 0, c.h >= 0, c.aux >= 0 else { return nil }
+            case .blinkRect:
+                // A text caret the renderer blinks: `aux` is the period in
+                // seconds (0 for the default), `param` a generation.
+                guard c.w >= 0, c.h >= 0, c.aux >= 0, c.aux <= 60 else { return nil }
             case .strokedRect:
                 guard c.w > 0, c.h > 0, c.aux >= 0, (1...0x00ff_ffff).contains(c.param) else { return nil }
             case .image:

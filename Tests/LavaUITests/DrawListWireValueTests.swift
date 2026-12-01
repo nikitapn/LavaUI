@@ -155,6 +155,7 @@ extension DrawListWireValueTests {
         XCTAssertFalse(accepts(text + text, glyphs: glyph))
         XCTAssertFalse(accepts(image))
         XCTAssertFalse(accepts(command(.imageSurface)))
+        XCTAssertTrue(accepts(command(.blinkRect, width: 2)), "a focused field's caret")
         XCTAssertFalse(accepts(command(.beginNode) + command(.endNode)))
         XCTAssertFalse(accepts(command(.strokedRect, width: 16, resource: 0)))
         XCTAssertFalse(accepts(command(.strokedRect, width: 16, resource: 0x0100_0000)))

@@ -10,16 +10,17 @@ its own FreeType and HarfBuzz, and the guest's frame comes out identical to
 the same view laid out natively.
 
 ```text
-host: instantiated in 34 ms
-host: font_load /lavaui/fonts/Figtree-Regular.ttf at 14.0 px → 0
-host: font_load /lavaui/fonts/Figtree-SemiBold.ttf at 14.0 px → 1
-host: font_load /lavaui/fonts/NotoSansSymbols2-Regular.ttf at 14.0 px → 2
-demo: 8 commands, 154 glyphs, the bold face is font 1
-host: frame of 8 commands and 154 glyphs
-host: lava_start returned [i32(0)] in 71 ms
-host: 1. the validator accepts it, fonts [1, 2]
-host: 2. identical to the native layout: 154 glyphs, 8 commands; fonts 0 Figtree-Regular.ttf ↔ 100, 1 Figtree-SemiBold.ttf ↔ 101, 2 NotoSansSymbols2-Regular.ttf ↔ 102
-host: 3. replayed with the editor's faces [100, 101, 102]
+host: instantiated in 41.8 ms
+host: lava_start in 19.6 ms, input taken
+host: first frame: identical — 15 commands, 171 glyphs; guest frame in 72.4 ms
+host: Run 2: identical — 15 commands, 171 glyphs; guest frame in 3.9 ms
+host: the failing row expanded: identical — 17 commands, 225 glyphs; guest frame in 2.2 ms
+host: the filter focused: identical — 18 commands, 225 glyphs; guest frame in 9.8 ms
+host: typed "nest": identical — 14 commands, 125 glyphs; guest frame in 9.0 ms
+host: erased: identical — 18 commands, 225 glyphs; guest frame in 2.2 ms
+host: typing while blurred went nowhere: identical — 17 commands, 225 glyphs; guest frame in 2.0 ms
+host: a move over nothing asks for no frame (a typed frame took 9.0 ms)
+host: replayed with the editor's faces [100, 101, 102]
 ```
 
 The view (`Sources/Demo/DemoView.swift`) is a `VStack` of an `HStack` (a
@@ -42,7 +43,7 @@ From this directory, with Swift 6.4.3 and its WASM SDK:
 
 ```sh
 swift build --build-system native --swift-sdk swift-6.4.3-RELEASE_wasm -c release --product Demo \
-    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor -Xlinker --export=lava_start -Xlinker --export=lava_frame -Xlinker --strip-all
+    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor -Xlinker --export=lava_start -Xlinker --export=lava_frame -Xlinker --export=lava_input -Xlinker --strip-all
 cd .. && swift build --package-path lavaui-guest/host --build-system native -c release \
     --scratch-path .build/lavaui-guest-host
 .build/lavaui-guest-host/release/LavaUIHost lavaui-guest/.build/wasm32-unknown-wasip1/release/Demo.wasm
@@ -143,6 +144,36 @@ the agent server and its layout dump, `FontCatalog` and `FontChooser`
 
 Native behaviour is unchanged.
 
+## Input
+
+The view lives between frames in an `EmbeddedWindow` (LavaUI,
+`Sources/LavaUI/EmbeddedWindow.swift`): the tree is kept, so `@State`,
+focus and scroll positions survive, and input reaches it through the same
+`LayoutHost` walks and routers `LavaWindow` uses — clicks, presses, drags,
+focus, keys, text, overlays, Escape. The guest's side is `GuestApp`
+(`Sources/LavaUI/GuestApp.swift` here): `start` once, then `lava_frame`
+and `lava_input`, which carries one event as scalars and answers whether
+the view wants a new frame. `ViewGuest.input(_:)` sends it.
+
+The host's check runs a script — click Run, expand the failing row, focus
+the filter, type "nest", Backspace, type while blurred — against the guest
+and a native `EmbeddedWindow` with the same view, and after every step the
+frames are identical and both agree whether a frame is due. The demo
+(`DemoView`) is a counter, rows that expand on a click, and a filter field.
+
+Two things the renderer does for a window are the producer's here, because
+a flat frame has no scene nodes for the renderer to act on:
+
+- **Wheel scrolling** moves the producer's own scroll offset, one notch
+  72 px as the renderer's, and the frame bakes it in. A widget that claims
+  the wheel (`ScrollRouter`) still gets it first.
+- **Hover** is resolved by a hit-test walk on each move (`HoverState`),
+  since no renderer reports it. The renderer's hover *tint* is not drawn:
+  that is a tint over a scene node, and there is none.
+
+The caret is the renderer's `blinkRect`, which the validator now accepts: a
+focused field costs the guest no frames while it blinks.
+
 ## In the editor
 
 `LavaGuestRuntime` (main package) runs a view guest in a WASM store inside
@@ -179,9 +210,19 @@ compositor's renderer (`LAVA_CLIENT=1`) and the editor's own: the demo
 draws in the editor's monospace face, its title in the SemiBold it
 registered, and ✓ ✗ from Noto Sans Symbols 2 through the fallback chain.
 
+In the tab, a press gives the view the keyboard, as a field takes it: keys
+and characters go to the guest until focus moves elsewhere, and the guest
+hears it lose focus. Pointer moves are coalesced; events queue in order and
+go to the guest before the next frame, which is rendered only if the view
+asks for one.
+
 Not yet:
 
-- **Input.** The guest's `Editor` drops input; nothing is delivered.
+- **Hover tints and the theme.** No hover feedback is drawn (above), and a
+  guest uses LavaUI's default theme, not the editor's: the demo's filter
+  field is dark in a light view.
+- **Key releases**, and characters of more than one scalar, which arrive as
+  one event per scalar.
 - **The document.** The view does not read the tab it previews.
 - **Bounds on the guest.** A guest that loops forever holds its queue,
   and its memory is WasmKit's default. The core prototype's fuel and epoch
@@ -250,8 +291,8 @@ not attributed.
 
 ## What is next
 
-- **Input** into the guest, and the document to the view (see In the
-  editor), then bounds on a guest's time and memory.
+- **The document** to the view, the editor's **theme** and hover tints,
+  then bounds on a guest's time and memory (see In the editor).
 - **From spike to targets.** The stand-ins become a real target, with LavaUI
   split into a part with no engine and the engine's part, instead of
   symlinks and a file list here.

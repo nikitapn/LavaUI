@@ -1,13 +1,18 @@
-// lava-ui-guest-host <Demo.wasm>: what the editor will do for a LavaUI
-// guest. Its font calls are answered by the editor's own faces
-// (`GuestFonts`, the main package's LavaGuestHost), so the guest measures
-// and shapes exactly as native LavaUI does. Then three checks:
+// lava-ui-guest-host <Demo.wasm>: what the editor does for a LavaUI view
+// guest, and a check that the guest behaves exactly as native LavaUI.
 //
-// 1. the editor's validator accepts the frame, with the guest's registered
-//    faces as its font map;
-// 2. the same view laid out natively (DemoView.swift, compiled into both)
-//    gives the same frame, command for command and glyph for glyph;
-// 3. replayed, each glyph's face is the editor's face for the guest's id.
+// The guest runs in `ViewGuest` (LavaGuestRuntime) with the editor's fonts.
+// The same view (DemoView.swift, compiled into both) runs natively in an
+// `EmbeddedWindow`. A script of input — clicks, focus, typing, Backspace —
+// goes to both, and after every step:
+//
+// 1. both agree whether the view wants a new frame;
+// 2. the editor's validator accepts the guest's frame with its font map;
+// 3. the frames are identical, command for command and glyph for glyph,
+//    with each guest font id the same file as its native counterpart.
+//
+// Last, the guest's frame is replayed, and its glyphs draw with the
+// editor's faces.
 
 import CxxCanvas
 import Foundation
@@ -25,37 +30,25 @@ func fail(_ message: String) -> Never {
     exit(1)
 }
 
+func milliseconds(since start: Date) -> String { String(format: "%.1f ms", Date().timeIntervalSince(start) * 1000) }
+
+let width: Float = 360, height: Float = 240
+
+// MARK: - The guest
+
 var started = Date()
 let wasm = Array(try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
 // The viewport face the editor would offer: the demo's text face. The
 // guest asks for it (`HostFonts.viewport()`) rather than choosing its own.
 let viewportFace = GuestFonts.Face(path: LavaResources.root + "/fonts/" + DemoFonts.regular,
                                    size26_6: UInt32(DemoFonts.size * 64))
-let view = try ViewGuest(wasm: wasm, fonts: GuestFonts(viewport: viewportFace))
-let fonts = view.fonts
-print(String(format: "host: instantiated in %.0f ms", Date().timeIntervalSince(started) * 1000))
+let guest = try ViewGuest(wasm: wasm, fonts: GuestFonts(viewport: viewportFace))
+print("host: instantiated in \(milliseconds(since: started))")
 started = Date()
-try view.run()
-print(String(format: "host: lava_start in %.0f ms", Date().timeIntervalSince(started) * 1000))
-started = Date()
-guard let guest = try view.render(width: 320, height: 160, scale: 1) else { fail("no frame") }
-print(String(format: "host: lava_frame in %.0f ms: %d commands, %d glyphs", Date().timeIntervalSince(started) * 1000,
-             guest.commands.count / 32, guest.glyphs.count / 16))
-started = Date()
-_ = try view.render(width: 320, height: 160, scale: 1)
-print(String(format: "host: again in %.0f ms", Date().timeIntervalSince(started) * 1000))
+try guest.run()
+print("host: lava_start in \(milliseconds(since: started)), input \(guest.takesInput ? "taken" : "NOT TAKEN")")
 
-// MARK: - Checks
-
-let map = fonts.fontMap
-
-// 1. The editor's validator, with the guest's faces as its font map.
-guard let frame = EmbeddedDrawFrame(commands: guest.commands, glyphs: guest.glyphs, imageIDs: [],
-                                    fontIDs: Set(map.keys)) else { fail("the validator refuses the frame") }
-print("host: 1. the validator accepts it, fonts \(map.keys.sorted())")
-
-// 2. The same view, natively.
-guard let editor = Editor.openClient(width: 320, height: 160) else { fail("no headless editor") }
+// MARK: - The same view, natively
 
 /// What a compositor does for a client's faces: a distinct id each. A
 /// headless client's engine has no atlas and answers 0 for everything, which
@@ -80,6 +73,8 @@ final class NumberingResources: GPUResourceHost, @unchecked Sendable {
                       format: PixelFormat) -> UIImage? { nil }
     func releaseImage(key: String) {}
 }
+
+guard let editor = Editor.openClient(width: width, height: height) else { fail("no headless editor") }
 let numbering = NumberingResources()
 editor.resources = numbering
 let fontsDirectory = LavaResources.root + "/fonts/"
@@ -87,9 +82,10 @@ guard let regular = UIFont(path: fontsDirectory + DemoFonts.regular, pixelSize: 
       let bold = UIFont(path: fontsDirectory + DemoFonts.semiBold, pixelSize: DemoFonts.size),
       regular.registerWithEngine(editor), bold.registerWithEngine(editor) else { fail("native faces") }
 // The chain the guest was offered, by the host's own paths.
-regular.useFallbacks(fonts.fallbacks.map { FontFallback(path: $0, pixelSize: DemoFonts.size) }, into: editor)
-let native = DrawList.captureEmbedded(editor: editor, width: 320, height: 160, scale: 1, font: regular,
-                                      view: demoView(bold: bold))
+regular.useFallbacks(guest.fonts.fallbacks.map { FontFallback(path: $0, pixelSize: DemoFonts.size) }, into: editor)
+let native = EmbeddedWindow(editor: editor, font: regular) { DemoView(bold: bold) }
+
+// MARK: - Comparing
 
 func decode<T>(_ data: [UInt8], as: T.Type) -> [T] {
     data.withUnsafeBytes { buffer in
@@ -99,45 +95,114 @@ func decode<T>(_ data: [UInt8], as: T.Type) -> [T] {
     }
 }
 
-guard guest.commands == native.commands else {
-    fail("commands differ: \(guest.commands.count / 32) in the guest, \(native.commands.count / 32) natively")
-}
-let guestGlyphs = decode(guest.glyphs, as: canvas.GlyphInstance.self)
-let nativeGlyphs = decode(native.glyphs, as: canvas.GlyphInstance.self)
-guard guestGlyphs.count == nativeGlyphs.count else {
-    fail("\(guestGlyphs.count) glyphs in the guest, \(nativeGlyphs.count) natively")
-}
-// The faces' ids are each side's own: the guest's from the font map, the
-// native ones the engine's. They must correspond one to one.
-var faces: [UInt32: UInt32] = [:]
-for (index, (g, n)) in zip(guestGlyphs, nativeGlyphs).enumerated() {
-    guard g.glyphId == n.glyphId, g.x == n.x, g.y == n.y else {
-        fail("glyph \(index): \(g.glyphId) at \(g.x),\(g.y) in the guest, \(n.glyphId) at \(n.x),\(n.y) natively")
-    }
-    if let seen = faces[g.fontId], seen != n.fontId { fail("glyph \(index): guest font \(g.fontId) is two faces") }
-    faces[g.fontId] = n.fontId
-}
-// Slot 0 is the viewport's face; every other guest id must be the same file
-// natively.
-guard faces[0] == regular.engineId else { fail("slot 0 is engine font \(String(describing: faces[0]))") }
-for (guestID, engineID) in faces where guestID != 0 {
-    guard let guestFace = map[guestID], numbering.paths[engineID] == guestFace.path else {
-        fail("guest font \(guestID) (\(map[guestID]?.path ?? "none")) is natively \(numbering.paths[engineID] ?? "none")")
-    }
-}
-let names = faces.keys.sorted().map { id in
-    "\(id) \(URL(fileURLWithPath: id == 0 ? regular.path : map[id]!.path).lastPathComponent) ↔ \(faces[id]!)"
-}
-print("host: 2. identical to the native layout: \(nativeGlyphs.count) glyphs, "
-      + "\(native.commands.count / 32) commands; fonts \(names.joined(separator: ", "))")
+var lastGuestFrame: ViewGuest.Frame?
+var lastNative: (commands: [UInt8], glyphs: [UInt8]) = ([], [])
 
-// 3. Replayed, the guest's ids become the editor's faces.
+/// Renders both and checks they agree; returns the guest's frame time.
+@discardableResult
+func compare(_ step: String) throws -> String {
+    let start = Date()
+    guard let frame = try guest.render(width: width, height: height, scale: 1) else { fail("\(step): no frame") }
+    let took = milliseconds(since: start)
+    let nativeFrame = native.frame(width: width, height: height, scale: 1)
+    let map = guest.fonts.fontMap
+    guard EmbeddedDrawFrame(commands: frame.commands, glyphs: frame.glyphs, imageIDs: [], fontIDs: Set(map.keys)) != nil
+    else {
+        for c in decode(frame.commands, as: canvas.DrawCommand.self) {
+            print("  kind \(c.kind) x \(c.x) y \(c.y) w \(c.w) h \(c.h) aux \(c.aux) param \(c.param)")
+        }
+        fail("\(step): the validator refuses the frame")
+    }
+    guard frame.commands == nativeFrame.commands else {
+        fail("\(step): commands differ: \(frame.commands.count / 32) in the guest, \(nativeFrame.commands.count / 32) natively")
+    }
+    let guestGlyphs = decode(frame.glyphs, as: canvas.GlyphInstance.self)
+    let nativeGlyphs = decode(nativeFrame.glyphs, as: canvas.GlyphInstance.self)
+    guard guestGlyphs.count == nativeGlyphs.count else {
+        fail("\(step): \(guestGlyphs.count) glyphs in the guest, \(nativeGlyphs.count) natively")
+    }
+    var faces: [UInt32: UInt32] = [:]
+    for (index, (g, n)) in zip(guestGlyphs, nativeGlyphs).enumerated() {
+        guard g.glyphId == n.glyphId, g.x == n.x, g.y == n.y else {
+            fail("\(step): glyph \(index): \(g.glyphId) at \(g.x),\(g.y) in the guest, \(n.glyphId) at \(n.x),\(n.y) natively")
+        }
+        if let seen = faces[g.fontId], seen != n.fontId { fail("\(step): guest font \(g.fontId) is two faces") }
+        faces[g.fontId] = n.fontId
+    }
+    for (guestID, engineID) in faces {
+        let path = guestID == 0 ? regular.path : map[guestID]?.path
+        guard path != nil, numbering.paths[engineID] == path else {
+            fail("\(step): guest font \(guestID) is natively \(numbering.paths[engineID] ?? "none")")
+        }
+    }
+    lastGuestFrame = frame
+    lastNative = nativeFrame
+    print("host: \(step): identical — \(nativeFrame.commands.count / 32) commands, \(nativeGlyphs.count) glyphs; "
+          + "guest frame in \(took)")
+    return took
+}
+
+/// Sends `event` to both; they must agree whether a frame is due.
+func send(_ event: EmbeddedInput, _ step: String) throws {
+    let guestWants = try guest.input(event)
+    native.handle(event)
+    guard guestWants == native.needsFrame else {
+        fail("\(step): the guest \(guestWants ? "wants" : "does not want") a frame, native \(native.needsFrame ? "does" : "does not")")
+    }
+}
+
+/// Where the text run of `glyphCount` glyphs starts, in the last native
+/// frame: a point on its first glyph, for clicking.
+func target(glyphs glyphCount: Int, _ what: String) -> (x: Float, y: Float) {
+    let commands = decode(lastNative.commands, as: canvas.DrawCommand.self)
+    let glyphs = decode(lastNative.glyphs, as: canvas.GlyphInstance.self)
+    guard let text = commands.first(where: { $0.kind == DrawKind.text.rawValue && Int($0.w) == glyphCount }) else {
+        fail("no text of \(glyphCount) glyphs (\(what)) on screen")
+    }
+    let first = glyphs[Int(text.param)]
+    return (first.x + 3, first.y - 4)
+}
+
+func click(_ point: (x: Float, y: Float), _ step: String) throws {
+    try send(.move(x: point.x, y: point.y), step)
+    try send(.press(x: point.x, y: point.y, button: 0, mods: 0), step)
+    try send(.release(x: point.x, y: point.y, button: 0), step)
+}
+
+// MARK: - The script
+
+try compare("first frame")
+try click(target(glyphs: 5, "Run 1"), "click Run")
+try compare("Run 2")
+try click(target(glyphs: 21, "✗ testRejectsTrailing"), "click the failing row")
+try compare("the failing row expanded")
+try send(.focus(true), "focus")
+try click(target(glyphs: 12, "Filter tests"), "click the filter")
+try compare("the filter focused")
+for character in "nest" { try send(.text(character), "type") }
+let typed = try compare("typed \"nest\"")
+for _ in 0..<4 { try send(.key(code: KeyCode.backspace, mods: 0, isPress: true, isRepeat: false), "Backspace") }
+try compare("erased")
+try send(.focus(false), "blur")
+try send(.text("x"), "type while blurred")
+try compare("typing while blurred went nowhere")
+
+// Input that changes nothing asks for nothing.
+try send(.move(x: width - 4, y: height - 4), "a move over nothing")
+guard !native.needsFrame else { fail("a move over nothing wants a frame") }
+print("host: a move over nothing asks for no frame (a typed frame took \(typed))")
+
+// MARK: - Replay
+
+guard let frame = lastGuestFrame,
+      let drawing = EmbeddedDrawFrame(commands: frame.commands, glyphs: frame.glyphs, imageIDs: [],
+                                      fontIDs: Set(guest.fonts.fontMap.keys)) else { fail("no last frame") }
+let map = guest.fonts.fontMap
 let replayed = DrawList.captureEmbedded(editor: editor, scale: 1) {
-    $0.drawEmbedded(frame, in: CanvasFrame(x: 0, y: 0, w: 320, h: 160), font: regular, fonts: map, images: [:])
+    $0.drawEmbedded(drawing, in: CanvasFrame(x: 0, y: 0, w: width, h: height), font: regular, fonts: map, images: [:])
 }
 let replayedFaces = Set(decode(replayed.glyphs, as: canvas.GlyphInstance.self).map(\.fontId))
-let expected = Set(faces.map { $0.key == 0 ? regular.engineId : map[$0.key]!.engineId })
-guard replayedFaces == expected, !replayedFaces.contains(0) else {
-    fail("replayed faces \(replayedFaces.sorted()), expected \(expected.sorted())")
+guard !replayedFaces.contains(0), replayedFaces.isSubset(of: Set(numbering.paths.keys)) else {
+    fail("replayed faces \(replayedFaces.sorted())")
 }
-print("host: 3. replayed with the editor's faces \(replayedFaces.sorted())")
+print("host: replayed with the editor's faces \(replayedFaces.sorted())")

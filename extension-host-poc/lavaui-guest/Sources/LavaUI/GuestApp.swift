@@ -1,0 +1,61 @@
+import CLavaUIHost
+
+// The guest's app: one `EmbeddedWindow`, driven by the editor's calls
+// (`lava_frame`, `lava_input`) and drawn into `frame_submit`. A view
+// extension's exports are three lines over this.
+
+public enum GuestApp {
+    nonisolated(unsafe) private static var window: EmbeddedWindow?
+
+    /// Keeps `root` alive as the view, laid out in `font` (slot 0).
+    public static func start<V: View>(editor: Editor, font: UIFont, root: @escaping () -> V) {
+        window = EmbeddedWindow(editor: editor, font: font, root: root)
+    }
+
+    /// `lava_frame`: a frame at the size the editor's tab has, submitted.
+    public static func frame(width: Float, height: Float, scale: Float) -> Int32 {
+        guard let window else { return 1 }
+        let captured = window.frame(width: width, height: height, scale: scale)
+        captured.commands.withUnsafeBytes { commands in
+            captured.glyphs.withUnsafeBytes { glyphs in
+                lava_frame_submit(commands.baseAddress, UInt32(captured.commands.count / 32),
+                                  glyphs.baseAddress, UInt32(captured.glyphs.count / 16),
+                                  nil, 0, nil, 0, nil, 0)
+            }
+        }
+        return 0
+    }
+
+    /// `lava_input`: one event, as scalars. Returns 1 when the view wants a
+    /// new frame, 0 when it does not, -1 for an event it cannot read.
+    ///
+    /// `kind`: 0 press, 1 release, 2 move, 3 leave, 4 wheel, 5 key, 6 text,
+    /// 7 focus. `code` is the button, the key, the character's scalar, or
+    /// focus (1) and blur (0); `flags` bit 0 is a key press, bit 1 a repeat.
+    public static func input(kind: Int32, x: Float, y: Float, dx: Float, dy: Float, code: Int32, mods: Int32,
+                             flags: Int32) -> Int32 {
+        guard let window, let event = EmbeddedInput(kind: kind, x: x, y: y, dx: dx, dy: dy, code: code,
+                                                    mods: mods, flags: flags) else { return -1 }
+        window.handle(event)
+        return window.needsFrame ? 1 : 0
+    }
+}
+
+extension EmbeddedInput {
+    /// The scalar form `lava_input` carries.
+    init?(kind: Int32, x: Float, y: Float, dx: Float, dy: Float, code: Int32, mods: Int32, flags: Int32) {
+        switch kind {
+        case 0: self = .press(x: x, y: y, button: code, mods: mods)
+        case 1: self = .release(x: x, y: y, button: code)
+        case 2: self = .move(x: x, y: y)
+        case 3: self = .leave
+        case 4: self = .wheel(x: x, y: y, dx: dx, dy: dy, mods: mods)
+        case 5: self = .key(code: code, mods: mods, isPress: flags & 1 != 0, isRepeat: flags & 2 != 0)
+        case 6:
+            guard let scalar = Unicode.Scalar(UInt32(bitPattern: code)) else { return nil }
+            self = .text(Character(scalar))
+        case 7: self = .focus(code != 0)
+        default: return nil
+        }
+    }
+}
