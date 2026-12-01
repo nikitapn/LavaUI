@@ -159,6 +159,44 @@ final class RemoteExtensionsTests: XCTestCase {
         XCTAssertEqual(Set(lock.withLock { lines }), ["stdout:on host", "stderr:warned", "log:noted"])
     }
 
+    func testAModelsEditorActionsOnTheHostReachTheEditor() throws {
+        // On each reset: open "f.txt" at 2:5, then a notice.
+        let wat = #"""
+        (module
+          (import "lava_model_v1" "open_file" (func $open (param i32 i32 i32 i32) (result i32)))
+          (import "lava_model_v1" "show_notice" (func $notice (param i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 100) "f.txt")
+          (data (i32.const 120) "2 failed")
+          (func (export "lava_start"))
+          (func (export "lava_alloc") (param i32) (result i32) (i32.const 2048))
+          (func (export "lava_free") (param i32 i32))
+          (func (export "lava_event") (param $kind i32) (param i32 i64 i32 i32)
+            (if (i32.eq (local.get $kind) (i32.const 7))
+              (then
+                (drop (call $open (i32.const 100) (i32.const 5) (i32.const 2) (i32.const 5)))
+                (drop (call $notice (i32.const 120) (i32.const 8))))))
+        )
+        """#
+        let modelURL = HostTestFixture.shared.scratch
+            .appendingPathComponent("actions-\(UInt64.random(in: 1...UInt64.max)).wasm")
+        try Data(try wat2wasm(wat)).write(to: modelURL)
+        let (workspace, root) = try open()
+        try "one\ntwo\n".write(to: root.appendingPathComponent("f.txt"), atomically: true, encoding: .utf8)
+        let lock = NSLock()
+        nonisolated(unsafe) var actions: [ModelEditorAction] = []
+        let channel = workspace.extensions.openModel(
+            extensionID: "test.actions", instanceKey: "tab:1", modelURL: modelURL, workspaceRoot: root.path,
+            onMessage: { _ in }, onReset: {}, onError: { XCTFail("model failed: \($0)") },
+            onEditorAction: { action in lock.withLock { actions.append(action) } })
+        defer { channel.close() }
+        let deadline = Date().addingTimeInterval(10)
+        while lock.withLock({ actions.count }) < 2, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        XCTAssertEqual(lock.withLock { actions }, [
+            .openFile(path: root.path + "/f.txt", line: 2, column: 5), .notice("2 failed"),
+        ])
+    }
+
     func testUploadOpenAndMessageRoundTripOverHost() throws {
         let (workspace, root) = try open()
         let modelURL = try makeStatefulEchoModelWasm()

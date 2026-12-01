@@ -71,6 +71,8 @@ public enum ViewToModel: Codable, Equatable, Sendable {
     case runAll(filter: String)
     case runOne(id: String)
     case cancel
+    /// Open the source of a failed test's first reported issue in the editor.
+    case openFailure(id: String)
 }
 
 /// Messages sent from `model.wasm` → `view.wasm`.

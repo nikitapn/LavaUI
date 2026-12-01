@@ -82,9 +82,28 @@ public final class ModelGuest: @unchecked Sendable {
         case timer = 5
         case channelMessage = 6
         case channelReset = 7
+        case fileRead = 8
+        case fileWritten = 9
+        case fileListed = 10
     }
 
+    /// File requests a model may have in flight at once.
+    public static let maximumFileRequests = 16
+    /// Editor actions a model may ask for in a burst, and how many a second
+    /// after that: enough for a click, not for a loop opening tabs.
+    static let editorActionBurst = 10.0
+    static let editorActionsPerSecond = 4.0
+    /// The longest notice, in bytes.
+    public static let maximumNoticeBytes = 1000
+
     public let limits: Limits
+    /// Where `file_read`, `file_write`, `file_list` and `open_file` may go.
+    public let scope: WorkspaceScope
+    private let fileQueue = DispatchQueue(label: "lavaeditor.model-files", qos: .utility, attributes: .concurrent)
+    private var fileRequests = 0
+    private var nextFileRequest: Int32 = 1
+    private var actionTokens = ModelGuest.editorActionBurst
+    private var actionRefilled = DispatchTime.now()
     public let workspaceRoot: String
     private let processEnvironment: [String: String]?
 
@@ -118,6 +137,7 @@ public final class ModelGuest: @unchecked Sendable {
     private let output: GuestOutput
     private let onStopped: (@Sendable (Failure) -> Void)?
     private let onExit: (@Sendable (Int32) -> Void)?
+    private let onEditorAction: (@Sendable (ModelEditorAction) -> Void)?
 
     public var isStopped: Bool {
         stateLock.withLock { stoppedFailure != nil || closed }
@@ -131,7 +151,8 @@ public final class ModelGuest: @unchecked Sendable {
         onMessage: @escaping @Sendable ([UInt8]) -> Void = { _ in },
         onLog: (@Sendable (GuestLogLine) -> Void)? = nil,
         onStopped: (@Sendable (Failure) -> Void)? = nil,
-        onExit: (@Sendable (Int32) -> Void)? = nil
+        onExit: (@Sendable (Int32) -> Void)? = nil,
+        onEditorAction: (@Sendable (ModelEditorAction) -> Void)? = nil
     ) throws {
         _ = Self.ignoreSigpipe
         self.limits = limits
@@ -141,6 +162,8 @@ public final class ModelGuest: @unchecked Sendable {
         self.onLog = onLog
         self.onStopped = onStopped
         self.onExit = onExit
+        self.onEditorAction = onEditorAction
+        self.scope = WorkspaceScope(root: workspaceRoot)
 
         let engine = Engine(configuration: EngineConfiguration(epochInterruption: true))
         let store = Store(engine: engine)
@@ -213,6 +236,13 @@ public final class ModelGuest: @unchecked Sendable {
             return 0
         }
         link.onFinish = { [weak self] status in self?.onExit?(status) }
+        link.onFileRead = { [weak self] path in self?.startFileRequest(.fileRead, path: path) ?? -1 }
+        link.onFileWrite = { [weak self] path, bytes in
+            self?.startFileRequest(.fileWritten, path: path, bytes: bytes) ?? -1
+        }
+        link.onFileList = { [weak self] path in self?.startFileRequest(.fileListed, path: path) ?? -1 }
+        link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
+        link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
     }
 
     deinit {
@@ -402,6 +432,72 @@ public final class ModelGuest: @unchecked Sendable {
         }
     }
 
+    /// Starts a read, write or listing off the model's queue; its answer is
+    /// a `fileRead`/`fileWritten`/`fileListed` event for the request id,
+    /// `value` 0 or a negative errno. -1 when too many are in flight.
+    private func startFileRequest(_ kind: EventKind, path: String, bytes: [UInt8] = []) -> Int32 {
+        let id: Int32? = stateLock.withLock {
+            guard fileRequests < Self.maximumFileRequests else { return nil }
+            fileRequests += 1
+            defer { nextFileRequest = nextFileRequest == Int32.max ? 1 : nextFileRequest + 1 }
+            return nextFileRequest
+        }
+        guard let id else { return -1 }
+        let scope = scope
+        fileQueue.async { [weak self] in
+            let value: Int64
+            var answer: [UInt8] = []
+            switch kind {
+            case .fileRead:
+                switch scope.read(path) {
+                case .success(let data): (value, answer) = (0, data)
+                case .failure(let error): value = -Int64(error.code)
+                }
+            case .fileWritten:
+                switch scope.write(path, bytes) {
+                case .success: value = 0
+                case .failure(let error): value = -Int64(error.code)
+                }
+            default:
+                switch scope.list(path) {
+                case .success(let names): (value, answer) = (0, Array(names.joined(separator: "\0").utf8))
+                case .failure(let error): value = -Int64(error.code)
+                }
+            }
+            guard let self else { return }
+            self.post(kind, handle: id, value: value, bytes: answer) { [weak self] in
+                guard let self else { return }
+                self.stateLock.withLock { self.fileRequests -= 1 }
+            }
+        }
+        return id
+    }
+
+    /// Whether another editor action fits the rate; spends one if so.
+    private func takeActionToken() -> Bool {
+        let now = DispatchTime.now()
+        let elapsed = Double(now.uptimeNanoseconds - actionRefilled.uptimeNanoseconds) / 1e9
+        actionRefilled = now
+        actionTokens = min(Self.editorActionBurst, actionTokens + elapsed * Self.editorActionsPerSecond)
+        guard actionTokens >= 1 else { return false }
+        actionTokens -= 1
+        return true
+    }
+
+    private func openFile(_ path: String, line: UInt32, column: UInt32) -> Int32 {
+        guard let onEditorAction, let real = scope.resolve(path) else { return -1 }
+        var info = stat()
+        guard stat(real, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG, takeActionToken() else { return -1 }
+        onEditorAction(.openFile(path: real, line: Int(line), column: Int(column)))
+        return 0
+    }
+
+    private func notice(_ text: String) -> Int32 {
+        guard let onEditorAction, !text.isEmpty, takeActionToken() else { return -1 }
+        onEditorAction(.notice(text))
+        return 0
+    }
+
     private func stopProcess(_ handle: Int32) {
         processes[handle]?.terminate()
     }
@@ -585,6 +681,17 @@ public final class ModelGuest: @unchecked Sendable {
         var onTimerStart: (UInt64) -> Int32 = { _ in -1 }
         var onChannelSend: ([UInt8]) -> Int32 = { _ in -1 }
         var onFinish: (Int32) -> Void = { _ in }
+        var onFileRead: (String) -> Int32 = { _ in -1 }
+        var onFileWrite: (String, [UInt8]) -> Int32 = { _, _ in -1 }
+        var onFileList: (String) -> Int32 = { _ in -1 }
+        var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
+        var onNotice: (String) -> Int32 = { _ in -1 }
+
+        /// A path argument: UTF-8, at most 4 KiB.
+        func path(_ address: UInt32, _ count: UInt32) -> String? {
+            guard let raw = bytes(address, count, limit: 4096) else { return nil }
+            return String(validating: raw, as: UTF8.self)
+        }
 
         init(workspaceRoot: [UInt8]) {
             self.workspaceRoot = workspaceRoot
@@ -669,6 +776,31 @@ public final class ModelGuest: @unchecked Sendable {
         define("finish", [.i32], []) { a in
             link.onFinish(s32(a[0]))
             return []
+        }
+        let refused: [Value] = [.i32(UInt32(bitPattern: -1))]
+        define("file_read", [.i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileRead(path)))]
+        }
+        define("file_write", [.i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])),
+                  let data = link.bytes(i32(a[2]), i32(a[3]), limit: WorkspaceScope.maximumFileBytes)
+            else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileWrite(path, data)))]
+        }
+        define("file_list", [.i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileList(path)))]
+        }
+        define("open_file", [.i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onOpenFile(path, i32(a[2]), i32(a[3]))))]
+        }
+        define("show_notice", [.i32, .i32], [.i32]) { a in
+            guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumNoticeBytes) else {
+                return refused
+            }
+            return [.i32(UInt32(bitPattern: link.onNotice(String(decoding: raw, as: UTF8.self))))]
         }
     }
 }

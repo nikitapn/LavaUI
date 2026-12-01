@@ -142,6 +142,31 @@ host capability and hears about its progress as events.
   restarts, semantic-token cache, problem list and reattaching. No
   language-server bytes pass through WASM in that case.
 
+## What a model may ask, and of whom
+
+A model's imports (`lava_model_v1`, `Sources/CLavaModelHost`) fall into two
+groups by which machine answers them, and the split is what keeps a remote
+workspace from being a special case.
+
+- **The workspace** answers on the model's own machine — the host, for a
+  remote folder: processes, timers, and files (`file_read`, `file_write`,
+  `file_list`; `HostFiles` in the guest SDK). File calls return a request id
+  and answer through `lava_event`, like processes, so a slow disk never holds
+  a guest inside a host call where no deadline reaches it. Paths resolve
+  inside the workspace root with links followed (`WorkspaceScope`); writes
+  are atomic. They read the disk, not the editor's unsaved buffers.
+- **The editor** answers where the view is: `open_file` (path, line,
+  column) and `show_notice` (`ModelEditor`). These are requests, not
+  calls: they return at once, the editor acts after, and a remote host
+  forwards them over the model's channel (`ExtensionEventKind.openFile`,
+  `.notice`), dropping them while no view is attached. The path is checked
+  against the workspace on the model's machine, before it travels. A
+  model gets ten in a burst and four a second after that.
+
+Confining file calls to the workspace is about mistakes — a path built from
+a compiler message, a `../` — not a sandbox: a model can start processes,
+and they can reach whatever the user can.
+
 ## Model lifetime
 
 A model is stateful on the host, like a language server: a test run in

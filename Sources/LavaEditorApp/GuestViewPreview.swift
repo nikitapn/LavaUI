@@ -1,6 +1,7 @@
 import Foundation
 import LavaGuestHost
 import LavaGuestRuntime
+import LavaModelRuntime
 import LavaUI
 
 /// A `viewSurface` extension in a tab: its LavaUI view runs in a WASM store
@@ -126,7 +127,13 @@ final class GuestViewPreview: @unchecked Sendable {
     private let modelLogOrigin: String
     let extensionID: String
 
-    init(module: URL, model: ModelConfig? = nil, extensionID: String = "extension", log: ExtensionLogSink? = nil) {
+    /// What the model asks of the editor (`open_file`, `show_notice`), from
+    /// any thread.
+    private let onEditorAction: (@Sendable (ModelEditorAction) -> Void)?
+
+    init(module: URL, model: ModelConfig? = nil, extensionID: String = "extension", log: ExtensionLogSink? = nil,
+         onEditorAction: (@Sendable (ModelEditorAction) -> Void)? = nil) {
+        self.onEditorAction = onEditorAction
         self.module = module
         self.modelConfig = model
         self.log = log
@@ -164,7 +171,7 @@ final class GuestViewPreview: @unchecked Sendable {
         }
         if alreadyOpen { return true }
         guard shouldOpen else { return false }
-        let log = log, origin = modelLogOrigin
+        let log = log, origin = modelLogOrigin, actions = onEditorAction
         let opened = modelConfig.runtime.openModel(
             extensionID: modelConfig.extensionID,
             instanceKey: modelConfig.instanceKey,
@@ -181,6 +188,9 @@ final class GuestViewPreview: @unchecked Sendable {
             },
             onLog: { line in
                 log?.write(line, from: origin)
+            },
+            onEditorAction: { action in
+                actions?(action)
             }
         )
         let keep: Bool = channelLock.withLock {

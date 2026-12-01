@@ -46,4 +46,40 @@ int32_t lava_model_channel_send(const void *_Nullable bytes, uint32_t length);
 LAVA_MODEL_IMPORT("finish")
 void lava_model_finish(int32_t status);
 
+// Workspace files, on the machine the model runs on (the remote host for a
+// remote workspace). A path is absolute or relative to the workspace root,
+// and must resolve inside it, links followed. Each call returns a request
+// id >= 0, or -1 when refused at once (a bad path argument, too many in
+// flight); the answer is a `lava_event` with that id as `handle` and
+// `value` 0 or a negative errno (EPERM outside the workspace, EFBIG over
+// 16 MiB). Not the editor's buffers: unsaved edits are not in these files.
+
+/// Answered by event 8 (`fileRead`) carrying the file's bytes.
+LAVA_MODEL_IMPORT("file_read")
+int32_t lava_model_file_read(const void *_Nullable path, uint32_t path_length);
+
+/// Replaces the file whole, atomically; its folder must exist. Answered by
+/// event 9 (`fileWritten`).
+LAVA_MODEL_IMPORT("file_write")
+int32_t lava_model_file_write(const void *_Nullable path, uint32_t path_length,
+                              const void *_Nullable bytes, uint32_t length);
+
+/// A folder's entries, sorted and NUL-separated, a folder's name ending in
+/// "/". Answered by event 10 (`fileListed`).
+LAVA_MODEL_IMPORT("file_list")
+int32_t lava_model_file_list(const void *_Nullable path, uint32_t path_length);
+
+// Editor actions: done by the editor showing the model's view, after the
+// call returns. 0 = sent, -1 = refused (outside the workspace, not a file,
+// too many too fast, or no editor to ask).
+
+/// Opens the file in a tab, at `line` and `column` (one-based; 0 keeps the
+/// tab's caret).
+LAVA_MODEL_IMPORT("open_file")
+int32_t lava_model_open_file(const void *_Nullable path, uint32_t path_length, uint32_t line, uint32_t column);
+
+/// A line for the editor's notice bar, at most 1000 bytes of UTF-8.
+LAVA_MODEL_IMPORT("show_notice")
+int32_t lava_model_show_notice(const void *_Nullable text, uint32_t length);
+
 #pragma clang assume_nonnull end

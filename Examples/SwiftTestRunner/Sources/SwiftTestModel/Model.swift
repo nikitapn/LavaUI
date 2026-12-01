@@ -61,7 +61,60 @@ private final class TestRunnerModel: @unchecked Sendable {
             startRun(filter: "", singleID: id)
         case .cancel:
             cancelActive()
+        case .openFailure(let id):
+            openFailure(id)
         }
+    }
+
+    /// Asks the editor to open where the test failed: the first
+    /// `File.swift:line[:column]` in its output. The path is the one the
+    /// compiler printed, on this machine; the host checks it is inside the
+    /// workspace.
+    private func openFailure(_ id: String) {
+        guard let test = snapshot.tests.first(where: { $0.id == id }) else { return }
+        guard let (path, line, column) = Self.failureLocation(in: test.output) else {
+            ModelEditor.showNotice("\(test.name): no source location in its output")
+            return
+        }
+        if !ModelEditor.openFile(path, line: line, column: column) {
+            ModelEditor.showNotice("\(test.name): cannot open \(path)")
+        }
+    }
+
+    /// `path`, line and column (0 when not given) of the first
+    /// `….swift:<line>` in `output`; the path runs back to a space, a
+    /// parenthesis or the start of the line.
+    static func failureLocation(in output: String) -> (String, Int, Int)? {
+        for line in output.split(whereSeparator: \.isNewline) {
+            let text = Array(stripANSI(String(line)).utf8)
+            let marker = Array(".swift:".utf8)
+            var at = 0
+            while at + marker.count <= text.count {
+                guard Array(text[at..<(at + marker.count)]) == marker else { at += 1; continue }
+                var start = at
+                while start > 0, ![32, 40, 9, 39, 34].contains(text[start - 1]) { start -= 1 }
+                func number(from index: inout Int) -> Int {
+                    var value = 0
+                    while index < text.count, (48...57).contains(text[index]) {
+                        value = value * 10 + Int(text[index] - 48)
+                        index += 1
+                    }
+                    return value
+                }
+                var index = at + marker.count
+                let lineNumber = number(from: &index)
+                var column = 0
+                if index < text.count, text[index] == 58 {
+                    index += 1
+                    column = number(from: &index)
+                }
+                if lineNumber > 0, start < at {
+                    return (String(decoding: text[start..<(at + 6)], as: UTF8.self), lineNumber, column)
+                }
+                at += marker.count
+            }
+        }
+        return nil
     }
 
     private func cancelActive() {

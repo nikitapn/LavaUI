@@ -33,7 +33,8 @@ protocol WorkspaceExtensions: Sendable {
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
-        onLog: @escaping @Sendable (GuestLogLine) -> Void
+        onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
     ) -> any ExtensionModelChannel
 }
 
@@ -49,7 +50,8 @@ struct LocalWorkspaceExtensions: WorkspaceExtensions {
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
-        onLog: @escaping @Sendable (GuestLogLine) -> Void
+        onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
     ) -> any ExtensionModelChannel {
         LocalExtensionModelChannel(
             extensionID: extensionID,
@@ -58,7 +60,8 @@ struct LocalWorkspaceExtensions: WorkspaceExtensions {
             onMessage: onMessage,
             onReset: onReset,
             onError: onError,
-            onLog: onLog
+            onLog: onLog,
+            onEditorAction: onEditorAction
         )
     }
 }
@@ -80,7 +83,8 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
-        onLog: @escaping @Sendable (GuestLogLine) -> Void
+        onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -105,7 +109,8 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
                         if !wasClosed {
                             onError("The extension model stopped: \(failure).")
                         }
-                    }
+                    },
+                    onEditorAction: onEditorAction
                 )
                 let queued: [[UInt8]]? = self.lock.withLock {
                     if self.closed { return nil }
@@ -212,7 +217,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
-        onLog: @escaping @Sendable (GuestLogLine) -> Void
+        onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
     ) -> any ExtensionModelChannel {
         RemoteChannelBox(remote.openModel(
             extensionID: extensionID,
@@ -222,7 +228,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
             onMessage: onMessage,
             onReset: onReset,
             onError: onError,
-            onLog: onLog
+            onLog: onLog,
+            onEditorAction: onEditorAction
         ))
     }
 

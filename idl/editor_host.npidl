@@ -470,6 +470,12 @@ enum ExtensionEventKind: u32 {
   /// where: 0 `lava_model_log`, 1 stdout, 2 stderr. For the editor's
   /// Extensions log. Dropped rather than queued while no view is attached.
   log,
+  /// The model asked the editor to open `message`, a path on the host inside
+  /// the workspace; `data` is line then column, u32 little-endian, one-based
+  /// (0 keeps the tab's caret).
+  openFile,
+  /// The model asked for a line on the editor's notice bar: `message`.
+  notice,
 }
 
 message ExtensionChannelOut {

@@ -154,6 +154,11 @@ struct SwiftTestRunnerView: View {
                 if !test.duration.isEmpty {
                     Text(test.duration, color: theme.textSecondary, lineLimit: 1)
                 }
+                if test.status == .failed {
+                    Button("Go to", isEnabled: connected) {
+                        GuestChannel.send(ViewToModel.openFailure(id: test.id))
+                    }
+                }
                 Button("Run", isEnabled: connected && !snapshot.busy) {
                     GuestChannel.send(ViewToModel.runOne(id: test.id))
                 }

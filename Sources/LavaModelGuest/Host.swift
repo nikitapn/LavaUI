@@ -66,6 +66,9 @@ public enum ModelHost {
         case timer = 5
         case channelMessage = 6
         case channelReset = 7
+        case fileRead = 8
+        case fileWritten = 9
+        case fileListed = 10
     }
 
     nonisolated(unsafe) static var processes: [Int32: HostProcess] = [:]
@@ -79,6 +82,7 @@ public enum ModelHost {
         case .timer: ModelHostExecutor.shared.wake(timer: handle)
         case .channelMessage: ModelChannel.deliver(.message(bytes))
         case .channelReset: ModelChannel.deliver(.reset)
+        case .fileRead, .fileWritten, .fileListed: HostFiles.answer(handle, status: value, bytes: bytes)
         case nil: log("model: unknown event \(kind)")
         }
         ModelHostExecutor.shared.drain()
@@ -113,6 +117,91 @@ public enum ModelChannel {
 
     static func deliver(_ event: ModelChannelEvent) {
         pair.continuation.yield(event)
+    }
+}
+
+/// What the editor showing this model's view is asked to do. Each returns
+/// false when refused: a path outside the workspace or not a file, too many
+/// asked too fast, or no editor to ask (a model run on its own).
+public enum ModelEditor {
+    /// Opens `path` (absolute, or relative to the workspace root) in a tab,
+    /// at `line` and `column`, one-based; 0 leaves the tab's caret.
+    @discardableResult
+    public static func openFile(_ path: String, line: Int = 0, column: Int = 0) -> Bool {
+        var bytes = Array(path.utf8)
+        return bytes.withUnsafeMutableBytes {
+            lava_model_open_file($0.baseAddress, UInt32($0.count), UInt32(clamping: line), UInt32(clamping: column))
+        } == 0
+    }
+
+    /// A line for the editor's notice bar; cut to 1000 bytes.
+    @discardableResult
+    public static func showNotice(_ text: String) -> Bool {
+        var bytes = Array(text.utf8.prefix(1000))
+        while !bytes.isEmpty, String(validating: bytes, as: UTF8.self) == nil { bytes.removeLast() }
+        return bytes.withUnsafeMutableBytes { lava_model_show_notice($0.baseAddress, UInt32($0.count)) } == 0
+    }
+}
+
+/// A file call that failed: `code` is the errno (`EPERM` for a path outside
+/// the workspace, `ENOENT`, `EFBIG` over 16 MiB, …), or -1 when the host
+/// refused it at once.
+public struct HostFileError: Error, Equatable, Sendable {
+    public let code: Int32
+}
+
+/// The workspace's files, on the machine the model runs on. Paths are
+/// absolute or relative to `ModelHost.workspaceRoot`, and stay inside it.
+/// What is on disk — not the editor's unsaved edits.
+public enum HostFiles {
+    nonisolated(unsafe) private static var waiting: [Int32: CheckedContinuation<[UInt8], Error>] = [:]
+
+    public static func read(_ path: String) async throws -> [UInt8] {
+        try await request { lava_model_file_read($0, $1) }(path)
+    }
+
+    /// The file as UTF-8 text; invalid bytes are replaced.
+    public static func readText(_ path: String) async throws -> String {
+        String(decoding: try await read(path), as: UTF8.self)
+    }
+
+    /// Replaces the file whole; its folder must exist.
+    public static func write(_ path: String, _ bytes: [UInt8]) async throws {
+        var data = bytes
+        _ = try await request { path, length in
+            data.withUnsafeMutableBytes { lava_model_file_write(path, length, $0.baseAddress, UInt32($0.count)) }
+        }(path)
+    }
+
+    public static func write(_ path: String, text: String) async throws {
+        try await write(path, Array(text.utf8))
+    }
+
+    /// A folder's entries, sorted; a folder's name ends in "/".
+    public static func list(_ path: String = ".") async throws -> [String] {
+        let bytes = try await request { lava_model_file_list($0, $1) }(path)
+        return bytes.isEmpty ? [] : bytes.split(separator: 0, omittingEmptySubsequences: false)
+            .map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    private static func request(
+        _ call: @escaping (UnsafeMutableRawPointer?, UInt32) -> Int32
+    ) -> (String) async throws -> [UInt8] {
+        { path in
+            var bytes = Array(path.utf8)
+            let id = bytes.withUnsafeMutableBytes { call($0.baseAddress, UInt32($0.count)) }
+            guard id >= 0 else { throw HostFileError(code: -1) }
+            return try await withCheckedThrowingContinuation { waiting[id] = $0 }
+        }
+    }
+
+    static func answer(_ id: Int32, status: Int64, bytes: [UInt8]) {
+        guard let continuation = waiting.removeValue(forKey: id) else { return }
+        if status < 0 {
+            continuation.resume(throwing: HostFileError(code: Int32(truncatingIfNeeded: -status)))
+        } else {
+            continuation.resume(returning: bytes)
+        }
     }
 }
 

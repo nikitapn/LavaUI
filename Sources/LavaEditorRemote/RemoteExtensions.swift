@@ -26,7 +26,8 @@ public final class RemoteWorkspaceExtensions: @unchecked Sendable {
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
-        onLog: @escaping @Sendable (GuestLogLine) -> Void = { _ in }
+        onLog: @escaping @Sendable (GuestLogLine) -> Void = { _ in },
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void = { _ in }
     ) -> RemoteModelChannel {
         RemoteModelChannel(
             connection: connection,
@@ -37,7 +38,8 @@ public final class RemoteWorkspaceExtensions: @unchecked Sendable {
             onMessage: onMessage,
             onReset: onReset,
             onError: onError,
-            onLog: onLog
+            onLog: onLog,
+            onEditorAction: onEditorAction
         )
     }
 }
@@ -49,6 +51,7 @@ public final class RemoteModelChannel: @unchecked Sendable {
     private let onReset: @Sendable () -> Void
     private let onError: @Sendable (String) -> Void
     private let onLog: @Sendable (GuestLogLine) -> Void
+    private let onEditorAction: @Sendable (ModelEditorAction) -> Void
 
     private let lock = NSLock()
     private var modelID: UInt64?
@@ -66,10 +69,12 @@ public final class RemoteModelChannel: @unchecked Sendable {
         onMessage: @escaping @Sendable ([UInt8]) -> Void,
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
-        onLog: @escaping @Sendable (GuestLogLine) -> Void
+        onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
     ) {
         self.connection = connection
         self.onLog = onLog
+        self.onEditorAction = onEditorAction
         self.onMessage = onMessage
         self.onReset = onReset
         self.onError = onError
@@ -253,6 +258,17 @@ public final class RemoteModelChannel: @unchecked Sendable {
         case .log:
             let source = event.data.first.flatMap { GuestLogLine.Source(rawValue: $0) } ?? .log
             onLog(GuestLogLine(source, event.message))
+            return true
+        case .openFile:
+            let data = Array(event.data)
+            func word(_ at: Int) -> Int {
+                guard data.count >= at + 4 else { return 0 }
+                return Int((0..<4).reduce(UInt32(0)) { $0 | UInt32(data[at + $1]) << (8 * UInt32($1)) })
+            }
+            onEditorAction(.openFile(path: event.message, line: word(0), column: word(4)))
+            return true
+        case .notice:
+            onEditorAction(.notice(event.message))
             return true
         }
     }

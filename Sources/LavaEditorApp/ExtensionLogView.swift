@@ -66,6 +66,9 @@ struct ExtensionLogView: View {
                       h: font.lineHeight, color: color, font: font)
             list.popClip()
         }
+        // Rows are cut at the panel's edge; the whole line is a hover away
+        // (and Copy takes all of them).
+        .tooltip(entry.text)
         .agentId("extension-log-row/\(entry.id)")
     }
 }

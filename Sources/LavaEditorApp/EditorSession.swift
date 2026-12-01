@@ -1179,17 +1179,30 @@ final class EditorSession {
             let url = resolve(path)
             open([url.standardizedFileURL])
             guard line > 0, active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { continue }
-            // The start of the line, in characters: the controller takes
-            // offsets, and still holds the previous tab's buffer this frame.
-            var offset = 0, newlines = 0
-            for character in active.text {
-                if newlines == line - 1 { break }
-                if character.isNewline { newlines += 1 }
-                offset += 1
-            }
-            select(offset..<offset)
+            moveCaret(toLine: line)
         }
         if let message = outcome.message, !message.isEmpty { notice = message }
+    }
+
+    /// Puts the caret at `line` and `column` of the tab in front, both
+    /// one-based; a column past the line's end stops at it.
+    func moveCaret(toLine line: Int, column: Int = 1) {
+        // In characters: the controller takes offsets, and still holds the
+        // previous tab's buffer this frame.
+        var offset = 0, newlines = 0
+        var text = active.text[...]
+        while newlines < line - 1, let character = text.first {
+            if character.isNewline { newlines += 1 }
+            offset += 1
+            text = text.dropFirst()
+        }
+        var columns = 1
+        while columns < column, let character = text.first, !character.isNewline {
+            columns += 1
+            offset += 1
+            text = text.dropFirst()
+        }
+        select(offset..<offset)
     }
 
     func formatSelection(using installed: InstalledCommand) {

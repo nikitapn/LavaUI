@@ -1,5 +1,6 @@
 import Foundation
 import LavaGitCore
+import LavaModelRuntime
 import Observation
 import LavaUI
 #if canImport(LavaEditorExtensionAPI)
@@ -131,7 +132,8 @@ final class DocumentPreview {
         option: PreviewOption?,
         workspaceRoot: String = "",
         workspaceExtensions: (any WorkspaceExtensions)? = nil,
-        log: ExtensionLogSink? = nil
+        log: ExtensionLogSink? = nil,
+        actions: (@Sendable (String, ModelEditorAction) -> Void)? = nil
     ) {
         if sourceName != source.name { sourceName = source.name }
         guard let option else {
@@ -173,8 +175,13 @@ final class DocumentPreview {
                     } else {
                         modelConfig = nil
                     }
+                    let extensionID = provider.extensionID
+                    var onEditorAction: (@Sendable (ModelEditorAction) -> Void)?
+                    if let actions {
+                        onEditorAction = { action in actions(extensionID, action) }
+                    }
                     view = GuestViewPreview(module: provider.library, model: modelConfig,
-                                            extensionID: provider.extensionID, log: log)
+                                            extensionID: extensionID, log: log, onEditorAction: onEditorAction)
                     content = .guestView(view)
                 }
                 view.setDocument(path: source.url?.path ?? "", text: source.text)
@@ -275,7 +282,8 @@ extension EditorSession {
             guard let source = documents.first(where: { $0.id == preview.sourceID }) else { return false }
             let option = previewOptions(for: source).first { $0.id == preview.optionID }
             preview.refresh(source: source, option: option, workspaceRoot: root,
-                            workspaceExtensions: workspaceExtensions, log: extensionLog.sink)
+                            workspaceExtensions: workspaceExtensions, log: extensionLog.sink,
+                            actions: extensionActionHandler)
             return true
         }
         if let side = sidePreview, !refresh(side) {

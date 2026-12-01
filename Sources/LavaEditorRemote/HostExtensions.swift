@@ -372,6 +372,9 @@ final class HostModelInstance: @unchecked Sendable {
             },
             onStopped: { [weak self] failure in
                 self?.recordFailure(failure.description)
+            },
+            onEditorAction: { [weak self] action in
+                self?.enqueueAction(action)
             }
         )
         self.model = guest
@@ -406,6 +409,29 @@ final class HostModelInstance: @unchecked Sendable {
         guard !stopped, terminalFailure == nil, attachedNow,
               outbound.count < Self.maximumQueuedOutbound / 2 else { return }
         outbound.append(ExtensionChannelIn(kind: .log, data: Bytes([line.source.rawValue]), message: line.text))
+        condition.broadcast()
+    }
+
+    /// What the model asks of the editor goes to the one attached, behind
+    /// whatever the model sent before it. Nothing while none is: a request
+    /// to open a file is about now, and replaying it on reconnect would be
+    /// a surprise.
+    private func enqueueAction(_ action: ModelEditorAction) {
+        let event: ExtensionChannelIn
+        switch action {
+        case .openFile(let path, let line, let column):
+            var data: [UInt8] = []
+            for value in [UInt32(clamping: line), UInt32(clamping: column)] {
+                for shift in stride(from: 0, to: 32, by: 8) { data.append(UInt8(truncatingIfNeeded: value >> shift)) }
+            }
+            event = ExtensionChannelIn(kind: .openFile, data: Bytes(data), message: path)
+        case .notice(let text):
+            event = ExtensionChannelIn(kind: .notice, data: Bytes(), message: text)
+        }
+        condition.lock()
+        defer { condition.unlock() }
+        guard !stopped, terminalFailure == nil, attachedNow, outbound.count < Self.maximumQueuedOutbound else { return }
+        outbound.append(event)
         condition.broadcast()
     }
 
