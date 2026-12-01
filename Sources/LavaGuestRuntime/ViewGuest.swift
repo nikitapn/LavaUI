@@ -1,5 +1,6 @@
 import Dispatch
 import LavaGuestHost
+import LavaModelRuntime
 import LavaUI
 // `Store.resourceLimiter` is SPI in WasmKit 0.5.0, as the core prototype
 // found (hosts/wasmkit).
@@ -155,6 +156,8 @@ public final class ViewGuest {
     private let instance: Instance
     /// Closed when the guest goes; WasmKit traps on one freed open.
     private let wasi: WASIBridgeToHost
+    /// The guest's stdout and stderr, which `takeOutput` hands out.
+    private let output: GuestOutput
     private let memory: Memory?
     private let start: Function
     private let frame: Function
@@ -184,7 +187,17 @@ public final class ViewGuest {
         ticker.resume()
         self.ticker = ticker
         var imports = Imports()
-        let wasi = try WASIBridgeToHost(args: ["view"], environment: [:], preopens: [WASIBridgeToHost.Preopen]())
+        let output: GuestOutput
+        let wasi: WASIBridgeToHost
+        do {
+            output = try GuestOutput()
+            wasi = try WASIBridgeToHost(args: ["view"], environment: [:], preopens: [WASIBridgeToHost.Preopen](),
+                                        stdin: output.stdin, stdout: output.stdout, stderr: output.stderr)
+        } catch {
+            ticker.cancel()
+            throw error
+        }
+        self.output = output
         wasi.link(to: &imports, store: store)
         // The import closures reach the instance's memory through this box,
         // filled once the instance exists.
@@ -223,6 +236,13 @@ public final class ViewGuest {
     deinit {
         ticker.cancel()
         try? wasi.close()
+    }
+
+    /// What the guest wrote to its stdout and stderr since the last call:
+    /// whole lines, and with `flush` the unfinished one too. Call it on the
+    /// queue that calls the guest.
+    public func takeOutput(flush: Bool = false) -> [GuestLogLine] {
+        output.drain(flush: flush || stopped != nil)
     }
 
     /// Runs `lava_start`.

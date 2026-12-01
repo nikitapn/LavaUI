@@ -616,6 +616,7 @@ var targets: [Target] = [
         name: "LavaGuestRuntime",
         dependencies: [
             "LavaGuestHost",
+            "LavaModelRuntime",
             "LavaUI",
             .product(name: "WasmKit", package: "WasmKit"),
             .product(name: "WasmKitWASI", package: "WasmKit"),

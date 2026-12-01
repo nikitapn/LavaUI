@@ -113,7 +113,9 @@ public final class ModelGuest: @unchecked Sendable {
     private var nextTimer: Int32 = 1
 
     private let onMessage: @Sendable ([UInt8]) -> Void
-    private let onLog: (@Sendable (String) -> Void)?
+    private let onLog: (@Sendable (GuestLogLine) -> Void)?
+    /// The guest's stdout and stderr; drained after each call, on the queue.
+    private let output: GuestOutput
     private let onStopped: (@Sendable (Failure) -> Void)?
     private let onExit: (@Sendable (Int32) -> Void)?
 
@@ -127,7 +129,7 @@ public final class ModelGuest: @unchecked Sendable {
         environment: [String: String]? = nil,
         limits: Limits = .standard,
         onMessage: @escaping @Sendable ([UInt8]) -> Void = { _ in },
-        onLog: (@Sendable (String) -> Void)? = nil,
+        onLog: (@Sendable (GuestLogLine) -> Void)? = nil,
         onStopped: (@Sendable (Failure) -> Void)? = nil,
         onExit: (@Sendable (Int32) -> Void)? = nil
     ) throws {
@@ -156,7 +158,17 @@ public final class ModelGuest: @unchecked Sendable {
         self.ticker = ticker
 
         var imports = Imports()
-        let wasi = try WASIBridgeToHost(args: ["model"], environment: [:], preopens: [WASIBridgeToHost.Preopen]())
+        let output: GuestOutput
+        let wasi: WASIBridgeToHost
+        do {
+            output = try GuestOutput()
+            wasi = try WASIBridgeToHost(args: ["model"], environment: [:], preopens: [WASIBridgeToHost.Preopen](),
+                                        stdin: output.stdin, stdout: output.stdout, stderr: output.stderr)
+        } catch {
+            ticker.cancel()
+            throw error
+        }
+        self.output = output
         wasi.link(to: &imports, store: store)
 
         let link = Link(workspaceRoot: Array(workspaceRoot.utf8))
@@ -189,7 +201,7 @@ public final class ModelGuest: @unchecked Sendable {
         self.fnEvent = fnEvent
         link.memory = memory
 
-        link.onLog = { [weak self] text in self?.onLog?(text) }
+        link.onLog = { [weak self] text in self?.onLog?(GuestLogLine(.log, text)) }
         link.onProcessStart = { [weak self] argv in self?.startProcess(argv) ?? -1 }
         link.onProcessWrite = { [weak self] handle, data in self?.processes[handle]?.write(data) ?? -1 }
         link.onProcessCloseInput = { [weak self] handle in _ = self?.processes[handle]?.write(nil) }
@@ -344,6 +356,7 @@ public final class ModelGuest: @unchecked Sendable {
     private func runGuarded(seconds: Double, _ body: () throws -> Void) {
         guard !isStopped else { return }
         Self.arm(store, seconds: seconds)
+        defer { forwardOutput() }
         do {
             try body()
         } catch {
@@ -360,6 +373,12 @@ public final class ModelGuest: @unchecked Sendable {
             processes.removeAll()
             if notify { onStopped?(failure) }
         }
+    }
+
+    private func forwardOutput() {
+        let lines = output.drain(flush: isStopped)
+        guard let onLog else { return }
+        for line in lines { onLog(line) }
     }
 
     private func startProcess(_ argv: [String]) -> Int32 {
