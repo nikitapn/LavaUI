@@ -1,5 +1,3 @@
-import Foundation
-
 // A press that travels — `.onDragGesture { value in }` — its quieter sibling
 // `.onAnyPress { }`, which hears every press inside a view without taking it
 // from whatever is under the pointer, and `.onFrame { }`, which says where a

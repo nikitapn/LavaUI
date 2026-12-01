@@ -566,6 +566,14 @@ Tests/             Headless Swift tests (no GPU required for most)
 - `LavaText` / `LavaMenu` / `*Core` targets have **no** engine dependency.
 - `LavaUI` must stay free of NPRPC **unsafeFlags** so it can be a GitHub
   package. Control plane sits in `LavaClient` / `LavaIDL` above the framework.
+- **LavaText, LavaMenu, and the LavaUI files an extension guest builds use no
+  Foundation** (the guest's list is the symlinks in
+  `extension-host-poc/lavaui-guest/Sources/LavaUI`). A native build cannot
+  catch a slip: Foundation is in the SDK and an import in any file of the
+  module leaks its members into the rest. Reach for `Sources/LavaUI/Portable.swift`
+  (`StandardError`, `ProcessEnvironment`, `NumberFormat`, `FilePath`, `Lock`),
+  guard what is the editor's alone with `#if !os(WASI)`, and build the guest
+  (its README) to check — it went from 55.7 MB to 8.1 MB on this.
 
 ## Build and test
 

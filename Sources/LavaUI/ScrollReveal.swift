@@ -1,5 +1,3 @@
-import Foundation
-
 // `.scrollIntoView(when:)` — a view inside a `ScrollView` asking to be shown.
 //
 // `LazyVStack` has always had this for itself (`scrollTarget:`), because it

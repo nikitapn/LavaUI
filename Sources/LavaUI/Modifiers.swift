@@ -1,5 +1,4 @@
 import CYoga
-import Foundation
 
 /// A stroke on a view's own edge, lying inside its layout rect.
 ///

@@ -89,15 +89,63 @@ the agent server and its layout dump, `FontCatalog` and `FontChooser`
 
 Native behaviour is unchanged.
 
+## Without Foundation
+
+The guest links no Foundation: **8.1 MB** stripped, down from 55.7 MB, and
+ready to run in 38 ms under WasmKit. The frame is unchanged. Foundation was
+most of the size because the full module brings
+internationalisation and ICU's data. A guest of the standard library alone is
+5.6 MB ([async/README.md](../async/README.md)), so LavaUI, LavaText,
+LavaMenu and Yoga are the other 2.5 MB.
+
+What LavaUI's portable files used Foundation for is now in
+`Sources/LavaUI/Portable.swift` (tested against Foundation in
+`Tests/LavaUITests/PortableTests.swift`):
+
+| Was | Now |
+| --- | --- |
+| `FileHandle.standardError.write` | `StandardError.write`, `write(2)` |
+| `ProcessInfo…environment` | `ProcessEnvironment.value`, `getenv` |
+| `String(format:)` | `NumberFormat.fixed`, `.hex`, `.padded` |
+| `NSString` path methods, `FileManager.fileExists` | `FilePath.join`, `.lastComponent`, `.exists` (`access`) |
+| `trimmingCharacters(in:)` | `trimmingSpaces()`, `trimmingWhitespace()` |
+| `range(of:)` on a markdown line | `firstRange(ofBytes:from:)`, exact UTF-8 |
+| `NSLock` | `Lock`: still `NSLock` natively, nothing in a guest, which has one thread |
+| `Date()` for a double click | `MonotonicTime.seconds()` |
+
+`sin`, `sqrt` and the rest come from Foundation natively, as before, and
+from `WASILibc` in a guest (`#if os(WASI)`). `NSLock` in LavaText's
+highlight-name registry is `Synchronization.Mutex` everywhere.
+
+Behind `#if !os(WASI)`, as the editor's:
+
+- `UIImage.loadAsset(named:bundle:)`. A guest has no `Bundle`.
+- Rule-list highlighting (`SyntaxHighlighter(rules:)`): `NSRegularExpression`,
+  and Swift's `Regex` would add 1.6 MB to every guest. A rule list
+  highlights nothing there; a `StatefulLexer` works.
+- `registerImageAsync`'s thread. A guest calls the host inline.
+
+The public API names `CGRect`, `CGPoint`, `CGFloat` and `URL`, which are
+Foundation's on Linux. A guest gets stand-ins with what LavaUI uses of them
+(`Sources/LavaUI/FoundationStandIns.swift` here), so native API is unchanged.
+
+**A release build of LavaUI needs its first file to import Foundation.**
+With `import Foundation` gone from `AgentId.swift`, the whole-module build
+stopped finding the `String(std.string)` initializer in `Editor.swift` and
+`Font.swift`; a debug build was fine. Bisected to that one file; importing
+Foundation later in another file does not help. `AgentId.swift` keeps a
+native-only import, with that comment.
+
+**Benchmarks** (`LavaBench`, release, HEAD and this change interleaved,
+four runs each): work counters are identical, and most scenarios are within
+±3% with mixed signs. The wrapped-editor scenarios (`editor.wrap-open`,
+`-resize`, `-type`) came out 4–6% slower in every run, which nothing
+changed here explains — none of the replaced calls is on those paths, and
+putting Foundation back in `SoftWrap.swift` changed nothing. Unexplained,
+not attributed.
+
 ## What is next
 
-- **Size.** The guest is 55.7 MB stripped. LavaUI imports Foundation in 73
-  files, and full Foundation brings internationalisation and ICU. A guest
-  of only the standard library is 5.6 MB and one with FoundationEssentials
-  12.7 MB ([async/README.md](../async/README.md)). LavaUI's Foundation use
-  outside the files left out here is small (`NSLock`, `String(format:)`, a
-  few string helpers). Importing FoundationEssentials, or nothing, in those
-  files is the step that matters most for start-up.
 - **Real fonts.** The editor as host: `UIFont` natively behind the
   `lava_ui_v1` font calls, and a font map so a frame can use more than the
   viewport's face (the embedded-frame format takes slot 0 only).

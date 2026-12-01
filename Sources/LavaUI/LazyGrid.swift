@@ -1,5 +1,4 @@
 import CYoga
-import Foundation
 
 // Virtualized containers.
 //
@@ -442,7 +441,7 @@ final class LazyGridNode: YogaBoxNode {
                 Self.warnedUnscrolled = true
                 let message = "LavaUI: LazyVGrid outside a ScrollView — mounting all "
                     + "\(count) cells. Wrap it in ScrollView(.vertical).\n"
-                FileHandle.standardError.write(Foundation.Data(message.utf8))
+                StandardError.write(message)
             }
             return 0..<count
         }

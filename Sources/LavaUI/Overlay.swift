@@ -1,5 +1,4 @@
 import CYoga
-import Foundation
 
 /// Content drawn above everything, anchored to the view that presents it.
 ///

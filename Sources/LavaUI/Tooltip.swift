@@ -1,5 +1,3 @@
-import Foundation
-
 // A name for a control that has no room for one.
 //
 // Painted, not presented. An `.overlay` takes input first and dismisses on a
@@ -201,7 +199,7 @@ extension DrawList {
     ) -> [String] {
         var lines: [String] = []
         for paragraph in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let piece = String(paragraph).trimmingCharacters(in: CharacterSet(charactersIn: "\r"))
+            let piece = String(paragraph.drop(while: { $0 == "\r" }).reversed().drop(while: { $0 == "\r" }).reversed())
             lines += piece.isEmpty ? [""] : wrap(piece)
             if lines.count > maxLines { break }
         }

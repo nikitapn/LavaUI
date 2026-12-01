@@ -1,5 +1,3 @@
-import Foundation
-
 /// One row of a `ComboBox`.
 ///
 /// `tag` is both the identity and the value written back through the binding,

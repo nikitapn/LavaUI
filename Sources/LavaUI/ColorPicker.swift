@@ -1,5 +1,3 @@
-import Foundation
-
 /// Saturation–value square, hue strip, hex, and an optional alpha slider.
 ///
 /// The binding is an authored sRGB `Color` — the same numbers a picker and
@@ -54,7 +52,7 @@ public struct ColorPicker: View {
                         set: { apply(color.opacity($0)) }
                     ),
                     in: 0...1,
-                    format: { String(format: "α %.2f", $0) }
+                    format: { "α \(NumberFormat.fixed($0, digits: 2))" }
                 )
             }
         }

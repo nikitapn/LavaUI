@@ -1,4 +1,5 @@
 import CxxCanvas
+import CxxStdlib
 import Foundation
 
 // LavaUI — declarative UI + canvas engine bridge.

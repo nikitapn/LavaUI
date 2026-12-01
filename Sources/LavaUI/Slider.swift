@@ -1,5 +1,3 @@
-import Foundation
-
 /// A draggable value in a range.
 ///
 /// Unlike `Button` and `Toggle`, this is a *drag* control: the press captures

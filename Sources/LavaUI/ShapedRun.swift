@@ -1,5 +1,4 @@
 import CxxCanvas
-import Foundation
 
 /// A shaped line plus the two mappings text editing needs.
 ///

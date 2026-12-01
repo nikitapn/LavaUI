@@ -1,5 +1,3 @@
-import Foundation
-
 /// A font-independent disclosure chevron, pointing right when collapsed and down when expanded.
 public struct DisclosureChevron: View {
     public var isExpanded: Bool

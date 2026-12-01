@@ -1,5 +1,3 @@
-import Foundation
-
 /// Process-wide counters for work the frame pipeline did.
 ///
 /// These exist because wall-clock alone is a bad regression gate: the same

@@ -1,6 +1,5 @@
 import CxxCanvas
 import CxxStdlib
-import Foundation
 
 /// A shaped glyph, plus which face has to draw it.
 ///
@@ -239,15 +238,14 @@ public final class UIFont: @unchecked Sendable {
     public static func symbolsPath(assetsRoot: String?) -> String? {
         var paths: [String] = []
         if let root = assetsRoot {
-            let r = root as NSString
             for name in [
                 "NotoSansSymbols2-Regular.ttf",
                 "NotoSansSymbols-Regular.ttf",
             ] {
-                paths.append(r.appendingPathComponent("fonts").appendingPathComponent(name))
-                paths.append(r.appendingPathComponent("assets").appendingPathComponent("fonts").appendingPathComponent(name))
-                paths.append(r.appendingPathComponent("assets").appendingPathComponent(name))
-                paths.append(r.appendingPathComponent(name))
+                paths.append(FilePath.join(root, "fonts", name))
+                paths.append(FilePath.join(root, "assets", "fonts", name))
+                paths.append(FilePath.join(root, "assets", name))
+                paths.append(FilePath.join(root, name))
             }
         }
         // System Noto (Arch/Fedora/Debian paths).
@@ -257,7 +255,7 @@ public final class UIFont: @unchecked Sendable {
             "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf",
         ]
-        return paths.first { FileManager.default.fileExists(atPath: $0) }
+        return paths.first { FilePath.exists($0) }
     }
 
     /// A broad-coverage system face, for glyphs the packed ones lack.
@@ -302,7 +300,7 @@ public final class UIFont: @unchecked Sendable {
                     "\(root)/truetype/dejavu/\(name)",
                     "\(root)/truetype/liberation/\(name)",
                     "\(root)/TTF/\(name)",
-                ] where FileManager.default.fileExists(atPath: candidate) {
+                ] where FilePath.exists(candidate) {
                     return candidate
                 }
             }
@@ -357,7 +355,7 @@ public final class UIFont: @unchecked Sendable {
         // exists to avoid, and a file that exists but will not load is
         // skipped when the chain reaches it (see `fallbackFace`).
         func firstOf(_ paths: [String]) -> String? {
-            paths.first { FileManager.default.fileExists(atPath: $0) }
+            paths.first { FilePath.exists($0) }
         }
 
         var chain: [String] = []
@@ -373,16 +371,16 @@ public final class UIFont: @unchecked Sendable {
         relativeTo assetsRoot: String,
         names: [String]
     ) -> UIFont? {
-        let root = assetsRoot as NSString
+        let root = assetsRoot
         for name in names {
             let candidates = [
-                root.appendingPathComponent("fonts").appendingPathComponent(name),
-                root.appendingPathComponent("assets").appendingPathComponent("fonts").appendingPathComponent(name),
-                root.appendingPathComponent("assets").appendingPathComponent(name),
-                root.appendingPathComponent(name),
+                FilePath.join(root, "fonts", name),
+                FilePath.join(root, "assets", "fonts", name),
+                FilePath.join(root, "assets", name),
+                FilePath.join(root, name),
             ]
             for p in candidates {
-                if FileManager.default.fileExists(atPath: p),
+                if FilePath.exists(p),
                    let font = UIFont(path: p, pixelSize: pixelSize)
                 {
                     return font
@@ -742,17 +740,17 @@ public final class UIFont: @unchecked Sendable {
     private static func reportMissingGlyphs(in piece: String, face: UIFont) {
         guard missingGlyphWarnings else { return }
         for scalar in piece.unicodeScalars where reportedMissing.insert(scalar.value).inserted {
-            let hex = String(format: "U+%04X", scalar.value)
-            let name = (face.path as NSString).lastPathComponent
+            let hex = "U+" + NumberFormat.hex(scalar.value, width: 4)
+            let name = FilePath.lastComponent(face.path)
             let message = "LavaUI: no glyph for \(hex) '\(scalar)' in \(name) "
                 + "or any fallback — it will draw as a tofu box\n"
-            FileHandle.standardError.write(Data(message.utf8))
+            StandardError.write(message)
         }
     }
 
     /// Set `LAVAUI_FONT_WARNINGS=0` to silence.
     nonisolated(unsafe) public static var missingGlyphWarnings =
-        ProcessInfo.processInfo.environment["LAVAUI_FONT_WARNINGS"] != "0"
+        ProcessEnvironment.value("LAVAUI_FONT_WARNINGS") != "0"
 
     /// Registers this face with whoever owns the glyph atlas and records the
     /// returned id. Must happen before any glyph from this face reaches the
@@ -769,9 +767,7 @@ public final class UIFont: @unchecked Sendable {
             path: path, pixelSize26_6: pixelSize26_6,
             faceIndex: faceIndex, rasterFlags: raster.raw
         ) else {
-            FileHandle.standardError.write(
-                Data("UIFont: engine registerFont failed for \(path)\n".utf8)
-            )
+            StandardError.write("UIFont: engine registerFont failed for \(path)\n")
             return false
         }
         engineId = id
@@ -843,7 +839,7 @@ public final class UIFont: @unchecked Sendable {
         // A text that fits is not shortened. Returning it with "…" appended,
         // as this once did, printed a whole name and then claimed it was cut.
         guard advanceWidth(text) > availWidth else { return text }
-        let base = text.trimmingCharacters(in: .whitespaces)
+        let base = text.trimmingSpaces()
         let characters = Array(base)
         let advances = shapedRun(base).characterAdvances
         guard !characters.isEmpty, advances.count == characters.count else {
@@ -859,7 +855,7 @@ public final class UIFont: @unchecked Sendable {
         }
         k = min(characters.count - 1, k + 2)
         while k > 0 {
-            let result = String(characters[..<k]).trimmingCharacters(in: .whitespaces) + suffix
+            let result = String(characters[..<k]).trimmingSpaces() + suffix
             if advanceWidth(result) <= availWidth { return result }
             k -= 1
         }
@@ -872,10 +868,10 @@ public final class UIFont: @unchecked Sendable {
     func ellipsizedOneByOne(_ text: String, availWidth: Float) -> String {
         let suffix = "…"
         guard advanceWidth(text) > availWidth else { return text }
-        var candidate = text.trimmingCharacters(in: .whitespaces)
+        var candidate = text.trimmingSpaces()
         while !candidate.isEmpty {
             candidate.removeLast()
-            let result = candidate.trimmingCharacters(in: .whitespaces) + suffix
+            let result = candidate.trimmingSpaces() + suffix
             if advanceWidth(result) <= availWidth { return result }
         }
         return suffix
@@ -1000,7 +996,7 @@ public struct FontFallback: Sendable, Equatable {
     }
 
     /// Just the file name, for logs.
-    public var name: String { (path as NSString).lastPathComponent }
+    public var name: String { FilePath.lastComponent(path) }
 }
 
 /// Default UI font when `Text` does not specify one.

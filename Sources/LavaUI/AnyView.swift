@@ -1,5 +1,3 @@
-import Foundation
-
 /// A view whose type is decided at run time.
 ///
 /// For the trees Swift cannot spell. A split holding a split holding a pane is

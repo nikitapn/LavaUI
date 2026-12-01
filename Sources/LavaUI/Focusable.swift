@@ -1,5 +1,3 @@
-import Foundation
-
 // `.focusable(onKey:)`: keyboard focus for a container.
 //
 // Focus used to belong only to the leaves that edit text — `TextField` and

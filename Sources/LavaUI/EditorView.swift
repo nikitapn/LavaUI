@@ -1,4 +1,6 @@
+#if !os(WASI)
 import Foundation
+#endif
 
 /// Style palette for `EditorView`. Rules carry style *indices*; this maps them
 /// to colours, so a theme change restyles code without touching any rule.

@@ -1,5 +1,3 @@
-import Foundation
-
 /// Greedy line breaking.
 ///
 /// Takes *measured advances* rather than doing any measuring itself, which is

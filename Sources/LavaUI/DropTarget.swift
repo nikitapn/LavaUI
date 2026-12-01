@@ -1,4 +1,6 @@
+#if !os(WASI)
 import Foundation
+#endif
 
 // OS drag-and-drop onto a view (`.onDrop { paths in ... }`).
 //

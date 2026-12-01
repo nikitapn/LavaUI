@@ -1,5 +1,3 @@
-import Foundation
-
 /// A boolean switch with an animated knob.
 ///
 /// The value lives wherever the `Binding` points; the node keeps only what is

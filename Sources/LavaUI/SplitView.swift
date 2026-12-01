@@ -1,5 +1,4 @@
 import CYoga
-import Foundation
 
 /// Two stacked panes with a draggable divider between them.
 ///

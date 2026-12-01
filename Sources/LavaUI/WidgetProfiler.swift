@@ -1,5 +1,3 @@
-import Foundation
-
 /// Per-widget paint cost, opt-in via `LAVAUI_PROFILE=1`.
 ///
 /// Exists because tracking down a slow widget otherwise means manually
@@ -18,7 +16,7 @@ import Foundation
 public enum WidgetProfiler {
     /// Whether profiling is on: `LAVAUI_PROFILE=1` in the environment at launch.
     public static let isEnabled: Bool =
-        ProcessInfo.processInfo.environment["LAVAUI_PROFILE"] == "1"
+        ProcessEnvironment.value("LAVAUI_PROFILE") == "1"
 
     nonisolated(unsafe) private static var current: [String: Double] = [:]
     nonisolated(unsafe) private static var currentCounts: [String: Int] = [:]

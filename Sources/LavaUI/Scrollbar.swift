@@ -1,5 +1,3 @@
-import Foundation
-
 /// Geometry for a scroll indicator, shared by the two things that have one.
 ///
 /// `ScrollView` scrolls by moving a renderer-owned transform, and `EditorView`

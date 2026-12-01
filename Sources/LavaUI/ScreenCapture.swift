@@ -1,5 +1,3 @@
-import Foundation
-
 /// A picture of the whole screen, for the one app that needs one.
 ///
 /// Not the same question as `ScreenshotBridge`, which answers "what does *this

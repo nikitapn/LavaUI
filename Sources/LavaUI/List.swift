@@ -1,5 +1,3 @@
-import Foundation
-
 /// A scrolling column of rows, one of which is selected.
 ///
 /// What every sidebar and result list in the apps was building by hand: rows

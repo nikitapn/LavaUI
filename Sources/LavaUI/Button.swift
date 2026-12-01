@@ -1,5 +1,3 @@
-import Foundation
-
 /// A clickable control whose hover and press feedback is owned by the renderer.
 public struct Button: PrimitiveView {
     /// The label drawn on the button.

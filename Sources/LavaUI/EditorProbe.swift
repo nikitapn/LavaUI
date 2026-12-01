@@ -1,5 +1,3 @@
-import Foundation
-
 /// Where an editor's time goes on a large buffer, opt-in via
 /// `LAVA_EDITOR_PROBE=1`.
 ///
@@ -19,7 +17,7 @@ import Foundation
 public enum EditorProbe {
     /// Whether the probe is on: `LAVA_EDITOR_PROBE=1` in the environment at launch.
     public static let isEnabled: Bool =
-        ProcessInfo.processInfo.environment["LAVA_EDITOR_PROBE"] == "1"
+        ProcessEnvironment.value("LAVA_EDITOR_PROBE") == "1"
 
     /// One span's totals over a reporting window.
     public struct Sample {
@@ -133,19 +131,18 @@ public enum EditorProbe {
     private static func report(over seconds: Double) {
         let samples = snapshot()
         guard !samples.isEmpty else { return }
-        var out = String(
-            format: "editor probe · %.1fs · %d emits · buffer %@ chars / %@ rows\n",
-            seconds, frames, compact(bufferChars), compact(bufferRows)
-        )
+        typealias F = NumberFormat
+        var out = "editor probe · \(F.fixed(seconds, digits: 1))s · \(frames) emits · "
+            + "buffer \(compact(bufferChars)) chars / \(compact(bufferRows)) rows\n"
         for s in samples {
-            out += String(
-                format: "  %-24@ %5d× %8.2fms  max %6.2fms  avg %6.3fms%@\n",
-                s.name as NSString, s.calls, s.totalMs, s.maxMs,
-                s.totalMs / Double(Swift.max(1, s.calls)),
-                s.meanOffset.map { "  @ \(compact($0))" } ?? "" as NSString
-            )
+            let mean = s.totalMs / Double(Swift.max(1, s.calls))
+            out += "  " + F.padded(s.name, to: -24) + " " + F.padded(String(s.calls), to: 5) + "× "
+                + F.padded(F.fixed(s.totalMs, digits: 2), to: 8) + "ms  max "
+                + F.padded(F.fixed(s.maxMs, digits: 2), to: 6) + "ms  avg "
+                + F.padded(F.fixed(mean, digits: 3), to: 6) + "ms"
+                + (s.meanOffset.map { "  @ \(compact($0))" } ?? "") + "\n"
         }
-        FileHandle.standardError.write(Data(out.utf8))
+        StandardError.write(out)
     }
 
     /// 12_400_000 → "12.4M". Long numbers in a column are read by their
@@ -153,9 +150,9 @@ public enum EditorProbe {
     private static func compact(_ value: Int) -> String {
         switch value {
         case 1_000_000...:
-            return String(format: "%.1fM", Double(value) / 1_000_000)
+            return NumberFormat.fixed(Double(value) / 1_000_000, digits: 1) + "M"
         case 1_000...:
-            return String(format: "%.1fk", Double(value) / 1_000)
+            return NumberFormat.fixed(Double(value) / 1_000, digits: 1) + "k"
         default:
             return String(value)
         }

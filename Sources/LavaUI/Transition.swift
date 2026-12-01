@@ -1,5 +1,3 @@
-import Foundation
-
 /// How a view animates as it appears and disappears.
 ///
 /// Value animation (`Animated<T>`) covers a property changing on a node that

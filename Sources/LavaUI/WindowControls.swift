@@ -1,5 +1,3 @@
-import Foundation
-
 /// The window's own chrome: the three controls a title bar used to own, and
 /// the region a window is dragged by, drawn by the app instead of around it.
 ///
@@ -468,7 +466,7 @@ public struct WindowDragArea<Content: View>: PrimitiveView {
     private func attach(to box: YogaBoxNode) {
         let wantsMaximize = doubleClickMaximizes
         box.onBoxPress = { _, _, _ in
-            let now = Date().timeIntervalSinceReferenceDate
+            let now = MonotonicTime.seconds()
             let isDouble = now - lastDragPress < Self.doubleClickInterval
             // Reset rather than keep counting, so a triple-click is a double
             // followed by a single instead of two maximize toggles.

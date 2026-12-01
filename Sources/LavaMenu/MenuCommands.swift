@@ -219,7 +219,7 @@ extension KeyShortcut {
     /// other than Shift: bound, it could not be typed any more.
     public init?(label: String) {
         let parts = label.split(separator: "+", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { $0.trimmingWhitespace() }
         // "Ctrl++" names the plus key: the last part is empty.
         var names = parts
         var keyName = names.removeLast()

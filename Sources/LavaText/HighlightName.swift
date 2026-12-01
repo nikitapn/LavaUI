@@ -1,4 +1,4 @@
-import Foundation
+import Synchronization
 
 /// What a highlighted span *is* — `keyword`, `string`, `function.method` —
 /// as a small integer a span can carry.
@@ -29,8 +29,7 @@ public enum HighlightName {
         "keyword", "string", "comment", "number", "type", "function", "variable.parameter", "property",
     ]
 
-    private final class Registry: @unchecked Sendable {
-        let lock = NSLock()
+    private struct Registry {
         var names: [String] = []
         var indices: [String: Int] = [:]
 
@@ -39,7 +38,7 @@ public enum HighlightName {
         }
 
         @discardableResult
-        func intern(_ name: String) -> Int {
+        mutating func intern(_ name: String) -> Int {
             if let index = indices[name] { return index }
             indices[name] = names.count
             names.append(name)
@@ -47,28 +46,22 @@ public enum HighlightName {
         }
     }
 
-    private static let registry = Registry()
+    private static let registry = Mutex(Registry())
 
     /// The index for `name`, registering it the first time it is asked for.
     public static func index(of name: String) -> Int {
-        registry.lock.lock()
-        defer { registry.lock.unlock() }
-        return registry.intern(name)
+        registry.withLock { $0.intern(name) }
     }
 
     /// The name an index stands for; nil for one never handed out — a rule
     /// list's own index, in a palette that is positional.
     public static func name(at index: Int) -> String? {
-        registry.lock.lock()
-        defer { registry.lock.unlock() }
-        return registry.names.indices.contains(index) ? registry.names[index] : nil
+        registry.withLock { $0.names.indices.contains(index) ? $0.names[index] : nil }
     }
 
     /// How many names are registered so far.
     public static var count: Int {
-        registry.lock.lock()
-        defer { registry.lock.unlock() }
-        return registry.names.count
+        registry.withLock { $0.names.count }
     }
 
     /// `name`, then each shorter prefix of it: `function.method.call`,

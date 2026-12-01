@@ -1,5 +1,4 @@
 import CYoga
-import Foundation
 
 /// A base view with a layer drawn behind it (`.underlay { }`) or over it
 /// (`.overlayLayer { }`), covering its box and taking no layout space and no

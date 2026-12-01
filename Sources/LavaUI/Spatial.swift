@@ -1,4 +1,9 @@
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
+
 
 /// A point, direction or per-axis scale in a `Scene3D`'s world.
 ///

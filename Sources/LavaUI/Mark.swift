@@ -1,4 +1,9 @@
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
+
 
 /// A small stroked symbol — a close cross, a plus, an arrow, a toolbar
 /// glyph — drawn as lines.

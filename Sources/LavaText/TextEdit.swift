@@ -1,5 +1,3 @@
-import Foundation
-
 /// One reversible edit: replace a range of the buffer with new text.
 ///
 /// Offsets are **UTF-8 byte** offsets, not `String.Index` and not characters.

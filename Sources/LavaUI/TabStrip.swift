@@ -1,4 +1,9 @@
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
+
 
 /// A scrolling row of tabs with an adjacent new-tab button and a window-drag
 /// area. Supply `TabStripItem`s and attach app-specific drag/drop handlers to

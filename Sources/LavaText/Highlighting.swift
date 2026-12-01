@@ -1,4 +1,6 @@
+#if !os(WASI)
 import Foundation
+#endif
 
 /// A pattern-to-style mapping, applied per line.
 ///
@@ -116,6 +118,15 @@ private struct AnyStatefulLexer {
     }
 }
 
+#if os(WASI)
+/// An extension guest links no Foundation, and Swift's own `Regex` would add
+/// 1.6 MB to every extension, so a rule list highlights nothing there. A
+/// `StatefulLexer` works everywhere.
+private typealias RuleRegex = Never
+#else
+private typealias RuleRegex = NSRegularExpression
+#endif
+
 /// Applies rules to a line and resolves overlaps by priority — or, if built
 /// from a `StatefulLexer` instead, threads that lexer's state line to line.
 ///
@@ -132,7 +143,7 @@ public struct SyntaxHighlighter {
     /// same text under a different language is different spans, and a cache
     /// that compares only text would keep the old ones.
     public let identity: String
-    private let compiled: [(regex: NSRegularExpression, rule: HighlightRule)]
+    private let compiled: [(regex: RuleRegex, rule: HighlightRule)]
     private let lexer: AnyStatefulLexer?
 
     /// Creates a highlighter that applies `rules` to each line independently.
@@ -143,12 +154,16 @@ public struct SyntaxHighlighter {
             .joined(separator: "\u{1}")
         // Invalid patterns are dropped rather than thrown: a bad rule should
         // cost its own highlighting, not the whole editor.
+        #if os(WASI)
+        self.compiled = []
+        #else
         self.compiled = rules.compactMap { rule in
             guard let re = try? NSRegularExpression(pattern: rule.pattern) else {
                 return nil
             }
             return (re, rule)
         }
+        #endif
         self.lexer = nil
     }
 
@@ -201,6 +216,9 @@ public struct SyntaxHighlighter {
     }
 
     private func ruleSpans(in line: String) -> [HighlightSpan] {
+        #if os(WASI)
+        return []
+        #else
         guard !line.isEmpty, !compiled.isEmpty else { return [] }
 
         let ns = line as NSString
@@ -250,8 +268,10 @@ public struct SyntaxHighlighter {
         }
         closeRun(at: ns.length)
         return spans
+        #endif
     }
 
+    #if !os(WASI)
     /// UTF-16 offset → Character offset, so spans line up with the rest of the
     /// editor, which counts in Characters throughout.
     private func characterOffset(
@@ -265,6 +285,7 @@ public struct SyntaxHighlighter {
         }
         return line.distance(from: line.startIndex, to: idx)
     }
+    #endif
 
     /// Per-line spans plus the state each line started in, updated
     /// incrementally as the buffer edits rather than re-lexed whole on every

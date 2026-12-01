@@ -1,6 +1,5 @@
 @_exported import LavaText
 @_exported import LavaMenu
-import Foundation
 
 // View protocol + retained-tree mount/reconcile.
 //
@@ -48,7 +47,7 @@ extension View {
     /// Prints `structureLines(indent:)` to standard error.
     public func dumpStructure(indent: Int = 0) {
         for line in structureLines(indent: indent) {
-            FileHandle.standardError.write(Data((line + "\n").utf8))
+            StandardError.write(line + "\n")
         }
     }
 

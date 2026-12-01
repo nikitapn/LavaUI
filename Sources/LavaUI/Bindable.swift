@@ -1,5 +1,3 @@
-import Foundation
-
 extension Binding {
     /// Binds one property of a reference-type model.
     ///

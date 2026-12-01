@@ -1,4 +1,6 @@
+#if !os(WASI)
 import Foundation
+#endif
 
 // MARK: - Image resource
 
@@ -193,7 +195,7 @@ public enum ImageStore {
     }
 
     private static let pixelKeyPrefix = "pixels:"
-    private static let pixelKeyLock = NSLock()
+    private static let pixelKeyLock = Lock()
     nonisolated(unsafe) private static var pixelKeyCounter: UInt64 = 0
 
     /// Cached image, loaded synchronously. Kept for assets an app needs before
@@ -317,21 +319,22 @@ public enum ImageStore {
         assetsRoot: String,
         into editor: Editor
     ) -> UIImage? {
-        let root = assetsRoot as NSString
+        let root = assetsRoot
         let candidates = [
-            root.appendingPathComponent(name),
-            root.appendingPathComponent("assets").appendingPathComponent(name),
-            root.appendingPathComponent("images").appendingPathComponent(name),
-            root.appendingPathComponent("assets").appendingPathComponent("images").appendingPathComponent(name),
+            FilePath.join(root, name),
+            FilePath.join(root, "assets", name),
+            FilePath.join(root, "images", name),
+            FilePath.join(root, "assets", "images", name),
         ]
         for p in candidates {
-            if FileManager.default.fileExists(atPath: p) {
+            if FilePath.exists(p) {
                 return load(path: p, into: editor)
             }
         }
         return nil
     }
 
+    #if !os(WASI)
     /// Load a resource from a SwiftPM / app `Bundle` (prefer the app's
     /// `Bundle.module` for brand art — not the engine or LavaUI bundles).
     public static func loadAsset(
@@ -353,6 +356,7 @@ public enum ImageStore {
         }
         return nil
     }
+    #endif
 
     /// Bytes currently held, for tests and diagnostics.
     public static var residentByteCount: Int { residentBytes }
@@ -555,10 +559,10 @@ public struct Image: PrimitiveView {
 
     public var dumpDetail: String {
         if let image {
-            let name = (image.path as NSString).lastPathComponent
+            let name = FilePath.lastComponent(image.path)
             return "\"\(name)\" \(Int(image.pixelWidth))×\(Int(image.pixelHeight))"
         }
-        let name = ((path ?? "") as NSString).lastPathComponent
+        let name = FilePath.lastComponent(path ?? "")
         return "\"\(name)\" →\(decodePixels)px"
     }
 

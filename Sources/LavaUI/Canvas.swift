@@ -1,5 +1,3 @@
-import Foundation
-
 /// Absolute layout box handed to a custom paint callback (window pixels).
 public struct CanvasFrame: Sendable, Equatable {
     /// Left edge, in window pixels.

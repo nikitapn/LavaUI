@@ -50,6 +50,8 @@ public struct TextSplice: Equatable, Sendable {
     public func applied(to old: String) -> String {
         let lower = old.index(old.startIndex, offsetBy: range.lowerBound)
         let upper = old.index(old.startIndex, offsetBy: range.upperBound)
-        return old.replacingCharacters(in: lower..<upper, with: replacement)
+        var result = old
+        result.replaceSubrange(lower..<upper, with: replacement)
+        return result
     }
 }

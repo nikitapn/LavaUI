@@ -1,5 +1,7 @@
-import CxxCanvas
+#if !os(WASI)
 import Foundation
+#endif
+import CxxCanvas
 
 /// Who names the things that live on a GPU.
 ///
@@ -148,11 +150,17 @@ extension GPUResourceHost {
         path: String, maxPixelSize: UInt32, turn: ImageTurn,
         completion: @escaping @Sendable (UIImage?) -> Void
     ) {
+        #if os(WASI)
+        // A guest has one thread, and the host answers the call itself.
+        let image = registerImage(path: path, maxPixelSize: maxPixelSize, turn: turn)
+        MainQueue.async { completion(image) }
+        #else
         Thread.detachNewThread {
             let image = self.registerImage(
                 path: path, maxPixelSize: maxPixelSize, turn: turn
             )
             MainQueue.async { completion(image) }
         }
+        #endif
     }
 }

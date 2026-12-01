@@ -1,4 +1,9 @@
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
+
 
 /// sRGB colour with alpha. Components are what a colour picker shows —
 /// `Color(r: 0.5, g: 0, b: 0)` is `#800000`, and that is what reaches the
@@ -229,15 +234,15 @@ public struct Color: Equatable, Sendable, Hashable {
         let B = Int((b * 255).rounded())
         let A = Int((a * 255).rounded())
         if A >= 255 {
-            return String(format: "#%02X%02X%02X", R, G, B)
+            return "#" + [R, G, B].map { NumberFormat.hex($0, width: 2) }.joined()
         }
-        return String(format: "#%02X%02X%02X%02X", R, G, B, A)
+        return "#" + [R, G, B, A].map { NumberFormat.hex($0, width: 2) }.joined()
     }
 
     /// Reads `#rgb`, `#rrggbb`, `#rrggbbaa`, with or without the hash.
     /// Nil if the string is not one of those — including a half-typed field.
     public init?(hex: String) {
-        var digits = hex.trimmingCharacters(in: .whitespacesAndNewlines)
+        var digits = hex.trimmingWhitespace()
         if digits.hasPrefix("#") { digits.removeFirst() }
         guard digits.allSatisfy(\.isHexDigit) else { return nil }
         let expand: (Int) -> Float = { nibble in

@@ -1,5 +1,3 @@
-import Foundation
-
 /// A hairline rule separating content.
 ///
 /// Orientation is inferred from the container: horizontal inside a `VStack`,

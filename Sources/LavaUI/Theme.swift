@@ -1,5 +1,3 @@
-import Foundation
-
 /// How a focused text field draws its attention ring.
 ///
 /// The pipeline has no true stroke primitive — rounded rings use a filled

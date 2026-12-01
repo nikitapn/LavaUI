@@ -1,4 +1,3 @@
-import Foundation
 import Observation
 
 // Phase 5 — view-local state.
@@ -528,7 +527,7 @@ public enum FrameTasks {
 /// the loop, do the work on the main thread — but kept it private and
 /// specific to its socket.
 public enum MainQueue {
-    private static let lock = NSLock()
+    private static let lock = Lock()
     nonisolated(unsafe) private static var pending: [@Sendable () -> Void] = []
     nonisolated(unsafe) private static var wake: (@Sendable () -> Void)?
 

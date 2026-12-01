@@ -1,5 +1,3 @@
-import Foundation
-
 // GLFW-compatible key / mod / action codes (see canvas `key_codes.hpp` and
 // glfw3.h). LavaUI apps can match these without depending on GLFW headers.
 

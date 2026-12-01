@@ -1,5 +1,3 @@
-import Foundation
-
 // Phase 7 — text editing, pure logic half.
 //
 // Deliberately knows nothing about glyphs, fonts, or the GPU: everything here

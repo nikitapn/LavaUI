@@ -1,4 +1,6 @@
+#if !os(WASI)
 import Foundation
+#endif
 
 /// The location of a line-end hint from the editor's last draw. The editor
 /// scrolls internally, so an overlay reads this instead of the Yoga layout.

@@ -1,5 +1,4 @@
 import CYoga
-import Foundation
 
 /// Where composed overlay content sits inside its base view's box.
 ///

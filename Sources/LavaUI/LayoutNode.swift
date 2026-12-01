@@ -1,6 +1,8 @@
+#if !os(WASI)
+import Foundation
+#endif
 #if canImport(CYoga)
 import CYoga
-import Foundation
 import Observation
 
 // Retained view nodes + Yoga mirror.
@@ -51,7 +53,8 @@ public struct LayoutFrame: Sendable, Equatable {
 
     /// The label, position and size on one line, for logs.
     public var description: String {
-        String(format: "%@  (%.1f, %.1f) %.1f×%.1f", label, x, y, w, h)
+        let f = { (value: Float) in NumberFormat.fixed(value, digits: 1) }
+        return "\(label)  (\(f(x)), \(f(y))) \(f(w))×\(f(h))"
     }
 }
 
@@ -2567,19 +2570,12 @@ public final class LayoutHost {
     /// Lays out at `width` × `height` and prints every frame to standard error.
     public func dumpFrames(width: Float, height: Float) {
         let frames = calculateLayout(width: width, height: height)
-        FileHandle.standardError.write(
-            Data("--- Phase 2 layout \(Int(width))×\(Int(height)) ---\n".utf8)
-        )
-        FileHandle.standardError.write(
-            Data(
-                "root id=\(root?.id.raw ?? 0) mounts=\(mountCount) reconciles=\(reconcileCount)\n"
-                    .utf8
-            )
-        )
+        StandardError.write("--- Phase 2 layout \(Int(width))×\(Int(height)) ---\n")
+        StandardError.write("root id=\(root?.id.raw ?? 0) mounts=\(mountCount) reconciles=\(reconcileCount)\n")
         for f in frames {
-            FileHandle.standardError.write(Data((f.description + "\n").utf8))
+            StandardError.write(f.description + "\n")
         }
-        FileHandle.standardError.write(Data("--- end layout ---\n".utf8))
+        StandardError.write("--- end layout ---\n")
     }
 
     /// The root of the retained tree, or `nil` before the first `setRoot`.
@@ -3139,7 +3135,6 @@ public final class LayoutHost {
 
 #else
 
-import Foundation
 
 public enum FlexDirection { case row, column }
 
@@ -3169,7 +3164,7 @@ public final class LayoutHost {
     public func setRoot<V: View>(_ view: V) {}
     public func calculateLayout(width: Float, height: Float) -> [LayoutFrame] { [] }
     public func dumpFrames(width: Float, height: Float) {
-        FileHandle.standardError.write(Data("Phase 2: CYoga unavailable\n".utf8))
+        StandardError.write("Phase 2: CYoga unavailable\n")
     }
     public private(set) var lastFrames: [LayoutFrame] = []
     public func diagramHostFrame() -> LayoutFrame? { nil }

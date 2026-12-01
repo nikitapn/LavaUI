@@ -1,4 +1,9 @@
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
+
 
 /// A value that can be interpolated between two endpoints.
 public protocol Animatable {

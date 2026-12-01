@@ -1,5 +1,3 @@
-import Foundation
-
 /// Single-line editable text.
 ///
 /// Step 1 of the plan's Phase 7 ladder: Latin, no IME, no multi-line. The
@@ -1229,13 +1227,12 @@ extension LeafNode {
         var text = raw
         // Guarded because the scan is the whole cost on a large paste, and a
         // clipboard filled on this platform usually has no CR at all.
-        if text.contains("\r") {
-            text = text
-                .replacingOccurrences(of: "\r\n", with: "\n")
-                .replacingOccurrences(of: "\r", with: "\n")
+        // "\r\n" is one Character, and a lone "\r" another.
+        if text.utf8.contains(UInt8(ascii: "\r")) {
+            text = String(text.map { $0 == "\r\n" || $0 == "\r" ? "\n" : $0 })
         }
         guard !isMultiline else { return text }
-        return text.replacingOccurrences(of: "\n", with: " ")
+        return String(text.map { $0 == "\n" ? " " : $0 })
     }
 
     /// Called after any key: an offscreen caret reads as a frozen editor.

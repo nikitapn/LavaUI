@@ -1,5 +1,3 @@
-import Foundation
-
 /// The per-window half of LavaUI's framework state.
 ///
 /// `ViewInvalidation`, `FocusManager`, `NodeVisibility` and the caret blink

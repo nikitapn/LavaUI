@@ -1,5 +1,3 @@
-import Foundation
-
 /// The pointer image over a view.
 ///
 /// A small set on purpose. Every shape here exists in GLFW's standard cursors

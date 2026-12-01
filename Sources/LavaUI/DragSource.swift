@@ -1,5 +1,3 @@
-import Foundation
-
 // Dragging files *out* of a view (`.onFileDrag { chip }`), and the picture
 // that follows the pointer while it happens.
 //

@@ -1,5 +1,3 @@
-import Foundation
-
 /// Semantic styles emitted by the small Markdown parser.
 public enum MarkdownSpanStyle: Int, Equatable, Sendable {
     /// A heading line (`# …`), covering the whole line.
@@ -62,7 +60,7 @@ public enum MarkdownParser {
         let lines = source.split(separator: "\n", omittingEmptySubsequences: false)
         for (lineIndex, raw) in lines.enumerated() {
             var line = String(raw)
-            if line.trimmingCharacters(in: .whitespaces).hasPrefix("```") {
+            if line.drop(while: \.isWhitespace).hasPrefix("```") {
                 fenced.toggle()
                 continue
             }

@@ -1,6 +1,10 @@
 import CxxCanvas
 import CYoga
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
 
 // Phase 3 — immediate draw list. C++ owns `canvas::DrawCommand` layout.
 
@@ -316,7 +320,7 @@ public final class DrawList {
         truncationWarned = true
         let line = "DrawList: out of room for \(what) at \(count); this frame "
             + "is truncated and content will be missing.\n"
-        FileHandle.standardError.write(Data(line.utf8))
+        StandardError.write(line)
     }
 
     nonisolated(unsafe) private static var truncationWarned = false
@@ -2129,7 +2133,7 @@ public final class DrawList {
                 let ly = textY + Float(i) * lineH
                 let textX = textXBase + hShift(line)
                 if leaf.kind == .markdown, let style = leaf.markdownStyle,
-                   let range = leaf.text.range(of: line, range: searchStart..<leaf.text.endIndex)
+                   let range = leaf.text.firstRange(ofBytes: line, from: searchStart)
                 {
                     let offset = leaf.text.distance(from: leaf.text.startIndex, to: range.lowerBound)
                     emitMarkdownLine(

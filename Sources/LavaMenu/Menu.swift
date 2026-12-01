@@ -1,5 +1,3 @@
-import Foundation
-
 // Application menu description → platform-agnostic IR + action table.
 //
 // Pure Swift (no Yoga, Vulkan, or C++). LavaUI re-exports this module.
@@ -162,10 +160,7 @@ public struct MenuModel: Equatable, Sendable {
     /// its short name ("Explorer") can differ from the desktop entry's name.
     public func adding(applicationMenu menu: MenuNode) -> MenuModel {
         func plain(_ title: String) -> String {
-            title.replacingOccurrences(of: "_", with: "")
-                .replacingOccurrences(of: "&", with: "")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
+            String(title.filter { $0 != "_" && $0 != "&" }).trimmingWhitespace().lowercased()
         }
         if let first = menus.first {
             let title = plain(first.title)
@@ -196,9 +191,7 @@ public struct MenuModel: Equatable, Sendable {
     /// GTK or Qt menu spells them `_Window` and `&Help`.
     public func adding(shellMenu menu: MenuNode) -> MenuModel {
         func plain(_ title: String) -> String {
-            title.replacingOccurrences(of: "_", with: "")
-                .replacingOccurrences(of: "&", with: "")
-                .lowercased()
+            String(title.filter { $0 != "_" && $0 != "&" }).lowercased()
         }
         var menus = self.menus
         if let same = menus.firstIndex(where: { plain($0.title) == plain(menu.title) }) {
@@ -620,7 +613,7 @@ public enum MenuBarBuilder {
 enum MenuResolve {
     static func slug(_ title: String) -> String {
         let scalars = title.unicodeScalars.map { scalar -> Character in
-            if CharacterSet.alphanumerics.contains(scalar) {
+            if scalar.isAlphanumeric {
                 return Character(scalar)
             }
             return "-"
@@ -779,4 +772,30 @@ public final class MenuController {
 
     /// The ids that have actions, for tests and diagnostics.
     public var actionIDs: Set<MenuID> { actions.ids }
+}
+
+// The standard library's answers to what this module used Foundation for,
+// so it builds for an extension guest that does not link Foundation.
+
+extension Unicode.Scalar {
+    /// Foundation's `CharacterSet.alphanumerics`: letters, marks and numbers.
+    var isAlphanumeric: Bool {
+        switch properties.generalCategory {
+        case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter,
+             .nonspacingMark, .spacingMark, .enclosingMark,
+             .decimalNumber, .letterNumber, .otherNumber:
+            return true
+        default:
+            return false
+        }
+    }
+}
+
+extension StringProtocol {
+    /// Without the whitespace and line breaks at either end.
+    func trimmingWhitespace() -> String {
+        guard let first = firstIndex(where: { !$0.isWhitespace }),
+              let last = lastIndex(where: { !$0.isWhitespace }) else { return "" }
+        return String(self[first...last])
+    }
 }

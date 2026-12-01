@@ -1,5 +1,3 @@
-import Foundation
-
 /// Hands each view node the compact id the scene graph addresses it by.
 ///
 /// The renderer keeps state — a scroll offset, a tint's fade, an animation's
@@ -80,7 +78,7 @@ public enum SceneNodeIdentity {
         var lastSeen: UInt64
     }
 
-    private static let lock = NSLock()
+    private static let lock = Lock()
     nonisolated(unsafe) private static var assigned: [NodeID: Assignment] = [:]
     nonisolated(unsafe) private static var nodesBySceneID: [UInt32: NodeID] = [:]
     /// Released ids and the frame they were released on, oldest first —

@@ -1,4 +1,11 @@
+#if !os(WASI)
+// Not used here. A release build of LavaUI fails to import `std.string`
+// (`String(engine.clipboardText())` finds no initializer, in Editor.swift
+// and Font.swift) unless the module's first file imports Foundation — the
+// order the whole-module build loads modules in, not anything this file
+// needs. A guest does not link Foundation and is not affected.
 import Foundation
+#endif
 
 // Explicit stable ids for agent automation (`.agentId("save")`).
 //

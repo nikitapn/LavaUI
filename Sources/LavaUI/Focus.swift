@@ -1,5 +1,3 @@
-import Foundation
-
 /// Which node currently receives keyboard input.
 ///
 /// Focus is keyed by `NodeID` rather than by a view value, because the view

@@ -1,4 +1,3 @@
-import Foundation
 import LavaText
 
 /// Colours for a `MarkdownView`.

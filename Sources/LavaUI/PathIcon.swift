@@ -1,4 +1,9 @@
+#if os(WASI)
+import WASILibc
+#else
 import Foundation
+#endif
+
 
 /// A stroked icon from SVG path data, in the 24×24 box Lucide and most
 /// stroke icon sets are drawn in.
@@ -149,7 +154,7 @@ extension DrawList {
 /// a few dozen distinct paths, so nothing is ever evicted.
 enum IconPathCache {
     nonisolated(unsafe) private static var cache: [String: [[IconPoint]]] = [:]
-    private static let lock = NSLock()
+    private static let lock = Lock()
 
     /// How far to move `shapes`, in path units, so their ink — the stroke's
     /// half-width included — is centred in the 24-unit box.

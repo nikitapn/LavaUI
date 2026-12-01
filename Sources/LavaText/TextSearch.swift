@@ -1,5 +1,3 @@
-import Foundation
-
 /// Find-in-buffer: match locations plus which one is current.
 ///
 /// Deliberately holds no reference to the buffer. Matches are recomputed when

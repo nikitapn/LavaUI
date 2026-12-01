@@ -1,5 +1,7 @@
-import CYoga
+#if !os(WASI)
 import Foundation
+#endif
+import CYoga
 
 /// A place between an editor's lines where the app puts a view of its own —
 /// an inline chat, a review comment.
