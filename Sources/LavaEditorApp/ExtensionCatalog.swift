@@ -2,7 +2,12 @@ import Foundation
 import LavaMenu
 
 struct ExtensionCommand: Decodable, Sendable {
-    enum Kind: String, Decodable { case command, selectionEdit, documentActions, markdownPreview, embeddedSurface }
+    enum Kind: String, Decodable {
+        case command, selectionEdit, documentActions, markdownPreview, embeddedSurface
+        /// A LavaUI view in a WASM store inside the editor: the manifest's
+        /// `view` module, not its library (`GuestViewPreview`).
+        case viewSurface
+    }
 
     let id: String
     let title: String
@@ -35,6 +40,8 @@ struct ExtensionCommand: Decodable, Sendable {
 
 struct InstalledCommand: Sendable {
     let extensionID: String
+    /// The file that serves the command: the library for a native kind, the
+    /// WASM module for `viewSurface`.
     let library: URL
     let command: ExtensionCommand
 
@@ -44,7 +51,10 @@ struct InstalledCommand: Sendable {
 private struct ExtensionManifest: Decodable {
     let schemaVersion: Int
     let id: String
-    let library: String
+    /// A native library (`.so`), for every kind but `viewSurface`.
+    let library: String?
+    /// A WASM module (`.wasm`), for `viewSurface`.
+    let view: String?
     let commands: [ExtensionCommand]
 
     func validate(in bundle: URL) throws -> [InstalledCommand] {
@@ -53,10 +63,16 @@ private struct ExtensionManifest: Decodable {
                 (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
             }
         }
-        guard schemaVersion == 1, identifier(id), !library.contains("/"), library.hasSuffix(".so"),
+        func file(_ name: String?, suffix: String) -> Bool {
+            name.map { !$0.contains("/") && $0.hasSuffix(suffix) && $0 != suffix } ?? true
+        }
+        let native = commands.contains { $0.kind != .viewSurface }
+        let views = commands.contains { $0.kind == .viewSurface }
+        guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
+              !native || library != nil, !views || view != nil,
               !commands.isEmpty, Set(commands.map(\.id)).count == commands.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, commands or schema version.") }
+        else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, commands or schema version.") }
         for command in commands {
             guard let shortcut = command.shortcut else { continue }
             guard command.isMenuCommand else {
@@ -66,11 +82,19 @@ private struct ExtensionManifest: Decodable {
                 throw SelectionExtension.Failure(message: "\(command.id): cannot read the shortcut \"\(shortcut)\".")
             }
         }
-        let url = bundle.appendingPathComponent(library)
-        guard (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
-            throw SelectionExtension.Failure(message: "Expected a library file named \(library).")
+        func regularFile(_ name: String?) throws -> URL? {
+            guard let name else { return nil }
+            let url = bundle.appendingPathComponent(name)
+            guard (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+                throw SelectionExtension.Failure(message: "Expected a file named \(name).")
+            }
+            return url
         }
-        return commands.map { InstalledCommand(extensionID: id, library: url, command: $0) }
+        let libraryURL = try regularFile(native ? library : nil)
+        let viewURL = try regularFile(views ? view : nil)
+        return commands.map {
+            InstalledCommand(extensionID: id, library: ($0.kind == .viewSurface ? viewURL : libraryURL)!, command: $0)
+        }
     }
 }
 

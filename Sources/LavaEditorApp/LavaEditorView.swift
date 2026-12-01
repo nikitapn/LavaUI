@@ -98,6 +98,10 @@ struct LavaEditorView: View {
                                               foreground: appearance.documentTheme.textPrimary)
                     }
                 #endif
+                case .guestView(let view):
+                    if let font = session.documentFont ?? FontStore.default {
+                        GuestViewCanvas(preview: view, font: font, foreground: appearance.documentTheme.textPrimary)
+                    }
                 case .terminal(let terminal):
                     AgentTerminalView(session: session, terminal: terminal, appearance: appearance)
                 case .chat(let transcript):

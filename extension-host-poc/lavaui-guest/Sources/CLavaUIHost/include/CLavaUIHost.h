@@ -40,6 +40,13 @@ LAVA_UI_IMPORT("font_wrap")
 int32_t lava_font_wrap(int32_t font, const void *_Nullable text, uint32_t length, float avail_width,
                        void *_Nullable lines, uint32_t capacity);
 
+/// The face the editor draws the guest's slot 0 with — the view's own text
+/// face, which the guest must lay out with too. Writes its path when it fits
+/// in `capacity` and `size26_6`, face index and raster flags to `params`;
+/// returns the path's length, or -1 when there is none a guest can name.
+LAVA_UI_IMPORT("font_viewport")
+int32_t lava_font_viewport(void *_Nullable path, uint32_t capacity, uint32_t *_Nonnull params);
+
 /// The faces, in order, the editor falls back to for characters a face
 /// lacks, as paths a guest can load: each ended by a NUL, written when they
 /// fit in `capacity` bytes. Returns the bytes they take. A guest attaches

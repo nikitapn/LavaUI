@@ -15,14 +15,16 @@ nonisolated(unsafe) var boldFont: UIFont?
 func start() -> Int32 {
     let guestEditor = Editor()
     let fonts = LavaResources.fontsDirectory
-    guard let font = UIFont(path: fonts + "/" + DemoFonts.regular, pixelSize: DemoFonts.size),
-          let bold = UIFont(path: fonts + "/" + DemoFonts.semiBold, pixelSize: DemoFonts.size) else {
+    // The editor's face for the view, at its size; the title is SemiBold
+    // at the same size.
+    guard let font = HostFonts.viewport() ?? UIFont(path: fonts + "/" + DemoFonts.regular, pixelSize: DemoFonts.size),
+          let bold = UIFont(path: fonts + "/" + DemoFonts.semiBold, pixelSize: font.pixelSize) else {
         print("demo: the host would not load the faces")
         return 1
     }
     // The editor's fallback chain, as an app attaches its own: Figtree has
     // no ✓ or ✗.
-    font.useFallbacks(HostFonts.fallbacks(pixelSize: DemoFonts.size), into: guestEditor)
+    font.useFallbacks(HostFonts.fallbacks(pixelSize: font.pixelSize), into: guestEditor)
     // The viewport's face is slot 0, as for a native extension. Any other
     // face is registered, and its glyphs carry the id the editor gave it.
     guard bold.registerWithEngine(guestEditor) else {

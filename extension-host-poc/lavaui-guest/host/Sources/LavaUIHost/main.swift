@@ -27,7 +27,11 @@ func fail(_ message: String) -> Never {
 
 var started = Date()
 let wasm = Array(try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1])))
-let view = try ViewGuest(wasm: wasm)
+// The viewport face the editor would offer: the demo's text face. The
+// guest asks for it (`HostFonts.viewport()`) rather than choosing its own.
+let viewportFace = GuestFonts.Face(path: LavaResources.root + "/fonts/" + DemoFonts.regular,
+                                   size26_6: UInt32(DemoFonts.size * 64))
+let view = try ViewGuest(wasm: wasm, fonts: GuestFonts(viewport: viewportFace))
 let fonts = view.fonts
 print(String(format: "host: instantiated in %.0f ms", Date().timeIntervalSince(started) * 1000))
 started = Date()

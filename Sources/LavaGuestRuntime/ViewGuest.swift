@@ -195,6 +195,11 @@ public final class ViewGuest {
             let lines = fonts.wrap(s32(a[0]), link.bytes(i32(a[1]), i32(a[2])), availWidth: f32(a[3]))
             return link.offer(nulSeparated(lines), at: i32(a[4]), capacity: i32(a[5]))
         }
+        define("font_viewport", [.i32, .i32, .i32], [.i32]) { a in
+            guard let face = fonts.viewportFace() else { return [.i32(UInt32(bitPattern: -1))] }
+            link.store(i32(a[2]), words: face.params)
+            return link.offer(face.path, at: i32(a[0]), capacity: i32(a[1]))
+        }
         define("font_fallbacks", [.i32, .i32], [.i32]) { a in
             link.offer(nulSeparated(fonts.fallbackPaths()), at: i32(a[0]), capacity: i32(a[1]))
         }

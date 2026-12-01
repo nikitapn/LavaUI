@@ -42,6 +42,16 @@ final class GuestFontsTests: XCTestCase {
         XCTAssertNil(fonts.guestPath(of: "/opt/lavaX/fonts/A.ttf"))
     }
 
+    func testOffersTheViewportFaceOnlyWhenTheGuestCanNameIt() throws {
+        let face = GuestFonts.Face(path: "/opt/lava/fonts/Figtree-Regular.ttf", size26_6: 15 * 64, faceIndex: 0, raster: 2)
+        let offered = try XCTUnwrap(GuestFonts(resources: "/opt/lava", viewport: face).viewportFace())
+        XCTAssertEqual(String(decoding: offered.path, as: UTF8.self), "/lavaui/fonts/Figtree-Regular.ttf")
+        XCTAssertEqual(offered.params, [15 * 64, 0, 2])
+        let elsewhere = GuestFonts.Face(path: "/home/someone/.fonts/Mine.ttf", size26_6: 15 * 64)
+        XCTAssertNil(GuestFonts(resources: "/opt/lava", viewport: elsewhere).viewportFace())
+        XCTAssertNil(GuestFonts().viewportFace())
+    }
+
     func testTheDefaultChainStartsWithLavaUIsSymbols() {
         let offered = GuestFonts().fallbackPaths().map { String(decoding: $0, as: UTF8.self) }
         XCTAssertEqual(offered.first, "/lavaui/fonts/NotoSansSymbols2-Regular.ttf")

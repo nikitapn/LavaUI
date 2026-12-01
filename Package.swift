@@ -607,12 +607,12 @@ var targets: [Target] = [
             "CExtensionHost",
             "LavaUI", "LavaHost", "LavaText", "LavaDiffCore", "LavaGitCore", "LavaProjectCore", "LavaAgentCore",
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
-            "LavaShell",
+            "LavaShell", "LavaGuestHost", "LavaGuestRuntime",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"), "LavaEditorExtensionAPI",
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
         resources: [.copy("Resources")],
-        swiftSettings: interopCxx
+        swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     .target(
         name: "LavaEditorSyntax",

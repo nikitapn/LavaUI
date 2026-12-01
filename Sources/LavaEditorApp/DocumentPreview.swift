@@ -41,6 +41,8 @@ final class DocumentPreview {
         #if canImport(LavaEditorExtensionAPI)
         case surface(EmbeddedPreview)
         #endif
+        /// A `viewSurface` extension's view, running in the editor.
+        case guestView(GuestViewPreview)
     }
 
     let sourceID: Int
@@ -58,7 +60,7 @@ final class DocumentPreview {
         sourceName = source.name
         optionID = option.id
         agentBranch = nil
-        if case .command(let provider) = option, provider.command.kind == .embeddedSurface {
+        if case .command(let provider) = option, [.embeddedSurface, .viewSurface].contains(provider.command.kind) {
             title = provider.command.title
         } else { title = "Preview" }
     }
@@ -125,6 +127,13 @@ final class DocumentPreview {
                 content = .message("Extension previews support documents up to 8 MiB.")
                 return
             }
+            if provider.command.kind == .viewSurface {
+                // The view keeps running as the document changes; it does
+                // not read the document yet.
+                if case .guestView = content { return }
+                content = .guestView(GuestViewPreview(module: provider.library))
+                return
+            }
             if provider.command.kind == .embeddedSurface {
                 content = .surface(EmbeddedPreview(provider: provider, source: PreviewDocument(
                     path: source.url?.path ?? "", text: source.text)))
@@ -154,7 +163,7 @@ extension EditorSession {
         guard source.preview == nil else { return [] }
         var options: [PreviewOption] = source.language == .markdown ? [.markdown] : []
         #if canImport(LavaEditorExtensionAPI)
-        for provider in extensions.commands where [.markdownPreview, .embeddedSurface].contains(provider.command.kind)
+        for provider in extensions.commands where [.markdownPreview, .embeddedSurface, .viewSurface].contains(provider.command.kind)
             && provider.command.matches(language: source.language.rawValue, url: source.url) {
             options.append(.command(provider))
         }

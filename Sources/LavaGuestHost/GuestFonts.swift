@@ -17,15 +17,38 @@ public final class GuestFonts {
     public static let maximumTextBytes = 1 << 20
 
     /// A loaded face. A class because `canvas.Font` is move-only.
-    private final class Face {
+    private final class LoadedFace {
         var raw = canvas.Font()
     }
 
-    private var faces: [Face] = []
+    private var faces: [LoadedFace] = []
     /// Faces registered for the guest's draw lists, by guest font id − 1.
     private var registered: [UIFont] = []
     private var registeredIDs: [String: UInt32] = [:]
     private let roots: [(guest: String, host: String)]
+
+    /// A face as the engine loads it.
+    public struct Face: Equatable, Sendable {
+        public var path: String
+        public var size26_6: UInt32
+        public var faceIndex: UInt32
+        public var raster: UInt32
+
+        public init(path: String, size26_6: UInt32, faceIndex: UInt32 = 0, raster: UInt32 = 0) {
+            self.path = path
+            self.size26_6 = size26_6
+            self.faceIndex = faceIndex
+            self.raster = raster
+        }
+
+        public init(_ font: UIFont) {
+            self.init(path: font.path, size26_6: font.pixelSize26_6, faceIndex: font.faceIndex, raster: font.raster.raw)
+        }
+    }
+
+    /// The face the editor replays the guest's slot 0 with, so the face the
+    /// guest must lay its text out with; nil when a guest cannot name it.
+    public let viewport: Face?
 
     /// The fallback chain offered to a guest, as host paths: only those a
     /// guest can name (`guestPath(of:)`).
@@ -39,9 +62,12 @@ public final class GuestFonts {
     ///     for characters its own face lacks — the editor's own chain, so a
     ///     guest's ✓ is drawn with the face the editor's ✓ is. Nil for
     ///     LavaUI's symbols face and the system's broad one.
+    ///   - viewport: The editor's face for the view (`font_viewport`).
     public init(resources: String = LavaResources.root, systemFonts: [String] = ["/usr/share/fonts"],
-                fallbacks: [String]? = nil) {
-        roots = [("/lavaui", resources)] + systemFonts.map { ($0, $0) }
+                fallbacks: [String]? = nil, viewport: Face? = nil) {
+        let roots = [("/lavaui", resources)] + systemFonts.map { ($0, $0) }
+        self.roots = roots
+        self.viewport = viewport.flatMap { Self.guestPath(of: $0.path, roots: roots) == nil ? nil : $0 }
         let chain = fallbacks
             ?? [UIFont.symbolsPath(assetsRoot: resources), UIFont.systemFallbackPath()].compactMap { $0 }
         var seen: Set<String> = []
@@ -90,7 +116,7 @@ public final class GuestFonts {
         return String(validating: bytes, as: UTF8.self)
     }
 
-    private func face(_ handle: Int32) -> Face? {
+    private func face(_ handle: Int32) -> LoadedFace? {
         faces.indices.contains(Int(handle)) ? faces[Int(handle)] : nil
     }
 
@@ -100,7 +126,7 @@ public final class GuestFonts {
     public func load(path: [UInt8], size26_6: UInt32, faceIndex: UInt32, raster: UInt32) -> Int32 {
         guard faces.count < Self.maximumFaces, let path = Self.string(path), let file = resolve(path),
               (1...(1024 * 64)).contains(size26_6) else { return -1 }
-        let face = Face()
+        let face = LoadedFace()
         guard face.raw.loadFace(std.string(file), size26_6, faceIndex, raster).has_value(), face.raw.isLoaded()
         else { return -1 }
         faces.append(face)
@@ -159,6 +185,13 @@ public final class GuestFonts {
             guard face.raw.wrapLineAt(Int32(index), &buffer, Int32(buffer.count)) else { return [] }
             return buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
         }
+    }
+
+    /// `font_viewport`: the viewport face as the guest names it, and its
+    /// size, face index and raster flags.
+    public func viewportFace() -> (path: [UInt8], params: [UInt32])? {
+        guard let viewport, let path = guestPath(of: viewport.path) else { return nil }
+        return (Array(path.utf8), [viewport.size26_6, viewport.faceIndex, viewport.raster])
     }
 
     /// `font_fallbacks`: the chain, as the guest names its faces.

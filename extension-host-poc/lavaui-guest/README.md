@@ -143,6 +143,56 @@ the agent server and its layout dump, `FontCatalog` and `FontChooser`
 
 Native behaviour is unchanged.
 
+## In the editor
+
+`LavaGuestRuntime` (main package) runs a view guest in a WASM store inside
+LavaEditor, over WasmKit, as ADR 004 places it: `ViewGuest` instantiates the
+module with WASI and no directories, links `lava_ui_v1` to `GuestFonts`,
+calls `lava_start` once and `lava_frame(width, height, scale)` per frame.
+The PoC host above is a client of it too.
+
+An extension declares a view as a `viewSurface` command, with the module
+beside its manifest instead of a library:
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "guest-demo",
+  "view": "view.wasm",
+  "commands": [
+    { "id": "results", "title": "Test Results View", "kind": "viewSurface", "fileExtensions": ["testlog"] }
+  ]
+}
+```
+
+It is offered where a preview is, on a tab's right-click menu, and opens as a
+tab (`GuestViewPreview`). The guest runs on a queue of its own; the tab
+asks for a frame whenever its size, scale or face changes, keeps the last
+frame up meanwhile, validates each one with the guest's font map and
+replays it with `drawEmbedded`. The face the tab draws with is offered as
+the guest's viewport face (`font_viewport`, `HostFonts.viewport()`), so the
+guest lays out with the editor's own font; a change of face starts the guest
+again.
+
+Checked headless under a test compositor, in both rendering modes — the
+compositor's renderer (`LAVA_CLIENT=1`) and the editor's own: the demo
+draws in the editor's monospace face, its title in the SemiBold it
+registered, and ✓ ✗ from Noto Sans Symbols 2 through the fallback chain.
+
+Not yet:
+
+- **Input.** The guest's `Editor` drops input; nothing is delivered.
+- **The document.** The view does not read the tab it previews.
+- **Bounds on the guest.** A guest that loops forever holds its queue,
+  and its memory is WasmKit's default. The core prototype's fuel and epoch
+  deadlines are what bound it there.
+- **Faces outside the roots.** An editor face in `~/.local/share/fonts` is
+  not offered, and the guest falls back to its own; slot 0 is then drawn
+  in a face it did not lay out with.
+- **`-D_Bool=bool`.** Every C++-interop target that imports
+  `LavaGuestRuntime` needs it (`wasmKitUnderCxx`): WasmKit's C header is
+  loaded for clients too, as C++.
+
 ## Without Foundation
 
 The guest links no Foundation: **8.1 MB** stripped, down from 55.7 MB, and
@@ -200,10 +250,8 @@ not attributed.
 
 ## What is next
 
-- **`contentDigest`** is still the guest's own handle name. The editor's
-  viewport check compares the real digest, so the host should hand it over.
-- **Replay.** The frame into `EmbeddedPreview` in both rendering modes, and
-  input coming the other way, which the guest `Editor` drops today.
+- **Input** into the guest, and the document to the view (see In the
+  editor), then bounds on a guest's time and memory.
 - **From spike to targets.** The stand-ins become a real target, with LavaUI
   split into a part with no engine and the engine's part, instead of
   symlinks and a file list here.
