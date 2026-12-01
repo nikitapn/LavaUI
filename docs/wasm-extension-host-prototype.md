@@ -1,6 +1,6 @@
 # WebAssembly extension host — prototype plan
 
-**Status:** Proposed · **Date:** 2026-11-30
+**Status:** Superseded / graduated (`docs/adr/`, `Sources/LavaUIGuest`, `Sources/LavaModelGuest`, `Sources/LavaGuestRuntime`, `Sources/LavaModelRuntime`, `tools/wasm-guest-parity`) · **Date:** 2026-11-30
 
 ## 1. Objective
 

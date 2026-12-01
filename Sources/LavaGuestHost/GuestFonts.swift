@@ -3,7 +3,7 @@ import CxxStdlib
 import LavaUI
 
 /// What the editor answers a LavaUI guest's font calls with (`lava_ui_v1`,
-/// extension-host-poc/lavaui-guest/Sources/CLavaUIHost): the engine's own
+/// `Sources/CLavaUIHost`): the engine's own
 /// FreeType and HarfBuzz, one `canvas.Font` per face the guest loads. A
 /// guest's `UIFont` is LavaUI's, and its `canvas.Font` forwards each call
 /// here, so a guest lays text out exactly as the editor would.

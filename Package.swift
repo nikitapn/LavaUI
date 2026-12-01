@@ -78,8 +78,8 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/tree-sitter-python.git", exact: "0.23.6"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-c.git", exact: "0.23.6"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-cpp.git", exact: "0.23.4"),
-    // The WASM runtime extension views run in (extension-host-poc, ADR 001
-    // and ADR 004).
+    // The WASM runtime extension views and models run in (docs/adr/adr-001
+    // and docs/adr/adr-004).
     .package(url: "https://github.com/swiftwasm/WasmKit.git", exact: "0.5.0"),
 ]
 if haveNprpc {

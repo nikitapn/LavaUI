@@ -6,8 +6,8 @@ import Foundation
 
 // What LavaUI's portable files used Foundation for, on the standard library
 // and libc instead. An extension guest builds those files for WASI without
-// linking Foundation, which is most of its size
-// (extension-host-poc/lavaui-guest). Natively nothing changes.
+// linking Foundation, which is most of its size (`LavaUIGuest` /
+// `tools/wasm-guest-parity`). Natively nothing changes.
 
 /// Text to the process's standard error, unbuffered.
 enum StandardError {

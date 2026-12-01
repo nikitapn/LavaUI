@@ -20,8 +20,8 @@ internal import WasmKitWASI
 ///   one event (`EmbeddedInput`, as `GuestApp.input` reads it), answering
 ///   whether the view wants a new frame.
 ///
-/// Its imports are `lava_ui_v1` (CLavaUIHost.h in
-/// extension-host-poc/lavaui-guest) and WASI with no directories, no
+/// Its imports are `lava_ui_v1` (`Sources/CLavaUIHost/include/CLavaUIHost.h`)
+/// and WASI with no directories, no
 /// environment and one argument. Single-threaded: call it from one queue.
 ///
 /// The guest is someone else's code, so it is bounded (`Limits`): each call

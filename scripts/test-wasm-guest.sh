@@ -9,7 +9,7 @@ sdk="${SWIFT_WASM_SDK:-swift-6.4.3-RELEASE_wasm}"
 max_bytes="${LAVA_WASM_MAX_BYTES:-16777216}"
 
 swift build \
-    --package-path extension-host-poc/lavaui-guest \
+    --package-path tools/wasm-guest-parity \
     --build-system native \
     --swift-sdk "$sdk" \
     -c release \
@@ -21,7 +21,7 @@ swift build \
     -Xlinker --export=lava_input \
     -Xlinker --strip-all
 
-wasm="extension-host-poc/lavaui-guest/.build/wasm32-unknown-wasip1/release/Demo.wasm"
+wasm="tools/wasm-guest-parity/.build/wasm32-unknown-wasip1/release/Demo.wasm"
 size=$(wc -c < "$wasm")
 echo "test-wasm-guest: $wasm is $size bytes"
 if [ "$size" -gt "$max_bytes" ]; then
@@ -30,9 +30,9 @@ if [ "$size" -gt "$max_bytes" ]; then
 fi
 
 swift build \
-    --package-path extension-host-poc/lavaui-guest/host \
+    --package-path tools/wasm-guest-parity/host \
     --build-system native \
     -c release \
-    --scratch-path extension-host-poc/.build/lavaui-guest-host
+    --scratch-path tools/wasm-guest-parity/.build/host
 
-extension-host-poc/.build/lavaui-guest-host/release/LavaUIHost "$wasm"
+tools/wasm-guest-parity/.build/host/release/LavaUIHost "$wasm"
