@@ -4,39 +4,28 @@ import LavaUI
 
 /// A guest-side LavaUI view, laid out with Yoga and recorded into a draw
 /// list inside the WASI guest — ADR 002's first experiment, up to the frame
-/// the editor would replay.
+/// the editor would replay. The faces are the editor's: every measurement
+/// and every glyph comes from its FreeType and HarfBuzz.
 @_cdecl("lava_start")
 func start() -> Int32 {
     let editor = Editor()
-    guard let path = BundledFont.path("Figtree-Regular"), let font = UIFont(path: path, pixelSize: 14) else {
-        print("demo: the host would not load the face")
+    let fonts = LavaResources.fontsDirectory
+    guard let font = UIFont(path: fonts + "/" + DemoFonts.regular, pixelSize: DemoFonts.size),
+          let bold = UIFont(path: fonts + "/" + DemoFonts.semiBold, pixelSize: DemoFonts.size) else {
+        print("demo: the host would not load the faces")
         return 1
     }
-    // Not registered: the embedded-frame format takes one face, slot 0 — the
-    // viewport's — as a native extension's frame does (ADR 002).
-
-    let ink = Color(r: 0.14, g: 0.18, b: 0.20)
-    let results: [(String, Bool)] = [("testParsesEmpty", true), ("testParsesNested", true), ("testRejectsTrailing", false)]
-    let view = VStack(spacing: 6) {
-        HStack(spacing: 8) {
-            Text("ParserTests", color: ink, lineLimit: 1)
-            Spacer()
-            Text("\(results.filter(\.1).count) of \(results.count) passed", color: ink, lineLimit: 1)
-        }
-        ForEach(results.indices, id: \.self) { index in
-            Text((results[index].1 ? "✓ " : "✗ ") + results[index].0,
-                 color: results[index].1 ? ink : Color(r: 0.7, g: 0.1, b: 0.1), lineLimit: 1)
-                .padding(.leading, 12)
-        }
+    // The viewport's face is slot 0, as for a native extension. Any other
+    // face is registered, and its glyphs carry the id the editor gave it.
+    guard bold.registerWithEngine(editor) else {
+        print("demo: the host would not register the bold face")
+        return 1
     }
-    .padding(12)
-    .background(Color(r: 0.97, g: 0.97, b: 0.95))
 
-    let captured = DrawList.captureEmbedded(editor: editor, width: 320, height: 120, scale: 1, font: font, view: view)
-    // The editor's own check on a frame from an extension.
-    let valid = EmbeddedDrawFrame(commands: captured.commands, glyphs: captured.glyphs, imageIDs: []) != nil
+    let captured = DrawList.captureEmbedded(editor: editor, width: 320, height: 160, scale: 1, font: font,
+                                            view: demoView(bold: bold))
     print("demo: \(captured.commands.count / 32) commands, \(captured.glyphs.count / 16) glyphs, "
-          + "the editor's validator \(valid ? "accepts" : "REFUSES") the frame")
+          + "the bold face is font \(bold.engineId)")
     captured.commands.withUnsafeBytes { commands in
         captured.glyphs.withUnsafeBytes { glyphs in
             lava_frame_submit(commands.baseAddress, UInt32(captured.commands.count / 32),
@@ -44,5 +33,5 @@ func start() -> Int32 {
                               nil, 0, nil, 0, nil, 0)
         }
     }
-    return valid ? 0 : 2
+    return 0
 }

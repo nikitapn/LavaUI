@@ -1,10 +1,18 @@
 // lava-ui-guest-host <Demo.wasm>: what the editor will do for a LavaUI
-// guest, with stand-in fonts. The fonts are not real — every character is
-// `advance` wide and its glyph id is its Unicode scalar — which is what makes
-// the frame the guest submits readable here: each text command's glyphs
-// spell out what was laid out, and where.
+// guest. Its font calls are answered by the editor's own faces
+// (`GuestFonts`, the main package's LavaGuestHost), so the guest measures
+// and shapes exactly as native LavaUI does. Then three checks:
+//
+// 1. the editor's validator accepts the frame, with the guest's registered
+//    faces as its font map;
+// 2. the same view laid out natively (DemoView.swift, compiled into both)
+//    gives the same frame, command for command and glyph for glyph;
+// 3. replayed, each glyph's face is the editor's face for the guest's id.
 
+import CxxCanvas
 import Foundation
+import LavaGuestHost
+import LavaUI
 import WasmKit
 import WasmKitWASI
 
@@ -13,56 +21,32 @@ guard CommandLine.arguments.count == 2 else {
     exit(2)
 }
 
-struct StandInFace {
-    let size: Float
-    var tracking: Float = 0
-    var advance: Float { size * 0.56 + tracking }
-    var lineHeight: Float { (size * 1.25).rounded() }
-    var ascent: Float { (size * 0.95).rounded() }
-    var descent: Float { lineHeight - ascent }
-}
-
-var faces: [StandInFace] = []
+let fonts = GuestFonts()
 var started = Date()
 nonisolated(unsafe) var memory: Memory?
+var submitted: (commands: [UInt8], glyphs: [UInt8])?
 
+/// Guest memory. WasmKit checks the range; out of it is the guest's bug,
+/// answered as empty rather than trusted.
 func bytes(_ address: UInt32, _ count: UInt32) -> [UInt8] {
     guard count > 0, let memory else { return [] }
     return (try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: Int(count)) { Array($0) }) ?? []
 }
 
-func store(_ address: UInt32, _ words: [UInt32]) {
-    guard let memory else { return }
-    _ = try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: words.count * 4) { buffer in
-        for (index, word) in words.enumerated() {
-            for byte in 0..<4 { buffer[index * 4 + byte] = UInt8(truncatingIfNeeded: word >> (8 * UInt32(byte))) }
-        }
+func store(_ address: UInt32, _ data: [UInt8]) {
+    guard !data.isEmpty, let memory else { return }
+    _ = try? memory.withUnsafeMutableBufferPointer(offset: UInt(address), count: data.count) { buffer in
+        for (index, byte) in data.enumerated() { buffer[index] = byte }
     }
+}
+
+func store(_ address: UInt32, words: [UInt32]) {
+    store(address, words.flatMap { word in (0..<4).map { UInt8(truncatingIfNeeded: word >> (8 * $0)) } })
 }
 
 func i32(_ value: Value) -> UInt32 { if case .i32(let raw) = value { return raw }; return 0 }
 func f32(_ value: Value) -> Float { if case .f32(let raw) = value { return Float(bitPattern: raw) }; return 0 }
-
-/// Greedy wrapping at spaces: where each line ends, in bytes.
-func wrap(_ text: [UInt8], face: StandInFace, width: Float) -> [UInt32] {
-    let string = String(decoding: text, as: UTF8.self)
-    var ends: [UInt32] = []
-    var line = 0, lineStart = 0, offset = 0, lastBreak: Int?
-    for scalar in string.unicodeScalars {
-        let length = String(scalar).utf8.count
-        if scalar == " " { lastBreak = offset + length }
-        line += 1
-        offset += length
-        if Float(line) * face.advance > width, let breakAt = lastBreak, breakAt > lineStart {
-            ends.append(UInt32(breakAt))
-            line = String(decoding: text[breakAt..<offset], as: UTF8.self).unicodeScalars.count
-            lineStart = breakAt
-            lastBreak = nil
-        }
-    }
-    ends.append(UInt32(text.count))
-    return ends
-}
+func s32(_ value: Value) -> Int32 { Int32(bitPattern: i32(value)) }
 
 let engine = Engine()
 let store_ = Store(engine: engine)
@@ -78,81 +62,44 @@ func define(_ name: String, _ parameters: [ValueType], _ results: [ValueType], _
 }
 
 define("font_load", [.i32, .i32, .i32, .i32, .i32], [.i32]) { args in
-    let path = String(decoding: bytes(i32(args[0]), i32(args[1])), as: UTF8.self)
-    faces.append(StandInFace(size: Float(i32(args[2])) / 64))
-    print("host: font_load \(path) at \(Float(i32(args[2])) / 64) px → face \(faces.count - 1)")
-    return [.i32(UInt32(faces.count - 1))]
+    let path = bytes(i32(args[0]), i32(args[1]))
+    let handle = fonts.load(path: path, size26_6: i32(args[2]), faceIndex: i32(args[3]), raster: i32(args[4]))
+    print("host: font_load \(String(decoding: path, as: UTF8.self)) at \(Float(i32(args[2])) / 64) px → \(handle)")
+    return [.i32(UInt32(bitPattern: handle))]
 }
-define("font_set_features", [.i32, .i32, .i32], [.i32]) { _ in [.i32(0)] }
+define("font_set_features", [.i32, .i32, .i32], [.i32]) { args in
+    [.i32(UInt32(bitPattern: fonts.setFeatures(s32(args[0]), bytes(i32(args[1]), i32(args[2])))))]
+}
 define("font_set_tracking", [.i32, .f32], []) { args in
-    let face = Int(i32(args[0]))
-    if faces.indices.contains(face) { faces[face].tracking = f32(args[1]) }
+    fonts.setTracking(s32(args[0]), f32(args[1]))
     return []
 }
 define("font_measure", [.i32, .i32, .i32, .f32, .i32, .i32], []) { args in
-    let face = faces[Int(i32(args[0]))]
-    let text = bytes(i32(args[1]), i32(args[2]))
-    let width = f32(args[3]), mode = Int32(bitPattern: i32(args[4]))
-    var lines: [[UInt8]] = [text]
-    if mode != 0, width > 0 {
-        var start = 0
-        lines = wrap(text, face: face, width: width).map { end in
-            defer { start = Int(end) }
-            return Array(text[start..<Int(end)])
-        }
-    }
-    let widest = lines.map { Float(String(decoding: $0, as: UTF8.self).unicodeScalars.count) * face.advance }.max() ?? 0
-    store(i32(args[5]), [widest, Float(max(lines.count, 1)) * face.lineHeight, face.ascent, face.descent]
-        .map(\.bitPattern))
+    let m = fonts.measure(s32(args[0]), bytes(i32(args[1]), i32(args[2])), availWidth: f32(args[3]), mode: s32(args[4]))
+    store(i32(args[5]), words: m.map(\.bitPattern))
     return []
 }
 define("font_shape", [.i32, .i32, .i32, .i32, .i32], [.i32]) { args in
-    let face = faces[Int(i32(args[0]))]
-    let text = String(decoding: bytes(i32(args[1]), i32(args[2])), as: UTF8.self)
-    var words: [UInt32] = []
-    var pen: Float = 0, cluster = 0
-    for scalar in text.unicodeScalars {
-        words += [scalar.value, UInt32(cluster), pen.bitPattern, Float(0).bitPattern, face.advance.bitPattern]
-        pen += face.advance
-        cluster += String(scalar).utf8.count
-    }
+    let words = fonts.shape(s32(args[0]), bytes(i32(args[1]), i32(args[2])))
     let count = words.count / 5
-    if count <= Int(Int32(bitPattern: i32(args[4]))) { store(i32(args[3]), words) }
+    if count <= Int(s32(args[4])) { store(i32(args[3]), words: words) }
     return [.i32(UInt32(count))]
 }
 define("font_wrap", [.i32, .i32, .i32, .f32, .i32, .i32], [.i32]) { args in
-    let ends = wrap(bytes(i32(args[1]), i32(args[2])), face: faces[Int(i32(args[0]))], width: f32(args[3]))
-    if ends.count <= Int(Int32(bitPattern: i32(args[5]))) { store(i32(args[4]), ends) }
-    return [.i32(UInt32(ends.count))]
+    let lines = fonts.wrap(s32(args[0]), bytes(i32(args[1]), i32(args[2])), availWidth: f32(args[3]))
+    let out: [UInt8] = lines.flatMap { $0 + [UInt8(0)] }
+    if out.count <= Int(i32(args[5])) { store(i32(args[4]), out) }
+    return [.i32(UInt32(out.count))]
 }
-define("resource_register_font", [.i32, .i32, .i32, .i32, .i32], [.i32]) { _ in [.i32(1)] }
+define("resource_register_font", [.i32, .i32, .i32, .i32, .i32], [.i32]) { args in
+    [.i32(fonts.register(path: bytes(i32(args[0]), i32(args[1])), size26_6: i32(args[2]), faceIndex: i32(args[3]),
+                         raster: i32(args[4])))]
+}
 define("resource_register_image", [.i32, .i32, .i32, .i32, .i32], [.i32]) { _ in [.i32(0)] }
 define("resource_release_image", [.i32, .i32], []) { _ in [] }
 define("frame_submit", Array(repeating: .i32, count: 10), []) { args in
-    let commands = bytes(i32(args[0]), i32(args[1]) * 32)
-    let glyphs = bytes(i32(args[2]), i32(args[3]) * 16)
-    func word(_ data: [UInt8], _ offset: Int) -> UInt32 {
-        (0..<4).reduce(0) { $0 | UInt32(data[offset + $1]) << (8 * UInt32($1)) }
-    }
-    func float(_ data: [UInt8], _ offset: Int) -> Float { Float(bitPattern: word(data, offset)) }
-    print("host: frame of \(args[1]) commands and \(args[3]) glyphs")
-    let kinds = [0: "rect", 1: "roundedRect", 2: "text", 5: "pushClip", 6: "popClip"]
-    for index in 0..<Int(i32(args[1])) {
-        let at = index * 32
-        let kind = Int(word(commands, at))
-        let (x, y, w, h) = (float(commands, at + 4), float(commands, at + 8), float(commands, at + 12),
-                            float(commands, at + 16))
-        var line = String(format: "  %-11@ x %6.1f y %6.1f w %6.1f h %6.1f", kinds[kind] ?? "kind \(kind)", x, y, w, h)
-        if kind == 2 {
-            let first = Int(word(commands, at + 24)), count = Int(w)
-            let text = (first..<(first + count)).compactMap { Unicode.Scalar(word(glyphs, $0 * 16)) }
-            line = String(format: "  %-11@ at %6.1f, %6.1f  ", "text", float(glyphs, first * 16 + 8),
-                          float(glyphs, first * 16 + 12)) + "\"" + String(String.UnicodeScalarView(text)) + "\""
-        } else {
-            line += String(format: " color %08x", word(commands, at + 20))
-        }
-        print(line)
-    }
+    submitted = (bytes(i32(args[0]), i32(args[1]) * 32), bytes(i32(args[2]), i32(args[3]) * 16))
+    print("host: frame of \(i32(args[1])) commands and \(i32(args[3])) glyphs")
     return []
 }
 
@@ -164,3 +111,89 @@ print(String(format: "host: instantiated in %.0f ms", Date().timeIntervalSince(s
 started = Date()
 let status = try instance.exports[function: "lava_start"]!()
 print(String(format: "host: lava_start returned %@ in %.0f ms", "\(status)", Date().timeIntervalSince(started) * 1000))
+
+// MARK: - Checks
+
+func fail(_ message: String) -> Never {
+    print("host: FAIL — \(message)")
+    exit(1)
+}
+
+guard let guest = submitted else { fail("no frame") }
+let map = fonts.fontMap
+
+// 1. The editor's validator, with the guest's faces as its font map.
+guard let frame = EmbeddedDrawFrame(commands: guest.commands, glyphs: guest.glyphs, imageIDs: [],
+                                    fontIDs: Set(map.keys)) else { fail("the validator refuses the frame") }
+print("host: 1. the validator accepts it, fonts \(map.keys.sorted())")
+
+// 2. The same view, natively.
+guard let editor = Editor.openClient(width: 320, height: 160) else { fail("no headless editor") }
+
+/// What a compositor does for a client's faces: a distinct id each. A
+/// headless client's engine has no atlas and answers 0 for everything, which
+/// would make every face here look like the viewport's.
+final class NumberingResources: GPUResourceHost, @unchecked Sendable {
+    private var faces: [String: UInt32] = [:]
+    func registerFont(path: String, pixelSize26_6: UInt32, faceIndex: UInt32, rasterFlags: UInt32) -> UInt32? {
+        let key = "\(path)#\(faceIndex)@\(pixelSize26_6)/\(rasterFlags)"
+        if let id = faces[key] { return id }
+        faces[key] = UInt32(100 + faces.count)
+        return faces[key]
+    }
+    func registerImage(path: String, maxPixelSize: UInt32, turn: ImageTurn) -> UIImage? { nil }
+    func registerImageAsync(path: String, maxPixelSize: UInt32, turn: ImageTurn,
+                            completion: @escaping @Sendable (UIImage?) -> Void) { completion(nil) }
+    func registerImage(data: [UInt8], maxPixelSize: UInt32) -> UIImage? { nil }
+    func uploadPixels(_ pixels: UnsafeRawBufferPointer, width: UInt32, height: UInt32, stride: UInt32,
+                      format: PixelFormat) -> UIImage? { nil }
+    func releaseImage(key: String) {}
+}
+editor.resources = NumberingResources()
+let fontsDirectory = LavaResources.root + "/fonts/"
+guard let regular = UIFont(path: fontsDirectory + DemoFonts.regular, pixelSize: DemoFonts.size),
+      let bold = UIFont(path: fontsDirectory + DemoFonts.semiBold, pixelSize: DemoFonts.size),
+      bold.registerWithEngine(editor), bold.engineId != 0 else { fail("native faces") }
+let native = DrawList.captureEmbedded(editor: editor, width: 320, height: 160, scale: 1, font: regular,
+                                      view: demoView(bold: bold))
+
+func decode<T>(_ data: [UInt8], as: T.Type) -> [T] {
+    data.withUnsafeBytes { buffer in
+        stride(from: 0, to: buffer.count, by: MemoryLayout<T>.stride).map {
+            buffer.loadUnaligned(fromByteOffset: $0, as: T.self)
+        }
+    }
+}
+
+guard guest.commands == native.commands else {
+    fail("commands differ: \(guest.commands.count / 32) in the guest, \(native.commands.count / 32) natively")
+}
+let guestGlyphs = decode(guest.glyphs, as: canvas.GlyphInstance.self)
+let nativeGlyphs = decode(native.glyphs, as: canvas.GlyphInstance.self)
+guard guestGlyphs.count == nativeGlyphs.count else {
+    fail("\(guestGlyphs.count) glyphs in the guest, \(nativeGlyphs.count) natively")
+}
+// The faces' ids are each side's own: the guest's from the font map, the
+// native ones the engine's. They must correspond one to one.
+var faces: [UInt32: UInt32] = [:]
+for (index, (g, n)) in zip(guestGlyphs, nativeGlyphs).enumerated() {
+    guard g.glyphId == n.glyphId, g.x == n.x, g.y == n.y else {
+        fail("glyph \(index): \(g.glyphId) at \(g.x),\(g.y) in the guest, \(n.glyphId) at \(n.x),\(n.y) natively")
+    }
+    if let seen = faces[g.fontId], seen != n.fontId { fail("glyph \(index): guest font \(g.fontId) is two faces") }
+    faces[g.fontId] = n.fontId
+}
+guard faces[0] == regular.engineId, let guestBold = map.first(where: { $0.value.path == bold.path })?.key,
+      faces[guestBold] == bold.engineId else { fail("font ids do not correspond: \(faces)") }
+print("host: 2. identical to the native layout: \(nativeGlyphs.count) glyphs, "
+      + "\(native.commands.count / 32) commands, guest font \(guestBold) ↔ engine font \(bold.engineId)")
+
+// 3. Replayed, the guest's ids become the editor's faces.
+let replayed = DrawList.captureEmbedded(editor: editor, scale: 1) {
+    $0.drawEmbedded(frame, in: CanvasFrame(x: 0, y: 0, w: 320, h: 160), font: regular, fonts: map, images: [:])
+}
+let replayedFaces = Set(decode(replayed.glyphs, as: canvas.GlyphInstance.self).map(\.fontId))
+guard let mapped = map[guestBold]?.engineId, mapped != 0, replayedFaces == [regular.engineId, mapped] else {
+    fail("replayed faces \(replayedFaces)")
+}
+print("host: 3. replayed with the editor's faces \(replayedFaces.sorted())")

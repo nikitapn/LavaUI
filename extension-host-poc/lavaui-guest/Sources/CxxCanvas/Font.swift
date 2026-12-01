@@ -112,27 +112,27 @@ extension canvas {
         }
 
         public mutating func prepareWrap(_ text: std.string, _ availWidth: Float) -> Int32 {
-            let bytes = Array(text.value.utf8)
-            var capacity = 64
+            var input = Array(text.value.utf8)
+            var capacity = input.count + 16
             while true {
-                var ends = [UInt32](repeating: 0, count: capacity)
-                var input = bytes
-                let count = input.withUnsafeMutableBytes { text in
-                    ends.withUnsafeMutableBufferPointer {
+                var out = [UInt8](repeating: 0, count: capacity)
+                let needed = input.withUnsafeMutableBytes { text in
+                    out.withUnsafeMutableBytes {
                         lava_font_wrap(handle, text.baseAddress, UInt32(text.count), availWidth, $0.baseAddress,
-                                       Int32(capacity))
+                                       UInt32($0.count))
                     }
                 }
-                if count > capacity {
-                    capacity = Int(count)
+                guard needed >= 0 else {
+                    lines = [[]]
+                    return 1
+                }
+                if Int(needed) > capacity {
+                    capacity = Int(needed)
                     continue
                 }
-                var start = 0
-                lines = ends.prefix(max(Int(count), 0)).map { end in
-                    let stop = min(Int(end), bytes.count)
-                    defer { start = stop }
-                    return Array(bytes[min(start, stop)..<stop])
-                }
+                lines = out.prefix(Int(needed)).split(separator: 0, omittingEmptySubsequences: false)
+                    .dropLast().map(Array.init)
+                if lines.isEmpty { lines = [[]] }
                 return Int32(lines.count)
             }
         }

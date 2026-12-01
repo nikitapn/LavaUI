@@ -106,6 +106,7 @@ var products: [Product] = [
     .executable(name: "LavaChooser", targets: ["LavaChooser"]),
     .executable(name: "lavactl", targets: ["LavaCtl"]),
     .library(name: "LavaUI", targets: ["LavaUI"]),
+    .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaHost", targets: ["LavaHost"]),
     .library(name: "LavaText", targets: ["LavaText"]),
     .library(name: "LavaMenu", targets: ["LavaMenu"]),
@@ -533,6 +534,17 @@ var targets: [Target] = [
         ],
         swiftSettings: lavaUISwiftSettings
     ),
+    // What the editor answers a LavaUI extension guest with (fonts, and the
+    // font map its frames replay through). No WebAssembly runtime: the one
+    // that runs the guest copies bytes in and out and calls this.
+    .target(
+        name: "LavaGuestHost",
+        dependencies: [
+            "LavaUI",
+            .product(name: "CxxCanvas", package: "canvas", condition: .when(platforms: [.linux])),
+        ],
+        swiftSettings: interopCxx
+    ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
     .target(
         name: "LavaHost",
@@ -669,6 +681,7 @@ var targets: [Target] = [
         dependencies: ["LavaUI"],
         swiftSettings: interopCxx
     ),
+    .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
     .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),
     .testTarget(name: "WeatherCoreTests", dependencies: ["WeatherCore"]),

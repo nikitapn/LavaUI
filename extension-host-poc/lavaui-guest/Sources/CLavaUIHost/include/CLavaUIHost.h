@@ -27,11 +27,13 @@ void lava_font_measure(int32_t font, const void *_Nullable text, uint32_t length
 LAVA_UI_IMPORT("font_shape")
 int32_t lava_font_shape(int32_t font, const void *_Nullable text, uint32_t length, void *_Nullable out,
                         int32_t capacity);
-/// Wraps `text` at `avail_width`, writing the byte offset where each line
-/// ends, up to `capacity`. Returns the line count.
+/// Wraps `text` at `avail_width`, writing the lines, each ended by a NUL,
+/// when they fit in `capacity` bytes. Returns the bytes they take, which
+/// may be more than `capacity`. Lines are text, not offsets: the editor's
+/// wrapping collapses a run of spaces at a break into one.
 LAVA_UI_IMPORT("font_wrap")
 int32_t lava_font_wrap(int32_t font, const void *_Nullable text, uint32_t length, float avail_width,
-                       uint32_t *_Nullable ends, int32_t capacity);
+                       void *_Nullable lines, uint32_t capacity);
 
 // Resources: what a guest's `UIFont` and `UIImage` stamp into its draw
 // commands. The ids are the host's, and the host maps them to the renderer's

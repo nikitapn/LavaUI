@@ -6,7 +6,11 @@ public struct EmbeddedDrawFrame {
     let commands: [canvas.DrawCommand]
     let glyphs: [canvas.GlyphInstance]
 
-    public init?(commands bytes: [UInt8], glyphs glyphBytes: [UInt8], imageIDs: Set<UInt32>) {
+    /// `fontIDs` are the producer's faces beyond slot 0, the viewport's: a
+    /// LavaUI guest's registered fonts (`LavaGuestHost.GuestFonts.fontMap`).
+    /// A native extension uses slot 0 alone.
+    public init?(commands bytes: [UInt8], glyphs glyphBytes: [UInt8], imageIDs: Set<UInt32>,
+                 fontIDs: Set<UInt32> = []) {
         guard bytes.count <= 32768 * 32, glyphBytes.count <= 65536 * 16,
               bytes.count.isMultiple(of: 32), glyphBytes.count.isMultiple(of: 16) else { return nil }
         func decode<T>(_ bytes: [UInt8], as: T.Type) -> [T] {
@@ -19,7 +23,7 @@ public struct EmbeddedDrawFrame {
         commands = decode(bytes, as: canvas.DrawCommand.self)
         glyphs = decode(glyphBytes, as: canvas.GlyphInstance.self)
         func coordinate(_ value: Float) -> Bool { abs(value) <= 1_048_576 }
-        guard glyphs.allSatisfy({ $0.fontId == 0 && $0.glyphId <= 65535 && coordinate($0.x) && coordinate($0.y) }) else { return nil }
+        guard glyphs.allSatisfy({ ($0.fontId == 0 || fontIDs.contains($0.fontId)) && $0.glyphId <= 65535 && coordinate($0.x) && coordinate($0.y) }) else { return nil }
         var clipDepth = 0
         var nextGlyph = 0
         for c in commands {

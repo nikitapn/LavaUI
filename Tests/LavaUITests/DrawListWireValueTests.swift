@@ -164,4 +164,40 @@ extension DrawListWireValueTests {
         XCTAssertFalse(accepts(command(.rect, width: .nan)))
         XCTAssertFalse(accepts([0]))
     }
+
+    /// A glyph names slot 0, the viewport's face, or one of the producer's
+    /// registered faces; replay draws each with the editor's face for it.
+    func testEmbeddedFramesUseTheirFontMap() throws {
+        var text = canvas.DrawCommand()
+        text.kind = DrawKind.text.rawValue
+        text.w = 2
+        text.h = 16
+        let commands = withUnsafeBytes(of: &text) { Array($0) }
+        func glyph(font: UInt32) -> [UInt8] {
+            var item = canvas.GlyphInstance()
+            item.glyphId = 42
+            item.fontId = font
+            return withUnsafeBytes(of: &item) { Array($0) }
+        }
+        let glyphs = glyph(font: 0) + glyph(font: 3)
+        XCTAssertNil(EmbeddedDrawFrame(commands: commands, glyphs: glyphs, imageIDs: []), "font 3 is no one's")
+        XCTAssertNil(EmbeddedDrawFrame(commands: commands, glyphs: glyphs, imageIDs: [], fontIDs: [2]))
+        let frame = try XCTUnwrap(EmbeddedDrawFrame(commands: commands, glyphs: glyphs, imageIDs: [], fontIDs: [3]))
+
+        let editor = try XCTUnwrap(Editor.openClient())
+        let viewport = try XCTUnwrap(UIFont(path: LavaResources.root + "/fonts/Figtree-Regular.ttf", pixelSize: 14))
+        let other = try XCTUnwrap(UIFont(path: LavaResources.root + "/fonts/Figtree-Bold.ttf", pixelSize: 14))
+        viewport.engineId = 7
+        other.engineId = 9
+        let replayed = DrawList.captureEmbedded(editor: editor, scale: 1) {
+            $0.drawEmbedded(frame, in: CanvasFrame(x: 10, y: 20, w: 100, h: 50), font: viewport, fonts: [3: other],
+                            images: [:])
+        }
+        let fonts = replayed.glyphs.withUnsafeBytes { buffer in
+            stride(from: 0, to: buffer.count, by: 16).map {
+                buffer.loadUnaligned(fromByteOffset: $0, as: canvas.GlyphInstance.self).fontId
+            }
+        }
+        XCTAssertEqual(fonts, [7, 9])
+    }
 }

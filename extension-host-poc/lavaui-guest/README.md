@@ -5,24 +5,34 @@ own sources, built for `wasm32-unknown-wasip1`, lay out a view with Yoga
 and record it into a draw list inside the guest. The editor's validator for
 extension frames accepts that frame.
 
+The faces are the editor's: the host answers the guest's font calls with
+its own FreeType and HarfBuzz, and the guest's frame comes out identical to
+the same view laid out natively.
+
 ```text
-host: font_load /lavaui/fonts/Figtree-Regular.ttf at 14.0 px → face 0
-demo: 6 commands, 80 glyphs, the editor's validator accepts the frame
-host: frame of 6 commands and 80 glyphs
-  rect        x    0.0 y    0.0 w  320.0 h  120.0 color fff2f7f7
-  text        at   12.0,   25.0  "ParserTests"
-  text        at  206.0,   25.0  "2 of 3 passed"
-  text        at   24.0,   49.0  "✓ testParsesEmpty"
-  text        at   24.0,   73.0  "✓ testParsesNested"
-  text        at   24.0,   97.0  "✗ testRejectsTrailing"
-host: lava_start returned 0 in 69 ms
+host: instantiated in 37 ms
+host: font_load /lavaui/fonts/Figtree-Regular.ttf at 14.0 px → 0
+host: font_load /lavaui/fonts/Figtree-SemiBold.ttf at 14.0 px → 1
+demo: 8 commands, 154 glyphs, the bold face is font 1
+host: frame of 8 commands and 154 glyphs
+host: lava_start returned [i32(0)] in 82 ms
+host: 1. the validator accepts it, fonts [1]
+host: 2. identical to the native layout: 154 glyphs, 8 commands, guest font 1 ↔ engine font 100
+host: 3. replayed with the editor's faces [0, 100]
 ```
 
-The view is a `VStack` of an `HStack` (a title, a `Spacer`, a count) and a
-`ForEach` of `Text` rows, padded and given a background
-(`Sources/Demo/Demo.swift`). The layout is right: 12 px padding, the count
-pushed to the right edge (it ends at 308 = 320 − 12), rows 24 px apart
-(an 18 px line and 6 px spacing), and rows indented 12 + 12 px.
+The view (`Sources/Demo/DemoView.swift`) is a `VStack` of an `HStack` (a
+title and a count in SemiBold, a `Spacer`), a `ForEach` of `Text` rows, and
+a paragraph that wraps, padded and given a background. The host compiles
+the same file natively and checks:
+
+1. **The editor's validator** accepts the frame, with the guest's registered
+   faces as its font map.
+2. **The native layout** of the same view gives the same frame: every
+   command byte for byte, and every glyph's id and position. The font ids
+   are each side's own and must correspond one to one.
+3. **Replayed** through `drawEmbedded`, each glyph's face is the editor's
+   face for the guest's id.
 
 ## Build and run
 
@@ -32,9 +42,12 @@ From this directory, with Swift 6.4.3 and its WASM SDK:
 swift build --build-system native --swift-sdk swift-6.4.3-RELEASE_wasm -c release --product Demo \
     -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor -Xlinker --export=lava_start -Xlinker --strip-all
 cd .. && swift build --package-path lavaui-guest/host --build-system native -c release \
-    --scratch-path .build/lavaui-guest-host --cache-path .build/swift-cache --force-resolved-versions
+    --scratch-path .build/lavaui-guest-host
 .build/lavaui-guest-host/release/LavaUIHost lavaui-guest/.build/wasm32-unknown-wasip1/release/Demo.wasm
 ```
+
+The host depends on the main package by path, for `LavaGuestHost` and
+LavaUI, so its first build compiles the engine.
 
 ## How
 
@@ -66,11 +79,39 @@ files compile unchanged:
 | `LavaResources` | the bundle | a host path (`/lavaui`), since a guest has no filesystem |
 
 The host imports are `Sources/CLavaUIHost/include/CLavaUIHost.h`
-(`lava_ui_v1`). The host here (`host/`) answers fonts with stand-in metrics:
-every character is 0.56 em wide and its glyph id is its scalar value. That
-is why the frame above reads back as text. The editor will answer with its
-own FreeType and HarfBuzz, so a guest's measurements are the ones its
-replay draws.
+(`lava_ui_v1`).
+
+## The editor's fonts
+
+`Sources/LavaGuestHost` in the main package is what the editor answers a
+guest with, and it knows nothing of WebAssembly: a runtime copies bytes out
+of the guest's memory, calls it, and copies the answer back (`host/`, over
+WasmKit).
+
+- **`GuestFonts`** holds one engine `canvas.Font` for each face a guest
+  loads, and forwards `font_measure`, `font_shape`, `font_wrap`,
+  `font_set_features` and `font_set_tracking` to it. These are the calls the
+  guest's `canvas.Font` stand-in makes where native LavaUI calls the engine,
+  so a guest's measurements are the editor's.
+- **`font_wrap` returns the lines, not offsets.** The engine rebuilds
+  wrapped lines, collapsing a run of spaces at a break, so a line is not a
+  slice of what was sent. Lines come back NUL-separated, with the byte count
+  needed so the guest can ask again with room.
+- **The font map.** `resource_register_font` gives a face an id, from 1, and
+  the guest stamps it into its glyphs. `fontMap` is those faces, and
+  `EmbeddedDrawFrame(…, fontIDs:)` and `drawEmbedded(…, fonts:)` take it, so a
+  frame can use any of them; slot 0 is still the viewport's face. Replay
+  registers a mapped face with the engine the first time it draws it.
+- **Paths.** A guest names fonts by path, and only two kinds open: `/lavaui/…`,
+  LavaUI's bundled fonts (`LavaResources.root` on the host), and
+  `/usr/share/fonts/…`. Absolute paths only, with no `.` or `..`.
+- **Limits.** 64 faces each for loading and for the map, 1 MiB of text per
+  call, sizes up to 1024 px, and raster flags LavaUI never sets refused.
+  Strings must be UTF-8.
+
+The comparison needs distinct font ids on the native side, and a headless
+client's engine answers 0 for every face, so the host gives its headless
+editor a resource host that numbers faces the way a compositor does.
 
 **Left out**, as the editor's and not a guest's: `Editor.swift`,
 `LavaWindow.swift`, `LavaApp.swift`, the engine's and the draw arena's
@@ -146,9 +187,14 @@ not attributed.
 
 ## What is next
 
-- **Real fonts.** The editor as host: `UIFont` natively behind the
-  `lava_ui_v1` font calls, and a font map so a frame can use more than the
-  viewport's face (the embedded-frame format takes slot 0 only).
+- **Fallback faces.** Figtree has no ✓ or ✗; natively nothing
+  substitutes here either, so both sides draw tofu and agree. A guest's
+  fallback chain (`FontStore`) checks that each face's file exists with
+  WASI's `access`, which finds nothing, because the guest has no filesystem.
+  Either the host answers that question, or it substitutes faces itself,
+  which is the better fit.
+- **`contentDigest`** is still the guest's own handle name. The editor's
+  viewport check compares the real digest, so the host should hand it over.
 - **Replay.** The frame into `EmbeddedPreview` in both rendering modes, and
   input coming the other way, which the guest `Editor` drops today.
 - **From spike to targets.** The stand-ins become a real target, with LavaUI

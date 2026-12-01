@@ -3610,8 +3610,12 @@ extension DrawList {
 
 extension DrawList {
     /// Imports a complete surface inside the editor's existing frame and clip.
+    /// `font` draws slot 0, the viewport's face; `fonts` the producer's
+    /// others, by the ids the frame was validated with. A face not yet
+    /// registered with the engine is registered here — an unregistered face
+    /// is id 0, which would draw its glyph ids from the primary.
     public func drawEmbedded(_ surface: EmbeddedDrawFrame, in box: CanvasFrame, font: UIFont,
-                             images: [UInt32: UIImage]) {
+                             fonts: [UInt32: UIFont] = [:], images: [UInt32: UIImage]) {
         let neededCommands = commandCount + surface.commands.count + 2
         let neededGlyphs = glyphCount + surface.glyphs.count
         if neededCommands > commandCapacity || neededGlyphs > glyphCapacity {
@@ -3621,10 +3625,17 @@ extension DrawList {
         pushClip(x: box.x, y: box.y, w: box.w, h: box.h)
         defer { popClip() }
         let base = UInt32(glyphCount)
+        var engineIDs: [UInt32: UInt32] = [0: font.engineId]
+        for (id, face) in fonts where id != 0 {
+            if face.engineId == 0 { face.registerWithEngine(editor) }
+            engineIDs[id] = face.engineId
+        }
         for var glyph in surface.glyphs {
             glyph.x += box.x
             glyph.y += box.y
-            glyph.fontId = font.engineId
+            // Validated against the same ids; a face that would not register
+            // falls back to the viewport's rather than to engine slot 0.
+            glyph.fontId = engineIDs[glyph.fontId].flatMap { $0 == 0 ? nil : $0 } ?? font.engineId
             appendGlyph(glyph)
         }
         for var command in surface.commands {
