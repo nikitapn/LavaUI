@@ -38,6 +38,7 @@ final class GuestViewPreview: @unchecked Sendable {
     private struct Rendered: @unchecked Sendable {
         let drawing: EmbeddedDrawFrame
         let fonts: [UInt32: UIFont]
+        let images: [UInt32: GuestImages.Entry]
         let restarted: Bool
     }
 
@@ -46,6 +47,7 @@ final class GuestViewPreview: @unchecked Sendable {
         let request: Request
         let font: UIFont
         let fonts: [UInt32: UIFont]
+        let imageEntries: [UInt32: GuestImages.Entry]
     }
 
     /// The largest module the editor reads: a LavaUI view guest is about
@@ -113,6 +115,10 @@ final class GuestViewPreview: @unchecked Sendable {
     private var busy = false
     private var frame: Frame?
     private var error: String?
+    /// Live host textures registered/uploaded on the UI thread for the guest's
+    /// image entries; released when dropped or on `close()`.
+    private var hostImages: [UInt32: (entry: GuestImages.Entry, image: UIImage)] = [:]
+    private weak var resourceHost: (any GPUResourceHost)?
 
     init(module: URL, model: ModelConfig? = nil) {
         self.module = module
@@ -133,6 +139,16 @@ final class GuestViewPreview: @unchecked Sendable {
             return current
         }
         activeChannel?.close()
+        if !hostImages.isEmpty {
+            let imagesToRelease = Array(hostImages.values.map(\.image.cacheKey))
+            let host = resourceHost
+            hostImages.removeAll()
+            if let host {
+                MainQueue.async {
+                    for key in imagesToRelease { host.releaseImage(key: key) }
+                }
+            }
+        }
     }
 
     private func ensureChannelStarted() -> Bool {
@@ -253,7 +269,8 @@ final class GuestViewPreview: @unchecked Sendable {
         return true
     }
 
-    func paint(_ list: DrawList, box: CanvasFrame, font: UIFont, foreground: Color) {
+    func paint(_ list: DrawList, box: CanvasFrame, font: UIFont, foreground: Color,
+               resources: (any GPUResourceHost)? = nil) {
         guard box.w > 0, box.h > 0 else { return }
         let request = Request(width: box.w, height: box.h, scale: list.displayScale, face: GuestFonts.Face(font),
                               theme: Theme.current, documentGeneration: document.generation)
@@ -265,9 +282,10 @@ final class GuestViewPreview: @unchecked Sendable {
         syncFocus(FocusManager.isFocused(focusID))
         if let frame, error == nil {
             // The last frame stays up while the next is laid out.
+            let mappedImages = resources.map { syncHostImages(frame.imageEntries, resources: $0) } ?? [:]
             let clip = CanvasFrame(x: box.x, y: box.y, w: min(box.w, frame.request.width),
                                    h: min(box.h, frame.request.height))
-            list.drawEmbedded(frame.drawing, in: clip, font: frame.font, fonts: frame.fonts, images: [:])
+            list.drawEmbedded(frame.drawing, in: clip, font: frame.font, fonts: frame.fonts, images: mappedImages)
         } else {
             list.pushClip(x: box.x, y: box.y, w: box.w, h: box.h)
             list.text(error ?? "Starting the view…", x: box.x + 12, y: box.y + 12, w: box.w - 24, h: font.lineHeight,
@@ -332,7 +350,8 @@ final class GuestViewPreview: @unchecked Sendable {
                 throw Failure("The view module is larger than \(Self.maximumModuleBytes >> 20) MiB.")
             }
             let fonts = GuestFonts(systemFonts: Self.allowedFontDirectories, viewport: request.face)
-            let view = try ViewGuest(wasm: Array(data), fonts: fonts, theme: request.theme)
+            let images = GuestImages(extensionBundle: module.deletingLastPathComponent().path)
+            let view = try ViewGuest(wasm: Array(data), fonts: fonts, images: images, theme: request.theme)
             view.onChannelSend = { [weak self] bytes in
                 self?.sendToModel(bytes) ?? -1
             }
@@ -377,11 +396,12 @@ final class GuestViewPreview: @unchecked Sendable {
         guard let submitted = try view.render(width: request.width, height: request.height, scale: request.scale)
         else { throw Failure("The view drew no frame.") }
         let fonts = view.fonts.fontMap
-        guard let drawing = EmbeddedDrawFrame(commands: submitted.commands, glyphs: submitted.glyphs, imageIDs: [],
-                                              fontIDs: Set(fonts.keys))
+        let images = view.images.entries
+        guard let drawing = EmbeddedDrawFrame(commands: submitted.commands, glyphs: submitted.glyphs,
+                                              imageIDs: Set(images.keys), fontIDs: Set(fonts.keys))
         else { throw Failure("The view drew a frame the editor will not replay.") }
         rendered = request
-        return Rendered(drawing: drawing, fonts: fonts, restarted: restarted)
+        return Rendered(drawing: drawing, fonts: fonts, images: images, restarted: restarted)
     }
 
     private func finish(_ result: Result<Rendered?, Error>, request: Request, font: UIFont) {
@@ -402,7 +422,8 @@ final class GuestViewPreview: @unchecked Sendable {
             events.removeAll()
             ViewInvalidation.markDirty()
         case .success(let rendered?):
-            frame = Frame(drawing: rendered.drawing, request: request, font: font, fonts: rendered.fonts)
+            frame = Frame(drawing: rendered.drawing, request: request, font: font, fonts: rendered.fonts,
+                          imageEntries: rendered.images)
             if rendered.restarted {
                 focused = false
                 syncFocus(FocusManager.isFocused(focusID))
@@ -415,6 +436,39 @@ final class GuestViewPreview: @unchecked Sendable {
         if wanted != request || !events.isEmpty || hasPendingChannelEvents { schedule() }
     }
 
+    private func syncHostImages(
+        _ entries: [UInt32: GuestImages.Entry],
+        resources: any GPUResourceHost
+    ) -> [UInt32: UIImage] {
+        resourceHost = resources
+        // Release images the guest dropped or replaced.
+        for (id, existing) in hostImages where entries[id] != existing.entry {
+            resources.releaseImage(key: existing.image.cacheKey)
+            hostImages.removeValue(forKey: id)
+        }
+        var mapped: [UInt32: UIImage] = [:]
+        for (id, entry) in entries {
+            if let existing = hostImages[id], existing.entry == entry {
+                mapped[id] = existing.image
+                continue
+            }
+            let uploaded: UIImage?
+            switch entry.source {
+            case .file(let path, let maxPixelSize, let turn):
+                uploaded = resources.registerImage(path: path, maxPixelSize: maxPixelSize, turn: turn)
+            case .pixels(let rgba, let width, let height):
+                uploaded = rgba.withUnsafeBytes {
+                    resources.uploadPixels($0, width: width, height: height, stride: width * 4, format: .rgba8)
+                }
+            }
+            if let uploaded {
+                hostImages[id] = (entry, uploaded)
+                mapped[id] = uploaded
+            }
+        }
+        return mapped
+    }
+
     private struct Failure: Error, CustomStringConvertible {
         let description: String
         init(_ description: String) { self.description = description }
@@ -423,6 +477,7 @@ final class GuestViewPreview: @unchecked Sendable {
 
 struct GuestViewCanvas: View {
     let preview: GuestViewPreview
+    let editor: Editor?
     let font: UIFont
     let foreground: Color
 
@@ -452,7 +507,7 @@ struct GuestViewCanvas: View {
             preview.input(.move(x: x, y: y))
             return nil
         }, focusID: preview.focusID) { list, box in
-            preview.paint(list, box: box, font: font, foreground: foreground)
+            preview.paint(list, box: box, font: font, foreground: foreground, resources: editor?.resources)
         }
         .agentId("extension-view")
     }

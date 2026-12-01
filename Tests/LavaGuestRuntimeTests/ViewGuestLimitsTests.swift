@@ -173,4 +173,39 @@ final class ViewGuestLimitsTests: XCTestCase {
         XCTAssertEqual(combined.unicodeScalars.count, 2)
         XCTAssertTrue(try guest.input(.text(combined)))
     }
+
+    func testGuestCanUploadAndReleasePixelImage() throws {
+        // Guest uploads a 1x1 RGBA pixel at address 0 and verifies it receives
+        // a non-zero texture id stored in `guest.images.entries`.
+        let wat = """
+        (module
+          (import "lava_ui_v1" "resource_upload_pixels"
+            (func $upload (param i32 i32 i32 i32 i32 i32) (result i32)))
+          (import "lava_ui_v1" "resource_release_image"
+            (func $release (param i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\\ff\\00\\80\\ff")
+          (data (i32.const 16) "guest-image:1")
+          (global $id (mut i32) (i32.const 0))
+          (func (export "lava_start") (result i32)
+            (global.set $id (call $upload (i32.const 0) (i32.const 4) (i32.const 1) (i32.const 1) (i32.const 4) (i32.const 0)))
+            (if (i32.eq (global.get $id) (i32.const 0)) (then (return (i32.const 1))))
+            (i32.const 0))
+          (func (export "lava_frame") (param f32 f32 f32) (result i32)
+            (call $release (i32.const 16) (i32.const 13))
+            (i32.const 0)))
+        """
+        let guest = try ViewGuest(wasm: try wat2wasm(wat), limits: limits)
+        try guest.run()
+        XCTAssertEqual(guest.images.entries.count, 1)
+        if case .pixels(let rgba, let w, let h)? = guest.images.entries[1]?.source {
+            XCTAssertEqual(w, 1)
+            XCTAssertEqual(h, 1)
+            XCTAssertEqual(rgba, [0xFF, 0x00, 0x80, 0xFF])
+        } else {
+            XCTFail("expected uploaded pixel image entry")
+        }
+        _ = try guest.render(width: 10, height: 10, scale: 1)
+        XCTAssertTrue(guest.images.entries.isEmpty, "resource_release_image should release the entry")
+    }
 }

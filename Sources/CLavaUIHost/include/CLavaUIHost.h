@@ -67,6 +67,11 @@ uint32_t lava_resource_register_font(const void *_Nullable path, uint32_t length
 LAVA_UI_IMPORT("resource_register_image")
 uint32_t lava_resource_register_image(const void *_Nullable path, uint32_t length, uint32_t max_pixel_size,
                                       uint32_t turn, float *_Nonnull size);
+/// Uploads raw pixels rasterized by the guest as a new texture; returns its
+/// id for `Image` commands, or 0 if rejected/over budget.
+LAVA_UI_IMPORT("resource_upload_pixels")
+uint32_t lava_resource_upload_pixels(const void *_Nullable pixels, uint32_t length, uint32_t width, uint32_t height,
+                                     uint32_t stride, uint32_t format);
 LAVA_UI_IMPORT("resource_release_image")
 void lava_resource_release_image(const void *_Nullable key, uint32_t length);
 

@@ -143,7 +143,13 @@ final class GuestResources: GPUResourceHost, @unchecked Sendable {
             }
         }
         guard id != 0 else { return nil }
-        return UIImage(path: path, textureId: id, pixelWidth: size[0], pixelHeight: size[1])
+        return UIImage(
+            path: path,
+            cacheKey: "guest-image:\(id)",
+            textureId: id,
+            pixelWidth: size[0],
+            pixelHeight: size[1]
+        )
     }
 
     func registerImageAsync(path: String, maxPixelSize: UInt32, turn: ImageTurn,
@@ -151,11 +157,23 @@ final class GuestResources: GPUResourceHost, @unchecked Sendable {
         completion(registerImage(path: path, maxPixelSize: maxPixelSize, turn: turn))
     }
 
-    /// Bytes are not sent: an image crosses as a path the host opens itself.
+    /// Bytes are not sent: an image crosses as a path the host opens itself,
+    /// or as raw pixels through `uploadPixels`.
     func registerImage(data: [UInt8], maxPixelSize: UInt32) -> UIImage? { nil }
 
     func uploadPixels(_ pixels: UnsafeRawBufferPointer, width: UInt32, height: UInt32, stride: UInt32,
-                      format: PixelFormat) -> UIImage? { nil }
+                      format: PixelFormat) -> UIImage? {
+        guard width > 0, height > 0, let base = pixels.baseAddress, pixels.count > 0 else { return nil }
+        let id = lava_resource_upload_pixels(base, UInt32(pixels.count), width, height, stride, format.rawValue)
+        guard id != 0 else { return nil }
+        return UIImage(
+            path: "guest-image:\(id)",
+            cacheKey: "guest-image:\(id)",
+            textureId: id,
+            pixelWidth: Float(width),
+            pixelHeight: Float(height)
+        )
+    }
 
     func releaseImage(key: String) {
         var bytes = Array(key.utf8)

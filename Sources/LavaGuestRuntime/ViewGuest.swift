@@ -107,6 +107,7 @@ public final class ViewGuest {
     private let ticker: DispatchSourceTimer
 
     public let fonts: GuestFonts
+    public let images: GuestImages
 
     /// The theme the guest's view draws in: the editor's. Setting it
     /// reaches the guest at its next frame (`theme_generation`), with no
@@ -160,9 +161,10 @@ public final class ViewGuest {
     private let inputs: Function?
     private let channelEvents: Function?
 
-    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts(), theme: Theme = Theme.current,
-                limits: Limits = .standard) throws {
+    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts(), images: GuestImages = GuestImages(),
+                theme: Theme = Theme.current, limits: Limits = .standard) throws {
         self.fonts = fonts
+        self.images = images
         self.limits = limits
         // Epoch checks at every function entry and loop header: what lets a
         // timer stop a guest that never returns. Fuel would count work
@@ -189,7 +191,7 @@ public final class ViewGuest {
         let link = Link()
         link.theme = theme
         self.link = link
-        Self.define(&imports, store: store, link: link, fonts: fonts)
+        Self.define(&imports, store: store, link: link, fonts: fonts, images: images)
 
         let instance: Instance
         let start: Function, frame: Function
@@ -452,7 +454,8 @@ public final class ViewGuest {
         }
     }
 
-    private static func define(_ imports: inout Imports, store: Store, link: Link, fonts: GuestFonts) {
+    private static func define(_ imports: inout Imports, store: Store, link: Link,
+                               fonts: GuestFonts, images: GuestImages) {
         func i32(_ value: Value) -> UInt32 { if case .i32(let raw) = value { return raw }; return 0 }
         func s32(_ value: Value) -> Int32 { Int32(bitPattern: i32(value)) }
         func f32(_ value: Value) -> Float { if case .f32(let raw) = value { return Float(bitPattern: raw) }; return 0 }
@@ -531,9 +534,26 @@ public final class ViewGuest {
         define("theme_get", [.i32, .i32], [.i32]) { a in
             link.offer(ThemeWire.encode(link.theme), at: i32(a[0]), capacity: i32(a[1]))
         }
-        // Images are the next service; a guest asking gets none.
-        define("resource_register_image", [.i32, .i32, .i32, .i32, .i32], [.i32]) { _ in [.i32(0)] }
-        define("resource_release_image", [.i32, .i32], []) { _ in [] }
+        define("resource_register_image", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let path = link.bytes(i32(a[0]), i32(a[1])),
+                  let registered = images.registerFile(path: path, maxPixelSize: i32(a[2]), turn: i32(a[3]))
+            else { return [.i32(0)] }
+            link.store(i32(a[4]), words: [registered.width.bitPattern, registered.height.bitPattern])
+            return [.i32(registered.id)]
+        }
+        define("resource_upload_pixels", [.i32, .i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let pixels = link.bytes(i32(a[0]), i32(a[1]), limit: GuestImages.maximumDecodedBytes) else {
+                return [.i32(0)]
+            }
+            return [.i32(images.registerPixels(bytes: pixels, width: i32(a[2]), height: i32(a[3]),
+                                               stride: i32(a[4]), format: i32(a[5])))]
+        }
+        define("resource_release_image", [.i32, .i32], []) { a in
+            if let key = link.bytes(i32(a[0]), i32(a[1])) {
+                images.release(key: key)
+            }
+            return []
+        }
         define("channel_send", [.i32, .i32], [.i32]) { a in
             guard let data = link.bytes(i32(a[0]), i32(a[1]), limit: ViewGuest.maximumChannelMessageBytes),
                   let handler = link.onChannelSend
