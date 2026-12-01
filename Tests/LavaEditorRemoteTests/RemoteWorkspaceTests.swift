@@ -19,15 +19,11 @@ final class RemoteWorkspaceTests: XCTestCase {
     override class func setUp() {
         super.setUp()
         let fixture = HostTestFixture.shared
-        do {
-            server = try EditorHostServer(rpc: fixture.rpc, flags: [.shm, .tcp], version: "test")
-            var tcpOnly = server!.reference.data
-            tcpOnly.urls = "tcp://localhost:\(fixture.tcpPort);"
-            overShm = narrow(server!.reference, to: EditorHost.self)
-            overTcp = NPRPCObject.fromObjectId(tcpOnly).flatMap { narrow($0, to: EditorHost.self) }
-        } catch {
-            fatalError("RemoteWorkspaceTests setUp failed: \(error)")
-        }
+        server = fixture.server
+        var tcpOnly = server!.reference.data
+        tcpOnly.urls = "tcp://localhost:\(fixture.tcpPort);"
+        overShm = narrow(server!.reference, to: EditorHost.self)
+        overTcp = NPRPCObject.fromObjectId(tcpOnly).flatMap { narrow($0, to: EditorHost.self) }
     }
 
     override class func tearDown() {

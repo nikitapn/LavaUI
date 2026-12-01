@@ -1,5 +1,6 @@
 import Foundation
 import LavaEditorHostAPI
+import LavaEditorRemote
 import NPRPC
 
 /// What every test here shares: a process has one `Rpc`. It serves TCP and
@@ -15,6 +16,11 @@ final class HostTestFixture: @unchecked Sendable {
     /// `--state` for the binary: its certificate and key, and `clients.pem`
     /// listing this process's certificate.
     let state: URL
+    /// Shared in-process host (NPRPC caps POAs per `Rpc`, and POAs live for
+    /// the process, so suites share one `EditorHostServer`).
+    let server: EditorHostServer
+    let processTable: HostProcessTable
+    let extensionTable: HostExtensionTable
 
     private init() {
         scratch = FileManager.default.temporaryDirectory
@@ -48,6 +54,15 @@ final class HostTestFixture: @unchecked Sendable {
                 .withTcp(tcpPort)
                 .build()
             try rpc.startThreadPool(4)
+            processTable = HostProcessTable(grace: 1.5)
+            extensionTable = HostExtensionTable(grace: 2.0)
+            server = try EditorHostServer(
+                rpc: rpc,
+                flags: [.shm, .tcp],
+                version: "test",
+                processes: processTable,
+                extensions: extensionTable
+            )
         } catch {
             fatalError("HostTestFixture: \(error)")
         }

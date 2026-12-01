@@ -86,6 +86,7 @@ public final class ModelGuest: @unchecked Sendable {
 
     public let limits: Limits
     public let workspaceRoot: String
+    private let processEnvironment: [String: String]?
 
     private let queue = DispatchQueue(label: "lavaeditor.model-guest", qos: .userInitiated)
     private let stateLock = NSLock()
@@ -123,6 +124,7 @@ public final class ModelGuest: @unchecked Sendable {
     public init(
         wasm: [UInt8],
         workspaceRoot: String,
+        environment: [String: String]? = nil,
         limits: Limits = .standard,
         onMessage: @escaping @Sendable ([UInt8]) -> Void = { _ in },
         onLog: (@Sendable (String) -> Void)? = nil,
@@ -132,6 +134,7 @@ public final class ModelGuest: @unchecked Sendable {
         _ = Self.ignoreSigpipe
         self.limits = limits
         self.workspaceRoot = workspaceRoot
+        self.processEnvironment = environment
         self.onMessage = onMessage
         self.onLog = onLog
         self.onStopped = onStopped
@@ -368,6 +371,7 @@ public final class ModelGuest: @unchecked Sendable {
                 handle: handle,
                 argv: argv,
                 directory: workspaceRoot,
+                environment: processEnvironment,
                 post: { [weak self] kind, handle, value, bytes, then in
                     self?.post(kind, handle: handle, value: value, bytes: bytes, then: then)
                 }
@@ -449,11 +453,15 @@ public final class ModelGuest: @unchecked Sendable {
             handle: Int32,
             argv: [String],
             directory: String,
+            environment: [String: String]?,
             post: @escaping @Sendable (EventKind, Int32, Int64, [UInt8], (@Sendable () -> Void)?) -> Void
         ) throws {
             self.handle = handle
             process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
             process.arguments = argv
+            if let environment {
+                process.environment = environment
+            }
             if !directory.isEmpty {
                 process.currentDirectoryURL = URL(fileURLWithPath: directory)
             }

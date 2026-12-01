@@ -27,11 +27,12 @@ struct WorkspaceSeam {
     }
 
     #if canImport(LavaEditorRemote)
-    /// A folder on `host`, with its language servers and shells there too.
+    /// A folder on `host`, with its language servers, shells and extension
+    /// models there too.
     static func remote(_ workspace: RemoteWorkspace, host: String) -> WorkspaceSeam {
         WorkspaceSeam(files: workspace.files, search: workspace.search, git: workspace.git,
                       processes: workspace.processes, terminals: workspace.terminals,
-                      extensions: PendingRemoteWorkspaceExtensions(), host: host)
+                      extensions: RemoteWorkspaceExtensionsAdapter(remote: workspace.extensions), host: host)
     }
     #endif
 }

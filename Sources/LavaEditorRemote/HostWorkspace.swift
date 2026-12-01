@@ -56,18 +56,20 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
     var reference = NPRPCObject()
     private let activator: SessionActivator
     private let processTable: HostProcessTable
+    private let extensionTable: HostExtensionTable
     private let activity: HostActivity
     private let lock = NSLock()
     private var children: [String: NPRPCObject] = [:]
 
     init(root: String, machine: String, fingerprint: String?, activator: SessionActivator,
-         processes: HostProcessTable, activity: HostActivity) {
+         processes: HostProcessTable, extensions: HostExtensionTable, activity: HostActivity) {
         self.folder = root
         self.machine = machine
         self.fingerprint = fingerprint
         self.lease = WorkspaceLease(root: root)
         self.activator = activator
         self.processTable = processes
+        self.extensionTable = extensions
         self.activity = activity
         super.init()
         activity.opened()
@@ -113,6 +115,10 @@ final class WorkspaceServantImpl: WorkspaceServant, @unchecked Sendable {
 
     override func processes() throws -> NPRPCObject {
         try child("processes") { ProcessesServantImpl(table: processTable, lease: lease, owner: owner) }
+    }
+
+    override func extensions() throws -> NPRPCObject {
+        try child("extensions") { ExtensionsServantImpl(table: extensionTable, lease: lease, owner: owner) }
     }
 
     override func events() -> AsyncStream<WorkspaceEvent> {

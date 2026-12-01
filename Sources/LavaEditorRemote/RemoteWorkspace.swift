@@ -22,6 +22,8 @@ public final class RemoteWorkspace: @unchecked Sendable {
     /// Language servers and shells, run on the host.
     public let processes: RemoteWorkspaceProcesses
     public let terminals: RemoteWorkspaceTerminals
+    /// Paired WASM extension models, run on the host next to the workspace.
+    public let extensions: RemoteWorkspaceExtensions
     let connection: RemoteConnection
 
     /// What the host said about itself, the last time it was connected to.
@@ -63,6 +65,7 @@ public final class RemoteWorkspace: @unchecked Sendable {
         git = RemoteWorkspaceGit(connection)
         processes = RemoteWorkspaceProcesses(connection)
         terminals = RemoteWorkspaceTerminals(connection)
+        extensions = RemoteWorkspaceExtensions(connection)
     }
 
     /// Of `rg`, `clangd` and `sourcekit-lsp`, those the host has not got;

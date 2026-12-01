@@ -1,6 +1,9 @@
 import Dispatch
 import Foundation
 import LavaModelRuntime
+#if canImport(LavaEditorRemote)
+import LavaEditorRemote
+#endif
 
 /// One open view ↔ model channel for a paired WASM extension (ADR 004).
 ///
@@ -193,8 +196,12 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
     }
 }
 
-/// Placeholder for remote workspaces until `RemoteExtensions` RPC is wired.
-struct PendingRemoteWorkspaceExtensions: WorkspaceExtensions {
+#if canImport(LavaEditorRemote)
+/// Bridges `RemoteWorkspaceExtensions` into the editor's `WorkspaceExtensions`
+/// seam so paired WASM extensions run their `model.wasm` on `LavaEditorHost`.
+struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
+    let remote: RemoteWorkspaceExtensions
+
     func openModel(
         extensionID: String,
         instanceKey: String,
@@ -204,13 +211,23 @@ struct PendingRemoteWorkspaceExtensions: WorkspaceExtensions {
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void
     ) -> any ExtensionModelChannel {
-        onError("Remote extension models require LavaEditorHost extension support.")
-        return ClosedChannel()
+        RemoteChannelBox(remote.openModel(
+            extensionID: extensionID,
+            instanceKey: instanceKey,
+            modelURL: modelURL,
+            workspaceRoot: workspaceRoot,
+            onMessage: onMessage,
+            onReset: onReset,
+            onError: onError
+        ))
     }
 
-    private final class ClosedChannel: ExtensionModelChannel, @unchecked Sendable {
-        func send(_ bytes: [UInt8]) -> Int32 { -1 }
-        func reset() {}
-        func close() {}
+    private final class RemoteChannelBox: ExtensionModelChannel, @unchecked Sendable {
+        private let channel: RemoteModelChannel
+        init(_ channel: RemoteModelChannel) { self.channel = channel }
+        func send(_ bytes: [UInt8]) -> Int32 { channel.send(bytes) }
+        func reset() { channel.reset() }
+        func close() { channel.close() }
     }
 }
+#endif

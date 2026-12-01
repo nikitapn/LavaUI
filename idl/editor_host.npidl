@@ -104,6 +104,8 @@ interface Workspace {
   void Git(git: out object) raises(HostError);
   /// Language servers and shells, both.
   void Processes(processes: out object) raises(HostError);
+  /// Paired WASM extension models running on the host (ADR 004).
+  void Extensions(extensions: out object) raises(HostError);
   /// What happens to the workspace from outside this editor. Open for as
   /// long as the editor shows the folder.
   stream<WorkspaceEvent> Events();
@@ -442,5 +444,65 @@ interface RemoteProcesses {
   /// stream detaches; only `Stop` ends the process.
   bidi_stream<ProcessInput, ProcessEvent> Attach(id: in u64, next: in u64);
   /// Ends it, and the host forgets it. Nothing if it is gone already.
+  void Stop(id: in u64);
+}
+
+// MARK: - Paired WASM extension models (WorkspaceExtensions, ADR 004)
+//
+// An extension's `view.wasm` stays in the editor; its `model.wasm` runs on the
+// host next to the workspace so `HostProcess` (`swift test`, compilers, tools)
+// runs on the machine with the files. The module is uploaded once by SHA-256
+// and cached in memory on the host; each open tab runs a `ModelGuest` instance
+// that survives a dropped connection for the host's grace period and pushes a
+// fresh snapshot when the view attaches again.
+
+enum ExtensionEventKind: u32 {
+  /// First on every attach (initial or after reconnect): the model was sent a
+  /// reset and will push a fresh snapshot.
+  reset,
+  /// One whole message from the model to the view (`BinaryCoding` bytes).
+  payload,
+  /// The model stopped with an error (trap, timeout, OOM). Nothing follows.
+  failed,
+  /// The host no longer runs this model (grace expired or host restarted).
+  lost,
+}
+
+message ExtensionChannelOut {
+  /// One whole message from the view to the model (`BinaryCoding` bytes).
+  data: Bytes;
+  /// When true, `data` is ignored and the model receives a channel reset
+  /// (for example after the view restarted on a font change).
+  reset: boolean;
+}
+
+message ExtensionChannelIn {
+  kind: ExtensionEventKind;
+  data: Bytes;
+  /// For `failed` and `lost`.
+  message: string;
+}
+
+interface RemoteExtensions {
+  /// Whether the host already caches the `model.wasm` with this lowercase hex
+  /// SHA-256 digest.
+  boolean HasModule(sha256: in string) raises(HostError);
+
+  /// Streams a `model.wasm` module to the host cache in chunks (up to 64 MiB),
+  /// verified against `sha256` on commit.
+  u64 BeginModuleUpload(sha256: in string, totalBytes: in u64) raises(HostError);
+  void UploadModuleChunk(token: in u64, data: client_stream<Bytes>);
+  [coroutine] void CommitModuleUpload(token: in u64) raises(HostError);
+
+  /// Starts a `model.wasm` instance for `extensionID` in `workspaceRoot`,
+  /// returning its host id.
+  u64 OpenModel(sha256: in string, extensionID: in string, instanceKey: in string,
+                workspaceRoot: in string) raises(HostError);
+
+  /// Attaches the view↔model message channel. Ending the stream detaches and
+  /// starts the grace timer; only `Stop` ends the model immediately.
+  bidi_stream<ExtensionChannelOut, ExtensionChannelIn> Attach(id: in u64);
+
+  /// Stops the model and terminates any child processes it spawned.
   void Stop(id: in u64);
 }

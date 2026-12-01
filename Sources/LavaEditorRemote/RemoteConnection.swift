@@ -37,6 +37,7 @@ final class RemoteConnection: @unchecked Sendable {
         let search: RemoteSearch
         let git: RemoteGit
         let processes: RemoteProcesses
+        let extensions: RemoteExtensions
     }
 
     let root: String
@@ -83,6 +84,7 @@ final class RemoteConnection: @unchecked Sendable {
         let search = try narrowed(try await workspace.search(), to: RemoteSearch.self)
         let git = try narrowed(try await workspace.git(), to: RemoteGit.self)
         let processes = try narrowed(try await workspace.processes(), to: RemoteProcesses.self)
+        let extensions = try narrowed(try await workspace.extensions(), to: RemoteExtensions.self)
         // A proxy waits a second by default. A listing is quick, but a big
         // save, a commit with hooks or a search over a large tree is not.
         files.timeout = 30_000
@@ -91,8 +93,10 @@ final class RemoteConnection: @unchecked Sendable {
         // Starting a server or a shell is a fork; a login shell's
         // environment, read the first time, takes a moment more.
         processes.timeout = 15_000
+        // Uploading and instantiating a model.wasm module can take a few seconds.
+        extensions.timeout = 60_000
         return Session(generation: generation, hello: hello, root: resolved, workspace: workspace,
-                       files: files, search: search, git: git, processes: processes)
+                       files: files, search: search, git: git, processes: processes, extensions: extensions)
     }
 
     static func editorHost(_ reference: String) throws -> EditorHost {

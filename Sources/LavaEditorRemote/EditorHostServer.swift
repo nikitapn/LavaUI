@@ -17,25 +17,29 @@ public final class EditorHostServer: @unchecked Sendable {
     public let reference: NPRPCObject
     private let servant: HostServant
     private let processes: HostProcessTable
+    private let extensions: HostExtensionTable
     private let activity = HostActivity()
 
     /// Nothing for the host to do: no window holds a workspace — a session
-    /// that went releases its own — and no language server or shell is
-    /// left, not even one waiting out its grace period.
-    public var isIdle: Bool { activity.workspaces == 0 && processes.count == 0 }
+    /// that went releases its own — and no language server, shell, or
+    /// extension model is left, not even one waiting out its grace period.
+    public var isIdle: Bool { activity.workspaces == 0 && processes.count == 0 && extensions.count == 0 }
 
     /// - Parameters:
     ///   - flags: the transports objects are reachable on.
     ///   - version: this build's version, which `Hello` reports.
     ///   - processes: the language servers and shells, which outlive sessions.
+    ///   - extensions: the WASM extension models, which also outlive sessions.
     public init(rpc: Rpc, flags: ObjectActivationFlags, version: String,
-                processes: HostProcessTable = HostProcessTable()) throws {
+                processes: HostProcessTable = HostProcessTable(),
+                extensions: HostExtensionTable = HostExtensionTable()) throws {
         let persistent = try rpc.createPoa(maxObjects: 1)
         let sessions = try rpc.createPoa(maxObjects: 4096, lifetime: .transient)
         let activator = SessionActivator(poa: sessions, flags: flags)
         self.processes = processes
+        self.extensions = extensions
         servant = HostServant(activator: activator, version: version, processes: processes,
-                              activity: activity)
+                              extensions: extensions, activity: activity)
         let oid = try persistent.activateObject(servant, flags: flags)
         guard let reference = NPRPCObject.fromObjectId(oid) else {
             throw RuntimeError(message: "EditorHost: no reference for the activated object")
@@ -85,6 +89,7 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
     private let activator: SessionActivator
     private let version: String
     private let processes: HostProcessTable
+    private let extensions: HostExtensionTable
     private let activity: HostActivity
     private let lock = NSLock()
     /// Keyed by the session context's address. An address can be reused by
@@ -98,10 +103,12 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
         let session: UInt
     }
 
-    init(activator: SessionActivator, version: String, processes: HostProcessTable, activity: HostActivity) {
+    init(activator: SessionActivator, version: String, processes: HostProcessTable,
+         extensions: HostExtensionTable, activity: HostActivity) {
         self.activator = activator
         self.version = version
         self.processes = processes
+        self.extensions = extensions
         self.activity = activity
         super.init()
     }
@@ -154,10 +161,11 @@ final class HostServant: EditorHostServant, @unchecked Sendable {
             }
             let workspace = WorkspaceServantImpl(root: path, machine: machine, fingerprint: fingerprint,
                                                  activator: activator, processes: processes,
-                                                 activity: activity)
-            // Another laptop's servers and shells are no use to this one;
-            // the same laptop's are kept for it to attach to again.
+                                                 extensions: extensions, activity: activity)
+            // Another laptop's servers, shells and extension models are no use
+            // to this one; the same laptop's are kept for it to attach again.
             processes.stopAll(root: path, except: workspace.owner)
+            extensions.stopAll(root: path, except: workspace.owner)
             workspace.reference = try activator.activate(workspace, for: session, path: path)
             held[path] = Holder(workspace: workspace, session: key)
             return workspace.reference

@@ -282,7 +282,9 @@ do {
     try rpc.startThreadPool(8)
     serving.rpc = rpc
     let processes = HostProcessTable(grace: grace, environment: { login })
-    serving.server = try EditorHostServer(rpc: rpc, flags: .quic, version: version, processes: processes)
+    let extensions = HostExtensionTable(grace: grace, environment: { login })
+    serving.server = try EditorHostServer(rpc: rpc, flags: .quic, version: version,
+                                          processes: processes, extensions: extensions)
 } catch {
     fail("cannot serve on UDP port \(port): \(error)")
 }
