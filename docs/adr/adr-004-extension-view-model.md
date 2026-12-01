@@ -167,6 +167,38 @@ Confining file calls to the workspace is about mistakes — a path built from
 a compiler message, a `../` — not a sandbox: a model can start processes,
 and they can reach whatever the user can.
 
+## Commands on a model
+
+The extension kinds that used to need a native library — `command`,
+`selectionEdit`, `documentActions` — can be served by `model.wasm` instead:
+a manifest with a `model` and no `library` gets them answered by the model
+(`InstalledCommand.servedByModel`). A model can serve them and pair with a
+view at once.
+
+The editor keeps **one instance per extension for this**, separate from any
+view's instance, started on first use and kept for the session —
+discovery runs every time typing pauses, and starting a module each time
+would be most of its cost. It runs where views' models do: in the editor,
+or on the host for a remote folder. A request is an `invoke` event (11)
+carrying an `EditorInvocation`; the model answers once with
+`invocation_reply` and an `InvocationResult` (both in
+`LavaExtensionProtocol`, stdlib-only, encoded with `LavaBinaryCoding`). In
+the guest SDK it is `EditorCommands.serve { invocation in … }`, each
+request in a task of its own.
+
+The editor applies an answer exactly as it applies a library's
+(`ModelCommands+Kinds.swift` converts it into the native outcome): edits as
+one undo step and only if the document has not changed since; problems by
+file; line actions after the same checks; a notice. Files to open go through
+`ModelEditor.openFile` while the request runs, so they are checked against
+the workspace like any other. Deadlines are the native ones — 30 s a command,
+10 s discovery, 10 minutes an action — except a selection edit, which gets
+15 s rather than 5 because the first request also compiles the module. A
+request the editor stops waiting for is abandoned, freeing one of the
+model's 16 slots; a model that stops is started again on the next request.
+
+`Examples/TextCommands` is a model-only extension with all three kinds.
+
 ## Model lifetime
 
 A model is stateful on the host, like a language server: a test run in

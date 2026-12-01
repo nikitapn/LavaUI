@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "examples.text-commands",
+  "model": "model.wasm",
+  "commands": [
+    { "id": "sort-lines", "title": "Sort Lines (WASM)", "kind": "command" },
+    { "id": "word-count", "title": "Count Words (WASM)", "kind": "command" },
+    { "id": "open-readme", "title": "Open Project README (WASM)", "kind": "command" },
+    { "id": "mark-todos", "title": "Mark TODOs (WASM)", "kind": "command" },
+    { "id": "format-json", "title": "Format JSON (WASM)", "kind": "selectionEdit", "languages": ["json"] },
+    { "id": "compact-json", "title": "Compact JSON (WASM)", "kind": "selectionEdit", "languages": ["json"] },
+    { "id": "todo-lens", "title": "TODO Lens", "kind": "documentActions" }
+  ]
+}

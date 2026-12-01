@@ -197,6 +197,46 @@ final class RemoteExtensionsTests: XCTestCase {
         ])
     }
 
+    func testInvocationsRoundTripOverTheHost() throws {
+        // Answers every invocation with the bytes it was sent.
+        let wat = #"""
+        (module
+          (import "lava_model_v1" "invocation_reply" (func $reply (param i32 i32 i32) (result i32)))
+          (memory (export "memory") 160)
+          (func (export "lava_alloc") (param i32) (result i32) (i32.const 4096))
+          (func (export "lava_free") (param i32 i32))
+          (func (export "lava_start"))
+          (func (export "lava_event") (param $kind i32) (param $id i32) (param i64) (param $ptr i32) (param $len i32)
+            (if (i32.eq (local.get $kind) (i32.const 11))
+              (then (drop (call $reply (local.get $id) (local.get $ptr) (local.get $len))))))
+        )
+        """#
+        let modelURL = HostTestFixture.shared.scratch
+            .appendingPathComponent("invoke-\(UInt64.random(in: 1...UInt64.max)).wasm")
+        try Data(try wat2wasm(wat)).write(to: modelURL)
+        let (workspace, root) = try open()
+        let lock = NSLock()
+        nonisolated(unsafe) var replies: [Int32: [UInt8]] = [:]
+        let channel = workspace.extensions.openModel(
+            extensionID: "test.invoke", instanceKey: "commands", modelURL: modelURL, workspaceRoot: root.path,
+            onMessage: { _ in }, onReset: {}, onError: { XCTFail("model failed: \($0)") },
+            onReply: { id, bytes in lock.withLock { replies[id] = bytes } })
+        defer { channel.close() }
+
+        // Refused until the channel attaches; a caller retries.
+        let big = [UInt8](repeating: 7, count: 9 << 20)  // past the message budget: invocations are not held to it
+        let deadline = Date().addingTimeInterval(10)
+        while channel.invoke(5, Array("ping".utf8)) != 0, Date() < deadline { Thread.sleep(forTimeInterval: 0.02) }
+        XCTAssertEqual(channel.invoke(6, big), 0)
+        XCTAssertEqual(channel.invoke(7, [UInt8](repeating: 0, count: 21 << 20)), 0, "sent; the host refuses it")
+        while lock.withLock({ replies.count }) < 3, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        lock.withLock {
+            XCTAssertEqual(replies[5], Array("ping".utf8))
+            XCTAssertEqual(replies[6]?.count, big.count)
+            XCTAssertEqual(replies[7], [], "a refused invocation is answered empty at once")
+        }
+    }
+
     func testUploadOpenAndMessageRoundTripOverHost() throws {
         let (workspace, root) = try open()
         let modelURL = try makeStatefulEchoModelWasm()

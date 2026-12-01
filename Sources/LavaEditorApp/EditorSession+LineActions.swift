@@ -66,16 +66,19 @@ extension EditorSession {
         // (see `currentLineActions`).
         scanningActions = true
         let owner = LanguageSessionRef(self)
+        let models = modelCommands, root = extensionWorkspaceRoot, log = extensionLog.sink
         DispatchQueue.global(qos: .utility).async {
             var discovered: [(InstalledCommand, DocumentLineAction)] = []
             var reported: [(InstalledCommand, [ExtensionDiagnostic])] = []
             for provider in providers {
                 do {
-                    let reply = try LineActionService.invoke(provider, path: path, text: text, action: "")
+                    let reply = try LineActionService.invoke(provider, path: path, text: text, action: "",
+                                                             models: models, root: root)
                     discovered += reply.actions.map { (provider, $0) }
                     if let diagnostics = reply.diagnostics { reported.append((provider, diagnostics)) }
                 } catch {
-                    FileHandle.standardError.write(Data("\(provider.extensionID): \(error)\n".utf8))
+                    let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                    log.failure("\(provider.command.title): \(message)", from: provider.extensionID)
                 }
             }
             let results = discovered
@@ -124,10 +127,12 @@ extension EditorSession {
         runningLineAction = true
         notice = "\(provider.command.title): \(action.id)…"
         let owner = LanguageSessionRef(self)
+        let models = modelCommands, root = extensionWorkspaceRoot
         DispatchQueue.global(qos: .userInitiated).async {
             let message: String
             do {
-                message = try LineActionService.invoke(provider, path: path, text: text, action: action.id).message
+                message = try LineActionService.invoke(provider, path: path, text: text, action: action.id,
+                                                       models: models, root: root).message
             } catch { message = error.localizedDescription }
             MainQueue.async {
                 owner.session?.runningLineAction = false
@@ -139,7 +144,7 @@ extension EditorSession {
 }
 
 #if canImport(LavaEditorExtensionAPI)
-private final class LineActionService: DocumentActionProviderServant, @unchecked Sendable {
+final class LineActionService: DocumentActionProviderServant, @unchecked Sendable {
     struct Reply {
         var actions: [DocumentLineAction] = []
         var message = ""
@@ -162,7 +167,11 @@ private final class LineActionService: DocumentActionProviderServant, @unchecked
         return (service, object.toString())
     }
 
-    static func invoke(_ provider: InstalledCommand, path: String, text: String, action: String) throws -> Reply {
+    static func invoke(_ provider: InstalledCommand, path: String, text: String, action: String,
+                       models: ModelCommands?, root: String) throws -> Reply {
+        if provider.servedByModel, let models {
+            return try models.documentActions(provider, path: path, text: text, action: action, root: root)
+        }
         let (service, reference) = try endpoint.get()
         let invocation = service.lock.withLock {
             let token = invocationToken(excluding: service.requests)

@@ -1,4 +1,5 @@
 @_exported import LavaBinaryCoding
+@_exported import LavaExtensionProtocol
 
 /// One event arriving on a model's view↔model channel (ADR 004).
 public enum ModelChannelEvent: Equatable, Sendable {
@@ -69,6 +70,7 @@ public enum ModelHost {
         case fileRead = 8
         case fileWritten = 9
         case fileListed = 10
+        case invoke = 11
     }
 
     nonisolated(unsafe) static var processes: [Int32: HostProcess] = [:]
@@ -83,6 +85,7 @@ public enum ModelHost {
         case .channelMessage: ModelChannel.deliver(.message(bytes))
         case .channelReset: ModelChannel.deliver(.reset)
         case .fileRead, .fileWritten, .fileListed: HostFiles.answer(handle, status: value, bytes: bytes)
+        case .invoke: EditorCommands.received(handle, bytes)
         case nil: log("model: unknown event \(kind)")
         }
         ModelHostExecutor.shared.drain()
@@ -140,6 +143,59 @@ public enum ModelEditor {
         var bytes = Array(text.utf8.prefix(1000))
         while !bytes.isEmpty, String(validating: bytes, as: UTF8.self) == nil { bytes.removeLast() }
         return bytes.withUnsafeMutableBytes { lava_model_show_notice($0.baseAddress, UInt32($0.count)) } == 0
+    }
+}
+
+/// The model's side of the extension kinds that run on a model rather than
+/// a native library — `command`, `selectionEdit`, `documentActions` (ADR
+/// 004). The editor starts one instance of the model per extension for them
+/// and asks it things; each answer goes back once, whenever it is ready.
+///
+/// ```swift
+/// @_cdecl("lava_start") func start() {
+///     ModelHost.start {
+///         await EditorCommands.serve { invocation in
+///             switch invocation {
+///             case .selectionEdit(_, let selection):
+///                 return InvocationResult(edits: [TextEdit(start: selection.start, end: selection.end,
+///                                                          text: selection.text.uppercased())])
+///             default:
+///                 return InvocationResult(error: "not handled")
+///             }
+///         }
+///     }
+/// }
+/// ```
+public enum EditorCommands {
+    nonisolated(unsafe) private static var pair: (
+        stream: AsyncStream<(Int32, EditorInvocation)>,
+        continuation: AsyncStream<(Int32, EditorInvocation)>.Continuation
+    ) = AsyncStream.makeStream(of: (Int32, EditorInvocation).self, bufferingPolicy: .unbounded)
+
+    /// Answers every invocation with `handler`, each in a task of its own,
+    /// so a long one does not hold up the next. A thrown error is the
+    /// answer's `error`. Does not return.
+    public static func serve(_ handler: @escaping @Sendable (EditorInvocation) async throws -> InvocationResult) async {
+        for await (id, invocation) in pair.stream {
+            Task {
+                let result: InvocationResult
+                do { result = try await handler(invocation) } catch { result = InvocationResult(error: "\(error)") }
+                reply(id, result)
+            }
+        }
+    }
+
+    static func received(_ id: Int32, _ bytes: [UInt8]) {
+        guard let invocation = try? BinaryDecoder().decode(EditorInvocation.self, from: bytes) else {
+            reply(id, InvocationResult(error: "The model could not read the editor's request."))
+            return
+        }
+        pair.continuation.yield((id, invocation))
+    }
+
+    private static func reply(_ id: Int32, _ result: InvocationResult) {
+        guard var bytes = try? BinaryEncoder().encode(result) else { return }
+        _ = bytes.withUnsafeMutableBytes { lava_model_invocation_reply(id, $0.baseAddress, UInt32($0.count)) }
     }
 }
 

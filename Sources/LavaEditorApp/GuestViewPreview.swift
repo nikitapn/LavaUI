@@ -191,7 +191,8 @@ final class GuestViewPreview: @unchecked Sendable {
             },
             onEditorAction: { action in
                 actions?(action)
-            }
+            },
+            onReply: { _, _ in }
         )
         let keep: Bool = channelLock.withLock {
             if closed || channel != nil { return false }

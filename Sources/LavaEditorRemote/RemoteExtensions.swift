@@ -27,7 +27,8 @@ public final class RemoteWorkspaceExtensions: @unchecked Sendable {
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
         onLog: @escaping @Sendable (GuestLogLine) -> Void = { _ in },
-        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void = { _ in }
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void = { _ in },
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void = { _, _ in }
     ) -> RemoteModelChannel {
         RemoteModelChannel(
             connection: connection,
@@ -39,7 +40,8 @@ public final class RemoteWorkspaceExtensions: @unchecked Sendable {
             onReset: onReset,
             onError: onError,
             onLog: onLog,
-            onEditorAction: onEditorAction
+            onEditorAction: onEditorAction,
+            onReply: onReply
         )
     }
 }
@@ -52,6 +54,7 @@ public final class RemoteModelChannel: @unchecked Sendable {
     private let onError: @Sendable (String) -> Void
     private let onLog: @Sendable (GuestLogLine) -> Void
     private let onEditorAction: @Sendable (ModelEditorAction) -> Void
+    private let onReply: @Sendable (Int32, [UInt8]) -> Void
 
     private let lock = NSLock()
     private var modelID: UInt64?
@@ -70,9 +73,11 @@ public final class RemoteModelChannel: @unchecked Sendable {
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
         onLog: @escaping @Sendable (GuestLogLine) -> Void,
-        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
     ) {
         self.connection = connection
+        self.onReply = onReply
         self.onLog = onLog
         self.onEditorAction = onEditorAction
         self.onMessage = onMessage
@@ -163,7 +168,21 @@ public final class RemoteModelChannel: @unchecked Sendable {
             finished ? nil : sender
         }
         guard let current else { return -1 }
-        return current.send(ExtensionChannelOut(data: Bytes(bytes), reset: false))
+        return current.send(ExtensionChannelOut(data: Bytes(bytes), reset: false, invocation: 0, abandon: false))
+    }
+
+    /// Asks the remote model on the editor's behalf (`ModelGuest.invoke`).
+    /// -1 while not attached, which a caller retries until its deadline.
+    @discardableResult
+    public func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 {
+        let current: ChannelSender? = lock.withLock { finished ? nil : sender }
+        guard let current else { return -1 }
+        return current.send(ExtensionChannelOut(data: Bytes(bytes), reset: false, invocation: id, abandon: false))
+    }
+
+    public func abandon(_ id: Int32) {
+        let current: ChannelSender? = lock.withLock { finished ? nil : sender }
+        _ = current?.send(ExtensionChannelOut(data: Bytes(), reset: false, invocation: id, abandon: true))
     }
 
     /// Asks the remote model to push a fresh snapshot (e.g. after a local view
@@ -172,7 +191,7 @@ public final class RemoteModelChannel: @unchecked Sendable {
         let current: ChannelSender? = lock.withLock {
             finished ? nil : sender
         }
-        _ = current?.send(ExtensionChannelOut(data: Bytes(), reset: true))
+        _ = current?.send(ExtensionChannelOut(data: Bytes(), reset: true, invocation: 0, abandon: false))
     }
 
     /// Permanently closes the channel and stops the model on the host.
@@ -270,6 +289,9 @@ public final class RemoteModelChannel: @unchecked Sendable {
         case .notice:
             onEditorAction(.notice(event.message))
             return true
+        case .reply:
+            onReply(event.invocation, Array(event.data))
+            return true
         }
     }
 
@@ -323,8 +345,11 @@ private final class ChannelSender: @unchecked Sendable {
         defer { condition.unlock() }
         guard !stopped else { return -1 }
         if !message.reset {
-            if queue.count >= Self.maximumQueued
-                || queuedBytes + message.data.count > Self.maximumQueuedBytes
+            // An invocation is one bounded request the editor waits on, not
+            // a stream of view messages: only the count holds it back.
+            let tooMany = queue.count >= Self.maximumQueued
+            if tooMany || (message.invocation == 0
+                && queuedBytes + message.data.count > Self.maximumQueuedBytes)
             {
                 return 1
             }

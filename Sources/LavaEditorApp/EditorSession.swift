@@ -248,6 +248,8 @@ final class EditorSession {
     /// What extensions wrote, the panel's third view. See `ExtensionLog`.
     let extensionLog = ExtensionLog()
     @ObservationIgnored let extensionFiles = ExtensionFiles()
+    /// Runs the kinds a `model.wasm` serves; set up with the watcher.
+    @ObservationIgnored var modelCommands: ModelCommands?
 
     /// Undo history, caret and selection per document, so switching tabs or
     /// opening a comparison does not throw them away. Keyed by document id.
@@ -1139,8 +1141,14 @@ final class EditorSession {
         let owner = LanguageSessionRef(self)
         extensionRunning = true
         notice = "Running \(installed.command.title)…"
+        let models = modelCommands, root = extensionWorkspaceRoot
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try CommandExtension.run(installed, context: context) }
+            let result = Result {
+                if installed.servedByModel, let models {
+                    return try models.command(installed, context: context, root: root)
+                }
+                return try CommandExtension.run(installed, context: context)
+            }
             MainQueue.async {
                 guard let session = owner.session else { return }
                 session.extensionRunning = false
@@ -1229,9 +1237,16 @@ final class EditorSession {
         let owner = LanguageSessionRef(self)
         extensionRunning = true
         notice = "Running \(installed.command.title)…"
+        let models = modelCommands, root = extensionWorkspaceRoot
         DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try SelectionExtension.run(installed, text: selection, document: documentID,
-                                                           revision: originalRevision, startByte: startByte) }
+            let result = Result {
+                if installed.servedByModel, let models {
+                    return try models.selectionEdit(installed, text: selection, document: documentID,
+                                                    revision: originalRevision, startByte: startByte, root: root)
+                }
+                return try SelectionExtension.run(installed, text: selection, document: documentID,
+                                                  revision: originalRevision, startByte: startByte)
+            }
             MainQueue.async {
                 guard let session = owner.session else { return }
                 session.extensionRunning = false

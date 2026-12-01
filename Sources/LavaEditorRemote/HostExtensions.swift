@@ -201,7 +201,8 @@ final class ExtensionsServantImpl: RemoteExtensionsServant, @unchecked Sendable 
         guard !lease.isRevoked, let instance = table.find(id), instance.owner == owner,
               instance.root == lease.root else {
             try? await writer.write(ExtensionChannelIn(kind: .lost, data: Bytes(),
-                                                       message: "The host no longer runs this extension model."))
+                                                       message: "The host no longer runs this extension model.",
+                                                       invocation: 0))
             writer.close()
             return
         }
@@ -375,6 +376,9 @@ final class HostModelInstance: @unchecked Sendable {
             },
             onEditorAction: { [weak self] action in
                 self?.enqueueAction(action)
+            },
+            onReply: { [weak self] id, bytes in
+                self?.enqueueReply(id, bytes)
             }
         )
         self.model = guest
@@ -394,7 +398,7 @@ final class HostModelInstance: @unchecked Sendable {
         {
             return
         }
-        outbound.append(ExtensionChannelIn(kind: .payload, data: Bytes(bytes), message: ""))
+        outbound.append(ExtensionChannelIn(kind: .payload, data: Bytes(bytes), message: "", invocation: 0))
         outboundBytes += bytes.count
         condition.broadcast()
     }
@@ -408,7 +412,7 @@ final class HostModelInstance: @unchecked Sendable {
         defer { condition.unlock() }
         guard !stopped, terminalFailure == nil, attachedNow,
               outbound.count < Self.maximumQueuedOutbound / 2 else { return }
-        outbound.append(ExtensionChannelIn(kind: .log, data: Bytes([line.source.rawValue]), message: line.text))
+        outbound.append(ExtensionChannelIn(kind: .log, data: Bytes([line.source.rawValue]), message: line.text, invocation: 0))
         condition.broadcast()
     }
 
@@ -424,9 +428,9 @@ final class HostModelInstance: @unchecked Sendable {
             for value in [UInt32(clamping: line), UInt32(clamping: column)] {
                 for shift in stride(from: 0, to: 32, by: 8) { data.append(UInt8(truncatingIfNeeded: value >> shift)) }
             }
-            event = ExtensionChannelIn(kind: .openFile, data: Bytes(data), message: path)
+            event = ExtensionChannelIn(kind: .openFile, data: Bytes(data), message: path, invocation: 0)
         case .notice(let text):
-            event = ExtensionChannelIn(kind: .notice, data: Bytes(), message: text)
+            event = ExtensionChannelIn(kind: .notice, data: Bytes(), message: text, invocation: 0)
         }
         condition.lock()
         defer { condition.unlock() }
@@ -435,11 +439,23 @@ final class HostModelInstance: @unchecked Sendable {
         condition.broadcast()
     }
 
+    /// An answer is owed to the editor that asked, so it is not held to the
+    /// byte budget messages are (an 8 MiB document's edits are bigger than
+    /// that); only to the count. Dropped with no editor attached, which
+    /// times the request out there.
+    private func enqueueReply(_ id: Int32, _ bytes: [UInt8]) {
+        condition.lock()
+        defer { condition.unlock() }
+        guard !stopped, terminalFailure == nil, attachedNow, outbound.count < Self.maximumQueuedOutbound else { return }
+        outbound.append(ExtensionChannelIn(kind: .reply, data: Bytes(bytes), message: "", invocation: id))
+        condition.broadcast()
+    }
+
     private func recordFailure(_ message: String) {
         let shouldRemove: Bool = condition.withLock {
             guard !stopped, terminalFailure == nil else { return false }
             terminalFailure = message
-            outbound.append(ExtensionChannelIn(kind: .failed, data: Bytes(), message: message))
+            outbound.append(ExtensionChannelIn(kind: .failed, data: Bytes(), message: message, invocation: 0))
             condition.broadcast()
             return true
         }
@@ -455,9 +471,9 @@ final class HostModelInstance: @unchecked Sendable {
             outbound.removeAll(keepingCapacity: true)
             outboundBytes = 0
             if let terminalFailure {
-                outbound.append(ExtensionChannelIn(kind: .failed, data: Bytes(), message: terminalFailure))
+                outbound.append(ExtensionChannelIn(kind: .failed, data: Bytes(), message: terminalFailure, invocation: 0))
             } else {
-                outbound.append(ExtensionChannelIn(kind: .reset, data: Bytes(), message: ""))
+                outbound.append(ExtensionChannelIn(kind: .reset, data: Bytes(), message: "", invocation: 0))
             }
             condition.broadcast()
             return (attachment, model, terminalFailure)
@@ -531,7 +547,15 @@ final class HostModelInstance: @unchecked Sendable {
             return model
         }
         guard let guest else { return }
-        if input.reset {
+        if input.invocation != 0 {
+            if input.abandon {
+                guest.abandon(input.invocation)
+            } else if guest.invoke(input.invocation, Array(input.data)) != 0 {
+                // Refused (busy, stopped, too big): an empty answer says so
+                // at once, rather than leaving the editor to time out.
+                enqueueReply(input.invocation, [])
+            }
+        } else if input.reset {
             guest.sendReset()
         } else {
             _ = guest.sendMessage(Array(input.data))

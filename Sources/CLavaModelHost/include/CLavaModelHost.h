@@ -82,4 +82,12 @@ int32_t lava_model_open_file(const void *_Nullable path, uint32_t path_length, u
 LAVA_MODEL_IMPORT("show_notice")
 int32_t lava_model_show_notice(const void *_Nullable text, uint32_t length);
 
+// Commands (ADR 004, "Commands on a model"): the editor asks with an
+// `invoke` event (11) — `handle` the invocation id, the bytes a
+// LavaExtensionProtocol `EditorInvocation` — and the model answers once,
+// whenever it is done, with an `InvocationResult`. 0 = taken, -1 = unknown
+// id (answered already, or never asked) or over 20 MiB.
+LAVA_MODEL_IMPORT("invocation_reply")
+int32_t lava_model_invocation_reply(int32_t id, const void *_Nullable bytes, uint32_t length);
+
 #pragma clang assume_nonnull end

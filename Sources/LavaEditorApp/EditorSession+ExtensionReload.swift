@@ -29,6 +29,8 @@ extension EditorSession {
     /// Starts watching the installed extensions; a change reloads them, and
     /// restarts the open views of the extensions that changed.
     func startExtensionWatcher() {
+        modelCommands = ModelCommands(runtime: workspaceExtensions, log: extensionLog.sink,
+                                      actions: extensionActionHandler)
         let terminal = self.terminal
         extensionLog.isShown = { [weak terminal] in terminal?.isOpen == true && terminal?.content == .extensions }
         let owner = ExtensionSessionRef(self)
@@ -77,6 +79,13 @@ extension EditorSession {
         }
     }
 
+    /// The folder a model serving commands runs in: the open folder, else
+    /// the workspace file's, else the front tab's.
+    var extensionWorkspaceRoot: String {
+        project?.tree.root.path ?? workspaceURL?.deletingLastPathComponent().path
+            ?? active.url?.deletingLastPathComponent().path ?? FileManager.default.currentDirectoryPath
+    }
+
     /// Extensions → Reload Extensions, or a change on disk (`changedFolders`,
     /// the extension folders that changed; "" for the extensions folder
     /// itself — one added or removed). Reads the catalog again and starts
@@ -86,6 +95,7 @@ extension EditorSession {
         let before = Dictionary(extensions.commands.map { ($0.extensionID, $0.library.deletingLastPathComponent().path) },
                                 uniquingKeysWith: { first, _ in first })
         ExtensionHost.reload()
+        modelCommands?.stopAll()
         extensions = ExtensionCatalog.discover()
         problems.clearExtensions()
         watchExtensionFolders()

@@ -476,6 +476,9 @@ enum ExtensionEventKind: u32 {
   openFile,
   /// The model asked for a line on the editor's notice bar: `message`.
   notice,
+  /// The model's answer to invocation `invocation`: `data` is an
+  /// `InvocationResult` (LavaExtensionProtocol).
+  reply,
 }
 
 message ExtensionChannelOut {
@@ -484,6 +487,11 @@ message ExtensionChannelOut {
   /// When true, `data` is ignored and the model receives a channel reset
   /// (for example after the view restarted on a font change).
   reset: boolean;
+  /// Non-zero: `data` is an `EditorInvocation` for the model to answer with
+  /// a `reply` of the same id, rather than a view message.
+  invocation: i32;
+  /// With `invocation`: the editor stopped waiting for it; `data` ignored.
+  abandon: boolean;
 }
 
 message ExtensionChannelIn {
@@ -491,6 +499,8 @@ message ExtensionChannelIn {
   data: Bytes;
   /// For `failed` and `lost`.
   message: string;
+  /// For `reply`.
+  invocation: i32;
 }
 
 interface RemoteExtensions {

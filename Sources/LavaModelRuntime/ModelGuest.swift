@@ -85,7 +85,15 @@ public final class ModelGuest: @unchecked Sendable {
         case fileRead = 8
         case fileWritten = 9
         case fileListed = 10
+        case invoke = 11
     }
+
+    /// The largest request or answer of an editor invocation: an 8 MiB
+    /// document and its edits, with room for the encoding.
+    public static let maximumInvocationBytes = 20 << 20
+    /// Invocations a model may have unanswered at once.
+    public static let maximumInvocations = 16
+    private var pendingInvocations: Set<Int32> = []
 
     /// File requests a model may have in flight at once.
     public static let maximumFileRequests = 16
@@ -138,6 +146,7 @@ public final class ModelGuest: @unchecked Sendable {
     private let onStopped: (@Sendable (Failure) -> Void)?
     private let onExit: (@Sendable (Int32) -> Void)?
     private let onEditorAction: (@Sendable (ModelEditorAction) -> Void)?
+    private let onReply: (@Sendable (Int32, [UInt8]) -> Void)?
 
     public var isStopped: Bool {
         stateLock.withLock { stoppedFailure != nil || closed }
@@ -152,7 +161,8 @@ public final class ModelGuest: @unchecked Sendable {
         onLog: (@Sendable (GuestLogLine) -> Void)? = nil,
         onStopped: (@Sendable (Failure) -> Void)? = nil,
         onExit: (@Sendable (Int32) -> Void)? = nil,
-        onEditorAction: (@Sendable (ModelEditorAction) -> Void)? = nil
+        onEditorAction: (@Sendable (ModelEditorAction) -> Void)? = nil,
+        onReply: (@Sendable (Int32, [UInt8]) -> Void)? = nil
     ) throws {
         _ = Self.ignoreSigpipe
         self.limits = limits
@@ -163,6 +173,7 @@ public final class ModelGuest: @unchecked Sendable {
         self.onStopped = onStopped
         self.onExit = onExit
         self.onEditorAction = onEditorAction
+        self.onReply = onReply
         self.scope = WorkspaceScope(root: workspaceRoot)
 
         let engine = Engine(configuration: EngineConfiguration(epochInterruption: true))
@@ -243,6 +254,7 @@ public final class ModelGuest: @unchecked Sendable {
         link.onFileList = { [weak self] path in self?.startFileRequest(.fileListed, path: path) ?? -1 }
         link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
+        link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
     }
 
     deinit {
@@ -288,6 +300,35 @@ public final class ModelGuest: @unchecked Sendable {
         if shouldSchedule {
             queue.async { [weak self] in self?.drainChannelMessages() }
         }
+        return 0
+    }
+
+    /// Asks the model something on the editor's behalf (`EditorInvocation`
+    /// bytes, from LavaExtensionProtocol): an `invoke` event with `id`,
+    /// answered through `onReply` with the same id. 0 = sent, 1 = too many
+    /// unanswered, -1 = stopped, too large, or `id` already in use.
+    @discardableResult
+    public func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 {
+        guard bytes.count <= Self.maximumInvocationBytes else { return -1 }
+        let status: Int32 = stateLock.withLock {
+            if stoppedFailure != nil || closed { return -1 }
+            if pendingInvocations.count >= Self.maximumInvocations { return 1 }
+            return pendingInvocations.insert(id).inserted ? 0 : -1
+        }
+        if status == 0 { post(.invoke, handle: id, bytes: bytes) }
+        return status
+    }
+
+    /// The editor stopped waiting for `id` (it timed out): its slot is
+    /// free, and a late answer is refused.
+    public func abandon(_ id: Int32) {
+        _ = stateLock.withLock { pendingInvocations.remove(id) }
+    }
+
+    private func reply(_ id: Int32, _ bytes: [UInt8]) -> Int32 {
+        let known: Bool = stateLock.withLock { pendingInvocations.remove(id) != nil }
+        guard known else { return -1 }
+        onReply?(id, bytes)
         return 0
     }
 
@@ -686,6 +727,7 @@ public final class ModelGuest: @unchecked Sendable {
         var onFileList: (String) -> Int32 = { _ in -1 }
         var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
         var onNotice: (String) -> Int32 = { _ in -1 }
+        var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
 
         /// A path argument: UTF-8, at most 4 KiB.
         func path(_ address: UInt32, _ count: UInt32) -> String? {
@@ -795,6 +837,12 @@ public final class ModelGuest: @unchecked Sendable {
         define("open_file", [.i32, .i32, .i32, .i32], [.i32]) { a in
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
             return [.i32(UInt32(bitPattern: link.onOpenFile(path, i32(a[2]), i32(a[3]))))]
+        }
+        define("invocation_reply", [.i32, .i32, .i32], [.i32]) { a in
+            guard let data = link.bytes(i32(a[1]), i32(a[2]), limit: ModelGuest.maximumInvocationBytes) else {
+                return refused
+            }
+            return [.i32(UInt32(bitPattern: link.onReply(s32(a[0]), data)))]
         }
         define("show_notice", [.i32, .i32], [.i32]) { a in
             guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumNoticeBytes) else {

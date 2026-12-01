@@ -44,9 +44,14 @@ struct InstalledCommand: Sendable {
     /// WASM module for `viewSurface`.
     let library: URL
     /// Optional paired `model.wasm` for a `viewSurface` extension (ADR 004):
-    /// runs locally or on `LavaEditorHost` for remote workspaces.
+    /// runs locally or on `LavaEditorHost` for remote workspaces. For any
+    /// other kind, set when the model serves it instead of a library.
     let model: URL?
     let command: ExtensionCommand
+
+    /// A `command`, `selectionEdit` or `documentActions` its `model.wasm`
+    /// answers (`ModelCommands`), rather than a native library.
+    var servedByModel: Bool { command.kind != .viewSurface && model != nil }
 
     var menuID: String { "extensions.run.\(extensionID)/\(command.id)" }
 }
@@ -54,11 +59,14 @@ struct InstalledCommand: Sendable {
 private struct ExtensionManifest: Decodable {
     let schemaVersion: Int
     let id: String
-    /// A native library (`.so`), for every kind but `viewSurface`.
+    /// A native library (`.so`), for every kind but `viewSurface` — unless
+    /// `model` serves them.
     let library: String?
     /// A WASM module (`.wasm`), for `viewSurface`.
     let view: String?
-    /// Optional paired WASM model module (`.wasm`), for `viewSurface`.
+    /// A WASM model module (`.wasm`): paired with `view`, and serving
+    /// `command`, `selectionEdit` and `documentActions` when there is no
+    /// `library`.
     let model: String?
     let commands: [ExtensionCommand]
 
@@ -75,8 +83,8 @@ private struct ExtensionManifest: Decodable {
         let views = commands.contains { $0.kind == .viewSurface }
         guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
               file(model, suffix: ".wasm"),
-              !native || library != nil, !views || view != nil,
-              model == nil || views,
+              !native || library != nil || model != nil, !views || view != nil,
+              model == nil || views || (native && library == nil),
               !commands.isEmpty, Set(commands.map(\.id)).count == commands.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
@@ -103,14 +111,14 @@ private struct ExtensionManifest: Decodable {
         }
         let libraryURL = try regularFile(native ? library : nil)
         let viewURL = try regularFile(views ? view : nil)
-        let modelURL = try regularFile(views ? model : nil)
+        let modelURL = try regularFile(model)
+        // Without a library, the model serves the other kinds.
+        let nativeModel = libraryURL == nil ? modelURL : nil
         return commands.map {
-            InstalledCommand(
-                extensionID: id,
-                library: ($0.kind == .viewSurface ? viewURL : libraryURL)!,
-                model: $0.kind == .viewSurface ? modelURL : nil,
-                command: $0
-            )
+            $0.kind == .viewSurface
+                ? InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
+                : InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,
+                                   command: $0)
         }
     }
 }

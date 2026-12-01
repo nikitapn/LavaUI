@@ -117,6 +117,7 @@ var products: [Product] = [
     .library(name: "LavaBinaryCoding", targets: ["LavaBinaryCoding"]),
     .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
     .library(name: "LavaModelGuest", targets: ["LavaModelGuest"]),
+    .library(name: "LavaExtensionProtocol", targets: ["LavaExtensionProtocol"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
     .library(name: "LavaModelRuntime", targets: ["LavaModelRuntime"]),
@@ -574,6 +575,9 @@ var targets: [Target] = [
     // The `lava_model_v1` host imports a WASI extension model calls (workspace
     // root, processes, timers, log, view<->model channel).
     .target(name: "CLavaModelHost"),
+    // What the editor asks a WASM model that serves commands and what it
+    // answers (ADR 004): stdlib-only Codable types both sides compile.
+    .target(name: "LavaExtensionProtocol"),
     // The guest SDK for a WASI extension model (ADR 004): single-threaded
     // host-driven Swift concurrency executor, non-blocking HostProcess, and
     // ModelChannel over BinaryCoding.
@@ -581,6 +585,7 @@ var targets: [Target] = [
         name: "LavaModelGuest",
         dependencies: [
             "LavaBinaryCoding",
+            "LavaExtensionProtocol",
             .target(name: "CLavaModelHost", condition: .when(platforms: [.wasi])),
         ]
     ),
@@ -674,7 +679,8 @@ var targets: [Target] = [
             "CExtensionHost",
             "LavaUI", "LavaHost", "LavaText", "LavaDiffCore", "LavaGitCore", "LavaProjectCore", "LavaAgentCore",
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
-            "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime",
+            "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",
+            "LavaBinaryCoding",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"), "LavaEditorExtensionAPI",
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
@@ -779,7 +785,7 @@ var targets: [Target] = [
     ),
     .testTarget(
         name: "LavaModelRuntimeTests",
-        dependencies: ["LavaModelRuntime", .product(name: "WAT", package: "WasmKit")]
+        dependencies: ["LavaModelRuntime", "LavaExtensionProtocol", "LavaBinaryCoding", .product(name: "WAT", package: "WasmKit")]
     ),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
     .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),

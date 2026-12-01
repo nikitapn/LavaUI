@@ -19,6 +19,15 @@ protocol ExtensionModelChannel: AnyObject, Sendable {
     /// fresh snapshot.
     func reset()
 
+    /// Asks the model on the editor's behalf (`EditorInvocation` bytes);
+    /// the answer comes to `onReply` with the same id. 0 = sent, 1 = busy,
+    /// -1 = not (yet) running or closed.
+    @discardableResult
+    func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32
+
+    /// The caller stopped waiting for `id`.
+    func abandon(_ id: Int32)
+
     /// Permanently closes the channel and stops the model.
     func close()
 }
@@ -34,7 +43,8 @@ protocol WorkspaceExtensions: Sendable {
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
         onLog: @escaping @Sendable (GuestLogLine) -> Void,
-        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
     ) -> any ExtensionModelChannel
 }
 
@@ -51,7 +61,8 @@ struct LocalWorkspaceExtensions: WorkspaceExtensions {
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
         onLog: @escaping @Sendable (GuestLogLine) -> Void,
-        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
     ) -> any ExtensionModelChannel {
         LocalExtensionModelChannel(
             extensionID: extensionID,
@@ -61,7 +72,8 @@ struct LocalWorkspaceExtensions: WorkspaceExtensions {
             onReset: onReset,
             onError: onError,
             onLog: onLog,
-            onEditorAction: onEditorAction
+            onEditorAction: onEditorAction,
+            onReply: onReply
         )
     }
 }
@@ -84,7 +96,8 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
         onLog: @escaping @Sendable (GuestLogLine) -> Void,
-        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -110,7 +123,8 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
                             onError("The extension model stopped: \(failure).")
                         }
                     },
-                    onEditorAction: onEditorAction
+                    onEditorAction: onEditorAction,
+                    onReply: onReply
                 )
                 let queued: [[UInt8]]? = self.lock.withLock {
                     if self.closed { return nil }
@@ -174,6 +188,19 @@ private final class LocalExtensionModelChannel: ExtensionModelChannel, @unchecke
         return 0
     }
 
+    /// -1 until the model has started: the caller retries until its
+    /// deadline, which covers the module being read and compiled.
+    @discardableResult
+    func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 {
+        let running: ModelGuest? = lock.withLock { closed ? nil : guest }
+        return running?.invoke(id, bytes) ?? -1
+    }
+
+    func abandon(_ id: Int32) {
+        let running: ModelGuest? = lock.withLock { closed ? nil : guest }
+        running?.abandon(id)
+    }
+
     func reset() {
         let running: ModelGuest? = lock.withLock {
             if closed { return nil }
@@ -218,7 +245,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
         onReset: @escaping @Sendable () -> Void,
         onError: @escaping @Sendable (String) -> Void,
         onLog: @escaping @Sendable (GuestLogLine) -> Void,
-        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
     ) -> any ExtensionModelChannel {
         RemoteChannelBox(remote.openModel(
             extensionID: extensionID,
@@ -229,7 +257,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
             onReset: onReset,
             onError: onError,
             onLog: onLog,
-            onEditorAction: onEditorAction
+            onEditorAction: onEditorAction,
+            onReply: onReply
         ))
     }
 
@@ -238,6 +267,8 @@ struct RemoteWorkspaceExtensionsAdapter: WorkspaceExtensions {
         init(_ channel: RemoteModelChannel) { self.channel = channel }
         func send(_ bytes: [UInt8]) -> Int32 { channel.send(bytes) }
         func reset() { channel.reset() }
+        func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 { channel.invoke(id, bytes) }
+        func abandon(_ id: Int32) { channel.abandon(id) }
         func close() { channel.close() }
     }
 }
