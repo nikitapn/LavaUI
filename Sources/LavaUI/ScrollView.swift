@@ -217,6 +217,8 @@ final class ScrollNode: YogaBoxNode {
     /// environment scope active, so it reads this instead of `Theme.current`.
     var theme: Theme = Theme.current
 
+    /// A flat embedded frame bakes this node’s offset into its children.
+    var usesProducerScrolling = false
     var scrollOffset: Float = 0
     /// Box size from the last emit. Clamping has to use what Yoga granted, not
     /// what was asked for — the same lesson the editor's viewport learned.
@@ -379,7 +381,7 @@ final class ScrollNode: YogaBoxNode {
     /// a repeated serial, and a request outliving the finger that made it must
     /// not go on standing in for a position the wheel has since moved.
     var effectiveOffset: Float {
-        guard ScrollbarDrag.isDragging(id), let request = revealRequest,
+        guard !usesProducerScrolling, ScrollbarDrag.isDragging(id), let request = revealRequest,
               request.immediate
         else { return scrollOffset }
         return request.offset
@@ -404,6 +406,10 @@ final class ScrollNode: YogaBoxNode {
     /// of easing toward it. See `kSceneScrollImmediate`.
     func requestOffset(_ offset: Float, immediate: Bool = false) {
         let target = clamped(offset)
+        if usesProducerScrolling {
+            adoptRendererOffset(x: target, y: target)
+            return
+        }
         if followsEnd { isFollowingEnd = maxOffset - target <= 2 }
         // Against where the next frame puts us, not where the last one
         // reported: mid-drag those differ by the whole remaining journey, and

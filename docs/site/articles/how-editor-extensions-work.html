@@ -1,0 +1,83 @@
+<article class="essay">
+<header class="essay-head">
+  <p class="eyebrow">LavaEditor</p>
+  <h1>How an editor extension runs in two places</h1>
+  <p class="standfirst">Open a Swift package on another machine and press Run in LavaEditor’s test panel. The button responds on your laptop. The test process starts beside the source files. One extension supplies both halves, and the same bundle works when the folder is local.</p>
+</header>
+
+<section>
+  <h2>Follow the Run button</h2>
+  <p>The Swift Test Runner ships two Swift programs compiled to WebAssembly. Its <code>view.wasm</code> owns the filter field, the buttons and the expanded failure details. Its <code>model.wasm</code> owns the test run. A shared Swift module defines the messages they exchange. Pressing Run sends the selected test’s identity across that channel. The model asks its host to launch <code>swift test --filter</code> in the workspace and publishes progress as output arrives.</p>
+
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 540 158" role="img" aria-label="In both placements the view runs in LavaEditor. A local model receives messages through an in-process queue. A remote model receives the same messages over NPRPC on the workspace host.">
+        <g fill="var(--cool-soft)" stroke="var(--cool)">
+          <rect x="8" y="27" width="521" height="40" rx="4"/>
+          <rect x="8" y="105" width="134" height="40" rx="4"/>
+        </g>
+        <rect x="343" y="105" width="186" height="40" rx="4" fill="var(--hot-soft)" stroke="var(--hot)"/>
+        <g class="dsub" fill="var(--muted)">
+          <text x="10" y="19">Local folder · LavaEditor</text>
+          <text x="10" y="97">LavaEditor</text><text x="345" y="97">Remote workspace host</text>
+        </g>
+        <g class="dlabel" fill="var(--ink)" text-anchor="middle">
+          <text x="75" y="51">view.wasm</text><text x="436" y="51">model.wasm</text>
+          <text x="75" y="129">view.wasm</text><text x="436" y="129">model.wasm</text>
+          <text x="243" y="51">↔ queue ↔</text><text x="243" y="129">↔ NPRPC ↔</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption>Each module has its own WebAssembly store and memory, even when both live in the editor process. Testing locally exercises the same message encoding used across a network.</figcaption>
+  </figure>
+
+  <p>Each guest runs on one thread. A host event gives it a turn, the guest runs its ready Swift tasks, then returns control. The native host owns the child process and its pipes. While a model task awaits the next chunk of test output, you can type in the filter or scroll through earlier failures. Those interactions only need the view’s latest snapshot.</p>
+  <p>The channel delivers whole messages in order and bounds the bytes waiting in each direction. If the view fills its queue, sending fails immediately so input can continue. The model may wait for space or coalesce progress updates. After a remote disconnect the host keeps the model for a 60-second grace period. On reattachment the channel resets and the view asks for a fresh snapshot. That lets it discover that a test finished while the laptop was away without launching the test twice.</p>
+</section>
+
+<section>
+  <h2>Where a line of text becomes a frame</h2>
+  <p>Suppose a failure expands into three lines of diagnostics. The extension author can compose ordinary LavaUI views to show them. A scheme in which the guest described a tree for the editor to interpret would require the editor to understand every new kind of view. Giving the guest Yoga and the LavaUI view code lets the author decide how the panel lays out within the viewport the editor assigns it.</p>
+  <figure>
+    <div class="diagram">
+      <svg viewBox="0 0 540 108" role="img" aria-label="The guest lays out views with Yoga and captures draw commands. LavaEditor validates and clips the frame. The selected renderer presents the combined editor frame.">
+        <rect x="3" y="21" width="146" height="62" rx="4" fill="var(--cool-soft)" stroke="var(--cool)"/>
+        <rect x="195" y="21" width="150" height="62" rx="4" fill="none" stroke="var(--rule)"/>
+        <rect x="391" y="21" width="146" height="62" rx="4" fill="var(--hot-soft)" stroke="var(--hot)"/>
+        <g text-anchor="middle" fill="var(--ink)" class="dlabel">
+          <text x="76" y="47">View guest</text><text x="172" y="55">→</text>
+          <text x="270" y="47">LavaEditor</text><text x="368" y="55">→</text>
+          <text x="464" y="47">Renderer</text>
+        </g>
+        <g text-anchor="middle" fill="var(--muted)" class="dsub">
+          <text x="76" y="66">layout + capture</text><text x="270" y="66">validate + replay</text>
+          <text x="464" y="66">present editor frame</text>
+        </g>
+      </svg>
+    </div>
+    <figcaption>The workspace connection carries test results. Every stage that turns those results into a visible panel runs on the editor’s machine.</figcaption>
+  </figure>
+  <p>Text measurement is the point where the guest needs help. The native font stack depends on services such as Fontconfig. During layout the guest calls host font services backed by FreeType and HarfBuzz, so the metrics used to size a label agree with the glyphs used to draw it. Bundle images likewise resolve to registered textures that subsequent frames can reuse.</p>
+  <p>The guest submits a complete frame in panel-local coordinates. The editor checks the frame against the viewport, clips it to the panel and replays its commands into the editor’s draw list. A resize can make a pending frame stale. The viewport check keeps that response from replacing the new layout. From here the panel takes the same path as the surrounding text editor, through local Vulkan in windowed mode or through the compositor in client mode. <a href="/article/how-lavaui-draws">How LavaUI draws</a></p>
+</section>
+
+<section>
+  <h2>Why Swift and core WebAssembly</h2>
+  <p>The first runtime experiment put several isolated guests in a supervised worker. WasmKit had the advantage on uncached first use and memory for a few guests. Wasmtime’s JIT did better on warm instantiation and larger text transforms. For an editor command first invoked from a menu, startup latency mattered, and WasmKit fit the existing Swift distribution. The editor integration uses WasmKit. Its resource limiter still relies on a private-facing Swift interface, and the adapter classifies some traps from diagnostic text. Those are costs of the choice.</p>
+  <p>A second experiment used the WebAssembly Component Model to give C, Rust and Swift guests a common typed interface. Its Swift guest used Embedded Swift and generated C bindings. LavaUI needs full Swift features including reflection for state transfer and existential view types. Once layout moved into the guest, the team chose regular Swift WASI reactors and a versioned core-WASM ABI. Host and guest compile shared Swift boundary types, exchange bounded buffers through guest memory, and expose specific host operations as imports. This gives up a supported multi-language SDK for now.</p>
+  <p>There are two contracts to evolve. Changing how a guest calls the host can require a new ABI version. Changing what a test result means concerns the extension’s paired modules. They can share <code>Codable</code> messages encoded with <code>LavaBinaryCoding</code> while the host simply delivers the bytes.</p>
+</section>
+
+<section>
+  <h2>A model can also serve the editor directly</h2>
+  <p>The integration now reaches beyond preview panels. The TextCommands example ships a model alone and serves commands, selection edits and document actions. LavaEditor starts a command-serving instance on first use and reuses it for the session, separately from any model paired with a view. Discovery runs when typing pauses, so this avoids paying module startup on every pause.</p>
+  <p>The distinction between a workspace file and an open buffer matters here. A model’s file read sees the contents on disk. The editor owns unsaved text. When a model proposes an edit, the editor checks the document revision and applies the accepted changes as one undo step. A delayed reply therefore cannot overwrite what the user typed while the command ran.</p>
+  <p>This account follows the integration through commit <code>4f12a1c</code>. Live previews, guest output in the Extension Log and model-backed commands have landed. Native library extensions still have a supported path. The four decision records trace how the runtime experiment became the current editor design.</p>
+  <ul>
+    <li><a href="https://github.com/nikitapn/LavaUI/blob/main/docs/adr/adr-001-runtime.md">ADR 001 · Comparing WasmKit and Wasmtime</a></li>
+    <li><a href="https://github.com/nikitapn/LavaUI/blob/main/docs/adr/adr-002-wasm-view-layout.md">ADR 002 · Laying out extension views</a></li>
+    <li><a href="https://github.com/nikitapn/LavaUI/blob/main/docs/adr/adr-003-swift-guests.md">ADR 003 · Choosing a Swift guest ABI</a></li>
+    <li><a href="https://github.com/nikitapn/LavaUI/blob/main/docs/adr/adr-004-extension-view-model.md">ADR 004 · Placing the view and model</a></li>
+  </ul>
+</section>
+</article>

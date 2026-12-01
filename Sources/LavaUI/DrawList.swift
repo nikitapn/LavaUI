@@ -1710,6 +1710,7 @@ public final class DrawList {
             if let scroll = node as? ScrollNode {
                 // Record what Yoga granted; clamping against the requested size
                 // would let content scroll out of reach.
+                scroll.usesProducerScrolling = flattensSceneNodes
                 scroll.updateScrollMetrics(
                     viewport: scroll.axis == .vertical ? h : w,
                     content: scroll.measureContentLength()

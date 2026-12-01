@@ -56,6 +56,30 @@ final class EmbeddedWindowTests: XCTestCase {
         XCTAssertGreaterThan(drawn, 6 + 4 * (1 + 2 + 3), "drew \(drawn) glyphs")
     }
 
+    func testDraggingEmbeddedScrollbarMountsRowsAndKeepsOffsetOnRelease() throws {
+        let (editor, font) = try fixture()
+        let position = ScrollPosition()
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "thumb")) {
+            ScrollView(.vertical, position: position) {
+                LazyVStack(Array(0..<2000), rowHeight: 30) { row in
+                    Text("Row \(row)")
+                }
+            }
+        }
+        _ = window.frame(width: 400, height: 200, scale: 1)
+        window.handle(.press(x: 397, y: 5, button: 0, mods: 0))
+        window.handle(.move(x: 397, y: 150))
+        let dragged = window.frame(width: 400, height: 200, scale: 1)
+        XCTAssertGreaterThan(position.offset, 30000)
+        XCTAssertGreaterThan(glyphs(dragged), 0)
+        window.handle(.release(x: 397, y: 150, button: 0))
+        let offset = position.offset
+        _ = window.frame(width: 400, height: 200, scale: 1)
+        XCTAssertEqual(position.offset, offset)
+        window.handle(.wheel(x: 50, y: 50, dx: 0, dy: 1, mods: 0))
+        XCTAssertEqual(position.offset, offset - EmbeddedWindow.pixelsPerNotch)
+    }
+
     func testAListThatShrinksUnderItsOffsetIsScrolledBackToIt() throws {
         // Scrolled far down a long list, then filtered to two rows: they
         // are drawn, not left above an empty viewport.
