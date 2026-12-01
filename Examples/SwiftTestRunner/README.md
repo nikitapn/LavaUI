@@ -17,6 +17,31 @@ typed `LavaBinaryCoding` protocol (`SwiftTestProtocol`):
 
 Neither module links `Foundation`.
 
+## The Swift Tests lens
+
+The same `model.wasm` also serves a `documentActions` command, **Swift Tests**:
+in any Swift file of a SwiftPM package, a green ▶ in the gutter and a **Run**
+hint above every test — `@Test` functions and `test…` methods of `XCTestCase`
+subclasses, including those in an extension of one declared in the same file.
+A click checks the file is saved, finds its test target from
+`swift package describe`, builds and lists the tests, and runs exactly that one
+with `swift test --skip-build --filter`; the result is the notice. Everything
+goes through `HostFiles` and `HostProcess`, so on a remote folder it runs on
+the host. The editor keeps one instance of the model for the lens, apart from
+the runner tabs' instances.
+
+Tests are found by `SwiftTestDiscovery`, a scanner rather than SwiftParser:
+SwiftParser is large, and inside the WASM interpreter a big file risks the
+model's per-call deadline on every typing pause. It skips comments and string
+literals (multi-line, raw, interpolated) and follows braces; it does not
+evaluate `#if`, and does not know about a test class declared in another file
+when the tests are in an extension of it. On this repository it finds exactly
+the XCTest tests `swift test list` does. `./Examples/SwiftTestRunner/check-discovery.sh`
+checks it natively with plain `swiftc`.
+
+It replaces the native `Examples/SwiftTestExtension`, which needs the
+toolchain's SwiftParser libraries and a native worker process.
+
 ## Build & Install
 
 ```sh

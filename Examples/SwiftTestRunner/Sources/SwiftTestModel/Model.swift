@@ -3,15 +3,21 @@ import SwiftTestProtocol
 
 @_cdecl("lava_start")
 func start() {
-    ModelHost.start {
+    ModelHost.start { () async -> Void in
+        // One module, two roles. The editor runs an instance per runner tab,
+        // which talks to its view, and one for the gutter lens, which it
+        // asks through `EditorCommands`; each waits on the other's stream
+        // for nothing.
+        async let lens: Void = EditorCommands.serve { invocation in await TestLens.answer(invocation) }
         await TestRunnerModel().run()
+        await lens
     }
 }
 
 /// Runs inside `model.wasm` next to the workspace (locally in LavaEditor OR
 /// remotely on LavaEditorHost). Single-threaded on `ModelHostExecutor`, so all
 /// state mutations are race-free without locks.
-private final class TestRunnerModel: @unchecked Sendable {
+final class TestRunnerModel: @unchecked Sendable {
     private var snapshot = RunnerSnapshot(
         workspaceRoot: ModelHost.workspaceRoot,
         phase: "Ready",
@@ -471,7 +477,7 @@ private final class TestRunnerModel: @unchecked Sendable {
         return String(trimmed[..<end])
     }
 
-    private static func stripANSI(_ text: String) -> String {
+    static func stripANSI(_ text: String) -> String {
         var out = ""
         var i = text.startIndex
         while i < text.endIndex {
@@ -493,7 +499,7 @@ private final class TestRunnerModel: @unchecked Sendable {
         return out
     }
 
-    private static func escapeRegex(_ text: String) -> String {
+    static func escapeRegex(_ text: String) -> String {
         let special: Set<Character> = ["\\", ".", "+", "*", "?", "(", ")", "[", "]", "{", "}", "^", "$", "|"]
         var out = ""
         for ch in text {

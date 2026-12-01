@@ -10,6 +10,12 @@
       "kind": "viewSurface",
       "languages": ["swift"],
       "fileExtensions": ["swift"]
+    },
+    {
+      "id": "tests",
+      "title": "Swift Tests",
+      "kind": "documentActions",
+      "languages": ["swift"]
     }
   ]
 }
