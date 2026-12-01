@@ -114,7 +114,9 @@ var products: [Product] = [
     .executable(name: "LavaChooser", targets: ["LavaChooser"]),
     .executable(name: "lavactl", targets: ["LavaCtl"]),
     .library(name: "LavaUI", targets: ["LavaUI"]),
+    .library(name: "LavaBinaryCoding", targets: ["LavaBinaryCoding"]),
     .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
+    .library(name: "LavaModelGuest", targets: ["LavaModelGuest"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
     .library(name: "LavaHost", targets: ["LavaHost"]),
@@ -565,6 +567,22 @@ var targets: [Target] = [
         ],
         swiftSettings: lavaUISwiftSettings
     ),
+    // Compact, stdlib-only binary Codable wire codec + JSON parser shared by
+    // WASM view/model guests and native hosts (no Foundation).
+    .target(name: "LavaBinaryCoding"),
+    // The `lava_model_v1` host imports a WASI extension model calls (workspace
+    // root, processes, timers, log, view<->model channel).
+    .target(name: "CLavaModelHost"),
+    // The guest SDK for a WASI extension model (ADR 004): single-threaded
+    // host-driven Swift concurrency executor, non-blocking HostProcess, and
+    // ModelChannel over BinaryCoding.
+    .target(
+        name: "LavaModelGuest",
+        dependencies: [
+            "LavaBinaryCoding",
+            .target(name: "CLavaModelHost", condition: .when(platforms: [.wasi])),
+        ]
+    ),
     // The guest SDK a WASI LavaUI view extension depends on: re-exports
     // `LavaUI` and supplies `GuestApp`, `HostDocument`, and `HostFonts` over
     // `lava_ui_v1`.
@@ -572,6 +590,7 @@ var targets: [Target] = [
         name: "LavaUIGuest",
         dependencies: [
             "LavaUI",
+            "LavaBinaryCoding",
             .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
         ],
         swiftSettings: [
@@ -738,6 +757,7 @@ var targets: [Target] = [
         dependencies: ["LavaUI", "LavaGuestCanvas"],
         swiftSettings: interopCxx
     ),
+    .testTarget(name: "LavaBinaryCodingTests", dependencies: ["LavaBinaryCoding"]),
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
     .testTarget(
         name: "LavaGuestRuntimeTests",
