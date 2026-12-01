@@ -1,0 +1,62 @@
+#include <stdint.h>
+
+// What a LavaUI guest asks of the editor that hosts it: fonts. A guest lays
+// out text and records glyphs, but the faces, their shaping and their
+// metrics are the editor's — the same FreeType and HarfBuzz the editor draws
+// with, so a guest's measurements are the ones the replay will draw
+// (docs/adr-002-wasm-view-layout.md).
+
+#define LAVA_UI_IMPORT(name) __attribute__((import_module("lava_ui_v1"), import_name(name)))
+
+/// A face of `path` at `size26_6`; a handle, or -1.
+LAVA_UI_IMPORT("font_load")
+int32_t lava_font_load(const void *_Nullable path, uint32_t length, uint32_t size26_6, uint32_t face_index,
+                       uint32_t raster);
+LAVA_UI_IMPORT("font_set_features")
+int32_t lava_font_set_features(int32_t font, const void *_Nullable features, uint32_t length);
+LAVA_UI_IMPORT("font_set_tracking")
+void lava_font_set_tracking(int32_t font, float tracking);
+/// Writes width, height, ascent, descent. `mode` is Yoga's measure mode;
+/// `avail_width` is ignored when it is undefined (0).
+LAVA_UI_IMPORT("font_measure")
+void lava_font_measure(int32_t font, const void *_Nullable text, uint32_t length, float avail_width, int32_t mode,
+                       float *_Nonnull out);
+/// Shapes `text`, writing up to `capacity` glyphs of five 32-bit words each
+/// (glyph id, cluster, x, y, advance). Returns how many there are, which
+/// may be more than were written.
+LAVA_UI_IMPORT("font_shape")
+int32_t lava_font_shape(int32_t font, const void *_Nullable text, uint32_t length, void *_Nullable out,
+                        int32_t capacity);
+/// Wraps `text` at `avail_width`, writing the byte offset where each line
+/// ends, up to `capacity`. Returns the line count.
+LAVA_UI_IMPORT("font_wrap")
+int32_t lava_font_wrap(int32_t font, const void *_Nullable text, uint32_t length, float avail_width,
+                       uint32_t *_Nullable ends, int32_t capacity);
+
+// Resources: what a guest's `UIFont` and `UIImage` stamp into its draw
+// commands. The ids are the host's, and the host maps them to the renderer's
+// when it replays the frame.
+
+/// A font's id for `GlyphInstance.fontId`; 0 if the face will not load.
+LAVA_UI_IMPORT("resource_register_font")
+uint32_t lava_resource_register_font(const void *_Nullable path, uint32_t length, uint32_t size26_6,
+                                     uint32_t face_index, uint32_t raster);
+/// An image's id for `Image` commands, its decoded size written to `size`
+/// (width, height); 0 if it will not load.
+LAVA_UI_IMPORT("resource_register_image")
+uint32_t lava_resource_register_image(const void *_Nullable path, uint32_t length, uint32_t max_pixel_size,
+                                      uint32_t turn, float *_Nonnull size);
+LAVA_UI_IMPORT("resource_release_image")
+void lava_resource_release_image(const void *_Nullable key, uint32_t length);
+
+// Frames.
+
+/// One finished frame: the commands and the side buffers they index into,
+/// laid out as the engine's structs (draw_command.hpp). The host copies them
+/// before returning.
+LAVA_UI_IMPORT("frame_submit")
+void lava_frame_submit(const void *_Nullable commands, uint32_t command_count,
+                       const void *_Nullable glyphs, uint32_t glyph_count,
+                       const void *_Nullable mesh_vertices, uint32_t mesh_vertex_count,
+                       const void *_Nullable spatial_vertices, uint32_t spatial_vertex_count,
+                       const void *_Nullable gradients, uint32_t gradient_count);

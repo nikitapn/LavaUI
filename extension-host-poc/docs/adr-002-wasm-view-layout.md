@@ -80,6 +80,13 @@ experiment targets a headless WASI guest.
 
 ## First experiment
 
+**Status:** the guest half works ([lavaui-guest](../lavaui-guest/README.md)).
+LavaUI's own sources build for WASI with stand-ins for the engine, and a
+`VStack` of `Text` lays out with Yoga in the guest. The frame it records
+passes the editor's `EmbeddedDrawFrame` validation. Still open: real fonts
+from the editor, and the replay.
+
+
 Render a real Swift `VStack` with `Text` and one image from a WASM guest.
 Use the viewport font so the existing single-font validator can replay the
 frame as written. Verify measured text and replayed glyph placement agree,
