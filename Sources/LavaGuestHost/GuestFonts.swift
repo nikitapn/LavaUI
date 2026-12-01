@@ -27,12 +27,29 @@ public final class GuestFonts {
     private var registeredIDs: [String: UInt32] = [:]
     private let roots: [(guest: String, host: String)]
 
+    /// The fallback chain offered to a guest, as host paths: only those a
+    /// guest can name (`guestPath(of:)`).
+    public let fallbacks: [String]
+
     /// - Parameters:
     ///   - resources: Where `/lavaui` — the guest's `LavaResources.root` —
     ///     is on this machine; LavaUI's bundled fonts are under it.
     ///   - systemFonts: Directories a guest may name directly.
-    public init(resources: String = LavaResources.root, systemFonts: [String] = ["/usr/share/fonts"]) {
+    ///   - fallbacks: The faces, in order, the guest's text falls back to
+    ///     for characters its own face lacks — the editor's own chain, so a
+    ///     guest's ✓ is drawn with the face the editor's ✓ is. Nil for
+    ///     LavaUI's symbols face and the system's broad one.
+    public init(resources: String = LavaResources.root, systemFonts: [String] = ["/usr/share/fonts"],
+                fallbacks: [String]? = nil) {
         roots = [("/lavaui", resources)] + systemFonts.map { ($0, $0) }
+        let chain = fallbacks
+            ?? [UIFont.symbolsPath(assetsRoot: resources), UIFont.systemFallbackPath()].compactMap { $0 }
+        var seen: Set<String> = []
+        var named: [String] = []
+        for path in chain where seen.insert(path).inserted {
+            if Self.guestPath(of: path, roots: roots) != nil { named.append(path) }
+        }
+        self.fallbacks = named
     }
 
     // MARK: - Paths
@@ -47,6 +64,23 @@ public final class GuestFonts {
             let prefix = root.guest.split(separator: "/", omittingEmptySubsequences: true)
             guard parts.count > prefix.count, Array(parts.prefix(prefix.count)) == prefix else { continue }
             return ([root.host] + parts.dropFirst(prefix.count).map(String.init)).joined(separator: "/")
+        }
+        return nil
+    }
+
+    /// The name a guest knows `hostPath` by, or nil if it has none — the
+    /// inverse of `resolve`.
+    public func guestPath(of hostPath: String) -> String? {
+        Self.guestPath(of: hostPath, roots: roots)
+    }
+
+    private static func guestPath(of hostPath: String, roots: [(guest: String, host: String)]) -> String? {
+        let parts = hostPath.split(separator: "/", omittingEmptySubsequences: true)
+        guard hostPath.hasPrefix("/"), !parts.contains(where: { $0 == "." || $0 == ".." }) else { return nil }
+        for root in roots {
+            let prefix = root.host.split(separator: "/", omittingEmptySubsequences: true)
+            guard parts.count > prefix.count, Array(parts.prefix(prefix.count)) == prefix else { continue }
+            return ([root.guest] + parts.dropFirst(prefix.count).map(String.init)).joined(separator: "/")
         }
         return nil
     }
@@ -119,6 +153,11 @@ public final class GuestFonts {
             guard face.raw.wrapLineAt(Int32(index), &buffer, Int32(buffer.count)) else { return [] }
             return buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
         }
+    }
+
+    /// `font_fallbacks`: the chain, as the guest names its faces.
+    public func fallbackPaths() -> [[UInt8]] {
+        fallbacks.compactMap { guestPath(of: $0).map { Array($0.utf8) } }
     }
 
     // MARK: - The font map

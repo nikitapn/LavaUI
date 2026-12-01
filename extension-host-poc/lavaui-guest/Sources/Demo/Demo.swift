@@ -15,6 +15,9 @@ func start() -> Int32 {
         print("demo: the host would not load the faces")
         return 1
     }
+    // The editor's fallback chain, as an app attaches its own: Figtree has
+    // no ✓ or ✗.
+    font.useFallbacks(HostFonts.fallbacks(pixelSize: DemoFonts.size), into: editor)
     // The viewport's face is slot 0, as for a native extension. Any other
     // face is registered, and its glyphs carry the id the editor gave it.
     guard bold.registerWithEngine(editor) else {

@@ -35,6 +35,13 @@ LAVA_UI_IMPORT("font_wrap")
 int32_t lava_font_wrap(int32_t font, const void *_Nullable text, uint32_t length, float avail_width,
                        void *_Nullable lines, uint32_t capacity);
 
+/// The faces, in order, the editor falls back to for characters a face
+/// lacks, as paths a guest can load: each ended by a NUL, written when they
+/// fit in `capacity` bytes. Returns the bytes they take. A guest attaches
+/// them with `UIFont.useFallbacks`, as an app does natively.
+LAVA_UI_IMPORT("font_fallbacks")
+int32_t lava_font_fallbacks(void *_Nullable paths, uint32_t capacity);
+
 // Resources: what a guest's `UIFont` and `UIImage` stamp into its draw
 // commands. The ids are the host's, and the host maps them to the renderer's
 // when it replays the frame.

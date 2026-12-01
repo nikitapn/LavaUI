@@ -1,3 +1,5 @@
+import CLavaUIHost
+
 // The guest's LavaResources: where LavaUI's bundled fonts are, said as the
 // host's path. A guest has no filesystem of its own — a font is named by a
 // path and the host opens it (`resource_register_font`, `font_load`) — so
@@ -12,6 +14,28 @@ public enum BundledFont {
     /// Not checked here: only the host can see whether it is there.
     public static func path(_ name: String) -> String? {
         LavaResources.fontsDirectory + "/" + name + ".ttf"
+    }
+}
+
+/// The editor's fonts, as a guest sees them.
+public enum HostFonts {
+    /// The editor's fallback chain at `pixelSize`, for `UIFont.useFallbacks`.
+    /// Natively an app builds its chain from the files it finds; a guest has
+    /// no filesystem, so the editor names the faces, and the guest loads and
+    /// registers each only when a character reaches it.
+    public static func fallbacks(pixelSize: Float) -> [FontFallback] {
+        var capacity = 256
+        while true {
+            var out = [UInt8](repeating: 0, count: capacity)
+            let needed = out.withUnsafeMutableBytes { lava_font_fallbacks($0.baseAddress, UInt32($0.count)) }
+            guard needed >= 0 else { return [] }
+            if Int(needed) > capacity {
+                capacity = Int(needed)
+                continue
+            }
+            return out.prefix(Int(needed)).split(separator: 0)
+                .map { FontFallback(path: String(decoding: $0, as: UTF8.self), pixelSize: pixelSize) }
+        }
     }
 }
 

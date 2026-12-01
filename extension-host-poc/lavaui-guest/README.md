@@ -10,20 +10,22 @@ its own FreeType and HarfBuzz, and the guest's frame comes out identical to
 the same view laid out natively.
 
 ```text
-host: instantiated in 37 ms
+host: instantiated in 34 ms
 host: font_load /lavaui/fonts/Figtree-Regular.ttf at 14.0 px → 0
 host: font_load /lavaui/fonts/Figtree-SemiBold.ttf at 14.0 px → 1
+host: font_load /lavaui/fonts/NotoSansSymbols2-Regular.ttf at 14.0 px → 2
 demo: 8 commands, 154 glyphs, the bold face is font 1
 host: frame of 8 commands and 154 glyphs
-host: lava_start returned [i32(0)] in 82 ms
-host: 1. the validator accepts it, fonts [1]
-host: 2. identical to the native layout: 154 glyphs, 8 commands, guest font 1 ↔ engine font 100
-host: 3. replayed with the editor's faces [0, 100]
+host: lava_start returned [i32(0)] in 71 ms
+host: 1. the validator accepts it, fonts [1, 2]
+host: 2. identical to the native layout: 154 glyphs, 8 commands; fonts 0 Figtree-Regular.ttf ↔ 100, 1 Figtree-SemiBold.ttf ↔ 101, 2 NotoSansSymbols2-Regular.ttf ↔ 102
+host: 3. replayed with the editor's faces [100, 101, 102]
 ```
 
 The view (`Sources/Demo/DemoView.swift`) is a `VStack` of an `HStack` (a
-title and a count in SemiBold, a `Spacer`), a `ForEach` of `Text` rows, and
-a paragraph that wraps, padded and given a background. The host compiles
+title and a count in SemiBold, a `Spacer`), a `ForEach` of `Text` rows
+whose ✓ and ✗ Figtree lacks, and a paragraph that wraps, padded and given a
+background. The host compiles
 the same file natively and checks:
 
 1. **The editor's validator** accepts the frame, with the guest's registered
@@ -102,6 +104,17 @@ WasmKit).
   `EmbeddedDrawFrame(…, fontIDs:)` and `drawEmbedded(…, fonts:)` take it, so a
   frame can use any of them; slot 0 is still the viewport's face. Replay
   registers a mapped face with the engine the first time it draws it.
+- **Fallback faces.** Natively an app builds a fallback chain from the
+  font files it finds and attaches it with `UIFont.useFallbacks`. A guest
+  cannot look for files, so the editor offers its chain (`font_fallbacks`,
+  `HostFonts.fallbacks(pixelSize:)` in the guest), as paths the guest can
+  name; faces it cannot name are left out. The guest attaches it the same
+  way, and LavaUI's own fallback code runs unchanged: a face is loaded and
+  registered (`font_load`, `resource_register_font`) only when a character
+  first needs it, and its glyphs carry its id in the font map. In the demo,
+  the first ✓ brings in Noto Sans Symbols 2 as font 2. `GuestFonts(fallbacks:)`
+  is where the editor passes its chain; the default is LavaUI's symbols face
+  and the system's broad one.
 - **Paths.** A guest names fonts by path, and only two kinds open: `/lavaui/…`,
   LavaUI's bundled fonts (`LavaResources.root` on the host), and
   `/usr/share/fonts/…`. Absolute paths only, with no `.` or `..`.
@@ -187,12 +200,6 @@ not attributed.
 
 ## What is next
 
-- **Fallback faces.** Figtree has no ✓ or ✗; natively nothing
-  substitutes here either, so both sides draw tofu and agree. A guest's
-  fallback chain (`FontStore`) checks that each face's file exists with
-  WASI's `access`, which finds nothing, because the guest has no filesystem.
-  Either the host answers that question, or it substitutes faces itself,
-  which is the better fit.
 - **`contentDigest`** is still the guest's own handle name. The editor's
   viewport check compares the real digest, so the host should hand it over.
 - **Replay.** The frame into `EmbeddedPreview` in both rendering modes, and

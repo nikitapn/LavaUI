@@ -24,6 +24,29 @@ final class GuestFontsTests: XCTestCase {
         }
     }
 
+    func testOffersTheChainAsTheGuestNamesIt() {
+        let fonts = GuestFonts(resources: "/opt/lava", systemFonts: ["/usr/share/fonts"], fallbacks: [
+            "/opt/lava/fonts/NotoSansSymbols2-Regular.ttf",
+            "/home/someone/.fonts/Private.ttf",          // not nameable: left out
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/opt/lava/fonts/NotoSansSymbols2-Regular.ttf", // once
+        ])
+        XCTAssertEqual(fonts.fallbacks, [
+            "/opt/lava/fonts/NotoSansSymbols2-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        ])
+        let offered = fonts.fallbackPaths().map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertEqual(offered, ["/lavaui/fonts/NotoSansSymbols2-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"])
+        // What is offered opens as what it was.
+        XCTAssertEqual(offered.compactMap(fonts.resolve), fonts.fallbacks)
+        XCTAssertNil(fonts.guestPath(of: "/opt/lava/../etc/passwd"))
+        XCTAssertNil(fonts.guestPath(of: "/opt/lavaX/fonts/A.ttf"))
+    }
+
+    func testTheDefaultChainStartsWithLavaUIsSymbols() {
+        let offered = GuestFonts().fallbackPaths().map { String(decoding: $0, as: UTF8.self) }
+        XCTAssertEqual(offered.first, "/lavaui/fonts/NotoSansSymbols2-Regular.ttf")
+    }
+
     func testRefusesWhatItCannotOpen() {
         let fonts = GuestFonts()
         XCTAssertEqual(fonts.load(path: bytes("/etc/hostname"), size26_6: 14 * 64, faceIndex: 0, raster: 0), -1)
