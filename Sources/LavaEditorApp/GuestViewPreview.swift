@@ -38,7 +38,7 @@ final class GuestViewPreview: @unchecked Sendable {
     private struct Rendered: @unchecked Sendable {
         let drawing: EmbeddedDrawFrame
         let fonts: [UInt32: UIFont]
-        let images: [UInt32: GuestImages.Entry]
+        let images: [UInt32: UIImage]
         let restarted: Bool
     }
 
@@ -47,7 +47,7 @@ final class GuestViewPreview: @unchecked Sendable {
         let request: Request
         let font: UIFont
         let fonts: [UInt32: UIFont]
-        let imageEntries: [UInt32: GuestImages.Entry]
+        let images: [UInt32: UIImage]
     }
 
     /// The largest module the editor reads: a LavaUI view guest is about
@@ -115,9 +115,8 @@ final class GuestViewPreview: @unchecked Sendable {
     private var busy = false
     private var frame: Frame?
     private var error: String?
-    /// Live host textures registered/uploaded on the UI thread for the guest's
-    /// image entries; released when dropped or on `close()`.
-    private var hostImages: [UInt32: (entry: GuestImages.Entry, image: UIImage)] = [:]
+    /// The editor's `GPUResourceHost`, handed to `GuestImages` when the guest
+    /// starts so bundled images register once on the host/compositor.
     private weak var resourceHost: (any GPUResourceHost)?
 
     init(module: URL, model: ModelConfig? = nil) {
@@ -139,16 +138,6 @@ final class GuestViewPreview: @unchecked Sendable {
             return current
         }
         activeChannel?.close()
-        if !hostImages.isEmpty {
-            let imagesToRelease = Array(hostImages.values.map(\.image.cacheKey))
-            let host = resourceHost
-            hostImages.removeAll()
-            if let host {
-                MainQueue.async {
-                    for key in imagesToRelease { host.releaseImage(key: key) }
-                }
-            }
-        }
     }
 
     private func ensureChannelStarted() -> Bool {
@@ -272,6 +261,7 @@ final class GuestViewPreview: @unchecked Sendable {
     func paint(_ list: DrawList, box: CanvasFrame, font: UIFont, foreground: Color,
                resources: (any GPUResourceHost)? = nil) {
         guard box.w > 0, box.h > 0 else { return }
+        if let resources { resourceHost = resources }
         let request = Request(width: box.w, height: box.h, scale: list.displayScale, face: GuestFonts.Face(font),
                               theme: Theme.current, documentGeneration: document.generation)
         if request != wanted {
@@ -282,10 +272,9 @@ final class GuestViewPreview: @unchecked Sendable {
         syncFocus(FocusManager.isFocused(focusID))
         if let frame, error == nil {
             // The last frame stays up while the next is laid out.
-            let mappedImages = resources.map { syncHostImages(frame.imageEntries, resources: $0) } ?? [:]
             let clip = CanvasFrame(x: box.x, y: box.y, w: min(box.w, frame.request.width),
                                    h: min(box.h, frame.request.height))
-            list.drawEmbedded(frame.drawing, in: clip, font: frame.font, fonts: frame.fonts, images: mappedImages)
+            list.drawEmbedded(frame.drawing, in: clip, font: frame.font, fonts: frame.fonts, images: frame.images)
         } else {
             list.pushClip(x: box.x, y: box.y, w: box.w, h: box.h)
             list.text(error ?? "Starting the view…", x: box.x + 12, y: box.y + 12, w: box.w - 24, h: font.lineHeight,
@@ -324,9 +313,12 @@ final class GuestViewPreview: @unchecked Sendable {
         let batch = events
         events.removeAll(keepingCapacity: true)
         let document = document
+        let resources = resourceHost
         queue.async { [weak self, module] in
             guard let self else { return }
-            let result = Result { try self.work(request, events: batch, document: document, module: module) }
+            let result = Result {
+                try self.work(request, events: batch, document: document, module: module, resources: resources)
+            }
             MainQueue.async { [weak self] in self?.finish(result, request: request, font: font) }
         }
     }
@@ -334,7 +326,7 @@ final class GuestViewPreview: @unchecked Sendable {
     /// On the queue: the events, then a frame if the view wants one or the
     /// request changed.
     private func work(_ request: Request, events: [EmbeddedInput], document: Document,
-                      module: URL) throws -> Rendered? {
+                      module: URL, resources: (any GPUResourceHost)?) throws -> Rendered? {
         var restarted = false
         if guest?.face != request.face {
             guest = nil
@@ -350,7 +342,8 @@ final class GuestViewPreview: @unchecked Sendable {
                 throw Failure("The view module is larger than \(Self.maximumModuleBytes >> 20) MiB.")
             }
             let fonts = GuestFonts(systemFonts: Self.allowedFontDirectories, viewport: request.face)
-            let images = GuestImages(extensionBundle: module.deletingLastPathComponent().path)
+            let images = GuestImages(extensionBundle: module.deletingLastPathComponent().path,
+                                     resourceHost: resources)
             let view = try ViewGuest(wasm: Array(data), fonts: fonts, images: images, theme: request.theme)
             view.onChannelSend = { [weak self] bytes in
                 self?.sendToModel(bytes) ?? -1
@@ -396,7 +389,7 @@ final class GuestViewPreview: @unchecked Sendable {
         guard let submitted = try view.render(width: request.width, height: request.height, scale: request.scale)
         else { throw Failure("The view drew no frame.") }
         let fonts = view.fonts.fontMap
-        let images = view.images.entries
+        let images = view.images.imageMap
         guard let drawing = EmbeddedDrawFrame(commands: submitted.commands, glyphs: submitted.glyphs,
                                               imageIDs: Set(images.keys), fontIDs: Set(fonts.keys))
         else { throw Failure("The view drew a frame the editor will not replay.") }
@@ -423,7 +416,7 @@ final class GuestViewPreview: @unchecked Sendable {
             ViewInvalidation.markDirty()
         case .success(let rendered?):
             frame = Frame(drawing: rendered.drawing, request: request, font: font, fonts: rendered.fonts,
-                          imageEntries: rendered.images)
+                          images: rendered.images)
             if rendered.restarted {
                 focused = false
                 syncFocus(FocusManager.isFocused(focusID))
@@ -434,39 +427,6 @@ final class GuestViewPreview: @unchecked Sendable {
         }
         // The tab changed, or input/model messages arrived, while this was being done.
         if wanted != request || !events.isEmpty || hasPendingChannelEvents { schedule() }
-    }
-
-    private func syncHostImages(
-        _ entries: [UInt32: GuestImages.Entry],
-        resources: any GPUResourceHost
-    ) -> [UInt32: UIImage] {
-        resourceHost = resources
-        // Release images the guest dropped or replaced.
-        for (id, existing) in hostImages where entries[id] != existing.entry {
-            resources.releaseImage(key: existing.image.cacheKey)
-            hostImages.removeValue(forKey: id)
-        }
-        var mapped: [UInt32: UIImage] = [:]
-        for (id, entry) in entries {
-            if let existing = hostImages[id], existing.entry == entry {
-                mapped[id] = existing.image
-                continue
-            }
-            let uploaded: UIImage?
-            switch entry.source {
-            case .file(let path, let maxPixelSize, let turn):
-                uploaded = resources.registerImage(path: path, maxPixelSize: maxPixelSize, turn: turn)
-            case .pixels(let rgba, let width, let height):
-                uploaded = rgba.withUnsafeBytes {
-                    resources.uploadPixels($0, width: width, height: height, stride: width * 4, format: .rgba8)
-                }
-            }
-            if let uploaded {
-                hostImages[id] = (entry, uploaded)
-                mapped[id] = uploaded
-            }
-        }
-        return mapped
     }
 
     private struct Failure: Error, CustomStringConvertible {

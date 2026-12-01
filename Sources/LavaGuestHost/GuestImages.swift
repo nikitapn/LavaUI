@@ -1,46 +1,45 @@
+import Dispatch
 import Foundation
 import LavaUI
 
 /// What the editor answers a LavaUI guest's image calls with (`lava_ui_v1`):
-/// file-backed images under the extension's bundle (`/extension/…`) or LavaUI's
-/// resources (`/lavaui/…`), and guest-rasterized pixel buffers (`uploadPixels`).
+/// file-backed images shipped inside the extension bundle (`/extension/…`) or
+/// LavaUI's resources (`/lavaui/…`).
 ///
-/// No WebAssembly runtime and no GPU device calls here: `ViewGuest` runs on a
-/// background queue, validates/measures images through `GuestImages`, and hands
-/// the snapshot of active entries (`entries`) to the UI loop to register or
-/// upload on `GPUResourceHost` during replay (`DrawList.drawEmbedded`).
+/// The guest sends only a path; the host (`GPUResourceHost`) decodes/rasterizes
+/// the image once — locally on Vulkan in standalone mode (`LAVA_CLIENT=0`), or
+/// on the compositor in client mode (`LAVA_CLIENT=1`) — and hands back a handle
+/// mapped via `imageMap` at replay time (`DrawList.drawEmbedded`).
 public final class GuestImages: @unchecked Sendable {
     public static let maximumImages = 64
     public static let maximumDimension: UInt32 = 4096
-    public static let maximumDecodedBytes = 16 << 20
 
-    public enum Source: Equatable, Sendable {
-        case file(path: String, maxPixelSize: UInt32, turn: ImageTurn)
-        case pixels(rgba: [UInt8], width: UInt32, height: UInt32)
-    }
-
-    public struct Entry: Equatable, Sendable {
-        public let id: UInt32
-        public let guestPath: String
-        public let width: UInt32
-        public let height: UInt32
-        public let byteCount: Int
-        public let source: Source
-
-        public var key: String { "guest-image:\(id)" }
+    private struct Entry {
+        let id: UInt32
+        let guestPath: String
+        let dedupKey: String
+        let image: UIImage
     }
 
     private let roots: [(guest: String, host: String, resolvedHost: String)]
+    private let resourceHost: (any GPUResourceHost)?
     private var nextID: UInt32 = 1
     private var live: [UInt32: Entry] = [:]
     private var fileLookup: [String: UInt32] = [:]
-    private var totalBytes = 0
 
     /// - Parameters:
     ///   - resources: Host directory exposed to the guest as `/lavaui`.
     ///   - extensionBundle: Optional host directory of the extension bundle,
     ///     exposed to the guest as `/extension`.
-    public init(resources: String = LavaResources.root, extensionBundle: String? = nil) {
+    ///   - resourceHost: The editor's `GPUResourceHost` (standalone `Editor`
+    ///     or compositor client). When `nil` (headless unit tests), falls back
+    ///     to probing dimensions via `Editor.decodeImage`.
+    public init(
+        resources: String = LavaResources.root,
+        extensionBundle: String? = nil,
+        resourceHost: (any GPUResourceHost)? = nil
+    ) {
+        self.resourceHost = resourceHost
         var pairs: [(String, String)] = [("/lavaui", resources)]
         if let extensionBundle, !extensionBundle.isEmpty {
             pairs.append(("/extension", extensionBundle))
@@ -48,6 +47,14 @@ public final class GuestImages: @unchecked Sendable {
         self.roots = pairs.map { guest, host in
             let resolved = URL(fileURLWithPath: host).resolvingSymlinksInPath().standardizedFileURL.path
             return (guest, host, resolved)
+        }
+    }
+
+    deinit {
+        guard let host = resourceHost, !live.isEmpty else { return }
+        let keys = live.values.map(\.image.cacheKey)
+        MainQueue.async {
+            for key in keys { host.releaseImage(key: key) }
         }
     }
 
@@ -69,9 +76,9 @@ public final class GuestImages: @unchecked Sendable {
         return nil
     }
 
-    /// `resource_register_image`: decodes the file's dimensions (applying EXIF
-    /// orientation and `turn` identically to the renderer) and returns a guest
-    /// texture id + size, or nil when refused/invalid.
+    /// `resource_register_image`: resolves `path`, asks `resourceHost` (or the
+    /// engine decoder in tests) to load the image once, and returns the guest
+    /// texture id + decoded size, or nil when refused/invalid.
     public func registerFile(
         path: [UInt8],
         maxPixelSize: UInt32,
@@ -83,111 +90,50 @@ public final class GuestImages: @unchecked Sendable {
               let imageTurn = ImageTurn(rawValue: turn)
         else { return nil }
 
-        let dedupKey = "\(hostPath)#\(maxPixelSize)#\(turn)"
+        let cappedMax = maxPixelSize == 0 ? Self.maximumDimension : min(maxPixelSize, Self.maximumDimension)
+        let dedupKey = "\(hostPath)#\(cappedMax)#\(turn)"
         if let existingID = fileLookup[dedupKey], let entry = live[existingID] {
-            return (entry.id, Float(entry.width), Float(entry.height))
+            return (entry.id, entry.image.pixelWidth, entry.image.pixelHeight)
         }
         guard live.count < Self.maximumImages else { return nil }
 
-        let cappedMax = maxPixelSize == 0 ? Self.maximumDimension : min(maxPixelSize, Self.maximumDimension)
-        guard let decoded = Editor.decodeImage(path: hostPath, maxPixelSize: cappedMax, turn: imageTurn),
+        guard let loaded = loadImage(hostPath: hostPath, maxPixelSize: cappedMax, turn: imageTurn),
+              loaded.pixelWidth > 0, loaded.pixelHeight > 0
+        else { return nil }
+
+        let id = nextID
+        nextID &+= 1
+        live[id] = Entry(id: id, guestPath: guestPath, dedupKey: dedupKey, image: loaded)
+        fileLookup[dedupKey] = id
+        return (id, loaded.pixelWidth, loaded.pixelHeight)
+    }
+
+    private func loadImage(hostPath: String, maxPixelSize: UInt32, turn: ImageTurn) -> UIImage? {
+        if let host = resourceHost {
+            // `ViewGuest` runs on a background queue; `registerImageAsync`
+            // decodes on a worker and uploads on the main thread in standalone
+            // mode, or sends the path directly to the compositor in client mode.
+            let done = DispatchSemaphore(value: 0)
+            let box = ImageResultBox()
+            host.registerImageAsync(path: hostPath, maxPixelSize: maxPixelSize, turn: turn) { image in
+                box.set(image)
+                done.signal()
+            }
+            guard done.wait(timeout: .now() + 10) == .success else { return nil }
+            return box.get()
+        }
+        // Headless fallback (unit tests without a GPU/compositor).
+        guard let decoded = Editor.decodeImage(path: hostPath, maxPixelSize: maxPixelSize, turn: turn),
               decoded.width > 0, decoded.height > 0,
               decoded.width <= Self.maximumDimension, decoded.height <= Self.maximumDimension
         else { return nil }
-
-        let byteCount = Int(decoded.width) * Int(decoded.height) * 4
-        guard totalBytes + byteCount <= Self.maximumDecodedBytes else { return nil }
-
-        let id = nextID
-        nextID &+= 1
-        let entry = Entry(
-            id: id,
-            guestPath: guestPath,
-            width: decoded.width,
-            height: decoded.height,
-            byteCount: byteCount,
-            source: .file(path: hostPath, maxPixelSize: cappedMax, turn: imageTurn)
+        return UIImage(
+            path: hostPath,
+            cacheKey: ImageStore.key(path: hostPath, maxPixelSize: maxPixelSize, turn: turn),
+            textureId: 0,
+            pixelWidth: Float(decoded.width),
+            pixelHeight: Float(decoded.height)
         )
-        live[id] = entry
-        fileLookup[dedupKey] = id
-        totalBytes += byteCount
-        return (id, Float(decoded.width), Float(decoded.height))
-    }
-
-    /// `resource_upload_pixels`: validates and normalizes guest-rasterized
-    /// pixel bytes into tightly packed RGBA8, returning a guest texture id or 0.
-    public func registerPixels(
-        bytes: [UInt8],
-        width: UInt32,
-        height: UInt32,
-        stride: UInt32,
-        format: UInt32
-    ) -> UInt32 {
-        guard live.count < Self.maximumImages,
-              width > 0, height > 0,
-              width <= Self.maximumDimension, height <= Self.maximumDimension,
-              let pixelFormat = PixelFormat(rawValue: format)
-        else { return 0 }
-
-        let rowBytes = Int(width) * 4
-        let strideBytes = Int(stride)
-        guard strideBytes >= rowBytes else { return 0 }
-        let requiredBytes = (Int(height) - 1) * strideBytes + rowBytes
-        guard bytes.count >= requiredBytes else { return 0 }
-
-        let tightBytes = rowBytes * Int(height)
-        guard totalBytes + tightBytes <= Self.maximumDecodedBytes else { return 0 }
-
-        var rgba = [UInt8](repeating: 0, count: tightBytes)
-        for row in 0..<Int(height) {
-            let srcStart = row * strideBytes
-            let dstStart = row * rowBytes
-            switch pixelFormat {
-            case .rgba8:
-                rgba.replaceSubrange(dstStart..<(dstStart + rowBytes), with: bytes[srcStart..<(srcStart + rowBytes)])
-            case .rgbx8:
-                for px in 0..<Int(width) {
-                    let s = srcStart + px * 4
-                    let d = dstStart + px * 4
-                    rgba[d] = bytes[s]
-                    rgba[d + 1] = bytes[s + 1]
-                    rgba[d + 2] = bytes[s + 2]
-                    rgba[d + 3] = 255
-                }
-            case .bgra8:
-                for px in 0..<Int(width) {
-                    let s = srcStart + px * 4
-                    let d = dstStart + px * 4
-                    rgba[d] = bytes[s + 2]
-                    rgba[d + 1] = bytes[s + 1]
-                    rgba[d + 2] = bytes[s]
-                    rgba[d + 3] = bytes[s + 3]
-                }
-            case .bgrx8:
-                for px in 0..<Int(width) {
-                    let s = srcStart + px * 4
-                    let d = dstStart + px * 4
-                    rgba[d] = bytes[s + 2]
-                    rgba[d + 1] = bytes[s + 1]
-                    rgba[d + 2] = bytes[s]
-                    rgba[d + 3] = 255
-                }
-            }
-        }
-
-        let id = nextID
-        nextID &+= 1
-        let entry = Entry(
-            id: id,
-            guestPath: "guest-image:\(id)",
-            width: width,
-            height: height,
-            byteCount: tightBytes,
-            source: .pixels(rgba: rgba, width: width, height: height)
-        )
-        live[id] = entry
-        totalBytes += tightBytes
-        return id
     }
 
     /// `resource_release_image`: releases an entry by its `guest-image:<id>`
@@ -202,14 +148,31 @@ public final class GuestImages: @unchecked Sendable {
         } else {
             doomedIDs = live.values.filter { $0.guestPath == text }.map(\.id)
         }
+        var keysToRelease: [String] = []
         for id in doomedIDs {
             if let removed = live.removeValue(forKey: id) {
-                totalBytes = max(0, totalBytes - removed.byteCount)
-                fileLookup = fileLookup.filter { $0.value != id }
+                fileLookup.removeValue(forKey: removed.dedupKey)
+                keysToRelease.append(removed.image.cacheKey)
+            }
+        }
+        if let host = resourceHost, !keysToRelease.isEmpty {
+            let keys = keysToRelease
+            MainQueue.async {
+                for key in keys { host.releaseImage(key: key) }
             }
         }
     }
 
-    /// Snapshot of currently live guest images, keyed by guest texture id.
-    public var entries: [UInt32: Entry] { live }
+    /// Every live guest image by the guest's texture id, ready to pass straight
+    /// to `DrawList.drawEmbedded(_:in:font:fonts:images:)`.
+    public var imageMap: [UInt32: UIImage] {
+        live.mapValues(\.image)
+    }
+}
+
+private final class ImageResultBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var image: UIImage?
+    func set(_ value: UIImage?) { lock.withLock { image = value } }
+    func get() -> UIImage? { lock.withLock { image } }
 }

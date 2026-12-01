@@ -27,34 +27,6 @@ final class GuestImagesTests: XCTestCase {
         XCTAssertNil(images.resolve("/etc/passwd"), "paths outside allowed roots must be rejected")
     }
 
-    func testPixelUploadNormalizesFormatsAndRespectsReleaseAndBudget() {
-        let images = GuestImages()
-        // 2x1 BGRA pixel buffer with padded stride (12 bytes/row, rowBytes = 8).
-        let bgra: [UInt8] = [
-            10, 20, 30, 255,   // pixel 0: B=10, G=20, R=30, A=255
-            40, 50, 60, 128,   // pixel 1: B=40, G=50, R=60, A=128
-            99, 99, 99, 99,    // row padding
-        ]
-        let id = images.registerPixels(bytes: bgra, width: 2, height: 1, stride: 12, format: PixelFormat.bgra8.rawValue)
-        XCTAssertNotEqual(id, 0)
-        guard let entry = images.entries[id],
-              case .pixels(let rgba, let w, let h) = entry.source else {
-            return XCTFail("expected pixel entry")
-        }
-        XCTAssertEqual(w, 2)
-        XCTAssertEqual(h, 1)
-        XCTAssertEqual(rgba, [30, 20, 10, 255, 60, 50, 40, 128])
-
-        // Reject invalid stride / truncated buffer / unknown format.
-        XCTAssertEqual(images.registerPixels(bytes: bgra, width: 2, height: 1, stride: 4, format: 0), 0)
-        XCTAssertEqual(images.registerPixels(bytes: [1, 2, 3], width: 2, height: 1, stride: 8, format: 0), 0)
-        XCTAssertEqual(images.registerPixels(bytes: bgra, width: 2, height: 1, stride: 12, format: 99), 0)
-
-        // Release removes the entry.
-        images.release(key: Array("guest-image:\(id)".utf8))
-        XCTAssertNil(images.entries[id])
-    }
-
     func testRegisterFileDecodesRealPNGAndDeduplicates() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("guest-images-png-\(UUID().uuidString)")
@@ -70,12 +42,77 @@ final class GuestImagesTests: XCTestCase {
         let first = try XCTUnwrap(images.registerFile(path: Array("/extension/dot.png".utf8), maxPixelSize: 0, turn: 0))
         XCTAssertEqual(first.width, 1)
         XCTAssertEqual(first.height, 1)
+        XCTAssertEqual(images.imageMap.count, 1)
 
         // Requesting the same file again deduplicates to the same id.
         let second = try XCTUnwrap(images.registerFile(path: Array("/extension/dot.png".utf8), maxPixelSize: 0, turn: 0))
         XCTAssertEqual(second.id, first.id)
 
         images.release(key: Array("/extension/dot.png".utf8))
-        XCTAssertTrue(images.entries.isEmpty)
+        XCTAssertTrue(images.imageMap.isEmpty)
+    }
+
+    func testResourceHostLoadsOnceAndReleasesOnReleaseAndDeinit() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("guest-images-host-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("stub".utf8).write(to: root.appendingPathComponent("a.png"))
+        try Data("stub".utf8).write(to: root.appendingPathComponent("b.png"))
+
+        let host = StubResourceHost()
+        do {
+            let images = GuestImages(extensionBundle: root.path, resourceHost: host)
+            let a1 = try XCTUnwrap(images.registerFile(path: Array("/extension/a.png".utf8), maxPixelSize: 0, turn: 0))
+            let a2 = try XCTUnwrap(images.registerFile(path: Array("/extension/a.png".utf8), maxPixelSize: 0, turn: 0))
+            let b1 = try XCTUnwrap(images.registerFile(path: Array("/extension/b.png".utf8), maxPixelSize: 128, turn: 1))
+            XCTAssertEqual(a1.id, a2.id)
+            XCTAssertEqual(a1.width, 64)
+            XCTAssertEqual(a1.height, 48)
+            XCTAssertEqual(host.registerCalls.count, 2, "deduplicated path must register once on host")
+            XCTAssertEqual(images.imageMap[a1.id]?.textureId, 100)
+            XCTAssertEqual(images.imageMap[b1.id]?.textureId, 101)
+
+            images.release(key: Array("guest-image:\(a1.id)".utf8))
+            MainQueue.drain()
+            XCTAssertEqual(host.releasedKeys, ["stub:100"])
+        }
+        // Dropping `GuestImages` releases remaining registered textures.
+        MainQueue.drain()
+        XCTAssertEqual(host.releasedKeys, ["stub:100", "stub:101"])
+    }
+}
+
+private final class StubResourceHost: GPUResourceHost, @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextTex: UInt32 = 100
+    var registerCalls: [(path: String, maxPixelSize: UInt32, turn: ImageTurn)] = []
+    var releasedKeys: [String] = []
+
+    func registerFont(path: String, pixelSize26_6: UInt32, faceIndex: UInt32, rasterFlags: UInt32) -> UInt32? { nil }
+
+    func registerImage(path: String, maxPixelSize: UInt32, turn: ImageTurn) -> UIImage? {
+        lock.withLock {
+            registerCalls.append((path, maxPixelSize, turn))
+            let id = nextTex
+            nextTex += 1
+            return UIImage(path: path, cacheKey: "stub:\(id)", textureId: id, pixelWidth: 64, pixelHeight: 48)
+        }
+    }
+
+    func registerImageAsync(
+        path: String, maxPixelSize: UInt32, turn: ImageTurn,
+        completion: @escaping @Sendable (UIImage?) -> Void
+    ) {
+        completion(registerImage(path: path, maxPixelSize: maxPixelSize, turn: turn))
+    }
+
+    func registerImage(data: [UInt8], maxPixelSize: UInt32) -> UIImage? { nil }
+
+    func uploadPixels(_ pixels: UnsafeRawBufferPointer, width: UInt32, height: UInt32,
+                      stride: UInt32, format: PixelFormat) -> UIImage? { nil }
+
+    func releaseImage(key: String) {
+        lock.withLock { releasedKeys.append(key) }
     }
 }

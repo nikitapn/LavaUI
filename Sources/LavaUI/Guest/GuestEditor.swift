@@ -157,23 +157,13 @@ final class GuestResources: GPUResourceHost, @unchecked Sendable {
         completion(registerImage(path: path, maxPixelSize: maxPixelSize, turn: turn))
     }
 
-    /// Bytes are not sent: an image crosses as a path the host opens itself,
-    /// or as raw pixels through `uploadPixels`.
+    /// Bytes are not sent: an extension ships its image assets and names them
+    /// by path (`/extension/…` or `/lavaui/…`) so the editor or compositor
+    /// decodes and owns the texture directly.
     func registerImage(data: [UInt8], maxPixelSize: UInt32) -> UIImage? { nil }
 
     func uploadPixels(_ pixels: UnsafeRawBufferPointer, width: UInt32, height: UInt32, stride: UInt32,
-                      format: PixelFormat) -> UIImage? {
-        guard width > 0, height > 0, let base = pixels.baseAddress, pixels.count > 0 else { return nil }
-        let id = lava_resource_upload_pixels(base, UInt32(pixels.count), width, height, stride, format.rawValue)
-        guard id != 0 else { return nil }
-        return UIImage(
-            path: "guest-image:\(id)",
-            cacheKey: "guest-image:\(id)",
-            textureId: id,
-            pixelWidth: Float(width),
-            pixelHeight: Float(height)
-        )
-    }
+                      format: PixelFormat) -> UIImage? { nil }
 
     func releaseImage(key: String) {
         var bytes = Array(key.utf8)

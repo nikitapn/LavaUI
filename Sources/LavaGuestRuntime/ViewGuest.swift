@@ -541,13 +541,6 @@ public final class ViewGuest {
             link.store(i32(a[4]), words: [registered.width.bitPattern, registered.height.bitPattern])
             return [.i32(registered.id)]
         }
-        define("resource_upload_pixels", [.i32, .i32, .i32, .i32, .i32, .i32], [.i32]) { a in
-            guard let pixels = link.bytes(i32(a[0]), i32(a[1]), limit: GuestImages.maximumDecodedBytes) else {
-                return [.i32(0)]
-            }
-            return [.i32(images.registerPixels(bytes: pixels, width: i32(a[2]), height: i32(a[3]),
-                                               stride: i32(a[4]), format: i32(a[5])))]
-        }
         define("resource_release_image", [.i32, .i32], []) { a in
             if let key = link.bytes(i32(a[0]), i32(a[1])) {
                 images.release(key: key)
