@@ -1,4 +1,4 @@
-import LavaUI
+import LavaUIGuest
 
 // A guest-side LavaUI view (ADR 002, ADR 004): kept between frames in an
 // `EmbeddedWindow`, laid out and recorded inside the WASI guest with the

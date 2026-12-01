@@ -44,47 +44,68 @@ the same file natively and checks:
 
 ## Build and run
 
-From this directory, with Swift 6.4.3 and its WASM SDK:
+From the repository root, with Swift 6.4.3 and its WASM SDK (`swift-6.4.3-RELEASE_wasm`):
+
+```sh
+./scripts/test-wasm-guest.sh
+```
+
+Or step by step from this directory:
 
 ```sh
 swift build --build-system native --swift-sdk swift-6.4.3-RELEASE_wasm -c release --product Demo \
-    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor -Xlinker --export=lava_start -Xlinker --export=lava_frame -Xlinker --export=lava_input -Xlinker --strip-all
+    -Xcxx -fno-exceptions \
+    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor \
+    -Xlinker --export=lava_start -Xlinker --export=lava_frame -Xlinker --export=lava_input -Xlinker --strip-all
 cd .. && swift build --package-path lavaui-guest/host --build-system native -c release \
     --scratch-path .build/lavaui-guest-host
 .build/lavaui-guest-host/release/LavaUIHost lavaui-guest/.build/wasm32-unknown-wasip1/release/Demo.wasm
 ```
 
-The host depends on the main package by path, for `LavaGuestHost` and
-LavaUI, so its first build compiles the engine.
+The demo package depends directly on the main package's `LavaUIGuest` library
+product (no symlinks). The host depends on the main package by path too, for
+`LavaGuestRuntime`, `LavaGuestHost` and `LavaUI`.
 
 ## How
 
-The sources are the repository's, symlinked: `Sources/LavaUI` links 88 of
-LavaUI's files, and `CYoga`, `LavaText` and `LavaMenu` link whole targets.
-A build here compiles exactly what the editor compiles. What a guest cannot
-build is left out or replaced, and that list is the seam.
+`LavaUI` itself builds on both Linux and `wasm32-unknown-wasip1`:
 
-**No C++ interop.** Swift 6.4.3's WASI SDK cannot import any C++ header
+- `Sources/LavaUI/` holds the engine-free core (no Foundation, no C++ engine),
+  with Linux-only files under `Sources/LavaUI/Native/` (`#if !os(WASI)`) and
+  the two WASI stand-ins (`GuestEditor`, `FoundationStandIns`) under
+  `Sources/LavaUI/Guest/` (`#if os(WASI)`).
+- `Sources/LavaUIResources` holds the bundled fonts (mirroring
+  `CanvasResources`) so `LavaUI` has no `resources:` declaration and SwiftPM
+  does not synthesize a Foundation-importing `Bundle.module` accessor on WASI.
+- `Sources/CLavaUIHost` declares the `lava_ui_v1` C import ABI.
+- `Sources/LavaGuestCanvas` provides the Swift draw-command layouts (verified
+  byte-for-byte against `CxxCanvas` in `DrawListWireValueTests`) and the WASI
+  `canvas.Font` and `std.string` stand-ins.
+- `Sources/LavaUIGuest` re-exports `LavaUI` and provides `GuestApp`,
+  `HostDocument`, and `HostFonts`, so a view extension is a package with one
+  dependency (`LavaUIGuest`) and three `@_cdecl` exports.
+
+**No C++ interop on WASI.** Swift 6.4.3's WASI SDK cannot import any C++ header
 into Swift. Its libc++ and wasi-libc module maps form a cycle
 (`SwiftWASILibc → std_inttypes_h → SwiftWASILibc`), reproduced with a
 one-struct header and not fixed by `-fbuiltin-headers-in-system-modules`.
 LavaUI needs C++ only for the engine's draw-command structs, so
-`Sources/CxxCanvas` declares them in Swift: the same fields in the same
-order with the same defaults, checked against the header's `static_assert`
-sizes. Yoga is C++ behind a C API and compiles in its own target, without
-exceptions; WASI has no exception runtime, and Yoga's fatal assertion
-aborts instead.
+`Sources/LavaGuestCanvas` declares them in Swift: the same fields in the same
+order with the same defaults, checked against `CxxCanvas` in
+`DrawListWireValueTests`. Yoga is C++ behind a C API (`CYoga` in `canvas/`) and
+compiles with `-Xcxx -fno-exceptions` on WASI (no exception runtime; Yoga's
+fatal assertion aborts instead).
 
 **Stand-ins for the engine.** Each keeps the name LavaUI uses, so LavaUI's
 files compile unchanged:
 
 | Stand-in | For | Answered by |
 | --- | --- | --- |
-| `CxxCanvas.canvas.Font` | FreeType and HarfBuzz behind `UIFont` | the host: `font_load`, `font_measure`, `font_shape`, `font_wrap` |
-| `CxxStdlib.std.string` | the one libc++ type `Font.swift` passes | a Swift `String` |
-| `Editor` (`GuestEditor.swift`) | the engine and window | its own frame buffers; frames go to `frame_submit`, fonts and images to `resource_register_*` |
-| `Trace` | Tracy | nothing |
-| `LavaResources` | the bundle | a host path (`/lavaui`), since a guest has no filesystem |
+| `LavaGuestCanvas.canvas.Font` | FreeType and HarfBuzz behind `UIFont` | the host: `font_load`, `font_measure`, `font_shape`, `font_wrap` |
+| `LavaGuestCanvas.std.string` | the one libc++ type `Font.swift` passes | a Swift `String` |
+| `Editor` (`Sources/LavaUI/Guest/GuestEditor.swift`) | the engine and window | its own frame buffers; frames go to `frame_submit`, fonts and images to `resource_register_*` |
+| `Trace` (`Sources/LavaUI/Trace.swift`) | Tracy | no-op when not `LAVA_TRACY && os(Linux)` |
+| `LavaResources` (`Sources/LavaUI/Resources.swift`) | the bundle | a host path (`/lavaui`), since a guest has no filesystem |
 
 The host imports are `Sources/CLavaUIHost/include/CLavaUIHost.h`
 (`lava_ui_v1`).
