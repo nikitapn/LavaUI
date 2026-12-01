@@ -637,7 +637,7 @@ public enum ClickCounter {
 
     /// Returns how many clicks this one continues (1 = single, 2 = double…).
     public static func register(x: Float, y: Float) -> Int {
-        let t = Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+        let t = MonotonicTime.seconds()
         let near = abs(x - lastX) <= slop && abs(y - lastY) <= slop
         streak = (t - lastAt <= interval && near) ? streak + 1 : 1
         lastAt = t

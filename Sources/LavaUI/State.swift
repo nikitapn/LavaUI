@@ -415,7 +415,7 @@ public enum FrameScheduler {
 
     /// Seconds since boot, on a monotonic clock. The time base for every deadline here.
     public static func now() -> Double {
-        Double(DispatchTime.now().uptimeNanoseconds) / 1_000_000_000
+        MonotonicTime.seconds()
     }
 
     /// Requests a wake no later than `seconds` from now. Earliest wins.
