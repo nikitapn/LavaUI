@@ -22,7 +22,9 @@ func start() -> Int32 {
         print("demo: the host would not register the bold face")
         return 1
     }
-    GuestApp.start(editor: editor, font: font) { DemoView(bold: bold) }
+    // Built again whenever the document changes: `HostDocument.current` is
+    // read here, in the root, and the view's own state is kept.
+    GuestApp.start(editor: editor, font: font) { DemoView(bold: bold, log: HostDocument.current.text) }
     return 0
 }
 

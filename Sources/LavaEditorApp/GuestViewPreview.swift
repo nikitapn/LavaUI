@@ -23,6 +23,15 @@ final class GuestViewPreview: @unchecked Sendable {
         /// The editor's theme, which the view draws in; a change reaches a
         /// running guest without a restart.
         var theme: Theme
+        /// Which text of the document; the text itself travels beside.
+        var documentGeneration: Int
+    }
+
+    /// The document the view previews, as the editor has it.
+    private struct Document: @unchecked Sendable {
+        var path = ""
+        var text = ""
+        var generation = 0
     }
 
     /// Made on the queue and never changed after: handed to the UI loop.
@@ -62,6 +71,9 @@ final class GuestViewPreview: @unchecked Sendable {
 
     /// The last request the queue rendered; the queue's alone.
     private var rendered: Request?
+    /// The document generation the guest was last given; the queue's alone.
+    private var delivered = -1
+    private var document = Document()
 
     let focusID = NodeID.generate()
     private var wanted: Request?
@@ -78,10 +90,22 @@ final class GuestViewPreview: @unchecked Sendable {
         self.module = module
     }
 
+    /// The tab's text, unsaved edits included. Reaches the running view at
+    /// its next frame; its state stays. False for a document too large to
+    /// hand over (`ViewGuest.maximumDocumentBytes`).
+    @discardableResult
+    func setDocument(path: String, text: String) -> Bool {
+        guard text.utf8.count <= ViewGuest.maximumDocumentBytes else { return false }
+        if document.generation > 0, document.path == path, document.text == text { return true }
+        document = Document(path: path, text: text, generation: document.generation + 1)
+        ViewInvalidation.markDirty()
+        return true
+    }
+
     func paint(_ list: DrawList, box: CanvasFrame, font: UIFont, foreground: Color) {
         guard box.w > 0, box.h > 0 else { return }
         let request = Request(width: box.w, height: box.h, scale: list.displayScale, face: GuestFonts.Face(font),
-                              theme: Theme.current)
+                              theme: Theme.current, documentGeneration: document.generation)
         if request != wanted {
             wanted = request
             wantedFont = font
@@ -130,20 +154,23 @@ final class GuestViewPreview: @unchecked Sendable {
         busy = true
         let batch = events
         events.removeAll(keepingCapacity: true)
+        let document = document
         queue.async { [weak self, module] in
             guard let self else { return }
-            let result = Result { try self.work(request, events: batch, module: module) }
+            let result = Result { try self.work(request, events: batch, document: document, module: module) }
             MainQueue.async { [weak self] in self?.finish(result, request: request, font: font) }
         }
     }
 
     /// On the queue: the events, then a frame if the view wants one or the
     /// request changed.
-    private func work(_ request: Request, events: [EmbeddedInput], module: URL) throws -> Rendered? {
+    private func work(_ request: Request, events: [EmbeddedInput], document: Document,
+                      module: URL) throws -> Rendered? {
         var restarted = false
         if guest?.face != request.face {
             guest = nil
             rendered = nil
+            delivered = -1
             restarted = true
             guard let size = try module.resourceValues(forKeys: [.fileSizeKey]).fileSize,
                   size <= Self.maximumModuleBytes else {
@@ -160,6 +187,12 @@ final class GuestViewPreview: @unchecked Sendable {
         }
         guard let view = guest?.view else { throw Failure("The view did not start.") }
         view.theme = request.theme
+        if delivered != document.generation {
+            guard view.setDocument(path: document.path, text: document.text) else {
+                throw Failure("The document is larger than \(ViewGuest.maximumDocumentBytes >> 20) MiB.")
+            }
+            delivered = document.generation
+        }
         // Input meant for a view that has just been started again is about
         // a frame it never drew.
         var wants = false

@@ -45,6 +45,14 @@ let viewportFace = GuestFonts.Face(path: LavaResources.root + "/fonts/" + DemoFo
 // Both sides in the editor's windowed theme; it changes to Dark below.
 Theme.current = .paper
 let guest = try ViewGuest(wasm: wasm, fonts: GuestFonts(viewport: viewportFace), theme: .paper)
+// The document the view previews; edited below.
+var log = """
+    Suite ParserTests
+    testParsesEmpty: passed 0.002 s
+    testParsesNested: passed 0.004 s
+    testRejectsTrailing: failed XCTAssertThrowsError failed: no error thrown for "[1,]"
+    """
+guard guest.setDocument(path: "/work/run.testlog", text: log) else { fail("the document was refused") }
 print("host: instantiated in \(milliseconds(since: started))")
 started = Date()
 try guest.run()
@@ -85,7 +93,7 @@ guard let regular = UIFont(path: fontsDirectory + DemoFonts.regular, pixelSize: 
       regular.registerWithEngine(editor), bold.registerWithEngine(editor) else { fail("native faces") }
 // The chain the guest was offered, by the host's own paths.
 regular.useFallbacks(guest.fonts.fallbacks.map { FontFallback(path: $0, pixelSize: DemoFonts.size) }, into: editor)
-let native = EmbeddedWindow(editor: editor, font: regular) { DemoView(bold: bold) }
+let native = EmbeddedWindow(editor: editor, font: regular) { DemoView(bold: bold, log: log) }
 
 // MARK: - Comparing
 
@@ -197,6 +205,31 @@ try compare("erased")
 try send(.focus(false), "blur")
 try send(.text("x"), "type while blurred")
 try compare("typing while blurred went nowhere")
+
+// The document is edited under a running view: the failure is fixed and a
+// test added. Both rebuild from the new text and keep their state.
+try send(.focus(true), "focus")
+try click(target(glyphs: 12, "Filter tests"), "click the filter")
+for character in "pars" { try send(.text(character), "type") }
+try compare("filtered to \"pars\"")
+log = """
+    Suite ParserTests
+    testParsesEmpty: passed 0.002 s
+    testParsesNested: passed 0.004 s
+    testParsesArrays: passed 0.003 s
+    testRejectsTrailing: passed 0.001 s
+    """
+guard guest.setDocument(path: "/work/run.testlog", text: log) else { fail("the edit was refused") }
+ViewInvalidation.markGlobalsChanged()
+try compare("the document edited, the filter kept")
+guard decode(lastNative.commands, as: canvas.DrawCommand.self)
+        .contains(where: { $0.kind == DrawKind.text.rawValue && Int($0.w) == 18 }) else {
+    fail("the new test is not on screen")   // "✓ testParsesArrays"
+}
+for _ in 0..<4 { try send(.key(code: KeyCode.backspace, mods: 0, isPress: true, isRepeat: false), "Backspace") }
+try send(.focus(false), "blur")
+try compare("4 of 4 passed")
+try compare("the same document again")
 
 // The editor's theme changes under a running view: no restart.
 Theme.current = .dark

@@ -128,10 +128,16 @@ final class DocumentPreview {
                 return
             }
             if provider.command.kind == .viewSurface {
-                // The view keeps running as the document changes; it does
-                // not read the document yet.
-                if case .guestView = content { return }
-                content = .guestView(GuestViewPreview(module: provider.library))
+                // The view keeps running as the document changes, and is
+                // handed the new text: its state stays.
+                let view: GuestViewPreview
+                if case .guestView(let running) = content {
+                    view = running
+                } else {
+                    view = GuestViewPreview(module: provider.library)
+                    content = .guestView(view)
+                }
+                view.setDocument(path: source.url?.path ?? "", text: source.text)
                 return
             }
             if provider.command.kind == .embeddedSurface {

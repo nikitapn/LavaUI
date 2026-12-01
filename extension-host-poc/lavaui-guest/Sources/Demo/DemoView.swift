@@ -10,8 +10,48 @@ enum DemoFonts {
     static let semiBold = "Figtree-SemiBold.ttf"
 }
 
+/// A test run, as the `.testlog` the view previews says it:
+///
+/// ```text
+/// Suite ParserTests
+/// testParsesEmpty: passed 0.002 s
+/// testRejectsTrailing: failed no error thrown for "[1,]"
+/// ```
+///
+/// Lines it cannot read are skipped, so a half-typed line costs only itself.
+struct TestLog: Equatable {
+    struct Result: Equatable {
+        var name: String
+        var passed: Bool
+        var detail: String
+    }
+
+    var suite = "Tests"
+    var results: [Result] = []
+
+    init(_ text: String) {
+        for raw in text.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = raw.drop { $0 == " " || $0 == "\t" }
+            if line.hasPrefix("Suite ") {
+                suite = String(line.dropFirst(6))
+                continue
+            }
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let name = String(line[..<colon])
+            let rest = line[line.index(after: colon)...].drop { $0 == " " }
+            let passed: Bool
+            if rest.hasPrefix("passed") { passed = true } else if rest.hasPrefix("failed") { passed = false } else { continue }
+            let detail = String(rest.dropFirst(6).drop { $0 == " " })
+            guard !name.isEmpty else { continue }
+            results.append(Result(name: name, passed: passed, detail: detail))
+        }
+    }
+}
+
 struct DemoView: View {
     let bold: UIFont
+    /// The document's text: the `.testlog` this view previews.
+    let log: String
 
     /// The editor's theme (`GuestApp.adoptEditorTheme`), so the view looks
     /// like the editor around it. Failure keeps a red of its own, mixed
@@ -21,35 +61,31 @@ struct DemoView: View {
         let text = Theme.current.textPrimary
         return Color(r: 0.85 * 0.8 + text.r * 0.2, g: 0.2 * 0.8 + text.g * 0.2, b: 0.2 * 0.8 + text.b * 0.2)
     }
-    private static let results: [(name: String, passed: Bool, detail: String)] = [
-        ("testParsesEmpty", true, "0.002 s"),
-        ("testParsesNested", true, "0.004 s"),
-        ("testRejectsTrailing", false, "XCTAssertThrowsError failed: no error thrown for \"[1,]\""),
-    ]
-
-    @State private var expanded: Set<Int> = []
+    /// Keyed by name, so an edit above a row does not open another one.
+    @State private var expanded: Set<String> = []
     @State private var filter = ""
     @State private var runs = 1
 
     var body: some View {
-        let shown = Self.results.indices.filter { filter.isEmpty || Self.results[$0].name.lowercased().contains(filter.lowercased()) }
+        let run = TestLog(log)
+        let results = run.results
+        let shown = results.filter { filter.isEmpty || $0.name.lowercased().contains(filter.lowercased()) }
         return VStack(spacing: 6) {
             HStack(spacing: 8) {
-                Text("ParserTests", color: ink, lineLimit: 1).font(bold)
+                Text(run.suite, color: ink, lineLimit: 1).font(bold)
                 Spacer()
                 Text("Run \(runs)", color: ink, lineLimit: 1, onClick: { runs += 1 }).font(bold)
-                Text("\(Self.results.filter(\.passed).count) of \(Self.results.count) passed", color: ink,
+                Text("\(results.filter(\.passed).count) of \(results.count) passed", color: ink,
                      lineLimit: 1).font(bold)
             }
             TextField(text: $filter, placeholder: "Filter tests")
-            ForEach(shown, id: \.self) { index in
-                let result = Self.results[index]
+            ForEach(shown, id: \.name) { result in
                 VStack(spacing: 2) {
                     Text((result.passed ? "✓ " : "✗ ") + result.name, color: result.passed ? ink : failed,
                          lineLimit: 1, onClick: {
-                             if expanded.contains(index) { expanded.remove(index) } else { expanded.insert(index) }
+                             if expanded.contains(result.name) { expanded.remove(result.name) } else { expanded.insert(result.name) }
                          })
-                    if expanded.contains(index) {
+                    if expanded.contains(result.name), !result.detail.isEmpty {
                         Text(result.detail, color: Theme.current.textSecondary).padding(.leading, 18)
                     }
                 }

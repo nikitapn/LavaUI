@@ -10,19 +10,21 @@ its own FreeType and HarfBuzz, and the guest's frame comes out identical to
 the same view laid out natively.
 
 ```text
-host: instantiated in 46.5 ms
-host: lava_start in 22.2 ms, input taken
-host: first frame: identical — 15 commands, 171 glyphs; guest frame in 74.4 ms
+host: first frame: identical — 15 commands, 171 glyphs; guest frame in 74.0 ms
 host: hovering Run: identical — 16 commands, 171 glyphs; guest frame in 0.2 ms
-host: the pointer gone: identical — 15 commands, 171 glyphs; guest frame in 0.1 ms
-host: Run 2: identical — 16 commands, 171 glyphs; guest frame in 4.0 ms
-host: the failing row expanded: identical — 18 commands, 225 glyphs; guest frame in 2.2 ms
-host: the filter focused: identical — 18 commands, 225 glyphs; guest frame in 10.0 ms
-host: typed "nest": identical — 14 commands, 125 glyphs; guest frame in 9.3 ms
-host: erased: identical — 18 commands, 225 glyphs; guest frame in 2.3 ms
-host: typing while blurred went nowhere: identical — 17 commands, 225 glyphs; guest frame in 2.1 ms
-host: the editor went dark: identical — 17 commands, 225 glyphs; guest frame in 2.1 ms
-host: a move over nothing asks for no frame (a typed frame took 9.3 ms)
+host: the pointer gone: identical — 15 commands, 171 glyphs; guest frame in 0.2 ms
+host: Run 2: identical — 16 commands, 171 glyphs; guest frame in 4.4 ms
+host: the failing row expanded: identical — 18 commands, 225 glyphs; guest frame in 2.6 ms
+host: the filter focused: identical — 18 commands, 225 glyphs; guest frame in 10.5 ms
+host: typed "nest": identical — 14 commands, 125 glyphs; guest frame in 9.0 ms
+host: erased: identical — 18 commands, 225 glyphs; guest frame in 2.7 ms
+host: typing while blurred went nowhere: identical — 17 commands, 225 glyphs; guest frame in 2.6 ms
+host: filtered to "pars": identical — 15 commands, 142 glyphs; guest frame in 2.8 ms
+host: the document edited, the filter kept: identical — 16 commands, 160 glyphs; guest frame in 3.5 ms
+host: 4 of 4 passed: identical — 17 commands, 196 glyphs; guest frame in 3.1 ms
+host: the same document again: identical — 17 commands, 196 glyphs; guest frame in 0.2 ms
+host: the editor went dark: identical — 17 commands, 196 glyphs; guest frame in 2.7 ms
+host: a move over nothing asks for no frame (a typed frame took 9.0 ms)
 host: replayed with the editor's faces [100, 101, 102]
 ```
 
@@ -189,6 +191,28 @@ its state intact. `ViewGuest.theme` is what the editor sets.
 The caret is the renderer's `blinkRect`, which the validator now accepts: a
 focused field costs the guest no frames while it blinks.
 
+## The document
+
+A view previews a tab, and gets its text as the editor has it — unsaved
+edits included. Like the theme, it is pulled: `document_generation` is a
+counter the guest's `GuestApp` reads before each frame, and when it moves
+the guest fetches the text (`document_get`, UTF-8) and the path
+(`document_path`, a name to show, not a file it can open), sets
+`HostDocument.current` and marks the view's globals changed. A view that
+reads it in its root is built again with the new text, and its `@State`
+stays: an expanded row stays expanded, a filter keeps its text. Up to
+8 MiB, the editor's preview limit (`ViewGuest.maximumDocumentBytes`); the
+same text twice is no frame at all.
+
+The demo is now a viewer of what it previews: `DemoView(bold:log:)` reads a
+`.testlog` — `Suite Name`, then `test: passed|failed detail` per line — and
+the host's script edits it mid-run (a failure fixed, a test added) and
+checks both sides still agree, with the filter kept.
+
+In the editor, the tab is handed the source tab's text whenever the
+preview refreshes, which is when it is brought to the front, and sends it
+with the next frame request; a guest running on is never restarted for it.
+
 ## In the editor
 
 `LavaGuestRuntime` (main package) runs a view guest in a WASM store inside
@@ -237,7 +261,6 @@ Not yet:
 - **The press tint** of a held button (above).
 - **Key releases**, and characters of more than one scalar, which arrive as
   one event per scalar.
-- **The document.** The view does not read the tab it previews.
 - **Bounds on the guest.** A guest that loops forever holds its queue,
   and its memory is WasmKit's default. The core prototype's fuel and epoch
   deadlines are what bound it there.
@@ -305,8 +328,9 @@ not attributed.
 
 ## What is next
 
-- **The document** to the view, then bounds on a guest's time and memory
-  (see In the editor).
+- **Bounds** on a guest's time and memory (see In the editor), and the
+  press tint. A view previewing a tab beside its source would want the
+  text as it is typed, not when the preview comes to the front.
 - **From spike to targets.** The stand-ins become a real target, with LavaUI
   split into a part with no engine and the engine's part, instead of
   symlinks and a file list here.

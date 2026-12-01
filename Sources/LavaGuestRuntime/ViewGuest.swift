@@ -55,6 +55,22 @@ public final class ViewGuest {
             link.themeGeneration &+= 1
         }
     }
+    /// The largest document the guest is given: the editor's preview limit.
+    public static let maximumDocumentBytes = 8 << 20
+
+    /// The document the view is about — the tab it previews. Setting it
+    /// reaches the guest at its next frame (`document_generation`), with no
+    /// restart. False, and nothing changed, for one over
+    /// `maximumDocumentBytes`.
+    @discardableResult
+    public func setDocument(path: String, text: String) -> Bool {
+        guard text.utf8.count <= Self.maximumDocumentBytes else { return false }
+        link.documentPath = Array(path.utf8)
+        link.documentText = Array(text.utf8)
+        link.documentGeneration &+= 1
+        return true
+    }
+
     private let link: Link
     /// The last frame submitted.
     public private(set) var latestFrame: Frame?
@@ -171,6 +187,10 @@ public final class ViewGuest {
         var memory: Memory?
         var theme = Theme.dark
         var themeGeneration: UInt32 = 1
+        var documentText: [UInt8] = []
+        var documentPath: [UInt8] = []
+        /// 0 until a document is set: a view outside a preview has none.
+        var documentGeneration: UInt32 = 0
         var submit: (Frame?) -> Void = { _ in }
 
         /// Guest memory, up to `limit` bytes. Returns nil when the range is
@@ -271,6 +291,13 @@ public final class ViewGuest {
         define("resource_register_font", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
             guard let path = link.bytes(i32(a[0]), i32(a[1])) else { return [.i32(0)] }
             return [.i32(fonts.register(path: path, size26_6: i32(a[2]), faceIndex: i32(a[3]), raster: i32(a[4])))]
+        }
+        define("document_generation", [], [.i32]) { _ in [.i32(link.documentGeneration)] }
+        define("document_get", [.i32, .i32], [.i32]) { a in
+            link.offer(link.documentText, at: i32(a[0]), capacity: i32(a[1]))
+        }
+        define("document_path", [.i32, .i32], [.i32]) { a in
+            link.offer(link.documentPath, at: i32(a[0]), capacity: i32(a[1]))
         }
         define("theme_generation", [], [.i32]) { _ in [.i32(link.themeGeneration)] }
         define("theme_get", [.i32, .i32], [.i32]) { a in

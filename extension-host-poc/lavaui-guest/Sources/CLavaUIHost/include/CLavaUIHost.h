@@ -81,6 +81,22 @@ uint32_t lava_theme_generation(void);
 LAVA_UI_IMPORT("theme_get")
 int32_t lava_theme_get(void *_Nullable out, uint32_t capacity);
 
+// The document the view is about: the tab it previews.
+
+/// Which text is current: a number that changes when the document does.
+/// Cheap; a guest asks before each frame.
+LAVA_UI_IMPORT("document_generation")
+uint32_t lava_document_generation(void);
+/// The document's text, UTF-8, written when it fits in `capacity`. Returns
+/// its length. At most 8 MiB: the editor previews nothing larger.
+LAVA_UI_IMPORT("document_get")
+int32_t lava_document_get(void *_Nullable out, uint32_t capacity);
+/// The document's path as the editor knows it, written when it fits in
+/// `capacity`; empty for a document never saved. A name to show, not a file
+/// the guest can open. Returns its length.
+LAVA_UI_IMPORT("document_path")
+int32_t lava_document_path(void *_Nullable out, uint32_t capacity);
+
 // Frames.
 
 /// One finished frame: the commands and the side buffers they index into,

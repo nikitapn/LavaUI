@@ -7,6 +7,34 @@ import CLavaUIHost
 public enum GuestApp {
     nonisolated(unsafe) private static var window: EmbeddedWindow?
     nonisolated(unsafe) private static var themeGeneration: UInt32 = 0
+    nonisolated(unsafe) private static var documentGeneration: UInt32 = 0
+
+    /// Takes the document when it has changed since the last look. A view
+    /// reading `HostDocument.current` is built again with it; its state stays.
+    public static func adoptDocument() {
+        let generation = lava_document_generation()
+        guard generation != documentGeneration else { return }
+        guard let text = read(lava_document_get), let path = read(lava_document_path) else { return }
+        documentGeneration = generation
+        HostDocument.current = HostDocument(path: path, text: text)
+        ViewInvalidation.markGlobalsChanged()
+    }
+
+    /// A string the host offers, asked for again with room when it did not
+    /// fit; nil when it will not say or is not UTF-8.
+    private static func read(_ call: (UnsafeMutableRawPointer?, UInt32) -> Int32) -> String? {
+        var capacity = 4096
+        while true {
+            var out = [UInt8](repeating: 0, count: capacity)
+            let length = out.withUnsafeMutableBytes { call($0.baseAddress, UInt32($0.count)) }
+            guard length >= 0 else { return nil }
+            if Int(length) > capacity {
+                capacity = Int(length)
+                continue
+            }
+            return String(validating: out.prefix(Int(length)), as: UTF8.self)
+        }
+    }
 
     /// Takes the editor's theme when it has changed since the last look:
     /// `Theme.current` re-runs whatever reads it.
@@ -32,6 +60,7 @@ public enum GuestApp {
     /// Keeps `root` alive as the view, laid out in `font` (slot 0).
     public static func start<V: View>(editor: Editor, font: UIFont, root: @escaping () -> V) {
         adoptEditorTheme()
+        adoptDocument()
         window = nil
         window = EmbeddedWindow(editor: editor, font: font, root: root)
     }
@@ -40,6 +69,7 @@ public enum GuestApp {
     public static func frame(width: Float, height: Float, scale: Float) -> Int32 {
         guard let window else { return 1 }
         adoptEditorTheme()
+        adoptDocument()
         let captured = window.frame(width: width, height: height, scale: scale)
         captured.commands.withUnsafeBytes { commands in
             captured.glyphs.withUnsafeBytes { glyphs in
@@ -83,4 +113,21 @@ extension EmbeddedInput {
         default: return nil
         }
     }
+}
+
+/// The document a view is about: the tab it previews, as the editor has it —
+/// unsaved edits included. Empty for a view that previews nothing.
+public struct HostDocument: Equatable, Sendable {
+    /// The editor's path for it; empty for a document never saved. A name,
+    /// not a file a guest can open.
+    public var path: String
+    public var text: String
+
+    public init(path: String = "", text: String = "") {
+        self.path = path
+        self.text = text
+    }
+
+    /// Read it in `body`: a change rebuilds the view (`GuestApp.adoptDocument`).
+    nonisolated(unsafe) public internal(set) static var current = HostDocument()
 }
