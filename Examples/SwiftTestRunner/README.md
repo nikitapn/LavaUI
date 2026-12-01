@@ -15,6 +15,15 @@ typed `LavaBinaryCoding` protocol (`SwiftTestProtocol`):
   connections across the host's grace period (replaying the live snapshot on
   `reset`).
 
+The panel and gutter action share a SwiftPM scratch directory at
+`.build/lavaeditor-tests` in the package they run against. The first discovery
+builds its own debug test products, which later discoveries reuse. Swift 6.4.3’s
+default build system stores generated module maps for Debug and Release in
+one directory per scratch path. Using the terminal’s scratch path for test
+discovery made the next release build copy those maps again and recompile
+WasmKit. Separate scratch paths also let the two builds acquire independent
+SwiftPM locks.
+
 Neither module links `Foundation`.
 
 ## The Swift Tests lens

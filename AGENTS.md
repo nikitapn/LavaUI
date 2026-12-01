@@ -577,23 +577,33 @@ Tests/             Headless Swift tests (no GPU required for most)
 
 ## Build and test
 
+Use the root wrappers for native SwiftPM development. Debug builds, runs and
+tests share `.build/debug-only` (executables in `.build/debug-only/debug`).
+Release keeps the standard `.build/release` executable path. Swift 6.4.3
+shares generated module maps between configurations in a single scratch
+directory, so alternating plain Debug and Release builds can recompile
+WasmKit for several minutes. The wrappers also pin diagnostic coloring so a
+redirected build uses the same flags as a terminal build. Each wrapper passes
+its arguments through, e.g. `./build-release.sh --product LavaEditor` or
+`./test-debug.sh --filter EmbeddedWindowTests`.
+
 ```bash
 # Clean Debian/Arch machine (packages, wlroots 0.19, nprpc, both builds)
 ./scripts/bootstrap.sh --yes          # see docs/install.md
 ./scripts/check-env.sh
 
 # App + engine (SwiftPM builds C++ canvas)
-swift build
-swift test
-swift run HelloWorld
+./build-debug.sh
+./test-debug.sh
+./run-debug.sh HelloWorld
 
 # Perf (release; fails on baseline regression)
-swift build -c release && ./.build/release/LavaBench
+./build-release.sh && ./.build/release/LavaBench
 
 # Client of compositor (needs nprpc + running compositor)
 # compositor: meson build under build/ (see compositor/README.md)
-LAVA_CLIENT=1 swift run LavaSurface
-LAVA_CLIENT=1 swift run HelloWorld
+LAVA_CLIENT=1 ./run-debug.sh LavaSurface
+LAVA_CLIENT=1 ./run-debug.sh HelloWorld
 
 # Regenerate RPC stubs after editing idl/lava.npidl
 NPIDL=…/nprpc/.build_relwith_debinfo/npidl/npidl scripts/gen_stubs.sh
@@ -632,15 +642,15 @@ of target … complete`, and leaves the executable exactly as it was — so ever
 launch after it runs the *previous* build:
 
 ```bash
-swift build --target LavaEditorApp   # [8/8] Compiling … complete!
-ls -l .build/debug/LavaEditor        # timestamp unchanged
-swift build                          # [2/3] Linking LavaEditor
+./build-debug.sh --target LavaEditorApp   # [8/8] Compiling … complete!
+ls -l .build/debug-only/debug/LavaEditor        # timestamp unchanged
+./build-debug.sh                     # [2/3] Linking LavaEditor
 ```
 
 The symptom is a fix that "does not work": a debug print that never appears, a
 setting that reads the wrong value, behaviour that does not change however
 obviously correct the diff is. Check the binary's mtime before re-reading the
-code. Plain `swift build` links; `--target` alone does not.
+code. `./build-debug.sh` links; `--target` alone does not.
 
 **A changed struct layout does not rebuild the modules that read it.** Adding a
 stored property to `TextEditingState` (in `LavaText`) left `LavaUI` compiled
@@ -660,7 +670,7 @@ old offsets. That is memory corruption, and it presents as anything but:
 After any change to a type's stored properties that another module can see:
 
 ```bash
-find Sources Tests -name '*.swift' -exec touch {} + && swift build
+find Sources Tests -name '*.swift' -exec touch {} + && ./build-debug.sh
 ```
 
 Do that before believing a test result. The failure mode is a plausible,
@@ -722,7 +732,7 @@ XDG_RUNTIME_DIR=$RT WLR_BACKENDS=headless WLR_RENDERER=vulkan \
 
 # A client of it, with the agent server on for scripted input + screenshots
 XDG_RUNTIME_DIR=$RT WAYLAND_DISPLAY=wayland-0 LAVA_CLIENT=1 \
-  LAVA_AGENT_PORT=9876 ./.build/debug/LavaTerm &
+  LAVA_AGENT_PORT=9876 ./.build/debug-only/debug/LavaTerm &
 ```
 
 ### Two compositors at once
@@ -877,7 +887,7 @@ things answer for it, sharing one implementation:
 |---|---|
 | `LAVA_VRAM_STATS` / `kill -USR2` | The report on the compositor's stderr |
 | `GetGpuReport` (IDL) | The same report over the control plane |
-| `swift run LavaDebug` | A window that polls it; `--once` prints text |
+| `./run-debug.sh LavaDebug` | A window that polls it; `--once` prints text |
 
 `canvas::GpuLedger` is the source: every VMA allocation in the engine goes
 through `RenderDevice::createImage`/`createBuffer`, so tagging those two makes

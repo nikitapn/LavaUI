@@ -105,7 +105,7 @@ enum TestLens {
     /// output, the last 4 MiB of it. `errors` folds stderr in, which a test
     /// run wants and a JSON description must not have.
     private static func swift(_ arguments: [String], root: String, errors: Bool = true) async -> (Int32, String) {
-        let argv = ["swift"] + [arguments[0], "--package-path", root] + arguments.dropFirst()
+        let argv = runnerSwiftPM(arguments[0], root: root) + arguments.dropFirst()
         guard let process = try? HostProcess.start(argv) else { return (-1, "Could not start swift.") }
         let output = Buffer(limit: 4 << 20)
         await withTaskGroup(of: Void.self) { group in

@@ -14,6 +14,13 @@ func start() {
     }
 }
 
+/// Keep test discovery and execution in the same build tree, separate from
+/// terminal builds. Swift Build shares generated module maps across debug
+/// and release within a scratch path, and SwiftPM locks that path per build.
+func runnerSwiftPM(_ subcommand: String, root: String) -> [String] {
+    ["swift", subcommand, "--package-path", root, "--scratch-path", root + "/.build/lavaeditor-tests"]
+}
+
 /// Runs inside `model.wasm` next to the workspace (locally in LavaEditor OR
 /// remotely on LavaEditorHost). Single-threaded on `ModelHostExecutor`, so all
 /// state mutations are race-free without locks.
@@ -146,7 +153,8 @@ final class TestRunnerModel: @unchecked Sendable {
             discoveredSeen.removeAll()
             let previousByID = Dictionary(uniqueKeysWithValues: snapshot.tests.map { ($0.id, $0) })
 
-            let code = await runHostCommand(["swift", "test", "list"]) { line in
+            let command = runnerSwiftPM("test", root: ModelHost.workspaceRoot) + ["list"]
+            let code = await runHostCommand(command) { line in
                 self.appendLog(line)
                 if let entry = Self.parseTestListLine(line), self.discoveredSeen.insert(entry.id).inserted {
                     var item = entry
@@ -213,7 +221,7 @@ final class TestRunnerModel: @unchecked Sendable {
         snapshot.phase = singleID.map { "Running \($0)…" } ?? "Running \(targets.count) tests…"
         pushSnapshot()
 
-        var argv = ["swift", "test"]
+        var argv = runnerSwiftPM("test", root: ModelHost.workspaceRoot)
         if let swiftFilter, !swiftFilter.isEmpty {
             argv += ["--filter", swiftFilter]
         }
