@@ -340,6 +340,13 @@ final class LazyGridNode: YogaBoxNode {
         self.scrollTarget = scrollTarget
         self.makeCell = makeCell
         self.identify = identify
+        // Cells are built later, from the layout pass, where the `.font()` /
+        // `.theme()` wrappers above this list are no longer on the stack —
+        // the same problem `CompositeNode.recomputeBody` has, and the same
+        // answer. Without it a cell's text had no face but the process-wide
+        // `FontStore.default`: invisible in an app, which sets one, and every
+        // row blank in an extension view, which gets its face from `.font`.
+        environment = Environment.stackSnapshot
         // Even an identical index range now yields different views, because the
         // closure closed over new data.
         contentDirty = true
@@ -472,7 +479,14 @@ final class LazyGridNode: YogaBoxNode {
         return lower..<upper
     }
 
+    /// The environment the list was configured in, which its cells mount in.
+    private var environment: [EnvironmentValues] = []
+
     private func remount(to range: Range<Int>) {
+        Environment.withRestoredStack(environment) { remountCells(to: range) }
+    }
+
+    private func remountCells(to range: Range<Int>) {
         // Drop everything outside the new window. On a content change a
         // survivor is reconciled when it still shows the same element — same
         // `id` — and dropped otherwise: same index, different element, and

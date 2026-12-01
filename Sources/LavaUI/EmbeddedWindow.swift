@@ -1,3 +1,4 @@
+import CYoga
 // A LavaUI view that lives between frames and is drawn into embedded frames
 // (`EmbeddedDrawFrame`): what an extension's view is, in a WASM guest or in a
 // native worker. Unlike `DrawList.captureEmbedded(…, view:)`, which lays a
@@ -28,6 +29,8 @@ public enum EmbeddedInput: Equatable, Sendable {
 public final class EmbeddedWindow {
     public let editor: Editor
     private let scope: WindowScope
+    /// For tests that change what the view reads from outside it.
+    var scopeForTesting: WindowScope { scope }
     private let ownsScopeRegistration: Bool
     private let host = LayoutHost()
     private let installRoot: () -> Void
@@ -87,6 +90,10 @@ public final class EmbeddedWindow {
             if resized || level >= .layout || level >= .body {
                 size = (width, height)
                 _ = host.calculateLayout(width: width, height: height)
+                if let root = host.rootNode, Self.clampScrollOffsets(in: root) {
+                    // A lazy list mounts rows for where it is now.
+                    _ = host.calculateLayout(width: width, height: height)
+                }
                 if let p = pointer {
                     resolveHover(x: p.x, y: p.y, markRedraw: false)
                 }
@@ -96,6 +103,24 @@ public final class EmbeddedWindow {
                 $0.emitDetached(root, width: width, height: height, flattenScene: true, emitOverlays: true)
             }
         }
+    }
+
+    /// Pulls every scroll offset back inside its content, which a renderer
+    /// does for a window and nothing else does here: filter a long list
+    /// scrolled to its middle down to three rows, and the three sat above
+    /// an empty viewport. True when one moved.
+    private static func clampScrollOffsets(in node: any AnyViewNode) -> Bool {
+        var moved = false
+        if let scroll = node as? ScrollNode, let yoga = scroll.yoga {
+            let viewport = scroll.axis == .vertical ? YGNodeLayoutGetHeight(yoga) : YGNodeLayoutGetWidth(yoga)
+            scroll.updateScrollMetrics(viewport: viewport, content: scroll.measureContentLength())
+            let before = scroll.childOffset
+            let current = scroll.axis == .horizontal ? before.x : before.y
+            scroll.adoptRendererOffset(x: current, y: current)
+            moved = scroll.childOffset != before
+        }
+        for child in node.childNodes where clampScrollOffsets(in: child) { moved = true }
+        return moved
     }
 
     /// Delivers `event`; `needsFrame` says whether it changed anything.

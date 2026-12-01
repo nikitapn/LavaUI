@@ -21,6 +21,69 @@ final class EmbeddedWindowTests: XCTestCase {
         return (editor, font)
     }
 
+    func testALazyListsRowsDrawTheirWholeContent() throws {
+        // The Swift Test Runner's list: thousands of rows, each an icon, a
+        // name, a spacer and a button, mounted lazily. The cells are built
+        // from the layout pass, and drew no text at all until they mounted
+        // in the environment the list was configured in: the window's face
+        // reaches the view through `.font`, not `FontStore.default`.
+        let (editor, font) = try fixture()
+        struct Item: Identifiable { let id: String }
+        struct Rows: View {
+            let items = (0..<2000).map { Item(id: "t\($0)") }
+            var body: some View {
+                VStack(spacing: 8) {
+                    Text("Header")
+                    ScrollView(.vertical) {
+                        LazyVStack(items, rowHeight: 30, spacing: 4) { item in
+                            HStack(height: .pt(30), alignment: .center, spacing: 8) {
+                                Text("o", lineLimit: 1)
+                                Text(item.id, lineLimit: 1).flexShrink(1)
+                                Spacer()
+                                Button("Run") {}
+                            }
+                        }
+                    }
+                    .flexGrow(1)
+                }
+            }
+        }
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "lazy")) { Rows() }
+        let frame = window.frame(width: 600, height: 200, scale: 1)
+        // "Header" plus, per visible row, "o", "tN" and "Run": well over a
+        // row's icon alone.
+        let drawn = glyphs(frame)
+        XCTAssertGreaterThan(drawn, 6 + 4 * (1 + 2 + 3), "drew \(drawn) glyphs")
+    }
+
+    func testAListThatShrinksUnderItsOffsetIsScrolledBackToIt() throws {
+        // Scrolled far down a long list, then filtered to two rows: they
+        // are drawn, not left above an empty viewport.
+        let (editor, font) = try fixture()
+        final class Filter { var count = 2000 }
+        let filter = Filter()
+        struct Item: Identifiable { let id: String }
+        struct Rows: View {
+            let filter: Filter
+            var body: some View {
+                ScrollView(.vertical) {
+                    LazyVStack((0..<filter.count).map { Item(id: "r\($0)") }, rowHeight: 30) { item in
+                        Text(item.id)
+                    }
+                }
+            }
+        }
+        let window = EmbeddedWindow(editor: editor, font: font, scope: WindowScope(label: "shrink")) {
+            Rows(filter: filter)
+        }
+        _ = window.frame(width: 400, height: 200, scale: 1)
+        for _ in 0..<20 { window.handle(.wheel(x: 50, y: 50, dx: 0, dy: -10, mods: 0)) }
+        _ = window.frame(width: 400, height: 200, scale: 1)
+        filter.count = 2
+        WindowScope.withCurrent(window.scopeForTesting) { ViewInvalidation.markGlobalsChanged() }
+        XCTAssertEqual(glyphs(window.frame(width: 400, height: 200, scale: 1)), 4, "\"r0\" and \"r1\"")
+    }
+
     func testStateSurvivesAndClicksReachTheView() throws {
         let (editor, font) = try fixture()
         final class Clicks { var count = 0 }

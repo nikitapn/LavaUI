@@ -11,7 +11,8 @@ struct SwiftTestRunnerView: View {
     let snapshot: RunnerSnapshot
 
     @State private var filter = ""
-    @State private var expanded: Set<String> = []
+    /// The test whose output shows under the list.
+    @State private var selected: String?
     @State private var showLog = false
 
     private var theme: Theme { Theme.current }
@@ -106,15 +107,26 @@ struct SwiftTestRunnerView: View {
                 .padding(12)
                 .flexGrow(1)
             } else {
+                // Lazy, at a fixed row height: a package can have thousands
+                // of tests, and building every row on every snapshot ran past
+                // the view's deadline (1 s a call in a release editor) on
+                // this repository's 1,789.
                 ScrollView(.vertical) {
-                    VStack(spacing: 4) {
-                        ForEach(shown, id: \.id) { test in
-                            testRow(test)
-                        }
+                    LazyVStack(shown, rowHeight: rowHeight, spacing: 4) { test in
+                        testRow(test)
                     }
-                    .padding(.vertical, 4)
                 }
                 .flexGrow(1)
+                if let selected, let test = snapshot.tests.first(where: { $0.id == selected }), !test.output.isEmpty {
+                    ScrollView(.vertical) {
+                        Text(test.output, color: theme.textSecondary)
+                            .padding(8)
+                    }
+                    .frame(height: .pt(160))
+                    .background(theme.inset)
+                    .cornerRadius(theme.cornerRadius)
+                    .flexShrink(0)
+                }
             }
 
             if !snapshot.logTail.isEmpty {
@@ -139,39 +151,40 @@ struct SwiftTestRunnerView: View {
         .background(theme.background)
     }
 
+    /// One line of text and a button's padding.
+    private var rowHeight: Float {
+        (bold.lineHeight + 2 * theme.controlPadding + 8).rounded()
+    }
+
     private func testRow(_ test: TestEntry) -> some View {
-        let isExpanded = expanded.contains(test.id)
+        let isSelected = selected == test.id
         let (icon, iconColor) = statusVisual(test.status)
-        return VStack(spacing: 3) {
-            HStack(spacing: 8) {
-                Text(icon, color: iconColor, lineLimit: 1).font(bold)
-                Text(test.name, color: test.status == .failed ? failedColor : theme.textPrimary,
-                     lineLimit: 1, onClick: {
-                         if isExpanded { expanded.remove(test.id) } else { expanded.insert(test.id) }
-                     })
-                Text(test.suite, color: theme.textMuted, lineLimit: 1)
-                Spacer()
-                if !test.duration.isEmpty {
-                    Text(test.duration, color: theme.textSecondary, lineLimit: 1)
-                }
-                if test.status == .failed {
-                    Button("Go to", isEnabled: connected) {
-                        GuestChannel.send(ViewToModel.openFailure(id: test.id))
-                    }
-                }
-                Button("Run", isEnabled: connected && !snapshot.busy) {
-                    GuestChannel.send(ViewToModel.runOne(id: test.id))
+        // A lazy cell is a fixed box: the row states its own height, as
+        // the font chooser's do, and the texts may shrink.
+        return HStack(height: .pt(rowHeight), alignment: .center, spacing: 8) {
+            Text(icon, color: iconColor, lineLimit: 1).font(bold)
+            Text(test.name, color: test.status == .failed ? failedColor : theme.textPrimary,
+                 lineLimit: 1, onClick: {
+                     selected = isSelected ? nil : test.id
+                 })
+                .flexShrink(1)
+            Text(test.suite, color: theme.textMuted, lineLimit: 1)
+                .flexShrink(1)
+            Spacer()
+            if !test.duration.isEmpty {
+                Text(test.duration, color: theme.textSecondary, lineLimit: 1)
+            }
+            if test.status == .failed {
+                Button("Go to", isEnabled: connected) {
+                    GuestChannel.send(ViewToModel.openFailure(id: test.id))
                 }
             }
-            if isExpanded && !test.output.isEmpty {
-                Text(test.output, color: theme.textSecondary)
-                    .padding(.leading, 20)
-                    .padding(.vertical, 4)
+            Button("Run", isEnabled: connected && !snapshot.busy) {
+                GuestChannel.send(ViewToModel.runOne(id: test.id))
             }
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(theme.panel)
+        .background(isSelected ? theme.selectionFill : theme.panel)
         .cornerRadius(theme.cornerRadius)
     }
 
@@ -195,3 +208,6 @@ struct SwiftTestRunnerView: View {
         return String(s)
     }
 }
+
+/// Rows keep their identity across snapshots by test id.
+extension TestEntry: Identifiable {}
