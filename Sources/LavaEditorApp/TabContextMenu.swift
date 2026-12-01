@@ -25,9 +25,13 @@ struct TabContextMenu: View {
         let url = document.url?.standardizedFileURL
         let relative = url.flatMap { session.project?.tree.path(of: $0) }.flatMap { $0.isEmpty ? nil : $0 }
         let previews = session.previewOptions(for: document)
-        let previewItems: [MenuEntry] = previews.map { option in
+        let previewItems: [MenuEntry] = previews.flatMap { option -> [MenuEntry] in
             let title = previews.count == 1 ? "Open Preview" : "Open Preview · " + option.title
-            return .item(MenuItemModel(id: MenuID(option.id), title: title))
+            let sideTitle = previews.count == 1 ? "Open Preview to the Side" : "Preview to Side · " + option.title
+            return [
+                .item(MenuItemModel(id: MenuID(option.id), title: title)),
+                .item(MenuItemModel(id: MenuID("side:" + option.id), title: sideTitle)),
+            ]
         }
         let panel = MenuDropdownPanel(
             entries: [
@@ -49,6 +53,11 @@ struct TabContextMenu: View {
                 guard let index = session.documents.firstIndex(where: { $0.id == document.id }) else { return }
                 if let option = previews.first(where: { $0.id == id.raw }) {
                     session.openPreview(of: index, using: option)
+                    return
+                }
+                if id.raw.hasPrefix("side:"),
+                   let option = previews.first(where: { "side:" + $0.id == id.raw }) {
+                    session.openPreviewToSide(of: index, using: option)
                     return
                 }
                 guard let action = Action(rawValue: id.raw) else { return }

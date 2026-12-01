@@ -73,7 +73,7 @@ struct LavaEditorView: View {
 
     private var documentStack: some View {
         let showsFind = session.active.preview == nil && session.find.isOpen
-        return VStack(flexGrow: 1, spacing: 0) {
+        let mainPane = VStack(flexGrow: 1, spacing: 0) {
             if let document = session.closingDocument { unsavedBar(document) }
             if session.active.preview == nil, session.gotoOpen { gotoBar }
             editor(appearance)
@@ -84,59 +84,102 @@ struct LavaEditorView: View {
                     if showsFind { findBar }
                 }
         }
+        return VStack(flexGrow: 1, spacing: 0) {
+            if let side = session.sidePreview {
+                HSplitView(
+                    fraction: $session.sidePreviewFraction,
+                    minLeading: 200,
+                    minTrailing: 200
+                ) {
+                    mainPane
+                } trailing: {
+                    sidePreviewPane(side, appearance: appearance)
+                }
+            } else {
+                mainPane
+            }
+        }
+    }
+
+    private func sidePreviewPane(_ preview: DocumentPreview, appearance: EditorAppearance) -> some View {
+        VStack(flexGrow: 1, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(preview.tabTitle, color: appearance.theme.textSecondary, lineLimit: 1)
+                Spacer()
+                Text("×", color: appearance.theme.textSecondary, lineLimit: 1, onClick: {
+                    session.closeSidePreview()
+                })
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .hoverBackground(appearance.theme.hover)
+                .cornerRadius(4)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(appearance.theme.panel)
+            .flexShrink(0)
+            previewBody(preview, appearance: appearance)
+        }
+        .agentId("side-preview")
+    }
+
+    private func previewBody(_ preview: DocumentPreview, appearance: EditorAppearance) -> some View {
+        VStack(flexGrow: 1, spacing: 0) {
+            switch preview.content {
+            #if canImport(LavaEditorExtensionAPI)
+            case .surface(let surface):
+                if let editor = session.imageEditor, let font = session.documentFont ?? FontStore.default {
+                    EmbeddedPreviewCanvas(surface: surface, editor: editor, font: font,
+                                          foreground: appearance.documentTheme.textPrimary)
+                }
+            #endif
+            case .guestView(let view):
+                if let font = session.documentFont ?? FontStore.default {
+                    GuestViewCanvas(preview: view, editor: session.imageEditor, font: font,
+                                    foreground: appearance.documentTheme.textPrimary)
+                }
+            case .terminal(let terminal):
+                AgentTerminalView(session: session, terminal: terminal, appearance: appearance)
+            case .chat(let transcript):
+                SessionTranscriptView(session: session, transcript: transcript, appearance: appearance)
+            case .text(let revision):
+                // Read-only, as the diff's sides are: no caret edits, no
+                // language server, the file's colours.
+                EditorView(
+                    text: .constant(revision.text),
+                    isReadOnly: true,
+                    highlighter: Language.of(revision.url).highlighter,
+                    style: documentStyle(appearance),
+                    font: session.documentFont,
+                    showLineNumbers: session.showLineNumbers,
+                    wraps: session.wraps,
+                    visibleLines: 24,
+                    controller: revision.controller,
+                    onZoom: { session.zoom(by: $0) },
+                    stateStore: session.editorStates,
+                    stateKey: session.active.id,
+                    overviewMarks: true
+                )
+                .flexGrow(1)
+                .theme(appearance.documentTheme)
+                .agentId("revision-editor")
+            case .markdown(let text):
+                ScrollView(.vertical) {
+                    VStack(padding: 20, spacing: 0) { MarkdownView(text, font: session.documentFont) }
+                }
+                .theme(appearance.documentTheme)
+                .agentId("document-preview")
+            case .message(let text):
+                Text(text, color: .muted).padding(20)
+            }
+        }
     }
 
     private func editor(_ appearance: EditorAppearance) -> some View {
         let chat = session.inlineChat.flatMap { $0.documentID == session.active.id ? $0 : nil }
         return VStack(flexGrow: 1, spacing: 0) {
             if let preview = session.active.preview {
-                switch preview.content {
-                #if canImport(LavaEditorExtensionAPI)
-                case .surface(let surface):
-                    if let editor = session.imageEditor, let font = session.documentFont ?? FontStore.default {
-                        EmbeddedPreviewCanvas(surface: surface, editor: editor, font: font,
-                                              foreground: appearance.documentTheme.textPrimary)
-                    }
-                #endif
-                case .guestView(let view):
-                    if let font = session.documentFont ?? FontStore.default {
-                        GuestViewCanvas(preview: view, editor: session.imageEditor, font: font,
-                                        foreground: appearance.documentTheme.textPrimary)
-                    }
-                case .terminal(let terminal):
-                    AgentTerminalView(session: session, terminal: terminal, appearance: appearance)
-                case .chat(let transcript):
-                    SessionTranscriptView(session: session, transcript: transcript, appearance: appearance)
-                case .text(let revision):
-                    // Read-only, as the diff's sides are: no caret edits, no
-                    // language server, the file's colours.
-                    EditorView(
-                        text: .constant(revision.text),
-                        isReadOnly: true,
-                        highlighter: Language.of(revision.url).highlighter,
-                        style: documentStyle(appearance),
-                        font: session.documentFont,
-                        showLineNumbers: session.showLineNumbers,
-                        wraps: session.wraps,
-                        visibleLines: 24,
-                        controller: revision.controller,
-                        onZoom: { session.zoom(by: $0) },
-                        stateStore: session.editorStates,
-                        stateKey: session.active.id,
-                        overviewMarks: true
-                    )
-                    .flexGrow(1)
-                    .theme(appearance.documentTheme)
-                    .agentId("revision-editor")
-                case .markdown(let text):
-                    ScrollView(.vertical) {
-                        VStack(padding: 20, spacing: 0) { MarkdownView(text, font: session.documentFont) }
-                    }
-                    .theme(appearance.documentTheme)
-                    .agentId("document-preview")
-                case .message(let text):
-                    Text(text, color: .muted).padding(20)
-                }
+                previewBody(preview, appearance: appearance)
             } else if let diff = session.visibleDiff {
                 DiffPane(session: session, model: diff, appearance: appearance, style: documentStyle(appearance))
                     .flexGrow(1)

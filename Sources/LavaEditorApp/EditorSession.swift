@@ -95,6 +95,10 @@ final class EditorSession {
 
     /// Installed extensions; see `ExtensionCatalog`.
     var extensions = ExtensionCatalog.discover()
+    /// A preview opened beside the editor (right pane), refreshed live as its
+    /// source document is edited.
+    var sidePreview: DocumentPreview?
+    var sidePreviewFraction: Float = 0.55
     #if canImport(LavaEditorExtensionAPI)
     @ObservationIgnored weak var visibleSurface: EmbeddedPreview?
     #endif

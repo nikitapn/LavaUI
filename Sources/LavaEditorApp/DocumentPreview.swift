@@ -215,11 +215,33 @@ extension EditorSession {
         }
     }
 
+    func openPreviewToSide(of index: Int, using option: PreviewOption) {
+        loadIfNeeded(index)
+        let source = documents[index]
+        guard source.isLoaded else { notice = source.loadError; return }
+        keepTabOpen(index)
+        activate(index)
+        if let existing = sidePreview, existing.sourceID == source.id, existing.optionID == option.id {
+            existing.invalidate()
+        } else {
+            sidePreview = DocumentPreview(source: source, option: option)
+        }
+        refreshActivePreview()
+    }
+
+    func closeSidePreview() {
+        guard sidePreview != nil else { return }
+        sidePreview = nil
+        refreshActivePreview()
+    }
+
     func refreshActivePreview() {
         #if canImport(LavaEditorExtensionAPI)
         defer {
             var next: EmbeddedPreview?
             if documents.indices.contains(activeIndex), case .surface(let surface) = documents[activeIndex].preview?.content {
+                next = surface
+            } else if case .surface(let surface) = sidePreview?.content {
                 next = surface
             }
             if next !== visibleSurface {
@@ -228,11 +250,30 @@ extension EditorSession {
             }
         }
         #endif
-        guard documents.indices.contains(activeIndex), let preview = documents[activeIndex].preview,
-              let source = documents.first(where: { $0.id == preview.sourceID }) else { return }
-        let option = previewOptions(for: source).first { $0.id == preview.optionID }
         let root = project?.tree.root.path ?? workspaceURL?.deletingLastPathComponent().path ?? ""
-        preview.refresh(source: source, option: option, workspaceRoot: root, workspaceExtensions: workspaceExtensions)
+        func refresh(_ preview: DocumentPreview) -> Bool {
+            guard let source = documents.first(where: { $0.id == preview.sourceID }) else { return false }
+            let option = previewOptions(for: source).first { $0.id == preview.optionID }
+            preview.refresh(source: source, option: option, workspaceRoot: root,
+                            workspaceExtensions: workspaceExtensions)
+            return true
+        }
+        if let side = sidePreview, !refresh(side) {
+            sidePreview = nil
+        }
+        guard documents.indices.contains(activeIndex) else { return }
+        if let preview = documents[activeIndex].preview {
+            _ = refresh(preview)
+            return
+        }
+        // Editing a source document keeps any open WASM guest preview tab of
+        // that document in sync immediately (no stale text on tab switch).
+        let activeID = documents[activeIndex].id
+        for doc in documents {
+            guard let preview = doc.preview, preview.sourceID == activeID,
+                  case .guestView = preview.content else { continue }
+            _ = refresh(preview)
+        }
     }
 }
 
