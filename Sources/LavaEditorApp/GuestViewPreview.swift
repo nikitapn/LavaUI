@@ -213,6 +213,16 @@ final class GuestViewPreview: @unchecked Sendable {
     private func finish(_ result: Result<Rendered?, Error>, request: Request, font: UIFont) {
         busy = false
         switch result {
+        case .failure(let failure as ViewGuest.Failure):
+            switch failure {
+            case .timedOut, .outOfMemory:
+                // Bounded, not broken: say what it did.
+                error = "The view was stopped: \(failure). Reopen the tab to start it again."
+            default:
+                error = "The view failed: \(failure)"
+            }
+            events.removeAll()
+            ViewInvalidation.markDirty()
         case .failure(let failure):
             error = "The view failed: \(failure)"
             events.removeAll()

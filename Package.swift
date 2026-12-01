@@ -703,6 +703,11 @@ var targets: [Target] = [
         swiftSettings: interopCxx
     ),
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
+    .testTarget(
+        name: "LavaGuestRuntimeTests",
+        dependencies: ["LavaGuestRuntime", "LavaGuestHost", "LavaUI", .product(name: "WAT", package: "WasmKit")],
+        swiftSettings: interopCxx + wasmKitUnderCxx
+    ),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
     .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),
     .testTarget(name: "WeatherCoreTests", dependencies: ["WeatherCore"]),

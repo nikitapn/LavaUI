@@ -261,15 +261,50 @@ Not yet:
 - **The press tint** of a held button (above).
 - **Key releases**, and characters of more than one scalar, which arrive as
   one event per scalar.
-- **Bounds on the guest.** A guest that loops forever holds its queue,
-  and its memory is WasmKit's default. The core prototype's fuel and epoch
-  deadlines are what bound it there.
 - **Faces outside the roots.** An editor face in `~/.local/share/fonts` is
   not offered, and the guest falls back to its own; slot 0 is then drawn
   in a face it did not lay out with.
 - **`-D_Bool=bool`.** Every C++-interop target that imports
   `LavaGuestRuntime` needs it (`wasmKitUnderCxx`): WasmKit's C header is
   loaded for clients too, as C++.
+
+## Bounds
+
+A view is someone else's code running inside the editor, so `ViewGuest`
+bounds it (`ViewGuest.Limits`), as the core prototype bounded its guests
+(`hosts/wasmkit`):
+
+- **Time.** Every call has a deadline: 1 s for a frame or an event, 5 s for
+  instantiating, `lava_start` and the first frame, where most of the guest
+  runs and is compiled for the first time. The engine is built with epoch
+  interruption — a check at every function entry and loop header — and a
+  timer thread advances the epoch every 10 ms; a call past its deadline
+  traps. A debug build of the editor gives ten times as long, since its
+  interpreter is unoptimised. Fuel would count work exactly, at a cost on
+  every operator; a deadline is the bound that matters to someone waiting
+  on a tab, and costs nothing measurable here — the demo's frames take what
+  they took before (73 ms first, then 3–9 ms).
+- **Memory.** Linear memory may grow to 256 MiB and a table to 2^20
+  elements (`ResourceLimiter`, SPI in WasmKit 0.5.0, hence
+  `@_spi(Fuzzing)`). A refused growth returns -1 to the guest, whose
+  allocator then traps; the limiter remembers refusing, so the failure
+  says memory rather than "unreachable".
+- **Stopped for good.** A guest that trapped for any reason has memory in
+  an unknown state, so every later call fails at once with the reason it
+  stopped. The tab says it — "The view was stopped: the view ran for more
+  than 1 s without returning. Reopen the tab to start it again." — and
+  reopening starts it fresh.
+
+`Tests/LavaGuestRuntimeTests` runs guests written in WAT that misbehave on
+purpose: a frame that never returns (stopped at 0.21 s of a 0.2 s
+deadline), a first frame and a `lava_start` that never return (the start
+deadline), growth past the ceiling, a module declaring too much memory up
+front, runaway recursion, and two guests at once, one stopped and one not.
+
+In the editor, headless, a module that draws one frame and then loops in
+`lava_input`: the editor answered its agent port in under 75 ms throughout,
+since the guest runs on a queue of its own, and the tab said the view was
+stopped once the (debug) deadline passed.
 
 ## Without Foundation
 
@@ -328,8 +363,7 @@ not attributed.
 
 ## What is next
 
-- **Bounds** on a guest's time and memory (see In the editor), and the
-  press tint. A view previewing a tab beside its source would want the
+- **The press tint**, and text as it is typed. A view previewing a tab beside its source would want the
   text as it is typed, not when the preview comes to the front.
 - **From spike to targets.** The stand-ins become a real target, with LavaUI
   split into a part with no engine and the engine's part, instead of

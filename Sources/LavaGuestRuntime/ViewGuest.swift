@@ -1,6 +1,9 @@
+import Dispatch
 import LavaGuestHost
 import LavaUI
-internal import WasmKit
+// `Store.resourceLimiter` is SPI in WasmKit 0.5.0, as the core prototype
+// found (hosts/wasmkit).
+@_spi(Fuzzing) internal import WasmKit
 internal import WasmKitWASI
 
 /// A LavaUI extension view running in a WASM store inside the editor
@@ -20,7 +23,52 @@ internal import WasmKitWASI
 /// Its imports are `lava_ui_v1` (CLavaUIHost.h in
 /// extension-host-poc/lavaui-guest) and WASI with no directories, no
 /// environment and one argument. Single-threaded: call it from one queue.
+///
+/// The guest is someone else's code, so it is bounded (`Limits`): each call
+/// has a deadline, enforced by epoch interruption from a timer thread, and
+/// its memory and tables a ceiling. A guest that reaches either, or traps
+/// any other way, is stopped for good: its memory may be half-written, so
+/// every later call fails with the reason it stopped.
 public final class ViewGuest {
+    /// How far a guest may go.
+    public struct Limits: Equatable, Sendable {
+        /// The longest any one call into the guest may run: a frame, an
+        /// event. Interactive work is milliseconds; this only catches a
+        /// guest that will not return.
+        public var callSeconds: Double
+        /// The same for instantiating the module and `lava_start`, which
+        /// compile and initialise more.
+        public var startSeconds: Double
+        /// The most linear memory the guest may have. A LavaUI view starts
+        /// at a few MiB.
+        public var memoryBytes: Int
+        /// The most elements in any one of its tables.
+        public var tableElements: Int
+
+        public init(callSeconds: Double = 1, startSeconds: Double = 5, memoryBytes: Int = 256 << 20,
+                    tableElements: Int = 1 << 20) {
+            self.callSeconds = callSeconds
+            self.startSeconds = startSeconds
+            self.memoryBytes = memoryBytes
+            self.tableElements = tableElements
+        }
+
+        /// One second a call, five to start. A debug build of the editor
+        /// runs the interpreter unoptimised, an order of magnitude slower,
+        /// and stopping a healthy guest there would only mislead: ten times
+        /// as long.
+        public static let standard: Limits = {
+            #if DEBUG
+            Limits(callSeconds: 10, startSeconds: 50)
+            #else
+            Limits()
+            #endif
+        }()
+    }
+
+    /// How often the deadline is checked: the epoch's period.
+    static let tickSeconds = 0.01
+
     /// A frame as the guest submitted it, in the engine's layouts: the input
     /// to `EmbeddedDrawFrame`.
     public struct Frame: Equatable, Sendable {
@@ -28,19 +76,35 @@ public final class ViewGuest {
         public let glyphs: [UInt8]
     }
 
-    public enum Failure: Error, CustomStringConvertible {
+    public enum Failure: Error, Equatable, CustomStringConvertible {
         case missingExport(String)
         case trapped(String)
         case refused(Int32)
+        /// A call ran past its deadline and was stopped.
+        case timedOut(seconds: Double)
+        /// The guest asked for more memory, or a larger table, than it may
+        /// have; it was refused, and stopped by what followed.
+        case outOfMemory(limitBytes: Int)
 
         public var description: String {
             switch self {
             case .missingExport(let name): "the guest exports no \(name)"
             case .trapped(let message): "the guest trapped: \(message)"
             case .refused(let status): "the guest returned \(status)"
+            case .timedOut(let seconds):
+                "the view ran for more than \(seconds < 1 ? "\(Int(seconds * 1000)) ms" : "\(Int(seconds)) s") without returning"
+            case .outOfMemory(let limit): "the view wanted more than \(limit >> 20) MiB of memory"
             }
         }
     }
+
+    public let limits: Limits
+    /// Why the guest stopped, once it has: every call after throws it.
+    public private(set) var stopped: Failure?
+    private var hasRendered = false
+    private let store: Store
+    private let limiter: Limiter
+    private let ticker: DispatchSourceTimer
 
     public let fonts: GuestFonts
 
@@ -83,10 +147,27 @@ public final class ViewGuest {
     private let frame: Function
     private let inputs: Function?
 
-    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts(), theme: Theme = Theme.current) throws {
+    public init(wasm: [UInt8], fonts: GuestFonts = GuestFonts(), theme: Theme = Theme.current,
+                limits: Limits = .standard) throws {
         self.fonts = fonts
-        let engine = Engine()
+        self.limits = limits
+        // Epoch checks at every function entry and loop header: what lets a
+        // timer stop a guest that never returns. Fuel would count work
+        // exactly, at a cost on every operator; a deadline is the bound
+        // that matters to a person waiting on a tab.
+        let engine = Engine(configuration: EngineConfiguration(epochInterruption: true))
         let store = Store(engine: engine)
+        let limiter = Limiter(limits)
+        store.resourceLimiter = limiter
+        self.store = store
+        self.limiter = limiter
+        let epoch = engine.epochTicker
+        let ticker = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "lavaeditor.guest-epoch"))
+        let tick = DispatchTimeInterval.milliseconds(Int(Self.tickSeconds * 1000))
+        ticker.schedule(deadline: .now() + tick, repeating: tick, leeway: .milliseconds(2))
+        ticker.setEventHandler { epoch.increment() }
+        ticker.resume()
+        self.ticker = ticker
         var imports = Imports()
         let wasi = try WASIBridgeToHost(args: ["view"], environment: [:], preopens: [WASIBridgeToHost.Preopen]())
         wasi.link(to: &imports, store: store)
@@ -100,6 +181,7 @@ public final class ViewGuest {
         let instance: Instance
         let start: Function, frame: Function
         do {
+            Self.arm(store, seconds: limits.startSeconds)
             instance = try parseWasm(bytes: wasm).instantiate(store: store, imports: imports)
             guard let found = instance.exports[function: "lava_start"] else { throw Failure.missingExport("lava_start") }
             guard let frames = instance.exports[function: "lava_frame"] else {
@@ -109,7 +191,8 @@ public final class ViewGuest {
             try wasi.initialize(instance)
         } catch {
             try? wasi.close()
-            throw error
+            ticker.cancel()
+            throw Self.classify(error, limits: limits, limiter: limiter, seconds: limits.startSeconds)
         }
         self.wasi = wasi
         self.instance = instance
@@ -122,19 +205,26 @@ public final class ViewGuest {
     }
 
     deinit {
+        ticker.cancel()
         try? wasi.close()
     }
 
     /// Runs `lava_start`.
     public func run() throws {
-        let status = try call(start, [])
+        let status = try call(start, [], seconds: limits.startSeconds)
         guard status == 0 else { throw Failure.refused(status) }
     }
 
     /// A frame at `width` × `height`: the one the guest submitted.
+    ///
+    /// The first is held to the start deadline: it is where most of the
+    /// guest's code runs for the first time, and is compiled.
     public func render(width: Float, height: Float, scale: Float) throws -> Frame? {
         latestFrame = nil
-        let status = try call(frame, [.f32(width.bitPattern), .f32(height.bitPattern), .f32(scale.bitPattern)])
+        let first = !hasRendered
+        hasRendered = true
+        let status = try call(frame, [.f32(width.bitPattern), .f32(height.bitPattern), .f32(scale.bitPattern)],
+                              seconds: first ? limits.startSeconds : nil)
         guard status == 0 else { throw Failure.refused(status) }
         return latestFrame
     }
@@ -171,13 +261,61 @@ public final class ViewGuest {
         return try call(inputs, [i(kind), f(x), f(y), f(dx), f(dy), i(code), i(mods), i(flags)]) == 1
     }
 
-    private func call(_ function: Function, _ arguments: [Value]) throws -> Int32 {
+    private func call(_ function: Function, _ arguments: [Value], seconds: Double? = nil) throws -> Int32 {
+        if let stopped { throw stopped }
+        let seconds = seconds ?? limits.callSeconds
+        Self.arm(store, seconds: seconds)
         do {
             let results = try function(arguments)
             if case .i32(let raw)? = results.first { return Int32(bitPattern: raw) }
             return 0
         } catch {
-            throw Failure.trapped(String(describing: error))
+            let failure = Self.classify(error, limits: limits, limiter: limiter, seconds: seconds)
+            stopped = failure
+            throw failure
+        }
+    }
+
+    /// Sets the store's deadline `seconds` from now, in epoch ticks; one more
+    /// than the quotient, so a tick landing just after arming cannot cut a
+    /// call short.
+    private static func arm(_ store: Store, seconds: Double) {
+        store.setEpochDeadline(ticksBeyondCurrent: UInt64((seconds / tickSeconds).rounded(.up)) + 1)
+    }
+
+    /// What a trap means. WasmKit 0.5.0 names a trap's reason only in its
+    /// description (the reason enum is package-private); a refused growth is
+    /// recorded by the limiter, since the trap that follows is the guest's
+    /// own — an allocator failing — and says nothing of memory.
+    private static func classify(_ error: Error, limits: Limits, limiter: Limiter, seconds: Double) -> Failure {
+        if let failure = error as? Failure { return failure }
+        let detail = String(describing: error)
+        if detail.contains("epoch deadline reached") { return .timedOut(seconds: seconds) }
+        if limiter.refused { return .outOfMemory(limitBytes: limits.memoryBytes) }
+        return .trapped(detail)
+    }
+
+    /// Refuses growth past `Limits`, and remembers that it did.
+    private final class Limiter: ResourceLimiter, @unchecked Sendable {
+        let limits: Limits
+        private(set) var refused = false
+
+        init(_ limits: Limits) { self.limits = limits }
+
+        func limitMemoryGrowth(to desired: Int) throws -> Bool {
+            guard desired <= limits.memoryBytes else {
+                refused = true
+                return false
+            }
+            return true
+        }
+
+        func limitTableGrowth(to desired: Int) throws -> Bool {
+            guard desired <= limits.tableElements else {
+                refused = true
+                return false
+            }
+            return true
         }
     }
 
