@@ -104,14 +104,19 @@ laptop pays for nothing.
 `LAVA_NO_SHELL=1` turns the lot off for one run — which is what you want when
 running the dock under a debugger.
 
-A session is two builds, though: the compositor and canvas are meson's, the
-components are SwiftPM's, and a component is found by searching beside the
-compositor, then `.build/debug`, then `.build/release`, then PATH. Debug first
-means a release compositor left to itself comes up running debug components,
-and says nothing about it — the numbers you then measure are half of one build
-and half of the other. `LAVA_SHELL_DIR` settles it by naming the directory to
-look in first, and `scripts/dev-run -r` sets it while building both halves
-release, so the flag is the whole of what you have to remember.
+Meson builds the compositor and canvas. SwiftPM builds the shell components.
+For a bare program name, the compositor checks `LAVA_SHELL_DIR`, its own
+executable directory, the checkout’s `.build/debug-only/debug`, the legacy
+`.build/debug`, and `.build/release`, then searches `PATH`. A configured
+program containing a slash is used as written. This lookup also serves the
+compositor’s app shortcuts. Selecting an application inside LavaLauncher
+uses that application’s desktop entry.
+
+`scripts/dev-run` builds both halves and sets `LAVA_SHELL_DIR` to the matching
+SwiftPM output: `.build/debug-only/debug` by default, `.build/release` for
+`-r`, and `.build-tracy/release` for `-t`. The DRM session script
+`scripts/start-lava-compositor` defaults to release. Set `BUILD_DIR=build`
+for a prebuilt debug session or `LAVA_SHELL_DIR` for a custom shell directory.
 
 Every client also costs shared memory before it has drawn anything: two nprpc
 rings, one each way, created by the compositor and resident for the life of

@@ -29,6 +29,7 @@ find_chooser() {
   for candidate in \
     "$(command -v LavaChooser 2>/dev/null)" \
     "$root/.build/release/LavaChooser" \
+    "$root/.build/debug-only/debug/LavaChooser" \
     "$root/.build/debug/LavaChooser"
   do
     [ -n "$candidate" ] && [ -x "$candidate" ] && printf '%s\n' "$candidate" && return

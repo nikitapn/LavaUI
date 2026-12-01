@@ -41,11 +41,14 @@ fi
 
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
-# The panel, dock, launcher and everything the launcher starts are found by
-# `ShellSupervisor::programPath`, which searches `.build/debug` *before*
-# `.build/release` when this is unset. A release session left to itself comes
-# up running debug components and says nothing about it.
-export LAVA_SHELL_DIR="${LAVA_SHELL_DIR:-$ROOT/.build/release}"
+# Match the prebuilt shell to the standard Meson build directories. Custom
+# layouts can select their SwiftPM products explicitly with LAVA_SHELL_DIR.
+case "$(basename "$BUILD_DIR")" in
+  build) shell_dir=.build/debug-only/debug ;;
+  build-tracy) shell_dir=.build-tracy/release ;;
+  *) shell_dir=.build/release ;;
+esac
+export LAVA_SHELL_DIR="${LAVA_SHELL_DIR:-$ROOT/$shell_dir}"
 
 # drm,libinput is a seat session. Do not set WLR_DRM_DEVICES here: the
 # compositor reads [core] from lava.conf before it creates the backend.

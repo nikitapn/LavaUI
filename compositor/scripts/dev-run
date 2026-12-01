@@ -85,24 +85,21 @@ else
 fi
 ninja -C "$build"
 
-# The other half. The compositor starts the panel and the dock itself and
-# spawns the launcher on Alt+P, finding them by `ShellSupervisor::programPath`
-# — which searches `.build/debug` before `.build/release`, so a release
-# session left to itself would come up with debug components and no sign that
-# it had. LAVA_SHELL_DIR is that decision taken out of its hands.
-SWIFT_BUILD_DIR=".build/$flavour"
+# Build the shell and point the compositor at the same set of executables.
+case "$flavour" in
+  debug) swift_build=(./build-debug.sh); shell_dir=.build/debug-only/debug ;;
+  release) swift_build=(./build-release.sh); shell_dir=.build/release ;;
+  release-tracy)
+    swift_build=(env LAVA_TRACY=1 ./build-release.sh --scratch-path .build-tracy)
+    shell_dir=.build-tracy/release
+    ;;
+esac
 if command -v swift >/dev/null; then
-  if [[ $flavour == release ]]; then
-    swift build -c release >&2
-  elif [[ $flavour == release-tracy ]]; then
-    SWIFT_BUILD_DIR=".build-tracy/release"
-    LAVA_TRACY=1 swift build -c release --scratch-path .build-tracy >&2
-  else
-    swift build >&2
-  fi
-  export LAVA_SHELL_DIR="$PWD/${SWIFT_BUILD_DIR}"
+  "${swift_build[@]}" >&2
+  export LAVA_SHELL_DIR="$PWD/$shell_dir"
 else
-  echo "swift not found: no panel, dock or launcher this run" >&2
+  export LAVA_SHELL_DIR="${LAVA_SHELL_DIR:-$PWD/$shell_dir}"
+  echo "swift not found: using available shell binaries" >&2
 fi
 
 case "$mode" in

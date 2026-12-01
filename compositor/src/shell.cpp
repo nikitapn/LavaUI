@@ -90,12 +90,12 @@ std::string ShellSupervisor::programPath(const std::string &program) {
   if (!exe.empty()) {
     // Installed: the shell sits beside the compositor.
     roots.push_back(exe);
-    // Built from this tree: the compositor is meson's (build/compositor/) and
-    // the components are SwiftPM's (.build/debug/), which is two levels up and
-    // sideways. Worth encoding, because the alternative is a developer whose
-    // desktop silently comes up without a dock and no clue why.
-    roots.push_back(exe / ".." / ".." / ".build" / "debug");
-    roots.push_back(exe / ".." / ".." / ".build" / "release");
+    // In a checkout the Meson executable is under build*/compositor/.
+    // Prefer the debug wrapper's products, then the legacy debug location.
+    const auto checkout = exe / ".." / "..";
+    roots.push_back(checkout / ".build" / "debug-only" / "debug");
+    roots.push_back(checkout / ".build" / "debug");
+    roots.push_back(checkout / ".build" / "release");
   }
 
   for (const auto &root : roots) {
