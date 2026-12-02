@@ -298,3 +298,75 @@ enum SoundGlyph {
         }
     }
 }
+
+/// Compact pill OSD shown briefly when the default output's volume or mute
+/// changes while the full `VolumeWindow` is closed.
+struct VolumeOSDWindow: View {
+    var pulse: PulseSession
+
+    static let width: Float = 316
+    static let height: Float = 64
+
+    var body: some View {
+        let palette = PopupPalette.current
+        let volume = pulse.volume
+        let muted = pulse.muted
+        let maxScale: Float = volume > 1.001 ? 1.5 : 1.0
+        let fraction = min(max(volume / maxScale, 0), 1)
+        let trackColor = palette.track
+        let fillFrom = palette.bar.accent
+        let fillTo = palette.bar.accent.lightened(0.22)
+        let mutedFill = palette.neutral400.opacity(0.45)
+
+        return PopupCard(padding: 0, radius: Self.height / 2) {
+            HStack(flexGrow: 1, padding: 0, alignment: .center, spacing: 14) {
+                CardIconButton(
+                    icon: [.path(TrayCluster.volumeIcon(volume: volume, muted: muted))],
+                    size: 42, glyph: 22,
+                    color: muted ? palette.bar.accentInk : palette.bar.text,
+                    hover: palette.bar.accentSoft,
+                    fill: muted ? palette.bar.accentSoft : palette.rowHover,
+                    strokeWidth: 2.0,
+                    agentId: "volume.osd.mute"
+                ) {
+                    pulse.toggleMute()
+                }
+                .flexShrink(0)
+
+                Canvas(label: "volume-osd-bar", height: .pt(10)) { list, frame in
+                    let r = frame.h * 0.5
+                    list.roundedRect(
+                        x: frame.x, y: frame.y, w: frame.w, h: frame.h,
+                        color: trackColor, radius: r
+                    )
+                    if fraction > 0.001 {
+                        let fillW = min(frame.w, max(frame.h, frame.w * fraction))
+                        if muted {
+                            list.roundedRect(
+                                x: frame.x, y: frame.y, w: fillW, h: frame.h,
+                                color: mutedFill, radius: r
+                            )
+                        } else {
+                            list.linearGradientRect(
+                                x: frame.x, y: frame.y, w: fillW, h: frame.h,
+                                from: fillFrom, to: fillTo, angle: 0, radius: r
+                            )
+                        }
+                    }
+                }
+                .flexGrow(1)
+
+                Text(
+                    muted ? "Muted" : PulseSession.percent(volume),
+                    color: muted ? palette.bar.textSoft : palette.bar.text,
+                    font: popupFonts.osdPercent,
+                    align: .trailing
+                )
+                .frame(width: .pt(52))
+                .flexShrink(0)
+            }
+            .padding(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 18))
+        }
+        .agentId("volume.osd")
+    }
+}

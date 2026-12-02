@@ -84,6 +84,8 @@ struct PopupFonts {
     let body14: UIFont
     let body14Semi: UIFont
     let body14Bold: UIFont
+    /// Bold tabular percentage on the volume OSD pill.
+    let osdPercent: UIFont
     let small13: UIFont
     let small13Semi: UIFont
     /// A level beside its slider: "25%", without the width shifting.
@@ -121,6 +123,7 @@ struct PopupFonts {
               let body14 = face("Figtree-Regular", 14),
               let body14Semi = face("Figtree-SemiBold", 14),
               let body14Bold = face("Figtree-Bold", 14),
+              let osdPercent = face("Figtree-Bold", 16, features: ["tnum"]),
               let small13 = face("Figtree-Regular", 13),
               let small13Semi = face("Figtree-SemiBold", 13),
               let small13SemiTabular = face("Figtree-SemiBold", 13, features: ["tnum"]),
@@ -134,7 +137,7 @@ struct PopupFonts {
         return PopupFonts(
             heading16: heading16, heading18: heading18, heading19: heading19, heading22: heading22,
             title15: title15, body14: body14, body14Semi: body14Semi,
-            body14Bold: body14Bold, small13: small13, small13Semi: small13Semi,
+            body14Bold: body14Bold, osdPercent: osdPercent, small13: small13, small13Semi: small13Semi,
             small13SemiTabular: small13SemiTabular,
             caption12: caption12, caption12Tabular: caption12Tabular, week10: week10,
             kicker: kicker, weekday: weekday, tag: tag)

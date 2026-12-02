@@ -192,6 +192,10 @@ final class MenuSession {
     @ObservationIgnored var aboutWindow: WindowID?
     /// The volume window, if it is up. Clicking the speaker again closes it.
     var volumeWindow: WindowID?
+    /// Transient pill OSD shown when the volume changes while `volumeWindow` is closed.
+    @ObservationIgnored var volumeOSDWindow: WindowID?
+    @ObservationIgnored private var volumeOSDGeneration: UInt64 = 0
+    static let volumeOSDDuration: TimeInterval = 1.8
     /// The network window, if it is up. Clicking the glyph again closes it.
     var networkWindow: WindowID?
     /// The pane of every Wi-Fi network beside it, if that is up. Observed:
@@ -776,6 +780,7 @@ final class MenuSession {
     /// already the thing on screen — the same toggle the dropdown used,
     /// without the panel having to catch the click that dismisses it.
     func toggleVolume() {
+        closeVolumeOSD()
         if let id = volumeWindow, LavaApp.isWindowOpen(id) {
             LavaApp.closeWindow(id)
             return
@@ -801,6 +806,44 @@ final class MenuSession {
             VolumeWindow(pulse: pulse)
         }
         volumeWindow = opened
+    }
+
+    /// Briefly shows the volume OSD pill on volume/mute changes and resets its
+    /// auto-dismiss timer while changes keep arriving.
+    func showVolumeOSD() {
+        if let id = volumeWindow, LavaApp.isWindowOpen(id) { return }
+        volumeOSDGeneration &+= 1
+        let gen = volumeOSDGeneration
+        if volumeOSDWindow == nil || !LavaApp.isWindowOpen(volumeOSDWindow!) {
+            var opened: WindowID?
+            opened = LavaApp.openPopup(
+                title: "Volume",
+                width: VolumeOSDWindow.width,
+                height: VolumeOSDWindow.height,
+                anchor: centredAnchor(width: VolumeOSDWindow.width),
+                onClose: {
+                    if let id = opened, session.volumeOSDWindow == id {
+                        session.volumeOSDWindow = nil
+                    }
+                }
+            ) {
+                VolumeOSDWindow(pulse: pulse)
+            }
+            volumeOSDWindow = opened
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + Self.volumeOSDDuration) {
+            MainQueue.async {
+                guard session.volumeOSDGeneration == gen else { return }
+                session.closeVolumeOSD()
+            }
+        }
+    }
+
+    func closeVolumeOSD() {
+        volumeOSDGeneration &+= 1
+        guard let id = volumeOSDWindow else { return }
+        volumeOSDWindow = nil
+        if LavaApp.isWindowOpen(id) { LavaApp.closeWindow(id) }
     }
 
     /// Network glyph click. Opens the network window — and asks for a scan,
@@ -1837,6 +1880,7 @@ guard let brandImage = ImageStore.loadAsset(
 // finds somewhere to export to. Before `run`, because an app that registers
 // while the panel is still coming up should not have to try twice.
 session.attach(editor: editor)
+pulse.onOutputChange = { session.showVolumeOSD() }
 mpris.onAbsent = { session.closePlayer() }
 network.onPrompt = { session.openAuth($0) }
 network.onPromptGone = { session.dropAuth($0) }
@@ -1964,6 +2008,7 @@ if let names = ProcessInfo.processInfo.environment["LAVA_PANEL_OPEN"] {
             case "player": session.togglePlayer()
             case "network": session.toggleNetwork()
             case "volume": session.toggleVolume()
+            case "volume-osd": session.showVolumeOSD()
             case "bluetooth": session.toggleBluetooth()
             case "power": session.toggleSessionCard()
             case "battery": session.toggleBattery()

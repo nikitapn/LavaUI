@@ -27,6 +27,11 @@ final class PulseSession: @unchecked Sendable {
     @ObservationIgnored private var held: [String: (value: Float, at: Date)] = [:]
     private static let holdFor: TimeInterval = 0.5
 
+    /// Called on the main queue whenever the default output's volume or mute
+    /// state changes after the initial connection snapshot.
+    @ObservationIgnored var onOutputChange: (() -> Void)?
+    @ObservationIgnored private var lastOutput: (sink: String, volume: Float, muted: Bool)?
+
     private static let sink = Int32(LAVA_PULSE_SINK)
     private static let source = Int32(LAVA_PULSE_SOURCE)
 
@@ -82,9 +87,24 @@ final class PulseSession: @unchecked Sendable {
         self.defaultSink = held["default:sink"] != nil ? self.defaultSink : defaultSink
         self.defaultSource = held["default:source"] != nil ? self.defaultSource : defaultSource
         isReady = ready
+        noteOutputLevelChange()
         // Paint closures are not observation-tracked; ask for a frame so the
         // speaker glyph and an open window stay live.
         ViewInvalidation.markNeedsRedraw()
+    }
+
+    private func noteOutputLevelChange() {
+        guard isReady, let out = output else { return }
+        let current = (sink: out.name, volume: out.volume, muted: out.muted)
+        guard let prev = lastOutput else {
+            lastOutput = current
+            return
+        }
+        lastOutput = current
+        if prev.sink == current.sink,
+           abs(prev.volume - current.volume) > 0.001 || prev.muted != current.muted {
+            onOutputChange?()
+        }
     }
 
     // MARK: - Reading
@@ -199,6 +219,7 @@ final class PulseSession: @unchecked Sendable {
         }
         if sink { update(&sinks) } else { update(&sources) }
         lava_pulse_set_device_volume(handle, kind, name, Int32(channels), value)
+        if sink { noteOutputLevelChange() }
         ViewInvalidation.markNeedsRedraw()
     }
 
@@ -209,6 +230,7 @@ final class PulseSession: @unchecked Sendable {
         }
         if kind == Self.sink { update(&sinks) } else { update(&sources) }
         lava_pulse_set_device_mute(handle, kind, name, muted ? 1 : 0)
+        if kind == Self.sink { noteOutputLevelChange() }
         ViewInvalidation.markNeedsRedraw()
     }
 
