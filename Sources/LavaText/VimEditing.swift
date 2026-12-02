@@ -8,6 +8,10 @@ public final class VimRegisters {
     fileprivate var search = ""
     /// The last `:s` replacement as typed, which `~` stands for.
     fileprivate var replacement = ""
+    /// Submitted `:` commands and searches, oldest first; Up and Down in
+    /// the prompt walk them. Searches are stored without their `/` or `?`.
+    fileprivate var commandHistory: [String] = []
+    fileprivate var searchHistory: [String] = []
     /// `?` and `#` search backward, and `n` follows them.
     fileprivate var searchBackward = false
     /// The last `f`, `F`, `t` or `T`, for `;` and `,`.
@@ -32,6 +36,14 @@ public final class VimEditing {
         guard mode == .normal, confirm == nil else { return "" }
         return prompt.isEmpty ? keys : prompt
     }
+    /// Where the cursor is in `commandLine`, in characters.
+    public var commandLineCursor: Int { prompt.isEmpty ? commandLine.count : promptCursor }
+    /// The prompt's cursor: at least 1, after its `:`, `/` or `?`.
+    private var promptCursor = 0
+    /// Walking the history: the entry shown, and what was typed before the
+    /// walk began, which filters it as a prefix and comes back after the newest.
+    private var historyWalk: (index: Int, typed: String)?
+
     /// What Vim's command line shows: the prompt being typed, or the
     /// question `:s///c` asks about each match.
     public var commandLine: String {
@@ -208,9 +220,92 @@ public final class VimEditing {
         if !replaying { registers.lastChange = (keys, insertion) }
     }
 
-    public func backspacePrompt(in state: TextEditingState) {
-        if !prompt.isEmpty { prompt.removeLast() }
+    // MARK: Editing the prompt
+
+    public enum PromptEdit {
+        case left, right, home, end
+        case backspace, delete, deleteWord, deleteToStart
+        case older, newer
+    }
+
+    /// Cursor movement, deletion and history in the prompt, as Vim's command
+    /// line has them. Backspace on an empty prompt closes it.
+    public func editPrompt(_ edit: PromptEdit, in state: TextEditingState) {
+        guard !prompt.isEmpty else { return }
+        var chars = Array(prompt)
+        var cursor = max(1, min(promptCursor, chars.count))
+        if edit != .older, edit != .newer { historyWalk = nil }
+        switch edit {
+        case .left: cursor = max(1, cursor - 1)
+        case .right: cursor = min(chars.count, cursor + 1)
+        case .home: cursor = 1
+        case .end: cursor = chars.count
+        case .backspace:
+            if chars.count == 1 { clearPrompt(); return }
+            if cursor > 1 { chars.remove(at: cursor - 1); cursor -= 1 }
+        case .delete:
+            if cursor < chars.count { chars.remove(at: cursor) }
+        case .deleteWord:
+            var start = cursor
+            while start > 1, chars[start - 1] == " " { start -= 1 }
+            let word = start > 1 && TextEditingState.isWordCharacter(chars[start - 1])
+            while start > 1, chars[start - 1] != " ",
+                  TextEditingState.isWordCharacter(chars[start - 1]) == word { start -= 1 }
+            chars.removeSubrange(start..<cursor)
+            cursor = start
+        case .deleteToStart:
+            chars.removeSubrange(1..<cursor)
+            cursor = 1
+        case .older, .newer:
+            recall(older: edit == .older)
+            updatePreview(in: state)
+            return
+        }
+        prompt = String(chars)
+        promptCursor = cursor
         updatePreview(in: state)
+    }
+
+    /// Kept for callers that only delete backward.
+    public func backspacePrompt(in state: TextEditingState) { editPrompt(.backspace, in: state) }
+
+    private func recall(older: Bool) {
+        let leader = prompt.first!
+        let search = leader != ":"
+        let history = search ? registers.searchHistory : registers.commandHistory
+        let typed = historyWalk?.typed ?? String(prompt.dropFirst())
+        var index = historyWalk?.index ?? history.count
+        while true {
+            index += older ? -1 : 1
+            if index < 0 { return }
+            if index >= history.count {
+                historyWalk = nil
+                prompt = String(leader) + typed
+                promptCursor = prompt.count
+                return
+            }
+            let entry = search ? history[index] : String(history[index].dropFirst())
+            if entry.hasPrefix(typed) {
+                historyWalk = (index, typed)
+                prompt = String(leader) + entry
+                promptCursor = prompt.count
+                return
+            }
+        }
+    }
+
+    private func remember(prompt input: String) {
+        guard input.count > 1, let leader = input.first else { return }
+        if leader == ":" {
+            registers.commandHistory.removeAll { $0 == input }
+            registers.commandHistory.append(input)
+            if registers.commandHistory.count > 100 { registers.commandHistory.removeFirst() }
+        } else {
+            let pattern = String(input.dropFirst())
+            registers.searchHistory.removeAll { $0 == pattern }
+            registers.searchHistory.append(pattern)
+            if registers.searchHistory.count > 100 { registers.searchHistory.removeFirst() }
+        }
     }
 
     /// What the prompt shows in the document as it is typed: a search's
@@ -401,6 +496,8 @@ public final class VimEditing {
 
     public func submit(in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
         let input = prompt
+        remember(prompt: input)
+        historyWalk = nil
         if input.hasPrefix("/") || input.hasPrefix("?") {
             clearPrompt()
             if input.count > 1 { registers.search = String(input.dropFirst()) }
@@ -584,11 +681,19 @@ public final class VimEditing {
     public func input(_ key: Character, in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
         guard mode != .insert else { return nil }
         if confirm != nil { return confirmKey(key, state: &state) }
-        if !prompt.isEmpty { prompt.append(key); updatePreview(in: state); return nil }
+        if !prompt.isEmpty {
+            let at = prompt.index(prompt.startIndex, offsetBy: max(1, min(promptCursor, prompt.count)))
+            prompt.insert(key, at: at)
+            promptCursor += 1
+            historyWalk = nil
+            updatePreview(in: state)
+            return nil
+        }
         if key == ":", prefix.isEmpty, operation == nil, mode != .normal {
             // From Visual mode `:` addresses the selected lines, as `'<,'>`.
             cancel(in: &state)
             prompt = ":'<,'>"
+            promptCursor = prompt.count
             updatePreview(in: state)
             return nil
         }
@@ -620,7 +725,13 @@ public final class VimEditing {
         let count = min(9999, max(1, digits) * operatorCount)
         if prefix.isEmpty, operation == nil, mode == .normal {
             if key == " " { prefix = " "; return nil }
-            if key == ":" || key == "/" || key == "?" { prompt = String(key); clearCommand(); return nil }
+            if key == ":" || key == "/" || key == "?" {
+                prompt = String(key)
+                promptCursor = 1
+                historyWalk = nil
+                clearCommand()
+                return nil
+            }
             if key == "n" || key == "N" { clearCommand(); return find(&state, reverse: key == "N") }
             if key == "*" || key == "#" { clearCommand(); return searchWord(&state, backward: key == "#", whole: true) }
             // Shorthands, recorded as what they stand for so `.` repeats them.

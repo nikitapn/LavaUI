@@ -1298,6 +1298,33 @@ extension LeafNode {
         ViewInvalidation.markNeedsRedraw()
     }
 
+    /// The keys Vim's command line edits with.
+    private static func promptEdit(for event: KeyEvent) -> VimEditing.PromptEdit? {
+        if event.control {
+            switch event.key {
+            case KeyCode.w: return .deleteWord
+            case KeyCode.u: return .deleteToStart
+            case KeyCode.b: return .home
+            case KeyCode.e: return .end
+            case KeyCode.h: return .backspace
+            case KeyCode.p: return .older
+            case KeyCode.n: return .newer
+            default: return nil
+            }
+        }
+        switch event.key {
+        case KeyCode.left: return .left
+        case KeyCode.right: return .right
+        case KeyCode.home: return .home
+        case KeyCode.end: return .end
+        case KeyCode.backspace: return .backspace
+        case KeyCode.delete: return .delete
+        case KeyCode.up: return .older
+        case KeyCode.down: return .newer
+        default: return nil
+        }
+    }
+
     private func handleVimKey(_ event: KeyEvent, binding: Binding<String>) -> Bool {
         guard let vim else { return false }
         if event.key == KeyCode.escape {
@@ -1320,6 +1347,13 @@ extension LeafNode {
             default: vim.willInsert(in: editing)
             }
             return false
+        }
+        if !vim.prompt.isEmpty, !event.alt, !event.superKey, let edit = Self.promptEdit(for: event) {
+            vim.editPrompt(edit, in: editing)
+            onVimStatus?(vim.label)
+            followVimPreview(vim)
+            ViewInvalidation.markNeedsRedraw()
+            return true
         }
         if event.control && !event.alt && !event.shift && !event.superKey && vim.commandLine.isEmpty {
             switch event.key {
@@ -1357,11 +1391,6 @@ extension LeafNode {
         if !vim.prompt.isEmpty {
             if event.key == KeyCode.enter {
                 performVimInput(binding: binding, navigation: .jump) { vim.submit(in: &$0, readOnly: self.isReadOnly) }
-            } else if event.key == KeyCode.backspace {
-                vim.backspacePrompt(in: editing)
-                onVimStatus?(vim.label)
-                followVimPreview(vim)
-                ViewInvalidation.markNeedsRedraw()
             }
             return event.key >= KeyCode.escape
         }

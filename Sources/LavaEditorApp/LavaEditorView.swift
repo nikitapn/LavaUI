@@ -573,18 +573,22 @@ struct LavaEditorView: View {
                 let promptWidth = font.shapedRun(prompt).width
                 // The end being typed stays visible however long the prompt.
                 let x = min(left, right - promptWidth - 200 * appearance.scale)
+                // A block on the character at the cursor, behind the text.
+                let cursor = min(controller.vimPromptCursor, prompt.count)
+                let caretX = x + font.shapedRun(String(prompt.prefix(cursor))).width
+                let under = cursor < prompt.count ? String(prompt.dropFirst(cursor).prefix(1)) : " "
+                let cell = font.shapedRun(under).width
+                draw.rect(x: caretX, y: y, w: cell, h: font.lineHeight, color: theme.accent.opacity(0.55))
                 // `:`, `/` or `?` in the accent; `:s///c`'s question is all text.
                 let lead = ":/?".contains(prompt.first!) ? String(prompt.prefix(1)) : ""
                 draw.text(lead, x: x - 4, y: y, w: 20, h: font.lineHeight, color: theme.accent, font: font)
                 let leadWidth = font.shapedRun(lead).width
                 draw.text(String(prompt.dropFirst(lead.count)), x: x + leadWidth - 4, y: y, w: promptWidth,
                           h: font.lineHeight, color: theme.textPrimary, font: font)
-                let caretX = x + promptWidth
-                let cell = font.shapedRun(" ").width
-                draw.rect(x: caretX, y: y, w: cell, h: font.lineHeight, color: theme.accent)
+                let endX = x + promptWidth
                 if let hint = controller.vimPromptHint {
                     let label = "[" + hint.text + "]"
-                    draw.text(label, x: caretX + cell * 2 - 4, y: y, w: font.shapedRun(label).width,
+                    draw.text(label, x: endX + font.shapedRun(" ").width * 2 - 4, y: y, w: font.shapedRun(label).width,
                               h: font.lineHeight, color: hint.isError ? error : theme.textMuted, font: font)
                 }
             } else if let message {

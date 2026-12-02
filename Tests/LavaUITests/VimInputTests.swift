@@ -233,4 +233,59 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(pane.editing.text, text)
         XCTAssertEqual(actions, [.notice("The document is read-only")])
     }
+
+    func testCommandLineEditsAtItsCursorAndRecallsHistory() throws {
+        var text = "foo bar\nbaz"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let registers = VimRegisters()
+        let view = EditorView(text: binding, vimRegisters: registers)
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        func key(_ code: Int32, _ mods: Int32 = 0) { XCTAssertTrue(FocusManager.handle(KeyEvent(key: code, mods: mods))) }
+        let vim = try XCTUnwrap(pane.vim)
+
+        type(":abc")
+        key(KeyCode.left); key(KeyCode.left)
+        type("X")
+        XCTAssertEqual(vim.commandLine, ":aXbc")
+        XCTAssertEqual(vim.commandLineCursor, 3)
+        key(KeyCode.home); key(KeyCode.delete)
+        XCTAssertEqual(vim.commandLine, ":Xbc")
+        key(KeyCode.end); key(KeyCode.w, KeyMods.control)
+        XCTAssertEqual(vim.commandLine, ":", "Ctrl+W takes the word, and stays in the prompt")
+        key(KeyCode.backspace)
+        XCTAssertEqual(vim.commandLine, "", "Backspace on an empty prompt closes it")
+
+        type(":s/bar/qux/")
+        key(KeyCode.enter)
+        XCTAssertEqual(text, "foo qux\nbaz")
+        type(":2")
+        key(KeyCode.enter)
+        type("/ba")
+        key(KeyCode.enter)
+
+        type(":s")
+        key(KeyCode.up)
+        XCTAssertEqual(vim.commandLine, ":s/bar/qux/", "Up recalls the newest entry starting with what was typed")
+        key(KeyCode.up)
+        XCTAssertEqual(vim.commandLine, ":s/bar/qux/", "nothing older matches")
+        key(KeyCode.down)
+        XCTAssertEqual(vim.commandLine, ":s", "past the newest, what was typed comes back")
+        key(KeyCode.up)
+        key(KeyCode.left)
+        type("!")
+        XCTAssertEqual(vim.commandLine, ":s/bar/qux!/", "a recalled entry is edited like a typed one")
+        key(KeyCode.escape)
+
+        type(":")
+        key(KeyCode.up)
+        XCTAssertEqual(vim.commandLine, ":2")
+        key(KeyCode.escape)
+        type("?")
+        key(KeyCode.up)
+        XCTAssertEqual(vim.commandLine, "?ba", "searches share a history, without their / or ?")
+        key(KeyCode.u, KeyMods.control)
+        XCTAssertEqual(vim.commandLine, "?")
+        key(KeyCode.escape)
+    }
 }

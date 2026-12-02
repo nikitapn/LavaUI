@@ -339,6 +339,9 @@ public final class EditorController {
     /// The focused document's open `/` or `:` prompt, or empty.
     public var vimPrompt: String { isFocused ? leaf?.vim?.commandLine ?? "" : "" }
 
+    /// Where the cursor is in `vimPrompt`, in characters.
+    public var vimPromptCursor: Int { isFocused ? leaf?.vim?.commandLineCursor ?? 0 : 0 }
+
     /// What the open prompt would do, for the command line beside it.
     public var vimPromptHint: VimEditing.PromptHint? { isFocused ? leaf?.vim?.promptHint : nil }
 

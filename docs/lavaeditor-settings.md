@@ -125,7 +125,13 @@ or diff pane. In Vim mode a command line sits under a shorter status bar, as in
 Vim. It shows a `/` or `:` prompt while you type it, followed by a note such as
 `[3/7]`, `[5 substitutions]`, `[No match]` or `[Unknown command]`. An
 unfinished command, such as `2d` or `SPC f`, appears at its right. Vim's last
-message, such as `Pattern not found`, stays on that line until your next command. In an editable pane, press `i` to insert before the cursor,
+message, such as `Pattern not found`, stays on that line until your next command. In
+the prompt, Left, Right, Home and End move the cursor, and typing inserts at it.
+Backspace and Delete remove a character, Ctrl+W the previous word, and Ctrl+U
+everything before the cursor. Up and Down, or Ctrl+P and Ctrl+N, recall earlier
+commands. `:` commands and searches keep separate histories of 100 entries
+each. What you typed before pressing Up filters the history by prefix, and
+moving past the newest entry gives it back. In an editable pane, press `i` to insert before the cursor,
 `a` to append after it, and Escape to return to Normal mode. Search fields,
 file pickers, and terminals keep their ordinary keyboard input.
 
