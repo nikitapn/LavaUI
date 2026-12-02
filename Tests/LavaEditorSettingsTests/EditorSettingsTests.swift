@@ -6,6 +6,23 @@ final class EditorSettingsTests: XCTestCase {
     private let user = URL(fileURLWithPath: "/config/LavaEditor/editor.json")
     private let folder = URL(fileURLWithPath: "/project/.lava/settings.json")
 
+    func testSavingProfilesPreservesOtherWindowsChanges() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let file = home.appendingPathComponent("config/profiles.json")
+        let previous = try EditorProfiles(data: Data(#"[{"name":"Home"},{"name":"Work"},{"name":"Game"}]"#.utf8), home: home)
+        XCTAssertEqual(try JSONDecoder().decode([String].self, from: JSONEncoder().encode(previous.entries)), ["Home", "Work", "Game"])
+        let original = previous.entries[0]
+        _ = try EditorProfiles.save(name: "Study", notesFolder: "", replacing: nil, at: file, home: home)
+        let updated = try EditorProfiles.save(name: "Personal", notesFolder: original.folder, replacing: original,
+                                              at: file, home: home)
+        XCTAssertEqual(updated.entries.first?.notesFolder, "~/orgnotes")
+        XCTAssertEqual(updated.entries.last?.name, "Study")
+        XCTAssertThrowsError(try EditorProfiles.save(name: "Other", notesFolder: "", replacing: original, at: file, home: home))
+        XCTAssertThrowsError(try EditorProfiles.save(name: "study", notesFolder: "", replacing: nil, at: file, home: home))
+        XCTAssertEqual(try EditorProfiles(data: Data(contentsOf: file), home: home), updated)
+    }
+
     func testLayersAndLeafProvenance() throws {
         let settings = try merged(
             user: #"{"editor": {"fontFamily": "Fira Code", "wordWrap": true}}"#,

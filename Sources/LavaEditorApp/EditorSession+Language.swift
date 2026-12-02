@@ -1,3 +1,4 @@
+import LavaOrgNotes
 import Foundation
 import LavaLSPCore
 import LavaUI
@@ -122,6 +123,11 @@ extension EditorSession {
     /// server, or — with no server, or none that knows — every place the word
     /// is written.
     func follow(at offset: Int) {
+        if !isRemote, active.url?.pathExtension.lowercased() == "org",
+           let id = OrgFile.linkID(in: active.text, at: offset) {
+            showNotes(.follow, linkID: id)
+            return
+        }
         // The server must have the text the offset is into.
         syncLanguageServers()
         guard let server = languageServers.ready(active.id) else {

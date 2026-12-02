@@ -56,6 +56,7 @@ struct EditorAppearance {
 struct EditorFonts {
     private(set) var document: UIFont?
     private(set) var documentBold: UIFont?
+    let dialogHeading: UIFont?
     let tab: UIFont?
     let tabSelected: UIFont?
     let tabPreview: UIFont?
@@ -65,6 +66,7 @@ struct EditorFonts {
     init(editor: Editor?, scale: Float) {
         let tabSize = (14 * scale).rounded()
         let statusSize = (13 * scale).rounded()
+        dialogHeading = Self.load(BundledFont.path("Caprasimo-Regular"), size: (19 * scale).rounded(), editor: editor)
         tab = Self.load(BundledFont.path("Figtree-Regular"), size: tabSize, editor: editor)
         tabSelected = Self.load(BundledFont.path("Figtree-SemiBold"), size: tabSize, editor: editor)
         let catalog = FontCatalog.installed

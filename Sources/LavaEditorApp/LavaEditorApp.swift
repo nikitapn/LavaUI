@@ -36,10 +36,11 @@ struct LavaEditorApp {
         }
         #endif
         if !LavaHost.isClient { Theme.current = .paper }
+        let workspaceName = LavaHost.workspace()?.name
         guard let editor = LavaHost.open(title: title, width: 1040, height: 640) else { exit(1) }
         LavaHost.setMinimumSize(editor: editor, width: 480, height: 280)
 
-        let session = EditorSession(editor: editor, seam: seam)
+        let session = EditorSession(editor: editor, seam: seam, workspaceName: workspaceName)
         let fontDialog = EditorFontDialog()
         if !session.isRemote { session.restoreSession() }
         session.openArguments(arguments, relativeTo: launchDirectory)
@@ -126,6 +127,15 @@ struct LavaEditorApp {
                 MenuSeparator()
                 MenuItem("Choose Font…", id: "app.choose-font") {
                     fontDialog.present(for: session)
+                }
+                Menu("Profile", id: "app.profile") {
+                    for profile in session.profiles.entries {
+                        MenuItem(profile.name, id: "app.profile.\(profile.name)", isChecked: profile.name == session.profile.name) {
+                            session.selectProfile(profile.name)
+                        }
+                    }
+                    MenuSeparator()
+                    MenuItem("Configure Profiles…", id: "app.configure-profiles", isEnabled: !session.isRemote) { session.configureProfiles() }
                 }
                 MenuItem("Open User Settings", id: "app.user-settings") { session.openUserSettings() }
                 MenuItem("Open Folder Settings", id: "app.folder-settings",
@@ -243,6 +253,16 @@ struct LavaEditorApp {
                     shortcut: KeyShortcut(KeyCode.l, .primary),
                     isEnabled: session.active.preview == nil
                 ) { session.openGoto() }
+            }
+            Menu("Notes", id: "notes") {
+                MenuItem("Find or Create Note…", id: "notes.find", isEnabled: !session.isRemote) { session.showNotes(.find) }
+                MenuItem("Capture to Note…", id: "notes.capture", isEnabled: !session.isRemote) { session.showNotes(.capture) }
+                MenuItem("Visit Note…", id: "notes.visit", isEnabled: !session.isRemote) { session.showNotes(.visit) }
+                MenuItem("Open Random Note", id: "notes.random", isEnabled: !session.isRemote) { session.showNotes(.random) }
+                MenuItem("Search Note Text…", id: "notes.search", isEnabled: !session.isRemote) { session.showNotes(.search) }
+                MenuItem("Insert Note Link…", id: "notes.insert", isEnabled: !session.isRemote && session.active.saveUnavailable == nil && session.visibleDiff == nil) { session.showNotes(.insert) }
+                MenuItem("Follow Note Link", id: "notes.follow", isEnabled: !session.isRemote) { session.showNotes(.follow) }
+                MenuItem("Show Backlinks", id: "notes.backlinks", isEnabled: !session.isRemote) { session.showNotes(.backlinks) }
             }
             Menu("Assistant", id: "assistant") {
                 MenuItem(

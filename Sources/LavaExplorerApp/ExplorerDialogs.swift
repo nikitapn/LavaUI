@@ -175,23 +175,10 @@ struct PromptDialog: View {
     }
 
     private var newProfile: some View {
-        VStack(padding: 0, spacing: 0) {
-            DialogHeader(glyph: DialogGlyphs.person, title: "New profile",
-                         detail: "A profile keeps its own tabs, panes and favorites — one for "
-                            + "work, one for home.")
-            DialogField(
-                text: Binding(get: { session.profileDraft ?? "" },
-                              set: { session.profileDraft = $0 }),
-                placeholder: "Work, Home, …", autoFocus: true, id: "profile-name"
-            ) { session.createProfile() }
-                .padding(EdgeInsets(top: 16, leading: 0, bottom: 0, trailing: 0))
-            DialogButtons {
-                DialogButton("Cancel", id: "profile-cancel") { session.profileDraft = nil }
-                DialogButton("Create", prominent: true, id: "create-profile") {
-                    session.createProfile()
-                }
-            }
-        }
+        ProfileDialog(name: Binding(get: { session.profileDraft ?? "" }, set: { session.profileDraft = $0 }),
+                      detail: "A profile keeps its own tabs, panes and favorites — one for work, one for home.",
+                      headingFont: explorerFonts?.display19, bodyFont: explorerFonts?.body, buttonFont: explorerFonts?.statusSemi,
+                      cancel: { session.profileDraft = nil }, submit: { session.createProfile() })
     }
 
     private var connect: some View {
@@ -419,7 +406,6 @@ struct DialogButton: View {
 enum DialogGlyphs {
     static let copy = "M8 8h12v12H8zM16 8V4H4v12h4"
     static let server = ExplorerGlyphs.server
-    static let person = "M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z"
     static let delete = "M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14M10 11v6M14 11v6"
     static let archive = "M21 8v13H3V8M1 3h22v5H1zM10 12h4"
     static let lock = "M5 11h14v10H5zM8 11V7a4 4 0 0 1 8 0v4"

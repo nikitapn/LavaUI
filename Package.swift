@@ -673,10 +673,13 @@ var targets: [Target] = [
         ],
         swiftSettings: interopCxx
     ),
+    .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
+    .target(name: "LavaOrgNotes", dependencies: ["CSQLite"]),
+    .testTarget(name: "LavaOrgNotesTests", dependencies: ["LavaOrgNotes", "LavaEditorSettings"]),
     .executableTarget(
         name: "LavaEditorApp",
         dependencies: [
-            "CExtensionHost",
+            "CExtensionHost", "LavaOrgNotes",
             "LavaUI", "LavaHost", "LavaText", "LavaDiffCore", "LavaGitCore", "LavaProjectCore", "LavaAgentCore",
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
             "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",

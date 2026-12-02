@@ -111,6 +111,23 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(query, " ff")
     }
 
+    func testDocumentLeaderSearchIsNormalModeOnly() throws {
+        var text = ""
+        var actions: [VimAction] = []
+        let binding = Binding(get: { text }, set: { text = $0 })
+        var view = EditorView(text: binding, vimRegisters: VimRegisters(), onVimAction: { actions.append($0) })
+        view.vimLeaderCommands = [" r/": "notes.search", " ri": "notes.insert"]
+        let leaf = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        leaf.focusSelf(binding: binding, onSubmit: nil)
+        type(" r")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0)))
+        type(" r/ ri")
+        XCTAssertEqual(actions, [.command("notes.search"), .command("notes.insert")])
+        type("i r/")
+        XCTAssertEqual(text, " r/")
+        XCTAssertEqual(actions.count, 2)
+    }
+
     func testRefocusAfterPickerReturnsToSameEditorWhenVimIsToggled() throws {
         var text = "new"
         let binding = Binding(get: { text }, set: { text = $0 })

@@ -56,6 +56,8 @@ xorg-xwayland
 
 # ── apps ───────────────────────────────────────────────────────────────────
 libpulse
+# LavaEditor's Org notes index.
+sqlite
 # LavaExplorer: volume discovery, mounting and unmounting through the system bus.
 udisks2
 libarchive

@@ -132,6 +132,10 @@ final class EditorSession {
         didSet { if diffFraction != oldValue { AppSettings.set(Double(diffFraction), forKey: "diffFraction") } }
     }
     /// Alt+X's list of commands, while it is up. See `CommandPalette`.
+    var profileDraft: EditorProfileDraft?
+    var profiles = EditorProfiles.defaults
+    var profile = EditorProfiles.defaults.entries[0]
+    var orgNotes: OrgNotesPicker?
     var commandPalette: CommandPalette?
     /// File → Open Remote Folder…'s minibuffer, while it is up.
     var remoteOpening: RemoteOpening?
@@ -370,7 +374,7 @@ final class EditorSession {
         case failed(String)
     }
 
-    init(editor: Editor? = nil, seam: WorkspaceSeam = .local) {
+    init(editor: Editor? = nil, seam: WorkspaceSeam = .local, workspaceName: String? = nil) {
         files = seam.files
         workspaceSearch = seam.search
         git = seam.git
@@ -396,6 +400,7 @@ final class EditorSession {
         startLanguageServers()
         recentProjectPaths = RecentProjects.load()
         startEditorSettings()
+        profile = profiles.initial(workspace: workspaceName, rememberedName: AppSettings.string(forKey: "editorProfileName"))
         startExtensionWatcher()
     }
 

@@ -57,26 +57,18 @@ public enum UserSettingsFile {
     }
 
     private static func setEditorFields(_ updates: [String: JSONValue], at userFile: URL) throws {
-        let directory = userFile.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let lockFile = userFile.appendingPathExtension("lock")
-        let descriptor = open(lockFile.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { throw currentPOSIXError() }
-        defer { close(descriptor) }
-        while flock(descriptor, LOCK_EX) != 0 {
-            guard errno == EINTR else { throw currentPOSIXError() }
+        try withSettingsFileLock(at: userFile) {
+            let document = try SettingsDocument.read(at: userFile)
+            var fields = document?.value.object ?? [:]
+            let group = "editor"
+            var editor = fields[group]?.object ?? [:]
+            if fields[group] != nil, fields[group]?.object == nil, let location = document?.location(at: [group]) {
+                throw SettingsDiagnostic(severity: .error, location: location, message: "\(group) must be an object")
+            }
+            editor.merge(updates) { _, value in value }
+            fields[group] = .object(editor)
+            try encoded(.object(fields)).write(to: userFile, options: .atomic)
         }
-
-        let document = try SettingsDocument.read(at: userFile)
-        var fields = document?.value.object ?? [:]
-        let group = "editor"
-        var editor = fields[group]?.object ?? [:]
-        if fields[group] != nil, fields[group]?.object == nil, let location = document?.location(at: [group]) {
-            throw SettingsDiagnostic(severity: .error, location: location, message: "\(group) must be an object")
-        }
-        editor.merge(updates) { _, value in value }
-        fields[group] = .object(editor)
-        try encoded(.object(fields)).write(to: userFile, options: .atomic)
     }
 
     /// Reads legacy values only when the user file is absent.
@@ -113,4 +105,17 @@ public enum UserSettingsFile {
     private static func currentPOSIXError() -> POSIXError {
         .init(POSIXErrorCode(rawValue: errno) ?? .EIO)
     }
+}
+
+func withSettingsFileLock<T>(at userFile: URL, _ body: () throws -> T) throws -> T {
+    let directory = userFile.deletingLastPathComponent()
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let lockFile = userFile.appendingPathExtension("lock")
+    let descriptor = open(lockFile.path, O_WRONLY | O_CREAT | O_CLOEXEC, 0o600)
+    guard descriptor >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    defer { close(descriptor) }
+    while flock(descriptor, LOCK_EX) != 0 {
+        guard errno == EINTR else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+    }
+    return try body()
 }

@@ -688,6 +688,9 @@ extension EditorView {
     /// document has a save target and offsets its language server understands.
     func documentVim(_ session: EditorSession, document: EditorController?) -> Self {
         var view = self
+        if !session.isRemote {
+            view.vimLeaderCommands = OrgAction.leaderCommands
+        }
         view.cursorBlink = session.cursorBlink
         view.vimRegisters = session.vimEnabled ? session.vimRegisters : nil
         view.onVimStatus = { if session.vimStatus != $0 { session.vimStatus = $0 } }

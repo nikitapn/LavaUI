@@ -24,6 +24,20 @@ setting, the notice bar explains that the folder value still applies. **Toggling
 rewrites the user file** as sorted, indented JSON. It preserves other keys and
 values and removes comments and trailing commas.
 
+## Profiles
+
+**Editor → Profile** shows the selected profile for this window. At startup LavaEditor matches the current compositor workspace name to a profile name, ignoring case and surrounding whitespace. An unnamed or unmatched workspace uses the last manually selected profile, or the first configured profile on first launch. Switching desktop workspaces leaves running windows on their selected profiles.
+
+**Configure Profiles…** opens a dialog for the selected profile. Edit its name or notes folder and choose **Save**, or choose **New profile…** to create and select another profile. A name is enough to create one. The dialog shows the existing notes folder when editing, so renaming a profile keeps its collection. Clear the folder field to use the default for the new name.
+
+The editor saves changes in `profiles.json` in its user configuration directory. The defaults are:
+
+```json
+["Home", "Work", "Game"]
+```
+
+Org notes use the active profile to choose a collection. An entry can include an explicit `notesFolder`, for example `{"name":"Work","notesFolder":"~/team-notes"}`. If `profiles.json` is absent, the editor uses the built-in profiles.
+
 ## Editor preferences
 
 | Key under `editor` | Type | Default |

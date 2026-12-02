@@ -800,6 +800,7 @@ public struct EditorView: PrimitiveView {
     /// The position left by a pointer selection or a burst of keyboard navigation.
     /// Typing and programmatic selection changes do not call this.
     public var cursorBlink = true
+    public var vimLeaderCommands: [String: String] = [:]
     public var vimRegisters: VimRegisters?
     public var onVimStatus: ((String) -> Void)?
     public var onVimAction: ((VimAction) -> Void)?
@@ -1054,6 +1055,7 @@ public struct EditorView: PrimitiveView {
             leaf.onVimStatus?(VimEditing.Mode.normal.rawValue)
         }
         if isReadOnly && !leaf.isReadOnly { leaf.cancelVim() }
+        leaf.vim?.leaderCommands = vimLeaderCommands
         leaf.vim?.tabWidth = indentationFormat?.tabSize ?? resolvedFont?.effectiveTabColumns ?? UIFont.tabColumns
         leaf.vim?.alignNormalCursor(in: &leaf.editing)
         leaf.isReadOnly = isReadOnly

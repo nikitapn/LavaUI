@@ -70,6 +70,8 @@ extension EditorSession {
         scheduleLanguageSync()
 
         var messages = [settingsFiles.migrationMessage].compactMap { $0 }
+        do { try reloadProfiles() }
+        catch { messages.append("\(profilesFile.path) — \(error.localizedDescription)") }
         messages += diagnostics.map(\.localizedDescription)
         if let warning = fontSettingsWarning {
             let location = settings.origin(at: ["editor", "fontFamily"])?.location?.description

@@ -71,6 +71,8 @@ libssl-dev
 
 # ── apps ───────────────────────────────────────────────────────────────────
 libpulse-dev
+# LavaEditor's Org notes index.
+libsqlite3-dev
 # LavaExplorer: volume discovery, mounting and unmounting through the system bus.
 udisks2
 libarchive-dev

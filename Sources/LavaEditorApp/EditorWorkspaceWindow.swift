@@ -75,6 +75,46 @@ struct EditorWorkspaceWindow: View {
             }
         }
         .overlay(
+            isPresented: Binding(get: { session.profileDraft != nil }, set: { _ in }),
+            placement: OverlayPlacement { context in
+                let width = context.idealSize.width
+                let height = context.idealSize.height
+                return OverlayFrame(x: (context.viewport.width - width) / 2,
+                                    y: max(0, (context.viewport.height - height) * 0.42), width: width, height: height)
+            },
+            style: {
+                var style = ProfileDialog.overlayStyle
+                style.onKey = { event in
+                    switch event.key {
+                    case KeyCode.escape: session.finishProfileDialog()
+                    case KeyCode.enter: session.saveProfileDraft()
+                    default: return false
+                    }
+                    return true
+                }
+                return style
+            }()
+        ) {
+            if let draft = session.profileDraft {
+                ProfileDialog(
+                    name: Binding(get: { session.profileDraft?.name ?? "" }, set: { session.profileDraft?.name = $0 }),
+                    creating: draft.original == nil, detail: "A workspace with this name opens the matching editor profile.",
+                    notesFolder: Binding(get: { session.profileDraft?.folder ?? "" }, set: { session.profileDraft?.folder = $0 }),
+                    error: draft.error, headingFont: session.fonts.dialogHeading, bodyFont: session.fonts.tab,
+                    buttonFont: session.fonts.statusEmphasis,
+                    newProfile: draft.original == nil ? nil : { session.profileDraft = EditorProfileDraft() },
+                    cancel: { session.finishProfileDialog() }, submit: { session.saveProfileDraft() })
+                    .frame(width: .pt(420))
+            }
+        }
+        .overlay(
+            isPresented: Binding(get: { session.orgNotes != nil }, set: { if !$0 { session.closeNotes() } }),
+            placement: BranchPickerView.placement,
+            style: session.orgNotes.map { OrgNotesView.style(session, $0, appearance.theme) } ?? OverlayStyle()
+        ) {
+            if let picker = session.orgNotes { OrgNotesView(session: session, picker: picker, appearance: appearance) }
+        }
+        .overlay(
             isPresented: Binding(get: { session.commandPalette != nil }, set: { presented in
                 if !presented, session.commandPalette != nil { session.closeCommandPalette() }
             }),

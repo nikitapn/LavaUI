@@ -30,6 +30,8 @@ public final class VimEditing {
     private var digits = 0
     private var operatorCount = 1
     private var operation: Character?
+    /// Extra Normal-mode sequences supplied by the document host, including the leading space.
+    public var leaderCommands: [String: String] = [:]
     private var prefix = ""
     private var keys = ""
     private var insertStart: Int?
@@ -197,7 +199,11 @@ public final class VimEditing {
         keys.append(key)
         if prefix.hasPrefix(" ") {
             prefix.append(key)
-            if prefix == " f" || prefix == " p" { return nil }
+            if let id = leaderCommands[prefix] {
+                clearCommand()
+                return .command(id)
+            }
+            if prefix == " f" || prefix == " p" || leaderCommands.keys.contains(where: { $0.hasPrefix(prefix) }) { return nil }
             let sequence = prefix
             clearCommand()
             switch sequence {
