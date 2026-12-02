@@ -573,11 +573,12 @@ struct LavaEditorView: View {
                 let promptWidth = font.shapedRun(prompt).width
                 // The end being typed stays visible however long the prompt.
                 let x = min(left, right - promptWidth - 200 * appearance.scale)
-                draw.text(String(prompt.prefix(1)), x: x - 4, y: y, w: 20, h: font.lineHeight,
-                          color: theme.accent, font: font)
-                let leadWidth = font.shapedRun(String(prompt.prefix(1))).width
-                draw.text(String(prompt.dropFirst()), x: x + leadWidth - 4, y: y, w: promptWidth, h: font.lineHeight,
-                          color: theme.textPrimary, font: font)
+                // `:`, `/` or `?` in the accent; `:s///c`'s question is all text.
+                let lead = ":/?".contains(prompt.first!) ? String(prompt.prefix(1)) : ""
+                draw.text(lead, x: x - 4, y: y, w: 20, h: font.lineHeight, color: theme.accent, font: font)
+                let leadWidth = font.shapedRun(lead).width
+                draw.text(String(prompt.dropFirst(lead.count)), x: x + leadWidth - 4, y: y, w: promptWidth,
+                          h: font.lineHeight, color: theme.textPrimary, font: font)
                 let caretX = x + promptWidth
                 let cell = font.shapedRun(" ").width
                 draw.rect(x: caretX, y: y, w: cell, h: font.lineHeight, color: theme.accent)

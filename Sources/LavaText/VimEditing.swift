@@ -4,9 +4,10 @@ public final class VimRegisters {
     public fileprivate(set) var linewise = false
     fileprivate var blockWidth: Int?
     fileprivate var lastChange: (keys: String, insertion: String)?
+    /// The last search pattern, a `VimRegex`: `/`, `?`, `*` and `:s` set it.
     fileprivate var search = ""
-    /// `*` and `#` search for whole words; `/` and `?` for any text.
-    fileprivate var searchWholeWord = false
+    /// The last `:s` replacement as typed, which `~` stands for.
+    fileprivate var replacement = ""
     /// `?` and `#` search backward, and `n` follows them.
     fileprivate var searchBackward = false
     /// The last `f`, `F`, `t` or `T`, for `;` and `,`.
@@ -28,8 +29,27 @@ public final class VimEditing {
     public var label: String { prompt.isEmpty ? mode.rawValue : prompt }
     /// Input still awaiting a motion, command suffix, or prompt submission.
     public var pendingInput: String {
-        guard mode == .normal else { return "" }
+        guard mode == .normal, confirm == nil else { return "" }
         return prompt.isEmpty ? keys : prompt
+    }
+    /// What Vim's command line shows: the prompt being typed, or the
+    /// question `:s///c` asks about each match.
+    public var commandLine: String {
+        if !prompt.isEmpty { return prompt }
+        guard let confirm else { return "" }
+        let shown = confirm.replacements[confirm.index].map { $0.isNewline ? "⏎" : $0 }
+        return "replace with " + String(shown) + " (y/n/a/q/l)?"
+    }
+    /// Where the last Visual selection began and ended, as UTF-8 offsets,
+    /// for `'<` and `'>`. Not moved by later edits, which Vim's marks are.
+    private var lastVisual: (Int, Int)?
+
+    private func visualLines(in state: TextEditingState) -> ClosedRange<Int>? {
+        guard let (a, b) = lastVisual else { return nil }
+        let bytes = state.text.utf8.count
+        let offsets = [min(a, bytes), min(b, bytes)].map { state.offset(of: state.index(atUTF8Offset: $0)) }
+        let lines = TextLines.lineNumbers(of: offsets, in: state.text)
+        return lines[0]...lines[1]
     }
 
     public let registers: VimRegisters
@@ -64,7 +84,7 @@ public final class VimEditing {
     public enum Navigation { case none, move, jump }
 
     public func navigation(for key: Character) -> Navigation {
-        guard operation == nil, prompt.isEmpty else { return .none }
+        guard operation == nil, prompt.isEmpty, confirm == nil else { return .none }
         if prefix == "g" && key == "g" { return .jump }
         guard prefix.isEmpty else { return .none }
         if "GnN*#".contains(key) { return .jump }
@@ -83,7 +103,12 @@ public final class VimEditing {
         keys = ""
     }
 
-    public func cancel(in state: inout TextEditingState, completeCount: Bool = true) {
+    /// `applyConfirmed: false` drops what `:s///c` was told to replace
+    /// instead of applying it, for a cancel that is not the user's Escape.
+    public func cancel(in state: inout TextEditingState, completeCount: Bool = true, applyConfirmed: Bool = true) {
+        if confirm != nil {
+            if applyConfirmed { finishConfirm(quit: true, state: &state) } else { confirm = nil }
+        }
         if !completeCount {
             insertCount = 1
             changeRows = 0
@@ -188,29 +213,10 @@ public final class VimEditing {
         updatePreview(in: state)
     }
 
-    /// What the prompt shows in the document as it is typed: a `/` search's
+    /// What the prompt shows in the document as it is typed: a search's
     /// matches, or a substitute's matches and replacements. Nil with no
     /// prompt, nothing to show, or a command that cannot run.
     public private(set) var preview: VimPreview?
-    /// The last matching run, kept so typing only the replacement (or the
-    /// flags, as far as `g` leaves them) does not search the buffer again.
-    private var matchCache: (key: MatchKey, matches: [Range<Int>])?
-    private struct MatchKey: Equatable {
-        var revision: UInt64, pattern: String, ignoreCase: Bool, scope: VimSubstitution.Scope?
-        var caretLine: Int, global: Bool
-        var wholeWord = false
-    }
-
-    private func cachedMatches(_ key: MatchKey, _ compute: () -> [Range<Int>]) -> [Range<Int>] {
-        if let matchCache, matchCache.key == key { return matchCache.matches }
-        let matches = compute()
-        matchCache = (key, matches)
-        return matches
-    }
-
-    private func caretLine(in state: TextEditingState) -> Int {
-        TextLines.lineNumbers(of: [state.offset(of: state.focus)], in: state.text)[0]
-    }
 
     /// A note after the prompt while it is typed, as Vim prints after a
     /// command: what is wrong with it, or how much it would find.
@@ -224,168 +230,347 @@ public final class VimEditing {
     }
     public private(set) var promptHint: PromptHint?
 
-    /// Recomputes `preview` from the prompt and the buffer as they are now.
+    // MARK: Matching, cached per buffer revision
+
+    /// Every match of the last pattern searched, with each one's line, kept
+    /// so typing only the replacement, the flags or the range does not search
+    /// the buffer again.
+    private var matchCache: (key: MatchKey, result: Result<Found, VimRegex.Error>)?
+    private struct MatchKey: Equatable {
+        var revision: UInt64, pattern: String, ignoreCase: Bool?
+    }
+    private struct Found {
+        var matches: [VimRegex.Match]
+        var lines: [Int]
+    }
+    private var lineCountCache: (revision: UInt64, last: Int)?
+
+    private func found(_ pattern: String, ignoreCase: Bool?, in state: TextEditingState) -> Result<Found, VimRegex.Error> {
+        let key = MatchKey(revision: state.revision, pattern: pattern, ignoreCase: ignoreCase)
+        if let matchCache, matchCache.key == key { return matchCache.result }
+        let result: Result<Found, VimRegex.Error>
+        do {
+            let regex = try VimRegex(pattern, ignoreCase: ignoreCase ?? false)
+            let matches = try regex.matches(in: state.text)
+            result = .success(Found(matches: matches,
+                                    lines: TextLines.lineNumbers(of: matches.map(\.range.lowerBound), in: state.text)))
+        } catch let error as VimRegex.Error {
+            result = .failure(error)
+        } catch {
+            result = .failure(VimRegex.Error("\(error)"))
+        }
+        matchCache = (key, result)
+        return result
+    }
+
+    private func caretLine(in state: TextEditingState) -> Int {
+        TextLines.lineNumbers(of: [state.offset(of: state.focus)], in: state.text)[0]
+    }
+
+    private func lastLine(in state: TextEditingState) -> Int {
+        if let lineCountCache, lineCountCache.revision == state.revision { return lineCountCache.last }
+        let last = TextLines.lineNumbers(of: [Int.max], in: state.text)[0]
+        lineCountCache = (state.revision, last)
+        return last
+    }
+
+    /// The text of each match, in one forward pass, for `&` and `\0` when
+    /// the pattern had no groups to carry it.
+    private func texts(of ranges: [Range<Int>], in text: String) -> [String] {
+        var out: [String] = []
+        out.reserveCapacity(ranges.count)
+        var index = text.startIndex, offset = 0
+        for range in ranges {
+            index = text.index(index, offsetBy: range.lowerBound - offset)
+            let end = text.index(index, offsetBy: range.count)
+            out.append(String(text[index..<end]))
+            index = end
+            offset = range.upperBound
+        }
+        return out
+    }
+
+    private struct Plan {
+        var matches: [Range<Int>]
+        var replacements: [String]?
+    }
+
+    /// The matches `command` addresses — every one in its lines while only
+    /// the pattern is typed, as Vim's incremental search shows them — and,
+    /// once it has a replacement, what each becomes. Throws what is wrong.
+    private func plan(_ command: VimSubstitution, everyMatch: Bool, in state: TextEditingState) throws -> Plan {
+        if let problem = command.problem { throw VimRegex.Error(problem) }
+        let pattern = command.pattern.isEmpty ? registers.search : command.pattern
+        guard !pattern.isEmpty else { throw VimRegex.Error("No previous search pattern") }
+        let lines = try command.range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                              visual: visualLines(in: state))
+        let all = try found(pattern, ignoreCase: command.ignoreCase, in: state).get()
+        var picked: [VimRegex.Match] = []
+        var lastLine = -1
+        for (match, line) in zip(all.matches, all.lines) where lines.contains(line) {
+            if !command.global, !everyMatch, line == lastLine { continue }
+            lastLine = line
+            picked.append(match)
+        }
+        guard let replacement = command.replacement, !everyMatch else {
+            return Plan(matches: picked.map(\.range), replacements: nil)
+        }
+        let ranges = picked.map(\.range)
+        guard replacement.usesMatch else {
+            let text = replacement.expand { _ in "" }
+            return Plan(matches: ranges, replacements: Array(repeating: text, count: ranges.count))
+        }
+        let wholes = picked.first?.groups.isEmpty == false ? nil : texts(of: ranges, in: state.text)
+        var replacements: [String] = []
+        replacements.reserveCapacity(picked.count)
+        for (k, match) in picked.enumerated() {
+            replacements.append(replacement.expand { n in
+                if n == 0 { return wholes?[k] ?? match.groups.first.flatMap { $0 } ?? "" }
+                return n < match.groups.count ? match.groups[n] ?? "" : ""
+            })
+        }
+        return Plan(matches: ranges, replacements: replacements)
+    }
+
+    /// Recomputes `preview` and `promptHint` from the prompt and the buffer
+    /// as they are now.
     public func updatePreview(in state: TextEditingState) {
-        preview = makePreview(in: state)
-        promptHint = makeHint()
-        if prompt.isEmpty { matchCache = nil }
+        (preview, promptHint) = makePreview(in: state)
+        if prompt.isEmpty, confirm == nil { matchCache = nil }
     }
 
-    private func makeHint() -> PromptHint? {
-        if prompt.hasPrefix("/") || prompt.hasPrefix("?") {
-            guard prompt.count > 1 else { return nil }
-            guard let preview else { return PromptHint("No match", isError: true) }
-            return PromptHint("\((preview.current ?? 0) + 1)/\(preview.matches.count)")
+    private func makePreview(in state: TextEditingState) -> (VimPreview?, PromptHint?) {
+        if let confirm {
+            let shown = confirm.accepted + [confirm.index]
+            return (VimPreview(revision: state.revision, matches: shown.map { confirm.matches[$0] },
+                               replacements: shown.map { confirm.replacements[$0] }, current: shown.count - 1),
+                    PromptHint("\(confirm.index + 1) of \(confirm.matches.count)"))
         }
-        guard prompt.hasPrefix(":") else { return nil }
-        if let command = VimSubstitution.parse(prompt) {
-            if let reason = command.unsupported { return PromptHint("Not supported: " + reason, isError: true) }
-            if command.pattern.isEmpty, command.replacement == nil { return nil }
-            guard let preview else {
-                return command.pattern.isEmpty && registers.search.isEmpty
-                    ? PromptHint("No previous search", isError: true) : PromptHint("No match", isError: true)
-            }
-            let n = preview.matches.count
-            if preview.replacements != nil { return PromptHint(n == 1 ? "1 substitution" : "\(n) substitutions") }
-            return PromptHint(n == 1 ? "1 match" : "\(n) matches")
-        }
-        // Still on its way to a command this knows: say nothing yet.
-        var rest = prompt.dropFirst().drop { $0 == " " }
-        if rest.isEmpty { return nil }
-        if rest.first == "%" { rest = rest.dropFirst() }
-        let name = rest.prefix { $0.isLetter }
-        let tail = rest.dropFirst(name.count)
-        if tail.isEmpty, "substitute".hasPrefix(name) || name == "w" { return nil }
-        return PromptHint("Unknown command", isError: true)
-    }
-
-    private func makePreview(in state: TextEditingState) -> VimPreview? {
         if prompt.hasPrefix("/") || prompt.hasPrefix("?") {
             let query = String(prompt.dropFirst())
-            guard !query.isEmpty else { return nil }
-            let matches = cachedMatches(MatchKey(revision: state.revision, pattern: query, ignoreCase: false,
-                                                 scope: nil, caretLine: 0, global: true)) {
-                TextSearch.locate(query, in: state.text, caseSensitive: true)
+            guard !query.isEmpty else { return (nil, nil) }
+            switch found(query, ignoreCase: nil, in: state) {
+            case .failure(let error): return (nil, PromptHint(error.message, isError: true))
+            case .success(let all):
+                let matches = all.matches.map(\.range)
+                guard !matches.isEmpty else { return (nil, PromptHint("No match", isError: true)) }
+                let here = state.offset(of: state.focus)
+                let current = prompt.hasPrefix("?")
+                    ? matches.lastIndex { $0.lowerBound < here } ?? matches.count - 1
+                    : matches.firstIndex { $0.lowerBound > here } ?? 0
+                return (VimPreview(revision: state.revision, matches: matches, current: current),
+                        PromptHint("\(current + 1)/\(matches.count)"))
             }
-            guard !matches.isEmpty else { return nil }
-            let here = state.offset(of: state.focus)
-            let current = prompt.hasPrefix("?")
-                ? matches.lastIndex { $0.lowerBound < here } ?? matches.count - 1
-                : matches.firstIndex { $0.lowerBound > here } ?? 0
-            return VimPreview(revision: state.revision, matches: matches, current: current)
         }
-        guard let command = VimSubstitution.parse(prompt), command.unsupported == nil else { return nil }
-        return plan(command, in: state)
+        guard prompt.hasPrefix(":") else { return (nil, nil) }
+        switch VimExCommand.parse(prompt, previous: registers.replacement) {
+        case .write, .incomplete: return (nil, nil)
+        case .unknown: return (nil, PromptHint("Unknown command", isError: true))
+        case .line(let range):
+            do {
+                _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state), visual: visualLines(in: state))
+                return (nil, nil)
+            } catch let error as VimRegex.Error {
+                return (nil, PromptHint(error.message, isError: true))
+            } catch { return (nil, nil) }
+        case .substitute(let command):
+            if let problem = command.problem { return (nil, PromptHint(problem, isError: true)) }
+            if command.pattern.isEmpty, command.replacement == nil { return (nil, nil) }
+            do {
+                let plan = try plan(command, everyMatch: command.replacement == nil, in: state)
+                guard !plan.matches.isEmpty else { return (nil, PromptHint("No match", isError: true)) }
+                let here = state.offset(of: state.focus)
+                let preview = VimPreview(revision: state.revision, matches: plan.matches, replacements: plan.replacements,
+                                         current: plan.matches.firstIndex { $0.lowerBound >= here } ?? 0)
+                let n = plan.matches.count
+                let hint = plan.replacements != nil
+                    ? (n == 1 ? "1 substitution" : "\(n) substitutions") : (n == 1 ? "1 match" : "\(n) matches")
+                return (preview, PromptHint(hint))
+            } catch let error as VimRegex.Error {
+                return (nil, PromptHint(error.message, isError: true))
+            } catch { return (nil, nil) }
+        }
     }
 
-    /// The edits `command` makes in `state`, as a preview. Before the
-    /// replacement is typed, every match in the addressed lines, as Vim's
-    /// incremental search shows them.
-    private func plan(_ command: VimSubstitution, in state: TextEditingState) -> VimPreview? {
-        let pattern = command.pattern.isEmpty ? registers.search : command.pattern
-        guard !pattern.isEmpty else { return nil }
-        // `:s//…/` after `*` reuses its whole-word search.
-        let whole = command.pattern.isEmpty && registers.searchWholeWord
-        let line = command.scope == .line ? caretLine(in: state) : 0
-        let every = command.replacement == nil
-        let key = MatchKey(revision: state.revision, pattern: pattern, ignoreCase: command.ignoreCase,
-                           scope: command.scope, caretLine: line, global: every || command.global, wholeWord: whole)
-        let matches = cachedMatches(key) {
-            command.matches(in: state.text, pattern: pattern, caretLine: line, everyMatch: every, wholeWord: whole)
-        }
-        guard !matches.isEmpty else { return nil }
-        var replacements: [String]?
-        if command.replacement != nil {
-            if command.replacement?.contains(VimSubstitution.wholeMatch) == true {
-                // Forward once over the buffer for the matched text.
-                var out: [String] = []
-                out.reserveCapacity(matches.count)
-                var index = state.text.startIndex, offset = 0
-                for match in matches {
-                    index = state.text.index(index, offsetBy: match.lowerBound - offset)
-                    let end = state.text.index(index, offsetBy: match.count)
-                    out.append(command.replacement(for: state.text[index..<end]) ?? "")
-                    index = end
-                    offset = match.upperBound
-                }
-                replacements = out
-            } else {
-                replacements = Array(repeating: command.replacement ?? "", count: matches.count)
-            }
-        }
-        let here = state.offset(of: state.focus)
-        return VimPreview(revision: state.revision, matches: matches, replacements: replacements,
-                          current: matches.firstIndex { $0.lowerBound >= here } ?? 0)
+    private func clearPrompt() {
+        prompt = ""
+        preview = nil
+        promptHint = nil
+        matchCache = nil
     }
 
     public func submit(in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
         let input = prompt
-        if let command = VimSubstitution.parse(input), command.replacement != nil {
+        if input.hasPrefix("/") || input.hasPrefix("?") {
+            clearPrompt()
+            if input.count > 1 { registers.search = String(input.dropFirst()) }
+            registers.searchBackward = input.hasPrefix("?")
+            return find(&state, reverse: false)
+        }
+        guard input.hasPrefix(":") else { clearPrompt(); return nil }
+        switch VimExCommand.parse(input, previous: registers.replacement) {
+        case .substitute(let command):
             // The buffer moved under the preview (a reload from disk): show
             // the edits Enter would make now, and let the user look first.
             if let preview, preview.revision != state.revision {
                 updatePreview(in: state)
                 return .notice("The document changed; check the preview and press Enter again")
             }
-            prompt = ""
-            preview = nil
-            promptHint = nil
-            matchCache = nil
+            clearPrompt()
             return substitute(command, in: &state, readOnly: readOnly)
+        case .write:
+            clearPrompt()
+            return .command("file.save")
+        case .line(let range):
+            clearPrompt()
+            do {
+                let lines = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                              visual: visualLines(in: state))
+                // Neovim leaves 'startofline' off: the column stays.
+                let column = state.text.distance(from: lineStart(state.focus, in: state.text), to: state.focus)
+                let target = vertical(from: state.focus, delta: lines.upperBound - caretLine(in: state),
+                                      in: state.text, column: column)
+                state.setCursor(normalIndex(target, in: state.text))
+                return nil
+            } catch let error as VimRegex.Error {
+                return .notice(error.message)
+            } catch { return nil }
+        case .incomplete, .unknown:
+            clearPrompt()
+            let name = input.dropFirst()
+            return name.isEmpty ? nil : .notice("Not an editor command: " + name)
         }
-        prompt = ""
-        preview = nil
-        promptHint = nil
-        matchCache = nil
-        if input == ":w" { return .command("file.save") }
-        if input.hasPrefix("/") || input.hasPrefix("?") {
-            if input.count > 1 {
-                registers.search = String(input.dropFirst())
-                registers.searchWholeWord = false
-            }
-            registers.searchBackward = input.hasPrefix("?")
-            return find(&state, reverse: false)
-        }
-        if let command = VimSubstitution.parse(input) {
-            return .notice(command.unsupported.map { "Not supported in :s yet: " + $0 }
-                           ?? "Repeating the last substitution is not supported yet")
-        }
-        return input.isEmpty ? nil : .notice("Unknown Vim command " + input)
     }
 
-    /// Commits `command` as one undo step. The caret ends where Neovim's
-    /// does: the first non-blank of the last substituted line; `u` and
-    /// `Ctrl+r` put it at the start of the first.
+    /// Commits `command` as one undo step, or with `c` starts asking about
+    /// each match. The caret ends where Neovim's does: the first non-blank of
+    /// the last substituted line; `u` and `Ctrl+r` put it at the start of the
+    /// first.
     private func substitute(_ command: VimSubstitution, in state: inout TextEditingState, readOnly: Bool) -> VimAction? {
-        if let reason = command.unsupported { return .notice("Not supported in :s yet: " + reason) }
+        var command = command
+        if command.replacement == nil {
+            // `:s/pattern` with no replacement deletes the matches, as in Vim.
+            command.replacement = try? VimReplacement("")
+            command.replacementSource = ""
+        }
+        if let problem = command.problem { return .notice(problem) }
         let pattern = command.pattern.isEmpty ? registers.search : command.pattern
         guard !pattern.isEmpty else { return .notice("No previous search pattern") }
         guard !readOnly else { return .notice("The document is read-only") }
-        if !command.pattern.isEmpty {
-            registers.search = pattern
-            registers.searchWholeWord = false
-        }
+        let plan: Plan
+        do {
+            plan = try self.plan(command, everyMatch: false, in: state)
+        } catch let error as VimRegex.Error {
+            return .notice(error.message)
+        } catch { return nil }
+        registers.search = pattern
         registers.searchBackward = false
-        guard let plan = plan(command, in: state), let replacements = plan.replacements else {
+        registers.replacement = command.replacementSource ?? ""
+        guard !plan.matches.isEmpty, let replacements = plan.replacements else {
             return command.quiet ? nil : .notice("Pattern not found: " + pattern)
         }
-        let firstLine = lineStart(state.index(atOffset: plan.matches[0].lowerBound), in: state.text)
+        if command.confirm {
+            confirm = Confirm(matches: plan.matches, replacements: replacements)
+            state.setCursor(state.index(atOffset: plan.matches[0].lowerBound))
+            updatePreview(in: state)
+            return nil
+        }
+        apply(plan.matches, replacements, in: &state)
+        return nil
+    }
+
+    /// One undo step for a substitution. The recorded edit starts at the
+    /// first changed line, and the caret ends on the last one's first
+    /// non-blank.
+    private func apply(_ matches: [Range<Int>], _ replacements: [String], in state: inout TextEditingState) {
+        guard let first = matches.first, let lastMatch = matches.last, let lastText = replacements.last else { return }
+        let firstLine = lineStart(state.index(atOffset: first.lowerBound), in: state.text)
         let spanStart = state.offset(of: firstLine)
         // Undo returns the caret to where it was before the edit.
         state.setCursor(firstLine)
-        let delta = zip(plan.matches.dropLast(), replacements).reduce(0) { $0 + $1.1.count - $1.0.count }
-        state.replaceEach(Array(zip(plan.matches, replacements)).map { ($0.0, $0.1) }, spanStart: spanStart)
-        let last = state.index(atOffset: plan.matches[plan.matches.count - 1].lowerBound + delta)
-        state.setCursor(firstNonblank(last, in: state.text))
+        var delta = 0
+        for (match, text) in zip(matches.dropLast(), replacements) { delta += text.count - match.count }
+        state.replaceEach(Array(zip(matches, replacements)).map { ($0.0, $0.1) }, spanStart: spanStart,
+                          allowEmpty: true)
+        // A replacement that broke the line leaves the caret on its last part.
+        var landing = lastMatch.lowerBound + delta
+        if let lastBreak = lastText.lastIndex(where: \.isNewline) {
+            landing += lastText.distance(from: lastText.startIndex, to: lastBreak) + 1
+        }
+        state.setCursor(firstNonblank(state.index(atOffset: min(landing, state.text.count)), in: state.text))
+    }
+
+    // MARK: Confirming each substitution (`c`)
+
+    private struct Confirm {
+        var matches: [Range<Int>]
+        var replacements: [String]
+        var index = 0
+        var accepted: [Int] = []
+    }
+    private var confirm: Confirm?
+
+    /// `y` replace this one, `n` skip it, `a` this and the rest, `l` this one
+    /// and stop, `q` or Escape stop. What was accepted is applied together,
+    /// as one undo step, when it ends.
+    private func confirmKey(_ key: Character, state: inout TextEditingState) -> VimAction? {
+        guard var current = confirm else { return nil }
+        switch key {
+        case "y", "l":
+            current.accepted.append(current.index)
+            confirm = current
+            if key == "l" { finishConfirm(quit: false, state: &state); return nil }
+        case "n":
+            break
+        case "a":
+            current.accepted += Array(current.index..<current.matches.count)
+            confirm = current
+            finishConfirm(quit: false, state: &state)
+            return nil
+        case "q":
+            finishConfirm(quit: true, state: &state)
+            return nil
+        default:
+            return nil
+        }
+        current.index += 1
+        confirm = current
+        if current.index == current.matches.count {
+            finishConfirm(quit: false, state: &state)
+        } else {
+            state.setCursor(state.index(atOffset: current.matches[current.index].lowerBound))
+            updatePreview(in: state)
+        }
         return nil
+    }
+
+    /// Applies what was accepted. Quitting leaves the caret on the match that
+    /// was being asked about, as Vim does; finishing, on the last line changed.
+    private func finishConfirm(quit: Bool, state: inout TextEditingState) {
+        guard let done = confirm else { return }
+        confirm = nil
+        preview = nil
+        promptHint = nil
+        matchCache = nil
+        guard !done.accepted.isEmpty else { return }
+        apply(done.accepted.map { done.matches[$0] }, done.accepted.map { done.replacements[$0] }, in: &state)
+        if quit, done.index < done.matches.count {
+            var at = done.matches[done.index].lowerBound
+            for k in done.accepted where k < done.index { at += done.replacements[k].count - done.matches[k].count }
+            state.setCursor(state.index(atOffset: at))
+        }
     }
 
     private func find(_ state: inout TextEditingState, reverse: Bool) -> VimAction? {
         let query = registers.search
         guard !query.isEmpty else { return nil }
         let here = state.offset(of: state.focus)
-        var matches = TextSearch.locate(query, in: state.text, caseSensitive: true)
-        if registers.searchWholeWord { matches = TextLines.wholeWords(matches, in: state.text) }
+        let matches: [Range<Int>]
+        do {
+            matches = try VimRegex(query).matches(in: state.text).map(\.range)
+        } catch let error as VimRegex.Error {
+            return .notice(error.message)
+        } catch { return nil }
         let backward = registers.searchBackward != reverse
         let hit = backward
             ? matches.last(where: { $0.lowerBound < here }) ?? matches.last
@@ -398,7 +583,15 @@ public final class VimEditing {
     /// Called only for committed characters outside native Insert mode.
     public func input(_ key: Character, in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
         guard mode != .insert else { return nil }
+        if confirm != nil { return confirmKey(key, state: &state) }
         if !prompt.isEmpty { prompt.append(key); updatePreview(in: state); return nil }
+        if key == ":", prefix.isEmpty, operation == nil, mode != .normal {
+            // From Visual mode `:` addresses the selected lines, as `'<,'>`.
+            cancel(in: &state)
+            prompt = ":'<,'>"
+            updatePreview(in: state)
+            return nil
+        }
         if visualStart != nil, visualRevision != state.revision { cancel(in: &state) }
         if mode == .normal, prefix.isEmpty, operation == nil, digits == 0 {
             let caret = normalIndex(state.focus, in: state.text)
@@ -772,6 +965,8 @@ public final class VimEditing {
 
     private func selectVisual(_ state: inout TextEditingState) {
         guard let a = visualStart, let b = visualCursor else { return }
+        // `'<` and `'>` outlive the selection, however it ends.
+        lastVisual = (state.utf8Offset(of: min(a, b)), state.utf8Offset(of: max(a, b)))
         let text = state.text
         block = nil
         if mode == .block {
@@ -1073,8 +1268,8 @@ public final class VimEditing {
         }
         var stop = i
         while stop < end, TextEditingState.isWordCharacter(text[stop]) { text.formIndex(after: &stop) }
-        registers.search = String(text[start..<stop])
-        registers.searchWholeWord = whole
+        let word = String(text[start..<stop])
+        registers.search = whole ? "\\<" + word + "\\>" : word
         registers.searchBackward = backward
         state.setCursor(start)
         return find(&state, reverse: false)

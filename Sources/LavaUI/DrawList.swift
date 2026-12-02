@@ -3192,8 +3192,12 @@ extension DrawList {
             if let replacements = vimPreview?.replacements {
                 for i in previewHits {
                     let end = vimPreview!.matches[i].upperBound
-                    if end > range.lowerBound, end <= range.upperBound, !replacements[i].isEmpty {
-                        insertions.append((end - range.lowerBound, replacements[i]))
+                    if end > range.lowerBound || (end == range.lowerBound && vimPreview!.matches[i].isEmpty),
+                       end <= range.upperBound, !replacements[i].isEmpty {
+                        // A line break the replacement makes is drawn as ⏎,
+                        // one column, so the row stays one row.
+                        insertions.append((end - range.lowerBound,
+                                           String(replacements[i].map { $0.isNewline ? "⏎" : $0 })))
                     }
                 }
             }
@@ -3281,11 +3285,15 @@ extension DrawList {
                     let match = vimPreview.matches[i]
                     let from = max(match.lowerBound, range.lowerBound) - range.lowerBound
                     let to = min(match.upperBound, range.upperBound) - range.lowerBound
+                    // A match ending where this row starts belongs to the one before.
+                    if from == to, !match.isEmpty { continue }
                     let a = columnX(from)
                     let b = shownX(shown(to, before: true))
                     if let replacements = vimPreview.replacements {
-                        roundedRect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH, color: style.previewRemoved,
-                                    radius: Self.matchRadius(width: b - a, height: lineH))
+                        if !match.isEmpty {
+                            roundedRect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
+                                        color: style.previewRemoved, radius: Self.matchRadius(width: b - a, height: lineH))
+                        }
                         if match.upperBound <= range.upperBound, !replacements[i].isEmpty {
                             let c = shownX(shown(to, before: true) + replacements[i].count)
                             roundedRect(x: textX + b, y: rowTop, w: c - b, h: lineH, color: style.previewInserted,
@@ -3437,6 +3445,7 @@ extension DrawList {
                     let match = vimPreview.matches[i]
                     let from = max(match.lowerBound, range.lowerBound) - range.lowerBound
                     let to = min(match.upperBound, range.upperBound) - range.lowerBound
+                    guard from < to else { continue }
                     let a = columnX(from), b = shownX(shown(to, before: true))
                     rect(x: textX + a, y: rowTop + (lineH / 2).rounded(), w: b - a, h: 1, color: style.text)
                 }
@@ -3652,10 +3661,14 @@ extension DrawList {
         var low = 0, high = matches.count
         while low < high {
             let mid = (low + high) / 2
-            if matches[mid].upperBound <= row.lowerBound { low = mid + 1 } else { high = mid }
+            if matches[mid].upperBound < row.lowerBound { low = mid + 1 } else { high = mid }
         }
+        // An empty match (`:s/^/…/`, `:s/$/…/`) belongs to the row it sits
+        // at either end of.
         var end = low
-        while end < matches.count, matches[end].lowerBound < row.upperBound { end += 1 }
+        while end < matches.count,
+              matches[end].lowerBound < row.upperBound
+                || (matches[end].isEmpty && matches[end].lowerBound == row.upperBound) { end += 1 }
         return low..<end
     }
 

@@ -142,9 +142,10 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Choose a range | `v` for characters, `V` for lines, `Ctrl+v` for a block, `iw` / `aw` for a word |
 | Act inside or around brackets and quotes | `ci(` `di{` `ya[` `da<` (also `ib` `iB` and the closing bracket), `ci"` `di'` ``ci` `` |
 | Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
-| Find literal text forward or backward, repeat in the same or the other direction | `/text` or `?text` then Enter, `n`, `N` |
+| Search forward or backward, repeat in the same or the other direction | `/pattern` or `?pattern` then Enter, `n`, `N` |
 | Find the word under the cursor, forward or backward | `*`, `#` (whole words), `g*`, `g#` (any text) |
-| Replace literal text on this line or in the whole document | `:s/old/new/`, `:%s/old/new/g` then Enter |
+| Substitute on this line, a range, the selection or the whole document | `:s/old/new/`, `:2,8s/…`, `:'<,'>s/…`, `:%s/old/new/g` then Enter |
+| Go to a line | `:42`, `:$`, `:.+3` then Enter |
 | Go to definition, return through editor history | `gd`, `Alt+Left` |
 | Save the active document | `:w` then Enter |
 | Open Find File or Find File in Project | `Space f f`, `Space p f` |
@@ -155,12 +156,40 @@ through with its replacement drawn beside it. Without `g` that is the first matc
 on each line. The caret stays put, and a match off screen is scrolled into view.
 Escape returns the view to where it was and changes nothing. Enter applies
 exactly what is shown as one undo step. `u` restores everything, and `Ctrl+r`
-reapplies it. The pattern and replacement are literal text. Escape the delimiter
-or a backslash with `\`. In the replacement, `&` stands for the match and `\&`
-is a literal `&`. An empty pattern reuses the last search. The flags are `g`,
-`i`, `I` and `e`. Anything Vim would read as a regular expression, such as
-`.`, `*`, `[`, `~`, a leading `^`, a trailing `$` or `\1`, is refused with a
-message rather than taken literally.
+reapplies it. With the `c` flag the command line asks about each match in turn.
+`y` replaces it, `n` skips it, `a` replaces it and all the rest, and `l`
+replaces it and stops. `q` or Escape stops and keeps what was already accepted.
+Everything accepted is one undo step.
+
+Patterns are Vim regular expressions in `/`, `?` and `:s`. The supported subset:
+
+- `.` and `*`, with `\+`, `\=`, `\?` and the counts `\{n,m}`. The lazy form is `\{-n,m}`.
+- The anchors `^`, `$`, `\<` and `\>`, plus `\zs` and `\ze` to set where a match starts and ends.
+- `[...]`, including ranges, `[^...]` and `[:alpha:]`-style classes.
+- The classes `\s \d \w \a \l \u \x \o \h \k` and their capitals.
+- Groups `\(\)`, non-capturing groups `\%(\)` and alternatives `\|`.
+- `\c` and `\C` to ignore or match case.
+- The magic levels `\v`, `\m`, `\M` and `\V`.
+
+Matches stay within one line. `\n`, `\_x`, look-around, back-references inside a
+pattern and expressions are refused with a message.
+
+In the replacement:
+
+- `&` and `\0` stand for the match, and `\1` to `\9` for its groups.
+- `\u` and `\l` change the case of the next character. `\U` and `\L` change it until `\e`.
+- `\r` breaks the line, and `\t` inserts a tab.
+- `~` repeats the previous replacement.
+
+The preview shows a line break as `⏎`. An empty pattern reuses the last search.
+`:s/old` with no replacement deletes the matches. The flags are `g`, `c`, `i`, `I`
+and `e`.
+
+A range is a line number, `.` for the current line, `$` for the last, `'<` and
+`'>` for the last Visual selection's first and last lines, or `%` for all lines.
+Each can take a `+n` or `-n` offset, and two are joined with a comma. Pressing
+`:` in Visual mode starts the prompt with `'<,'>`. A line number alone moves the
+cursor to that line and keeps its column, as in Neovim.
 
 A bracket object takes the pair around the cursor. With a count it takes an
 outer pair, so `2di(` empties the parentheses one level out. With no pair around

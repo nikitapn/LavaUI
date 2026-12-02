@@ -1,37 +1,120 @@
-/// `:s` and `:%s` with a literal pattern (Vim roadmap, milestone 5).
+/// A line address of an Ex command: `5`, `.`, `$`, `'<`, `'>`, each with
+/// `+n`/`-n` offsets after it, or offsets alone (from the current line).
+public struct VimAddress: Equatable, Sendable {
+    public enum Base: Equatable, Sendable { case current, last, line(Int), visualStart, visualEnd }
+    public var base: Base
+    public var offset = 0
+}
+
+/// The lines an Ex command addresses: none given means the current line,
+/// `%` the whole buffer.
+public struct VimLineRange: Equatable, Sendable {
+    public var start: VimAddress
+    public var end: VimAddress?
+
+    public static let current = VimLineRange(start: VimAddress(base: .current))
+    public static let whole = VimLineRange(start: VimAddress(base: .line(1)), end: VimAddress(base: .last))
+
+    /// Zero-based lines, inclusive. `visual` is the last Visual selection's
+    /// lines, if there was one.
+    public func resolve(caretLine: Int, lastLine: Int, visual: ClosedRange<Int>?) throws -> ClosedRange<Int> {
+        func line(_ address: VimAddress) throws -> Int {
+            let base: Int
+            switch address.base {
+            case .current: base = caretLine
+            case .last: base = lastLine
+            case .line(let n): base = n - 1
+            case .visualStart, .visualEnd:
+                guard let visual else { throw VimRegex.Error("No Visual selection yet") }
+                base = address.base == .visualStart ? visual.lowerBound : visual.upperBound
+            }
+            let resolved = base + address.offset
+            guard resolved >= 0, resolved <= lastLine else { throw VimRegex.Error("Invalid range") }
+            return resolved
+        }
+        let a = try line(start)
+        let b = try end.map(line) ?? a
+        guard a <= b else { throw VimRegex.Error("Backwards range") }
+        return a...b
+    }
+
+    /// Reads a range at the start of `text`, returning it and what follows.
+    /// Nil range when there is none.
+    static func parse(_ text: Substring) -> (VimLineRange?, Substring) {
+        var rest = text
+        if rest.first == "%" { return (.whole, rest.dropFirst()) }
+        func address() -> VimAddress? {
+            var base: VimAddress.Base?
+            if let c = rest.first {
+                if c == "." { base = .current; rest = rest.dropFirst() }
+                else if c == "$" { base = .last; rest = rest.dropFirst() }
+                else if rest.hasPrefix("'<") { base = .visualStart; rest = rest.dropFirst(2) }
+                else if rest.hasPrefix("'>") { base = .visualEnd; rest = rest.dropFirst(2) }
+                else if c.isASCII, c.isNumber {
+                    let digits = rest.prefix { $0.isASCII && $0.isNumber }
+                    base = .line(Int(digits) ?? 0)
+                    rest = rest.dropFirst(digits.count)
+                }
+            }
+            var offset = 0
+            var sawOffset = false
+            while let sign = rest.first, sign == "+" || sign == "-" {
+                rest = rest.dropFirst()
+                let digits = rest.prefix { $0.isASCII && $0.isNumber }
+                rest = rest.dropFirst(digits.count)
+                offset += (sign == "+" ? 1 : -1) * (Int(digits) ?? 1)
+                sawOffset = true
+            }
+            guard base != nil || sawOffset else { return nil }
+            return VimAddress(base: base ?? .current, offset: offset)
+        }
+        guard let first = address() else { return (nil, text) }
+        var range = VimLineRange(start: first)
+        if let sep = rest.first, sep == "," || sep == ";" {
+            rest = rest.dropFirst()
+            range.end = address() ?? VimAddress(base: .current)
+        }
+        return (range, rest)
+    }
+}
+
+/// `:s` (Vim roadmap, milestones 5 and 6).
 ///
 /// One parser serves the prompt while it is typed and the command when it is
 /// submitted, so the preview can never describe different edits from the ones
-/// Enter makes. Until regex support lands, anything Vim would read as pattern
-/// or replacement magic is reported as unsupported rather than taken
-/// literally: a command must not quietly act on other text than its author
-/// meant.
-public struct VimSubstitution: Equatable {
-    public enum Scope: Equatable { case line, all }
-
-    public var scope: Scope
-    /// The literal text to find, escapes resolved. Empty means "the last
-    /// search pattern", as in Vim.
+/// Enter makes. The pattern is a `VimRegex`; anything this does not
+/// implement is reported as a `problem` rather than read some other way: a
+/// command must not quietly act on other text than its author meant.
+public struct VimSubstitution {
+    public var range: VimLineRange
+    /// The pattern as typed, with the delimiter unescaped. Empty means "the
+    /// last search pattern", as in Vim.
     public var pattern: String
     /// Nil until the delimiter after the pattern is typed: the prompt is then
     /// still a search, and only matches are shown.
-    public var replacement: String?
+    public var replacement: VimReplacement?
+    /// The replacement as typed, for `~` in the next one.
+    public var replacementSource: String?
     public var global = false
-    public var ignoreCase = false
+    /// `i`/`I`; nil leaves it to the pattern (`\c`).
+    public var ignoreCase: Bool?
     /// `e`: no error when nothing matches.
     public var quiet = false
-    /// Why this command cannot run yet; reported at submission, and the
-    /// preview is withheld.
-    public var unsupported: String?
+    /// `c`: ask before each substitution.
+    public var confirm = false
+    /// Why this command cannot run; reported at submission, and the preview
+    /// is withheld.
+    public var problem: String?
 
     /// Parses a prompt that starts with `:`. Nil when it is not a substitute
-    /// command, or not far enough typed to be one (`:%s`).
-    public static func parse(_ prompt: String) -> VimSubstitution? {
+    /// command, or not far enough typed to be one (`:%s`). `previous` is the
+    /// last replacement, which `~` stands for.
+    public static func parse(_ prompt: String, previous: String = "") -> VimSubstitution? {
         var rest = Substring(prompt)
         guard rest.first == ":" else { return nil }
         rest = rest.dropFirst().drop { $0 == " " }
-        var scope = Scope.line
-        if rest.first == "%" { scope = .all; rest = rest.dropFirst() }
+        let (parsedRange, afterRange) = VimLineRange.parse(rest)
+        rest = afterRange.drop { $0 == " " }
         let name = rest.prefix { $0.isLetter }
         guard !name.isEmpty, "substitute".hasPrefix(name) else { return nil }
         rest = rest.dropFirst(name.count)
@@ -41,57 +124,46 @@ public struct VimSubstitution: Equatable {
               !"\\\"| ".contains(delimiter) else { return nil }
         rest = rest.dropFirst()
 
-        var result = VimSubstitution(scope: scope, pattern: "")
-        func refuse(_ reason: String) { if result.unsupported == nil { result.unsupported = reason } }
+        var result = VimSubstitution(range: parsedRange ?? .current, pattern: "")
+        func refuse(_ reason: String) { if result.problem == nil { result.problem = reason } }
 
-        // Pattern: up to an unescaped delimiter.
+        // Pattern: up to an unescaped delimiter. Escapes stay for the regex,
+        // except the delimiter's own.
         var closed = false
-        let magic: Set<Character> = [".", "*", "[", "~"]
         while let c = rest.first {
             rest = rest.dropFirst()
             if c == delimiter { closed = true; break }
-            if c == "\\" {
-                guard let next = rest.first else { refuse("a trailing \\ in the pattern"); break }
+            if c == "\\", let next = rest.first {
                 rest = rest.dropFirst()
-                if next == delimiter, !magic.contains(next), next != "^", next != "$" {
-                    result.pattern.append(next)
-                } else if next == "\\" {
-                    result.pattern.append("\\")
-                } else {
-                    refuse("\\" + String(next) + " in the pattern")
-                }
+                if next == delimiter { result.pattern.append(next) } else { result.pattern += "\\" + String(next) }
                 continue
             }
-            if magic.contains(c) { refuse(String(c) + " in the pattern (regular expressions)") }
-            if c == "^", result.pattern.isEmpty { refuse("^ in the pattern (regular expressions)") }
-            if c == "$", rest.isEmpty || rest.first == delimiter { refuse("$ in the pattern (regular expressions)") }
             result.pattern.append(c)
         }
         guard closed else { return result }
 
-        // Replacement: up to an unescaped delimiter, or the end.
-        var replacement = ""
+        // Replacement: up to an unescaped delimiter, or the end. `~` is the
+        // previous replacement, as typed.
+        var source = ""
         closed = false
         while let c = rest.first {
             rest = rest.dropFirst()
             if c == delimiter { closed = true; break }
-            if c == "\\" {
-                guard let next = rest.first else { refuse("a trailing \\ in the replacement"); break }
+            if c == "\\", let next = rest.first {
                 rest = rest.dropFirst()
-                switch next {
-                case delimiter, "\\", "&", "~": replacement.append(next)
-                // The whole match. A literal pattern's match is the pattern
-                // itself, except for its case under `i`, resolved per match.
-                case "0": replacement.append(Self.wholeMatch)
-                default: refuse("\\" + String(next) + " in the replacement")
-                }
+                source += next == delimiter ? String(next) : "\\" + String(next)
                 continue
             }
-            if c == "&" { replacement.append(Self.wholeMatch); continue }
-            if c == "~" { refuse("~ in the replacement (the previous replacement)") }
-            replacement.append(c)
+            if c == "~" { source += previous; continue }
+            source.append(c)
         }
-        result.replacement = replacement
+        result.replacementSource = source
+        do {
+            result.replacement = try VimReplacement(source)
+        } catch let error as VimRegex.Error {
+            result.replacement = try? VimReplacement("")
+            refuse(error.message)
+        } catch {}
         guard closed else { return result }
 
         // Flags. `g` toggles, as Vim's does: `gg` is no `g` at all.
@@ -101,78 +173,45 @@ public struct VimSubstitution: Equatable {
             case "i": result.ignoreCase = true
             case "I": result.ignoreCase = false
             case "e": result.quiet = true
+            case "c": result.confirm = true
             case " ": continue
-            default: refuse("the flag or count " + String(c))
+            default: refuse("The flag or count " + String(c) + " is not supported")
             }
         }
         return result
     }
+}
 
-    /// Stands for the matched text inside `replacement`. A private-use
-    /// scalar, so nothing typed collides with it.
-    static let wholeMatch: Character = "\u{F8FF}"
+/// What a `:` prompt is, as far as the parts this implements go.
+public enum VimExCommand {
+    case write
+    case substitute(VimSubstitution)
+    /// `:42`, `:$`, `:'<`: go to that line.
+    case line(VimLineRange)
+    /// Still on its way to a command this knows.
+    case incomplete
+    case unknown
 
-    /// The text that replaces `match`.
-    public func replacement(for match: Substring) -> String? {
-        guard let replacement else { return nil }
-        guard replacement.contains(Self.wholeMatch) else { return replacement }
-        var out = ""
-        for c in replacement {
-            if c == Self.wholeMatch { out += match } else { out.append(c) }
-        }
-        return out
-    }
-
-    /// The matches this command addresses in `text`, in order, as character
-    /// offsets. `caretLine` is the zero-based logical line `:s` acts on.
-    /// `everyMatch` ignores the `g` flag, for highlighting while only the
-    /// pattern has been typed.
-    public func matches(in text: String, pattern: String, caretLine: Int, everyMatch: Bool = false,
-                        wholeWord: Bool = false) -> [Range<Int>] {
-        var found = TextSearch.locate(pattern, in: text, caseSensitive: !ignoreCase)
-        if wholeWord { found = TextLines.wholeWords(found, in: text) }
-        guard !found.isEmpty else { return [] }
-        let lines = TextLines.lineNumbers(of: found.map(\.lowerBound), in: text)
-        var result: [Range<Int>] = []
-        var lastLine = -1
-        for (match, line) in zip(found, lines) {
-            if scope == .line, line != caretLine { continue }
-            if !global, !everyMatch, line == lastLine { continue }
-            lastLine = line
-            result.append(match)
-        }
-        return result
+    public static func parse(_ prompt: String, previous: String = "") -> VimExCommand {
+        if let substitution = VimSubstitution.parse(prompt, previous: previous) { return .substitute(substitution) }
+        var rest = Substring(prompt.dropFirst()).drop { $0 == " " }
+        if rest.isEmpty { return .incomplete }
+        let (range, after) = VimLineRange.parse(rest)
+        rest = after.drop { $0 == " " }
+        if rest.isEmpty { return range.map(VimExCommand.line) ?? .incomplete }
+        let name = rest.prefix { $0.isLetter }
+        let tail = rest.dropFirst(name.count)
+        if tail.isEmpty, range == nil, name == "w" { return .write }
+        if tail.isEmpty, !name.isEmpty, "substitute".hasPrefix(name) { return .incomplete }
+        // `'` waiting for its mark.
+        if rest == "'" { return .incomplete }
+        return .unknown
     }
 }
 
 /// Logical-line arithmetic over a whole buffer, as LavaText's own model
 /// counts lines: every `Character.isNewline` ends one, so CRLF is one break.
 public enum TextLines {
-    /// The matches, ascending, that are whole words: no word character
-    /// (`TextEditingState.isWordCharacter`) touches either end. One pass.
-    public static func wholeWords(_ matches: [Range<Int>], in text: String) -> [Range<Int>] {
-        guard !matches.isEmpty else { return [] }
-        // The character at each offset either side of every match, in order.
-        var probes: [Int] = []
-        probes.reserveCapacity(matches.count * 2)
-        for match in matches {
-            if match.lowerBound > 0 { probes.append(match.lowerBound - 1) }
-            probes.append(match.upperBound)
-        }
-        probes.sort()
-        var isWord: [Int: Bool] = [:]
-        var next = 0, offset = 0
-        for c in text {
-            while next < probes.count, probes[next] < offset { next += 1 }
-            if next == probes.count { break }
-            if probes[next] == offset { isWord[offset] = TextEditingState.isWordCharacter(c) }
-            offset += 1
-        }
-        return matches.filter { match in
-            (match.lowerBound == 0 || isWord[match.lowerBound - 1] != true) && isWord[match.upperBound] != true
-        }
-    }
-
     /// The zero-based line of each character offset in `offsets`, which must
     /// be ascending. One pass over the text, over bytes when it is ASCII.
     public static func lineNumbers(of offsets: [Int], in text: String) -> [Int] {

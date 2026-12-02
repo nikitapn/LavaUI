@@ -407,11 +407,12 @@ public struct TextEditingState: Equatable {
     /// where redo puts the caret (Vim's `:s` wants the line's start).
     @discardableResult
     public mutating func replaceEach(
-        _ edits: [(range: Range<Int>, text: String)], spanStart: Int? = nil
+        _ edits: [(range: Range<Int>, text: String)], spanStart: Int? = nil, allowEmpty: Bool = false
     ) -> Int {
+        // `allowEmpty`: an empty range inserts there — Vim's `:s/^/> /`.
         var applied: [(range: Range<Int>, text: String)] = []
         for edit in edits.sorted(by: { $0.range.lowerBound < $1.range.lowerBound })
-        where !edit.range.isEmpty && edit.range.lowerBound >= (applied.last?.range.upperBound ?? 0) {
+        where (allowEmpty || !edit.range.isEmpty) && edit.range.lowerBound >= (applied.last?.range.upperBound ?? 0) {
             applied.append(edit)
         }
         guard let first = applied.first else { return 0 }

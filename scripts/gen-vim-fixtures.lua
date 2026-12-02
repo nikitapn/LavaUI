@@ -61,6 +61,28 @@ local cases = {
   {"foo bar foo foobar foo", "g*"}, {"  foo x foo", "*"}, {"foo.bar foo", "*n"}, {"foo bar foo", "*N"},
   {"one two one two", "$?one<CR>"}, {"one two one two", "$?one<CR>n"}, {"one two one two", "$?one<CR>N"},
   {"foo x foo y foo", "*:s//Z/g<CR>"},
+  -- Regular expressions, ranges and confirmation (milestone 6). <Bar> is `|`.
+  {"abc", ":s/x*/-/g<CR>"}, {"abc", ":s/b*/-/g<CR>"}, {"aaa", ":s/a\\=/x/g<CR>"},
+  {"a\tb", ":s/a/x\\ty/<CR>"}, {"ab", ":s/a/x\\ry/<CR>"},
+  {"foo bar", ":s/\\(\\w\\+\\) \\(\\w\\+\\)/\\2 \\1/<CR>"}, {"foo bar", ":s/\\v(\\w+) (\\w+)/\\u\\2 \\U\\1/<CR>"},
+  {"foo bar", ":s/o\\{-1,}/0/g<CR>"}, {"foo bar", ":s/fo\\zso/0/<CR>"}, {"foo bar", ":s/f\\zeoo/F/<CR>"},
+  {"Foo foo", ":s/\\cfoo/x/g<CR>"}, {"a1b22c", ":s/\\d\\+/#/g<CR>"}, {"x.y", ":s/\\V./!/<CR>"},
+  {"abab", ":s/\\(ab\\)*/X/<CR>"}, {"aXbXc", ":s/[A-Z]/_/g<CR>"}, {"abc", ":s/[^b]/_/g<CR>"},
+  {"a.b", ":s/a.b/X/<CR>"}, {"a b", ":s/a\\<Bar>b/X/g<CR>"}, {"a b", ":s/\\va<Bar>b/X/g<CR>"},
+  {"ab", ":s/^/>/<CR>"}, {"ab", ":s/$/</<CR>"}, {"ab", ":s/b$/</<CR>"}, {"a^b$c", ":s/^a^b$c$/ok/<CR>"},
+  {"hello", ":s/l\\+/L/<CR>"}, {"hello", ":s/\\%(l\\)\\{2}/L/<CR>"}, {"aaaa", ":s/a\\{2,3}/X/g<CR>"},
+  {"x [a] y", ":s/\\[a]/B/<CR>"}, {"one two", ":s/\\<t\\w*/X/<CR>"}, {"a-b", ":s/[a-]/_/g<CR>"},
+  {"tab\there", ":s/\\s/_/<CR>"}, {"Ab1", ":s/[[:upper:][:digit:]]/_/g<CR>"}, {"ab", ":s/b/[&]/<CR>"},
+  {"ab", ":s/b/\\&/<CR>"}, {"ab", ":s/a/x/<CR>:s/b/~y/<CR>"}, {"foo", ":s/o/<CR>"},
+  {"éa éa", ":s/é./X/g<CR>"}, {"foo foobar", "/foo\\><CR>"}, {"a1 b2", "/\\d<CR>n"},
+  {"aa\nbb\naa\nbb\naa", ":2,4s/a/x/g<CR>"}, {"aa\nbb\naa\nbb\naa", "j:.,$s/a/x/<CR>"},
+  {"aa\nbb\naa\nbb\naa", "j:.,+2s/a/x/<CR>"}, {"aa\nbb\naa\nbb\naa", ":3s/a/x/<CR>"},
+  {"aa\nbb\naa\nbb\naa", "jVj:s/b/y/<CR>"}, {"aa\nbb\naa\nbb\naa", "jvj:s/a/x/<CR>"},
+  {"aa\nbb\naa", "Vj<Esc>G:'<,'>s/a/x/<CR>"}, {"a\nb\nc\nd", ":3<CR>"}, {"a\n  b\nc", ":2<CR>"},
+  {"a\nb\nc", ":$<CR>"}, {"a\nb\nc", "G:-1<CR>"},
+  {"a a a a", ":s/a/b/gc<CR>ynyq"}, {"a a a a", ":s/a/b/gc<CR>nyq"}, {"a a a a", ":s/a/b/gc<CR>na"},
+  {"a a a a", ":s/a/b/gc<CR>nl"}, {"a\na\na", ":%s/a/b/c<CR>yn<Esc>"}, {"a\na\na", ":%s/a/b/c<CR>yyy"},
+  {"a a", ":s/a/b/gc<CR>yy|u"},
 }
 local function offset(pos, lines)
   local byte = pos[2]

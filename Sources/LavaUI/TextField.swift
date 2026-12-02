@@ -1223,7 +1223,8 @@ extension LeafNode {
         guard let vim else { return }
         let previous = vim.label
         vimPromptScroll = nil
-        vim.cancel(in: &editing, completeCount: false)
+        // Not the user's Escape: a `:s///c` in progress is dropped, not applied.
+        vim.cancel(in: &editing, completeCount: false, applyConfirmed: false)
         if vim.label != previous { onVimStatus?(vim.label) }
         ViewInvalidation.markNeedsRedraw()
     }
@@ -1270,7 +1271,7 @@ extension LeafNode {
     /// screen — without moving the caret, which stays where the command
     /// will act from. The view it started from comes back on Escape.
     private func followVimPreview(_ vim: VimEditing) {
-        guard !vim.prompt.isEmpty else { vimPromptScroll = nil; return }
+        guard !vim.commandLine.isEmpty else { vimPromptScroll = nil; return }
         if vimPromptScroll == nil { vimPromptScroll = (scrollY, scrollX) }
         guard let preview = vim.preview, preview.revision == editing.revision,
               let current = preview.current, preview.matches.indices.contains(current) else { return }
@@ -1300,7 +1301,9 @@ extension LeafNode {
     private func handleVimKey(_ event: KeyEvent, binding: Binding<String>) -> Bool {
         guard let vim else { return false }
         if event.key == KeyCode.escape {
-            let scroll = vimPromptScroll
+            // Only a cancelled prompt goes back; Escape in `:s///c` keeps
+            // what was replaced, and the caret it leaves is followed.
+            let scroll = vim.prompt.isEmpty ? nil : vimPromptScroll
             performVimInput(binding: binding) { vim.cancel(in: &$0); return nil }
             // A cancelled search or substitute leaves the view where it was.
             if let scroll {
@@ -1318,7 +1321,7 @@ extension LeafNode {
             }
             return false
         }
-        if event.control && !event.alt && !event.shift && !event.superKey && vim.prompt.isEmpty {
+        if event.control && !event.alt && !event.shift && !event.superKey && vim.commandLine.isEmpty {
             switch event.key {
             case KeyCode.r where vim.mode == .normal:
                 performVimInput(binding: binding) { vim.redo(in: &$0, readOnly: self.isReadOnly); return nil }

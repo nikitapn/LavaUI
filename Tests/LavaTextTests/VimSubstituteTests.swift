@@ -20,37 +20,45 @@ final class VimSubstituteTests: XCTestCase {
         XCTAssertNil(VimSubstitution.parse(":set"))
         XCTAssertNil(VimSubstitution.parse(":sa/b/"), "not a prefix of substitute")
         let pattern = VimSubstitution.parse(":%s/aa")
-        XCTAssertEqual(pattern?.scope, .all)
+        XCTAssertEqual(pattern?.range, .whole)
         XCTAssertEqual(pattern?.pattern, "aa")
         XCTAssertNil(pattern?.replacement)
-        XCTAssertEqual(VimSubstitution.parse(":%s/aa/")?.replacement, "")
-        XCTAssertEqual(VimSubstitution.parse(":s/aa/b")?.replacement, "b")
-        XCTAssertEqual(VimSubstitution.parse(":s/aa/b")?.scope, .line)
+        XCTAssertEqual(VimSubstitution.parse(":%s/aa/")?.replacementSource, "")
+        XCTAssertEqual(VimSubstitution.parse(":s/aa/b")?.replacementSource, "b")
+        XCTAssertEqual(VimSubstitution.parse(":s/aa/b")?.range, .current)
         XCTAssertEqual(VimSubstitution.parse(":substitute/aa/b/g")?.global, true)
         XCTAssertEqual(VimSubstitution.parse(":s/aa/b/gg")?.global, false)
+        XCTAssertEqual(VimSubstitution.parse(":s/aa/b/gc")?.confirm, true)
         XCTAssertEqual(VimSubstitution.parse(":s/a\\/b/c\\/d/")?.pattern, "a/b")
-        XCTAssertEqual(VimSubstitution.parse(":s/a\\/b/c\\/d/")?.replacement, "c/d")
+        XCTAssertEqual(VimSubstitution.parse(":s/a\\/b/c\\/d/")?.replacementSource, "c/d")
         XCTAssertEqual(VimSubstitution.parse(":s#a/b#c#")?.pattern, "a/b")
-        XCTAssertEqual(VimSubstitution.parse(":s/x/a\\&b\\\\/")?.replacement, "a&b\\")
+        XCTAssertEqual(VimSubstitution.parse(":s/a\\.b/x/")?.pattern, "a\\.b", "regex escapes stay for the regex")
+        XCTAssertEqual(VimSubstitution.parse(":s/x/a~b/", previous: "P")?.replacementSource, "aPb")
+        XCTAssertEqual(VimSubstitution.parse(":2,4s/a/b/")?.range,
+                       VimLineRange(start: VimAddress(base: .line(2)), end: VimAddress(base: .line(4))))
+        XCTAssertEqual(VimSubstitution.parse(":.,+2s/a/b/")?.range,
+                       VimLineRange(start: VimAddress(base: .current), end: VimAddress(base: .current, offset: 2)))
+        XCTAssertEqual(VimSubstitution.parse(":'<,'>s/a/b/")?.range,
+                       VimLineRange(start: VimAddress(base: .visualStart), end: VimAddress(base: .visualEnd)))
     }
 
-    func testRefusesWhatARegexWouldMean() {
-        for command in [":s/a.b/x/", ":s/a*/x/", ":s/[ab]/x/", ":s/^a/x/", ":s/a$/x/", ":s/\\d/x/",
-                        ":s/a/\\1/", ":s/a/~/", ":s/a/b/c", ":s/a/b/g 3", ":s/a/\\r/"] {
-            XCTAssertNotNil(VimSubstitution.parse(command)?.unsupported, command)
+    func testRefusesWhatItDoesNotImplement() {
+        for command in [":s/a\\nb/x/", ":s/\\_s/x/", ":s/\\(a\\)\\1/x/", ":s/a\\@=/x/", ":s/a/\\n/",
+                        ":s/a/\\=1/", ":s/a/b/z", ":s/a/b/g 3", ":s/~/x/", ":s/\\(a/x/"] {
+            XCTAssertNotNil(VimSubstitution.parse(command).flatMap { cmd in
+                cmd.problem ?? (try? VimRegex(cmd.pattern)).map { _ in nil } ?? "regex"
+            }, command)
         }
-        // `$` and `^` are literal where Vim does not read them as anchors.
-        XCTAssertNil(VimSubstitution.parse(":s/a$b/x/")?.unsupported)
-        XCTAssertNil(VimSubstitution.parse(":s/a^b/x/")?.unsupported)
+        XCTAssertNil(VimSubstitution.parse(":s/a.b*\\(c\\)/x/")?.problem)
     }
 
     func testUnsupportedCommandMakesNoEditAndSaysWhy() {
-        var (vim, state) = typing(":%s/a.a/b/", in: "aaa a.a")
+        var (vim, state) = typing(":%s/a\\(a/b/", in: "aaa a.a")
         XCTAssertNil(vim.preview, "no preview of edits that would not happen")
         let action = vim.submit(in: &state)
         XCTAssertEqual(state.text, "aaa a.a")
         guard case .notice(let message)? = action else { return XCTFail("expected a notice") }
-        XCTAssertTrue(message.contains("."), message)
+        XCTAssertTrue(message.contains("Unmatched"), message)
     }
 
     func testPreviewFollowsTheTypedCommand() {
@@ -109,7 +117,6 @@ final class VimSubstituteTests: XCTestCase {
         XCTAssertEqual(vim.preview?.matches, [0..<3, 11..<14], "foobar is not a match")
         _ = vim.submit(in: &state)
         XCTAssertEqual(state.text, "x foobar x")
-        XCTAssertEqual(TextLines.wholeWords([0..<3, 4..<7, 11..<14], in: "foo foobar foo"), [0..<3, 11..<14])
     }
 
     func testLiveMatchingStopsAtTheReplacementDelimiterOnly() {
@@ -194,9 +201,13 @@ final class VimSubstituteTests: XCTestCase {
         XCTAssertEqual(hint(":%s/aa/x"), .init("1 substitution"))
         XCTAssertEqual(hint(":%s/aa/x/g"), .init("2 substitutions"))
         XCTAssertEqual(hint(":%s/zz"), .init("No match", isError: true))
-        XCTAssertEqual(hint(":%s//x/"), .init("No previous search", isError: true))
+        XCTAssertEqual(hint(":%s//x/"), .init("No previous search pattern", isError: true))
         XCTAssertEqual(hint(":%s//x/g", search: "bb"), .init("1 substitution"))
-        XCTAssertEqual(hint(":%s/a.a/x/")?.isError, true)
+        XCTAssertEqual(hint(":%s/a\\(/x/")?.isError, true)
+        XCTAssertEqual(hint(":%s/a.a/x/"), .init("1 substitution"), "a.a matches \"a a\"")
+        XCTAssertEqual(hint(":2,1s/a/x/"), .init("Backwards range", isError: true))
+        XCTAssertEqual(hint(":5s/a/x/"), .init("Invalid range", isError: true))
+        XCTAssertNil(hint(":2"))
         XCTAssertNil(hint("/"))
         XCTAssertEqual(hint("/aa"), .init("2/2"), "the first match after the caret is the second")
         XCTAssertEqual(hint("/zz"), .init("No match", isError: true))
