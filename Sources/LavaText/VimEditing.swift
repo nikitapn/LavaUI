@@ -92,6 +92,13 @@ public final class VimEditing {
     private var visualStart: String.Index?
     private var visualCursor: String.Index?
     public var tabWidth = 4 { didSet { tabWidth = max(1, tabWidth) } }
+    /// `>>` and `<<`: one level of indent, and whether it is spaces. The
+    /// editor's indentation setting, as Vim's 'shiftwidth' and 'expandtab'.
+    public var shiftWidth = 4 { didSet { shiftWidth = max(1, shiftWidth) } }
+    public var expandTab = true
+    /// The logical lines fully in view, for `H`, `M` and `L`; set by the
+    /// editor, which knows the viewport.
+    public var visibleLines: ClosedRange<Int>?
     public private(set) var block: Block?
     private var changeRows = 0
     private var blockInsertOrigin: Int?
@@ -115,8 +122,8 @@ public final class VimEditing {
         guard operation == nil, prompt.isEmpty, confirm == nil else { return .none }
         if prefix == "g" && key == "g" { return .jump }
         guard prefix.isEmpty else { return .none }
-        if "GnN*#".contains(key) { return .jump }
-        return "hjklwbe0$;,".contains(key) ? .move : .none
+        if "GnN*#%{}HML".contains(key) { return .jump }
+        return "hjklwbeWBE0^_$;,".contains(key) ? .move : .none
     }
 
     public func willInsert(in state: TextEditingState) {
@@ -771,6 +778,16 @@ public final class VimEditing {
                 clearCommand()
                 return nil
             }
+            if key == "~" {
+                if !readOnly { toggleCase(count: count, state: &state) }
+                clearCommand()
+                return nil
+            }
+            if key == "\u{01}" || key == "\u{18}" {
+                if !readOnly { increment(by: key == "\u{01}" ? count : -count, state: &state) }
+                clearCommand()
+                return nil
+            }
             if key == "J" {
                 if !readOnly { join(max(2, count), state: &state) }
                 clearCommand()
@@ -844,8 +861,17 @@ public final class VimEditing {
             if !readOnly { insertInBlock(append: key == "A", state: &state) }
             return nil
         }
-        if prefix.isEmpty, operation == nil, "dcy".contains(key) || (mode != .normal && key == "x") {
-            if mode == .block {
+        if prefix.isEmpty, operation == nil, mode != .normal, mode != .block, "uU~".contains(key) {
+            // Visual `u`, `U`, `~`: the selection's case.
+            operate(key, range: state.selectedRange, linewise: mode == .lines, state: &state, readOnly: readOnly)
+            return nil
+        }
+        if prefix.isEmpty, operation == nil, "dcy<>".contains(key) || (mode != .normal && key == "x") {
+            if mode == .block, key == "<" || key == ">" {
+                // A block shifts the lines it spans.
+                let range = lines(state.selectedRange.lowerBound, state.selectedRange.upperBound, in: state.text)
+                operate(key, range: range, linewise: true, state: &state, readOnly: readOnly)
+            } else if mode == .block {
                 operateBlock(key == "x" ? "d" : key, state: &state, readOnly: readOnly)
             } else if mode != .normal {
                 operate(key == "x" ? "d" : key, range: state.selectedRange, linewise: mode == .lines, state: &state, readOnly: readOnly)
@@ -879,6 +905,27 @@ public final class VimEditing {
             return nil
         }
         if prefix.isEmpty, key == "g" { prefix = "g"; return nil }
+        if prefix == "g", "uU~".contains(key) {
+            if mode != .normal {
+                operate(key, range: state.selectedRange, linewise: mode == .lines, state: &state, readOnly: readOnly)
+                return nil
+            }
+            if let op = operation, op == key {
+                // `gugu`, `gUgU`, `g~g~`: as `guu`.
+                prefix = ""
+                let last = vertical(from: state.focus, delta: count - 1, in: state.text, column: 0)
+                operate(op, range: lines(state.focus, last, in: state.text), linewise: true, state: &state,
+                        readOnly: readOnly, whole: true)
+                return nil
+            }
+            if operation == nil {
+                prefix = ""
+                operation = key
+                operatorCount = max(1, digits)
+                digits = 0
+                return nil
+            }
+        }
         if prefix == "g", key == "*" || key == "#", operation == nil, mode == .normal {
             clearCommand()
             return searchWord(&state, backward: key == "#", whole: false)
@@ -906,7 +953,8 @@ public final class VimEditing {
         if let op = operation {
             if key == op, prefix.isEmpty {
                 let last = vertical(from: here, delta: count - 1, in: state.text, column: 0)
-                operate(op, range: lines(here, last, in: state.text), linewise: true, state: &state, readOnly: readOnly)
+                operate(op, range: lines(here, last, in: state.text), linewise: true, state: &state, readOnly: readOnly,
+                        whole: true)
                 return nil
             }
             if motion.count == 2, motion.first == "i" || motion.first == "a" {
@@ -924,9 +972,21 @@ public final class VimEditing {
             return nil
         }
         if let op = operation {
-            let linewise = ["j","k","gg","G"].contains(motion)
+            let linewise = ["j","k","gg","G","_","H","M","L"].contains(motion) || (motion == "%" && digits > 0)
             var end = max(here, dest)
-            let inclusive = ["e","$"].contains(motion) || findForward == true
+            let inclusive = ["e","$","E","ge","gE","%"].contains(motion) || findForward == true
+            if motion == "{" || motion == "}", dest != here {
+                // Vim's exclusive-linewise rule: ending at a line's start, from
+                // at or before the first non-blank, takes whole lines.
+                let low = min(here, dest), high = max(here, dest)
+                var lead = lineStart(low, in: state.text)
+                while lead < low, state.text[lead] == " " || state.text[lead] == "\t" { state.text.formIndex(after: &lead) }
+                if high > low, high == state.text.endIndex || high == lineStart(high, in: state.text), low <= lead {
+                    let lastLine = state.text.index(before: high)
+                    operate(op, range: lines(low, lastLine, in: state.text), linewise: true, state: &state, readOnly: readOnly)
+                    return nil
+                }
+            }
             if inclusive, end < state.text.endIndex, !state.text[end].isNewline {
                 end = state.text.index(after: end)
             }
@@ -1136,7 +1196,7 @@ public final class VimEditing {
     }
 
     private func operate(_ op: Character, range: Range<String.Index>, linewise: Bool,
-                         state: inout TextEditingState, readOnly: Bool, object: Bool = false) {
+                         state: inout TextEditingState, readOnly: Bool, object: Bool = false, whole: Bool = false) {
         defer { if mode != .insert { clearCommand() } }
         guard !readOnly || op == "y" else { return }
         let wasVisual = visualStart != nil
@@ -1157,6 +1217,17 @@ public final class VimEditing {
         visualStart = nil
         visualCursor = nil
         mode = .normal
+        if op == ">" || op == "<" {
+            shift(range, right: op == ">", from: wasVisual ? range.lowerBound : state.focus, state: &state)
+            remember()
+            return
+        }
+        if "uU~".contains(op) {
+            changeCase(op, range: range, linewise: linewise, whole: whole || wasVisual, state: &state)
+            remember()
+            return
+        }
+        let column = state.text.distance(from: lineStart(state.focus, in: state.text), to: state.focus)
         // An empty object (`f()`, `""`) still takes the cursor inside it.
         if object, range.isEmpty { state.setCursor(range.lowerBound) }
         guard !range.isEmpty || op == "c" || linewise else { return }
@@ -1190,7 +1261,11 @@ public final class VimEditing {
             insertStart = state.utf8Offset(of: state.focus)
         } else {
             state.endVimChange()
-            if linewise { state.setCursor(firstNonblank(state.focus, in: state.text)) }
+            // Whole lines gone: the column stays, as with Neovim's 'nostartofline'.
+            if linewise {
+                state.setCursor(normalIndex(vertical(from: state.focus, delta: 0, in: state.text, column: column),
+                                            in: state.text))
+            }
             normalize(&state)
             remember()
         }
@@ -1433,6 +1508,8 @@ public final class VimEditing {
         switch kind {
         case "w":
             return (wordObject(at, around: around, count: count, in: text), false)
+        case "p":
+            return paragraphObject(at: at, around: around, count: count, in: text)
         case "(", ")", "b": return blockObject(open: "(", close: ")", at: at, around: around, count: count, in: text)
         case "{", "}", "B": return blockObject(open: "{", close: "}", at: at, around: around, count: count, in: text)
         case "[", "]": return blockObject(open: "[", close: "]", at: at, around: around, count: count, in: text)
@@ -1599,8 +1676,13 @@ public final class VimEditing {
             }
             let column = preferredColumn ?? text.distance(from: lineStart(i, in: text), to: i)
             preferredColumn = column
-            return vertical(from: i, delta: motion == "j" ? count : -count, in: text, column: column)
+            let target = vertical(from: i, delta: motion == "j" ? count : -count, in: text, column: column)
+            // Vim's `j` on the last line (`k` on the first) fails, and so
+            // does an operator waiting on it.
+            return lineStart(target, in: text) == lineStart(i, in: text) ? nil : target
         }
+        // Neovim leaves 'startofline' off: line jumps keep the column.
+        let keptColumn = text.distance(from: lineStart(i, in: text), to: i)
         preferredColumn = nil
         findForward = nil
         if motion.count == 2, let kind = motion.first, "fFtT".contains(kind) {
@@ -1612,6 +1694,10 @@ public final class VimEditing {
             let swapped: [Character: Character] = ["f": "F", "F": "f", "t": "T", "T": "t"]
             let kind = motion == ";" ? last.kind : swapped[last.kind]!
             return findInLine(kind, last.char, from: i, count: count, repeating: true, in: text)
+        }
+        if let target = moreDestinations(motion, from: i, count: count, numbered: numbered, column: keptColumn,
+                                         in: text) {
+            return target
         }
         switch motion {
         case "h":
@@ -1626,9 +1712,21 @@ public final class VimEditing {
             if count > 1 { i = vertical(from: i, delta: count - 1, in: text, column: 0) }
             return normalIndex(lineEnd(i, in: text), in: text)
         case "gg", "G":
-            i = motion == "G" && !numbered ? text.endIndex : vertical(from: text.startIndex, delta: count - 1, in: text, column: 0)
-            return firstNonblank(i, in: text)
-        case "w", "b", "e":
+            let last = TextLines.lineNumbers(of: [Int.max], in: text)[0]
+            let line = motion == "G" && !numbered ? last : min(last, count - 1)
+            return normalIndex(vertical(from: text.startIndex, delta: line, in: text, column: keptColumn), in: text)
+        case "w", "b", "e", "W", "B", "E":
+            // `W B E` take a WORD: any run of non-blanks.
+            let big = motion == "W" || motion == "B" || motion == "E"
+            func kind(_ c: Character) -> Int { big ? (c.isWhitespace ? 0 : 1) : self.kind(c) }
+            func runEnd(_ at: String.Index, in text: String) -> String.Index {
+                guard at < text.endIndex else { return at }
+                let group = kind(text[at])
+                var i = text.index(after: at)
+                while i < text.endIndex, !text[i].isNewline, kind(text[i]) == group { text.formIndex(after: &i) }
+                return i
+            }
+            let motion = motion.lowercased()
             for step in 1...count {
                 if motion == "b" {
                     guard i > text.startIndex else { break }
@@ -1662,5 +1760,289 @@ public final class VimEditing {
         default: return nil
         }
         return i
+    }
+}
+
+// MARK: - Motions, operators and objects added with the everyday keys
+
+extension VimEditing {
+    /// `ge` `gE` `^` `_` `%` `{` `}` `H` `M` `L`. Nil for any other motion,
+    /// and for those it cannot make here (no bracket on the line).
+    fileprivate func moreDestinations(_ motion: String, from at: String.Index, count: Int, numbered: Bool,
+                                      column: Int, in text: String) -> String.Index? {
+        switch motion {
+        case "ge", "gE":
+            let big = motion == "gE"
+            func group(_ c: Character) -> Int { big ? (c.isWhitespace ? 0 : 1) : kind(c) }
+            var i = at
+            for _ in 0..<count {
+                // To the start of the word under the cursor, one back, then
+                // over blanks to the end of the word before. An empty line
+                // stops it, being a word of its own.
+                var j = i
+                if j < text.endIndex, !text[j].isWhitespace {
+                    let g = group(text[j])
+                    while j > text.startIndex {
+                        let p = text.index(before: j)
+                        guard !text[p].isNewline, group(text[p]) == g else { break }
+                        j = p
+                    }
+                }
+                guard j > text.startIndex else { return i == at ? nil : i }
+                j = text.index(before: j)
+                while j > text.startIndex, text[j].isWhitespace {
+                    if text[j].isNewline, text[text.index(before: j)].isNewline { break }
+                    j = text.index(before: j)
+                }
+                i = j
+            }
+            return i
+        case "^":
+            return firstNonblank(at, in: text)
+        case "_":
+            return firstNonblank(vertical(from: at, delta: count - 1, in: text, column: 0), in: text)
+        case "%":
+            if numbered {
+                // `50%`: that far down the buffer.
+                let total = TextLines.lineNumbers(of: [Int.max], in: text)[0] + 1
+                let line = min(total, (count * total + 99) / 100)
+                return firstNonblank(vertical(from: text.startIndex, delta: line - 1, in: text, column: 0), in: text)
+            }
+            return matchingBracket(from: at, in: text)
+        case "{", "}":
+            let forward = motion == "}"
+            func empty(_ p: String.Index) -> Bool { p == text.endIndex || text[p].isNewline }
+            func step(_ p: String.Index) -> String.Index? {
+                if forward {
+                    let e = lineEnd(p, in: text)
+                    return e == text.endIndex ? nil : text.index(after: e)
+                }
+                return p == text.startIndex ? nil : lineStart(text.index(before: p), in: text)
+            }
+            // Over empty lines, then over the paragraph, to the empty line
+            // beyond it — or the buffer's end.
+            var p = lineStart(at, in: text)
+            for _ in 0..<count {
+                while empty(p) {
+                    guard let q = step(p) else { return forward ? text.endIndex : text.startIndex }
+                    p = q
+                }
+                while !empty(p) {
+                    guard let q = step(p) else { return forward ? text.endIndex : text.startIndex }
+                    p = q
+                }
+            }
+            return p
+        case "H", "M", "L":
+            guard let visible = visibleLines else { return nil }
+            let line: Int
+            switch motion {
+            case "H": line = min(visible.upperBound, visible.lowerBound + count - 1)
+            case "L": line = max(visible.lowerBound, visible.upperBound - (count - 1))
+            default: line = (visible.lowerBound + visible.upperBound) / 2
+            }
+            return normalIndex(vertical(from: text.startIndex, delta: line, in: text, column: column), in: text)
+        default:
+            return nil
+        }
+    }
+
+    /// `%`: the bracket at or after the cursor on its line, and the one that
+    /// pairs with it, across lines.
+    fileprivate func matchingBracket(from at: String.Index, in text: String) -> String.Index? {
+        let pairs: [Character: (Character, Bool)] = ["(": (")", true), "[": ("]", true), "{": ("}", true),
+                                                     ")": ("(", false), "]": ("[", false), "}": ("{", false)]
+        var i = at
+        let end = lineEnd(at, in: text)
+        while i < end, pairs[text[i]] == nil { text.formIndex(after: &i) }
+        guard i < end, let (other, forward) = pairs[text[i]] else { return nil }
+        let this = text[i]
+        var depth = 0
+        var j = i
+        while true {
+            if text[j] == this { depth += 1 } else if text[j] == other {
+                depth -= 1
+                if depth == 0 { return j }
+            }
+            if forward {
+                text.formIndex(after: &j)
+                if j == text.endIndex { return nil }
+            } else {
+                if j == text.startIndex { return nil }
+                text.formIndex(before: &j)
+            }
+        }
+    }
+
+    /// The screen column a Normal-mode cursor shows at: on a tab, its last
+    /// cell, which is where Vim keeps it.
+    fileprivate func screenColumn(_ at: String.Index, in text: String) -> Int {
+        let before = Block.width(text[lineStart(at, in: text)..<at], tabWidth: tabWidth)
+        if at < text.endIndex, text[at] == "\t" { return before + tabWidth - before % tabWidth - 1 }
+        return before
+    }
+
+    /// `>` and `<`: each line in `range` one `shiftWidth` in or out, its
+    /// indent rewritten as spaces (or tabs and spaces without `expandTab`).
+    /// Empty lines are left alone. The cursor goes to the first line, at the
+    /// screen column it was at (Neovim leaves 'startofline' off).
+    fileprivate func shift(_ range: Range<String.Index>, right: Bool, from cursor: String.Index,
+                           state: inout TextEditingState) {
+        let text = state.text
+        let column = screenColumn(cursor, in: text)
+        let first = lineStart(range.lowerBound, in: text)
+        var last = range.upperBound > range.lowerBound ? text.index(before: range.upperBound) : range.lowerBound
+        if last > first, last < text.endIndex, text[last].isNewline { last = text.index(before: last) }
+        let end = lineEnd(last, in: text)
+        let shifted = text[first..<end].split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
+            guard !line.isEmpty else { return "" }
+            let blanks = line.prefix { $0 == " " || $0 == "\t" }
+            let width = Block.width(blanks, tabWidth: tabWidth)
+            let target = right ? width + shiftWidth : max(0, width - shiftWidth)
+            let indent = expandTab ? String(repeating: " ", count: target)
+                : String(repeating: "\t", count: target / tabWidth) + String(repeating: " ", count: target % tabWidth)
+            return indent + line.dropFirst(blanks.count)
+        }
+        let firstOffset = state.utf8Offset(of: first)
+        state.beginVimChange()
+        state.replace(first..<end, with: shifted.joined(separator: "\n"))
+        state.endVimChange()
+        let line = state.index(atUTF8Offset: firstOffset)
+        let landing = Block.boundary(column, from: line, in: state.text, tabWidth: tabWidth).index
+        state.setCursor(normalIndex(landing, in: state.text))
+    }
+
+    /// `gu`, `gU`, `g~` and Visual `u`, `U`, `~`. The cursor goes to the start
+    /// of what changed; for the doubled forms (`guu`) that is the line's
+    /// start, and a linewise motion keeps the cursor's column on the first line.
+    fileprivate func changeCase(_ op: Character, range: Range<String.Index>, linewise: Bool, whole: Bool,
+                                state: inout TextEditingState) {
+        guard !range.isEmpty else { return }
+        let text = state.text
+        let column = text.distance(from: lineStart(state.focus, in: text), to: state.focus)
+        let start = state.utf8Offset(of: range.lowerBound)
+        var out = ""
+        for c in text[range] {
+            switch op {
+            case "u": out += c.lowercased()
+            case "U": out += c.uppercased()
+            default: out += c.isUppercase ? c.lowercased() : c.uppercased()
+            }
+        }
+        state.beginVimChange()
+        state.replace(range, with: out)
+        state.endVimChange()
+        var landing = state.index(atUTF8Offset: start)
+        if linewise, !whole { landing = vertical(from: landing, delta: 0, in: state.text, column: column) }
+        state.setCursor(normalIndex(landing, in: state.text))
+    }
+
+    /// `~` in Normal mode: `count` characters' case, the cursor after them.
+    fileprivate func toggleCase(count: Int, state: inout TextEditingState) {
+        let end = advance(state.focus, by: count, in: state.text)
+        guard end > state.focus else { return }
+        let start = state.utf8Offset(of: state.focus)
+        var out = ""
+        for c in state.text[state.focus..<end] { out += c.isUppercase ? c.lowercased() : c.uppercased() }
+        state.beginVimChange()
+        state.replace(state.focus..<end, with: out)
+        state.endVimChange()
+        state.setCursor(normalIndex(state.index(atUTF8Offset: start + out.utf8.count), in: state.text))
+        remember()
+    }
+
+    /// `Ctrl+A` and `Ctrl+X`: the first number on the line that the cursor is
+    /// in or before, changed by `delta` — decimal, signed by a `-` touching
+    /// it, or `0x` hex, which keeps its width and its letters' case. Leading
+    /// zeros keep the width too. The cursor ends on the last digit.
+    fileprivate func increment(by delta: Int, state: inout TextEditingState) {
+        let text = state.text
+        let start = lineStart(state.focus, in: text), end = lineEnd(state.focus, in: text)
+        let chars = Array(text[start..<end])
+        let cursor = text.distance(from: start, to: state.focus)
+        func digit(_ c: Character) -> Bool { c.isASCII && c.isNumber }
+        var found: (lo: Int, hi: Int, hex: Bool)?
+        var p = 0
+        while p < chars.count, found == nil {
+            if chars[p] == "0", p + 2 < chars.count, chars[p + 1] == "x" || chars[p + 1] == "X", chars[p + 2].isHexDigit {
+                var e = p + 2
+                while e < chars.count, chars[e].isHexDigit { e += 1 }
+                if e > cursor { found = (p + 2, e, true) }
+                p = e
+            } else if digit(chars[p]) {
+                var e = p
+                while e < chars.count, digit(chars[e]) { e += 1 }
+                if e > cursor { found = (p, e, false) }
+                p = e
+            } else {
+                p += 1
+            }
+        }
+        guard let (lo, hi, hex) = found else { return }
+        let digits = String(chars[lo..<hi])
+        var from = lo
+        var replacement: String
+        if hex {
+            guard let value = UInt64(digits, radix: 16) else { return }
+            replacement = String(UInt64(bitPattern: Int64(bitPattern: value) &+ Int64(delta)), radix: 16)
+            if digits.contains(where: \.isUppercase) { replacement = replacement.uppercased() }
+        } else {
+            guard let magnitude = Int(digits) else { return }
+            let negative = lo > 0 && chars[lo - 1] == "-"
+            if negative { from = lo - 1 }
+            let value = (negative ? -magnitude : magnitude) &+ delta
+            replacement = String(value.magnitude)
+            if digits.count > 1, digits.first == "0", replacement.count < digits.count {
+                replacement = String(repeating: "0", count: digits.count - replacement.count) + replacement
+            }
+            if value < 0 { replacement = "-" + replacement }
+        }
+        if hex, replacement.count < digits.count {
+            replacement = String(repeating: "0", count: digits.count - replacement.count) + replacement
+        }
+        state.beginVimChange()
+        state.replace(text.index(start, offsetBy: from)..<text.index(start, offsetBy: hi), with: replacement)
+        state.endVimChange()
+        state.setCursor(state.text.index(before: state.focus))
+        remember()
+    }
+
+    /// `ip` and `ap`: a run of lines that are all blank or all not — `count`
+    /// runs for `ip`. `ap` takes each paragraph with the blank lines after it,
+    /// or the ones before the last when none follow. Always whole lines.
+    fileprivate func paragraphObject(at: String.Index, around: Bool, count: Int,
+                                     in text: String) -> (range: Range<String.Index>, linewise: Bool)? {
+        func blank(_ p: String.Index) -> Bool {
+            text[p..<lineEnd(p, in: text)].allSatisfy { $0 == " " || $0 == "\t" }
+        }
+        func next(_ p: String.Index) -> String.Index? {
+            let e = lineEnd(p, in: text)
+            return e == text.endIndex ? nil : text.index(after: e)
+        }
+        func previous(_ p: String.Index) -> String.Index? {
+            p == text.startIndex ? nil : lineStart(text.index(before: p), in: text)
+        }
+        func runEnd(_ p: String.Index) -> String.Index {
+            let kind = blank(p)
+            var q = p
+            while let n = next(q), blank(n) == kind { q = n }
+            return q
+        }
+        var first = lineStart(at, in: text)
+        let startsBlank = blank(first)
+        while let p = previous(first), blank(p) == startsBlank { first = p }
+        var last = runEnd(first)
+        var runs = 1
+        let wanted = around ? count * 2 : count
+        while runs < wanted, let n = next(last) {
+            last = runEnd(n)
+            runs += 1
+        }
+        if around, runs < wanted, !startsBlank, let p = previous(first), blank(p) {
+            first = p
+            while let q = previous(first), blank(q) { first = q }
+        }
+        let endLine = lineEnd(last, in: text)
+        return (first..<(endLine == text.endIndex ? endLine : text.index(after: endLine)), true)
     }
 }

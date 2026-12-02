@@ -326,4 +326,64 @@ final class VimInputTests: XCTestCase {
         enter()
         XCTAssertEqual(pane.scrollY, h * 74.5, accuracy: 0.01, ":80 is row 79, centred")
     }
+
+    func testScreenMotionsAndScrollingKeepTheColumn() throws {
+        var text = (0..<90).map { "line " + String($0) }.joined(separator: "\n")
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let h = Double((pane.font ?? FontStore.default)?.lineHeight ?? 18)
+        pane.viewportHeight = Float(h) * 10 + 2 * pane.textInset
+        func key(_ code: Int32, _ mods: Int32 = 0) { XCTAssertTrue(FocusManager.handle(KeyEvent(key: code, mods: mods))) }
+        func row() -> Int { pane.displayCaretPosition().row }
+        func column() -> Int { pane.displayCaretPosition().offset - pane.editing.layout.rows[row()].lowerBound }
+
+        type("ll")
+        key(KeyCode.d, KeyMods.control)
+        XCTAssertEqual(row(), 5)
+        XCTAssertEqual(column(), 2, "the column stays")
+        XCTAssertEqual(pane.scrollY, h * 5, accuracy: 0.01)
+        key(KeyCode.u, KeyMods.control)
+        XCTAssertEqual(row(), 0)
+        XCTAssertEqual(pane.scrollY, 0, accuracy: 0.01)
+
+        type("L")
+        XCTAssertEqual(row(), 9)
+        XCTAssertEqual(column(), 2)
+        type("M")
+        XCTAssertEqual(row(), 4)
+        type("3H")
+        XCTAssertEqual(row(), 2)
+
+        key(KeyCode.e, KeyMods.control)
+        key(KeyCode.e, KeyMods.control)
+        key(KeyCode.e, KeyMods.control)
+        XCTAssertEqual(pane.scrollY, h * 3, accuracy: 0.01)
+        XCTAssertEqual(row(), 3, "Ctrl+E carries the cursor only once it would leave the view")
+        key(KeyCode.y, KeyMods.control)
+        XCTAssertEqual(pane.scrollY, h * 2, accuracy: 0.01)
+        XCTAssertEqual(row(), 3, "still in view: it stays")
+
+        type("dL")
+        XCTAssertTrue(text.hasPrefix("line 0\nline 1\nline 2\nline 12\n"), "dL takes the lines to the bottom of the view")
+    }
+
+    func testIncrementAndShiftFollowTheEditorsIndent() throws {
+        var text = "x 9\nab"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding,
+                              indentationFormat: EditorIndentationFormat(tabSize: 4, insertSpaces: false),
+                              vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.a, mods: KeyMods.control)))
+        XCTAssertEqual(text, "x 10\nab")
+        type("j>>")
+        XCTAssertEqual(text, "x 10\n\tab", "tabs, as the editor indents")
+        type(">>")
+        XCTAssertEqual(text, "x 10\n\t\tab")
+        type("<<")
+        XCTAssertEqual(text, "x 10\n\tab")
+    }
 }

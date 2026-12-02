@@ -1248,6 +1248,7 @@ extension LeafNode {
         let now = MonotonicTime.seconds()
         let capture = navigation == .jump || (navigation == .move && lastCaretKeyTime.map { now - $0 > 0.6 } != false)
         let departure = capture ? captureCaretDeparture() : nil
+        vim.visibleLines = visibleLogicalLines()
         let action = input(&editing)
         if label != vim.label { onVimStatus?(vim.label) }
         if revision != editing.revision {
@@ -1329,6 +1330,58 @@ extension LeafNode {
         ViewInvalidation.markNeedsRedraw()
     }
 
+    /// The logical lines wholly in view, for `H`, `M` and `L`.
+    func visibleLogicalLines() -> ClosedRange<Int>? {
+        let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18
+        let rows = editing.layout.rows
+        guard viewportHeight > 0, !rows.isEmpty else { return nil }
+        let visible = Double(max(lineHeight, viewportHeight - textInset * 2))
+        var top = min(rows.count - 1, row(atDocumentY: scrollY, lineHeight: lineHeight))
+        if documentY(ofRow: top, lineHeight: lineHeight) < scrollY - 0.5, top + 1 < rows.count { top += 1 }
+        var bottom = min(rows.count - 1, row(atDocumentY: scrollY + visible - 1, lineHeight: lineHeight))
+        if documentY(ofRow: bottom, lineHeight: lineHeight) + Double(lineHeight) > scrollY + visible + 0.5, bottom > top {
+            bottom -= 1
+        }
+        return logicalLine(ofRow: top)...logicalLine(ofRow: bottom)
+    }
+
+    /// `Ctrl+D`/`Ctrl+U` scroll half a screen and move the cursor as many
+    /// rows; `Ctrl+E`/`Ctrl+Y` scroll one row and move the cursor only when
+    /// it would leave the view. The column stays, as in Neovim.
+    private func scrollVim(_ key: Int32, vim: VimEditing, binding: Binding<String>) {
+        let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18
+        let rows = editing.layout.rows
+        guard !rows.isEmpty else { return }
+        let visibleRows = max(1, viewportHeight > 0 ? Int((viewportHeight - 2 * textInset) / lineHeight) : maxLines)
+        let caret = displayCaretPosition()
+        let column = caret.offset - rows[caret.row].lowerBound
+        let maxTop = maxScrollY(lineHeight: lineHeight)
+        var targetRow = caret.row
+        var newTop = scrollY
+        switch key {
+        case KeyCode.d, KeyCode.u:
+            let half = max(1, visibleRows / 2)
+            let down = key == KeyCode.d
+            if down ? caret.row >= rows.count - 1 : caret.row == 0 { return }
+            newTop = min(maxTop, max(0, scrollY + Double(down ? half : -half) * Double(lineHeight)))
+            targetRow = min(rows.count - 1, max(0, caret.row + (down ? half : -half)))
+        default:
+            let down = key == KeyCode.e
+            newTop = min(maxTop, max(0, scrollY + (down ? 1 : -1) * Double(lineHeight)))
+            let top = row(atDocumentY: newTop + 0.5, lineHeight: lineHeight)
+            let bottom = min(rows.count - 1, top + visibleRows - 1)
+            targetRow = min(max(caret.row, top), bottom)
+        }
+        let range = rows[targetRow]
+        let offset = range.lowerBound + min(column, max(0, range.count - 1))
+        performVimInput(binding: binding, navigation: .move) {
+            self.scrollY = newTop
+            if targetRow != caret.row { vim.page(to: offset, in: &$0) }
+            return nil
+        }
+        ViewInvalidation.markNeedsRedraw()
+    }
+
     /// The keys Vim's command line edits with.
     private static func promptEdit(for event: KeyEvent) -> VimEditing.PromptEdit? {
         if event.control {
@@ -1393,6 +1446,12 @@ extension LeafNode {
                 return true
             case KeyCode.v:
                 vimCharacter("\u{16}", vim: vim, binding: binding)
+                return true
+            case KeyCode.a, KeyCode.x:
+                vimCharacter(event.key == KeyCode.a ? "\u{01}" : "\u{18}", vim: vim, binding: binding)
+                return true
+            case KeyCode.d, KeyCode.u, KeyCode.e, KeyCode.y:
+                scrollVim(event.key, vim: vim, binding: binding)
                 return true
             case KeyCode.f, KeyCode.b:
                 let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18

@@ -83,6 +83,29 @@ local cases = {
   {"a a a a", ":s/a/b/gc<CR>ynyq"}, {"a a a a", ":s/a/b/gc<CR>nyq"}, {"a a a a", ":s/a/b/gc<CR>na"},
   {"a a a a", ":s/a/b/gc<CR>nl"}, {"a\na\na", ":%s/a/b/c<CR>yn<Esc>"}, {"a\na\na", ":%s/a/b/c<CR>yyy"},
   {"a a", ":s/a/b/gc<CR>yy|u"},
+  -- Everyday motions and operators.
+  {"a.b c-d  e", "W"}, {"a.b c-d  e", "WW"}, {"a.b c-d  e", "E"}, {"a.b c-d  e", "$B"}, {"a.b c-d  e", "$ge"},
+  {"a.b c-d  e", "$gE"}, {"a.b c-d  e", "dW"}, {"a.b c-d  e", "cWx<Esc>"}, {"a.b c-d  e", "dE"}, {"ab cd", "$dge"},
+  {"a\n\nb", "Gge"}, {"ab cd", "2W"},
+  {"  ab", "$^"}, {"  ab\n  cd", "2_"}, {"  ab\n  cd", "d_"}, {"  ab\n cd", "jd^", 3},
+  {"f(a(b)c)", "%"}, {"f(a(b)c)", "%%"}, {"f(a(b)c)", "d%", 3}, {"x [a] y", "%"}, {"x {a}", "d%"}, {"ab", "%"},
+  {"a(b)", "d%"}, {"{\n  a\n}", "%"}, {"a\nb\nc\nd", "50%"},
+  {"a\nb\n\nc\nd\n\ne", "}"}, {"a\nb\n\nc\nd\n\ne", "2}"}, {"a\nb\n\nc\nd\n\ne", "G{"}, {"a\nb\n\nc", "d}"},
+  {"a\nb\n\nc", "jd{"}, {"a\nb", "}"}, {"a\nb", "d}"}, {"a\n\n\nb", "j}"},
+  {"ab\ncd", ">>"}, {"  ab\ncd", "<<"}, {"ab\n\ncd", "3>>"}, {"ab\ncd", ">j"}, {"ab\ncd", "Vj>"}, {" ab", "<<"},
+  {"\tab", ">>"}, {"ab\ncd\nef", ">>j."}, {"ab\ncd", ">k", 1, 2}, {"  ab", ">>", 3}, {"ab\ncd", ">ip"},
+  {"        ab", "<<<<"}, {"ab\ncd", "Vj>."},
+  {"aBc", "~"}, {"aBc", "3~"}, {"aBc", "10~"}, {"ab cd", "gUiw"}, {"AB cd", "guu"}, {"ab cd", "gUU"},
+  {"aB", "g~~"}, {"ab cd", "gUw"}, {"ab cd", "vlU"}, {"AB", "vlu"}, {"aBc", "v$~"}, {"ab cd\nef gh", "guu", 3},
+  {"ab cd\nef gh", "gUj", 3}, {"ab cd", "gUiw", 4}, {"ab cd", "3~", 3}, {"ab cd", "gUgU"}, {"ab cd", "gUiw|w."},
+  {"x 7 y", "<C-a>"}, {"x 7 y", "5<C-a>"}, {"x 7 y", "<C-x><C-x>"}, {"x -3", "<C-a><C-a><C-a><C-a>"},
+  {"a9", "<C-a>"}, {"x 0x0f", "<C-a>"}, {"abc", "<C-a>"}, {"x 1 y", "<C-a>w."}, {"a12b", "l<C-a>"},
+  {"x 007", "<C-a>"}, {"x 0xFF", "<C-a>"}, {"a1 b2", "w<C-a>"},
+  {"a\nb\n\nc\nd", "yip"}, {"a\nb\n\nc\nd", "dap"}, {"a\nb\n\nc\nd", "Gdap"}, {"a\nb\n\n\nc", "jjdip"},
+  {"a\nb\n\nc", "vipd"}, {"a\nb\n\nc\n\nd", "d2ap"}, {"a\n\nb\nc", "jdap"}, {"a\nb\n\nc", "cipX<Esc>"},
+  -- Neovim leaves 'startofline' off: line jumps and line deletes keep the column.
+  {"ab\n    cd", "G"}, {"ab\n    cd", "lG"}, {"    ab\ncd", "jgg"}, {"ab\n    cd\nef", "2G"},
+  {"x\n  ab\n  cd", "jldd"}, {"  ab\n  cd", "ldd"}, {"ab\ncd", "Gj"}, {"ab\ncd", "dk"},
 }
 local function offset(pos, lines)
   local byte = pos[2]
@@ -93,6 +116,9 @@ local rows = {}
 for _, c in ipairs(cases) do
   vim.cmd("enew!")
   vim.bo.tabstop = 4
+  -- The editor's default indent: four spaces.
+  vim.bo.shiftwidth = 4
+  vim.bo.expandtab = true
   vim.api.nvim_buf_set_lines(0, 0, -1, true, vim.split(c[1], "\n", {plain=true}))
   vim.api.nvim_win_set_cursor(0, {1, c[3] or 0})
   vim.fn.setreg('"', {})

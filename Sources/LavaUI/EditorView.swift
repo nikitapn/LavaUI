@@ -1071,6 +1071,8 @@ public struct EditorView: PrimitiveView {
         if isReadOnly && !leaf.isReadOnly { leaf.cancelVim() }
         leaf.vim?.leaderCommands = vimLeaderCommands
         leaf.vim?.tabWidth = indentationFormat?.tabSize ?? resolvedFont?.effectiveTabColumns ?? UIFont.tabColumns
+        leaf.vim?.shiftWidth = indentationFormat?.tabSize ?? 4
+        leaf.vim?.expandTab = indentationFormat?.insertSpaces ?? true
         leaf.vim?.alignNormalCursor(in: &leaf.editing)
         leaf.isReadOnly = isReadOnly
         leaf.observeFocusLoss(unfocusedSelection)

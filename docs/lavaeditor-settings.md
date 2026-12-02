@@ -137,7 +137,9 @@ file pickers, and terminals keep their ordinary keyboard input.
 
 | In the document | Keys |
 | --- | --- |
-| Move by character, logical line, or word | `h j k l`, `w b e`, `0 $` |
+| Move by character, logical line, word or WORD | `h j k l`, `w b e ge`, `W B E gE`, `0 ^ $ _` |
+| Jump to the matching bracket, a paragraph, or the screen's top, middle or bottom | `%` (`50%` goes halfway down), `{ }`, `H M L` |
+| Scroll half a screen or one line | `Ctrl+D Ctrl+U`, `Ctrl+E Ctrl+Y` |
 | Move to a character on the line, repeat forward or back | `f F t T` then the character, `;`, `,` |
 | Page backward or forward | `Ctrl+b`, `Ctrl+f` |
 | Jump to the first, last, or numbered line | `gg`, `G`, `42G` |
@@ -145,7 +147,11 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Insert at the line's start or end, or on a new line below or above | `I`, `A`, `o`, `O` |
 | Paste before, replace characters, join lines | `P`, `r` then a character, `J` |
 | Shorthands | `D` (`d$`), `C` (`c$`), `X` (`dh`), `s` (`cl`), `S` (`cc`), `Y` (`yy`) |
+| Indent and outdent | `>>`, `<<`, `>` / `<` with a motion or object (`>ip`), or on a Visual selection |
+| Change case | `~`, `gu` `gU` `g~` with a motion (`gUiw`, `guu`), Visual `u` `U` `~` |
+| Add to or subtract from the number at or after the cursor | `Ctrl+A`, `Ctrl+X` (decimal, negative, `0x` hex; `5 Ctrl+A`) |
 | Choose a range | `v` for characters, `V` for lines, `Ctrl+v` for a block, `iw` / `aw` for a word |
+| Act on a paragraph | `ip`, `ap` |
 | Act inside or around brackets and quotes | `ci(` `di{` `ya[` `da<` (also `ib` `iB` and the closing bracket), `ci"` `di'` ``ci` `` |
 | Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
 | Search forward or backward, repeat in the same or the other direction | `/pattern` or `?pattern` then Enter, `n`, `N` |
@@ -216,6 +222,13 @@ A search jump (`n`, `N`, `*`, `#`, a submitted `/` or `?`, `:42`, and each match
 `:s///c` asks about) centres the line in the view when it was off screen, and
 leaves the view alone when it was already showing. `*` uses the word under the cursor, or the next word on the line. An empty
 `:s//new/` after `*` keeps its whole-word match.
+
+`>>` and `<<` move by one level of the editor's indentation (its tab size, in
+spaces or tabs as configured) and leave empty lines alone. As in Neovim, where
+'startofline' is off, these keep the cursor's column: `G`, `gg`, `42G`, `H`, `M`, `L`,
+`Ctrl+D`, `Ctrl+U`, `dd`, `>>` and `<<`. In Normal and Visual mode, `Ctrl+A`,
+`Ctrl+X`, `Ctrl+D`, `Ctrl+U`, `Ctrl+E` and `Ctrl+Y` are Vim's, not Select All,
+Cut and the other editor shortcuts. Insert mode keeps the editor's.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
 six words in one undo step. The unnamed register is shared across tabs.

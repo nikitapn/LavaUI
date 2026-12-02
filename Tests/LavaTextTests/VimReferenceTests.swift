@@ -37,6 +37,9 @@ final class VimReferenceTests: XCTestCase {
                 } else if keys.hasPrefix("<CR>") {
                     _ = vim.submit(in: &state)
                     keys = keys.dropFirst(4)
+                } else if keys.hasPrefix("<C-a>") || keys.hasPrefix("<C-x>") {
+                    _ = vim.input(keys.hasPrefix("<C-a>") ? "\u{01}" : "\u{18}", in: &state)
+                    keys = keys.dropFirst(5)
                 } else if keys.hasPrefix("<Bar>") {
                     _ = vim.input("|", in: &state)
                     keys = keys.dropFirst(5)
