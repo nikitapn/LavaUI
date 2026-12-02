@@ -31,6 +31,9 @@ final class VimReferenceTests: XCTestCase {
                 if keys.hasPrefix("<Esc>") {
                     vim.cancel(in: &state)
                     keys = keys.dropFirst(5)
+                } else if keys.hasPrefix("<C-v>") {
+                    _ = vim.input("\u{16}", in: &state)
+                    keys = keys.dropFirst(5)
                 } else if keys.hasPrefix("<CR>") {
                     _ = vim.submit(in: &state)
                     keys = keys.dropFirst(4)

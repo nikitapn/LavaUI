@@ -2,6 +2,7 @@
 public final class VimRegisters {
     public fileprivate(set) var text = ""
     public fileprivate(set) var linewise = false
+    fileprivate var blockWidth: Int?
     fileprivate var lastChange: (keys: String, insertion: String)?
     fileprivate var search = ""
     public init() {}
@@ -14,7 +15,7 @@ public enum VimAction: Equatable {
 /// Each mounted document has its own parser. The native editing state owns every splice.
 public final class VimEditing {
     public enum Mode: String {
-        case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", lines = "VISUAL LINE"
+        case normal = "NORMAL", insert = "INSERT", visual = "VISUAL", lines = "VISUAL LINE", block = "VISUAL BLOCK"
     }
     public private(set) var mode = Mode.normal
     public private(set) var prompt = ""
@@ -34,6 +35,11 @@ public final class VimEditing {
     private var insertStart: Int?
     private var visualStart: String.Index?
     private var visualCursor: String.Index?
+    public var tabWidth = 4 { didSet { tabWidth = max(1, tabWidth) } }
+    public private(set) var block: Block?
+    private var changeRows = 0
+    private var blockInsertOrigin: Int?
+    private var padBlockInsert = false
     private var visualRevision: UInt64?
     private var insertCount = 1
     private var preferredColumn: Int?
@@ -64,9 +70,14 @@ public final class VimEditing {
     }
 
     public func cancel(in state: inout TextEditingState, completeCount: Bool = true) {
-        if !completeCount { insertCount = 1 }
+        if !completeCount {
+            insertCount = 1
+            changeRows = 0
+            blockInsertOrigin = nil
+        }
         if mode == .insert { finishInsert(&state) }
         if visualRevision == state.revision, let visualCursor { state.setCursor(visualCursor) }
+        block = nil
         visualStart = nil
         visualCursor = nil
         prompt = ""
@@ -80,6 +91,7 @@ public final class VimEditing {
     public func pointerWillMove(in state: inout TextEditingState) {
         if mode == .insert {
             insertCount = 1
+            changeRows = 0
             finishInsert(&state, retreat: false)
             keys = "i"
             startInsert(&state)
@@ -101,17 +113,42 @@ public final class VimEditing {
             let inserted = String(state.text[state.index(atUTF8Offset: start)..<state.focus])
             if !inserted.isEmpty || keys.contains("c") {
                 remember(inserted)
+                if changeRows > 0, !inserted.contains(where: { $0.isNewline }) {
+                    let caret = state.utf8Offset(of: state.focus)
+                    let at = state.index(atUTF8Offset: start)
+                    let column = Block.width(state.text[lineStart(at, in: state.text)..<at], tabWidth: tabWidth)
+                    var row = lineStart(at, in: state.text)
+                    for _ in 0..<changeRows {
+                        let end = lineEnd(row, in: state.text)
+                        guard end < state.text.endIndex else { break }
+                        row = state.text.index(after: end)
+                        let pos = Block.boundary(column, from: row, in: state.text, tabWidth: tabWidth)
+                        if pos.column == column || padBlockInsert {
+                            let before = column - pos.column + pos.insideTab
+                            let after = pos.insideTab == 0 ? 0 : tabWidth - pos.insideTab
+                            let end = after == 0 ? pos.index : state.text.index(after: pos.index)
+                            state.replace(pos.index..<end, with: String(repeating: " ", count: before)
+                                          + inserted + String(repeating: " ", count: after))
+                        }
+                    }
+                    state.setCursor(state.index(atUTF8Offset: caret))
+                }
                 if insertCount > 1 { state.insert(String(repeating: inserted, count: insertCount - 1)) }
             }
         }
         state.endVimChange()
         insertCount = 1
-        if retreat, state.focus > state.text.startIndex {
+        changeRows = 0
+        if retreat, let blockInsertOrigin {
+            state.setCursor(state.index(atUTF8Offset: blockInsertOrigin))
+        } else if retreat, state.focus > state.text.startIndex {
             let prev = state.text.index(before: state.focus)
             if !state.text[prev].isNewline { state.setCursor(prev) }
         }
         mode = .normal
         insertStart = nil
+        blockInsertOrigin = nil
+        padBlockInsert = false
         clearCommand()
     }
 
@@ -225,19 +262,26 @@ public final class VimEditing {
                 return nil
             }
         }
-        if prefix.isEmpty, operation == nil, key == "v" || key == "V" {
-            let next: Mode = key == "v" ? .visual : .lines
+        if prefix.isEmpty, operation == nil, key == "v" || key == "V" || key == "\u{16}" {
+            let next: Mode = key == "\u{16}" ? .block : (key == "v" ? .visual : .lines)
             if mode == next { cancel(in: &state); return nil }
             if mode == .normal { visualStart = state.focus; visualCursor = state.focus }
             visualRevision = state.revision
+            preferredColumn = nil
             mode = next
             selectVisual(&state)
             clearCommand()
             return nil
         }
-        if prefix.isEmpty, operation == nil, "dcy".contains(key) {
-            if mode != .normal {
-                operate(key, range: state.selectedRange, linewise: mode == .lines, state: &state, readOnly: readOnly)
+        if mode == .block, key == "I" || key == "A" {
+            if !readOnly { insertInBlock(append: key == "A", state: &state) }
+            return nil
+        }
+        if prefix.isEmpty, operation == nil, "dcy".contains(key) || (mode != .normal && key == "x") {
+            if mode == .block {
+                operateBlock(key == "x" ? "d" : key, state: &state, readOnly: readOnly)
+            } else if mode != .normal {
+                operate(key == "x" ? "d" : key, range: state.selectedRange, linewise: mode == .lines, state: &state, readOnly: readOnly)
             } else {
                 operation = key
                 operatorCount = max(1, digits)
@@ -327,9 +371,162 @@ public final class VimEditing {
         return i
     }
 
+    public func visualCaret(in state: TextEditingState) -> String.Index? {
+        visualRevision == state.revision ? visualCursor : nil
+    }
+
+    /// Native mouse selection is half-open. Vim keeps the two included characters.
+    public func adoptMouseSelection(in state: inout TextEditingState, wholeLine: Bool = false) {
+        if mode == .insert {
+            changeRows = 0
+            finishInsert(&state, retreat: false)
+        }
+        block = nil
+        clearCommand()
+        preferredColumn = nil
+        guard state.hasSelection else {
+            visualStart = nil
+            visualCursor = nil
+            mode = .normal
+            return
+        }
+        let forward = state.anchor < state.focus
+        let last = state.text.index(before: state.selectedRange.upperBound)
+        visualStart = forward ? state.anchor : last
+        visualCursor = forward ? last : state.focus
+        visualRevision = state.revision
+        mode = wholeLine ? .lines : .visual
+    }
+
+    public var pageCount: Int { max(1, digits) }
+
+    public func page(to offset: Int, in state: inout TextEditingState) {
+        if visualStart != nil, visualRevision != state.revision { cancel(in: &state) }
+        let at = normalIndex(state.index(atOffset: offset), in: state.text)
+        clearCommand()
+        preferredColumn = nil
+        if mode == .normal { state.setCursor(at) }
+        else {
+            visualCursor = at
+            selectVisual(&state)
+        }
+    }
+
+    private func insertInBlock(append: Bool, state: inout TextEditingState) {
+        guard let block else { return }
+        let row = block.lines.lowerBound
+        let extraRows = state.text[row..<block.lines.upperBound].reduce(0) { $0 + ($1.isNewline ? 1 : 0) }
+        let target = append ? block.columns.upperBound : block.columns.lowerBound
+        let pos = Block.boundary(target, from: row, in: state.text, tabWidth: tabWidth)
+        let first = Block.boundary(block.columns.lowerBound, from: row, in: state.text, tabWidth: tabWidth)
+        let origin = state.utf8Offset(of: first.index)
+        let byte = state.utf8Offset(of: pos.index)
+        cancel(in: &state)
+        state.setCursor(first.index)
+        state.beginVimChange()
+        let before = target - pos.column + pos.insideTab
+        let after = pos.insideTab == 0 ? 0 : tabWidth - pos.insideTab
+        if before + after > 0 {
+            let end = after == 0 ? pos.index : state.text.index(after: pos.index)
+            state.replace(pos.index..<end, with: String(repeating: " ", count: before + after))
+        }
+        state.setCursor(state.index(atUTF8Offset: byte + before))
+        insertStart = byte + before
+        blockInsertOrigin = origin
+        padBlockInsert = append
+        changeRows = extraRows
+        keys = blockChangeKeys(extraRows: extraRows, width: block.columns.count, op: append ? "A" : "I")
+        mode = .insert
+    }
+
+    private func blockChangeKeys(extraRows: Int, width: Int, op: Character) -> String {
+        "\u{16}" + (extraRows > 0 ? String(extraRows) + "j" : "")
+            + (width > 1 ? String(width - 1) + "l" : "") + String(op)
+    }
+
+    private func operateBlock(_ op: Character, state: inout TextEditingState, readOnly: Bool) {
+        guard let block, !readOnly || op == "y" else { clearCommand(); return }
+        var row = block.lines.lowerBound
+        var ranges: [(bytes: Range<Int>, keep: Int)] = []
+        var topInset = 0
+        var pieces: [String] = []
+        while true {
+            let slice = block.slice(from: row, in: state.text)
+            let bytes = state.utf8Offset(of: slice.range.lowerBound)..<state.utf8Offset(of: slice.range.upperBound)
+            if ranges.isEmpty { topInset = slice.keepLeft }
+            ranges.append((bytes, slice.keepLeft + slice.keepRight))
+            pieces.append(slice.contents(in: state.text, width: block.columns.count, tabWidth: tabWidth))
+            if row == block.lines.upperBound { break }
+            row = state.text.index(after: lineEnd(row, in: state.text))
+        }
+        registers.text = pieces.joined(separator: "\n")
+        registers.blockWidth = block.columns.count
+        registers.linewise = false
+        cancel(in: &state)
+        let top = ranges[0].bytes.lowerBound
+        state.setCursor(state.index(atUTF8Offset: top))
+        if op != "y" {
+            keys = blockChangeKeys(extraRows: ranges.count - 1, width: block.columns.count, op: op)
+            state.beginVimChange()
+            for (range, keep) in ranges.reversed() where !range.isEmpty {
+                state.replace(state.index(atUTF8Offset: range.lowerBound)..<state.index(atUTF8Offset: range.upperBound),
+                              with: String(repeating: " ", count: keep))
+            }
+        }
+        let insertion = top + (op == "y" ? 0 : topInset)
+        state.setCursor(state.index(atUTF8Offset: insertion))
+        if op == "c" {
+            changeRows = ranges.count - 1
+            mode = .insert
+            insertStart = insertion
+        } else if op != "y" {
+            state.endVimChange()
+            normalize(&state)
+            remember()
+            clearCommand()
+        }
+    }
+
+    private func pasteBlock(count: Int, state: inout TextEditingState) {
+        var row = lineStart(state.focus, in: state.text)
+        let column = Block.width(state.text[row..<advance(state.focus, by: 1, in: state.text)], tabWidth: tabWidth)
+        var first = 0
+        state.beginVimChange()
+        for (index, part) in registers.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+            if index > 0 {
+                let end = lineEnd(row, in: state.text)
+                if end == state.text.endIndex { state.replace(end..<end, with: "\n") }
+                row = state.text.index(after: end)
+            }
+            let pos = Block.boundary(column, from: row, in: state.text, tabWidth: tabWidth)
+            let pad = column - pos.column + pos.insideTab
+            let tail = pos.insideTab == 0 ? 0 : tabWidth - pos.insideTab
+            let end = tail == 0 ? pos.index : state.text.index(after: pos.index)
+            let payload = String(repeating: " ", count: pad) + String(repeating: String(part), count: count)
+                + String(repeating: " ", count: tail)
+            if index == 0 { first = state.utf8Offset(of: pos.index) + pad }
+            state.replace(pos.index..<end, with: payload)
+        }
+        state.endVimChange()
+        state.setCursor(state.index(atUTF8Offset: first))
+        normalize(&state)
+    }
+
     private func selectVisual(_ state: inout TextEditingState) {
         guard let a = visualStart, let b = visualCursor else { return }
         let text = state.text
+        block = nil
+        if mode == .block {
+            let first = lineStart(a, in: text), last = lineStart(b, in: text)
+            let left = Block.width(text[first..<a], tabWidth: tabWidth)
+            let right = Block.width(text[last..<b], tabWidth: tabWidth)
+            let aWidth = a < text.endIndex && text[a] == "\t" ? tabWidth : 1
+            let bWidth = b < text.endIndex && text[b] == "\t" ? tabWidth : 1
+            block = Block(lines: min(first,last)...max(first,last), columns: min(left,right)..<max(left + aWidth, right + bWidth), tabWidth: tabWidth)
+            state.setCursor(a)
+            state.setCursor(b, extending: true)
+            return
+        }
         let end = max(a,b)
         let range = mode == .lines ? lines(a,b,in: text)
             : min(a,b)..<(end == text.endIndex ? end : text.index(after: end))
@@ -355,12 +552,14 @@ public final class VimEditing {
                 keys = "v" + (rows > 0 ? String(rows) + "j0" : "") + (column > 0 ? String(column) + "l" : "") + String(op)
             }
         }
+        block = nil
         visualStart = nil
         visualCursor = nil
         mode = .normal
         guard !range.isEmpty || op == "c" || linewise else { return }
         var payload = String(state.text[range])
         if linewise, payload.last?.isNewline != true { payload.append("\n") }
+        registers.blockWidth = nil
         registers.text = payload
         registers.linewise = linewise
         if op == "y" {
@@ -390,6 +589,10 @@ public final class VimEditing {
     }
 
     private func paste(_ count: Int, into state: inout TextEditingState) {
+        if registers.blockWidth != nil {
+            pasteBlock(count: count, state: &state)
+            return
+        }
         var text = String(repeating: registers.text, count: count)
         var at = state.focus
         var appendAtEOF = false
@@ -509,6 +712,12 @@ public final class VimEditing {
         let text = state.text
         var i = at
         if motion == "j" || motion == "k" {
+            if mode == .block {
+                let column = preferredColumn ?? Block.width(text[lineStart(i, in: text)..<i], tabWidth: tabWidth)
+                preferredColumn = column
+                let row = vertical(from: i, delta: motion == "j" ? count : -count, in: text, column: 0)
+                return Block.boundary(column, from: row, in: text, tabWidth: tabWidth).index
+            }
             let column = preferredColumn ?? text.distance(from: lineStart(i, in: text), to: i)
             preferredColumn = column
             return vertical(from: i, delta: motion == "j" ? count : -count, in: text, column: column)

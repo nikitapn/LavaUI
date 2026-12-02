@@ -1278,9 +1278,37 @@ extension LeafNode {
             }
             return false
         }
-        if event.control && !event.alt && !event.shift && !event.superKey && event.key == KeyCode.r {
-            performVimInput(binding: binding) { vim.redo(in: &$0, readOnly: self.isReadOnly); return nil }
-            return true
+        if event.control && !event.alt && !event.shift && !event.superKey && vim.prompt.isEmpty {
+            switch event.key {
+            case KeyCode.r where vim.mode == .normal:
+                performVimInput(binding: binding) { vim.redo(in: &$0, readOnly: self.isReadOnly); return nil }
+                return true
+            case KeyCode.v:
+                vimCharacter("\u{16}", vim: vim, binding: binding)
+                return true
+            case KeyCode.f, KeyCode.b:
+                let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18
+                let visible = max(1, viewportHeight > 0 ? Int((viewportHeight - 2 * textInset) / lineHeight) : maxLines)
+                let forward = event.key == KeyCode.f
+                let jump = Double(max(1, visible - 2) * vim.pageCount) * Double(lineHeight)
+                if !forward && scrollY <= 0 {
+                    vim.page(to: displayCaretPosition().offset, in: &editing)
+                    ViewInvalidation.markNeedsRedraw()
+                    return true
+                }
+                let newTop = max(0, min(maxScrollY(lineHeight: lineHeight), scrollY + (forward ? jump : -jump)))
+                let targetY = forward ? scrollY + jump : max(0, scrollY - jump + Double(visible - 1) * Double(lineHeight))
+                let row = min(editing.layout.count - 1, row(atDocumentY: targetY, lineHeight: lineHeight))
+                let offset = editing.layout.rows[row].lowerBound
+                performVimInput(binding: binding, navigation: .jump) {
+                    self.scrollY = newTop
+                    vim.page(to: offset, in: &$0)
+                    return nil
+                }
+                ViewInvalidation.markNeedsRedraw()
+                return true
+            default: break
+            }
         }
         guard !event.alt && !event.control && !event.superKey else { return false }
         if !vim.prompt.isEmpty {

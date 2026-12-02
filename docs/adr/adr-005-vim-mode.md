@@ -79,7 +79,7 @@ a partial sequence. [Existing file commands](../../Sources/LavaEditorApp/LavaEdi
 
 Milestone 2 is the first release candidate. At that point, publish the actual
 command list alongside the setting. Use feedback from that release to order
-later additions such as named registers, mappings, macros, and Visual Block.
+later additions such as named registers, mappings, and macros.
 
 ## Verification
 

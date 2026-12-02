@@ -2893,8 +2893,7 @@ extension DrawList {
         // every row; without this, a caret that hasn't moved still paid
         // both on every redraw a blink caused, indefinitely, for as long as
         // the editor stayed focused.
-        let caretOffset = leaf.focusOffset()
-        let caretRow = leaf.focusRow()
+        let (caretOffset, caretRow) = leaf.displayCaretPosition()
         let hintLine = leaf.lineEndHint.map { _ in leaf.logicalLine(ofRow: caretRow) }
         let hintRow = hintLine.map { line in
             line + 1 < leaf.logicalLineCount ? leaf.firstRow(ofLine: line + 1) - 1 : rows.count - 1
@@ -3131,7 +3130,10 @@ extension DrawList {
         // selected rows are walked, and the shaping is the font's cache hit
         // when the loop asks for the same lines again.
         var selectionSpans: [Int: (lo: Float, hi: Float)] = [:]
-        if selection != nil, let selFromOffset, let selToOffset {
+        var blockLine: Int?
+        var blockSlice: VimEditing.Block.Slice?
+        let block = leaf.vim?.block
+        if block == nil, selection != nil, let selFromOffset, let selToOffset {
             let low = max(0, firstRow - 1), high = min(rows.count - 1, lastRow + 1)
             var row = low
             while row <= high, rows[row].upperBound <= selFromOffset { row += 1 }
@@ -3221,7 +3223,28 @@ extension DrawList {
                 )
             }
 
-            if let span = selectionSpans[row] {
+            if let block {
+                let logical = leaf.logicalLine(ofRow: row)
+                if logical != blockLine {
+                    blockLine = logical
+                    let lineStart = leaf.textIndex(atOffset: rows[leaf.firstRow(ofLine: logical)].lowerBound)
+                    blockSlice = block.lines.contains(lineStart) ? block.slice(from: lineStart, in: state.text) : nil
+                }
+                if let slice = blockSlice, slice.range.overlaps(lo..<hi), !slice.range.isEmpty, lo < hi {
+                    let selected = slice.range.clamped(to: lo..<hi)
+                    let first = state.text.distance(from: lo, to: selected.lowerBound)
+                    let end = state.text.distance(from: selected.lowerBound, to: selected.upperBound) + first
+                    var left = columnX(first), right = columnX(end)
+                    if selected.lowerBound == slice.range.lowerBound {
+                        left += (columnX(first + 1) - left) * slice.leftFraction
+                    }
+                    if selected.upperBound == slice.range.upperBound {
+                        right -= (right - columnX(end - 1)) * (1 - slice.rightFraction)
+                    }
+                    rect(x: textX + left, y: rowTop, w: right - left, h: lineH,
+                         color: leaf.selectionColor(focused: focused))
+                }
+            } else if let span = selectionSpans[row] {
                 // A neighbour joins only if it is the next row on screen: a
                 // blank row (`lineGaps`) between the two separates them.
                 // Decided on slots, which are whole numbers — comparing the
@@ -3366,13 +3389,17 @@ extension DrawList {
             if focused, row == caretRow {
                 let column = caretOffset - range.lowerBound
                 let left = columnX(column)
-                if leaf.vim?.mode == .normal {
-                    let cell = columnX(column + 1) - left
-                    blinkingRect(x: textX + left, y: rowTop, w: cell > 0 ? cell : font.shapedRun(" ").width,
-                                 h: lineH, color: leaf.theme.textPrimary.opacity(0.5),
-                                 generation: CaretBlink.generation(x: textX + left, y: rowTop), period: CaretBlink.period)
+                let cellCursor = leaf.vim.map { $0.mode != .insert } ?? false
+                let cellWidth = cellCursor ? columnX(column + 1) - left : 0
+                let width = cellCursor ? (cellWidth > 0 ? cellWidth : font.shapedRun(" ").width)
+                    : max(1, leaf.theme.caretWidth.rounded())
+                let x = cellCursor ? textX + left : (textX + left).rounded()
+                let color = cellCursor ? leaf.theme.textPrimary.opacity(0.5) : leaf.theme.textPrimary
+                if leaf.cursorBlink {
+                    blinkingRect(x: x, y: rowTop, w: width, h: lineH, color: color,
+                                 generation: CaretBlink.generation(x: x, y: rowTop), period: CaretBlink.period)
                 } else {
-                    caret(x: textX + left, y: rowTop, h: lineH, theme: leaf.theme)
+                    rect(x: x, y: rowTop, w: width, h: lineH, color: color)
                 }
             }
         }

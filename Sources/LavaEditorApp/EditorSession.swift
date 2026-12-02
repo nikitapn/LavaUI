@@ -159,6 +159,7 @@ final class EditorSession {
         if let diff = visibleDiff { return diff.oldController.isFocused || diff.newController.isFocused }
         return controller.isFocused
     }
+    var cursorBlink: Bool { editorPreferences.cursorBlink }
     var vimEnabled: Bool {
         get { EditorToggle.vimMode.value(in: editorPreferences) }
         set { setEditorSetting(.vimMode, to: newValue) }

@@ -11,6 +11,43 @@ final class VimInputTests: XCTestCase {
         for character in keys { XCTAssertTrue(FocusManager.handle(character: character)) }
     }
 
+    func testMouseSelectionHasAnInclusiveVisualCursorInBothDirections() throws {
+        var text = "abcd"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let registers = VimRegisters()
+        let view = EditorView(text: binding, vimRegisters: registers)
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        for (start, end, caret) in [(1, 3, 2), (3, 1, 1)] {
+            pane.editing.setCursor(pane.editing.index(atOffset: start))
+            pane.editing.setCursor(pane.editing.index(atOffset: end), extending: true)
+            pane.adoptVimMouseSelection()
+            XCTAssertEqual(pane.vim?.mode, .visual)
+            XCTAssertEqual(pane.displayCaretPosition().offset, caret)
+            type("y")
+            XCTAssertEqual(registers.text, "bc")
+        }
+    }
+
+    func testPageCommandsScrollTheViewportAndExtendVisualSelection() throws {
+        var text = (0..<90).map { "line " + String($0) }.joined(separator: "\n")
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let height = (pane.font ?? FontStore.default)?.lineHeight ?? 18
+        pane.viewportHeight = height * 10 + 2 * pane.textInset
+        type("v")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.f, mods: KeyMods.control)))
+        XCTAssertEqual(pane.displayCaretPosition().row, 8)
+        XCTAssertEqual(pane.scrollY, Double(height) * 8, accuracy: 0.01)
+        XCTAssertEqual(pane.vim?.mode, .visual)
+        XCTAssertTrue(pane.editing.hasSelection)
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.b, mods: KeyMods.control)))
+        XCTAssertEqual(pane.scrollY, 0, accuracy: 0.01)
+        XCTAssertEqual(pane.displayCaretPosition().row, 9)
+    }
+
     func testPendingCommandFollowsFocusedEditor() throws {
         var text = "one two three"
         let binding = Binding(get: { text }, set: { text = $0 })

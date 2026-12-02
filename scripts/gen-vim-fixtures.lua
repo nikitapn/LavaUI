@@ -13,6 +13,11 @@ local cases = {
   {"a\nb\nc", "2G"}, {"abc", "$"}, {"one two one", "/one<CR>n"},
   {"abcdefghij", "2x3."}, {"ab", "3iX<Esc>"}, {"one two three four five six seven", "2d3w"},
   {"a b c", "vlld."}, {"a b c", "viwcxy<Esc>w."}, {"first\n", "Gdd"},
+  {"abcd\n1234\nwxyz", "l<C-v>jly"}, {"abcd\n1234\nwxyz", "l<C-v>jld"},
+  {"abcd\n1234\nwxyz", "l<C-v>jlcQ<Esc>"}, {"abcd\n1234\nwxyz", "l<C-v>jlcQ<Esc>|u"},
+  {"abcd\n1234\nwxyz", "l<C-v>jlyG0p"}, {"abcde\nX\nfghij", "2l<C-v>2jld"},
+  {"abcde\nX\nfghij", "2l<C-v>2jlI#<Esc>"}, {"abcde\nX\nfghij", "2l<C-v>2jlA!<Esc>"},
+  {"abcde\n\tXYZ\nfghij", "l<C-v>2jld"}, {"abcde\n\tXYZ\nfghij", "l<C-v>2jlc!<Esc>"},
   {"one\n\ntwo", "w"}, {"one\n\ntwo", "ww"}, {"abc", "vll"}, {"abc", "vhh", 2},
 }
 local function offset(pos, lines)
@@ -23,6 +28,7 @@ end
 local rows = {}
 for _, c in ipairs(cases) do
   vim.cmd("enew!")
+  vim.bo.tabstop = 4
   vim.api.nvim_buf_set_lines(0, 0, -1, true, vim.split(c[1], "\n", {plain=true}))
   vim.api.nvim_win_set_cursor(0, {1, c[3] or 0})
   vim.fn.setreg('"', {})

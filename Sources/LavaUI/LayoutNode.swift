@@ -489,6 +489,7 @@ final class LeafNode: YogaBoxNode {
         set { editingSlot.state = newValue }
     }
     /// Where `editing` lives: the node's own, or a store's.
+    var cursorBlink = true
     var vim: VimEditing?
     var onVimStatus: ((String) -> Void)?
     var onVimAction: ((VimAction) -> Void)?
@@ -1000,15 +1001,13 @@ final class LeafNode: YogaBoxNode {
     func scrollToCaretX(font: UIFont) {
         guard textViewportWidth > 0 else { return }
         let rows = editing.layout.rows
-        let row = editing.layout.rowIndex(
-            ofOffset: editing.offset(of: editing.focus), affinity: editing.affinity
-        )
+        let (caret, row) = displayCaretPosition()
         guard row < rows.count else { return }
         let r = rows[row]
         let lo = editing.index(atOffset: r.lowerBound)
         let hi = editing.index(atOffset: r.upperBound)
         let line = String(editing.text[lo..<hi])
-        let column = editing.offset(of: editing.focus) - r.lowerBound
+        let column = caret - r.lowerBound
         let clamped = max(0, min(column, line.count))
         let caretX = font.shapedRun(line)
             .caretX(for: line.index(line.startIndex, offsetBy: clamped))
@@ -1235,6 +1234,13 @@ final class LeafNode: YogaBoxNode {
 
     func rowsReplaced() { rowsGeneration &+= 1 }
 
+    /// Visual selections keep their inclusive cursor separately from the native selection end.
+    func displayCaretPosition() -> (offset: Int, row: Int) {
+        guard let at = vim?.visualCaret(in: editing) else { return focusPosition() }
+        let offset = charOffset(of: at)
+        return (offset, editing.layout.rowIndex(ofOffset: offset))
+    }
+
     /// `editing.offset(of: editing.focus)`, cached against the last `focus`
     /// this was computed for. `offset(of:)` walks the buffer from its start;
     /// a caret that hasn't moved — a blink, or any unrelated redraw while
@@ -1343,9 +1349,7 @@ final class LeafNode: YogaBoxNode {
     /// somewhere the user cannot see, which reads as the editor being frozen.
     func scrollToCaret(lineHeight: Float) {
         guard viewportHeight > 0 else { return }
-        let row = editing.layout.rowIndex(
-            ofOffset: editing.offset(of: editing.focus), affinity: editing.affinity
-        )
+        let row = displayCaretPosition().row
         let rowTop = documentY(ofRow: row, lineHeight: lineHeight)
         let visible = Double(viewportHeight - textInset * 2)
         if rowTop < scrollY {

@@ -117,6 +117,7 @@ public final class UIFont: @unchecked Sendable {
     /// process's cache key for the face. Not the renderer's identity, which
     /// hashes the file's contents.
     public let identity: String
+    var effectiveTabColumns: Int { configuredTabColumns ?? max(1, Self.tabColumns) }
     private let configuredTabColumns: Int?
 
     /// The size as FreeType and HarfBuzz both count it: pixels times 64.
@@ -589,7 +590,7 @@ public final class UIFont: @unchecked Sendable {
         guard text.utf8.contains(0x09) else { return shapeWithFallbacks(text) }
 
         let space = spaceMetrics
-        let advance = space.advance * Float(configuredTabColumns ?? max(1, Self.tabColumns))
+        let advance = space.advance * Float(effectiveTabColumns)
         var result: [ShapedGlyph] = []
         var byteBase = 0
         var pen: Float = 0

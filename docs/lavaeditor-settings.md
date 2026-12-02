@@ -28,6 +28,7 @@ values and removes comments and trailing commas.
 
 | Key under `editor` | Type | Default |
 | --- | --- | --- |
+| `cursorBlink` | Boolean | `true` |
 | `vimMode` | Boolean | `false` |
 | `fontFamily` | String | `Noto Sans Mono` |
 | `fontSize` | Number in pixels, 1–256 | `14` |
@@ -114,9 +115,10 @@ file pickers, and terminals keep their ordinary keyboard input.
 | In the document | Keys |
 | --- | --- |
 | Move by character, logical line, or word | `h j k l`, `w b e`, `0 $` |
+| Page backward or forward | `Ctrl+b`, `Ctrl+f` |
 | Jump to the first, last, or numbered line | `gg`, `G`, `42G` |
 | Edit | `x`, `d` / `c` / `y` followed by a motion, `dd`, `cc`, `yy`, `p` |
-| Choose a range | `v` for characters, `V` for lines, `iw` / `aw` for a word |
+| Choose a range | `v` for characters, `V` for lines, `Ctrl+v` for a block, `iw` / `aw` for a word |
 | Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
 | Find literal text, repeat forward or backward | `/text` then Enter, `n`, `N` |
 | Go to definition, return through editor history | `gd`, `Alt+Left` |
@@ -125,3 +127,11 @@ file pickers, and terminals keep their ordinary keyboard input.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
 six words in one undo step. The unnamed register is shared across tabs.
+
+Dragging across text enters characterwise Visual mode. The block cursor marks
+the active character in all Visual modes. In Visual Block, motions extend the
+rectangle across logical lines. Yank with `y`, delete with `d` or `x`, or
+replace the selected columns with `c`. Use `I` or `A` to insert at the left or
+right edge across the block. Press Escape to apply the typed text to the other rows.
+Set `"editor": { "cursorBlink": false }` for a steady cursor in both Normal
+and Insert mode, including the ordinary editor when Vim is disabled.

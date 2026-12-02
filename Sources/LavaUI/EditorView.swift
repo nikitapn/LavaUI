@@ -799,6 +799,7 @@ public struct EditorView: PrimitiveView {
     public var onPointerOffset: ((Int?) -> Void)?
     /// The position left by a pointer selection or a burst of keyboard navigation.
     /// Typing and programmatic selection changes do not call this.
+    public var cursorBlink = true
     public var vimRegisters: VimRegisters?
     public var onVimStatus: ((String) -> Void)?
     public var onVimAction: ((VimAction) -> Void)?
@@ -875,10 +876,12 @@ public struct EditorView: PrimitiveView {
         zone: EditorZoneAnchor? = nil,
         lineEndHint: EditorLineEndHint? = nil,
         overviewMarks: Bool = false,
+        cursorBlink: Bool = true,
         vimRegisters: VimRegisters? = nil,
         onVimStatus: ((String) -> Void)? = nil,
         onVimAction: ((VimAction) -> Void)? = nil
     ) {
+        self.cursorBlink = cursorBlink
         self.vimRegisters = vimRegisters
         self.onVimStatus = onVimStatus
         self.onVimAction = onVimAction
@@ -1042,6 +1045,7 @@ public struct EditorView: PrimitiveView {
         leaf.font = resolvedFont
         leaf.color = style.text
         leaf.fillColor = theme.inset
+        leaf.cursorBlink = cursorBlink
         leaf.onVimStatus = onVimStatus
         leaf.onVimAction = onVimAction
         if leaf.vim?.registers !== vimRegisters {
@@ -1050,6 +1054,7 @@ public struct EditorView: PrimitiveView {
             leaf.onVimStatus?(VimEditing.Mode.normal.rawValue)
         }
         if isReadOnly && !leaf.isReadOnly { leaf.cancelVim() }
+        leaf.vim?.tabWidth = indentationFormat?.tabSize ?? resolvedFont?.effectiveTabColumns ?? UIFont.tabColumns
         leaf.vim?.alignNormalCursor(in: &leaf.editing)
         leaf.isReadOnly = isReadOnly
         leaf.observeFocusLoss(unfocusedSelection)
@@ -1277,6 +1282,7 @@ public struct EditorView: PrimitiveView {
                 } else {
                     let departure = leaf.captureCaretDeparture()
                     leaf.selectRow(atLocalY: localY)
+                    leaf.adoptVimMouseSelection(wholeLine: true)
                     leaf.reportCaretDeparture(departure)
                 }
             } else if KeyMods.contains(mods, KeyMods.control), let follow = leaf.onFollow,
@@ -1297,8 +1303,10 @@ public struct EditorView: PrimitiveView {
                 let clicks = ClickCounter.register(x: originX + localX, y: originY + localY)
                 if clicks >= 2 {
                     leaf.editing.selectWord(at: hit)
+                    leaf.adoptVimMouseSelection()
                     leaf.reportCaretDeparture(departure)
                 } else {
+                    let revision = leaf.editing.revision
                     leaf.editing.setCursor(hit)
                     leaf.vim?.alignNormalCursor(in: &leaf.editing)
                     PointerCapture.capture(
@@ -1308,7 +1316,10 @@ public struct EditorView: PrimitiveView {
                             let lx = wx - originX - leaf.gutterWidth + leaf.scrollX
                             let ly = Double(wy - originY) + leaf.scrollY
                             if let target = leaf.index(atLocalX: lx, localY: ly) {
+                                guard leaf.editing.revision == revision else { return }
+                                if leaf.vim != nil { leaf.editing.setCursor(hit) }
                                 leaf.editing.setCursor(target, extending: true)
+                                leaf.adoptVimMouseSelection()
                                 // Selection lives on the retained node, not
                                 // the bound text — `.body` here meant every
                                 // pointer-move of a drag-select re-ran
@@ -1333,6 +1344,13 @@ extension LeafNode {
     /// them.
     /// Ctrl+hover: the word under the pointer while Control is held, else
     /// nothing. `localX`/`localY` are the box's own, gutter included.
+    func adoptVimMouseSelection(wholeLine: Bool = false) {
+        guard let vim else { return }
+        let previous = vim.mode
+        vim.adoptMouseSelection(in: &editing, wholeLine: wholeLine)
+        if previous != vim.mode { onVimStatus?(vim.label) }
+    }
+
     func lineAction(atX x: Float, y: Float) -> EditorLineAction? {
         lineActionHits.first { $0.rect.contains(CGPoint(x: CGFloat(x), y: CGFloat(y))) }?.action
     }

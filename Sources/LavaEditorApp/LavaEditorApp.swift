@@ -63,9 +63,9 @@ struct LavaEditorApp {
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
-                if session.pendingWorkspace == nil, event.x > 0, event.button == KeyCode.r,
+                if session.pendingWorkspace == nil, event.x > 0, [KeyCode.b, KeyCode.f, KeyCode.v, KeyCode.r].contains(event.button),
                    Int32(event.y) & (KeyMods.control | KeyMods.shift | KeyMods.alt | KeyMods.superKey) == KeyMods.control,
-                   session.vimEnabled, session.vimEditorFocused, session.vimStatus == VimEditing.Mode.normal.rawValue,
+                   session.vimEnabled, session.vimEditorFocused, VimEditing.Mode(rawValue: session.vimStatus).map({ $0 != .insert }) == true,
                    FocusManager.handle(KeyEvent(key: event.button, mods: Int32(event.y))) {
                     LavaApp.suppressRawKeyText()
                     return true

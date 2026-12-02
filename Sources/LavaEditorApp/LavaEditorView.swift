@@ -158,7 +158,8 @@ struct LavaEditorView: View {
                     onZoom: { session.zoom(by: $0) },
                     stateStore: session.editorStates,
                     stateKey: session.active.id,
-                    overviewMarks: true
+                    overviewMarks: true,
+                    cursorBlink: session.cursorBlink
                 )
                 .flexGrow(1)
                 .theme(appearance.documentTheme)
@@ -687,6 +688,7 @@ extension EditorView {
     /// document has a save target and offsets its language server understands.
     func documentVim(_ session: EditorSession, document: EditorController?) -> Self {
         var view = self
+        view.cursorBlink = session.cursorBlink
         view.vimRegisters = session.vimEnabled ? session.vimRegisters : nil
         view.onVimStatus = { if session.vimStatus != $0 { session.vimStatus = $0 } }
         view.onVimAction = { action in
