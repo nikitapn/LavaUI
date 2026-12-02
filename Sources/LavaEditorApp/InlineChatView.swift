@@ -69,14 +69,14 @@ struct InlineChatView: View {
             .tooltip("Close (Escape)")
             .agentId("inline-chat-close")
         }
-        .frame(height: .pt(24))
+        .frame(height: .pt(24 * appearance.scale))
     }
 
     /// One node with a fixed height and the text centred in it: padding
     /// around a `Text` sits the glyphs at the top of their line box, which
     /// is taller than the capitals.
     private func pill(_ title: String, theme: Theme, enabled: Bool, action: @escaping () -> Void) -> some View {
-        HStack(height: .pt(22), padding: 0, alignment: .center, onClick: { if enabled { action() } }) {
+        HStack(height: .pt(22 * appearance.scale), padding: 0, alignment: .center, onClick: { if enabled { action() } }) {
             Text(title, color: enabled ? .primary : .secondary, font: session.fonts.status, lineLimit: 1)
                 .flexShrink(1)
         }

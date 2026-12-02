@@ -35,7 +35,7 @@ struct SourceControlPanel: View {
         let list = SourceControlList(project.changes)
         let rows = list.rows(collapsed: model.collapsed)
         let font = session.fonts.tab ?? FontStore.default
-        let rowH = ((font?.lineHeight ?? 18) + 8).rounded()
+        let rowH = session.projectRowHeight
         let colors = GitMarkColors(appearance)
         // Read here, not in the rows the lazy list builds, so a move of the
         // selection alone redraws its highlight and buttons.
@@ -169,7 +169,7 @@ struct SourceControlPanel: View {
             }
             .focused(Binding(get: { model.messageFocused }, set: { model.messageFocused = $0 }))
             .agentId("scm-message")
-            HStack(height: .pt(34), padding: 0, alignment: .center, spacing: 6, onClick: {
+            HStack(height: .pt(34 * appearance.scale), padding: 0, alignment: .center, spacing: 6, onClick: {
                 if enabled { session.commit() }
             }) {
                 Spacer()

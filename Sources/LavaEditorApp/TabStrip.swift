@@ -8,26 +8,26 @@ struct EditorTabs: View {
     var showsWindowControls = true
     @State private var contextMenu: TabContextMenu.Anchor? = nil
 
-    static let stripHeight: Float = 54
-    private static let tabHeight: Float = 42
+    private var stripHeight: Float { 54 * appearance.scale }
+    private var tabHeight: Float { 42 * appearance.scale }
 
     var body: some View {
         let theme = appearance.theme
         let menuStyle = TabContextMenu.style(theme: theme)
         let anchor = contextMenu
-        return HStack(height: .pt(Self.stripHeight), padding: 0, alignment: .end, spacing: 4) {
+        return HStack(height: .pt(stripHeight), padding: 0, alignment: .end, spacing: 4 * appearance.scale) {
             if showsWindowControls, WindowBridge.drawsOwnChrome {
                 WindowControls(style: appearance.windowControls)
-                    .padding(EdgeInsets(top: 0, leading: 20, bottom: 15, trailing: 14))
+                    .padding(EdgeInsets(top: 0, leading: 20 * appearance.scale, bottom: 15 * appearance.scale, trailing: 14 * appearance.scale))
                     .flexShrink(0)
             } else {
                 // Clear of the split's grab strip, so the first tab is not
                 // flush against the sidebar's edge.
-                Spacer().frame(width: .pt(6), height: .pt(Self.stripHeight)).flexGrow(0)
+                Spacer().frame(width: .pt(6), height: .pt(stripHeight)).flexGrow(0)
             }
 
             ScrollView(.horizontal, showsIndicator: false, position: session.tabScroll) {
-                HStack(height: .pt(Self.tabHeight), padding: 0, alignment: .end, spacing: 4) {
+                HStack(height: .pt(tabHeight), padding: 0, alignment: .end, spacing: 4 * appearance.scale) {
                     ForEach(session.documents) { document in
                         tab(document)
                     }
@@ -37,9 +37,9 @@ struct EditorTabs: View {
             .flexShrink(1)
             .onFrame { session.tabViewportFrame = $0 }
 
-            HStack(height: .pt(Self.tabHeight), padding: 0, alignment: .center, spacing: 0) {
-                HStack(padding: 9, alignment: .center, onClick: { session.newDocument() }) {
-                    Mark(.plus, size: 11, color: theme.textSecondary, lineWidth: 1.8)
+            HStack(height: .pt(tabHeight), padding: 0, alignment: .center, spacing: 0) {
+                HStack(padding: 9 * appearance.scale, alignment: .center, onClick: { session.newDocument() }) {
+                    Mark(.plus, size: 11 * appearance.scale, color: theme.textSecondary, lineWidth: 1.8)
                 }
                 .hoverBackground(theme.hover)
                 .cornerRadius(15)
@@ -50,7 +50,7 @@ struct EditorTabs: View {
             .flexShrink(0)
 
             Spacer()
-                .frame(height: .pt(Self.stripHeight), minWidth: 32)
+                .frame(height: .pt(stripHeight), minWidth: 32)
                 .windowDrag()
         }
         .background(theme.panel)
@@ -95,7 +95,7 @@ struct EditorTabs: View {
         return TabStripItem(
             document.name, selected: selected, modified: document.isModified,
             outlined: false, fill: theme.inset,
-            style: .init(height: Self.tabHeight, radius: 16,
+            style: .init(height: tabHeight, radius: 16 * appearance.scale, scale: appearance.scale,
                          font: font,
                          text: selected ? theme.textPrimary : theme.textSecondary,
                          modified: appearance.modified, closeHover: theme.selectionFill),

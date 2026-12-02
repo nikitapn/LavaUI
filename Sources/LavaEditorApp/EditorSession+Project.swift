@@ -227,7 +227,7 @@ extension EditorSession {
     }
 
     var projectRowHeight: Float {
-        (((fonts.tab ?? FontStore.default)?.lineHeight ?? 18) + 8).rounded()
+        (((fonts.tab ?? FontStore.default)?.lineHeight ?? 18) + 8 * windowScale.multiplier).rounded()
     }
 
     /// Shows `view` in the sidebar, asking for a folder first if none is

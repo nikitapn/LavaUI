@@ -295,13 +295,13 @@ struct ProjectExplorer: View {
                     color: theme.selectionFill, radius: 5
                 )
             }
-            let indent = frame.x + 12 + Float(row.depth) * 14
+            let indent = frame.x + (12 + Float(row.depth) * 14) * appearance.scale
             let midY = frame.y + frame.h / 2
             let ink = colors.color(mark, theme: theme)
             if !row.node.isDirectory {
                 // In the column a folder's chevron takes, so a file's name lines
                 // up with its sibling folders' names.
-                FileIcons.draw(row.node.name, in: list, x: indent - 3, y: midY - 7, size: 14,
+                FileIcons.draw(row.node.name, in: list, x: indent - 3 * appearance.scale, y: midY - 7 * appearance.scale, size: 14 * appearance.scale,
                                theme: theme, editor: imageEditor)
             }
             if row.node.isDirectory {
@@ -315,7 +315,7 @@ struct ProjectExplorer: View {
                     list.line(x1: indent + 6, y1: midY, x2: indent + 2, y2: midY + 4, color: c)
                 }
             }
-            let textX = indent + 14
+            let textX = indent + 14 * appearance.scale
             let textY = frame.y + (frame.h - font.lineHeight) / 2
             var right = frame.x + frame.w - 14
             if let letter = mark?.letter, !row.node.isDirectory {
@@ -353,7 +353,7 @@ struct ProjectExplorer: View {
         let stem = Rename.stemLength(of: row.node.name, isDirectory: row.node.isDirectory)
         // Where the name stands in a row (`indent + 14`), less the field's
         // own inset, so the text does not jump when the field appears.
-        let lead = 12 + Float(row.depth) * 14 + 14 - 8
+        let lead = (26 + Float(row.depth) * 14) * appearance.scale - 8
         return HStack(spacing: 0) {
             TextField(
                 text: Binding(get: { project.renameText }, set: { project.renameText = $0 }),

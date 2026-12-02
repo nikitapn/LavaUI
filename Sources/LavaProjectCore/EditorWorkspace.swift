@@ -46,6 +46,7 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
 
     public var files: [File]
     public var activePath: String?
+    /// Document-only zoom in unscaled font pixels.
     public var fontSize: Int?
     public var projectRoot: String?
     public var expandedFolders: [String]?
@@ -64,11 +65,18 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         self.sidebarFraction = sidebarFraction
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case files, activePath, fontSize = "documentZoomSize", projectRoot, expandedFolders, showsSidebar, sidebarFraction
+    }
+    private enum LegacyKeys: String, CodingKey { case fontSize }
+
     public init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         files = try values.decodeIfPresent([File].self, forKey: .files) ?? []
         activePath = try values.decodeIfPresent(String.self, forKey: .activePath)
-        fontSize = try values.decodeIfPresent(Int.self, forKey: .fontSize)
+        let legacy = try decoder.container(keyedBy: LegacyKeys.self).decodeIfPresent(Int.self, forKey: .fontSize)
+        // Older snapshots recorded 17 even when the user had never zoomed.
+        fontSize = try values.decodeIfPresent(Int.self, forKey: .fontSize) ?? (legacy == 17 ? nil : legacy)
         projectRoot = try values.decodeIfPresent(String.self, forKey: .projectRoot)
         expandedFolders = try values.decodeIfPresent([String].self, forKey: .expandedFolders)
         showsSidebar = try values.decodeIfPresent(Bool.self, forKey: .showsSidebar)

@@ -15,7 +15,7 @@ struct SearchPanel: View {
 
     var body: some View {
         let font = session.fonts.tab ?? FontStore.default
-        let rowHeight = ((font?.lineHeight ?? 18) + 8).rounded()
+        let rowHeight = session.projectRowHeight
         return VStack(flexGrow: 1, spacing: 0) {
             controls(rowHeight: rowHeight)
             if model.root == root, let result = model.result {
@@ -116,7 +116,7 @@ struct SearchPanel: View {
                         options[keyPath: option].toggle()
                         model.search(root: root, options: options, immediate: true)
                     })
-            .frame(width: .pt(25), height: .pt(26))
+            .frame(width: .pt(25 * appearance.scale), height: .pt(26 * appearance.scale))
             .flexShrink(0)
             .background(enabled ? theme.selectionFill : .clear)
             .hoverBackground(theme.hover)

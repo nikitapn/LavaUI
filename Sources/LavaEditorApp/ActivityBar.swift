@@ -42,7 +42,7 @@ struct ActivityBar: View {
 
     var body: some View {
         let theme = appearance.theme
-        return HStack(height: .pt(38), padding: 0, alignment: .center, spacing: 4) {
+        return HStack(height: .pt(38 * appearance.scale), padding: 0, alignment: .center, spacing: 4) {
             ForEach(SidebarView.allCases, id: \.self) { view in
                 item(view, theme: theme)
             }
@@ -60,14 +60,14 @@ struct ActivityBar: View {
         let ink = selected ? theme.textPrimary : theme.textSecondary
         let badgeFont = session.fonts.status ?? FontStore.default
         return Canvas(
-            label: "activity-\(view.rawValue)", width: .pt(36), height: .pt(32),
+            label: "activity-\(view.rawValue)", width: .pt(36 * appearance.scale), height: .pt(32 * appearance.scale),
             onTap: { session.showSidebar(view) }
         ) { list, frame in
             if selected {
                 list.roundedRect(x: frame.x, y: frame.y, w: frame.w, h: frame.h,
                                  color: theme.selectionFill, radius: 7)
             }
-            let size: Float = 18
+            let size = 18 * appearance.scale
             list.strokeIcon(
                 shapes, x: frame.x + (frame.w - size) / 2, y: frame.y + (frame.h - size) / 2,
                 size: size, color: ink, strokeWidth: 2
@@ -77,7 +77,7 @@ struct ActivityBar: View {
             if badge > 0, let font = badgeFont {
                 let label = badge > 99 ? "99+" : String(badge)
                 let w = max(14, font.shapedRun(label).width + 8)
-                let h: Float = 14
+                let h = 14 * appearance.scale
                 let bx = frame.x + frame.w - w + 2, by = frame.y + frame.h - h + 1
                 list.roundedRect(x: bx, y: by, w: w, h: h, color: accent, radius: h / 2)
                 let tw = font.shapedRun(label).width

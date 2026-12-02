@@ -20,8 +20,8 @@ struct LavaEditorView: View {
             if let project = session.project, session.showsSidebar {
                 HSplitView(
                     fraction: $session.sidebarFraction,
-                    minLeading: 160,
-                    minTrailing: 360
+                    minLeading: 160 * appearance.scale,
+                    minTrailing: 360 * appearance.scale
                 ) {
                     ProjectSidebar(session: session, project: project, appearance: appearance)
                         .agentId("project")
@@ -298,14 +298,14 @@ struct LavaEditorView: View {
                 Text(matchLabel, color: noResults ? appearance.modified : theme.textSecondary,
                      font: session.fonts.status, lineLimit: 1)
                     .padding(EdgeInsets(leading: 6))
-                    .frame(width: .pt(90))
+                    .frame(width: .pt(90 * appearance.scale))
                     .agentId("find-status")
                 Text("Aa", color: session.find.caseSensitive ? .accent : .secondary, font: session.fonts.status,
                      align: .center, onClick: {
                          session.find.caseSensitive.toggle()
                          session.runSearch()
                      })
-                    .frame(width: .pt(26), height: .pt(26))
+                    .frame(width: .pt(26 * appearance.scale), height: .pt(26 * appearance.scale))
                     .hoverBackground(theme.hover)
                     .cornerRadius(4)
                     .cursor(.pointer)
@@ -346,10 +346,10 @@ struct LavaEditorView: View {
         _ mark: Mark.Kind, enabled: Bool, tip: String, id: String, action: @escaping () -> Void
     ) -> some View {
         let theme = appearance.theme
-        return HStack(width: .pt(26), height: .pt(26), alignment: .center, spacing: 0,
+        return HStack(width: .pt(26 * appearance.scale), height: .pt(26 * appearance.scale), alignment: .center, spacing: 0,
                       onClick: enabled ? action : nil) {
             Spacer()
-            Mark(mark, size: mark == .cross ? 10 : 12, color: enabled ? theme.textSecondary : theme.textDim)
+            Mark(mark, size: (mark == .cross ? 10 : 12) * appearance.scale, color: enabled ? theme.textSecondary : theme.textDim)
             Spacer()
         }
         .hoverBackground(enabled ? theme.hover : .clear)
@@ -438,7 +438,7 @@ struct LavaEditorView: View {
 
     private func statusBar(_ appearance: EditorAppearance) -> some View {
         let theme = appearance.theme
-        return HStack(height: .pt(46), padding: 0, alignment: .center, spacing: 6) {
+        return HStack(height: .pt(46 * appearance.scale), padding: 0, alignment: .center, spacing: 6) {
             if let host = session.remoteHost {
                 remoteChip(host: host, appearance)
             }
@@ -501,7 +501,7 @@ struct LavaEditorView: View {
         let list = session.problemList
         let errors = String(list.errors), warnings = String(list.warnings)
         let font = session.fonts.status ?? FontStore.default
-        let gap: Float = 5, icon: Float = 13
+        let gap = 5 * appearance.scale, icon = 13 * appearance.scale
         let errorsWidth = font?.shapedRun(errors).width ?? 8
         let warningsWidth = font?.shapedRun(warnings).width ?? 8
         let width = icon * 2 + gap * 2 + errorsWidth + warningsWidth + 10
@@ -559,11 +559,11 @@ struct LavaEditorView: View {
         return HStack(padding: 0, alignment: .center, spacing: 6, onClick: {
             session.wraps.toggle()
         }) {
-            Mark(.textWrap, size: 13, color: color, lineWidth: 1.55)
+            Mark(.textWrap, size: 13 * appearance.scale, color: color, lineWidth: 1.55)
             Text(session.wraps ? "Wrap" : "No wrap", color: color,
                  font: session.fonts.statusEmphasis)
         }
-        .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+        .padding(EdgeInsets(top: 6 * appearance.scale, leading: 12 * appearance.scale, bottom: 6 * appearance.scale, trailing: 12 * appearance.scale))
         .background(session.wraps ? appearance.languageFill : .clear)
         .hoverBackground(theme.hover)
         .cornerRadius(15)
@@ -585,7 +585,7 @@ struct LavaEditorView: View {
                 pathMenuOpen = true
             }
         ) {
-            Mark(.document, size: 14, color: theme.textSecondary, lineWidth: 1.55)
+            Mark(.document, size: 14 * appearance.scale, color: theme.textSecondary, lineWidth: 1.55)
                 .flexShrink(0)
             HStack(padding: 0, alignment: .center, spacing: 0) {
                 if let url {

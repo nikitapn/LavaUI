@@ -176,10 +176,14 @@ final class EditorSession {
     /// taken for typing.
     @ObservationIgnored var insertingCompletion = false
 
-    /// Local document zoom; the tab strip and toolbars keep their UI font.
     private(set) var fonts: EditorFonts
+    @ObservationIgnored private var chromeFonts: [Int: EditorFonts] = [:]
     @ObservationIgnored private var fontPreferences: DocumentFontPreferences?
     @ObservationIgnored var fontSettingsWarning: String?
+    private static let windowZoomLevels: [Float] = [0.75, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2]
+    private(set) var windowScale: ContentScale
+    /// In chooser units, before window zoom is applied.
+    private var documentZoomSize: Int?
     private var zoomedDocument: (regular: UIFont, bold: UIFont?)?
     var documentFont: UIFont? { zoomedDocument?.regular ?? fonts.document }
     var documentBoldFont: UIFont? { zoomedDocument == nil ? fonts.documentBold : zoomedDocument?.bold }
@@ -354,8 +358,15 @@ final class EditorSession {
         workspaceExtensions = seam.extensions
         remoteHost = seam.host
         fontEditor = editor
-        fonts = EditorFonts(editor: editor)
+        let levels = Self.windowZoomLevels
+        let percent = AppSettings.int(forKey: "windowZoomPercent") ?? 100
+        let scale = ContentScale(basePixelSize: FontStore.scale.basePixelSize, multipliers: levels,
+                                 index: levels.firstIndex { Int(($0 * 100).rounded()) == percent })
+        windowScale = scale
+        if let editor { FontStore.apply(scale: scale, into: editor) }
+        fonts = EditorFonts(editor: editor, scale: scale.multiplier)
         documents = [EditorDocument(id: takeID(), url: nil, text: "")]
+        chromeFonts[scale.index] = fonts
         projectSearch.buffers = { [weak self] root in self?.searchBuffers(under: root) ?? [] }
         projectSearch.engine = workspaceSearch
         languageServers.processes = processes
@@ -374,11 +385,46 @@ final class EditorSession {
         )
         guard fontPreferences != font else { return }
         fontPreferences = font
-        fontSettingsWarning = fonts.updateDocument(preferences, editor: fontEditor)
+        reloadDocumentFaces()
+    }
+
+    private func reloadDocumentFaces() {
+        let size = scaledFontSize(editorPreferences.fontSize)
+        fontSettingsWarning = fonts.updateDocument(editorPreferences, size: size, editor: fontEditor)
         documentTabFonts.removeAll()
         zoomFonts.removeAll()
-        zoomedDocument = nil
-        zoomRemainder = 0
+        resetDocumentZoom()
+    }
+
+    private func scaledFontSize(_ base: Float) -> Float {
+        windowScale.multiplier == 1 ? base : max(1, (base * windowScale.multiplier).rounded())
+    }
+
+    enum WindowZoom { case increase, decrease, reset }
+
+    func zoomWindow(_ command: WindowZoom) {
+        var next = windowScale
+        let changed = switch command {
+        case .increase: next.zoomIn()
+        case .decrease: next.zoomOut()
+        case .reset: next.reset()
+        }
+        guard changed, let editor = fontEditor else { return }
+        let localSize = documentZoomSize
+        windowScale = next
+        FontStore.apply(scale: next, into: editor)
+        if let cached = chromeFonts[next.index] {
+            fonts = cached
+        } else {
+            fonts = EditorFonts(editor: editor, scale: next.multiplier)
+            chromeFonts[next.index] = fonts
+        }
+        reloadDocumentFaces()
+        if let localSize { zoomDocument(to: localSize) }
+        if terminal.font != nil {
+            terminal.font = TerminalFont.load(into: editor, pixelSize: documentFont?.pixelSize ?? scaledFontSize(15))
+        }
+        AppSettings.set(Int((next.multiplier * 100).rounded()), forKey: "windowZoomPercent")
     }
 
     private struct DocumentFontPreferences: Equatable {
@@ -424,15 +470,12 @@ final class EditorSession {
         activeIndex = documents.firstIndex { $0.url?.path == saved.activePath } ?? 0
         tabScroll.scrollToTop()
 
-        zoomedDocument = nil
-        zoomRemainder = 0
+        resetDocumentZoom()
         if let root = saved.projectRoot, root.hasPrefix("/") {
             restoreProject(root, expanded: Set(saved.expandedFolders ?? []))
         }
         reloadEditorSettings()
-        // Older snapshots recorded 17 even when the user had never zoomed.
-        // Let that value inherit the document size from settings.
-        if let size = saved.fontSize, size != 17 { zoomDocument(to: size) }
+        if let size = saved.fontSize { zoomDocument(to: size) }
         controller.restore(active.position ?? .start)
         loadIfNeeded(activeIndex)
         if revealActive {
@@ -459,7 +502,7 @@ final class EditorSession {
         }
         return .init(
             files: files, activePath: (active.url ?? documents.first { $0.id == active.preview?.sourceID }?.url)?.standardizedFileURL.path,
-            fontSize: zoomedDocument.map { Int($0.regular.pixelSize.rounded()) },
+            fontSize: documentZoomSize,
             projectRoot: project?.tree.root.path,
             expandedFolders: project.map { $0.tree.expanded.subtracting([""]).sorted() },
             showsSidebar: project == nil && workspaceURL == nil ? nil : showsSidebar,
@@ -467,36 +510,46 @@ final class EditorSession {
         )
     }
 
+    func resetDocumentZoom() {
+        zoomedDocument = nil
+        documentZoomSize = nil
+        zoomRemainder = 0
+    }
+
     func zoom(by notches: Float) {
-        guard notches.isFinite, let current = documentFont ?? FontStore.default else { return }
+        guard notches.isFinite, documentFont != nil else { return }
         zoomRemainder += notches
         let steps = Int(min(40, max(-40, zoomRemainder.rounded(.towardZero))))
         guard steps != 0 else { return }
         zoomRemainder -= Float(steps)
-        zoomDocument(to: Int(current.pixelSize.rounded()) + steps)
+        zoomDocument(to: (documentZoomSize ?? Int(editorPreferences.fontSize.rounded())) + steps)
     }
 
     private func zoomDocument(to requestedSize: Int) {
         guard let editor = fontEditor, let base = fonts.document ?? FontStore.default else { return }
-        let baseSize = Int(base.pixelSize.rounded())
+        let baseSize = Int(editorPreferences.fontSize.rounded())
         let size = min(max(48, baseSize), max(min(8, baseSize), requestedSize))
         if size == baseSize {
+            documentZoomSize = nil
             zoomedDocument = nil
             return
         }
-        if let current = zoomedDocument?.regular, Int(current.pixelSize.rounded()) == size {
+        if documentZoomSize == size {
             zoomRemainder = 0
             return
         }
         if let cached = zoomFonts[size] {
+            documentZoomSize = size
             zoomedDocument = cached
             return
         }
-        guard let font = resizedDocumentFont(base, size: Float(size), editor: editor) else {
+        let pixels = scaledFontSize(Float(size))
+        guard let font = resizedDocumentFont(base, size: pixels, editor: editor) else {
             notice = "Could not load the editor font at \(size) px."
             return
         }
-        let bold = fonts.documentBold.flatMap { resizedDocumentFont($0, size: Float(size), editor: editor) }
+        let bold = fonts.documentBold.flatMap { resizedDocumentFont($0, size: pixels, editor: editor) }
+        documentZoomSize = size
         zoomFonts[size] = (font, bold)
         zoomedDocument = (font, bold)
     }

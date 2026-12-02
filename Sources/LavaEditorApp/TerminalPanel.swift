@@ -21,7 +21,7 @@ final class TerminalPanel {
     /// The editor's share of the column while the panel is open.
     var editorFraction: Float = 0.66
     /// The terminals' face, loaded the first time one opens.
-    @ObservationIgnored var font: UIFont?
+    var font: UIFont?
 
     var current: TerminalSession? {
         tabs.indices.contains(active) ? tabs[active] : nil
@@ -54,6 +54,8 @@ final class TerminalPanel {
             return true
         case KeyCode.pageUp, KeyCode.pageDown, KeyCode.tab, KeyCode.q:
             return true
+        case KeyCode.equal, KeyCode.minus, KeyCode.key0:
+            return event.shift
         default:
             return event.shift && event.key >= KeyCode.a && event.key <= KeyCode.z
         }

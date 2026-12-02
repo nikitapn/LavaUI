@@ -34,6 +34,16 @@ final class EditorWorkspaceTests: XCTestCase {
         XCTAssertEqual(try EditorWorkspace.decode(data, at: moved), expected)
     }
 
+    func testDocumentZoomRoundTripsAtLegacyDefaultSize() throws {
+        let snapshot = EditorSessionSnapshot(fontSize: 17)
+        let encoded = try JSONEncoder().encode(snapshot)
+        XCTAssertEqual(try JSONDecoder().decode(EditorSessionSnapshot.self, from: encoded), snapshot)
+        let legacy = Data(#"{"fontSize":17}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(EditorSessionSnapshot.self, from: legacy).fontSize)
+        let zoomed = Data(#"{"fontSize":18}"#.utf8)
+        XCTAssertEqual(try JSONDecoder().decode(EditorSessionSnapshot.self, from: zoomed).fontSize, 18)
+    }
+
     func testProjectAtWorkspaceDirectoryUsesDot() throws {
         let url = URL(fileURLWithPath: "/repo/Dev.lava-workspace")
         let snapshot = EditorSessionSnapshot(projectRoot: "/repo")

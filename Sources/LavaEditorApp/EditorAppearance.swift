@@ -5,8 +5,10 @@ import LavaUI
 struct EditorAppearance {
     let theme: Theme
     let usesPaper: Bool
+    let scale: Float
 
-    init(theme: Theme) {
+    init(theme: Theme, scale: Float = 1) {
+        self.scale = scale
         usesPaper = theme == .paper
         var colors = theme
         if usesPaper {
@@ -21,6 +23,8 @@ struct EditorAppearance {
             colors.selectionFill = Color(rgb24: 0xff_e1_d0)
             colors.border = Color(rgb24: 0xcb_be_aa)
         }
+        colors.controlPadding *= scale
+        colors.stackSpacing *= scale
         self.theme = colors
     }
 
@@ -34,9 +38,9 @@ struct EditorAppearance {
     var connected: Color { usesPaper ? Color(rgb24: 0x7a_8a_5e) : Color(rgb24: 0x5f_b3_6a) }
 
     var windowControls: WindowControlsStyle {
-        guard usesPaper else { return WindowControlsStyle(size: 13) }
+        guard usesPaper else { return WindowControlsStyle(size: 13 * scale) }
         return WindowControlsStyle(
-            size: 13,
+            size: 13 * scale,
             close: Color(rgb24: 0xc6_71_39), minimize: Color(rgb24: 0xf6_a0_6b),
             maximize: Color(rgb24: 0x7a_8a_5e)
         )
@@ -44,7 +48,7 @@ struct EditorAppearance {
 
     var documentTheme: Theme {
         var document = theme
-        document.controlPadding = 8
+        document.controlPadding = 8 * scale
         return document
     }
 }
@@ -58,9 +62,11 @@ struct EditorFonts {
     let status: UIFont?
     let statusEmphasis: UIFont?
 
-    init(editor: Editor?) {
-        tab = Self.load(BundledFont.path("Figtree-Regular"), size: 14, editor: editor)
-        tabSelected = Self.load(BundledFont.path("Figtree-SemiBold"), size: 14, editor: editor)
+    init(editor: Editor?, scale: Float) {
+        let tabSize = (14 * scale).rounded()
+        let statusSize = (13 * scale).rounded()
+        tab = Self.load(BundledFont.path("Figtree-Regular"), size: tabSize, editor: editor)
+        tabSelected = Self.load(BundledFont.path("Figtree-SemiBold"), size: tabSize, editor: editor)
         let catalog = FontCatalog.installed
         let preferred = ["Figtree", "Adwaita Sans", "Inter", "Liberation Sans"].compactMap {
             catalog.family(named: $0)
@@ -72,17 +78,17 @@ struct EditorFonts {
         tabPreview = (preferred + sans + other).lazy
             .filter { $0.availableStyles.contains(.italic) }
             .compactMap { $0.face(for: .italic) }
-            .compactMap { Self.load($0.path, size: 14, faceIndex: $0.index, editor: editor) }
+            .compactMap { Self.load($0.path, size: tabSize, faceIndex: $0.index, editor: editor) }
             .first
-        status = Self.load(BundledFont.path("Figtree-Regular"), size: 13, editor: editor)
-        statusEmphasis = Self.load(BundledFont.path("Figtree-SemiBold"), size: 13, editor: editor)
+        status = Self.load(BundledFont.path("Figtree-Regular"), size: statusSize, editor: editor)
+        statusEmphasis = Self.load(BundledFont.path("Figtree-SemiBold"), size: statusSize, editor: editor)
     }
 
-    mutating func updateDocument(_ settings: EditorPreferences, editor: Editor?) -> String? {
+    mutating func updateDocument(_ settings: EditorPreferences, size: Float, editor: Editor?) -> String? {
         guard let editor else { return nil }
         let catalog = FontCatalog.installed
         func load(_ path: String?, index: UInt32 = 0) -> UIFont? {
-            Self.load(path, size: settings.fontSize, faceIndex: index,
+            Self.load(path, size: size, faceIndex: index,
                       lineHeight: settings.lineHeight, editor: editor)
         }
         func loadFace(_ family: String, style: FontStyle) -> UIFont? {

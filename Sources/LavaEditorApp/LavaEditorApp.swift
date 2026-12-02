@@ -55,6 +55,19 @@ struct LavaEditorApp {
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
+                if session.pendingWorkspace == nil, event.x > 0, KeyMods.controlShift(Int32(event.y)) {
+                    let command: EditorSession.WindowZoom? = switch event.button {
+                    case KeyCode.kpAdd: .increase
+                    case KeyCode.kpSub: .decrease
+                    case KeyCode.kp0: .reset
+                    default: nil
+                    }
+                    if let command {
+                        session.zoomWindow(command)
+                        LavaApp.suppressRawKeyText()
+                        return true
+                    }
+                }
                 if handledBlame { return true }
                 // Escape in the chat's field closes the chat, wherever the
                 // field's own handling would have sent it.
@@ -70,7 +83,7 @@ struct LavaEditorApp {
                 return true
             },
             makeRoot: {
-                let appearance = EditorAppearance(theme: Theme.current)
+                let appearance = EditorAppearance(theme: Theme.current, scale: session.windowScale.multiplier)
                 return EditorWorkspaceWindow(session: session, appearance: appearance, fontDialog: fontDialog)
                     .theme(appearance.theme)
             }
@@ -251,6 +264,20 @@ struct LavaEditorApp {
                 ) { session.stepDiff(forward: false) }
             }
             Menu("View", id: "view") {
+                MenuItem("Zoom In", id: "view.zoom-in", shortcut: KeyShortcut(KeyCode.equal, [.primary, .shift])) {
+                    session.zoomWindow(.increase)
+                }
+                MenuItem("Zoom Out", id: "view.zoom-out", shortcut: KeyShortcut(KeyCode.minus, [.primary, .shift])) {
+                    session.zoomWindow(.decrease)
+                }
+                MenuItem("Actual Size", id: "view.zoom-reset", shortcut: KeyShortcut(KeyCode.key0, [.primary, .shift])) {
+                    session.zoomWindow(.reset)
+                }
+                MenuItem("Reset Document Zoom", id: "view.reset-document-zoom",
+                         shortcut: KeyShortcut(KeyCode.key0, .primary)) {
+                    session.resetDocumentZoom()
+                }
+                MenuSeparator()
                 // Alt+X, as in Emacs: every command in this bar by name.
                 MenuItem(
                     "Run Command…", id: EditorSession.commandPaletteID,

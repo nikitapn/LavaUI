@@ -77,6 +77,7 @@ public struct TabStripItem: View {
     /// Optional chrome for a tab used outside the standard strip.
     public struct Style {
         let height: Float
+        let scale: Float
         let radius: Float
         let font: UIFont?
         let text: Color
@@ -84,10 +85,11 @@ public struct TabStripItem: View {
         let closeHover: Color
 
         public init(
-            height: Float, radius: Float, font: UIFont?, text: Color,
+            height: Float, radius: Float, scale: Float = 1, font: UIFont?, text: Color,
             modified: Color, closeHover: Color
         ) {
             self.height = height
+            self.scale = scale
             self.radius = radius
             self.font = font
             self.text = text
@@ -136,15 +138,16 @@ public struct TabStripItem: View {
         let pinned = onUnpin != nil
         let font = style?.font ?? Environment.current.font ?? FontStore.default
         let text = style?.text ?? (selected && emphasized ? theme.textPrimary : theme.textSecondary)
+        let scale = style?.scale ?? 1
         let insets = style == nil
             ? EdgeInsets(top: 5, leading: 10, bottom: 5, trailing: 4)
-            : EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 10)
-        return HStack(padding: 0, alignment: .center, spacing: style == nil ? 6 : 8, onPointer: { _, button in
+            : EdgeInsets(top: 0, leading: 16 * scale, bottom: 0, trailing: 10 * scale)
+        return HStack(padding: 0, alignment: .center, spacing: style == nil ? 6 : 8 * scale, onPointer: { _, button in
             if button == PointerButton.middle { onClose() }
             else if button == PointerButton.left { onSelect() }
         }) {
             if modified || style != nil {
-                let size: Float = style == nil ? 6 : 7
+                let size: Float = style == nil ? 6 : 7 * scale
                 Canvas(label: "modified", width: .pt(size), height: .pt(size)) { list, frame in
                     if modified {
                         list.roundedRect(x: frame.x, y: frame.y, w: size, h: size,
@@ -155,12 +158,12 @@ public struct TabStripItem: View {
             // A 16-point square before the title — a file-type icon, say. The
             // app paints it; the strip does not know what a file is.
             if let leading {
-                Canvas(label: "tab-icon", width: .pt(16), height: .pt(16), paint: leading)
+                Canvas(label: "tab-icon", width: .pt(16 * scale), height: .pt(16 * scale), paint: leading)
             }
             Text(title, color: text, font: font, lineLimit: 1)
-                .frame(width: .pt(min(200, max(style == nil ? 60 : 0, font?.measure(title).width ?? 120))))
+                .frame(width: .pt(min(200 * scale, max(style == nil ? 60 : 0, font?.measure(title).width ?? 120))))
                 .clipped()
-            TabCloseButton(color: style?.text ?? theme.textDim, size: style == nil ? 8 : 9,
+            TabCloseButton(color: style?.text ?? theme.textDim, size: style == nil ? 8 : 9 * scale, padding: 6 * scale,
                            isPinned: pinned, action: onUnpin ?? onClose, onMiddleClick: onClose)
             .hoverBackground(style?.closeHover ?? theme.hover)
             .cornerRadius(style == nil ? 4 : 11)
@@ -231,12 +234,13 @@ private enum TabOutline {
 private struct TabCloseButton: PrimitiveView {
     let color: Color
     let size: Float
+    let padding: Float
     let isPinned: Bool
     let action: () -> Void
     let onMiddleClick: () -> Void
     var dumpDetail: String { isPinned ? "Unpin" : "Close Tab" }
     private var content: some PrimitiveView {
-        HStack(padding: 6, alignment: .center) {
+        HStack(padding: padding, alignment: .center) {
             if isPinned {
                 Canvas(label: "Pin", width: .pt(size), height: .pt(size)) { list, frame in
                     let x = frame.x + frame.w / 2
