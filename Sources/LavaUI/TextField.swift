@@ -1244,6 +1244,7 @@ extension LeafNode {
         let anchor = editing.anchor
         let label = vim.label
         let pending = vim.pendingInput
+        let viewTop = scrollY
         let now = MonotonicTime.seconds()
         let capture = navigation == .jump || (navigation == .move && lastCaretKeyTime.map { now - $0 > 0.6 } != false)
         let departure = capture ? captureCaretDeparture() : nil
@@ -1263,15 +1264,45 @@ extension LeafNode {
         } else if pending != vim.pendingInput {
             ViewInvalidation.markNeedsRedraw()
         }
+        if let request = vim.takeScrollRequest() { placeCaretRow(request, viewTop: viewTop) }
         followVimPreview(vim)
         if let action { onVimAction?(action) }
+    }
+
+    /// `zz`/`zt`/`zb`, and a search jump that should not land on the edge of
+    /// the view: the caret's row moved to the middle, top or bottom.
+    /// `.centerIfHidden` centres only a row that was off screen before.
+    func placeCaretRow(_ placement: VimEditing.Scroll, viewTop: Double? = nil) {
+        let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18
+        let rows = editing.layout.rows
+        guard !rows.isEmpty else { return }
+        let row = displayCaretPosition().row
+        let visible = viewportHeight > 0 ? max(lineHeight, viewportHeight - textInset * 2)
+            : Float(max(1, maxLines)) * lineHeight
+        let top = documentY(ofRow: row, lineHeight: lineHeight)
+        let target: Double
+        switch placement {
+        case .centerIfHidden:
+            // Judged from where the view was before the jump: following the
+            // caret has already scrolled it just far enough to show the row.
+            let before = viewTop ?? scrollY
+            if top >= before, top + Double(lineHeight) <= before + Double(visible) { return }
+            target = top - Double(max(0, (visible - lineHeight) / 2))
+        case .center: target = top - Double(max(0, (visible - lineHeight) / 2))
+        case .top: target = top
+        case .bottom: target = top + Double(lineHeight) - Double(visible)
+        }
+        scrollY = min(max(0, target), maxScrollY(lineHeight: lineHeight))
+        ViewInvalidation.markNeedsRedraw()
     }
 
     /// While a `/` or `:s` prompt is typed, keeps its current match on
     /// screen — without moving the caret, which stays where the command
     /// will act from. The view it started from comes back on Escape.
     private func followVimPreview(_ vim: VimEditing) {
-        guard !vim.commandLine.isEmpty else { vimPromptScroll = nil; return }
+        // The typed prompt only: `:s///c` moves the caret itself, and its
+        // jumps are centred by `placeCaretRow`.
+        guard !vim.prompt.isEmpty else { vimPromptScroll = nil; return }
         if vimPromptScroll == nil { vimPromptScroll = (scrollY, scrollX) }
         guard let preview = vim.preview, preview.revision == editing.revision,
               let current = preview.current, preview.matches.indices.contains(current) else { return }

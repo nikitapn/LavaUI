@@ -288,4 +288,42 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(vim.commandLine, "?")
         key(KeyCode.escape)
     }
+
+    func testSearchCentresAMatchOffScreenAndZPlacesTheLine() throws {
+        var text = (0..<90).map { "line " + String($0) }.joined(separator: "\n")
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let h = Double((pane.font ?? FontStore.default)?.lineHeight ?? 18)
+        pane.viewportHeight = Float(h) * 10 + 2 * pane.textInset
+        func enter() { XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0))) }
+
+        type("/line 5")
+        enter()
+        XCTAssertEqual(pane.displayCaretPosition().row, 5)
+        XCTAssertEqual(pane.scrollY, 0, accuracy: 0.01, "a match already in view leaves the view alone")
+        type("n")
+        XCTAssertEqual(pane.displayCaretPosition().row, 50)
+        XCTAssertEqual(pane.scrollY, h * 50 - h * 4.5, accuracy: 0.01, "off screen: centred")
+        type("n")
+        XCTAssertEqual(pane.displayCaretPosition().row, 51)
+        XCTAssertEqual(pane.scrollY, h * 45.5, accuracy: 0.01, "the next one is in view, so nothing moves")
+
+        type("zt")
+        XCTAssertEqual(pane.scrollY, h * 51, accuracy: 0.01)
+        type("zb")
+        XCTAssertEqual(pane.scrollY, h * 42, accuracy: 0.01)
+        type("zz")
+        XCTAssertEqual(pane.scrollY, h * 46.5, accuracy: 0.01)
+        type("20zt")
+        XCTAssertEqual(pane.displayCaretPosition().row, 19)
+        XCTAssertEqual(pane.scrollY, h * 19, accuracy: 0.01)
+        type("gg")
+        type("zz")
+        XCTAssertEqual(pane.scrollY, 0, accuracy: 0.01, "clamped at the top")
+        type(":80")
+        enter()
+        XCTAssertEqual(pane.scrollY, h * 74.5, accuracy: 0.01, ":80 is row 79, centred")
+    }
 }

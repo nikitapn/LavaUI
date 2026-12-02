@@ -64,6 +64,22 @@ public final class VimEditing {
         return lines[0]...lines[1]
     }
 
+    /// How the view should place the caret's row after a command. The editor
+    /// knows the viewport, so it does the scrolling; this only asks.
+    public enum Scroll: Equatable {
+        /// `zz`, `zt`, `zb`.
+        case center, top, bottom
+        /// A search jump: centred when it lands off screen, left alone when
+        /// the match is already in view.
+        case centerIfHidden
+    }
+    /// Set by the command just run; the editor takes it once.
+    public private(set) var scrollRequest: Scroll?
+    public func takeScrollRequest() -> Scroll? {
+        defer { scrollRequest = nil }
+        return scrollRequest
+    }
+
     public let registers: VimRegisters
     private var digits = 0
     private var operatorCount = 1
@@ -528,6 +544,7 @@ public final class VimEditing {
                 let target = vertical(from: state.focus, delta: lines.upperBound - caretLine(in: state),
                                       in: state.text, column: column)
                 state.setCursor(normalIndex(target, in: state.text))
+                scrollRequest = .centerIfHidden
                 return nil
             } catch let error as VimRegex.Error {
                 return .notice(error.message)
@@ -569,6 +586,7 @@ public final class VimEditing {
         if command.confirm {
             confirm = Confirm(matches: plan.matches, replacements: replacements)
             state.setCursor(state.index(atOffset: plan.matches[0].lowerBound))
+            scrollRequest = .centerIfHidden
             updatePreview(in: state)
             return nil
         }
@@ -636,6 +654,7 @@ public final class VimEditing {
             finishConfirm(quit: false, state: &state)
         } else {
             state.setCursor(state.index(atOffset: current.matches[current.index].lowerBound))
+            scrollRequest = .centerIfHidden
             updatePreview(in: state)
         }
         return nil
@@ -674,6 +693,7 @@ public final class VimEditing {
             : matches.first(where: { $0.lowerBound > here }) ?? matches.first
         guard let hit else { return .notice("Pattern not found: " + query) }
         state.setCursor(state.index(atOffset: hit.lowerBound))
+        scrollRequest = .centerIfHidden
         return nil
     }
 
@@ -841,6 +861,23 @@ public final class VimEditing {
             return nil
         }
         if prefix.isEmpty, "fFtT".contains(key) { prefix = String(key); return nil }
+        if prefix.isEmpty, key == "z", operation == nil, mode == .normal { prefix = "z"; return nil }
+        if prefix == "z" {
+            // `zz` `zt` `zb` keep the column; `z.` `z-` go to the first
+            // non-blank. A count first goes to that line.
+            let placement: Scroll? = ["z": .center, ".": .center, "t": .top, "b": .bottom, "-": .bottom][key]
+            if let placement {
+                if digits > 0 {
+                    let column = state.text.distance(from: lineStart(state.focus, in: state.text), to: state.focus)
+                    let target = vertical(from: state.text.startIndex, delta: digits - 1, in: state.text, column: column)
+                    state.setCursor(normalIndex(target, in: state.text))
+                }
+                if key == "." || key == "-" { state.setCursor(firstNonblank(state.focus, in: state.text)) }
+                scrollRequest = placement
+            }
+            clearCommand()
+            return nil
+        }
         if prefix.isEmpty, key == "g" { prefix = "g"; return nil }
         if prefix == "g", key == "*" || key == "#", operation == nil, mode == .normal {
             clearCommand()

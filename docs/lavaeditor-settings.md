@@ -152,6 +152,7 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Find the word under the cursor, forward or backward | `*`, `#` (whole words), `g*`, `g#` (any text) |
 | Substitute on this line, a range, the selection or the whole document | `:s/old/new/`, `:2,8s/…`, `:'<,'>s/…`, `:%s/old/new/g` then Enter |
 | Go to a line | `:42`, `:$`, `:.+3` then Enter |
+| Scroll the cursor's line to the middle, top or bottom | `zz`, `zt`, `zb` (`z.` and `z-` also go to the first non-blank; `42zz` goes to line 42 first) |
 | Go to definition, return through editor history | `gd`, `Alt+Left` |
 | Save the active document | `:w` then Enter |
 | Open Find File or Find File in Project | `Space f f`, `Space p f` |
@@ -211,7 +212,9 @@ default. Pressing Escape on it with nothing typed removes the indent again. `J`
 replaces each joined line's indent with one space. It adds none after a line
 that ends in a blank, before a `)`, or when joining onto an empty line. `;`
 after a `t` skips a target right next to the cursor rather than staying put.
-`*` uses the word under the cursor, or the next word on the line. An empty
+A search jump (`n`, `N`, `*`, `#`, a submitted `/` or `?`, `:42`, and each match
+`:s///c` asks about) centres the line in the view when it was off screen, and
+leaves the view alone when it was already showing. `*` uses the word under the cursor, or the next word on the line. An empty
 `:s//new/` after `*` keeps its whole-word match.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
