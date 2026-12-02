@@ -135,9 +135,23 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Choose a range | `v` for characters, `V` for lines, `Ctrl+v` for a block, `iw` / `aw` for a word |
 | Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
 | Find literal text, repeat forward or backward | `/text` then Enter, `n`, `N` |
+| Replace literal text on this line or in the whole document | `:s/old/new/`, `:%s/old/new/g` then Enter |
 | Go to definition, return through editor history | `gd`, `Alt+Left` |
 | Save the active document | `:w` then Enter |
 | Open Find File or Find File in Project | `Space f f`, `Space p f` |
+
+While you type `/text`, every match is highlighted and the one Enter would
+reach is brighter. While you type a substitution, each affected match is struck
+through with its replacement drawn beside it. Without `g` that is the first match
+on each line. The caret stays put, and a match off screen is scrolled into view.
+Escape returns the view to where it was and changes nothing. Enter applies
+exactly what is shown as one undo step. `u` restores everything, and `Ctrl+r`
+reapplies it. The pattern and replacement are literal text. Escape the delimiter
+or a backslash with `\`. In the replacement, `&` stands for the match and `\&`
+is a literal `&`. An empty pattern reuses the last search. The flags are `g`,
+`i`, `I` and `e`. Anything Vim would read as a regular expression, such as
+`.`, `*`, `[`, `~`, a leading `^`, a trailing `$` or `\1`, is refused with a
+message rather than taken literally.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
 six words in one undo step. The unnamed register is shared across tabs.

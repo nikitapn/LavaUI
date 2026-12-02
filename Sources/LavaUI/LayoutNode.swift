@@ -491,6 +491,8 @@ final class LeafNode: YogaBoxNode {
     /// Where `editing` lives: the node's own, or a store's.
     var cursorBlink = true
     var vim: VimEditing?
+    /// Where the view was when a Vim prompt opened, for Escape to return to.
+    var vimPromptScroll: (y: Double, x: Float)?
     var onVimStatus: ((String) -> Void)?
     var onVimAction: ((VimAction) -> Void)?
     var editingSlot = EditingSlot()

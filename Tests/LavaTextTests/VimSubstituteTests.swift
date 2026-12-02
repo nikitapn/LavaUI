@@ -1,0 +1,177 @@
+import XCTest
+@testable import LavaText
+
+/// What the Neovim fixtures cannot say: the preview while a command is typed,
+/// what is refused, and how it scales. Committed results, cursor and undo are
+/// `VimReferenceTests` (`scripts/gen-vim-fixtures.lua`).
+final class VimSubstituteTests: XCTestCase {
+    private func typing(_ prompt: String, in text: String, caret: Int = 0,
+                        registers: VimRegisters = VimRegisters()) -> (VimEditing, TextEditingState) {
+        var state = TextEditingState(text)
+        state.setCursor(state.index(atOffset: caret))
+        let vim = VimEditing(registers: registers)
+        for key in prompt { _ = vim.input(key, in: &state) }
+        return (vim, state)
+    }
+
+    func testParsesPartialAndCompleteCommands() {
+        XCTAssertNil(VimSubstitution.parse(":"))
+        XCTAssertNil(VimSubstitution.parse(":%s"))
+        XCTAssertNil(VimSubstitution.parse(":set"))
+        XCTAssertNil(VimSubstitution.parse(":sa/b/"), "not a prefix of substitute")
+        let pattern = VimSubstitution.parse(":%s/aa")
+        XCTAssertEqual(pattern?.scope, .all)
+        XCTAssertEqual(pattern?.pattern, "aa")
+        XCTAssertNil(pattern?.replacement)
+        XCTAssertEqual(VimSubstitution.parse(":%s/aa/")?.replacement, "")
+        XCTAssertEqual(VimSubstitution.parse(":s/aa/b")?.replacement, "b")
+        XCTAssertEqual(VimSubstitution.parse(":s/aa/b")?.scope, .line)
+        XCTAssertEqual(VimSubstitution.parse(":substitute/aa/b/g")?.global, true)
+        XCTAssertEqual(VimSubstitution.parse(":s/aa/b/gg")?.global, false)
+        XCTAssertEqual(VimSubstitution.parse(":s/a\\/b/c\\/d/")?.pattern, "a/b")
+        XCTAssertEqual(VimSubstitution.parse(":s/a\\/b/c\\/d/")?.replacement, "c/d")
+        XCTAssertEqual(VimSubstitution.parse(":s#a/b#c#")?.pattern, "a/b")
+        XCTAssertEqual(VimSubstitution.parse(":s/x/a\\&b\\\\/")?.replacement, "a&b\\")
+    }
+
+    func testRefusesWhatARegexWouldMean() {
+        for command in [":s/a.b/x/", ":s/a*/x/", ":s/[ab]/x/", ":s/^a/x/", ":s/a$/x/", ":s/\\d/x/",
+                        ":s/a/\\1/", ":s/a/~/", ":s/a/b/c", ":s/a/b/g 3", ":s/a/\\r/"] {
+            XCTAssertNotNil(VimSubstitution.parse(command)?.unsupported, command)
+        }
+        // `$` and `^` are literal where Vim does not read them as anchors.
+        XCTAssertNil(VimSubstitution.parse(":s/a$b/x/")?.unsupported)
+        XCTAssertNil(VimSubstitution.parse(":s/a^b/x/")?.unsupported)
+    }
+
+    func testUnsupportedCommandMakesNoEditAndSaysWhy() {
+        var (vim, state) = typing(":%s/a.a/b/", in: "aaa a.a")
+        XCTAssertNil(vim.preview, "no preview of edits that would not happen")
+        let action = vim.submit(in: &state)
+        XCTAssertEqual(state.text, "aaa a.a")
+        guard case .notice(let message)? = action else { return XCTFail("expected a notice") }
+        XCTAssertTrue(message.contains("."), message)
+    }
+
+    func testPreviewFollowsTheTypedCommand() {
+        let text = "int main(int argc)\nint x"
+        var (vim, state) = typing(":%s/int", in: text)
+        XCTAssertEqual(vim.preview?.matches, [0..<3, 9..<12, 19..<22], "every match while only the pattern is typed")
+        XCTAssertNil(vim.preview?.replacements)
+
+        _ = vim.input("/", in: &state)
+        _ = vim.input("v", in: &state)
+        XCTAssertEqual(vim.preview?.matches, [0..<3, 19..<22], "no g: the first match on each line")
+        XCTAssertEqual(vim.preview?.replacements, ["v", "v"])
+        for key in "oid/g" { _ = vim.input(key, in: &state) }
+        XCTAssertEqual(vim.preview?.matches, [0..<3, 9..<12, 19..<22])
+        XCTAssertEqual(vim.preview?.replacements, ["void", "void", "void"])
+        vim.backspacePrompt(in: state)
+        XCTAssertEqual(vim.preview?.matches.count, 2)
+        XCTAssertEqual(state.text, text, "nothing is edited while typing")
+
+        let revision = state.revision
+        vim.cancel(in: &state)
+        XCTAssertNil(vim.preview)
+        XCTAssertEqual(state.text, text)
+        XCTAssertEqual(state.revision, revision)
+        XCTAssertFalse(state.undo(), "nothing to undo after Escape")
+    }
+
+    func testSearchPromptHighlightsAsItIsTyped() {
+        var (vim, state) = typing("/on", in: "one two one", caret: 0)
+        XCTAssertEqual(vim.preview?.matches, [0..<2, 8..<10])
+        XCTAssertEqual(vim.preview?.current, 1, "the match after the caret, as Enter would find")
+        _ = vim.input("x", in: &state)
+        XCTAssertNil(vim.preview)
+        vim.backspacePrompt(in: state)
+        XCTAssertEqual(vim.preview?.matches.count, 2)
+        _ = vim.submit(in: &state)
+        XCTAssertNil(vim.preview)
+        XCTAssertEqual(state.offset(of: state.focus), 8)
+    }
+
+    func testLiveMatchingStopsAtTheReplacementDelimiterOnly() {
+        var (vim, state) = typing(":s/aa/b", in: "aa aa")
+        XCTAssertEqual(vim.preview?.matches, [0..<2])
+        // The same plan is what Enter commits.
+        XCTAssertNil(vim.submit(in: &state))
+        XCTAssertEqual(state.text, "b aa")
+    }
+
+    func testReadOnlyAndUnmatchedMakeNoEdit() {
+        var (vim, state) = typing(":%s/aa/b/g", in: "aa aa")
+        if case .notice? = vim.submit(in: &state, readOnly: true) {} else { XCTFail("read-only should say so") }
+        XCTAssertEqual(state.text, "aa aa")
+        (vim, state) = typing(":%s/zz/b/g", in: "aa aa")
+        if case .notice(let message)? = vim.submit(in: &state) {
+            XCTAssertEqual(message, "Pattern not found: zz")
+        } else { XCTFail("an unmatched pattern should say so") }
+        (vim, state) = typing(":%s/zz/b/ge", in: "aa aa")
+        XCTAssertNil(vim.submit(in: &state), "e: no error")
+    }
+
+    func testABufferThatChangedUnderThePreviewIsShownAgainFirst() {
+        var (vim, state) = typing(":%s/aa/b/g", in: "aa aa")
+        state.setCursor(state.text.endIndex)
+        state.insert(" aa")
+        guard case .notice? = vim.submit(in: &state) else { return XCTFail("expected a notice") }
+        XCTAssertEqual(state.text, "aa aa aa", "nothing applied from the stale plan")
+        XCTAssertEqual(vim.preview?.matches.count, 3)
+        XCTAssertEqual(vim.preview?.revision, state.revision)
+        XCTAssertNil(vim.submit(in: &state))
+        XCTAssertEqual(state.text, "b b b")
+    }
+
+    func testOneUndoStepAndRedo() {
+        var (vim, state) = typing(":%s/aa/bb/g", in: "aa aa\naa\nzz aa")
+        _ = vim.submit(in: &state)
+        XCTAssertEqual(state.text, "bb bb\nbb\nzz bb")
+        _ = vim.input("u", in: &state)
+        XCTAssertEqual(state.text, "aa aa\naa\nzz aa")
+        vim.redo(in: &state, readOnly: false)
+        XCTAssertEqual(state.text, "bb bb\nbb\nzz bb")
+    }
+
+    func testCRLFAndUnicodeCountLinesAsTheEditorDoes() {
+        var (vim, state) = typing(":s/é/E/g", in: "é é\r\né", caret: 0)
+        XCTAssertEqual(vim.preview?.matches, [0..<1, 2..<3])
+        _ = vim.submit(in: &state)
+        XCTAssertEqual(state.text, "E E\r\né")
+        XCTAssertEqual(TextLines.lineNumbers(of: [0, 2, 3], in: "ab\r\nc"), [0, 0, 1], "CRLF is one character and one break")
+        XCTAssertEqual(TextLines.lineNumbers(of: [0, 3, 4], in: "ab\ncd"), [0, 1, 1])
+    }
+
+    func testShorterLongerAndEmptyReplacements() {
+        for (command, expected) in [(":%s/ab/x/g", "x x\nx"), (":%s/ab/abcd/g", "abcd abcd\nabcd"),
+                                    (":%s/ab//g", " \n"), (":%s/ab/ab/g", "ab ab\nab")] {
+            var (vim, state) = typing(command, in: "ab ab\nab")
+            _ = vim.submit(in: &state)
+            XCTAssertEqual(state.text, expected, command)
+        }
+    }
+
+    func testReplacementOnlyChangesReuseTheMatchesOnALargeDocument() {
+        // ~4 MB, 100,000 lines and 200,000 matches.
+        let text = String(repeating: "int value = other_int + 40; // padding text here\n", count: 100_000)
+        var (vim, state) = typing(":%s/int/", in: text)
+        let started = MonotonicClock.now()
+        for key in "long/g" { _ = vim.input(key, in: &state) }
+        let typing = MonotonicClock.now() - started
+        XCTAssertEqual(vim.preview?.matches.count, 200_000)
+        let commitStart = MonotonicClock.now()
+        _ = vim.submit(in: &state)
+        let commit = MonotonicClock.now() - commitStart
+        XCTAssertTrue(state.text.hasPrefix("long value = other_long + 40;"))
+        print("substitute on \(text.utf8.count) bytes: typing 5 keys \(typing) s, commit \(commit) s")
+    }
+}
+
+/// Seconds on a monotonic clock, for the timing printout above.
+private enum MonotonicClock {
+    static func now() -> Double {
+        var ts = timespec()
+        clock_gettime(CLOCK_MONOTONIC, &ts)
+        return Double(ts.tv_sec) + Double(ts.tv_nsec) / 1e9
+    }
+}

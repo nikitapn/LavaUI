@@ -3165,6 +3165,10 @@ extension DrawList {
             }
         }
 
+        // A Vim prompt's matches, or its substitution, for the buffer as it
+        // is: a preview from another revision describes text that moved.
+        let vimPreview = leaf.vim?.preview.flatMap { $0.revision == state.revision ? $0 : nil }
+
         for row in firstRow...lastRow {
             let range = rows[row]
             let rowTop = rowTopOf(row)
@@ -3178,7 +3182,42 @@ extension DrawList {
             cursorOffset = range.upperBound
 
             let lineText = String(state.text[lo..<hi])
-            let run = font.shapedRun(lineText)
+            // A previewed substitution draws each replacement after the text
+            // it replaces, so the row is shaped with them in: `shownText`.
+            // Every column below is still the buffer's, and `shown(_:)` says
+            // where it landed — after any replacement inserted at or before
+            // it, so the next token moves aside instead of being covered.
+            let previewHits = vimPreview.map { Self.previewMatches(overlapping: range, in: $0.matches) } ?? 0..<0
+            var insertions: [(column: Int, text: String)] = []
+            if let replacements = vimPreview?.replacements {
+                for i in previewHits {
+                    let end = vimPreview!.matches[i].upperBound
+                    if end > range.lowerBound, end <= range.upperBound, !replacements[i].isEmpty {
+                        insertions.append((end - range.lowerBound, replacements[i]))
+                    }
+                }
+            }
+            func shown(_ column: Int, before: Bool = false) -> Int {
+                var c = column
+                for insertion in insertions where before ? insertion.column < column : insertion.column <= column {
+                    c += insertion.text.count
+                }
+                return c
+            }
+            var shownText = lineText
+            if !insertions.isEmpty {
+                shownText = ""
+                var at = lineText.startIndex, column = 0
+                for insertion in insertions {
+                    let to = lineText.index(at, offsetBy: insertion.column - column)
+                    shownText += lineText[at..<to]
+                    shownText += insertion.text
+                    at = to
+                    column = insertion.column
+                }
+                shownText += lineText[at...]
+            }
+            let run = font.shapedRun(shownText)
             if !leaf.lineActions.isEmpty, leaf.isLineStart(ofRow: row),
                let actions = leaf.lineActions[leaf.logicalLine(ofRow: row)] {
                 let indent = lineText.prefix { $0 == " " || $0 == "\t" }
@@ -3198,9 +3237,12 @@ extension DrawList {
                 }
             }
 
+            func shownX(_ column: Int) -> Float {
+                let clamped = max(0, min(column, shownText.count))
+                return run.caretX(for: shownText.index(shownText.startIndex, offsetBy: clamped))
+            }
             func columnX(_ column: Int) -> Float {
-                let clamped = max(0, min(column, lineText.count))
-                return run.caretX(for: lineText.index(lineText.startIndex, offsetBy: clamped))
+                shownX(shown(max(0, min(column, lineText.count))))
             }
 
             if !leaf.rangeFills.isEmpty {
@@ -3221,6 +3263,28 @@ extension DrawList {
                     x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
                     color: isCurrent ? style.currentSearchMatch : style.searchMatch
                 )
+            }
+
+            // The prompt's matches over the search's own: what Enter would
+            // do now is what the user is looking at.
+            if let vimPreview {
+                for i in previewHits {
+                    let match = vimPreview.matches[i]
+                    let from = max(match.lowerBound, range.lowerBound) - range.lowerBound
+                    let to = min(match.upperBound, range.upperBound) - range.lowerBound
+                    let a = columnX(from)
+                    let b = shownX(shown(to, before: true))
+                    if let replacements = vimPreview.replacements {
+                        rect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH, color: style.previewRemoved)
+                        if match.upperBound <= range.upperBound, !replacements[i].isEmpty {
+                            let c = shownX(shown(to, before: true) + replacements[i].count)
+                            rect(x: textX + b, y: rowTop, w: c - b, h: lineH, color: style.previewInserted)
+                        }
+                    } else {
+                        rect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
+                             color: vimPreview.current == i ? style.currentSearchMatch : style.searchMatch)
+                    }
+                }
             }
 
             if let block {
@@ -3331,10 +3395,40 @@ extension DrawList {
             } else {
                 lineSpans = []
             }
-            emitCodeLine(
-                lineText, spans: lineSpans,
-                style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
-            )
+            if insertions.isEmpty {
+                emitCodeLine(
+                    lineText, spans: lineSpans,
+                    style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
+                )
+            } else {
+                // The buffer's spans moved to where their text is shown; an
+                // inserted replacement is plain text on its own fill.
+                var shownSpans: [HighlightSpan] = []
+                for span in lineSpans {
+                    var start = span.range.lowerBound
+                    for insertion in insertions where insertion.column > start && insertion.column < span.range.upperBound {
+                        shownSpans.append(HighlightSpan(range: shown(start)..<shown(insertion.column, before: true),
+                                                        styleIndex: span.styleIndex))
+                        start = insertion.column
+                    }
+                    shownSpans.append(HighlightSpan(range: shown(start)..<shown(span.range.upperBound, before: true),
+                                                    styleIndex: span.styleIndex))
+                }
+                emitCodeLine(
+                    shownText, spans: shownSpans,
+                    style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
+                )
+            }
+            // Struck through over the glyphs, so it reads as "this goes".
+            if let vimPreview, vimPreview.replacements != nil {
+                for i in previewHits {
+                    let match = vimPreview.matches[i]
+                    let from = max(match.lowerBound, range.lowerBound) - range.lowerBound
+                    let to = min(match.upperBound, range.upperBound) - range.lowerBound
+                    let a = columnX(from), b = shownX(shown(to, before: true))
+                    rect(x: textX + a, y: rowTop + (lineH / 2).rounded(), w: b - a, h: 1, color: style.text)
+                }
+            }
 
             if row == hintRow, let hintLine, let hint = leaf.lineEndHint {
                 let hintX = textX + run.width + 18
@@ -3541,6 +3635,18 @@ extension DrawList {
     /// The fills that reach into `row`, from fills sorted by start and not
     /// overlapping each other (a diff's words): back from the first fill
     /// that starts past the row, while they still end inside it.
+    /// The indices of the matches, sorted and disjoint, that reach into `row`.
+    static func previewMatches(overlapping row: Range<Int>, in matches: [Range<Int>]) -> Range<Int> {
+        var low = 0, high = matches.count
+        while low < high {
+            let mid = (low + high) / 2
+            if matches[mid].upperBound <= row.lowerBound { low = mid + 1 } else { high = mid }
+        }
+        var end = low
+        while end < matches.count, matches[end].lowerBound < row.upperBound { end += 1 }
+        return low..<end
+    }
+
     static func rangeFills(overlapping row: Range<Int>, in fills: [EditorRangeFill]) -> ArraySlice<EditorRangeFill> {
         var low = 0, high = fills.count
         while low < high {

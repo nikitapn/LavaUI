@@ -1222,6 +1222,7 @@ extension LeafNode {
     func cancelVim() {
         guard let vim else { return }
         let previous = vim.label
+        vimPromptScroll = nil
         vim.cancel(in: &editing, completeCount: false)
         if vim.label != previous { onVimStatus?(vim.label) }
         ViewInvalidation.markNeedsRedraw()
@@ -1261,13 +1262,52 @@ extension LeafNode {
         } else if pending != vim.pendingInput {
             ViewInvalidation.markNeedsRedraw()
         }
+        followVimPreview(vim)
         if let action { onVimAction?(action) }
+    }
+
+    /// While a `/` or `:s` prompt is typed, keeps its current match on
+    /// screen — without moving the caret, which stays where the command
+    /// will act from. The view it started from comes back on Escape.
+    private func followVimPreview(_ vim: VimEditing) {
+        guard !vim.prompt.isEmpty else { vimPromptScroll = nil; return }
+        if vimPromptScroll == nil { vimPromptScroll = (scrollY, scrollX) }
+        guard let preview = vim.preview, preview.revision == editing.revision,
+              let current = preview.current, preview.matches.indices.contains(current) else { return }
+        let rows = editing.layout.rows
+        guard !rows.isEmpty else { return }
+        let offset = min(preview.matches[current].lowerBound, rows.last?.upperBound ?? 0)
+        let row = editing.layout.rowIndex(ofOffset: offset)
+        let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18
+        let visible = viewportHeight > 0 ? max(lineHeight, viewportHeight - textInset * 2)
+            : Float(max(1, maxLines)) * lineHeight
+        // Judged from the view the prompt started in: a match visible there
+        // goes back to it, rather than staying wherever an earlier, longer
+        // pattern's match took the view.
+        let top = documentY(ofRow: row, lineHeight: lineHeight) - (vimPromptScroll?.y ?? scrollY)
+        let target: Double
+        if top >= 0, top + Double(lineHeight) <= Double(visible) {
+            target = vimPromptScroll?.y ?? scrollY
+        } else {
+            let contentHeight = documentY(ofRow: rows.count, lineHeight: lineHeight)
+            target = min(max(0, documentY(ofRow: row, lineHeight: lineHeight) - Double(max(0, (visible - lineHeight) / 2))),
+                         max(0, contentHeight - Double(visible)))
+        }
+        if target != scrollY { scrollY = target }
+        ViewInvalidation.markNeedsRedraw()
     }
 
     private func handleVimKey(_ event: KeyEvent, binding: Binding<String>) -> Bool {
         guard let vim else { return false }
         if event.key == KeyCode.escape {
+            let scroll = vimPromptScroll
             performVimInput(binding: binding) { vim.cancel(in: &$0); return nil }
+            // A cancelled search or substitute leaves the view where it was.
+            if let scroll {
+                scrollY = scroll.y
+                scrollX = scroll.x
+                ViewInvalidation.markNeedsRedraw()
+            }
             return true
         }
         if vim.mode == .insert {
@@ -1313,10 +1353,12 @@ extension LeafNode {
         guard !event.alt && !event.control && !event.superKey else { return false }
         if !vim.prompt.isEmpty {
             if event.key == KeyCode.enter {
-                performVimInput(binding: binding, navigation: .jump) { vim.submit(in: &$0) }
+                performVimInput(binding: binding, navigation: .jump) { vim.submit(in: &$0, readOnly: self.isReadOnly) }
             } else if event.key == KeyCode.backspace {
-                vim.backspacePrompt()
+                vim.backspacePrompt(in: editing)
                 onVimStatus?(vim.label)
+                followVimPreview(vim)
+                ViewInvalidation.markNeedsRedraw()
             }
             return event.key >= KeyCode.escape
         }

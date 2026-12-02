@@ -17,6 +17,11 @@ public struct CodeStyle {
     public var searchMatch: Color
     /// Fill behind the search match the search is currently on.
     public var currentSearchMatch: Color
+    /// Behind text a previewed substitution removes, which is also struck
+    /// through (Vim's `:s` while it is typed).
+    public var previewRemoved = Color(r: 0.85, g: 0.30, b: 0.25).opacity(0.32)
+    /// Behind the text it would put in its place, drawn beside it.
+    public var previewInserted = Color(r: 0.35, g: 0.70, b: 0.30).opacity(0.32)
     /// Indexed by `HighlightRule.styleIndex`, for a caller whose indices are
     /// its own positions. Takes precedence over `colors` for the indices it
     /// covers.

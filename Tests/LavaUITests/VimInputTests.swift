@@ -182,4 +182,51 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(leaf.editing.offset(of: leaf.editing.focus), 4)
         XCTAssertEqual(registers.text, "one two\n")
     }
+
+    func testSubstitutePreviewScrollsToTheMatchAndEscapeLeavesEverythingAsItWas() throws {
+        var text = (0..<90).map { "line " + String($0) }.joined(separator: "\n") + "\nneedle here"
+        let original = text
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let height = (pane.font ?? FontStore.default)?.lineHeight ?? 18
+        pane.viewportHeight = height * 10 + 2 * pane.textInset
+        let revision = pane.editing.revision
+
+        type(":%s/needle")
+        XCTAssertEqual(pane.vim?.preview?.matches.count, 1)
+        XCTAssertGreaterThan(pane.scrollY, 0, "the match is brought on screen")
+        XCTAssertEqual(pane.editing.offset(of: pane.editing.focus), 0, "the caret stays where :s acts from")
+        type("/pin")
+        XCTAssertEqual(pane.vim?.preview?.replacements, ["pin"])
+        XCTAssertEqual(text, original, "a preview edits nothing")
+
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0)))
+        XCTAssertNil(pane.vim?.preview)
+        XCTAssertEqual(pane.scrollY, 0, accuracy: 0.01)
+        XCTAssertEqual(pane.editing.revision, revision)
+        XCTAssertEqual(text, original)
+
+        type(":%s/needle/pin/")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0)))
+        XCTAssertTrue(text.hasSuffix("\npin here"))
+        XCTAssertEqual(pane.displayCaretPosition().row, 90)
+        type("u")
+        XCTAssertEqual(text, original)
+    }
+
+    func testSubstituteInAReadOnlyEditorReportsAndEditsNothing() throws {
+        let text = "aa aa"
+        var actions: [VimAction] = []
+        let view = EditorView(text: .constant(text), isReadOnly: true, vimRegisters: VimRegisters(),
+                              onVimAction: { actions.append($0) })
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: .constant(text), onSubmit: nil)
+        type(":s/aa/b/")
+        XCTAssertNotNil(pane.vim?.preview, "the preview still shows what it would do")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0)))
+        XCTAssertEqual(pane.editing.text, text)
+        XCTAssertEqual(actions, [.notice("The document is read-only")])
+    }
 }

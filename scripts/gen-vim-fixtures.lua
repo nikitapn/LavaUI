@@ -19,6 +19,17 @@ local cases = {
   {"abcde\nX\nfghij", "2l<C-v>2jlI#<Esc>"}, {"abcde\nX\nfghij", "2l<C-v>2jlA!<Esc>"},
   {"abcde\n\tXYZ\nfghij", "l<C-v>2jld"}, {"abcde\n\tXYZ\nfghij", "l<C-v>2jlc!<Esc>"},
   {"one\n\ntwo", "w"}, {"one\n\ntwo", "ww"}, {"abc", "vll"}, {"abc", "vhh", 2},
+  -- Substitute (Vim roadmap, milestone 5): the acceptance table, then the edges.
+  {"aa aa\naa", ":s/aa/bb/<CR>"}, {"aa aa\naa", ":s/aa/bb/g<CR>"},
+  {"aa aa\naa", ":%s/aa/bb/<CR>"}, {"aa aa\naa", ":%s/aa/bb/g<CR>"},
+  {"int main(int argc)", ":%s/int/void/g<CR>"}, {"aa aa\naa", "j:s/aa/bb/<CR>"},
+  {"x\n  aa aa\n  aa", ":%s/aa/bb/g<CR>"}, {"x\n  aa aa\n  aa", ":%s/aa/bb/g<CR>|u"},
+  {"x\n  aa aa\n  aa", ":%s/aa/bb/g<CR>|u|<C-r>"}, {"aa aa", ":s/aa//g<CR>"},
+  {"a/b a/b", ":s/a\\/b/c\\/d/g<CR>"}, {"aa aa\naa", ":%s/aa/[&]/g<CR>"},
+  {"aa", ":s/aa/b\\&c<CR>"}, {"aa aa", ":s#aa#b<CR>"}, {"aa aa\naa", ":%s/aa/b/gg<CR>"},
+  {"aa aa\nAA", ":%s/aa/x/gi<CR>"}, {"one aa aa", "/aa<CR>:%s//X/<CR>"},
+  {"aa aa\nbb aa", ":%s/aa/bb/g<CR>gg0n"}, {"éa éa\naé", ":%s/é/E/g<CR>"},
+  {"aa aa", ":%s/zz/X/g<CR>"}, {"ab ab", ":%s/ab/abab/g<CR>"},
 }
 local function offset(pos, lines)
   local byte = pos[2]

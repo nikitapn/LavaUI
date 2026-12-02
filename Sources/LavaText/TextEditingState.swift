@@ -397,31 +397,44 @@ public struct TextEditingState: Equatable {
     public mutating func replaceAll(
         _ ranges: [Range<Int>], with replacement: String
     ) -> Int {
-        var applied: [Range<Int>] = []
-        for range in ranges.sorted(by: { $0.lowerBound < $1.lowerBound })
-        where !range.isEmpty && range.lowerBound >= (applied.last?.upperBound ?? 0) {
-            applied.append(range)
+        replaceEach(ranges.map { ($0, replacement) })
+    }
+
+    /// `replaceAll` with a replacement per range — a substitution whose
+    /// replacement depends on the match. Same rules: one undo step, ranges
+    /// sorted, overlapping and empty ones skipped. `spanStart`, when given and
+    /// not after the first range, is where the recorded edit begins, which is
+    /// where redo puts the caret (Vim's `:s` wants the line's start).
+    @discardableResult
+    public mutating func replaceEach(
+        _ edits: [(range: Range<Int>, text: String)], spanStart: Int? = nil
+    ) -> Int {
+        var applied: [(range: Range<Int>, text: String)] = []
+        for edit in edits.sorted(by: { $0.range.lowerBound < $1.range.lowerBound })
+        where !edit.range.isEmpty && edit.range.lowerBound >= (applied.last?.range.upperBound ?? 0) {
+            applied.append(edit)
         }
         guard let first = applied.first else { return 0 }
 
         // Walked once, forward, rather than `index(atOffset:)` per match:
         // that walks from the start of the buffer every call, so replacing
         // 5,000 matches would cost 5,000 walks of everything before each one.
-        let spanStart = index(atOffset: first.lowerBound)
+        let startOffset = min(spanStart ?? first.range.lowerBound, first.range.lowerBound)
+        let start = index(atOffset: startOffset)
         var rebuilt = ""
-        var cursor = first.lowerBound
-        var idx = spanStart
-        for range in applied {
-            if range.lowerBound > cursor {
-                let kept = text.index(idx, offsetBy: range.lowerBound - cursor)
+        var cursor = startOffset
+        var idx = start
+        for edit in applied {
+            if edit.range.lowerBound > cursor {
+                let kept = text.index(idx, offsetBy: edit.range.lowerBound - cursor)
                 rebuilt += text[idx..<kept]
                 idx = kept
             }
-            rebuilt += replacement
-            idx = text.index(idx, offsetBy: range.upperBound - range.lowerBound)
-            cursor = range.upperBound
+            rebuilt += edit.text
+            idx = text.index(idx, offsetBy: edit.range.upperBound - edit.range.lowerBound)
+            cursor = edit.range.upperBound
         }
-        replace(spanStart..<idx, with: rebuilt)
+        replace(start..<idx, with: rebuilt)
         return applied.count
     }
 
