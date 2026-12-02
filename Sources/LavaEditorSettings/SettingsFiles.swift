@@ -29,13 +29,14 @@ public struct EditorSettingsLoader {
 }
 
 public enum EditorToggle: String, CaseIterable, Sendable {
-    case wordWrap, lineNumbers, highlightChangedLines
+    case vimMode, wordWrap, lineNumbers, highlightChangedLines
 
     public var path: [String] { ["editor", rawValue] }
     public var legacyKey: String { self == .wordWrap ? "wraps" : rawValue }
 
     public func value(in preferences: EditorPreferences) -> Bool {
         switch self {
+        case .vimMode: preferences.vimMode
         case .wordWrap: preferences.wordWrap
         case .lineNumbers: preferences.lineNumbers
         case .highlightChangedLines: preferences.highlightChangedLines
@@ -82,7 +83,7 @@ public enum UserSettingsFile {
     public static func migrate(at userFile: URL, legacyBool: (String) -> Bool?) throws {
         guard !FileManager.default.fileExists(atPath: userFile.path) else { return }
         var editor: [String: JSONValue] = [:]
-        for key in EditorToggle.allCases {
+        for key in [EditorToggle.wordWrap, .lineNumbers, .highlightChangedLines] {
             editor[key.rawValue] = legacyBool(key.legacyKey).map(JSONValue.bool)
         }
         guard !editor.isEmpty else { return }

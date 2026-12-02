@@ -229,6 +229,7 @@ struct LavaEditorView: View {
                     lineEndHint: session.inlineBlameHint(),
                     overviewMarks: true
                 )
+                .documentVim(session, document: session.controller)
                 .flexGrow(1)
                 .theme(appearance.documentTheme)
                 .agentId("editor")
@@ -439,6 +440,7 @@ struct LavaEditorView: View {
 
     private func statusBar(_ appearance: EditorAppearance) -> some View {
         let theme = appearance.theme
+        let showsVim = session.vimEnabled && (session.visibleDiff != nil || session.active.loadError == nil)
         return HStack(height: .pt(46 * appearance.scale), padding: 0, alignment: .center, spacing: 6) {
             if let host = session.remoteHost {
                 remoteChip(host: host, appearance)
@@ -447,6 +449,11 @@ struct LavaEditorView: View {
                 Text(preview.tabTitle, color: theme.textSecondary, font: session.fonts.status)
                 statusNotice(theme: theme)
             } else {
+                if showsVim {
+                    let label = session.vimStatus
+                    Text(label.hasPrefix("/") || label.hasPrefix(":") ? VimEditing.Mode.normal.rawValue : label, color: theme.accent, font: session.fonts.status)
+                        .agentId("vim-mode")
+                }
                 pathLabel(theme: theme)
                 statusNotice(theme: theme)
                 if session.active.hasInvalidUTF8, session.active.isLoaded {
@@ -454,6 +461,9 @@ struct LavaEditorView: View {
                          font: session.fonts.status, lineLimit: 1)
                         .flexShrink(1)
                         .agentId("status-invalid-utf8")
+                }
+                if showsVim {
+                    vimInputStatus(theme: theme)
                 }
                 problemStatus(theme: theme)
                 lineStatus(theme: theme)
@@ -530,6 +540,31 @@ struct LavaEditorView: View {
         .cursor(.pointer)
         .tooltip("Problems (Ctrl+Shift+M)")
         .agentId("status-problems")
+    }
+
+    private func vimInputStatus(theme: Theme) -> some View {
+        let font = session.fonts.status ?? FontStore.default
+        let diff = session.visibleDiff
+        return Canvas(label: "Vim command", width: .pt(90 * appearance.scale),
+                      height: .pt(font?.lineHeight ?? 16)) { draw, frame in
+            guard let font else { return }
+            let controller = diff.map { $0.oldController.isFocused ? $0.oldController : $0.newController } ?? session.controller
+            let input = controller.pendingVimInput
+            guard !input.isEmpty else { return }
+            let label: String
+            if input.first == " " {
+                label = input == " " ? "SPC" : "SPC " + input.dropFirst()
+            } else {
+                // Keep the typing end visible even for a long search prompt.
+                label = String(input.suffix(48))
+            }
+            let width = font.shapedRun(label).width
+            draw.pushClip(x: frame.x, y: frame.y, w: frame.w, h: frame.h)
+            draw.text(label, x: frame.x + frame.w - width - 4, y: frame.y, w: width,
+                      h: frame.h, color: theme.textPrimary, font: font)
+            draw.popClip()
+        }
+        .agentId("status-vim-input")
     }
 
     private func lineStatus(theme: Theme) -> some View {
@@ -644,5 +679,29 @@ struct LavaEditorView: View {
             },
             style: .standard(theme: theme)
         )
+    }
+}
+
+extension EditorView {
+    /// A snapshot shares the window's register and pickers. Only a live
+    /// document has a save target and offsets its language server understands.
+    func documentVim(_ session: EditorSession, document: EditorController?) -> Self {
+        var view = self
+        view.vimRegisters = session.vimEnabled ? session.vimRegisters : nil
+        view.onVimStatus = { if session.vimStatus != $0 { session.vimStatus = $0 } }
+        view.onVimAction = { action in
+            switch action {
+            case .command("file.save") where document == nil:
+                session.notice = "This comparison is read-only."
+            case .command(let id):
+                session.commandMenu().resolve().actions.activate(MenuID(id))
+            case .definition:
+                if let offset = document?.caretOffset() { session.follow(at: offset) }
+                else { session.notice = "Go to Definition requires a working document." }
+            case .notice(let message):
+                session.notice = message
+            }
+        }
+        return view
     }
 }

@@ -64,8 +64,27 @@ public struct TextEdit: Equatable {
 /// boundary, a direction change, or anything that is not a simple continuation
 /// — deterministic, and it matches where a user thinks a word ended.
 public struct UndoStack: Equatable {
-    private var undoable: [TextEdit] = []
-    private var redoable: [TextEdit] = []
+    private struct Entry: Equatable {
+        var edit: TextEdit
+        let continuesGroup: Bool
+    }
+    private var undoable: [Entry] = []
+    private var redoable: [Entry] = []
+    private var grouping = false
+    private var startsUnit = false
+
+    mutating func beginGroup() {
+        grouping = true
+        startsUnit = true
+    }
+
+    mutating func endGroup() {
+        grouping = false
+        startsUnit = true
+    }
+
+    var undoContinues: Bool { undoable.last?.continuesGroup == true }
+    var redoContinues: Bool { redoable.last?.continuesGroup == true }
 
     /// Creates an empty history.
     public init() {}
@@ -82,11 +101,12 @@ public struct UndoStack: Equatable {
         // no longer exists.
         redoable.removeAll()
 
-        if let last = undoable.last, let merged = Self.coalesce(last, edit) {
-            undoable[undoable.count - 1] = merged
+        if !startsUnit, let last = undoable.last, let merged = Self.coalesce(last.edit, edit) {
+            undoable[undoable.count - 1].edit = merged
             return
         }
-        undoable.append(edit)
+        undoable.append(Entry(edit: edit, continuesGroup: grouping && !startsUnit))
+        startsUnit = false
     }
 
     /// Takes the most recent edit off the undo history and moves it to redo.
@@ -94,7 +114,7 @@ public struct UndoStack: Equatable {
     public mutating func popUndo() -> TextEdit? {
         guard let edit = undoable.popLast() else { return nil }
         redoable.append(edit)
-        return edit
+        return edit.edit
     }
 
     /// Takes the most recently undone edit and moves it back to undo. Returns it
@@ -102,11 +122,13 @@ public struct UndoStack: Equatable {
     public mutating func popRedo() -> TextEdit? {
         guard let edit = redoable.popLast() else { return nil }
         undoable.append(edit)
-        return edit
+        return edit.edit
     }
 
     /// Forgets all history.
     public mutating func clear() {
+        grouping = false
+        startsUnit = false
         undoable.removeAll()
         redoable.removeAll()
     }

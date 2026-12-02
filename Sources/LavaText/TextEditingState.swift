@@ -290,8 +290,8 @@ public struct TextEditingState: Equatable {
     /// Every editing operation goes through here. That is the whole point:
     /// undo cannot be bolted onto a type that mutates its buffer in eight
     /// places, and this type used to.
-    private mutating func replace(
-        _ range: Range<String.Index>, with replacement: String, record: Bool = true
+    mutating func replace(
+        _ range: Range<String.Index>, with replacement: String
     ) {
         let removed = String(text[range])
         guard !(removed.isEmpty && replacement.isEmpty) else { return }
@@ -305,15 +305,13 @@ public struct TextEditingState: Equatable {
         let startChar: Int? = indexAnchor.revision == revision
             ? offset(of: range.lowerBound) : nil
 
-        if record {
-            undoStack.record(TextEdit(
-                offset: start,
-                removed: removed,
-                inserted: replacement,
-                anchorBefore: utf8Offset(of: anchor),
-                focusBefore: utf8Offset(of: focus)
-            ))
-        }
+        undoStack.record(TextEdit(
+            offset: start,
+            removed: removed,
+            inserted: replacement,
+            anchorBefore: utf8Offset(of: anchor),
+            focusBefore: utf8Offset(of: focus)
+        ))
 
         text.replaceSubrange(range, with: replacement)
         changeLog.append(
@@ -437,6 +435,9 @@ public struct TextEditingState: Equatable {
 
     // MARK: Undo / redo
 
+    mutating func beginVimChange() { undoStack.beginGroup() }
+    mutating func endVimChange() { undoStack.endGroup() }
+
     /// Whether there is an edit to undo.
     public var canUndo: Bool { undoStack.canUndo }
     /// Whether there is an undone edit to redo.
@@ -446,19 +447,29 @@ public struct TextEditingState: Equatable {
     /// Returns `false` when there is nothing to undo.
     @discardableResult
     public mutating func undo() -> Bool {
-        guard let edit = undoStack.popUndo() else { return false }
-        apply(edit.inverted)
-        // Restore where the user was, not just what the text was.
-        anchor = index(atUTF8Offset: edit.anchorBefore)
-        focus = index(atUTF8Offset: edit.focusBefore)
+        var continues: Bool
+        repeat {
+            continues = undoStack.undoContinues
+            guard let edit = undoStack.popUndo() else { return false }
+            apply(edit.inverted)
+            anchor = index(atUTF8Offset: edit.anchorBefore)
+            focus = index(atUTF8Offset: edit.focusBefore)
+        } while continues
         return true
     }
 
     /// Redoes the last undone edit. Returns `false` when there is nothing to redo.
     @discardableResult
-    public mutating func redo() -> Bool {
-        guard let edit = undoStack.popRedo() else { return false }
-        apply(edit)
+    public mutating func redo() -> Bool { redo(atChangeStart: false) }
+
+    mutating func redo(atChangeStart: Bool) -> Bool {
+        var firstOffset: Int?
+        repeat {
+            guard let edit = undoStack.popRedo() else { return false }
+            if firstOffset == nil { firstOffset = edit.offset }
+            apply(edit)
+        } while undoStack.redoContinues
+        if atChangeStart, let firstOffset { setCursor(index(atUTF8Offset: firstOffset)) }
         return true
     }
 

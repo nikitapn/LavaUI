@@ -53,6 +53,7 @@ final class DiffModel {
     @ObservationIgnored let highlighter: SyntaxHighlighter
     /// Both editors scroll as one.
     @ObservationIgnored let scrollLink = EditorScrollLink()
+    @ObservationIgnored let oldController = EditorController()
     /// The new side's editor, for Next / Previous.
     @ObservationIgnored let newController = EditorController()
     /// The hunk last navigated to.

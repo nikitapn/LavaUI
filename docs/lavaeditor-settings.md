@@ -28,6 +28,7 @@ values and removes comments and trailing commas.
 
 | Key under `editor` | Type | Default |
 | --- | --- | --- |
+| `vimMode` | Boolean | `false` |
 | `fontFamily` | String | `Noto Sans Mono` |
 | `fontSize` | Number in pixels, 1–256 | `14` |
 | `lineHeight` | Positive font-size multiple up to 10 | `1.5` |
@@ -99,3 +100,28 @@ Define commands and new servers in the user file. A folder can change
 `enabled`, `initializationOptions`, and `settings` for a server defined by the
 defaults or user file. Other folder server fields are ignored with a warning.
 Language-server support here consists of loading and validating the settings.
+
+## Vim editing
+
+Choose **View → Toggle Vim Mode** or press **Alt+X** and run **Toggle Vim Mode**.
+The command saves your user preference. A folder-level `editor.vimMode`
+setting takes precedence. The status bar shows the mode of the focused document
+or diff pane. Beside the problem counts, it shows the command in progress,
+including counts, leader keys, and search or Ex prompts. In an editable pane, press `i` to insert before the cursor,
+`a` to append after it, and Escape to return to Normal mode. Search fields,
+file pickers, and terminals keep their ordinary keyboard input.
+
+| In the document | Keys |
+| --- | --- |
+| Move by character, logical line, or word | `h j k l`, `w b e`, `0 $` |
+| Jump to the first, last, or numbered line | `gg`, `G`, `42G` |
+| Edit | `x`, `d` / `c` / `y` followed by a motion, `dd`, `cc`, `yy`, `p` |
+| Choose a range | `v` for characters, `V` for lines, `iw` / `aw` for a word |
+| Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
+| Find literal text, repeat forward or backward | `/text` then Enter, `n`, `N` |
+| Go to definition, return through editor history | `gd`, `Alt+Left` |
+| Save the active document | `:w` then Enter |
+| Open Find File or Find File in Project | `Space f f`, `Space p f` |
+
+Counts combine across an operator and motion. For example, `2d3w` deletes
+six words in one undo step. The unnamed register is shared across tabs.

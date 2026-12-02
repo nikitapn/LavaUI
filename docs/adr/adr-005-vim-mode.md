@@ -1,6 +1,6 @@
 # ADR 005. Implement Vim editing in Swift and use Neovim for compatibility tests
 
-**Status** Proposed. The milestones below describe planned work.
+**Status** Accepted. The first four milestones are implemented. The [settings guide](../lavaeditor-settings.md#vim-editing) lists the supported commands.
 
 ## Context
 
@@ -91,7 +91,9 @@ later additions such as named registers, mappings, macros, and Visual Block.
   Lava's character offsets in the fixture adapter. Include combining
   characters, emoji, trailing newlines, and backwards selections. Check the
   fixtures into the repository so a reference-version update produces a
-  reviewable diff. Zed uses a similar reference-test approach.
+  reviewable diff. The [fixture generator](../../scripts/gen-vim-fixtures.lua)
+  runs under Neovim 0.11.5. The [reference tests](../../Tests/LavaTextTests/VimReferenceTests.swift)
+  read its checked-in output. Zed uses a similar reference-test approach.
   [Zed's Vim implementation and test strategy](https://zed.dev/blog/zed-decoded-vim)
 - **Rendered editor tests.** Exercise physical keys and committed text
   through the normal input routes. Check the block caret at an empty line and

@@ -489,6 +489,9 @@ final class LeafNode: YogaBoxNode {
         set { editingSlot.state = newValue }
     }
     /// Where `editing` lives: the node's own, or a store's.
+    var vim: VimEditing?
+    var onVimStatus: ((String) -> Void)?
+    var onVimAction: ((VimAction) -> Void)?
     var editingSlot = EditingSlot()
     /// The store key `editingSlot` came from, if any.
     var editingKey: AnyHashable?
@@ -585,6 +588,7 @@ final class LeafNode: YogaBoxNode {
     var pointerCursor: CursorShape?
 
     deinit {
+        vim?.cancel(in: &editingSlot.state, completeCount: false)
         // A leaf can go away with its handler still installed — an unmount, a
         // window closing — and the count has to come back down, or the walk
         // stays switched on for a widget that no longer exists.

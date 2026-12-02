@@ -279,6 +279,12 @@ extension EditorSession {
     private func show(_ model: DiffModel) {
         notice = nil
         diff = model
+        if vimEnabled {
+            FrameTasks.after { [weak self] in
+                guard self?.visibleDiff === model else { return }
+                model.newController.focus()
+            }
+        }
         // Straight to the first change: that is what a comparison is opened
         // to look at, and a file with one edit in its last screen would
         // otherwise open on a page of context.

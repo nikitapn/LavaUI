@@ -1169,6 +1169,7 @@ extension LeafNode {
     func observeFocusLoss(_ policy: UnfocusedSelection) {
         unfocusedSelection = policy
         FocusLoss.register(id) { [weak self] in
+            self?.cancelVim()
             guard let self, self.unfocusedSelection == .cleared, self.editing.hasSelection else { return }
             self.editing.setCursor(self.editing.focus)
             ViewInvalidation.markNeedsRedraw()
@@ -1187,12 +1188,23 @@ extension LeafNode {
             hasTextSelection: { [weak self] in self?.editing.hasSelection ?? false },
             onKey: { [weak self] event in
                 guard let self else { return false }
-                if let intercept = self.keyInterceptor, intercept(event) { return true }
+                if let intercept = self.keyInterceptor, intercept(event) {
+                    if event.key == KeyCode.escape, self.vim?.mode == .insert {
+                        return self.handleVimKey(event, binding: binding)
+                    }
+                    return true
+                }
+                if self.handleVimKey(event, binding: binding) { return true }
                 return self.handleKey(event, binding: binding, onSubmit: onSubmit)
             },
             onChar: { [weak self] character in
                 guard let self else { return false }
+                if let vim = self.vim, vim.mode != .insert {
+                    self.vimCharacter(character, vim: vim, binding: binding)
+                    return true
+                }
                 guard !self.isReadOnly else { return true }
+                self.vim?.willInsert(in: self.editing)
                 let before = self.secureSnapshot()
                 self.lastCaretKeyTime = nil
                 self.editing.insert(String(character))
@@ -1205,6 +1217,95 @@ extension LeafNode {
                 return true
             }
         )
+    }
+
+    func cancelVim() {
+        guard let vim else { return }
+        let previous = vim.label
+        vim.cancel(in: &editing, completeCount: false)
+        if vim.label != previous { onVimStatus?(vim.label) }
+        ViewInvalidation.markNeedsRedraw()
+    }
+
+    private func vimCharacter(_ key: Character, vim: VimEditing, binding: Binding<String>) {
+        let navigation = vim.navigation(for: key)
+        performVimInput(binding: binding, navigation: navigation) {
+            vim.input(key, in: &$0, readOnly: self.isReadOnly)
+        }
+    }
+
+    private func performVimInput(binding: Binding<String>, navigation: VimEditing.Navigation = .none,
+                                 _ input: (inout TextEditingState) -> VimAction?) {
+        guard let vim else { return }
+        let revision = editing.revision
+        let focus = editing.focus
+        let anchor = editing.anchor
+        let label = vim.label
+        let pending = vim.pendingInput
+        let now = MonotonicTime.seconds()
+        let capture = navigation == .jump || (navigation == .move && lastCaretKeyTime.map { now - $0 > 0.6 } != false)
+        let departure = capture ? captureCaretDeparture() : nil
+        let action = input(&editing)
+        if label != vim.label { onVimStatus?(vim.label) }
+        if revision != editing.revision {
+            lastCaretKeyTime = nil
+            binding.wrappedValue = editing.text
+            afterEdit()
+            followCaret()
+        } else if focus != editing.focus || anchor != editing.anchor || label != vim.label {
+            reportCaretDeparture(departure)
+            if navigation == .move { lastCaretKeyTime = now }
+            CaretBlink.noteEdit()
+            followCaret()
+            ViewInvalidation.markNeedsRedraw()
+        } else if pending != vim.pendingInput {
+            ViewInvalidation.markNeedsRedraw()
+        }
+        if let action { onVimAction?(action) }
+    }
+
+    private func handleVimKey(_ event: KeyEvent, binding: Binding<String>) -> Bool {
+        guard let vim else { return false }
+        if event.key == KeyCode.escape {
+            performVimInput(binding: binding) { vim.cancel(in: &$0); return nil }
+            return true
+        }
+        if vim.mode == .insert {
+            switch event.key {
+            case KeyCode.left, KeyCode.right, KeyCode.up, KeyCode.down, KeyCode.home, KeyCode.end, KeyCode.pageUp, KeyCode.pageDown:
+                vim.pointerWillMove(in: &editing)
+            default: vim.willInsert(in: editing)
+            }
+            return false
+        }
+        if event.control && !event.alt && !event.shift && !event.superKey && event.key == KeyCode.r {
+            performVimInput(binding: binding) { vim.redo(in: &$0, readOnly: self.isReadOnly); return nil }
+            return true
+        }
+        guard !event.alt && !event.control && !event.superKey else { return false }
+        if !vim.prompt.isEmpty {
+            if event.key == KeyCode.enter {
+                performVimInput(binding: binding, navigation: .jump) { vim.submit(in: &$0) }
+            } else if event.key == KeyCode.backspace {
+                vim.backspacePrompt()
+                onVimStatus?(vim.label)
+            }
+            return event.key >= KeyCode.escape
+        }
+        let motion: Character?
+        switch event.key {
+        case KeyCode.left: motion = "h"
+        case KeyCode.right: motion = "l"
+        case KeyCode.up: motion = "k"
+        case KeyCode.down: motion = "j"
+        case KeyCode.home: motion = "0"
+        case KeyCode.end: motion = "$"
+        case KeyCode.delete, KeyCode.enter, KeyCode.tab, KeyCode.backspace: return true
+        default: motion = nil
+        }
+        guard let motion else { return false }
+        vimCharacter(motion, vim: vim, binding: binding)
+        return true
     }
 
     /// Clipboard text in the form this control can hold.

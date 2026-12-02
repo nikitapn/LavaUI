@@ -3365,7 +3365,15 @@ extension DrawList {
 
             if focused, row == caretRow {
                 let column = caretOffset - range.lowerBound
-                caret(x: textX + columnX(column), y: rowTop, h: lineH, theme: leaf.theme)
+                let left = columnX(column)
+                if leaf.vim?.mode == .normal {
+                    let cell = columnX(column + 1) - left
+                    blinkingRect(x: textX + left, y: rowTop, w: cell > 0 ? cell : font.shapedRun(" ").width,
+                                 h: lineH, color: leaf.theme.textPrimary.opacity(0.5),
+                                 generation: CaretBlink.generation(x: textX + left, y: rowTop), period: CaretBlink.period)
+                } else {
+                    caret(x: textX + left, y: rowTop, h: lineH, theme: leaf.theme)
+                }
             }
         }
         popClip()

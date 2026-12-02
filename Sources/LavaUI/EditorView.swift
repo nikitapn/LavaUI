@@ -328,6 +328,9 @@ public final class EditorController {
     /// Whether this editor currently owns keyboard focus.
     public var isFocused: Bool { leaf.map { FocusManager.isFocused($0.id) } ?? false }
 
+    /// The focused document's unfinished Normal-mode command, for a status readout.
+    public var pendingVimInput: String { isFocused ? leaf?.vim?.pendingInput ?? "" : "" }
+
     /// Character offset of the caret — the active end of the selection.
     public func caretOffset() -> Int? { caretOffsetAction?() }
 
@@ -796,6 +799,9 @@ public struct EditorView: PrimitiveView {
     public var onPointerOffset: ((Int?) -> Void)?
     /// The position left by a pointer selection or a burst of keyboard navigation.
     /// Typing and programmatic selection changes do not call this.
+    public var vimRegisters: VimRegisters?
+    public var onVimStatus: ((String) -> Void)?
+    public var onVimAction: ((VimAction) -> Void)?
     public var onCaretDeparture: ((EditorPosition) -> Void)?
     /// Sees each key press before the editor. Return true to take it.
     public var onKey: ((KeyEvent) -> Bool)?
@@ -868,8 +874,14 @@ public struct EditorView: PrimitiveView {
         stateKey: AnyHashable? = nil,
         zone: EditorZoneAnchor? = nil,
         lineEndHint: EditorLineEndHint? = nil,
-        overviewMarks: Bool = false
+        overviewMarks: Bool = false,
+        vimRegisters: VimRegisters? = nil,
+        onVimStatus: ((String) -> Void)? = nil,
+        onVimAction: ((VimAction) -> Void)? = nil
     ) {
+        self.vimRegisters = vimRegisters
+        self.onVimStatus = onVimStatus
+        self.onVimAction = onVimAction
         self.overviewMarks = overviewMarks
         self.zone = zone
         self.lineEndHint = lineEndHint
@@ -932,6 +944,8 @@ public struct EditorView: PrimitiveView {
         }
         let switched = (stateStore != nil ? stateKey : nil) != leaf.editingKey
         if switched {
+            leaf.cancelVim()
+            leaf.vim = nil
             leaf.caretBeforeScroll = nil
             leaf.lastCaretKeyTime = nil
             if !adoptStoredState(leaf) {
@@ -944,6 +958,7 @@ public struct EditorView: PrimitiveView {
             leaf.seedLogicalRows()
         }
         if leaf.editing.text != text {
+            leaf.cancelVim()
             leaf.caretBeforeScroll = nil
             leaf.lastCaretKeyTime = nil
             leaf.editing.setText(text, keepingCursor: true)
@@ -1027,6 +1042,15 @@ public struct EditorView: PrimitiveView {
         leaf.font = resolvedFont
         leaf.color = style.text
         leaf.fillColor = theme.inset
+        leaf.onVimStatus = onVimStatus
+        leaf.onVimAction = onVimAction
+        if leaf.vim?.registers !== vimRegisters {
+            leaf.cancelVim()
+            leaf.vim = vimRegisters.map(VimEditing.init)
+            leaf.onVimStatus?(VimEditing.Mode.normal.rawValue)
+        }
+        if isReadOnly && !leaf.isReadOnly { leaf.cancelVim() }
+        leaf.vim?.alignNormalCursor(in: &leaf.editing)
         leaf.isReadOnly = isReadOnly
         leaf.observeFocusLoss(unfocusedSelection)
         leaf.isMultiline = true
@@ -1106,6 +1130,10 @@ public struct EditorView: PrimitiveView {
         configureFollow(leaf)
 
         let binding = _text
+        // Palettes remember the focused node, including which side of a diff.
+        FocusTargets.register(leaf.id) { [weak leaf] in
+            leaf?.focusSelf(binding: binding, onSubmit: nil)
+        }
         controller?.leaf = leaf
         controller?.install(
             reveal: { [weak leaf] line in
@@ -1238,6 +1266,8 @@ public struct EditorView: PrimitiveView {
                 return
             }
             leaf.focusSelf(binding: binding, onSubmit: nil)
+            leaf.vim?.pointerWillMove(in: &leaf.editing)
+            if let vim = leaf.vim { leaf.onVimStatus?(vim.label) }
             // Clicks in the gutter select the whole line, as they do in every
             // editor with one — unless the row is decorated and the app
             // wants to hear about that instead.
@@ -1270,6 +1300,7 @@ public struct EditorView: PrimitiveView {
                     leaf.reportCaretDeparture(departure)
                 } else {
                     leaf.editing.setCursor(hit)
+                    leaf.vim?.alignNormalCursor(in: &leaf.editing)
                     PointerCapture.capture(
                         leaf.id,
                         onMove: { [weak leaf] wx, wy in

@@ -28,6 +28,7 @@ public struct EditorPreferences: Equatable, Sendable {
     public let fontFamily: String
     public let fontSize: Float
     public let lineHeight: Float
+    public let vimMode: Bool
     public let wordWrap: Bool
     public let lineNumbers: Bool
     public let highlightChangedLines: Bool
@@ -42,7 +43,7 @@ public struct EditorPreferences: Equatable, Sendable {
 
     public static let defaults = Self(
         fontFamily: "Noto Sans Mono", fontSize: 14, lineHeight: 1.5,
-        wordWrap: false, lineNumbers: true, highlightChangedLines: true,
+        vimMode: false, wordWrap: false, lineNumbers: true, highlightChangedLines: true,
         tabSize: 4, insertSpaces: true, detectIndentation: true, warmSemanticTokens: true, languageIndentation: [:]
     )
 
@@ -53,6 +54,7 @@ public struct EditorPreferences: Equatable, Sendable {
     fileprivate var fields: [String: JSONValue] {
         [
             "fontFamily": .string(fontFamily), "fontSize": .number(String(fontSize)),
+            "vimMode": .bool(vimMode),
             "lineHeight": .number(String(lineHeight)), "wordWrap": .bool(wordWrap),
             "lineNumbers": .bool(lineNumbers), "highlightChangedLines": .bool(highlightChangedLines),
             "tabSize": .number(String(tabSize)), "insertSpaces": .bool(insertSpaces),
@@ -319,6 +321,7 @@ private struct SettingsValidator {
                 guard let value = Self.float($0, in: 0...10), value > 0 else { return nil }
                 return value
             },
+            vimMode: read(path("vimMode"), "a Boolean", fallback: fallback.vimMode, Self.bool),
             wordWrap: read(path("wordWrap"), "a Boolean", fallback: fallback.wordWrap, Self.bool),
             lineNumbers: read(path("lineNumbers"), "a Boolean", fallback: fallback.lineNumbers, Self.bool),
             highlightChangedLines: read(

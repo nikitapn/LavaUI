@@ -153,6 +153,16 @@ final class EditorSession {
     var runningLineAction = false
     /// One line under the toolbar. Not a toast: a write that failed should
     /// still be readable a minute later.
+    let vimRegisters = VimRegisters()
+    var vimStatus = VimEditing.Mode.normal.rawValue
+    var vimEditorFocused: Bool {
+        if let diff = visibleDiff { return diff.oldController.isFocused || diff.newController.isFocused }
+        return controller.isFocused
+    }
+    var vimEnabled: Bool {
+        get { EditorToggle.vimMode.value(in: editorPreferences) }
+        set { setEditorSetting(.vimMode, to: newValue) }
+    }
     var notice: String?
 
     /// A close the user has to confirm, because the document has unsaved
@@ -677,7 +687,8 @@ final class EditorSession {
     }
 
     private var navigationLocation: NavigationLocation {
-        let position = active.preview == nil && active.isLoaded ? controller.navigationPosition : nil
+        let documentController = visibleDiff.flatMap { $0.isEditable ? $0.newController : nil } ?? controller
+        let position = active.preview == nil && active.isLoaded ? documentController.navigationPosition : nil
         return NavigationLocation(id: active.id, url: active.url,
                                   position: position ?? active.position ?? .start)
     }

@@ -756,7 +756,7 @@ var targets: [Target] = [
         dependencies: ["LavaUI", "LavaText", "TraceLoomCore", "LavaTermCore"],
         swiftSettings: interopCxx
     ),
-    .testTarget(name: "LavaTextTests", dependencies: ["LavaText"]),
+    .testTarget(name: "LavaTextTests", dependencies: ["LavaText"], resources: [.copy("Fixtures")]),
     .testTarget(name: "LavaMenuTests", dependencies: ["LavaMenu"]),
     .testTarget(name: "LavaShellTests", dependencies: ["LavaShell"]),
     .testTarget(name: "LavaNetworkCoreTests", dependencies: ["LavaNetworkCore"]),

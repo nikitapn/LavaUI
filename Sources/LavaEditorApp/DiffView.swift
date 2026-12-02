@@ -83,6 +83,7 @@ struct DiffPane: View {
                         wraps: false,
                         visibleLines: 24,
                         lineMarks: Self.marks(alignment.old, fill: colors.removed, bar: colors.removedBar, sign: "−"),
+                        controller: model.oldController,
                         onZoom: { session.zoom(by: $0) },
                         lineGaps: alignment.old.gaps.map { EditorLineGap(line: $0.line, rows: $0.rows) },
                         rangeFills: alignment.old.words.map { EditorRangeFill(range: $0, color: colors.removedWord) },
@@ -91,6 +92,7 @@ struct DiffPane: View {
                         // the blank rows pad both sides to one length.
                         overviewMarks: true
                     )
+                    .documentVim(session, document: nil)
                     .flexGrow(1)
                     .agentId("diff-old")
                 }
@@ -127,6 +129,7 @@ struct DiffPane: View {
                         stateKey: model.documentID,
                         overviewMarks: true
                     )
+                    .documentVim(session, document: model.isEditable ? model.newController : nil)
                     .flexGrow(1)
                     .agentId("diff-new")
                   }

@@ -63,6 +63,13 @@ struct LavaEditorApp {
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
+                if session.pendingWorkspace == nil, event.x > 0, event.button == KeyCode.r,
+                   Int32(event.y) & (KeyMods.control | KeyMods.shift | KeyMods.alt | KeyMods.superKey) == KeyMods.control,
+                   session.vimEnabled, session.vimEditorFocused, session.vimStatus == VimEditing.Mode.normal.rawValue,
+                   FocusManager.handle(KeyEvent(key: event.button, mods: Int32(event.y))) {
+                    LavaApp.suppressRawKeyText()
+                    return true
+                }
                 // Take these even at the end of history: a disabled menu item
                 // would pass the arrow on to the editor and move the caret.
                 if session.pendingWorkspace == nil, Int32(event.y) & (KeyMods.alt | KeyMods.control | KeyMods.shift | KeyMods.superKey) == KeyMods.alt,
@@ -341,6 +348,9 @@ struct LavaEditorApp {
                          isEnabled: session.project != nil) { session.project?.refresh() }
                 MenuItem("Toggle Inline Blame", id: "view.inline-blame", isChecked: session.blame.enabled) {
                     session.toggleInlineBlame()
+                }
+                MenuItem("Toggle Vim Mode", id: "view.vim-mode", isChecked: session.vimEnabled) {
+                    session.vimEnabled.toggle()
                 }
                 MenuItem("Toggle Soft Wrap", id: "view.wrap", isChecked: session.wraps) {
                     session.wraps.toggle()

@@ -1,0 +1,131 @@
+import XCTest
+@testable import LavaUI
+
+final class VimInputTests: XCTestCase {
+    override func tearDown() {
+        FocusManager.clear()
+        super.tearDown()
+    }
+
+    private func type(_ keys: String) {
+        for character in keys { XCTAssertTrue(FocusManager.handle(character: character)) }
+    }
+
+    func testPendingCommandFollowsFocusedEditor() throws {
+        var text = "one two three"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let controller = EditorController()
+        let editor = EditorView(text: binding, controller: controller, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(editor.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        type("2d3")
+        XCTAssertEqual(controller.pendingVimInput, "2d3")
+        type("w")
+        XCTAssertEqual(controller.pendingVimInput, "")
+        type(" f")
+        XCTAssertEqual(controller.pendingVimInput, " f")
+        _ = FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0))
+        type("/foo")
+        _ = FocusManager.handle(KeyEvent(key: KeyCode.backspace, mods: 0))
+        XCTAssertEqual(controller.pendingVimInput, "/fo")
+        FocusManager.clear()
+        XCTAssertEqual(controller.pendingVimInput, "")
+        controller.focus()
+        XCTAssertEqual(controller.pendingVimInput, "")
+        type("ihello")
+        XCTAssertEqual(controller.pendingVimInput, "")
+    }
+
+    func testLeaderFocusInsertAndEditorActions() throws {
+        var text = ""
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let registers = VimRegisters()
+        var actions: [VimAction] = []
+        var status = ""
+        let editor = EditorView(text: binding, vimRegisters: registers,
+                                onVimStatus: { status = $0 }, onVimAction: { actions.append($0) })
+        let leaf = try XCTUnwrap(editor.mountPrimitive() as? LeafNode)
+        leaf.focusSelf(binding: binding, onSubmit: nil)
+        type("ihello world")
+        XCTAssertEqual(status, "INSERT")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0)))
+        XCTAssertEqual(text, "hello world")
+        XCTAssertEqual(status, "NORMAL")
+        XCTAssertEqual(leaf.editing.offset(of: leaf.editing.focus), 10)
+        type("u")
+        XCTAssertEqual(text, "")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.r, mods: KeyMods.control)))
+        XCTAssertEqual(text, "hello world")
+        type(" ff pf")
+        type(" f")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0)))
+        type("fgd:w")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0)))
+        XCTAssertEqual(actions, [.command("file.find-file"), .command("file.find-project-file"), .definition, .command("file.save")])
+        type(" p")
+        var query = ""
+        let search = Binding(get: { query }, set: { query = $0 })
+        let field = try XCTUnwrap(TextField(text: search).mountPrimitive() as? LeafNode)
+        field.focusSelf(binding: search, onSubmit: nil)
+        type(" ff")
+        leaf.focusSelf(binding: binding, onSubmit: nil)
+        type("f")
+        XCTAssertEqual(actions.count, 4)
+        XCTAssertEqual(query, " ff")
+    }
+
+    func testRefocusAfterPickerReturnsToSameEditorWhenVimIsToggled() throws {
+        var text = "new"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        var view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let target = try XCTUnwrap(FocusManager.focusedID)
+        FocusManager.clear()
+        view.vimRegisters = nil
+        _ = view.reconcilePrimitive(pane)
+        XCTAssertTrue(FocusManager.refocus(target))
+        type("i")
+        XCTAssertEqual(text, "inew")
+    }
+
+    func testTabSwitchDropsPendingOperatorAndSharesRegister() throws {
+        let store = EditorStateStore()
+        let registers = VimRegisters()
+        var documents = ["first", "second"]
+        var tab = 0
+        let binding = Binding(get: { documents[tab] }, set: { documents[tab] = $0 })
+        func view() -> EditorView {
+            EditorView(text: binding, stateStore: store, stateKey: tab, vimRegisters: registers)
+        }
+        let leaf = try XCTUnwrap(view().mountPrimitive() as? LeafNode)
+        leaf.focusSelf(binding: binding, onSubmit: nil)
+        type("yyd")
+        tab = 1
+        _ = view().reconcilePrimitive(leaf)
+        type("p")
+        XCTAssertEqual(documents[1], "second\nfirst")
+        type("iX")
+        tab = 0
+        _ = view().reconcilePrimitive(leaf)
+        XCTAssertEqual(leaf.vim?.mode, .normal)
+        XCTAssertEqual(documents[0], "first")
+        tab = 1
+        _ = view().reconcilePrimitive(leaf)
+        type("u")
+        XCTAssertEqual(documents[1], "second\nfirst")
+    }
+
+    func testReadOnlyAllowsYankAndNavigation() throws {
+        let binding = Binding.constant("one two")
+        let registers = VimRegisters()
+        let editor = EditorView(text: binding, isReadOnly: true, vimRegisters: registers)
+        let leaf = try XCTUnwrap(editor.mountPrimitive() as? LeafNode)
+        leaf.editing.setCursor(leaf.editing.text.startIndex)
+        leaf.focusSelf(binding: binding, onSubmit: nil)
+        type("wyyxidw")
+        XCTAssertEqual(leaf.editing.text, "one two")
+        XCTAssertEqual(leaf.editing.offset(of: leaf.editing.focus), 4)
+        XCTAssertEqual(registers.text, "one two\n")
+    }
+}
