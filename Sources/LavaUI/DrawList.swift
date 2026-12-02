@@ -762,11 +762,15 @@ public final class DrawList {
     /// count — the shape a donut-chart wedge needs, where a hole in the
     /// middle means no single point can fan to the whole boundary.
     ///
+    /// `topUnderPrev`: the edge between the two arcs' first points meets a
+    /// shape drawn before this one — this one runs half a pixel into it rather
+    /// than fading too.
     /// `bottomUnderNext`: the edge between the two arcs' last points meets a
     /// shape drawn after this one, which antialiases the seam — this one runs
     /// half a pixel under it rather than fading too (see `PieSliceEdges`).
     public func ring(
         inner: [(x: Float, y: Float)], outer: [(x: Float, y: Float)], color: Color,
+        topUnderPrev: Bool = false,
         bottomUnderNext: Bool = false
     ) {
         guard inner.count == outer.count, inner.count >= 2 else { return }
@@ -776,8 +780,9 @@ public final class DrawList {
             points.append(inner[i])
             points.append(outer[i])
         }
-        // `mesh`'s flag 8: the end side runs under the next shape.
-        emitMesh(points, color: color, isRing: true, seams: bottomUnderNext ? 8 : 0)
+        // `mesh`'s flags: 4 = start side runs under/into neighbour, 8 = end side does.
+        let seams: UInt32 = (topUnderPrev ? 4 : 0) | (bottomUnderNext ? 8 : 0)
+        emitMesh(points, color: color, isRing: true, seams: seams)
     }
 
     /// How a pie wedge's two straight sides meet the wedges beside it.
@@ -2750,14 +2755,12 @@ extension DrawList {
             let lineText = line.text, run = line.run
 
             if let span = line.selection {
-                let slice = Self.selectionSlice(
+                emitSelectionSlice(
                     top: lineTop, height: lineH, span: span,
                     above: row > 0 ? lines[row - 1].selection : nil,
                     below: row + 1 < lines.count ? lines[row + 1].selection : nil,
-                    radius: Self.selectionCornerRadius
+                    color: leaf.selectionColor(focused: focused)
                 )
-                ring(inner: slice.left, outer: slice.right, color: leaf.selectionColor(focused: focused),
-                     bottomUnderNext: slice.joinsBelow)
             }
 
             if !lineText.isEmpty {
@@ -3339,14 +3342,10 @@ extension DrawList {
                 }
                 let above = selectionSpans[row - 1].flatMap { touches(row - 1, row) ? $0 : nil }
                 let below = selectionSpans[row + 1].flatMap { touches(row, row + 1) ? $0 : nil }
-                let slice = Self.selectionSlice(
+                emitSelectionSlice(
                     top: rowTop, height: lineH, span: span, above: above, below: below,
-                    radius: Self.selectionCornerRadius
+                    color: leaf.selectionColor(focused: focused)
                 )
-                // Drawn top to bottom, so a slice that continues runs under
-                // the next one's antialiased top edge instead of fading too.
-                ring(inner: slice.left, outer: slice.right, color: leaf.selectionColor(focused: focused),
-                     bottomUnderNext: slice.joinsBelow)
             }
 
             var lineSpans: [HighlightSpan]
@@ -3958,11 +3957,46 @@ extension DrawList {
     ///
     /// The piece is monotone in y: `left[i]` and `right[i]` are the edges at
     /// the same height, top to bottom, ready for `ring(inner:outer:)`.
-    /// `joinsBelow` says the bottom edge is a seam with the next row's piece.
+    ///
+    /// Only an edge completely covered by its neighbour may use the `under`
+    /// seam flag (`kMeshStartUnder` / `kMeshEndUnder`): extending an edge that
+    /// overhangs the neighbour leaves an un-antialiased outer edge and flips
+    /// its normal against the overhanging rounded corner's nearly-vertical
+    /// normal, slanting the bottom/top edge by ~0.4 px and producing a 1 px
+    /// step at fractional scroll offsets. So whichever row fits inside the
+    /// other owns the `under` flag, and a staggered pair seals its interior
+    /// overlap with `staggeredSeamBelow`.
+    struct SelectionSlice {
+        var left: [(x: Float, y: Float)]
+        var right: [(x: Float, y: Float)]
+        var joinsAbove: Bool
+        var joinsBelow: Bool
+        var staggeredSeamBelow: (lo: Float, hi: Float)?
+    }
+
+    private func emitSelectionSlice(
+        top: Float, height: Float, span: (lo: Float, hi: Float),
+        above: (lo: Float, hi: Float)?, below: (lo: Float, hi: Float)?,
+        color: Color
+    ) {
+        let slice = Self.selectionSlice(
+            top: top, height: height, span: span, above: above, below: below,
+            radius: Self.selectionCornerRadius
+        )
+        ring(
+            inner: slice.left, outer: slice.right, color: color,
+            topUnderPrev: slice.joinsAbove,
+            bottomUnderNext: slice.joinsBelow
+        )
+        if let seam = slice.staggeredSeamBelow, seam.hi > seam.lo {
+            rect(x: seam.lo, y: top + height - 0.5, w: seam.hi - seam.lo, h: 1, color: color)
+        }
+    }
+
     static func selectionSlice(
         top: Float, height: Float, span: (lo: Float, hi: Float),
         above: (lo: Float, hi: Float)?, below: (lo: Float, hi: Float)?, radius: Float
-    ) -> (left: [(x: Float, y: Float)], right: [(x: Float, y: Float)], joinsBelow: Bool) {
+    ) -> SelectionSlice {
         let width = span.hi - span.lo
         let limit = max(0, min(radius, height / 2))
 
@@ -4014,7 +4048,24 @@ extension DrawList {
             left.append((span.lo + inset(topLeft, d) + inset(bottomLeft, up), top + d))
             right.append((span.hi - inset(topRight, d) - inset(bottomRight, up), top + d))
         }
-        let joinsBelow = below.map { $0.lo < span.hi && $0.hi > span.lo } ?? false
-        return (left, right, joinsBelow)
+        func overlaps(_ a: (lo: Float, hi: Float), _ b: (lo: Float, hi: Float)) -> Bool {
+            a.lo < b.hi && a.hi > b.lo
+        }
+        func fitsWithin(_ inner: (lo: Float, hi: Float), _ outer: (lo: Float, hi: Float)) -> Bool {
+            inner.lo >= outer.lo - 0.5 && inner.hi <= outer.hi + 0.5
+        }
+        let joinsBelow = below.map { overlaps(span, $0) && fitsWithin(span, $0) } ?? false
+        let joinsAbove = above.map {
+            overlaps(span, $0) && fitsWithin(span, $0) && !fitsWithin($0, span)
+        } ?? false
+        let staggeredSeamBelow: (lo: Float, hi: Float)? = below.flatMap { b in
+            guard overlaps(span, b), !fitsWithin(span, b), !fitsWithin(b, span) else { return nil }
+            return (lo: max(span.lo, b.lo), hi: min(span.hi, b.hi))
+        }
+        return SelectionSlice(
+            left: left, right: right,
+            joinsAbove: joinsAbove, joinsBelow: joinsBelow,
+            staggeredSeamBelow: staggeredSeamBelow
+        )
     }
 }
