@@ -126,6 +126,7 @@ extension LeafNode {
             let maximum = maxScrollY(lineHeight: font.lineHeight)
             let grab = localY >= m.along && localY < m.along + m.thumb
                 ? localY - m.along : m.thumb / 2
+            rememberCaretBeforeScroll()
             ScrollbarDrag.begin(id, axis: .vertical)
             let apply = { [weak self] (windowY: Float) in
                 guard let self else { return }
@@ -152,6 +153,7 @@ extension LeafNode {
             let trackX = localX - inset
             let grab = trackX >= m.along && trackX < m.along + m.thumb
                 ? trackX - m.along : m.thumb / 2
+            rememberCaretBeforeScroll()
             ScrollbarDrag.begin(id, axis: .horizontal)
             let apply = { [weak self] (windowX: Float) in
                 guard let self else { return }

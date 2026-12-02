@@ -47,6 +47,14 @@ struct LavaEditorApp {
         if let remote { RemoteLaunch.watch(remote, session: session) }
         #endif
 
+        // The saved selection is applied when the document editor mounts.
+        // Its keyboard target exists after that first frame.
+        FrameTasks.after {
+            guard FocusManager.focusedID == nil, session.pendingWorkspace == nil,
+                  session.active.preview == nil, session.visibleDiff == nil else { return }
+            session.controller.focus()
+        }
+
         session.commandMenu = { menuBar(session: session, fontDialog: fontDialog, editor: editor) }
 
         LavaHost.run(
@@ -55,6 +63,13 @@ struct LavaEditorApp {
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
+                // Take these even at the end of history: a disabled menu item
+                // would pass the arrow on to the editor and move the caret.
+                if session.pendingWorkspace == nil, Int32(event.y) & (KeyMods.alt | KeyMods.control | KeyMods.shift | KeyMods.superKey) == KeyMods.alt,
+                   event.button == KeyCode.left || event.button == KeyCode.right {
+                    if event.x > 0 { session.navigateHistory(forward: event.button == KeyCode.right) }
+                    return true
+                }
                 if session.pendingWorkspace == nil, event.x > 0, KeyMods.controlShift(Int32(event.y)) {
                     let command: EditorSession.WindowZoom? = switch event.button {
                     case KeyCode.kpAdd: .increase
@@ -264,6 +279,11 @@ struct LavaEditorApp {
                 ) { session.stepDiff(forward: false) }
             }
             Menu("View", id: "view") {
+                MenuItem("Go Back", id: "view.go-back", shortcut: KeyShortcut(KeyCode.left, .option),
+                         isEnabled: session.canNavigateBack) { session.navigateHistory(forward: false) }
+                MenuItem("Go Forward", id: "view.go-forward", shortcut: KeyShortcut(KeyCode.right, .option),
+                         isEnabled: session.canNavigateForward) { session.navigateHistory(forward: true) }
+                MenuSeparator()
                 MenuItem("Zoom In", id: "view.zoom-in", shortcut: KeyShortcut(KeyCode.equal, [.primary, .shift])) {
                     session.zoomWindow(.increase)
                 }

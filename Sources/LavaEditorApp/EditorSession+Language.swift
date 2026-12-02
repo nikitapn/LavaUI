@@ -156,11 +156,12 @@ extension EditorSession {
         }
         // A definition is somewhere to look, not something to keep: following
         // three of them should not leave three tabs.
-        open([url.standardizedFileURL], mode: .preview)
-        guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
-        let positions = languageServers.positions(for: active.id, text: active.text, encoding: encoding)
-        guard let range = positions.characterRange(for: location.range) else { return }
-        select(range)
+        open([url.standardizedFileURL], mode: .preview) {
+            guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
+            let positions = languageServers.positions(for: active.id, text: active.text, encoding: encoding)
+            guard let range = positions.characterRange(for: location.range) else { return }
+            select(range)
+        }
     }
 }
 

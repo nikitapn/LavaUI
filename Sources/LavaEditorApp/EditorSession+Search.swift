@@ -45,13 +45,14 @@ extension EditorSession {
     /// to it — a click, Enter — and is off while the results are walked with
     /// the arrows, which keep it.
     func openProjectMatch(_ url: URL, line: ProjectSearchLine, match: Int, focus: Bool = true) {
-        open([url], mode: .preview)
-        guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
-        guard let range = line.selection(in: active.text, match: match) else {
-            notice = "This line has changed. Run the search again to refresh the results."
-            return
+        open([url], mode: .preview) {
+            guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
+            guard let range = line.selection(in: active.text, match: match) else {
+                notice = "This line has changed. Run the search again to refresh the results."
+                return
+            }
+            select(range, focus: focus)
         }
-        select(range, focus: focus)
     }
 
     /// Selects `range` in the document in front and scrolls it into view.
@@ -66,7 +67,9 @@ extension EditorSession {
         // The controller still points at the outgoing buffer until the next
         // frame. After layout it can also reveal the match horizontally.
         FrameTasks.after { [weak self] in
-            guard let self, active.id == destination else { return }
+            guard let self, active.id == destination,
+                  let current = controller.requestedPosition,
+                  current.anchor == position.anchor, current.focus == position.focus else { return }
             controller.reveal(range: range)
             if focus { controller.focus() }
         }

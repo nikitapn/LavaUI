@@ -55,6 +55,16 @@ final class EditorSession {
             }
         }
     }
+    // Only the availability of a command is visible in the interface.
+    @ObservationIgnored private var backLocations: [NavigationLocation] = [] {
+        didSet { if canNavigateBack == backLocations.isEmpty { canNavigateBack = !backLocations.isEmpty } }
+    }
+    @ObservationIgnored private var forwardLocations: [NavigationLocation] = [] {
+        didSet { if canNavigateForward == forwardLocations.isEmpty { canNavigateForward = !forwardLocations.isEmpty } }
+    }
+    private(set) var canNavigateBack = false
+    private(set) var canNavigateForward = false
+
     var activeIndex = 0 {
         // The tab in front is the one whose highlighting a server is asked for.
         didSet {
@@ -452,6 +462,8 @@ final class EditorSession {
     }
 
     func applySession(_ saved: EditorSessionSnapshot, revealActive: Bool) {
+        backLocations.removeAll()
+        forwardLocations.removeAll()
         closeFolder()
         showsSidebar = saved.showsSidebar ?? true
         sidebarFraction = min(0.6, max(0.1, saved.sidebarFraction ?? 0.24))
@@ -653,10 +665,83 @@ final class EditorSession {
 
     // MARK: - Switching
 
+    private struct NavigationLocation {
+        let id: Int
+        let url: URL?
+        let position: EditorPosition
+
+        func matches(_ other: Self) -> Bool {
+            (id == other.id || (url != nil && url == other.url))
+                && position.anchor == other.position.anchor && position.focus == other.position.focus
+        }
+    }
+
+    private var navigationLocation: NavigationLocation {
+        let position = active.preview == nil && active.isLoaded ? controller.navigationPosition : nil
+        return NavigationLocation(id: active.id, url: active.url,
+                                  position: position ?? active.position ?? .start)
+    }
+
+    private func recordDeparture(_ origin: NavigationLocation) {
+        guard !origin.matches(navigationLocation) else { return }
+        appendDeparture(origin)
+    }
+
+    func recordCaretDeparture(_ position: EditorPosition, documentID: Int) {
+        guard active.id == documentID else { return }
+        appendDeparture(NavigationLocation(id: documentID, url: active.url, position: position))
+    }
+
+    private func appendDeparture(_ origin: NavigationLocation) {
+        if !forwardLocations.isEmpty { forwardLocations.removeAll() }
+        // A replaced empty scratch tab has neither a buffer nor a path to return to.
+        guard origin.id == active.id || origin.url != nil || documents.contains(where: { $0.id == origin.id }) else { return }
+        if backLocations.last?.matches(origin) == true { backLocations.removeLast() }
+        backLocations.append(origin)
+        if backLocations.count > 100 { backLocations.removeFirst() }
+    }
+
+    func navigateHistory(forward: Bool) {
+        let origin = navigationLocation
+        while let target = forward ? forwardLocations.popLast() : backLocations.popLast() {
+            guard !target.matches(origin) else { continue }
+            let index: Int
+            if let open = documents.firstIndex(where: {
+                $0.id == target.id || (target.url != nil && $0.url == target.url)
+            }) {
+                index = open
+            } else {
+                // Preview tabs may have been replaced. Reopen through the workspace's
+                // file service so the same history works for remote workspaces.
+                guard let url = target.url else { continue }
+                var document = EditorDocument(id: takeID(), url: url, text: "", isLoaded: false)
+                guard document.load(from: files) else { continue }
+                documents.append(document)
+                index = documents.count - 1
+                refreshBaseline(index)
+            }
+            if forward { backLocations.append(origin) } else { forwardLocations.append(origin) }
+            activate(index, recordHistory: false)
+            if visibleDiff != nil { closeDiff() }
+            documents[index].position = target.position
+            controller.restore(target.position)
+            if active.preview == nil {
+                let destination = active.id
+                FrameTasks.after { [weak self] in
+                    guard let self, active.id == destination else { return }
+                    controller.focus()
+                }
+            }
+            return
+        }
+    }
+
     /// Brings `index` to the front, saving where the outgoing document was and
     /// restoring where the incoming one left off.
-    func activate(_ index: Int) {
+    func activate(_ index: Int, recordHistory: Bool = true) {
         guard documents.indices.contains(index), index != activeIndex else { return }
+        let origin = navigationLocation
+        defer { if recordHistory { recordDeparture(origin) } }
         stashPosition()
         activeIndex = index
         // Applied on the editor's next reconcile, which is the first moment
@@ -674,7 +759,8 @@ final class EditorSession {
     func stashPosition() {
         guard documents.indices.contains(activeIndex),
               documents[activeIndex].isLoaded,
-              let position = controller.position()
+              documents[activeIndex].preview == nil,
+              let position = controller.requestedPosition
         else { return }
         documents[activeIndex].position = position
     }
@@ -712,6 +798,8 @@ final class EditorSession {
     }
 
     func newDocument() {
+        let origin = navigationLocation
+        defer { recordDeparture(origin) }
         stashPosition()
         documents.append(EditorDocument(id: takeID(), url: nil, text: ""))
         activeIndex = documents.count - 1
@@ -732,8 +820,9 @@ final class EditorSession {
         open(urls, mode: .normal)
     }
 
-    func open(_ urls: [URL], mode: EditorTabPolicy.OpenMode) {
+    func open(_ urls: [URL], mode: EditorTabPolicy.OpenMode, onOpen: () -> Void = {}) {
         guard !urls.isEmpty else { return }
+        let origin = navigationLocation
         notice = nil
         stashPosition()
         let outgoingID = active.id
@@ -791,6 +880,8 @@ final class EditorSession {
             if scratch < activeIndex { activeIndex -= 1 }
         }
         followActive()
+        onOpen()
+        recordDeparture(origin)
     }
 
     @discardableResult
@@ -922,6 +1013,8 @@ final class EditorSession {
         if case .terminal(let terminal)? = documents[index].preview?.content, !terminal.session.exited {
             terminal.session.stop()
         }
+        let origin = index == activeIndex ? navigationLocation : nil
+        defer { if let origin { recordDeparture(origin) } }
         if pendingClose == documents[index].id { pendingClose = nil }
         forgetTab(documents[index].id)
         if documents.count == 1 {
@@ -1063,6 +1156,8 @@ final class EditorSession {
     }
 
     func forgetTab(_ id: Int) {
+        backLocations.removeAll { $0.id == id && $0.url == nil }
+        forwardLocations.removeAll { $0.id == id && $0.url == nil }
         baselineHeads[id] = nil
         baselineRequests[id] = nil
         gitBaselines[id] = nil
@@ -1117,7 +1212,9 @@ final class EditorSession {
 
     private func revealCurrentMatch() {
         guard let match = find.search.current else { return }
+        let origin = navigationLocation
         find.hasRevealedMatch = controller.reveal(range: match)
+        if find.hasRevealedMatch { recordDeparture(origin) }
     }
 
     func replaceCurrent() {
@@ -1238,9 +1335,11 @@ final class EditorSession {
         #endif
         for (path, line) in outcome.opens {
             let url = resolve(path)
-            open([url.standardizedFileURL])
-            guard line > 0, active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { continue }
-            moveCaret(toLine: line)
+            open([url.standardizedFileURL], mode: .normal) {
+                if line > 0, active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL {
+                    moveCaret(toLine: line)
+                }
+            }
         }
         if let message = outcome.message, !message.isEmpty { notice = message }
     }
@@ -1347,7 +1446,9 @@ final class EditorSession {
             notice = "Not a line number: \(gotoLine)"
             return
         }
+        let origin = navigationLocation
         controller.reveal(line: line)
+        recordDeparture(origin)
     }
 
     // MARK: - Command line

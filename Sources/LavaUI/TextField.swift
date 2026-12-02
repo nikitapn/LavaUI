@@ -1194,6 +1194,7 @@ extension LeafNode {
                 guard let self else { return false }
                 guard !self.isReadOnly else { return true }
                 let before = self.secureSnapshot()
+                self.lastCaretKeyTime = nil
                 self.editing.insert(String(character))
                 binding.wrappedValue = self.committedText(after: before)
                 self.afterEdit()
@@ -1368,6 +1369,22 @@ extension LeafNode {
             return true
         }
 
+        var departure: CaretDeparture?
+        if onCaretDeparture != nil {
+            switch event.key {
+            case KeyCode.left, KeyCode.right, KeyCode.up, KeyCode.down,
+                 KeyCode.home, KeyCode.end, KeyCode.pageUp, KeyCode.pageDown:
+                let now = MonotonicTime.seconds()
+                if lastCaretKeyTime.map({ now - $0 > 0.6 }) ?? true {
+                    departure = captureCaretDeparture()
+                }
+                // A key that cannot move the caret must not start a burst.
+                if departure == nil { lastCaretKeyTime = now }
+            default:
+                lastCaretKeyTime = nil
+            }
+        }
+
         switch event.key {
         case KeyCode.left:
             event.control ? editing.moveWordLeft(extending: shift)
@@ -1459,6 +1476,9 @@ extension LeafNode {
             afterCaretMove()
         }
         followCaret()
+        if let departure, reportCaretDeparture(departure) {
+            lastCaretKeyTime = MonotonicTime.seconds()
+        }
         return true
     }
 }

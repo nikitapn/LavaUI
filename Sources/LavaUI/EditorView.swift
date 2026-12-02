@@ -310,6 +310,15 @@ public final class EditorController {
     /// Where the editor is right now, or nil if it is not mounted.
     public func position() -> EditorPosition? { captureAction?() }
 
+    /// The destination of an outstanding restore, or the mounted position.
+    /// During a tab switch the mounted editor can still contain the previous buffer.
+    public var requestedPosition: EditorPosition? { pendingPosition ?? position() }
+
+    /// For Back and Forward, keep the viewport in which the caret was left.
+    public var navigationPosition: EditorPosition? {
+        pendingPosition ?? leaf?.unmovedCaretBeforeScroll?.position ?? position()
+    }
+
     /// One-based logical line at the active end of the selection.
     public func caretLine() -> Int? { caretLineAction?() }
 
@@ -785,6 +794,9 @@ public struct EditorView: PrimitiveView {
     /// The character under the resting pointer, or nil — told only when it
     /// changes, and never while Control is held (that is a link).
     public var onPointerOffset: ((Int?) -> Void)?
+    /// The position left by a pointer selection or a burst of keyboard navigation.
+    /// Typing and programmatic selection changes do not call this.
+    public var onCaretDeparture: ((EditorPosition) -> Void)?
     /// Sees each key press before the editor. Return true to take it.
     public var onKey: ((KeyEvent) -> Bool)?
     /// A language server's highlighting, laid over the highlighter's per
@@ -846,6 +858,7 @@ public struct EditorView: PrimitiveView {
         completion: EditorCompletionList? = nil,
         onCompletionPick: ((Int?) -> Void)? = nil,
         onPointerOffset: ((Int?) -> Void)? = nil,
+        onCaretDeparture: ((EditorPosition) -> Void)? = nil,
         onKey: ((KeyEvent) -> Bool)? = nil,
         onFollow: ((Int) -> Void)? = nil,
         lineGaps: [EditorLineGap] = [],
@@ -890,6 +903,7 @@ public struct EditorView: PrimitiveView {
         self.hoverCard = hoverCard
         self.completion = completion
         self.onCompletionPick = onCompletionPick
+        self.onCaretDeparture = onCaretDeparture
         self.onPointerOffset = onPointerOffset
         self.onKey = onKey
     }
@@ -918,6 +932,8 @@ public struct EditorView: PrimitiveView {
         }
         let switched = (stateStore != nil ? stateKey : nil) != leaf.editingKey
         if switched {
+            leaf.caretBeforeScroll = nil
+            leaf.lastCaretKeyTime = nil
             if !adoptStoredState(leaf) {
                 // Leaving a store for an editor's own state: a fresh one, not
                 // the document's, which stays in the store.
@@ -928,6 +944,8 @@ public struct EditorView: PrimitiveView {
             leaf.seedLogicalRows()
         }
         if leaf.editing.text != text {
+            leaf.caretBeforeScroll = nil
+            leaf.lastCaretKeyTime = nil
             leaf.editing.setText(text, keepingCursor: true)
             // Before `configure` reads the row count for the gutter, not after
             // the next layout pass — otherwise a buffer that just grew from 99
@@ -1083,6 +1101,7 @@ public struct EditorView: PrimitiveView {
         leaf.hoverCard = hoverCard
         leaf.completion = completion
         leaf.onCompletionPick = onCompletionPick
+        leaf.onCaretDeparture = onCaretDeparture
         leaf.keyInterceptor = onKey
         configureFollow(leaf)
 
@@ -1226,7 +1245,9 @@ public struct EditorView: PrimitiveView {
                 if let deco = leaf.decoration(atLocalY: localY), let onTap = leaf.onDecorationTap {
                     onTap(deco)
                 } else {
+                    let departure = leaf.captureCaretDeparture()
                     leaf.selectRow(atLocalY: localY)
+                    leaf.reportCaretDeparture(departure)
                 }
             } else if KeyMods.contains(mods, KeyMods.control), let follow = leaf.onFollow,
                       let offset = leaf.linkOffset(
@@ -1242,9 +1263,11 @@ public struct EditorView: PrimitiveView {
                 atLocalX: localX - leaf.gutterWidth + leaf.scrollX,
                 localY: Double(localY) + leaf.scrollY
             ) {
+                let departure = leaf.captureCaretDeparture()
                 let clicks = ClickCounter.register(x: originX + localX, y: originY + localY)
                 if clicks >= 2 {
                     leaf.editing.selectWord(at: hit)
+                    leaf.reportCaretDeparture(departure)
                 } else {
                     leaf.editing.setCursor(hit)
                     PointerCapture.capture(
@@ -1263,7 +1286,8 @@ public struct EditorView: PrimitiveView {
                                 // being selected *from*).
                                 ViewInvalidation.markNeedsRedraw()
                             }
-                        }
+                        },
+                        onUp: { [weak leaf] in leaf?.reportCaretDeparture(departure) }
                     )
                 }
             }
@@ -1331,6 +1355,44 @@ extension LeafNode {
         return characterUnder(localX: localX, localY: localY)?.offset
     }
 
+    struct CaretDeparture {
+        let position: EditorPosition
+        let anchor: String.Index
+        let focus: String.Index
+        let revision: UInt64
+    }
+
+    fileprivate var unmovedCaretBeforeScroll: CaretDeparture? {
+        guard let saved = caretBeforeScroll, saved.revision == editing.revision,
+              saved.anchor == editing.anchor, saved.focus == editing.focus else { return nil }
+        return saved
+    }
+
+    // The first wheel event or scrollbar grab leaves the caret behind. Pair it
+    // with its viewport now, before the next click sees a different screen.
+    func rememberCaretBeforeScroll() {
+        guard onCaretDeparture != nil, unmovedCaretBeforeScroll == nil else { return }
+        caretBeforeScroll = captureCaretDeparture()
+    }
+
+    func captureCaretDeparture() -> CaretDeparture? {
+        guard onCaretDeparture != nil else { return nil }
+        lastCaretKeyTime = nil
+        if let saved = unmovedCaretBeforeScroll { return saved }
+        let position = EditorProbe.measure("caret.historyCapture") { editorPosition() }
+        return CaretDeparture(position: position, anchor: editing.anchor,
+                              focus: editing.focus, revision: editing.revision)
+    }
+
+    @discardableResult
+    func reportCaretDeparture(_ departure: CaretDeparture?) -> Bool {
+        guard let departure, departure.revision == editing.revision,
+              departure.anchor != editing.anchor || departure.focus != editing.focus else { return false }
+        caretBeforeScroll = nil
+        onCaretDeparture?(departure.position)
+        return true
+    }
+
     func editorPosition() -> EditorPosition {
         // `charOffset` is anchored, so the second call walks only the distance
         // between the two ends rather than back to the start of the buffer.
@@ -1369,6 +1431,8 @@ extension LeafNode {
     /// buffer that is there now — which is not necessarily the one it came
     /// from, and after an external edit is not even the same length.
     func apply(_ position: EditorPosition) {
+        caretBeforeScroll = nil
+        lastCaretKeyTime = nil
         // The row table's last upper bound is the character count, already
         // computed. `editing.text.count` would walk the whole buffer for a
         // number we are holding.
@@ -1402,6 +1466,8 @@ extension LeafNode {
     /// "line 400" is a line of the file, and the row it starts at is wherever
     /// the 399 above it happened to break.
     func revealPhysicalLine(_ line: Int, font: UIFont) {
+        caretBeforeScroll = nil
+        lastCaretKeyTime = nil
         let rows = editing.layout.rows
         guard !rows.isEmpty else { return }
         let row = max(0, min(rows.count - 1, firstRow(ofLine: line - 1)))
@@ -1427,6 +1493,8 @@ extension LeafNode {
     /// matches should not re-centre the view on each one, which reads as the
     /// text jumping under a search that is barely moving.
     func revealRange(_ range: Range<Int>, font: UIFont) {
+        caretBeforeScroll = nil
+        lastCaretKeyTime = nil
         let rows = editing.layout.rows
         guard !rows.isEmpty else { return }
         let total = rows.last?.upperBound ?? 0

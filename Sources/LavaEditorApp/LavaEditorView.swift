@@ -219,6 +219,7 @@ struct LavaEditorView: View {
                     completion: session.completionList(),
                     onCompletionPick: { session.completionPicked($0) },
                     onPointerOffset: { session.pointerMoved(to: $0) },
+                    onCaretDeparture: { [id = session.active.id] in session.recordCaretDeparture($0, documentID: id) },
                     onKey: { session.editorKey($0) },
                     onFollow: { session.follow(at: $0) },
                     lineGaps: chat.map { [EditorLineGap(line: session.chatAnchor.line, rows: $0.rows)] } ?? [],

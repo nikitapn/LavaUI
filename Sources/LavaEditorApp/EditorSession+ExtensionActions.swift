@@ -26,14 +26,15 @@ extension EditorSession {
         switch action {
         case .openFile(let path, let line, let column):
             let url = URL(fileURLWithPath: path).standardizedFileURL
-            open([url])
-            guard active.isLoaded, active.url?.standardizedFileURL == url else {
-                extensionLog.sink.failure("Could not open \(path)", from: origin)
-                return
+            open([url], mode: .normal) {
+                guard active.isLoaded, active.url?.standardizedFileURL == url else {
+                    extensionLog.sink.failure("Could not open \(path)", from: origin)
+                    return
+                }
+                if line > 0 { moveCaret(toLine: line, column: max(column, 1)) }
+                extensionLog.sink.info("Opened \(path)" + (line > 0 ? ":\(line)" + (column > 0 ? ":\(column)" : "") : ""),
+                                       from: origin)
             }
-            if line > 0 { moveCaret(toLine: line, column: max(column, 1)) }
-            extensionLog.sink.info("Opened \(path)" + (line > 0 ? ":\(line)" + (column > 0 ? ":\(column)" : "") : ""),
-                                   from: origin)
         case .notice(let text):
             notice = text
             extensionLog.sink.info("Notice: \(text)", from: origin)

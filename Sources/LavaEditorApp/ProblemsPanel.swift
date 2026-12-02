@@ -97,11 +97,12 @@ extension EditorSession {
     /// do. The caret goes to where the problem starts.
     func openProblem(_ problem: Problem, focus: Bool) {
         let url = URL(fileURLWithPath: problem.path)
-        open([url], mode: focus ? .treeDoubleClick : .preview)
-        guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
-        let positions = DocumentPositions(active.text, encoding: problem.encoding)
-        guard let start = positions.characterOffset(at: problem.range.start) else { return }
-        select(start..<start, focus: focus)
+        open([url], mode: focus ? .treeDoubleClick : .preview) {
+            guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
+            let positions = DocumentPositions(active.text, encoding: problem.encoding)
+            guard let start = positions.characterOffset(at: problem.range.start) else { return }
+            select(start..<start, focus: focus)
+        }
     }
 
     #if canImport(LavaEditorExtensionAPI)

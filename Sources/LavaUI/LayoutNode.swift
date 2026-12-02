@@ -659,6 +659,9 @@ final class LeafNode: YogaBoxNode {
     var onPointerOffset: ((Int?) -> Void)?
     var reportedPointerOffset: Int?
     /// `EditorView(onKey:)`: sees a key before the editor does.
+    var onCaretDeparture: ((EditorPosition) -> Void)?
+    var caretBeforeScroll: CaretDeparture?
+    var lastCaretKeyTime: Double?
     var keyInterceptor: ((KeyEvent) -> Bool)?
     /// Whole-line marks, sorted by first line. See `EditorLineMark`.
     var lineMarks: [EditorLineMark] = []
@@ -977,6 +980,7 @@ final class LeafNode: YogaBoxNode {
     func scrollByX(_ delta: Float, font: UIFont) {
         let next = min(max(0, scrollX + delta), maxScrollX(font: font))
         if next != scrollX {
+            rememberCaretBeforeScroll()
             scrollX = next
             // Paint state on a retained node, not a view value — `emitEditor`
             // reads `scrollX` fresh every emit regardless of level. `markDirty`
@@ -1181,6 +1185,7 @@ final class LeafNode: YogaBoxNode {
     func scrollBy(_ delta: Float, lineHeight: Float) {
         let next = min(max(0, scrollY + Double(delta)), maxScrollY(lineHeight: lineHeight))
         if next != scrollY {
+            rememberCaretBeforeScroll()
             scrollY = next
             // See `scrollByX` — same paint-only state, same reason `.body`
             // is the wrong (and, for a large buffer, ruinously expensive)

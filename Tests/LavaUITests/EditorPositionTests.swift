@@ -151,6 +151,63 @@ final class EditorPositionTests: XCTestCase {
         XCTAssertEqual(position.focus, saved.focus)
     }
 
+    func testCaretDepartureAfterScrollingRestoresFirstClicksViewport() throws {
+        let binding = Binding.constant(Self.longText)
+        let controller = EditorController()
+        settle(text: binding, controller: controller)
+        let node = try leaf()
+        var departures: [EditorPosition] = []
+        node.onCaretDeparture = { departures.append($0) }
+        defer { FocusManager.clear() }
+        func click(_ y: Float) {
+            node.onClickLocal?(100, y, 0, 0, 0, 0)
+            PointerCapture.release()
+        }
+        let height = try XCTUnwrap(FontStore.default).lineHeight
+        node.scrollBy(20 * height, lineHeight: height)
+        click(50)
+        let first = try XCTUnwrap(controller.position())
+        node.scrollBy(60 * height, lineHeight: height)
+        node.scrollBy(20 * height, lineHeight: height)
+        XCTAssertEqual(controller.navigationPosition, first)
+        XCTAssertGreaterThan(try XCTUnwrap(controller.position()).scrollY, first.scrollY)
+        click(90)
+        let second = try XCTUnwrap(controller.position())
+        XCTAssertGreaterThan(second.focus, first.focus)
+        XCTAssertGreaterThan(second.scrollY, first.scrollY)
+        XCTAssertEqual(departures.count, 2)
+        let back = try XCTUnwrap(departures.last)
+        XCTAssertEqual(back, first)
+        controller.restore(back)
+        settle(text: binding, controller: controller)
+        XCTAssertEqual(controller.position(), first)
+    }
+
+    func testKeyboardCaretHistoryCoalescesAndIgnoresEditsAndRestores() throws {
+        var text = Self.longText
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let controller = EditorController()
+        settle(text: binding, controller: controller)
+        let node = try leaf()
+        var origins: [Int] = []
+        node.onCaretDeparture = { origins.append($0.focus) }
+        node.focusSelf(binding: binding, onSubmit: nil)
+        defer { FocusManager.clear() }
+
+        FocusManager.handle(KeyEvent(key: KeyCode.left, mods: 0))
+        XCTAssertTrue(origins.isEmpty)
+        for _ in 0..<30 { FocusManager.handle(KeyEvent(key: KeyCode.right, mods: 0)) }
+        XCTAssertEqual(origins, [0])
+        FocusManager.handle(character: "x")
+        XCTAssertEqual(origins, [0])
+        FocusManager.handle(KeyEvent(key: KeyCode.left, mods: 0))
+        XCTAssertEqual(origins, [0, 31])
+        controller.reveal(line: 80)
+        let afterReveal = try XCTUnwrap(controller.position()).focus
+        FocusManager.handle(KeyEvent(key: KeyCode.home, mods: KeyMods.control))
+        XCTAssertEqual(origins, [0, 31, afterReveal])
+    }
+
     func testOldSavedPositionsStillDecode() throws {
         let data = Data(#"{"scrollX":0,"scrollY":120,"anchor":30,"focus":30}"#.utf8)
         let position = try JSONDecoder().decode(EditorPosition.self, from: data)

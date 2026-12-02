@@ -3363,7 +3363,7 @@ extension DrawList {
                 )
             }
 
-            if focused, !state.hasSelection, row == caretRow {
+            if focused, row == caretRow {
                 let column = caretOffset - range.lowerBound
                 caret(x: textX + columnX(column), y: rowTop, h: lineH, theme: leaf.theme)
             }
