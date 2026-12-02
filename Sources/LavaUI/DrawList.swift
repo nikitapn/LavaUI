@@ -3259,9 +3259,18 @@ extension DrawList {
                 let a = columnX(match.lowerBound - range.lowerBound)
                 let b = columnX(match.upperBound - range.lowerBound)
                 let isCurrent = leaf.search.currentIndex == i
-                rect(
+                // Enter selects the current match, and the selection says
+                // which one it is; a fill under it only shows as a rim
+                // round the selection's antialiased edge.
+                if isCurrent, selection != nil, selFromOffset == match.lowerBound,
+                   selToOffset == match.upperBound { continue }
+                // Rounded like the selection, so the selection Enter puts on
+                // the current match sits inside its fill instead of the
+                // fill's square corners showing round it.
+                roundedRect(
                     x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
-                    color: isCurrent ? style.currentSearchMatch : style.searchMatch
+                    color: isCurrent ? style.currentSearchMatch : style.searchMatch,
+                    radius: Self.matchRadius(width: b - a, height: lineH)
                 )
             }
 
@@ -3275,14 +3284,17 @@ extension DrawList {
                     let a = columnX(from)
                     let b = shownX(shown(to, before: true))
                     if let replacements = vimPreview.replacements {
-                        rect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH, color: style.previewRemoved)
+                        roundedRect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH, color: style.previewRemoved,
+                                    radius: Self.matchRadius(width: b - a, height: lineH))
                         if match.upperBound <= range.upperBound, !replacements[i].isEmpty {
                             let c = shownX(shown(to, before: true) + replacements[i].count)
-                            rect(x: textX + b, y: rowTop, w: c - b, h: lineH, color: style.previewInserted)
+                            roundedRect(x: textX + b, y: rowTop, w: c - b, h: lineH, color: style.previewInserted,
+                                        radius: Self.matchRadius(width: c - b, height: lineH))
                         }
                     } else {
-                        rect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
-                             color: vimPreview.current == i ? style.currentSearchMatch : style.searchMatch)
+                        roundedRect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
+                                    color: vimPreview.current == i ? style.currentSearchMatch : style.searchMatch,
+                                    radius: Self.matchRadius(width: b - a, height: lineH))
                     }
                 }
             }
@@ -3913,6 +3925,12 @@ extension DrawList {
 extension DrawList {
     /// Corner radius of an editor selection, in pixels.
     static let selectionCornerRadius: Float = 4
+
+    /// A match fill's corners: the selection's radius, no more than half a
+    /// narrow match, so a one-letter hit is a pill rather than a blob.
+    static func matchRadius(width: Float, height: Float) -> Float {
+        max(0, min(selectionCornerRadius, width / 2, height / 2))
+    }
 
     /// One row's piece of a selection drawn as a single rounded outline.
     ///
