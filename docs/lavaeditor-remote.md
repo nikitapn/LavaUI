@@ -16,6 +16,9 @@ Not a goal: editing over SFTP. LavaRemote could do that today, and it would
 give a text editor whose language servers, git, search and terminal all run
 against a disk that does not have the files.
 
+For the estimated work to use an Apple Silicon Mac as the workspace host, see
+[Developing on a Mac from LavaEditor on Linux](lavaeditor-macos-host.md).
+
 ## The split
 
 ```text
