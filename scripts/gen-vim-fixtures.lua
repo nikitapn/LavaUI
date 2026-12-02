@@ -30,6 +30,19 @@ local cases = {
   {"aa aa\nAA", ":%s/aa/x/gi<CR>"}, {"one aa aa", "/aa<CR>:%s//X/<CR>"},
   {"aa aa\nbb aa", ":%s/aa/bb/g<CR>gg0n"}, {"éa éa\naé", ":%s/é/E/g<CR>"},
   {"aa aa", ":%s/zz/X/g<CR>"}, {"ab ab", ":%s/ab/abab/g<CR>"},
+  -- Bracket and quote text objects (milestone 7).
+  {"f(a, (b), c)", "di(", 6}, {"f(a, (b), c)", "di(", 3}, {"f(a, (b), c)", "da(", 6},
+  {"f(a, (b), c)", "2di(", 6}, {"f(a, (b), c)", "di(", 1}, {"f(a, (b), c)", "di(", 11},
+  {"f(a, (b), c)", "di(", 0}, {"x = f(a)", "di(", 0}, {"f()", "ci(X<Esc>", 1}, {"f()", "di(", 1},
+  {"f(a) x", "di(", 5}, {"(a\nb)", "di(", 1}, {"a[1][2]", "di[", 2}, {"<a b>", "di<", 2},
+  {"{a}", "diB", 1}, {"(a)", "dib", 1}, {"f(a, b)", "ci)xy<Esc>", 3}, {"f(a, b)", "yi(", 4},
+  {"if (x) {\n    foo;\n    bar;\n}", "jdi{"}, {"if (x) {\n    foo;\n    bar;\n}", "jci{X<Esc>"},
+  {"if (x) {\n    foo;\n    bar;\n}", "jda{"}, {"if (x) {\n    foo;\n}", "jyi{"},
+  {"f(a) g(b)", "ci(x<Esc>|ww.", 2}, {"    foo\nbar", "ccX<Esc>"},
+  {'say "hi there" now', 'di"', 6}, {'say "hi there" now', 'da"', 6}, {'say "hi there"', 'da"', 6},
+  {'say "hi" "yo"', 'di"', 0}, {'say "hi" "yo"', 'di"', 8}, {'say "hi" "yo"', 'di"', 7},
+  {'say "a\\"b" x', 'di"', 5}, {"it's 'x'", "di'", 6}, {"a `b` c", "ci`Z<Esc>", 3},
+  {'x ""', 'ci"Q<Esc>'}, {'"', 'di"'}, {"f(a, b)", "vi(", 3}, {"f(a, b)", "va(", 3}, {'x "q"', 'vi"'},
 }
 local function offset(pos, lines)
   local byte = pos[2]

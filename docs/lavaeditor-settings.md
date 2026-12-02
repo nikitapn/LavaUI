@@ -136,6 +136,7 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Jump to the first, last, or numbered line | `gg`, `G`, `42G` |
 | Edit | `x`, `d` / `c` / `y` followed by a motion, `dd`, `cc`, `yy`, `p` |
 | Choose a range | `v` for characters, `V` for lines, `Ctrl+v` for a block, `iw` / `aw` for a word |
+| Act inside or around brackets and quotes | `ci(` `di{` `ya[` `da<` (also `ib` `iB` and the closing bracket), `ci"` `di'` ``ci` `` |
 | Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
 | Find literal text, repeat forward or backward | `/text` then Enter, `n`, `N` |
 | Replace literal text on this line or in the whole document | `:s/old/new/`, `:%s/old/new/g` then Enter |
@@ -155,6 +156,15 @@ is a literal `&`. An empty pattern reuses the last search. The flags are `g`,
 `i`, `I` and `e`. Anything Vim would read as a regular expression, such as
 `.`, `*`, `[`, `~`, a leading `^`, a trailing `$` or `\1`, is refused with a
 message rather than taken literally.
+
+A bracket object takes the pair around the cursor. With a count it takes an
+outer pair, so `2di(` empties the parentheses one level out. With no pair around
+the cursor it takes the next pair that opens on the same line. A `{` that ends
+its line and a `}` alone on its own line make `di{` delete the lines between them
+whole, and `ci{` keeps their indent. A quote object stays on the cursor's line
+and skips quotes escaped with `\`. `a"` takes the space after the string, or
+the space before it when there is none after. `cc` keeps the line's indent, as
+Neovim does by default.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
 six words in one undo step. The unnamed register is shared across tabs.

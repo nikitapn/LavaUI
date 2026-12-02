@@ -478,11 +478,15 @@ public final class VimEditing {
         }
         let motion = prefix + String(key)
         let here = visualCursor ?? state.focus
-        if mode == .visual, motion == "iw" || motion == "aw" {
-            let span = wordObject(here, around: motion == "aw", count: count, in: state.text)
-            if !span.isEmpty {
-                visualStart = span.lowerBound
-                visualCursor = state.text.index(before: span.upperBound)
+        if mode == .visual, let object = textObject(motion, at: here, count: count, in: state.text) {
+            if !object.range.isEmpty {
+                visualStart = object.range.lowerBound
+                visualCursor = state.text.index(before: object.range.upperBound)
+                // A block that is whole lines selects them as lines, as Vim does.
+                if object.linewise {
+                    mode = .lines
+                    visualCursor = lineStart(visualCursor!, in: state.text)
+                }
                 selectVisual(&state)
             }
             clearCommand()
@@ -494,9 +498,13 @@ public final class VimEditing {
                 operate(op, range: lines(here, last, in: state.text), linewise: true, state: &state, readOnly: readOnly)
                 return nil
             }
-            if motion == "iw" || motion == "aw" {
-                let range = wordObject(here, around: motion == "aw", count: count, in: state.text)
-                operate(op, range: range, linewise: false, state: &state, readOnly: readOnly)
+            if motion.count == 2, motion.first == "i" || motion.first == "a" {
+                if let object = textObject(motion, at: here, count: count, in: state.text) {
+                    operate(op, range: object.range, linewise: object.linewise, state: &state, readOnly: readOnly,
+                            object: true)
+                } else {
+                    clearCommand()
+                }
                 return nil
             }
         }
@@ -713,7 +721,7 @@ public final class VimEditing {
     }
 
     private func operate(_ op: Character, range: Range<String.Index>, linewise: Bool,
-                         state: inout TextEditingState, readOnly: Bool) {
+                         state: inout TextEditingState, readOnly: Bool, object: Bool = false) {
         defer { if mode != .insert { clearCommand() } }
         guard !readOnly || op == "y" else { return }
         let wasVisual = visualStart != nil
@@ -734,6 +742,8 @@ public final class VimEditing {
         visualStart = nil
         visualCursor = nil
         mode = .normal
+        // An empty object (`f()`, `""`) still takes the cursor inside it.
+        if object, range.isEmpty { state.setCursor(range.lowerBound) }
         guard !range.isEmpty || op == "c" || linewise else { return }
         var payload = String(state.text[range])
         if linewise, payload.last?.isNewline != true { payload.append("\n") }
@@ -741,7 +751,8 @@ public final class VimEditing {
         registers.text = payload
         registers.linewise = linewise
         if op == "y" {
-            if wasVisual { state.setCursor(range.lowerBound) }
+            // Yanking a selection or a text object leaves the cursor at its start.
+            if wasVisual || object { state.setCursor(range.lowerBound) }
             return
         }
         var span = range
@@ -754,7 +765,11 @@ public final class VimEditing {
             if state.text[prev].isNewline { span = span.lowerBound..<prev }
         }
         state.beginVimChange()
-        state.replace(span, with: "")
+        // Changing whole lines keeps the first one's indent: Neovim's
+        // autoindent is on by default, so that is what `cc` and `ci{` do there.
+        let indent = linewise && op == "c"
+            ? String(state.text[span.lowerBound...].prefix { $0 == " " || $0 == "\t" }) : ""
+        state.replace(span, with: indent)
         if op == "c" {
             mode = .insert
             insertStart = state.utf8Offset(of: state.focus)
@@ -855,6 +870,141 @@ public final class VimEditing {
         var i = text.index(after: at)
         while i < text.endIndex, !text[i].isNewline, kind(text[i]) == group { text.formIndex(after: &i) }
         return i
+    }
+
+    /// `iw`/`aw`, the bracket objects (`i(` `ib` `i{` `iB` `i[` `i<`, and
+    /// their `a` forms) and the quote objects (`i"` `i'` `` i` ``). Nil for
+    /// anything else, or when there is no such object at the cursor.
+    private func textObject(_ motion: String, at: String.Index, count: Int,
+                            in text: String) -> (range: Range<String.Index>, linewise: Bool)? {
+        guard motion.count == 2, let kind = motion.last else { return nil }
+        let around = motion.first == "a"
+        switch kind {
+        case "w":
+            return (wordObject(at, around: around, count: count, in: text), false)
+        case "(", ")", "b": return blockObject(open: "(", close: ")", at: at, around: around, count: count, in: text)
+        case "{", "}", "B": return blockObject(open: "{", close: "}", at: at, around: around, count: count, in: text)
+        case "[", "]": return blockObject(open: "[", close: "]", at: at, around: around, count: count, in: text)
+        case "<", ">": return blockObject(open: "<", close: ">", at: at, around: around, count: count, in: text)
+        case "\"", "'", "`": return quoteObject(kind, at: at, around: around, in: text).map { ($0, false) }
+        default: return nil
+        }
+    }
+
+    /// The `count`-th pair of brackets around `at`; with none around it, the
+    /// first pair that opens later on the same line (Neovim 0.11 does both).
+    private func blockObject(open: Character, close: Character, at: String.Index, around: Bool, count: Int,
+                             in text: String) -> (range: Range<String.Index>, linewise: Bool)? {
+        guard !text.isEmpty else { return nil }
+        // The matching close for the open at `start`.
+        func matchForward(_ start: String.Index) -> String.Index? {
+            var depth = 0
+            var i = start
+            while i < text.endIndex {
+                if text[i] == open { depth += 1 } else if text[i] == close {
+                    depth -= 1
+                    if depth == 0 { return i }
+                }
+                text.formIndex(after: &i)
+            }
+            return nil
+        }
+        // The nearest unmatched open before `end` (exclusive).
+        func openBefore(_ end: String.Index) -> String.Index? {
+            var depth = 0
+            var i = end
+            while i > text.startIndex {
+                text.formIndex(before: &i)
+                if text[i] == close { depth += 1 } else if text[i] == open {
+                    if depth == 0 { return i }
+                    depth -= 1
+                }
+            }
+            return nil
+        }
+        var start: String.Index?
+        let here = at < text.endIndex ? at : text.index(before: at)
+        if text[here] == open {
+            start = here
+        } else if text[here] == close {
+            start = openBefore(here)
+        } else {
+            start = openBefore(text.index(after: here))
+        }
+        for _ in 1..<max(1, count) {
+            guard let inner = start else { break }
+            start = openBefore(inner)
+        }
+        var end = start.flatMap(matchForward)
+        if start == nil || end == nil, count <= 1 {
+            // Not inside one: the next pair that opens on this line.
+            var i = here
+            let stop = lineEnd(here, in: text)
+            while i < stop, text[i] != open { text.formIndex(after: &i) }
+            if i < stop {
+                start = i
+                end = matchForward(i)
+            }
+        }
+        guard let start, let end else { return nil }
+        if around { return (start..<text.index(after: end), false) }
+        var lower = text.index(after: start)
+        var upper = end
+        // `{` ending its line and `}` alone on its own: the lines between,
+        // whole, without the line breaks either side of them.
+        var startsLine = false, endsLine = false
+        if lower < upper, text[lower].isNewline {
+            lower = text.index(after: lower)
+            startsLine = true
+        }
+        let closeLine = lineStart(end, in: text)
+        if closeLine > lower, text[closeLine..<end].allSatisfy({ $0 == " " || $0 == "\t" }) {
+            upper = closeLine
+            endsLine = true
+            if !startsLine, upper > lower { upper = text.index(before: upper) }
+        }
+        if lower >= upper { return (lower..<lower, false) }
+        return (lower..<upper, startsLine && endsLine)
+    }
+
+    /// A quoted string on the cursor's line. The quotes either side of the
+    /// cursor, or on a quote the pair it opens or closes counting from the
+    /// line's start, or with none before it the first string after it.
+    /// `a` takes the space after the string, or else the space before.
+    private func quoteObject(_ quote: Character, at: String.Index, around: Bool,
+                             in text: String) -> Range<String.Index>? {
+        let start = lineStart(at, in: text), end = lineEnd(at, in: text)
+        var quotes: [String.Index] = []
+        var i = start
+        var escaped = false
+        while i < end {
+            if escaped { escaped = false } else if text[i] == "\\" { escaped = true } else if text[i] == quote {
+                quotes.append(i)
+            }
+            text.formIndex(after: &i)
+        }
+        guard quotes.count >= 2 else { return nil }
+        var pair: (String.Index, String.Index)?
+        if let k = quotes.firstIndex(of: at) {
+            if k % 2 == 0 { if k + 1 < quotes.count { pair = (quotes[k], quotes[k + 1]) } } else { pair = (quotes[k - 1], quotes[k]) }
+        } else if let before = quotes.last(where: { $0 < at }) {
+            if let after = quotes.first(where: { $0 > at }) { pair = (before, after) }
+        } else {
+            pair = (quotes[0], quotes[1])
+        }
+        guard let (open, close) = pair else { return nil }
+        if !around { return text.index(after: open)..<close }
+        var lower = open, upper = text.index(after: close)
+        let trailing = upper
+        while upper < end, text[upper] == " " || text[upper] == "\t" { text.formIndex(after: &upper) }
+        if upper == trailing {
+            while lower > start {
+                let p = text.index(before: lower)
+                guard text[p] == " " || text[p] == "\t" else { break }
+                lower = p
+            }
+        }
+        return lower..<upper
     }
 
     private func wordObject(_ at: String.Index, around: Bool, count: Int, in text: String) -> Range<String.Index> {
