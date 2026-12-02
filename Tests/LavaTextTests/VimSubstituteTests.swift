@@ -151,6 +151,40 @@ final class VimSubstituteTests: XCTestCase {
         }
     }
 
+    func testPromptHintsSayWhatTheCommandWouldDo() {
+        func hint(_ prompt: String, in text: String = "aa aa\nbb", search: String = "") -> VimEditing.PromptHint? {
+            let registers = VimRegisters()
+            var state = TextEditingState(text)
+            if !search.isEmpty {
+                let vim = VimEditing(registers: registers)
+                for key in "/" + search { _ = vim.input(key, in: &state) }
+                _ = vim.submit(in: &state)
+                state.setCursor(state.text.startIndex)
+            }
+            return typing(prompt, in: text, registers: registers).0.promptHint
+        }
+        XCTAssertNil(hint(":"))
+        XCTAssertNil(hint(":%s"), "on its way to a known command")
+        XCTAssertNil(hint(":su"))
+        XCTAssertNil(hint(":w"))
+        XCTAssertEqual(hint(":wed"), .init("Unknown command", isError: true))
+        XCTAssertEqual(hint(":q"), .init("Unknown command", isError: true))
+        XCTAssertEqual(hint(":%s/aa"), .init("2 matches"))
+        XCTAssertEqual(hint(":%s/aa/x"), .init("1 substitution"))
+        XCTAssertEqual(hint(":%s/aa/x/g"), .init("2 substitutions"))
+        XCTAssertEqual(hint(":%s/zz"), .init("No match", isError: true))
+        XCTAssertEqual(hint(":%s//x/"), .init("No previous search", isError: true))
+        XCTAssertEqual(hint(":%s//x/g", search: "bb"), .init("1 substitution"))
+        XCTAssertEqual(hint(":%s/a.a/x/")?.isError, true)
+        XCTAssertNil(hint("/"))
+        XCTAssertEqual(hint("/aa"), .init("2/2"), "the first match after the caret is the second")
+        XCTAssertEqual(hint("/zz"), .init("No match", isError: true))
+
+        var (vim, state) = typing(":wed", in: "x")
+        vim.cancel(in: &state)
+        XCTAssertNil(vim.promptHint, "Escape clears it")
+    }
+
     func testReplacementOnlyChangesReuseTheMatchesOnALargeDocument() {
         // ~4 MB, 100,000 lines and 200,000 matches.
         let text = String(repeating: "int value = other_int + 40; // padding text here\n", count: 100_000)

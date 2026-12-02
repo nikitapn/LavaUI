@@ -84,6 +84,7 @@ public final class VimEditing {
         visualCursor = nil
         prompt = ""
         preview = nil
+        promptHint = nil
         matchCache = nil
         preferredColumn = nil
         mode = .normal
@@ -188,10 +189,51 @@ public final class VimEditing {
         TextLines.lineNumbers(of: [state.offset(of: state.focus)], in: state.text)[0]
     }
 
+    /// A note after the prompt while it is typed, as Vim prints after a
+    /// command: what is wrong with it, or how much it would find.
+    public struct PromptHint: Equatable {
+        public var text: String
+        public var isError: Bool
+        public init(_ text: String, isError: Bool = false) {
+            self.text = text
+            self.isError = isError
+        }
+    }
+    public private(set) var promptHint: PromptHint?
+
     /// Recomputes `preview` from the prompt and the buffer as they are now.
     public func updatePreview(in state: TextEditingState) {
         preview = makePreview(in: state)
+        promptHint = makeHint()
         if prompt.isEmpty { matchCache = nil }
+    }
+
+    private func makeHint() -> PromptHint? {
+        if prompt.hasPrefix("/") {
+            guard prompt.count > 1 else { return nil }
+            guard let preview else { return PromptHint("No match", isError: true) }
+            return PromptHint("\((preview.current ?? 0) + 1)/\(preview.matches.count)")
+        }
+        guard prompt.hasPrefix(":") else { return nil }
+        if let command = VimSubstitution.parse(prompt) {
+            if let reason = command.unsupported { return PromptHint("Not supported: " + reason, isError: true) }
+            if command.pattern.isEmpty, command.replacement == nil { return nil }
+            guard let preview else {
+                return command.pattern.isEmpty && registers.search.isEmpty
+                    ? PromptHint("No previous search", isError: true) : PromptHint("No match", isError: true)
+            }
+            let n = preview.matches.count
+            if preview.replacements != nil { return PromptHint(n == 1 ? "1 substitution" : "\(n) substitutions") }
+            return PromptHint(n == 1 ? "1 match" : "\(n) matches")
+        }
+        // Still on its way to a command this knows: say nothing yet.
+        var rest = prompt.dropFirst().drop { $0 == " " }
+        if rest.isEmpty { return nil }
+        if rest.first == "%" { rest = rest.dropFirst() }
+        let name = rest.prefix { $0.isLetter }
+        let tail = rest.dropFirst(name.count)
+        if tail.isEmpty, "substitute".hasPrefix(name) || name == "w" { return nil }
+        return PromptHint("Unknown command", isError: true)
     }
 
     private func makePreview(in state: TextEditingState) -> VimPreview? {
@@ -260,11 +302,13 @@ public final class VimEditing {
             }
             prompt = ""
             preview = nil
+            promptHint = nil
             matchCache = nil
             return substitute(command, in: &state, readOnly: readOnly)
         }
         prompt = ""
         preview = nil
+        promptHint = nil
         matchCache = nil
         if input == ":w" { return .command("file.save") }
         if input.hasPrefix("/") {

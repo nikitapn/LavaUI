@@ -36,6 +36,9 @@ struct LavaEditorView: View {
                 documentColumn
             }
             statusBar(appearance)
+            if showsVimCommandLine {
+                vimCommandLine(appearance)
+            }
         }
         .background(appearance.theme.panel)
         .overlayLayer {
@@ -439,10 +442,18 @@ struct LavaEditorView: View {
         }
     }
 
+    /// Vim mode gets Vim's own command line under the status bar: the
+    /// prompt, a note on what it would do, the keys of an unfinished command
+    /// and the last message. The status bar gives up some height for it.
+    private var showsVimCommandLine: Bool {
+        session.vimEnabled && session.active.preview == nil
+            && (session.visibleDiff != nil || session.active.loadError == nil)
+    }
+
     private func statusBar(_ appearance: EditorAppearance) -> some View {
         let theme = appearance.theme
-        let showsVim = session.vimEnabled && (session.visibleDiff != nil || session.active.loadError == nil)
-        return HStack(height: .pt(46 * appearance.scale), padding: 0, alignment: .center, spacing: 6) {
+        let showsVim = showsVimCommandLine
+        return HStack(height: .pt((showsVim ? 34 : 46) * appearance.scale), padding: 0, alignment: .center, spacing: 6) {
             if let host = session.remoteHost {
                 remoteChip(host: host, appearance)
             }
@@ -462,9 +473,6 @@ struct LavaEditorView: View {
                          font: session.fonts.status, lineLimit: 1)
                         .flexShrink(1)
                         .agentId("status-invalid-utf8")
-                }
-                if showsVim {
-                    vimInputStatus(theme: theme)
                 }
                 problemStatus(theme: theme)
                 lineStatus(theme: theme)
@@ -543,29 +551,56 @@ struct LavaEditorView: View {
         .agentId("status-problems")
     }
 
-    private func vimInputStatus(theme: Theme) -> some View {
-        let font = session.fonts.status ?? FontStore.default
+    private func vimCommandLine(_ appearance: EditorAppearance) -> some View {
+        let theme = appearance.theme
+        let font = session.fonts.document ?? FontStore.default
         let diff = session.visibleDiff
-        return Canvas(label: "Vim command", width: .pt(90 * appearance.scale),
-                      height: .pt(font?.lineHeight ?? 16)) { draw, frame in
+        let message = session.vimMessage
+        let error = DiagnosticSeverity.error.defaultColor
+        return Canvas(label: "Vim command line", width: .pct(100),
+                      height: .pt((font?.lineHeight ?? 18) + 8 * appearance.scale)) { draw, frame in
             guard let font else { return }
+            // Read at paint time: the prompt changes with every key, and the
+            // editor redraws for each one already.
             let controller = diff.map { $0.oldController.isFocused ? $0.oldController : $0.newController } ?? session.controller
-            let input = controller.pendingVimInput
-            guard !input.isEmpty else { return }
-            let label: String
-            if input.first == " " {
-                label = input == " " ? "SPC" : "SPC " + input.dropFirst()
-            } else {
-                // Keep the typing end visible even for a long search prompt.
-                label = String(input.suffix(48))
-            }
-            let width = font.shapedRun(label).width
+            let prompt = controller.vimPrompt
+            let pending = prompt.isEmpty ? controller.pendingVimInput : ""
+            let y = frame.y + (frame.h - font.lineHeight) / 2
+            let left = frame.x + 20 * appearance.scale
+            let right = frame.x + frame.w - 14 * appearance.scale
             draw.pushClip(x: frame.x, y: frame.y, w: frame.w, h: frame.h)
-            draw.text(label, x: frame.x + frame.w - width - 4, y: frame.y, w: width,
-                      h: frame.h, color: theme.textPrimary, font: font)
+            if !prompt.isEmpty {
+                let promptWidth = font.shapedRun(prompt).width
+                // The end being typed stays visible however long the prompt.
+                let x = min(left, right - promptWidth - 200 * appearance.scale)
+                draw.text(String(prompt.prefix(1)), x: x - 4, y: y, w: 20, h: font.lineHeight,
+                          color: theme.accent, font: font)
+                let leadWidth = font.shapedRun(String(prompt.prefix(1))).width
+                draw.text(String(prompt.dropFirst()), x: x + leadWidth - 4, y: y, w: promptWidth, h: font.lineHeight,
+                          color: theme.textPrimary, font: font)
+                let caretX = x + promptWidth
+                let cell = font.shapedRun(" ").width
+                draw.rect(x: caretX, y: y, w: cell, h: font.lineHeight, color: theme.accent)
+                if let hint = controller.vimPromptHint {
+                    let label = "[" + hint.text + "]"
+                    draw.text(label, x: caretX + cell * 2 - 4, y: y, w: font.shapedRun(label).width,
+                              h: font.lineHeight, color: hint.isError ? error : theme.textMuted, font: font)
+                }
+            } else if let message {
+                draw.text(message, x: left - 4, y: y, w: right - left, h: font.lineHeight,
+                          color: error, font: font)
+            }
+            if !pending.isEmpty {
+                let label = pending.first == " "
+                    ? (pending == " " ? "SPC" : "SPC " + pending.dropFirst()) : String(pending.suffix(24))
+                let width = font.shapedRun(label).width
+                draw.text(label, x: right - width - 4, y: y, w: width, h: font.lineHeight,
+                          color: theme.textSecondary, font: font)
+            }
             draw.popClip()
         }
-        .agentId("status-vim-input")
+        .background(theme.background)
+        .agentId("vim-command-line")
     }
 
     private func lineStatus(theme: Theme) -> some View {
@@ -693,18 +728,22 @@ extension EditorView {
         }
         view.cursorBlink = session.cursorBlink
         view.vimRegisters = session.vimEnabled ? session.vimRegisters : nil
-        view.onVimStatus = { if session.vimStatus != $0 { session.vimStatus = $0 } }
+        view.onVimStatus = {
+            if session.vimStatus != $0 { session.vimStatus = $0 }
+            // Vim keeps its last message until the next command or mode.
+            if $0 != VimEditing.Mode.normal.rawValue, session.vimMessage != nil { session.vimMessage = nil }
+        }
         view.onVimAction = { action in
             switch action {
             case .command("file.save") where document == nil:
-                session.notice = "This comparison is read-only."
+                session.vimMessage = "This comparison is read-only."
             case .command(let id):
                 session.commandMenu().resolve().actions.activate(MenuID(id))
             case .definition:
                 if let offset = document?.caretOffset() { session.follow(at: offset) }
-                else { session.notice = "Go to Definition requires a working document." }
+                else { session.vimMessage = "Go to Definition requires a working document." }
             case .notice(let message):
-                session.notice = message
+                session.vimMessage = message
             }
         }
         return view

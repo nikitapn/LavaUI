@@ -159,6 +159,9 @@ final class EditorSession {
     /// still be readable a minute later.
     let vimRegisters = VimRegisters()
     var vimStatus = VimEditing.Mode.normal.rawValue
+    /// Vim's last message — an unmatched pattern, a read-only target — shown
+    /// on the command line until the next command, as Vim does.
+    var vimMessage: String?
     var vimEditorFocused: Bool {
         if let diff = visibleDiff { return diff.oldController.isFocused || diff.newController.isFocused }
         return controller.isFocused

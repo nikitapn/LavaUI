@@ -121,8 +121,11 @@ Language-server support here consists of loading and validating the settings.
 Choose **View → Toggle Vim Mode** or press **Alt+X** and run **Toggle Vim Mode**.
 The command saves your user preference. A folder-level `editor.vimMode`
 setting takes precedence. The status bar shows the mode of the focused document
-or diff pane. Beside the problem counts, it shows the command in progress,
-including counts, leader keys, and search or Ex prompts. In an editable pane, press `i` to insert before the cursor,
+or diff pane. In Vim mode a command line sits under a shorter status bar, as in
+Vim. It shows a `/` or `:` prompt while you type it, followed by a note such as
+`[3/7]`, `[5 substitutions]`, `[No match]` or `[Unknown command]`. An
+unfinished command, such as `2d` or `SPC f`, appears at its right. Vim's last
+message, such as `Pattern not found`, stays on that line until your next command. In an editable pane, press `i` to insert before the cursor,
 `a` to append after it, and Escape to return to Normal mode. Search fields,
 file pickers, and terminals keep their ordinary keyboard input.
 

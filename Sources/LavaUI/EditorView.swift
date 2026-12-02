@@ -336,6 +336,12 @@ public final class EditorController {
     /// The focused document's unfinished Normal-mode command, for a status readout.
     public var pendingVimInput: String { isFocused ? leaf?.vim?.pendingInput ?? "" : "" }
 
+    /// The focused document's open `/` or `:` prompt, or empty.
+    public var vimPrompt: String { isFocused ? leaf?.vim?.prompt ?? "" : "" }
+
+    /// What the open prompt would do, for the command line beside it.
+    public var vimPromptHint: VimEditing.PromptHint? { isFocused ? leaf?.vim?.promptHint : nil }
+
     /// Character offset of the caret — the active end of the selection.
     public func caretOffset() -> Int? { caretOffsetAction?() }
 
