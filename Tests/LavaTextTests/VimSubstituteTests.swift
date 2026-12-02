@@ -91,6 +91,27 @@ final class VimSubstituteTests: XCTestCase {
         XCTAssertEqual(state.offset(of: state.focus), 8)
     }
 
+    func testBackwardSearchPreviewsTheMatchBeforeTheCaret() {
+        var (vim, state) = typing("?one", in: "one two one two", caret: 14)
+        XCTAssertEqual(vim.preview?.matches, [0..<3, 8..<11])
+        XCTAssertEqual(vim.preview?.current, 1)
+        XCTAssertEqual(vim.promptHint, .init("2/2"))
+        _ = vim.submit(in: &state)
+        XCTAssertEqual(state.offset(of: state.focus), 8)
+        _ = vim.input("n", in: &state)
+        XCTAssertEqual(state.offset(of: state.focus), 0, "n keeps going backward")
+    }
+
+    func testStarSearchesWholeWordsAndSubstituteReusesIt() {
+        var (vim, state) = typing("*", in: "foo foobar foo")
+        XCTAssertEqual(state.offset(of: state.focus), 11)
+        for key in ":%s//x/g" { _ = vim.input(key, in: &state) }
+        XCTAssertEqual(vim.preview?.matches, [0..<3, 11..<14], "foobar is not a match")
+        _ = vim.submit(in: &state)
+        XCTAssertEqual(state.text, "x foobar x")
+        XCTAssertEqual(TextLines.wholeWords([0..<3, 4..<7, 11..<14], in: "foo foobar foo"), [0..<3, 11..<14])
+    }
+
     func testLiveMatchingStopsAtTheReplacementDelimiterOnly() {
         var (vim, state) = typing(":s/aa/b", in: "aa aa")
         XCTAssertEqual(vim.preview?.matches, [0..<2])

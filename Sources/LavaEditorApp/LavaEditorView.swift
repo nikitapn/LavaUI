@@ -463,7 +463,7 @@ struct LavaEditorView: View {
             } else {
                 if showsVim {
                     let label = session.vimStatus
-                    Text(label.hasPrefix("/") || label.hasPrefix(":") ? VimEditing.Mode.normal.rawValue : label, color: theme.accent, font: session.fonts.status)
+                    Text(label.hasPrefix("/") || label.hasPrefix("?") || label.hasPrefix(":") ? VimEditing.Mode.normal.rawValue : label, color: theme.accent, font: session.fonts.status)
                         .agentId("vim-mode")
                 }
                 pathLabel(theme: theme)

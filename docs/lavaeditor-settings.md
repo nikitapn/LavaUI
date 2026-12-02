@@ -132,13 +132,18 @@ file pickers, and terminals keep their ordinary keyboard input.
 | In the document | Keys |
 | --- | --- |
 | Move by character, logical line, or word | `h j k l`, `w b e`, `0 $` |
+| Move to a character on the line, repeat forward or back | `f F t T` then the character, `;`, `,` |
 | Page backward or forward | `Ctrl+b`, `Ctrl+f` |
 | Jump to the first, last, or numbered line | `gg`, `G`, `42G` |
 | Edit | `x`, `d` / `c` / `y` followed by a motion, `dd`, `cc`, `yy`, `p` |
+| Insert at the line's start or end, or on a new line below or above | `I`, `A`, `o`, `O` |
+| Paste before, replace characters, join lines | `P`, `r` then a character, `J` |
+| Shorthands | `D` (`d$`), `C` (`c$`), `X` (`dh`), `s` (`cl`), `S` (`cc`), `Y` (`yy`) |
 | Choose a range | `v` for characters, `V` for lines, `Ctrl+v` for a block, `iw` / `aw` for a word |
 | Act inside or around brackets and quotes | `ci(` `di{` `ya[` `da<` (also `ib` `iB` and the closing bracket), `ci"` `di'` ``ci` `` |
 | Undo, redo, repeat the last change | `u`, `Ctrl+r`, `.` |
-| Find literal text, repeat forward or backward | `/text` then Enter, `n`, `N` |
+| Find literal text forward or backward, repeat in the same or the other direction | `/text` or `?text` then Enter, `n`, `N` |
+| Find the word under the cursor, forward or backward | `*`, `#` (whole words), `g*`, `g#` (any text) |
 | Replace literal text on this line or in the whole document | `:s/old/new/`, `:%s/old/new/g` then Enter |
 | Go to definition, return through editor history | `gd`, `Alt+Left` |
 | Save the active document | `:w` then Enter |
@@ -165,6 +170,14 @@ whole, and `ci{` keeps their indent. A quote object stays on the cursor's line
 and skips quotes escaped with `\`. `a"` takes the space after the string, or
 the space before it when there is none after. `cc` keeps the line's indent, as
 Neovim does by default.
+
+`o` and `O` start the new line with the current line's indent, as Neovim does by
+default. Pressing Escape on it with nothing typed removes the indent again. `J`
+replaces each joined line's indent with one space. It adds none after a line
+that ends in a blank, before a `)`, or when joining onto an empty line. `;`
+after a `t` skips a target right next to the cursor rather than staying put.
+`*` uses the word under the cursor, or the next word on the line. An empty
+`:s//new/` after `*` keeps its whole-word match.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
 six words in one undo step. The unnamed register is shared across tabs.

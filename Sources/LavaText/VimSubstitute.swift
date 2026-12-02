@@ -127,8 +127,10 @@ public struct VimSubstitution: Equatable {
     /// offsets. `caretLine` is the zero-based logical line `:s` acts on.
     /// `everyMatch` ignores the `g` flag, for highlighting while only the
     /// pattern has been typed.
-    public func matches(in text: String, pattern: String, caretLine: Int, everyMatch: Bool = false) -> [Range<Int>] {
-        let found = TextSearch.locate(pattern, in: text, caseSensitive: !ignoreCase)
+    public func matches(in text: String, pattern: String, caretLine: Int, everyMatch: Bool = false,
+                        wholeWord: Bool = false) -> [Range<Int>] {
+        var found = TextSearch.locate(pattern, in: text, caseSensitive: !ignoreCase)
+        if wholeWord { found = TextLines.wholeWords(found, in: text) }
         guard !found.isEmpty else { return [] }
         let lines = TextLines.lineNumbers(of: found.map(\.lowerBound), in: text)
         var result: [Range<Int>] = []
@@ -146,6 +148,31 @@ public struct VimSubstitution: Equatable {
 /// Logical-line arithmetic over a whole buffer, as LavaText's own model
 /// counts lines: every `Character.isNewline` ends one, so CRLF is one break.
 public enum TextLines {
+    /// The matches, ascending, that are whole words: no word character
+    /// (`TextEditingState.isWordCharacter`) touches either end. One pass.
+    public static func wholeWords(_ matches: [Range<Int>], in text: String) -> [Range<Int>] {
+        guard !matches.isEmpty else { return [] }
+        // The character at each offset either side of every match, in order.
+        var probes: [Int] = []
+        probes.reserveCapacity(matches.count * 2)
+        for match in matches {
+            if match.lowerBound > 0 { probes.append(match.lowerBound - 1) }
+            probes.append(match.upperBound)
+        }
+        probes.sort()
+        var isWord: [Int: Bool] = [:]
+        var next = 0, offset = 0
+        for c in text {
+            while next < probes.count, probes[next] < offset { next += 1 }
+            if next == probes.count { break }
+            if probes[next] == offset { isWord[offset] = TextEditingState.isWordCharacter(c) }
+            offset += 1
+        }
+        return matches.filter { match in
+            (match.lowerBound == 0 || isWord[match.lowerBound - 1] != true) && isWord[match.upperBound] != true
+        }
+    }
+
     /// The zero-based line of each character offset in `offsets`, which must
     /// be ascending. One pass over the text, over bytes when it is ASCII.
     public static func lineNumbers(of offsets: [Int], in text: String) -> [Int] {

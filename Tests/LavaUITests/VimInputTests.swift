@@ -96,7 +96,11 @@ final class VimInputTests: XCTestCase {
         type(" ff pf")
         type(" f")
         XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0)))
-        type("fgd:w")
+        // Escape dropped the pending leader: this `f` starts a find, not ` ff`.
+        type("f")
+        XCTAssertEqual(actions.count, 2)
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0)))
+        type("gd:w")
         XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0)))
         XCTAssertEqual(actions, [.command("file.find-file"), .command("file.find-project-file"), .definition, .command("file.save")])
         type(" p")

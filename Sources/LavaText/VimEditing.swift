@@ -5,6 +5,12 @@ public final class VimRegisters {
     fileprivate var blockWidth: Int?
     fileprivate var lastChange: (keys: String, insertion: String)?
     fileprivate var search = ""
+    /// `*` and `#` search for whole words; `/` and `?` for any text.
+    fileprivate var searchWholeWord = false
+    /// `?` and `#` search backward, and `n` follows them.
+    fileprivate var searchBackward = false
+    /// The last `f`, `F`, `t` or `T`, for `;` and `,`.
+    fileprivate var find: (kind: Character, char: Character)?
     public init() {}
 }
 
@@ -46,6 +52,12 @@ public final class VimEditing {
     private var insertCount = 1
     private var preferredColumn: Int?
     private var replaying = false
+    /// The indent `o` or `O` put on the line it opened, removed again if
+    /// nothing is typed there, and repeated with the line for a count.
+    private var openedIndent: String?
+    /// Whether the motion just resolved was a forward `f`/`t` (inclusive
+    /// under an operator) — set by `destination` for finds, nil otherwise.
+    private var findForward: Bool?
 
     public init(registers: VimRegisters) { self.registers = registers }
 
@@ -55,8 +67,8 @@ public final class VimEditing {
         guard operation == nil, prompt.isEmpty else { return .none }
         if prefix == "g" && key == "g" { return .jump }
         guard prefix.isEmpty else { return .none }
-        if "GnN".contains(key) { return .jump }
-        return "hjklwbe0$".contains(key) ? .move : .none
+        if "GnN*#".contains(key) { return .jump }
+        return "hjklwbe0$;,".contains(key) ? .move : .none
     }
 
     public func willInsert(in state: TextEditingState) {
@@ -116,7 +128,12 @@ public final class VimEditing {
     private func finishInsert(_ state: inout TextEditingState, retreat: Bool = true) {
         if let start = insertStart, start <= state.utf8Offset(of: state.focus) {
             let inserted = String(state.text[state.index(atUTF8Offset: start)..<state.focus])
-            if !inserted.isEmpty || keys.contains("c") {
+            if inserted.isEmpty, let indent = openedIndent, !indent.isEmpty {
+                // `o` then Escape leaves an empty line, not the indent.
+                let from = state.index(atUTF8Offset: start - indent.utf8.count)
+                state.replace(from..<state.index(atUTF8Offset: start), with: "")
+            }
+            if !inserted.isEmpty || keys.contains("c") || openedIndent != nil {
                 remember(inserted)
                 if changeRows > 0, !inserted.contains(where: { $0.isNewline }) {
                     let caret = state.utf8Offset(of: state.focus)
@@ -138,7 +155,11 @@ public final class VimEditing {
                     }
                     state.setCursor(state.index(atUTF8Offset: caret))
                 }
-                if insertCount > 1 { state.insert(String(repeating: inserted, count: insertCount - 1)) }
+                if insertCount > 1 {
+                    // A count on `o`/`O` repeats the whole opened line.
+                    let unit = openedIndent.map { "\n" + $0 + inserted } ?? inserted
+                    state.insert(String(repeating: unit, count: insertCount - 1))
+                }
             }
         }
         state.endVimChange()
@@ -154,6 +175,7 @@ public final class VimEditing {
         insertStart = nil
         blockInsertOrigin = nil
         padBlockInsert = false
+        openedIndent = nil
         clearCommand()
     }
 
@@ -176,6 +198,7 @@ public final class VimEditing {
     private struct MatchKey: Equatable {
         var revision: UInt64, pattern: String, ignoreCase: Bool, scope: VimSubstitution.Scope?
         var caretLine: Int, global: Bool
+        var wholeWord = false
     }
 
     private func cachedMatches(_ key: MatchKey, _ compute: () -> [Range<Int>]) -> [Range<Int>] {
@@ -209,7 +232,7 @@ public final class VimEditing {
     }
 
     private func makeHint() -> PromptHint? {
-        if prompt.hasPrefix("/") {
+        if prompt.hasPrefix("/") || prompt.hasPrefix("?") {
             guard prompt.count > 1 else { return nil }
             guard let preview else { return PromptHint("No match", isError: true) }
             return PromptHint("\((preview.current ?? 0) + 1)/\(preview.matches.count)")
@@ -237,7 +260,7 @@ public final class VimEditing {
     }
 
     private func makePreview(in state: TextEditingState) -> VimPreview? {
-        if prompt.hasPrefix("/") {
+        if prompt.hasPrefix("/") || prompt.hasPrefix("?") {
             let query = String(prompt.dropFirst())
             guard !query.isEmpty else { return nil }
             let matches = cachedMatches(MatchKey(revision: state.revision, pattern: query, ignoreCase: false,
@@ -246,7 +269,9 @@ public final class VimEditing {
             }
             guard !matches.isEmpty else { return nil }
             let here = state.offset(of: state.focus)
-            let current = matches.firstIndex { $0.lowerBound > here } ?? 0
+            let current = prompt.hasPrefix("?")
+                ? matches.lastIndex { $0.lowerBound < here } ?? matches.count - 1
+                : matches.firstIndex { $0.lowerBound > here } ?? 0
             return VimPreview(revision: state.revision, matches: matches, current: current)
         }
         guard let command = VimSubstitution.parse(prompt), command.unsupported == nil else { return nil }
@@ -259,12 +284,14 @@ public final class VimEditing {
     private func plan(_ command: VimSubstitution, in state: TextEditingState) -> VimPreview? {
         let pattern = command.pattern.isEmpty ? registers.search : command.pattern
         guard !pattern.isEmpty else { return nil }
+        // `:s//…/` after `*` reuses its whole-word search.
+        let whole = command.pattern.isEmpty && registers.searchWholeWord
         let line = command.scope == .line ? caretLine(in: state) : 0
         let every = command.replacement == nil
         let key = MatchKey(revision: state.revision, pattern: pattern, ignoreCase: command.ignoreCase,
-                           scope: command.scope, caretLine: line, global: every || command.global)
+                           scope: command.scope, caretLine: line, global: every || command.global, wholeWord: whole)
         let matches = cachedMatches(key) {
-            command.matches(in: state.text, pattern: pattern, caretLine: line, everyMatch: every)
+            command.matches(in: state.text, pattern: pattern, caretLine: line, everyMatch: every, wholeWord: whole)
         }
         guard !matches.isEmpty else { return nil }
         var replacements: [String]?
@@ -311,8 +338,12 @@ public final class VimEditing {
         promptHint = nil
         matchCache = nil
         if input == ":w" { return .command("file.save") }
-        if input.hasPrefix("/") {
-            if input.count > 1 { registers.search = String(input.dropFirst()) }
+        if input.hasPrefix("/") || input.hasPrefix("?") {
+            if input.count > 1 {
+                registers.search = String(input.dropFirst())
+                registers.searchWholeWord = false
+            }
+            registers.searchBackward = input.hasPrefix("?")
             return find(&state, reverse: false)
         }
         if let command = VimSubstitution.parse(input) {
@@ -330,7 +361,11 @@ public final class VimEditing {
         let pattern = command.pattern.isEmpty ? registers.search : command.pattern
         guard !pattern.isEmpty else { return .notice("No previous search pattern") }
         guard !readOnly else { return .notice("The document is read-only") }
-        registers.search = pattern
+        if !command.pattern.isEmpty {
+            registers.search = pattern
+            registers.searchWholeWord = false
+        }
+        registers.searchBackward = false
         guard let plan = plan(command, in: state), let replacements = plan.replacements else {
             return command.quiet ? nil : .notice("Pattern not found: " + pattern)
         }
@@ -348,12 +383,13 @@ public final class VimEditing {
     private func find(_ state: inout TextEditingState, reverse: Bool) -> VimAction? {
         let query = registers.search
         guard !query.isEmpty else { return nil }
-        var search = TextSearch()
         let here = state.offset(of: state.focus)
-        search.find(query, in: state.text, caseSensitive: true, near: here)
-        let hit = reverse
-            ? search.matches.last(where: { $0.lowerBound < here }) ?? search.matches.last
-            : search.matches.first(where: { $0.lowerBound > here }) ?? search.matches.first
+        var matches = TextSearch.locate(query, in: state.text, caseSensitive: true)
+        if registers.searchWholeWord { matches = TextLines.wholeWords(matches, in: state.text) }
+        let backward = registers.searchBackward != reverse
+        let hit = backward
+            ? matches.last(where: { $0.lowerBound < here }) ?? matches.last
+            : matches.first(where: { $0.lowerBound > here }) ?? matches.first
         guard let hit else { return .notice("Pattern not found: " + query) }
         state.setCursor(state.index(atOffset: hit.lowerBound))
         return nil
@@ -391,8 +427,32 @@ public final class VimEditing {
         let count = min(9999, max(1, digits) * operatorCount)
         if prefix.isEmpty, operation == nil, mode == .normal {
             if key == " " { prefix = " "; return nil }
-            if key == ":" || key == "/" { prompt = String(key); clearCommand(); return nil }
+            if key == ":" || key == "/" || key == "?" { prompt = String(key); clearCommand(); return nil }
             if key == "n" || key == "N" { clearCommand(); return find(&state, reverse: key == "N") }
+            if key == "*" || key == "#" { clearCommand(); return searchWord(&state, backward: key == "#", whole: true) }
+            // Shorthands, recorded as what they stand for so `.` repeats them.
+            if let expansion = ["D": "d$", "C": "c$", "X": "dh", "s": "cl", "S": "cc", "Y": "yy"][key] {
+                keys.removeLast()
+                var action: VimAction?
+                for k in expansion { action = input(k, in: &state, readOnly: readOnly) }
+                return action
+            }
+            if key == "I" || key == "A" || key == "o" || key == "O" {
+                guard !readOnly else { clearCommand(); return nil }
+                openLine(key, count: count, state: &state)
+                return nil
+            }
+            if key == "P" {
+                if !readOnly, !registers.text.isEmpty { paste(count, into: &state, before: true); remember() }
+                clearCommand()
+                return nil
+            }
+            if key == "J" {
+                if !readOnly { join(max(2, count), state: &state) }
+                clearCommand()
+                return nil
+            }
+            if key == "r" { prefix = "r"; return nil }
             if key == "." {
                 let replacementCount = digits
                 clearCommand()
@@ -430,7 +490,7 @@ public final class VimEditing {
                 return nil
             }
             if key == "p" {
-                if !readOnly, !registers.text.isEmpty { paste(count, into: &state); remember() }
+                if !readOnly, !registers.text.isEmpty { paste(count, into: &state, before: false); remember() }
                 clearCommand()
                 return nil
             }
@@ -451,7 +511,12 @@ public final class VimEditing {
             clearCommand()
             return nil
         }
-        if mode == .block, key == "I" || key == "A" {
+        if prefix == "r" {
+            if !readOnly { replaceCharacters(with: key, count: count, state: &state) }
+            clearCommand()
+            return nil
+        }
+        if mode == .block, prefix.isEmpty, key == "I" || key == "A" {
             if !readOnly { insertInBlock(append: key == "A", state: &state) }
             return nil
         }
@@ -471,7 +536,12 @@ public final class VimEditing {
             prefix = String(key)
             return nil
         }
+        if prefix.isEmpty, "fFtT".contains(key) { prefix = String(key); return nil }
         if prefix.isEmpty, key == "g" { prefix = "g"; return nil }
+        if prefix == "g", key == "*" || key == "#", operation == nil, mode == .normal {
+            clearCommand()
+            return searchWord(&state, backward: key == "#", whole: false)
+        }
         if prefix == "g", key == "d", operation == nil {
             clearCommand()
             return .definition
@@ -515,7 +585,8 @@ public final class VimEditing {
         if let op = operation {
             let linewise = ["j","k","gg","G"].contains(motion)
             var end = max(here, dest)
-            if ["e","$"].contains(motion), end < state.text.endIndex, !state.text[end].isNewline {
+            let inclusive = ["e","$"].contains(motion) || findForward == true
+            if inclusive, end < state.text.endIndex, !state.text[end].isNewline {
                 end = state.text.index(after: end)
             }
             let range = linewise ? lines(here, dest, in: state.text) : min(here, dest)..<end
@@ -673,9 +744,10 @@ public final class VimEditing {
         }
     }
 
-    private func pasteBlock(count: Int, state: inout TextEditingState) {
+    private func pasteBlock(count: Int, before: Bool = false, state: inout TextEditingState) {
         var row = lineStart(state.focus, in: state.text)
-        let column = Block.width(state.text[row..<advance(state.focus, by: 1, in: state.text)], tabWidth: tabWidth)
+        let column = Block.width(state.text[row..<(before ? state.focus : advance(state.focus, by: 1, in: state.text))],
+                                 tabWidth: tabWidth)
         var first = 0
         state.beginVimChange()
         for (index, part) in registers.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
@@ -781,15 +853,18 @@ public final class VimEditing {
         }
     }
 
-    private func paste(_ count: Int, into state: inout TextEditingState) {
+    private func paste(_ count: Int, into state: inout TextEditingState, before: Bool) {
         if registers.blockWidth != nil {
-            pasteBlock(count: count, state: &state)
+            pasteBlock(count: count, before: before, state: &state)
             return
         }
         var text = String(repeating: registers.text, count: count)
         var at = state.focus
         var appendAtEOF = false
-        if registers.linewise {
+        if before {
+            // `P`: at the caret, or above the line for whole lines.
+            if registers.linewise { at = lineStart(at, in: state.text) }
+        } else if registers.linewise {
             at = lineEnd(at, in: state.text)
             if at < state.text.endIndex { at = state.text.index(after: at) }
             else { appendAtEOF = true; text = "\n" + String(text.dropLast()) }
@@ -870,6 +945,139 @@ public final class VimEditing {
         var i = text.index(after: at)
         while i < text.endIndex, !text[i].isNewline, kind(text[i]) == group { text.formIndex(after: &i) }
         return i
+    }
+
+    /// `I`, `A`, `o` and `O`: Insert mode at the line's first non-blank, its
+    /// end, or on a new line below or above with the line's indent (Neovim's
+    /// default autoindent).
+    private func openLine(_ key: Character, count: Int, state: inout TextEditingState) {
+        let text = state.text
+        let start = lineStart(state.focus, in: text), end = lineEnd(state.focus, in: text)
+        insertCount = count
+        switch key {
+        case "I":
+            var i = start
+            while i < end, text[i] == " " || text[i] == "\t" { text.formIndex(after: &i) }
+            state.setCursor(i)
+            startInsert(&state)
+        case "A":
+            state.setCursor(end)
+            startInsert(&state)
+        default:
+            let indent = String(text[start..<end].prefix { $0 == " " || $0 == "\t" })
+            let below = key == "o"
+            state.setCursor(below ? end : start)
+            startInsert(&state)
+            let at = state.utf8Offset(of: state.focus)
+            state.insert(below ? "\n" + indent : indent + "\n")
+            let caret = below ? at + 1 + indent.utf8.count : at + indent.utf8.count
+            state.setCursor(state.index(atUTF8Offset: caret))
+            insertStart = caret
+            openedIndent = indent
+        }
+    }
+
+    /// `r`: `count` characters from the cursor become `with`, or nothing
+    /// changes when the line has fewer.
+    private func replaceCharacters(with char: Character, count: Int, state: inout TextEditingState) {
+        let text = state.text
+        let start = state.focus
+        var end = start
+        for _ in 0..<count {
+            guard end < text.endIndex, !text[end].isNewline else { return }
+            text.formIndex(after: &end)
+        }
+        state.beginVimChange()
+        state.replace(start..<end, with: String(repeating: String(char), count: count))
+        state.endVimChange()
+        state.setCursor(state.text.index(before: state.focus))
+        remember()
+    }
+
+    /// `J`: `lines` lines into one, each joined line's indent replaced by one
+    /// space — none after a line ending in a blank, before `)`, or onto an
+    /// empty line. The cursor ends where the last join was made.
+    private func join(_ lines: Int, state: inout TextEditingState) {
+        guard lineEnd(state.focus, in: state.text) < state.text.endIndex else { return }
+        state.beginVimChange()
+        var joinPoint = state.utf8Offset(of: state.focus)
+        for _ in 1..<lines {
+            let text = state.text
+            let end = lineEnd(state.focus, in: text)
+            guard end < text.endIndex else { break }
+            var next = text.index(after: end)
+            while next < text.endIndex, text[next] == " " || text[next] == "\t" { text.formIndex(after: &next) }
+            let start = lineStart(end, in: text)
+            let last = end > start ? text[text.index(before: end)] : nil
+            let space = start < end && next < text.endIndex && !text[next].isNewline && text[next] != ")"
+                && last != " " && last != "\t"
+            joinPoint = state.utf8Offset(of: end)
+            state.replace(end..<next, with: space ? " " : "")
+        }
+        state.endVimChange()
+        state.setCursor(state.index(atUTF8Offset: joinPoint))
+        normalize(&state)
+        remember()
+    }
+
+    /// `f`/`F`/`t`/`T` on the cursor's line. `;` and `,` repeat a `t` past
+    /// a target right beside the cursor rather than stopping on it.
+    private func findInLine(_ kind: Character, _ char: Character, from at: String.Index, count: Int,
+                            repeating: Bool, in text: String) -> String.Index? {
+        let forward = kind == "f" || kind == "t"
+        let till = kind == "t" || kind == "T"
+        let start = lineStart(at, in: text), end = lineEnd(at, in: text)
+        var i = at
+        var found: String.Index?
+        var remaining = count
+        var skip = repeating && till
+        if forward {
+            while i < end {
+                text.formIndex(after: &i)
+                guard i < end else { break }
+                if text[i] == char {
+                    if skip, text.index(after: at) == i { skip = false; continue }
+                    remaining -= 1
+                    if remaining == 0 { found = i; break }
+                }
+            }
+        } else {
+            while i > start {
+                text.formIndex(before: &i)
+                if text[i] == char {
+                    if skip, text.index(before: at) == i { skip = false; continue }
+                    remaining -= 1
+                    if remaining == 0 { found = i; break }
+                }
+            }
+        }
+        guard let found else { return nil }
+        findForward = forward
+        if !till { return found }
+        return forward ? text.index(before: found) : text.index(after: found)
+    }
+
+    /// `*`, `#`, `g*` and `g#`: the keyword under the cursor, or the next one
+    /// on its line, searched for from its start.
+    private func searchWord(_ state: inout TextEditingState, backward: Bool, whole: Bool) -> VimAction? {
+        let text = state.text
+        let end = lineEnd(state.focus, in: text)
+        var i = state.focus
+        while i < end, !TextEditingState.isWordCharacter(text[i]) { text.formIndex(after: &i) }
+        guard i < end else { return .notice("No string under cursor") }
+        var start = i
+        while start > text.startIndex {
+            let p = text.index(before: start)
+            guard TextEditingState.isWordCharacter(text[p]) else { break }
+            start = p
+        }
+        var stop = i
+        while stop < end, TextEditingState.isWordCharacter(text[stop]) { text.formIndex(after: &stop) }
+        registers.search = String(text[start..<stop])
+        registers.searchWholeWord = whole
+        registers.searchBackward = backward
+        state.setCursor(start)
+        return find(&state, reverse: false)
     }
 
     /// `iw`/`aw`, the bracket objects (`i(` `ib` `i{` `iB` `i[` `i<`, and
@@ -1051,6 +1259,17 @@ public final class VimEditing {
             return vertical(from: i, delta: motion == "j" ? count : -count, in: text, column: column)
         }
         preferredColumn = nil
+        findForward = nil
+        if motion.count == 2, let kind = motion.first, "fFtT".contains(kind) {
+            registers.find = (kind, motion.last!)
+            return findInLine(kind, motion.last!, from: i, count: count, repeating: false, in: text)
+        }
+        if motion == ";" || motion == "," {
+            guard let last = registers.find else { return nil }
+            let swapped: [Character: Character] = ["f": "F", "F": "f", "t": "T", "T": "t"]
+            let kind = motion == ";" ? last.kind : swapped[last.kind]!
+            return findInLine(kind, last.char, from: i, count: count, repeating: true, in: text)
+        }
         switch motion {
         case "h":
             for _ in 0..<count where i > text.startIndex {

@@ -43,6 +43,24 @@ local cases = {
   {'say "hi" "yo"', 'di"', 0}, {'say "hi" "yo"', 'di"', 8}, {'say "hi" "yo"', 'di"', 7},
   {'say "a\\"b" x', 'di"', 5}, {"it's 'x'", "di'", 6}, {"a `b` c", "ci`Z<Esc>", 3},
   {'x ""', 'ci"Q<Esc>'}, {'"', 'di"'}, {"f(a, b)", "vi(", 3}, {"f(a, b)", "va(", 3}, {'x "q"', 'vi"'},
+  -- Everyday Normal-mode editing (milestone 7).
+  {"  abc", "IX<Esc>", 4}, {"abc", "AX<Esc>"}, {"ab", "3IX<Esc>"}, {"ab\ncd", "AX<Esc>|j."},
+  {"  ab\ncd", "oX<Esc>"}, {"  ab\ncd", "OX<Esc>"}, {"  ab", "o<Esc>"}, {"ab", "3oX<Esc>"},
+  {"ab\ncd", "oX<Esc>|j."}, {"ab", "OX<Esc>u"}, {"a\nb", "Go<Esc>"},
+  {"abc", "lylP"}, {"abc", "lyl3P"}, {"a\nb", "jyykP"}, {"a\nb", "yyjP"},
+  {"abcd", "rX"}, {"abcd", "l2rX"}, {"abcd", "l9rX"}, {"abcd", "rX|ll."},
+  {"a\n  b\nc", "J"}, {"a\nb\nc", "3J"}, {"a \nb", "J"}, {"a\n)b", "J"}, {"a\n\nb", "J"}, {"a", "J"},
+  {"a\nb\nc\nd", "J|j."}, {"ab\n  cd", "J|u"},
+  {"abc def", "wD", 0}, {"abc def\nxy\nz", "l2D"}, {"abc def", "lCX<Esc>"}, {"abc def\nxyz", "lC<Esc>|j."},
+  {"abc", "lX"}, {"abc", "sZ<Esc>"}, {"  abc\nd", "SZ<Esc>"}, {"ab\ncd", "Yjp"},
+  {"a,b,c,d", "f,"}, {"a,b,c,d", "2f,"}, {"a,b,c,d", "f,;"}, {"a,b,c,d", "f,;,"}, {"a,b,c,d", "$F,"},
+  {"a,b,c,d", "t,"}, {"a,b,c,d", "t,;"}, {"a,b,c,d", "$T,;"}, {"a,b,c,d", "df,"}, {"a,b,c,d", "dt,"},
+  {"a,b,c,d", "$dF,"}, {"a,b,c,d", "$dT,"}, {"a,b,c,d", "fz"}, {"a,b,c,d", "f,d;"}, {"a,b,c,d", "vf,;d"},
+  {"a,b\nc,d", "jf,|k;"}, {"a,b,c,d", "ct,X<Esc>|.", 0},
+  {"foo bar foo foobar foo", "*"}, {"foo bar foo foobar foo", "**"}, {"foo bar foo", "#"},
+  {"foo bar foo foobar foo", "g*"}, {"  foo x foo", "*"}, {"foo.bar foo", "*n"}, {"foo bar foo", "*N"},
+  {"one two one two", "$?one<CR>"}, {"one two one two", "$?one<CR>n"}, {"one two one two", "$?one<CR>N"},
+  {"foo x foo y foo", "*:s//Z/g<CR>"},
 }
 local function offset(pos, lines)
   local byte = pos[2]
