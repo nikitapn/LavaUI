@@ -4,7 +4,7 @@
 
 ## Where Vim mode stands
 
-ADR 005 milestones 1–7 shipped. Lava has Normal, Insert and three Visual modes, counts, basic motions, delete/change/yank, word objects, paste, undo/redo and dot-repeat for supported changes. Subsequent work added full-page movement, mouse-to-Visual selection, a block caret and document leader commands. The literal forward search highlights matches while it is typed and runs on Enter, with `n` and `N` to repeat. The Ex prompt recognizes `:w`, `:s` and `:%s` with literal text (see milestone 5). [Supported keys](lavaeditor-settings.md#vim-editing) · [Vim interpreter](../Sources/LavaText/VimEditing.swift) · [Editor replacement path](../Sources/LavaUI/EditorView.swift)
+ADR 005 milestones 1–7 shipped. Lava has Normal, Insert and three Visual modes, counts, basic motions, delete/change/yank, word objects, paste, undo/redo and dot-repeat for supported changes. Subsequent work added full-page movement, mouse-to-Visual selection, a block caret and document leader commands. The literal forward search highlights matches while it is typed and runs on Enter, with `n` and `N` to repeat. The Ex prompt recognizes `:w`, `:s` with ranges and regular expressions, and `:N`. Everyday keys outside the milestones are in too: `W B E ge`, `^ _ % { } H M L`, `Ctrl+D/U/E/Y`, `>> <<`, `~ gu gU g~`, `Ctrl+A/X`, `ip/ap` and `zz zt zb`. [Supported keys](lavaeditor-settings.md#vim-editing) · [Vim interpreter](../Sources/LavaText/VimEditing.swift) · [Editor replacement path](../Sources/LavaUI/EditorView.swift)
 
 ## 5. Substitute and preview (shipped)
 
