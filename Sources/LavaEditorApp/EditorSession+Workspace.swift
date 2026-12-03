@@ -62,8 +62,21 @@ enum RecentProjects {
 }
 
 struct WorkspaceOpening {
+    enum Kind {
+        case workspace
+        case folder(hadSavedSnapshot: Bool)
+    }
+
+    let kind: Kind
     let url: URL
     let snapshot: EditorSessionSnapshot
+
+    var displayName: String {
+        switch kind {
+        case .workspace: url.deletingPathExtension().lastPathComponent
+        case .folder: url.lastPathComponent
+        }
+    }
 }
 
 extension EditorSession {
@@ -118,7 +131,7 @@ extension EditorSession {
             return
         }
         workspaceURL = url
-        SessionPersistence.shared.adoptWorkspace(snapshot, at: url)
+        SessionPersistence.shared.adopt(snapshot, at: .workspace(url))
         rememberProjectPath(url, kind: .workspace)
         notice = "Saved workspace \(url.deletingPathExtension().lastPathComponent)"
     }
@@ -139,14 +152,34 @@ extension EditorSession {
         }
         do {
             let snapshot = try EditorWorkspace.decode(Data(contentsOf: url), at: url)
-            let opening = WorkspaceOpening(url: url, snapshot: snapshot)
+            let opening = WorkspaceOpening(kind: .workspace, url: url, snapshot: snapshot)
             if hasUnsavedWork {
                 pendingWorkspace = opening
             } else {
-                replaceWithWorkspace(opening)
+                replaceSession(with: opening)
             }
         } catch {
             notice = "Could not open \(url.lastPathComponent): \(error.localizedDescription)"
+        }
+    }
+
+    /// Switches to a local project folder, flushing the outgoing session and
+    /// restoring the saved session for `root` (or a clean session on first open).
+    func switchToFolder(_ root: URL) {
+        guard pendingWorkspace == nil else { return }
+        let saved = FolderSessionStore.load(for: root, in: SessionPersistence.folderSessionsDirectory)
+        var snapshot = saved ?? EditorSessionSnapshot(
+            projectRoot: root.path,
+            expandedFolders: [],
+            showsSidebar: true,
+            sidebarFraction: sidebarFraction
+        )
+        snapshot.projectRoot = root.path
+        let opening = WorkspaceOpening(kind: .folder(hadSavedSnapshot: saved != nil), url: root, snapshot: snapshot)
+        if hasUnsavedWork {
+            pendingWorkspace = opening
+        } else {
+            replaceSession(with: opening)
         }
     }
 
@@ -158,7 +191,7 @@ extension EditorSession {
                 guard saveDocument(index) else { return }
             }
         }
-        replaceWithWorkspace(opening)
+        replaceSession(with: opening)
     }
 
     /// Leaves the workspace — saved as it stands — for the session the
@@ -175,6 +208,17 @@ extension EditorSession {
         }
         resetForNewSession()
         workspaceURL = nil
+        if let path = AppSettings.value(forKey: "lastFolder", as: String.self), !path.isEmpty,
+           files.isDirectory(URL(fileURLWithPath: path, isDirectory: true)) {
+            let root = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            let saved = FolderSessionStore.load(for: root, in: SessionPersistence.folderSessionsDirectory)
+            var snapshot = saved ?? EditorSessionSnapshot(projectRoot: root.path, expandedFolders: [], showsSidebar: true)
+            snapshot.projectRoot = root.path
+            applySession(snapshot, revealActive: false)
+            SessionPersistence.shared.adopt(sessionSnapshot(useLivePosition: false),
+                                            at: .folder(root), markSaved: saved != nil)
+            return
+        }
         SessionPersistence.shared.adoptImplicit()
         restoreImplicitSession()
     }
@@ -187,25 +231,39 @@ extension EditorSession {
         findQueryFocused = false
         gotoOpen = false
         gotoFocused = false
+        sidePreview = nil
+        inlineChat = nil
+        hoverCard = nil
+        completion = nil
         closeDiff()
         gitBaselines.removeAll()
         tabDrag = nil
         tabScroll.scrollToTop()
     }
 
-    private func replaceWithWorkspace(_ opening: WorkspaceOpening) {
+    private func replaceSession(with opening: WorkspaceOpening) {
         resetForNewSession()
 
-        workspaceURL = opening.url
-        applySession(opening.snapshot, revealActive: false)
-        SessionPersistence.shared.adoptWorkspace(sessionSnapshot(useLivePosition: false), at: opening.url)
-        if let root = project?.tree.root { rememberProjectPath(root, kind: .folder) }
-        rememberProjectPath(opening.url, kind: .workspace)
+        switch opening.kind {
+        case .workspace:
+            workspaceURL = opening.url
+            applySession(opening.snapshot, revealActive: false)
+            SessionPersistence.shared.adopt(sessionSnapshot(useLivePosition: false), at: .workspace(opening.url))
+            if let root = project?.tree.root { rememberProjectPath(root, kind: .folder) }
+            rememberProjectPath(opening.url, kind: .workspace)
+        case .folder(let hadSavedSnapshot):
+            workspaceURL = nil
+            applySession(opening.snapshot, revealActive: false)
+            SessionPersistence.shared.adopt(sessionSnapshot(useLivePosition: false),
+                                            at: .folder(opening.url), markSaved: hadSavedSnapshot)
+            if !isRemote { AppSettings.set(opening.url.path, forKey: "lastFolder") }
+            rememberProjectPath(opening.url, kind: .folder)
+        }
     }
 
-    private func flushOutgoingSession() {
-        // On a command-line workspace launch there is no outgoing frame.
-        // Preserve the implicit session exactly as it was on disk.
+    func flushOutgoingSession() {
+        // On a command-line workspace or folder launch there is no outgoing frame.
+        // Preserve the previous session exactly as it was on disk.
         if hasCheckpointed { checkpointSession() }
         SessionPersistence.shared.flush()
     }

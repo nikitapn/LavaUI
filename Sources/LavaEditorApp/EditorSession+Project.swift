@@ -17,19 +17,38 @@ extension EditorSession {
             notice = "\(root.path) is not a folder."
             return
         }
-        rememberProjectPath(root, kind: .folder)
-        showsSidebar = true
-        if project?.tree.root.path == root.path {
+        if isRemote {
+            showsSidebar = true
+            if project?.tree.root.path == root.path {
+                if sidebarView == .agents { startAgentsPolling() }
+                return
+            }
+            restoreProject(root.path, expanded: [])
+            followActive()
+            return
+        }
+        if workspaceURL == nil && project?.tree.root.path == root.path {
+            rememberProjectPath(root, kind: .folder)
+            showsSidebar = true
             if sidebarView == .agents { startAgentsPolling() }
             return
         }
-        restoreProject(root.path, expanded: [])
-        followActive()
+        switchToFolder(root)
+    }
+
+    func detachProject() {
+        project?.close()
+        project = nil
     }
 
     func closeFolder() {
-        project?.close()
-        project = nil
+        guard project != nil else { return }
+        if !isRemote { flushOutgoingSession() }
+        detachProject()
+        if workspaceURL == nil && !isRemote {
+            AppSettings.set("", forKey: "lastFolder")
+            SessionPersistence.shared.adoptImplicit()
+        }
     }
 
     /// Opens `path` as the project with `expanded` folders open, as a

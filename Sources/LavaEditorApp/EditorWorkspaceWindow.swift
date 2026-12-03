@@ -30,7 +30,7 @@ struct EditorWorkspaceWindow: View {
         ) {
             if let opening = session.pendingWorkspace {
                 VStack(width: .pt(390), spacing: 12) {
-                    Text("Open \(opening.url.deletingPathExtension().lastPathComponent)?", color: .primary)
+                    Text("Open \(opening.displayName)?", color: .primary)
                     Text("The current session has unsaved changes.", color: .muted)
                     HStack(alignment: .center, spacing: 8) {
                         Button("Cancel") { session.pendingWorkspace = nil }.agentId("workspace-cancel")

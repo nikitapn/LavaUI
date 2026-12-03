@@ -54,7 +54,9 @@ struct LavaEditorApp {
 
         let session = EditorSession(editor: editor, seam: seam, workspaceName: workspaceName)
         let fontDialog = EditorFontDialog()
-        if !session.isRemote { session.restoreSession() }
+        if !session.isRemote && session.shouldRestorePreviousSession(forArguments: arguments, relativeTo: launchDirectory) {
+            session.restoreSession()
+        }
         session.openArguments(arguments, relativeTo: launchDirectory)
         #if canImport(LavaEditorRemote)
         if let remote { RemoteLaunch.watch(remote, session: session) }

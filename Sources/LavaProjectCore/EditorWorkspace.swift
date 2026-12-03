@@ -52,10 +52,13 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
     public var expandedFolders: [String]?
     public var showsSidebar: Bool?
     public var sidebarFraction: Float?
+    public var sidebarView: String?
+    public var bottomPanelFraction: Float?
 
     public init(files: [File] = [], activePath: String? = nil, fontSize: Int? = nil,
                 projectRoot: String? = nil, expandedFolders: [String]? = nil,
-                showsSidebar: Bool? = nil, sidebarFraction: Float? = nil) {
+                showsSidebar: Bool? = nil, sidebarFraction: Float? = nil,
+                sidebarView: String? = nil, bottomPanelFraction: Float? = nil) {
         self.files = files
         self.activePath = activePath
         self.fontSize = fontSize
@@ -63,10 +66,13 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         self.expandedFolders = expandedFolders
         self.showsSidebar = showsSidebar
         self.sidebarFraction = sidebarFraction
+        self.sidebarView = sidebarView
+        self.bottomPanelFraction = bottomPanelFraction
     }
 
     private enum CodingKeys: String, CodingKey {
-        case files, activePath, fontSize = "documentZoomSize", projectRoot, expandedFolders, showsSidebar, sidebarFraction
+        case files, activePath, fontSize = "documentZoomSize", projectRoot, expandedFolders,
+             showsSidebar, sidebarFraction, sidebarView, bottomPanelFraction
     }
     private enum LegacyKeys: String, CodingKey { case fontSize }
 
@@ -81,6 +87,8 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         expandedFolders = try values.decodeIfPresent([String].self, forKey: .expandedFolders)
         showsSidebar = try values.decodeIfPresent(Bool.self, forKey: .showsSidebar)
         sidebarFraction = try values.decodeIfPresent(Float.self, forKey: .sidebarFraction)
+        sidebarView = try values.decodeIfPresent(String.self, forKey: .sidebarView)
+        bottomPanelFraction = try values.decodeIfPresent(Float.self, forKey: .bottomPanelFraction)
     }
 
     fileprivate func mappingPaths(_ transform: (String) -> String) -> Self {
@@ -133,5 +141,68 @@ public enum EditorWorkspace {
 
     private static func absoluteURL(_ path: String) -> URL {
         URL(fileURLWithPath: path).standardizedFileURL
+    }
+}
+
+/// Per-folder persisted editor sessions, stored as one JSON file per project
+/// folder inside a shared sessions directory so separate windows on different
+/// projects never clobber each other.
+public enum FolderSessionStore {
+    public static func canonicalPath(for folder: URL) -> String {
+        let path = folder.standardizedFileURL.path
+        if path.count > 1, path.hasSuffix("/") {
+            return String(path.dropLast())
+        }
+        return path
+    }
+
+    public static func fileURL(for folder: URL, in directory: URL) -> URL {
+        let path = canonicalPath(for: folder)
+        let rawName = URL(fileURLWithPath: path).lastPathComponent
+        let sanitized = sanitizeName(rawName)
+        let hash = hexDigest(path)
+        return directory.appendingPathComponent("\(sanitized)-\(hash).json")
+    }
+
+    public static func load(for folder: URL, in directory: URL) -> EditorSessionSnapshot? {
+        let url = fileURL(for: folder, in: directory)
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(EditorSessionSnapshot.self, from: data)
+    }
+
+    public static func save(_ snapshot: EditorSessionSnapshot, for folder: URL, in directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(snapshot)
+        try data.write(to: fileURL(for: folder, in: directory), options: .atomic)
+    }
+
+    private static func sanitizeName(_ raw: String) -> String {
+        let cleaned = raw.unicodeScalars.map { scalar -> Character in
+            let v = scalar.value
+            let isAllowed = (v >= 0x30 && v <= 0x39) // 0-9
+                || (v >= 0x41 && v <= 0x5A) // A-Z
+                || (v >= 0x61 && v <= 0x7A) // a-z
+                || v == 0x2D || v == 0x5F || v == 0x2E // - _ .
+            return isAllowed ? Character(scalar) : "_"
+        }
+        let trimmed = String(cleaned).trimmingCharacters(in: CharacterSet(charactersIn: "._"))
+        let prefix = String(trimmed.prefix(32))
+        return prefix.isEmpty ? "folder" : prefix
+    }
+
+    /// Deterministic 64-bit FNV-1a hex digest of `string`'s UTF-8 bytes.
+    private static func hexDigest(_ string: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in string.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        let hex = String(hash, radix: 16, uppercase: false)
+        if hex.count < 16 {
+            return String(repeating: "0", count: 16 - hex.count) + hex
+        }
+        return hex
     }
 }

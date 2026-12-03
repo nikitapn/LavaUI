@@ -94,4 +94,49 @@ final class EditorWorkspaceTests: XCTestCase {
         XCTAssertEqual(RecentProjectPaths.recording(URL(fileURLWithPath: "/new"), in: recent),
                        ["/new"] + Array(recent.prefix(9)))
     }
+
+    func testFolderSessionStoreIsolatesFoldersAndCanonicalizesPaths() throws {
+        let sessionsDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lava-folder-sessions-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sessionsDir) }
+
+        let folderA = URL(fileURLWithPath: "/work/alpha/app", isDirectory: true)
+        let folderB = URL(fileURLWithPath: "/work/beta/app", isDirectory: true)
+        let folderAAlias = URL(fileURLWithPath: "/work/alpha/sub/../app/", isDirectory: true)
+
+        XCTAssertEqual(FolderSessionStore.fileURL(for: folderA, in: sessionsDir),
+                       FolderSessionStore.fileURL(for: folderAAlias, in: sessionsDir))
+        XCTAssertNotEqual(FolderSessionStore.fileURL(for: folderA, in: sessionsDir),
+                          FolderSessionStore.fileURL(for: folderB, in: sessionsDir))
+
+        let snapA = EditorSessionSnapshot(
+            files: [.init(path: "/work/alpha/app/main.swift",
+                          position: .init(scrollY: 120, anchor: 10, focus: 15),
+                          tabState: .pinned)],
+            activePath: "/work/alpha/app/main.swift",
+            fontSize: 16,
+            projectRoot: "/work/alpha/app",
+            expandedFolders: ["Sources", "Tests"],
+            showsSidebar: true,
+            sidebarFraction: 0.28,
+            sidebarView: "sourceControl",
+            bottomPanelFraction: 0.7
+        )
+        let snapB = EditorSessionSnapshot(
+            files: [.init(path: "/work/beta/app/README.md")],
+            activePath: "/work/beta/app/README.md",
+            projectRoot: "/work/beta/app",
+            expandedFolders: ["docs"],
+            showsSidebar: false,
+            sidebarFraction: 0.2,
+            sidebarView: "search"
+        )
+
+        XCTAssertNil(FolderSessionStore.load(for: folderA, in: sessionsDir))
+        try FolderSessionStore.save(snapA, for: folderA, in: sessionsDir)
+        try FolderSessionStore.save(snapB, for: folderB, in: sessionsDir)
+
+        XCTAssertEqual(FolderSessionStore.load(for: folderAAlias, in: sessionsDir), snapA)
+        XCTAssertEqual(FolderSessionStore.load(for: folderB, in: sessionsDir), snapB)
+    }
 }

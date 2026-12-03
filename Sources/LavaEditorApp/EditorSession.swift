@@ -471,21 +471,37 @@ final class EditorSession {
             openWorkspace(URL(fileURLWithPath: path))
             if workspaceURL != nil { return }
         }
+        if let path = AppSettings.value(forKey: "lastFolder", as: String.self), !path.isEmpty,
+           files.isDirectory(URL(fileURLWithPath: path, isDirectory: true))
+        {
+            openFolder(URL(fileURLWithPath: path, isDirectory: true))
+            if project != nil { return }
+        }
         restoreImplicitSession()
     }
 
-    /// The session kept in settings when no workspace is open.
+    /// The session kept in settings when no workspace or folder is open.
+    /// Also migrates pre-per-folder snapshots that stored `projectRoot` here.
     func restoreImplicitSession() {
         guard let saved = AppSettings.value(forKey: "session", as: EditorSessionSnapshot.self) else { return }
         applySession(saved, revealActive: true)
+        if !isRemote, let root = project?.tree.root.standardizedFileURL {
+            AppSettings.set(root.path, forKey: "lastFolder")
+            SessionPersistence.shared.adopt(sessionSnapshot(useLivePosition: false),
+                                            at: .folder(root), markSaved: false)
+        }
     }
 
     func applySession(_ saved: EditorSessionSnapshot, revealActive: Bool) {
         backLocations.removeAll()
         forwardLocations.removeAll()
-        closeFolder()
+        detachProject()
         showsSidebar = saved.showsSidebar ?? true
         sidebarFraction = min(0.6, max(0.1, saved.sidebarFraction ?? 0.24))
+        sidebarView = saved.sidebarView.flatMap(SidebarView.init(rawValue:)) ?? .explorer
+        if let fraction = saved.bottomPanelFraction {
+            terminal.editorFraction = min(0.85, max(0.2, fraction))
+        }
 
         var seen = Set<String>()
         let files = saved.files.filter { $0.path.hasPrefix("/") && seen.insert($0.path).inserted }
@@ -516,12 +532,18 @@ final class EditorSession {
         }
     }
 
+    var sessionDestination: SessionPersistence.Destination {
+        if let workspaceURL { return .workspace(workspaceURL) }
+        if let root = project?.tree.root { return .folder(root.standardizedFileURL) }
+        return .implicit
+    }
+
     /// Called after the editor emits, including scroll-only redraws. Reading
     /// the controller here avoids polling or observed writes on every frame.
     func checkpointSession() {
         guard !isRemote else { return }
         hasCheckpointed = true
-        SessionPersistence.shared.checkpoint(sessionSnapshot(), workspace: workspaceURL)
+        SessionPersistence.shared.checkpoint(sessionSnapshot(), to: sessionDestination)
     }
 
     func sessionSnapshot(useLivePosition: Bool = true) -> EditorSessionSnapshot {
@@ -531,13 +553,16 @@ final class EditorSession {
             let position = (document.id == active.id ? live : nil) ?? document.position ?? .start
             return .init(path: url.standardizedFileURL.path, position: .init(position), tabState: document.tabState)
         }
+        let hasProjectChrome = project != nil || workspaceURL != nil
         return .init(
             files: files, activePath: (active.url ?? documents.first { $0.id == active.preview?.sourceID }?.url)?.standardizedFileURL.path,
             fontSize: documentZoomSize,
             projectRoot: project?.tree.root.path,
             expandedFolders: project.map { $0.tree.expanded.subtracting([""]).sorted() },
-            showsSidebar: project == nil && workspaceURL == nil ? nil : showsSidebar,
-            sidebarFraction: project == nil && workspaceURL == nil ? nil : sidebarFraction
+            showsSidebar: hasProjectChrome ? showsSidebar : nil,
+            sidebarFraction: hasProjectChrome ? sidebarFraction : nil,
+            sidebarView: hasProjectChrome ? sidebarView.rawValue : nil,
+            bottomPanelFraction: terminal.editorFraction == 0.66 ? nil : terminal.editorFraction
         )
     }
 
@@ -1472,6 +1497,24 @@ final class EditorSession {
     }
 
     // MARK: - Command line
+
+    /// Returns false when the command line already names a workspace file or
+    /// project folder, so startup goes straight to that target's saved state
+    /// instead of loading and tearing down the previous session first.
+    func shouldRestorePreviousSession(forArguments arguments: [String], relativeTo directory: URL) -> Bool {
+        var remaining = arguments
+        if let flag = remaining.firstIndex(of: "--diff"), remaining.count > flag + 2 {
+            remaining.removeSubrange(flag...(flag + 2))
+        }
+        let urls = remaining
+            .filter { !$0.hasPrefix("-") }
+            .map { URL(fileURLWithPath: $0, relativeTo: directory).standardizedFileURL }
+        let hasWorkspace = urls.contains {
+            $0.pathExtension.lowercased() == EditorWorkspace.pathExtension && !files.isDirectory($0)
+        }
+        let hasFolder = urls.contains { $0.hasDirectoryPath || files.isDirectory($0) }
+        return !hasWorkspace && !hasFolder
+    }
 
     func openArguments(_ arguments: [String], relativeTo directory: URL) {
         func fileURL(_ path: String) -> URL {

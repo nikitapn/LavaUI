@@ -20,9 +20,19 @@ extension EditorSessionSnapshot.Position {
 final class SessionPersistence: @unchecked Sendable {
     static let shared = SessionPersistence()
 
+    enum Destination: Equatable {
+        case implicit
+        case folder(URL)
+        case workspace(URL)
+    }
+
+    static var folderSessionsDirectory: URL {
+        AppSettings.directoryURL.appendingPathComponent("sessions", isDirectory: true)
+    }
+
     private struct Checkpoint: Equatable {
         let snapshot: EditorSessionSnapshot
-        let workspace: URL?
+        let destination: Destination
     }
 
     private let lock = NSLock()
@@ -34,10 +44,10 @@ final class SessionPersistence: @unchecked Sendable {
         atexit { SessionPersistence.shared.flush() }
     }
 
-    func checkpoint(_ snapshot: EditorSessionSnapshot, workspace: URL?) {
+    func checkpoint(_ snapshot: EditorSessionSnapshot, to destination: Destination) {
         lock.lock()
         defer { lock.unlock() }
-        let checkpoint = Checkpoint(snapshot: snapshot, workspace: workspace)
+        let checkpoint = Checkpoint(snapshot: snapshot, destination: destination)
         guard latest != checkpoint else { return }
         latest = checkpoint
         guard !scheduled else { return }
@@ -47,18 +57,18 @@ final class SessionPersistence: @unchecked Sendable {
         }
     }
 
-    /// The outgoing session is flushed before a workspace is opened or saved.
-    /// Start the new checkpoint from its current state so simply opening a file
-    /// does not rewrite it.
-    func adoptWorkspace(_ snapshot: EditorSessionSnapshot, at url: URL) {
+    /// The outgoing session is flushed before a workspace or folder is opened
+    /// or saved. Start the new checkpoint from its current state so simply
+    /// opening a saved session does not immediately rewrite it.
+    func adopt(_ snapshot: EditorSessionSnapshot, at destination: Destination, markSaved: Bool = true) {
         lock.lock()
         defer { lock.unlock() }
-        let checkpoint = Checkpoint(snapshot: snapshot, workspace: url)
+        let checkpoint = Checkpoint(snapshot: snapshot, destination: destination)
         latest = checkpoint
-        saved = checkpoint
+        saved = markSaved ? checkpoint : nil
     }
 
-    /// Back to the implicit session: forget the workspace checkpoint, so the
+    /// Back to the implicit session: forget the previous checkpoint, so the
     /// next one is compared against nothing and written to settings.
     func adoptImplicit() {
         lock.lock()
@@ -87,7 +97,8 @@ final class SessionPersistence: @unchecked Sendable {
     private func flushLocked() {
         guard let latest, latest != saved else { return }
         // An older worker must never overwrite the final snapshot on exit.
-        if let url = latest.workspace {
+        switch latest.destination {
+        case .workspace(let url):
             do {
                 try Self.writeWorkspace(latest.snapshot, to: url)
             } catch {
@@ -96,7 +107,16 @@ final class SessionPersistence: @unchecked Sendable {
                 )
                 return
             }
-        } else {
+        case .folder(let root):
+            do {
+                try FolderSessionStore.save(latest.snapshot, for: root, in: Self.folderSessionsDirectory)
+            } catch {
+                FileHandle.standardError.write(
+                    Data("Could not checkpoint session for \(root.path): \(error.localizedDescription)\n".utf8)
+                )
+                return
+            }
+        case .implicit:
             AppSettings.set(latest.snapshot, forKey: "session")
         }
         saved = latest
