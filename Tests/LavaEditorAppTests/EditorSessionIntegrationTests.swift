@@ -417,6 +417,9 @@ final class EditorSessionIntegrationTests: XCTestCase {
         for (key, command) in bufferCommands {
             XCTAssertEqual(commands[" b" + key], command)
         }
+        XCTAssertEqual(WhichKeyCatalog.page(for: " h", includeNotes: false)?.entries, [.init("r", "+reload", isPrefix: true)])
+        XCTAssertEqual(WhichKeyCatalog.page(for: " hr", includeNotes: false)?.entries, [.init("r", "Reload window")])
+        XCTAssertEqual(commands[" hrr"], "app.reload-window")
         XCTAssertEqual(commands[" tt"], "view.sidebar")
         XCTAssertEqual(commands[" tT"], "view.tabs")
         XCTAssertEqual(commands[" tw"], "view.wrap")

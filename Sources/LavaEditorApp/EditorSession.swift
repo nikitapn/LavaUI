@@ -566,7 +566,7 @@ final class EditorSession {
         }
     }
 
-    func applySession(_ saved: EditorSessionSnapshot, revealActive: Bool) {
+    func applySession(_ saved: EditorSessionSnapshot, revealActive: Bool, agentLayout: AgentTabLayout? = nil) {
         backLocations.removeAll()
         forwardLocations.removeAll()
         detachProject()
@@ -606,7 +606,7 @@ final class EditorSession {
         } else if let url = active.url, let project {
             project.selected = project.tree.path(of: url)
         }
-        restoreAgentTabs()
+        restoreAgentTabs(layout: agentLayout)
     }
 
     var sessionDestination: SessionPersistence.Destination {

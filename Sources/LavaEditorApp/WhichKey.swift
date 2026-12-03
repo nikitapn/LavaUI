@@ -48,7 +48,8 @@ enum WhichKeyCatalog {
     ]
 
     private static let commonCommands = Dictionary(uniqueKeysWithValues:
-        [(" /", "view.search"), (" ff", "file.find-file"), (" pf", "file.find-project-file")]
+        [(" /", "view.search"), (" ff", "file.find-file"), (" pf", "file.find-project-file"),
+         (" hrr", "app.reload-window")]
         + buffers.map { (" b\($0.key)", $0.command) }
         + toggles.map { (" t\($0.key)", $0.command) }
     )
@@ -76,6 +77,7 @@ enum WhichKeyCatalog {
                 .init("/", "Search project"),
                 .init("b", "+buffer", isPrefix: true),
                 .init("f", "+file", isPrefix: true),
+                .init("h", "+help", isPrefix: true),
                 .init("p", "+project", isPrefix: true),
             ]
             if includeNotes {
@@ -97,6 +99,14 @@ enum WhichKeyCatalog {
                 title: "+file",
                 entries: [.init("f", "Find file in directory")]
             )
+        }
+        if pending == " h" {
+            return WhichKeyPage(prefix: "SPC h-", title: "+help",
+                                entries: [.init("r", "+reload", isPrefix: true)])
+        }
+        if pending == " hr" {
+            return WhichKeyPage(prefix: "SPC h r-", title: "+reload",
+                                entries: [.init("r", "Reload window")])
         }
         if pending == " p" {
             return WhichKeyPage(

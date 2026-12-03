@@ -86,9 +86,9 @@ extension EditorSession {
         checkpointSession()
     }
 
-    func restoreAgentTabs() {
+    func restoreAgentTabs(layout override: AgentTabLayout? = nil) {
         tracksAgentTabs = false
-        guard !isRemote, let layout = SessionPersistence.agentLayout(at: sessionDestination),
+        guard !isRemote, let layout = override ?? SessionPersistence.agentLayout(at: sessionDestination),
               !layout.tabs.isEmpty, let backend = detachedAgents else { return }
         let running = Dictionary(uniqueKeysWithValues: backend.sessions().map { ($0.id, $0) })
         let priorActive = active.id

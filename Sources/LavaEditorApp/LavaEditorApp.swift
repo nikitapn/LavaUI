@@ -39,8 +39,10 @@ public struct LavaEditorApp {
         let launchDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath,
                                   isDirectory: true)
         var arguments = Array(CommandLine.arguments.dropFirst())
+        let reloadToken = WindowReload.takeToken(from: &arguments)
         let startEmpty = arguments.contains("--empty") || arguments.contains("--new-window")
         arguments.removeAll { $0 == "--empty" || $0 == "--new-window" }
+        let windowReload = WindowReload(launchDirectory: launchDirectory, arguments: arguments)
         var seam = WorkspaceSeam.local
         var title = "LavaEditor"
         #if canImport(LavaEditorRemote)
@@ -59,12 +61,19 @@ public struct LavaEditorApp {
         let session = EditorSession(editor: editor, seam: seam, workspaceName: workspaceName)
         let fontDialog = EditorFontDialog()
         session.skipEmptyImplicitCheckpoint = startEmpty || !instanceLock.isFirstInstance
-        if !session.isRemote && !startEmpty && instanceLock.isFirstInstance
-            && session.shouldRestorePreviousSession(forArguments: arguments, relativeTo: launchDirectory)
-        {
-            session.restoreSession()
+        if let reloadToken, let state = try? WindowReload.readState(reloadToken) {
+            session.workspaceURL = state.workspace
+            session.applySession(state.snapshot, revealActive: true,
+                                 agentLayout: state.agents ?? AgentTabLayout(tabs: [], active: nil))
+        } else {
+            if !session.isRemote && !startEmpty && instanceLock.isFirstInstance
+                && session.shouldRestorePreviousSession(forArguments: arguments, relativeTo: launchDirectory)
+            {
+                session.restoreSession()
+            }
+            session.openArguments(arguments, relativeTo: launchDirectory)
+            if reloadToken != nil { session.notice = "Could not restore the reloaded window's session." }
         }
-        session.openArguments(arguments, relativeTo: launchDirectory)
         #if canImport(LavaEditorRemote)
         if let remote { RemoteLaunch.watch(remote, session: session) }
         #endif
@@ -77,11 +86,13 @@ public struct LavaEditorApp {
             session.controller.focus()
         }
 
-        session.commandMenu = { menuBar(session: session, fontDialog: fontDialog, editor: editor) }
+        session.commandMenu = {
+            menuBar(session: session, fontDialog: fontDialog, editor: editor, windowReload: windowReload)
+        }
 
         LavaHost.run(
             editor: editor,
-            menu: { menuBar(session: session, fontDialog: fontDialog, editor: editor) },
+            menu: session.commandMenu,
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleAlternateLeader(event) { return true }
@@ -144,7 +155,8 @@ public struct LavaEditorApp {
     /// The menu bar, which is also every command the palette (Alt+X) offers:
     /// it builds this again each time it opens, so a command is enabled
     /// there exactly when it is in the menu.
-    static func menuBar(session: EditorSession, fontDialog: EditorFontDialog, editor: Editor) -> MenuBar {
+    static func menuBar(session: EditorSession, fontDialog: EditorFontDialog, editor: Editor,
+                        windowReload: WindowReload) -> MenuBar {
         var bar = MenuBar {
             Menu("Editor", id: "app") {
                 MenuItem("About LavaEditor", id: "app.about") {
@@ -171,6 +183,9 @@ public struct LavaEditorApp {
                     session.openFolderSettings()
                 }
                 MenuSeparator()
+                MenuItem("Reload Window", id: "app.reload-window") {
+                    windowReload.request(session: session, editor: editor)
+                }
                 MenuItem(
                     "Quit", id: "app.quit",
                     shortcut: KeyShortcut(KeyCode.q, .primary)
