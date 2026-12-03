@@ -202,6 +202,7 @@ extension EditorSession {
         }
         guard var open = completion, open.documentID == active.id, !open.shown.isEmpty else {
             if event.key == KeyCode.escape, find.isOpen { closeFind() }
+            if handleOrgTableKey(event) { return true }
             // Let the editor handle its selection after the overlay closes.
             return false
         }
@@ -235,6 +236,28 @@ extension EditorSession {
             return
         }
         acceptCompletion(row)
+    }
+
+    private func handleOrgTableKey(_ event: KeyEvent) -> Bool {
+        guard active.language == .org, !active.hasInvalidUTF8,
+              !event.control, !event.alt, !event.superKey,
+              let caret = controller.caretOffset() else { return false }
+        let edit: OrgTable.Edit?
+        if event.key == KeyCode.tab {
+            edit = OrgTable.tab(in: active.text, at: caret, backwards: event.shift)
+        } else if event.key == KeyCode.enter, !event.shift,
+                  !vimEnabled || vimStatus == VimEditing.Mode.insert.rawValue
+        {
+            edit = OrgTable.newline(in: active.text, at: caret)
+        } else {
+            return false
+        }
+        guard let edit else { return false }
+        return controller.insert(
+            edit.replacement,
+            replacing: edit.range,
+            caretAt: edit.caret - edit.range.lowerBound
+        )
     }
 
     private func acceptCompletion(_ row: Int) {

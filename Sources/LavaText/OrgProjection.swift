@@ -20,6 +20,8 @@ public final class OrgProjectionSource: RowProjectionSource {
     private let checkboxUnchecked = HighlightName.index(of: "org.checkbox.unchecked")
     private let checkboxChecked = HighlightName.index(of: "org.checkbox.checked")
     private let listBullet = HighlightName.index(of: "org.list.bullet")
+    private let tablePipe = HighlightName.index(of: "org.table.pipe")
+    private let tableRule = HighlightName.index(of: "org.table.rule")
 
     public init() {}
 
@@ -36,13 +38,35 @@ public final class OrgProjectionSource: RowProjectionSource {
         var result: [InlineReplacement] = []
         result.reserveCapacity(spans.count)
 
+        let isTableRow = spans.contains { $0.styleIndex == tablePipe }
+        var cellConcealedDelta = 0
+
         for span in spans {
             let lo = span.range.lowerBound
             let hi = span.range.upperBound
             guard lo >= 0, hi <= n, lo < hi else { continue }
 
             let s = span.styleIndex
-            if s == headingStars {
+            if s == tableRule {
+                // Replace ASCII `|---+---|` with equal-width spaces so the renderer
+                // draws crisp 1px horizontal/vertical grid lines at exact column centers.
+                result.append(InlineReplacement(
+                    range: lo..<hi,
+                    replacement: String(repeating: " ", count: hi - lo),
+                    styleIndex: tableRule
+                ))
+            } else if s == tablePipe {
+                // Compensate for any concealed markup inside the preceding cell so
+                // every vertical column border stays locked across all rows.
+                if cellConcealedDelta > 0 {
+                    result.append(InlineReplacement(
+                        range: lo..<lo,
+                        replacement: String(repeating: " ", count: cellConcealedDelta)
+                    ))
+                    cellConcealedDelta = 0
+                }
+                result.append(InlineReplacement(range: lo..<hi, replacement: " ", styleIndex: tablePipe))
+            } else if s == headingStars {
                 let level = hi - lo
                 let bullet: String = switch level {
                 case 1: "◉"
@@ -54,16 +78,20 @@ public final class OrgProjectionSource: RowProjectionSource {
                 result.append(InlineReplacement(range: lo..<hi, replacement: prefix, styleIndex: headingStars))
             } else if s == linkMeta {
                 result.append(InlineReplacement(range: lo..<hi, replacement: ""))
+                if isTableRow { cellConcealedDelta += hi - lo }
             } else if s == bold || s == italic || s == underline || s == strike || s == code {
                 if hi - lo >= 3, chars[lo] == chars[hi - 1], isEmphasisMarker(chars[lo]) {
                     result.append(InlineReplacement(range: lo..<(lo + 1), replacement: ""))
                     result.append(InlineReplacement(range: (hi - 1)..<hi, replacement: ""))
+                    if isTableRow { cellConcealedDelta += 2 }
                 }
             } else if s == checkboxUnchecked, hi - lo == 3 {
                 let glyph = chars[lo + 1] == "-" ? "⊟" : "☐"
                 result.append(InlineReplacement(range: lo..<hi, replacement: glyph, styleIndex: checkboxUnchecked))
+                if isTableRow { cellConcealedDelta += 2 }
             } else if s == checkboxChecked, hi - lo == 3 {
                 result.append(InlineReplacement(range: lo..<hi, replacement: "☑", styleIndex: checkboxChecked))
+                if isTableRow { cellConcealedDelta += 2 }
             } else if s == listBullet, hi - lo == 1, chars[lo] == "-" || chars[lo] == "+" {
                 result.append(InlineReplacement(range: lo..<hi, replacement: "•", styleIndex: listBullet))
             }

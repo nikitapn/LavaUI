@@ -3440,6 +3440,13 @@ extension DrawList {
 
             if insertions.isEmpty {
                 let drawSpans = (rowProj.map { !$0.isIdentity ? $0.projectSpans(lineSpans) : lineSpans }) ?? lineSpans
+                if style.hasSpanStyles, let rowProj, !rowProj.isIdentity {
+                    emitOrgTableChrome(
+                        lineText: lineText, lineSpans: lineSpans,
+                        style: style, textX: textX, rowTop: rowTop, lineH: lineH,
+                        columnX: columnX
+                    )
+                }
                 emitCodeLine(
                     shownText, spans: drawSpans,
                     style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
@@ -3627,6 +3634,70 @@ extension DrawList {
 
     /// Emits one line as coloured segments.
     ///
+    private static let orgTablePipeStyle = HighlightName.index(of: "org.table.pipe")
+    private static let orgTableRuleStyle = HighlightName.index(of: "org.table.rule")
+
+    /// Draws crisp 1px grid borders and subtle background tint for projected
+    /// Org-mode table rows (`org.table.pipe` / `org.table.rule`).
+    private func emitOrgTableChrome(
+        lineText: String,
+        lineSpans: [HighlightSpan],
+        style: CodeStyle,
+        textX: Float,
+        rowTop: Float,
+        lineH: Float,
+        columnX: (Int) -> Float
+    ) {
+        let pipeStyle = Self.orgTablePipeStyle
+        let ruleStyle = Self.orgTableRuleStyle
+        var hasPipe = false
+        var ruleSpan: HighlightSpan?
+        for span in lineSpans {
+            if span.styleIndex == pipeStyle { hasPipe = true }
+            else if span.styleIndex == ruleStyle { ruleSpan = span; break }
+        }
+        guard hasPipe || ruleSpan != nil else { return }
+
+        let borderColor = style.spanStyle(for: pipeStyle)?.color ?? style.gutterText.opacity(0.6)
+        let fillColor = borderColor.opacity(0.08)
+
+        if let rule = ruleSpan {
+            let chars = Array(lineText)
+            let lo = max(0, min(rule.range.lowerBound, chars.count))
+            let hi = max(lo, min(rule.range.upperBound, chars.count))
+            guard hi > lo else { return }
+            let leftCenter = textX + (columnX(lo) + columnX(lo + 1)) * 0.5
+            let rightCenter = textX + (columnX(hi - 1) + columnX(hi)) * 0.5
+            if rightCenter > leftCenter {
+                rect(x: leftCenter, y: rowTop, w: rightCenter - leftCenter, h: lineH, color: fillColor)
+                rect(x: leftCenter, y: rowTop + (lineH * 0.5).rounded(), w: rightCenter - leftCenter + 1, h: 1, color: borderColor)
+            }
+            for col in lo..<hi where chars[col] == "|" || chars[col] == "+" {
+                let cx = (textX + (columnX(col) + columnX(col + 1)) * 0.5).rounded()
+                rect(x: cx, y: rowTop, w: 1, h: lineH, color: borderColor)
+            }
+            return
+        }
+
+        // Data row: subtle fill across table width + 1px vertical rules at each pipe column.
+        var firstX: Float?
+        var lastX: Float?
+        var centers: [Float] = []
+        for span in lineSpans where span.styleIndex == pipeStyle {
+            let col = span.range.lowerBound
+            let cx = (textX + (columnX(col) + columnX(col + 1)) * 0.5).rounded()
+            if firstX == nil { firstX = cx }
+            lastX = cx
+            centers.append(cx)
+        }
+        if let firstX, let lastX, lastX > firstX {
+            rect(x: firstX, y: rowTop, w: lastX - firstX, h: lineH, color: fillColor)
+        }
+        for cx in centers {
+            rect(x: cx, y: rowTop, w: 1, h: lineH, color: borderColor)
+        }
+    }
+
     /// Each segment is shaped on its own, so shaping does not carry across a
     /// span boundary — a ligature spanning a keyword edge would break. That is
     /// the same trade every token-colouring editor makes, and it only shows on
