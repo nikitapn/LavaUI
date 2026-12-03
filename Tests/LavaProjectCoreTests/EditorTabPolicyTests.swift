@@ -64,6 +64,11 @@ final class EditorTabPolicyTests: XCTestCase {
         XCTAssertEqual(tabs.map(\.id), [1, 4, 3, 2])
         XCTAssertEqual(tabs.map(\.tabState), [.pinned, .pinned, .open, .open])
         XCTAssertEqual(EditorTabPolicy.dragDestination(0, in: Array(tabs.dropLast())), 2)
+        // Pinned tabs can reorder within the pinned group and stop at its right edge.
+        let remainingAfterPinDrag = Array(tabs.dropFirst())
+        XCTAssertEqual(EditorTabPolicy.dragDestination(0, in: remainingAfterPinDrag, isPinned: true), 0)
+        XCTAssertEqual(EditorTabPolicy.dragDestination(1, in: remainingAfterPinDrag, isPinned: true), 1)
+        XCTAssertEqual(EditorTabPolicy.dragDestination(3, in: remainingAfterPinDrag, isPinned: true), 1)
     }
 
     func testBulkCloseSkipsPinnedTabsAndIncludesModifiedTabsForTheClosePrompt() {

@@ -286,6 +286,15 @@ extension EditorSession {
                             actions: extensionActionHandler)
             return true
         }
+        if let side = sidePreview, documents.indices.contains(activeIndex) {
+            let activeDoc = documents[activeIndex]
+            if activeDoc.preview == nil, activeDoc.isLoaded, activeDoc.id != side.sourceID {
+                let options = previewOptions(for: activeDoc)
+                if let option = options.first(where: { $0.id == side.optionID }) ?? options.first {
+                    sidePreview = DocumentPreview(source: activeDoc, option: option)
+                }
+            }
+        }
         if let side = sidePreview, !refresh(side) {
             sidePreview = nil
         }

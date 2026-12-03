@@ -1129,8 +1129,10 @@ final class EditorSession {
         guard let from = documents.firstIndex(where: { $0.id == id }) else {
             return
         }
-        guard documents[from].tabState != .pinned else { return }
-        let destination = EditorTabPolicy.dragDestination(dest, in: documents.filter { $0.id != id })
+        let isPinned = documents[from].tabState == .pinned
+        let destination = EditorTabPolicy.dragDestination(
+            dest, in: documents.filter { $0.id != id }, isPinned: isPinned
+        )
         guard from != destination else { return }
         let activeID = active.id
         let document = documents.remove(at: from)
@@ -1171,12 +1173,13 @@ final class EditorSession {
     }
 
     private func updateTabDrag(_ id: Int, x: Float) {
+        let isPinned = documents.first(where: { $0.id == id })?.tabState == .pinned
         let remaining = documents.filter { $0.id != id }
         let proposed = remaining.firstIndex { document in
             guard let frame = tabFrames[document.id] else { return false }
             return x < frame.x + frame.w * 0.5
         } ?? remaining.count
-        let destination = EditorTabPolicy.dragDestination(proposed, in: remaining)
+        let destination = EditorTabPolicy.dragDestination(proposed, in: remaining, isPinned: isPinned)
         let caretX: Float
         if destination < remaining.count, let frame = tabFrames[remaining[destination].id] {
             caretX = frame.x - 2

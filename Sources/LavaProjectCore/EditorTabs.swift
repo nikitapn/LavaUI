@@ -62,9 +62,16 @@ public enum EditorTabPolicy {
         tabs.insert(tab, at: pinnedCount(in: tabs))
     }
 
-    /// Pinned tabs stay in pin order. Drags of other tabs stop at their edge.
-    public static func dragDestination<T: EditorTab>(_ destination: Int, in remaining: [T]) -> Int {
-        min(max(pinnedCount(in: remaining), destination), remaining.count)
+    /// Pinned tabs stay grouped on the left: dragging a pinned tab reorders
+    /// within the pinned group, and dragging an unpinned tab stops at its edge.
+    public static func dragDestination<T: EditorTab>(
+        _ destination: Int, in remaining: [T], isPinned: Bool = false
+    ) -> Int {
+        let pinned = pinnedCount(in: remaining)
+        if isPinned {
+            return min(max(0, destination), pinned)
+        }
+        return min(max(pinned, destination), remaining.count)
     }
 
     public enum BulkClose {

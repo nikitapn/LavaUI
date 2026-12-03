@@ -123,7 +123,7 @@ struct EditorTabs: View {
             }
         )
         .onFrame { session.tabFrames[document.id] = $0 }
-        .onDragGesture { if !pinned { session.dragTab(document.id, $0) } }
+        .onDragGesture { session.dragTab(document.id, $0) }
         .onAnyPress { button in
             guard button == PointerButton.right else { return }
             let point = PointerState.window
