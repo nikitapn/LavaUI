@@ -582,8 +582,10 @@ tests share `.build/debug-only` (executables in `.build/debug-only/debug`).
 Release keeps the standard `.build/release` executable path. Swift 6.4.3
 shares generated module maps between configurations in a single scratch
 directory, so alternating plain Debug and Release builds can recompile
-WasmKit for several minutes. The wrappers also pin diagnostic coloring so a
-redirected build uses the same flags as a terminal build. Each wrapper passes
+WasmKit for several minutes. The wrappers pin diagnostic coloring and hide
+SwiftPM's repeated `-pthread`-only warnings for the `canvas` and `helloworld`
+packages. Other diagnostics remain visible. Set `LAVA_SWIFT_RAW_DIAGNOSTICS=1`
+to see the original stderr. Each wrapper passes
 its arguments through, e.g. `./build-release.sh --product LavaEditor` or
 `./test-debug.sh --filter EmbeddedWindowTests`.
 

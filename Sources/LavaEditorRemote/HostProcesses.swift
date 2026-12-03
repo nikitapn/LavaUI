@@ -476,7 +476,7 @@ final class ProcessEventLog: @unchecked Sendable {
             if number < first { return .forgotten }
             let index = Int(number - first)
             if index < events.count { return .event(events[index]) }
-            condition.wait(until: Date().addingTimeInterval(0.2))
+            _ = condition.wait(until: Date().addingTimeInterval(0.2))
         }
     }
 

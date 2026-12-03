@@ -495,7 +495,7 @@ final class HostModelInstance: @unchecked Sendable {
         while true {
             condition.lock()
             while outbound.isEmpty && attachment == mine && !stopped {
-                condition.wait(until: Date().addingTimeInterval(0.2))
+                _ = condition.wait(until: Date().addingTimeInterval(0.2))
             }
             guard attachment == mine, !stopped else {
                 condition.unlock()

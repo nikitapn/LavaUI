@@ -32,9 +32,11 @@ struct RemoteOpenView: View {
                 session.closeRemoteFolderPrompt()
             case KeyCode.enter:
                 session.openChosenRemoteFolder()
-            case KeyCode.up, KeyCode.p where event.control:
+            case KeyCode.up,
+                 KeyCode.p where event.control:
                 opening.move(by: -1)
-            case KeyCode.down, KeyCode.n where event.control:
+            case KeyCode.down,
+                 KeyCode.n where event.control:
                 opening.move(by: 1)
             case KeyCode.tab:
                 let matches = opening.matches
