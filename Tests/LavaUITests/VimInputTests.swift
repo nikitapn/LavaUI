@@ -437,6 +437,30 @@ final class VimInputTests: XCTestCase {
         ])
     }
 
+    func testEscapeInNormalModeClearsSearchHighlight() throws {
+        var text = "one two\none three"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let vim = try XCTUnwrap(pane.vim)
+        func enter() { XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0))) }
+        func escape() { XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0))) }
+        func highlighted() -> [Range<Int>]? { vim.searchHighlight(in: pane.editing, lines: 0..<text.count)?.matches }
+
+        type("/one")
+        enter()
+        XCTAssertEqual(highlighted(), [0..<3, 8..<11], "matches are highlighted after /one + Enter")
+
+        // Pressing Escape in Normal mode clears the search highlight.
+        escape()
+        XCTAssertNil(highlighted(), "Escape in Normal mode should clear search highlight")
+
+        // Pressing n still recalls the last search pattern and re-highlights matches.
+        type("n")
+        XCTAssertEqual(highlighted(), [0..<3, 8..<11], "n should re-highlight the last search pattern")
+    }
+
     func testScreenRowMotionsRunThroughTheEditor() throws {
         // `gj` asks the editor for its rows while the buffer is borrowed for
         // the input; reading the live state there was an access conflict.

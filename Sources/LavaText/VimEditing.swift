@@ -161,7 +161,16 @@ public final class VimEditing {
 
     /// `applyConfirmed: false` drops what `:s///c` was told to replace
     /// instead of applying it, for a cancel that is not the user's Escape.
-    public func cancel(in state: inout TextEditingState, completeCount: Bool = true, applyConfirmed: Bool = true) {
+    /// `clearSearchHighlight: true` clears `:hlsearch` when Escape is pressed
+    /// in idle Normal mode (matching modern Neovim / editor defaults).
+    public func cancel(
+        in state: inout TextEditingState,
+        completeCount: Bool = true,
+        applyConfirmed: Bool = true,
+        clearSearchHighlight: Bool = false
+    ) {
+        let wasIdleNormal = mode == .normal && confirm == nil && prompt.isEmpty
+            && operation == nil && prefix.isEmpty && digits == 0 && block == nil
         if confirm != nil {
             if applyConfirmed { finishConfirm(quit: true, state: &state) } else { confirm = nil }
         }
@@ -180,6 +189,9 @@ public final class VimEditing {
         promptHint = nil
         matchCache = nil
         preferredColumn = nil
+        if clearSearchHighlight && wasIdleNormal {
+            highlightsSearch = false
+        }
         mode = .normal
         clearCommand()
     }
