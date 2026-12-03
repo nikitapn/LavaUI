@@ -267,19 +267,4 @@ extension EditorSession {
         let fields = stat[stat.index(after: close)...].split(separator: " ")
         return fields.count > 1 ? Int32(fields[1]) : nil
     }
-
-    /// Re-reads every open, unmodified file whose bytes on disk are not what
-    /// the tab shows — after an agent wrote them. A tab with unsaved edits is
-    /// left alone: those edits are the user's, and the next save decides.
-    func rereadChangedDocuments() {
-        stashPosition()
-        for index in documents.indices {
-            let document = documents[index]
-            guard let url = document.url, document.isLoaded, !document.isModified, document.preview == nil,
-                  let data = try? files.read(url), data != Data(document.text.utf8) else { continue }
-            _ = documents[index].load(from: files)
-            if index == activeIndex { controller.restore(documents[index].position ?? .start) }
-            refreshBaseline(index)
-        }
-    }
 }

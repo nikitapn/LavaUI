@@ -65,9 +65,20 @@ extension EditorSession {
             let session = owner.session
             session.blame.invalidate()
             session.dismissBlameCard()
+            if !session.isRemote { session.rereadChangedDocuments() }
             for index in session.documents.indices where session.documents[index].isLoaded {
                 session.refreshBaseline(index)
             }
+        }
+        project.onFoldersChanged = { folders in
+            let session = owner.session
+            guard !session.isRemote else { return }
+            session.rereadChangedDocuments(inFolders: folders)
+        }
+        project.onStatusChanged = {
+            let session = owner.session
+            guard !session.isRemote else { return }
+            session.rereadChangedDocuments()
         }
         self.project = project
         if showsSidebar, sidebarView == .agents { startAgentsPolling() }

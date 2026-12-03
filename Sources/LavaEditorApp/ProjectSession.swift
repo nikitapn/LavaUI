@@ -51,6 +51,12 @@ final class ProjectSession {
     /// Told when the repository changed under the editor — a commit, a
     /// checkout — so the gutter's copy of HEAD can be fetched again.
     @ObservationIgnored var onRepositoryChanged: (() -> Void)?
+    /// Told when watched project directories had writes, so open unmodified
+    /// tabs can re-read external edits.
+    @ObservationIgnored var onFoldersChanged: ((Set<String>) -> Void)?
+    /// Told when git status changes, catching external edits in collapsed
+    /// directories that are not directly watched.
+    @ObservationIgnored var onStatusChanged: (() -> Void)?
     @ObservationIgnored let scroll = ScrollPosition()
     /// The tree's visible height, from layout: what a page is, and what
     /// "in sight" means for a row the keyboard moved to.
@@ -189,16 +195,19 @@ final class ProjectSession {
     private func foldersChanged(_ changed: Set<String>) {
         var any = false
         var gitChanged = false
+        var projectFolders = Set<String>()
         let gitPrefix = gitDirectory
         for folder in changed {
             if let gitPrefix, folder == gitPrefix || folder.hasPrefix(gitPrefix + "/") {
                 gitChanged = true
                 continue
             }
+            projectFolders.insert(folder)
             guard let path = tree.path(of: URL(fileURLWithPath: folder)) else { continue }
             if tree.reload(path) { any = true }
         }
         if any { self.changed() }
+        if !projectFolders.isEmpty { onFoldersChanged?(projectFolders) }
         // A file saved changes its status whether or not the listing moved.
         refreshStatus()
         if gitChanged { onRepositoryChanged?() }
@@ -263,7 +272,10 @@ final class ProjectSession {
                 project.statusRunning = false
                 if project.decorations != decorations { project.decorations = decorations }
                 if project.branch != branch { project.branch = branch }
-                if project.changes != changes { project.changes = changes }
+                if project.changes != changes {
+                    project.changes = changes
+                    project.onStatusChanged?()
+                }
                 if project.log != log { project.log = log }
                 if project.statusAgain {
                     project.statusAgain = false

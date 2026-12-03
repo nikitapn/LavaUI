@@ -24,6 +24,7 @@ extension EditorSession {
             closeDiff()
             return
         }
+        reloadIfChangedOnDisk(activeIndex)
         let document = active
         guard let url = document.url else {
             notice = "Save the file first: an untitled buffer has no history to compare with."
@@ -78,6 +79,7 @@ extension EditorSession {
             return
         }
         open([new])
+        reloadIfChangedOnDisk(activeIndex)
         let document = active
         guard document.url?.standardizedFileURL == new.standardizedFileURL, document.isLoaded else {
             return
@@ -123,10 +125,11 @@ extension EditorSession {
                 old = item.isUntracked ? "" : try read(.index, item.path)
                 if item.change == .deleted {
                     new = ""
-                } else if let open = documents.first(where: {
+                } else if let openIndex = documents.firstIndex(where: {
                     $0.url?.standardizedFileURL == url.standardizedFileURL && $0.isLoaded
                 }) {
-                    new = open.text
+                    reloadIfChangedOnDisk(openIndex)
+                    new = documents[openIndex].text
                 } else {
                     new = (try? files.read(url)).flatMap { String(data: $0, encoding: .utf8) }
                 }

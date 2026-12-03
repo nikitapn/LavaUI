@@ -992,6 +992,37 @@ final class EditorSession {
 
     /// Whether File → Revert File can run: a file that has a copy on disk
     /// and a buffer that may be written.
+    /// Re-reads an open, unmodified document if its bytes on disk differ from
+    /// what the tab holds (for example, after an agent or external editor wrote
+    /// it). A tab with unsaved edits is left alone.
+    @discardableResult
+    func reloadIfChangedOnDisk(_ index: Int) -> Bool {
+        guard documents.indices.contains(index) else { return false }
+        let document = documents[index]
+        guard let url = document.url, document.isLoaded, !document.isModified, document.preview == nil,
+              let data = try? files.read(url), data != Data(document.text.utf8) else { return false }
+        if index == activeIndex { stashPosition() }
+        guard documents[index].load(from: files) else { return false }
+        if index == activeIndex && visibleDiff == nil {
+            controller.restore(documents[index].position ?? .start)
+        }
+        refreshBaseline(index)
+        return true
+    }
+
+    /// Re-reads every open, unmodified document (optionally restricted to
+    /// specific parent directories) whose bytes on disk are not what the tab
+    /// shows.
+    func rereadChangedDocuments(inFolders folders: Set<String>? = nil) {
+        for index in documents.indices {
+            if let folders {
+                guard let dir = documents[index].url?.standardizedFileURL.deletingLastPathComponent().path,
+                      folders.contains(dir) else { continue }
+            }
+            reloadIfChangedOnDisk(index)
+        }
+    }
+
     var canRevert: Bool {
         documents.indices.contains(activeIndex) && active.url != nil && active.saveUnavailable == nil
     }
