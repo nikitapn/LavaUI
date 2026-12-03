@@ -101,7 +101,7 @@ struct EditorTabs: View {
                          modified: appearance.modified, closeHover: theme.selectionFill),
             closeID: pinned ? "unpin-tab-\(document.id)" : "close-tab-\(document.id)",
             leading: { [session] list, frame in
-                FileIcons.draw(document.name, in: list, x: frame.x, y: frame.y, size: frame.w,
+                FileIcons.draw(document.iconName, in: list, x: frame.x, y: frame.y, size: frame.w,
                                theme: theme, editor: session.imageEditor)
             },
             onUnpin: pinned ? {

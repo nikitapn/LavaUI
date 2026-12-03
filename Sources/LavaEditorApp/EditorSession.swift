@@ -49,7 +49,7 @@ final class EditorSession {
             refreshActivePreview()
             projectSearch.buffersChanged()
             scheduleLanguageSync()
-            if diff != nil { scheduleDiffRefresh() }
+            if documents.contains(where: { $0.diff != nil }) { scheduleDiffRefresh() }
             if documents.count < oldValue.count || documents.first?.id != oldValue.first?.id {
                 pruneEditorStates()
             }
@@ -274,9 +274,6 @@ final class EditorSession {
     let controller = EditorController()
     private var nextID = 1
 
-    /// The comparison on screen instead of the editor, when there is one. It
-    /// belongs to a document, and shows only while that document is in front.
-    var diff: DiffModel?
     /// The terminals under the editor. See `TerminalPanel`.
     let terminal = TerminalPanel()
     /// The Problems view in the same panel. See `ProblemsModel`.
@@ -667,6 +664,11 @@ final class EditorSession {
                 self.dismissBlameCard()
                 self.documents[self.activeIndex].text = newValue
                 self.markModified()
+                if let diff = self.documents[self.activeIndex].diff, diff.isEditable,
+                   let sourceIdx = self.diffSourceIndex(for: diff), sourceIdx != self.activeIndex {
+                    self.documents[sourceIdx].text = newValue
+                    self.documents[sourceIdx].isModified = true
+                }
                 self.revision &+= 1
                 // Matches found against the previous text point at characters
                 // that have moved. Re-run rather than clear, so the bar keeps
@@ -780,7 +782,6 @@ final class EditorSession {
             }
             if forward { backLocations.append(origin) } else { forwardLocations.append(origin) }
             activate(index, recordHistory: false)
-            if visibleDiff != nil { closeDiff() }
             documents[index].position = target.position
             controller.restore(target.position)
             if active.preview == nil {
@@ -957,6 +958,28 @@ final class EditorSession {
             notice = "Could not save \(document.name): \(error)"
             return false
         }
+        if let diff = document.diff {
+            if let sourceIdx = diffSourceIndex(for: diff) {
+                documents[sourceIdx].text = documents[index].text
+                guard saveDocument(sourceIdx, choosePath: choosePath) else { return false }
+                documents[index].isModified = false
+                keepTabOpen(index)
+                return true
+            }
+            guard let target = diff.url else { return false }
+            do {
+                try files.write(Data(documents[index].text.utf8), to: target)
+                documents[index].isModified = false
+                keepTabOpen(index)
+                rememberFile(target)
+                project?.refreshStatus()
+                notice = nil
+                return true
+            } catch {
+                notice = "Could not save \(target.lastPathComponent): \(error.localizedDescription)"
+                return false
+            }
+        }
         let target: URL
         if let url = document.url, !choosePath {
             target = url
@@ -999,6 +1022,13 @@ final class EditorSession {
     func reloadIfChangedOnDisk(_ index: Int) -> Bool {
         guard documents.indices.contains(index) else { return false }
         let document = documents[index]
+        if let diff = document.diff, diff.isEditable, !document.isModified, let url = diff.url,
+           let data = try? files.read(url), data != Data(document.text.utf8),
+           let fresh = String(data: data, encoding: .utf8) {
+            documents[index].text = fresh
+            diff.update(new: fresh)
+            return true
+        }
         guard let url = document.url, document.isLoaded, !document.isModified, document.preview == nil,
               let data = try? files.read(url), data != Data(document.text.utf8) else { return false }
         if index == activeIndex { stashPosition() }
@@ -1016,7 +1046,8 @@ final class EditorSession {
     func rereadChangedDocuments(inFolders folders: Set<String>? = nil) {
         for index in documents.indices {
             if let folders {
-                guard let dir = documents[index].url?.standardizedFileURL.deletingLastPathComponent().path,
+                let fileURL = documents[index].diff?.url ?? documents[index].url
+                guard let dir = fileURL?.standardizedFileURL.deletingLastPathComponent().path,
                       folders.contains(dir) else { continue }
             }
             reloadIfChangedOnDisk(index)
@@ -1082,7 +1113,15 @@ final class EditorSession {
     func requestClose(_ index: Int? = nil) {
         let target = index ?? activeIndex
         guard pendingClose == nil, documents.indices.contains(target) else { return }
-        if documents[target].isModified {
+        // If a diff tab mirrors an open normal tab, the normal tab still holds
+        // the unsaved edits, so closing the diff tab loses nothing.
+        let ownsUnsaved: Bool
+        if let diff = documents[target].diff, diffSourceIndex(for: diff) != nil {
+            ownsUnsaved = false
+        } else {
+            ownsUnsaved = documents[target].isModified
+        }
+        if ownsUnsaved {
             if target != activeIndex { activate(target) }
             pendingClose = documents[target].id
             return
@@ -1254,7 +1293,6 @@ final class EditorSession {
         baselineRequests[id] = nil
         gitBaselines[id] = nil
         tabFrames[id] = nil
-        if diff?.documentID == id { closeDiff() }
     }
 
     // MARK: - Find and replace

@@ -184,7 +184,7 @@ extension EditorSession {
         }
 
         stashPosition()
-        closeDiff()
+        closeAllDiffTabs()
         let activeID = active.id
         var replaced: [Int: Int] = [:]
         var closing: Set<Int> = []

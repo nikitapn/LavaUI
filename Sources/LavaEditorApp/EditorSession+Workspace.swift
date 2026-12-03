@@ -235,7 +235,7 @@ extension EditorSession {
         inlineChat = nil
         hoverCard = nil
         completion = nil
-        closeDiff()
+        closeAllDiffTabs()
         gitBaselines.removeAll()
         tabDrag = nil
         tabScroll.scrollToTop()

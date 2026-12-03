@@ -325,7 +325,6 @@ extension EditorSession {
             notice = "git: \(error)"
             return
         }
-        if visibleDiff != nil { closeDiff() }
         stashPosition()
         let preview = DocumentPreview(revision: RevisionText(text: text, url: url), label: label, key: key + ":" + path)
         documents.append(EditorDocument(id: takeID(), url: nil, text: "", preview: preview))
@@ -362,11 +361,14 @@ extension EditorSession {
             notice = "\(file.path) is not text, so there is nothing to show line by line."
             return
         }
+        let fileName = URL(fileURLWithPath: file.path).lastPathComponent
         let parentTitle = changes.parent.map { String($0.prefix(8)) } ?? "nothing"
         showCommitDiff(DiffModel(
             old: old, new: new,
             oldTitle: file.change == .added ? "Added in \(short)" : "\(parentTitle) · \(before)",
             newTitle: file.change == .deleted ? "Deleted in \(short)" : "\(short) · \(file.path)",
+            tabTitle: "\(fileName) (\(short))",
+            tabKey: "commit:\(oid):\(file.path)",
             highlighter: Language.of(URL(fileURLWithPath: file.path)).highlighter,
             documentID: nil, isEditable: false,
             url: repository.root.appendingPathComponent(file.path)

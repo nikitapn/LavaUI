@@ -16,13 +16,15 @@ final class DiffModel {
     let oldTitle: String
     /// What the new side is: "Working tree", a path.
     let newTitle: String
-    /// The document the comparison is shown over — what `Done` goes back to.
+    /// Title shown in the tab strip (e.g. `OrgFile.swift (Working Tree)`).
+    let tabTitle: String
+    /// Stable identity for reusing an already-open diff tab.
+    let tabKey: String?
+    /// The source document id when opened from an existing tab (optional).
     let documentID: Int?
-    /// Whether the new side *is* that document's text, and so editable. Not
-    /// when it is the index, or a file that has no tab.
+    /// Whether the new side is editable.
     let isEditable: Bool
-    /// The file compared, for a comparison with no document to ask — a
-    /// deleted file. Only its language is read from it.
+    /// The file compared (used for icon, language, saving, and reloading).
     let url: URL?
 
     private(set) var oldText: String
@@ -61,6 +63,7 @@ final class DiffModel {
 
     init(
         old: String, new: String, oldTitle: String, newTitle: String,
+        tabTitle: String? = nil, tabKey: String? = nil,
         highlighter: SyntaxHighlighter, documentID: Int?, isEditable: Bool, url: URL? = nil,
         proposalAccept: (() -> Void)? = nil
     ) {
@@ -68,8 +71,10 @@ final class DiffModel {
         self.proposalAccept = proposalAccept
         self.oldTitle = oldTitle
         self.newTitle = newTitle
+        self.tabTitle = tabTitle ?? url?.lastPathComponent ?? newTitle
+        self.tabKey = tabKey
         self.documentID = documentID
-        self.isEditable = isEditable && documentID != nil
+        self.isEditable = isEditable && (documentID != nil || url != nil)
         self.highlighter = highlighter
         oldText = old
         newText = new

@@ -7,18 +7,25 @@ import LavaUI
 /// Comparisons: the document in front against what git has, or one file
 /// against another.
 extension EditorSession {
-    /// The comparison to draw in place of the editor, if it belongs to the
-    /// document in front.
+    /// The comparison shown when the active tab is a diff tab.
     var visibleDiff: DiffModel? {
-        guard let diff, diff.documentID == nil || diff.documentID == active.id else { return nil }
-        return diff
+        documents.indices.contains(activeIndex) ? documents[activeIndex].diff : nil
+    }
+
+    /// Finds an open normal file tab matching a diff's file (if any).
+    func diffSourceIndex(for model: DiffModel) -> Int? {
+        if let id = model.documentID,
+           let idx = documents.firstIndex(where: { $0.id == id && $0.diff == nil && $0.preview == nil }) {
+            return idx
+        }
+        guard let url = model.url?.standardizedFileURL else { return nil }
+        return documents.firstIndex {
+            $0.diff == nil && $0.preview == nil && $0.url?.standardizedFileURL == url
+        }
     }
 
     /// Compares the buffer in front — unsaved edits included — with the file
-    /// as it was in the last commit.
-    ///
-    /// Blocking: two `git` processes, a few milliseconds each. Fine on a
-    /// menu command; not something to run per keystroke.
+    /// as it was in the last commit, opening a dedicated `(HEAD)` diff tab.
     func compareWithHEAD() {
         if visibleDiff != nil {
             closeDiff()
@@ -43,8 +50,6 @@ extension EditorSession {
                 headText = text
                 oldTitle = "HEAD · \(path)"
             case .absent:
-                // A new file: everything in it is an addition, which is what
-                // the comparison should say rather than refusing.
                 headText = ""
                 oldTitle = "HEAD · not tracked"
             case .binary:
@@ -55,17 +60,20 @@ extension EditorSession {
             notice = "git: \(error)"
             return
         }
-        // The comparison just asked git anyway: let the gutter catch up with
-        // a commit made since the file was opened.
         refreshBaseline(activeIndex)
         let newTitle = document.isModified ? "Editor · \(path) (unsaved)" : "Working tree · \(path)"
-        show(DiffModel(
-            old: headText, new: document.text, oldTitle: oldTitle, newTitle: newTitle,
-            highlighter: document.language.highlighter, documentID: document.id, isEditable: true
-        ))
+        openDiffTab(
+            DiffModel(
+                old: headText, new: document.text, oldTitle: oldTitle, newTitle: newTitle,
+                tabTitle: "\(document.name) (HEAD)",
+                tabKey: "head:\(url.standardizedFileURL.path)",
+                highlighter: document.language.highlighter, documentID: document.id, isEditable: true, url: url
+            ),
+            mode: .normal
+        )
     }
 
-    /// Opens `new` (if it is not already) and compares `old` with it.
+    /// Opens a diff tab comparing `old` with `new`.
     func compare(_ old: URL, with new: URL) {
         let oldText: String
         do {
@@ -78,16 +86,36 @@ extension EditorSession {
             notice = "Could not read \(old.path): \(error.localizedDescription)"
             return
         }
-        open([new])
-        reloadIfChangedOnDisk(activeIndex)
-        let document = active
-        guard document.url?.standardizedFileURL == new.standardizedFileURL, document.isLoaded else {
-            return
+        let newText: String
+        let sourceID: Int?
+        if let openIndex = documents.firstIndex(where: {
+            $0.diff == nil && $0.preview == nil && $0.url?.standardizedFileURL == new.standardizedFileURL && $0.isLoaded
+        }) {
+            reloadIfChangedOnDisk(openIndex)
+            newText = documents[openIndex].text
+            sourceID = documents[openIndex].id
+        } else {
+            do {
+                guard let text = String(data: try files.read(new), encoding: .utf8) else {
+                    notice = "\(new.lastPathComponent) is not valid UTF-8, so there is nothing to compare."
+                    return
+                }
+                newText = text
+                sourceID = nil
+            } catch {
+                notice = "Could not read \(new.path): \(error.localizedDescription)"
+                return
+            }
         }
-        show(DiffModel(
-            old: oldText, new: document.text, oldTitle: Self.title(old), newTitle: Self.title(new),
-            highlighter: document.language.highlighter, documentID: document.id, isEditable: true
-        ))
+        openDiffTab(
+            DiffModel(
+                old: oldText, new: newText, oldTitle: Self.title(old), newTitle: Self.title(new),
+                tabTitle: "\(old.lastPathComponent) ↔ \(new.lastPathComponent)",
+                tabKey: "files:\(old.standardizedFileURL.path):\(new.standardizedFileURL.path)",
+                highlighter: Language.of(new).highlighter, documentID: sourceID, isEditable: true, url: new
+            ),
+            mode: .normal
+        )
     }
 
     /// The name first, then where it is: a title is cut at its right edge,
@@ -126,7 +154,7 @@ extension EditorSession {
                 if item.change == .deleted {
                     new = ""
                 } else if let openIndex = documents.firstIndex(where: {
-                    $0.url?.standardizedFileURL == url.standardizedFileURL && $0.isLoaded
+                    $0.diff == nil && $0.preview == nil && $0.url?.standardizedFileURL == url.standardizedFileURL && $0.isLoaded
                 }) {
                     reloadIfChangedOnDisk(openIndex)
                     new = documents[openIndex].text
@@ -147,25 +175,25 @@ extension EditorSession {
             return
         }
         let language = Language.of(url)
-        // A file that still exists opens in its tab with the diff over it,
-        // so Done lands in the file; a deleted one has no tab to open.
-        var documentID: Int?
-        if item.change != .deleted, files.exists(url, followingLinks: true) {
-            open([url], mode: .preview)
-            documentID = active.id
-        }
+        let sourceID = documents.first(where: {
+            $0.diff == nil && $0.preview == nil && $0.url?.standardizedFileURL == url.standardizedFileURL
+        })?.id
+        let isStaged = item.group == .staged
+        let tabTitle = isStaged ? "\(item.name) (Index)" : "\(item.name) (Working Tree)"
+        let tabKey = (isStaged ? "staged:" : "working:") + url.standardizedFileURL.path
+        let isEditable = !isStaged && item.change != .deleted && files.exists(url, followingLinks: true)
         let model = DiffModel(
             old: old, new: new, oldTitle: oldTitle, newTitle: newTitle,
-            highlighter: language.highlighter, documentID: documentID,
-            // Staged is the index, not the buffer; a deleted file has none.
-            isEditable: item.group != .staged && documentID != nil, url: url
+            tabTitle: tabTitle, tabKey: tabKey,
+            highlighter: language.highlighter, documentID: sourceID,
+            isEditable: isEditable, url: url
         )
         // Per-change buttons need both sides to be what git calls them; an
         // untracked or deleted file is all one change, staged or not whole.
         if !item.isUntracked, item.change != .deleted, item.originalPath == nil {
-            model.sides = item.group == .staged ? .staged(path: item.path) : .workingTree(path: item.path)
+            model.sides = isStaged ? .staged(path: item.path) : .workingTree(path: item.path)
         }
-        show(model)
+        openDiffTab(model, mode: .preview)
     }
 
     // MARK: - One change at a time
@@ -173,8 +201,7 @@ extension EditorSession {
     /// The change's old lines back into the file in front, as one undo step
     /// — "→" beside a change of a working-tree comparison.
     func revertHunk(_ hunk: DiffHunk) {
-        guard let diff = visibleDiff, diff.isEditable, case .workingTree = diff.sides,
-              diff.documentID == active.id else { return }
+        guard let diff = visibleDiff, diff.isEditable, case .workingTree = diff.sides else { return }
         let reverted = HunkApply.revert(hunk, old: diff.diff.old, new: TextLines(active.text))
         // Through the diff's own editor: while the document is in a diff,
         // that is the editor showing it, and the main one is not mounted.
@@ -212,7 +239,7 @@ extension EditorSession {
                 case .success:
                     // The index is the old side of a working-tree comparison
                     // and the new side of a staged one.
-                    if let diff = session.diff, ObjectIdentifier(diff) == comparison {
+                    if let diff = session.documents.compactMap(\.diff).first(where: { ObjectIdentifier($0) == comparison }) {
                         if staged { diff.update(new: index) } else { diff.update(old: index) }
                     }
                     session.project?.refreshStatus()
@@ -221,27 +248,28 @@ extension EditorSession {
         }
     }
 
+    /// Closes the active tab when it is a diff tab.
     func closeDiff() {
-        diff = nil
+        guard documents.indices.contains(activeIndex), documents[activeIndex].diff != nil else { return }
+        close(activeIndex)
+    }
+
+    /// Closes all open diff tabs (for session reset or branch checkout).
+    func closeAllDiffTabs() {
+        let indices = documents.indices.filter { documents[$0].diff != nil }.reversed()
+        for idx in indices { close(idx) }
     }
 
     /// Brings the next or previous change to the middle of the new side;
     /// the old side follows through the shared scroll.
     func stepDiff(forward: Bool) {
         guard let diff = visibleDiff, let hunk = diff.step(forward: forward) else { return }
-        // The caret at the change's first character, nothing selected. A
-        // deletion has no line of its own on the new side, so it is the line
-        // that now follows it — or the end, after the last.
         let lines = diff.diff.new
         let starts = DiffAlignment.lineStarts(lines)
         let offset = hunk.new.lowerBound < starts.count
             ? starts[hunk.new.lowerBound]
             : (starts.last ?? 0) + (lines.lines.last?.count ?? 0)
         let controller = diff.newController
-        // Not mounted yet when the comparison has only just opened. Then the
-        // pair opens on the change in its first frame (the link, which the
-        // first side drawn takes), and the caret follows a frame later —
-        // by then the change is on screen, so that reveal does not scroll.
         if !controller.reveal(range: offset..<offset) {
             diff.scrollLink.reveal(slot: diff.topSlot(of: hunk))
             FrameTasks.after { controller.reveal(range: offset..<offset) }
@@ -249,48 +277,82 @@ extension EditorSession {
     }
 
     /// After an edit to the document a comparison is showing: re-diff.
-    ///
-    /// In the same frame as the edit whenever the last diff was quick, which
-    /// is nearly always. The blank rows are stated in lines, so between an
-    /// edit and its re-diff every gap below the edit sits a line out of place
-    /// on the edited side, and the text around it jumped by a line and back.
-    /// A file big enough that a diff costs a noticeable part of a frame waits
-    /// for typing to pause instead, and takes the jump.
     func scheduleDiffRefresh() {
-        guard let diff, diff.isEditable, diff.documentID == active.id,
-              diff.newText != active.text else { return }
-        diffGeneration &+= 1
-        if diff.lastUpdateSeconds < 0.004 {
-            diff.update(new: active.text)
-            return
-        }
-        let generation = diffGeneration
-        let owner = LanguageSessionRef(self)
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) {
-            MainQueue.async {
-                guard let session = owner.session, session.diffGeneration == generation,
-                      let diff = session.diff, diff.documentID == session.active.id else { return }
-                diff.update(new: session.active.text)
+        guard documents.indices.contains(activeIndex) else { return }
+        let current = documents[activeIndex]
+        if let diff = current.diff, diff.isEditable, diff.newText != current.text {
+            diffGeneration &+= 1
+            if diff.lastUpdateSeconds < 0.004 {
+                diff.update(new: current.text)
+                return
+            }
+            let generation = diffGeneration
+            let tabID = current.id
+            let owner = LanguageSessionRef(self)
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.12) {
+                MainQueue.async {
+                    guard let session = owner.session, session.diffGeneration == generation,
+                          let idx = session.documents.firstIndex(where: { $0.id == tabID }),
+                          let diff = session.documents[idx].diff else { return }
+                    diff.update(new: session.documents[idx].text)
+                }
+            }
+        } else if current.diff == nil, current.preview == nil, let url = current.url?.standardizedFileURL {
+            // Keep any open editable diff tabs for this file in sync with edits in the normal tab.
+            for idx in documents.indices {
+                guard let diff = documents[idx].diff, diff.isEditable,
+                      diff.url?.standardizedFileURL == url else { continue }
+                if documents[idx].text != current.text {
+                    documents[idx].text = current.text
+                    documents[idx].isModified = current.isModified
+                    diff.update(new: current.text)
+                }
             }
         }
     }
 
-    /// A comparison of two commits' copies — the COMMITS list's — which no
-    /// tab stands behind.
-    func showCommitDiff(_ model: DiffModel) { show(model) }
+    /// A comparison of two commits' copies — the COMMITS list's — opened as a
+    /// read-only preview diff tab.
+    func showCommitDiff(_ model: DiffModel) { openDiffTab(model, mode: .preview) }
 
-    private func show(_ model: DiffModel) {
+    /// Opens `model` in its own tab (reusing an existing tab with the same
+    /// `tabKey` or replacing a clean preview tab when `mode == .preview`).
+    func openDiffTab(_ model: DiffModel, mode: EditorTabPolicy.OpenMode = .preview) {
         notice = nil
-        diff = model
+        if let key = model.tabKey,
+           let existing = documents.firstIndex(where: { $0.diff?.tabKey == key }) {
+            documents[existing].diff = model
+            documents[existing].text = model.newText
+            if let sourceIdx = diffSourceIndex(for: model) {
+                documents[existing].isModified = documents[sourceIdx].isModified
+            } else if !model.isEditable {
+                documents[existing].isModified = false
+            }
+            if mode != .preview { keepTabOpen(existing) }
+            activate(existing)
+        } else {
+            var doc = EditorDocument(
+                id: takeID(), url: nil, text: model.newText, diff: model,
+                tabState: mode == .preview ? .preview : .open, isLoaded: true
+            )
+            if let sourceIdx = diffSourceIndex(for: model) {
+                doc.isModified = documents[sourceIdx].isModified
+            }
+            if mode == .preview,
+               let previewIdx = documents.firstIndex(where: { $0.tabState == .preview && !$0.isModified }) {
+                documents[previewIdx] = doc
+                activate(previewIdx)
+            } else {
+                documents.append(doc)
+                activate(documents.count - 1)
+            }
+        }
         if vimEnabled {
             FrameTasks.after { [weak self] in
                 guard self?.visibleDiff === model else { return }
                 model.newController.focus()
             }
         }
-        // Straight to the first change: that is what a comparison is opened
-        // to look at, and a file with one edit in its last screen would
-        // otherwise open on a page of context.
         if !model.diff.isEmpty { stepDiff(forward: true) }
     }
 }

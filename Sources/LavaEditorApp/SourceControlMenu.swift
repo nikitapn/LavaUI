@@ -75,7 +75,6 @@ struct SourceControlMenu: View {
                 case .openChanges:
                     if let one { session.compareChange(one) }
                 case .openFile:
-                    if session.visibleDiff != nil { session.closeDiff() }
                     session.open(Self.unique(openable.map(\.path)).map { root.appendingPathComponent($0) })
                 case .openHead:
                     if let one {
@@ -222,7 +221,6 @@ struct CommitMenu: View {
                         session.compareCommitFile(commit.oid, changes: changes, file: file)
                     }
                 case .openFile:
-                    if session.visibleDiff != nil { session.closeDiff() }
                     session.open(existing.map { root.appendingPathComponent($0) })
                 case .openAtCommit:
                     for target in atCommit {

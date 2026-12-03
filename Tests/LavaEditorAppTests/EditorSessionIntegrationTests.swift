@@ -165,33 +165,56 @@ final class EditorSessionIntegrationTests: XCTestCase {
         let agentEdit1 = "import Foundation\nlet value = 42\n"
         try writeFile(file, agentEdit1)
 
-        // compareWithHEAD must reload the unmodified tab from disk instead of diffing stale text.
+        // compareWithHEAD opens a separate (HEAD) diff tab and reloads the unmodified file from disk.
+        let fileTabIndex = session.activeIndex
         session.compareWithHEAD()
         let diff1 = try XCTUnwrap(session.visibleDiff)
         XCTAssertFalse(diff1.diff.isEmpty)
         XCTAssertEqual(diff1.newText, agentEdit1)
-        XCTAssertEqual(session.active.text, agentEdit1)
+        XCTAssertEqual(session.active.name, "Sample.swift (HEAD)")
+        XCTAssertEqual(session.active.iconName, "Sample.swift")
+        XCTAssertEqual(session.documents[fileTabIndex].text, agentEdit1)
+
+        // Switching back to the normal tab leaves the diff tab open without hijacking the view.
+        session.activate(fileTabIndex)
+        XCTAssertNil(session.visibleDiff)
+        XCTAssertEqual(session.active.name, "Sample.swift")
+        session.activate(session.documents.count - 1)
+        XCTAssertNotNil(session.visibleDiff)
         session.closeDiff()
+        XCTAssertNil(session.visibleDiff)
+        XCTAssertEqual(session.active.name, "Sample.swift")
 
         // Second external edit on disk, opened via Source Control compareChange.
         let agentEdit2 = "import Foundation\nlet value = 99\nlet extra = true\n"
         try writeFile(file, agentEdit2)
-        let item = SourceControlList.Item(path: "Sample.swift", group: .changes, change: .modified, isUntracked: false)
-        session.compareChange(item)
+        let workingItem = SourceControlList.Item(path: "Sample.swift", group: .changes, change: .modified, isUntracked: false)
+        session.compareChange(workingItem)
         let diff2 = try XCTUnwrap(session.visibleDiff)
         XCTAssertFalse(diff2.diff.isEmpty)
         XCTAssertEqual(diff2.newText, agentEdit2)
-        XCTAssertEqual(session.active.text, agentEdit2)
+        XCTAssertEqual(session.active.name, "Sample.swift (Working Tree)")
+        XCTAssertEqual(session.active.tabState, .preview)
+        XCTAssertTrue(diff2.isEditable)
+        XCTAssertEqual(session.documents[fileTabIndex].text, agentEdit2)
+
+        // Staged change opens as a read-only (Index) diff tab.
+        let stagedItem = SourceControlList.Item(path: "Sample.swift", group: .staged, change: .modified, isUntracked: false)
+        session.compareChange(stagedItem)
+        let stagedDiff = try XCTUnwrap(session.visibleDiff)
+        XCTAssertEqual(session.active.name, "Sample.swift (Index)")
+        XCTAssertFalse(stagedDiff.isEditable)
         session.closeDiff()
 
         // If the user has unsaved edits in the tab, external disk bytes must NOT overwrite them.
+        session.activate(fileTabIndex)
         let unsaved = "import Foundation\nlet value = 12345\n"
         session.documents[session.activeIndex].text = unsaved
         session.documents[session.activeIndex].isModified = true
         try writeFile(file, "import Foundation\nlet value = 0\n")
         session.compareWithHEAD()
         XCTAssertEqual(session.visibleDiff?.newText, unsaved)
-        XCTAssertEqual(session.active.text, unsaved)
+        XCTAssertEqual(session.documents[fileTabIndex].text, unsaved)
     }
 
     // MARK: - Side preview follows active previewable file

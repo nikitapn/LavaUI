@@ -713,7 +713,6 @@ extension SourceControlPanel {
         switch key {
         case KeyCode.enter:
             guard item.change != .deleted, let root = project.repository?.root else { return }
-            if session.visibleDiff != nil { session.closeDiff() }
             session.open([root.appendingPathComponent(item.path)])
             FrameTasks.after { [controller = session.controller] in controller.focus() }
         case KeyCode.space:

@@ -126,7 +126,7 @@ struct DiffPane: View {
                         // The document's own history when this side is the
                         // document, so edits made here undo after Done.
                         stateStore: model.isEditable ? session.editorStates : nil,
-                        stateKey: model.documentID,
+                        stateKey: model.documentID ?? session.active.id,
                         overviewMarks: true
                     )
                     .documentVim(session, document: model.isEditable ? model.newController : nil)

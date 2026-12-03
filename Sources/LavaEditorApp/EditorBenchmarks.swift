@@ -37,15 +37,19 @@ public final class EditorBenchFixture {
         }
         if let old = diffOldText {
             let doc = session.active
-            session.diff = DiffModel(
-                old: old,
-                new: doc.text,
-                oldTitle: "HEAD · File0.\(fileExtension)",
-                newTitle: "Working tree · File0.\(fileExtension)",
-                highlighter: doc.language.highlighter,
-                documentID: doc.id,
-                isEditable: true,
-                url: doc.url
+            session.openDiffTab(
+                DiffModel(
+                    old: old,
+                    new: doc.text,
+                    oldTitle: "HEAD · File0.\(fileExtension)",
+                    newTitle: "Working tree · File0.\(fileExtension)",
+                    tabTitle: "File0.\(fileExtension) (Working Tree)",
+                    highlighter: doc.language.highlighter,
+                    documentID: doc.id,
+                    isEditable: true,
+                    url: doc.url
+                ),
+                mode: .normal
             )
         }
 

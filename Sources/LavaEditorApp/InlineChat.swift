@@ -243,7 +243,8 @@ extension EditorSession {
     func closeInlineChat() {
         inlineChat?.stop()
         inlineChat = nil
-        if let diff, diff.proposalAccept != nil { closeDiff() }
+        let proposalTabs = documents.indices.filter { documents[$0].diff?.proposalAccept != nil }.reversed()
+        for idx in proposalTabs { close(idx) }
         controller.focus()
     }
 
@@ -284,21 +285,29 @@ extension EditorSession {
         }
         guard let proposed = TextLines.replacing(chat.lines, in: document.text, with: proposal) else { return }
         let owner = SessionRef(session: self)
-        diff = DiffModel(
-            old: document.text, new: proposed,
-            oldTitle: "Editor · \(chat.path)", newTitle: "Proposed · \(chat.path)",
-            highlighter: document.language.highlighter, documentID: document.id, isEditable: false,
-            proposalAccept: { owner.session.acceptProposal() }
+        openDiffTab(
+            DiffModel(
+                old: document.text, new: proposed,
+                oldTitle: "Editor · \(chat.path)", newTitle: "Proposed · \(chat.path)",
+                tabTitle: "Proposed · \(document.name)",
+                tabKey: "proposal:\(document.id)",
+                highlighter: document.language.highlighter, documentID: document.id, isEditable: false,
+                url: document.url,
+                proposalAccept: { owner.session.acceptProposal() }
+            ),
+            mode: .preview
         )
-        if !(diff?.diff.isEmpty ?? true) { stepDiff(forward: true) }
     }
 
     /// Replaces the lines with the proposal as one undo step, if they still
     /// read what they did when asked about.
     func acceptProposal() {
-        guard let chat = inlineChat, let proposal = chat.proposal,
-              chat.documentID == active.id else { return }
+        guard let chat = inlineChat, let proposal = chat.proposal else { return }
         closeDiff()
+        if let sourceIdx = documents.firstIndex(where: { $0.id == chat.documentID }) {
+            activate(sourceIdx)
+        }
+        guard chat.documentID == active.id else { return }
         guard TextLines.text(of: chat.lines, in: active.text) == chat.original,
               let range = TextLines.characterRange(of: chat.lines, in: active.text) else {
             notice = "Those lines have changed since the question; the proposal was not applied."

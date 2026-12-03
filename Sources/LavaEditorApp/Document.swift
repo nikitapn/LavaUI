@@ -21,6 +21,7 @@ struct EditorDocument: EditorTab {
     /// follows whichever buffer asks by revision, so sharing it is safe.
     let syntax = SyntaxDocument()
     var preview: DocumentPreview?
+    var diff: DiffModel?
     var tabState: EditorTabState = .open
 
     /// Whether the buffer differs from what is on disk.
@@ -59,19 +60,23 @@ struct EditorDocument: EditorTab {
 
     var saveUnavailable: String? {
         if preview != nil { return "Preview tabs are read-only." }
+        if let diff { return diff.isEditable ? nil : "Comparison tabs are read-only." }
         guard isLoaded else { return loadError ?? "The file has not been loaded." }
         return hasInvalidUTF8 ? "This file is read-only because it contains invalid UTF-8." : nil
     }
 
     /// What the tab and the title bar call it.
-    var name: String { preview?.tabTitle ?? url?.lastPathComponent ?? "Untitled \(id)" }
+    var name: String { diff?.tabTitle ?? preview?.tabTitle ?? url?.lastPathComponent ?? "Untitled \(id)" }
+
+    /// Filename used to resolve the file-type icon in the tab strip.
+    var iconName: String { diff?.url?.lastPathComponent ?? url?.lastPathComponent ?? name }
 
     /// Directory, for telling two files of the same name apart.
     var detail: String? {
-        url?.deletingLastPathComponent().path
+        (diff?.url ?? url)?.deletingLastPathComponent().path
     }
 
-    var language: Language { Language.of(url) }
+    var language: Language { Language.of(diff?.url ?? url) }
 
     var indentation: EditorIndentation {
         language.indentation(using: syntax, url: url)
