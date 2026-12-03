@@ -11,7 +11,7 @@ import LavaUI
 /// answer here, not a failure — a text editor's most common document has no
 /// syntax at all.
 enum Language: String, CaseIterable {
-    case plain, swift, c, python, javascript, json, markdown, shell, yaml, toml, ini
+    case plain, swift, c, python, javascript, json, markdown, org, shell, yaml, toml, ini
 
     /// What the status bar calls it.
     var title: String {
@@ -23,6 +23,7 @@ enum Language: String, CaseIterable {
         case .javascript: return "JavaScript"
         case .json: return "JSON"
         case .markdown: return "Markdown"
+        case .org: return "Org"
         case .shell: return "Shell"
         case .yaml: return "YAML"
         case .toml: return "TOML"
@@ -39,6 +40,7 @@ enum Language: String, CaseIterable {
         case "js", "mjs", "ts", "jsx", "tsx": return .javascript
         case "json": return .json
         case "md", "markdown": return .markdown
+        case "org": return .org
         case "sh", "bash", "zsh", "fish": return .shell
         case "yaml", "yml": return .yaml
         case "toml": return .toml
@@ -71,6 +73,7 @@ enum Language: String, CaseIterable {
         case .javascript:
             return SyntaxHighlighter(lexer: CodeLexer(.javascript), identity: "javascript")
         case .python: return SyntaxHighlighter(lexer: CodeLexer(.python), identity: "python")
+        case .org: return SyntaxHighlighter(lexer: OrgLexer(), identity: "org")
         default: return SyntaxHighlighter(rules: rules)
         }
     }
@@ -111,7 +114,7 @@ enum Language: String, CaseIterable {
     /// time; the languages that need more than that use `highlighter`.
     var rules: [HighlightRule] {
         switch self {
-        case .plain:
+        case .plain, .org:
             return []
         case .swift:
             return Self.common(
@@ -241,17 +244,23 @@ enum Language: String, CaseIterable {
             let keyword = Color(rgb24: 0x72_43_89)
             let number = Color(rgb24: 0x8e_47_20)
             let type = Color(rgb24: 0x23_5c_73)
+            let string = Color(rgb24: 0x4b_61_31)
+            let comment = Color(rgb24: 0x6b_62_54)
+            let function = Color(rgb24: 0x7a_5a_12)
+            let todoColor = Color(rgb24: 0xb0_35_2a)
+            let doneColor = Color(rgb24: 0x3b_6e_3b)
+            let pillTint = Color(rgb24: 0x20_1e_1d).opacity(0.07)
             return CodeStyle(
                 text: theme.textPrimary,
                 searchMatch: Color(rgb24: 0xf1_e0_ab),
                 currentSearchMatch: Color(rgb24: 0xf3_c9_a5),
                 colors: [
                     "keyword": keyword,
-                    "string": Color(rgb24: 0x4b_61_31),
-                    "comment": Color(rgb24: 0x6b_62_54),
+                    "string": string,
+                    "comment": comment,
                     "number": number,
                     "type": type,
-                    "function": Color(rgb24: 0x7a_5a_12),
+                    "function": function,
                     "variable.parameter": Color(rgb24: 0x9a_4a_2e),
                     "property": Color(rgb24: 0x2d_6a_5a),
                     "constant": number,
@@ -260,21 +269,58 @@ enum Language: String, CaseIterable {
                     "constructor": type,
                     "namespace": type,
                     "attribute": type,
+                ],
+                spanStyles: [
+                    "org.heading.stars": SpanStyle(color: comment.opacity(0.65), bold: true),
+                    "org.heading.1": SpanStyle(color: keyword, bold: true),
+                    "org.heading.2": SpanStyle(color: type, bold: true),
+                    "org.heading.3": SpanStyle(color: number, bold: true),
+                    "org.heading.4": SpanStyle(color: string, bold: true),
+                    "org.todo": SpanStyle(color: todoColor, bold: true, background: todoColor.opacity(0.14)),
+                    "org.done": SpanStyle(color: doneColor, bold: true, background: doneColor.opacity(0.14)),
+                    "org.priority": SpanStyle(color: number, bold: true),
+                    "org.tag": SpanStyle(color: type, background: type.opacity(0.10)),
+                    "org.meta": SpanStyle(color: comment),
+                    "org.drawer": SpanStyle(color: comment),
+                    "org.property": SpanStyle(color: type),
+                    "org.table.pipe": SpanStyle(color: comment.opacity(0.75)),
+                    "org.table.rule": SpanStyle(color: comment.opacity(0.6)),
+                    "org.rule": SpanStyle(color: comment.opacity(0.6)),
+                    "org.list.bullet": SpanStyle(color: theme.accent, bold: true),
+                    "org.checkbox.unchecked": SpanStyle(color: comment, bold: true, background: pillTint),
+                    "org.checkbox.checked": SpanStyle(color: doneColor, bold: true, background: doneColor.opacity(0.14)),
+                    "org.bold": SpanStyle(color: theme.textPrimary, bold: true),
+                    "org.italic": SpanStyle(color: theme.textPrimary, italic: true),
+                    "org.underline": SpanStyle(color: theme.textPrimary, underline: true),
+                    "org.strike": SpanStyle(color: comment, strikethrough: true),
+                    "org.code": SpanStyle(color: number, background: pillTint),
+                    "org.code.block": SpanStyle(color: string),
+                    "org.link.meta": SpanStyle(color: comment.opacity(0.65)),
+                    "org.link": SpanStyle(color: type, underline: true),
+                    "org.timestamp.active": SpanStyle(color: function, background: function.opacity(0.12)),
+                    "org.timestamp.inactive": SpanStyle(color: comment, background: pillTint),
+                    "org.quote": SpanStyle(color: comment, italic: true),
                 ]
             )
         }
         let keyword = Color(r: 0.78, g: 0.52, b: 0.90)
         let number = Color(r: 0.90, g: 0.68, b: 0.40)
         let type = Color(r: 0.40, g: 0.72, b: 0.92)
+        let string = Color(r: 0.60, g: 0.80, b: 0.45)
+        let comment = Color(r: 0.45, g: 0.50, b: 0.58)
+        let function = Color(r: 0.88, g: 0.80, b: 0.52)
+        let todoColor = Color(r: 0.95, g: 0.45, b: 0.42)
+        let doneColor = Color(r: 0.52, g: 0.82, b: 0.52)
+        let pillTint = Color(r: 1, g: 1, b: 1).opacity(0.08)
         return CodeStyle(
             text: theme.textPrimary,
             colors: [
                 "keyword": keyword,
-                "string": Color(r: 0.60, g: 0.80, b: 0.45),
-                "comment": Color(r: 0.45, g: 0.50, b: 0.58),
+                "string": string,
+                "comment": comment,
                 "number": number,
                 "type": type,
-                "function": Color(r: 0.88, g: 0.80, b: 0.52),
+                "function": function,
                 "variable.parameter": Color(r: 0.92, g: 0.62, b: 0.55),
                 "property": Color(r: 0.55, g: 0.82, b: 0.80),
                 "constant": number,
@@ -283,6 +329,37 @@ enum Language: String, CaseIterable {
                 "constructor": type,
                 "namespace": type,
                 "attribute": type,
+            ],
+            spanStyles: [
+                "org.heading.stars": SpanStyle(color: comment, bold: true),
+                "org.heading.1": SpanStyle(color: keyword, bold: true),
+                "org.heading.2": SpanStyle(color: type, bold: true),
+                "org.heading.3": SpanStyle(color: number, bold: true),
+                "org.heading.4": SpanStyle(color: string, bold: true),
+                "org.todo": SpanStyle(color: todoColor, bold: true, background: todoColor.opacity(0.18)),
+                "org.done": SpanStyle(color: doneColor, bold: true, background: doneColor.opacity(0.18)),
+                "org.priority": SpanStyle(color: number, bold: true),
+                "org.tag": SpanStyle(color: type, background: type.opacity(0.14)),
+                "org.meta": SpanStyle(color: comment),
+                "org.drawer": SpanStyle(color: comment),
+                "org.property": SpanStyle(color: type),
+                "org.table.pipe": SpanStyle(color: comment),
+                "org.table.rule": SpanStyle(color: comment.opacity(0.7)),
+                "org.rule": SpanStyle(color: comment.opacity(0.7)),
+                "org.list.bullet": SpanStyle(color: theme.accent, bold: true),
+                "org.checkbox.unchecked": SpanStyle(color: comment, bold: true, background: pillTint),
+                "org.checkbox.checked": SpanStyle(color: doneColor, bold: true, background: doneColor.opacity(0.18)),
+                "org.bold": SpanStyle(color: theme.textPrimary, bold: true),
+                "org.italic": SpanStyle(color: theme.textPrimary, italic: true),
+                "org.underline": SpanStyle(color: theme.textPrimary, underline: true),
+                "org.strike": SpanStyle(color: comment, strikethrough: true),
+                "org.code": SpanStyle(color: number, background: pillTint),
+                "org.code.block": SpanStyle(color: string),
+                "org.link.meta": SpanStyle(color: comment),
+                "org.link": SpanStyle(color: type, underline: true),
+                "org.timestamp.active": SpanStyle(color: function, background: function.opacity(0.16)),
+                "org.timestamp.inactive": SpanStyle(color: comment, background: pillTint),
+                "org.quote": SpanStyle(color: comment, italic: true),
             ]
         )
     }

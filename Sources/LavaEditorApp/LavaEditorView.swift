@@ -288,6 +288,9 @@ struct LavaEditorView: View {
         style.currentLine = appearance.currentLine
         style.activeGutterText = theme.accent
         style.activeGutterFont = session.documentBoldFont
+        style.boldFont = session.documentBoldFont
+        style.italicFont = session.documentItalicFont
+        style.boldItalicFont = session.documentBoldItalicFont
         style.minimumGutterWidth = 68
         style.scrollbarColor = appearance.thumb
         style.scrollbarWidth = 7

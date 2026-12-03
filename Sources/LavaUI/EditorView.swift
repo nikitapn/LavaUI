@@ -2,6 +2,39 @@
 import Foundation
 #endif
 
+/// Visual attributes for a highlighted text span — colour, font traits,
+/// decorations, and an optional rounded background pill.
+///
+/// Monospace regular/bold/italic faces share identical cell advances, so
+/// switching face per span preserves exact `caretX` and mouse hit-testing.
+public struct SpanStyle: Equatable, Sendable {
+    public var color: Color?
+    public var bold: Bool
+    public var italic: Bool
+    public var underline: Bool
+    public var strikethrough: Bool
+    public var background: Color?
+    public var cornerRadius: Float
+
+    public init(
+        color: Color? = nil,
+        bold: Bool = false,
+        italic: Bool = false,
+        underline: Bool = false,
+        strikethrough: Bool = false,
+        background: Color? = nil,
+        cornerRadius: Float = 3
+    ) {
+        self.color = color
+        self.bold = bold
+        self.italic = italic
+        self.underline = underline
+        self.strikethrough = strikethrough
+        self.background = background
+        self.cornerRadius = cornerRadius
+    }
+}
+
 /// Style palette for `EditorView`. Rules carry style *indices*; this maps them
 /// to colours, so a theme change restyles code without touching any rule.
 public struct CodeStyle {
@@ -33,10 +66,20 @@ public struct CodeStyle {
     public var colors: [String: Color] {
         didSet { resolution = Resolution(colors) }
     }
+    /// Rich span styles (bold, italic, underline, strikethrough, pill fill) by
+    /// `HighlightName`, falling back along dotted prefixes like `colors`.
+    public var spanStyles: [String: SpanStyle] {
+        didSet { spanResolution = SpanResolution(spanStyles) }
+    }
     /// `colors` resolved per name index, so the draw path's lookup is one
     /// array read. Shared by copies of this style and owned by the colours
     /// it was made from: setting `colors` starts a new one.
     private var resolution: Resolution
+    private var spanResolution: SpanResolution
+    /// Optional font variants used when a `SpanStyle` requests bold or italic.
+    public var boldFont: UIFont?
+    public var italicFont: UIFont?
+    public var boldItalicFont: UIFont?
     /// Number colour for the caret's logical line. Also extends its highlight across the gutter.
     public var activeGutterText: Color?
     /// Optional emphasized face for the caret's line number.
@@ -66,7 +109,8 @@ public struct CodeStyle {
         searchMatch: Color? = nil,
         currentSearchMatch: Color? = nil,
         palette: [Color] = [],
-        colors: [String: Color] = [:]
+        colors: [String: Color] = [:],
+        spanStyles: [String: SpanStyle] = [:]
     ) {
         let theme = Environment.current.theme
         self.text = text
@@ -77,13 +121,32 @@ public struct CodeStyle {
         self.currentSearchMatch = currentSearchMatch ?? Color(r: 0.70, g: 0.55, b: 0.15)
         self.palette = palette
         self.colors = colors
+        self.spanStyles = spanStyles
         resolution = Resolution(colors)
+        spanResolution = SpanResolution(spanStyles)
     }
+
+    var hasSpanStyles: Bool { !spanStyles.isEmpty }
 
     func color(for styleIndex: Int) -> Color {
         if palette.indices.contains(styleIndex) { return palette[styleIndex] }
         guard !colors.isEmpty, styleIndex >= 0 else { return text }
         return resolution.color(at: styleIndex, in: colors) ?? text
+    }
+
+    func spanStyle(for styleIndex: Int) -> SpanStyle? {
+        guard !spanStyles.isEmpty, styleIndex >= 0 else { return nil }
+        return spanResolution.style(at: styleIndex, in: spanStyles)
+    }
+
+    func font(for spanStyle: SpanStyle?, base: UIFont) -> UIFont {
+        guard let spanStyle else { return base }
+        if spanStyle.bold && spanStyle.italic {
+            return boldItalicFont ?? boldFont ?? italicFont ?? base
+        }
+        if spanStyle.bold { return boldFont ?? base }
+        if spanStyle.italic { return italicFont ?? base }
+        return base
     }
 
     /// Colours by name index, grown when a span carries a name registered
@@ -114,6 +177,32 @@ public struct CodeStyle {
         private static func color(named name: String, in table: [String: Color]) -> Color? {
             for candidate in HighlightName.fallbacks(of: name) {
                 if let color = table[String(candidate)] { return color }
+            }
+            return nil
+        }
+    }
+
+    private final class SpanResolution: @unchecked Sendable {
+        private var styles: [SpanStyle?] = []
+
+        init(_ table: [String: SpanStyle]) {
+            for name in table.keys { _ = HighlightName.index(of: name) }
+        }
+
+        func style(at index: Int, in table: [String: SpanStyle]) -> SpanStyle? {
+            if index >= styles.count {
+                let count = HighlightName.count
+                guard index < count else { return nil }
+                styles += (styles.count..<count).map { index in
+                    HighlightName.name(at: index).flatMap { Self.style(named: $0, in: table) }
+                }
+            }
+            return styles[index]
+        }
+
+        private static func style(named name: String, in table: [String: SpanStyle]) -> SpanStyle? {
+            for candidate in HighlightName.fallbacks(of: name) {
+                if let style = table[String(candidate)] { return style }
             }
             return nil
         }

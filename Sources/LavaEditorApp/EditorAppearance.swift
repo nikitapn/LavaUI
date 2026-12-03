@@ -56,6 +56,8 @@ struct EditorAppearance {
 struct EditorFonts {
     private(set) var document: UIFont?
     private(set) var documentBold: UIFont?
+    private(set) var documentItalic: UIFont?
+    private(set) var documentBoldItalic: UIFont?
     let dialogHeading: UIFont?
     let tab: UIFont?
     let tabSelected: UIFont?
@@ -102,28 +104,36 @@ struct EditorFonts {
             guard let face = catalog.resolveFace(family: family, style: style) else { return nil }
             return load(face.path, index: face.index)
         }
-        func faces(_ family: String) -> (UIFont, UIFont)? {
+        func faces(_ family: String) -> (regular: UIFont, bold: UIFont, italic: UIFont?, boldItalic: UIFont?)? {
             guard let regular = loadFace(family, style: .regular),
                   let bold = loadFace(family, style: .bold) else { return nil }
-            return (regular, bold)
+            let italic = loadFace(family, style: .italic)
+            let boldItalic = loadFace(family, style: .boldItalic)
+            return (regular, bold, italic, boldItalic)
         }
 
         let requested = settings.fontFamily
-        if let (regular, bold) = faces(requested) {
-            document = regular
-            documentBold = bold
+        if let loaded = faces(requested) {
+            document = loaded.regular
+            documentBold = loaded.bold
+            documentItalic = loaded.italic
+            documentBoldItalic = loaded.boldItalic
             return nil
         }
 
         let fallback = EditorPreferences.defaults.fontFamily
         if requested.caseInsensitiveCompare(fallback) != .orderedSame,
-           let (regular, bold) = faces(fallback) {
-            document = regular
-            documentBold = bold
+           let loaded = faces(fallback) {
+            document = loaded.regular
+            documentBold = loaded.bold
+            documentItalic = loaded.italic
+            documentBoldItalic = loaded.boldItalic
             return "Could not load font family '\(requested)'. Using '\(fallback)'."
         }
         document = load(BundledFont.path("Figtree-Regular"))
         documentBold = load(BundledFont.path("Figtree-Bold"))
+        documentItalic = nil
+        documentBoldItalic = nil
         return "Could not load font family '\(requested)'. Using bundled Figtree."
     }
 

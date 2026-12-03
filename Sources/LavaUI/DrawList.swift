@@ -3636,6 +3636,7 @@ extension DrawList {
             return run.caretX(for: line.index(line.startIndex, offsetBy: c))
         }
 
+        let rich = style.hasSpanStyles
         var cursor = 0
         for span in spans.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
             if span.range.lowerBound > cursor {
@@ -3645,10 +3646,36 @@ extension DrawList {
                     color: style.text, font: font
                 )
             }
-            text(
-                slice(span.range), x: x + xFor(span.range.lowerBound) - 4, y: y,
-                w: 10_000, h: h, color: style.color(for: span.styleIndex), font: font
-            )
+            let spanStyle = rich ? style.spanStyle(for: span.styleIndex) : nil
+            let spanColor = spanStyle?.color ?? style.color(for: span.styleIndex)
+            let spanFont = rich ? style.font(for: spanStyle, base: font) : font
+            let startX = x + xFor(span.range.lowerBound)
+            if let spanStyle, spanStyle.background != nil || spanStyle.underline || spanStyle.strikethrough {
+                let endX = x + xFor(span.range.upperBound)
+                let spanW = endX - startX
+                if let bg = spanStyle.background, spanW > 0 {
+                    roundedRect(
+                        x: startX - 2, y: y + 1,
+                        w: spanW + 4, h: max(1, h - 2),
+                        color: bg, radius: spanStyle.cornerRadius
+                    )
+                }
+                text(
+                    slice(span.range), x: startX - 4, y: y,
+                    w: 10_000, h: h, color: spanColor, font: spanFont
+                )
+                if spanStyle.underline, spanW > 0 {
+                    rect(x: startX, y: y + h - 2, w: spanW, h: 1, color: spanColor.opacity(0.75))
+                }
+                if spanStyle.strikethrough, spanW > 0 {
+                    rect(x: startX, y: y + (h / 2).rounded(), w: spanW, h: 1, color: spanColor.opacity(0.8))
+                }
+            } else {
+                text(
+                    slice(span.range), x: startX - 4, y: y,
+                    w: 10_000, h: h, color: spanColor, font: spanFont
+                )
+            }
             cursor = max(cursor, span.range.upperBound)
         }
         if cursor < line.count {
