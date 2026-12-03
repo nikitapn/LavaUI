@@ -230,13 +230,17 @@ struct AgentsPanel: View {
     var body: some View {
         let theme = appearance.theme
         let model = session.agents
+        let hasAntigravity = session.detachedAgents != nil && AntigravityCLI.executable != nil
         return VStack(flexGrow: 1, spacing: 0) {
-            HStack(padding: 0, alignment: .center, spacing: 8) {
+            HStack(padding: 0, alignment: .center, spacing: 6, wraps: true) {
                 Text("Agents", color: .primary, font: session.fonts.tabSelected, lineLimit: 1)
                 Spacer()
                 if project.isInRepository {
                     newButton("+ Claude", agent: .claude, theme: theme)
                     newButton("+ Codex", agent: .codex, theme: theme)
+                }
+                if hasAntigravity {
+                    newButton("+ Gemini", agent: .agy, theme: theme)
                 }
             }
             .padding(EdgeInsets(top: 10, leading: 14, bottom: 8, trailing: 10))
@@ -253,7 +257,7 @@ struct AgentsPanel: View {
                         ForEach(model.rows) { tree in
                             self.worktree(tree, theme: theme)
                         }
-                        if session.detachedAgents != nil, AntigravityCLI.executable != nil {
+                        if hasAntigravity {
                             antigravity(themed: theme)
                         }
                     }
@@ -269,6 +273,7 @@ struct AgentsPanel: View {
         Text(title, color: .secondary, font: session.fonts.status,
              hoverFill: theme.hover, cornerRadius: 6, onClick: { session.startNewAgent(agent) })
             .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
+            .flexShrink(0)
             .cursor(.pointer)
             .tooltip("Open \(agent.name) in a new tab")
             .agentId("agents-new-\(agent.rawValue)")
@@ -276,10 +281,9 @@ struct AgentsPanel: View {
 
     private func antigravity(themed theme: Theme) -> some View {
         VStack(spacing: 2) {
-            HStack(alignment: .center, spacing: 8) {
+            HStack(alignment: .center) {
                 Text("Antigravity history", color: .primary, font: session.fonts.tabSelected, lineLimit: 1)
                 Spacer()
-                newButton("+ agy", agent: .agy, theme: theme)
             }
             .padding(EdgeInsets(top: 6, leading: 8, bottom: 4, trailing: 6))
             ForEach(session.agents.antigravity) { conversation in
