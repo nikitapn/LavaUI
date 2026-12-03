@@ -29,6 +29,39 @@ enum EditorAppScenarios {
     static func all() -> [Scenario] {
         [
             Scenario(
+                "lavaeditor.startup-heavy-project",
+                detail: "cold-start restore + first frame on a 400-file project with 60 saved tabs and 10 expanded folders",
+                iterations: 5,
+                body: { harness, rec in
+                    guard let (projectRoot, sessionsDir) = try? EditorStartupBenchFixture.prepareHeavyProject(
+                        in: harness.scratch
+                    ) else {
+                        rec.require(false, "failed to prepare heavy project fixture")
+                        return
+                    }
+                    let fixture: EditorStartupBenchFixture? = rec.stage("restore") {
+                        EditorStartupBenchFixture(
+                            editor: harness.editor,
+                            projectRoot: projectRoot,
+                            sessionsDir: sessionsDir
+                        )
+                    }
+                    guard let fixture else {
+                        rec.require(false, "failed to load saved folder session")
+                        return
+                    }
+                    harness.frame(fixture.rootView(), into: rec)
+                    rec.counter("totalTabs", fixture.totalTabCount)
+                    rec.counter("loadedTabs", fixture.loadedTabCount)
+                    rec.counter("treeRows", fixture.visibleTreeRows)
+                    rec.counter("drawCommands", harness.drawList.commandCount)
+                    rec.require(
+                        fixture.loadedTabCount == 1,
+                        "expected lazy startup to load 1 tab, loaded \(fixture.loadedTabCount)"
+                    )
+                }
+            ),
+            Scenario(
                 "lavaeditor.typing-60-tabs",
                 detail: "reconcile + layout + emit full LavaEditor window with 60 tabs on a keystroke",
                 iterations: 10,
