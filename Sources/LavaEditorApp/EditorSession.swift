@@ -329,6 +329,7 @@ final class EditorSession {
     /// The engine images are decoded into — file-type icons in a canvas
     /// paint need it, and have no view of their own to ask.
     var imageEditor: Editor? { fontEditor }
+    @ObservationIgnored let orgProjection = OrgProjectionSource()
     @ObservationIgnored private var zoomFonts: [Int: (regular: UIFont, bold: UIFont?, italic: UIFont?, boldItalic: UIFont?)] = [:]
     @ObservationIgnored private var zoomRemainder: Float = 0
 

@@ -653,6 +653,8 @@ final class LeafNode: YogaBoxNode {
     var followedRevision: UInt64?
     /// `EditorView.highlightSource`.
     var highlightSource: HighlightSource?
+    /// `EditorView.projectionSource`.
+    var projectionSource: RowProjectionSource?
     var codeStyle: CodeStyle?
     var showsGutter = false
     var gutterWidth: Float = 0
@@ -1183,6 +1185,52 @@ final class LeafNode: YogaBoxNode {
         let content = Double(editing.layout.count + rowGaps.total) * Double(lineHeight)
         let visible = Double(viewportHeight - textInset * 2)
         return max(0, content - visible)
+    }
+
+    /// Computes the inline display projection for visual `row` (`lineText`),
+    /// reusing precomputed logical-line spans when available (from `emitEditor`),
+    /// or computing them on demand (from pointer hit-testing).
+    func rowProjection(
+        forRow row: Int,
+        lineText: String,
+        logicalLine: Int? = nil,
+        logicalSpans: [HighlightSpan]? = nil,
+        caretLogicalLine: Int? = nil
+    ) -> RowProjection {
+        guard let source = projectionSource else { return .identity(lineText) }
+        let logical = logicalLine ?? self.logicalLine(ofRow: row)
+        let caretLine = caretLogicalLine ?? self.logicalLine(ofRow: displayCaretPosition().row)
+        let isCaretLine = logical == caretLine
+        let fullText: String
+        if !wraps {
+            fullText = lineText
+        } else {
+            let extent = logicalLineRange(ofRow: row)
+            let start = textIndex(atOffset: extent.lowerBound)
+            let end = editing.text.index(start, offsetBy: extent.upperBound - extent.lowerBound)
+            fullText = String(editing.text[start..<end])
+        }
+        let spans: [HighlightSpan]
+        if let logicalSpans {
+            spans = logicalSpans
+        } else if let highlighter, !highlighter.isEmpty {
+            if highlighter.isStateful {
+                highlightCache.update(lines: editing.lines, with: highlighter)
+                spans = highlightCache.spans(atRow: logical)
+            } else {
+                spans = highlighter.spans(in: fullText)
+            }
+        } else {
+            spans = []
+        }
+        let raw = source.replacements(
+            forLine: logical, text: fullText, spans: spans, isCaretLine: isCaretLine
+        )
+        guard !raw.isEmpty else { return .identity(lineText) }
+        let rowReplacements = wraps
+            ? raw.clipped(to: columnStart(ofRow: row)..<(columnStart(ofRow: row) + lineText.count))
+            : raw
+        return RowProjection(source: lineText, replacements: rowReplacements)
     }
 
     /// Pulls both offsets back inside the current content and viewport.

@@ -1060,10 +1060,21 @@ extension LeafNode {
         let gaps = rowGaps
         let row = max(0, min(rows.count - 1, gaps.isEmpty ? slot : gaps.row(atSlot: max(0, slot)).row))
         let line = rowText(row)
-        let local = EditorProbe.measure("text.shapeRow") {
-            f.shapedRun(line).index(atX: x - inset)
+        let column: Int
+        if projectionSource != nil {
+            let projection = rowProjection(forRow: row, lineText: line)
+            let shown = projection.displayText
+            let local = EditorProbe.measure("text.shapeRow") {
+                f.shapedRun(shown).index(atX: x - inset)
+            }
+            let displayCol = shown.distance(from: shown.startIndex, to: local)
+            column = projection.bufferColumn(forDisplayColumn: displayCol)
+        } else {
+            let local = EditorProbe.measure("text.shapeRow") {
+                f.shapedRun(line).index(atX: x - inset)
+            }
+            column = line.distance(from: line.startIndex, to: local)
         }
-        let column = line.distance(from: line.startIndex, to: local)
         let offset = editing.layout.offset(row: row, column: column)
         // Anchored like the row above, which for a hit test means walking from
         // the row's start to the column under the pointer.
@@ -1090,12 +1101,24 @@ extension LeafNode {
         guard !hit.isGap, hit.row < rows.count else { return nil }
         let row = hit.row
         let line = rowText(row)
-        let run = f.shapedRun(line)
-        let local = run.index(atX: x - inset)
-        var column = line.distance(from: line.startIndex, to: local)
-        // The nearest boundary is to the right of the pointer when the pointer
-        // is over the right half of a glyph; the glyph is then the one before.
-        if x - inset < run.caretX(for: local) { column -= 1 }
+        var column: Int
+        if projectionSource != nil {
+            let projection = rowProjection(forRow: row, lineText: line)
+            let shown = projection.displayText
+            let run = f.shapedRun(shown)
+            let local = run.index(atX: x - inset)
+            var displayCol = shown.distance(from: shown.startIndex, to: local)
+            if x - inset < run.caretX(for: local) { displayCol -= 1 }
+            guard displayCol >= 0, displayCol < projection.displayCount else { return nil }
+            column = projection.bufferColumn(forDisplayColumn: displayCol)
+        } else {
+            let run = f.shapedRun(line)
+            let local = run.index(atX: x - inset)
+            column = line.distance(from: line.startIndex, to: local)
+            // The nearest boundary is to the right of the pointer when the pointer
+            // is over the right half of a glyph; the glyph is then the one before.
+            if x - inset < run.caretX(for: local) { column -= 1 }
+        }
         guard column >= 0, column < line.count else { return nil }
         return (editing.layout.offset(row: row, column: column), line, column)
     }

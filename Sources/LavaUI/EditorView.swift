@@ -887,6 +887,9 @@ public struct EditorView: PrimitiveView {
     /// under `highlighter`: where it has spans for a line they are the line's
     /// base, and `highlighter` colours the lines it has none for yet.
     public var highlightSource: HighlightSource?
+    /// Optional per-row inline display projection (concealment, symbol
+    /// replacement, inlay hints). Shared by drawing and pointer hit-testing.
+    public var projectionSource: RowProjectionSource?
     /// Colours for text, gutter, current line and search matches.
     public var style: CodeStyle
     /// The editor's font, or `nil` for the environment's.
@@ -987,6 +990,7 @@ public struct EditorView: PrimitiveView {
         indentationFormat: EditorIndentationFormat? = nil,
         followBuffer: ((TextEditingState) -> Void)? = nil,
         highlightSource: HighlightSource? = nil,
+        projectionSource: RowProjectionSource? = nil,
         style: CodeStyle = CodeStyle(),
         font: UIFont? = nil,
         showLineNumbers: Bool = true,
@@ -1042,6 +1046,7 @@ public struct EditorView: PrimitiveView {
         self.indentationFormat = indentationFormat
         self.followBuffer = followBuffer
         self.highlightSource = highlightSource
+        self.projectionSource = projectionSource
         self.style = style
         self.font = font
         self.showLineNumbers = showLineNumbers
@@ -1249,6 +1254,7 @@ public struct EditorView: PrimitiveView {
                 }
             }
         }
+        leaf.projectionSource = projectionSource
         leaf.codeStyle = style
         leaf.showsGutter = showLineNumbers
         leaf.search = search

@@ -3137,6 +3137,9 @@ extension DrawList {
         // loop below draws a row before it has seen the next one. Only the
         // selected rows are walked, and the shaping is the font's cache hit
         // when the loop asks for the same lines again.
+        let caretLogicalLine = leaf.logicalLine(ofRow: caretRow)
+        let hasProjection = leaf.projectionSource != nil
+
         var selectionSpans: [Int: (lo: Float, hi: Float)] = [:]
         var blockLine: Int?
         var blockSlice: VimEditing.Block.Slice?
@@ -3157,10 +3160,15 @@ extension DrawList {
                     let lineText = String(state.text[index..<end])
                     index = end
                     indexOffset = range.upperBound
-                    let run = font.shapedRun(lineText)
+                    let proj = hasProjection
+                        ? leaf.rowProjection(forRow: row, lineText: lineText, caretLogicalLine: caretLogicalLine)
+                        : nil
+                    let shaped = proj?.displayText ?? lineText
+                    let run = font.shapedRun(shaped)
                     func columnX(_ column: Int) -> Float {
-                        let clamped = max(0, min(column, lineText.count))
-                        return run.caretX(for: lineText.index(lineText.startIndex, offsetBy: clamped))
+                        let dcol = proj?.displayColumn(forBufferColumn: column) ?? column
+                        let clamped = max(0, min(dcol, shaped.count))
+                        return run.caretX(for: shaped.index(shaped.startIndex, offsetBy: clamped))
                     }
                     let a = columnX(max(selFromOffset, range.lowerBound) - range.lowerBound)
                     let b = columnX(min(selToOffset, range.upperBound) - range.lowerBound)
@@ -3195,6 +3203,66 @@ extension DrawList {
             cursorOffset = range.upperBound
 
             let lineText = String(state.text[lo..<hi])
+
+            var lineSpans: [HighlightSpan]
+            var logicalForRow = row
+            var logicalSpansForRow: [HighlightSpan] = []
+            // A highlighter with no rules and no lexer has nothing to say, and
+            // asking it costs the line: while wrapping, that is an index walk
+            // and a copy per visible logical line, every frame, for an empty
+            // array. `EditorView` installs one unconditionally, so a plain-text
+            // document takes this branch.
+            if let highlighter = leaf.highlighter, !highlighter.isEmpty {
+                if !leaf.wraps {
+                    // Row is line: nothing to translate either way.
+                    lineSpans = sourceLayer?.spans(
+                        forLine: row, revision: state.revision, lineCount: logicalLineCount,
+                        text: { lineText[...] }
+                    ) ?? (highlighter.isStateful
+                        ? leaf.highlightCache.spans(atRow: row)
+                        : highlighter.spans(in: lineText))
+                    if let semantic = leaf.semanticHighlights {
+                        lineSpans = semantic.overlay(lineSpans, line: row)
+                    }
+                    logicalSpansForRow = lineSpans
+                } else {
+                    let logical = leaf.logicalLine(ofRow: row)
+                    logicalForRow = logical
+                    if logical != spanLine {
+                        spanLine = logical
+                        if let spans = sourceLayer?.spans(
+                            forLine: logical, revision: state.revision, lineCount: logicalLineCount,
+                            text: {
+                                let extent = leaf.logicalLineRange(ofRow: row)
+                                let start = leaf.textIndex(atOffset: extent.lowerBound)
+                                return state.text[start..<state.text.index(
+                                    start, offsetBy: extent.upperBound - extent.lowerBound
+                                )]
+                            }
+                        ) {
+                            spanCache = spans
+                        } else if highlighter.isStateful {
+                            spanCache = leaf.highlightCache.spans(atRow: logical)
+                        } else {
+                            let extent = leaf.logicalLineRange(ofRow: row)
+                            let start = leaf.textIndex(atOffset: extent.lowerBound)
+                            let end = state.text.index(
+                                start, offsetBy: extent.upperBound - extent.lowerBound
+                            )
+                            spanCache = highlighter.spans(in: String(state.text[start..<end]))
+                        }
+                        if let semantic = leaf.semanticHighlights {
+                            spanCache = semantic.overlay(spanCache, line: logical)
+                        }
+                    }
+                    logicalSpansForRow = spanCache
+                    let column = leaf.columnStart(ofRow: row)
+                    lineSpans = spanCache.clipped(to: column..<(column + lineText.count))
+                }
+            } else {
+                lineSpans = []
+            }
+
             // A previewed substitution draws each replacement after the text
             // it replaces, so the row is shaped with them in: `shownText`.
             // Every column below is still the buffer's, and `shown(_:)` says
@@ -3214,14 +3282,26 @@ extension DrawList {
                     }
                 }
             }
+            let rowProj: RowProjection? = (insertions.isEmpty && hasProjection)
+                ? leaf.rowProjection(
+                    forRow: row,
+                    lineText: lineText,
+                    logicalLine: logicalForRow,
+                    logicalSpans: logicalSpansForRow,
+                    caretLogicalLine: caretLogicalLine
+                )
+                : nil
             func shown(_ column: Int, before: Bool = false) -> Int {
+                if let rowProj, !rowProj.isIdentity {
+                    return rowProj.displayColumn(forBufferColumn: column, beforeInsertions: before)
+                }
                 var c = column
                 for insertion in insertions where before ? insertion.column < column : insertion.column <= column {
                     c += insertion.text.count
                 }
                 return c
             }
-            var shownText = lineText
+            var shownText = rowProj?.displayText ?? lineText
             if !insertions.isEmpty {
                 shownText = ""
                 var at = lineText.startIndex, column = 0
@@ -3358,75 +3438,10 @@ extension DrawList {
                 )
             }
 
-            var lineSpans: [HighlightSpan]
-            // A highlighter with no rules and no lexer has nothing to say, and
-            // asking it costs the line: while wrapping, that is an index walk
-            // and a copy per visible logical line, every frame, for an empty
-            // array. `EditorView` installs one unconditionally, so a plain-text
-            // document takes this branch.
-            if let highlighter = leaf.highlighter, !highlighter.isEmpty {
-                if !leaf.wraps {
-                    // Row is line: nothing to translate either way.
-                    lineSpans = sourceLayer?.spans(
-                        forLine: row, revision: state.revision, lineCount: logicalLineCount,
-                        text: { lineText[...] }
-                    ) ?? (highlighter.isStateful
-                        ? leaf.highlightCache.spans(atRow: row)
-                        : highlighter.spans(in: lineText))
-                    if let semantic = leaf.semanticHighlights {
-                        lineSpans = semantic.overlay(lineSpans, line: row)
-                    }
-                } else {
-                    // Wrapped. Both kinds of highlighter are stated in logical
-                    // lines and this row is a slice of one, so the spans are
-                    // computed for the line and then cut down to the row.
-                    //
-                    // The stateless kind could be run on the row's own text
-                    // instead, and that is wrong in a way that is easy to miss:
-                    // a rule like "a quoted string" or "everything after //"
-                    // needs the start of the line to match at all, and a
-                    // continuation row does not have it. A long string wrapping
-                    // onto a second row had every keyword *inside the string*
-                    // coloured as a keyword there.
-                    let logical = leaf.logicalLine(ofRow: row)
-                    if logical != spanLine {
-                        spanLine = logical
-                        if let spans = sourceLayer?.spans(
-                            forLine: logical, revision: state.revision, lineCount: logicalLineCount,
-                            text: {
-                                let extent = leaf.logicalLineRange(ofRow: row)
-                                let start = leaf.textIndex(atOffset: extent.lowerBound)
-                                return state.text[start..<state.text.index(
-                                    start, offsetBy: extent.upperBound - extent.lowerBound
-                                )]
-                            }
-                        ) {
-                            spanCache = spans
-                        } else if highlighter.isStateful {
-                            spanCache = leaf.highlightCache.spans(atRow: logical)
-                        } else {
-                            let extent = leaf.logicalLineRange(ofRow: row)
-                            let start = leaf.textIndex(atOffset: extent.lowerBound)
-                            let end = state.text.index(
-                                start, offsetBy: extent.upperBound - extent.lowerBound
-                            )
-                            spanCache = highlighter.spans(in: String(state.text[start..<end]))
-                        }
-                        // On the logical line, before the cut to this row:
-                        // the server's columns are the line's.
-                        if let semantic = leaf.semanticHighlights {
-                            spanCache = semantic.overlay(spanCache, line: logical)
-                        }
-                    }
-                    let column = leaf.columnStart(ofRow: row)
-                    lineSpans = spanCache.clipped(to: column..<(column + lineText.count))
-                }
-            } else {
-                lineSpans = []
-            }
             if insertions.isEmpty {
+                let drawSpans = (rowProj.map { !$0.isIdentity ? $0.projectSpans(lineSpans) : lineSpans }) ?? lineSpans
                 emitCodeLine(
-                    lineText, spans: lineSpans,
+                    shownText, spans: drawSpans,
                     style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
                 )
             } else {
