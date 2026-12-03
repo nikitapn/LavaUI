@@ -27,6 +27,7 @@ struct AgentWorktree: Equatable, Identifiable {
 @Observable
 final class AgentsModel {
     private(set) var rows: [AgentWorktree] = []
+    private(set) var antigravity: [AntigravityConversation] = []
     private(set) var loaded = false
     var notice: String?
     @ObservationIgnored private var pollingProject: ObjectIdentifier?
@@ -52,6 +53,7 @@ final class AgentsModel {
         let carry = ContinueCheck(shouldContinue)
         DispatchQueue.global(qos: .utility).async {
             let rows = Self.scan(repository, root: root, cache: cache, detachedAgents: detachedAgents)
+            let antigravity = detachedAgents == nil ? [] : AntigravityCLI.conversations()
             MainQueue.async {
                 guard let model = ref.model, model.pollingProject == identity else { return }
                 guard carry.check() else {
@@ -59,6 +61,7 @@ final class AgentsModel {
                     return
                 }
                 if model.rows != rows { model.rows = rows }
+                if model.antigravity != antigravity { model.antigravity = antigravity }
                 model.loaded = true
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.interval) {
                     MainQueue.async {
@@ -143,17 +146,26 @@ final class AgentsModel {
 enum ClaudeAgentsQuery {
     static func run(timeout: TimeInterval = 5) -> [ClaudeLiveSession] {
         guard let executable = ClaudeChatProcess.executable else { return [] }
+        var environment = ProcessInfo.processInfo.environment
+        for key in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] { environment[key] = nil }
+        guard let data = AgentListCommand.run(executable, ["agents", "--json"], environment: environment,
+                                              timeout: timeout) else { return [] }
+        return ClaudeLiveSession.parse(data)
+    }
+}
+
+enum AgentListCommand {
+    static func run(_ executable: URL, _ arguments: [String], environment: [String: String]? = nil,
+                    timeout: TimeInterval = 5) -> Data? {
         let process = Process()
         process.executableURL = executable
-        process.arguments = ["agents", "--json"]
+        process.arguments = arguments
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         process.standardInput = FileHandle.nullDevice
-        var environment = ProcessInfo.processInfo.environment
-        for key in ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT"] { environment[key] = nil }
         process.environment = environment
-        guard (try? process.run()) != nil else { return [] }
+        guard (try? process.run()) != nil else { return nil }
         let deadline = DispatchTime.now() + timeout
         let done = DispatchSemaphore(value: 0)
         let reader = OutputBox()
@@ -163,10 +175,10 @@ enum ClaudeAgentsQuery {
         }
         if done.wait(timeout: deadline) == .timedOut {
             process.terminate()
-            return []
+            return nil
         }
         process.waitUntilExit()
-        return ClaudeLiveSession.parse(reader.data)
+        return process.terminationStatus == 0 ? reader.data : nil
     }
 
     private final class OutputBox: @unchecked Sendable {
@@ -241,6 +253,9 @@ struct AgentsPanel: View {
                         ForEach(model.rows) { tree in
                             self.worktree(tree, theme: theme)
                         }
+                        if session.detachedAgents != nil, AntigravityCLI.executable != nil {
+                            antigravity(themed: theme)
+                        }
                     }
                     .padding(.horizontal, 6)
                 }
@@ -250,13 +265,44 @@ struct AgentsPanel: View {
         .agentId("agents-panel")
     }
 
-    private func newButton(_ title: String, agent: AgentSession.Agent, theme: Theme) -> some View {
+    private func newButton(_ title: String, agent: AgentTerminalKind, theme: Theme) -> some View {
         Text(title, color: .secondary, font: session.fonts.status,
              hoverFill: theme.hover, cornerRadius: 6, onClick: { session.startNewAgent(agent) })
             .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
             .cursor(.pointer)
-            .tooltip("Open \(agent == .claude ? "Claude Code" : "Codex") in a new tab")
+            .tooltip("Open \(agent.name) in a new tab")
             .agentId("agents-new-\(agent.rawValue)")
+    }
+
+    private func antigravity(themed theme: Theme) -> some View {
+        VStack(spacing: 2) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Antigravity history", color: .primary, font: session.fonts.tabSelected, lineLimit: 1)
+                Spacer()
+                newButton("+ agy", agent: .agy, theme: theme)
+            }
+            .padding(EdgeInsets(top: 6, leading: 8, bottom: 4, trailing: 6))
+            ForEach(session.agents.antigravity) { conversation in
+                HStack(alignment: .center, spacing: 8, onClick: {
+                    session.startAntigravity(in: project.tree.root, resuming: conversation)
+                }) {
+                    Self.dot(conversation.isActive ? .working : .stopped, theme: theme, appearance: appearance)
+                    VStack(spacing: 2) {
+                        Text(conversation.title, color: .primary, font: session.fonts.tab, lineLimit: 1)
+                        Text(conversation.isActive ? "Open · " + conversation.modified : conversation.modified,
+                             color: .secondary, font: session.fonts.status, lineLimit: 1)
+                    }
+                    .flexGrow(1)
+                    .flexShrink(1)
+                }
+                .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                .hoverBackground(theme.hover)
+                .cornerRadius(8)
+                .cursor(.pointer)
+                .agentId("agents-agy-\(conversation.id.uuidString.lowercased())")
+            }
+        }
+        .agentId("agents-agy-history")
     }
 
     private func worktree(_ group: AgentWorktree, theme: Theme) -> some View {
@@ -305,7 +351,7 @@ struct AgentsPanel: View {
     }
 
     private func managedRow(_ running: RunningDetachedAgent, theme: Theme) -> some View {
-        let kind = running.agent.kind == "claude" ? "Claude" : "Codex"
+        let kind = running.agent.kind.name
         return HStack(alignment: .center, spacing: 8, onClick: { session.openDetachedAgent(running) }) {
             VStack(spacing: 2) {
                 Text(running.agent.name, color: .primary, font: session.fonts.tab, lineLimit: 1)

@@ -2,18 +2,30 @@ import Foundation
 import Glibc
 import LavaTermCore
 
+enum AgentTerminalKind: String, Codable, Sendable {
+    case claude, codex, agy
+
+    var name: String {
+        switch self {
+        case .claude: "Claude"
+        case .codex: "Codex"
+        case .agy: "Antigravity"
+        }
+    }
+}
+
 /// Metadata lives on the tmux session, so even a crash before LavaEditor
 /// checkpoints its tabs leaves a discoverable session in the Agents sidebar.
 struct DetachedAgent: Codable, Equatable, Identifiable, Sendable {
     let id: UUID
-    let kind: String
+    let kind: AgentTerminalKind
     let conversation: String?
     let name: String
     let directory: URL
 
     var target: String {
         if let conversation, let nativeID = UUID(uuidString: conversation) {
-            return "lava-" + (kind == "claude" ? "claude-" : "codex-") + nativeID.uuidString.lowercased()
+            return "lava-" + kind.rawValue + "-" + nativeID.uuidString.lowercased()
         }
         return "lava-" + id.uuidString.lowercased()
     }

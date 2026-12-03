@@ -44,13 +44,13 @@ extension EditorSession {
         return AgentTabLayout(tabs: tabs, active: activeAgentTerminal?.agent.id)
     }
 
-    func launchAgentTerminal(kind: AgentSession.Agent, conversation: String? = nil, name: String,
+    func launchAgentTerminal(kind: AgentTerminalKind, conversation: String? = nil, name: String,
                              directory: URL, command: String) {
         guard let backend = detachedAgents else {
             notice = "Install tmux to open an interactive agent tab."
             return
         }
-        let agent = DetachedAgent(id: UUID(), kind: kind.rawValue, conversation: conversation,
+        let agent = DetachedAgent(id: UUID(), kind: kind, conversation: conversation,
                                   name: name, directory: directory)
         do {
             try backend.launch(agent, command: command)
@@ -139,9 +139,8 @@ extension EditorSession {
         shell.declinesKey = TerminalPanel.editorKeeps
         shell.reportsWheelAsMouse = true
         let tab = AgentTerminal(agent: agent, session: shell)
-        let title = agent.kind == "claude" ? "Claude" : "Codex"
         let document = EditorDocument(id: takeID(), url: nil, text: "",
-                                      preview: DocumentPreview(terminal: tab, title: title, name: agent.name))
+                                      preview: DocumentPreview(terminal: tab, title: agent.kind.name, name: agent.name))
         let id = document.id
         let owner = LanguageSessionRef(self)
         FrameTasks.after { [weak shell] in
@@ -184,7 +183,7 @@ extension EditorSession {
         let name = agent.title.count > 40 ? String(agent.title.prefix(39)) + "…" : agent.title
         let managed = detachedAgents?.sessions() ?? []
         if let running = managed.first(where: { entry in
-            entry.agent.kind == agent.agent.rawValue &&
+            entry.agent.kind.rawValue == agent.agent.rawValue &&
                 (entry.agent.conversation == agent.id ||
                  row.live.map { Self.process($0.pid, descendsFrom: entry.panePID) } == true)
         }) {
@@ -213,7 +212,7 @@ extension EditorSession {
             // conversation ID. Keep its managed sidebar row as the entry point
             // while the worktree may contain a transcript it is still writing.
             let hasUnidentifiedPane = managed.contains {
-                $0.agent.kind == "codex" && $0.agent.conversation == nil &&
+                $0.agent.kind == .codex && $0.agent.conversation == nil &&
                     BranchPicker.samePath($0.agent.directory, agent.directory)
             }
             if row.isCurrent || row.status != .stopped || hasUnidentifiedPane {

@@ -20,7 +20,7 @@ final class AgentLaunch {
     }
 
     let id = UUID()
-    let agent: AgentSession.Agent
+    let agent: AgentTerminalKind
     let repository: any WorkspaceRepository
     var destination = Destination.current
     var branch = ""
@@ -30,7 +30,7 @@ final class AgentLaunch {
     var creating = false
     var error: String?
 
-    init(agent: AgentSession.Agent, repository: any WorkspaceRepository) {
+    init(agent: AgentTerminalKind, repository: any WorkspaceRepository) {
         self.agent = agent
         self.repository = repository
     }
@@ -69,10 +69,14 @@ final class AgentLaunch {
 }
 
 extension EditorSession {
-    func startNewAgent(_ agent: AgentSession.Agent) {
-        guard let repository = project?.repository, agentLaunch == nil else { return }
+    func startNewAgent(_ agent: AgentTerminalKind) {
+        guard let project, agentLaunch == nil else { return }
         guard detachedAgents != nil else {
             agents.notice = "Install tmux to open an interactive agent tab."
+            return
+        }
+        guard let repository = project.repository else {
+            if agent == .agy { startAntigravity(in: project.tree.root) }
             return
         }
         let launch = AgentLaunch(agent: agent, repository: repository)
@@ -146,6 +150,10 @@ extension EditorSession {
 
     private func finishAgentLaunch(_ launch: AgentLaunch, directory: URL) {
         agentLaunch = nil
+        if launch.agent == .agy {
+            startAntigravity(in: directory)
+            return
+        }
         var command = launch.agent.rawValue
         if launch.agent == .claude {
             command += " --permission-mode auto"
@@ -188,7 +196,7 @@ struct AgentLaunchView: View {
     var body: some View {
         ScrollView(.vertical) {
             VStack(spacing: 12) {
-                Text("Start \(InlineChatView.name(launch.agent))", color: .primary, font: session.fonts.tabSelected)
+                Text("Start \(launch.agent.name)", color: .primary, font: session.fonts.tabSelected)
                 if launch.worktrees != nil {
                     VStack(spacing: 4) {
                         ForEach(AgentLaunch.Destination.allCases) { destination in
