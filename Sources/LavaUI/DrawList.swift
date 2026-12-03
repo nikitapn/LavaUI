@@ -2235,7 +2235,8 @@ public final class DrawList {
                     let offset = leaf.text.distance(from: leaf.text.startIndex, to: range.lowerBound)
                     emitMarkdownLine(
                         line, documentOffset: offset, spans: leaf.markdownSpans,
-                        style: style, font: leaf.font, x: textX, y: ly, h: lineH
+                        style: style, baseColor: textColor, theme: leaf.theme,
+                        font: leaf.font, x: textX, y: ly, h: lineH
                     )
                     searchStart = range.upperBound
                 } else {
@@ -3771,7 +3772,8 @@ extension DrawList {
     /// Emits a wrapped Markdown row using document-relative character spans.
     private func emitMarkdownLine(
         _ line: String, documentOffset: Int, spans: [MarkdownSpan],
-        style: MarkdownStyle, font explicitFont: UIFont?,
+        style: MarkdownStyle, baseColor: Color, theme: Theme,
+        font explicitFont: UIFont?,
         x: Float, y: Float, h: Float
     ) {
         guard let font = explicitFont ?? FontStore.default, !line.isEmpty else { return }
@@ -3797,19 +3799,43 @@ extension DrawList {
             if local.lowerBound > cursor {
                 text(
                     slice(cursor..<local.lowerBound), x: x + xFor(cursor) - 4,
-                    y: y, w: 10_000, h: h, color: style.text, font: font
+                    y: y, w: 10_000, h: h, color: baseColor, font: font
                 )
             }
+            let x0 = x + xFor(local.lowerBound)
+            let x1 = x + xFor(local.upperBound)
+            let spanW = max(0, x1 - x0)
+            let spanColor = style.color(for: span.style)
+
+            if span.style == .code, spanW > 0 {
+                let padX: Float = 2
+                let pillY = (y + 1).rounded()
+                let pillH = max(1, (h - 2).rounded())
+                roundedRect(
+                    x: x0 - padX, y: pillY, w: spanW + padX * 2, h: pillH,
+                    color: theme.hover.opacity(0.75), radius: 4
+                )
+            }
+
             text(
-                slice(local), x: x + xFor(local.lowerBound) - 4,
-                y: y, w: 10_000, h: h, color: style.color(for: span.style), font: font
+                slice(local), x: x0 - 4,
+                y: y, w: 10_000, h: h, color: spanColor, font: font
             )
+
+            if span.style == .link, spanW > 0 {
+                let underlineY = (y + h - 2).rounded()
+                rect(x: x0, y: underlineY, w: spanW, h: 1, color: spanColor.opacity(0.65))
+            } else if span.style == .strikethrough, spanW > 0 {
+                let strikeY = (y + h * 0.52).rounded()
+                rect(x: x0, y: strikeY, w: spanW, h: 1, color: spanColor.opacity(0.85))
+            }
+
             cursor = max(cursor, local.upperBound)
         }
         if cursor < line.count {
             text(
                 slice(cursor..<line.count), x: x + xFor(cursor) - 4,
-                y: y, w: 10_000, h: h, color: style.text, font: font
+                y: y, w: 10_000, h: h, color: baseColor, font: font
             )
         }
     }

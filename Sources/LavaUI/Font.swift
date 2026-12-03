@@ -1047,6 +1047,32 @@ public enum FontStore {
     nonisolated(unsafe) private static var faceCache: [Int: UIFont] = [:]
     nonisolated(unsafe) private static var symbolsCache: [Int: UIFont] = [:]
     nonisolated(unsafe) private static var systemCache: [Int: UIFont] = [:]
+    nonisolated(unsafe) private static var derivedCache: [String: UIFont] = [:]
+    nonisolated(unsafe) private static weak var activeEditor: Editor?
+
+    /// Returns a cached face derived from `base` at `pixelSize`, registered
+    /// with the active engine when one is attached. Falls back to `base` if
+    /// loading or registration fails (or when no engine is active, e.g. tests).
+    public static func derived(from base: UIFont, pixelSize: Float) -> UIFont {
+        let clamped = max(8, min(96, pixelSize.rounded()))
+        if abs(clamped - base.pixelSize.rounded()) < 0.5 { return base }
+        let key = "\(base.path)#\(base.faceIndex)@\(Int(clamped)):\(base.raster.raw)"
+        if let cached = derivedCache[key] { return cached }
+        guard let editor = activeEditor,
+              let face = UIFont(
+                path: base.path, pixelSize: clamped,
+                faceIndex: base.faceIndex, raster: base.raster
+              ),
+              face.registerWithEngine(editor)
+        else { return base }
+        if !base.fallbacks.isEmpty {
+            face.useFallbacks(base.fallbacks.map {
+                FontFallback(path: $0.path, pixelSize: clamped)
+            }, into: editor)
+        }
+        derivedCache[key] = face
+        return face
+    }
 
     /// Back-compat alias.
     nonisolated(unsafe) public static var ui: UIFont? {
@@ -1072,6 +1098,7 @@ public enum FontStore {
     /// Returns the new default face, or nil on load failure (keeps previous).
     @discardableResult
     public static func apply(scale newScale: ContentScale, into editor: Editor?) -> UIFont? {
+        if let editor { activeEditor = editor }
         scale = newScale
         let px = newScale.pixelSize
         let key = Int(px.rounded())
