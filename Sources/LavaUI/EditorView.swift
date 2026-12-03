@@ -330,6 +330,22 @@ public final class EditorController {
     /// Returns keyboard focus to the editor without moving the caret.
     public func focus() { focusAction?() }
 
+    /// Lands on a mark after the destination document has been laid out.
+    @discardableResult
+    public func revealVimMark(_ mark: VimMark, linewise: Bool) -> Bool {
+        guard let leaf, let vim = leaf.vim else { return false }
+        let viewTop = leaf.scrollY
+        leaf.caretBeforeScroll = nil
+        leaf.lastCaretKeyTime = nil
+        vim.land(on: mark, linewise: linewise, in: &leaf.editing)
+        leaf.followCaret()
+        leaf.placeCaretRow(.centerIfHidden, viewTop: viewTop)
+        focus()
+        CaretBlink.noteEdit()
+        ViewInvalidation.markNeedsRedraw()
+        return true
+    }
+
     /// Whether this editor currently owns keyboard focus.
     public var isFocused: Bool { leaf.map { FocusManager.isFocused($0.id) } ?? false }
 
@@ -582,6 +598,12 @@ public final class EditorStateStore {
     public func canUndo(_ key: AnyHashable) -> Bool {
         slots[key]?.state.canUndo ?? false
     }
+
+    /// Maps a mark through the latest edits before discarding a buffer.
+    public func rebaseVimMark(_ mark: VimMark, in key: AnyHashable) -> VimMark {
+        guard let slot = slots[key], slot.isFilled else { return mark }
+        return mark.rebased(in: slot.state)
+    }
 }
 
 /// Editors that scroll together: give two `EditorView`s the same link and a
@@ -825,6 +847,7 @@ public struct EditorView: PrimitiveView {
     public var cursorBlink = true
     public var vimLeaderCommands: [String: String] = [:]
     public var vimRegisters: VimRegisters?
+    public var vimFileMark: ((Character) -> VimEditing.MarkTarget?)?
     public var onVimStatus: ((String) -> Void)?
     public var onVimPending: ((String) -> Void)?
     /// The caret after a Normal-mode motion, or nil when Vim leaves that context.
@@ -1086,6 +1109,7 @@ public struct EditorView: PrimitiveView {
         }
         if isReadOnly && !leaf.isReadOnly { leaf.cancelVim() }
         leaf.vim?.leaderCommands = vimLeaderCommands
+        leaf.vim?.fileMark = vimFileMark
         leaf.vim?.tabWidth = indentationFormat?.tabSize ?? resolvedFont?.effectiveTabColumns ?? UIFont.tabColumns
         leaf.vim?.shiftWidth = indentationFormat?.tabSize ?? 4
         leaf.vim?.expandTab = indentationFormat?.insertSpaces ?? true

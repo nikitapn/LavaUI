@@ -69,6 +69,33 @@ public final class VimRegisters {
     }
 }
 
+/// A UTF-8 position at a particular buffer revision, following recorded edits.
+public struct VimMark: Equatable {
+    public let offset: Int
+    public let revision: UInt64
+
+    public init(offset: Int, revision: UInt64) {
+        self.offset = offset
+        self.revision = revision
+    }
+
+    public func rebased(in state: TextEditingState) -> VimMark {
+        guard revision != state.revision else { return self }
+        var offset = min(offset, state.text.utf8.count)
+        if let changes = state.changes(since: revision) {
+            offset = self.offset
+            for change in changes {
+                if offset >= change.offset + change.removedLength {
+                    offset += change.inserted.utf8.count - change.removedLength
+                } else if offset > change.offset {
+                    offset = change.offset
+                }
+            }
+        }
+        return VimMark(offset: offset, revision: state.revision)
+    }
+}
+
 public enum VimAction: Equatable {
     case command(String), definition, notice(String)
     /// `:q`, `:wq`, `:x` and their `!` forms.
@@ -77,6 +104,8 @@ public enum VimAction: Equatable {
     case edit(path: String, force: Bool)
     /// `:bn`, `:bp`.
     case switchTab(next: Bool)
+    case setMark(Character, VimMark)
+    case jumpToMark(Character, linewise: Bool)
 }
 
 /// Each mounted document has its own parser. The native editing state owns every splice.
@@ -125,8 +154,7 @@ public final class VimEditing {
     public enum Scroll: Equatable {
         /// `zz`, `zt`, `zb`.
         case center, top, bottom
-        /// A search jump: centred when it lands off screen, left alone when
-        /// the match is already in view.
+        /// Centre a jump only when its destination row was outside the viewport.
         case centerIfHidden
     }
     /// Set by the command just run; the editor takes it once.
@@ -160,11 +188,17 @@ public final class VimEditing {
     /// the editor, which knows how lines wrap.
     public var screenRows: ((Int, Int) -> Int?)?
 
-    /// Marks `a`–`z` (and capitals, kept per document), as UTF-8 offsets at
-    /// the revision they were set in; edits since move them.
-    private var marks: [Character: (offset: Int, revision: UInt64)] = [:]
+    public enum MarkTarget {
+        case here(VimMark)
+        case otherDocument
+    }
+
+    /// A host can share named marks across documents. A standalone editor
+    /// keeps them in its interpreter.
+    public var fileMark: ((Character) -> MarkTarget?)?
+    private var marks: [Character: VimMark] = [:]
     /// Where the cursor was before the last jump, for `''` and ``` `` ```.
-    private var lastJump: (offset: Int, revision: UInt64)?
+    private var lastJump: VimMark?
     /// Search matches stay highlighted after Enter until `:noh`, as
     /// Neovim's 'hlsearch' does by default.
     private var highlightsSearch = false
@@ -612,7 +646,7 @@ public final class VimEditing {
         let input = prompt
         remember(prompt: input)
         historyWalk = nil
-        let jumpFrom = (offset: state.utf8Offset(of: state.focus), revision: state.revision)
+        let jumpFrom = VimMark(offset: state.utf8Offset(of: state.focus), revision: state.revision)
         defer {
             if state.utf8Offset(of: state.focus) != jumpFrom.offset, state.revision == jumpFrom.revision {
                 lastJump = jumpFrom
@@ -832,7 +866,7 @@ public final class VimEditing {
         guard mode != .insert else { return nil }
         // A jump remembers where it left from, for `''`.
         let jumpFrom = mode == .normal && navigation(for: key) == .jump
-            ? (offset: state.utf8Offset(of: state.focus), revision: state.revision) : nil
+            ? VimMark(offset: state.utf8Offset(of: state.focus), revision: state.revision) : nil
         defer {
             if let jumpFrom, state.utf8Offset(of: state.focus) != jumpFrom.offset || state.revision != jumpFrom.revision {
                 lastJump = jumpFrom
@@ -1023,11 +1057,20 @@ public final class VimEditing {
         if prefix.isEmpty, "fFtT".contains(key) { prefix = String(key); return nil }
         if prefix.isEmpty, operation == nil, mode == .normal, key == "m" { prefix = "m"; return nil }
         if prefix == "m" {
-            if key.isASCII, key.isLetter { marks[key] = (state.utf8Offset(of: state.focus), state.revision) }
             clearCommand()
+            guard key.isASCII, key.isLowercase else { return nil }
+            let mark = VimMark(offset: state.utf8Offset(of: state.focus), revision: state.revision)
+            if fileMark != nil { return .setMark(key, mark) }
+            marks[key] = mark
             return nil
         }
         if prefix.isEmpty, key == "'" || key == "`" { prefix = String(key); return nil }
+        if prefix == "'" || prefix == "`", case .otherDocument? = fileMark?(key) {
+            let linewise = prefix == "'"
+            let canJump = operation == nil && mode == .normal
+            clearCommand()
+            return canJump ? .jumpToMark(key, linewise: linewise) : .notice("Mark is in another document")
+        }
         if prefix.isEmpty, key == "z", operation == nil, mode == .normal { prefix = "z"; return nil }
         if prefix == "z" {
             // `zz` `zt` `zb` keep the column; `z.` `z-` go to the first
@@ -1138,6 +1181,7 @@ public final class VimEditing {
             let caret = normalIndex(dest, in: state.text)
             if mode == .normal { state.setCursor(caret) }
             else { visualCursor = caret; selectVisual(&state) }
+            if prefix == "'" || prefix == "`" { scrollRequest = .centerIfHidden }
             clearCommand()
         }
         return nil
@@ -1839,8 +1883,7 @@ public final class VimEditing {
         }
         if motion.count == 2, let kind = motion.first, kind == "'" || kind == "`", let name = motion.last {
             guard let offset = markOffset(name, in: state) else { return nil }
-            let at = state.index(atUTF8Offset: min(offset, text.utf8.count))
-            return kind == "'" ? firstNonblank(at, in: text) : normalIndex(at, in: text)
+            return markIndex(at: offset, linewise: kind == "'", in: state)
         }
         if motion == "gj" || motion == "gk" {
             // With no editor to say how lines wrap, screen rows are lines.
@@ -2202,21 +2245,14 @@ extension VimEditing {
 // MARK: - Marks, the search highlight and :sort
 
 extension VimEditing {
-    /// A mark's offset in the buffer as it is now, following the edits made
-    /// since it was set: text inserted or removed before it moves it, and a
-    /// removal around it leaves it where the removal began.
-    fileprivate func mapped(_ mark: (offset: Int, revision: UInt64), in state: TextEditingState) -> Int {
-        guard mark.revision != state.revision else { return mark.offset }
-        guard let changes = state.changes(since: mark.revision) else { return min(mark.offset, state.text.utf8.count) }
-        var offset = mark.offset
-        for change in changes {
-            if offset >= change.offset + change.removedLength {
-                offset += change.inserted.utf8.count - change.removedLength
-            } else if offset > change.offset {
-                offset = change.offset
-            }
-        }
-        return offset
+    /// Places the caret after the host switches to the marked buffer.
+    public func land(on mark: VimMark, linewise: Bool, in state: inout TextEditingState) {
+        state.setCursor(markIndex(at: mark.rebased(in: state).offset, linewise: linewise, in: state))
+    }
+
+    private func markIndex(at offset: Int, linewise: Bool, in state: TextEditingState) -> String.Index {
+        let at = state.index(atUTF8Offset: offset)
+        return linewise ? firstNonblank(at, in: state.text) : normalIndex(at, in: state.text)
     }
 
     /// `a`–`z`, `'` or `` ` `` (before the last jump), `<` and `>` (the last
@@ -2225,15 +2261,19 @@ extension VimEditing {
         switch name {
         case "'", "`":
             guard let jump = lastJump else { return nil }
-            return mapped(jump, in: state)
+            return jump.rebased(in: state).offset
         case "<", ">":
             guard let (a, b) = lastVisual else { return nil }
             return name == "<" ? a : b
         default:
+            if let fileMark {
+                guard case .here(let mark)? = fileMark(name) else { return nil }
+                return mark.rebased(in: state).offset
+            }
             guard let mark = marks[name] else { return nil }
-            let offset = mapped(mark, in: state)
-            marks[name] = (offset, state.revision)
-            return offset
+            let current = mark.rebased(in: state)
+            marks[name] = current
+            return current.offset
         }
     }
 

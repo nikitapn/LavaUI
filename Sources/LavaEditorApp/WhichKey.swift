@@ -215,8 +215,7 @@ enum WhichKeyCatalog {
                 prefix: "m-",
                 title: "+mark",
                 entries: [
-                    .init("a-z", "Set local mark"),
-                    .init("A-Z", "Set global mark"),
+                    .init("a-z", "Set mark"),
                 ]
             )
         case "'", "`":
@@ -225,8 +224,7 @@ enum WhichKeyCatalog {
                 title: "+jump mark",
                 entries: [
                     .init(stripped, "Last jump position"),
-                    .init("a-z", "Jump to local mark"),
-                    .init("A-Z", "Jump to global mark"),
+                    .init("a-z", "Jump to mark"),
                 ]
             )
         default:

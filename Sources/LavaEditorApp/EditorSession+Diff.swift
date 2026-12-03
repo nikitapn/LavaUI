@@ -340,6 +340,7 @@ extension EditorSession {
             }
             if mode == .preview,
                let previewIdx = documents.firstIndex(where: { $0.tabState == .preview && !$0.isModified }) {
+                forgetTab(documents[previewIdx].id)
                 documents[previewIdx] = doc
                 activate(previewIdx)
             } else {

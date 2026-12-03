@@ -26,6 +26,12 @@ Roadmap milestones 5 to 8 are shipped, plus everyday keys that sit outside the m
 Tests: 735 LavaText + LavaUI tests pass. The Neovim fixture holds 334 cases.
 The WASI guest check passes; its 14 frames are identical to native.
 
+LavaEditor uses one set of window-wide marks, `ma`–`mz`. Use `'a` for the
+first nonblank character on the marked line or backtick followed by `a`
+for the exact position. A jump can reopen a closed file and centers its
+destination when the row is outside the viewport. Mark addresses in Ex
+ranges and operator motions apply within the current buffer.
+
 ## Next time
 
 Roughly in the order the user is likely to want them:
@@ -34,10 +40,9 @@ Roughly in the order the user is likely to want them:
    - Named registers (`"ayy`, `"ap`) and clipboard registers (`"+`, `"*`). The unnamed one lives in `VimRegisters` and is shared by a window's tabs.
    - Macros (`q`, `@`, `@@`).
    - User Normal-mode mappings, scoped to the focused editor. Define how incomplete and recursive mappings end.
-2. **File marks (`'A`–`'Z`) across documents.** Today capitals are kept per document like lowercase. A global mark needs the app to open the file, like the `.edit` action does.
-3. **`R` replace mode.** It needs the leaf's native insert to overwrite, and Backspace to restore what was overwritten.
-4. **Text objects `it`/`at` (tags) and `is`/`as` (sentences).**
-5. **Known gaps in what shipped:**
+2. **`R` replace mode.** It needs the leaf's native insert to overwrite, and Backspace to restore what was overwritten.
+3. **Text objects `it`/`at` (tags) and `is`/`as` (sentences).**
+4. **Known gaps in what shipped:**
    - On a soft-wrapped line, a longer `:s` replacement can run past the wrap edge and be clipped. Rows are not re-wrapped for the preview.
    - A selection on a previewed row is measured without the inserted text.
    - Regex matching runs on the input path. Typical patterns take 26–57 ms over 4.9 MB in release; unanchored group patterns take about 0.5 s.

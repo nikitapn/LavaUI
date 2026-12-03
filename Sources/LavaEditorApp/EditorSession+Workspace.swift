@@ -233,6 +233,9 @@ extension EditorSession {
         completion = nil
         updateWhichKey(pending: "")
         closeAllDiffTabs()
+        if !vimMarks.isEmpty {
+            for document in documents { archiveVimMarks(in: document) }
+        }
         gitBaselines.removeAll()
         tabDrag = nil
         tabScroll.scrollToTop()

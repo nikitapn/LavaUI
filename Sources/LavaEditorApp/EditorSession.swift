@@ -165,6 +165,7 @@ final class EditorSession {
     /// One line under the toolbar. Not a toast: a write that failed should
     /// still be readable a minute later.
     let vimRegisters = VimRegisters()
+    @ObservationIgnored var vimMarks: [Character: EditorVimMark] = [:]
     var vimStatus = VimEditing.Mode.normal.rawValue
     /// Vim's last message — an unmatched pattern, a read-only target — shown
     /// on the command line until the next command, as Vim does.
@@ -1404,6 +1405,9 @@ final class EditorSession {
     }
 
     func forgetTab(_ id: Int) {
+        if !vimMarks.isEmpty, let document = documents.first(where: { $0.id == id }) {
+            archiveVimMarks(in: document)
+        }
         backLocations.removeAll { $0.id == id && $0.url == nil }
         forwardLocations.removeAll { $0.id == id && $0.url == nil }
         baselineHeads[id] = nil

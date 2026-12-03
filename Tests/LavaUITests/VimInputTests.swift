@@ -350,6 +350,37 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(pane.scrollY, h * 74.5, accuracy: 0.01, ":80 is row 79, centred")
     }
 
+    func testMarkJumpsCentreOnlyOffScreenDestinations() throws {
+        var text = (0..<90).map { "  line " + String($0) }.joined(separator: "\n")
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let h = Double((pane.font ?? FontStore.default)?.lineHeight ?? 18)
+        pane.viewportHeight = Float(h) * 10 + 2 * pane.textInset
+        func column() -> Int {
+            let caret = pane.displayCaretPosition()
+            return caret.offset - pane.editing.layout.rows[caret.row].lowerBound
+        }
+
+        type("51G4lma52Gmbgg")
+        type("'a")
+        XCTAssertEqual(pane.displayCaretPosition().row, 50)
+        XCTAssertEqual(column(), 2)
+        XCTAssertEqual(pane.scrollY, h * 45.5, accuracy: 0.01)
+
+        type("`b")
+        XCTAssertEqual(pane.displayCaretPosition().row, 51)
+        XCTAssertEqual(column(), 4)
+        XCTAssertEqual(pane.scrollY, h * 45.5, accuracy: 0.01, "an already visible mark leaves the view alone")
+
+        type("ggzt")
+        XCTAssertEqual(pane.scrollY, 0, accuracy: 0.01)
+        type("``")
+        XCTAssertEqual(pane.displayCaretPosition().row, 51)
+        XCTAssertEqual(pane.scrollY, h * 46.5, accuracy: 0.01, "the previous jump position is also centred")
+    }
+
     func testScreenMotionsAndScrollingKeepTheColumn() throws {
         var text = (0..<90).map { "line " + String($0) }.joined(separator: "\n")
         let binding = Binding(get: { text }, set: { text = $0 })

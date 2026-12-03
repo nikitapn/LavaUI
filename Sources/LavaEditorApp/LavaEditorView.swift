@@ -752,6 +752,18 @@ extension EditorView {
         view.vimLeaderCommands = WhichKeyCatalog.leaderCommands(includeNotes: !session.isRemote)
         view.cursorBlink = session.cursorBlink
         view.vimRegisters = session.vimEnabled ? session.vimRegisters : nil
+        let markBuffer = document == nil ? nil : (session.visibleDiff?.documentID ?? session.active.id)
+        if session.vimEnabled {
+            view.vimFileMark = { session.vimMarkTarget($0, in: markBuffer) }
+        }
+        if let markBuffer {
+            let file = (session.active.url ?? session.visibleDiff?.url)?.standardizedFileURL
+            let follow = view.followBuffer
+            view.followBuffer = { state in
+                session.rebaseVimMarks(in: markBuffer, file: file, state: state)
+                follow?(state)
+            }
+        }
         if document === session.controller, session.eldocMode {
             view.onVimHover = { session.vimHoverMoved(to: $0) }
         }
@@ -774,6 +786,15 @@ extension EditorView {
                 else { session.vimMessage = "Go to Definition requires a working document." }
             case .notice(let message):
                 session.vimMessage = message
+            case .setMark(let name, let position):
+                guard let markBuffer else {
+                    session.vimMessage = "Set marks in an editable document."
+                    return
+                }
+                session.vimMarks[name] = EditorVimMark(documentID: markBuffer, file: nil, position: position)
+                session.vimMessage = nil
+            case .jumpToMark(let name, let linewise):
+                session.jumpToVimMark(name, linewise: linewise)
             case .closeTab(let write, let onlyIfModified, let force):
                 guard document != nil else { session.vimMessage = "This comparison has no file to close."; return }
                 if write, !onlyIfModified || session.active.isModified {

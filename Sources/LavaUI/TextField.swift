@@ -1300,8 +1300,7 @@ extension LeafNode {
         if let action { onVimAction?(action) }
     }
 
-    /// `zz`/`zt`/`zb`, and a search jump that should not land on the edge of
-    /// the view: the caret's row moved to the middle, top or bottom.
+    /// Places the caret's row after `zz`/`zt`/`zb`, a search or a mark jump.
     /// `.centerIfHidden` centres only a row that was off screen before.
     func placeCaretRow(_ placement: VimEditing.Scroll, viewTop: Double? = nil) {
         let lineHeight = (font ?? FontStore.default)?.lineHeight ?? 18
