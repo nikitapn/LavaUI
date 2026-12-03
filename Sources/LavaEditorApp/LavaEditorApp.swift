@@ -40,6 +40,8 @@ struct LavaEditorApp {
         let launchDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath,
                                   isDirectory: true)
         var arguments = Array(CommandLine.arguments.dropFirst())
+        let startEmpty = arguments.contains("--empty") || arguments.contains("--new-window")
+        arguments.removeAll { $0 == "--empty" || $0 == "--new-window" }
         var seam = WorkspaceSeam.local
         var title = "LavaEditor"
         #if canImport(LavaEditorRemote)
@@ -57,8 +59,8 @@ struct LavaEditorApp {
 
         let session = EditorSession(editor: editor, seam: seam, workspaceName: workspaceName)
         let fontDialog = EditorFontDialog()
-        session.skipEmptyImplicitCheckpoint = !instanceLock.isFirstInstance
-        if !session.isRemote && instanceLock.isFirstInstance
+        session.skipEmptyImplicitCheckpoint = startEmpty || !instanceLock.isFirstInstance
+        if !session.isRemote && !startEmpty && instanceLock.isFirstInstance
             && session.shouldRestorePreviousSession(forArguments: arguments, relativeTo: launchDirectory)
         {
             session.restoreSession()
