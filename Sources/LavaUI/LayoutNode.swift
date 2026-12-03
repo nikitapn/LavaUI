@@ -509,6 +509,7 @@ final class LeafNode: YogaBoxNode {
     /// Where the view was when a Vim prompt opened, for Escape to return to.
     var vimPromptScroll: (y: Double, x: Float)?
     var onVimStatus: ((String) -> Void)?
+    var onVimPending: ((String) -> Void)?
     var onVimAction: ((VimAction) -> Void)?
     var editingSlot = EditingSlot()
     /// The store key `editingSlot` came from, if any.

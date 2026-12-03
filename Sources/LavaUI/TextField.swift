@@ -1222,10 +1222,12 @@ extension LeafNode {
     func cancelVim() {
         guard let vim else { return }
         let previous = vim.label
+        let previousPending = vim.pendingInput
         vimPromptScroll = nil
         // Not the user's Escape: a `:s///c` in progress is dropped, not applied.
         vim.cancel(in: &editing, completeCount: false, applyConfirmed: false)
         if vim.label != previous { onVimStatus?(vim.label) }
+        if !previousPending.isEmpty { onVimPending?("") }
         ViewInvalidation.markNeedsRedraw()
     }
 
@@ -1264,6 +1266,7 @@ extension LeafNode {
         }
         let action = input(&editing)
         if label != vim.label { onVimStatus?(vim.label) }
+        if pending != vim.pendingInput { onVimPending?(vim.pendingInput) }
         if revision != editing.revision {
             lastCaretKeyTime = nil
             binding.wrappedValue = editing.text

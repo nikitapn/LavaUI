@@ -36,6 +36,7 @@ extension EditorSession {
         )
         if findFile.chordPending != findFile.chord.isPending {
             findFile.chordPending = findFile.chord.isPending
+            updateWhichKey(pending: findFile.chordPending ? "C-x" : "")
         }
         switch result {
         case .pass:

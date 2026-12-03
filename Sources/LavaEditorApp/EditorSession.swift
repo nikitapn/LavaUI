@@ -73,6 +73,7 @@ final class EditorSession {
             focusActiveAgentTerminal()
             hoverCard = nil
             completion = nil
+            updateWhichKey(pending: "")
             scheduleLanguageSync()
         }
     }
@@ -166,6 +167,40 @@ final class EditorSession {
     /// Vim's last message — an unmatched pattern, a read-only target — shown
     /// on the command line until the next command, as Vim does.
     var vimMessage: String?
+    /// Doom-style which-key popup shown after a brief pause on a pending prefix.
+    var whichKey: WhichKeyPage?
+    @ObservationIgnored var whichKeyTimer: DispatchWorkItem?
+    @ObservationIgnored var whichKeyPending = ""
+    static let whichKeyDelay: TimeInterval = 0.85
+
+    func updateWhichKey(pending: String, immediate: Bool = false) {
+        whichKeyTimer?.cancel()
+        whichKeyTimer = nil
+        guard !pending.isEmpty,
+              let page = WhichKeyCatalog.page(for: pending, includeNotes: !isRemote)
+        else {
+            whichKeyPending = ""
+            if whichKey != nil { whichKey = nil }
+            return
+        }
+        whichKeyPending = pending
+        if immediate || whichKey != nil {
+            if whichKey != page { whichKey = page }
+            return
+        }
+        let expected = pending
+        let owner = LanguageSessionRef(self)
+        let work = DispatchWorkItem {
+            MainQueue.async {
+                guard let session = owner.session, session.whichKeyPending == expected else { return }
+                session.whichKey = page
+            }
+        }
+        whichKeyTimer = work
+        DispatchQueue.global(qos: .userInteractive).asyncAfter(
+            deadline: .now() + Self.whichKeyDelay, execute: work
+        )
+    }
     var vimEditorFocused: Bool {
         if let diff = visibleDiff { return diff.oldController.isFocused || diff.newController.isFocused }
         return controller.isFocused

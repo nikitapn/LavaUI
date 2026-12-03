@@ -235,6 +235,7 @@ extension EditorSession {
         inlineChat = nil
         hoverCard = nil
         completion = nil
+        updateWhichKey(pending: "")
         closeAllDiffTabs()
         gitBaselines.removeAll()
         tabDrag = nil

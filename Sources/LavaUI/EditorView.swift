@@ -817,6 +817,7 @@ public struct EditorView: PrimitiveView {
     public var vimLeaderCommands: [String: String] = [:]
     public var vimRegisters: VimRegisters?
     public var onVimStatus: ((String) -> Void)?
+    public var onVimPending: ((String) -> Void)?
     public var onVimAction: ((VimAction) -> Void)?
     public var onCaretDeparture: ((EditorPosition) -> Void)?
     /// Sees each key press before the editor. Return true to take it.
@@ -894,11 +895,13 @@ public struct EditorView: PrimitiveView {
         cursorBlink: Bool = true,
         vimRegisters: VimRegisters? = nil,
         onVimStatus: ((String) -> Void)? = nil,
+        onVimPending: ((String) -> Void)? = nil,
         onVimAction: ((VimAction) -> Void)? = nil
     ) {
         self.cursorBlink = cursorBlink
         self.vimRegisters = vimRegisters
         self.onVimStatus = onVimStatus
+        self.onVimPending = onVimPending
         self.onVimAction = onVimAction
         self.overviewMarks = overviewMarks
         self.zone = zone
@@ -1062,6 +1065,7 @@ public struct EditorView: PrimitiveView {
         leaf.fillColor = theme.inset
         leaf.cursorBlink = cursorBlink
         leaf.onVimStatus = onVimStatus
+        leaf.onVimPending = onVimPending
         leaf.onVimAction = onVimAction
         if leaf.vim?.registers !== vimRegisters {
             leaf.cancelVim()

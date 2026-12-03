@@ -36,7 +36,9 @@ struct LavaEditorView: View {
                 documentColumn
             }
             statusBar(appearance)
-            if showsVimCommandLine {
+            if let page = session.whichKey {
+                WhichKeyView(page: page, font: session.fonts.document, appearance: appearance)
+            } else if showsVimCommandLine {
                 vimCommandLine(appearance)
             }
         }
@@ -741,6 +743,9 @@ extension EditorView {
             if session.vimStatus != $0 { session.vimStatus = $0 }
             // Vim keeps its last message until the next command or mode.
             if $0 != VimEditing.Mode.normal.rawValue, session.vimMessage != nil { session.vimMessage = nil }
+        }
+        view.onVimPending = {
+            session.updateWhichKey(pending: $0)
         }
         view.onVimAction = { action in
             switch action {

@@ -298,4 +298,30 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(session.active.url?.standardizedFileURL, target.standardizedFileURL)
         XCTAssertEqual(session.active.text, "print(\"hi\")\n")
     }
+
+    // MARK: - Which-key popup
+
+    func testWhichKeyAppearsAfterDelayDrillsDownImmediatelyAndClears() {
+        let session = EditorSession()
+
+        // Catalog sanity for key prefixes and count-stripped operators.
+        XCTAssertEqual(WhichKeyCatalog.page(for: "C-x", includeNotes: true)?.prefix, "C-x-")
+        XCTAssertEqual(WhichKeyCatalog.page(for: "2d", includeNotes: true)?.prefix, "d-")
+        XCTAssertEqual(WhichKeyCatalog.page(for: "di", includeNotes: true)?.prefix, "di-")
+        XCTAssertNil(WhichKeyCatalog.page(for: " r", includeNotes: false))
+
+        // Pressing SPC schedules the popup after the delay (not visible immediately).
+        session.updateWhichKey(pending: " ")
+        XCTAssertNil(session.whichKey)
+        XCTAssertTrue(waitUntil(timeout: 1.5) { session.whichKey?.prefix == "SPC-" })
+
+        // Drilling into a sub-prefix while visible updates immediately without a second delay.
+        session.updateWhichKey(pending: " r")
+        XCTAssertEqual(session.whichKey?.prefix, "SPC r-")
+        XCTAssertTrue(session.whichKey?.entries.contains(where: { $0.key == "f" }) == true)
+
+        // Completing or cancelling clears immediately.
+        session.updateWhichKey(pending: "")
+        XCTAssertNil(session.whichKey)
+    }
 }
