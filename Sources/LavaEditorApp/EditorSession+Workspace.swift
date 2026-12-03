@@ -186,11 +186,7 @@ extension EditorSession {
     func resolveWorkspaceOpening(save shouldSave: Bool) {
         guard let opening = pendingWorkspace else { return }
         pendingWorkspace = nil
-        if shouldSave {
-            for index in documents.indices where documents[index].isModified {
-                guard saveDocument(index) else { return }
-            }
-        }
+        if shouldSave, !saveAllBuffers() { return }
         replaceSession(with: opening)
     }
 

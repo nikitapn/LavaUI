@@ -28,6 +28,13 @@ enum WhichKeyCatalog {
         (key: "B", label: "Switch buffer", command: "view.switch-buffer"),
         (key: "[", label: "Previous buffer", command: "view.previous-buffer"),
         (key: "]", label: "Next buffer", command: "view.next-buffer"),
+        (key: "k", label: "Kill buffer", command: "file.close"),
+        (key: "K", label: "Kill all buffers", command: "file.kill-all-buffers"),
+        (key: "O", label: "Kill other buffers", command: "file.kill-other-buffers"),
+        (key: "r", label: "Revert buffer", command: "file.revert"),
+        (key: "N", label: "New empty buffer", command: "file.new"),
+        (key: "s", label: "Save buffer", command: "file.save"),
+        (key: "S", label: "Save all buffers", command: "file.save-all"),
     ]
 
     private static let toggles = [

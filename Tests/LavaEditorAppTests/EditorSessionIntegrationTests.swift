@@ -404,14 +404,19 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertTrue(WhichKeyCatalog.page(for: " ", includeNotes: false)?.entries.contains(
             WhichKeyEntry("b", "+buffer", isPrefix: true)
         ) == true)
-        XCTAssertEqual(WhichKeyCatalog.page(for: " b", includeNotes: false)?.entries.map(\.key), ["B", "[", "]"])
+        let bufferCommands = [
+            ("B", "view.switch-buffer"), ("[", "view.previous-buffer"), ("]", "view.next-buffer"),
+            ("k", "file.close"), ("K", "file.kill-all-buffers"), ("O", "file.kill-other-buffers"),
+            ("r", "file.revert"), ("N", "file.new"), ("s", "file.save"), ("S", "file.save-all"),
+        ]
+        XCTAssertEqual(WhichKeyCatalog.page(for: " b", includeNotes: false)?.entries.map(\.key), bufferCommands.map { $0.0 })
         let toggles = WhichKeyCatalog.page(for: " t", includeNotes: false)
         XCTAssertEqual(toggles?.prefix, "SPC t-")
         XCTAssertEqual(toggles?.entries.map(\.key), ["b", "d", "e", "l", "t", "T", "w"])
         let commands = WhichKeyCatalog.leaderCommands(includeNotes: false)
-        XCTAssertEqual(commands[" bB"], "view.switch-buffer")
-        XCTAssertEqual(commands[" b["], "view.previous-buffer")
-        XCTAssertEqual(commands[" b]"], "view.next-buffer")
+        for (key, command) in bufferCommands {
+            XCTAssertEqual(commands[" b" + key], command)
+        }
         XCTAssertEqual(commands[" tt"], "view.sidebar")
         XCTAssertEqual(commands[" tT"], "view.tabs")
         XCTAssertEqual(commands[" tw"], "view.wrap")
@@ -510,5 +515,55 @@ final class EditorSessionIntegrationTests: XCTestCase {
             XCTAssertFalse(key(KeyCode.b))
             XCTAssertNil(session.whichKey)
         }
+    }
+
+    func testKillBuffersIncludesPinsAndPromptsBeforeClosingModifiedBuffers() throws {
+        let pinned = scratchRoot.appendingPathComponent("pinned.txt")
+        let kept = scratchRoot.appendingPathComponent("kept.txt")
+        try writeFile(pinned, "before")
+        try writeFile(kept, "keep")
+        let session = EditorSession()
+        session.open([pinned, kept])
+        let pinnedIndex = try XCTUnwrap(session.documents.firstIndex { $0.url == pinned })
+        session.loadIfNeeded(pinnedIndex)
+        session.documents[pinnedIndex].text = "after"
+        session.documents[pinnedIndex].isModified = true
+        session.toggleTabPin(pinnedIndex)
+
+        session.requestCloseTabs(.others, from: session.activeIndex, includingPinned: true)
+        XCTAssertEqual(session.closingDocument?.url, pinned)
+        XCTAssertEqual(session.documents.compactMap(\.url), [pinned, kept])
+        session.resolvePendingClose(save: true)
+        XCTAssertEqual(try String(contentsOf: pinned, encoding: .utf8), "after")
+        XCTAssertEqual(session.documents.map(\.url), [kept])
+        XCTAssertEqual(session.active.url, kept)
+
+        session.toggleTabPin(session.activeIndex)
+        session.requestCloseTabs(.all, from: session.activeIndex, includingPinned: true)
+        XCTAssertEqual(session.documents.count, 1)
+        XCTAssertNil(session.active.url)
+        XCTAssertEqual(session.active.text, "")
+    }
+
+    func testSaveAllWritesBackgroundBuffersAndSkipsCleanUntitledTab() throws {
+        let first = scratchRoot.appendingPathComponent("first.txt")
+        let second = scratchRoot.appendingPathComponent("second.txt")
+        try writeFile(first, "before")
+        try writeFile(second, "before")
+        let session = EditorSession()
+        session.open([first, second])
+        for index in session.documents.indices where session.documents[index].url != nil {
+            session.loadIfNeeded(index)
+            session.documents[index].text = session.documents[index].name
+            session.documents[index].isModified = true
+        }
+        session.newDocument()
+        let activeID = session.active.id
+
+        XCTAssertTrue(session.saveAllBuffers())
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "first.txt")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "second.txt")
+        XCTAssertEqual(session.active.id, activeID)
+        XCTAssertFalse(session.hasUnsavedWork)
     }
 }

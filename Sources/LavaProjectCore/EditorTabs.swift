@@ -78,9 +78,11 @@ public enum EditorTabPolicy {
         case right, all, others
     }
 
-    public static func closing<T: EditorTab>(_ action: BulkClose, from index: Int, in tabs: [T]) -> [T.ID] {
+    public static func closing<T: EditorTab>(
+        _ action: BulkClose, from index: Int, in tabs: [T], includingPinned: Bool = false
+    ) -> [T.ID] {
         tabs.enumerated().compactMap { offset, tab in
-            guard tab.tabState != .pinned else { return nil }
+            guard includingPinned || tab.tabState != .pinned else { return nil }
             switch action {
             case .right: return offset > index ? tab.id : nil
             case .all: return tab.id

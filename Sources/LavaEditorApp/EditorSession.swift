@@ -232,7 +232,8 @@ final class EditorSession {
     /// changes. Holds the document's id rather than its index — the array can
     /// move underneath a pending question.
     private(set) var pendingClose: Int?
-    private var closeQueue: [Int] = []
+    private var closeQueue: [(id: Int, includingPinned: Bool)] = []
+    private var retainedBufferAfterClose: Int?
 
     /// Bumped on every edit. `FindState.searchedRevision` compares against it.
     var revision = 0
@@ -1044,6 +1045,14 @@ final class EditorSession {
     @discardableResult
     func saveAs() -> Bool { saveDocument(activeIndex, choosePath: true) }
 
+    @discardableResult
+    func saveAllBuffers() -> Bool {
+        for index in documents.indices where documents[index].isModified {
+            guard saveDocument(index) else { return false }
+        }
+        return true
+    }
+
     /// Save All can write a background tab without changing the mounted buffer
     /// or recording its caret on a different document.
     func saveDocument(_ index: Int, choosePath: Bool = false) -> Bool {
@@ -1350,20 +1359,34 @@ final class EditorSession {
     func cancelPendingClose() {
         pendingClose = nil
         closeQueue.removeAll()
+        retainedBufferAfterClose = nil
     }
 
-    func requestCloseTabs(_ action: EditorTabPolicy.BulkClose, from index: Int) {
+    func requestCloseTabs(_ action: EditorTabPolicy.BulkClose, from index: Int, includingPinned: Bool = false) {
         guard pendingClose == nil else { return }
-        closeQueue = EditorTabPolicy.closing(action, from: index, in: documents)
+        var ids = EditorTabPolicy.closing(action, from: index, in: documents, includingPinned: includingPinned)
+        if case .others = action, documents.indices.contains(index) {
+            let keep = documents[index]
+            // A preview needs its source tab. Closing the source also closes the preview.
+            ids.removeAll { $0 == keep.preview?.sourceID }
+            retainedBufferAfterClose = keep.id
+        }
+        closeQueue = ids.map { ($0, includingPinned) }
         continueClosingTabs()
     }
 
     private func continueClosingTabs() {
         while pendingClose == nil, !closeQueue.isEmpty {
-            let id = closeQueue.removeFirst()
-            if let index = documents.firstIndex(where: { $0.id == id && $0.tabState != .pinned }) {
+            let target = closeQueue.removeFirst()
+            if let index = documents.firstIndex(where: {
+                $0.id == target.id && (target.includingPinned || $0.tabState != .pinned)
+            }) {
                 requestClose(index)
             }
+        }
+        if pendingClose == nil, let id = retainedBufferAfterClose {
+            retainedBufferAfterClose = nil
+            if let index = documents.firstIndex(where: { $0.id == id }) { activateBuffer(index) }
         }
     }
 

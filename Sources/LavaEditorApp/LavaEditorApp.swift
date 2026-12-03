@@ -231,6 +231,9 @@ public struct LavaEditorApp {
                     shortcut: KeyShortcut(KeyCode.s, .primary),
                     isEnabled: session.active.saveUnavailable == nil
                 ) { session.save() }
+                MenuItem("Save All Buffers", id: "file.save-all", isEnabled: session.hasUnsavedWork) {
+                    session.saveAllBuffers()
+                }
                 MenuItem(
                     "Save As…", id: "file.save-as",
                     shortcut: KeyShortcut(KeyCode.s, [.primary, .shift]),
@@ -251,6 +254,12 @@ public struct LavaEditorApp {
                     "Close Tab", id: "file.close",
                     shortcut: KeyShortcut(KeyCode.w, .primary)
                 ) { session.requestClose() }
+                MenuItem("Kill All Buffers", id: "file.kill-all-buffers") {
+                    session.requestCloseTabs(.all, from: session.activeIndex, includingPinned: true)
+                }
+                MenuItem("Kill Other Buffers", id: "file.kill-other-buffers", isEnabled: session.documents.count > 1) {
+                    session.requestCloseTabs(.others, from: session.activeIndex, includingPinned: true)
+                }
             }
             Menu("Search", id: "search") {
                 MenuItem(
