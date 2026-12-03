@@ -1447,6 +1447,13 @@ extension LeafNode {
             case KeyCode.v:
                 vimCharacter("\u{16}", vim: vim, binding: binding)
                 return true
+            case KeyCode.o where vim.mode == .normal, KeyCode.i where vim.mode == .normal:
+                // Vim's jump list is the editor's navigation history.
+                performVimInput(binding: binding) {
+                    vim.cancel(in: &$0)
+                    return .command(event.key == KeyCode.o ? "view.go-back" : "view.go-forward")
+                }
+                return true
             case KeyCode.a, KeyCode.x:
                 vimCharacter(event.key == KeyCode.a ? "\u{01}" : "\u{18}", vim: vim, binding: binding)
                 return true

@@ -159,9 +159,10 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Substitute on this line, a range, the selection or the whole document | `:s/old/new/`, `:2,8s/…`, `:'<,'>s/…`, `:%s/old/new/g` then Enter |
 | Go to a line | `:42`, `:$`, `:.+3` then Enter |
 | Scroll the cursor's line to the middle, top or bottom | `zz`, `zt`, `zb` (`z.` and `z-` also go to the first non-blank; `42zz` goes to line 42 first) |
-| Go to definition, return through editor history | `gd`, `Alt+Left` |
+| Go to definition, back and forward through editor history | `gd`, `Ctrl+O` / `Ctrl+I` (or `Alt+Left` / `Alt+Right`) |
 | Save the active document | `:w` then Enter |
 | Open Find File or Find File in Project | `Space f f`, `Space p f` |
+| Search the project (the Search panel, its query selected) | `Space /` |
 
 While you type `/text`, every match is highlighted and the one Enter would
 reach is brighter. While you type a substitution, each affected match is struck
@@ -226,9 +227,14 @@ leaves the view alone when it was already showing. `*` uses the word under the c
 `>>` and `<<` move by one level of the editor's indentation (its tab size, in
 spaces or tabs as configured) and leave empty lines alone. As in Neovim, where
 'startofline' is off, these keep the cursor's column: `G`, `gg`, `42G`, `H`, `M`, `L`,
-`Ctrl+D`, `Ctrl+U`, `dd`, `>>` and `<<`. In Normal and Visual mode, `Ctrl+A`,
-`Ctrl+X`, `Ctrl+D`, `Ctrl+U`, `Ctrl+E` and `Ctrl+Y` are Vim's, not Select All,
-Cut and the other editor shortcuts. Insert mode keeps the editor's.
+`Ctrl+D`, `Ctrl+U`, `dd`, `>>` and `<<`.
+
+In Normal and Visual mode, Vim takes these Ctrl keys ahead of the menus: `Ctrl+A`,
+`Ctrl+X`, `Ctrl+D`, `Ctrl+U`, `Ctrl+E`, `Ctrl+Y`, `Ctrl+O`, `Ctrl+I`, `Ctrl+F`, `Ctrl+B`,
+`Ctrl+V` and `Ctrl+R`. So there `Ctrl+O` is not Open, `Ctrl+A` is not Select All and
+`Ctrl+I` is not the inline chat. Use the menus, `Alt+X`, or Insert mode, which keeps
+the editor's shortcuts. While a `:` or search prompt is open, its editing keys
+(`Ctrl+W`, `Ctrl+U` and the others) come before the menus too.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
 six words in one undo step. The unnamed register is shared across tabs.

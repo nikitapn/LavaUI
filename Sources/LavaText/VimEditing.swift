@@ -742,6 +742,9 @@ public final class VimEditing {
             switch sequence {
             case " ff": return .command("file.find-file")
             case " pf": return .command("file.find-project-file")
+            // The project search panel, as Ctrl+Shift+F opens it: a search
+            // box with results, rather than a minibuffer.
+            case " /": return .command("view.search")
             default: return nil
             }
         }

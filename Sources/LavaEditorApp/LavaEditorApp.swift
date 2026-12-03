@@ -10,6 +10,18 @@ import LavaUI
 /// and where they are written back.
 @main
 struct LavaEditorApp {
+    /// The Ctrl keys Vim mode takes before the menu shortcuts: Normal and
+    /// Visual mode's, or the command line's editing keys while a prompt is
+    /// open. Insert mode takes none.
+    static func vimTakes(_ key: Int32, status: String) -> Bool {
+        if status == VimEditing.Mode.insert.rawValue { return false }
+        if status.hasPrefix(":") || status.hasPrefix("/") || status.hasPrefix("?") {
+            return [KeyCode.w, KeyCode.u, KeyCode.b, KeyCode.e, KeyCode.h, KeyCode.p, KeyCode.n].contains(key)
+        }
+        return [KeyCode.b, KeyCode.f, KeyCode.v, KeyCode.r, KeyCode.o, KeyCode.i, KeyCode.a, KeyCode.x,
+                KeyCode.d, KeyCode.u, KeyCode.e, KeyCode.y].contains(key)
+    }
+
     static func main() {
         if let status = ExtensionHost.entryPoint(Array(CommandLine.arguments.dropFirst())) {
             exit(status)
@@ -64,9 +76,15 @@ struct LavaEditorApp {
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
-                if session.pendingWorkspace == nil, event.x > 0, [KeyCode.b, KeyCode.f, KeyCode.v, KeyCode.r].contains(event.button),
+                // Vim's Ctrl keys come before the menu shortcuts they share
+                // (Ctrl+O is Open, Ctrl+A Select All, Ctrl+I inline chat…) —
+                // in Normal and Visual mode, and on the command line its
+                // editing keys. Insert mode keeps the editor's; a key Vim
+                // does not take still reaches the menu.
+                if session.pendingWorkspace == nil, event.x > 0,
                    Int32(event.y) & (KeyMods.control | KeyMods.shift | KeyMods.alt | KeyMods.superKey) == KeyMods.control,
-                   session.vimEnabled, session.vimEditorFocused, VimEditing.Mode(rawValue: session.vimStatus).map({ $0 != .insert }) == true,
+                   session.vimEnabled, session.vimEditorFocused,
+                   Self.vimTakes(event.button, status: session.vimStatus),
                    FocusManager.handle(KeyEvent(key: event.button, mods: Int32(event.y))) {
                     LavaApp.suppressRawKeyText()
                     return true

@@ -386,4 +386,20 @@ final class VimInputTests: XCTestCase {
         type("<<")
         XCTAssertEqual(text, "x 10\n\tab")
     }
+
+    func testJumpKeysAndLeaderSearchAskTheEditor() throws {
+        var text = "one two"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        var actions: [VimAction] = []
+        let view = EditorView(text: binding, vimRegisters: VimRegisters(), onVimAction: { actions.append($0) })
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        type("2d")
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.o, mods: KeyMods.control)))
+        XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.i, mods: KeyMods.control)))
+        type(" /")
+        XCTAssertEqual(actions, [.command("view.go-back"), .command("view.go-forward"), .command("view.search")])
+        type("w")
+        XCTAssertEqual(text, "one two", "Ctrl+O dropped the pending 2d")
+    }
 }
