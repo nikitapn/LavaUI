@@ -94,6 +94,10 @@ final class EditorSession {
     }
     var pendingWorkspace: WorkspaceOpening?
     @ObservationIgnored var hasCheckpointed = false
+    /// Set for secondary editor windows that started clean because another
+    /// instance was already running, so an untouched empty window does not
+    /// overwrite the saved implicit session.
+    @ObservationIgnored var skipEmptyImplicitCheckpoint = false
 
     let projectSearch = SearchPanelModel()
     var find = FindState()
@@ -542,8 +546,17 @@ final class EditorSession {
     /// the controller here avoids polling or observed writes on every frame.
     func checkpointSession() {
         guard !isRemote else { return }
+        let destination = sessionDestination
+        if skipEmptyImplicitCheckpoint && destination == .implicit
+            && !documents.contains(where: { $0.url != nil })
+        {
+            return
+        }
+        if destination != .implicit || documents.contains(where: { $0.url != nil }) {
+            skipEmptyImplicitCheckpoint = false
+        }
         hasCheckpointed = true
-        SessionPersistence.shared.checkpoint(sessionSnapshot(), to: sessionDestination)
+        SessionPersistence.shared.checkpoint(sessionSnapshot(), to: destination)
     }
 
     func sessionSnapshot(useLivePosition: Bool = true) -> EditorSessionSnapshot {

@@ -139,4 +139,28 @@ final class EditorWorkspaceTests: XCTestCase {
         XCTAssertEqual(FolderSessionStore.load(for: folderAAlias, in: sessionsDir), snapA)
         XCTAssertEqual(FolderSessionStore.load(for: folderB, in: sessionsDir), snapB)
     }
+
+    func testEditorInstanceLockTracksMultipleInstances() {
+        let lockDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lava-instance-lock-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: lockDir) }
+
+        let first = EditorInstanceLock(directory: lockDir)
+        XCTAssertTrue(first.isFirstInstance)
+
+        let second = EditorInstanceLock(directory: lockDir)
+        XCTAssertFalse(second.isFirstInstance)
+
+        // First instance exits while second is still running: third must still see a running instance.
+        first.release()
+        let third = EditorInstanceLock(directory: lockDir)
+        XCTAssertFalse(third.isFirstInstance)
+
+        // Once all running instances exit, the next one becomes first again.
+        second.release()
+        third.release()
+        let fourth = EditorInstanceLock(directory: lockDir)
+        XCTAssertTrue(fourth.isFirstInstance)
+        fourth.release()
+    }
 }

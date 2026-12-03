@@ -1,5 +1,6 @@
 import Foundation
 import LavaHost
+import LavaProjectCore
 import LavaUI
 
 /// A plain text editor: tabs, find and replace, syntax colouring, soft wrap.
@@ -31,6 +32,8 @@ struct LavaEditorApp {
         // Before the session, which reads the wrap and line-number settings
         // out of it in its initialiser.
         AppSettings.configure(appName: "LavaEditor")
+        let instanceLock = EditorInstanceLock(directory: AppSettings.directoryURL)
+        defer { instanceLock.release() }
         FontCatalog.prewarm()
 
         // The windowed renderer changes directory to load its assets.
@@ -54,7 +57,10 @@ struct LavaEditorApp {
 
         let session = EditorSession(editor: editor, seam: seam, workspaceName: workspaceName)
         let fontDialog = EditorFontDialog()
-        if !session.isRemote && session.shouldRestorePreviousSession(forArguments: arguments, relativeTo: launchDirectory) {
+        session.skipEmptyImplicitCheckpoint = !instanceLock.isFirstInstance
+        if !session.isRemote && instanceLock.isFirstInstance
+            && session.shouldRestorePreviousSession(forArguments: arguments, relativeTo: launchDirectory)
+        {
             session.restoreSession()
         }
         session.openArguments(arguments, relativeTo: launchDirectory)

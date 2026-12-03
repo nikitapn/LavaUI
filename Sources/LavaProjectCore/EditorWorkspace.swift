@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
 
 /// Disk-backed editor state. Expanded folders use the tree's project-relative
 /// keys; the other paths are absolute in memory and in the implicit session.
@@ -204,5 +209,48 @@ public enum FolderSessionStore {
             return String(repeating: "0", count: 16 - hex.count) + hex
         }
         return hex
+    }
+}
+
+/// Tracks whether another editor process is already running using a shared
+/// `flock` held for the lifetime of the process.
+///
+/// The first instance wins `LOCK_EX | LOCK_NB` and immediately downgrades to
+/// `LOCK_SH`. Any subsequent instance sees `EWOULDBLOCK` (so it knows another
+/// instance is running) and acquires `LOCK_SH` so it keeps the lock occupied
+/// even if the first instance exits before it does. Because the lock is tied
+/// to the open file descriptor (opened with `O_CLOEXEC`), the kernel releases
+/// it automatically on exit or crash.
+public final class EditorInstanceLock: @unchecked Sendable {
+    private var fd: Int32
+    public let isFirstInstance: Bool
+
+    public init(directory: URL, filename: String = "running.lock") {
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let path = directory.appendingPathComponent(filename).path
+        let descriptor = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else {
+            fd = -1
+            isFirstInstance = true
+            return
+        }
+        fd = descriptor
+        if flock(descriptor, LOCK_EX | LOCK_NB) == 0 {
+            isFirstInstance = true
+            while flock(descriptor, LOCK_SH) != 0 && errno == EINTR {}
+        } else {
+            isFirstInstance = false
+            while flock(descriptor, LOCK_SH) != 0 && errno == EINTR {}
+        }
+    }
+
+    public func release() {
+        guard fd >= 0 else { return }
+        close(fd)
+        fd = -1
+    }
+
+    deinit {
+        release()
     }
 }
