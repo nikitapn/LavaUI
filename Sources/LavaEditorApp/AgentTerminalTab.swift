@@ -152,7 +152,7 @@ struct AgentTerminalView: View {
         VStack(flexGrow: 1, spacing: 0) {
             if let font = session.terminal.font ?? FontStore.default {
                 TerminalGrid(session: terminal.session, mono: font, claimsKeyboard: false,
-                             background: appearance.theme.inset)
+                             background: appearance.theme.inset, foreground: appearance.theme.textPrimary)
                     .flexGrow(1)
             }
         }

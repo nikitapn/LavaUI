@@ -13,6 +13,7 @@ struct PopupPalette {
     var neutral600: Color
     var neutral700: Color
     var accent100: Color
+    var activeRowHover: Color
     var accent300: Color
     var accent700: Color
     var sage100: Color
@@ -24,6 +25,10 @@ struct PopupPalette {
     var rim: Color
     /// A row under the pointer.
     var rowHover: Color
+    /// A neutral icon button's resting surface.
+    var controlFill: Color
+    /// The wash behind rows of controls and their secondary labels.
+    var deviceGlass: Color
     /// A slider's empty track.
     var track: Color
 
@@ -38,6 +43,7 @@ struct PopupPalette {
             neutral600 = Color(rgb24: 0x82_79_6a)
             neutral700 = Color(rgb24: 0x64_5c_50)
             accent100 = Color(rgb24: 0xff_f2_eb)
+            activeRowHover = bar.accentSoft
             accent300 = Color(rgb24: 0xff_c6_a5)
             accent700 = Color(rgb24: 0x8c_49_1a)
             sage100 = Color(rgb24: 0xf0_fa_e1)
@@ -47,27 +53,38 @@ struct PopupPalette {
             sage800 = Color(rgb24: 0x3d_47_2b)
             rim = Color(r: 1, g: 1, b: 1, a: 0.6)
             rowHover = Color(r: 1, g: 1, b: 1, a: 0.55)
+            controlFill = .white.opacity(0.44)
+            deviceGlass = bar.glassStrong
             track = Color(rgb24: 0x20_1e_1d).opacity(0.18)
             return
         }
         let light = theme.background.luminance > 0.5
+        let accent = theme.accentTone
+        let success = theme.successTone
         neutral200 = theme.inset
         neutral300 = theme.hover
         neutral400 = theme.border
         neutral600 = theme.textDim
         neutral700 = theme.textMuted
-        accent100 = theme.selectionFill.opacity(0.6)
+        accent100 = light ? theme.selectionFill.opacity(0.6) : accent.tint
+        activeRowHover = light ? theme.selectionFill : accent.tintHover
         accent300 = theme.accent.opacity(0.5)
         accent700 = light ? theme.selected : theme.accent
         let sage = Color(rgb24: 0x7a_8a_5e)
-        sage100 = sage.opacity(light ? 0.18 : 0.22)
-        sage200 = sage.opacity(light ? 0.3 : 0.35)
-        sage600 = sage
-        sage700 = light ? sage.darkened(0.25) : sage.lightened(0.25)
-        sage800 = light ? sage.darkened(0.45) : sage.lightened(0.45)
+        sage100 = light ? sage.opacity(0.18) : success.tint
+        sage200 = light ? sage.opacity(0.30) : success.tintHover
+        sage600 = light ? sage : success.solid
+        sage700 = light ? sage.darkened(0.25) : success.ink
+        sage800 = light ? sage.darkened(0.45) : success.ink
         rim = Color(r: 1, g: 1, b: 1, a: light ? 0.6 : 0.12)
-        rowHover = Color(r: 1, g: 1, b: 1, a: light ? 0.55 : 0.08)
-        track = theme.textPrimary.opacity(0.18)
+        rowHover = light ? .white.opacity(0.55) : theme.panel.mixed(with: theme.textPrimary, 0.13)
+        controlFill = light ? .white.opacity(0.44) : theme.panel.mixed(with: theme.textPrimary, 0.09)
+        deviceGlass = light ? bar.glassStrong : bar.glassStrong.opacity(0.88)
+        track = theme.textPrimary.opacity(light ? 0.18 : 0.28)
+        if !light {
+            bar.accentInk = accent.ink
+            bar.textSoft = theme.textSecondary.mixed(with: theme.textPrimary, 0.20)
+        }
     }
 }
 
@@ -156,11 +173,13 @@ struct PopupCard<Content: View>: View {
     var padding: Float
     /// The design's 24, or 20 for the session card.
     var radius: Float
+    var wash: Color?
     var content: Content
 
-    init(padding: Float = 12, radius: Float = 24, @ViewBuilder content: () -> Content) {
+    init(padding: Float = 12, radius: Float = 24, wash: Color? = nil, @ViewBuilder content: () -> Content) {
         self.padding = padding
         self.radius = radius
+        self.wash = wash
         self.content = content()
     }
 
@@ -170,7 +189,7 @@ struct PopupCard<Content: View>: View {
             VStack(flexGrow: 1, padding: padding, spacing: 0) {
                 content
             }
-            .background(palette.bar.glassStrong)
+            .background(wash ?? palette.bar.glassStrong)
             .border(palette.rim)
             .cornerRadius(radius)
             .backdropBlur(radius: 22, adaptation: 0, saturation: 1.7)
@@ -208,7 +227,7 @@ struct ScrollingCard<Content: View>: View {
         // On a stack around the scroll view, not on the scroll view: padding
         // there lands inside the scroll node, which keeps the node — and its
         // clip — the card's full height.
-        return PopupCard(padding: 0) {
+        return PopupCard(padding: 0, wash: PopupPalette.current.deviceGlass) {
             VStack(flexGrow: 1, padding: 0, spacing: 0) {
                 ScrollView(showsIndicator: true) {
                     VStack(padding: 0, spacing: 0) {
@@ -290,11 +309,12 @@ enum PopupFit {
 
 /// The design's controls, as LavaUI styles.
 enum PopupStyles {
-    /// 42×24, accent when on, the knob white either way.
-    static func toggle(_ palette: PopupPalette) -> ToggleStyle {
+    /// 42×24, with a knob that contrasts with the track in either state.
+    static func toggle(_ palette: PopupPalette, onTrack: Color? = nil) -> ToggleStyle {
         ToggleStyle(trackWidth: 42, trackHeight: 24, knobInset: 3,
-                    offTrack: palette.neutral400, onTrack: palette.bar.accent,
-                    knob: Color(r: 1, g: 1, b: 1), labelGap: 0, duration: 0.15)
+                    offTrack: palette.neutral400, onTrack: onTrack ?? palette.bar.accent,
+                    knob: palette.bar.onAccent.luminance > 0.5 ? .white : nil,
+                    labelGap: 0, duration: 0.15)
     }
 
     /// A 6px track filled in the accent, under a white knob ringed in it.

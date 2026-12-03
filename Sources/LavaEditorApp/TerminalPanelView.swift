@@ -65,7 +65,7 @@ struct TerminalPanelView: View {
             } else if let current = panel.current, let font = panel.font ?? FontStore.default {
                 TerminalGrid(
                     session: current, mono: font,
-                    claimsKeyboard: false, background: theme.inset
+                    claimsKeyboard: false, background: theme.inset, foreground: theme.textPrimary
                 )
                 .flexGrow(1)
                 .agentId("terminal-grid")

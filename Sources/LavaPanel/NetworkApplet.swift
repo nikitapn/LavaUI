@@ -94,7 +94,8 @@ struct NetworkWindow: View {
                     if on && state.scanning {
                         Spinner(color: palette.bar.textSoft)
                     }
-                    Text(sub, color: palette.bar.textSoft, font: fonts.caption12)
+                    Text(sub, color: on && connected && !state.scanning ? palette.bar.accentInk : palette.bar.textSoft,
+                         font: fonts.caption12)
                 }
             }
             Toggle(isOn: network.wirelessBinding, style: PopupStyles.toggle(palette),
@@ -168,7 +169,7 @@ struct NetworkWindow: View {
                 }
             }
             .clipped()
-            Toggle(isOn: network.vpnBinding(vpn), style: PopupStyles.toggle(palette))
+            Toggle(isOn: network.vpnBinding(vpn), style: PopupStyles.toggle(palette, onTrack: palette.sage600))
                 .agentId("network.vpn-toggle." + vpn.connection.id)
         }
         .padding(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 6))
@@ -254,10 +255,11 @@ struct WifiRow: View {
             }
         ) {
             let fan = TrayCluster.networkIcon(NetworkStatus(link: .wifi(bars: bars)))
-            let ink = wifi.isConnected ? palette.bar.accent : palette.bar.textSoft
+            let ink = wifi.isConnected ? palette.bar.accentInk : palette.bar.textSoft
             Icon(fan.lit, size: 17, color: ink, strokeWidth: 2.25, faint: fan.faint,
                  faintColor: ink.mixed(with: palette.bar.onAccent, 0.62))
-            Text(wifi.ssid, color: ink, font: fonts.body14, lineLimit: 1)
+            Text(wifi.ssid, color: wifi.isConnected ? palette.bar.accentInk : palette.bar.text,
+                 font: fonts.body14, lineLimit: 1)
                 .flexShrink(1)
             Spacer()
             if !status.isEmpty {
@@ -269,6 +271,7 @@ struct WifiRow: View {
             }
         }
         .padding(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 10))
+        .background(wifi.isConnected ? palette.accent100 : .clear)
         .hoverBackground(busy || enterprise ? Color.clear : palette.rowHover)
         .cornerRadius(14)
         .cursor(busy || enterprise ? .arrow : .pointer)

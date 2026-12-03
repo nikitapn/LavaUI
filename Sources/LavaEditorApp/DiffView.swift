@@ -7,10 +7,10 @@ import LavaUI
 struct DiffColors {
     let added: Color
     let addedWord: Color
-    let addedBar = Color(rgb24: 0x4c_9a_2a)
+    let addedBar: Color
     let removed: Color
     let removedWord: Color
-    let removedBar = Color(rgb24: 0xc4_3d_2f)
+    let removedBar: Color
     /// Behind the blank rows that keep a line beside its counterpart.
     let filler: Color
     /// The hatching over them.
@@ -18,18 +18,24 @@ struct DiffColors {
 
     init(_ appearance: EditorAppearance) {
         let theme = appearance.theme
-        if appearance.usesPaper {
-            added = Color(rgb24: 0xe5_f2_d5)
-            addedWord = Color(rgb24: 0xbf_e0_9c)
-            removed = Color(rgb24: 0xfb_e2_dc)
-            removedWord = Color(rgb24: 0xf2_b8_ab)
-            filler = Color(rgb24: 0xf1_ea_df)
-            stripe = Color(rgb24: 0xe2_d8_c8)
+        if theme.inset.luminance > 0.5 {
+            let green = Color(rgb24: 0x3a_9b_53)
+            let red = Color(rgb24: 0xd9_51_4d)
+            added = theme.inset.mixed(with: green, 0.15)
+            addedWord = theme.inset.mixed(with: green, 0.31)
+            addedBar = theme.successTone.ink
+            removed = theme.inset.mixed(with: red, 0.15)
+            removedWord = theme.inset.mixed(with: red, 0.31)
+            removedBar = theme.dangerTone.ink
+            filler = theme.inset.mixed(with: theme.panel, 0.50)
+            stripe = filler.mixed(with: theme.border, 0.55)
         } else {
             added = Color(rgb24: 0x1d_33_26)
             addedWord = Color(rgb24: 0x2d_57_3b)
+            addedBar = Color(rgb24: 0x4c_9a_2a)
             removed = Color(rgb24: 0x3a_1f_23)
             removedWord = Color(rgb24: 0x66_2c_33)
+            removedBar = Color(rgb24: 0xc4_3d_2f)
             filler = theme.inset
             stripe = Color(rgb24: 0x34_37_3f)
         }
@@ -124,7 +130,7 @@ struct DiffPane: View {
                         rangeFills: alignment.new.words.map { EditorRangeFill(range: $0, color: colors.addedWord) },
                         scrollLink: model.scrollLink,
                         // The document's own history when this side is the
-                        // document, so edits made here undo after Done.
+                        // document, so edits made here undo after closing the comparison.
                         stateStore: model.isEditable ? session.editorStates : nil,
                         stateKey: model.documentID ?? session.active.id,
                         overviewMarks: true
@@ -259,9 +265,11 @@ struct DiffPane: View {
             let count = diff.hunks.count
             summary = "\(count) change\(count == 1 ? "" : "s")"
         }
-        return HStack(padding: 6, alignment: .center, spacing: 8) {
+        let scale = appearance.scale
+        let proposalStyle = ButtonStyle(background: theme.inset, hover: theme.hover,
+                                        foreground: theme.textPrimary, padding: 3 * scale)
+        return HStack(padding: 0, alignment: .center, spacing: 6 * scale) {
             Text(summary, color: .primary, font: session.fonts.statusEmphasis)
-                .padding(.leading, 10)
                 .agentId("diff-summary")
             if !diff.isEmpty {
                 Text("+\(diff.added)", color: colors.addedBar, font: session.fonts.status)
@@ -270,20 +278,33 @@ struct DiffPane: View {
                     .agentId("diff-removed")
             }
             Spacer()
-            Button("‹ Previous") { session.stepDiff(forward: false) }
-                .agentId("diff-previous")
-            Button("Next ›") { session.stepDiff(forward: true) }
-                .agentId("diff-next")
+            navigationButton(forward: false, theme: theme, enabled: !diff.isEmpty)
+            navigationButton(forward: true, theme: theme, enabled: !diff.isEmpty)
             if let accept = model.proposalAccept {
-                Button("Reject") { session.closeDiff() }
+                Button("Reject", style: proposalStyle, font: session.fonts.status) { session.closeDiff() }
                     .agentId("diff-reject")
-                Button("Accept") { accept() }
+                Button("Accept", style: proposalStyle, font: session.fonts.statusEmphasis) { accept() }
                     .agentId("diff-accept")
-            } else {
-                Button("Done") { session.closeDiff() }
-                    .agentId("diff-done")
             }
         }
+        .padding(EdgeInsets(top: 3 * scale, leading: 12 * scale, bottom: 3 * scale, trailing: 8 * scale))
         .background(theme.panel)
+        .agentId("diff-toolbar")
+    }
+
+    private func navigationButton(forward: Bool, theme: Theme, enabled: Bool) -> some View {
+        let scale = appearance.scale
+        return HStack(width: .pt(26 * scale), height: .pt(24 * scale), padding: 0, alignment: .center,
+                      onClick: enabled ? { session.stepDiff(forward: forward) } : nil) {
+            Spacer()
+            Chevron(pointing: forward ? .right : .left, size: 16 * scale,
+                    color: enabled ? theme.textPrimary : theme.textDim, lineWidth: 1.75 * scale)
+            Spacer()
+        }
+        .hoverBackground(enabled ? theme.hover : .clear)
+        .cornerRadius(4 * scale)
+        .cursor(enabled ? .pointer : .arrow)
+        .tooltip(forward ? "Next Change (F7)" : "Previous Change (Shift+F7)")
+        .agentId(forward ? "diff-next" : "diff-previous")
     }
 }

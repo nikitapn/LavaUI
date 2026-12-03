@@ -13,7 +13,7 @@ public struct TerminalGrid: View {
     let cellW: Float
     let cellH: Float
     let claimsKeyboard: Bool
-    let background: Color?
+    let colors: TerminalGridColors
 
     @State private var focused = false
 
@@ -24,9 +24,11 @@ public struct TerminalGrid: View {
     ///     the keyboard from the editor whenever focus lapsed.
     ///   - background: fill behind the cells, or the terminal's own
     ///     (`TerminalPalette.terminalFill`, translucent for a frosted window).
+    ///   - foreground: default text ink. When omitted, the grid chooses a
+    ///     default for the background's lightness.
     public init(
         session: TerminalSession, mono: UIFont,
-        claimsKeyboard: Bool = true, background: Color? = nil
+        claimsKeyboard: Bool = true, background: Color? = nil, foreground: Color? = nil
     ) {
         self.session = session
         self.mono = mono
@@ -34,7 +36,7 @@ public struct TerminalGrid: View {
         cellW = max(1, run.width > 0 ? run.width : mono.pixelSize * 0.6)
         cellH = max(1, mono.lineHeight)
         self.claimsKeyboard = claimsKeyboard
-        self.background = background
+        colors = TerminalGridColors(background: background, foreground: foreground)
     }
 
     /// Gives the terminal the keyboard — for a panel being opened.
@@ -189,7 +191,7 @@ public struct TerminalGrid: View {
 
         list.rect(
             x: frame.x, y: frame.y, w: frame.w, h: frame.h,
-            color: background ?? TerminalPalette.terminalFill
+            color: colors.fill
         )
 
         // visibleCell honours scrollback offset so history, not only the live
@@ -198,8 +200,6 @@ public struct TerminalGrid: View {
             var c = 0
             while c < screen.cols {
                 let cell = screen.visibleCell(row: r, col: c)
-                let bg = cell.displayBg
-                let fg = cell.displayFg
                 let bold = cell.bold
                 let underline = cell.underline
 
@@ -207,8 +207,9 @@ public struct TerminalGrid: View {
                 var text = String(Character(cell.scalar))
                 while end < screen.cols {
                     let next = screen.visibleCell(row: r, col: end)
-                    if next.displayBg != bg
-                        || next.displayFg != fg
+                    if next.bg != cell.bg
+                        || next.fg != cell.fg
+                        || next.inverse != cell.inverse
                         || next.bold != bold
                         || next.underline != underline
                     {
@@ -222,16 +223,14 @@ public struct TerminalGrid: View {
                 let y = originY + Float(r) * cellH
                 let runW = Float(end - c) * cellW
 
-                if bg != .default || cell.inverse {
-                    let bgRGB = TerminalPalette.rgb(for: bg, isForeground: false)
+                if cell.bg != .default || cell.inverse {
                     list.rect(
                         x: x, y: y, w: runW, h: cellH,
-                        color: TerminalPalette.color(bgRGB)
+                        color: colors.background(of: cell)
                     )
                 }
 
                 if text.contains(where: { $0 != " " && $0 != "\u{00A0}" }) {
-                    let fgRGB = TerminalPalette.rgb(for: fg, isForeground: true)
                     // DrawList.text insets pen by 4px — undo so columns align.
                     list.text(
                         text,
@@ -239,17 +238,16 @@ public struct TerminalGrid: View {
                         y: y,
                         w: runW + 4,
                         h: cellH,
-                        color: TerminalPalette.color(fgRGB),
+                        color: colors.foreground(of: cell),
                         font: mono
                     )
                 }
 
                 if underline {
-                    let uRGB = TerminalPalette.rgb(for: fg, isForeground: true)
                     list.line(
                         x1: x, y1: y + cellH - 2,
                         x2: x + runW, y2: y + cellH - 2,
-                        color: TerminalPalette.color(uRGB),
+                        color: colors.foreground(of: cell),
                         width: 1
                     )
                 }
@@ -288,24 +286,22 @@ public struct TerminalGrid: View {
             let row = screen.cursorRow
             let cx = originX + Float(col) * cellW
             let cy = originY + Float(row) * cellH
+            let under = screen.visibleCell(row: row, col: col)
             list.rect(
                 x: cx, y: cy, w: cellW, h: cellH,
-                color: TerminalPalette.cursorFill
+                color: colors.cursor(over: under)
             )
             // Redraw the glyph on top so the cell stays readable under the
             // fill — same idea as reverse video without swapping the palette.
-            let under = screen.visibleCell(row: row, col: col)
             let ch = Character(under.scalar)
             if ch != " " && ch != "\u{00A0}" {
-                let fgRGB = TerminalPalette.rgb(
-                    for: under.displayFg, isForeground: true)
                 list.text(
                     String(ch),
                     x: cx - 4,
                     y: cy,
                     w: cellW + 4,
                     h: cellH,
-                    color: TerminalPalette.color(fgRGB),
+                    color: colors.foreground(of: under),
                     font: mono
                 )
             }

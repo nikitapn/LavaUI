@@ -30,4 +30,20 @@ final class ThemeCatalogTests: XCTestCase {
             )
         }
     }
+
+    func testSemanticTonesKeepTextReadableInBothStates() {
+        for entry in Theme.builtIns {
+            let theme = entry.theme
+            for tone in [theme.accentTone, theme.successTone, theme.warningTone, theme.dangerTone] {
+                for fill in [theme.background, theme.panel, theme.inset, theme.hover, tone.tint, tone.tintHover] {
+                    XCTAssertGreaterThanOrEqual(tone.ink.contrast(with: fill), 4.5, entry.name)
+                }
+                for fill in [tone.solid, tone.solidHover] {
+                    XCTAssertGreaterThanOrEqual(tone.onSolid.contrast(with: fill), 4.5, entry.name)
+                }
+                XCTAssertNotEqual(tone.tint, tone.tintHover, entry.name)
+                XCTAssertNotEqual(tone.solid, tone.solidHover, entry.name)
+            }
+        }
+    }
 }

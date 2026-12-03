@@ -160,13 +160,14 @@ struct KnownDeviceRow: View {
             onClick: busy ? nil : { bluetooth.toggle(device) }
         ) {
             IconDisc(icon: [.path(device.iconPath)], size: 32, glyph: 16,
-                     fill: connected ? palette.bar.accentSoft : palette.neutral200,
-                     color: connected ? palette.bar.accentInk : palette.bar.textSoft)
+                     fill: connected ? palette.bar.accent : palette.controlFill,
+                     color: connected ? palette.bar.onAccent : palette.bar.textSoft)
             VStack(flexGrow: 1, padding: 0, spacing: 1) {
                 Text(device.name, color: palette.bar.text, font: fonts.body14Semi, lineLimit: 1)
                 HStack(padding: 0, alignment: .center, spacing: 6) {
                     Text(status.isEmpty ? (connected ? "Connected" : "Paired") : status,
-                         color: palette.bar.textSoft, font: fonts.caption12, lineLimit: 1)
+                         color: connected ? palette.bar.accentInk : palette.bar.textSoft,
+                         font: fonts.caption12, lineLimit: 1)
                     if let battery = device.battery {
                         BatteryLevel(percent: battery)
                     }
@@ -176,15 +177,15 @@ struct KnownDeviceRow: View {
             // A click of its own inside the row's, as the network window's
             // Disconnect is: the innermost handler takes it.
             CardIconButton(icon: [.path(PanelIcons.close)], size: 28, glyph: 12,
-                           color: palette.bar.textSoft, hover: palette.bar.accentSoft,
+                           color: palette.bar.textSoft, hover: connected ? palette.activeRowHover : palette.rowHover,
                            agentId: "bluetooth.forget." + device.address) {
                 bluetooth.forget(device)
             }
             .tooltip("Forget \(device.name)")
         }
         .padding(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 6))
-        .background(connected ? palette.rowHover.opacity(0.9) : .clear)
-        .hoverBackground(busy ? Color.clear : palette.rowHover)
+        .background(connected ? palette.accent100 : .clear)
+        .hoverBackground(busy ? .clear : connected ? palette.activeRowHover : palette.rowHover)
         .cornerRadius(14)
         .cursor(busy ? .arrow : .pointer)
         .tooltip(connected ? "Disconnect \(device.name)" : "Connect \(device.name)")

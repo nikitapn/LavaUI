@@ -9,25 +9,30 @@ struct GitMarkColors {
     let added: Color
     let deleted: Color
     let conflicted: Color
+    let detail: Color
 
     init(_ appearance: EditorAppearance) {
-        if appearance.usesPaper {
-            modified = Color(rgb24: 0xa8_6a_14)
-            added = Color(rgb24: 0x4d_8a_2c)
-            deleted = Color(rgb24: 0xc4_3d_2f)
-            conflicted = Color(rgb24: 0xb0_2f_86)
+        let theme = appearance.theme
+        if theme.panel.luminance > 0.5 {
+            // These labels are drawn over the selection fill as well as the panel.
+            modified = theme.warningTone.ink.mixed(with: .black, 0.16)
+            added = theme.successTone.ink.mixed(with: .black, 0.16)
+            deleted = theme.dangerTone.ink.mixed(with: .black, 0.16)
+            conflicted = Color(rgb24: 0x78_27_69)
+            detail = theme.textSecondary.mixed(with: theme.textPrimary, 0.25)
         } else {
             modified = Color(rgb24: 0xe2_b4_5c)
             added = Color(rgb24: 0x7c_c4_63)
             deleted = Color(rgb24: 0xe0_6c_67)
             conflicted = Color(rgb24: 0xd5_7c_d0)
+            detail = theme.textDim
         }
     }
 
     func color(_ mark: GitMark?, theme: Theme) -> Color {
         switch mark {
         case nil: return theme.textPrimary
-        case .ignored?: return theme.textDim
+        case .ignored?: return detail
         case .untracked?, .added?: return added
         case .modified?, .renamed?: return modified
         case .deleted?: return deleted

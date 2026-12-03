@@ -41,7 +41,7 @@ struct PassView: View {
                 unlockScreen
             }
             HStack(height: .pt(34), padding: 0, alignment: .center, spacing: 10) {
-                statusDot(session.snapshot == nil ? (look.isPaper ? theme.accent : theme.textMuted) : look.success)
+                statusDot(session.snapshot == nil ? look.accent.ink : look.success.ink)
                 Text(session.busy ? "Working…" : (session.notice ?? (session.snapshot == nil
                     ? "Vault locked" : "Changes save directly to your encrypted vault")),
                      color: theme.textSecondary, font: fonts.caption, lineLimit: 1)
@@ -72,9 +72,9 @@ struct PassView: View {
             if let vault = session.snapshot {
                 PassIcon(symbol: "chevron", color: theme.textMuted, size: 12)
                 Text(vault.name, color: theme.textSecondary, lineLimit: 1).flexShrink(1)
-                Text("Unlocked", color: look.successInk, font: fonts.caption)
+                Text("Unlocked", color: look.success.ink, font: fonts.caption)
                     .padding(EdgeInsets(top: 3, leading: 8, bottom: 3, trailing: 8))
-                    .background(look.successFill)
+                    .background(look.success.tint)
                     .cornerRadius(14)
             }
             Spacer()
@@ -83,7 +83,7 @@ struct PassView: View {
             if session.snapshot != nil {
                 action("New entry", id: "new-entry", icon: "plus", style: .icon,
                        enabled: session.writable && session.draft == nil) { session.newEntry() }
-                action("Lock", id: "lock-vault", icon: "lock", style: .warm, height: 30) { session.lock() }
+                action("Lock", id: "lock-vault", icon: "lock", style: .tinted, height: 30) { session.lock() }
             }
         }
         .padding(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 12))
@@ -97,10 +97,10 @@ struct PassView: View {
                 VStack(padding: 0, alignment: .center, spacing: 7) {
                     HStack(width: .pt(64), height: .pt(64), padding: 0, alignment: .center) {
                         Spacer()
-                        PassIcon(symbol: "shield", color: look.isPaper ? look.accentInk : theme.textPrimary, size: 30)
+                        PassIcon(symbol: "shield", color: look.accent.ink, size: 30)
                         Spacer()
                     }
-                    .background(theme.selectionFill)
+                    .background(look.accent.tint)
                     .cornerRadius(22)
                     Text(session.creating ? "Create an encrypted vault" : "Your passwords. Your vault.",
                          color: theme.textPrimary, font: fonts.hero, align: .center)
@@ -149,20 +149,20 @@ struct PassView: View {
                     HStack(padding: 10, alignment: .center, spacing: 12,
                            onClick: { if !session.busy { session.openRecentVault(path) } }) {
                         iconTile("vault", size: 38,
-                                 color: look.isPaper && !selected ? theme.textSecondary : look.accentInk,
-                                 fill: look.isPaper ? (selected ? theme.selectionFill : theme.hover) : theme.inset)
+                                 color: selected ? look.accent.ink : theme.textSecondary,
+                                 fill: selected ? look.accent.tintHover : theme.canvas)
                         VStack(padding: 0, spacing: 2) {
                             Text((path as NSString).lastPathComponent, color: theme.textPrimary,
                                  font: fonts.strong, lineLimit: 1)
                             Text((path as NSString).deletingLastPathComponent,
-                                 color: selected && !look.isPaper ? theme.textPrimary : theme.textSecondary,
+                                 color: selected ? look.accent.ink : theme.textSecondary,
                                  font: fonts.caption, lineLimit: 1)
                         }
                         .flexShrink(1)
                         Spacer()
                     }
                     .flexGrow(1).flexShrink(1)
-                    .hoverBackground(selected ? look.recentSelectionFill : theme.hover)
+                    .hoverBackground(selected ? look.accent.tintHover : theme.hover)
                     .cornerRadius(18)
                     .cursor(.pointer)
                     .agentId("recent-vault-\(item.offset)")
@@ -170,8 +170,8 @@ struct PassView: View {
                            style: .icon, enabled: !session.busy) { session.removeRecentVault(path) }
                         .padding(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 6))
                 }
-                .background(selected ? look.recentSelectionFill : look.isPaper ? .clear : theme.panel)
-                .border(selected ? look.recentSelectionBorder : .clear, width: 1.5)
+                .background(selected ? look.accent.tint : .clear)
+                .border(selected ? look.accent.ink : .clear)
                 .cornerRadius(18)
             }
             HStack(padding: 0, alignment: .center) {
@@ -226,7 +226,7 @@ struct PassView: View {
                            id: "reveal-master-password", icon: session.showMasterPassword ? "eye-off" : "eye",
                            style: .icon, enabled: !session.busy) { session.toggleMasterPasswordVisibility() }
                 }
-                Text(session.unlockError ?? "", color: look.emphasisInk, font: fonts.caption, lineLimit: 1)
+                Text(session.unlockError ?? "", color: look.danger.ink, font: fonts.caption, lineLimit: 1)
                     .padding(EdgeInsets(top: 0, leading: 6, bottom: 0, trailing: 4))
                     .frame(height: .pt(18))
                     .agentId("unlock-error")
@@ -245,8 +245,7 @@ struct PassView: View {
             }
             Toggle("Remember in desktop keyring", isOn: $session.rememberMaster,
                    style: ToggleStyle(trackWidth: 42, trackHeight: 24, knobInset: 3,
-                                      offTrack: look.isPaper ? Color(rgb24: 0xc0_b6_a5) : nil,
-                                      knob: look.isPaper ? .white : nil,
+                                      onTrack: look.accent.solid,
                                       disabledTrack: theme.inset,
                                       labelGap: 12, duration: 0.15),
                    isEnabled: !session.isDemo && !session.busy)
@@ -307,35 +306,29 @@ struct PassView: View {
         }
         .padding(EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 6))
         .background(theme.inset)
-        .border(error ? theme.selected : focused ? theme.accent : theme.border,
+        .border(error ? look.danger.ink : focused ? look.accent.ink : theme.border,
                 width: error || focused ? 1.5 : 1)
         .cornerRadius(20)
     }
 
-    private enum ActionStyle { case plain, primary, ghost, icon, warm }
+    private enum ActionStyle { case plain, primary, ghost, icon, tinted, destructive }
 
     private func action(_ title: String, id: String, icon: String? = nil,
                         style: ActionStyle = .plain, height: Float = 36,
                         enabled: Bool = true, run: @escaping () -> Void) -> some View {
-        let ink: Color
-        if !enabled { ink = theme.textSecondary }
-        else {
-            switch style {
-            case .primary: ink = theme.background
-            case .ghost: ink = look.accentInk
-            case .warm: ink = look.emphasisInk
-            case .plain, .icon: ink = theme.textPrimary
-            }
+        let colors: (ink: Color, fill: Color, hover: Color) = switch style {
+        case .primary: (look.accent.onSolid, look.accent.solid, look.accent.solidHover)
+        case .destructive: (look.danger.onSolid, look.danger.solid, look.danger.solidHover)
+        case .tinted: (look.accent.ink, look.accent.tint, look.accent.tintHover)
+        case .ghost: (look.accent.ink, .clear, theme.hover)
+        case .plain: (theme.textPrimary, theme.background, theme.hover)
+        case .icon: (theme.textPrimary, .clear, theme.hover)
         }
-        let fill: Color = switch style {
-        case .primary: enabled ? look.accentInk : theme.inset
-        case .plain: theme.background
-        case .warm: theme.selectionFill
-        case .ghost, .icon: .clear
-        }
-        let hover = style == .primary ? look.emphasisInk : style == .warm ? look.warmHover : theme.hover
+        let prominent = style == .primary || style == .destructive
+        let ink = enabled ? colors.ink : theme.textSecondary
+        let fill = !enabled && prominent ? theme.inset : colors.fill
         let h: Float = style == .icon ? 30 : height
-        let inset: Float = style == .icon ? 0 : style == .primary ? 18 : 12
+        let inset: Float = style == .icon ? 0 : prominent ? 18 : 12
         return HStack(width: style == .icon ? .pt(h) : .auto, height: .pt(h), padding: 0,
                       alignment: .center, spacing: 7, onClick: enabled ? run : nil) {
             if style == .icon { Spacer() }
@@ -346,7 +339,7 @@ struct PassView: View {
         .padding(EdgeInsets(top: 0, leading: inset, bottom: 0, trailing: inset))
         .background(fill)
         .border(style == .plain ? theme.border : .clear)
-        .hoverBackground(enabled ? hover : .clear)
+        .hoverBackground(enabled ? colors.hover : .clear)
         .cornerRadius(h / 2)
         .cursor(enabled ? .pointer : .arrow)
         .tooltip(title)
@@ -417,8 +410,8 @@ struct PassView: View {
     private func groupRow(_ title: String, id: String, icon: String, count: Int?,
                           selected: Bool, indent: Float = 0, run: @escaping () -> Void) -> some View {
         HStack(height: .pt(34), padding: 0, alignment: .center, spacing: 9, onClick: run) {
-            PassIcon(symbol: icon, color: selected ? look.emphasisInk : theme.textSecondary, size: 15)
-            Text(title, color: selected ? look.emphasisInk : theme.textPrimary, font: fonts.strong, lineLimit: 1)
+            PassIcon(symbol: icon, color: selected ? look.accent.ink : theme.textSecondary, size: 15)
+            Text(title, color: selected ? look.accent.ink : theme.textPrimary, font: fonts.strong, lineLimit: 1)
                 .flexShrink(1)
             Spacer()
             if let count {
@@ -426,8 +419,8 @@ struct PassView: View {
             }
         }
         .padding(EdgeInsets(top: 0, leading: 12 + indent, bottom: 0, trailing: 12))
-        .background(selected ? theme.selectionFill : .clear)
-        .hoverBackground(selected ? theme.selectionFill : theme.hover)
+        .background(selected ? look.accent.tint : .clear)
+        .hoverBackground(selected ? look.accent.tintHover : theme.hover)
         .cornerRadius(17)
         .cursor(.pointer)
         .agentId(id)
@@ -470,7 +463,7 @@ struct PassView: View {
             entryTile(entry, size: 36)
             VStack(padding: 0, spacing: 2) {
                 Text(entry.title.isEmpty ? "Untitled" : entry.title,
-                     color: selected ? look.emphasisInk : theme.textPrimary, font: fonts.strong, lineLimit: 1)
+                     color: selected ? look.accent.ink : theme.textPrimary, font: fonts.strong, lineLimit: 1)
                 Text(entry.username.isEmpty ? entry.group : entry.username,
                      color: selected ? theme.textPrimary : theme.textSecondary,
                      font: fonts.caption, lineLimit: 1)
@@ -478,8 +471,8 @@ struct PassView: View {
             .flexShrink(1)
             Spacer()
         }
-        .background(selected ? theme.selectionFill : .clear)
-        .hoverBackground(selected ? theme.selectionFill : theme.hover)
+        .background(selected ? look.accent.tint : .clear)
+        .hoverBackground(selected ? look.accent.tintHover : theme.hover)
         .cornerRadius(16)
         .cursor(.pointer)
         .agentId("entry-\(entry.id)")
@@ -487,8 +480,8 @@ struct PassView: View {
 
     private func entryTile(_ entry: VaultEntry, size: Float) -> some View {
         let palettes: [(Color, Color)] = [
-            (theme.selectionFill, look.emphasisInk), (look.successFill, look.successInk),
-            (theme.canvas, theme.textPrimary), (look.accentInk, theme.background)
+            (look.accent.tint, look.accent.ink), (look.success.tint, look.success.ink),
+            (theme.canvas, theme.textPrimary), (look.accent.solid, look.accent.onSolid)
         ]
         let (fill, ink) = palettes[Int(entry.id.uuid.0) % palettes.count]
         return Text(entry.title.first.map { String($0).uppercased() } ?? "?", color: ink,
@@ -516,19 +509,19 @@ struct PassView: View {
                 HStack(padding: 0, alignment: .center) {
                     Spacer()
                     HStack(padding: 0, alignment: .center, spacing: 6) {
-                        PassIcon(symbol: "check", color: look.isPaper ? look.successFill : theme.accent, size: 14)
-                        Text(message, color: look.isPaper ? theme.background : theme.textPrimary, font: fonts.caption, lineLimit: 1)
+                        PassIcon(symbol: "check", color: look.success.ink, size: 14)
+                        Text(message, color: look.success.ink, font: fonts.caption, lineLimit: 1)
                             .flexShrink(1)
-                        Text("Clear now", color: look.isPaper ? theme.background : theme.textPrimary,
-                             font: fonts.strong, hoverFill: look.isPaper ? theme.textSecondary : theme.hover,
+                        Text("Clear now", color: look.success.ink,
+                             font: fonts.strong, hoverFill: look.success.tintHover,
                              align: .center, onClick: { session.clearClipboard() })
                             .padding(6)
                             .cornerRadius(14)
                             .cursor(.pointer)
                     }
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 6))
-                    .background(look.isPaper ? theme.textPrimary : theme.panel)
-                    .border(theme.border)
+                    .background(look.success.tint)
+                    .border(look.subtleBorder)
                     .cornerRadius(18)
                     .agentId("clipboard-toast")
                     Spacer()
@@ -547,8 +540,8 @@ struct PassView: View {
                         Text(session.draft?.id == nil ? "New entry" : "Edit entry",
                              color: theme.textPrimary, font: fonts.detail)
                         Spacer()
-                        Text("Unsaved", color: look.emphasisInk, font: fonts.caption)
-                            .padding(6).background(theme.selectionFill).cornerRadius(12)
+                        Text("Unsaved", color: look.warning.ink, font: fonts.caption)
+                            .padding(6).background(look.warning.tint).cornerRadius(12)
                     }
                     field("Title", key: \.title, id: "entry-title")
                     field("Username", key: \.username, id: "entry-username")
@@ -617,7 +610,7 @@ struct PassView: View {
     }
 
     private func generatorOption(_ title: String, id: String, option: PasswordGenerator.Characters) -> some View {
-        action(title, id: "password-\(id)", style: session.generatedCharacters.contains(option) ? .warm : .plain,
+        action(title, id: "password-\(id)", style: session.generatedCharacters.contains(option) ? .tinted : .plain,
                height: 28) {
             let next = session.generatedCharacters.symmetricDifference(option)
             if !next.isEmpty { session.generatedCharacters = next }
@@ -650,12 +643,12 @@ struct PassView: View {
                 .padding(EdgeInsets(top: 0, leading: 0, bottom: 10, trailing: 0))
                 if session.confirmRecycle {
                     detailCard {
-                        Text("Move this entry to the Recycle Bin?", color: look.emphasisInk)
+                        Text("Move this entry to the Recycle Bin?", color: look.danger.ink)
                             .flexShrink(1)
                         Spacer()
                         action("Cancel", id: "cancel-recycle", style: .ghost,
                                run: entryAction(details) { session.confirmRecycle = false })
-                        action("Move to bin", id: "confirm-recycle", style: .primary, enabled: session.writable,
+                        action("Move to bin", id: "confirm-recycle", style: .destructive, enabled: session.writable,
                                run: entryAction(details) { session.recycleEntry() })
                     }
                 }
@@ -692,7 +685,7 @@ struct PassView: View {
                         VStack(padding: 0, spacing: 4) {
                             kicker("Website")
                             if let link {
-                                Text(entry.url, color: look.accentInk, hoverColor: look.emphasisInk, lineLimit: 1,
+                                Text(entry.url, color: look.accent.ink, hoverColor: look.accent.ink, lineLimit: 1,
                                      onClick: entryAction(details) { session.openWebsite(link) })
                                     .cursor(.pointer)
                                     .tooltip("Open website")
@@ -798,16 +791,15 @@ struct PassView: View {
     }
 
     private func strengthMeter(_ strength: PasswordStrength) -> some View {
-        let filled = strength.rawValue > 2 ? look.success : look.isPaper ? theme.accent : theme.selected
-        let empty = look.subtleBorder
+        let tone = strength.rawValue > 2 ? look.success : look.warning
         return HStack(padding: 0, alignment: .center, spacing: 4) {
             Canvas(width: .pt(68), height: .pt(5)) { list, box in
                 for bar in 0..<4 {
-                    let fill = bar < strength.rawValue ? filled : empty
+                    let fill = bar < strength.rawValue ? tone.ink : look.subtleBorder
                     list.roundedRect(x: box.x + Float(bar) * 17, y: box.y, w: 14, h: 4, color: fill, radius: 2)
                 }
             }
-            Text(strength.label, color: strength.rawValue > 2 ? look.successInk : look.emphasisInk, font: fonts.caption)
+            Text(strength.label, color: strength == .empty ? theme.textSecondary : tone.ink, font: fonts.caption)
         }
         .tooltip("Estimate based on length and character variety")
     }

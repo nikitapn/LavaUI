@@ -101,8 +101,8 @@ struct VolumeWindow: View {
     ) -> some View {
         CardIconButton(icon: [.path(icon)], size: 32, glyph: 16,
                        color: muted ? palette.bar.accentInk : palette.bar.text,
-                       hover: palette.bar.accentSoft,
-                       fill: muted ? palette.bar.accentSoft : palette.rowHover.opacity(0.8),
+                       hover: muted ? palette.activeRowHover : palette.rowHover,
+                       fill: muted ? palette.accent100 : palette.controlFill,
                        strokeWidth: 2.25, agentId: id, action: toggle)
             .tooltip(muted ? "Unmute \(label)" : "Mute \(label)")
     }
@@ -111,8 +111,8 @@ struct VolumeWindow: View {
     private func routeRow(_ route: SoundRoute, isInput: Bool, palette: PopupPalette) -> some View {
         let fonts = popupFonts!
         let current = route.isCurrent
-        let ring = palette.neutral600, fill = palette.bar.accent
-        let center = palette.bar.onAccent, empty = palette.rowHover
+        let ring = palette.bar.textSoft, fill = palette.bar.accent
+        let center = palette.bar.onAccent, empty = palette.controlFill
         return HStack(
             padding: 0, alignment: .center, spacing: 10,
             onClick: { isInput ? pulse.selectInput(route) : pulse.selectOutput(route) }
@@ -139,14 +139,15 @@ struct VolumeWindow: View {
                 Text(route.title, color: palette.bar.text,
                      font: current ? fonts.body14Semi : fonts.body14, lineLimit: 1)
                 if !route.subtitle.isEmpty {
-                    Text(route.subtitle, color: palette.bar.textSoft, font: fonts.caption12,
+                    Text(route.subtitle, color: current ? palette.bar.accentInk : palette.bar.textSoft, font: fonts.caption12,
                          lineLimit: 1)
                 }
             }
             .clipped()
         }
         .padding(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
-        .hoverBackground(palette.rowHover)
+        .background(current ? palette.accent100 : .clear)
+        .hoverBackground(current ? palette.activeRowHover : palette.rowHover)
         .cornerRadius(12)
         .cursor(.pointer)
         .agentId((isInput ? "volume.input." : "volume.output.") + route.id)
@@ -158,8 +159,8 @@ struct VolumeWindow: View {
         return HStack(padding: 0, alignment: .center, spacing: 10) {
             CardIconButton(icon: PanelIcons.appDisc, size: 32, glyph: 15,
                            color: stream.muted ? palette.bar.accentInk : palette.sage800,
-                           hover: palette.bar.accentSoft,
-                           fill: stream.muted ? palette.bar.accentSoft : palette.sage200,
+                           hover: stream.muted ? palette.activeRowHover : palette.sage200,
+                           fill: stream.muted ? palette.accent100 : palette.sage100,
                            strokeWidth: 2.25, agentId: "volume.stream-mute.\(stream.id)") {
                 pulse.setStreamMuted(stream, !stream.muted)
             }
@@ -324,8 +325,8 @@ struct VolumeOSDWindow: View {
                     icon: [.path(TrayCluster.volumeIcon(volume: volume, muted: muted))],
                     size: 42, glyph: 22,
                     color: muted ? palette.bar.accentInk : palette.bar.text,
-                    hover: palette.bar.accentSoft,
-                    fill: muted ? palette.bar.accentSoft : palette.rowHover,
+                    hover: muted ? palette.activeRowHover : palette.rowHover,
+                    fill: muted ? palette.accent100 : palette.controlFill,
                     strokeWidth: 2.0,
                     agentId: "volume.osd.mute"
                 ) {

@@ -344,7 +344,7 @@ struct SourceControlPanel: View {
                 let detail = file.oldPath.map { "← \($0)" } ?? folder
                 if !detail.isEmpty {
                     list.text(detail, x: nameX + nameW + 8 - 4, y: textY, w: right, h: font.lineHeight,
-                              color: theme.textDim, font: font)
+                              color: colors.detail, font: font)
                 }
                 list.popClip()
                 let letter = file.change.letter
@@ -362,7 +362,7 @@ struct SourceControlPanel: View {
                 list.text(subject, x: x - 4, y: textY, w: subjectW + 8, h: font.lineHeight,
                           color: theme.textPrimary, font: font)
                 list.text(byline, x: x + subjectW + 10 - 4, y: textY, w: right, h: font.lineHeight,
-                          color: theme.textDim, font: font)
+                          color: colors.detail, font: font)
                 list.popClip()
             }
         }
@@ -521,7 +521,7 @@ struct SourceControlPanel: View {
                           color: ink, font: font)
                 if !item.folder.isEmpty {
                     list.text(item.folder, x: nameX + nameW + 8 - 4, y: textY, w: right,
-                              h: font.lineHeight, color: theme.textDim, font: font)
+                              h: font.lineHeight, color: colors.detail, font: font)
                 }
                 list.popClip()
                 let letter = item.letter
