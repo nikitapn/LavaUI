@@ -161,6 +161,13 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Scroll the cursor's line to the middle, top or bottom | `zz`, `zt`, `zb` (`z.` and `z-` also go to the first non-blank; `42zz` goes to line 42 first) |
 | Go to definition, back and forward through editor history | `gd`, `Ctrl+O` / `Ctrl+I` (or `Alt+Left` / `Alt+Right`) |
 | Save the active document | `:w` then Enter |
+| Close the tab: as is, saving first, saving if modified, or discarding changes | `:q`, `:wq`, `:x`, `:q!` |
+| Open a file (relative to the current file's folder), read it again, or revert it | `:e path`, `:e`, `:e!` |
+| Next or previous tab | `:bn`, `:bp` |
+| Sort lines (whole buffer, a range or the selection) | `:sort`, with `!` reversed, `i` ignore case, `n` by number, `u` unique |
+| Set a mark, go to its line or its exact place, go back to before the last jump | `ma`, `'a`, `` `a ``, `''` or ``` `` ``` |
+| Move by screen row on a wrapped line | `gj`, `gk` |
+| Hide the search highlight until the next search | `:noh` |
 | Open Find File or Find File in Project | `Space f f`, `Space p f` |
 | Search the project (the Search panel, its query selected) | `Space /` |
 
@@ -219,6 +226,13 @@ default. Pressing Escape on it with nothing typed removes the indent again. `J`
 replaces each joined line's indent with one space. It adds none after a line
 that ends in a blank, before a `)`, or when joining onto an empty line. `;`
 after a `t` skips a target right next to the cursor rather than staying put.
+After a search, its matches stay highlighted, as Neovim's `hlsearch` does, until
+`:noh`. The next search or `n` shows them again. Marks follow the edits made
+around them. They work in ranges too, as in `:'a,'bs/x/y/`. A jump (`G`, `gg`,
+`%`, `{`, `}`, `H`, `M`, `L`, `n`, `*`, a mark, a search, `:42`) remembers where it
+left from, and `''` goes back there. `Ctrl+O` and `Ctrl+I` walk the editor's own
+history across files.
+
 A search jump (`n`, `N`, `*`, `#`, a submitted `/` or `?`, `:42`, and each match
 `:s///c` asks about) centres the line in the view when it was off screen, and
 leaves the view alone when it was already showing. `*` uses the word under the cursor, or the next word on the line. An empty

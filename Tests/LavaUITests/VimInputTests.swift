@@ -402,4 +402,54 @@ final class VimInputTests: XCTestCase {
         type("w")
         XCTAssertEqual(text, "one two", "Ctrl+O dropped the pending 2d")
     }
+
+    func testSearchStaysHighlightedUntilNohAndExCommandsReachTheEditor() throws {
+        var text = "one two\none"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        var actions: [VimAction] = []
+        let view = EditorView(text: binding, vimRegisters: VimRegisters(), onVimAction: { actions.append($0) })
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        let vim = try XCTUnwrap(pane.vim)
+        func enter() { XCTAssertTrue(FocusManager.handle(KeyEvent(key: KeyCode.enter, mods: 0))) }
+        func highlighted() -> [Range<Int>]? { vim.searchHighlight(in: pane.editing, lines: 0..<text.count)?.matches }
+
+        XCTAssertNil(highlighted())
+        type("/one")
+        enter()
+        XCTAssertEqual(highlighted(), [0..<3, 8..<11], "the matches stay highlighted after Enter")
+        type(":noh")
+        enter()
+        XCTAssertNil(highlighted())
+        type("n")
+        XCTAssertEqual(highlighted()?.count, 2, "n shows them again")
+
+        for command in [":q", ":wq", ":x!", ":e src/a.c", ":e!", ":bn", ":bp"] {
+            type(command)
+            enter()
+        }
+        XCTAssertEqual(actions, [
+            .closeTab(write: false, onlyIfModified: false, force: false),
+            .closeTab(write: true, onlyIfModified: false, force: false),
+            .closeTab(write: true, onlyIfModified: true, force: true),
+            .edit(path: "src/a.c", force: false), .edit(path: "", force: true),
+            .switchTab(next: true), .switchTab(next: false),
+        ])
+    }
+
+    func testScreenRowMotionsRunThroughTheEditor() throws {
+        // `gj` asks the editor for its rows while the buffer is borrowed for
+        // the input; reading the live state there was an access conflict.
+        var text = "ab\ncd\nef"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: VimRegisters())
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+        type("lgj")
+        XCTAssertEqual(pane.displayCaretPosition().offset, 4)
+        type("gjgk")
+        XCTAssertEqual(pane.displayCaretPosition().offset, 4)
+        type("dgj")
+        XCTAssertEqual(text, "ab\ncf")
+    }
 }

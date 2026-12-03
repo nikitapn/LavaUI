@@ -3170,7 +3170,12 @@ extension DrawList {
 
         // A Vim prompt's matches, or its substitution, for the buffer as it
         // is: a preview from another revision describes text that moved.
-        let vimPreview = leaf.vim?.preview.flatMap { $0.revision == state.revision ? $0 : nil }
+        // Or, with no prompt open, the last search while it stays highlighted —
+        // searched only over the logical lines on screen.
+        let shownLines = leaf.logicalLineRange(ofRow: firstRow).lowerBound
+            ..< leaf.logicalLineRange(ofRow: lastRow).upperBound
+        let vimPreview = (leaf.vim?.preview ?? leaf.vim?.searchHighlight(in: state, lines: shownLines))
+            .flatMap { $0.revision == state.revision ? $0 : nil }
 
         for row in firstRow...lastRow {
             let range = rows[row]

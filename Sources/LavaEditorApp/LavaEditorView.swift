@@ -749,6 +749,41 @@ extension EditorView {
                 else { session.vimMessage = "Go to Definition requires a working document." }
             case .notice(let message):
                 session.vimMessage = message
+            case .closeTab(let write, let onlyIfModified, let force):
+                guard document != nil else { session.vimMessage = "This comparison has no file to close."; return }
+                if write, !onlyIfModified || session.active.isModified {
+                    guard session.save() else { return }
+                }
+                if !force, session.active.isModified {
+                    session.vimMessage = "No write since last change (add ! to override)"
+                    return
+                }
+                session.close(session.activeIndex)
+            case .edit(let path, let force):
+                if path.isEmpty {
+                    if force {
+                        session.commandMenu().resolve().actions.activate(MenuID("file.revert"))
+                    } else if session.active.isModified {
+                        session.vimMessage = "No write since last change (add ! to override)"
+                    } else {
+                        session.reload()
+                    }
+                    return
+                }
+                // As Vim reads a relative name: from the current file's
+                // folder, else the project's.
+                var expanded = path
+                if expanded == "~" || expanded.hasPrefix("~/") {
+                    expanded = NSHomeDirectory() + expanded.dropFirst()
+                }
+                let base = session.active.url?.deletingLastPathComponent() ?? session.project?.tree.root
+                let url = expanded.hasPrefix("/") || base == nil
+                    ? URL(fileURLWithPath: expanded) : URL(fileURLWithPath: expanded, relativeTo: base).standardizedFileURL
+                session.open([url])
+            case .switchTab(let next):
+                let count = session.documents.count
+                guard count > 1 else { return }
+                session.activate((session.activeIndex + (next ? 1 : count - 1)) % count)
             }
         }
         return view

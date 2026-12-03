@@ -1,6 +1,6 @@
 # ADR 005. Implement Vim editing in Swift and use Neovim for compatibility tests
 
-**Status** Accepted. Milestones 1–7 are implemented. The [settings guide](../lavaeditor-settings.md#vim-editing) lists the supported commands. The [Vim roadmap](../lavaeditor-vim-roadmap.md) covers the live substitution preview and the proposed milestones that follow.
+**Status** Accepted. Milestones 1–8 are implemented. The [settings guide](../lavaeditor-settings.md#vim-editing) lists the supported commands. The [Vim roadmap](../lavaeditor-vim-roadmap.md) covers the live substitution preview and the proposed milestones that follow.
 
 ## Context
 

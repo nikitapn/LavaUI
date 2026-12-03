@@ -1,7 +1,7 @@
 /// A line address of an Ex command: `5`, `.`, `$`, `'<`, `'>`, each with
 /// `+n`/`-n` offsets after it, or offsets alone (from the current line).
 public struct VimAddress: Equatable, Sendable {
-    public enum Base: Equatable, Sendable { case current, last, line(Int), visualStart, visualEnd }
+    public enum Base: Equatable, Sendable { case current, last, line(Int), visualStart, visualEnd, mark(Character) }
     public var base: Base
     public var offset = 0
 }
@@ -17,7 +17,8 @@ public struct VimLineRange: Equatable, Sendable {
 
     /// Zero-based lines, inclusive. `visual` is the last Visual selection's
     /// lines, if there was one.
-    public func resolve(caretLine: Int, lastLine: Int, visual: ClosedRange<Int>?) throws -> ClosedRange<Int> {
+    public func resolve(caretLine: Int, lastLine: Int, visual: ClosedRange<Int>?,
+                        mark: (Character) -> Int? = { _ in nil }) throws -> ClosedRange<Int> {
         func line(_ address: VimAddress) throws -> Int {
             let base: Int
             switch address.base {
@@ -27,6 +28,9 @@ public struct VimLineRange: Equatable, Sendable {
             case .visualStart, .visualEnd:
                 guard let visual else { throw VimRegex.Error("No Visual selection yet") }
                 base = address.base == .visualStart ? visual.lowerBound : visual.upperBound
+            case .mark(let name):
+                guard let line = mark(name) else { throw VimRegex.Error("Mark not set: " + String(name)) }
+                base = line
             }
             let resolved = base + address.offset
             guard resolved >= 0, resolved <= lastLine else { throw VimRegex.Error("Invalid range") }
@@ -50,6 +54,10 @@ public struct VimLineRange: Equatable, Sendable {
                 else if c == "$" { base = .last; rest = rest.dropFirst() }
                 else if rest.hasPrefix("'<") { base = .visualStart; rest = rest.dropFirst(2) }
                 else if rest.hasPrefix("'>") { base = .visualEnd; rest = rest.dropFirst(2) }
+                else if c == "'", let name = rest.dropFirst().first, name.isASCII, name.isLetter {
+                    base = .mark(name)
+                    rest = rest.dropFirst(2)
+                }
                 else if c.isASCII, c.isNumber {
                     let digits = rest.prefix { $0.isASCII && $0.isNumber }
                     base = .line(Int(digits) ?? 0)
@@ -185,6 +193,18 @@ public struct VimSubstitution {
 /// What a `:` prompt is, as far as the parts this implements go.
 public enum VimExCommand {
     case write
+    /// `:q`, `:q!`, `:wq`, `:x`: close the tab, writing first for `wq` (and
+    /// for `x` when modified); `force` discards unsaved changes.
+    case quit(write: Bool, onlyIfModified: Bool, force: Bool)
+    /// `:e path`, `:e` (the file again), `:e!` (discarding changes).
+    case edit(path: String, force: Bool)
+    /// `:bn`, `:bp`: the next or previous tab.
+    case buffer(next: Bool)
+    /// `:noh`: hide the search highlight until the next search.
+    case noHighlight
+    /// `:sort` with its flags: `!` reverse, `i` ignore case, `n` numeric,
+    /// `u` unique. No range means the whole buffer.
+    case sort(VimLineRange, reverse: Bool, ignoreCase: Bool, numeric: Bool, unique: Bool)
     case substitute(VimSubstitution)
     /// `:42`, `:$`, `:'<`: go to that line.
     case line(VimLineRange)
@@ -201,8 +221,29 @@ public enum VimExCommand {
         if rest.isEmpty { return range.map(VimExCommand.line) ?? .incomplete }
         let name = rest.prefix { $0.isLetter }
         let tail = rest.dropFirst(name.count)
+        let bang = tail.first == "!"
+        let argument = String((bang ? tail.dropFirst() : tail).drop { $0 == " " })
+        let separated = tail.isEmpty || bang || tail.first == " "
         if tail.isEmpty, range == nil, name == "w" { return .write }
-        if tail.isEmpty, !name.isEmpty, "substitute".hasPrefix(name) { return .incomplete }
+        if range == nil, separated {
+            if name == "e" || name == "edit" { return .edit(path: argument, force: bang) }
+            if argument.isEmpty {
+                if name == "q" || name == "quit" { return .quit(write: false, onlyIfModified: false, force: bang) }
+                if name == "wq" { return .quit(write: true, onlyIfModified: false, force: bang) }
+                if name == "x" || name == "xit" { return .quit(write: true, onlyIfModified: true, force: bang) }
+                if ["bn", "bnext"].contains(name) { return .buffer(next: true) }
+                if ["bp", "bprevious", "bprev", "bN", "bNext"].contains(name) { return .buffer(next: false) }
+                if !bang, name == "noh" || name == "nohlsearch" { return .noHighlight }
+            }
+        }
+        if name == "sort" || name == "sor", separated {
+            let flags = argument.filter { $0 != " " }
+            guard flags.allSatisfy({ "inu".contains($0) }) else { return .unknown }
+            return .sort(range ?? .whole, reverse: bang, ignoreCase: flags.contains("i"),
+                         numeric: flags.contains("n"), unique: flags.contains("u"))
+        }
+        let known = ["substitute", "quit", "wq", "xit", "edit", "bnext", "bprevious", "nohlsearch", "sort"]
+        if tail.isEmpty, !name.isEmpty, known.contains(where: { $0.hasPrefix(name) }) { return .incomplete }
         // `'` waiting for its mark.
         if rest == "'" { return .incomplete }
         return .unknown

@@ -1249,6 +1249,19 @@ extension LeafNode {
         let capture = navigation == .jump || (navigation == .move && lastCaretKeyTime.map { now - $0 > 0.6 } != false)
         let departure = capture ? captureCaretDeparture() : nil
         vim.visibleLines = visibleLogicalLines()
+        // `gj`/`gk`: by screen row, which only the wrap knows. A copy of the
+        // rows, taken now: the closure runs while `editing` is borrowed for
+        // the input below, and reading the leaf's would be a second access.
+        let layout = editing.layout
+        vim.screenRows = { offset, delta in
+            let rows = layout.rows
+            guard !rows.isEmpty else { return nil }
+            let row = layout.rowIndex(ofOffset: offset)
+            let target = max(0, min(rows.count - 1, row + delta))
+            guard target != row else { return nil }
+            let column = offset - rows[row].lowerBound
+            return rows[target].lowerBound + min(column, max(0, rows[target].count - 1))
+        }
         let action = input(&editing)
         if label != vim.label { onVimStatus?(vim.label) }
         if revision != editing.revision {

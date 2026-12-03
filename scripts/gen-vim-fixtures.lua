@@ -106,6 +106,14 @@ local cases = {
   -- Neovim leaves 'startofline' off: line jumps and line deletes keep the column.
   {"ab\n    cd", "G"}, {"ab\n    cd", "lG"}, {"    ab\ncd", "jgg"}, {"ab\n    cd\nef", "2G"},
   {"x\n  ab\n  cd", "jldd"}, {"  ab\n  cd", "ldd"}, {"ab\ncd", "Gj"}, {"ab\ncd", "dk"},
+  -- Marks, the jump back, mark ranges, :sort (milestone 8).
+  {"ab\n  cd\nef", "jlmagg'a"}, {"ab\n  cd\nef", "jlmagg`a"}, {"ab\ncd\nef", "jmaGd'a"}, {"ab cd", "wmab0y`a"},
+  {"ab\ncd", "jlmaggOnew<Esc>`a"}, {"ab\ncd\nef", "jmaggdd'a"}, {"ab\ncd", "lmax`a"},
+  {"a\nb\nc\nd", "G''"}, {"a\nb\nc\nd", "G''''"}, {"a\nb\nc\nd", "jlG``"}, {"x a\ny\nz a", "/a<CR>``"},
+  {"a\nb\nc\nd", "jmajjmb:'a,'bs/$/!/<CR>"}, {"a\nb", "'z"},
+  {"c\na\nb", ":sort<CR>"}, {"c\na\nb", ":sort!<CR>"}, {"b\nA\na\nB", ":sort i<CR>"}, {"x10\nx9\ny\nx-2", ":sort n<CR>"},
+  {"b\na\nb\na", ":sort u<CR>"}, {"z\nc\na\nb\nz", ":2,4sort<CR>"}, {"B\nb\na", ":sort ui<CR>"},
+  {"ab\ncd", "gj"}, {"ab\ncd", "jgk"},
 }
 local function offset(pos, lines)
   local byte = pos[2]

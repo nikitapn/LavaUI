@@ -21,6 +21,12 @@ public final class VimRegisters {
 
 public enum VimAction: Equatable {
     case command(String), definition, notice(String)
+    /// `:q`, `:wq`, `:x` and their `!` forms.
+    case closeTab(write: Bool, onlyIfModified: Bool, force: Bool)
+    /// `:e path`; an empty path is the current file again.
+    case edit(path: String, force: Bool)
+    /// `:bn`, `:bp`.
+    case switchTab(next: Bool)
 }
 
 /// Each mounted document has its own parser. The native editing state owns every splice.
@@ -99,6 +105,20 @@ public final class VimEditing {
     /// The logical lines fully in view, for `H`, `M` and `L`; set by the
     /// editor, which knows the viewport.
     public var visibleLines: ClosedRange<Int>?
+    /// `gj` and `gk`: the character offset `delta` screen rows from an offset,
+    /// keeping its place in the row, or nil at the first or last row. Set by
+    /// the editor, which knows how lines wrap.
+    public var screenRows: ((Int, Int) -> Int?)?
+
+    /// Marks `a`–`z` (and capitals, kept per document), as UTF-8 offsets at
+    /// the revision they were set in; edits since move them.
+    private var marks: [Character: (offset: Int, revision: UInt64)] = [:]
+    /// Where the cursor was before the last jump, for `''` and ``` `` ```.
+    private var lastJump: (offset: Int, revision: UInt64)?
+    /// Search matches stay highlighted after Enter until `:noh`, as
+    /// Neovim's 'hlsearch' does by default.
+    private var highlightsSearch = false
+    private var highlightCache: (revision: UInt64, pattern: String, lines: Range<Int>, preview: VimPreview?)?
     public private(set) var block: Block?
     private var changeRows = 0
     private var blockInsertOrigin: Int?
@@ -120,6 +140,7 @@ public final class VimEditing {
 
     public func navigation(for key: Character) -> Navigation {
         guard operation == nil, prompt.isEmpty, confirm == nil else { return .none }
+        if prefix == "'" || prefix == "`" { return .jump }
         if prefix == "g" && key == "g" { return .jump }
         guard prefix.isEmpty else { return .none }
         if "GnN*#%{}HML".contains(key) { return .jump }
@@ -421,7 +442,7 @@ public final class VimEditing {
         let pattern = command.pattern.isEmpty ? registers.search : command.pattern
         guard !pattern.isEmpty else { throw VimRegex.Error("No previous search pattern") }
         let lines = try command.range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
-                                              visual: visualLines(in: state))
+                                              visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
         let all = try found(pattern, ignoreCase: command.ignoreCase, in: state).get()
         var picked: [VimRegex.Match] = []
         var lastLine = -1
@@ -482,11 +503,19 @@ public final class VimEditing {
         }
         guard prompt.hasPrefix(":") else { return (nil, nil) }
         switch VimExCommand.parse(prompt, previous: registers.replacement) {
-        case .write, .incomplete: return (nil, nil)
+        case .write, .incomplete, .quit, .edit, .buffer, .noHighlight: return (nil, nil)
+        case .sort(let range, _, _, _, _):
+            do {
+                _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                      visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
+                return (nil, nil)
+            } catch let error as VimRegex.Error {
+                return (nil, PromptHint(error.message, isError: true))
+            } catch { return (nil, nil) }
         case .unknown: return (nil, PromptHint("Unknown command", isError: true))
         case .line(let range):
             do {
-                _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state), visual: visualLines(in: state))
+                _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state), visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
                 return (nil, nil)
             } catch let error as VimRegex.Error {
                 return (nil, PromptHint(error.message, isError: true))
@@ -521,6 +550,12 @@ public final class VimEditing {
         let input = prompt
         remember(prompt: input)
         historyWalk = nil
+        let jumpFrom = (offset: state.utf8Offset(of: state.focus), revision: state.revision)
+        defer {
+            if state.utf8Offset(of: state.focus) != jumpFrom.offset, state.revision == jumpFrom.revision {
+                lastJump = jumpFrom
+            }
+        }
         if input.hasPrefix("/") || input.hasPrefix("?") {
             clearPrompt()
             if input.count > 1 { registers.search = String(input.dropFirst()) }
@@ -545,13 +580,37 @@ public final class VimEditing {
             clearPrompt()
             do {
                 let lines = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
-                                              visual: visualLines(in: state))
+                                              visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
                 // Neovim leaves 'startofline' off: the column stays.
                 let column = state.text.distance(from: lineStart(state.focus, in: state.text), to: state.focus)
                 let target = vertical(from: state.focus, delta: lines.upperBound - caretLine(in: state),
                                       in: state.text, column: column)
                 state.setCursor(normalIndex(target, in: state.text))
                 scrollRequest = .centerIfHidden
+                return nil
+            } catch let error as VimRegex.Error {
+                return .notice(error.message)
+            } catch { return nil }
+        case .quit(let write, let onlyIfModified, let force):
+            clearPrompt()
+            return .closeTab(write: write, onlyIfModified: onlyIfModified, force: force)
+        case .edit(let path, let force):
+            clearPrompt()
+            return .edit(path: path, force: force)
+        case .buffer(let next):
+            clearPrompt()
+            return .switchTab(next: next)
+        case .noHighlight:
+            clearPrompt()
+            highlightsSearch = false
+            return nil
+        case .sort(let range, let reverse, let ignoreCase, let numeric, let unique):
+            clearPrompt()
+            guard !readOnly else { return .notice("The document is read-only") }
+            do {
+                let lines = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                              visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
+                sortLines(lines, reverse: reverse, ignoreCase: ignoreCase, numeric: numeric, unique: unique, state: &state)
                 return nil
             } catch let error as VimRegex.Error {
                 return .notice(error.message)
@@ -587,6 +646,7 @@ public final class VimEditing {
         registers.search = pattern
         registers.searchBackward = false
         registers.replacement = command.replacementSource ?? ""
+        highlightsSearch = true
         guard !plan.matches.isEmpty, let replacements = plan.replacements else {
             return command.quiet ? nil : .notice("Pattern not found: " + pattern)
         }
@@ -698,6 +758,7 @@ public final class VimEditing {
         let hit = backward
             ? matches.last(where: { $0.lowerBound < here }) ?? matches.last
             : matches.first(where: { $0.lowerBound > here }) ?? matches.first
+        highlightsSearch = true
         guard let hit else { return .notice("Pattern not found: " + query) }
         state.setCursor(state.index(atOffset: hit.lowerBound))
         scrollRequest = .centerIfHidden
@@ -707,6 +768,14 @@ public final class VimEditing {
     /// Called only for committed characters outside native Insert mode.
     public func input(_ key: Character, in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
         guard mode != .insert else { return nil }
+        // A jump remembers where it left from, for `''`.
+        let jumpFrom = mode == .normal && navigation(for: key) == .jump
+            ? (offset: state.utf8Offset(of: state.focus), revision: state.revision) : nil
+        defer {
+            if let jumpFrom, state.utf8Offset(of: state.focus) != jumpFrom.offset || state.revision != jumpFrom.revision {
+                lastJump = jumpFrom
+            }
+        }
         if confirm != nil { return confirmKey(key, state: &state) }
         if !prompt.isEmpty {
             let at = prompt.index(prompt.startIndex, offsetBy: max(1, min(promptCursor, prompt.count)))
@@ -890,6 +959,13 @@ public final class VimEditing {
             return nil
         }
         if prefix.isEmpty, "fFtT".contains(key) { prefix = String(key); return nil }
+        if prefix.isEmpty, operation == nil, mode == .normal, key == "m" { prefix = "m"; return nil }
+        if prefix == "m" {
+            if key.isASCII, key.isLetter { marks[key] = (state.utf8Offset(of: state.focus), state.revision) }
+            clearCommand()
+            return nil
+        }
+        if prefix.isEmpty, key == "'" || key == "`" { prefix = String(key); return nil }
         if prefix.isEmpty, key == "z", operation == nil, mode == .normal { prefix = "z"; return nil }
         if prefix == "z" {
             // `zz` `zt` `zb` keep the column; `z.` `z-` go to the first
@@ -976,6 +1052,7 @@ public final class VimEditing {
         }
         if let op = operation {
             let linewise = ["j","k","gg","G","_","H","M","L"].contains(motion) || (motion == "%" && digits > 0)
+                || (motion.count == 2 && motion.first == "'")
             var end = max(here, dest)
             let inclusive = ["e","$","E","ge","gE","%"].contains(motion) || findForward == true
             if motion == "{" || motion == "}", dest != here {
@@ -1702,6 +1779,19 @@ public final class VimEditing {
                                          in: text) {
             return target
         }
+        if motion.count == 2, let kind = motion.first, kind == "'" || kind == "`", let name = motion.last {
+            guard let offset = markOffset(name, in: state) else { return nil }
+            let at = state.index(atUTF8Offset: min(offset, text.utf8.count))
+            return kind == "'" ? firstNonblank(at, in: text) : normalIndex(at, in: text)
+        }
+        if motion == "gj" || motion == "gk" {
+            // With no editor to say how lines wrap, screen rows are lines.
+            guard let rows = screenRows else {
+                return destination(motion == "gj" ? "j" : "k", from: at, count: count, numbered: numbered, state: state)
+            }
+            guard let target = rows(state.offset(of: i), motion == "gj" ? count : -count) else { return nil }
+            return normalIndex(state.index(atOffset: target), in: text)
+        }
         switch motion {
         case "h":
             for _ in 0..<count where i > text.startIndex {
@@ -2047,5 +2137,126 @@ extension VimEditing {
         }
         let endLine = lineEnd(last, in: text)
         return (first..<(endLine == text.endIndex ? endLine : text.index(after: endLine)), true)
+    }
+}
+
+
+// MARK: - Marks, the search highlight and :sort
+
+extension VimEditing {
+    /// A mark's offset in the buffer as it is now, following the edits made
+    /// since it was set: text inserted or removed before it moves it, and a
+    /// removal around it leaves it where the removal began.
+    fileprivate func mapped(_ mark: (offset: Int, revision: UInt64), in state: TextEditingState) -> Int {
+        guard mark.revision != state.revision else { return mark.offset }
+        guard let changes = state.changes(since: mark.revision) else { return min(mark.offset, state.text.utf8.count) }
+        var offset = mark.offset
+        for change in changes {
+            if offset >= change.offset + change.removedLength {
+                offset += change.inserted.utf8.count - change.removedLength
+            } else if offset > change.offset {
+                offset = change.offset
+            }
+        }
+        return offset
+    }
+
+    /// `a`–`z`, `'` or `` ` `` (before the last jump), `<` and `>` (the last
+    /// Visual selection's ends). Nil when it is not set.
+    fileprivate func markOffset(_ name: Character, in state: TextEditingState) -> Int? {
+        switch name {
+        case "'", "`":
+            guard let jump = lastJump else { return nil }
+            return mapped(jump, in: state)
+        case "<", ">":
+            guard let (a, b) = lastVisual else { return nil }
+            return name == "<" ? a : b
+        default:
+            guard let mark = marks[name] else { return nil }
+            let offset = mapped(mark, in: state)
+            marks[name] = (offset, state.revision)
+            return offset
+        }
+    }
+
+    /// A mark's line, for ranges such as `:'a,'bs`.
+    fileprivate func markLine(_ name: Character, in state: TextEditingState) -> Int? {
+        guard let offset = markOffset(name, in: state) else { return nil }
+        let index = state.index(atUTF8Offset: min(offset, state.text.utf8.count))
+        return TextLines.lineNumbers(of: [state.offset(of: index)], in: state.text)[0]
+    }
+
+    /// The last search's matches in `lines` (character offsets, whole logical
+    /// lines), while it is highlighted: after a search until `:noh`. Only what
+    /// is on screen is searched, so a long buffer costs nothing per keystroke.
+    public func searchHighlight(in state: TextEditingState, lines: Range<Int>) -> VimPreview? {
+        guard highlightsSearch, prompt.isEmpty, confirm == nil, !registers.search.isEmpty else { return nil }
+        if let cache = highlightCache, cache.revision == state.revision, cache.pattern == registers.search,
+           cache.lines == lines {
+            return cache.preview
+        }
+        var preview: VimPreview?
+        if let regex = try? VimRegex(registers.search) {
+            let lower = state.index(atOffset: lines.lowerBound)
+            let upper = state.text.index(lower, offsetBy: lines.count, limitedBy: state.text.endIndex) ?? state.text.endIndex
+            if let found = try? regex.matches(in: String(state.text[lower..<upper])), !found.isEmpty {
+                let matches = found.map { ($0.range.lowerBound + lines.lowerBound)..<($0.range.upperBound + lines.lowerBound) }
+                let caret = state.offset(of: state.focus)
+                preview = VimPreview(revision: state.revision, matches: matches,
+                                     current: matches.firstIndex { $0.contains(caret) || $0.lowerBound == caret })
+            }
+        }
+        highlightCache = (state.revision, registers.search, lines, preview)
+        return preview
+    }
+
+    /// `:sort`: the lines in `range` in order — by their text, ignoring case
+    /// with `i`, by the first number in each with `n` (lines without one
+    /// first), reversed with `!`, duplicates dropped with `u`. One undo step;
+    /// the cursor goes to the first line.
+    fileprivate func sortLines(_ range: ClosedRange<Int>, reverse: Bool, ignoreCase: Bool, numeric: Bool,
+                               unique: Bool, state: inout TextEditingState) {
+        let text = state.text
+        let first = vertical(from: text.startIndex, delta: range.lowerBound, in: text, column: 0)
+        let lastStart = vertical(from: text.startIndex, delta: range.upperBound, in: text, column: 0)
+        let end = lineEnd(lastStart, in: text)
+        var lines = text[first..<end].split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        func number(_ line: String) -> Int? {
+            var digits = ""
+            var sign = ""
+            for c in line {
+                if c.isASCII, c.isNumber { digits.append(c) } else if !digits.isEmpty { break } else { sign = c == "-" ? "-" : "" }
+            }
+            return digits.isEmpty ? nil : Int(sign + digits)
+        }
+        func key(_ line: String) -> String { ignoreCase ? line.lowercased() : line }
+        if numeric {
+            lines = lines.enumerated().sorted { a, b in
+                switch (number(a.element), number(b.element)) {
+                case let (x?, y?): return x != y ? x < y : a.offset < b.offset
+                case (nil, _?): return true
+                case (_?, nil): return false
+                default: return a.offset < b.offset
+                }
+            }.map(\.element)
+        } else {
+            lines = lines.enumerated().sorted { a, b in
+                let (x, y) = (key(a.element), key(b.element))
+                return x != y ? x < y : a.offset < b.offset
+            }.map(\.element)
+        }
+        if reverse { lines.reverse() }
+        if unique {
+            var kept: [String] = []
+            for line in lines where kept.last.map({ numeric ? number($0) != number(line) : key($0) != key(line) }) ?? true {
+                kept.append(line)
+            }
+            lines = kept
+        }
+        let firstOffset = state.utf8Offset(of: first)
+        state.beginVimChange()
+        state.replace(first..<end, with: lines.joined(separator: "\n"))
+        state.endVimChange()
+        state.setCursor(state.index(atUTF8Offset: firstOffset))
     }
 }
