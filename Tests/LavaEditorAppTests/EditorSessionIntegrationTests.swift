@@ -1,0 +1,278 @@
+import Foundation
+import LavaDiffCore
+import LavaGitCore
+@testable import LavaProjectCore
+import LavaUI
+import XCTest
+@testable import LavaEditorApp
+
+final class EditorSessionIntegrationTests: XCTestCase {
+    private var scratchRoot: URL!
+    private var savedXDGConfig: String?
+    private var savedXDGData: String?
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        scratchRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lava-editor-integration-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: scratchRoot, withIntermediateDirectories: true)
+
+        savedXDGConfig = ProcessInfo.processInfo.environment["XDG_CONFIG_HOME"]
+        savedXDGData = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+        let configDir = scratchRoot.appendingPathComponent("config", isDirectory: true)
+        let dataDir = scratchRoot.appendingPathComponent("data", isDirectory: true)
+        setenv("XDG_CONFIG_HOME", configDir.path, 1)
+        setenv("XDG_DATA_HOME", dataDir.path, 1)
+        AppSettings.configure(appName: "LavaEditorTest-\(UUID().uuidString)")
+        SessionPersistence.shared.adoptImplicit()
+    }
+
+    override func tearDownWithError() throws {
+        SessionPersistence.shared.adoptImplicit()
+        if let savedXDGConfig { setenv("XDG_CONFIG_HOME", savedXDGConfig, 1) } else { unsetenv("XDG_CONFIG_HOME") }
+        if let savedXDGData { setenv("XDG_DATA_HOME", savedXDGData, 1) } else { unsetenv("XDG_DATA_HOME") }
+        try? FileManager.default.removeItem(at: scratchRoot)
+        try super.tearDownWithError()
+    }
+
+    private func writeFile(_ url: URL, _ content: String) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: url)
+    }
+
+    @discardableResult
+    private func runGit(_ args: [String], in dir: URL) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        process.arguments = args
+        process.currentDirectoryURL = dir
+        let out = Pipe()
+        process.standardOutput = out
+        process.standardError = out
+        try process.run()
+        process.waitUntilExit()
+        let text = String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+        if process.terminationStatus != 0 {
+            XCTFail("git \(args.joined(separator: " ")) failed (\(process.terminationStatus)): \(text)")
+        }
+        return text
+    }
+
+    private func waitUntil(timeout: TimeInterval = 2.0, _ condition: () -> Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            MainQueue.drain()
+            if condition() { return true }
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+        MainQueue.drain()
+        return condition()
+    }
+
+    // MARK: - Per-folder session persistence
+
+    func testPerFolderSessionPersistsAndRestoresAcrossFolderSwitches() throws {
+        let folderA = scratchRoot.appendingPathComponent("projectA", isDirectory: true)
+        let folderB = scratchRoot.appendingPathComponent("projectB", isDirectory: true)
+        let a1 = folderA.appendingPathComponent("a1.swift")
+        let a2 = folderA.appendingPathComponent("a2.swift")
+        let aNested = folderA.appendingPathComponent("sub/nested.swift")
+        let b1 = folderB.appendingPathComponent("b1.md")
+
+        try writeFile(a1, "let a = 1\n")
+        try writeFile(a2, "let a = 2\n")
+        try writeFile(aNested, "let nested = true\n")
+        try writeFile(b1, "# Project B\n")
+
+        let session = EditorSession()
+        session.openFolder(folderA)
+        session.open([a1, a2])
+        session.toggleTabPin(0) // pin a1
+        session.sidebarView = .sourceControl
+        session.sidebarFraction = 0.31
+        session.project?.reveal(aNested)
+        session.activate(1) // a2 active
+        session.checkpointSession()
+
+        // Switch to folder B: A's session is flushed, B starts clean.
+        session.openFolder(folderB)
+        XCTAssertEqual(session.project?.tree.root.standardizedFileURL, folderB.standardizedFileURL)
+        XCTAssertEqual(session.documents.compactMap(\.url), [])
+        session.open([b1])
+        session.checkpointSession()
+
+        // Switch back to folder A: tabs, pin state, active tab, sidebar view & fraction, expanded folders restore.
+        session.openFolder(folderA)
+        XCTAssertEqual(session.project?.tree.root.standardizedFileURL, folderA.standardizedFileURL)
+        XCTAssertEqual(session.documents.compactMap { $0.url?.standardizedFileURL },
+                       [a1.standardizedFileURL, a2.standardizedFileURL])
+        XCTAssertEqual(session.documents.map(\.tabState), [.pinned, .open])
+        XCTAssertEqual(session.active.url?.standardizedFileURL, a2.standardizedFileURL)
+        XCTAssertEqual(session.sidebarView, .sourceControl)
+        XCTAssertEqual(session.sidebarFraction, 0.31, accuracy: 0.001)
+        XCTAssertTrue(session.project?.tree.expanded.contains("sub") == true)
+
+        // Switch back to folder B: b1 restores.
+        session.openFolder(folderB)
+        XCTAssertEqual(session.documents.compactMap { $0.url?.standardizedFileURL }, [b1.standardizedFileURL])
+    }
+
+    func testUnsavedChangesPromptBeforeSwitchingFolders() throws {
+        let folderA = scratchRoot.appendingPathComponent("dirtyA", isDirectory: true)
+        let folderB = scratchRoot.appendingPathComponent("cleanB", isDirectory: true)
+        let a1 = folderA.appendingPathComponent("a1.swift")
+        try writeFile(a1, "original\n")
+        try FileManager.default.createDirectory(at: folderB, withIntermediateDirectories: true)
+
+        let session = EditorSession()
+        session.openFolder(folderA)
+        session.open([a1])
+        session.documents[session.activeIndex].text = "edited\n"
+        session.documents[session.activeIndex].isModified = true
+
+        session.openFolder(folderB)
+        XCTAssertNotNil(session.pendingWorkspace)
+        XCTAssertEqual(session.project?.tree.root.standardizedFileURL, folderA.standardizedFileURL)
+
+        session.resolveWorkspaceOpening(save: true)
+        XCTAssertNil(session.pendingWorkspace)
+        XCTAssertEqual(session.project?.tree.root.standardizedFileURL, folderB.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: a1, encoding: .utf8), "edited\n")
+    }
+
+    // MARK: - Stale diff after external agent edit
+
+    func testExternalEditReloadsBeforeDiffCompareChangeAndCompareWithHEAD() throws {
+        let repo = scratchRoot.appendingPathComponent("gitrepo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        let file = repo.appendingPathComponent("Sample.swift")
+        try writeFile(file, "import Foundation\nlet value = 1\n")
+
+        try runGit(["init"], in: repo)
+        try runGit(["config", "user.email", "test@example.com"], in: repo)
+        try runGit(["config", "user.name", "Test"], in: repo)
+        try runGit(["add", "."], in: repo)
+        try runGit(["commit", "-m", "initial"], in: repo)
+
+        let session = EditorSession()
+        session.openFolder(repo)
+        XCTAssertTrue(waitUntil { session.project?.repository != nil }, "repository should be adopted")
+        session.open([file])
+        XCTAssertEqual(session.active.text, "import Foundation\nlet value = 1\n")
+        XCTAssertFalse(session.active.isModified)
+
+        // Simulate an external agent modifying the file on disk while it is already open in a tab.
+        let agentEdit1 = "import Foundation\nlet value = 42\n"
+        try writeFile(file, agentEdit1)
+
+        // compareWithHEAD must reload the unmodified tab from disk instead of diffing stale text.
+        session.compareWithHEAD()
+        let diff1 = try XCTUnwrap(session.visibleDiff)
+        XCTAssertFalse(diff1.diff.isEmpty)
+        XCTAssertEqual(diff1.newText, agentEdit1)
+        XCTAssertEqual(session.active.text, agentEdit1)
+        session.closeDiff()
+
+        // Second external edit on disk, opened via Source Control compareChange.
+        let agentEdit2 = "import Foundation\nlet value = 99\nlet extra = true\n"
+        try writeFile(file, agentEdit2)
+        let item = SourceControlList.Item(path: "Sample.swift", group: .changes, change: .modified, isUntracked: false)
+        session.compareChange(item)
+        let diff2 = try XCTUnwrap(session.visibleDiff)
+        XCTAssertFalse(diff2.diff.isEmpty)
+        XCTAssertEqual(diff2.newText, agentEdit2)
+        XCTAssertEqual(session.active.text, agentEdit2)
+        session.closeDiff()
+
+        // If the user has unsaved edits in the tab, external disk bytes must NOT overwrite them.
+        let unsaved = "import Foundation\nlet value = 12345\n"
+        session.documents[session.activeIndex].text = unsaved
+        session.documents[session.activeIndex].isModified = true
+        try writeFile(file, "import Foundation\nlet value = 0\n")
+        session.compareWithHEAD()
+        XCTAssertEqual(session.visibleDiff?.newText, unsaved)
+        XCTAssertEqual(session.active.text, unsaved)
+    }
+
+    // MARK: - Side preview follows active previewable file
+
+    func testSidePreviewFollowsActivePreviewableFile() throws {
+        let dir = scratchRoot.appendingPathComponent("preview", isDirectory: true)
+        let doc1 = dir.appendingPathComponent("one.md")
+        let code = dir.appendingPathComponent("code.swift")
+        let doc2 = dir.appendingPathComponent("two.md")
+        try writeFile(doc1, "# One\n")
+        try writeFile(code, "let x = 1\n")
+        try writeFile(doc2, "# Two\n")
+
+        let session = EditorSession()
+        session.open([doc1, code, doc2])
+        session.activate(0)
+        let id1 = session.documents[0].id
+        let id2 = session.documents[2].id
+
+        session.openPreviewToSide(of: 0, using: .markdown)
+        XCTAssertEqual(session.sidePreview?.sourceID, id1)
+
+        // Navigating to a non-previewable file keeps the current side preview.
+        session.activate(1)
+        XCTAssertEqual(session.sidePreview?.sourceID, id1)
+
+        // Navigating to another previewable file switches the side preview to it.
+        session.activate(2)
+        XCTAssertEqual(session.sidePreview?.sourceID, id2)
+
+        // Switching back follows back to doc1.
+        session.activate(0)
+        XCTAssertEqual(session.sidePreview?.sourceID, id1)
+    }
+
+    // MARK: - Pinned tab reordering
+
+    func testPinnedTabReorderingStaysWithinPinnedRegion() throws {
+        let dir = scratchRoot.appendingPathComponent("tabs", isDirectory: true)
+        let urls = try (1...4).map { i -> URL in
+            let url = dir.appendingPathComponent("f\(i).swift")
+            try writeFile(url, "// \(i)\n")
+            return url
+        }
+
+        let session = EditorSession()
+        session.open(urls)
+        let ids = session.documents.map(\.id)
+        session.toggleTabPin(0) // pin f1
+        session.toggleTabPin(1) // pin f2
+        XCTAssertEqual(session.documents.map(\.id), [ids[0], ids[1], ids[2], ids[3]])
+        XCTAssertEqual(session.documents.map(\.tabState), [.pinned, .pinned, .open, .open])
+
+        // Reorder pinned f1 after pinned f2.
+        session.reorderTab(id: ids[0], to: 1)
+        XCTAssertEqual(session.documents.map(\.id), [ids[1], ids[0], ids[2], ids[3]])
+
+        // Dragging pinned f2 past unpinned tabs clamps to end of pinned group.
+        session.reorderTab(id: ids[1], to: 3)
+        XCTAssertEqual(session.documents.map(\.id), [ids[0], ids[1], ids[2], ids[3]])
+
+        // Dragging unpinned f4 into pinned region clamps to first unpinned slot.
+        session.reorderTab(id: ids[3], to: 0)
+        XCTAssertEqual(session.documents.map(\.id), [ids[0], ids[1], ids[3], ids[2]])
+    }
+
+    // MARK: - Markdown link navigation
+
+    func testMarkdownLinkOpensRelativeFileInSession() throws {
+        let dir = scratchRoot.appendingPathComponent("links", isDirectory: true)
+        let md = dir.appendingPathComponent("docs/guide.md")
+        let target = dir.appendingPathComponent("src/main.swift")
+        try writeFile(md, "See [main](../src/main.swift)\n")
+        try writeFile(target, "print(\"hi\")\n")
+
+        let session = EditorSession()
+        session.openFolder(dir)
+        session.open([md])
+        session.openMarkdownLink("../src/main.swift")
+
+        XCTAssertEqual(session.active.url?.standardizedFileURL, target.standardizedFileURL)
+        XCTAssertEqual(session.active.text, "print(\"hi\")\n")
+    }
+}

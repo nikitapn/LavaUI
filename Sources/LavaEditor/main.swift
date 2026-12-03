@@ -1,0 +1,3 @@
+import LavaEditorApp
+
+LavaEditorApp.main()

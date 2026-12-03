@@ -98,7 +98,7 @@ var products: [Product] = [
     .executable(name: "LavaExplorer", targets: ["LavaExplorerApp"]),
     .executable(name: "LavaPass", targets: ["LavaPassApp"]),
     .executable(name: "LavaTerm", targets: ["LavaTermApp"]),
-    .executable(name: "LavaEditor", targets: ["LavaEditorApp"]),
+    .executable(name: "LavaEditor", targets: ["LavaEditor"]),
     .executable(name: "LavaBench", targets: ["LavaBench"]),
     .executable(name: "TwoWindows", targets: ["TwoWindows"]),
     .executable(name: "LavaSurface", targets: ["LavaSurface"]),
@@ -676,7 +676,7 @@ var targets: [Target] = [
     .systemLibrary(name: "CSQLite", pkgConfig: "sqlite3", providers: [.apt(["libsqlite3-dev"])]),
     .target(name: "LavaOrgNotes", dependencies: ["CSQLite"]),
     .testTarget(name: "LavaOrgNotesTests", dependencies: ["LavaOrgNotes", "LavaEditorSettings"]),
-    .executableTarget(
+    .target(
         name: "LavaEditorApp",
         dependencies: [
             "CExtensionHost", "LavaOrgNotes",
@@ -688,6 +688,16 @@ var targets: [Target] = [
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
         resources: [.copy("Resources")],
+        swiftSettings: interopCxx + wasmKitUnderCxx
+    ),
+    .executableTarget(
+        name: "LavaEditor",
+        dependencies: ["LavaEditorApp"],
+        swiftSettings: interopCxx + wasmKitUnderCxx
+    ),
+    .testTarget(
+        name: "LavaEditorAppTests",
+        dependencies: ["LavaEditorApp", "LavaProjectCore", "LavaGitCore", "LavaDiffCore", "LavaUI"],
         swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     .target(
@@ -756,8 +766,8 @@ var targets: [Target] = [
     ),
     .executableTarget(
         name: "LavaBench",
-        dependencies: ["LavaUI", "LavaText", "TraceLoomCore", "LavaTermCore"],
-        swiftSettings: interopCxx
+        dependencies: ["LavaUI", "LavaText", "TraceLoomCore", "LavaTermCore", "LavaEditorApp"],
+        swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     .testTarget(name: "LavaTextTests", dependencies: ["LavaText"], resources: [.copy("Fixtures")]),
     .testTarget(name: "LavaMenuTests", dependencies: ["LavaMenu"]),

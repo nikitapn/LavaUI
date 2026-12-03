@@ -9,8 +9,7 @@ import LavaUI
 /// selection, grapheme-correct motion, wrapping) is the framework's, and this
 /// target is the shell around it: which files are open, where they came from,
 /// and where they are written back.
-@main
-struct LavaEditorApp {
+public struct LavaEditorApp {
     /// The Ctrl keys Vim mode takes before the menu shortcuts: Normal and
     /// Visual mode's, or the command line's editing keys while a prompt is
     /// open. Insert mode takes none.
@@ -23,7 +22,7 @@ struct LavaEditorApp {
                 KeyCode.d, KeyCode.u, KeyCode.e, KeyCode.y].contains(key)
     }
 
-    static func main() {
+    public static func main() {
         if let status = ExtensionHost.entryPoint(Array(CommandLine.arguments.dropFirst())) {
             exit(status)
         }

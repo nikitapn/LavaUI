@@ -80,6 +80,7 @@ let launchDirectory = URL(
 var scenarios =
     TextScenarios.all()
     + EditorScenarios.all()
+    + EditorAppScenarios.all()
     + ListScenarios.all()
     + ImageScenarios.all()
     + TraceLoomScenarios.all()
