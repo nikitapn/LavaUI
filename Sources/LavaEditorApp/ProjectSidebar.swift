@@ -63,16 +63,19 @@ struct ProjectSidebar: View {
     @Bindable var session: EditorSession
     let project: ProjectSession
     let appearance: EditorAppearance
+    @State private var activityFocused = false
 
     var body: some View {
         VStack(flexGrow: 1, spacing: 0) {
             titleStrip
-            ActivityBar(session: session, project: project, appearance: appearance)
+            ActivityBar(session: session, project: project, appearance: appearance,
+                        isFocused: $activityFocused)
             switch session.sidebarView {
             case .explorer:
                 ProjectExplorer(session: session, project: project, appearance: appearance)
             case .search:
-                SearchPanel(session: session, project: project, appearance: appearance)
+                SearchPanel(session: session, project: project, appearance: appearance,
+                            activityFocused: $activityFocused)
             case .sourceControl:
                 SourceControlPanel(session: session, project: project, appearance: appearance)
             case .agents:

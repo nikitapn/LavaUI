@@ -8,6 +8,7 @@ struct SearchPanel: View {
     @Bindable var session: EditorSession
     let project: ProjectSession
     let appearance: EditorAppearance
+    @Binding var activityFocused: Bool
 
     private var model: SearchPanelModel { session.projectSearch }
     private var root: URL { project.tree.root }
@@ -57,23 +58,31 @@ struct SearchPanel: View {
         VStack(spacing: 7) {
             Text("Search", color: .primary, font: session.fonts.tabSelected)
             HStack(alignment: .center, spacing: 2) {
-                field(\.query, placeholder: "Search", id: "search-query", autoFocus: true,
-                      selectionOnFocus: .all,
-                      onKey: { [session, project, model] event in
-                          // Down leaves the field for the results, as in
-                          // any search box with a list under it.
-                          guard event.key == KeyCode.down, event.mods == 0 else { return false }
-                          return Self.enterResults(session: session, project: project, model: model,
-                                                   rowHeight: rowHeight)
+                field(\.query, placeholder: "Search", id: "search-query", autoFocus: !activityFocused,
+                      selectionOnFocus: .all, onUp: { activityFocused = true },
+                      onDown: {
+                          model.includeFocused = true
+                          return true
                       })
                     .focused(Binding(get: { model.queryFocused }, set: { model.queryFocused = $0 }))
                 toggle("Aa", "Match Case", id: "search-case", option: \.caseSensitive)
                 toggle("ab", "Match Whole Word", id: "search-word", option: \.wholeWord)
                 toggle(".*", "Use Regular Expression", id: "search-regex", option: \.regularExpression)
             }
-            field(\.include, placeholder: "Files to include", id: "search-include")
+            field(\.include, placeholder: "Files to include", id: "search-include",
+                  onUp: { model.queryFocused = true },
+                  onDown: {
+                      model.excludeFocused = true
+                      return true
+                  })
+                .focused(Binding(get: { model.includeFocused }, set: { model.includeFocused = $0 }))
                 .tooltip("Files to include, separated by commas")
-            field(\.exclude, placeholder: "Files to exclude", id: "search-exclude")
+            field(\.exclude, placeholder: "Files to exclude", id: "search-exclude",
+                  onUp: { model.includeFocused = true },
+                  onDown: {
+                      Self.enterResults(session: session, project: project, model: model, rowHeight: rowHeight)
+                  })
+                .focused(Binding(get: { model.excludeFocused }, set: { model.excludeFocused = $0 }))
                 .tooltip("Files to exclude, separated by commas")
             Text(model.summary(for: root), color: .muted, font: session.fonts.status, lineLimit: 2)
                 .agentId("search-summary")
@@ -85,9 +94,9 @@ struct SearchPanel: View {
     private func field(
         _ key: WritableKeyPath<ProjectSearchOptions, String>, placeholder: String,
         id: String, autoFocus: Bool = false, selectionOnFocus: TextField.FocusSelection = .none,
-        onKey: ((KeyEvent) -> Bool)? = nil
+        onUp: @escaping () -> Void, onDown: @escaping () -> Bool
     ) -> some View {
-        let field = TextField(
+        TextField(
             text: Binding(get: { model.options(for: root)[keyPath: key] }, set: { value in
                 var options = model.options(for: root)
                 guard options[keyPath: key] != value else { return }
@@ -99,7 +108,16 @@ struct SearchPanel: View {
             restingOutline: true,
             onSubmit: { model.search(root: root, options: model.options(for: root), immediate: true) }
         )
-        return (onKey.map { field.onKey($0) } ?? field)
+        .onKey { event in
+            guard event.mods == 0 else { return false }
+            switch event.key {
+            case KeyCode.up:
+                onUp()
+                return true
+            case KeyCode.down: return onDown()
+            default: return false
+            }
+        }
         .flexGrow(1)
         .flexShrink(1)
         .agentId(id)
@@ -240,7 +258,7 @@ struct SearchPanel: View {
 
     // MARK: - Keyboard
 
-    /// From the query field into the results: the first match is selected
+    /// From the filters into the results: the first match is selected
     /// and shown, and the list takes the keyboard.
     private static func enterResults(
         session: EditorSession, project: ProjectSession, model: SearchPanelModel, rowHeight: Float
@@ -257,7 +275,7 @@ struct SearchPanel: View {
     /// (`ProjectTree.step`, a file being a folder of its lines), and a match
     /// they reach is shown with the keyboard left here. Enter on a match
     /// opens it to work in; on a file it folds. Up from the first row goes
-    /// back to the query.
+    /// back to the last filter.
     private static func handleKey(
         _ event: KeyEvent, session: EditorSession, project: ProjectSession,
         model: SearchPanelModel, rowHeight: Float
@@ -269,7 +287,7 @@ struct SearchPanel: View {
         switch event.key {
         case KeyCode.up:
             if model.selected == nil || model.selected == rows.first?.id {
-                        model.queryFocused = true
+                model.excludeFocused = true
                 return true
             }
             key = .up

@@ -8,6 +8,7 @@ struct ActivityBar: View {
     @Bindable var session: EditorSession
     let project: ProjectSession
     let appearance: EditorAppearance
+    @Binding var isFocused: Bool
 
     /// Glyphs as SVG path data in a 24-unit box — Lucide's `files`, `search`
     /// and `git-branch` (ISC licence). Strings rather than hand-placed
@@ -49,10 +50,39 @@ struct ActivityBar: View {
             Spacer()
         }
         .padding(EdgeInsets(top: 0, leading: 10, bottom: 0, trailing: 10))
+        .focusable(onKey: handleKey)
+        .focused($isFocused)
+    }
+
+    private func handleKey(_ event: KeyEvent) -> Bool {
+        guard event.mods == 0 else { return false }
+        switch event.key {
+        case KeyCode.left, KeyCode.right:
+            let views = SidebarView.allCases
+            guard let index = views.firstIndex(of: session.sidebarView) else { return false }
+            let step = event.key == KeyCode.left ? -1 : 1
+            let next = index + step
+            if views.indices.contains(next) { session.showSidebar(views[next]) }
+        case KeyCode.down, KeyCode.enter:
+            switch session.sidebarView {
+            case .search: session.projectSearch.queryFocused = true
+            case .explorer: project.treeFocused = true
+            case .sourceControl:
+                guard project.isInRepository else { return false }
+                project.sourceControl.listFocused = true
+            case .agents: return false
+            }
+        case KeyCode.escape:
+            session.controller.focus()
+        default:
+            return false
+        }
+        return true
     }
 
     private func item(_ view: SidebarView, theme: Theme) -> some View {
         let selected = session.sidebarView == view
+        let focused = selected && isFocused
         let badge = view == .sourceControl ? project.changes.count : 0
         let session = self.session
         let shapes = Self.glyph(view)
@@ -61,11 +91,21 @@ struct ActivityBar: View {
         let badgeFont = session.fonts.status ?? FontStore.default
         return Canvas(
             label: "activity-\(view.rawValue)", width: .pt(36 * appearance.scale), height: .pt(32 * appearance.scale),
-            onTap: { session.showSidebar(view) }
+            onTap: {
+                if view == .search {
+                    session.showProjectSearch()
+                } else {
+                    session.showSidebar(view)
+                }
+            }
         ) { list, frame in
             if selected {
                 list.roundedRect(x: frame.x, y: frame.y, w: frame.w, h: frame.h,
                                  color: theme.selectionFill, radius: 7)
+            }
+            if focused {
+                list.strokedRect(x: frame.x, y: frame.y, w: frame.w, h: frame.h,
+                                 color: accent, radius: 7)
             }
             let size = 18 * appearance.scale
             list.strokeIcon(

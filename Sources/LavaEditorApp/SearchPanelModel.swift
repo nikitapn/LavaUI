@@ -34,6 +34,8 @@ final class SearchPanelModel {
     private var searching = false
     private var failure: String?
     var queryFocused = false
+    var includeFocused = false
+    var excludeFocused = false
     /// The result row the keyboard is on, by `Entry.id`.
     var selected: String?
     /// Whether the results hold the keyboard.
