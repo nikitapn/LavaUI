@@ -94,6 +94,8 @@ final class EditorSession {
         }
     }
     var pendingWorkspace: WorkspaceOpening?
+    @ObservationIgnored var tracksAgentTabs = false
+    let detachedAgents: DetachedAgents?
     @ObservationIgnored var hasCheckpointed = false
     /// Set for secondary editor windows that started clean because another
     /// instance was already running, so an untouched empty window does not
@@ -422,7 +424,8 @@ final class EditorSession {
         case failed(String)
     }
 
-    init(editor: Editor? = nil, seam: WorkspaceSeam = .local, workspaceName: String? = nil) {
+    init(editor: Editor? = nil, seam: WorkspaceSeam = .local, workspaceName: String? = nil,
+         detachedAgents: DetachedAgents? = DetachedAgents.local) {
         files = seam.files
         workspaceSearch = seam.search
         git = seam.git
@@ -430,6 +433,7 @@ final class EditorSession {
         workspaceTerminals = seam.terminals
         workspaceExtensions = seam.extensions
         remoteHost = seam.host
+        self.detachedAgents = seam.host == nil ? detachedAgents : nil
         fontEditor = editor
         let levels = Self.windowZoomLevels
         let percent = AppSettings.int(forKey: "windowZoomPercent") ?? 100
@@ -535,7 +539,10 @@ final class EditorSession {
     /// The session kept in settings when no workspace or folder is open.
     /// Also migrates pre-per-folder snapshots that stored `projectRoot` here.
     func restoreImplicitSession() {
-        guard let saved = AppSettings.value(forKey: "session", as: EditorSessionSnapshot.self) else { return }
+        guard let saved = AppSettings.value(forKey: "session", as: EditorSessionSnapshot.self) else {
+            restoreAgentTabs()
+            return
+        }
         applySession(saved, revealActive: true)
         if !isRemote, let root = project?.tree.root.standardizedFileURL {
             AppSettings.set(root.path, forKey: "lastFolder")
@@ -559,6 +566,7 @@ final class EditorSession {
         var seen = Set<String>()
         let files = saved.files.filter { $0.path.hasPrefix("/") && seen.insert($0.path).inserted }
         cancelPendingClose()
+        for terminal in agentTerminals { terminal.session.stop() }
         documents = EditorTabPolicy.restored(files.map {
             EditorDocument(id: takeID(), url: URL(fileURLWithPath: $0.path), text: "",
                            tabState: $0.tabState ?? .open,
@@ -583,6 +591,7 @@ final class EditorSession {
         } else if let url = active.url, let project {
             project.selected = project.tree.path(of: url)
         }
+        restoreAgentTabs()
     }
 
     var sessionDestination: SessionPersistence.Destination {
@@ -597,7 +606,7 @@ final class EditorSession {
         guard !isRemote else { return }
         let destination = sessionDestination
         if skipEmptyImplicitCheckpoint && destination == .implicit
-            && !documents.contains(where: { $0.url != nil })
+            && !tracksAgentTabs && !documents.contains(where: { $0.url != nil })
         {
             return
         }
@@ -605,7 +614,7 @@ final class EditorSession {
             skipEmptyImplicitCheckpoint = false
         }
         hasCheckpointed = true
-        SessionPersistence.shared.checkpoint(sessionSnapshot(), to: destination)
+        SessionPersistence.shared.checkpoint(sessionSnapshot(), to: destination, agents: agentTabLayout)
     }
 
     func sessionSnapshot(useLivePosition: Bool = true) -> EditorSessionSnapshot {
@@ -1189,9 +1198,8 @@ final class EditorSession {
             if let tab = documents.firstIndex(where: { $0.id == preview.id }) { close(tab) }
         }
         guard let index = documents.firstIndex(where: { $0.id == sourceID }) else { return }
-        // An agent's terminal tab takes its shell with it — and the agent,
-        // whose conversation stays saved to be resumed.
-        if case .terminal(let terminal)? = documents[index].preview?.content, !terminal.session.exited {
+        // Close the viewer's PTY. The agent's pane stays in tmux.
+        if case .terminal(let terminal)? = documents[index].preview?.content {
             terminal.session.stop()
         }
         let origin = index == activeIndex ? navigationLocation : nil

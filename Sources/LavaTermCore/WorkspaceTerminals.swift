@@ -32,7 +32,14 @@ public protocol WorkspaceTerminal: AnyObject, Sendable {
 
 /// PTYs on this machine.
 public struct LocalWorkspaceTerminals: WorkspaceTerminals {
-    public init() {}
+    private let command: [String]?
+
+    public init() { command = nil }
+
+    /// Runs an executable directly in the PTY, with its arguments.
+    public init(executable: String, arguments: [String]) {
+        command = [executable] + arguments
+    }
 
     public func shell(
         cols: Int, rows: Int, directory: String?,
@@ -40,7 +47,7 @@ public struct LocalWorkspaceTerminals: WorkspaceTerminals {
         onExit: @escaping @Sendable (Int32) -> Void
     ) -> (any WorkspaceTerminal)? {
         let session = PtySession(onData: onData, onExit: onExit)
-        return session.start(cols: cols, rows: rows, directory: directory) ? session : nil
+        return session.start(cols: cols, rows: rows, directory: directory, command: command) ? session : nil
     }
 }
 

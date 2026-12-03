@@ -71,6 +71,10 @@ final class AgentLaunch {
 extension EditorSession {
     func startNewAgent(_ agent: AgentSession.Agent) {
         guard let repository = project?.repository, agentLaunch == nil else { return }
+        guard detachedAgents != nil else {
+            agents.notice = "Install tmux to open an interactive agent tab."
+            return
+        }
         let launch = AgentLaunch(agent: agent, repository: repository)
         agentLaunch = launch
         let id = launch.id
@@ -142,7 +146,6 @@ extension EditorSession {
 
     private func finishAgentLaunch(_ launch: AgentLaunch, directory: URL) {
         agentLaunch = nil
-        let title = InlineChatView.name(launch.agent)
         var command = launch.agent.rawValue
         if launch.agent == .claude {
             command += " --permission-mode auto"
@@ -150,8 +153,8 @@ extension EditorSession {
                 command += " --model " + Self.shellQuoted(chosen)
             }
         }
-        openAgentTerminal(key: "new:" + launch.id.uuidString, title: title, name: "new",
-                          directory: directory, command: command)
+        launchAgentTerminal(kind: launch.agent, name: directory.lastPathComponent,
+                            directory: directory, command: command)
         agents.notice = nil
     }
 }

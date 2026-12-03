@@ -247,15 +247,26 @@ extension EditorSession {
     /// The terminal — a panel tab or an agent's document tab — whose shell
     /// `pid` runs under, if any.
     func terminal(running pid: Int32) -> TerminalSession? {
-        let shells = (terminal.tabs + agentTerminals.map(\.session)).compactMap { tab in tab.shellPid.map { ($0, tab) } }
-        guard !shells.isEmpty else { return nil }
+        let viewers = agentTerminals.filter { $0.session.shellPid != nil && !$0.session.exited }
+        if !viewers.isEmpty,
+           let pane = detachedAgents?.sessions().first(where: { Self.process(pid, descendsFrom: $0.panePID) }),
+           let viewer = viewers.first(where: { $0.agent.id == pane.id }) {
+            return viewer.session
+        }
+        return terminal.tabs.first { tab in
+            tab.shellPid.map { Self.process(pid, descendsFrom: $0) } == true
+        }
+    }
+
+    static func process(_ pid: Int32, descendsFrom root: Int32) -> Bool {
+        guard root > 1 else { return false }
         var current = pid
         for _ in 0..<64 {
-            if let match = shells.first(where: { $0.0 == current }) { return match.1 }
-            guard current > 1, let parent = Self.parentPid(of: current) else { return nil }
+            if current == root { return true }
+            guard current > 1, let parent = Self.parentPid(of: current) else { return false }
             current = parent
         }
-        return nil
+        return false
     }
 
     /// The fourth field of `/proc/<pid>/stat`. The name in parentheses may

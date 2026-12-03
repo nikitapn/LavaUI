@@ -58,6 +58,8 @@ xorg-xwayland
 libpulse
 # LavaEditor's Org notes index.
 sqlite
+# LavaEditor's detached agent terminals.
+tmux
 # LavaExplorer: volume discovery, mounting and unmounting through the system bus.
 udisks2
 libarchive

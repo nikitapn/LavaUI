@@ -20,6 +20,7 @@ struct AgentWorktree: Equatable, Identifiable {
     let isOpen: Bool
     let changes: Int
     let sessions: [AgentRow]
+    let managed: [RunningDetachedAgent]
 }
 
 /// Refreshes worktrees and their saved sessions while the Agents panel is visible.
@@ -35,21 +36,22 @@ final class AgentsModel {
 
     /// Starts looking, and keeps on while `shouldContinue` says so — the
     /// view is still the one in the sidebar.
-    func poll(_ project: ProjectSession, shouldContinue: @escaping () -> Bool) {
+    func poll(_ project: ProjectSession, detachedAgents: DetachedAgents?, shouldContinue: @escaping () -> Bool) {
         let identity = ObjectIdentifier(project)
         guard pollingProject != identity else { return }
         pollingProject = identity
         loaded = false
-        tick(project.repository, root: project.tree.root, identity: identity, shouldContinue: shouldContinue)
+        tick(project.repository, root: project.tree.root, identity: identity,
+             detachedAgents: detachedAgents, shouldContinue: shouldContinue)
     }
 
     private func tick(_ repository: (any WorkspaceRepository)?, root: URL, identity: ObjectIdentifier,
-                      shouldContinue: @escaping () -> Bool) {
+                      detachedAgents: DetachedAgents?, shouldContinue: @escaping () -> Bool) {
         let cache = self.cache
         let ref = AgentsRef(self)
         let carry = ContinueCheck(shouldContinue)
         DispatchQueue.global(qos: .utility).async {
-            let rows = Self.scan(repository, root: root, cache: cache)
+            let rows = Self.scan(repository, root: root, cache: cache, detachedAgents: detachedAgents)
             MainQueue.async {
                 guard let model = ref.model, model.pollingProject == identity else { return }
                 guard carry.check() else {
@@ -65,19 +67,28 @@ final class AgentsModel {
                             model.pollingProject = nil
                             return
                         }
-                        model.tick(repository, root: root, identity: identity, shouldContinue: carry.check)
+                        model.tick(repository, root: root, identity: identity,
+                                   detachedAgents: detachedAgents, shouldContinue: carry.check)
                     }
                 }
             }
         }
     }
 
-    static func scan(_ repository: (any WorkspaceRepository)?, root: URL, cache: CodexSessions.MetaCache) -> [AgentWorktree] {
+    static func scan(_ repository: (any WorkspaceRepository)?, root: URL, cache: CodexSessions.MetaCache,
+                     detachedAgents: DetachedAgents?) -> [AgentWorktree] {
         let worktrees = (try? repository?.worktrees()) ?? [
             GitWorktree(name: root.lastPathComponent, root: root, branch: nil, isMain: true, isLocked: false),
         ]
         let directories = worktrees.map(\.root)
         let roots = directories.map { $0.standardizedFileURL.resolvingSymlinksInPath().pathComponents }
+        func worktreeIndex(for directory: URL) -> Int? {
+            let path = directory.standardizedFileURL.resolvingSymlinksInPath().pathComponents
+            // A nested worktree belongs to itself, including sessions started
+            // from one of its subdirectories.
+            return roots.indices.filter { path.starts(with: roots[$0]) }
+                .max { roots[$0].count < roots[$1].count }
+        }
         let live = ClaudeAgentsQuery.run()
         let now = Date()
         let openRoot = repository?.root ?? root
@@ -101,12 +112,13 @@ final class AgentsModel {
         }
         var byWorktree: [Int: [AgentRow]] = [:]
         for row in sessions {
-            let path = row.session.directory.standardizedFileURL.resolvingSymlinksInPath().pathComponents
-            // A nested worktree belongs to itself, including sessions started
-            // from one of its subdirectories.
-            let match = roots.indices.filter { path.starts(with: roots[$0]) }
-                .max { roots[$0].count < roots[$1].count }
-            if let match { byWorktree[match, default: []].append(row) }
+            if let match = worktreeIndex(for: row.session.directory) { byWorktree[match, default: []].append(row) }
+        }
+        var managedByWorktree: [Int: [RunningDetachedAgent]] = [:]
+        for running in detachedAgents?.sessions() ?? [] {
+            if let match = worktreeIndex(for: running.agent.directory) {
+                managedByWorktree[match, default: []].append(running)
+            }
         }
         var groups = worktrees.enumerated().map { index, tree in
             let changes = repository == nil ? 0 : ((try? GitRepository(root: tree.root).status())?.count ?? 0)
@@ -117,7 +129,7 @@ final class AgentsModel {
                 return left.id < right.id
             }
             return AgentWorktree(worktree: tree, isOpen: BranchPicker.samePath(tree.root, openRoot),
-                                 changes: changes, sessions: rows)
+                                 changes: changes, sessions: rows, managed: managedByWorktree[index] ?? [])
         }
         if let index = groups.firstIndex(where: { $0.sessions.contains(where: \.isCurrent) }), index > 0 {
             let current = groups.remove(at: index)
@@ -177,7 +189,7 @@ extension EditorSession {
     func startAgentsPolling() {
         guard let project else { return }
         let owner = SessionRef(session: self)
-        agents.poll(project) {
+        agents.poll(project, detachedAgents: detachedAgents) {
             let session = owner.session
             return session.showsSidebar && session.sidebarView == .agents && session.project === project
         }
@@ -278,15 +290,36 @@ struct AgentsPanel: View {
                 }
             }
             .padding(EdgeInsets(top: 6, leading: 8, bottom: 4, trailing: 6))
-            if group.sessions.isEmpty {
+            if group.sessions.isEmpty && group.managed.isEmpty {
                 Text("No agent session here", color: .muted, font: session.fonts.status, lineLimit: 1)
                     .padding(EdgeInsets(top: 0, leading: 8, bottom: 6, trailing: 6))
+            }
+            ForEach(group.managed) { running in
+                self.managedRow(running, theme: theme)
             }
             ForEach(group.sessions) { row in
                 self.row(row, theme: theme)
             }
         }
         .agentId("agents-row-\(tree.name)")
+    }
+
+    private func managedRow(_ running: RunningDetachedAgent, theme: Theme) -> some View {
+        let kind = running.agent.kind == "claude" ? "Claude" : "Codex"
+        return HStack(alignment: .center, spacing: 8, onClick: { session.openDetachedAgent(running) }) {
+            VStack(spacing: 2) {
+                Text(running.agent.name, color: .primary, font: session.fonts.tab, lineLimit: 1)
+                Text(kind + (running.isAttached ? " · attached" : " · detached"),
+                     color: .secondary, font: session.fonts.status, lineLimit: 1)
+            }
+            .flexGrow(1)
+            .flexShrink(1)
+        }
+        .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+        .hoverBackground(theme.hover)
+        .cornerRadius(8)
+        .cursor(.pointer)
+        .agentId("agents-terminal-\(running.id)")
     }
 
     private func row(_ row: AgentRow, theme: Theme) -> some View {

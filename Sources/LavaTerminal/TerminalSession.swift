@@ -60,6 +60,8 @@ public final class TerminalSession: @unchecked Sendable {
     /// Keys the terminal leaves to the app (its menu shortcuts) when it sees
     /// them first. Nil: none.
     @ObservationIgnored public var declinesKey: ((KeyEvent) -> Bool)?
+    /// A multiplexer owns the history and accepts SGR wheel events.
+    @ObservationIgnored public var reportsWheelAsMouse = false
 
     /// Where the shell starts, or this process's directory when nil.
     public let workingDirectory: URL?
@@ -413,6 +415,11 @@ public final class TerminalSession: @unchecked Sendable {
     @discardableResult
     public func scrollHistory(by delta: Int) -> Bool {
         guard delta != 0 else { return false }
+        if reportsWheelAsMouse {
+            let button = delta > 0 ? 64 : 65
+            write(String(repeating: "\u{1B}[<\(button);1;1M", count: min(64, abs(delta))))
+            return true
+        }
         if screen.onAlternateScreen {
             // One CSI arrow per notch. Same DECCKM spelling as the real keys.
             let seq = delta > 0

@@ -81,7 +81,7 @@ final class DocumentPreview {
     /// An agent's terminal tab. No source, like a chat tab.
     init(terminal: AgentTerminal, title: String, name: String) {
         sourceID = -1
-        optionID = "terminal:" + terminal.key
+        optionID = "terminal:" + terminal.agent.id.uuidString
         self.title = title
         sourceName = name
         agentBranch = terminal.session.workingDirectory.flatMap { Self.branchLabel(in: $0) }

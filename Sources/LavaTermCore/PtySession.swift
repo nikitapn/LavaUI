@@ -30,10 +30,11 @@ public final class PtySession: @unchecked Sendable {
         stop()
     }
 
-    /// Start `$SHELL` (or `/bin/bash`) in a new session attached to a PTY,
+    /// Start a command or a login shell in a new session attached to a PTY,
     /// in `directory` when given, else wherever this process is.
     @discardableResult
-    public func start(cols: Int = 80, rows: Int = 24, directory: String? = nil) -> Bool {
+    public func start(cols: Int = 80, rows: Int = 24, directory: String? = nil,
+                      command: [String]? = nil) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard !isRunning else { return true }
@@ -72,6 +73,25 @@ public final class PtySession: @unchecked Sendable {
         // async-signal-safe calls, and a Swift string conversion is not one.
         let workingDirectory = directory.flatMap { strdup($0) }
         defer { free(workingDirectory) }
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/bash"
+        let executable = command?.first ?? shell
+        let arguments = command.flatMap { $0.isEmpty ? nil : $0 } ?? ["-\((shell as NSString).lastPathComponent)"]
+        guard let program = strdup(executable) else {
+            close(master)
+            close(slave)
+            return false
+        }
+        var argv = arguments.map { strdup($0) }
+        defer {
+            free(program)
+            for arg in argv { free(arg) }
+        }
+        guard argv.allSatisfy({ $0 != nil }) else {
+            close(master)
+            close(slave)
+            return false
+        }
+        argv.append(nil)
 
         let pid = fork()
         if pid < 0 {
@@ -105,19 +125,7 @@ public final class PtySession: @unchecked Sendable {
             setenv("TERM", "xterm-256color", 1)
             setenv("COLORTERM", "truecolor", 1)
 
-            let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/bash"
-            let name = (shell as NSString).lastPathComponent
-            // Login shell (-bash) so profiles load
-            let argv0 = "-\(name)"
-            shell.withCString { sh in
-                argv0.withCString { a0 in
-                    var args: [UnsafeMutablePointer<CChar>?] = [
-                        UnsafeMutablePointer(mutating: a0),
-                        nil,
-                    ]
-                    execvp(sh, &args)
-                }
-            }
+            execvp(program, &argv)
             _exit(127)
         }
 

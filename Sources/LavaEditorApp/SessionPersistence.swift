@@ -24,6 +24,14 @@ final class SessionPersistence: @unchecked Sendable {
         case implicit
         case folder(URL)
         case workspace(URL)
+
+        fileprivate var agentLayoutKey: String {
+            switch self {
+            case .implicit: "implicit"
+            case .folder(let url): "folder:" + url.path
+            case .workspace(let url): "workspace:" + url.path
+            }
+        }
     }
 
     static var folderSessionsDirectory: URL {
@@ -38,18 +46,26 @@ final class SessionPersistence: @unchecked Sendable {
     private let lock = NSLock()
     private var latest: Checkpoint?
     private var saved: Checkpoint?
+    private var latestAgents: AgentTabLayout?
+    private var savedAgents: AgentTabLayout?
     private var scheduled = false
 
     private init() {
         atexit { SessionPersistence.shared.flush() }
     }
 
-    func checkpoint(_ snapshot: EditorSessionSnapshot, to destination: Destination) {
+    static func agentLayout(at destination: Destination) -> AgentTabLayout? {
+        AppSettings.value(forKey: "agentTabLayouts", as: [String: AgentTabLayout].self)?[destination.agentLayoutKey]
+    }
+
+    func checkpoint(_ snapshot: EditorSessionSnapshot, to destination: Destination, agents: AgentTabLayout? = nil) {
         lock.lock()
         defer { lock.unlock() }
         let checkpoint = Checkpoint(snapshot: snapshot, destination: destination)
-        guard latest != checkpoint else { return }
+        if latest?.destination != destination { savedAgents = nil }
+        guard latest != checkpoint || latestAgents != agents else { return }
         latest = checkpoint
+        latestAgents = agents
         guard !scheduled else { return }
         scheduled = true
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.4) {
@@ -66,6 +82,8 @@ final class SessionPersistence: @unchecked Sendable {
         let checkpoint = Checkpoint(snapshot: snapshot, destination: destination)
         latest = checkpoint
         saved = markSaved ? checkpoint : nil
+        latestAgents = nil
+        savedAgents = nil
     }
 
     /// Back to the implicit session: forget the previous checkpoint, so the
@@ -75,6 +93,8 @@ final class SessionPersistence: @unchecked Sendable {
         defer { lock.unlock() }
         latest = nil
         saved = nil
+        latestAgents = nil
+        savedAgents = nil
     }
 
     static func writeWorkspace(_ snapshot: EditorSessionSnapshot, to url: URL) throws {
@@ -95,7 +115,16 @@ final class SessionPersistence: @unchecked Sendable {
     }
 
     private func flushLocked() {
-        guard let latest, latest != saved else { return }
+        guard let latest else { return }
+        if let agents = latestAgents, agents != savedAgents {
+            AppSettings.update([String: AgentTabLayout].self, forKey: "agentTabLayouts") { stored in
+                var layouts = stored ?? [:]
+                layouts[latest.destination.agentLayoutKey] = agents.tabs.isEmpty ? nil : agents
+                return layouts
+            }
+            savedAgents = agents
+        }
+        guard latest != saved else { return }
         // An older worker must never overwrite the final snapshot on exit.
         switch latest.destination {
         case .workspace(let url):

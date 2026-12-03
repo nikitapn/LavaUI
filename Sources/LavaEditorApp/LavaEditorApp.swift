@@ -301,6 +301,8 @@ public struct LavaEditorApp {
                     "Close Inline Chat", id: "assistant.close",
                     isEnabled: session.inlineChat != nil
                 ) { session.closeInlineChat() }
+                MenuItem("Stop Agent", id: "assistant.stop-agent",
+                         isEnabled: session.activeAgentTerminal != nil) { session.stopActiveAgent() }
             }
             Menu("Git", id: "git") {
                 MenuItem(

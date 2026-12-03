@@ -71,6 +71,67 @@ final class EditorSessionIntegrationTests: XCTestCase {
 
     // MARK: - Per-folder session persistence
 
+    func testAgentTabReattachesToLivePaneAfterEditorCloses() throws {
+        guard let local = DetachedAgents.local else { throw XCTSkip("tmux is not installed") }
+        let socket = scratchRoot.appendingPathComponent("tmux").path
+        let backend = DetachedAgents(executable: local.executable, socket: ["-S", socket])
+        let folder = scratchRoot.appendingPathComponent("project #1", isDirectory: true)
+        let first = folder.appendingPathComponent("first.txt")
+        let last = folder.appendingPathComponent("last.txt")
+        let output = folder.appendingPathComponent("agent-output")
+        try writeFile(first, "first")
+        try writeFile(last, "last")
+        let script = """
+            printf 'ready\n'
+            n=0
+            while IFS= read -r line; do
+                n=$((n+1))
+                printf '%s:%s\n' "$n" "$line" >> agent-output
+            done
+            """
+        var editor: EditorSession? = EditorSession(detachedAgents: backend)
+        editor?.openFolder(folder)
+        editor?.open([first])
+        editor?.launchAgentTerminal(kind: .codex, name: "Test agent", directory: folder,
+                                    command: "/bin/sh -c " + EditorSession.shellQuoted(script))
+        let initial = try XCTUnwrap(backend.sessions().first, editor?.notice ?? "pane did not start")
+        defer { try? backend.stop(initial.agent) }
+        editor?.open([last])
+        let agentIndex = try XCTUnwrap(editor?.documents.firstIndex { $0.preview != nil })
+        editor?.activate(agentIndex)
+        FrameTasks.drain()
+        XCTAssertTrue(waitUntil { backend.sessions().first?.isAttached == true })
+        editor?.activeAgentTerminal?.session.write("before\r")
+        XCTAssertTrue(waitUntil { (try? String(contentsOf: output, encoding: .utf8)) == "1:before\n" })
+        editor?.checkpointSession()
+        SessionPersistence.shared.flush()
+        // End the viewer's PTY the way process exit would. The other editor
+        // below runs in this same test process.
+        editor?.activeAgentTerminal?.session.stop()
+        editor = nil
+        XCTAssertTrue(waitUntil { backend.sessions().first?.isAttached == false })
+
+        let reopened = EditorSession(detachedAgents: backend)
+        reopened.restoreSession()
+        let restored = try XCTUnwrap(reopened.activeAgentTerminal)
+        XCTAssertEqual(restored.agent, initial.agent)
+        XCTAssertEqual(reopened.documents.map(\.url), [first, nil, last])
+        FrameTasks.drain()
+        XCTAssertTrue(waitUntil { backend.sessions().first?.isAttached == true })
+        XCTAssertEqual(backend.sessions().first?.panePID, initial.panePID)
+        restored.session.write("after\r")
+        XCTAssertTrue(waitUntil { (try? String(contentsOf: output, encoding: .utf8)) == "1:before\n2:after\n" })
+
+        reopened.close(reopened.activeIndex)
+        XCTAssertTrue(waitUntil { backend.sessions().first?.isAttached == false })
+        let detached = try XCTUnwrap(backend.sessions().first)
+        reopened.openDetachedAgent(detached)
+        FrameTasks.drain()
+        XCTAssertTrue(waitUntil { backend.sessions().first?.isAttached == true })
+        reopened.stopActiveAgent()
+        XCTAssertTrue(waitUntil { backend.sessions().isEmpty && reopened.agentTerminals.isEmpty })
+    }
+
     func testPerFolderSessionPersistsAndRestoresAcrossFolderSwitches() throws {
         let folderA = scratchRoot.appendingPathComponent("projectA", isDirectory: true)
         let folderB = scratchRoot.appendingPathComponent("projectB", isDirectory: true)

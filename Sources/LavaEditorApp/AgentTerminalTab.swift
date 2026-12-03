@@ -3,28 +3,20 @@ import LavaAgentCore
 import LavaTerminal
 import LavaUI
 
-/// An agent's own terminal UI in an editor tab: `claude` or `codex`,
-/// running interactively in a shell of its own.
-///
-/// The CLI's interactive UI is the one input both agents fully support —
-/// permission prompts, pasting a screenshot, selecting and copying, every
-/// slash command — so rather than imitate it, the editor gives it a tab.
-/// The tab is a plain terminal: the command is typed into a shell, and
-/// leaving the agent leaves you in that shell in its folder.
+/// The editor owns only the attached client. tmux owns the agent's PTY.
 final class AgentTerminal {
-    /// Which tab this is, so opening the same session again brings it
-    /// forward: `session:<id>`, or `new:<worktree name>`.
-    let key: String
+    let agent: DetachedAgent
     let session: TerminalSession
 
-    init(key: String, session: TerminalSession) {
-        self.key = key
+    init(agent: DetachedAgent, session: TerminalSession) {
+        self.agent = agent
         self.session = session
     }
+
+    deinit { session.stop() }
 }
 
 extension EditorSession {
-    /// Agent tabs open in the document area.
     var agentTerminals: [AgentTerminal] {
         documents.compactMap { document in
             if case .terminal(let terminal)? = document.preview?.content { return terminal }
@@ -32,50 +24,143 @@ extension EditorSession {
         }
     }
 
-    /// Opens (or brings forward) a tab running `command` in a fresh shell
-    /// in `directory`.
-    func openAgentTerminal(key: String, title: String, name: String, directory: URL, command: String) {
-        if let index = documents.firstIndex(where: { document in
-            if case .terminal(let terminal)? = document.preview?.content { return terminal.key == key && !terminal.session.exited }
-            return false
-        }) {
-            activate(index)
-            focusActiveAgentTerminal()
+    var activeAgentTerminal: AgentTerminal? {
+        guard documents.indices.contains(activeIndex),
+              case .terminal(let terminal)? = documents[activeIndex].preview?.content else { return nil }
+        return terminal
+    }
+
+    var agentTabLayout: AgentTabLayout? {
+        guard tracksAgentTabs else { return nil }
+        var tabs: [AgentTabLayout.Tab] = []
+        var filesBefore = 0
+        for document in documents {
+            if case .terminal(let terminal)? = document.preview?.content {
+                tabs.append(.init(id: terminal.agent.id, filesBefore: filesBefore))
+            } else if document.url != nil {
+                filesBefore += 1
+            }
+        }
+        return AgentTabLayout(tabs: tabs, active: activeAgentTerminal?.agent.id)
+    }
+
+    func launchAgentTerminal(kind: AgentSession.Agent, conversation: String? = nil, name: String,
+                             directory: URL, command: String) {
+        guard let backend = detachedAgents else {
+            notice = "Install tmux to open an interactive agent tab."
             return
         }
+        let agent = DetachedAgent(id: UUID(), kind: kind.rawValue, conversation: conversation,
+                                  name: name, directory: directory)
+        do {
+            try backend.launch(agent, command: command)
+            openDetachedAgent(agent, backend: backend, isAttached: false)
+        } catch {
+            notice = "Could not start the agent. \(error.localizedDescription)"
+        }
+    }
+
+    func openDetachedAgent(_ running: RunningDetachedAgent) {
+        guard let backend = detachedAgents else { return }
+        // Refresh because the sidebar's status can be up to one poll behind.
+        guard let live = backend.sessions().first(where: { $0.id == running.id }) else {
+            notice = "This agent has exited."
+            return
+        }
+        openDetachedAgent(live.agent, backend: backend, isAttached: live.isAttached)
+    }
+
+    private func openDetachedAgent(_ agent: DetachedAgent, backend: DetachedAgents, isAttached: Bool) {
+        if let terminal = agentTerminals.first(where: { $0.agent.id == agent.id && !$0.session.exited }) {
+            bringForward(terminal.session)
+            return
+        }
+        guard !isAttached else {
+            notice = "This agent is attached in another LavaEditor window."
+            return
+        }
+        documents.append(makeAgentTab(agent, backend: backend))
+        tracksAgentTabs = true
+        activate(documents.count - 1)
+        focusActiveAgentTerminal()
+        checkpointSession()
+    }
+
+    func restoreAgentTabs() {
+        tracksAgentTabs = false
+        guard !isRemote, let layout = SessionPersistence.agentLayout(at: sessionDestination),
+              !layout.tabs.isEmpty, let backend = detachedAgents else { return }
+        let running = Dictionary(uniqueKeysWithValues: backend.sessions().map { ($0.id, $0) })
+        let priorActive = active.id
+        var next = documents
+        if next.count == 1, next[0].url == nil, next[0].preview == nil, !next[0].isModified {
+            next.removeAll()
+        }
+        var seen = Set<UUID>()
+        var inserted = 0
+        var hasOtherViewer = false
+        var restoredActive: Int?
+        for saved in layout.tabs {
+            guard seen.insert(saved.id).inserted, let live = running[saved.id] else { continue }
+            guard !live.isAttached else {
+                hasOtherViewer = true
+                continue
+            }
+            let tab = makeAgentTab(live.agent, backend: backend)
+            let index = min(next.count, max(0, min(saved.filesBefore, documents.count)) + inserted)
+            next.insert(tab, at: index)
+            inserted += 1
+            if layout.active == saved.id { restoredActive = tab.id }
+        }
+        // Another window may be the owner of this layout. Preserve its
+        // checkpoint until this window opens an agent itself.
+        tracksAgentTabs = !hasOtherViewer
+        guard inserted > 0 else { return }
+        documents = next
+        activeIndex = documents.firstIndex { $0.id == (restoredActive ?? priorActive) } ?? 0
+        focusActiveAgentTerminal()
+    }
+
+    func stopActiveAgent() {
+        guard let agent = activeAgentTerminal?.agent, let backend = detachedAgents else { return }
+        do {
+            try backend.stop(agent)
+        } catch {
+            notice = "Could not stop the agent. \(error.localizedDescription)"
+        }
+    }
+
+    private func makeAgentTab(_ agent: DetachedAgent, backend: DetachedAgents) -> EditorDocument {
         if terminal.font == nil, let editor = imageEditor {
             terminal.font = TerminalFont.load(into: editor, pixelSize: documentFont?.pixelSize ?? 15)
         }
-        let shell = TerminalSession(workingDirectory: directory)
+        let shell = TerminalSession(workingDirectory: agent.directory, terminals: backend.viewer(for: agent))
         shell.keysBeforeShortcuts = true
         shell.declinesKey = TerminalPanel.editorKeeps
-        let tab = AgentTerminal(key: key, session: shell)
-        stashPosition()
-        documents.append(EditorDocument(id: takeID(), url: nil, text: "",
-                                        preview: DocumentPreview(terminal: tab, title: title, name: name)))
-        activate(documents.count - 1)
+        shell.reportsWheelAsMouse = true
+        let tab = AgentTerminal(agent: agent, session: shell)
+        let title = agent.kind == "claude" ? "Claude" : "Codex"
+        let document = EditorDocument(id: takeID(), url: nil, text: "",
+                                      preview: DocumentPreview(terminal: tab, title: title, name: agent.name))
+        let id = document.id
         let owner = LanguageSessionRef(self)
-        // After the frame, as the terminal panel does: the grid sizes the
-        // shell from its first paint.
         FrameTasks.after { [weak shell] in
-            guard let shell else { return }
+            guard let shell, let editor = owner.session,
+                  editor.documents.contains(where: { $0.id == id }) else { return }
             shell.start { [weak shell] in
-                // The shell ended (`exit`, or the tab killed it): the tab goes.
                 guard let shell, let editor = owner.session,
-                      let index = editor.documents.firstIndex(where: { document in
-                          if case .terminal(let t)? = document.preview?.content { return t.session === shell }
-                          return false
-                      }) else { return }
+                      let index = editor.documents.firstIndex(where: { $0.id == id }) else { return }
+                if shell.exitCode != 0 {
+                    editor.notice = "Could not attach to the agent terminal."
+                } else if backend.sessions().contains(where: { $0.id == agent.id && $0.isAttached }) {
+                    editor.notice = "This agent is attached in another LavaEditor window."
+                }
                 editor.close(index)
+                editor.checkpointSession()
             }
-            TerminalGrid.focus(shell)
-            // Once the shell has drawn its prompt: typed before that, the
-            // line is echoed twice — by the terminal, then by the prompt.
-            let box = ShellBox(shell)
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.4) {
-                MainQueue.async { box.shell?.write(command + "\n") }
-            }
+            if editor.active.id == id { TerminalGrid.focus(shell) }
         }
+        return document
     }
 
     /// The tab in front, if it is an agent's terminal, takes the keyboard —
@@ -92,36 +177,50 @@ extension EditorSession {
         "'" + text.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
-    /// A row of the Agents view, opened in its agent's own terminal UI:
-    /// attached while it runs in the background, resumed while nothing runs
-    /// it, brought forward while it runs in one of the editor's terminals.
-    /// One running in some other terminal cannot be joined — two UIs on one
-    /// session is two writers — so its transcript opens instead.
+    /// Reopen a managed pane or launch the terminal UI for a saved session.
+    /// Live sessions in other terminals can still be followed by transcript.
     func openAgent(_ row: AgentRow) {
         let agent = row.session
         let name = agent.title.count > 40 ? String(agent.title.prefix(39)) + "…" : agent.title
+        let managed = detachedAgents?.sessions() ?? []
+        if let running = managed.first(where: { entry in
+            entry.agent.kind == agent.agent.rawValue &&
+                (entry.agent.conversation == agent.id ||
+                 row.live.map { Self.process($0.pid, descendsFrom: entry.panePID) } == true)
+        }) {
+            openDetachedAgent(running)
+            return
+        }
+
         switch agent.agent {
         case .claude:
             if let live = row.live {
                 if live.isBackground {
-                    openAgentTerminal(key: "session:" + agent.id, title: "Claude", name: name,
-                                      directory: agent.directory, command: "claude attach \(live.attachName)")
+                    launchAgentTerminal(kind: .claude, conversation: agent.id, name: name,
+                                        directory: agent.directory, command: "claude attach " + Self.shellQuoted(live.attachName))
                 } else if let shell = terminal(running: live.pid) {
                     bringForward(shell)
                 } else {
                     openSessionChat(agent)
-                    notice = "This session runs in a terminal outside LavaEditor (pid \(live.pid)); its transcript is open instead."
+                    notice = "This session runs in a terminal outside LavaEditor (pid \(live.pid))."
                 }
             } else {
-                openAgentTerminal(key: "session:" + agent.id, title: "Claude", name: name,
-                                  directory: agent.directory, command: "claude --resume \(agent.id)")
+                launchAgentTerminal(kind: .claude, conversation: agent.id, name: name,
+                                    directory: agent.directory, command: "claude --resume " + Self.shellQuoted(agent.id))
             }
         case .codex:
-            if row.isCurrent || row.status != .stopped {
+            // A newly launched Codex pane has a tmux ID before it has a
+            // conversation ID. Keep its managed sidebar row as the entry point
+            // while the worktree may contain a transcript it is still writing.
+            let hasUnidentifiedPane = managed.contains {
+                $0.agent.kind == "codex" && $0.agent.conversation == nil &&
+                    BranchPicker.samePath($0.agent.directory, agent.directory)
+            }
+            if row.isCurrent || row.status != .stopped || hasUnidentifiedPane {
                 openSessionChat(agent)
             } else {
-                openAgentTerminal(key: "session:" + agent.id, title: "Codex", name: name,
-                                  directory: agent.directory, command: "codex resume \(Self.shellQuoted(agent.id))")
+                launchAgentTerminal(kind: .codex, conversation: agent.id, name: name,
+                                    directory: agent.directory, command: "codex resume " + Self.shellQuoted(agent.id))
             }
         }
     }
@@ -158,9 +257,4 @@ struct AgentTerminalView: View {
         }
         .agentId("agent-terminal")
     }
-}
-
-private struct ShellBox: @unchecked Sendable {
-    weak var shell: TerminalSession?
-    init(_ shell: TerminalSession) { self.shell = shell }
 }
