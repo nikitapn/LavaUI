@@ -112,7 +112,7 @@ public struct VSplitView<Top: View, Bottom: View>: PrimitiveView {
         SplitNode.mount(
             axis: .vertical, fraction: fraction, initialFraction: initialFraction,
             minFirst: minTop, minSecond: minBottom, style: style,
-            collapsesSecond: collapsesBottom,
+            collapsedPane: collapsesBottom ? .second : nil,
             first: top, second: bottom
         )
     }
@@ -122,7 +122,7 @@ public struct VSplitView<Top: View, Bottom: View>: PrimitiveView {
             node, axis: .vertical, fraction: fraction,
             initialFraction: initialFraction,
             minFirst: minTop, minSecond: minBottom, style: style,
-            collapsesSecond: collapsesBottom,
+            collapsedPane: collapsesBottom ? .second : nil,
             first: top, second: bottom
         )
     }
@@ -159,6 +159,8 @@ public struct HSplitView<Leading: View, Trailing: View>: PrimitiveView {
     public var leading: Leading
     /// The right pane.
     public var trailing: Trailing
+    /// Gives the trailing pane the whole width while keeping it mounted.
+    public var collapsesLeading: Bool = false
 
     /// Split driven by app state, so it can be persisted or set from elsewhere.
     public init(
@@ -166,6 +168,7 @@ public struct HSplitView<Leading: View, Trailing: View>: PrimitiveView {
         minLeading: Float = 80,
         minTrailing: Float = 80,
         style: SplitStyle = SplitStyle(),
+        collapsesLeading: Bool = false,
         @ViewBuilder leading: () -> Leading,
         @ViewBuilder trailing: () -> Trailing
     ) {
@@ -174,6 +177,7 @@ public struct HSplitView<Leading: View, Trailing: View>: PrimitiveView {
         self.minLeading = minLeading
         self.minTrailing = minTrailing
         self.style = style
+        self.collapsesLeading = collapsesLeading
         self.leading = leading()
         self.trailing = trailing()
     }
@@ -215,6 +219,7 @@ public struct HSplitView<Leading: View, Trailing: View>: PrimitiveView {
             axis: .horizontal, fraction: fraction,
             initialFraction: initialFraction,
             minFirst: minLeading, minSecond: minTrailing, style: style,
+            collapsedPane: collapsesLeading ? .first : nil,
             first: leading, second: trailing
         )
     }
@@ -224,6 +229,7 @@ public struct HSplitView<Leading: View, Trailing: View>: PrimitiveView {
             node, axis: .horizontal, fraction: fraction,
             initialFraction: initialFraction,
             minFirst: minLeading, minSecond: minTrailing, style: style,
+            collapsedPane: collapsesLeading ? .first : nil,
             first: leading, second: trailing
         )
     }
@@ -284,6 +290,8 @@ enum SplitAxis: Equatable {
 /// survives to the next layout — and both of those are questions only the box
 /// that owns both panes can answer.
 final class SplitNode: YogaBoxNode {
+    enum Pane { case first, second }
+
     let axis: SplitAxis
     private(set) var firstNode: any AnyViewNode
     private(set) var secondNode: any AnyViewNode
@@ -299,11 +307,10 @@ final class SplitNode: YogaBoxNode {
     }
     /// Writes the fraction back to the app's binding, on release only.
     var onCommit: ((Float) -> Void)?
-    /// The second pane and the divider are out of the layout; the first takes
-    /// everything. See `VSplitView.collapsesBottom`.
-    var collapsesSecond = false {
+    /// A collapsed pane and the divider are out of layout while the other pane fills it.
+    var collapsedPane: Pane? {
         didSet {
-            guard collapsesSecond != oldValue else { return }
+            guard collapsedPane != oldValue else { return }
             applyHandleStyle()
             applyPaneFlex()
             ViewInvalidation.markNeedsLayout()
@@ -429,9 +436,10 @@ final class SplitNode: YogaBoxNode {
         let names = axis == .vertical
             ? ("SplitTop", "SplitBottom")
             : ("SplitLeading", "SplitTrailing")
-        boxes[1].isHidden = collapsesSecond
-        apply(grow: collapsesSecond ? 1 : fraction, to: boxes[0], label: names.0)
-        apply(grow: 1 - fraction, to: boxes[1], label: names.1)
+        boxes[0].isHidden = collapsedPane == .first
+        boxes[1].isHidden = collapsedPane == .second
+        apply(grow: collapsedPane == .second ? 1 : fraction, to: boxes[0], label: names.0)
+        apply(grow: collapsedPane == .first ? 1 : 1 - fraction, to: boxes[1], label: names.1)
     }
 
     /// The minimums are deliberately *not* Yoga `minHeight`s. A floor at that
@@ -467,7 +475,7 @@ final class SplitNode: YogaBoxNode {
         handle.fillColor = isDragging ? style.active : style.background
         handle.hoverFill = style.hover
         handle.cursor = axis == .vertical ? .resizeUpDown : .resizeLeftRight
-        handle.isHidden = collapsesSecond
+        handle.isHidden = collapsedPane != nil
         handle.applyStyle()
     }
 
@@ -550,7 +558,7 @@ extension SplitNode {
         minFirst: Float,
         minSecond: Float,
         style: SplitStyle,
-        collapsesSecond: Bool = false,
+        collapsedPane: Pane? = nil,
         first: First,
         second: Second
     ) -> any AnyViewNode {
@@ -564,7 +572,7 @@ extension SplitNode {
             second: ViewGraph.mount(pane(second, grow: 1 - initialFraction))
         )
         node.onCommit = commit(fraction)
-        node.collapsesSecond = collapsesSecond
+        node.collapsedPane = collapsedPane
         return node
     }
 
@@ -576,7 +584,7 @@ extension SplitNode {
         minFirst: Float,
         minSecond: Float,
         style: SplitStyle,
-        collapsesSecond: Bool = false,
+        collapsedPane: Pane? = nil,
         first: First,
         second: Second
     ) -> any AnyViewNode {
@@ -585,7 +593,7 @@ extension SplitNode {
             return mount(
                 axis: axis, fraction: fraction, initialFraction: initialFraction,
                 minFirst: minFirst, minSecond: minSecond, style: style,
-                collapsesSecond: collapsesSecond,
+                collapsedPane: collapsedPane,
                 first: first, second: second
             )
         }
@@ -605,7 +613,7 @@ extension SplitNode {
                 split.secondNode, with: pane(second, grow: 1 - f)
             )
         )
-        split.collapsesSecond = collapsesSecond
+        split.collapsedPane = collapsedPane
         return split
     }
 

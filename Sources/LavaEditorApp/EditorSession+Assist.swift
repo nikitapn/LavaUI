@@ -17,6 +17,8 @@ struct CompletionSession {
     var selected = 0
 }
 
+enum HoverSource { case pointer, caret }
+
 /// Hover cards and completion: what a language server says about the code
 /// under the pointer and at the caret.
 extension EditorSession {
@@ -24,42 +26,70 @@ extension EditorSession {
 
     /// The pointer came to rest on a character, or left the text.
     func pointerMoved(to offset: Int?) {
-        hoverTarget = offset
-        if let card = hoverCard, offset.map({ !card.anchor.contains($0) }) ?? true {
-            hoverCard = nil
-        }
-        guard let offset, completion == nil, hoverCard == nil else { return }
-        let owner = LanguageSessionRef(self)
-        let document = active.id
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5) {
-            MainQueue.async {
-                guard let session = owner.session, session.hoverTarget == offset,
-                      session.active.id == document else { return }
-                session.requestHover(at: offset)
-            }
-        }
+        scheduleHover(at: offset, source: .pointer)
     }
 
-    private func requestHover(at offset: Int) {
-        syncLanguageServers()
-        guard let server = languageServers.ready(active.id) else { return }
-        let text = active.text
-        let positions = languageServers.positions(for: active.id, text: text, encoding: server.encoding)
-        guard let position = positions.position(atCharacterOffset: offset) else { return }
+    func vimHoverMoved(to offset: Int?) {
+        scheduleHover(at: offset, source: .caret)
+    }
+
+    func dismissHover() {
+        guard hoverSource != nil || hoverCard != nil else { return }
+        hoverSource = nil
+        hoverGeneration &+= 1
+        hoverDelay?.cancel()
+        hoverDelay = nil
+        hoverCard = nil
+    }
+
+    private func scheduleHover(at offset: Int?, source: HoverSource) {
+        guard let offset else {
+            if hoverSource == source { dismissHover() }
+            return
+        }
+        guard eldocMode, active.url != nil, completion == nil, controller.vimPrompt.isEmpty,
+              controller.pendingVimInput.isEmpty else { return }
+        if hoverSource == source, hoverCard?.anchor.contains(offset) == true { return }
+        dismissHover()
+        hoverSource = source
         let owner = LanguageSessionRef(self)
         let document = active.id
+        let revision = self.revision
+        let generation = hoverGeneration
+        let delay = DispatchWorkItem {
+            MainQueue.async {
+                guard let session = owner.session, session.hoverGeneration == generation else { return }
+                session.hoverDelay = nil
+                session.requestHover(at: offset, document: document, revision: revision, generation: generation)
+            }
+        }
+        hoverDelay = delay
+        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.5, execute: delay)
+    }
+
+    private func isCurrentHover(at offset: Int, document: Int, revision: Int, generation: Int) -> Bool {
+        eldocMode && hoverGeneration == generation && active.id == document && self.revision == revision
+            && completion == nil && (hoverSource != .caret || controller.vimHoverOffset == offset)
+    }
+
+    private func requestHover(at offset: Int, document: Int, revision: Int, generation: Int) {
+        guard isCurrentHover(at: offset, document: document, revision: revision, generation: generation) else { return }
+        syncLanguageServers()
+        guard let server = languageServers.ready(document) else { return }
+        let positions = languageServers.positions(for: document, text: active.text, encoding: server.encoding)
+        guard let position = positions.position(atCharacterOffset: offset) else { return }
+        let owner = LanguageSessionRef(self)
         server.client.hover(uri: server.uri, at: position, timeout: 5) { result in
             MainQueue.async {
-                guard let session = owner.session, session.active.id == document,
-                      session.active.text == text, let target = session.hoverTarget,
+                guard let session = owner.session,
+                      session.isCurrentHover(at: offset, document: document, revision: revision, generation: generation),
                       case .success(let hover?) = result else { return }
                 let lines = HoverPresentation.lines(hover)
                 guard !lines.isEmpty else { return }
                 // The server's range for the symbol, or the character itself.
                 let anchor = hover.range.flatMap { positions.characterRange(for: $0) }
                     .flatMap { $0.isEmpty ? nil : $0 } ?? offset..<(offset + 1)
-                // The pointer has moved on while the server thought.
-                guard anchor.contains(target) else { return }
+                guard anchor.contains(offset) else { return }
                 session.hoverCard = EditorHoverCard(
                     anchor: anchor, lines: lines.map { EditorCardLine($0.text, isCode: $0.isCode) }
                 )
@@ -86,7 +116,7 @@ extension EditorSession {
     /// opens one when what was just typed is the start or the middle of a
     /// name, or a member access.
     func textEdited(typedOne: Bool) {
-        hoverCard = nil
+        dismissHover()
         guard let prefix = controller.linePrefix(maxCharacters: 120),
               let caret = controller.caretOffset() else {
             completion = nil
@@ -120,6 +150,7 @@ extension EditorSession {
 
     /// Ctrl+Space, or a trigger: asks once the typing pauses.
     func scheduleCompletion(immediately: Bool = false) {
+        dismissHover()
         completionGeneration &+= 1
         let generation = completionGeneration
         let owner = LanguageSessionRef(self)
@@ -164,7 +195,7 @@ extension EditorSession {
     /// Keys the list takes while it is up; anything else closes the hover card
     /// and goes on to the editor.
     func editorKey(_ event: KeyEvent) -> Bool {
-        hoverCard = nil
+        dismissHover()
         if event.key == KeyCode.space, event.control {
             scheduleCompletion(immediately: true)
             return true

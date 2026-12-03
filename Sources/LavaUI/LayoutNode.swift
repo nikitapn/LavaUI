@@ -510,6 +510,7 @@ final class LeafNode: YogaBoxNode {
     var vimPromptScroll: (y: Double, x: Float)?
     var onVimStatus: ((String) -> Void)?
     var onVimPending: ((String) -> Void)?
+    var onVimHover: ((Int?) -> Void)?
     var onVimAction: ((VimAction) -> Void)?
     var editingSlot = EditingSlot()
     /// The store key `editingSlot` came from, if any.

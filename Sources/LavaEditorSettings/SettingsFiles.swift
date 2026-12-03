@@ -29,7 +29,7 @@ public struct EditorSettingsLoader {
 }
 
 public enum EditorToggle: String, CaseIterable, Sendable {
-    case vimMode, wordWrap, lineNumbers, highlightChangedLines
+    case vimMode, eldocMode, wordWrap, lineNumbers, highlightChangedLines
 
     public var path: [String] { ["editor", rawValue] }
     public var legacyKey: String { self == .wordWrap ? "wraps" : rawValue }
@@ -37,6 +37,7 @@ public enum EditorToggle: String, CaseIterable, Sendable {
     public func value(in preferences: EditorPreferences) -> Bool {
         switch self {
         case .vimMode: preferences.vimMode
+        case .eldocMode: preferences.eldocMode
         case .wordWrap: preferences.wordWrap
         case .lineNumbers: preferences.lineNumbers
         case .highlightChangedLines: preferences.highlightChangedLines

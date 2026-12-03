@@ -30,6 +30,7 @@ public struct EditorPreferences: Equatable, Sendable {
     public let lineHeight: Float
     public let cursorBlink: Bool
     public let vimMode: Bool
+    public let eldocMode: Bool
     public let wordWrap: Bool
     public let lineNumbers: Bool
     public let highlightChangedLines: Bool
@@ -44,7 +45,8 @@ public struct EditorPreferences: Equatable, Sendable {
 
     public static let defaults = Self(
         fontFamily: "Noto Sans Mono", fontSize: 14, lineHeight: 1.5,
-        cursorBlink: true, vimMode: false, wordWrap: false, lineNumbers: true, highlightChangedLines: true,
+        cursorBlink: true, vimMode: false, eldocMode: true,
+        wordWrap: false, lineNumbers: true, highlightChangedLines: true,
         tabSize: 4, insertSpaces: true, detectIndentation: true, warmSemanticTokens: true, languageIndentation: [:]
     )
 
@@ -57,6 +59,7 @@ public struct EditorPreferences: Equatable, Sendable {
             "fontFamily": .string(fontFamily), "fontSize": .number(String(fontSize)),
             "cursorBlink": .bool(cursorBlink),
             "vimMode": .bool(vimMode),
+            "eldocMode": .bool(eldocMode),
             "lineHeight": .number(String(lineHeight)), "wordWrap": .bool(wordWrap),
             "lineNumbers": .bool(lineNumbers), "highlightChangedLines": .bool(highlightChangedLines),
             "tabSize": .number(String(tabSize)), "insertSpaces": .bool(insertSpaces),
@@ -325,6 +328,7 @@ private struct SettingsValidator {
             },
             cursorBlink: read(path("cursorBlink"), "a Boolean", fallback: fallback.cursorBlink, Self.bool),
             vimMode: read(path("vimMode"), "a Boolean", fallback: fallback.vimMode, Self.bool),
+            eldocMode: read(path("eldocMode"), "a Boolean", fallback: fallback.eldocMode, Self.bool),
             wordWrap: read(path("wordWrap"), "a Boolean", fallback: fallback.wordWrap, Self.bool),
             lineNumbers: read(path("lineNumbers"), "a Boolean", fallback: fallback.lineNumbers, Self.bool),
             highlightChangedLines: read(

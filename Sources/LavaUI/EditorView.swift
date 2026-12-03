@@ -336,6 +336,9 @@ public final class EditorController {
     /// The focused document's unfinished Normal-mode command, for a status readout.
     public var pendingVimInput: String { isFocused ? leaf?.vim?.pendingInput ?? "" : "" }
 
+    /// A character offset that can show documentation in focused Vim Normal mode.
+    public var vimHoverOffset: Int? { isFocused ? leaf?.vimHoverOffset : nil }
+
     /// The focused document's open `/` or `:` prompt, or empty.
     public var vimPrompt: String { isFocused ? leaf?.vim?.commandLine ?? "" : "" }
 
@@ -818,6 +821,8 @@ public struct EditorView: PrimitiveView {
     public var vimRegisters: VimRegisters?
     public var onVimStatus: ((String) -> Void)?
     public var onVimPending: ((String) -> Void)?
+    /// The caret after a Normal-mode motion, or nil when Vim leaves that context.
+    public var onVimHover: ((Int?) -> Void)?
     public var onVimAction: ((VimAction) -> Void)?
     public var onCaretDeparture: ((EditorPosition) -> Void)?
     /// Sees each key press before the editor. Return true to take it.
@@ -1066,6 +1071,7 @@ public struct EditorView: PrimitiveView {
         leaf.cursorBlink = cursorBlink
         leaf.onVimStatus = onVimStatus
         leaf.onVimPending = onVimPending
+        leaf.onVimHover = onVimHover
         leaf.onVimAction = onVimAction
         if leaf.vim?.registers !== vimRegisters {
             leaf.cancelVim()
@@ -1293,6 +1299,7 @@ public struct EditorView: PrimitiveView {
                 return
             }
             leaf.focusSelf(binding: binding, onSubmit: nil)
+            leaf.onVimHover?(nil)
             leaf.vim?.pointerWillMove(in: &leaf.editing)
             if let vim = leaf.vim { leaf.onVimStatus?(vim.label) }
             // Clicks in the gutter select the whole line, as they do in every

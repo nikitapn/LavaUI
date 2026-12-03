@@ -135,6 +135,36 @@ final class SplitViewTests: XCTestCase {
         XCTAssertEqual(frames[1].x - frames[0].w, 10, accuracy: 0.01)
     }
 
+    func testCollapsingTheLeadingPaneKeepsTheTrailingPaneMounted() throws {
+        let host = LayoutHost()
+        let fraction = Binding<Float>(get: { 0.3 }, set: { _ in })
+        func tree(collapsed: Bool) -> some View {
+            HSplitView(fraction: fraction, style: SplitStyle(thickness: 10), collapsesLeading: collapsed) {
+                EmptyView()
+            } trailing: {
+                EmptyView()
+            }
+        }
+        host.setRoot(tree(collapsed: false))
+        _ = host.calculateLayout(width: 410, height: 200)
+        let split = try XCTUnwrap(host.rootNode as? SplitNode)
+        let trailing = split.secondNode
+
+        host.setRoot(tree(collapsed: true))
+        let frames = columns(host.calculateLayout(width: 410, height: 200))
+        let frame = try XCTUnwrap(frames.first)
+        XCTAssertEqual(frames.map(\.label), ["SplitTrailing"])
+        XCTAssertEqual(frame.x, 0, accuracy: 0.01)
+        XCTAssertEqual(frame.w, 410, accuracy: 0.01)
+        XCTAssertTrue(split.handle.isHidden)
+        XCTAssertTrue(split.secondNode === trailing)
+
+        host.setRoot(tree(collapsed: false))
+        let expanded = columns(host.calculateLayout(width: 410, height: 200))
+        XCTAssertEqual(try XCTUnwrap(expanded.last).w, 280, accuracy: 0.01)
+        XCTAssertFalse(split.handle.isHidden)
+    }
+
     func testDraggingAHorizontalDividerFollowsX() throws {
         var stored: Float = 0.5
         let binding = Binding(get: { stored }, set: { stored = $0 })

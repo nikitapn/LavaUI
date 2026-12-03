@@ -11,29 +11,24 @@ struct LavaEditorView: View {
 
     var body: some View {
         session.watchBlameHead()
+        let sidebarVisible = session.project != nil && session.showsSidebar
         return VStack(flexGrow: 1, spacing: 0) {
-            // With a project open the sidebar runs the full height of the
-            // window and carries its buttons, and the tabs belong to the
-            // document column beside it — as in VS Code. Tabs across the top
-            // of both would put the tree under a strip of files it does not
-            // own.
-            if let project = session.project, session.showsSidebar {
-                HSplitView(
-                    fraction: $session.sidebarFraction,
-                    minLeading: 160 * appearance.scale,
-                    minTrailing: 360 * appearance.scale
-                ) {
+            // Keep the document mounted so hiding the sidebar preserves keyboard focus.
+            HSplitView(
+                fraction: $session.sidebarFraction,
+                minLeading: 160 * appearance.scale,
+                minTrailing: 360 * appearance.scale,
+                collapsesLeading: !sidebarVisible
+            ) {
+                if sidebarVisible, let project = session.project {
                     ProjectSidebar(session: session, project: project, appearance: appearance)
                         .agentId("project")
-                } trailing: {
-                    VStack(flexGrow: 1, spacing: 0) {
-                        EditorTabs(session: session, appearance: appearance, showsWindowControls: false)
-                        documentColumn
-                    }
                 }
-            } else {
-                EditorTabs(session: session, appearance: appearance)
-                documentColumn
+            } trailing: {
+                VStack(flexGrow: 1, spacing: 0) {
+                    tabChrome(showsWindowControls: !sidebarVisible)
+                    documentColumn
+                }
             }
             statusBar(appearance)
             if let page = session.whichKey {
@@ -51,6 +46,23 @@ struct LavaEditorView: View {
         }
         // Dropping files on the window is how most people open the second one.
         .onDrop { urls in session.open(urls) }
+    }
+
+    @ViewBuilder
+    private func tabChrome(showsWindowControls: Bool) -> some View {
+        if session.showsTabs {
+            EditorTabs(session: session, appearance: appearance, showsWindowControls: showsWindowControls)
+        } else if showsWindowControls, WindowBridge.drawsOwnChrome {
+            let scale = appearance.scale
+            HStack(height: .pt(32 * scale), padding: 0, alignment: .center, spacing: 0) {
+                WindowControls(style: appearance.windowControls)
+                    .padding(.leading, 14 * scale)
+                    .flexShrink(0)
+                Spacer()
+            }
+            .background(appearance.theme.panel)
+            .windowDrag()
+        }
     }
 
     // MARK: - The editor
@@ -187,10 +199,12 @@ struct LavaEditorView: View {
 
     private func editor(_ appearance: EditorAppearance) -> some View {
         let chat = session.inlineChat.flatMap { $0.documentID == session.active.id ? $0 : nil }
+        let diff = session.visibleDiff
         return VStack(flexGrow: 1, spacing: 0) {
+            if diff == nil { Spacer().frame(height: .pt(6)).flexGrow(0) }
             if let preview = session.active.preview {
                 previewBody(preview, appearance: appearance)
-            } else if let diff = session.visibleDiff {
+            } else if let diff {
                 DiffPane(session: session, model: diff, appearance: appearance, style: documentStyle(appearance))
                     .flexGrow(1)
                     .theme(appearance.documentTheme)
@@ -261,7 +275,6 @@ struct LavaEditorView: View {
                 }
             }
         }
-        .padding(.top, 6)
         .background(appearance.theme.inset)
     }
 
@@ -734,11 +747,12 @@ extension EditorView {
     /// document has a save target and offsets its language server understands.
     func documentVim(_ session: EditorSession, document: EditorController?) -> Self {
         var view = self
-        if !session.isRemote {
-            view.vimLeaderCommands = OrgAction.leaderCommands
-        }
+        view.vimLeaderCommands = WhichKeyCatalog.leaderCommands(includeNotes: !session.isRemote)
         view.cursorBlink = session.cursorBlink
         view.vimRegisters = session.vimEnabled ? session.vimRegisters : nil
+        if document === session.controller, session.eldocMode {
+            view.onVimHover = { session.vimHoverMoved(to: $0) }
+        }
         view.onVimStatus = {
             if session.vimStatus != $0 { session.vimStatus = $0 }
             // Vim keeps its last message until the next command or mode.

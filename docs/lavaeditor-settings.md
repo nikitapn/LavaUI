@@ -49,6 +49,7 @@ Org notes use the active profile to choose a collection. An entry can include an
 | `lineHeight` | Positive font-size multiple up to 10 | `1.5` |
 | `wordWrap` | Boolean | `false` |
 | `lineNumbers` | Boolean | `true` |
+| `eldocMode` | Boolean | `true` |
 | `highlightChangedLines` | Boolean | `true` |
 | `tabSize` | Integer from 1 to 32 | `4` |
 | `insertSpaces` | Boolean | `true` |
@@ -58,6 +59,10 @@ Org notes use the active profile to choose a collection. An entry can include an
 
 Font settings apply to the document. If fontconfig can't locate the requested
 family, LavaEditor tries the default family, then bundled Figtree.
+
+`eldocMode` shows language-server documentation after a pause under the mouse
+or after a Vim Normal-mode motion. Toggle it with `SPC t e` or **Toggle Eldoc
+Mode** in the View menu and command palette.
 
 `tabSize` sets the width of a tab and the number of spaces in one indentation
 level. `insertSpaces` controls what Tab inserts and the level Enter adds after

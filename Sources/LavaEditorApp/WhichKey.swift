@@ -24,6 +24,25 @@ struct WhichKeyPage: Equatable, Sendable {
 /// Maps pending key chords and Vim prefixes to the completions LavaEditor
 /// actually supports.
 enum WhichKeyCatalog {
+    private static let toggles = [
+        (key: "b", label: "Inline blame", command: "view.inline-blame"),
+        (key: "d", label: "Changed-line backgrounds", command: "view.change-fills"),
+        (key: "e", label: "Eldoc mode", command: "view.eldoc"),
+        (key: "l", label: "Line numbers", command: "view.line-numbers"),
+        (key: "t", label: "Sidebar", command: "view.sidebar"),
+        (key: "T", label: "Tab bar", command: "view.tabs"),
+        (key: "w", label: "Soft line wrapping", command: "view.wrap"),
+    ]
+
+    private static let toggleCommands = Dictionary(uniqueKeysWithValues: toggles.map {
+        (" t\($0.key)", $0.command)
+    })
+    private static let localCommands = toggleCommands.merging(OrgAction.leaderCommands) { command, _ in command }
+
+    static func leaderCommands(includeNotes: Bool) -> [String: String] {
+        includeNotes ? localCommands : toggleCommands
+    }
+
     static func page(for pending: String, includeNotes: Bool) -> WhichKeyPage? {
         guard !pending.isEmpty else { return nil }
         if pending == "C-x" {
@@ -46,6 +65,7 @@ enum WhichKeyCatalog {
             if includeNotes {
                 entries.append(.init("r", "+notes", isPrefix: true))
             }
+            entries.append(.init("t", "+toggle", isPrefix: true))
             return WhichKeyPage(prefix: "SPC-", title: "<leader>", entries: entries)
         }
         if pending == " f" {
@@ -60,6 +80,13 @@ enum WhichKeyCatalog {
                 prefix: "SPC p-",
                 title: "+project",
                 entries: [.init("f", "Find file in project")]
+            )
+        }
+        if pending == " t" {
+            return WhichKeyPage(
+                prefix: "SPC t-",
+                title: "+toggle",
+                entries: toggles.map { .init($0.key, $0.label) }
             )
         }
         if pending == " r", includeNotes {

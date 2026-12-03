@@ -59,11 +59,12 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
     public var sidebarFraction: Float?
     public var sidebarView: String?
     public var bottomPanelFraction: Float?
+    public var showsTabs: Bool?
 
     public init(files: [File] = [], activePath: String? = nil, fontSize: Int? = nil,
                 projectRoot: String? = nil, expandedFolders: [String]? = nil,
                 showsSidebar: Bool? = nil, sidebarFraction: Float? = nil,
-                sidebarView: String? = nil, bottomPanelFraction: Float? = nil) {
+                sidebarView: String? = nil, bottomPanelFraction: Float? = nil, showsTabs: Bool? = nil) {
         self.files = files
         self.activePath = activePath
         self.fontSize = fontSize
@@ -73,11 +74,12 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         self.sidebarFraction = sidebarFraction
         self.sidebarView = sidebarView
         self.bottomPanelFraction = bottomPanelFraction
+        self.showsTabs = showsTabs
     }
 
     private enum CodingKeys: String, CodingKey {
         case files, activePath, fontSize = "documentZoomSize", projectRoot, expandedFolders,
-             showsSidebar, sidebarFraction, sidebarView, bottomPanelFraction
+             showsSidebar, sidebarFraction, sidebarView, bottomPanelFraction, showsTabs
     }
     private enum LegacyKeys: String, CodingKey { case fontSize }
 
@@ -94,6 +96,7 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         sidebarFraction = try values.decodeIfPresent(Float.self, forKey: .sidebarFraction)
         sidebarView = try values.decodeIfPresent(String.self, forKey: .sidebarView)
         bottomPanelFraction = try values.decodeIfPresent(Float.self, forKey: .bottomPanelFraction)
+        showsTabs = try values.decodeIfPresent(Bool.self, forKey: .showsTabs)
     }
 
     fileprivate func mappingPaths(_ transform: (String) -> String) -> Self {

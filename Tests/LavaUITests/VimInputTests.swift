@@ -73,6 +73,29 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(controller.pendingVimInput, "")
     }
 
+    func testVimHoverFollowsNormalMotionsAndClearsForPromptsAndFocusLoss() throws {
+        let text = Binding.constant("one two three")
+        let controller = EditorController()
+        var reported: Int?
+        var editor = EditorView(text: text, controller: controller, vimRegisters: VimRegisters())
+        editor.onVimHover = { reported = $0 }
+        let leaf = try XCTUnwrap(editor.mountPrimitive() as? LeafNode)
+        leaf.focusSelf(binding: text, onSubmit: nil)
+        type("w")
+        XCTAssertEqual(reported, 4)
+        XCTAssertEqual(controller.vimHoverOffset, 4)
+
+        type("/")
+        XCTAssertNil(reported)
+        XCTAssertNil(controller.vimHoverOffset)
+        _ = FocusManager.handle(KeyEvent(key: KeyCode.escape, mods: 0))
+        type("w")
+        XCTAssertEqual(reported, 8)
+        FocusManager.clear()
+        XCTAssertNil(reported)
+        XCTAssertNil(controller.vimHoverOffset)
+    }
+
     func testLeaderFocusInsertAndEditorActions() throws {
         var text = ""
         let binding = Binding(get: { text }, set: { text = $0 })

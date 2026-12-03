@@ -247,7 +247,7 @@ struct DiffPane: View {
                     .tooltip(title)
                 Spacer()
             }
-            .background(theme.panel)
+            Divider(.horizontal, style: DividerStyle(thickness: 1, spacing: 0, color: theme.border))
             content()
         }
         .flexGrow(1)
@@ -266,7 +266,7 @@ struct DiffPane: View {
             summary = "\(count) change\(count == 1 ? "" : "s")"
         }
         let scale = appearance.scale
-        let proposalStyle = ButtonStyle(background: theme.inset, hover: theme.hover,
+        let proposalStyle = ButtonStyle(background: theme.panel, hover: theme.hover,
                                         foreground: theme.textPrimary, padding: 3 * scale)
         return HStack(padding: 0, alignment: .center, spacing: 6 * scale) {
             Text(summary, color: .primary, font: session.fonts.statusEmphasis)
@@ -288,7 +288,6 @@ struct DiffPane: View {
             }
         }
         .padding(EdgeInsets(top: 3 * scale, leading: 12 * scale, bottom: 3 * scale, trailing: 8 * scale))
-        .background(theme.panel)
         .agentId("diff-toolbar")
     }
 

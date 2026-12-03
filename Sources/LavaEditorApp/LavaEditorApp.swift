@@ -362,6 +362,9 @@ public struct LavaEditorApp {
                     "Toggle Sidebar", id: "view.sidebar",
                     shortcut: KeyShortcut(KeyCode.b, .primary)
                 ) { session.toggleSidebar() }
+                MenuItem("Toggle Tab Bar", id: "view.tabs", isChecked: session.showsTabs) {
+                    session.showsTabs.toggle()
+                }
                 MenuItem(
                     "Explorer", id: "view.explorer",
                     shortcut: KeyShortcut(KeyCode.e, [.primary, .shift])
@@ -395,6 +398,9 @@ public struct LavaEditorApp {
                          isEnabled: session.project != nil) { session.project?.refresh() }
                 MenuItem("Toggle Inline Blame", id: "view.inline-blame", isChecked: session.blame.enabled) {
                     session.toggleInlineBlame()
+                }
+                MenuItem("Toggle Eldoc Mode", id: "view.eldoc", isChecked: session.eldocMode) {
+                    session.eldocMode.toggle()
                 }
                 MenuItem("Toggle Vim Mode", id: "view.vim-mode", isChecked: session.vimEnabled) {
                     session.vimEnabled.toggle()

@@ -71,7 +71,7 @@ final class EditorSession {
             guard activeIndex != oldValue else { return }
             refreshActivePreview()
             focusActiveAgentTerminal()
-            hoverCard = nil
+            dismissHover()
             completion = nil
             updateWhichKey(pending: "")
             scheduleLanguageSync()
@@ -235,7 +235,13 @@ final class EditorSession {
     @ObservationIgnored var languageSyncScheduled = false
     /// The hover card on screen, and the character the pointer rests on.
     var hoverCard: EditorHoverCard?
-    @ObservationIgnored var hoverTarget: Int?
+    @ObservationIgnored var hoverSource: HoverSource?
+    @ObservationIgnored var hoverGeneration = 0
+    @ObservationIgnored var hoverDelay: DispatchWorkItem?
+    var eldocMode: Bool {
+        get { editorPreferences.eldocMode }
+        set { setEditorSetting(.eldocMode, to: newValue) }
+    }
     /// The completion list, and a counter that retires stale requests.
     var completion: CompletionSession?
     @ObservationIgnored var completionGeneration = 0
@@ -347,6 +353,9 @@ final class EditorSession {
         }
     }
     var showsSidebar = true
+    var showsTabs = true {
+        didSet { if !showsTabs { tabDrag = nil } }
+    }
     /// Which view the sidebar shows. See `ActivityBar`.
     var sidebarView: SidebarView = .explorer
     var sidebarFraction: Float = 0.24
@@ -446,7 +455,12 @@ final class EditorSession {
     }
 
     func applyEditorPreferences(_ preferences: EditorPreferences) {
+        let eldocChanged = eldocMode != preferences.eldocMode
         if editorPreferences != preferences { editorPreferences = preferences }
+        if eldocChanged {
+            if eldocMode { vimHoverMoved(to: controller.vimHoverOffset) }
+            else { dismissHover() }
+        }
         let font = DocumentFontPreferences(
             family: preferences.fontFamily, size: preferences.fontSize, lineHeight: preferences.lineHeight
         )
@@ -535,6 +549,7 @@ final class EditorSession {
         forwardLocations.removeAll()
         detachProject()
         showsSidebar = saved.showsSidebar ?? true
+        showsTabs = saved.showsTabs ?? true
         sidebarFraction = min(0.6, max(0.1, saved.sidebarFraction ?? 0.24))
         sidebarView = saved.sidebarView.flatMap(SidebarView.init(rawValue:)) ?? .explorer
         if let fraction = saved.bottomPanelFraction {
@@ -609,7 +624,8 @@ final class EditorSession {
             showsSidebar: hasProjectChrome ? showsSidebar : nil,
             sidebarFraction: hasProjectChrome ? sidebarFraction : nil,
             sidebarView: hasProjectChrome ? sidebarView.rawValue : nil,
-            bottomPanelFraction: terminal.editorFraction == 0.66 ? nil : terminal.editorFraction
+            bottomPanelFraction: terminal.editorFraction == 0.66 ? nil : terminal.editorFraction,
+            showsTabs: showsTabs ? nil : false
         )
     }
 
@@ -956,7 +972,7 @@ final class EditorSession {
         controller.restore(documents[target].position ?? .start)
         loadIfNeeded(target)
         if active.id != outgoingID {
-            hoverCard = nil
+            dismissHover()
             completion = nil
             find.search = TextSearch()
             if find.isOpen, !find.query.isEmpty { runSearch() }

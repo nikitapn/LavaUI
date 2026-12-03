@@ -14,7 +14,8 @@ final class EditorWorkspaceTests: XCTestCase {
                     .init(path: "/old/repo/.editor/notes %25.txt", tabState: .preview),
                     .init(path: "/old/repo-other/notes.txt")],
             activePath: "/old/repo/src/main#.swift", fontSize: 14, projectRoot: "/old/repo",
-            expandedFolders: ["src", "src/tests"], showsSidebar: false, sidebarFraction: 0.3
+            expandedFolders: ["src", "src/tests"], showsSidebar: false, sidebarFraction: 0.3,
+            showsTabs: false
         )
 
         let data = try EditorWorkspace.encode(snapshot, at: source)

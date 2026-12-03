@@ -97,16 +97,16 @@ extension EditorSession {
         // A few megabytes of buffer is a diff per keystroke the typing would
         // feel; nobody reads a gutter on a file that size anyway.
         guard bytes <= 4 << 20 else { return [] }
+        let colors = ChangeColors(appearance)
+        let fills = highlightsChangedLines
         let key = MarksKey(
             document: document.id, revision: revision, bytes: bytes,
-            baseline: base.generation, fills: highlightsChangedLines,
-            paper: appearance.usesPaper
+            baseline: base.generation, fills: fills, colors: colors
         )
         if let cached = marksCache, cached.key == key { return cached.marks }
 
         let hunks = baselineHunks(for: document.id, text: document.text, baseline: base)
-        let colors = ChangeColors(appearance)
-        let fills = highlightsChangedLines
+        // The gutter and scrollbar both read the bar, even with line fills disabled.
         let marks = hunks.map { hunk -> EditorLineMark in
             if hunk.isDeletion {
                 return EditorLineMark(lines: hunk.new, bar: colors.removed)
@@ -136,7 +136,7 @@ struct MarksKey: Equatable {
     var bytes: Int
     var baseline: Int
     var fills: Bool
-    var paper: Bool
+    var colors: ChangeColors
 }
 
 /// The session, carried to a worker and back. Only ever dereferenced inside
@@ -148,7 +148,7 @@ struct SessionRef: @unchecked Sendable {
 /// Gutter colours: green for lines added, blue for lines changed, red for a
 /// notch where lines were removed — the convention every editor shares, so
 /// nobody has to learn it.
-struct ChangeColors {
+struct ChangeColors: Equatable {
     let added: Color
     let modified: Color
     let removed: Color
@@ -156,12 +156,13 @@ struct ChangeColors {
     let modifiedFill: Color
 
     init(_ appearance: EditorAppearance) {
-        if appearance.usesPaper {
+        let surface = appearance.theme.inset
+        if surface.luminance > 0.5 {
             added = Color(rgb24: 0x5c_a0_3a)
             modified = Color(rgb24: 0x4a_7f_b5)
             removed = Color(rgb24: 0xc4_3d_2f)
-            addedFill = Color(rgb24: 0xee_f6_e4)
-            modifiedFill = Color(rgb24: 0xea_f0_f6)
+            addedFill = surface.mixed(with: added, 0.13)
+            modifiedFill = surface.mixed(with: modified, 0.13)
         } else {
             added = Color(rgb24: 0x5f_b0_4a)
             modified = Color(rgb24: 0x4f_8f_d6)

@@ -1221,6 +1221,7 @@ extension LeafNode {
 
     func cancelVim() {
         guard let vim else { return }
+        onVimHover?(nil)
         let previous = vim.label
         let previousPending = vim.pendingInput
         vimPromptScroll = nil
@@ -1238,12 +1239,18 @@ extension LeafNode {
         }
     }
 
+    var vimHoverOffset: Int? {
+        guard let vim, vim.mode == .normal, vim.pendingInput.isEmpty, vim.commandLine.isEmpty else { return nil }
+        return focusOffset()
+    }
+
     private func performVimInput(binding: Binding<String>, navigation: VimEditing.Navigation = .none,
                                  _ input: (inout TextEditingState) -> VimAction?) {
         guard let vim else { return }
         let revision = editing.revision
         let focus = editing.focus
         let anchor = editing.anchor
+        let mode = vim.mode
         let label = vim.label
         let pending = vim.pendingInput
         let viewTop = scrollY
@@ -1283,6 +1290,13 @@ extension LeafNode {
         }
         if let request = vim.takeScrollRequest() { placeCaretRow(request, viewTop: viewTop) }
         followVimPreview(vim)
+        if let onVimHover {
+            if vim.mode != .normal || !vim.pendingInput.isEmpty || !vim.commandLine.isEmpty {
+                onVimHover(nil)
+            } else if focus != editing.focus || mode != .normal {
+                onVimHover(focusOffset())
+            }
+        }
         if let action { onVimAction?(action) }
     }
 

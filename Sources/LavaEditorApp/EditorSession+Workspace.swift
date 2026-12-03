@@ -233,7 +233,7 @@ extension EditorSession {
         gotoFocused = false
         sidePreview = nil
         inlineChat = nil
-        hoverCard = nil
+        dismissHover()
         completion = nil
         updateWhichKey(pending: "")
         closeAllDiffTabs()

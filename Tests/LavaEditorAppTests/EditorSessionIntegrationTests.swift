@@ -299,6 +299,35 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(session.active.text, "print(\"hi\")\n")
     }
 
+    func testChangedLineFillsFollowTheThemeAndKeepTheBarsWhenDisabled() throws {
+        let dir = scratchRoot.appendingPathComponent("change-marks", isDirectory: true)
+        let file = dir.appendingPathComponent("main.swift")
+        let original = "let original = true\n"
+        try writeFile(file, original)
+        try runGit(["init", "-q"], in: dir)
+        try runGit(["add", "main.swift"], in: dir)
+        try runGit(["-c", "user.name=Test", "-c", "user.email=test@example.org",
+                    "commit", "-qm", "Initial line"], in: dir)
+        try writeFile(file, original + "let added = true\n")
+
+        let session = EditorSession()
+        session.openFolder(dir)
+        session.open([file])
+        XCTAssertTrue(waitUntil { session.gitBaselines[session.active.id] != nil })
+
+        let dark = try XCTUnwrap(session.changeMarks(EditorAppearance(theme: .dark)).first)
+        let light = EditorAppearance(theme: .light)
+        let before = session.changeMarks(light)
+        let fill = try XCTUnwrap(before.first?.fill)
+        XCTAssertGreaterThan(fill.luminance, 0.80)
+        XCTAssertNotEqual(fill, dark.fill)
+
+        session.highlightsChangedLines = false
+        let after = session.changeMarks(light)
+        XCTAssertEqual(after, before.map { EditorLineMark(lines: $0.lines, bar: $0.bar) })
+        XCTAssertNotNil(after.first?.bar)
+    }
+
     // MARK: - Which-key popup
 
     func testWhichKeyAppearsAfterDelayDrillsDownImmediatelyAndClears() {
@@ -309,6 +338,20 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(WhichKeyCatalog.page(for: "2d", includeNotes: true)?.prefix, "d-")
         XCTAssertEqual(WhichKeyCatalog.page(for: "di", includeNotes: true)?.prefix, "di-")
         XCTAssertNil(WhichKeyCatalog.page(for: " r", includeNotes: false))
+        XCTAssertEqual(WhichKeyCatalog.page(for: " ", includeNotes: false)?.entries.last,
+                       WhichKeyEntry("t", "+toggle", isPrefix: true))
+        let toggles = WhichKeyCatalog.page(for: " t", includeNotes: false)
+        XCTAssertEqual(toggles?.prefix, "SPC t-")
+        XCTAssertEqual(toggles?.entries.map(\.key), ["b", "d", "e", "l", "t", "T", "w"])
+        let commands = WhichKeyCatalog.leaderCommands(includeNotes: false)
+        XCTAssertEqual(commands[" tt"], "view.sidebar")
+        XCTAssertEqual(commands[" tT"], "view.tabs")
+        XCTAssertEqual(commands[" tw"], "view.wrap")
+        XCTAssertEqual(commands[" tl"], "view.line-numbers")
+        XCTAssertEqual(commands[" tb"], "view.inline-blame")
+        XCTAssertEqual(commands[" td"], "view.change-fills")
+        XCTAssertEqual(commands[" te"], "view.eldoc")
+        XCTAssertNil(commands[" rf"])
 
         // Pressing SPC schedules the popup after the delay (not visible immediately).
         session.updateWhichKey(pending: " ")
