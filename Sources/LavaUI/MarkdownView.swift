@@ -32,27 +32,31 @@ public struct MarkdownStyle: Equatable {
 
 /// Read-only Markdown rendered as structured blocks (headings, paragraphs,
 /// lists, tables, fenced code blocks, blockquotes, and thematic breaks).
-public struct MarkdownView: View, Equatable {
+public struct MarkdownView: View {
     /// The Markdown to render.
     public var source: String
     /// Colours for plain text and each span style.
     public var style: MarkdownStyle
     /// The base font, or `nil` for the environment's.
     public var font: UIFont?
+    /// Called with the destination URL or path when the user clicks a link.
+    public var onLink: ((String) -> Void)?
 
     /// Renders `source` as Markdown.
-    public init(_ source: String, style: MarkdownStyle = MarkdownStyle(), font: UIFont? = nil) {
+    public init(
+        _ source: String,
+        style: MarkdownStyle = MarkdownStyle(),
+        font: UIFont? = nil,
+        onLink: ((String) -> Void)? = nil
+    ) {
         self.source = source
         self.style = style
         self.font = font
+        self.onLink = onLink
     }
 
     /// The font body text is drawn in: `font`, or the environment's when that is `nil`.
     public var resolvedFont: UIFont? { font ?? Environment.current.font }
-
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.source == rhs.source && lhs.style == rhs.style && lhs.font === rhs.font
-    }
 
     public var body: some View {
         let blocks = MarkdownParser.parseBlocks(source)
@@ -60,7 +64,8 @@ public struct MarkdownView: View, Equatable {
             blocks: blocks,
             style: style,
             baseColor: style.text,
-            font: resolvedFont
+            font: resolvedFont,
+            onLink: onLink
         )
     }
 }
@@ -72,6 +77,7 @@ private struct MarkdownBlockList: View {
     var style: MarkdownStyle
     var baseColor: Color
     var font: UIFont?
+    var onLink: ((String) -> Void)?
 
     var body: some View {
         let theme = Environment.current.theme
@@ -81,7 +87,7 @@ private struct MarkdownBlockList: View {
                 case .heading(let level, let content):
                     headingView(level: level, content: content, isFirst: index == 0, theme: theme)
                 case .paragraph(let content):
-                    MarkdownInlineLeaf(content, style: style, baseColor: baseColor, font: font)
+                    MarkdownInlineLeaf(content, style: style, baseColor: baseColor, font: font, onLink: onLink)
                 case .codeBlock(let language, let code):
                     codeBlockView(language: language, code: code, theme: theme)
                 case .blockquote(let inner):
@@ -117,7 +123,8 @@ private struct MarkdownBlockList: View {
                 content,
                 style: style,
                 baseColor: style.color(for: .heading),
-                font: headingFont
+                font: headingFont,
+                onLink: onLink
             )
             if level <= 2 {
                 Divider(style: DividerStyle(thickness: 1, spacing: 0, color: theme.border.opacity(0.6)))
@@ -154,7 +161,8 @@ private struct MarkdownBlockList: View {
                     blocks: inner,
                     style: style,
                     baseColor: style.color(for: .quote),
-                    font: font
+                    font: font,
+                    onLink: onLink
                 )
             )
             .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 10))
@@ -166,7 +174,7 @@ private struct MarkdownBlockList: View {
     }
 
     private func listView(items: [MarkdownListItem], theme: Theme) -> some View {
-        VStack(spacing: 5) {
+        VStack(spacing: 10) {
             ForEach(Array(items.enumerated()), id: \.offset) { _, item in
                 let marker = listMarker(for: item)
                 let markerColor: Color = if let checked = item.checked {
@@ -183,7 +191,8 @@ private struct MarkdownBlockList: View {
                         item.content,
                         style: style,
                         baseColor: baseColor,
-                        font: font
+                        font: font,
+                        onLink: onLink
                     )
                     .flexGrow(1)
                     .flexShrink(1)
@@ -290,7 +299,8 @@ private struct MarkdownBlockList: View {
                 style: style,
                 baseColor: baseColor,
                 font: font,
-                align: align
+                align: align,
+                onLink: onLink
             )
         }
         .padding(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
@@ -329,19 +339,22 @@ private struct MarkdownInlineLeaf: PrimitiveView {
     var baseColor: Color
     var font: UIFont?
     var align: Alignment
+    var onLink: ((String) -> Void)?
 
     init(
         _ content: MarkdownInlineText,
         style: MarkdownStyle,
         baseColor: Color,
         font: UIFont? = nil,
-        align: Alignment = .topLeading
+        align: Alignment = .topLeading,
+        onLink: ((String) -> Void)? = nil
     ) {
         self.content = content
         self.style = style
         self.baseColor = baseColor
         self.font = font
         self.align = align
+        self.onLink = onLink
     }
 
     var dumpDetail: String { "markdown \(content.text.count) chars" }
@@ -370,5 +383,21 @@ private struct MarkdownInlineLeaf: PrimitiveView {
         leaf.textAlign = align
         leaf.theme = Environment.current.theme
         leaf.label = "MarkdownView"
+
+        let hasLinks = content.spans.contains { $0.style == .link && $0.url != nil }
+        if let onLink, hasLinks {
+            leaf.onClickLocal = { [weak leaf] lx, ly, _, _, _, button in
+                guard button == 0, let url = leaf?.markdownLink(at: lx, ly) else { return }
+                onLink(url)
+            }
+            leaf.onPointerHoverLocal = { [weak leaf] lx, ly in
+                guard let leaf else { return }
+                leaf.pointerCursor = leaf.markdownLink(at: lx, ly) != nil ? .pointer : nil
+            }
+        } else {
+            leaf.onClickLocal = nil
+            leaf.onPointerHoverLocal = nil
+            leaf.pointerCursor = nil
+        }
     }
 }

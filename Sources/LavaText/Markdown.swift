@@ -22,11 +22,14 @@ public struct MarkdownSpan: Equatable, Sendable {
     public var range: Range<Int>
     /// How the range is styled.
     public var style: MarkdownSpanStyle
+    /// Target URL or path for `.link` spans, or `nil` for other styles.
+    public var url: String?
 
     /// Creates a span.
-    public init(range: Range<Int>, style: MarkdownSpanStyle) {
+    public init(range: Range<Int>, style: MarkdownSpanStyle, url: String? = nil) {
         self.range = range
         self.style = style
+        self.url = url
     }
 }
 
@@ -648,26 +651,26 @@ public enum MarkdownParser {
 
             // 3. Image: ![alt](url)
             if chars[i] == "!", i + 1 < chars.count, chars[i + 1] == "[",
-               let (label, nextIndex) = parseLink(in: chars, from: i + 1)
+               let (label, url, nextIndex) = parseLink(in: chars, from: i + 1)
             {
                 let start = output.count
                 output += label
                 if output.count > start {
-                    spans.append(MarkdownSpan(range: start..<output.count, style: .link))
+                    spans.append(MarkdownSpan(range: start..<output.count, style: .link, url: url))
                 }
                 i = nextIndex
                 continue
             }
 
             // 4. Link: [label](url)
-            if chars[i] == "[", let (label, nextIndex) = parseLink(in: chars, from: i) {
+            if chars[i] == "[", let (label, url, nextIndex) = parseLink(in: chars, from: i) {
                 let start = output.count
                 let beforeSpans = spans.count
                 appendInline(label, to: &output, spans: &spans)
                 if output.count > start {
                     // Link owns the span so the renderer underlines and colours the whole label.
                     spans.removeSubrange(beforeSpans..<spans.count)
-                    spans.append(MarkdownSpan(range: start..<output.count, style: .link))
+                    spans.append(MarkdownSpan(range: start..<output.count, style: .link, url: url))
                 }
                 i = nextIndex
                 continue
@@ -681,7 +684,7 @@ public enum MarkdownParser {
                 {
                     let start = output.count
                     output += candidate
-                    spans.append(MarkdownSpan(range: start..<output.count, style: .link))
+                    spans.append(MarkdownSpan(range: start..<output.count, style: .link, url: candidate))
                     i = close + 1
                     continue
                 }
@@ -779,7 +782,9 @@ public enum MarkdownParser {
         return nil
     }
 
-    private static func parseLink(in chars: [Character], from openBracket: Int) -> (label: String, nextIndex: Int)? {
+    private static func parseLink(
+        in chars: [Character], from openBracket: Int
+    ) -> (label: String, url: String?, nextIndex: Int)? {
         // Find matching `]` allowing nested `[...]` and inline code.
         var depth = 0
         var closeBracket: Int?
@@ -823,7 +828,22 @@ public enum MarkdownParser {
         }
         guard let end = closeParen else { return nil }
         let label = String(chars[(openBracket + 1)..<close])
-        return (label, end + 1)
+        let rawDest = trimSpaces(String(chars[(close + 2)..<end]))
+        let url = extractLinkDestination(rawDest)
+        return (label, url.isEmpty ? nil : url, end + 1)
+    }
+
+    /// Extracts the destination from `(url "optional title")` or `(<url>)`.
+    private static func extractLinkDestination(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        if raw.first == "<", let close = raw.dropFirst().firstIndex(of: ">") {
+            return String(raw[raw.index(after: raw.startIndex)..<close])
+        }
+        // Strip optional title after whitespace (`url "title"` or `url 'title'`).
+        if let space = raw.firstIndex(where: { $0 == " " || $0 == "\t" }) {
+            return String(raw[..<space])
+        }
+        return raw
     }
 
     private static func find(_ needle: String, in chars: [Character], after start: Int) -> Int? {

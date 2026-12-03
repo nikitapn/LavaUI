@@ -169,7 +169,11 @@ struct LavaEditorView: View {
                 .agentId("revision-editor")
             case .markdown(let text):
                 ScrollView(.vertical) {
-                    VStack(padding: 20, spacing: 0) { MarkdownView(text, font: session.documentFont) }
+                    VStack(padding: 20, spacing: 0) {
+                        MarkdownView(text, font: session.documentFont) { target in
+                            session.openMarkdownLink(target)
+                        }
+                    }
                 }
                 .theme(appearance.documentTheme)
                 .agentId("document-preview")

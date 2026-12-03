@@ -23,7 +23,7 @@ import Testing
     let document = MarkdownParser.parse(source)
     #expect(document.text == "Result\n• Read the docs\n│ Keep this visible\nlet answer = 42")
     #expect(document.spans.contains(MarkdownSpan(range: 0..<6, style: .heading)))
-    #expect(document.spans.contains(MarkdownSpan(range: 14..<22, style: .link)))
+    #expect(document.spans.contains(MarkdownSpan(range: 14..<22, style: .link, url: "https://example.com")))
     #expect(document.spans.contains { $0.style == .quote })
     #expect(document.spans.contains { $0.style == .code })
 }
@@ -101,6 +101,8 @@ import Testing
     #expect(para.text == "Synchronization problems. Text mutation path · Per-document editing state")
     let links = para.spans.filter { $0.style == .link }
     #expect(links.count == 2)
+    #expect(links[0].url == "../../Sources/LavaText/TextEditingState.swift")
+    #expect(links[1].url == "../../Sources/LavaUI/EditorView.swift")
 }
 
 @Test func blocksParseHeadingsFencesQuotesAndRules() {

@@ -1535,16 +1535,66 @@ final class EditorSession {
             notice = "Could not open file location"
         }
     }
+
+    /// Opens a link clicked in a Markdown preview: web/mailto URLs go to the
+    /// desktop browser via `xdg-open`; relative or absolute file paths open in
+    /// the editor resolved against the active document's directory.
+    func openMarkdownLink(_ target: String) {
+        let trimmed = target.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("mailto:") {
+            if !FileLocation.openTarget(trimmed) {
+                notice = "Could not open \(trimmed)"
+            }
+            return
+        }
+
+        // Ignore in-document anchor-only links (`#section`) for now.
+        if trimmed.hasPrefix("#") { return }
+
+        // Strip any `#anchor` suffix before resolving the filesystem path.
+        let pathPart = trimmed.split(separator: "#", maxSplits: 1).first.map(String.init) ?? trimmed
+        let decoded = pathPart.removingPercentEncoding ?? pathPart
+        let resolved: URL
+        if decoded.hasPrefix("/") {
+            resolved = URL(fileURLWithPath: decoded).standardizedFileURL
+        } else if let base = active.url?.standardizedFileURL.deletingLastPathComponent() {
+            resolved = URL(fileURLWithPath: decoded, relativeTo: base).standardizedFileURL
+        } else if let root = project?.tree.root {
+            resolved = URL(fileURLWithPath: decoded, relativeTo: root).standardizedFileURL
+        } else {
+            notice = "Cannot resolve relative link: \(decoded)"
+            return
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir) else {
+            notice = "Link target not found: \(decoded)"
+            return
+        }
+        if isDir.boolValue {
+            if !FileLocation.open(resolved) {
+                notice = "Could not open folder: \(resolved.lastPathComponent)"
+            }
+        } else {
+            open([resolved])
+        }
+    }
 }
 
-/// Launch the desktop file manager for a directory. Same shape as
+/// Launch the desktop file manager or browser via `xdg-open`. Same shape as
 /// `FileDialog`: a subprocess, not Yoga, not a draw list.
 private enum FileLocation {
     static func open(_ url: URL) -> Bool {
+        openTarget(url.path)
+    }
+
+    static func openTarget(_ target: String) -> Bool {
         guard let xdgOpen = which("xdg-open") else { return false }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: xdgOpen)
-        process.arguments = [url.path]
+        process.arguments = [target]
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         do {

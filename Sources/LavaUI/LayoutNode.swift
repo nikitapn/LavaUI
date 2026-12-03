@@ -472,6 +472,21 @@ final class LeafNode: YogaBoxNode {
     var cachedLinesWidth: Float?
     var markdownSpans: [MarkdownSpan] = []
     var markdownStyle: MarkdownStyle?
+    /// Leaf-local rectangles of rendered `.link` spans from the most recent
+    /// emit, used for click hit-testing and hover cursor without going stale on
+    /// renderer-side scroll.
+    var markdownLinkHits: [(x: Float, y: Float, w: Float, h: Float, url: String)] = []
+
+    func markdownLink(at localX: Float, _ localY: Float) -> String? {
+        for hit in markdownLinkHits {
+            if localX >= hit.x, localX <= hit.x + hit.w,
+               localY >= hit.y, localY <= hit.y + hit.h
+            {
+                return hit.url
+            }
+        }
+        return nil
+    }
     var usesTextMeasure = false
     var usesImageMeasure = false
     /// Editable payload (textField leaves). Lives on the node because a
@@ -1864,6 +1879,7 @@ extension LeafNode {
     var isRendererInteractive: Bool {
         if kind == .button, buttonStyle != nil, isEnabled { return true }
         return hoverFill != nil || hoverColor != nil || onHover != nil
+            || onPointerHoverLocal != nil
             || cursor != nil || hoverRegion != nil || tooltip != nil
     }
 }
@@ -2970,6 +2986,7 @@ public final class LayoutHost {
             if x >= nx, x < nx + nw, y >= ny, y < ny + nh {
                 if let leaf = node as? LeafNode,
                    leaf.hoverFill != nil || leaf.hoverColor != nil || leaf.onHover != nil
+                   || leaf.onPointerHoverLocal != nil
                 {
                     leaf.onPointerHoverLocal?(x - nx, y - ny)
                     return leaf.id

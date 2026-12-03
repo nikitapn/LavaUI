@@ -2225,6 +2225,9 @@ public final class DrawList {
             case .bottom: vSlack.rounded()
             }
             let textY = textYBase + vShift
+            if leaf.kind == .markdown {
+                leaf.markdownLinkHits.removeAll(keepingCapacity: true)
+            }
             var searchStart = leaf.text.startIndex
             for (i, line) in lines.enumerated() {
                 let ly = textY + Float(i) * lineH
@@ -2236,7 +2239,8 @@ public final class DrawList {
                     emitMarkdownLine(
                         line, documentOffset: offset, spans: leaf.markdownSpans,
                         style: style, baseColor: textColor, theme: leaf.theme,
-                        font: leaf.font, x: textX, y: ly, h: lineH
+                        font: leaf.font, x: textX, y: ly, h: lineH,
+                        leaf: leaf, leafX: x, leafY: y
                     )
                     searchStart = range.upperBound
                 } else {
@@ -3774,7 +3778,8 @@ extension DrawList {
         _ line: String, documentOffset: Int, spans: [MarkdownSpan],
         style: MarkdownStyle, baseColor: Color, theme: Theme,
         font explicitFont: UIFont?,
-        x: Float, y: Float, h: Float
+        x: Float, y: Float, h: Float,
+        leaf: LeafNode, leafX: Float, leafY: Float
     ) {
         guard let font = explicitFont ?? FontStore.default, !line.isEmpty else { return }
         let run = font.shapedRun(line)
@@ -3825,6 +3830,9 @@ extension DrawList {
             if span.style == .link, spanW > 0 {
                 let underlineY = (y + h - 2).rounded()
                 rect(x: x0, y: underlineY, w: spanW, h: 1, color: spanColor.opacity(0.65))
+                if let url = span.url, !url.isEmpty {
+                    leaf.markdownLinkHits.append((x: x0 - leafX, y: y - leafY, w: spanW, h: h, url: url))
+                }
             } else if span.style == .strikethrough, spanW > 0 {
                 let strikeY = (y + h * 0.52).rounded()
                 rect(x: x0, y: strikeY, w: spanW, h: 1, color: spanColor.opacity(0.85))
