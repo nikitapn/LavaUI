@@ -203,6 +203,18 @@ final class EditorSession {
             deadline: .now() + Self.whichKeyDelay, execute: work
         )
     }
+
+    func dismissWhichKey() {
+        guard !whichKeyPending.isEmpty else { return }
+        updateWhichKey(pending: "")
+        if let diff = visibleDiff {
+            diff.oldController.cancelPendingVimInput()
+            diff.newController.cancelPendingVimInput()
+        } else {
+            controller.cancelPendingVimInput()
+        }
+    }
+
     var vimEditorFocused: Bool {
         if let diff = visibleDiff { return diff.oldController.isFocused || diff.newController.isFocused }
         return controller.isFocused

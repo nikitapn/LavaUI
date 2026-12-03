@@ -336,6 +336,12 @@ public final class EditorController {
     /// The focused document's unfinished Normal-mode command, for a status readout.
     public var pendingVimInput: String { isFocused ? leaf?.vim?.pendingInput ?? "" : "" }
 
+    /// Cancels an unfinished Vim prefix without moving keyboard focus.
+    public func cancelPendingVimInput() {
+        guard let leaf, let vim = leaf.vim, !vim.pendingInput.isEmpty else { return }
+        leaf.cancelVim()
+    }
+
     /// A character offset that can show documentation in focused Vim Normal mode.
     public var vimHoverOffset: Int? { isFocused ? leaf?.vimHoverOffset : nil }
 

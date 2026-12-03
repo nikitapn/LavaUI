@@ -30,7 +30,9 @@ struct LavaEditorView: View {
                     documentColumn
                 }
             }
+            .onAnyPress { _ in session.dismissWhichKey() }
             statusBar(appearance)
+                .onAnyPress { _ in session.dismissWhichKey() }
             if let page = session.whichKey {
                 WhichKeyView(page: page, font: session.fonts.document, appearance: appearance)
             } else if showsVimCommandLine {
