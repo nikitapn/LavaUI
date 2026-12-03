@@ -1,10 +1,7 @@
 import LavaUI
 
-/// The palette as a minibuffer: a prompt line along the bottom of the
-/// window with the matching commands under it, the way Emacs's M-x looks
-/// with a vertical completion list. Up/Down or Ctrl+P/N choose, Tab puts the
-/// chosen command's name in the field, Enter runs it, and Escape, Ctrl+G or
-/// Alt+X again closes it.
+/// The minibuffer's prompt and vertical list of matches. Up/Down or Ctrl+P/N
+/// choose, Enter accepts, and Escape, Ctrl+G or Alt+X closes it.
 struct CommandPaletteView: View {
     let session: EditorSession
     let palette: CommandPalette
@@ -39,17 +36,22 @@ struct CommandPaletteView: View {
             case KeyCode.enter:
                 guard palette.selection < matches.count else { return true }
                 session.runCommand(matches[palette.selection])
-            case KeyCode.up, KeyCode.p where event.control:
+            case KeyCode.up,
+                 KeyCode.p where event.control:
                 palette.move(by: -1, in: matches.count)
-            case KeyCode.down, KeyCode.n where event.control:
+            case KeyCode.down,
+                 KeyCode.n where event.control:
                 palette.move(by: 1, in: matches.count)
             case KeyCode.pageUp:
                 palette.move(by: -10, in: matches.count)
             case KeyCode.pageDown:
                 palette.move(by: 10, in: matches.count)
             case KeyCode.tab:
-                guard palette.selection < matches.count else { return true }
-                palette.query = matches[palette.selection].title
+                if palette.mode == .buffers {
+                    palette.move(by: event.shift ? -1 : 1, in: matches.count)
+                } else if palette.selection < matches.count {
+                    palette.query = matches[palette.selection].title
+                }
             default:
                 return false
             }
@@ -69,12 +71,13 @@ struct CommandPaletteView: View {
         let selection = min(palette.selection, max(0, matches.count - 1))
         let session = self.session
         let palette = self.palette
+        let pickingBuffer = palette.mode == .buffers
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
-                Text("M-x", color: theme.accent, font: session.fonts.tab, lineLimit: 1)
+                Text(pickingBuffer ? "Buffer" : "M-x", color: theme.accent, font: session.fonts.tab, lineLimit: 1)
                 TextField(
                     text: Binding(get: { palette.query }, set: { palette.query = $0 }),
-                    placeholder: "Run a command",
+                    placeholder: pickingBuffer ? "Filter open buffers" : "Run a command",
                     font: session.fonts.tab,
                     focusRing: FocusRingStyle.none, restingOutline: false
                 )
@@ -90,7 +93,8 @@ struct CommandPaletteView: View {
             .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
 
             if matches.isEmpty {
-                Text("No command matches “\(palette.query)”.", color: .muted, font: session.fonts.status)
+                Text(pickingBuffer ? "No buffer matches “\(palette.query)”." : "No command matches “\(palette.query)”.",
+                     color: .muted, font: session.fonts.status)
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12))
             } else {
                 ScrollView(.vertical) {

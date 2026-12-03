@@ -173,6 +173,7 @@ final class EditorSession {
     var whichKey: WhichKeyPage?
     @ObservationIgnored var whichKeyTimer: DispatchWorkItem?
     @ObservationIgnored var whichKeyPending = ""
+    @ObservationIgnored var alternateLeader = ""
     static let whichKeyDelay: TimeInterval = 0.85
 
     func updateWhichKey(pending: String, immediate: Bool = false) {
@@ -182,6 +183,7 @@ final class EditorSession {
               let page = WhichKeyCatalog.page(for: pending, includeNotes: !isRemote)
         else {
             whichKeyPending = ""
+            alternateLeader = ""
             if whichKey != nil { whichKey = nil }
             return
         }
@@ -885,6 +887,25 @@ final class EditorSession {
         find.search = TextSearch()
         if find.isOpen, !find.query.isEmpty { runSearch() }
         followActive()
+    }
+
+    func cycleBuffers(forward: Bool) {
+        let count = documents.count
+        guard count > 1 else { return }
+        activateBuffer((activeIndex + (forward ? 1 : count - 1)) % count)
+    }
+
+    func activateBuffer(_ index: Int) {
+        let leavingAgentTab = activeAgentTerminal.map { FocusManager.isFocused($0.session.focusID) } == true
+            && index != activeIndex
+        activate(index)
+        if leavingAgentTab, active.preview == nil {
+            let id = active.id
+            FrameTasks.after { [weak self] in
+                guard let self, active.id == id else { return }
+                (visibleDiff?.newController ?? controller).focus()
+            }
+        }
     }
 
     /// Records the live editor position on the active document, before

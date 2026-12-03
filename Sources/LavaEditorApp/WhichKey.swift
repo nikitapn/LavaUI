@@ -24,6 +24,12 @@ struct WhichKeyPage: Equatable, Sendable {
 /// Maps pending key chords and Vim prefixes to the completions LavaEditor
 /// actually supports.
 enum WhichKeyCatalog {
+    private static let buffers = [
+        (key: "B", label: "Switch buffer", command: "view.switch-buffer"),
+        (key: "[", label: "Previous buffer", command: "view.previous-buffer"),
+        (key: "]", label: "Next buffer", command: "view.next-buffer"),
+    ]
+
     private static let toggles = [
         (key: "b", label: "Inline blame", command: "view.inline-blame"),
         (key: "d", label: "Changed-line backgrounds", command: "view.change-fills"),
@@ -34,13 +40,15 @@ enum WhichKeyCatalog {
         (key: "w", label: "Soft line wrapping", command: "view.wrap"),
     ]
 
-    private static let toggleCommands = Dictionary(uniqueKeysWithValues: toggles.map {
-        (" t\($0.key)", $0.command)
-    })
-    private static let localCommands = toggleCommands.merging(OrgAction.leaderCommands) { command, _ in command }
+    private static let commonCommands = Dictionary(uniqueKeysWithValues:
+        [(" /", "view.search"), (" ff", "file.find-file"), (" pf", "file.find-project-file")]
+        + buffers.map { (" b\($0.key)", $0.command) }
+        + toggles.map { (" t\($0.key)", $0.command) }
+    )
+    private static let localCommands = commonCommands.merging(OrgAction.leaderCommands) { command, _ in command }
 
     static func leaderCommands(includeNotes: Bool) -> [String: String] {
-        includeNotes ? localCommands : toggleCommands
+        includeNotes ? localCommands : commonCommands
     }
 
     static func page(for pending: String, includeNotes: Bool) -> WhichKeyPage? {
@@ -59,6 +67,7 @@ enum WhichKeyCatalog {
         if pending == " " {
             var entries: [WhichKeyEntry] = [
                 .init("/", "Search project"),
+                .init("b", "+buffer", isPrefix: true),
                 .init("f", "+file", isPrefix: true),
                 .init("p", "+project", isPrefix: true),
             ]
@@ -67,6 +76,13 @@ enum WhichKeyCatalog {
             }
             entries.append(.init("t", "+toggle", isPrefix: true))
             return WhichKeyPage(prefix: "SPC-", title: "<leader>", entries: entries)
+        }
+        if pending == " b" {
+            return WhichKeyPage(
+                prefix: "SPC b-",
+                title: "+buffer",
+                entries: buffers.map { .init($0.key, $0.label) }
+            )
         }
         if pending == " f" {
             return WhichKeyPage(

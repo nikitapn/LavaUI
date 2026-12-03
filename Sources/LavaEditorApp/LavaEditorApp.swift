@@ -84,6 +84,7 @@ public struct LavaEditorApp {
             menu: { menuBar(session: session, fontDialog: fontDialog, editor: editor) },
             onRawKey: { event in
                 let handledBlame = session.handleBlameKey(event)
+                if session.pendingWorkspace == nil, session.handleAlternateLeader(event) { return true }
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
                 // Vim's Ctrl keys come before the menu shortcuts they share
                 // (Ctrl+O is Open, Ctrl+A Select All, Ctrl+I inline chat…) —
@@ -359,6 +360,13 @@ public struct LavaEditorApp {
                     "Run Command…", id: EditorSession.commandPaletteID,
                     shortcut: KeyShortcut(KeyCode.x, .option)
                 ) { session.toggleCommandPalette() }
+                MenuItem("Switch Buffer…", id: "view.switch-buffer") { session.openBufferPicker() }
+                MenuItem("Previous Buffer", id: "view.previous-buffer", isEnabled: session.documents.count > 1) {
+                    session.cycleBuffers(forward: false)
+                }
+                MenuItem("Next Buffer", id: "view.next-buffer", isEnabled: session.documents.count > 1) {
+                    session.cycleBuffers(forward: true)
+                }
                 MenuSeparator()
                 MenuItem(
                     "Toggle Sidebar", id: "view.sidebar",

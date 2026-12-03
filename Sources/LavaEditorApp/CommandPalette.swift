@@ -3,8 +3,7 @@ import LavaTerminal
 import LavaUI
 import Observation
 
-/// Alt+X: every command in the menu bar, by name, narrowed as it is typed —
-/// Emacs's M-x, in a minibuffer along the bottom of the window.
+/// A minibuffer for menu commands or open buffers, narrowed as you type.
 ///
 /// The commands are the menu's own items, read from the bar built afresh
 /// when the palette opens, so what is offered and whether it can run are the
@@ -12,13 +11,16 @@ import Observation
 /// An extension's commands are in the Extensions menu and come along.
 @Observable
 final class CommandPalette {
+    enum Mode { case commands, buffers }
+
+    let mode: Mode
     var query = "" {
         didSet { if query != oldValue { selection = 0 } }
     }
     /// Index into `matches`.
     var selection = 0
     var fieldFocused = true
-    /// Every command that can run now.
+    /// Candidates in their original order.
     let commands: [MenuCommand]
     /// Ids run through the palette, most recent first.
     let recent: [MenuID]
@@ -40,7 +42,9 @@ final class CommandPalette {
         case node(NodeID?)
     }
 
-    init(commands: [MenuCommand], actions: MenuActionTable, recent: [MenuID], returnFocus: ReturnFocus) {
+    init(mode: Mode, commands: [MenuCommand], actions: MenuActionTable = MenuActionTable(),
+         recent: [MenuID] = [], returnFocus: ReturnFocus) {
+        self.mode = mode
         self.commands = commands
         self.actions = actions
         self.recent = recent
@@ -75,14 +79,29 @@ extension EditorSession {
             $0.isEnabled && $0.id.raw != Self.commandPaletteID && !Self.isListEntry($0.id.raw)
         }
         let recent = (AppSettings.value(forKey: Self.historyKey, as: [String].self) ?? []).map(MenuID.init)
-        let returnFocus: CommandPalette.ReturnFocus
-        if let current = terminal.current, FocusManager.isFocused(current.focusID) {
-            returnFocus = .terminal(current)
-        } else {
-            returnFocus = .node(FocusManager.focusedID)
+        commandPalette = CommandPalette(mode: .commands, commands: commands, actions: actions,
+                                        recent: recent, returnFocus: paletteReturnFocus())
+    }
+
+    func openBufferPicker() {
+        if findFile.picker != nil { closeFindFile() }
+        if commandPalette != nil { closeCommandPalette() }
+        let buffers = documents.map { document in
+            MenuCommand(id: MenuID(String(document.id)), title: document.name,
+                        path: document.detail.map { [$0] } ?? [])
         }
-        commandPalette = CommandPalette(commands: commands, actions: actions, recent: recent,
-                                        returnFocus: returnFocus)
+        let picker = CommandPalette(mode: .buffers, commands: buffers, returnFocus: paletteReturnFocus())
+        picker.selection = activeIndex
+        commandPalette = picker
+    }
+
+    private func paletteReturnFocus() -> CommandPalette.ReturnFocus {
+        for candidate in [terminal.current, activeAgentTerminal?.session] {
+            if let candidate, FocusManager.isFocused(candidate.focusID) {
+                return .terminal(candidate)
+            }
+        }
+        return .node(FocusManager.focusedID)
     }
 
     /// Closes it and gives the keyboard back to whatever had it: the editor,
@@ -106,6 +125,12 @@ extension EditorSession {
     func runCommand(_ command: MenuCommand) {
         guard let palette = commandPalette else { return }
         closeCommandPalette()
+        if palette.mode == .buffers {
+            if let id = Int(command.id.raw), let index = documents.firstIndex(where: { $0.id == id }) {
+                activateBuffer(index)
+            }
+            return
+        }
         remember(command.id)
         let actions = palette.actions
         FrameTasks.after { actions.activate(command.id) }

@@ -401,10 +401,17 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertNil(WhichKeyCatalog.page(for: " r", includeNotes: false))
         XCTAssertEqual(WhichKeyCatalog.page(for: " ", includeNotes: false)?.entries.last,
                        WhichKeyEntry("t", "+toggle", isPrefix: true))
+        XCTAssertTrue(WhichKeyCatalog.page(for: " ", includeNotes: false)?.entries.contains(
+            WhichKeyEntry("b", "+buffer", isPrefix: true)
+        ) == true)
+        XCTAssertEqual(WhichKeyCatalog.page(for: " b", includeNotes: false)?.entries.map(\.key), ["B", "[", "]"])
         let toggles = WhichKeyCatalog.page(for: " t", includeNotes: false)
         XCTAssertEqual(toggles?.prefix, "SPC t-")
         XCTAssertEqual(toggles?.entries.map(\.key), ["b", "d", "e", "l", "t", "T", "w"])
         let commands = WhichKeyCatalog.leaderCommands(includeNotes: false)
+        XCTAssertEqual(commands[" bB"], "view.switch-buffer")
+        XCTAssertEqual(commands[" b["], "view.previous-buffer")
+        XCTAssertEqual(commands[" b]"], "view.next-buffer")
         XCTAssertEqual(commands[" tt"], "view.sidebar")
         XCTAssertEqual(commands[" tT"], "view.tabs")
         XCTAssertEqual(commands[" tw"], "view.wrap")
@@ -427,5 +434,81 @@ final class EditorSessionIntegrationTests: XCTestCase {
         // Completing or cancelling clears immediately.
         session.updateWhichKey(pending: "")
         XCTAssertNil(session.whichKey)
+    }
+
+    func testBufferPickerAndCyclingWorkWithTabBarHidden() throws {
+        let first = scratchRoot.appendingPathComponent("client/README.md")
+        let last = scratchRoot.appendingPathComponent("server/README.md")
+        try writeFile(first, "client")
+        try writeFile(last, "server")
+        let session = EditorSession()
+        session.open([first, last])
+        session.showsTabs = false
+        session.activate(0)
+
+        session.cycleBuffers(forward: false)
+        XCTAssertEqual(session.active.url, last)
+        session.cycleBuffers(forward: true)
+        XCTAssertEqual(session.active.url, first)
+
+        session.openBufferPicker()
+        let picker = try XCTUnwrap(session.commandPalette)
+        XCTAssertEqual(picker.matches.map(\.title), ["README.md", "README.md"])
+        picker.query = "server"
+        XCTAssertEqual(picker.matches.count, 1)
+        session.runCommand(try XCTUnwrap(picker.matches.first))
+        XCTAssertNil(session.commandPalette)
+        XCTAssertEqual(session.active.url, last)
+        XCTAssertEqual(session.documents.compactMap(\.url), [first, last])
+        XCTAssertFalse(session.showsTabs)
+    }
+
+    func testAltSpaceLeaderRunsMenuCommandsWhileTerminalOwnsFocus() throws {
+        let session = EditorSession()
+        var commands: [String] = []
+        session.commandMenu = {
+            MenuBar {
+                Menu("View") {
+                    MenuItem("Switch Buffer", id: "view.switch-buffer") { commands.append("switch") }
+                    MenuItem("Previous Buffer", id: "view.previous-buffer") { commands.append("previous") }
+                }
+                Menu("File") {
+                    MenuItem("Find File", id: "file.find-file") { commands.append("find") }
+                }
+            }
+        }
+        let scope = WindowScope(label: "alternate leader")
+        WindowScope.withCurrent(scope) {
+            let terminal = NodeID.generate()
+            FocusManager.focus(terminal, keysBeforeShortcuts: true, onKey: { _ in true }, onChar: { _ in true })
+            func key(_ code: Int32, _ modifiers: Int32 = 0, action: Float = 1) -> Bool {
+                session.handleAlternateLeader(InputEvent(kind: .key, x: action, y: Float(modifiers), button: code))
+            }
+
+            XCTAssertFalse(key(KeyCode.space), "Plain Space belongs to the terminal")
+            XCTAssertTrue(key(KeyCode.space, KeyMods.alt))
+            XCTAssertFalse(key(KeyCode.leftAlt, action: 0))
+            XCTAssertTrue(key(KeyCode.b))
+            XCTAssertFalse(key(KeyCode.leftShift, KeyMods.shift))
+            XCTAssertTrue(key(KeyCode.b, KeyMods.shift))
+            XCTAssertEqual(commands, ["switch"])
+            XCTAssertTrue(FocusManager.isFocused(terminal))
+
+            XCTAssertTrue(key(KeyCode.space, KeyMods.alt))
+            XCTAssertTrue(key(KeyCode.b))
+            XCTAssertTrue(key(KeyCode.leftBracket))
+            XCTAssertTrue(key(KeyCode.space, KeyMods.alt))
+            XCTAssertTrue(key(KeyCode.f))
+            XCTAssertTrue(key(KeyCode.f))
+            XCTAssertEqual(commands, ["switch", "previous", "find"])
+
+            XCTAssertTrue(key(KeyCode.space, KeyMods.alt))
+            XCTAssertTrue(key(KeyCode.escape))
+            XCTAssertFalse(key(KeyCode.b))
+            XCTAssertTrue(key(KeyCode.space, KeyMods.alt))
+            session.dismissWhichKey()
+            XCTAssertFalse(key(KeyCode.b))
+            XCTAssertNil(session.whichKey)
+        }
     }
 }

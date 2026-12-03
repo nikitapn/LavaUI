@@ -806,9 +806,7 @@ extension EditorView {
                     ? URL(fileURLWithPath: expanded) : URL(fileURLWithPath: expanded, relativeTo: base).standardizedFileURL
                 session.open([url])
             case .switchTab(let next):
-                let count = session.documents.count
-                guard count > 1 else { return }
-                session.activate((session.activeIndex + (next ? 1 : count - 1)) % count)
+                session.cycleBuffers(forward: next)
             }
         }
         return view
