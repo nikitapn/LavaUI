@@ -396,7 +396,7 @@ final class CommitHover: @unchecked Sendable {
 
     var shown: Shown?
     /// The open card's text, for selecting and copying in it.
-    let editor = EditorController()
+    let selection = CommitCardSelection()
     @ObservationIgnored private var hovered: String?
     @ObservationIgnored private var overCard = false
     @ObservationIgnored private var deadline: Double?

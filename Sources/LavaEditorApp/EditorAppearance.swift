@@ -62,6 +62,8 @@ struct EditorFonts {
     let tabPreview: UIFont?
     let status: UIFont?
     let statusEmphasis: UIFont?
+    let commitTitle: UIFont?
+    let commitBody: UIFont?
 
     init(editor: Editor?, scale: Float) {
         let tabSize = (14 * scale).rounded()
@@ -84,6 +86,9 @@ struct EditorFonts {
             .first
         status = Self.load(BundledFont.path("Figtree-Regular"), size: statusSize, editor: editor)
         statusEmphasis = Self.load(BundledFont.path("Figtree-SemiBold"), size: statusSize, editor: editor)
+        commitTitle = Self.load(BundledFont.path("Figtree-Bold"), size: (19 * scale).rounded(), editor: editor)
+        commitBody = Self.load(BundledFont.path("OpenSans-Regular"), size: (15 * scale).rounded(),
+                               lineHeight: 1.5, editor: editor)
     }
 
     mutating func updateDocument(_ settings: EditorPreferences, size: Float, editor: Editor?) -> String? {

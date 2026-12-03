@@ -36,7 +36,7 @@ final class BlameState: @unchecked Sendable {
     var enabled = AppSettings.bool(forKey: settingsKey) ?? false
     var card: Card?
     let anchor = EditorLineEndHintAnchor()
-    let cardEditor = EditorController()
+    let cardSelection = CommitCardSelection()
 
     @ObservationIgnored private var files: [BlameKey: GitBlame?] = [:]
     @ObservationIgnored private var requests: [BlameKey: UUID] = [:]
@@ -265,7 +265,7 @@ extension EditorSession {
 
     func dismissBlameCard() {
         if blame.card != nil {
-            if blame.cardEditor.isFocused { controller.focus() }
+            if blame.cardSelection.isFocused { controller.focus() }
             blame.card = nil
         }
         blame.clearHover()

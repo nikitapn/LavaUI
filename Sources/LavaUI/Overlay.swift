@@ -57,13 +57,17 @@ public struct OverlayFrame: Equatable, Sendable {
 /// and returns the window-space frame the overlay should occupy. The result is
 /// clamped to the viewport before layout.
 public struct OverlayPlacement: @unchecked Sendable {
+    let preferredWidth: Float?
     let resolve: @Sendable (OverlayPlacementContext) -> OverlayFrame
 
     /// Creates a placement from a function of the presenter, viewport and the
-    /// content's natural size.
+    /// content's natural size. Supply `preferredWidth` to measure wrapping
+    /// content at that width, capped to the viewport.
     public init(
+        preferredWidth: Float? = nil,
         _ resolve: @escaping @Sendable (OverlayPlacementContext) -> OverlayFrame
     ) {
+        self.preferredWidth = preferredWidth
         self.resolve = resolve
     }
 
@@ -149,7 +153,11 @@ final class OverlayAttachment {
         // Natural size, capped so a long menu cannot exceed the window.
         // A previous custom placement may have assigned an exact frame; clear
         // it before measuring the current content's ideal size again.
-        YGNodeStyleSetWidthAuto(y)
+        if let preferredWidth = customPlacement?.preferredWidth {
+            YGNodeStyleSetWidth(y, max(1, min(preferredWidth, viewportW)))
+        } else {
+            YGNodeStyleSetWidthAuto(y)
+        }
         YGNodeStyleSetHeightAuto(y)
         YGNodeStyleSetMaxWidth(y, max(1, viewportW))
         YGNodeStyleSetMaxHeight(y, max(1, viewportH))

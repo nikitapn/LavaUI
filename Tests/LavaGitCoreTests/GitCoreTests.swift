@@ -233,6 +233,15 @@ final class GitRepositoryTests: XCTestCase {
             indented code
         After the code.
         """)
+        XCTAssertEqual(commit.reflowedBody, """
+        The first paragraph was broken at seventy-two columns.
+
+        - an item that
+          goes on
+        - another
+            indented code
+        After the code.
+        """)
     }
 
     func testStageContentsWritesTheIndexAndLeavesTheFile() throws {

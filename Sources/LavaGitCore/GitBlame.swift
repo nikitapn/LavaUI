@@ -26,6 +26,16 @@ public struct GitBlameCommit: Sendable, Equatable {
     /// item (`-`, `*`, `1.`) or is indented — code, a table — keeps its own
     /// line, as does anything after a blank line.
     public var reflowedMessage: String {
+        Self.reflow(message.trimmingCharacters(in: .whitespacesAndNewlines)[...])
+    }
+
+    /// The description below the subject, with prose reflowed for display.
+    public var reflowedBody: String {
+        let body = message.drop(while: { !$0.isNewline }).dropFirst()
+        return Self.reflow(body.drop(while: { $0.isNewline }))
+    }
+
+    private static func reflow(_ text: Substring) -> String {
         var paragraphs: [String] = []
         var current: String?
         // Only plain prose takes the next line: code and list items keep
@@ -39,8 +49,7 @@ public struct GitBlameCommit: Sendable, Equatable {
             return !digits.isEmpty && (line.dropFirst(digits.count).hasPrefix(". ")
                 || line.dropFirst(digits.count).hasPrefix(") "))
         }
-        for line in message.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(separator: "\n", omittingEmptySubsequences: false) {
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.isEmpty {
                 if let current { paragraphs.append(current) }
@@ -62,6 +71,8 @@ public struct GitBlameCommit: Sendable, Equatable {
         for paragraph in paragraphs where !(paragraph.isEmpty && out.last?.isEmpty == true) {
             out.append(paragraph)
         }
+        if out.first == "" { out.removeFirst() }
+        if out.last == "" { out.removeLast() }
         return out.joined(separator: "\n")
     }
 

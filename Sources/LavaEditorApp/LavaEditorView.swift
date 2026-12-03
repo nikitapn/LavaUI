@@ -249,12 +249,12 @@ struct LavaEditorView: View {
                 .overlay(
                     isPresented: Binding(get: { session.isBlameCardVisible },
                                          set: { if !$0 { session.dismissBlameCard() } }),
-                    placement: BlameCard.placement(session.blame.anchor),
+                    placement: BlameCard.placement(session.blame.anchor, scale: appearance.scale),
                     style: CommitCard.style(appearance)
                 ) {
                     if let card = session.blame.card {
                         BlameCard(card: card, state: session.blame, appearance: appearance,
-                                  font: session.fonts.status)
+                                  fonts: session.fonts)
                     }
                 }
             }

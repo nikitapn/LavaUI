@@ -95,7 +95,7 @@ struct SourceControlPanel: View {
         .overlay(
             isPresented: Binding(get: { model.commitHover.shown != nil },
                                  set: { if !$0 { model.commitHover.dismiss() } }),
-            placement: CommitCard.placement { [hover = model.commitHover] in
+            placement: CommitCard.placement(scale: appearance.scale) { [hover = model.commitHover] in
                 hover.shown.map { CGRect(x: $0.point.x + 12, y: $0.point.y - 10, width: 1, height: 20) }
             },
             style: CommitCard.style(appearance)
@@ -103,8 +103,8 @@ struct SourceControlPanel: View {
             if let shown = model.commitHover.shown, let log = project.log,
                let commit = log.commits.first(where: { $0.oid == shown.oid }) {
                 CommitCard(commit: commit, author: commit.authorLabel(userEmail: log.userEmail), now: Date(),
-                           controller: model.commitHover.editor, appearance: appearance,
-                           font: session.fonts.status,
+                           selection: model.commitHover.selection, appearance: appearance,
+                           fonts: session.fonts,
                            onHover: { [hover = model.commitHover] inside in hover.card(inside) })
                     .agentId("scm-commit-card")
             }
