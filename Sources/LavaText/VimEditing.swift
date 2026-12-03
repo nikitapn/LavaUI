@@ -3,6 +3,11 @@ public final class VimRegisters {
     public fileprivate(set) var text = ""
     public fileprivate(set) var linewise = false
     fileprivate var blockWidth: Int?
+    /// Optional system clipboard hooks (`clipboard=unnamedplus` behaviour):
+    /// yanks and deletes mirror to `clipboardWrite`, and `p`/`P` pick up
+    /// external clipboard changes from `clipboardRead`.
+    public var clipboardRead: (() -> String)?
+    public var clipboardWrite: ((String) -> Void)?
     fileprivate var lastChange: (keys: String, insertion: String)?
     /// The last search pattern, a `VimRegex`: `/`, `?`, `*` and `:s` set it.
     fileprivate var search = ""
@@ -17,6 +22,51 @@ public final class VimRegisters {
     /// The last `f`, `F`, `t` or `T`, for `;` and `,`.
     fileprivate var find: (kind: Character, char: Character)?
     public init() {}
+
+    fileprivate func store(_ payload: String, linewise: Bool, blockWidth: Int? = nil) {
+        self.blockWidth = blockWidth
+        self.text = payload
+        self.linewise = linewise
+        clipboardWrite?(payload)
+    }
+
+    @discardableResult
+    fileprivate func syncFromClipboard() -> Bool {
+        if let raw = clipboardRead?(), !raw.isEmpty {
+            let normalized = Self.normalizeLineEndings(raw)
+            if normalized != text {
+                text = normalized
+                linewise = normalized.last == "\n"
+                blockWidth = nil
+            }
+        }
+        return !text.isEmpty
+    }
+
+    private static func normalizeLineEndings(_ s: String) -> String {
+        guard s.utf8.contains(0x0d) else { return s }
+        var out = ""
+        out.reserveCapacity(s.utf8.count)
+        var iter = s.makeIterator()
+        var pendingCR = false
+        while let ch = iter.next() {
+            if ch == "\r\n" {
+                out.append("\n")
+                pendingCR = false
+            } else if ch == "\r" {
+                out.append("\n")
+                pendingCR = true
+            } else {
+                if pendingCR && ch == "\n" {
+                    pendingCR = false
+                    continue
+                }
+                pendingCR = false
+                out.append(ch)
+            }
+        }
+        return out
+    }
 }
 
 public enum VimAction: Equatable {
@@ -858,7 +908,7 @@ public final class VimEditing {
                 return nil
             }
             if key == "P" {
-                if !readOnly, !registers.text.isEmpty { paste(count, into: &state, before: true); remember() }
+                if !readOnly, registers.syncFromClipboard() { paste(count, into: &state, before: true); remember() }
                 clearCommand()
                 return nil
             }
@@ -915,7 +965,7 @@ public final class VimEditing {
                 return nil
             }
             if key == "p" {
-                if !readOnly, !registers.text.isEmpty { paste(count, into: &state, before: false); remember() }
+                if !readOnly, registers.syncFromClipboard() { paste(count, into: &state, before: false); remember() }
                 clearCommand()
                 return nil
             }
@@ -1209,9 +1259,7 @@ public final class VimEditing {
             if row == block.lines.upperBound { break }
             row = state.text.index(after: lineEnd(row, in: state.text))
         }
-        registers.text = pieces.joined(separator: "\n")
-        registers.blockWidth = block.columns.count
-        registers.linewise = false
+        registers.store(pieces.joined(separator: "\n"), linewise: false, blockWidth: block.columns.count)
         cancel(in: &state)
         let top = ranges[0].bytes.lowerBound
         state.setCursor(state.index(atUTF8Offset: top))
@@ -1325,9 +1373,7 @@ public final class VimEditing {
         guard !range.isEmpty || op == "c" || linewise else { return }
         var payload = String(state.text[range])
         if linewise, payload.last?.isNewline != true { payload.append("\n") }
-        registers.blockWidth = nil
-        registers.text = payload
-        registers.linewise = linewise
+        registers.store(payload, linewise: linewise)
         if op == "y" {
             // Yanking a selection or a text object leaves the cursor at its start.
             if wasVisual || object { state.setCursor(range.lowerBound) }

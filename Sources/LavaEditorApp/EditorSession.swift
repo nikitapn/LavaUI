@@ -399,6 +399,8 @@ final class EditorSession {
         projectSearch.buffers = { [weak self] root in self?.searchBuffers(under: root) ?? [] }
         projectSearch.engine = workspaceSearch
         languageServers.processes = processes
+        vimRegisters.clipboardRead = { ClipboardBridge.read() }
+        vimRegisters.clipboardWrite = { ClipboardBridge.write($0) }
         languageServers.files = files
         languageServers.search = workspaceSearch
         startLanguageServers()

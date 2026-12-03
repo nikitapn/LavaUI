@@ -461,6 +461,33 @@ final class VimInputTests: XCTestCase {
         XCTAssertEqual(highlighted(), [0..<3, 8..<11], "n should re-highlight the last search pattern")
     }
 
+    func testUnnamedRegisterUsesSystemClipboardForYankAndPaste() throws {
+        var clipboard = ""
+        let registers = VimRegisters()
+        registers.clipboardRead = { clipboard }
+        registers.clipboardWrite = { clipboard = $0 }
+
+        var text = "alpha\nbeta"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let view = EditorView(text: binding, vimRegisters: registers)
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        pane.focusSelf(binding: binding, onSubmit: nil)
+
+        // yy mirrors to the system clipboard.
+        type("yy")
+        XCTAssertEqual(clipboard, "alpha\n")
+
+        // External clipboard text (characterwise) is pasted inline by p.
+        clipboard = "XYZ"
+        type("p")
+        XCTAssertEqual(text, "aXYZlpha\nbeta")
+
+        // External clipboard text ending with newline is pasted linewise by p.
+        clipboard = "external line\n"
+        type("p")
+        XCTAssertEqual(text, "aXYZlpha\nexternal line\nbeta")
+    }
+
     func testScreenRowMotionsRunThroughTheEditor() throws {
         // `gj` asks the editor for its rows while the buffer is borrowed for
         // the input; reading the live state there was an access conflict.
