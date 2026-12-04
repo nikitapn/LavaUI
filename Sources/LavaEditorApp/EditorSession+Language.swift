@@ -27,7 +27,8 @@ extension EditorSession {
         languageSyncScheduled = false
         languageServers.warmEnabled = settingsFiles.effective.editor.warmSemanticTokens
         languageServers.sync(
-            documents, active: active.id, configs: LanguageServerConfig.from(settingsFiles.effective),
+            documents, active: active.id,
+            configs: LanguageServerConfig.from(settingsFiles.effective, extensions: extensions.languageServers),
             workspaceRoot: project?.tree.root
         )
     }

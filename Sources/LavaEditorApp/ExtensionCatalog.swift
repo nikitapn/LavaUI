@@ -1,4 +1,5 @@
 import Foundation
+import LavaLSPCore
 import LavaMenu
 
 struct ExtensionCommand: Decodable, Sendable {
@@ -113,6 +114,60 @@ struct InstalledCommand: Sendable {
     var menuID: String { "extensions.run.\(extensionID)/\(command.id)" }
 }
 
+/// A language server an extension provides: either a native command on the
+/// workspace's machine or the extension's own `model.wasm`.
+struct InstalledLanguageServer: Sendable, Equatable {
+    enum Target: Sendable, Equatable {
+        case command([String])
+        case model(module: URL)
+    }
+
+    let extensionID: String
+    let name: String
+    let languages: [String]
+    let target: Target
+    let rootMarkers: [String]
+    let initializationOptions: JSON?
+    let settings: JSON?
+
+    func config() -> LanguageServerConfig {
+        let argv: [String] = switch target {
+        case .command(let command): command
+        case .model(let module): ModelLanguageServerCommand.encode(extensionID: extensionID, name: name, module: module)
+        }
+        return LanguageServerConfig(
+            name: name, command: argv, languages: languages, rootMarkers: rootMarkers,
+            initializationOptions: initializationOptions, settings: settings
+        )
+    }
+}
+
+/// Encodes a model-backed language server in `LanguageServerConfig.command`
+/// so `LSPClient` and `LanguageServers` treat it like any other server,
+/// while `ModelLanguageServerProcesses` routes it to `ModelCommands`.
+enum ModelLanguageServerCommand {
+    static let marker = "\u{0}lava-model-lsp"
+
+    static func encode(extensionID: String, name: String, module: URL) -> [String] {
+        [marker, extensionID, name, module.path]
+    }
+
+    static func parse(_ command: [String]) -> (extensionID: String, name: String, module: URL)? {
+        guard command.count == 4, command[0] == marker else { return nil }
+        return (command[1], command[2], URL(fileURLWithPath: command[3]))
+    }
+}
+
+private struct ExtensionLanguageServer: Decodable {
+    let name: String
+    let languages: [String]
+    let command: [String]?
+    let server: String?
+    let rootMarkers: [String]?
+    let initializationOptions: JSON?
+    let settings: JSON?
+}
+
 private struct ExtensionManifest: Decodable {
     let schemaVersion: Int
     let id: String
@@ -125,18 +180,22 @@ private struct ExtensionManifest: Decodable {
     /// `command`, `selectionEdit` and `documentActions` when there is no
     /// `library`.
     let model: String?
-    /// Optional: an extension may only declare languages.
+    /// Optional: an extension may only declare languages or language servers.
     let commandList: [ExtensionCommand]?
     /// Languages it declares — modes, in Emacs's terms (`DeclaredLanguage`).
     let languages: [LanguageManifest]?
+    /// Language servers it provides — native commands or `"server": "model"`.
+    let languageServerList: [ExtensionLanguageServer]?
 
     var commands: [ExtensionCommand] { commandList ?? [] }
+    var languageServers: [ExtensionLanguageServer] { languageServerList ?? [] }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, id, library, view, model, commandList = "commands", languages
+        case languageServerList = "languageServers"
     }
 
-    func validate(in bundle: URL) throws -> [InstalledCommand] {
+    func validate(in bundle: URL) throws -> (commands: [InstalledCommand], languageServers: [InstalledLanguageServer]) {
         func identifier(_ value: String) -> Bool {
             !value.isEmpty && value.utf8.allSatisfy {
                 (97...122).contains($0) || (48...57).contains($0) || [45, 46, 95].contains($0)
@@ -148,11 +207,15 @@ private struct ExtensionManifest: Decodable {
         let native = commands.contains { !$0.kind.isView && !$0.kind.isModelOnly }
         let views = commands.contains { $0.kind.isView }
         let sections = commands.contains { $0.kind.isModelOnly }
+        let modelServers = languageServers.contains { $0.server == "model" }
         guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
               file(model, suffix: ".wasm"),
               !native || library != nil || model != nil, !views || view != nil, !sections || model != nil,
-              model == nil || views || sections || (native && library == nil),
-              !commands.isEmpty || !(languages ?? []).isEmpty, Set(commands.map(\.id)).count == commands.count,
+              !modelServers || model != nil,
+              model == nil || views || sections || modelServers || (native && library == nil),
+              !commands.isEmpty || !(languages ?? []).isEmpty || !languageServers.isEmpty,
+              Set(commands.map(\.id)).count == commands.count,
+              Set(languageServers.map(\.name)).count == languageServers.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
         for command in commands {
@@ -195,9 +258,36 @@ private struct ExtensionManifest: Decodable {
         let libraryURL = try regularFile(native ? library : nil)
         let viewURL = try regularFile(views ? view : nil)
         let modelURL = try regularFile(model)
+        let installedServers: [InstalledLanguageServer] = try languageServers.map { entry in
+            guard identifier(entry.name) else {
+                throw SelectionExtension.Failure(message: "Invalid language server name \"\(entry.name)\".")
+            }
+            let langs = entry.languages.map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            guard !langs.isEmpty, langs.allSatisfy({ !$0.isEmpty }) else {
+                throw SelectionExtension.Failure(message: "\(entry.name): a language server names at least one language.")
+            }
+            let target: InstalledLanguageServer.Target
+            switch (entry.command, entry.server) {
+            case (let command?, nil):
+                guard let first = command.first, !first.isEmpty else {
+                    throw SelectionExtension.Failure(message: "\(entry.name): command must not be empty.")
+                }
+                target = .command(command)
+            case (nil, "model"):
+                target = .model(module: modelURL!)
+            default:
+                throw SelectionExtension.Failure(
+                    message: "\(entry.name): a language server sets either \"command\" or \"server\": \"model\".")
+            }
+            return InstalledLanguageServer(
+                extensionID: id, name: entry.name, languages: langs, target: target,
+                rootMarkers: entry.rootMarkers ?? [],
+                initializationOptions: entry.initializationOptions, settings: entry.settings
+            )
+        }
         // Without a library, the model serves the other kinds.
         let nativeModel = libraryURL == nil ? modelURL : nil
-        return commands.map {
+        let installedCommands = commands.map {
             if $0.kind.isView {
                 return InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
             }
@@ -207,6 +297,7 @@ private struct ExtensionManifest: Decodable {
             return InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,
                                     command: $0)
         }
+        return (installedCommands, installedServers)
     }
 }
 
@@ -215,6 +306,8 @@ struct ExtensionCatalog {
     /// The languages extensions declare, in folder order. Installed for
     /// `Language.of` as the catalog is read.
     var languages: [DeclaredLanguage] = []
+    /// Language servers extensions provide, in folder order.
+    var languageServers: [InstalledLanguageServer] = []
     var errors: [String] = []
 
     /// Where extensions are installed: one folder each.
@@ -249,7 +342,7 @@ struct ExtensionCatalog {
             guard files.fileExists(atPath: manifestURL.path) else { continue }
             do {
                 let manifest = try JSONDecoder().decode(ExtensionManifest.self, from: Data(contentsOf: manifestURL))
-                let commands = try manifest.validate(in: bundle)
+                let validated = try manifest.validate(in: bundle)
                 let languages = try (manifest.languages ?? []).map {
                     try $0.validate(extensionID: manifest.id, generation: generation)
                 }
@@ -269,8 +362,18 @@ struct ExtensionCatalog {
                         }
                     }
                 }
-                catalog.commands.append(contentsOf: commands)
+                var acceptedServers: [InstalledLanguageServer] = []
+                for server in validated.languageServers {
+                    if let other = catalog.languageServers.first(where: { $0.name == server.name }) {
+                        catalog.errors.append("\(bundle.lastPathComponent): language server \(server.name) stays "
+                            + "\(other.extensionID)'s.")
+                    } else {
+                        acceptedServers.append(server)
+                    }
+                }
+                catalog.commands.append(contentsOf: validated.commands)
                 catalog.languages.append(contentsOf: languages)
+                catalog.languageServers.append(contentsOf: acceptedServers)
             } catch {
                 catalog.errors.append("\(bundle.lastPathComponent): \(error.localizedDescription)")
             }

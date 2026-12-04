@@ -1,0 +1,260 @@
+import Foundation
+import LavaBinaryCoding
+import LavaEditorSettings
+import LavaExtensionProtocol
+import LavaLSPCore
+import LavaLanguageServer
+import LavaModelGuest
+import LavaModelRuntime
+import XCTest
+@testable import LavaEditorApp
+
+/// Manifest `languageServers` entries (native commands and `"server": "model"`)
+/// and running a guest `LanguageServer` through `ModelCommands` and `LSPClient`.
+final class ExtensionLanguageServerTests: XCTestCase {
+    private var scratch: URL!
+    private var savedXDGData: String?
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        scratch = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lava-ext-lsp-\(UUID().uuidString)", isDirectory: true)
+        savedXDGData = ProcessInfo.processInfo.environment["XDG_DATA_HOME"]
+        setenv("XDG_DATA_HOME", scratch.path, 1)
+    }
+
+    override func tearDownWithError() throws {
+        DeclaredLanguages.install([])
+        if let savedXDGData { setenv("XDG_DATA_HOME", savedXDGData, 1) } else { unsetenv("XDG_DATA_HOME") }
+        try? FileManager.default.removeItem(at: scratch)
+        try super.tearDownWithError()
+    }
+
+    @discardableResult
+    private func install(_ id: String, manifest: String, model: Bool = false) throws -> URL {
+        let bundle = ExtensionCatalog.directory.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data(manifest.utf8).write(to: bundle.appendingPathComponent("extension.json"))
+        if model {
+            try Data([0x00, 0x61, 0x73, 0x6D]).write(to: bundle.appendingPathComponent("model.wasm"))
+        }
+        return bundle
+    }
+
+    func testManifestLanguageServersValidateAndMergeAfterUserSettings() throws {
+        try install("a-native", manifest: """
+            {"schemaVersion": 1, "id": "a-native", "languageServers": [{
+              "name": "pyright", "languages": ["Python"], "command": ["pyright-langserver", "--stdio"],
+              "rootMarkers": ["pyproject.toml"], "initializationOptions": {"strict": true}
+            }]}
+            """)
+        try install("b-model", manifest: """
+            {"schemaVersion": 1, "id": "b-model", "model": "model.wasm",
+             "languages": [{"id": "glsl", "title": "GLSL", "fileExtensions": ["frag"]}],
+             "languageServers": [{"name": "glsl", "languages": ["glsl"], "server": "model"}]}
+            """, model: true)
+        // Duplicate server name across extensions stays with the first.
+        try install("c-dup", manifest: """
+            {"schemaVersion": 1, "id": "c-dup", "languageServers": [
+              {"name": "pyright", "languages": ["python"], "command": ["other"]}
+            ]}
+            """)
+        // Invalid: both command and server, and missing model.wasm.
+        try install("d-bad", manifest: """
+            {"schemaVersion": 1, "id": "d-bad", "languageServers": [
+              {"name": "bad", "languages": ["glsl"], "server": "model"}
+            ]}
+            """)
+
+        let catalog = ExtensionCatalog.discover()
+        XCTAssertEqual(catalog.languageServers.map(\.name), ["pyright", "glsl"])
+        XCTAssertEqual(catalog.languageServers[0].languages, ["python"])
+        XCTAssertEqual(catalog.languageServers[0].rootMarkers, ["pyproject.toml"])
+        XCTAssertEqual(catalog.languageServers[0].initializationOptions, .object(["strict": .bool(true)]))
+        XCTAssertTrue(ModelLanguageServerCommand.parse(catalog.languageServers[1].config().command) != nil)
+        XCTAssertTrue(catalog.errors.contains { $0.contains("c-dup: language server pyright stays a-native's.") },
+                      "\(catalog.errors)")
+        XCTAssertTrue(catalog.errors.contains { $0.hasPrefix("d-bad:") }, "\(catalog.errors)")
+
+        // LanguageServers.languageID recognizes declared languages while keeping C/C++ distinct.
+        XCTAssertEqual(LanguageServers.languageID(for: URL(fileURLWithPath: "/p/blur.frag")), "glsl")
+        XCTAssertEqual(LanguageServers.languageID(for: URL(fileURLWithPath: "/p/main.py")), "python")
+        XCTAssertEqual(LanguageServers.languageID(for: URL(fileURLWithPath: "/p/a.c")), "c")
+        XCTAssertEqual(LanguageServers.languageID(for: URL(fileURLWithPath: "/p/a.hpp")), "cpp")
+        XCTAssertNil(LanguageServers.languageID(for: URL(fileURLWithPath: "/p/notes.txt")))
+
+        // User lsp.servers wins on a name clash — even when disabled in settings.
+        let userDoc = try SettingsDocument.parse(
+            Data(#"{"lsp": {"servers": {"pyright": {"enabled": false}}}}"#.utf8),
+            at: scratch.appendingPathComponent("editor.json")
+        )
+        let settings = EditorSettings(user: userDoc)
+        let merged = LanguageServerConfig.from(settings, extensions: catalog.languageServers)
+        XCTAssertFalse(merged.contains { $0.name == "pyright" }, "user disabled pyright must win")
+        XCTAssertTrue(merged.contains { $0.name == "glsl" })
+    }
+
+    func testModelBackedLanguageServerThroughLSPClient() throws {
+        let modelRuntime = InProcessModelLanguageServerRuntime { _ in
+            var features = LavaLanguageServer.LanguageServer.Features()
+            features.hover = { document, offset in
+                let line = document.line(0)
+                guard line.contains(offset) else { return nil }
+                return Hover(contents: .markdown("```glsl\nvec4 texture(sampler2D, vec2)\n```\nSamples a texture."),
+                             range: document.range(line))
+            }
+            features.diagnostics = { document in
+                [LavaLanguageServer.LSPDiagnostic(
+                    range: document.range(0..<min(4, document.text.utf8.count)),
+                    severity: .error, source: "glsl", message: "bad shader"
+                )]
+            }
+            return LavaLanguageServer.LanguageServer(name: "glsl", features: features)
+        }
+
+        let log = ExtensionLogSink(files: nil)
+        let models = ModelCommands(runtime: modelRuntime, log: log, actions: { _, _ in })
+        defer { models.stopAll() }
+
+        let processes = ModelLanguageServerProcesses(base: LocalWorkspaceProcesses(), models: models)
+        let module = URL(fileURLWithPath: "/ext/glsl/model.wasm")
+        let config = LanguageServerConfig(
+            name: "glsl",
+            command: ModelLanguageServerCommand.encode(extensionID: "glsl", name: "glsl", module: module),
+            languages: ["glsl"]
+        )
+
+        let events = EventBox()
+        let client = LSPClient(
+            config: config, root: URL(fileURLWithPath: "/work"),
+            processes: processes, onEvent: events.add
+        )
+        client.start()
+
+        wait("server initialized") { events.capabilities != nil }
+        XCTAssertEqual(events.capabilities?.positionEncoding, .utf8)
+
+        let uri = "file:///work/blur.frag"
+        client.didOpen(uri: uri, languageID: "glsl", text: "vec4 c = texture(t, uv);\n")
+
+        let hover: LSPHover? = try waitReply {
+            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 0, character: 10), completion: $0)
+        }
+        let lines = HoverPresentation.lines(try XCTUnwrap(hover)).map(\.text)
+        XCTAssertEqual(lines.first, "vec4 texture(sampler2D, vec2)")
+        XCTAssertTrue(lines.contains("Samples a texture."), "\(lines)")
+
+        wait("diagnostics published") { !events.diagnostics.isEmpty }
+        XCTAssertEqual(events.diagnostics.last?.diagnostics.first?.message, "bad shader")
+
+        let stopped = DispatchSemaphore(value: 0)
+        client.stop(timeout: 3) { stopped.signal() }
+        XCTAssertEqual(stopped.wait(timeout: .now() + 3), .success, "clean shutdown via exit notice")
+    }
+
+    private func wait(_ what: String, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(5)
+        while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
+        XCTAssertTrue(condition(), what)
+    }
+
+    private func waitReply<T>(_ ask: (@escaping LSPClient.Reply<T>) -> Void) throws -> T {
+        let done = DispatchSemaphore(value: 0)
+        let box = ResultBox<T>()
+        ask { result in
+            box.result = result
+            done.signal()
+        }
+        XCTAssertEqual(done.wait(timeout: .now() + 5), .success)
+        return try XCTUnwrap(box.result).get()
+    }
+
+    private final class ResultBox<T>: @unchecked Sendable { var result: Result<T, LSPClientError>? }
+}
+
+private final class EventBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [LSPEvent] = []
+    func add(_ event: LSPEvent) { lock.withLock { all.append(event) } }
+    var capabilities: LavaLSPCore.ServerCapabilities? {
+        lock.withLock {
+            for case .ready(let capabilities) in all { return capabilities }
+            return nil
+        }
+    }
+    var diagnostics: [PublishedDiagnostics] {
+        lock.withLock {
+            all.compactMap { if case .diagnostics(let published) = $0 { published } else { nil } }
+        }
+    }
+}
+
+/// Runs `LanguageServer.serve` in-process behind `WorkspaceExtensions`,
+/// exercising the exact `EditorInvocation.languageServer` ↔ `ModelNotice`
+/// encoding and `ModelCommands` plumbing without compiling a WASM binary.
+private final class InProcessModelLanguageServerRuntime: WorkspaceExtensions, @unchecked Sendable {
+    private let make: @Sendable (LanguageServerSession) -> LavaLanguageServer.LanguageServer
+
+    init(make: @escaping @Sendable (LanguageServerSession) -> LavaLanguageServer.LanguageServer) {
+        self.make = make
+    }
+
+    func openModel(
+        extensionID: String, instanceKey: String, modelURL: URL, workspaceRoot: String,
+        onMessage: @escaping @Sendable ([UInt8]) -> Void, onReset: @escaping @Sendable () -> Void,
+        onError: @escaping @Sendable (String) -> Void, onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
+    ) -> any ExtensionModelChannel {
+        let router = LanguageServerSessions(
+            output: { session, bytes in
+                if let encoded = try? BinaryEncoder().encode(ModelNotice.languageServerOutput(session: session, bytes: bytes)) {
+                    onMessage(encoded)
+                }
+            },
+            ended: { session in
+                if let encoded = try? BinaryEncoder().encode(ModelNotice.languageServerExited(session: session)) {
+                    onMessage(encoded)
+                }
+            }
+        )
+        let make = make
+        let task = Task { await LavaLanguageServer.LanguageServer.serve(router.sessions, make: make) }
+        return Channel(router: router, task: task, onReply: onReply)
+    }
+
+    private final class Channel: ExtensionModelChannel, @unchecked Sendable {
+        let router: LanguageServerSessions
+        let task: Task<Void, Never>
+        let onReply: @Sendable (Int32, [UInt8]) -> Void
+        let queue = DispatchQueue(label: "test.model-lsp")
+
+        init(router: LanguageServerSessions, task: Task<Void, Never>, onReply: @escaping @Sendable (Int32, [UInt8]) -> Void) {
+            self.router = router
+            self.task = task
+            self.onReply = onReply
+        }
+
+        func send(_ bytes: [UInt8]) -> Int32 { 0 }
+        func reset() {}
+        func abandon(_ id: Int32) {}
+        func close() { task.cancel() }
+
+        func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 {
+            queue.async { [router, onReply] in
+                guard let invocation = try? BinaryDecoder().decode(EditorInvocation.self, from: bytes),
+                      case .languageServer(let name, let session, let event) = invocation else {
+                    if let err = try? BinaryEncoder().encode(InvocationResult(error: "unexpected")) {
+                        onReply(id, err)
+                    }
+                    return
+                }
+                if let ok = try? BinaryEncoder().encode(InvocationResult()) {
+                    onReply(id, ok)
+                }
+                router.receive(name: name, session: session, event: event)
+            }
+            return 0
+        }
+    }
+}

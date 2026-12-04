@@ -28,14 +28,32 @@ public enum EditorInvocation: Codable, Equatable, Sendable {
     /// byte offset into `document.text`, unsaved edits included) — the
     /// pointer came to rest there. Answered with `hover`, or nothing.
     case hover(commandID: String, document: ActionDocument, offset: Int)
+    /// A `languageServers` entry with `"server": "model"`: one step of the
+    /// byte stream between the editor's language-server client and the
+    /// server this model runs, `commandID` being the entry's name. Each
+    /// client the editor starts — one per server and project root, and one
+    /// more after each restart — is a `session` of its own. Answered at
+    /// once and with nothing, by the guest SDK; what the server says goes
+    /// back as `ModelNotice.languageServerOutput`.
+    case languageServer(commandID: String, session: Int32, event: LanguageServerEvent)
 
     public var commandID: String {
         switch self {
         case .command(let id, _), .selectionEdit(let id, _), .discoverActions(let id, _), .runAction(let id, _, _),
              .sectionChildren(let id, _, _), .sectionAction(let id, _, _, _), .decorations(let id, _),
-             .hover(let id, _, _): id
+             .hover(let id, _, _), .languageServer(let id, _, _): id
         }
     }
+}
+
+/// What happens on one language-server session, from the editor's side.
+public enum LanguageServerEvent: Codable, Equatable, Sendable {
+    /// A client started: a fresh server, which the next bytes initialize.
+    case started
+    /// Bytes the client wrote: part of a `Content-Length`-framed stream.
+    case input([UInt8])
+    /// The client is gone — stopped, restarted, or the window closed.
+    case closed
 }
 
 /// The tab in front as a command sees it, unsaved edits included.

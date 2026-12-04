@@ -30,10 +30,12 @@ extension EditorSession {
     /// restarts the open views of the extensions that changed.
     func startExtensionWatcher() {
         let owner = ExtensionSessionRef(self)
-        modelCommands = ModelCommands(
+        let models = ModelCommands(
             runtime: workspaceExtensions, log: extensionLog.sink, actions: extensionActionHandler,
             notices: { id, notice in MainQueue.async { owner.session?.sectionNotice(notice, from: id) } },
             restarted: { id in MainQueue.async { owner.session?.sectionModelRestarted(id) } })
+        modelCommands = models
+        languageServers.processes = ModelLanguageServerProcesses(base: processes, models: models)
         let terminal = self.terminal
         extensionLog.isShown = { [weak terminal] in terminal?.isOpen == true && terminal?.content == .extensions }
         // Long enough quiet for a linker or a `cp` to finish writing; a
@@ -99,6 +101,7 @@ extension EditorSession {
         ExtensionHost.reload()
         modelCommands?.stopAll()
         extensions = ExtensionCatalog.discover()
+        languageServers.extensionsReloaded()
         problems.clearExtensions()
         watchExtensionFolders()
 
@@ -129,6 +132,7 @@ extension EditorSession {
         refreshActivePreview()
         actionSnapshot = nil
         refreshLineActions()
+        scheduleLanguageSync()
 
         // A shortcut the editor already uses stays the editor's; say so,
         // or the extension's author is left wondering why the key is dead.

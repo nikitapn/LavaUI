@@ -632,7 +632,8 @@ var targets: [Target] = [
     // re-exported by LavaModelGuest: its Codable conformances are kept in
     // every binary that links it (~219 KB), so only a model serving a
     // language depends on it.
-    .target(name: "LavaLanguageServer", dependencies: ["LavaJSONRPC"]),
+    // Serves the editor's sessions through LavaModelGuest's router.
+    .target(name: "LavaLanguageServer", dependencies: ["LavaJSONRPC", "LavaModelGuest"]),
     .target(
         name: "LavaModelGuest",
         dependencies: [
@@ -747,7 +748,10 @@ var targets: [Target] = [
     ),
     .testTarget(
         name: "LavaEditorAppTests",
-        dependencies: ["LavaEditorApp", "LavaProjectCore", "LavaGitCore", "LavaDiffCore", "LavaUI"],
+        dependencies: [
+            "LavaEditorApp", "LavaProjectCore", "LavaGitCore", "LavaDiffCore", "LavaUI",
+            "LavaLanguageServer", "LavaModelGuest",
+        ],
         swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     .target(

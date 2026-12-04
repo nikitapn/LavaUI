@@ -139,4 +139,9 @@ public enum ModelNotice: Codable, Equatable, Sendable {
     case sectionChanged(commandID: String, itemID: String?)
     /// Ask again for a `fileDecorations` extension's marks.
     case decorationsChanged(commandID: String)
+    /// Bytes a language server this model runs wrote for the editor's
+    /// client: part of a `Content-Length`-framed stream, in order.
+    case languageServerOutput(session: Int32, bytes: [UInt8])
+    /// That server ended — it was told `exit` — and reads nothing more.
+    case languageServerExited(session: Int32)
 }

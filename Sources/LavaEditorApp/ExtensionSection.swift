@@ -221,6 +221,9 @@ extension EditorSession {
             sectionModels["\(extensionID)/\(commandID)"]?.reload(itemID, in: self)
         case .decorationsChanged(let commandID):
             refreshDecorations(only: "\(extensionID)/\(commandID)")
+        case .languageServerOutput, .languageServerExited:
+            // `ModelCommands` hands these to the session's client.
+            break
         }
     }
 

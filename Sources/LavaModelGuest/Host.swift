@@ -206,6 +206,12 @@ public enum EditorCommands {
             reply(id, InvocationResult(error: "The model could not read the editor's request."))
             return
         }
+        if case .languageServer(let name, let session, let event) = invocation {
+            // In order, here: a handler task per invocation would not keep it.
+            reply(id, InvocationResult())
+            EditorLanguageServers.router.receive(name: name, session: session, event: event)
+            return
+        }
         pair.continuation.yield((id, invocation))
     }
 

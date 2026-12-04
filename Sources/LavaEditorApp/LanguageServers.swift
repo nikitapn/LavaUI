@@ -553,6 +553,17 @@ final class LanguageServers {
         unserved.removeAll()
     }
 
+    /// Extensions were reloaded: stop any running model-backed language
+    /// servers so the next `sync` starts them against the reloaded modules,
+    /// and reconsider tabs that had no server before.
+    func extensionsReloaded() {
+        unserved.removeAll()
+        let modelKeys = servers.compactMap { key, server in
+            ModelLanguageServerCommand.parse(server.config.command) != nil ? key : nil
+        }
+        for key in modelKeys { retire(key) }
+    }
+
     // MARK: Retiring servers
 
     /// The folder the last `sync` was for, to notice the window leaving one.
@@ -790,16 +801,18 @@ final class LanguageServers {
         return positions
     }
 
-    /// The language ID a server is asked about a file as. The extension is
-    /// enough for the servers this knows; clangd decides C from C++ by its
-    /// compile flags whatever a header is called.
+    /// The language ID a server is asked about a file as. Keeps clangd's
+    /// C / C++ / Objective-C split; everything else uses the editor's own
+    /// language ID (including languages declared by extensions).
     static func languageID(for url: URL) -> String? {
         switch url.pathExtension.lowercased() {
         case "swift": return "swift"
         case "c": return "c"
         case "h", "hh", "hpp", "hxx", "cc", "cpp", "cxx", "c++", "ipp", "inl": return "cpp"
         case "m", "mm": return "objective-c"
-        default: return nil
+        default:
+            let language = Language.of(url)
+            return language == .plain ? nil : language.rawValue
         }
     }
 }
@@ -812,10 +825,12 @@ private final class LanguageServersRef: @unchecked Sendable {
 }
 
 extension LanguageServerConfig {
-    /// The enabled servers from the effective settings, in a stable order —
-    /// the first whose languages match a file is the one that serves it.
-    static func from(_ settings: EditorSettings) -> [LanguageServerConfig] {
-        settings.servers.keys.sorted().compactMap { name in
+    /// The enabled servers from the effective settings, followed by servers
+    /// installed extensions provide. A server named in `settings.servers`
+    /// (even when disabled there) wins over an extension's of the same name.
+    static func from(_ settings: EditorSettings,
+                     extensions: [InstalledLanguageServer] = []) -> [LanguageServerConfig] {
+        var configs = settings.servers.keys.sorted().compactMap { name -> LanguageServerConfig? in
             guard let server = settings.servers[name], server.enabled, !server.command.isEmpty else { return nil }
             return LanguageServerConfig(
                 name: name, command: server.command, languages: server.languages,
@@ -824,6 +839,10 @@ extension LanguageServerConfig {
                 settings: server.settings.map(JSON.init)
             )
         }
+        for server in extensions where settings.servers[server.name] == nil {
+            configs.append(server.config())
+        }
+        return configs
     }
 }
 
