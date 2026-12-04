@@ -520,6 +520,36 @@ final class EditorSessionIntegrationTests: XCTestCase {
         }
     }
 
+    func testClosingTheLastVisibleTabClampsTheStripInTheSameLayout() throws {
+        let session = EditorSession()
+        for _ in 0..<5 { session.newDocument() }
+        let host = LayoutHost()
+        let appearance = EditorAppearance(theme: .light)
+        func layout() {
+            host.setRoot(EditorTabs(session: session, appearance: appearance, showsWindowControls: false))
+            _ = host.calculateLayout(width: 600, height: 54)
+        }
+        func findScroll(_ node: any AnyViewNode) -> ScrollNode? {
+            if let scroll = node as? ScrollNode { return scroll }
+            return node.childNodes.lazy.compactMap(findScroll).first
+        }
+
+        session.tabScroll.scroll(to: .greatestFiniteMagnitude)
+        layout()
+        let scroll = try XCTUnwrap(host.rootNode.flatMap(findScroll))
+        let previousEnd = scroll.maxOffset
+        let previousRequest = scroll.revealRequest?.serial
+
+        session.close(session.activeIndex)
+        layout()
+
+        XCTAssertGreaterThan(scroll.maxOffset, 0, "the remaining tabs still overflow")
+        XCTAssertLessThan(scroll.maxOffset, previousEnd)
+        XCTAssertEqual(session.tabScroll.offset, scroll.maxOffset, accuracy: 0.5)
+        XCTAssertNotEqual(scroll.revealRequest?.serial, previousRequest)
+        XCTAssertEqual(scroll.revealRequest?.immediate, true)
+    }
+
     func testKillBuffersIncludesPinsAndPromptsBeforeClosingModifiedBuffers() throws {
         let pinned = scratchRoot.appendingPathComponent("pinned.txt")
         let kept = scratchRoot.appendingPathComponent("kept.txt")

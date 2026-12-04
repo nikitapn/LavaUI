@@ -28,6 +28,7 @@ final class ExplorerSession: @unchecked Sendable {
     /// makes it the one place the watcher can be kept in step with them.
     var layout: PaneLayout {
         didSet {
+            reconcileTabStripPositions(from: oldValue)
             syncWatches()
             applyRememberedViews()
             saveProfile()
@@ -170,6 +171,7 @@ final class ExplorerSession: @unchecked Sendable {
         FocusManager.clear()
         viewAppliedAt = [:]
         scrollPositions = [:]
+        tabStripPositions = [:]
         gridColumns = [:]
         paneFrames = [:]
         tabFrames = [:]
@@ -837,6 +839,34 @@ final class ExplorerSession: @unchecked Sendable {
         let position = ScrollPosition()
         scrollPositions[tabID] = position
         return position
+    }
+
+    @ObservationIgnored private var tabStripPositions: [Int: ScrollPosition] = [:]
+
+    func tabStripPosition(for paneID: Int) -> ScrollPosition {
+        if let position = tabStripPositions[paneID] { return position }
+        let position = ScrollPosition()
+        tabStripPositions[paneID] = position
+        return position
+    }
+
+    private func reconcileTabStripPositions(from previous: PaneLayout) {
+        guard !tabStripPositions.isEmpty else { return }
+        let oldPanes = previous.panes
+        let panes = layout.panes
+        let removedPane = oldPanes.contains { old in !panes.contains { $0.id == old.id } }
+        for old in oldPanes {
+            guard let position = tabStripPositions[old.id] else { continue }
+            guard let pane = panes.first(where: { $0.id == old.id }) else {
+                tabStripPositions[old.id] = nil
+                continue
+            }
+            // Clamp in the layout that removes the tab or widens the pane,
+            // before the renderer sees the new tab row and plus button.
+            if removedPane || pane.tabs.tabs.count < old.tabs.tabs.count {
+                position.scroll(to: position.offset)
+            }
+        }
     }
 
     func goHome() {

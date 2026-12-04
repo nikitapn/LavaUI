@@ -469,6 +469,7 @@ private struct ExplorerTabs: View {
             // current tab over that corner squares it, and moves with the
             // strip when the renderer scrolls it.
             ScrollView(.horizontal, showsIndicator: false,
+                       position: session.tabStripPosition(for: pane.id),
                        clipOutsetBottom: PaneCard<EmptyView>.radius) {
                 HStack(height: .pt(Self.height), padding: 0, alignment: .end, spacing: 4) {
                     ForEach(pane.tabs.tabs) { tab in

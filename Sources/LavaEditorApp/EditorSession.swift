@@ -1337,6 +1337,9 @@ final class EditorSession {
         defer { if let origin { recordDeparture(origin) } }
         if pendingClose == documents[index].id { pendingClose = nil }
         forgetTab(documents[index].id)
+        // Clamp against the shorter strip during the closing layout, so
+        // the new tab row and its scroll offset reach the renderer together.
+        tabScroll.scroll(to: tabScroll.offset)
         if documents.count == 1 {
             documents = [EditorDocument(id: takeID(), url: nil, text: "")]
             activeIndex = 0
