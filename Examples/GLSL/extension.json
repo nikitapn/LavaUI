@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "examples.glsl",
+  "model": "model.wasm",
+  "commands": [
+    {
+      "id": "check",
+      "title": "GLSL Problems",
+      "kind": "documentActions",
+      "fileExtensions": [
+        "glsl",
+        "vert",
+        "frag",
+        "geom",
+        "comp",
+        "tesc",
+        "tese",
+        "mesh",
+        "task",
+        "rgen",
+        "rint",
+        "rahit",
+        "rchit",
+        "rmiss",
+        "rcall"
+      ]
+    },
+    {
+      "id": "marks",
+      "title": "GLSL Marks",
+      "kind": "fileDecorations"
+    }
+  ]
+}

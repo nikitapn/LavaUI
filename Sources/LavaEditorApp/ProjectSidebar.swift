@@ -158,6 +158,11 @@ struct ProjectExplorer: View {
         let selected = project.selected
         // The same for the row being renamed, which swaps that row for a field.
         let renaming = project.renaming
+        // And for the marks: an extension's arrive on their own, with nothing
+        // else changing, and were never drawn until something else rebuilt
+        // the tree.
+        let gitMarks = project.decorations
+        let extensionMarks = project.extensionMarks
         let menuStyle = TabContextMenu.style(theme: theme)
         return VStack(flexGrow: 1, spacing: 0) {
             header(theme: theme)
@@ -171,6 +176,7 @@ struct ProjectExplorer: View {
                         LazyVStack(project.rows, rowHeight: rowH) { entry in
                             row(entry, isSelected: entry.node.path == selected,
                                 isRenaming: entry.node.path == renaming,
+                                gitMarks: gitMarks, extensionMarks: extensionMarks,
                                 font: font, rowH: rowH, colors: colors, theme: theme)
                         }
                     }
@@ -317,16 +323,16 @@ struct ProjectExplorer: View {
     }
 
     private func row(
-        _ row: ProjectRow, isSelected: Bool, isRenaming: Bool, font: UIFont?, rowH: Float, colors: GitMarkColors,
-        theme: Theme
+        _ row: ProjectRow, isSelected: Bool, isRenaming: Bool, gitMarks: GitDecorations,
+        extensionMarks: ProjectDecorations, font: UIFont?, rowH: Float, colors: GitMarkColors, theme: Theme
     ) -> AnyView {
         if isRenaming {
             return AnyView(renameField(row, font: font, rowH: rowH, theme: theme))
         }
-        let mark = project.decorations.mark(for: row.node)
+        let mark = gitMarks.mark(for: row.node)
         // An extension's colour over git's: what it marks — an error, a
         // warning — is the louder news. Its badges go before git's letter.
-        let extra = project.extensionMarks.mark(for: row.node.path, isDirectory: row.node.isDirectory)
+        let extra = extensionMarks.mark(for: row.node.path, isDirectory: row.node.isDirectory)
         let session = self.session
         let imageEditor = session.imageEditor
         let project = self.project

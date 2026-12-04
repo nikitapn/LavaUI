@@ -485,6 +485,7 @@ To test without the editor:
 | Example | Shows |
 |---|---|
 | [`Examples/TextCommands`](../Examples/TextCommands/README.md) | a model only: every command kind, the TODOs section (Explorer), Branches (Source Control) with a row action, and TODO marks on files |
+| [`Examples/GLSL`](../Examples/GLSL/README.md) | a model only: a compiler run on the unsaved buffer after typing pauses (`documentActions` problems), every shader in the folder marked in the Explorer (`fileDecorations`, `decorationsChanged`), and logic kept in a stdlib-only target checked natively |
 | [`Examples/JSONOverview`](../Examples/JSONOverview/README.md) | a view only: a preview of the JSON document in front |
 | [`Examples/SwiftTestRunner`](../Examples/SwiftTestRunner/README.md) | a view with a model: a tab and a sidebar view, `swift test` run by the model, a snapshot then diffs over the channel, and Run Test hints in the editor |
 

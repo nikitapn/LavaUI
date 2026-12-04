@@ -1,0 +1,165 @@
+// Native checks for GLSLCheck: `./check.sh`. Runs the real glslangValidator
+// where it is installed, since what matters is reading what it prints.
+import Foundation
+
+var failures = 0
+func expect(_ condition: @autoclosure () -> Bool, _ what: String, line: Int = #line) {
+    if !condition() {
+        failures += 1
+        print("FAIL line \(line): \(what)")
+    }
+}
+
+// MARK: Stages
+
+expect(ShaderStage.of(path: "/a/blur.frag", text: "") == .frag, "extension")
+expect(ShaderStage.of(path: "/a/Blur.VERT", text: "") == .vert, "case-insensitive")
+expect(ShaderStage.of(path: "/a/blur.comp.glsl", text: "") == .comp, "double extension")
+expect(ShaderStage.of(path: "/a/lib.glsl", text: "#pragma shader_stage( fragment )\n") == .frag, "pragma")
+expect(ShaderStage.of(path: "/a/common.glsl", text: "float f(float x) { return x; }\n") == nil, "include-only")
+expect(ShaderStage.of(path: "/a/notes.txt", text: "") == nil, "not a shader")
+
+// MARK: Vulkan or OpenGL
+
+expect(isVulkan("layout(set = 0, binding = 1) uniform sampler2D t;"), "set =")
+expect(isVulkan("layout(push_constant) uniform P { mat4 m; } p;"), "push constant")
+expect(isVulkan("void main() { gl_Position = vec4(gl_VertexIndex); }"), "Vulkan built-in")
+expect(!isVulkan("#version 330\nuniform float t;\nvoid main() {}"), "OpenGL")
+
+// MARK: Reading the compiler
+
+let stdinOutput = """
+stdin
+ERROR: 0:4: 'x' : undeclared identifier
+ERROR: 0:4: '' : compilation terminated
+ERROR: 2 compilation errors.  No code generated.
+
+
+"""
+let parsed = parseCompilerOutput(stdinOutput)
+expect(parsed == [CompilerMessage(severity: .error, file: "0", line: 4, text: "'x' : undeclared identifier")],
+       "stdin output: \(parsed)")
+
+let includeOutput = """
+ERROR: /work/shaders/common.glsl:1: 'undefinedThing' : undeclared identifier
+WARNING: stdin:2: 'foo' : something mild
+ERROR: Linking vertex stage: Missing entry point: Each stage requires one entry point
+SPIR-V is not generated for failed compile or link
+"""
+let three = parseCompilerOutput(includeOutput)
+expect(three.count == 2, "the link error only follows the compile error, and is dropped: \(three)")
+expect(three.first?.file == "/work/shaders/common.glsl" && three.first?.line == 1, "included file: \(three)")
+expect(three.dropFirst().first?.severity == .warning, "warning")
+let linkOnly = parseCompilerOutput("ERROR: Linking vertex stage: Missing entry point: Each stage requires one entry point\n")
+expect(linkOnly.count == 1 && linkOnly[0].line == nil, "a link error on its own is kept: \(linkOnly)")
+
+// MARK: Placing problems on the document
+
+let document = """
+#version 450
+#include "common.glsl"
+void main() {
+    c = vec4(x, 1.0);
+}
+"""
+let placed = place(three + linkOnly + parsed, in: document, checkedName: nil)
+expect(placed.count == 4, "placed all: \(placed)")
+expect(placed[0].line == 1 && placed[0].message == "common.glsl:1: 'undefinedThing' : undeclared identifier",
+       "an included file's error goes on its #include: \(placed[0])")
+expect(placed[2].line == 0, "a link error goes on the first line: \(placed[2])")
+let x = placed[3]
+expect(x.line == 3 && x.startColumn == 13 && x.endColumn == 14, "the quoted token is underlined: \(x)")
+let wholeLine = place([CompilerMessage(severity: .error, file: "0", line: 3, text: "syntax error")], in: document,
+                      checkedName: nil)
+expect(wholeLine.first.map { $0.startColumn == 0 && $0.endColumn == 13 } == true, "else the line's text: \(wholeLine)")
+let pastTheEnd = place([CompilerMessage(severity: .error, file: "0", line: 99, text: "eof")], in: document,
+                       checkedName: nil)
+expect(pastTheEnd.first?.line == 4, "a line past the end is the last one: \(pastTheEnd)")
+
+// MARK: Against the real compiler
+
+func run(_ argv: [String], input: String?, in directory: String) -> String {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+    process.arguments = argv
+    process.currentDirectoryURL = URL(fileURLWithPath: directory)
+    let output = Pipe(), stdin = Pipe()
+    process.standardOutput = output
+    process.standardError = output
+    process.standardInput = stdin
+    try! process.run()
+    if let input { stdin.fileHandleForWriting.write(Data(input.utf8)) }
+    try? stdin.fileHandleForWriting.close()
+    let data = output.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: data, as: UTF8.self)
+}
+
+let hasCompiler = FileManager.default.isExecutableFile(atPath: "/usr/bin/glslangValidator")
+    || ProcessInfo.processInfo.environment["PATH"]?.split(separator: ":")
+        .contains { FileManager.default.isExecutableFile(atPath: "\($0)/glslangValidator") } == true
+if hasCompiler {
+    let scratch = FileManager.default.temporaryDirectory.appendingPathComponent("glsl-check-\(getpid())")
+    try! FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: scratch) }
+    try! "float q = undefinedThing;\n".write(to: scratch.appendingPathComponent("common.glsl"), atomically: true,
+                                             encoding: .utf8)
+    let shader = """
+    #version 450
+    #extension GL_GOOGLE_include_directive : require
+    #include "common.glsl"
+    layout(set = 0, binding = 0) uniform sampler2D t;
+    void main() { gl_Position = vec4(k); }
+    """
+    let argv = checkCommand(stage: .vert, vulkan: isVulkan(shader), includeDirectory: scratch.path, file: nil)
+    let output = run(argv, input: shader, in: scratch.path)
+    let problems = place(parseCompilerOutput(output), in: shader, checkedName: nil)
+    expect(problems.map(\.line) == [2, 4], "real compiler, include and body: \(problems) from \(output)")
+    expect(problems.last?.message.contains("'k'") == true, "real compiler, message: \(problems)")
+    // An OpenGL shader resolves its includes too.
+    let openGL = """
+    #version 330
+    #extension GL_GOOGLE_include_directive : require
+    #include "common.glsl"
+    uniform float t;
+    out vec4 c;
+    void main() { c = vec4(t); }
+    """
+    expect(!isVulkan(openGL), "an OpenGL shader")
+    let glOutput = run(checkCommand(stage: .frag, vulkan: false, includeDirectory: scratch.path, file: nil),
+                       input: openGL, in: scratch.path)
+    let glProblems = place(parseCompilerOutput(glOutput), in: openGL, checkedName: nil)
+    expect(glProblems.count == 1 && glProblems[0].line == 2 && glProblems[0].message.contains("undefinedThing"),
+           "OpenGL include resolved: \(glProblems) from \(glOutput)")
+    let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? []
+    expect(!leftovers.contains { $0.hasSuffix(".spv") }, "no .spv written: \(leftovers)")
+
+    // Every shader in this repository is fine as written, checked as the
+    // model checks it: stage, Vulkan or not, and from disk.
+    let root = CommandLine.arguments.count > 1
+        ? URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent("../..").standardizedFileURL.path
+        : FileManager.default.currentDirectoryPath
+    let folder = root + "/canvas/src/shaders/2d"
+    let names = ((try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []).sorted()
+    var checked = 0
+    for name in names {
+        let path = folder + "/" + name
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8),
+              let stage = ShaderStage.of(path: path, text: text) else { continue }
+        let output = run(checkCommand(stage: stage, vulkan: isVulkan(text), includeDirectory: folder, file: path),
+                         input: nil, in: folder)
+        let messages = parseCompilerOutput(output)
+        expect(messages.isEmpty, "\(name) is clean as the model checks it: \(messages)")
+        checked += 1
+    }
+    expect(checked >= 10, "found the repository's shaders: \(checked) in \(folder)")
+    print("checked \(checked) shaders from the repository")
+} else {
+    print("glslangValidator not installed: skipped the checks against it")
+}
+
+if failures > 0 {
+    print("\(failures) checks failed")
+    exit(1)
+}
+print("all checks passed")
