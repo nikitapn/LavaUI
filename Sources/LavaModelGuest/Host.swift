@@ -11,6 +11,35 @@ public enum ModelChannelEvent: Equatable, Sendable {
     case reset
 }
 
+/// What a model sets for a language server in its workspace
+/// (`ModelEditor.configureServer`), applied over the server's configuration
+/// after the user's and the folder's settings.
+public struct ServerOverlay: Equatable, Sendable {
+    /// Appended to the server's command: `--compile-commands-dir=…` for
+    /// clangd, say. A change to these restarts the server.
+    public var arguments: [String]
+    /// Merged over the server's, objects key by key. A change restarts it.
+    public var initializationOptions: JSONValue?
+    /// Merged over the server's, objects key by key. A change is sent to
+    /// the running server (`workspace/didChangeConfiguration`), with no
+    /// restart.
+    public var settings: JSONValue?
+
+    public init(arguments: [String] = [], initializationOptions: JSONValue? = nil, settings: JSONValue? = nil) {
+        self.arguments = arguments
+        self.initializationOptions = initializationOptions
+        self.settings = settings
+    }
+
+    /// The JSON the editor reads.
+    public var encoded: [UInt8] {
+        var fields: [String: JSONValue] = ["arguments": .array(arguments.map(JSONValue.string))]
+        if let initializationOptions { fields["initializationOptions"] = initializationOptions }
+        if let settings { fields["settings"] = settings }
+        return JSONValue.object(fields).serialized()
+    }
+}
+
 #if os(WASI)
 import CLavaModelHost
 
@@ -162,6 +191,24 @@ public enum ModelEditor {
         var bytes = Array(path.utf8)
         return bytes.withUnsafeMutableBytes {
             lava_model_open_file($0.baseAddress, UInt32($0.count), UInt32(clamping: line), UInt32(clamping: column))
+        } == 0
+    }
+
+    /// Configures a language server for this workspace, or takes this
+    /// extension's configuration away with nil. The server need not be the
+    /// extension's own — clangd, sourcekit-lsp — but the manifest must name
+    /// it in `configuresServers`; the editor says in the Extension Log when
+    /// it does not. A server the user disabled stays disabled. Nothing is
+    /// written to the settings files: the overlay lasts while the folder is
+    /// open, so set it again when the model starts.
+    @discardableResult
+    public static func configureServer(_ server: String, _ overlay: ServerOverlay?) -> Bool {
+        var name = Array(server.utf8)
+        var bytes = overlay?.encoded ?? []
+        return name.withUnsafeMutableBytes { name in
+            bytes.withUnsafeMutableBytes { bytes in
+                lava_model_configure_server(name.baseAddress, UInt32(name.count), bytes.baseAddress, UInt32(bytes.count))
+            }
         } == 0
     }
 

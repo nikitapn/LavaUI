@@ -171,13 +171,16 @@ private struct ExtensionManifest: Decodable {
     let languages: [LanguageManifest]?
     /// Language servers it provides — native commands or `"server": "model"`.
     let languageServerList: [ExtensionLanguageServer]?
+    /// Language servers its model may configure for the open folder
+    /// (`ModelEditor.configureServer`), whoever provides them.
+    let configuresServers: [String]?
 
     var commands: [ExtensionCommand] { commandList ?? [] }
     var languageServers: [ExtensionLanguageServer] { languageServerList ?? [] }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, id, view, model, commandList = "commands", languages
-        case languageServerList = "languageServers"
+        case languageServerList = "languageServers", configuresServers
     }
 
     func validate(in bundle: URL) throws -> (commands: [InstalledCommand], languageServers: [InstalledLanguageServer]) {
@@ -238,6 +241,12 @@ private struct ExtensionManifest: Decodable {
             }
             return url
         }
+        for server in configuresServers ?? [] where !identifier(server) {
+            throw SelectionExtension.Failure(message: "configuresServers: invalid language server name \"\(server)\".")
+        }
+        guard configuresServers?.isEmpty != false || model != nil else {
+            throw SelectionExtension.Failure(message: "configuresServers needs a model to do the configuring.")
+        }
         let viewURL = try regularFile(views ? view : nil)
         let modelURL = try regularFile(model)
         let installedServers: [InstalledLanguageServer] = try languageServers.map { entry in
@@ -284,6 +293,8 @@ struct ExtensionCatalog {
     var languages: [DeclaredLanguage] = []
     /// Language servers extensions provide, in folder order.
     var languageServers: [InstalledLanguageServer] = []
+    /// The language servers each extension may configure, by extension id.
+    var configurableServers: [String: Set<String>] = [:]
     var errors: [String] = []
 
     /// Where extensions are installed: one folder each.
@@ -350,6 +361,9 @@ struct ExtensionCatalog {
                 catalog.commands.append(contentsOf: validated.commands)
                 catalog.languages.append(contentsOf: languages)
                 catalog.languageServers.append(contentsOf: acceptedServers)
+                if let servers = manifest.configuresServers, !servers.isEmpty {
+                    catalog.configurableServers[manifest.id] = Set(servers)
+                }
             } catch {
                 catalog.errors.append("\(bundle.lastPathComponent): \(error.localizedDescription)")
             }

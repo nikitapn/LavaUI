@@ -229,6 +229,33 @@ extension LavaLSPCoreTests {
         #expect(exit == ServerExit(status: 0, signaled: false))
     }
 
+    @Test func settingsReachARunningServerWithoutARestart() async throws {
+        let workspace = try temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let events = Inbox<LSPEvent>()
+        let client = LSPClient(config: .init(name: "Fake",
+                                             command: ["/usr/bin/env", "python3", "-I", "-c", FakeLanguageServer.script,
+                                                       "incremental"],
+                                             languages: ["swift"], initializationOptions: .object(["test": .bool(true)]),
+                                             settings: .object(["editor": .object(["option": .integer(7)])])),
+                               root: workspace, onEvent: events.append)
+        defer { client.stop() }
+        client.start()
+        _ = try await events.take("initialize", matching: { event -> Bool? in
+            if case .ready = event { return true }
+            if case .failed(let error) = event { throw error }
+            return nil
+        })
+        let settings = JSON.object(["editor": .object(["option": .integer(9)])])
+        client.updateSettings(settings)
+        let seen: [JSON] = try await response("notifications") { client.request("fake/seen", as: [JSON].self, completion: $0) }
+        #expect(seen.last?["method"] == .string("workspace/didChangeConfiguration"))
+        #expect(seen.last?["params"]?["settings"] == settings)
+        client.notify("fake/askConfiguration")
+        let configured = try await events.take("configuration asked again", matching: notification("fake/configured"))
+        #expect(configured == .array([.integer(9)]), "and the next workspace/configuration is answered from them")
+    }
+
     private struct Echo: Decodable, Sendable { let value: String }
 
     private func fakeClient(_ mode: String, root: URL, events: Inbox<LSPEvent>,

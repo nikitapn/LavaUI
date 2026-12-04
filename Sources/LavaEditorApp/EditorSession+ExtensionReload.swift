@@ -100,6 +100,8 @@ extension EditorSession {
                                 uniquingKeysWith: { first, _ in first })
         modelCommands?.stopAll()
         extensions = ExtensionCatalog.discover()
+        // A reloaded model sets its overlays again when it starts.
+        serverOverlays.removeAll()
         languageServers.extensionsReloaded()
         problems.clearExtensions()
         watchExtensionFolders()

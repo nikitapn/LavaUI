@@ -289,6 +289,9 @@ public final class RemoteModelChannel: @unchecked Sendable {
         case .notice:
             onEditorAction(.notice(event.message))
             return true
+        case .configureServer:
+            onEditorAction(.configureServer(server: event.message, overlay: Array(event.data)))
+            return true
         case .reply:
             onReply(event.invocation, Array(event.data))
             return true

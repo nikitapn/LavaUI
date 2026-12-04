@@ -431,6 +431,8 @@ final class HostModelInstance: @unchecked Sendable {
             event = ExtensionChannelIn(kind: .openFile, data: Bytes(data), message: path, invocation: 0)
         case .notice(let text):
             event = ExtensionChannelIn(kind: .notice, data: Bytes(), message: text, invocation: 0)
+        case .configureServer(let server, let overlay):
+            event = ExtensionChannelIn(kind: .configureServer, data: Bytes(overlay), message: server, invocation: 0)
         }
         condition.lock()
         defer { condition.unlock() }

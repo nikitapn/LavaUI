@@ -243,4 +243,8 @@ public enum ModelEditorAction: Sendable, Equatable {
     case openFile(path: String, line: Int, column: Int)
     /// A line for the editor's notice bar.
     case notice(String)
+    /// Settings for a language server in this workspace: `overlay` is JSON —
+    /// `arguments`, `initializationOptions`, `settings` — merged over the
+    /// server's configuration, or empty to take this extension's away.
+    case configureServer(server: String, overlay: [UInt8])
 }

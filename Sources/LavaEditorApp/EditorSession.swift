@@ -113,6 +113,12 @@ final class EditorSession {
 
     /// Installed extensions; see `ExtensionCatalog`.
     var extensions = ExtensionCatalog.discover()
+    /// What extensions' models set for language servers
+    /// (`ModelEditor.configureServer`): by server name, then extension id.
+    /// For the folder in `serverOverlayRoot` only, and never saved: a model
+    /// sets them again when it starts.
+    @ObservationIgnored var serverOverlays: [String: [String: LanguageServerOverlay]] = [:]
+    @ObservationIgnored var serverOverlayRoot: String?
     /// A preview opened beside the editor (right pane), refreshed live as its
     /// source document is edited.
     var sidePreview: DocumentPreview?

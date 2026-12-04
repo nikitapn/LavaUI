@@ -52,8 +52,9 @@ final class LanguageServers {
 
     final class Server {
         let client: LSPClient
-        /// What it was started with, so a change to its settings is noticed.
-        let config: LanguageServerConfig
+        /// What it was started with, so a change to its settings is noticed;
+        /// and the settings it was sent since.
+        var config: LanguageServerConfig
         /// What the config says it serves — which files it can warm.
         var languages: Set<String> { Set(config.languages) }
         var capabilities: ServerCapabilities?
@@ -572,10 +573,19 @@ final class LanguageServers {
     /// A server whose config changed — command, languages, options — or that
     /// was disabled or removed is stopped, and its tabs are attached again by
     /// the same `sync`, to the server as it is configured now. Anything else
-    /// would keep the old command until the editor restarts.
+    /// would keep the old command until the editor restarts. A change to its
+    /// `settings` alone is sent to it instead: a server reads those while it
+    /// runs, and a restart would throw away its index.
     private func retireChangedServers(_ configs: [LanguageServerConfig]) {
-        for (key, server) in servers where configs.first(where: { $0.name == key.name }) != server.config {
-            retire(key)
+        for (key, server) in servers {
+            let wanted = configs.first(where: { $0.name == key.name })
+            guard wanted != server.config else { continue }
+            if let wanted, wanted.differsOnlyInSettings(from: server.config) {
+                server.client.updateSettings(wanted.settings)
+                server.config = wanted
+            } else {
+                retire(key)
+            }
         }
     }
 

@@ -134,6 +134,15 @@ void lava_model_watch_stop(int32_t handle);
 LAVA_MODEL_IMPORT("open_file")
 int32_t lava_model_open_file(const void *_Nullable path, uint32_t path_length, uint32_t line, uint32_t column);
 
+/// Configures the language server `name` for this workspace: `overlay` is
+/// JSON — `arguments` appended to its command, `initializationOptions` and
+/// `settings` merged over its own — or empty to remove this extension's.
+/// The editor applies it if the manifest's `configuresServers` names the
+/// server, and says in the Extension Log either way.
+LAVA_MODEL_IMPORT("configure_server")
+int32_t lava_model_configure_server(const void *_Nullable name, uint32_t name_length,
+                                    const void *_Nullable overlay, uint32_t overlay_length);
+
 /// A line for the editor's notice bar, at most 1000 bytes of UTF-8.
 LAVA_MODEL_IMPORT("show_notice")
 int32_t lava_model_show_notice(const void *_Nullable text, uint32_t length);

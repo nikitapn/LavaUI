@@ -54,8 +54,16 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
         let file = file.standardizedFileURL
         let ancestors = Self.ancestors(of: file)
 
-        // 1. A compile database that lists it.
+        // 1. A compile database that lists it: one the server is pointed at
+        // (`--compile-commands-dir`, which a build's extension sets, as its
+        // database lives in a build folder beside the sources rather than
+        // above them), or one in a folder above.
         for config in candidates {
+            if let directory = config.compileCommandsDirectory(relativeTo: workspaceRoot),
+               CompileDatabases.covers(file, database: directory.appendingPathComponent("compile_commands.json"),
+                                       files: files) {
+                return (config, workspaceRoot.standardizedFileURL)
+            }
             for directory in ancestors {
                 for marker in config.rootMarkers where marker.hasSuffix("compile_commands.json") {
                     let database = directory.appendingPathComponent(marker)
@@ -82,6 +90,24 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
             return (first, directory)
         }
         return (first, workspaceRoot)
+    }
+
+    /// The folder a `--compile-commands-dir=DIR` (or `--compile-commands-dir
+    /// DIR`) argument names, relative to `root` when not absolute.
+    func compileCommandsDirectory(relativeTo root: URL) -> URL? {
+        let flag = "--compile-commands-dir"
+        for (index, argument) in command.enumerated() {
+            var value: String?
+            if argument.hasPrefix(flag + "=") {
+                value = String(argument.dropFirst(flag.count + 1))
+            } else if argument == flag, index + 1 < command.count {
+                value = command[index + 1]
+            }
+            guard let value, !value.isEmpty else { continue }
+            return (value.hasPrefix("/") ? URL(fileURLWithPath: value) : root.appendingPathComponent(value))
+                .standardizedFileURL
+        }
+        return nil
     }
 
     /// Markers every kind of project has, which say where a root is but not

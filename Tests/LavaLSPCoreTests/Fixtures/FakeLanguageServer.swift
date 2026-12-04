@@ -36,7 +36,9 @@ def notify(method, params):
 while (message := read()) is not None:
     method = message.get("method")
     params = message.get("params")
-    if method is None:
+    if method is None and str(message["id"]) == "20":
+        notify("fake/configured", message.get("result"))
+    elif method is None:
         answers[str(message["id"])] = message.get("result", message.get("error"))
         if len(answers) == 5:
             notify("fake/answers", answers)
@@ -72,6 +74,10 @@ while (message := read()) is not None:
                     "range": {"start": {"line": 0, "character": 0},
                               "end": {"line": 0, "character": 1}},
                     "severity": 2, "message": "fixture warning", "source": "fake", "code": "W1"}]})
+    elif method == "workspace/didChangeConfiguration":
+        seen.append({"method": method, "params": params})
+    elif method == "fake/askConfiguration":
+        send(id=20, method="workspace/configuration", params={"items": [{"section": "editor.option"}]})
     elif method == "fake/seen":
         reply(seen)
     elif method == "fake/echo":

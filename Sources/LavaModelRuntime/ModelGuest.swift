@@ -291,6 +291,7 @@ public final class ModelGuest: @unchecked Sendable {
         link.onWatchStop = { [weak self] handle in self?.watches.removeValue(forKey: handle)?.stop() }
         link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
+        link.onConfigureServer = { [weak self] name, overlay in self?.configureServer(name, overlay: overlay) ?? -1 }
         link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
     }
 
@@ -652,6 +653,20 @@ public final class ModelGuest: @unchecked Sendable {
         return 0
     }
 
+    /// The largest overlay a model may send for a language server.
+    public static let maximumServerOverlayBytes = 64 << 10
+
+    /// `configure_server`: checked for shape here; whether this extension may
+    /// configure that server is the editor's to decide, by its manifest.
+    private func configureServer(_ name: String, overlay: [UInt8]) -> Int32 {
+        guard let onEditorAction, !name.isEmpty, name.utf8.count <= 128,
+              name.utf8.allSatisfy({ (97...122).contains($0) || (65...90).contains($0) || (48...57).contains($0)
+                  || [45, 46, 95].contains($0) }),
+              takeActionToken() else { return -1 }
+        onEditorAction(.configureServer(server: name, overlay: overlay))
+        return 0
+    }
+
     private func stopProcess(_ handle: Int32) {
         processes[handle]?.terminate()
     }
@@ -847,6 +862,7 @@ public final class ModelGuest: @unchecked Sendable {
         var onWatchStop: (Int32) -> Void = { _ in }
         var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
         var onNotice: (String) -> Int32 = { _ in -1 }
+        var onConfigureServer: (String, [UInt8]) -> Int32 = { _, _ in -1 }
         var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
 
         /// A path argument: UTF-8, at most 4 KiB.
@@ -1032,6 +1048,15 @@ public final class ModelGuest: @unchecked Sendable {
                 return refused
             }
             return [.i32(UInt32(bitPattern: link.onReply(s32(a[0]), data)))]
+        }
+        // (name, name_length, overlay, overlay_length): the overlay JSON, or
+        // none to remove this extension's overlay for the server.
+        define("configure_server", [.i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: 128),
+                  let name = String(validating: raw, as: UTF8.self),
+                  let overlay = link.bytes(i32(a[2]), i32(a[3]), limit: ModelGuest.maximumServerOverlayBytes)
+            else { return refused }
+            return [.i32(UInt32(bitPattern: link.onConfigureServer(name, overlay)))]
         }
         define("show_notice", [.i32, .i32], [.i32]) { a in
             guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumNoticeBytes) else {

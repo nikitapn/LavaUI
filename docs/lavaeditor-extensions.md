@@ -87,6 +87,7 @@ folder being edited. Opening a repository cannot install code.
 | `commands` | The entries below. May be left out by an extension that only declares languages or language servers. |
 | `languages` | Languages it declares, see [Languages](#languages). |
 | `languageServers` | Language servers it provides (native `"command"` or `"server": "model"`). |
+| `configuresServers` | Language servers its model may configure for the open folder with `ModelEditor.configureServer`, whoever provides them: `["clangd"]`. Needs a `model`. |
 
 Each command:
 
@@ -239,6 +240,30 @@ a native `"command": [...]` (run on the workspace's machine) or
 `LanguageServer.serveEditor`). Entries merge after the user's `lsp.servers`,
 so `editor.json` always wins on a name clash (including `enabled: false`).
 
+**Configuring a server at run time.** A model can point a server at what
+it knows and the settings files do not — a build extension that lets the
+user pick a build folder tells clangd where that folder's compile database
+is:
+
+```swift
+ModelEditor.configureServer("clangd", ServerOverlay(
+    arguments: ["--compile-commands-dir=out/debug", "--query-driver=/usr/bin/g++*"]))
+```
+
+The manifest must name the server in `configuresServers`; otherwise the
+editor refuses and says so in the Extension Log. The overlay is applied
+after the user's and the folder's settings: `arguments` are appended to the
+command, `initializationOptions` and `settings` merge over the server's
+(objects key by key, anything else replaced). A change to `arguments` or
+`initializationOptions` restarts the server; a change to `settings` alone is
+sent to it (`workspace/didChangeConfiguration`), so it keeps its index. A
+server the user disabled stays disabled. An overlay is not written to any
+file: it lasts while the folder is open and until Reload Extensions, so a
+model sets it again when it starts. `nil` takes it away. A
+`--compile-commands-dir` argument also counts in choosing the server: the
+files its database lists go to that server, though the database is in a
+build folder beside the sources rather than above them.
+
 While it answers any request, a model may also ask the editor to open a
 file (`ModelEditor.openFile(path, line:, column:)`) or show a notice
 (`ModelEditor.showNotice`).
@@ -308,7 +333,7 @@ diagnostics arriving from a server it runs, calls
 | `ModelHost.environment` | The environment processes inherit, on the model's machine: the remote host's for a remote folder, whose `PATH` may not be the editor's. |
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
-| `ModelEditor.openFile`, `showNotice` | Requests to the editor showing the extension. They return at once. |
+| `ModelEditor.openFile`, `showNotice`, `configureServer` | Requests to the editor showing the extension. They return at once: false when refused on the spot (too many too fast, a path outside the workspace, a name that is not a server's). |
 | `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. `LanguageServer.serveEditor` serves the editor's sessions for a `"server": "model"` entry in the manifest; `Examples/GLSL` does this. |
 | `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base `LanguageServer` is built on. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |
 
