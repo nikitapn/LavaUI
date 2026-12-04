@@ -29,3 +29,8 @@ third-party/nprpc/node_modules
 third-party/nprpc/examples/live-blog/node_modules
 third-party/nprpc/examples/live-blog/client/build
 third-party/wlroots
+
+# This machine's WasmKit release build: another compiler's modules will not
+# import there. The image's bootstrap builds its own (scripts/prebuild-wasmkit.sh).
+third-party/wasmkit-prebuilt/.build
+third-party/wasmkit-prebuilt/out

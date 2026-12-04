@@ -634,6 +634,33 @@ walks offsets a stranger wrote and is therefore run against every truncation of
 every file it is given. A test there is compiled from the sources it exercises
 rather than linked against `libcanvas`, so it stays runnable anywhere.
 
+### WasmKit is prebuilt in release, for debug builds too
+
+Extension guests run in WasmKit, an interpreter, and at `-Onone` it is about
+fifty times slower: the parity demo's frames took 135–385 ms in a debug build
+against 2–10 ms in release, and SwiftTestRunner's view, with 1,855 tests, was
+stopped at its deadline. SwiftPM cannot optimise one dependency inside a debug
+build — an `-O` unsafe flag on WasmKit's targets halves it at best, and the
+rest needs whole-module optimisation, which a debug build's per-file outputs
+refuse. So `scripts/prebuild-wasmkit.sh` builds WasmKit once, in release, as
+one static archive (`third-party/wasmkit-prebuilt`, the version `Package.swift`
+pins), with its Swift modules and `_CWasmKit`'s headers beside it in `out/`.
+
+`Package.swift` uses that build in both configurations when `out/` holds the
+pinned version (`wasmKitPrebuilt`), and WasmKit's sources otherwise — a fresh
+clone, CI, Docker, `LAVA_WASMKIT=source`. Static, so binaries need nothing
+beside them, including `lava-editor-host` copied to a remote over ssh. Every
+target gets `-I` for the modules (a module importing one that imports WasmKit
+must find WasmKit too), and the two runtimes link the archive. Re-run the
+script after a toolchain upgrade (another compiler's modules will not import)
+or a WasmKit bump. The main package picked up the switch on an incremental
+build; a package that reaches WasmKit through a path dependency did not
+relink until its binary was deleted — if a guest still runs slowly in debug,
+`nm` the binary for WasmKit's `-Onone` generics before suspecting anything
+else. It also ends the minutes of recompiling WasmKit that alternating debug
+and release builds used to cost. `.dockerignore` keeps `out/` from reaching an
+image, whose compiler may differ.
+
 ### Two ways the incremental build will lie to you
 
 Neither looks like a build problem, and both cost real time every time they are

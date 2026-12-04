@@ -148,6 +148,10 @@ if [[ $do_swift_build -eq 1 ]]; then
   fi
   command -v swift >/dev/null || lava_die "swift not on PATH (scripts/install-swift.sh)"
   lava_use_swift_clang
+  # WasmKit in release once, so a debug build runs extension guests at
+  # release speed (scripts/prebuild-wasmkit.sh). Before the build below:
+  # Package.swift chooses when it is read.
+  "$here/prebuild-wasmkit.sh"
   if [[ $flavour == release ]]; then
     swift build -c release
   else

@@ -41,6 +41,41 @@ let interopCxx: [SwiftSetting] = [.interoperabilityMode(.Cxx)]
 // no `_Bool`; an internal import does not keep it from clients.
 let wasmKitUnderCxx: [SwiftSetting] = [.unsafeFlags(["-Xcc", "-D_Bool=bool"])]
 
+// WasmKit, the interpreter extension guests run in: built from source, or —
+// when `scripts/prebuild-wasmkit.sh` has left a release build of this same
+// version in third-party/wasmkit-prebuilt/out — that build, in debug builds
+// as well as release. An interpreter compiled at -Onone runs guests about
+// fifty times slower (the parity demo's frames: 135–385 ms, against 2–10 ms),
+// and SwiftPM cannot optimise one dependency inside a debug build. A static
+// archive, so nothing changes at run time and a binary copied elsewhere — the
+// remote host, over ssh — needs nothing beside it.
+let wasmKitVersion: Version = "0.5.0"
+let wasmKitPrebuilt: String? = {
+    if ProcessInfo.processInfo.environment["LAVA_WASMKIT"] == "source" { return nil }
+    let out = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("third-party/wasmkit-prebuilt/out").path
+    // Another version's modules would build and run the wrong WasmKit.
+    guard let stamp = try? String(contentsOfFile: out + "/wasmkit-version", encoding: .utf8),
+          stamp.trimmingCharacters(in: .whitespacesAndNewlines) == "\(wasmKitVersion)",
+          FileManager.default.fileExists(atPath: out + "/libWasmKitPrebuilt.a")
+    else { return nil }
+    return out
+}()
+/// WasmKit's products, when they are built from source; nothing when the
+/// prebuilt archive stands in for them.
+func wasmKit(_ products: String...) -> [Target.Dependency] {
+    wasmKitPrebuilt == nil ? products.map { .product(name: $0, package: "WasmKit") } : []
+}
+/// The prebuilt modules, for every target: one that imports a module that
+/// imports WasmKit has to find WasmKit's modules too. Added to all of them at
+/// the end of this file.
+let wasmKitImport: [SwiftSetting] = wasmKitPrebuilt.map {
+    [.unsafeFlags(["-I", $0 + "/Modules", "-Xcc", "-fmodule-map-file=" + $0 + "/include/_CWasmKit/module.modulemap"])]
+} ?? []
+/// The archive, on the targets that use WasmKit; the link of every product
+/// above them takes it from there.
+let wasmKitLink: [LinkerSetting] = wasmKitPrebuilt.map { [.unsafeFlags([$0 + "/libWasmKitPrebuilt.a"])] } ?? []
+
 // Use the host parser already shipped by compatible Swift toolchains.
 let swiftSyntaxHost: String = {
     let search = (ProcessInfo.processInfo.environment["PATH"] ?? "").components(separatedBy: ":")
@@ -79,8 +114,10 @@ var packageDependencies: [Package.Dependency] = [
     .package(url: "https://github.com/tree-sitter/tree-sitter-c.git", exact: "0.23.6"),
     .package(url: "https://github.com/tree-sitter/tree-sitter-cpp.git", exact: "0.23.4"),
     // The WASM runtime extension views and models run in (docs/adr/adr-001
-    // and docs/adr/adr-004).
-    .package(url: "https://github.com/swiftwasm/WasmKit.git", exact: "0.5.0"),
+    // and docs/adr/adr-004). Declared even when the prebuilt archive is used
+    // (`wasmKitPrebuilt`), so Package.resolved does not depend on whether a
+    // machine has run the prebuild.
+    .package(url: "https://github.com/swiftwasm/WasmKit.git", exact: wasmKitVersion),
 ]
 if haveNprpc {
     packageDependencies.append(.package(path: nprpcPath))
@@ -624,20 +661,17 @@ var targets: [Target] = [
             "LavaGuestHost",
             "LavaModelRuntime",
             "LavaUI",
-            .product(name: "WasmKit", package: "WasmKit"),
-            .product(name: "WasmKitWASI", package: "WasmKit"),
-        ],
-        swiftSettings: interopCxx + wasmKitUnderCxx
+        ] + wasmKit("WasmKit", "WasmKitWASI"),
+        swiftSettings: interopCxx + wasmKitUnderCxx,
+        linkerSettings: wasmKitLink
     ),
     // An engine-free WASM extension model runtime (ADR 004): runs `model.wasm`
     // over WasmKit with workspace root, child processes, timers, and the
     // view<->model channel. Usable in both LavaEditor and headless LavaEditorHost.
     .target(
         name: "LavaModelRuntime",
-        dependencies: [
-            .product(name: "WasmKit", package: "WasmKit"),
-            .product(name: "WasmKitWASI", package: "WasmKit"),
-        ]
+        dependencies: wasmKit("WasmKit", "WasmKitWASI"),
+        linkerSettings: wasmKitLink
     ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
     .target(
@@ -798,13 +832,12 @@ var targets: [Target] = [
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
     .testTarget(
         name: "LavaGuestRuntimeTests",
-        dependencies: ["LavaGuestRuntime", "LavaGuestHost", "LavaUI", "LavaBinaryCoding",
-                       .product(name: "WAT", package: "WasmKit")],
+        dependencies: ["LavaGuestRuntime", "LavaGuestHost", "LavaUI", "LavaBinaryCoding"] + wasmKit("WAT"),
         swiftSettings: interopCxx + wasmKitUnderCxx
     ),
     .testTarget(
         name: "LavaModelRuntimeTests",
-        dependencies: ["LavaModelRuntime", "LavaExtensionProtocol", "LavaBinaryCoding", .product(name: "WAT", package: "WasmKit")]
+        dependencies: ["LavaModelRuntime", "LavaExtensionProtocol", "LavaBinaryCoding"] + wasmKit("WAT")
     ),
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
     .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),
@@ -870,8 +903,7 @@ if haveNprpc {
                           dependencies: ["LavaEditorRemote", "LavaEditorHostAPI", "LavaProjectCore",
                                          "LavaGitCore", "LavaLSPCore", "LavaTermCore",
                                          "LavaModelRuntime", "LavaBinaryCoding",
-                                         .product(name: "WAT", package: "WasmKit"),
-                                         .product(name: "NPRPC", package: "nprpc_swift")],
+                                         .product(name: "NPRPC", package: "nprpc_swift")] + wasmKit("WAT"),
                           swiftSettings: interopCxx + wasmKitUnderCxx),
         Target.target(name: "FormatJSON", dependencies: ["LavaEditorExtensionAPI", "LavaUI"],
                       path: "Examples/EditorExtensions", exclude: ["README.md", "extension.json"],
@@ -904,3 +936,8 @@ let package = Package(
     // Same C++23 as canvas_swift so interop headers parse consistently.
     cxxLanguageStandard: .gnucxx2b
 )
+
+// See `wasmKitImport`. Empty, and so a no-op, when WasmKit is built from source.
+for target in package.targets where target.type != .system && target.type != .binary && !wasmKitImport.isEmpty {
+    target.swiftSettings = (target.swiftSettings ?? []) + wasmKitImport
+}

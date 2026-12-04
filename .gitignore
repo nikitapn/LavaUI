@@ -17,6 +17,9 @@ build-tracy
 # third-party/wlroots is meson's checkout of wlroots.wrap; the wrap and the
 # patches in packagefiles/ are what is committed.
 /third-party/nprpc
+# scripts/prebuild-wasmkit.sh: WasmKit's release build and what is copied out of it.
+/third-party/wasmkit-prebuilt/.build
+/third-party/wasmkit-prebuilt/out
 /third-party/wlroots
 /third-party/wlroots-system
 /third-party/packagecache
