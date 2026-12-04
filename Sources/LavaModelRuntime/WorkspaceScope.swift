@@ -1,5 +1,6 @@
 import Foundation
 import Glibc
+import LavaExtensionProtocol
 
 /// A model's file access: inside its workspace root, links resolved, on the
 /// machine the model runs on (the remote host for a remote workspace).
@@ -68,6 +69,90 @@ public struct WorkspaceScope: Sendable {
             guard bytes.count + count <= Self.maximumFileBytes else { return .failure(Errno(EFBIG)) }
             bytes.append(contentsOf: chunk[0..<count])
         }
+    }
+
+    /// Size, kind, modification time and identity, links followed.
+    public func status(_ path: String) -> Result<FileStatus, Errno> {
+        guard let real = resolve(path.isEmpty ? "." : path) else { return .failure(Errno(path: path, scope: self)) }
+        var info = stat()
+        guard stat(real, &info) == 0 else { return .failure(Errno(errno)) }
+        return .success(Self.status(info))
+    }
+
+    /// At most `length` bytes from `offset`, fewer at the end of the file;
+    /// none past it. With `expecting`, `FileStatus.staleErrno` when the file
+    /// no longer has that status, so a reader going through a file in pieces
+    /// never stitches two versions together. `length` is capped like a whole
+    /// read, at `maximumFileBytes`; the file itself may be any size.
+    public func read(_ path: String, offset: UInt64, length: Int,
+                     expecting: FileStatus? = nil) -> Result<[UInt8], Errno> {
+        guard length >= 0, length <= Self.maximumFileBytes, offset <= UInt64(Int64.max) else {
+            return .failure(Errno(EINVAL))
+        }
+        guard let real = resolve(path) else { return .failure(Errno(path: path, scope: self)) }
+        let fd = open(real, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { return .failure(Errno(errno)) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return .failure(Errno(errno)) }
+        guard (info.st_mode & S_IFMT) == S_IFREG else { return .failure(Errno(EISDIR)) }
+        // Checked on the descriptor being read, not the path: a rename over
+        // the file after this point leaves this descriptor on the old one,
+        // which is the version the status describes.
+        if let expecting, Self.status(info) != expecting { return .failure(Errno(FileStatus.staleErrno)) }
+        let size = UInt64(info.st_size)
+        guard offset < size, length > 0 else { return .success([]) }
+        var bytes = [UInt8](repeating: 0, count: Int(min(UInt64(length), size - offset)))
+        var done = 0
+        while done < bytes.count {
+            let count = bytes.withUnsafeMutableBytes {
+                pread(fd, $0.baseAddress! + done, $0.count - done, off_t(offset) + off_t(done))
+            }
+            if count < 0 {
+                if errno == EINTR { continue }
+                return .failure(Errno(errno))
+            }
+            if count == 0 { break }   // shrunk since fstat
+            done += count
+        }
+        return .success(done == bytes.count ? bytes : Array(bytes[0..<done]))
+    }
+
+    /// The folder's entries with their status, sorted by name, names without
+    /// a trailing "/". An entry the model may not look at — a link that
+    /// leaves the workspace, or a broken one — is listed as `other` with
+    /// nothing else, as a whole listing already shows that it exists.
+    public func listWithStatus(_ path: String) -> Result<[FileListEntry], Errno> {
+        guard let real = resolve(path.isEmpty ? "." : path) else { return .failure(Errno(path: path, scope: self)) }
+        guard let directory = opendir(real) else { return .failure(Errno(errno)) }
+        defer { closedir(directory) }
+        var entries: [FileListEntry] = []
+        let hidden = FileStatus(kind: .other, size: 0, modified: 0, identity: 0)
+        while let entry = readdir(directory) {
+            let name = withUnsafePointer(to: entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: 256) { String(cString: $0) }
+            }
+            if name == "." || name == ".." { continue }
+            var status = hidden
+            if let target = resolve(real + "/" + name) {
+                var info = stat()
+                if stat(target, &info) == 0 { status = Self.status(info) }
+            }
+            entries.append(FileListEntry(name: name, status: status))
+            if entries.count >= Self.maximumListing { break }
+        }
+        return .success(entries.sorted { $0.name < $1.name })
+    }
+
+    static func status(_ info: stat) -> FileStatus {
+        let kind: FileStatus.Kind = switch info.st_mode & S_IFMT {
+        case S_IFREG: .file
+        case S_IFDIR: .directory
+        default: .other
+        }
+        let modified = UInt64(max(0, info.st_mtim.tv_sec)) &* 1_000_000_000 &+ UInt64(max(0, info.st_mtim.tv_nsec))
+        return FileStatus(kind: kind, size: UInt64(max(0, info.st_size)), modified: modified,
+                          identity: UInt64(info.st_ino))
     }
 
     /// Replaces the file whole: written beside it and renamed over it, so a

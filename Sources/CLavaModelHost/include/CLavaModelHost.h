@@ -69,6 +69,26 @@ int32_t lava_model_file_write(const void *_Nullable path, uint32_t path_length,
 LAVA_MODEL_IMPORT("file_list")
 int32_t lava_model_file_list(const void *_Nullable path, uint32_t path_length);
 
+/// Kind, size, modification time and identity, links followed: a
+/// LavaExtensionProtocol `FileStatus`, 25 bytes. Answered by event 12
+/// (`fileStatus`).
+LAVA_MODEL_IMPORT("file_stat")
+int32_t lava_model_file_stat(const void *_Nullable path, uint32_t path_length);
+
+/// At most `length` bytes (16 MiB at most) from `offset`, fewer at the end of
+/// the file, of a file of any size. With an `expected` status (25 bytes, or
+/// none), fails with ESTALE (116) when the file no longer has it. Answered by
+/// event 8 (`fileRead`).
+LAVA_MODEL_IMPORT("file_read_range")
+int32_t lava_model_file_read_range(const void *_Nullable path, uint32_t path_length,
+                                   uint64_t offset, uint32_t length,
+                                   const void *_Nullable expected, uint32_t expected_length);
+
+/// A folder's entries with their status: a LavaExtensionProtocol
+/// `FileListEntry` listing. Answered by event 10 (`fileListed`).
+LAVA_MODEL_IMPORT("file_list_status")
+int32_t lava_model_file_list_status(const void *_Nullable path, uint32_t path_length);
+
 // Editor actions: done by the editor showing the model's view, after the
 // call returns. 0 = sent, -1 = refused (outside the workspace, not a file,
 // too many too fast, or no editor to ask).

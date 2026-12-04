@@ -298,13 +298,16 @@ diagnostics arriving from a server it runs, calls
 | API | What it does |
 |---|---|
 | `ModelHost.workspaceRoot` | The open folder, on the model's machine. |
-| `HostFiles.read`, `readText`, `write`, `list` | The folder's files on disk. Not the editor's unsaved edits; those come in the request. Paths are absolute or relative to the root, and must stay inside it once links are followed. Writes are atomic. At most 16 MiB a file. |
+| `HostFiles.read`, `readText`, `write`, `list` | The folder's files on disk. Not the editor's unsaved edits; those come in the request. Paths are absolute or relative to the root, and must stay inside it once links are followed. Writes are atomic. A whole read or a write is at most 16 MiB. |
+| `HostFiles.readJSON`, `JSONStreamParser` | JSON files of any size, as events (`LavaJSONStream`, re-exported by the SDK): `beginObject`, `key`, `string`, … each with its nesting depth. The handler returns `.skip` to pass over a member or container without decoding its strings, or `.collect` to get it whole as one `JSONValue` — the entries of a large list, one at a time. `readJSON` reads through `chunks`, so each piece is parsed in a call of its own and stays within the call deadline; the guest interpreter parses about 8 MB a second. |
+| `HostFiles.stat`, `listWithStatus` | A file's `FileStatus` — kind, size, modification time, and an `identity` that changes when the file is replaced — without reading it; a folder's entries with theirs in one request. What to check before reading a file again. |
+| `HostFiles.read(_:offset:length:expecting:)`, `chunks` | Files of any size, in pieces of at most 16 MiB. `chunks(path)` is an `AsyncSequence` of pieces, one read ahead of the loop and no further, so a large file never sits in the model's memory whole. Each piece is checked against the status the file had at the start: when a build replaces the file halfway, the next piece throws a `HostFileError` whose `isStale` is true, and the model starts over rather than mixing two versions. |
 | `HostProcess.start(argv)` | A native process in the folder: `output` and `errors` as `AsyncStream`s, `write` (it waits when the pipe is full), `closeInput`, `stop`, `exitStatus`. |
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
 | `ModelEditor.openFile`, `showNotice` | Requests to the editor showing the extension. They return at once. |
-| `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. The editor cannot connect to a model as a server yet. |
-| `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base for models acting as language servers, which the editor cannot connect to yet. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |
+| `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. `LanguageServer.serveEditor` serves the editor's sessions for a `"server": "model"` entry in the manifest; `Examples/GLSL` does this. |
+| `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base `LanguageServer` is built on. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |
 
 Keeping file calls inside the folder catches mistakes, such as a path built
 from a compiler message or a stray `../`. It is not a sandbox: a model can
@@ -437,7 +440,7 @@ the editor reconnects both sides hear a reset.
 | Deadlines | 30 s a command, 15 s a selection edit, 10 s discovery, 10 minutes a line action, 15 s section rows and decorations, 30 s a section action |
 | A request or answer | 20 MiB; documents over 8 MiB are not sent |
 | A channel message | 4 MiB; 256 messages or 8 MiB queued |
-| File requests | 16 in flight; 16 MiB a file |
+| File requests | 16 in flight; 16 MiB a whole read, a write, or one piece of a ranged read |
 | Editor requests (`openFile`, `showNotice`) | 10 in a burst, then 4 a second |
 
 The 2-second limit is for one call into the model, not for a request.

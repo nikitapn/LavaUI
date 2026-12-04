@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import LavaExtensionProtocol
 import Glibc
 @_spi(Fuzzing) internal import WasmKit
 internal import WasmKitWASI
@@ -86,6 +87,7 @@ public final class ModelGuest: @unchecked Sendable {
         case fileWritten = 9
         case fileListed = 10
         case invoke = 11
+        case fileStatus = 12
     }
 
     /// The largest request or answer of an editor invocation: an 8 MiB
@@ -247,11 +249,24 @@ public final class ModelGuest: @unchecked Sendable {
             return 0
         }
         link.onFinish = { [weak self] status in self?.onExit?(status) }
-        link.onFileRead = { [weak self] path in self?.startFileRequest(.fileRead, path: path) ?? -1 }
-        link.onFileWrite = { [weak self] path, bytes in
-            self?.startFileRequest(.fileWritten, path: path, bytes: bytes) ?? -1
+        link.onFileRead = { [weak self] path in
+            self?.startFileRequest(.fileRead) { $0.read(path) } ?? -1
         }
-        link.onFileList = { [weak self] path in self?.startFileRequest(.fileListed, path: path) ?? -1 }
+        link.onFileWrite = { [weak self] path, bytes in
+            self?.startFileRequest(.fileWritten) { $0.write(path, bytes).map { [] } } ?? -1
+        }
+        link.onFileList = { [weak self] path in
+            self?.startFileRequest(.fileListed) { $0.list(path).map { Array($0.joined(separator: "\0").utf8) } } ?? -1
+        }
+        link.onFileStat = { [weak self] path in
+            self?.startFileRequest(.fileStatus) { $0.status(path).map(\.encoded) } ?? -1
+        }
+        link.onFileReadRange = { [weak self] path, offset, length, expecting in
+            self?.startFileRequest(.fileRead) { $0.read(path, offset: offset, length: length, expecting: expecting) } ?? -1
+        }
+        link.onFileListStatus = { [weak self] path in
+            self?.startFileRequest(.fileListed) { $0.listWithStatus(path).map(FileListEntry.encode) } ?? -1
+        }
         link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
         link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
@@ -473,10 +488,11 @@ public final class ModelGuest: @unchecked Sendable {
         }
     }
 
-    /// Starts a read, write or listing off the model's queue; its answer is
-    /// a `fileRead`/`fileWritten`/`fileListed` event for the request id,
-    /// `value` 0 or a negative errno. -1 when too many are in flight.
-    private func startFileRequest(_ kind: EventKind, path: String, bytes: [UInt8] = []) -> Int32 {
+    /// Starts a file call off the model's queue; its answer is a `kind`
+    /// event for the request id, `value` 0 or a negative errno, and the
+    /// bytes `work` returned. -1 when too many are in flight.
+    private func startFileRequest(_ kind: EventKind,
+                                  _ work: @escaping @Sendable (WorkspaceScope) -> Result<[UInt8], WorkspaceScope.Errno>) -> Int32 {
         let id: Int32? = stateLock.withLock {
             guard fileRequests < Self.maximumFileRequests else { return nil }
             fileRequests += 1
@@ -488,22 +504,9 @@ public final class ModelGuest: @unchecked Sendable {
         fileQueue.async { [weak self] in
             let value: Int64
             var answer: [UInt8] = []
-            switch kind {
-            case .fileRead:
-                switch scope.read(path) {
-                case .success(let data): (value, answer) = (0, data)
-                case .failure(let error): value = -Int64(error.code)
-                }
-            case .fileWritten:
-                switch scope.write(path, bytes) {
-                case .success: value = 0
-                case .failure(let error): value = -Int64(error.code)
-                }
-            default:
-                switch scope.list(path) {
-                case .success(let names): (value, answer) = (0, Array(names.joined(separator: "\0").utf8))
-                case .failure(let error): value = -Int64(error.code)
-                }
+            switch work(scope) {
+            case .success(let data): (value, answer) = (0, data)
+            case .failure(let error): value = -Int64(error.code)
             }
             guard let self else { return }
             self.post(kind, handle: id, value: value, bytes: answer) { [weak self] in
@@ -725,6 +728,9 @@ public final class ModelGuest: @unchecked Sendable {
         var onFileRead: (String) -> Int32 = { _ in -1 }
         var onFileWrite: (String, [UInt8]) -> Int32 = { _, _ in -1 }
         var onFileList: (String) -> Int32 = { _ in -1 }
+        var onFileStat: (String) -> Int32 = { _ in -1 }
+        var onFileReadRange: (String, UInt64, Int, FileStatus?) -> Int32 = { _, _, _, _ in -1 }
+        var onFileListStatus: (String) -> Int32 = { _ in -1 }
         var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
         var onNotice: (String) -> Int32 = { _ in -1 }
         var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
@@ -833,6 +839,28 @@ public final class ModelGuest: @unchecked Sendable {
         define("file_list", [.i32, .i32], [.i32]) { a in
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
             return [.i32(UInt32(bitPattern: link.onFileList(path)))]
+        }
+        define("file_stat", [.i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileStat(path)))]
+        }
+        // (path, path_length, offset, length, expected_status, expected_length):
+        // the status is `FileStatus.encodedSize` bytes, or none to read whatever is there.
+        define("file_read_range", [.i32, .i32, .i64, .i32, .i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])),
+                  Int(i32(a[3])) <= WorkspaceScope.maximumFileBytes,
+                  let raw = link.bytes(i32(a[4]), i32(a[5]), limit: FileStatus.encodedSize)
+            else { return refused }
+            var expecting: FileStatus?
+            if !raw.isEmpty {
+                guard let status = FileStatus(encoded: raw) else { return refused }
+                expecting = status
+            }
+            return [.i32(UInt32(bitPattern: link.onFileReadRange(path, i64(a[2]), Int(i32(a[3])), expecting)))]
+        }
+        define("file_list_status", [.i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileListStatus(path)))]
         }
         define("open_file", [.i32, .i32, .i32, .i32], [.i32]) { a in
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }

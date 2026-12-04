@@ -1,6 +1,7 @@
 @_exported import LavaBinaryCoding
 @_exported import LavaExtensionProtocol
 @_exported import LavaJSONRPC
+@_exported import LavaJSONStream
 
 /// One event arriving on a model's view↔model channel (ADR 004).
 public enum ModelChannelEvent: Equatable, Sendable {
@@ -72,6 +73,7 @@ public enum ModelHost {
         case fileWritten = 9
         case fileListed = 10
         case invoke = 11
+        case fileStatus = 12
     }
 
     nonisolated(unsafe) static var processes: [Int32: HostProcess] = [:]
@@ -85,7 +87,7 @@ public enum ModelHost {
         case .timer: ModelHostExecutor.shared.wake(timer: handle)
         case .channelMessage: ModelChannel.deliver(.message(bytes))
         case .channelReset: ModelChannel.deliver(.reset)
-        case .fileRead, .fileWritten, .fileListed: HostFiles.answer(handle, status: value, bytes: bytes)
+        case .fileRead, .fileWritten, .fileListed, .fileStatus: HostFiles.answer(handle, status: value, bytes: bytes)
         case .invoke: EditorCommands.received(handle, bytes)
         case nil: log("model: unknown event \(kind)")
         }
@@ -226,6 +228,10 @@ public enum EditorCommands {
 /// refused it at once.
 public struct HostFileError: Error, Equatable, Sendable {
     public let code: Int32
+
+    /// A ranged read whose file no longer has the status it was asked to
+    /// have: rewritten or replaced since it was looked at.
+    public var isStale: Bool { code == FileStatus.staleErrno }
 }
 
 /// The workspace's files, on the machine the model runs on. Paths are
@@ -262,6 +268,74 @@ public enum HostFiles {
             .map { String(decoding: $0, as: UTF8.self) }
     }
 
+    /// The most bytes one read returns: a whole `read`, or one `read(_:offset:length:)`.
+    public static let maximumReadBytes = 16 << 20
+
+    /// Kind, size, modification time and identity, links followed. Cheap:
+    /// what to call before deciding whether to read a file again.
+    public static func stat(_ path: String) async throws -> FileStatus {
+        let bytes = try await request { lava_model_file_stat($0, $1) }(path)
+        guard let status = FileStatus(encoded: bytes) else { throw HostFileError(code: -1) }
+        return status
+    }
+
+    /// At most `length` bytes from `offset`, fewer at the end of the file,
+    /// none past it — of a file of any size. With `expecting`, throws an
+    /// error whose `isStale` is true when the file no longer has that
+    /// status, so pieces of two versions are never mixed.
+    public static func read(_ path: String, offset: UInt64, length: Int,
+                            expecting: FileStatus? = nil) async throws -> [UInt8] {
+        guard length >= 0, length <= maximumReadBytes else { throw HostFileError(code: -1) }
+        var expected = expecting?.encoded ?? []
+        return try await request { path, pathLength in
+            expected.withUnsafeMutableBytes {
+                lava_model_file_read_range(path, pathLength, offset, UInt32(length), $0.baseAddress, UInt32($0.count))
+            }
+        }(path)
+    }
+
+    /// A folder's entries with their status, sorted by name; names have no
+    /// trailing "/". One request rather than a `stat` per entry.
+    public static func listWithStatus(_ path: String = ".") async throws -> [FileListEntry] {
+        let bytes = try await request { lava_model_file_list_status($0, $1) }(path)
+        guard let entries = FileListEntry.decode(bytes) else { throw HostFileError(code: -1) }
+        return entries
+    }
+
+    /// The file in pieces of `chunkSize` bytes, in order, one read ahead of
+    /// the reader and no more: reading a 100 MB file this way never holds
+    /// more than two pieces. Every piece is read against the status the file
+    /// had at the start; if a build rewrites it meanwhile, the next piece
+    /// throws an error whose `isStale` is true and the reader starts over.
+    public static func chunks(_ path: String, chunkSize: Int = 1 << 20) -> HostFileChunks {
+        HostFileChunks(path: path, chunkSize: min(max(chunkSize, 4096), maximumReadBytes))
+    }
+
+    /// Reads a JSON file of any size through `chunks`, reporting it to
+    /// `handle` as `JSONStreamParser` events with their nesting level. Each
+    /// piece is parsed in a call of its own, so a large file does not run
+    /// into the model's per-call deadline. Throws a `JSONStreamError` for a
+    /// file that is not JSON, and a stale `HostFileError` when the file is
+    /// replaced while it is read: start again then, with what was built so
+    /// far thrown away.
+    ///
+    /// ```swift
+    /// // Each entry of a compile database, whole, one at a time.
+    /// try await HostFiles.readJSON("build/compile_commands.json") { event, depth in
+    ///     if event == .beginObject, depth == 2 { return .collect }
+    ///     if case .value(let entry) = event { index(entry) }
+    ///     return .proceed
+    /// }
+    /// ```
+    public static func readJSON(_ path: String, chunkSize: Int = 1 << 20,
+                                _ handle: (JSONStreamEvent, Int) throws -> JSONStreamParser.Control) async throws {
+        var parser = JSONStreamParser()
+        for try await piece in chunks(path, chunkSize: chunkSize) {
+            try parser.feed(piece, handle)
+        }
+        try parser.finish(handle)
+    }
+
     private static func request(
         _ call: @escaping (UnsafeMutableRawPointer?, UInt32) -> Int32
     ) -> (String) async throws -> [UInt8] {
@@ -280,6 +354,68 @@ public enum HostFiles {
         } else {
             continuation.resume(returning: bytes)
         }
+    }
+}
+
+/// `HostFiles.chunks(path)`: a file in order, a piece at a time.
+///
+/// An `AsyncSequence` rather than a stream fed by a task: a task would read
+/// as fast as the host answers and buffer whatever the reader had not got
+/// to yet, which for a 20 MB compile database is all of it. Here the next
+/// piece is asked for only when one is handed out.
+public struct HostFileChunks: AsyncSequence, Sendable {
+    public typealias Element = [UInt8]
+    let path: String
+    let chunkSize: Int
+
+    public struct AsyncIterator: AsyncIteratorProtocol {
+        let path: String
+        let chunkSize: Int
+        var status: FileStatus?
+        var offset: UInt64 = 0
+        var pending: Task<[UInt8], Error>?
+        var done = false
+
+        public mutating func next() async throws -> [UInt8]? {
+            guard !done else { return nil }
+            do {
+                if status == nil {
+                    let found = try await HostFiles.stat(path)
+                    guard found.kind == .file else { throw HostFileError(code: 21) }   // EISDIR
+                    status = found
+                    pending = request(at: 0)
+                }
+                guard let current = pending else {
+                    done = true
+                    return nil
+                }
+                let piece = try await current.value
+                offset += UInt64(piece.count)
+                pending = piece.isEmpty ? nil : request(at: offset)
+                if piece.isEmpty {
+                    done = true
+                    return nil
+                }
+                return piece
+            } catch {
+                done = true
+                pending?.cancel()
+                pending = nil
+                throw error
+            }
+        }
+
+        /// The piece at `offset`, started now so it is on its way while the
+        /// reader works on the one before; nil past the end.
+        private func request(at offset: UInt64) -> Task<[UInt8], Error>? {
+            guard let status, offset < status.size else { return nil }
+            let (path, length) = (path, chunkSize)
+            return Task { try await HostFiles.read(path, offset: offset, length: length, expecting: status) }
+        }
+    }
+
+    public func makeAsyncIterator() -> AsyncIterator {
+        AsyncIterator(path: path, chunkSize: chunkSize)
     }
 }
 
