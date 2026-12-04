@@ -23,7 +23,40 @@ public final class OrgProjectionSource: RowProjectionSource {
     private let tablePipe = HighlightName.index(of: "org.table.pipe")
     private let tableRule = HighlightName.index(of: "org.table.rule")
 
+    private var cachedRevision: UInt64?
+    /// Virtual leading spaces for each logical line (`org-indent-mode`):
+    /// 0 for preamble, headings, and empty lines; `level + 1` for body lines
+    /// under a heading of `level` stars so content aligns under the heading title.
+    private var bodyIndent: [Int] = []
+
     public init() {}
+
+    public func prepare(for state: TextEditingState) {
+        if cachedRevision == state.revision { return }
+        cachedRevision = state.revision
+        let lines = state.text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" })
+        var indents: [Int] = []
+        indents.reserveCapacity(lines.count)
+        var currentLevel = 0
+        for line in lines {
+            if line.first == "*" {
+                var stars = 0
+                var isHeading = false
+                for ch in line {
+                    if ch == "*" { stars += 1 }
+                    else if ch == " " { isHeading = true; break }
+                    else { break }
+                }
+                if isHeading {
+                    currentLevel = stars
+                    indents.append(0)
+                    continue
+                }
+            }
+            indents.append(currentLevel > 0 && !line.isEmpty ? currentLevel + 1 : 0)
+        }
+        bodyIndent = indents
+    }
 
     public func replacements(
         forLine line: Int,
@@ -31,12 +64,18 @@ public final class OrgProjectionSource: RowProjectionSource {
         spans: [HighlightSpan],
         isCaretLine: Bool
     ) -> [InlineReplacement] {
-        guard !isCaretLine, !spans.isEmpty else { return [] }
+        var result: [InlineReplacement] = []
+        if line >= 0, line < bodyIndent.count {
+            let indent = bodyIndent[line]
+            if indent > 0 {
+                result.append(InlineReplacement(range: 0..<0, replacement: String(repeating: " ", count: indent)))
+            }
+        }
+        guard !isCaretLine, !spans.isEmpty else { return result }
 
         let chars = Array(text)
         let n = chars.count
-        var result: [InlineReplacement] = []
-        result.reserveCapacity(spans.count)
+        result.reserveCapacity(result.count + spans.count)
 
         let isTableRow = spans.contains { $0.styleIndex == tablePipe }
         var cellConcealedDelta = 0

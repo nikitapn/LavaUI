@@ -81,4 +81,47 @@ final class RowProjectionTests: XCTestCase {
             InlineReplacement(range: 4..<5, replacement: "Z"),
         ])
     }
+
+    func testOrgProjectionIndentsBodyLinesUnderNestedHeadings() {
+        let doc = """
+        #+title: Test
+        * Level 1
+        body 1
+        ** Level 2
+        body 2
+        *** Level 3
+        body 3
+        """
+        let state = TextEditingState(doc)
+        let lexer = OrgLexer()
+        let source = OrgProjectionSource()
+        source.prepare(for: state)
+
+        let lines = doc.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" }).map(String.init)
+        var lexState = OrgLexer.initialState
+        var displayed: [String] = []
+        for (i, line) in lines.enumerated() {
+            let (spans, next) = lexer.highlight(line, state: lexState)
+            lexState = next
+            let reps = source.replacements(forLine: i, text: line, spans: spans, isCaretLine: false)
+            displayed.append(RowProjection(source: line, replacements: reps).displayText)
+        }
+
+        XCTAssertEqual(displayed, [
+            "#+title: Test",
+            "◉ Level 1",
+            "  body 1",
+            " ○ Level 2",
+            "   body 2",
+            "  ✸ Level 3",
+            "    body 3",
+        ])
+
+        // Even on the caret line, body indentation stays steady (no horizontal jump).
+        let caretReps = source.replacements(forLine: 4, text: lines[4], spans: [], isCaretLine: true)
+        let caretProj = RowProjection(source: lines[4], replacements: caretReps)
+        XCTAssertEqual(caretProj.displayText, "   body 2")
+        XCTAssertEqual(caretProj.displayColumn(forBufferColumn: 0), 3)
+        XCTAssertEqual(caretProj.bufferColumn(forDisplayColumn: 3), 0)
+    }
 }

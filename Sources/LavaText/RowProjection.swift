@@ -19,6 +19,10 @@ public struct InlineReplacement: Equatable, Sendable {
 
 /// Supplies inline display replacements for visible editor rows.
 public protocol RowProjectionSource: AnyObject {
+    /// Called before projecting rows for `state`, allowing the source to
+    /// refresh any per-document caches (keyed by `state.revision`).
+    func prepare(for state: TextEditingState)
+
     /// Returns replacements in logical-line character columns for `line`.
     /// `isCaretLine` is true when the caret currently sits on this logical line,
     /// enabling cursor-aware reveal of raw markup while editing.
@@ -28,6 +32,10 @@ public protocol RowProjectionSource: AnyObject {
         spans: [HighlightSpan],
         isCaretLine: Bool
     ) -> [InlineReplacement]
+}
+
+extension RowProjectionSource {
+    public func prepare(for state: TextEditingState) {}
 }
 
 extension Array where Element == InlineReplacement {

@@ -273,8 +273,8 @@ extension EditorSession {
                 if event.shift {
                     return cycleOrgGlobalFolds()
                 }
-                if let line = controller.caretLine() {
-                    return toggleOrgFold(atLine: line)
+                if let line = controller.caretLine(), line > 0 {
+                    return toggleOrgFold(atLine: line - 1)
                 }
             }
             return false

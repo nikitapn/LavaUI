@@ -1294,6 +1294,9 @@ extension LeafNode {
             return rows[target].lowerBound + min(column, max(0, rows[target].count - 1))
         }
         let action = input(&editing)
+        if revision == editing.revision, focus != editing.focus, !editing.hasSelection {
+            skipFoldedCaret(from: focus)
+        }
         if label != vim.label { onVimStatus?(vim.label) }
         if pending != vim.pendingInput { onVimPending?(vim.pendingInput) }
         if revision != editing.revision {
@@ -1587,6 +1590,25 @@ extension LeafNode {
         return String(text.map { $0 == "\n" ? " " : $0 })
     }
 
+    /// Moves the caret past any folded row range it just stepped into, so `j`/`k`
+    /// and Arrow Up/Down glide cleanly over collapsed sections.
+    func skipFoldedCaret(from previousFocus: String.Index) {
+        let folds = rowFolds
+        guard !folds.isEmpty, !editing.hasSelection else { return }
+        let rows = editing.layout.rows
+        guard !rows.isEmpty else { return }
+        let row = editing.layout.rowIndex(ofOffset: focusOffset())
+        guard let fold = folds.fold(containing: row) else { return }
+        let targetRow: Int
+        if editing.focus > previousFocus {
+            targetRow = fold.upperBound < rows.count ? fold.upperBound : max(0, fold.lowerBound - 1)
+        } else {
+            targetRow = max(0, fold.lowerBound - 1)
+        }
+        guard targetRow != row else { return }
+        editing.setCursor(textIndex(atOffset: rows[targetRow].lowerBound))
+    }
+
     /// Called after any key: an offscreen caret reads as a frozen editor.
     func followCaret() {
         guard let f = font ?? FontStore.default else { return }
@@ -1744,9 +1766,13 @@ extension LeafNode {
             event.control ? editing.moveWordRight(extending: shift)
                           : editing.moveRight(extending: shift)
         case KeyCode.up:
+            let before = editing.focus
             editing.moveUp(extending: shift)
+            if !shift { skipFoldedCaret(from: before) }
         case KeyCode.down:
+            let before = editing.focus
             editing.moveDown(extending: shift)
+            if !shift { skipFoldedCaret(from: before) }
         case KeyCode.home:
             // Ctrl+Home is buffer start; bare Home is line start, which only
             // differ once there is more than one line.

@@ -2,7 +2,7 @@ import Foundation
 import LavaDiffCore
 import LavaGitCore
 @testable import LavaProjectCore
-import LavaUI
+@testable import LavaUI
 import XCTest
 @testable import LavaEditorApp
 
@@ -568,5 +568,56 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "second.txt")
         XCTAssertEqual(session.active.id, activeID)
         XCTAssertFalse(session.hasUnsavedWork)
+    }
+
+    func testOrgTabFoldsAndUnfoldsHeadingAtOneBasedCaretLine() throws {
+        let orgFile = scratchRoot.appendingPathComponent("notes.org")
+        try writeFile(orgFile, """
+        :PROPERTIES:
+        :ID: 123
+        :END:
+        #+title: Notes
+
+        * EFI
+        ** delete the first record
+        efibootmgr -b 0 -B
+        ** add record
+        efibootmgr --create
+        * System
+        body
+        """)
+
+        let session = EditorSession()
+        session.open([orgFile])
+        session.loadIfNeeded(session.activeIndex)
+
+        let view = EditorView(text: session.text, controller: session.controller)
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+
+        // Move caret to `* EFI` (0-based line 5, 1-based line 6).
+        let efiOffset = try XCTUnwrap(session.active.text.distance(
+            from: session.active.text.startIndex,
+            to: XCTUnwrap(session.active.text.range(of: "* EFI")?.lowerBound)
+        ))
+        pane.editing.setCursor(pane.editing.index(atOffset: efiOffset))
+        XCTAssertEqual(session.controller.caretLine(), 6)
+
+        // Pressing Tab on `* EFI` folds lines 6..<10, and pressing Tab again unfolds it.
+        XCTAssertTrue(session.editorKey(KeyEvent(key: KeyCode.tab, mods: 0)))
+        XCTAssertEqual(session.currentFoldedLines, [6..<10])
+        XCTAssertTrue(session.editorKey(KeyEvent(key: KeyCode.tab, mods: 0)))
+        XCTAssertEqual(session.currentFoldedLines, [])
+
+        // Pressing Tab on `** delete the first record` (0-based line 6, 1-based line 7) folds line 7..<8.
+        let subOffset = try XCTUnwrap(session.active.text.distance(
+            from: session.active.text.startIndex,
+            to: XCTUnwrap(session.active.text.range(of: "** delete")?.lowerBound)
+        ))
+        pane.editing.setCursor(pane.editing.index(atOffset: subOffset))
+        XCTAssertEqual(session.controller.caretLine(), 7)
+        XCTAssertTrue(session.editorKey(KeyEvent(key: KeyCode.tab, mods: 0)))
+        XCTAssertEqual(session.currentFoldedLines, [7..<8])
+        XCTAssertTrue(session.editorKey(KeyEvent(key: KeyCode.tab, mods: 0)))
+        XCTAssertEqual(session.currentFoldedLines, [])
     }
 }

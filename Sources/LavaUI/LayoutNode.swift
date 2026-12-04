@@ -1254,6 +1254,7 @@ final class LeafNode: YogaBoxNode {
         caretLogicalLine: Int? = nil
     ) -> RowProjection {
         guard let source = projectionSource else { return .identity(lineText) }
+        source.prepare(for: editing)
         let logical = logicalLine ?? self.logicalLine(ofRow: row)
         let caretLine = caretLogicalLine ?? self.logicalLine(ofRow: displayCaretPosition().row)
         let isCaretLine = logical == caretLine
