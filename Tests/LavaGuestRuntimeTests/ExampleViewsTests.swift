@@ -66,17 +66,15 @@ final class ExampleViewsTests: XCTestCase {
         // Deliver a reset + encoded ModelToView.snapshot matching SwiftTestProtocol.
         _ = try view.deliverChannelReset()
         let snapshotBytes = try BinaryEncoder().encode(WireModelToView.snapshot(WireRunnerSnapshot(
-            workspaceRoot: "/remote/SamplePkg",
-            phase: "Finished: 1 passed, 1 failed",
-            busy: false,
+            status: WireRunnerStatus(workspaceRoot: "/remote/SamplePkg", phase: "Finished: 1 passed, 1 failed",
+                                     busy: false, logTail: "Executed 2 tests, with 1 failure", error: ""),
             tests: [
                 WireTestEntry(id: "SampleTests.MathTests/testAdd", suite: "SampleTests.MathTests",
                               name: "testAdd", status: 2, duration: "0.001s", output: ""),
                 WireTestEntry(id: "SampleTests.MathTests/testSub", suite: "SampleTests.MathTests",
                               name: "testSub", status: 3, duration: "0.003s", output: "XCTAssertEqual failed"),
             ],
-            logTail: "Executed 2 tests, with 1 failure",
-            error: ""
+            generation: 7
         )))
         let wantsFrame = try view.deliverChannelMessage(snapshotBytes)
         XCTAssertTrue(wantsFrame, "receiving a new RunnerSnapshot should mark the view dirty")
@@ -90,6 +88,19 @@ final class ExampleViewsTests: XCTestCase {
             imageIDs: [],
             fontIDs: Set(view.fonts.fontMap.keys)
         ))
+
+        // A change to one test, for a list a snapshot has since replaced, is
+        // dropped: the frame is the same.
+        let fix = WireTestUpdate(index: 1, status: 2, duration: "0.002s", output: "")
+        _ = try view.deliverChannelMessage(BinaryEncoder().encode(WireModelToView.tests(generation: 6, updates: [fix])))
+        let stale = try XCTUnwrap(try view.render(width: 720, height: 500, scale: 1))
+        XCTAssertEqual(stale.commands, updated.commands, "an update for another list must change nothing")
+
+        // The same change for this list redraws the row: testSub passed now.
+        let wants = try view.deliverChannelMessage(BinaryEncoder().encode(WireModelToView.tests(generation: 7, updates: [fix])))
+        XCTAssertTrue(wants)
+        let fixed = try XCTUnwrap(try view.render(width: 720, height: 500, scale: 1))
+        XCTAssertNotEqual(fixed.commands, updated.commands, "a test's new status must reach the frame")
     }
 }
 
@@ -102,15 +113,31 @@ private struct WireTestEntry: Codable {
     var output: String
 }
 
-private struct WireRunnerSnapshot: Codable {
+// SwiftTestProtocol's wire types, by field name: BinaryCoding matches keys,
+// so these decode as the view's own.
+private struct WireRunnerStatus: Codable {
     var workspaceRoot: String
     var phase: String
     var busy: Bool
-    var tests: [WireTestEntry]
     var logTail: String
     var error: String
 }
 
+private struct WireRunnerSnapshot: Codable {
+    var status: WireRunnerStatus
+    var tests: [WireTestEntry]
+    var generation: Int
+}
+
+private struct WireTestUpdate: Codable {
+    var index: Int
+    var status: UInt8
+    var duration: String
+    var output: String
+}
+
 private enum WireModelToView: Codable {
     case snapshot(WireRunnerSnapshot)
+    case status(WireRunnerStatus)
+    case tests(generation: Int, updates: [WireTestUpdate])
 }

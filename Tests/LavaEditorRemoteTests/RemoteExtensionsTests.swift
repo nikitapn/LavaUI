@@ -362,9 +362,7 @@ final class RemoteExtensionsTests: XCTestCase {
             workspaceRoot: root.path,
             onMessage: { bytes in
                 if let msg = try? BinaryDecoder().decode(WireModelToView.self, from: bytes) {
-                    switch msg {
-                    case .snapshot(let snap): collector.record(snap)
-                    }
+                    collector.apply(msg)
                 }
             },
             onReset: { collector.recordReset() },
@@ -420,13 +418,38 @@ private struct WireTestEntry: Codable, Sendable {
     var output: String
 }
 
-private struct WireRunnerSnapshot: Codable, Sendable {
+/// What the view would show: the last snapshot with every later status and
+/// test change applied, as the view's own store does.
+private struct WireRunnerState: Sendable {
     var workspaceRoot: String
     var phase: String
     var busy: Bool
     var tests: [WireTestEntry]
     var logTail: String
     var error: String
+    var generation: Int
+}
+
+// SwiftTestProtocol's wire types, by field name.
+private struct WireRunnerStatus: Codable, Sendable {
+    var workspaceRoot: String
+    var phase: String
+    var busy: Bool
+    var logTail: String
+    var error: String
+}
+
+private struct WireRunnerSnapshot: Codable, Sendable {
+    var status: WireRunnerStatus
+    var tests: [WireTestEntry]
+    var generation: Int
+}
+
+private struct WireTestUpdate: Codable, Sendable {
+    var index: Int
+    var status: UInt8
+    var duration: String
+    var output: String
 }
 
 private enum WireViewToModel: Codable, Sendable {
@@ -438,12 +461,15 @@ private enum WireViewToModel: Codable, Sendable {
 
 private enum WireModelToView: Codable, Sendable {
     case snapshot(WireRunnerSnapshot)
+    case status(WireRunnerStatus)
+    case tests(generation: Int, updates: [WireTestUpdate])
 }
 
 private final class SnapshotCollector: @unchecked Sendable {
     private let condition = NSCondition()
     private var _resets = 0
-    private var _snapshots: [WireRunnerSnapshot] = []
+    /// The state after each message.
+    private var _snapshots: [WireRunnerState] = []
     private var _errors: [String] = []
 
     var resets: Int { condition.withLock { _resets } }
@@ -463,9 +489,30 @@ private final class SnapshotCollector: @unchecked Sendable {
         }
     }
 
-    func record(_ snapshot: WireRunnerSnapshot) {
+    func apply(_ message: WireModelToView) {
         condition.withLock {
-            _snapshots.append(snapshot)
+            var state = _snapshots.last
+            switch message {
+            case .snapshot(let snap):
+                state = WireRunnerState(workspaceRoot: snap.status.workspaceRoot, phase: snap.status.phase,
+                                        busy: snap.status.busy, tests: snap.tests, logTail: snap.status.logTail,
+                                        error: snap.status.error, generation: snap.generation)
+            case .status(let status):
+                state?.workspaceRoot = status.workspaceRoot
+                state?.phase = status.phase
+                state?.busy = status.busy
+                state?.logTail = status.logTail
+                state?.error = status.error
+            case .tests(let generation, let updates):
+                guard state?.generation == generation else { return }
+                for update in updates where state?.tests.indices.contains(update.index) == true {
+                    state?.tests[update.index].status = update.status
+                    state?.tests[update.index].duration = update.duration
+                    state?.tests[update.index].output = update.output
+                }
+            }
+            guard let state else { return }
+            _snapshots.append(state)
             condition.broadcast()
         }
     }
@@ -477,7 +524,7 @@ private final class SnapshotCollector: @unchecked Sendable {
         }
     }
 
-    func wait(timeout: TimeInterval, matching predicate: (Int, Int, WireRunnerSnapshot) -> Bool) -> WireRunnerSnapshot? {
+    func wait(timeout: TimeInterval, matching predicate: (Int, Int, WireRunnerState) -> Bool) -> WireRunnerState? {
         let deadline = Date().addingTimeInterval(timeout)
         condition.lock()
         defer { condition.unlock() }
