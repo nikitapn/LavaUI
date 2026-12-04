@@ -89,6 +89,24 @@ int32_t lava_model_file_read_range(const void *_Nullable path, uint32_t path_len
 LAVA_MODEL_IMPORT("file_list_status")
 int32_t lava_model_file_list_status(const void *_Nullable path, uint32_t path_length);
 
+// File watches: changes to files and folders inside the workspace, on the
+// model's machine, in batches.
+
+/// Watches `paths` (NUL-separated: folders, files, or files not made yet
+/// whose folder exists). A folder is watched one level deep, or every level
+/// with `flags` bit 0; `globs` (NUL-separated, may be empty) filter the
+/// names reported in watched folders. Changes are coalesced for
+/// `latency_ms` after the first one and arrive as event 13
+/// (`fileChanged`), `handle` the watch, the bytes a LavaExtensionProtocol
+/// `FileChange` batch. Returns the watch's handle, or a negative errno.
+LAVA_MODEL_IMPORT("watch_start")
+int32_t lava_model_watch_start(const void *_Nullable paths, uint32_t paths_length, uint32_t flags,
+                               const void *_Nullable globs, uint32_t globs_length, uint32_t latency_ms);
+
+/// Stops a watch; changes not yet delivered are dropped.
+LAVA_MODEL_IMPORT("watch_stop")
+void lava_model_watch_stop(int32_t handle);
+
 // Editor actions: done by the editor showing the model's view, after the
 // call returns. 0 = sent, -1 = refused (outside the workspace, not a file,
 // too many too fast, or no editor to ask).

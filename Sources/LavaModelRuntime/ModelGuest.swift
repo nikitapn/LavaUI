@@ -88,6 +88,7 @@ public final class ModelGuest: @unchecked Sendable {
         case fileListed = 10
         case invoke = 11
         case fileStatus = 12
+        case fileChanged = 13
     }
 
     /// The largest request or answer of an editor invocation: an 8 MiB
@@ -99,6 +100,11 @@ public final class ModelGuest: @unchecked Sendable {
 
     /// File requests a model may have in flight at once.
     public static let maximumFileRequests = 16
+    /// File watches a model may hold at once.
+    public static let maximumWatches = 32
+    /// Folders a model's watches may cover together: each is an inotify
+    /// watch, from a per-user limit shared with every other program.
+    public static let maximumWatchedFolders = 256
     /// Editor actions a model may ask for in a burst, and how many a second
     /// after that: enough for a click, not for a loop opening tabs.
     static let editorActionBurst = 10.0
@@ -138,6 +144,10 @@ public final class ModelGuest: @unchecked Sendable {
     private let link: Link
 
     private var processes: [Int32: HostedProcess] = [:]
+    /// Confined to `queue`, as `processes` is.
+    private var watches: [Int32: FileWatch] = [:]
+    private var nextWatch: Int32 = 1
+    private let watchBudget = WatchBudget(limit: ModelGuest.maximumWatchedFolders)
     private var nextHandle: Int32 = 1
     private var nextTimer: Int32 = 1
 
@@ -267,6 +277,10 @@ public final class ModelGuest: @unchecked Sendable {
         link.onFileListStatus = { [weak self] path in
             self?.startFileRequest(.fileListed) { $0.listWithStatus(path).map(FileListEntry.encode) } ?? -1
         }
+        link.onWatchStart = { [weak self] paths, flags, globs, latency in
+            self?.startWatch(paths, recursive: flags & 1 != 0, globs: globs, latencyMilliseconds: latency) ?? -EINVAL
+        }
+        link.onWatchStop = { [weak self] handle in self?.watches.removeValue(forKey: handle)?.stop() }
         link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
         link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
@@ -276,6 +290,8 @@ public final class ModelGuest: @unchecked Sendable {
         ticker.cancel()
         for process in processes.values { process.terminate() }
         processes.removeAll()
+        for watch in watches.values { watch.stop() }
+        watches.removeAll()
         try? wasi.close()
     }
 
@@ -380,6 +396,51 @@ public final class ModelGuest: @unchecked Sendable {
             guard let self else { return }
             for process in self.processes.values { process.terminate() }
             self.processes.removeAll()
+            for watch in self.watches.values { watch.stop() }
+            self.watches.removeAll()
+        }
+    }
+
+    /// Folders the model's watches cover now. For tests.
+    public var watchedFolderCount: Int { watchBudget.inUse }
+
+    /// `watch_start`: a handle, or a negative errno — `EINVAL` for no paths,
+    /// `EPERM`/`ENOENT` for a path outside the workspace or under a folder
+    /// that does not exist, `EMFILE` past `maximumWatches`, `ENOSPC` past
+    /// `maximumWatchedFolders` or the kernel's limit, `ENOSYS` without
+    /// inotify. A file that does not exist yet may be watched, as long as
+    /// its folder does.
+    private func startWatch(_ paths: [String], recursive: Bool, globs: [String], latencyMilliseconds: UInt32) -> Int32 {
+        guard !paths.isEmpty else { return -EINVAL }
+        guard watches.count < Self.maximumWatches else { return -EMFILE }
+        func file(_ real: String) -> FileWatch.Root {
+            let url = URL(fileURLWithPath: real)
+            return .file(folder: url.deletingLastPathComponent().path, name: url.lastPathComponent)
+        }
+        var roots: [FileWatch.Root] = []
+        for path in paths {
+            if let real = scope.resolve(path) {
+                var info = stat()
+                guard stat(real, &info) == 0 else { return -errno }
+                roots.append((info.st_mode & S_IFMT) == S_IFDIR ? .folder(real) : file(real))
+            } else if let real = scope.resolve(path, forWriting: true) {
+                roots.append(file(real))
+            } else {
+                return -WorkspaceScope.Errno(path: path, scope: scope).code
+            }
+        }
+        let id = nextWatch
+        nextWatch = nextWatch == Int32.max ? 1 : nextWatch + 1
+        let latency = Double(min(max(latencyMilliseconds, 10), 10_000)) / 1000
+        switch FileWatch.start(roots, recursive: recursive, globs: globs, latency: latency, budget: watchBudget,
+                               deliver: { [weak self] batch in
+                                   self?.post(.fileChanged, handle: id, bytes: FileChange.encode(batch))
+                               }) {
+        case .success(let watch):
+            watches[id] = watch
+            return id
+        case .failure(let error):
+            return -error.code
         }
     }
 
@@ -731,6 +792,8 @@ public final class ModelGuest: @unchecked Sendable {
         var onFileStat: (String) -> Int32 = { _ in -1 }
         var onFileReadRange: (String, UInt64, Int, FileStatus?) -> Int32 = { _, _, _, _ in -1 }
         var onFileListStatus: (String) -> Int32 = { _ in -1 }
+        var onWatchStart: ([String], UInt32, [String], UInt32) -> Int32 = { _, _, _, _ in -EINVAL }
+        var onWatchStop: (Int32) -> Void = { _ in }
         var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
         var onNotice: (String) -> Int32 = { _ in -1 }
         var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
@@ -861,6 +924,30 @@ public final class ModelGuest: @unchecked Sendable {
         define("file_list_status", [.i32, .i32], [.i32]) { a in
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
             return [.i32(UInt32(bitPattern: link.onFileListStatus(path)))]
+        }
+        // (paths, paths_length, flags, globs, globs_length, latency_ms): paths
+        // and globs NUL-separated, flags bit 0 for recursive. A handle, or a
+        // negative errno.
+        define("watch_start", [.i32, .i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            let invalid: [Value] = [.i32(UInt32(bitPattern: -EINVAL))]
+            guard let rawPaths = link.bytes(i32(a[0]), i32(a[1]), limit: 65536),
+                  let rawGlobs = link.bytes(i32(a[3]), i32(a[4]), limit: 65536) else { return invalid }
+            func list(_ raw: [UInt8]) -> [String]? {
+                var out: [String] = []
+                for part in raw.split(separator: 0) {
+                    guard part.count <= 4096, let text = String(validating: part, as: UTF8.self) else { return nil }
+                    out.append(text)
+                }
+                return out
+            }
+            guard let paths = list(rawPaths), paths.count <= 256, let globs = list(rawGlobs), globs.count <= 64 else {
+                return invalid
+            }
+            return [.i32(UInt32(bitPattern: link.onWatchStart(paths, i32(a[2]), globs, i32(a[5]))))]
+        }
+        define("watch_stop", [.i32], []) { a in
+            link.onWatchStop(s32(a[0]))
+            return []
         }
         define("open_file", [.i32, .i32, .i32, .i32], [.i32]) { a in
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }

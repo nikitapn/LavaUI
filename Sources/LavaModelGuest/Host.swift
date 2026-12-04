@@ -74,6 +74,7 @@ public enum ModelHost {
         case fileListed = 10
         case invoke = 11
         case fileStatus = 12
+        case fileChanged = 13
     }
 
     nonisolated(unsafe) static var processes: [Int32: HostProcess] = [:]
@@ -89,6 +90,7 @@ public enum ModelHost {
         case .channelReset: ModelChannel.deliver(.reset)
         case .fileRead, .fileWritten, .fileListed, .fileStatus: HostFiles.answer(handle, status: value, bytes: bytes)
         case .invoke: EditorCommands.received(handle, bytes)
+        case .fileChanged: HostWatch.received(handle, bytes)
         case nil: log("model: unknown event \(kind)")
         }
         ModelHostExecutor.shared.drain()
@@ -311,6 +313,36 @@ public enum HostFiles {
         HostFileChunks(path: path, chunkSize: min(max(chunkSize, 4096), maximumReadBytes))
     }
 
+    /// Watches files and folders inside the workspace and reports their
+    /// changes in batches. A folder is watched one level deep, or every
+    /// level when `recursive`; `matching` (`fnmatch` patterns on a name,
+    /// such as `"*.json"`) filters what is reported in watched folders. A
+    /// file is watched through its folder, so a build that renames a new
+    /// file over it is seen, and a file that does not exist yet may be
+    /// watched as long as its folder does. A batch goes `latency` after its
+    /// first change.
+    ///
+    /// A model may hold 32 watches, covering 256 folders together; a
+    /// recursive watch counts every folder under it. Throws a
+    /// `HostFileError`: `EPERM` or `ENOENT` for a path outside the
+    /// workspace or under a missing folder, `EMFILE` or `ENOSPC` past those
+    /// limits.
+    public static func watch(_ paths: [String], recursive: Bool = false, matching: [String] = [],
+                             latency: Duration = .milliseconds(200)) throws -> HostWatch {
+        var rawPaths = Array(paths.joined(separator: "\0").utf8)
+        var rawGlobs = Array(matching.joined(separator: "\0").utf8)
+        let milliseconds = latency.components.seconds * 1000 + latency.components.attoseconds / 1_000_000_000_000_000
+        let handle = rawPaths.withUnsafeMutableBytes { paths in
+            rawGlobs.withUnsafeMutableBytes { globs in
+                lava_model_watch_start(paths.baseAddress, UInt32(paths.count), recursive ? 1 : 0,
+                                       globs.baseAddress, UInt32(globs.count),
+                                       UInt32(clamping: max(0, milliseconds)))
+            }
+        }
+        guard handle > 0 else { throw HostFileError(code: -handle) }
+        return HostWatch.register(handle)
+    }
+
     /// Reads a JSON file of any size through `chunks`, reporting it to
     /// `handle` as `JSONStreamParser` events with their nesting level. Each
     /// piece is parsed in a call of its own, so a large file does not run
@@ -354,6 +386,45 @@ public enum HostFiles {
         } else {
             continuation.resume(returning: bytes)
         }
+    }
+}
+
+/// A `HostFiles.watch`: its changes, a batch at a time, until `stop`.
+///
+/// Changes are folded together within a batch: a file made and removed
+/// again is not reported, one removed and made again is `modified`. An
+/// `overflow` change means some were lost; look again at what matters.
+/// Paths are absolute, with links resolved.
+public final class HostWatch: @unchecked Sendable {
+    public let changes: AsyncStream<[FileChange]>
+    private let continuation: AsyncStream<[FileChange]>.Continuation
+    private let handle: Int32
+
+    nonisolated(unsafe) private static var live: [Int32: HostWatch] = [:]
+
+    private init(handle: Int32) {
+        self.handle = handle
+        (changes, continuation) = AsyncStream.makeStream(of: [FileChange].self, bufferingPolicy: .unbounded)
+    }
+
+    static func register(_ handle: Int32) -> HostWatch {
+        let watch = HostWatch(handle: handle)
+        live[handle] = watch
+        return watch
+    }
+
+    static func received(_ handle: Int32, _ bytes: [UInt8]) {
+        guard let watch = live[handle], let batch = FileChange.decode(bytes) else { return }
+        watch.continuation.yield(batch)
+    }
+
+    /// Stops watching and ends `changes`. A watch the model no longer
+    /// references keeps running until this is called: it is the model's
+    /// to end, like a process.
+    public func stop() {
+        guard Self.live.removeValue(forKey: handle) != nil else { return }
+        lava_model_watch_stop(handle)
+        continuation.finish()
     }
 }
 
