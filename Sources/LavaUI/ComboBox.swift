@@ -103,8 +103,11 @@ public struct ComboBox<Tag: Hashable>: View {
             width: width, padding: 0, alignment: .center, spacing: 8,
             onClick: { isOpen.toggle() }
         ) {
+            // Shrinks, and ends in an ellipsis, rather than running under
+            // the triangle when a choice is wider than a fixed field.
             Text(current?.title ?? placeholder,
                  color: current == nil ? .dim : .primary, lineLimit: 1)
+                .flexShrink(1)
             Spacer()
             // The same triangle a menu bar uses for a submenu, turned down.
             Text("▼", color: .muted)

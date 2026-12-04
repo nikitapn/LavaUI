@@ -403,7 +403,7 @@ final class EditorSession {
     /// The Problems view in the same panel. See `ProblemsModel`.
     let problems = ProblemsModel()
     /// What extensions wrote, the panel's third view. See `ExtensionLog`.
-    let extensionLog = ExtensionLog()
+    let extensionLog = ExtensionLog(files: .standard)
     @ObservationIgnored let extensionFiles = ExtensionFiles()
     /// Runs the kinds a `model.wasm` serves; set up with the watcher.
     @ObservationIgnored var modelCommands: ModelCommands?

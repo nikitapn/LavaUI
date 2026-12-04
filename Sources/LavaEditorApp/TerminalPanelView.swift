@@ -41,6 +41,11 @@ struct TerminalPanelView: View {
                 }
                 Spacer()
                 if showsLog {
+                    logFilter
+                    if session.extensionLog.filter != nil, session.extensionLog.files != nil {
+                        pill("Log File", isActive: false, theme: theme) { session.openExtensionLogFile() }
+                            .agentId("extension-log-open-file")
+                    }
                     pill("Reload", isActive: false, theme: theme) { session.reloadExtensions() }
                         .agentId("extension-log-reload")
                     pill("Copy", isActive: false, theme: theme) { session.copyExtensionLog() }
@@ -74,6 +79,25 @@ struct TerminalPanelView: View {
             }
         }
         .background(theme.inset)
+    }
+
+    /// Which extension's lines the log shows: all, the editor's own, or one.
+    @ViewBuilder
+    private var logFilter: some View {
+        let log = session.extensionLog
+        let all = "\u{0}all"
+        let items = [ComboBoxItem("All extensions", tag: all)]
+            + session.extensionLogSources.map { ComboBoxItem(ExtensionLogView.title(of: $0), tag: $0) }
+        let box = ComboBox(
+            selection: Binding(get: { log.filter ?? all }, set: { log.filter = $0 == all ? nil : $0 }),
+            items: items, width: .pt(180)
+        )
+        // The strip's size, not the document's: it sits among the pills.
+        if let font = session.fonts.status {
+            box.font(font).agentId("extension-log-filter")
+        } else {
+            box.agentId("extension-log-filter")
+        }
     }
 
     /// A prompt's `user@host:/a/long/path` comes down to its last folder; a

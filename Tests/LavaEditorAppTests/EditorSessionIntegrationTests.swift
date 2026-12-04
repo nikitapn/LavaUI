@@ -10,6 +10,7 @@ final class EditorSessionIntegrationTests: XCTestCase {
     private var scratchRoot: URL!
     private var savedXDGConfig: String?
     private var savedXDGData: String?
+    private var savedXDGState: String?
 
     override func setUpWithError() throws {
         try super.setUpWithError()
@@ -23,6 +24,8 @@ final class EditorSessionIntegrationTests: XCTestCase {
         let dataDir = scratchRoot.appendingPathComponent("data", isDirectory: true)
         setenv("XDG_CONFIG_HOME", configDir.path, 1)
         setenv("XDG_DATA_HOME", dataDir.path, 1)
+        savedXDGState = ProcessInfo.processInfo.environment["XDG_STATE_HOME"]
+        setenv("XDG_STATE_HOME", scratchRoot.appendingPathComponent("state", isDirectory: true).path, 1)
         AppSettings.configure(appName: "LavaEditorTest-\(UUID().uuidString)")
         SessionPersistence.shared.adoptImplicit()
     }
@@ -31,6 +34,7 @@ final class EditorSessionIntegrationTests: XCTestCase {
         SessionPersistence.shared.adoptImplicit()
         if let savedXDGConfig { setenv("XDG_CONFIG_HOME", savedXDGConfig, 1) } else { unsetenv("XDG_CONFIG_HOME") }
         if let savedXDGData { setenv("XDG_DATA_HOME", savedXDGData, 1) } else { unsetenv("XDG_DATA_HOME") }
+        if let savedXDGState { setenv("XDG_STATE_HOME", savedXDGState, 1) } else { unsetenv("XDG_STATE_HOME") }
         try? FileManager.default.removeItem(at: scratchRoot)
         try super.tearDownWithError()
     }

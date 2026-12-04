@@ -459,7 +459,12 @@ in the package:
    extension in a running editor.
 2. Open View → Extension Log. Whatever the model or view prints, every
    `ModelHost.log` line, and every failure (a manifest refused, a trap, a
-   timeout) is there, labelled `<extension>/model` or `/view`.
+   timeout) is there, labelled `<extension>/model` or `/view`. The combo
+   box shows one extension's lines, and Log File opens its file: each
+   extension's lines are also written to
+   `~/.local/state/lavaeditor/logs/extensions/<id>.log`
+   (`$XDG_STATE_HOME`), across restarts and windows, moved to `.log.1`
+   at 2 MiB. The editor's own notes are in `logs/extensions.log`.
 3. The first request after a reload compiles the module, which can take
    about 5 seconds for an 8 MB model. Wait for it before concluding that
    nothing happens.

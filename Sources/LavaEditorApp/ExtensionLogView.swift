@@ -15,11 +15,13 @@ struct ExtensionLogView: View {
         let font = session.fonts.document ?? session.fonts.tab ?? FontStore.default
         let label = session.fonts.tab ?? FontStore.default
         let rowHeight = ((font?.lineHeight ?? 18) + 4).rounded()
-        let entries = log.entries
+        let entries = log.shown
         log.rowHeight = rowHeight
         return VStack(flexGrow: 1, spacing: 0) {
             if entries.isEmpty {
-                Text("Nothing yet. What a WASM extension's view or model prints, and why one stopped, shows here.",
+                Text(log.filter == nil
+                     ? "Nothing yet. What a WASM extension's view or model prints, and why one stopped, shows here."
+                     : "Nothing from \(ExtensionLogView.title(of: log.filter!)) since the log was cleared.",
                      color: .muted, font: session.fonts.status)
                     .padding(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                     .agentId("extension-log-empty")
@@ -73,6 +75,13 @@ struct ExtensionLogView: View {
     }
 }
 
+extension ExtensionLogView {
+    /// How the filter names a source.
+    static func title(of source: String) -> String {
+        source == ExtensionLog.editor ? "Editor" : source
+    }
+}
+
 extension EditorSession {
     /// View → Extension Log: the panel on what extensions wrote.
     func showExtensionLog() {
@@ -83,5 +92,28 @@ extension EditorSession {
 
     func copyExtensionLog() {
         ClipboardBridge.write(extensionLog.text)
+    }
+
+    /// The filtered source's file, in a tab — which follows the file as it
+    /// grows, like any open file another program writes.
+    func openExtensionLogFile() {
+        guard let source = extensionLog.filter, let files = extensionLog.files else { return }
+        let url = files.url(for: source)
+        files.flush()
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            notice = "\(ExtensionLogView.title(of: source)) has written nothing to \(url.path) yet."
+            return
+        }
+        open([url])
+    }
+
+    /// The filter's choices: every source that wrote, and every extension
+    /// installed, so one can be picked before it says anything.
+    var extensionLogSources: [String] {
+        let installed = Set(extensions.commands.map(\.extensionID))
+        let all = Set(extensionLog.sources).union(installed)
+        return all.sorted { a, b in
+            a == ExtensionLog.editor ? b != ExtensionLog.editor : (b == ExtensionLog.editor ? false : a < b)
+        }
     }
 }
