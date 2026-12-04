@@ -1,0 +1,4 @@
+{
+  "backgroundPreparationMode": "noLazy",
+  "swiftPM": { "swiftSDK": "swift-6.4.3-RELEASE_wasm" }
+}
