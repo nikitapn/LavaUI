@@ -250,6 +250,7 @@ struct LavaEditorView: View {
                     onKey: { session.editorKey($0) },
                     onFollow: { session.follow(at: $0) },
                     lineGaps: chat.map { [EditorLineGap(line: session.chatAnchor.line, rows: $0.rows)] } ?? [],
+                    foldedLines: session.currentFoldedLines,
                     stateStore: session.editorStates,
                     stateKey: session.active.id,
                     zone: session.chatAnchor,

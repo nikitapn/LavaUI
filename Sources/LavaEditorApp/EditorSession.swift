@@ -330,7 +330,44 @@ final class EditorSession {
     /// paint need it, and have no view of their own to ask.
     var imageEditor: Editor? { fontEditor }
     @ObservationIgnored let orgProjection = OrgProjectionSource()
+    var orgFoldedHeaders: [Int: Set<Int>] = [:]
     @ObservationIgnored private var zoomFonts: [Int: (regular: UIFont, bold: UIFont?, italic: UIFont?, boldItalic: UIFont?)] = [:]
+
+    var currentFoldedLines: [Range<Int>] {
+        guard active.language == .org,
+              let headers = orgFoldedHeaders[active.id],
+              !headers.isEmpty else { return [] }
+        return OrgActions.foldedLineRanges(in: active.text, foldedHeaders: headers)
+    }
+
+    @discardableResult
+    func toggleOrgFold(atLine line: Int) -> Bool {
+        guard active.language == .org else { return false }
+        var headers = orgFoldedHeaders[active.id] ?? []
+        if headers.contains(line) {
+            headers.remove(line)
+            orgFoldedHeaders[active.id] = headers.isEmpty ? nil : headers
+            return true
+        }
+        guard OrgActions.foldableRange(in: active.text, atLine: line) != nil else { return false }
+        headers.insert(line)
+        orgFoldedHeaders[active.id] = headers
+        return true
+    }
+
+    @discardableResult
+    func cycleOrgGlobalFolds() -> Bool {
+        guard active.language == .org else { return false }
+        let existing = orgFoldedHeaders[active.id] ?? []
+        if !existing.isEmpty {
+            orgFoldedHeaders[active.id] = nil
+            return true
+        }
+        let top = OrgActions.topLevelFoldHeaders(in: active.text)
+        guard !top.isEmpty else { return false }
+        orgFoldedHeaders[active.id] = Set(top)
+        return true
+    }
     @ObservationIgnored private var zoomRemainder: Float = 0
 
     let controller = EditorController()

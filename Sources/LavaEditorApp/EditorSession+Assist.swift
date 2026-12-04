@@ -202,7 +202,7 @@ extension EditorSession {
         }
         guard var open = completion, open.documentID == active.id, !open.shown.isEmpty else {
             if event.key == KeyCode.escape, find.isOpen { closeFind() }
-            if handleOrgTableKey(event) { return true }
+            if handleOrgKey(event) { return true }
             // Let the editor handle its selection after the overlay closes.
             return false
         }
@@ -238,26 +238,60 @@ extension EditorSession {
         acceptCompletion(row)
     }
 
-    private func handleOrgTableKey(_ event: KeyEvent) -> Bool {
+    private func handleOrgKey(_ event: KeyEvent) -> Bool {
         guard active.language == .org, !active.hasInvalidUTF8,
-              !event.control, !event.alt, !event.superKey,
               let caret = controller.caretOffset() else { return false }
-        let edit: OrgTable.Edit?
-        if event.key == KeyCode.tab {
-            edit = OrgTable.tab(in: active.text, at: caret, backwards: event.shift)
-        } else if event.key == KeyCode.enter, !event.shift,
-                  !vimEnabled || vimStatus == VimEditing.Mode.insert.rawValue
-        {
-            edit = OrgTable.newline(in: active.text, at: caret)
-        } else {
+
+        // Ctrl+Enter / Alt+Enter: toggle checkbox or cycle TODO keyword on the current line.
+        if event.key == KeyCode.enter, (event.control || event.alt), !event.superKey {
+            if let edit = OrgActions.toggleCheckbox(in: active.text, at: caret)
+                ?? OrgActions.cycleTodo(in: active.text, at: caret)
+            {
+                return controller.insert(
+                    edit.replacement,
+                    replacing: edit.range,
+                    caretAt: edit.caret - edit.range.lowerBound
+                )
+            }
             return false
         }
-        guard let edit else { return false }
-        return controller.insert(
-            edit.replacement,
-            replacing: edit.range,
-            caretAt: edit.caret - edit.range.lowerBound
-        )
+
+        guard !event.control, !event.alt, !event.superKey else { return false }
+
+        // Inside an Org table: Tab / Shift+Tab / Enter handle alignment & cell navigation.
+        if event.key == KeyCode.tab {
+            if let edit = OrgTable.tab(in: active.text, at: caret, backwards: event.shift) {
+                return controller.insert(
+                    edit.replacement,
+                    replacing: edit.range,
+                    caretAt: edit.caret - edit.range.lowerBound
+                )
+            }
+            // Outside a table (in Normal mode or non-Vim): Tab folds heading/drawer/block,
+            // Shift+Tab cycles global overview folding.
+            if !vimEnabled || vimStatus != VimEditing.Mode.insert.rawValue {
+                if event.shift {
+                    return cycleOrgGlobalFolds()
+                }
+                if let line = controller.caretLine() {
+                    return toggleOrgFold(atLine: line)
+                }
+            }
+            return false
+        }
+
+        if event.key == KeyCode.enter, !event.shift,
+           !vimEnabled || vimStatus == VimEditing.Mode.insert.rawValue
+        {
+            if let edit = OrgTable.newline(in: active.text, at: caret) {
+                return controller.insert(
+                    edit.replacement,
+                    replacing: edit.range,
+                    caretAt: edit.caret - edit.range.lowerBound
+                )
+            }
+        }
+        return false
     }
 
     private func acceptCompletion(_ row: Int) {

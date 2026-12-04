@@ -2932,12 +2932,13 @@ extension DrawList {
         // Blank rows (`lineGaps`) put a row at its slot rather than its
         // index; with none the two are the same and this is the old sum.
         let gaps = leaf.rowGaps
+        let folds = leaf.rowFolds
         let firstTop = y + inset + leaf.screenY(ofRow: firstRow, lineHeight: lineH)
-        let firstSlot = gaps.slot(ofRow: firstRow)
+        let firstSlot = leaf.displaySlot(ofRow: firstRow)
         @inline(__always) func rowTopOf(_ row: Int) -> Float {
-            gaps.isEmpty
+            (gaps.isEmpty && folds.isEmpty)
                 ? firstTop + Float(row - firstRow) * lineH
-                : firstTop + Float(gaps.slot(ofRow: row) - firstSlot) * lineH
+                : firstTop + Float(leaf.displaySlot(ofRow: row) - firstSlot) * lineH
         }
 
         // Where the zone's gap is, for `.editorZone` to put its view: the
@@ -2981,7 +2982,14 @@ extension DrawList {
         // Where the bar and the notch sit: the gutter's inner edge, clear of
         // the right-aligned numbers, or the box's own edge with no gutter.
         let barX = leaf.showsGutter && leaf.gutterWidth > 0 ? x + leaf.gutterWidth - 6 : x
-        for row in firstRow...lastRow {
+        var chromeRow = firstRow
+        while chromeRow <= lastRow {
+            if !folds.isEmpty, let fold = folds.fold(containing: chromeRow) {
+                chromeRow = fold.upperBound
+                continue
+            }
+            let row = chromeRow
+            chromeRow += 1
             let rowTop = rowTopOf(row)
             var filled = false
             if !marks.isEmpty {
@@ -3190,7 +3198,14 @@ extension DrawList {
         let vimPreview = (leaf.vim?.preview ?? leaf.vim?.searchHighlight(in: state, lines: shownLines))
             .flatMap { $0.revision == state.revision ? $0 : nil }
 
-        for row in firstRow...lastRow {
+        var drawRow = firstRow
+        while drawRow <= lastRow {
+            if !folds.isEmpty, let fold = folds.fold(containing: drawRow) {
+                drawRow = fold.upperBound
+                continue
+            }
+            let row = drawRow
+            drawRow += 1
             let range = rows[row]
             let rowTop = rowTopOf(row)
 
@@ -3529,6 +3544,22 @@ extension DrawList {
                     x0: textX + columnX(from - range.lowerBound),
                     x1: textX + columnX(to - range.lowerBound),
                     y: rowTop + lineH - 2
+                )
+            }
+
+            if !folds.isEmpty, let hiddenCount = folds.foldedCount(afterRow: row) {
+                let badge = "⋯ \(hiddenCount)"
+                let badgeW = font.shapedRun(badge).width
+                let badgeX = textX + run.width + 10
+                roundedRect(
+                    x: badgeX - 4, y: rowTop + 2,
+                    w: badgeW + 8, h: max(1, lineH - 4),
+                    color: leaf.theme.accent.opacity(0.14), radius: 3
+                )
+                text(
+                    badge, x: badgeX - 4, y: rowTop,
+                    w: badgeW + 8, h: lineH,
+                    color: leaf.theme.accent, font: font
                 )
             }
 

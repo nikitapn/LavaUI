@@ -962,6 +962,9 @@ public struct EditorView: PrimitiveView {
     public var controller: EditorController?
     /// Blank rows between lines. See `EditorLineGap`.
     public var lineGaps: [EditorLineGap]
+    /// Logical line ranges hidden by folding (each `lowerBound..<upperBound`
+    /// keeps `lowerBound - 1` visible with a `⋯ N` badge).
+    public var foldedLines: [Range<Int>]
     /// Backgrounds behind character ranges. See `EditorRangeFill`.
     public var rangeFills: [EditorRangeFill]
     /// Shared with another editor to scroll in step. See `EditorScrollLink`.
@@ -1012,6 +1015,7 @@ public struct EditorView: PrimitiveView {
         onKey: ((KeyEvent) -> Bool)? = nil,
         onFollow: ((Int) -> Void)? = nil,
         lineGaps: [EditorLineGap] = [],
+        foldedLines: [Range<Int>] = [],
         rangeFills: [EditorRangeFill] = [],
         scrollLink: EditorScrollLink? = nil,
         stateStore: EditorStateStore? = nil,
@@ -1036,6 +1040,7 @@ public struct EditorView: PrimitiveView {
         self.stateStore = stateStore
         self.stateKey = stateKey
         self.lineGaps = lineGaps
+        self.foldedLines = foldedLines
         self.rangeFills = rangeFills
         self.scrollLink = scrollLink
         self._text = text
@@ -1276,6 +1281,7 @@ public struct EditorView: PrimitiveView {
         leaf.lineMarks = lineMarks.sorted { $0.lines.lowerBound < $1.lines.lowerBound }
         leaf.onDecorationTap = onDecorationTap
         leaf.lineGaps = lineGaps
+        leaf.foldedLines = foldedLines
         leaf.zoneAnchor = zone
         leaf.rangeFills = rangeFills.sorted { $0.range.lowerBound < $1.range.lowerBound }
         leaf.scrollLink = scrollLink

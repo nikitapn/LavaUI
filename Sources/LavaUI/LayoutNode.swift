@@ -705,6 +705,10 @@ final class LeafNode: YogaBoxNode {
     var lineGaps: [EditorLineGap] = [] {
         didSet { if lineGaps != oldValue { gapCache = nil } }
     }
+    /// `EditorView(foldedLines:)`: logical line ranges hidden by folding.
+    var foldedLines: [Range<Int>] = [] {
+        didSet { if foldedLines != oldValue { foldCache = nil } }
+    }
     /// `EditorView(lineActions:)`: gutter buttons and hints, by logical line.
     var lineActions: [Int: [EditorLineAction]] = [:] {
         didSet {
@@ -723,6 +727,30 @@ final class LeafNode: YogaBoxNode {
     var lineEndHint: EditorLineEndHint?
     var lineActionHits: [(rect: CGRect, action: EditorLineAction)] = []
     private var gapCache: (generation: Int, revision: UInt64, gaps: RowGaps)?
+    private var foldCache: (generation: Int, revision: UInt64, folds: FoldMap)?
+
+    /// `foldedLines` translated into visual row ranges. Cached against row
+    /// layout generation and buffer revision, like `rowGaps`.
+    var rowFolds: FoldMap {
+        guard !foldedLines.isEmpty else { return FoldMap() }
+        if let cached = foldCache, cached.generation == rowsGeneration,
+           cached.revision == editing.revision { return cached.folds }
+        let rowCount = editing.layout.count
+        let lineCount = logicalLineCount
+        var visualRanges: [Range<Int>] = []
+        visualRanges.reserveCapacity(foldedLines.count)
+        for lineRange in foldedLines {
+            let loLine = max(1, min(lineRange.lowerBound, lineCount))
+            let hiLine = max(loLine, min(lineRange.upperBound, lineCount))
+            guard loLine < hiLine else { continue }
+            let loRow = loLine >= lineCount ? rowCount : firstRow(ofLine: loLine)
+            let hiRow = hiLine >= lineCount ? rowCount : firstRow(ofLine: hiLine)
+            if loRow < hiRow { visualRanges.append(loRow..<hiRow) }
+        }
+        let folds = FoldMap(visualRanges)
+        foldCache = (rowsGeneration, editing.revision, folds)
+        return folds
+    }
 
     /// `lineGaps` and the hint rows of `lineActions`, in visual rows. The
     /// same thing while not wrapping; while wrapping a gap sits above the
@@ -1151,12 +1179,41 @@ final class LeafNode: YogaBoxNode {
         codeStyle?.scrollbarSpansGutter == true ? Scrollbar.margin : gutterWidth
     }
 
+    /// Display slot of `row`, accounting for both folded rows (`rowFolds`) and
+    /// blank gap rows (`rowGaps`).
+    func displaySlot(ofRow row: Int) -> Int {
+        let folds = rowFolds
+        let gaps = rowGaps
+        if folds.isEmpty { return gaps.slot(ofRow: row) }
+        return folds.visibleIndex(ofRow: row) + gaps.before(row: row)
+    }
+
+    /// Resolves a display slot back to a visual row (and whether it landed on a gap).
+    func row(atDisplaySlot slot: Int) -> (row: Int, isGap: Bool) {
+        let s = max(0, slot)
+        let folds = rowFolds
+        let gaps = rowGaps
+        if folds.isEmpty {
+            return gaps.isEmpty ? (s, false) : gaps.row(atSlot: s)
+        }
+        if gaps.isEmpty {
+            return (folds.row(atVisibleIndex: s), false)
+        }
+        let hit = gaps.row(atSlot: s)
+        return (folds.row(atVisibleIndex: hit.row), hit.isGap)
+    }
+
+    /// Total number of display slots (visible rows + gap rows).
+    var totalDisplaySlots: Int {
+        max(0, editing.layout.count - rowFolds.totalHidden + rowGaps.total)
+    }
+
     /// Where a row starts in the document, in pixels — in `Double`, like
     /// `scrollY`, since it is the same kind of number. See `scrollY`.
     ///
-    /// Blank rows above it count (`lineGaps`).
+    /// Blank rows above it count (`lineGaps`) and folded rows are skipped (`foldedLines`).
     func documentY(ofRow row: Int, lineHeight: Float) -> Double {
-        Double(rowGaps.slot(ofRow: row)) * Double(lineHeight)
+        Double(displaySlot(ofRow: row)) * Double(lineHeight)
     }
 
     /// Where a row starts below the top of the text area. Small whenever the
@@ -1176,13 +1233,12 @@ final class LeafNode: YogaBoxNode {
     func row(atDocumentY y: Double, lineHeight: Float) -> Int {
         guard lineHeight > 0 else { return 0 }
         let slot = Int((y / Double(lineHeight)).rounded(.down))
-        let gaps = rowGaps
-        return gaps.isEmpty ? slot : gaps.row(atSlot: max(0, slot)).row
+        return row(atDisplaySlot: slot).row
     }
 
     /// Largest legal scroll offset for the current content.
     func maxScrollY(lineHeight: Float) -> Double {
-        let content = Double(editing.layout.count + rowGaps.total) * Double(lineHeight)
+        let content = Double(totalDisplaySlots) * Double(lineHeight)
         let visible = Double(viewportHeight - textInset * 2)
         return max(0, content - visible)
     }
