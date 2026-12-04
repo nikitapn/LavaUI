@@ -1,5 +1,6 @@
 @_exported import LavaBinaryCoding
 @_exported import LavaExtensionProtocol
+@_exported import LavaJSONRPC
 
 /// One event arriving on a model's view↔model channel (ADR 004).
 public enum ModelChannelEvent: Equatable, Sendable {

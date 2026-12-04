@@ -154,6 +154,7 @@ var products: [Product] = [
     .library(name: "LavaBinaryCoding", targets: ["LavaBinaryCoding"]),
     .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
     .library(name: "LavaModelGuest", targets: ["LavaModelGuest"]),
+    .library(name: "LavaJSONRPC", targets: ["LavaJSONRPC"]),
     .library(name: "LavaExtensionProtocol", targets: ["LavaExtensionProtocol"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
@@ -619,11 +620,16 @@ var targets: [Target] = [
     // The guest SDK for a WASI extension model (ADR 004): single-threaded
     // host-driven Swift concurrency executor, non-blocking HostProcess, and
     // ModelChannel over BinaryCoding.
+    // JSON-RPC 2.0 over a byte stream — framing, messages, a connection
+    // that routes requests to typed handlers — stdlib only, for a model that
+    // speaks a protocol such as LSP. Re-exported by LavaModelGuest.
+    .target(name: "LavaJSONRPC", dependencies: ["LavaBinaryCoding"]),
     .target(
         name: "LavaModelGuest",
         dependencies: [
             "LavaBinaryCoding",
             "LavaExtensionProtocol",
+            "LavaJSONRPC",
             .target(name: "CLavaModelHost", condition: .when(platforms: [.wasi])),
         ]
     ),
@@ -829,6 +835,7 @@ var targets: [Target] = [
         swiftSettings: interopCxx
     ),
     .testTarget(name: "LavaBinaryCodingTests", dependencies: ["LavaBinaryCoding"]),
+    .testTarget(name: "LavaJSONRPCTests", dependencies: ["LavaJSONRPC"]),
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
     .testTarget(
         name: "LavaGuestRuntimeTests",

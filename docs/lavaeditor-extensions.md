@@ -310,6 +310,7 @@ diagnostics arriving from a server it runs, calls
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
 | `ModelEditor.openFile`, `showNotice` | Requests to the editor showing the extension. They return at once. |
+| `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base for models acting as language servers, which the editor cannot connect to yet. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |
 
 Keeping file calls inside the folder catches mistakes, such as a path built
 from a compiler message or a stray `../`. It is not a sandbox: a model can
