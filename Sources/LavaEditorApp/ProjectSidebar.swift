@@ -42,16 +42,48 @@ struct GitMarkColors {
 }
 
 /// What the sidebar is showing — VS Code's activity bar, as a row of icons
-/// under the window's buttons.
-enum SidebarView: String, CaseIterable {
+/// under the window's buttons: the editor's own views, then each installed
+/// `sidebarView` extension's (`EditorSession.sidebarViews`).
+enum SidebarView: Hashable {
     case explorer, search, sourceControl, agents
+    /// An extension's view, by `InstalledCommand.sidebarKey`.
+    case extensionView(String)
 
-    var title: String {
+    static let builtIn: [SidebarView] = [.explorer, .search, .sourceControl, .agents]
+
+    /// What the saved session keeps. An extension's view is `ext:` and its
+    /// key, so one uninstalled since reads back as nothing and the window
+    /// opens on the Explorer.
+    var rawValue: String {
+        switch self {
+        case .explorer: return "explorer"
+        case .search: return "search"
+        case .sourceControl: return "sourceControl"
+        case .agents: return "agents"
+        case .extensionView(let key): return "ext:" + key
+        }
+    }
+
+    init?(rawValue: String) {
+        if rawValue.hasPrefix("ext:") {
+            let key = String(rawValue.dropFirst(4))
+            guard !key.isEmpty else { return nil }
+            self = .extensionView(key)
+            return
+        }
+        guard let view = Self.builtIn.first(where: { $0.rawValue == rawValue }) else { return nil }
+        self = view
+    }
+
+    /// The editor's own views' titles; an extension's is its manifest's
+    /// (`EditorSession.sidebarTitle`).
+    var builtInTitle: String? {
         switch self {
         case .explorer: return "Explorer"
         case .search: return "Search"
         case .sourceControl: return "Source Control"
         case .agents: return "Agents"
+        case .extensionView: return nil
         }
     }
 }
@@ -80,6 +112,8 @@ struct ProjectSidebar: View {
                 SourceControlPanel(session: session, project: project, appearance: appearance)
             case .agents:
                 AgentsPanel(session: session, project: project, appearance: appearance)
+            case .extensionView(let key):
+                ExtensionSidebarPanel(session: session, key: key, appearance: appearance)
             }
         }
         .background(appearance.theme.panel)

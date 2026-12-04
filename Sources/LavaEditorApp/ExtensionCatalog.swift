@@ -7,6 +7,13 @@ struct ExtensionCommand: Decodable, Sendable {
         /// A LavaUI view in a WASM store inside the editor: the manifest's
         /// `view` module, not its library (`GuestViewPreview`).
         case viewSurface
+        /// The same kind of view, as a view of the sidebar of its own: an
+        /// icon in the activity bar (`ActivityBar`), no document, running
+        /// for the window rather than for a tab.
+        case sidebarView
+
+        /// Served by the manifest's `view` module rather than its library.
+        var isView: Bool { self == .viewSurface || self == .sidebarView }
     }
 
     let id: String
@@ -17,6 +24,30 @@ struct ExtensionCommand: Decodable, Sendable {
     /// `"Ctrl+Alt+J"`, as `KeyShortcut(label:)` reads it. Only for the kinds
     /// that are menu items — `command` and `selectionEdit`.
     let shortcut: String?
+    /// The activity-bar glyph of a `sidebarView`: SVG path data in a 24-unit
+    /// box, one string per path, stroked as Lucide's are — the editor's own
+    /// icons are drawn the same way (`ActivityBar.glyph`). A single string
+    /// is read as one path. Without it the view gets a generic glyph.
+    let icon: [String]?
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, kind, languages, fileExtensions, shortcut, icon
+    }
+
+    init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        kind = try c.decode(Kind.self, forKey: .kind)
+        languages = try c.decodeIfPresent([String].self, forKey: .languages)
+        fileExtensions = try c.decodeIfPresent([String].self, forKey: .fileExtensions)
+        shortcut = try c.decodeIfPresent(String.self, forKey: .shortcut)
+        if let one = try? c.decodeIfPresent(String.self, forKey: .icon) {
+            icon = [one]
+        } else {
+            icon = try c.decodeIfPresent([String].self, forKey: .icon)
+        }
+    }
 
     /// Whether it is a row of the Extensions menu, and so of Alt+X.
     var isMenuCommand: Bool { kind == .command || kind == .selectionEdit }
@@ -41,7 +72,7 @@ struct ExtensionCommand: Decodable, Sendable {
 struct InstalledCommand: Sendable {
     let extensionID: String
     /// The file that serves the command: the library for a native kind, the
-    /// WASM module for `viewSurface`.
+    /// WASM module for `viewSurface` and `sidebarView`.
     let library: URL
     /// Optional paired `model.wasm` for a `viewSurface` extension (ADR 004):
     /// runs locally or on `LavaEditorHost` for remote workspaces. For any
@@ -51,7 +82,10 @@ struct InstalledCommand: Sendable {
 
     /// A `command`, `selectionEdit` or `documentActions` its `model.wasm`
     /// answers (`ModelCommands`), rather than a native library.
-    var servedByModel: Bool { command.kind != .viewSurface && model != nil }
+    var servedByModel: Bool { !command.kind.isView && model != nil }
+
+    /// What the sidebar and the saved session call a `sidebarView`.
+    var sidebarKey: String { "\(extensionID)/\(command.id)" }
 
     var menuID: String { "extensions.run.\(extensionID)/\(command.id)" }
 }
@@ -59,10 +93,10 @@ struct InstalledCommand: Sendable {
 private struct ExtensionManifest: Decodable {
     let schemaVersion: Int
     let id: String
-    /// A native library (`.so`), for every kind but `viewSurface` — unless
+    /// A native library (`.so`), for every kind but the views — unless
     /// `model` serves them.
     let library: String?
-    /// A WASM module (`.wasm`), for `viewSurface`.
+    /// A WASM module (`.wasm`), for `viewSurface` and `sidebarView`.
     let view: String?
     /// A WASM model module (`.wasm`): paired with `view`, and serving
     /// `command`, `selectionEdit` and `documentActions` when there is no
@@ -79,8 +113,8 @@ private struct ExtensionManifest: Decodable {
         func file(_ name: String?, suffix: String) -> Bool {
             name.map { !$0.contains("/") && $0.hasSuffix(suffix) && $0 != suffix } ?? true
         }
-        let native = commands.contains { $0.kind != .viewSurface }
-        let views = commands.contains { $0.kind == .viewSurface }
+        let native = commands.contains { !$0.kind.isView }
+        let views = commands.contains { $0.kind.isView }
         guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
               file(model, suffix: ".wasm"),
               !native || library != nil || model != nil, !views || view != nil,
@@ -89,6 +123,18 @@ private struct ExtensionManifest: Decodable {
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
         for command in commands {
+            if let icon = command.icon {
+                guard command.kind == .sidebarView else {
+                    throw SelectionExtension.Failure(message: "\(command.id): only a sidebarView takes an icon.")
+                }
+                // A glyph is a handful of strokes; anything longer is not
+                // an icon, and every distinct path stays in `IconPathCache`.
+                guard !icon.isEmpty, icon.count <= 16,
+                      icon.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 2048 })
+                else {
+                    throw SelectionExtension.Failure(message: "\(command.id): an icon is 1–16 paths of SVG path data.")
+                }
+            }
             guard let shortcut = command.shortcut else { continue }
             guard command.isMenuCommand else {
                 throw SelectionExtension.Failure(message: "\(command.id): only command and selectionEdit take a shortcut.")
@@ -115,7 +161,7 @@ private struct ExtensionManifest: Decodable {
         // Without a library, the model serves the other kinds.
         let nativeModel = libraryURL == nil ? modelURL : nil
         return commands.map {
-            $0.kind == .viewSurface
+            $0.kind.isView
                 ? InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
                 : InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,
                                    command: $0)

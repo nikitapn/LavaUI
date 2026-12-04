@@ -117,6 +117,7 @@ extension EditorSession {
                 preview.invalidate()
             }
         }
+        restarted.formUnion(restartSidebarGuests(where: changed))
         refreshActivePreview()
         actionSnapshot = nil
         refreshLineActions()

@@ -435,6 +435,8 @@ final class EditorSession {
     }
     /// Which view the sidebar shows. See `ActivityBar`.
     var sidebarView: SidebarView = .explorer
+    /// The running `sidebarView` extensions, by key. See `ExtensionSidebar`.
+    @ObservationIgnored var sidebarGuests: [String: SidebarGuest] = [:]
     var sidebarFraction: Float = 0.24
 
     /// HEAD's copy of each open document that has one, by document id. See
@@ -633,7 +635,7 @@ final class EditorSession {
         showsSidebar = saved.showsSidebar ?? true
         showsTabs = saved.showsTabs ?? true
         sidebarFraction = min(0.6, max(0.1, saved.sidebarFraction ?? 0.24))
-        sidebarView = saved.sidebarView.flatMap(SidebarView.init(rawValue:)) ?? .explorer
+        sidebarView = available(saved.sidebarView.flatMap(SidebarView.init(rawValue:)) ?? .explorer)
         if let fraction = saved.bottomPanelFraction {
             terminal.editorFraction = min(0.85, max(0.2, fraction))
         }

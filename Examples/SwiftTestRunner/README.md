@@ -26,6 +26,13 @@ SwiftPM locks.
 
 Neither module links `Foundation`.
 
+## The Testing sidebar view
+
+The same `view.wasm` is also a `sidebarView`, **Testing**: the flask in the
+sidebar's activity bar opens the runner there, for the window's folder rather
+than beside a file. It is its own instance with its own model, apart from any
+runner tab, and keeps running while another sidebar view is shown.
+
 ## The Swift Tests lens
 
 The same `model.wasm` also serves a `documentActions` command, **Swift Tests**:

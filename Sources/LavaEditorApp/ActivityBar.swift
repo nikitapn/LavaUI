@@ -13,6 +13,8 @@ struct ActivityBar: View {
     /// Glyphs as SVG path data in a 24-unit box — Lucide's `files`, `search`
     /// and `git-branch` (ISC licence). Strings rather than hand-placed
     /// lines, so a glyph can be swapped for a design's without redrawing it.
+    /// An extension's view draws the manifest's icon instead
+    /// (`EditorSession.sidebarGlyph`).
     static func glyph(_ view: SidebarView) -> [IconShape] {
         switch view {
         case .explorer:
@@ -38,13 +40,15 @@ struct ActivityBar: View {
                 .path("M2 14h2"), .path("M20 14h2"),
                 .path("M15 13v2"), .path("M9 13v2"),
             ]
+        case .extensionView:
+            return EditorSession.extensionGlyph
         }
     }
 
     var body: some View {
         let theme = appearance.theme
         return HStack(height: .pt(38 * appearance.scale), padding: 0, alignment: .center, spacing: 4) {
-            ForEach(SidebarView.allCases, id: \.self) { view in
+            ForEach(session.sidebarViews, id: \.self) { view in
                 item(view, theme: theme)
             }
             Spacer()
@@ -58,7 +62,7 @@ struct ActivityBar: View {
         guard event.mods == 0 else { return false }
         switch event.key {
         case KeyCode.left, KeyCode.right:
-            let views = SidebarView.allCases
+            let views = session.sidebarViews
             guard let index = views.firstIndex(of: session.sidebarView) else { return false }
             let step = event.key == KeyCode.left ? -1 : 1
             let next = index + step
@@ -71,6 +75,9 @@ struct ActivityBar: View {
                 guard project.isInRepository else { return false }
                 project.sourceControl.listFocused = true
             case .agents: return false
+            case .extensionView(let key):
+                guard let guest = session.sidebarGuest(key) else { return false }
+                guest.takeFocus()
             }
         case KeyCode.escape:
             session.controller.focus()
@@ -85,7 +92,7 @@ struct ActivityBar: View {
         let focused = selected && isFocused
         let badge = view == .sourceControl ? project.changes.count : 0
         let session = self.session
-        let shapes = Self.glyph(view)
+        let shapes = session.sidebarGlyph(view)
         let accent = theme.accent
         let ink = selected ? theme.textPrimary : theme.textSecondary
         let badgeFont = session.fonts.status ?? FontStore.default
@@ -128,7 +135,7 @@ struct ActivityBar: View {
         .hoverBackground(selected ? .clear : theme.hover)
         .cornerRadius(7)
         .cursor(.pointer)
-        .tooltip(view.title)
+        .tooltip(session.sidebarTitle(view))
         .agentId("activity-\(view.rawValue)")
     }
 }

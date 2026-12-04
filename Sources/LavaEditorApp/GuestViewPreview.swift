@@ -310,6 +310,17 @@ final class GuestViewPreview: @unchecked Sendable {
         }
     }
 
+    /// Gives the view the keyboard: its keys and characters go to the guest
+    /// until something else takes focus.
+    func takeFocus() {
+        FocusManager.focus(focusID, onKey: { [weak self] key in
+            self?.input(.key(code: key.key, mods: key.mods, isPress: true, isRepeat: key.isRepeat)) ?? false
+        }, onKeyRelease: { [weak self] key in
+            _ = self?.input(.key(code: key.key, mods: key.mods, isPress: false, isRepeat: false))
+        }, onChar: { [weak self] character in self?.input(.text(character)) ?? false })
+        syncFocus(true)
+    }
+
     /// Keeps the guest's keyboard focus in step with the tab's, only
     /// advancing `focused` once the event is actually queued (so a focus edge
     /// before the first frame or after a restart is retried, not lost).
@@ -479,14 +490,8 @@ struct GuestViewCanvas: View {
         Canvas(label: "Extension view", width: .pct(100), flexGrow: 1, onGesture: { [preview] gesture in
             switch gesture.phase {
             case .began:
-                // The keyboard is the view's once it is pressed, as a field's
-                // is: its keys and characters go to the guest.
-                FocusManager.focus(preview.focusID, onKey: { [weak preview] key in
-                    preview?.input(.key(code: key.key, mods: key.mods, isPress: true, isRepeat: key.isRepeat)) ?? false
-                }, onKeyRelease: { [weak preview] key in
-                    _ = preview?.input(.key(code: key.key, mods: key.mods, isPress: false, isRepeat: false))
-                }, onChar: { [weak preview] character in preview?.input(.text(character)) ?? false })
-                preview.syncFocus(true)
+                // The keyboard is the view's once it is pressed, as a field's is.
+                preview.takeFocus()
                 preview.input(.press(x: gesture.localX, y: gesture.localY, button: gesture.button, mods: gesture.mods))
             case .moved:
                 preview.input(.move(x: gesture.localX, y: gesture.localY))
