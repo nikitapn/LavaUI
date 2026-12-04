@@ -11,7 +11,13 @@ import LavaUI
 ///
 /// The guest runs on a queue of its own, one call at a time — an instance is
 /// single-threaded, and the editor's loop must not wait on the interpreter.
-/// All other state is the UI loop's. A change of the editor's face starts
+/// All other state is the UI loop's.
+///
+/// Nothing here is observed: the canvas reads it in `paint`, which a redraw
+/// runs. So a new frame, a failure or a model message asks for a redraw —
+/// 0.36 ms of editor — not a body pass of the whole window, which every
+/// frame of a scrolling view used to cost (2.3 ms with one tab open, and
+/// more with many). A change of the editor's face starts
 /// the guest again: its slot 0 is that face (`font_viewport`), and a guest
 /// that has laid out with one face cannot be told it is another.
 final class GuestViewPreview: @unchecked Sendable {
@@ -260,13 +266,13 @@ final class GuestViewPreview: @unchecked Sendable {
         if let failure, error == nil {
             error = failure
             events.removeAll()
-            ViewInvalidation.markDirty()
+            ViewInvalidation.markNeedsRedraw()
             return
         }
         if wanted != nil {
             schedule()
         }
-        ViewInvalidation.markDirty()
+        ViewInvalidation.markNeedsRedraw()
     }
 
     private var hasPendingChannelEvents: Bool {
@@ -281,7 +287,7 @@ final class GuestViewPreview: @unchecked Sendable {
         guard text.utf8.count <= ViewGuest.maximumDocumentBytes else { return false }
         if document.generation > 0, document.path == path, document.text == text { return true }
         document = Document(path: path, text: text, generation: document.generation + 1)
-        ViewInvalidation.markDirty()
+        ViewInvalidation.markNeedsRedraw()
         return true
     }
 
@@ -453,12 +459,12 @@ final class GuestViewPreview: @unchecked Sendable {
             }
             log?.failure(error ?? "\(failure)", from: logOrigin)
             events.removeAll()
-            ViewInvalidation.markDirty()
+            ViewInvalidation.markNeedsRedraw()
         case .failure(let failure):
             error = "The view failed: \(failure)"
             log?.failure(error ?? "\(failure)", from: logOrigin)
             events.removeAll()
-            ViewInvalidation.markDirty()
+            ViewInvalidation.markNeedsRedraw()
         case .success(let rendered?):
             frame = Frame(drawing: rendered.drawing, request: request, font: font, fonts: rendered.fonts,
                           images: rendered.images)
@@ -466,7 +472,7 @@ final class GuestViewPreview: @unchecked Sendable {
                 focused = false
                 syncFocus(FocusManager.isFocused(focusID))
             }
-            ViewInvalidation.markDirty()
+            ViewInvalidation.markNeedsRedraw()
         case .success(nil):
             break
         }
