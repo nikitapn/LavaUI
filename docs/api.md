@@ -645,6 +645,11 @@ TabStrip(showsBaseline: false, onNew: newDocument) {
 }
 ```
 
+Use the styled initializer to supply your own leading controls, new-tab
+button, and tab views. `TabStripStyle` configures the strip height, tab row
+height, spacing, and insets. Explorer uses `clipOutsetBottom` to let
+the selected tab draw down into the pane card while it scrolls.
+
 Titles are capped and ellipsized, close buttons use `Mark(.cross)`, middle
 click closes a tab, and selection reveals an offscreen tab. `showsBaseline`
 and `outlined` default to true for tabs joining a toolbar; turn both off for

@@ -15,7 +15,12 @@ struct EditorTabs: View {
         let theme = appearance.theme
         let menuStyle = TabContextMenu.style(theme: theme)
         let anchor = contextMenu
-        return HStack(height: .pt(stripHeight), padding: 0, alignment: .end, spacing: 4 * appearance.scale) {
+        return TabStrip(
+            style: .init(height: stripHeight, tabHeight: tabHeight, spacing: 4 * appearance.scale,
+                         tabInsets: .zero, dragAreaMinWidth: 32),
+            position: session.tabScroll,
+            onViewport: { session.tabViewportFrame = $0 }
+        ) {
             if showsWindowControls, WindowBridge.drawsOwnChrome {
                 WindowControls(style: appearance.windowControls)
                     .padding(EdgeInsets(top: 0, leading: 20 * appearance.scale, bottom: 15 * appearance.scale, trailing: 14 * appearance.scale))
@@ -25,18 +30,7 @@ struct EditorTabs: View {
                 // flush against the sidebar's edge.
                 Spacer().frame(width: .pt(6), height: .pt(stripHeight)).flexGrow(0)
             }
-
-            ScrollView(.horizontal, showsIndicator: false, position: session.tabScroll) {
-                HStack(height: .pt(tabHeight), padding: 0, alignment: .end, spacing: 4 * appearance.scale) {
-                    ForEach(session.documents) { document in
-                        tab(document)
-                    }
-                }
-            }
-            .flexGrow(0)
-            .flexShrink(1)
-            .onFrame { session.tabViewportFrame = $0 }
-
+        } newButton: {
             HStack(height: .pt(tabHeight), padding: 0, alignment: .center, spacing: 0) {
                 HStack(padding: 9 * appearance.scale, alignment: .center, onClick: { session.newDocument() }) {
                     Mark(.plus, size: 11 * appearance.scale, color: theme.textSecondary, lineWidth: 1.8)
@@ -47,11 +41,10 @@ struct EditorTabs: View {
                 .tooltip("New Tab")
                 .agentId("new-document")
             }
-            .flexShrink(0)
-
-            Spacer()
-                .frame(height: .pt(stripHeight), minWidth: 32)
-                .windowDrag()
+        } content: {
+            ForEach(session.documents) { document in
+                tab(document)
+            }
         }
         .background(theme.panel)
         .onFrame { session.tabStripFrame = $0 }

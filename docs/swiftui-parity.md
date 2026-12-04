@@ -245,7 +245,7 @@ much hand-rolled code each would remove. `List` came first and is done.
 | # | Component | Status | Built by hand in | Notes |
 |---|---|---|---|---|
 | 1 | **`SearchField`** | absent | LavaFind `SearchBar`, LavaLauncher's field, Settings `SearchPage`, Weather | Magnifier, placeholder, clear button, Escape clears, ↑/↓/Enter handed to a results `List` (`behavior: .results`). Four copies today |
-| 2 | **Tab strip / `TabView`** | absent | `LavaEditorApp/TabStrip.swift`, the explorer's `TabStrip` + `TabShape` + `TabGhost`, TraceLoom | Close buttons, drag to reorder, scroll on overflow, the active tab's shape. The two copies are already drifting apart |
+| 2 | **Tab strip / `TabView`** | partial | LavaEditor and LavaExplorer use `LavaUI.TabStrip` | The strip shares layout, clipping, and viewport reporting. The apps provide tab appearance, drag behavior, and close policy. Automatic scroll clamping on removal and shared reorder mechanics are follow-ups. |
 | 3 | **Message bar, then alert** | absent | The explorer alone has eight: `OverwriteBar`, `EraseBar`, `ClashBar`, `TransferClashBar`, `LoginBar`, `PasswordBar`, `ConnectBar`, `ProfileNameBar` | A message, an optional field, two or three buttons, Escape as the cancel. `MessageBar(style:message:actions:)` first; a modal alert on the same parts after |
 | 4 | **`ProgressView`** (bar and spinner) | absent | LavaPlayer's seek bar, the explorer's transfers; Settings shows the text "Loading…" | Determinate bar and an indeterminate spinner. The spinner must wake the loop only while it is on screen (`FrameScheduler.requestRedraw`) |
 | 5 | **`Table`** | absent | The explorer's list view (header, sort, column widths), LavaDebug's pages | Resizable, sortable column headers over a lazy `List`. The explorer's file list is the target user |
@@ -275,7 +275,7 @@ takes no keyboard — `List` would add nothing it uses.
 | Gap | Status | Notes |
 |---|---|---|
 | **`NavigationStack` / split / link** | absent | Or a thin app-level router first |
-| **`TabView`** | absent | The tab strip itself is #2 under [Components the apps keep rebuilding](#components-the-apps-keep-rebuilding) |
+| **`TabView`** | absent | The shared `TabStrip` from [Components the apps keep rebuilding](#components-the-apps-keep-rebuilding) can provide its header. `TabView` would also manage which content is shown. |
 | **`LazyHStack` / `LazyHGrid`** | absent | Vertical-only lazy today |
 | **Variable-height virtualization** | absent | Fixed cell stride only (by design so far). `List` without `rowHeight` mounts every row instead |
 | **Both-axis `ScrollView`** | partial | One axis per scroll view |

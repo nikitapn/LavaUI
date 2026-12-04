@@ -463,26 +463,14 @@ private struct ExplorerTabs: View {
 
     var body: some View {
         let look = ExplorerLook.current
-        return HStack(height: .pt(Self.height), padding: 0, alignment: .end, spacing: 4) {
-            // The current tab runs a card's corner down past the strip, and
-            // the card covers it everywhere but under its rounded corner: a
-            // current tab over that corner squares it, and moves with the
-            // strip when the renderer scrolls it.
-            ScrollView(.horizontal, showsIndicator: false,
-                       position: session.tabStripPosition(for: pane.id),
-                       clipOutsetBottom: PaneCard<EmptyView>.radius) {
-                HStack(height: .pt(Self.height), padding: 0, alignment: .end, spacing: 4) {
-                    ForEach(pane.tabs.tabs) { tab in
-                        TabItem(session: session, paneID: pane.id, tabID: tab.id,
-                                title: tab.title, on: tab.id == pane.tabs.currentID,
-                                ringed: ringed)
-                    }
-                }
-                // The scroll viewport clips the first and last tab's outline.
-                .padding(.horizontal, outlineInset)
-            }
-            .flexGrow(0)
-            .flexShrink(1)
+        // Keep the selected tab's join with the card inside the scrolling clip.
+        return TabStrip(
+            style: .init(height: Self.height, tabHeight: Self.height,
+                         tabInsets: EdgeInsets(top: 0, leading: outlineInset, bottom: 0, trailing: outlineInset),
+                         clipOutsetBottom: PaneCard<EmptyView>.radius),
+            position: session.tabStripPosition(for: pane.id),
+            leading: { EmptyView() }
+        ) {
             // In a stack of its own: padding on the button itself lands inside
             // its node, which grew the hover disc to 34×36 round a + still
             // drawn for 30×30.
@@ -499,11 +487,12 @@ private struct ExplorerTabs: View {
                 .agentId("new-tab")
             }
             .padding(EdgeInsets(top: 0, leading: 4, bottom: 6, trailing: 0))
-            .flexShrink(0)
-            // What is left of the strip moves the window, as a title bar would.
-            Spacer()
-                .frame(height: .pt(Self.height), minWidth: 48)
-                .windowDrag()
+        } content: {
+            ForEach(pane.tabs.tabs) { tab in
+                TabItem(session: session, paneID: pane.id, tabID: tab.id,
+                        title: tab.title, on: tab.id == pane.tabs.currentID,
+                        ringed: ringed)
+            }
         }
         .underlay {
             // The active pane's ring, drawn here rather than by the card so

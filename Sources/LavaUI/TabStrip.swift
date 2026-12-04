@@ -5,18 +5,42 @@ import Foundation
 #endif
 
 
+/// Geometry shared by the tab row, its viewport and the surrounding chrome.
+public struct TabStripStyle {
+    public var height: Float
+    public var tabHeight: Float
+    public var spacing: Float
+    public var tabInsets: EdgeInsets
+    public var dragAreaMinWidth: Float
+    public var clipOutsetBottom: Float
+
+    public init(
+        height: Float = 36, tabHeight: Float = 30, spacing: Float = 4,
+        tabInsets: EdgeInsets = EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 0),
+        dragAreaMinWidth: Float = 48, clipOutsetBottom: Float = 0
+    ) {
+        self.height = height
+        self.tabHeight = tabHeight
+        self.spacing = spacing
+        self.tabInsets = tabInsets
+        self.dragAreaMinWidth = dragAreaMinWidth
+        self.clipOutsetBottom = clipOutsetBottom
+    }
+}
+
 /// A scrolling row of tabs with an adjacent new-tab button and a window-drag
-/// area. Supply `TabStripItem`s and attach app-specific drag/drop handlers to
-/// them; the strip owns only layout and chrome.
+/// area. Supply the tab views and any app-specific drag or drop handlers.
 public struct TabStrip<Content: View>: View {
     public static var height: Float { 36 }
     public static var tabHeight: Float { 30 }
     private let content: Content
+    private let style: TabStripStyle
     private let showsBaseline: Bool
+    private let drawsBackground: Bool
     private let position: ScrollPosition?
-    private let newButtonID: String
     private let onViewport: (CanvasFrame) -> Void
-    private let onNew: () -> Void
+    private let leading: AnyView?
+    private let newButton: AnyView
 
     public init(
         showsBaseline: Bool = true, position: ScrollPosition? = nil,
@@ -25,49 +49,83 @@ public struct TabStrip<Content: View>: View {
         onNew: @escaping () -> Void,
         @ViewBuilder content: () -> Content
     ) {
+        self.init(
+            style: .init(height: Self.height, tabHeight: Self.height),
+            showsBaseline: showsBaseline, drawsBackground: true,
+            position: position, onViewport: onViewport, leading: { EmptyView() },
+            newButton: { StandardNewTabButton(id: newButtonID, action: onNew) },
+            content: content
+        )
+    }
+
+    public init<Leading: View, NewButton: View>(
+        style: TabStripStyle, showsBaseline: Bool = false, drawsBackground: Bool = false,
+        position: ScrollPosition? = nil,
+        onViewport: @escaping (CanvasFrame) -> Void = { _ in },
+        @ViewBuilder leading: () -> Leading,
+        @ViewBuilder newButton: () -> NewButton,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.style = style
         self.showsBaseline = showsBaseline
+        self.drawsBackground = drawsBackground
         self.position = position
-        self.newButtonID = newButtonID
         self.onViewport = onViewport
-        self.onNew = onNew
+        self.leading = Leading.self == EmptyView.self ? nil : AnyView(leading())
+        self.newButton = AnyView(newButton().flexShrink(0))
         self.content = content()
     }
 
     public var body: some View {
-        let theme = Theme.current
-        HStack(height: .pt(Self.height), padding: 0, alignment: .end, spacing: 4) {
-            ScrollView(.horizontal, showsIndicator: false, position: position) {
-                HStack(height: .pt(Self.height), padding: 0, alignment: .end, spacing: 4) {
-                    Spacer(flexGrow: 0).frame(width: .pt(4), height: .pt(Self.height))
+        HStack(height: .pt(style.height), padding: 0, alignment: .end, spacing: style.spacing) {
+            if let leading { leading }
+            ScrollView(.horizontal, showsIndicator: false, position: position,
+                       clipOutsetBottom: style.clipOutsetBottom) {
+                HStack(height: .pt(style.tabHeight), padding: 0, alignment: .end, spacing: style.spacing) {
                     content
                 }
+                .padding(style.tabInsets)
             }
             .flexGrow(0)
             .flexShrink(1)
             .onFrame(perform: onViewport)
-            HStack(padding: 6, alignment: .center, onClick: onNew) {
-                Mark(.plus, size: 10, color: theme.textSecondary)
-            }
-            .hoverBackground(theme.hover)
-            .cornerRadius(11)
-            .cursor(.pointer)
-            .tooltip("New Tab")
-            .agentId(newButtonID)
-            .frame(height: .pt(Self.tabHeight), alignment: .center)
-            .flexShrink(0)
+            newButton
             Spacer()
-                .frame(height: .pt(Self.height), minWidth: 48)
+                .frame(height: .pt(style.height), minWidth: style.dragAreaMinWidth)
                 .windowDrag()
         }
         .underlay {
-            Canvas(label: "tab-strip", width: .pct(100), height: .pct(100)) { list, frame in
-                list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: theme.background)
-                if showsBaseline {
-                    list.rect(x: frame.x, y: frame.y + frame.h - 1,
-                              w: frame.w, h: 1, color: theme.border)
+            if drawsBackground || showsBaseline {
+                let theme = Theme.current
+                Canvas(label: "tab-strip", width: .pct(100), height: .pct(100)) { list, frame in
+                    if drawsBackground {
+                        list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: theme.background)
+                    }
+                    if showsBaseline {
+                        list.rect(x: frame.x, y: frame.y + frame.h - 1,
+                                  w: frame.w, h: 1, color: theme.border)
+                    }
                 }
             }
         }
+    }
+}
+
+private struct StandardNewTabButton: View {
+    let id: String
+    let action: () -> Void
+
+    var body: some View {
+        let theme = Theme.current
+        return HStack(padding: 6, alignment: .center, onClick: action) {
+            Mark(.plus, size: 10, color: theme.textSecondary)
+        }
+        .hoverBackground(theme.hover)
+        .cornerRadius(11)
+        .cursor(.pointer)
+        .tooltip("New Tab")
+        .agentId(id)
+        .frame(height: .pt(30), alignment: .center)
     }
 }
 
