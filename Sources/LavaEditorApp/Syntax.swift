@@ -10,28 +10,61 @@ import LavaUI
 /// worse than being plain about one they named nothing. `plain` is a real
 /// answer here, not a failure — a text editor's most common document has no
 /// syntax at all.
-enum Language: String, CaseIterable {
-    case plain, swift, c, python, javascript, json, markdown, org, shell, yaml, toml, ini
-
+///
+/// The editor's own languages are the static members; an extension can
+/// declare more in its manifest (`DeclaredLanguage`, like an Emacs major
+/// mode), which take the files that would otherwise be plain text. Two
+/// languages are the same language when their ids are, so `switch` and `==`
+/// against the static members work as they did when this was an enum.
+struct Language: Hashable {
+    /// The id: `swift`, `c`, `plain`, or a declared language's (`glsl`).
+    /// What commands match (`"languages"`) and settings are keyed by.
+    let rawValue: String
     /// What the status bar calls it.
-    var title: String {
-        switch self {
-        case .plain: return "Plain Text"
-        case .swift: return "Swift"
-        case .c: return "C / C++"
-        case .python: return "Python"
-        case .javascript: return "JavaScript"
-        case .json: return "JSON"
-        case .markdown: return "Markdown"
-        case .org: return "Org"
-        case .shell: return "Shell"
-        case .yaml: return "YAML"
-        case .toml: return "TOML"
-        case .ini: return "INI"
-        }
+    let title: String
+    /// Set for a language an extension declared.
+    let declared: DeclaredLanguage?
+
+    private init(_ id: String, _ title: String) {
+        rawValue = id
+        self.title = title
+        declared = nil
     }
 
+    init(declared: DeclaredLanguage) {
+        rawValue = declared.id
+        title = declared.title
+        self.declared = declared
+    }
+
+    static func == (a: Language, b: Language) -> Bool { a.rawValue == b.rawValue }
+    func hash(into hasher: inout Hasher) { hasher.combine(rawValue) }
+
+    static let plain = Language("plain", "Plain Text")
+    static let swift = Language("swift", "Swift")
+    static let c = Language("c", "C / C++")
+    static let python = Language("python", "Python")
+    static let javascript = Language("javascript", "JavaScript")
+    static let json = Language("json", "JSON")
+    static let markdown = Language("markdown", "Markdown")
+    static let org = Language("org", "Org")
+    static let shell = Language("shell", "Shell")
+    static let yaml = Language("yaml", "YAML")
+    static let toml = Language("toml", "TOML")
+    static let ini = Language("ini", "INI")
+
+    /// The editor's own, which a declared language may not take the id of.
+    static let builtIn: [Language] = [.plain, .swift, .c, .python, .javascript, .json, .markdown, .org, .shell,
+                                      .yaml, .toml, .ini]
+
     static func of(_ url: URL?) -> Language {
+        let own = builtIn(url)
+        // A declared language takes only what the editor would call plain.
+        guard own == .plain, let url else { return own }
+        return DeclaredLanguages.language(for: url) ?? own
+    }
+
+    private static func builtIn(_ url: URL?) -> Language {
         guard let url else { return .plain }
         switch url.pathExtension.lowercased() {
         case "swift": return .swift
@@ -67,6 +100,12 @@ enum Language: String, CaseIterable {
     var highlighter: SyntaxHighlighter {
         // Built per call: a `CodeLexer` is a few small arrays, and a
         // highlighter is not `Sendable`, so it cannot be a shared static.
+        if let declared {
+            // The generation in the identity: a reloaded extension's table
+            // must not be mistaken for the one cached before it.
+            return SyntaxHighlighter(lexer: CodeLexer(declared.code),
+                                     identity: "declared:\(declared.id):\(declared.generation)")
+        }
         switch self {
         case .swift: return SyntaxHighlighter(lexer: CodeLexer(.swift), identity: "swift")
         case .c: return SyntaxHighlighter(lexer: CodeLexer(.c), identity: "c")
@@ -80,7 +119,7 @@ enum Language: String, CaseIterable {
     }
 
     func indentationLanguageID(for url: URL?) -> String {
-        guard self == .c else { return rawValue }
+        guard self == .c, declared == nil else { return rawValue }
         let ext = url?.pathExtension ?? ""
         switch ext.lowercased() {
         case "m", "mm": return "objective-c"
@@ -103,6 +142,7 @@ enum Language: String, CaseIterable {
 
     func indentation(using syntax: SyntaxDocument, url: URL?) -> EditorIndentation {
         guard let language = syntaxLanguage(for: url) else {
+            if let declared { return declared.braces ? .braces : .inherit }
             return indentationLanguageID(for: url) == "swift" ? .braces : .inherit
         }
         return .provider { request in
@@ -115,6 +155,8 @@ enum Language: String, CaseIterable {
     /// time; the languages that need more than that use `highlighter`.
     var rules: [HighlightRule] {
         switch self {
+        case _ where declared != nil:
+            return []
         case .plain, .org:
             return []
         case .swift:
@@ -201,6 +243,8 @@ enum Language: String, CaseIterable {
                 HighlightRule(pattern: "\\b(true|false)\\b", styleIndex: HighlightName.keyword, priority: 1),
                 HighlightRule(pattern: "\\b-?\\d+(\\.\\d+)?\\b", styleIndex: HighlightName.number),
             ]
+        default:
+            return []
         }
     }
 

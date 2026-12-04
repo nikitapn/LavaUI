@@ -142,4 +142,21 @@ final class CodeLexerTests: XCTestCase {
             SyntaxHighlighter(rules: [HighlightRule(pattern: "x", styleIndex: 0)]).identity
         )
     }
+
+    /// A table can name types that are lowercase, and built-ins: what a
+    /// language declared by an extension (GLSL) needs.
+    func testLowercaseTypesAndBuiltins() {
+        let glsl = CodeLanguage(
+            keywords: ["uniform", "return"], lineComments: ["//"], blockComment: ("/*", "*/"),
+            strings: [.init("\"", "\"")], preprocessor: true, capitalizedAreTypes: false,
+            types: ["vec4", "sampler2D"], builtinFunctions: ["texture"], builtinVariables: ["gl_Position"]
+        )
+        let (spans, _) = CodeLexer(glsl).highlight("uniform sampler2D tex; gl_Position = texture(tex, Uv) // done",
+                                                   state: CodeLexer.initialState)
+        let line = Array("uniform sampler2D tex; gl_Position = texture(tex, Uv) // done")
+        let named = spans.map { (HighlightName.name(at: $0.styleIndex) ?? "?") + ":" + String(line[$0.range]) }
+        XCTAssertEqual(named, ["keyword:uniform", "type:sampler2D", "variable.builtin:gl_Position",
+                               "function.builtin:texture", "comment:// done"],
+                       "capitalizedAreTypes off leaves Uv plain")
+    }
 }

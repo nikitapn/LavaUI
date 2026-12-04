@@ -43,13 +43,26 @@ public struct CodeLanguage: Sendable {
     /// type is; in every language here the convention holds often enough to
     /// be worth more than nothing.
     public var capitalizedAreTypes: Bool
+    /// Types named in lowercase — GLSL's `vec4` and `sampler2D` — which the
+    /// capital-letter convention cannot find.
+    public var types: Set<String>
+    /// Functions the language provides (`texture`, `normalize`): coloured as
+    /// `function.builtin`.
+    public var builtinFunctions: Set<String>
+    /// Variables and constants it provides (`gl_Position`): coloured as
+    /// `variable.builtin`.
+    public var builtinVariables: Set<String>
 
     public init(
         keywords: Set<String>, lineComments: [String],
         blockComment: (open: String, close: String)? = nil, nestedComments: Bool = false,
         strings: [StringForm], preprocessor: Bool = false,
-        attributeMarks: Set<Character> = [], capitalizedAreTypes: Bool = true
+        attributeMarks: Set<Character> = [], capitalizedAreTypes: Bool = true,
+        types: Set<String> = [], builtinFunctions: Set<String> = [], builtinVariables: Set<String> = []
     ) {
+        self.types = types
+        self.builtinFunctions = builtinFunctions
+        self.builtinVariables = builtinVariables
         self.keywords = keywords
         self.lineComments = lineComments
         self.blockComment = blockComment
@@ -83,6 +96,8 @@ public struct CodeLexer: StatefulLexer {
     public static let comment = HighlightName.comment
     public static let number = HighlightName.number
     public static let type = HighlightName.type
+    public static let builtinFunction = HighlightName.index(of: "function.builtin")
+    public static let builtinVariable = HighlightName.index(of: "variable.builtin")
 
     public let language: CodeLanguage
     private let lineComments: [[Character]]
@@ -189,6 +204,12 @@ public struct CodeLexer: StatefulLexer {
                 let word = String(c[i..<j])
                 if language.keywords.contains(word) {
                     emit(i, j, Self.keyword)
+                } else if language.types.contains(word) {
+                    emit(i, j, Self.type)
+                } else if language.builtinFunctions.contains(word) {
+                    emit(i, j, Self.builtinFunction)
+                } else if language.builtinVariables.contains(word) {
+                    emit(i, j, Self.builtinVariable)
                 } else if language.capitalizedAreTypes, ch.isUppercase {
                     emit(i, j, Self.type)
                 }

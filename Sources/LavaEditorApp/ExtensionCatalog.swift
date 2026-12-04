@@ -121,7 +121,16 @@ private struct ExtensionManifest: Decodable {
     /// `command`, `selectionEdit` and `documentActions` when there is no
     /// `library`.
     let model: String?
-    let commands: [ExtensionCommand]
+    /// Optional: an extension may only declare languages.
+    let commandList: [ExtensionCommand]?
+    /// Languages it declares — modes, in Emacs's terms (`DeclaredLanguage`).
+    let languages: [LanguageManifest]?
+
+    var commands: [ExtensionCommand] { commandList ?? [] }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion, id, library, view, model, commandList = "commands", languages
+    }
 
     func validate(in bundle: URL) throws -> [InstalledCommand] {
         func identifier(_ value: String) -> Bool {
@@ -139,7 +148,7 @@ private struct ExtensionManifest: Decodable {
               file(model, suffix: ".wasm"),
               !native || library != nil || model != nil, !views || view != nil, !sections || model != nil,
               model == nil || views || sections || (native && library == nil),
-              !commands.isEmpty, Set(commands.map(\.id)).count == commands.count,
+              !commands.isEmpty || !(languages ?? []).isEmpty, Set(commands.map(\.id)).count == commands.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
         for command in commands {
@@ -199,6 +208,9 @@ private struct ExtensionManifest: Decodable {
 
 struct ExtensionCatalog {
     var commands: [InstalledCommand] = []
+    /// The languages extensions declare, in folder order. Installed for
+    /// `Language.of` as the catalog is read.
+    var languages: [DeclaredLanguage] = []
     var errors: [String] = []
 
     /// Where extensions are installed: one folder each.
@@ -210,9 +222,16 @@ struct ExtensionCatalog {
     }
 
     static func discover() -> Self {
+        let catalog = read()
+        DeclaredLanguages.install(catalog.languages)
+        return catalog
+    }
+
+    private static func read() -> Self {
         let files = FileManager.default
         let directory = Self.directory
         var catalog = Self()
+        let generation = DeclaredLanguages.nextGeneration()
         let bundles: [URL]
         do {
             bundles = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil,
@@ -227,10 +246,27 @@ struct ExtensionCatalog {
             do {
                 let manifest = try JSONDecoder().decode(ExtensionManifest.self, from: Data(contentsOf: manifestURL))
                 let commands = try manifest.validate(in: bundle)
+                let languages = try (manifest.languages ?? []).map {
+                    try $0.validate(extensionID: manifest.id, generation: generation)
+                }
                 guard installed.insert(manifest.id).inserted else {
                     throw SelectionExtension.Failure(message: "Duplicate extension ID \(manifest.id).")
                 }
+                for language in languages {
+                    if let other = catalog.languages.first(where: { $0.id == language.id }) {
+                        throw SelectionExtension.Failure(
+                            message: "language \(language.id) is declared by \(other.extensionID) already.")
+                    }
+                    // A suffix two languages claim stays with the first; say so.
+                    for suffix in language.fileExtensions {
+                        if let other = catalog.languages.first(where: { $0.fileExtensions.contains(suffix) }) {
+                            catalog.errors.append("\(bundle.lastPathComponent): .\(suffix) stays \(other.title) "
+                                + "(\(other.extensionID)), not \(language.title).")
+                        }
+                    }
+                }
                 catalog.commands.append(contentsOf: commands)
+                catalog.languages.append(contentsOf: languages)
             } catch {
                 catalog.errors.append("\(bundle.lastPathComponent): \(error.localizedDescription)")
             }

@@ -90,7 +90,8 @@ folder being edited. Opening a repository cannot install code.
 | `model` | The model's file name, ending in `.wasm`. Required for every kind a model serves. |
 | `view` | The view's file name, ending in `.wasm`. Required for `viewSurface` and `sidebarView`. |
 | `library` | A native `.so`, for the older kinds. |
-| `commands` | One or more entries, below. |
+| `commands` | The entries below. May be left out by an extension that only declares languages. |
+| `languages` | Languages it declares, see [Languages](#languages). |
 
 Each command:
 
@@ -107,6 +108,48 @@ Each command:
 
 A manifest that breaks any of these is skipped, and the reason is in the
 Extension Log (View → Extension Log).
+
+## Languages
+
+An extension can declare a language, the way an Emacs package adds a
+major mode. Files with its extensions stop being plain text: the status bar
+names the language, the editor colours and indents them, commands can match
+them with `"languages": ["<id>"]`, and `editor.languages.<id>` settings
+apply. No module is needed; it is all in the manifest.
+
+```json
+"languages": [{
+  "id": "glsl",
+  "title": "GLSL",
+  "fileExtensions": ["glsl", "vert", "frag"],
+  "lineComment": "//",
+  "blockComment": ["/*", "*/"],
+  "preprocessor": true,
+  "keywords": ["uniform", "layout", "if", "return"],
+  "types": ["vec4", "mat4", "sampler2D"],
+  "builtinFunctions": ["texture", "mix"],
+  "builtinVariables": ["gl_Position"],
+  "indentation": "braces"
+}]
+```
+
+| Field | Meaning |
+|---|---|
+| `id` | Lowercase letters, digits, `-`, `.` and `_`, and not one of the editor's own (`swift`, `c`, `python`, …). |
+| `title` | What the status bar calls it. |
+| `fileExtensions`, `fileNames` | The files it takes, case-insensitive; at least one. |
+| `lineComment`, `blockComment` | Comment markers; a block comment is coloured on every line it spans. `nestedComments` for a language whose block comments nest. |
+| `strings` | `[{"open": "\"", "close": "\"", "multiline": false, "escapes": true}]`. Default: `"…"` and `'…'` with backslash escapes. |
+| `preprocessor` | A `#` first on a line colours the directive. |
+| `keywords`, `types`, `builtinFunctions`, `builtinVariables` | Words, coloured as the theme colours `keyword`, `type`, `function.builtin` and `variable.builtin`. At most 5,000 together. |
+| `capitalizedAreTypes` | Colour every capitalised word as a type. Off unless set. |
+| `indentation` | `"braces"` (indent after `{`, outdent at `}`) or `"inherit"` (keep the line's), the default. |
+
+The editor keeps its own languages: a declared language takes only files
+the editor would open as plain text. When two extensions claim one suffix,
+the first installed keeps it and the Extension Log says which lost.
+Colouring is the editor's table-driven lexer (`CodeLexer`); grammars and
+semantic colouring from a model are not part of this yet.
 
 ## Writing a model
 
@@ -485,7 +528,7 @@ To test without the editor:
 | Example | Shows |
 |---|---|
 | [`Examples/TextCommands`](../Examples/TextCommands/README.md) | a model only: every command kind, the TODOs section (Explorer), Branches (Source Control) with a row action, and TODO marks on files |
-| [`Examples/GLSL`](../Examples/GLSL/README.md) | a model only: a compiler run on the unsaved buffer after typing pauses (`documentActions` problems), every shader in the folder marked in the Explorer (`fileDecorations`, `decorationsChanged`), and logic kept in a stdlib-only target checked natively |
+| [`Examples/GLSL`](../Examples/GLSL/README.md) | a declared language (colours, indentation, the status bar), and a model: a compiler run on the unsaved buffer after typing pauses (`documentActions` problems), every shader in the folder marked in the Explorer (`fileDecorations`, `decorationsChanged`), and logic kept in a stdlib-only target checked natively |
 | [`Examples/JSONOverview`](../Examples/JSONOverview/README.md) | a view only: a preview of the JSON document in front |
 | [`Examples/SwiftTestRunner`](../Examples/SwiftTestRunner/README.md) | a view with a model: a tab and a sidebar view, `swift test` run by the model, a snapshot then diffs over the channel, and Run Test hints in the editor |
 

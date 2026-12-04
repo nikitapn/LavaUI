@@ -1,6 +1,12 @@
 # GLSL (a model-only WASM extension)
 
-Checks GLSL shaders with `glslangValidator`:
+Declares the **GLSL** language, so shader files are no longer plain text:
+keywords, the lowercase types (`vec4`, `mat3`, `sampler2D`), the built-in
+variables (`gl_Position`) and functions (`texture`, `mix`), comments and
+preprocessor lines are coloured, `{` indents, and the status bar says GLSL.
+That part is the manifest's `languages` entry and needs no module.
+
+And checks GLSL shaders with `glslangValidator`:
 
 - **In the document**, each time typing pauses, from the text in the editor,
   unsaved edits included. Problems are underlined and listed in Problems
@@ -13,7 +19,8 @@ Checks GLSL shaders with `glslangValidator`:
 
 | Command | Kind | |
 | --- | --- | --- |
-| GLSL Problems | `documentActions` | `.glsl .vert .frag .geom .comp .tesc .tese .mesh .task` and the ray-tracing stages |
+| GLSL | `languages` | `.glsl .vert .frag .geom .comp .tesc .tese .mesh .task` and the ray-tracing stages |
+| GLSL Problems | `documentActions` | files in the GLSL language (`"languages": ["glsl"]`) |
 | GLSL Marks | `fileDecorations` | the folder's shaders, listed by `rg --files` (so what git ignores is left out) |
 
 It needs `glslangValidator` (glslang) on `PATH` where the folder is: the
