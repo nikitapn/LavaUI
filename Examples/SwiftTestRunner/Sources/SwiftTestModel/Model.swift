@@ -25,14 +25,17 @@ func runnerSwiftPM(_ subcommand: String, root: String) -> [String] {
 /// remotely on LavaEditorHost). Single-threaded on `ModelHostExecutor`, so all
 /// state mutations are race-free without locks.
 final class TestRunnerModel: @unchecked Sendable {
-    private var snapshot = RunnerSnapshot(
-        workspaceRoot: ModelHost.workspaceRoot,
-        phase: "Ready",
-        busy: false,
-        tests: [],
-        logTail: "",
-        error: ""
-    )
+    private var status = RunnerStatus(workspaceRoot: ModelHost.workspaceRoot, phase: "Ready")
+    private var tests: [TestEntry] = []
+    /// Bumped whenever discovery replaces `tests`.
+    private var generation = 0
+    /// What changed since the view last heard: sent together at most every
+    /// `flushInterval`, so a run of 1,855 tests is a few dozen small
+    /// messages rather than 1,855 copies of the list.
+    private var dirtyTests: Set<Int> = []
+    private var statusDirty = false
+    private var flushScheduled = false
+    private static let flushInterval: Duration = .milliseconds(100)
     private var hasDiscoveredOnce = false
     private var activeProcess: HostProcess?
     private var activeTask: Task<Void, Never>?
@@ -49,7 +52,7 @@ final class TestRunnerModel: @unchecked Sendable {
             switch event {
             case .reset:
                 pushSnapshot()
-                if !hasDiscoveredOnce && !snapshot.busy {
+                if !hasDiscoveredOnce && !status.busy {
                     hasDiscoveredOnce = true
                     startDiscover()
                 }
@@ -84,7 +87,7 @@ final class TestRunnerModel: @unchecked Sendable {
     /// compiler printed, on this machine; the host checks it is inside the
     /// workspace.
     private func openFailure(_ id: String) {
-        guard let test = snapshot.tests.first(where: { $0.id == id }) else { return }
+        guard let test = tests.first(where: { $0.id == id }) else { return }
         guard let (path, line, column) = Self.failureLocation(in: test.output) else {
             ModelEditor.showNotice("\(test.name): no source location in its output")
             return
@@ -131,27 +134,27 @@ final class TestRunnerModel: @unchecked Sendable {
     }
 
     private func cancelActive() {
-        guard snapshot.busy else { return }
+        guard status.busy else { return }
         cancelledCurrent = true
         activeProcess?.stop()
-        snapshot.phase = "Cancelling…"
-        pushSnapshot()
+        status.phase = "Cancelling…"
+        statusChanged(now: true)
     }
 
     private func startDiscover() {
-        guard !snapshot.busy else { return }
+        guard !status.busy else { return }
         cancelledCurrent = false
         logLines.removeAll()
-        snapshot.busy = true
-        snapshot.phase = "Discovering tests…"
-        snapshot.error = ""
-        snapshot.logTail = ""
-        pushSnapshot()
+        status.busy = true
+        status.phase = "Discovering tests…"
+        status.error = ""
+        status.logTail = ""
+        statusChanged(now: true)
 
         activeTask = Task { [self] in
             discoveredBuffer.removeAll()
             discoveredSeen.removeAll()
-            let previousByID = Dictionary(uniqueKeysWithValues: snapshot.tests.map { ($0.id, $0) })
+            let previousByID = Dictionary(uniqueKeysWithValues: tests.map { ($0.id, $0) })
 
             let command = runnerSwiftPM("test", root: ModelHost.workspaceRoot) + ["list"]
             let code = await runHostCommand(command) { line in
@@ -167,59 +170,62 @@ final class TestRunnerModel: @unchecked Sendable {
                 }
             }
 
-            snapshot.busy = false
-            snapshot.logTail = logLines.suffix(12).joined(separator: "\n")
+            status.busy = false
+            status.logTail = logLines.suffix(12).joined(separator: "\n")
             if cancelledCurrent {
-                snapshot.phase = "Cancelled"
+                status.phase = "Cancelled"
             } else if code != 0 {
-                snapshot.phase = "Discovery failed (exit \(code))"
-                snapshot.error = Self.firstDiagnostic(in: logLines)
+                status.phase = "Discovery failed (exit \(code))"
+                status.error = Self.firstDiagnostic(in: logLines)
                     ?? "`swift test list` exited with status \(code)."
             } else {
-                snapshot.tests = discoveredBuffer
-                snapshot.phase = discoveredBuffer.isEmpty
+                tests = discoveredBuffer
+                generation += 1
+                status.phase = discoveredBuffer.isEmpty
                     ? "No SwiftPM tests found"
                     : "Found \(discoveredBuffer.count) tests"
-                snapshot.error = ""
+                status.error = ""
             }
-            pushSnapshot()
+            // A new list goes whole; a failed discovery changed only the status.
+            if cancelledCurrent || code != 0 { statusChanged(now: true) } else { pushSnapshot() }
         }
     }
 
     private func startRun(filter: String, singleID: String?) {
-        guard !snapshot.busy else { return }
+        guard !status.busy else { return }
         cancelledCurrent = false
         logLines.removeAll()
 
         let targets: [Int]
         let swiftFilter: String?
         if let singleID {
-            targets = snapshot.tests.indices.filter { snapshot.tests[$0].id == singleID }
+            targets = tests.indices.filter { tests[$0].id == singleID }
             swiftFilter = "^" + Self.escapeRegex(singleID) + "$"
         } else {
             let trimmed = Self.trim(filter)
             if trimmed.isEmpty {
-                targets = Array(snapshot.tests.indices)
+                targets = Array(tests.indices)
                 swiftFilter = nil
             } else {
                 let lower = trimmed.lowercased()
-                targets = snapshot.tests.indices.filter {
-                    snapshot.tests[$0].id.lowercased().contains(lower)
+                targets = tests.indices.filter {
+                    tests[$0].id.lowercased().contains(lower)
                 }
                 swiftFilter = trimmed
             }
         }
 
         for idx in targets {
-            snapshot.tests[idx].status = .running
-            snapshot.tests[idx].duration = ""
-            snapshot.tests[idx].output = ""
+            tests[idx].status = .running
+            tests[idx].duration = ""
+            tests[idx].output = ""
+            dirtyTests.insert(idx)
         }
-        snapshot.busy = true
-        snapshot.error = ""
-        snapshot.logTail = ""
-        snapshot.phase = singleID.map { "Running \($0)…" } ?? "Running \(targets.count) tests…"
-        pushSnapshot()
+        status.busy = true
+        status.error = ""
+        status.logTail = ""
+        status.phase = singleID.map { "Running \($0)…" } ?? "Running \(targets.count) tests…"
+        statusChanged(now: true)
 
         var argv = runnerSwiftPM("test", root: ModelHost.workspaceRoot)
         if let swiftFilter, !swiftFilter.isEmpty {
@@ -236,53 +242,56 @@ final class TestRunnerModel: @unchecked Sendable {
                     if let idx = self.findTestIndex(matching: update.name) {
                         self.runCurrentIndex = idx
                         self.runTouched.insert(idx)
-                        self.snapshot.tests[idx].status = update.status
+                        self.tests[idx].status = update.status
                         if !update.duration.isEmpty {
-                            self.snapshot.tests[idx].duration = update.duration
+                            self.tests[idx].duration = update.duration
                         }
-                        self.snapshot.logTail = self.logLines.suffix(12).joined(separator: "\n")
-                        self.pushSnapshot()
+                        self.status.logTail = self.logLines.suffix(12).joined(separator: "\n")
+                        self.testChanged(idx)
+                        self.statusChanged()
                     }
                 } else if Self.looksLikeFailureDetail(line), let idx = self.runCurrentIndex {
-                    let existing = self.snapshot.tests[idx].output
+                    let existing = self.tests[idx].output
                     if existing.count < 2048 {
-                        self.snapshot.tests[idx].output = existing.isEmpty ? line : existing + "\n" + line
+                        self.tests[idx].output = existing.isEmpty ? line : existing + "\n" + line
+                        self.testChanged(idx)
                     }
                 }
             }
 
             // Reconcile any targeted tests that never reported a terminal line.
-            for idx in targets where snapshot.tests[idx].status == .running {
+            for idx in targets where tests[idx].status == .running {
+                dirtyTests.insert(idx)
                 if cancelledCurrent {
-                    snapshot.tests[idx].status = .idle
+                    tests[idx].status = .idle
                 } else if code == 0 {
-                    snapshot.tests[idx].status = runTouched.contains(idx) ? .passed : .skipped
+                    tests[idx].status = runTouched.contains(idx) ? .passed : .skipped
                 } else {
-                    snapshot.tests[idx].status = .failed
-                    if snapshot.tests[idx].output.isEmpty {
-                        snapshot.tests[idx].output = Self.firstDiagnostic(in: logLines) ?? "Failed (exit \(code))"
+                    tests[idx].status = .failed
+                    if tests[idx].output.isEmpty {
+                        tests[idx].output = Self.firstDiagnostic(in: logLines) ?? "Failed (exit \(code))"
                     }
                 }
             }
 
-            snapshot.busy = false
-            snapshot.logTail = logLines.suffix(12).joined(separator: "\n")
+            status.busy = false
+            status.logTail = logLines.suffix(12).joined(separator: "\n")
             if cancelledCurrent {
-                snapshot.phase = "Cancelled"
+                status.phase = "Cancelled"
             } else {
-                let passed = targets.filter { snapshot.tests[$0].status == .passed }.count
-                let failed = targets.filter { snapshot.tests[$0].status == .failed }.count
+                let passed = targets.filter { tests[$0].status == .passed }.count
+                let failed = targets.filter { tests[$0].status == .failed }.count
                 if code != 0 && failed == 0 {
-                    snapshot.phase = "Build or test failed (exit \(code))"
-                    snapshot.error = Self.firstDiagnostic(in: logLines)
+                    status.phase = "Build or test failed (exit \(code))"
+                    status.error = Self.firstDiagnostic(in: logLines)
                         ?? "`swift test` exited with status \(code)."
                 } else {
-                    snapshot.phase = failed == 0
+                    status.phase = failed == 0
                         ? "Passed (\(passed)/\(targets.count))"
                         : "Finished: \(passed) passed, \(failed) failed"
                 }
             }
-            pushSnapshot()
+            statusChanged(now: true)
         }
     }
 
@@ -343,8 +352,51 @@ final class TestRunnerModel: @unchecked Sendable {
         }
     }
 
+    /// The whole state: on attach and when the list itself changed. Whatever
+    /// was waiting to be sent is in it.
     private func pushSnapshot() {
-        _ = try? ModelChannel.send(ModelToView.snapshot(snapshot))
+        dirtyTests.removeAll()
+        statusDirty = false
+        _ = try? ModelChannel.send(ModelToView.snapshot(
+            RunnerSnapshot(status: status, tests: tests, generation: generation)))
+    }
+
+    private func testChanged(_ index: Int) {
+        dirtyTests.insert(index)
+        scheduleFlush()
+    }
+
+    /// `now` for an edge the user is waiting to see — a run starting or
+    /// ending — rather than one of many in a stream.
+    private func statusChanged(now: Bool = false) {
+        statusDirty = true
+        if now { flush() } else { scheduleFlush() }
+    }
+
+    private func scheduleFlush() {
+        guard !flushScheduled else { return }
+        flushScheduled = true
+        Task { [self] in
+            try? await Task.sleep(for: Self.flushInterval)
+            flushScheduled = false
+            flush()
+        }
+    }
+
+    /// Sends what changed: the tests first, so a status saying a run ended
+    /// never arrives ahead of the results it counts.
+    private func flush() {
+        if !dirtyTests.isEmpty {
+            let updates = dirtyTests.sorted().map {
+                TestUpdate(index: $0, status: tests[$0].status, duration: tests[$0].duration, output: tests[$0].output)
+            }
+            dirtyTests.removeAll()
+            _ = try? ModelChannel.send(ModelToView.tests(generation: generation, updates: updates))
+        }
+        if statusDirty {
+            statusDirty = false
+            _ = try? ModelChannel.send(ModelToView.status(status))
+        }
     }
 
     // MARK: - Output parsers (stdlib-only, no Foundation)
@@ -416,21 +468,21 @@ final class TestRunnerModel: @unchecked Sendable {
 
     private func findTestIndex(matching rawName: String) -> Int? {
         // Direct match (e.g. "Target.Suite/testFoo")
-        if let exact = snapshot.tests.firstIndex(where: { $0.id == rawName }) {
+        if let exact = tests.firstIndex(where: { $0.id == rawName }) {
             return exact
         }
         // XCTest reports "Suite.testFoo" (without target prefix, dot instead of slash)
         if let dot = rawName.lastIndex(of: ".") {
             let suitePart = String(rawName[..<dot])
             let methodPart = String(rawName[rawName.index(after: dot)...])
-            if let match = snapshot.tests.firstIndex(where: {
+            if let match = tests.firstIndex(where: {
                 $0.name == methodPart && ($0.suite == suitePart || $0.suite.hasSuffix("." + suitePart))
             }) {
                 return match
             }
         }
         // Swift Testing short name match (e.g. "testFoo()")
-        return snapshot.tests.firstIndex(where: { $0.name == rawName || $0.id.hasSuffix("/" + rawName) })
+        return tests.firstIndex(where: { $0.name == rawName || $0.id.hasSuffix("/" + rawName) })
     }
 
     private static func looksLikeFailureDetail(_ raw: String) -> Bool {

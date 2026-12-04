@@ -7,8 +7,10 @@ import SwiftTestProtocol
 /// inside LavaEditor or remotely on LavaEditorHost over NPRPC).
 struct SwiftTestRunnerView: View {
     let bold: UIFont
-    let connected: Bool
-    let snapshot: RunnerSnapshot
+    let store: RunnerStore
+
+    private var connected: Bool { store.connected }
+    private var status: RunnerStatus { store.status }
 
     @State private var filter = ""
     /// The test whose output shows under the list.
@@ -33,13 +35,11 @@ struct SwiftTestRunnerView: View {
     }
 
     var body: some View {
-        let query = filter.lowercased()
-        let shown = snapshot.tests.filter {
-            query.isEmpty || $0.id.lowercased().contains(query)
-        }
-        let passedCount = snapshot.tests.filter { $0.status == .passed }.count
-        let failedCount = snapshot.tests.filter { $0.status == .failed }.count
-        let workspaceName = Self.baseName(snapshot.workspaceRoot)
+        let shown = store.shown(filter)
+        let total = store.tests.count
+        let passedCount = store.passed
+        let failedCount = store.failed
+        let workspaceName = Self.baseName(status.workspaceRoot)
 
         return VStack(spacing: 8) {
             // Header
@@ -49,40 +49,40 @@ struct SwiftTestRunnerView: View {
                     Text("· \(workspaceName)", color: theme.textSecondary, lineLimit: 1)
                 }
                 Spacer()
-                if !snapshot.tests.isEmpty {
+                if total > 0 {
                     Text("\(passedCount) passed", color: passedCount > 0 ? passedColor : theme.textSecondary,
                          lineLimit: 1)
                     if failedCount > 0 {
                         Text("· \(failedCount) failed", color: failedColor, lineLimit: 1).font(bold)
                     }
-                    Text("/ \(snapshot.tests.count)", color: theme.textMuted, lineLimit: 1)
+                    Text("/ \(total)", color: theme.textMuted, lineLimit: 1)
                 }
             }
             .flexShrink(0)
 
             // Toolbar
             HStack(spacing: 8) {
-                Button("Refresh", isEnabled: connected && !snapshot.busy) {
+                Button("Refresh", isEnabled: connected && !status.busy) {
                     GuestChannel.send(ViewToModel.discover)
                 }
-                Button("Run All", isEnabled: connected && !snapshot.busy && !shown.isEmpty) {
+                Button("Run All", isEnabled: connected && !status.busy && !shown.isEmpty) {
                     GuestChannel.send(ViewToModel.runAll(filter: filter))
                 }
-                Button("Cancel", isEnabled: connected && snapshot.busy) {
+                Button("Cancel", isEnabled: connected && status.busy) {
                     GuestChannel.send(ViewToModel.cancel)
                 }
                 Spacer()
-                Text(connected ? snapshot.phase : "Starting model…",
-                     color: snapshot.busy ? runningColor : theme.textSecondary, lineLimit: 1)
+                Text(connected ? status.phase : "Starting model…",
+                     color: status.busy ? runningColor : theme.textSecondary, lineLimit: 1)
             }
             .flexShrink(0)
 
             TextField(text: $filter, placeholder: "Filter tests (suite or name)…")
                 .flexShrink(0)
 
-            if !snapshot.error.isEmpty {
+            if !status.error.isEmpty {
                 VStack(spacing: 4) {
-                    Text(snapshot.error, color: failedColor)
+                    Text(status.error, color: failedColor)
                 }
                 .padding(8)
                 .background(theme.panel)
@@ -99,8 +99,8 @@ struct SwiftTestRunnerView: View {
                 .flexGrow(1)
             } else if shown.isEmpty {
                 VStack(spacing: 4) {
-                    Text(snapshot.tests.isEmpty
-                         ? (snapshot.busy ? "Building & listing SwiftPM tests…" : "No tests discovered yet.")
+                    Text(total == 0
+                         ? (status.busy ? "Building & listing SwiftPM tests…" : "No tests discovered yet.")
                          : "No tests match \"\(filter)\".",
                          color: theme.textSecondary)
                 }
@@ -117,7 +117,7 @@ struct SwiftTestRunnerView: View {
                     }
                 }
                 .flexGrow(1)
-                if let selected, let test = snapshot.tests.first(where: { $0.id == selected }), !test.output.isEmpty {
+                if let selected, let test = store.tests.first(where: { $0.id == selected }), !test.output.isEmpty {
                     ScrollView(.vertical) {
                         Text(test.output, color: theme.textSecondary)
                             .padding(8)
@@ -129,7 +129,7 @@ struct SwiftTestRunnerView: View {
                 }
             }
 
-            if !snapshot.logTail.isEmpty {
+            if !status.logTail.isEmpty {
                 VStack(spacing: 4) {
                     HStack(spacing: 6) {
                         Text((showLog ? "▾ " : "▸ ") + "Build & test log",
@@ -138,7 +138,7 @@ struct SwiftTestRunnerView: View {
                         Spacer()
                     }
                     if showLog {
-                        Text(snapshot.logTail, color: theme.textMuted)
+                        Text(status.logTail, color: theme.textMuted)
                             .padding(8)
                             .background(theme.inset)
                             .cornerRadius(theme.cornerRadius)
@@ -179,7 +179,7 @@ struct SwiftTestRunnerView: View {
                     GuestChannel.send(ViewToModel.openFailure(id: test.id))
                 }
             }
-            Button("Run", isEnabled: connected && !snapshot.busy) {
+            Button("Run", isEnabled: connected && !status.busy) {
                 GuestChannel.send(ViewToModel.runOne(id: test.id))
             }
         }
