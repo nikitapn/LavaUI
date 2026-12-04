@@ -161,38 +161,46 @@ struct ProjectExplorer: View {
         let menuStyle = TabContextMenu.style(theme: theme)
         return VStack(flexGrow: 1, spacing: 0) {
             header(theme: theme)
-            ScrollView(.vertical, position: project.scroll) {
-                LazyVStack(project.rows, rowHeight: rowH) { entry in
-                    row(entry, isSelected: entry.node.path == selected,
-                        isRenaming: entry.node.path == renaming,
-                        font: font, rowH: rowH, colors: colors, theme: theme)
+            // The folder's files are the first section, with no header of
+            // their own — the panel's is the folder's name; sections after
+            // them fold and are sized beside them (`SidebarSections`).
+            SectionStack(weights: project.sections.weightsBinding,
+                         style: SectionStack.sidebarStyle(theme)) {
+                SectionStack.Section(id: "files", header: EmptyView(), minHeight: 60, initialWeight: 2) {
+                    ScrollView(.vertical, position: project.scroll) {
+                        LazyVStack(project.rows, rowHeight: rowH) { entry in
+                            row(entry, isSelected: entry.node.path == selected,
+                                isRenaming: entry.node.path == renaming,
+                                font: font, rowH: rowH, colors: colors, theme: theme)
+                        }
+                    }
+                    .flexGrow(1)
+                    .onFrame { [project] frame in
+                        project.viewportHeight = frame.h
+                        project.viewportTop = frame.y
+                    }
+                    // A right click selects the row under it — or nothing, below the
+                    // last row, which means the project's top — and opens the menu
+                    // there. Found from the pointer rather than per row: the space
+                    // below the rows has no row to ask.
+                    .onAnyPress { [project] button in
+                        guard button == PointerButton.right else { return }
+                        let point = PointerState.window
+                        let path = project.row(atWindowY: point.y, rowHeight: rowH)?.node.path
+                        if let path { project.selected = path }
+                        menu = ProjectContextMenu.Anchor(path: path, x: point.x, y: point.y)
+                    }
+                    // A click on a row gives the tree the keyboard, as in any file
+                    // tree; the arrows then walk it (`ProjectTree.step`).
+                    .focusable(onKey: { [session, project] event in
+                        Self.handleKey(event, session: session, project: project, rowHeight: rowH)
+                    }, onChar: { [session, project] character in
+                        Self.jump(character, session: session, project: project, rowHeight: rowH)
+                    })
+                    .focused(Binding(get: { project.treeFocused }, set: { project.treeFocused = $0 }))
+                    .agentId("project-rows")
                 }
             }
-            .flexGrow(1)
-            .onFrame { [project] frame in
-                project.viewportHeight = frame.h
-                project.viewportTop = frame.y
-            }
-            // A right click selects the row under it — or nothing, below the
-            // last row, which means the project's top — and opens the menu
-            // there. Found from the pointer rather than per row: the space
-            // below the rows has no row to ask.
-            .onAnyPress { [project] button in
-                guard button == PointerButton.right else { return }
-                let point = PointerState.window
-                let path = project.row(atWindowY: point.y, rowHeight: rowH)?.node.path
-                if let path { project.selected = path }
-                menu = ProjectContextMenu.Anchor(path: path, x: point.x, y: point.y)
-            }
-            // A click on a row gives the tree the keyboard, as in any file
-            // tree; the arrows then walk it (`ProjectTree.step`).
-            .focusable(onKey: { [session, project] event in
-                Self.handleKey(event, session: session, project: project, rowHeight: rowH)
-            }, onChar: { [session, project] character in
-                Self.jump(character, session: session, project: project, rowHeight: rowH)
-            })
-            .focused(Binding(get: { project.treeFocused }, set: { project.treeFocused = $0 }))
-            .agentId("project-rows")
         }
         .overlay(
             isPresented: Binding(get: { menu != nil }, set: { if !$0 { menu = nil } }),

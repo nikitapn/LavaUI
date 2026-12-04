@@ -55,35 +55,33 @@ struct SourceControlPanel: View {
                 if let error = model.error { line(error, color: colors.deleted, id: "scm-error") }
                 if let done = model.committed { line("Committed \(done)", color: colors.added, id: "scm-committed") }
                 // The changes over the commits, as VS Code stacks its
-                // sections; the split collapses rather than going away, so
-                // the changes keep their scroll as COMMITS opens and closes.
-                VSplitView(
-                    fraction: Binding(get: { model.commitsFraction }, set: { model.commitsFraction = $0 }),
-                    minTop: 60, minBottom: 80, collapsesBottom: model.commitsCollapsed
-                ) {
-                    ScrollView(.vertical, position: model.scroll) {
-                        LazyVStack(rows, rowHeight: rowH) { entry in
-                            row(entry, selected: selection.contains(entry.id), hovered: entry.id == hovered,
-                                font: font, colors: colors, theme: theme, rowH: rowH)
+                // sections. The changes have no header of their own — their
+                // groups are headed inside the list — and stay mounted as
+                // COMMITS folds, so they keep their scroll.
+                SectionStack(weights: model.sections.weightsBinding,
+                             style: SectionStack.sidebarStyle(theme)) {
+                    SectionStack.Section(id: "changes", header: EmptyView(), minHeight: 60, initialWeight: 0.9) {
+                        ScrollView(.vertical, position: model.scroll) {
+                            LazyVStack(rows, rowHeight: rowH) { entry in
+                                row(entry, selected: selection.contains(entry.id), hovered: entry.id == hovered,
+                                    font: font, colors: colors, theme: theme, rowH: rowH)
+                            }
                         }
+                        .flexGrow(1)
+                        .onFrame { [model] frame in model.viewportHeight = frame.h }
+                        // A click on a row gives the list the keyboard; the arrows
+                        // then walk it, showing each file's diff as they reach it.
+                        .focusable(onKey: { event in
+                            Self.handleKey(event, session: session, project: project, rowHeight: rowH)
+                        })
+                        .focused(Binding(get: { model.listFocused }, set: { model.listFocused = $0 }))
+                        .agentId("scm-rows")
                     }
-                    .flexGrow(1)
-                    .onFrame { [model] frame in model.viewportHeight = frame.h }
-                    // A click on a row gives the list the keyboard; the arrows
-                    // then walk it, showing each file's diff as they reach it.
-                    .focusable(onKey: { event in
-                        Self.handleKey(event, session: session, project: project, rowHeight: rowH)
-                    })
-                    .focused(Binding(get: { model.listFocused }, set: { model.listFocused = $0 }))
-                    .agentId("scm-rows")
-                } bottom: {
-                    VStack(flexGrow: 1, spacing: 0) {
-                        commitsHeader(font: font, theme: theme, rowH: rowH)
+                    SectionStack.Section(id: "commits", header: commitsHeader(font: font, theme: theme, rowH: rowH),
+                                         isCollapsed: model.sections.isCollapsed("commits"),
+                                         minHeight: 80, initialWeight: 1.1) {
                         commitsList(font: font, colors: colors, theme: theme, rowH: rowH)
                     }
-                }
-                if model.commitsCollapsed {
-                    commitsHeader(font: font, theme: theme, rowH: rowH)
                 }
             }
         }
@@ -216,30 +214,10 @@ struct SourceControlPanel: View {
     }
 
     private func commitsHeader(font: UIFont?, theme: Theme, rowH: Float) -> some View {
-        let model = project.sourceControl
-        let collapsed = model.commitsCollapsed
-        let branch = project.branch ?? ""
-        return Canvas(label: "scm-commits-header", width: .pct(100), height: .pt(rowH),
-                      onTap: { model.commitsCollapsed.toggle() }) { list, frame in
-            guard let font else { return }
-            let midY = frame.y + frame.h / 2
-            let textY = frame.y + (frame.h - font.lineHeight) / 2
-            let chevron: IconShape = collapsed ? .path("m9 18 6-6-6-6") : .path("m6 9 6 6 6-6")
-            list.strokeIcon([chevron], x: frame.x + 9, y: midY - 7, size: 14, color: theme.textSecondary)
-            list.text("COMMITS", x: frame.x + 26 - 4, y: textY, w: frame.w, h: font.lineHeight,
-                      color: theme.textPrimary, font: font)
-            if !branch.isEmpty {
-                let x = frame.x + 26 + font.shapedRun("COMMITS").width + 8
-                list.text(branch, x: x - 4, y: textY, w: max(0, frame.w - x), h: font.lineHeight,
-                          color: theme.textDim, font: font)
-            }
-        }
-        .hoverBackground(theme.hover)
-        .hoverInset(horizontal: 6, vertical: 1)
-        .cornerRadius(5)
-        .hoverSnap()
-        .cursor(.pointer)
-        .agentId("scm-commits-header")
+        let sections = project.sourceControl.sections
+        return SidebarSectionHeader(id: "scm-commits", title: "Commits", detail: project.branch ?? "",
+                                    collapsed: sections.isCollapsed("commits"), font: font, theme: theme,
+                                    rowHeight: rowH, onToggle: { sections.toggle("commits") })
     }
 
     @ViewBuilder

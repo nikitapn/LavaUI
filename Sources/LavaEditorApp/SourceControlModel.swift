@@ -45,9 +45,8 @@ final class SourceControlModel {
 
     // MARK: COMMITS
 
-    var commitsCollapsed = false
-    /// The changes list's share of the panel while COMMITS is open.
-    var commitsFraction: Float = 0.45
+    /// The changes over COMMITS, and any section an extension adds.
+    let sections = SidebarSections()
     /// Commits opened to show their files, by id.
     var expandedCommits: Set<String> = []
     /// What each opened commit changed, read once on a worker.

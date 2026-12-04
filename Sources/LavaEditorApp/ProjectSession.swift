@@ -19,6 +19,8 @@ final class ProjectSession {
     /// whole visible tree, and the body is rebuilt on every keystroke.
     private(set) var rows: [ProjectRow] = []
     private(set) var decorations = GitDecorations()
+    /// The Explorer's sections: the files, then any an extension adds.
+    let sections = SidebarSections()
     private(set) var branch: String?
     /// What git reports as changed — staged, unstaged, untracked, in
     /// conflict; never ignored. Paths are the repository's, not the tree's.
