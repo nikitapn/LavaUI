@@ -19,6 +19,8 @@ func start() {
                 return InvocationResult()
             case .decorations("marks", _):
                 return marks()
+            case .hover("hover", let document, let offset):
+                return hover(document, at: offset)
             default:
                 return InvocationResult(error: "\(invocation.commandID) is not something this model does.")
             }
@@ -249,4 +251,17 @@ func check(_ path: String) async {
     let argv = checkCommand(stage: stage, vulkan: isVulkan(text), includeDirectory: folder, file: absolute)
     guard let (_, output) = await compile(argv, input: nil) else { return }
     Results.disk[path] = (now, outcome(of: parseCompilerOutput(output)))
+}
+
+// MARK: - Hover
+
+/// What a built-in under the pointer is: its signatures as code, and a
+/// sentence on what it does. Words GLSL does not define — the shader's own
+/// functions and variables — get no card.
+func hover(_ document: ActionDocument, at offset: Int) -> InvocationResult {
+    guard let (word, start, end) = identifier(at: offset, in: document.text),
+          let doc = builtinDoc(for: word) else { return InvocationResult() }
+    let sections = [HoverAnswer.Section(doc.signatures.joined(separator: "\n"), isCode: true),
+                    HoverAnswer.Section(doc.summary)]
+    return InvocationResult(hover: HoverAnswer(sections: sections, start: start, end: end))
 }

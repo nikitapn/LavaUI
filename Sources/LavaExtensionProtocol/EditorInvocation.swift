@@ -24,11 +24,16 @@ public enum EditorInvocation: Codable, Equatable, Sendable {
     /// `"kind": "fileDecorations"`: every file and folder to mark. Answered
     /// with `fileDecorations`, which replace what it said before.
     case decorations(commandID: String, context: SectionContext)
+    /// `"kind": "hover"`: what to say about the code at `offset` (a UTF-8
+    /// byte offset into `document.text`, unsaved edits included) — the
+    /// pointer came to rest there. Answered with `hover`, or nothing.
+    case hover(commandID: String, document: ActionDocument, offset: Int)
 
     public var commandID: String {
         switch self {
         case .command(let id, _), .selectionEdit(let id, _), .discoverActions(let id, _), .runAction(let id, _, _),
-             .sectionChildren(let id, _, _), .sectionAction(let id, _, _, _), .decorations(let id, _): id
+             .sectionChildren(let id, _, _), .sectionAction(let id, _, _, _), .decorations(let id, _),
+             .hover(let id, _, _): id
         }
     }
 }
@@ -221,6 +226,7 @@ public struct FileDiagnostics: Codable, Equatable, Sendable {
 ///   the section shows in place of its rows.
 /// - `sectionAction`: `message`.
 /// - `decorations`: `fileDecorations`.
+/// - `hover`: `hover`, nil for nothing to say.
 /// Files to open go through `ModelEditor.openFile` while it runs.
 public struct InvocationResult: Codable, Equatable, Sendable {
     public var edits: [TextEdit]?
@@ -231,10 +237,12 @@ public struct InvocationResult: Codable, Equatable, Sendable {
     public var error: String?
     public var sectionItems: [SectionItem]?
     public var fileDecorations: [FileDecoration]?
+    public var hover: HoverAnswer?
 
     public init(edits: [TextEdit]? = nil, diagnostics: [FileDiagnostics]? = nil, lineActions: [LineAction]? = nil,
                 message: String? = nil, error: String? = nil, sectionItems: [SectionItem]? = nil,
-                fileDecorations: [FileDecoration]? = nil) {
+                fileDecorations: [FileDecoration]? = nil, hover: HoverAnswer? = nil) {
+        self.hover = hover
         self.edits = edits
         self.diagnostics = diagnostics
         self.lineActions = lineActions
@@ -242,5 +250,33 @@ public struct InvocationResult: Codable, Equatable, Sendable {
         self.fileDecorations = fileDecorations
         self.message = message
         self.error = error
+    }
+}
+
+/// What a `hover` extension says about the code under the pointer: shown in
+/// the same card as a language server's hover, after it when both answer.
+public struct HoverAnswer: Codable, Equatable, Sendable {
+    /// Code (a signature, drawn in the code face) or prose (wrapped).
+    public struct Section: Codable, Equatable, Sendable {
+        public var text: String
+        public var isCode: Bool
+
+        public init(_ text: String, isCode: Bool = false) {
+            self.text = text
+            self.isCode = isCode
+        }
+    }
+
+    public var sections: [Section]
+    /// The UTF-8 byte range the answer is about — the word — which keeps the
+    /// card up while the pointer stays inside it. Empty: the character at
+    /// the asked offset.
+    public var start: Int
+    public var end: Int
+
+    public init(sections: [Section], start: Int = 0, end: Int = 0) {
+        self.sections = sections
+        self.start = start
+        self.end = end
     }
 }

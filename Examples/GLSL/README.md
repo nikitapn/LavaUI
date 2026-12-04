@@ -6,7 +6,12 @@ variables (`gl_Position`) and functions (`texture`, `mix`), comments and
 preprocessor lines are coloured, `{` indents, and the status bar says GLSL.
 That part is the manifest's `languages` entry and needs no module.
 
-And checks GLSL shaders with `glslangValidator`:
+Hover on a built-in shows what it is: every built-in function's signatures
+and what it does, the `gl_*` variables, and the types (`vec3`, `mat3x4`,
+`usampler2DArray`). The shader's own functions and variables get no card;
+that would need a parser, and this is about what an extension can answer.
+
+And it checks GLSL shaders with `glslangValidator`:
 
 - **In the document**, each time typing pauses, from the text in the editor,
   unsaved edits included. Problems are underlined and listed in Problems
@@ -21,6 +26,7 @@ And checks GLSL shaders with `glslangValidator`:
 | --- | --- | --- |
 | GLSL | `languages` | `.glsl .vert .frag .geom .comp .tesc .tese .mesh .task` and the ray-tracing stages |
 | GLSL Problems | `documentActions` | files in the GLSL language (`"languages": ["glsl"]`) |
+| GLSL Hover | `hover` | built-ins under the pointer, from a table (`GLSLDocs.swift`) |
 | GLSL Marks | `fileDecorations` | the folder's shaders, listed by `rg --files` (so what git ignores is left out) |
 
 It needs `glslangValidator` (glslang) on `PATH` where the folder is: the

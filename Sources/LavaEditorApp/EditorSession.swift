@@ -262,6 +262,9 @@ final class EditorSession {
     @ObservationIgnored var hoverSource: HoverSource?
     @ObservationIgnored var hoverGeneration = 0
     @ObservationIgnored var hoverDelay: DispatchWorkItem?
+    /// What each source said for the hover being shown, by order — the
+    /// language server first, then extensions — merged into `hoverCard`.
+    @ObservationIgnored var hoverParts: [Int: (anchor: Range<Int>, lines: [EditorCardLine])] = [:]
     var eldocMode: Bool {
         get { editorPreferences.eldocMode }
         set { setEditorSetting(.eldocMode, to: newValue) }

@@ -415,6 +415,14 @@
       "id": "marks",
       "title": "GLSL Marks",
       "kind": "fileDecorations"
+    },
+    {
+      "id": "hover",
+      "title": "GLSL Hover",
+      "kind": "hover",
+      "languages": [
+        "glsl"
+      ]
     }
   ]
 }

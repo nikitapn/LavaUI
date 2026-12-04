@@ -76,6 +76,25 @@ let pastTheEnd = place([CompilerMessage(severity: .error, file: "0", line: 99, t
                        checkedName: nil)
 expect(pastTheEnd.first?.line == 4, "a line past the end is the last one: \(pastTheEnd)")
 
+// MARK: Hover
+
+let line = "    color = texture(uSrc, uv) * 4.0;"
+let at = identifier(at: 13, in: line)
+expect(at?.word == "texture" && at?.start == 12 && at?.end == 19, "the word under the pointer: \(String(describing: at))")
+expect(identifier(at: 19, in: line)?.word == "texture", "just after a word is still the word")
+expect(identifier(at: 31, in: line) == nil, "a number is not a word")
+expect(identifier(at: 0, in: line) == nil, "nor a space")
+expect(builtinDoc(for: "texture")?.summary.hasPrefix("Samples the texture") == true, "a function")
+expect(builtinDoc(for: "mix")?.signatures.count == 3, "every signature")
+expect(builtinDoc(for: "gl_Position")?.signatures == ["out vec4 gl_Position"], "a variable")
+expect(builtinDoc(for: "vec2")?.summary == "A vector of 2 floats; components x, y (also r, g and s, t).",
+       "a vector type names only its own components: \(String(describing: builtinDoc(for: "vec2")))")
+expect(builtinDoc(for: "mat3x4")?.summary == "A matrix of floats with 3 columns and 4 rows.", "a matrix type")
+expect(builtinDoc(for: "usampler2DArray")?.summary.contains("2D array texture of unsigned integer texels") == true,
+       "a sampler: \(String(describing: builtinDoc(for: "usampler2DArray")))")
+expect(builtinDoc(for: "sampler2DShadow")?.summary.contains("depth reference") == true, "a shadow sampler")
+expect(builtinDoc(for: "myFunction") == nil, "the shader's own words get no card")
+
 // MARK: Against the real compiler
 
 func run(_ argv: [String], input: String?, in directory: String) -> String {
