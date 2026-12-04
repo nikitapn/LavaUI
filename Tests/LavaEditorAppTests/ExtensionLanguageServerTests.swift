@@ -181,17 +181,62 @@ final class ExtensionLanguageServerTests: XCTestCase {
 
         wait("GLSL WASI model initialized", timeout: 25) { events.capabilities != nil }
         XCTAssertEqual(events.capabilities?.positionEncoding, .utf8)
+        XCTAssertTrue(events.capabilities?.supportsSemanticTokensFull == true)
 
+        // Write an included helper file into the workspace so #include & cross-file definition work.
+        try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+        let helperURL = scratch.appendingPathComponent("helper.glsl")
+        try Data("struct Material { vec3 albedo; };\nfloat helperFn(Material m) { return m.albedo.x; }\n".utf8)
+            .write(to: helperURL)
+
+        let shader = """
+        #include "helper.glsl"
+        float localFn(float x) { return x * 2.0; }
+        void main() {
+            Material m;
+            float a = helperFn(m);
+            float b = localFn(a);
+            vec4 c = texture(t, uv);
+        }
+        """
         let uri = scratch.appendingPathComponent("blur.frag").absoluteString
-        client.didOpen(uri: uri, languageID: "glsl", text: "vec4 c = texture(t, uv);\n")
+        client.didOpen(uri: uri, languageID: "glsl", text: shader)
 
+        // 1. Hover on built-in `texture` (line 6: "    vec4 c = texture(t, uv);")
         let hover: LSPHover? = try waitReply {
-            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 0, character: 10), completion: $0)
+            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 6, character: 15), completion: $0)
         }
         let lines = HoverPresentation.lines(try XCTUnwrap(hover)).map(\.text)
         XCTAssertTrue(lines.contains { $0.contains("texture(") }, "expected GLSL texture signature, got \(lines)")
-        XCTAssertEqual(hover?.range?.start, LavaLSPCore.LSPPosition(line: 0, character: 9))
-        XCTAssertEqual(hover?.range?.end, LavaLSPCore.LSPPosition(line: 0, character: 16))
+        XCTAssertEqual(hover?.range?.start, LavaLSPCore.LSPPosition(line: 6, character: 13))
+        XCTAssertEqual(hover?.range?.end, LavaLSPCore.LSPPosition(line: 6, character: 20))
+
+        // 2. Definition on local function call `localFn` (line 5) -> line 1
+        let localDef: [LavaLSPCore.LSPLocation] = try waitReply {
+            client.definition(uri: uri, at: LavaLSPCore.LSPPosition(line: 5, character: 16), completion: $0)
+        }
+        XCTAssertEqual(localDef.first?.uri, uri)
+        XCTAssertEqual(localDef.first?.range.start.line, 1)
+
+        // 3. Definition on #include "helper.glsl" (line 0) -> helper.glsl:0
+        let incDef: [LavaLSPCore.LSPLocation] = try waitReply {
+            client.definition(uri: uri, at: LavaLSPCore.LSPPosition(line: 0, character: 12), completion: $0)
+        }
+        XCTAssertEqual(incDef.first?.uri, helperURL.absoluteString)
+        XCTAssertEqual(incDef.first?.range.start.line, 0)
+
+        // 4. Cross-file definition on `helperFn` (line 4) -> helper.glsl:1
+        let crossDef: [LavaLSPCore.LSPLocation] = try waitReply {
+            client.definition(uri: uri, at: LavaLSPCore.LSPPosition(line: 4, character: 16), completion: $0)
+        }
+        XCTAssertEqual(crossDef.first?.uri, helperURL.absoluteString)
+        XCTAssertEqual(crossDef.first?.range.start.line, 1)
+
+        // 5. Semantic tokens include Material (type from #include) and localFn/helperFn (function)
+        let tokens = try XCTUnwrap(try waitReply { client.semanticTokens(uri: uri, completion: $0) })
+        let tokenTypes = Set(tokens.tokens.map(\.type))
+        XCTAssertTrue(tokenTypes.contains("type"), "expected user type from #include, got \(tokens.tokens)")
+        XCTAssertTrue(tokenTypes.contains("function"), "expected user function tokens, got \(tokens.tokens)")
 
         let stopped = DispatchSemaphore(value: 0)
         client.stop(timeout: 5) { stopped.signal() }

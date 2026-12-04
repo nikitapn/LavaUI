@@ -95,6 +95,62 @@ expect(builtinDoc(for: "usampler2DArray")?.summary.contains("2D array texture of
 expect(builtinDoc(for: "sampler2DShadow")?.summary.contains("depth reference") == true, "a shadow sampler")
 expect(builtinDoc(for: "myFunction") == nil, "the shader's own words get no card")
 
+// MARK: Definitions, includes, and semantic tokens
+
+let sampleShader = """
+#version 450
+#include "common/math.glsl"
+#define MAX_STEPS 16
+
+struct Material {
+    vec3 albedo;
+    float roughness;
+};
+
+layout(set = 0, binding = 0) uniform FrameData {
+    mat4 viewProj;
+} frame;
+
+float shade(Material m, vec3 n);
+
+float shade(Material m, vec3 n) {
+    vec3 col = m.albedo.rgb;
+    return clamp(dot(col, n), 0.0, float(MAX_STEPS));
+}
+
+void main() {
+    Material mat;
+    float s = shade(mat, vec3(0.0, 1.0, 0.0));
+}
+"""
+let idx = analyzeGLSL(sampleShader)
+expect(idx.includes.count == 1 && idx.includes[0].path == "common/math.glsl", "include parsed: \(idx.includes)")
+expect(resolveGLSLIncludePath("../shared/util.glsl", relativeTo: "/repo/shaders/2d/quad.frag") == "/repo/shaders/shared/util.glsl",
+       "relative include resolution")
+expect(idx.userTypes.contains("Material") && idx.userTypes.contains("FrameData"), "user types: \(idx.userTypes)")
+expect(idx.macros.contains("MAX_STEPS"), "macros: \(idx.macros)")
+
+// Forward decl vs full definition: prefers the body definition of `shade`.
+let shadeDefs = idx.definitions(named: "shade")
+expect(shadeDefs.count == 1 && shadeDefs[0].isDefinition, "prefers function definition: \(shadeDefs)")
+let shadeSlice = String(decoding: Array(sampleShader.utf8)[shadeDefs[0].nameBytes], as: UTF8.self)
+expect(shadeSlice == "shade", "exact name range: \(shadeSlice)")
+
+// Include query on #include line
+let includeOffset = sampleShader.utf8.distance(from: sampleShader.utf8.startIndex,
+                                               to: sampleShader.range(of: "common/math.glsl")!.lowerBound)
+expect(idx.query(at: includeOffset, in: sampleShader) == .include(path: "common/math.glsl"), "include query")
+
+// Semantic tokens: Material (type), shade (function), MAX_STEPS (macro), albedo (property), NOT .rgb swizzle, NOT clamp/vec3 built-ins.
+let semTokens = idx.semanticTokens()
+let semNames = semTokens.map { (String(decoding: Array(sampleShader.utf8)[$0.bytes], as: UTF8.self), $0.kind) }
+expect(semNames.contains { $0.0 == "Material" && $0.1 == .type }, "Material typed: \(semNames)")
+expect(semNames.contains { $0.0 == "shade" && $0.1 == .function }, "shade function: \(semNames)")
+expect(semNames.contains { $0.0 == "MAX_STEPS" && $0.1 == .macro }, "MAX_STEPS macro: \(semNames)")
+expect(semNames.contains { $0.0 == "albedo" && $0.1 == .property }, "albedo property: \(semNames)")
+expect(!semNames.contains { $0.0 == "rgb" }, "swizzle not coloured as property: \(semNames)")
+expect(!semNames.contains { $0.0 == "clamp" || $0.0 == "vec3" }, "built-ins stay with CodeLexer: \(semNames)")
+
 // MARK: Against the real compiler
 
 func run(_ argv: [String], input: String?, in directory: String) -> String {

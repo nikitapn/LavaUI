@@ -259,8 +259,9 @@ func check(_ path: String) async {
 // MARK: - Language server
 
 /// Serves LSP requests from the editor's language-server client over this
-/// model's channel: hover on GLSL built-ins (functions, `gl_*` variables,
-/// and types).
+/// model's channel: hover on GLSL built-ins, go-to-definition for the
+/// shader's own functions, structs, macros, globals and `#include` targets,
+/// and semantic tokens for user types, functions, struct fields and macros.
 func makeLanguageServer() -> LanguageServer {
     var features = LanguageServer.Features()
     features.hover = { document, offset in
@@ -269,5 +270,98 @@ func makeLanguageServer() -> LanguageServer {
         let markdown = "```glsl\n\(doc.signatures.joined(separator: "\n"))\n```\n\(doc.summary)"
         return Hover(contents: .markdown(markdown), range: document.range(start..<end))
     }
+    features.definition = { document, offset in
+        await findDefinitions(in: document, at: offset)
+    }
+    features.semanticTokens = (
+        legend: SemanticTokensLegend(tokenTypes: GLSLSemanticKind.legend),
+        tokens: { document in
+            await computeSemanticTokens(for: document)
+        }
+    )
     return LanguageServer(name: "glsl", features: features)
+}
+
+private func findDefinitions(in document: TextDocument, at offset: Int) async -> [LSPLocation] {
+    let index = analyzeGLSL(document.text)
+    guard let query = index.query(at: offset, in: document.text) else { return [] }
+    let docPath = document.path ?? ""
+
+    switch query {
+    case .include(let includePath):
+        guard let resolved = await resolveExistingInclude(includePath, relativeTo: docPath) else { return [] }
+        let start = LSPPosition(line: 0, character: 0)
+        return [LSPLocation(uri: TextDocument.uri(ofPath: resolved.path),
+                            range: LSPRange(start: start, end: start))]
+
+    case .symbol(let name):
+        let local = index.definitions(named: name)
+        if !local.isEmpty {
+            return local.map { LSPLocation(uri: document.uri, range: document.range($0.nameBytes)) }
+        }
+        // Search #include'd files (depth-first, bounded to 16 files).
+        let included = await collectIncludedDocuments(startingFrom: index.includes, relativeTo: docPath)
+        for file in included {
+            let matches = file.index.definitions(named: name)
+            if !matches.isEmpty {
+                let includedDoc = TextDocument(uri: TextDocument.uri(ofPath: file.path),
+                                               text: file.text, encoding: document.encoding)
+                return matches.map { LSPLocation(uri: includedDoc.uri, range: includedDoc.range($0.nameBytes)) }
+            }
+        }
+        return []
+    }
+}
+
+private func computeSemanticTokens(for document: TextDocument) async -> [SemanticToken] {
+    let index = analyzeGLSL(document.text)
+    var extraTypes: Set<String> = []
+    var extraMacros: Set<String> = []
+    if !index.includes.isEmpty, let docPath = document.path {
+        let included = await collectIncludedDocuments(startingFrom: index.includes, relativeTo: docPath)
+        for file in included {
+            extraTypes.formUnion(file.index.userTypes)
+            extraMacros.formUnion(file.index.macros)
+        }
+    }
+    return index.semanticTokens(extraTypes: extraTypes, extraMacros: extraMacros).map { token in
+        SemanticToken(bytes: token.bytes, type: token.kind.rawValue)
+    }
+}
+
+private struct IncludedGLSL {
+    let path: String
+    let text: String
+    let index: GLSLDocumentIndex
+}
+
+private func resolveExistingInclude(_ includePath: String, relativeTo docPath: String) async -> (path: String, text: String)? {
+    let candidates = [
+        resolveGLSLIncludePath(includePath, relativeTo: docPath),
+        resolveGLSLIncludePath(includePath, relativeTo: ModelHost.workspaceRoot + "/_"),
+    ]
+    for path in candidates where !path.isEmpty {
+        if let text = try? await HostFiles.readText(path) {
+            return (path, text)
+        }
+    }
+    return nil
+}
+
+private func collectIncludedDocuments(startingFrom includes: [GLSLInclude], relativeTo docPath: String) async -> [IncludedGLSL] {
+    var visited: Set<String> = docPath.isEmpty ? [] : [docPath]
+    var queue: [(includePath: String, fromPath: String)] = includes.map { ($0.path, docPath) }
+    var collected: [IncludedGLSL] = []
+
+    while !queue.isEmpty, collected.count < 16 {
+        let next = queue.removeFirst()
+        guard let resolved = await resolveExistingInclude(next.includePath, relativeTo: next.fromPath),
+              visited.insert(resolved.path).inserted else { continue }
+        let idx = analyzeGLSL(resolved.text)
+        collected.append(IncludedGLSL(path: resolved.path, text: resolved.text, index: idx))
+        for child in idx.includes {
+            queue.append((child.path, resolved.path))
+        }
+    }
+    return collected
 }

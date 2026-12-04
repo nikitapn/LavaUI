@@ -6,10 +6,18 @@ variables (`gl_Position`) and functions (`texture`, `mix`), comments and
 preprocessor lines are coloured, `{` indents, and the status bar says GLSL.
 That part is the manifest's `languages` entry and needs no module.
 
-Hover on a built-in shows what it is: every built-in function's signatures
-and what it does, the `gl_*` variables, and the types (`vec3`, `mat3x4`,
-`usampler2DArray`). The shader's own functions and variables get no card;
-that would need a parser, and this is about what an extension can answer.
+Its model also acts as a language server (`LavaLanguageServer`) through the
+editor's own LSP client:
+
+- **Hover** on built-ins: every built-in function's signatures and summary,
+  the `gl_*` variables, and the types (`vec3`, `mat3x4`, `usampler2DArray`).
+- **Go to definition** (Ctrl+click): jumps to the shader's own functions,
+  structs, interface blocks, macros, globals, and `#include` targets (as
+  well as definitions inside `#include`d files).
+- **Semantic tokens**: colours user-defined structs/blocks (`type`), user
+  function declarations and calls (`function`), `#define` macros (`macro`),
+  and non-swizzle struct fields (`property`) on top of `CodeLexer`'s
+  keyword/built-in palette.
 
 And it checks GLSL shaders with `glslangValidator`:
 
@@ -27,7 +35,7 @@ And it checks GLSL shaders with `glslangValidator`:
 | GLSL | `languages` | `.glsl .vert .frag .geom .comp .tesc .tese .mesh .task` and the ray-tracing stages |
 | GLSL Problems | `documentActions` | files in the GLSL language (`"languages": ["glsl"]`) |
 | GLSL Marks | `fileDecorations` | the folder's shaders, listed by `rg --files` (so what git ignores is left out) |
-| `glsl` | `languageServers` (`"server": "model"`) | built-in hover through `LavaLanguageServer` and the editor's LSP client |
+| `glsl` | `languageServers` (`"server": "model"`) | hover, go-to-definition, and semantic tokens through `LavaLanguageServer` |
 
 It needs `glslangValidator` (glslang) on `PATH` where the folder is: the
 remote host, for a remote folder. Without it the extension says so once in
