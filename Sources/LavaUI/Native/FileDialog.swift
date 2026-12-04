@@ -58,11 +58,15 @@ public enum FileDialog {
     }
 
     /// Asks where to save a file, suggesting `defaultName`. `nil` when cancelled
-    /// or no picker is available.
+    /// or no picker is available. `directory` is where it opens — the
+    /// project the file belongs to — when it is a folder on this machine;
+    /// otherwise wherever the last dialog left off, or the home folder.
     public static func saveFile(
-        title: String = "Save File", filters: [Filter] = [], defaultName: String? = nil
+        title: String = "Save File", filters: [Filter] = [], defaultName: String? = nil,
+        directory: URL? = nil
     ) -> URL? {
-        run(Request(mode: .save, title: title, filters: filters, defaultName: defaultName)).first
+        run(Request(mode: .save, title: title, filters: filters, defaultName: defaultName,
+                    directory: directory)).first
     }
 
     /// The calling window's compositor surface, set by `LavaClient`: the
@@ -81,6 +85,18 @@ public enum FileDialog {
         var title: String
         var filters: [Filter]
         var defaultName: String? = nil
+        var directory: URL? = nil
+
+        /// Where the dialog opens: the folder asked for if it is one here,
+        /// else where the last one left off, else home.
+        func start(last: String?) -> String {
+            var isFolder: ObjCBool = false
+            if let path = directory?.standardizedFileURL.path,
+               FileManager.default.fileExists(atPath: path, isDirectory: &isFolder), isFolder.boolValue {
+                return path
+            }
+            return last ?? NSHomeDirectory()
+        }
     }
 
     private static func run(_ request: Request) -> [URL] {
@@ -128,7 +144,7 @@ public enum FileDialog {
     private static func runExplorer(_ binary: String, _ request: Request) -> [URL] {
         let output = NSTemporaryDirectory() + "lava-choice-\(UUID().uuidString)"
         defer { try? FileManager.default.removeItem(atPath: output) }
-        let start = lastDirectory ?? NSHomeDirectory()
+        let start = request.start(last: lastDirectory)
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
         process.arguments = explorerArguments(
@@ -181,7 +197,9 @@ public enum FileDialog {
         case .openMultiple: args += ["--multiple", "--separator=\n"]
         case .save:
             args += ["--save", "--confirm-overwrite"]
-            if let name = request.defaultName { args.append("--filename=\(name)") }
+            // zenity takes the folder as the start of the name.
+            let folder = request.start(last: lastDirectory)
+            args.append("--filename=\(folder)/\(request.defaultName ?? "")")
         case .folder:
             args.append("--directory")
         }

@@ -107,7 +107,8 @@ extension EditorSession {
         let name = workspaceName ?? project?.name ?? "Workspace"
         guard let chosen = FileDialog.saveFile(
             title: "Save Workspace As", filters: Self.workspaceFilters,
-            defaultName: "\(name).\(EditorWorkspace.pathExtension)"
+            defaultName: "\(name).\(EditorWorkspace.pathExtension)",
+            directory: workspaceURL?.deletingLastPathComponent() ?? project?.tree.root
         ) else { return }
         let url = chosen.pathExtension.lowercased() == EditorWorkspace.pathExtension
             ? chosen.standardizedFileURL

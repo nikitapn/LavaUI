@@ -11,9 +11,13 @@ import Observation
 ///
 /// One `LSPClient` per server and root — sourcekit-lsp for one package,
 /// clangd for one build — started the first time a document needs it and
-/// kept until the session ends: a language server is slow to start and
-/// slower to index, so stopping it when the last tab closes would be paid for
-/// on the next tab. Documents are kept in step from `sync`, which the session
+/// kept while it belongs to what the window has open: a language server is
+/// slow to start and slower to index, so stopping it when the last tab
+/// closes would be paid for on the next tab. What it does not outlive is the
+/// window moving to another folder — a worktree switch is one, and each used
+/// to leave a sourcekit-lsp indexing behind for the rest of the session — or
+/// a change to its own settings (`retireUnrelatedServers`,
+/// `retireChangedServers`). Documents are kept in step from `sync`, which the session
 /// calls (debounced) whenever its documents change: open when a tab first
 /// has text, change when its text differs from what the server last saw,
 /// save when it stops being modified, close when the tab goes.
@@ -48,13 +52,15 @@ final class LanguageServers {
 
     final class Server {
         let client: LSPClient
+        /// What it was started with, so a change to its settings is noticed.
+        let config: LanguageServerConfig
         /// What the config says it serves — which files it can warm.
-        let languages: Set<String>
+        var languages: Set<String> { Set(config.languages) }
         var capabilities: ServerCapabilities?
         var reportedFailure = false
-        init(client: LSPClient, languages: Set<String>) {
+        init(client: LSPClient, config: LanguageServerConfig) {
             self.client = client
-            self.languages = languages
+            self.config = config
         }
     }
 
@@ -114,6 +120,7 @@ final class LanguageServers {
     func sync(
         _ documents: [EditorDocument], active: Int, configs: [LanguageServerConfig], workspaceRoot: URL?
     ) {
+        retireChangedServers(configs)
         var live = Set<Int>()
         warm.tabs = documents.compactMap { $0.url?.standardizedFileURL.path }
         if documents.contains(where: { document in
@@ -149,6 +156,7 @@ final class LanguageServers {
         for id in opened.keys where !live.contains(id) { close(id) }
         lookingUp.formIntersection(live)
         unserved.formIntersection(live)
+        retireUnrelatedServers(workspaceRoot)
         semantic = semantic.filter { live.contains($0.key) }
         // Highlighting only for the tab in front: it is what is on screen,
         // and a server asked about every tab after each edit does the work
@@ -198,6 +206,8 @@ final class LanguageServers {
         result: Result<DecodedSemanticTokens?, LSPClientError>
     ) {
         semanticInFlight.remove(id)
+        // From a server retired meanwhile: its tab is attached elsewhere now.
+        guard servers[key] != nil, opened[id]?.key == key else { return }
         switch result {
         case .success(let decoded?):
             // Nothing at all for a file with text in it is a server that is
@@ -537,11 +547,82 @@ final class LanguageServers {
         return lines
     }
 
-    /// Settings changed: tabs no server wanted may be wanted now. Servers
-    /// already running keep the command they were started with.
+    /// Settings changed: tabs no server wanted may be wanted now. A server
+    /// whose own settings changed is restarted by the next `sync`.
     func settingsChanged() {
         unserved.removeAll()
     }
+
+    // MARK: Retiring servers
+
+    /// The folder the last `sync` was for, to notice the window leaving one.
+    @ObservationIgnored private var syncedRoot: String?
+
+    /// A server whose config changed — command, languages, options — or that
+    /// was disabled or removed is stopped, and its tabs are attached again by
+    /// the same `sync`, to the server as it is configured now. Anything else
+    /// would keep the old command until the editor restarts.
+    private func retireChangedServers(_ configs: [LanguageServerConfig]) {
+        for (key, server) in servers where configs.first(where: { $0.name == key.name }) != server.config {
+            retire(key)
+        }
+    }
+
+    /// Servers no tab is open with and that have nothing to do with the
+    /// folder the window has now: rooted outside it, and not above it. A
+    /// package nested inside the folder (`Examples/X`) is the folder's; so is
+    /// the package a subfolder belongs to. With no folder open, idle servers
+    /// stop only when the folder goes away — a lone file's server is still
+    /// kept between its tabs, which is what it always did.
+    private func retireUnrelatedServers(_ workspaceRoot: URL?) {
+        let root = workspaceRoot?.standardizedFileURL.path
+        let left = root != syncedRoot && syncedRoot != nil
+        syncedRoot = root
+        guard root != nil || left else { return }
+        let used = Set(opened.values.map(\.key))
+        for key in servers.keys where !used.contains(key) {
+            if let root, Self.related(key.root, root) { continue }
+            retire(key)
+        }
+    }
+
+    /// One folder is the other, or inside it.
+    static func related(_ a: String, _ b: String) -> Bool {
+        a == b || a.hasPrefix(b.hasSuffix("/") ? b : b + "/") || b.hasPrefix(a.hasSuffix("/") ? a : a + "/")
+    }
+
+    /// Stops one server and forgets everything it said. Its tabs are
+    /// forgotten as opened, so the next `sync` attaches them afresh.
+    private func retire(_ key: Key) {
+        guard let server = servers.removeValue(forKey: key) else { return }
+        server.client.stop()
+        var paths = Set<String>()
+        for (id, open) in opened where open.key == key {
+            opened[id] = nil
+            paths.insert(open.path)
+            semantic[id] = nil
+            semanticRetries[id] = nil
+            semanticWanted.remove(id)
+            cacheLooked.remove(id)
+        }
+        // What it published for files no other server has open.
+        let elsewhere = Set(opened.values.map(\.path))
+        for path in diagnostics.keys
+        where (paths.contains(path) || path.hasPrefix(key.root + "/")) && !elsewhere.contains(path) {
+            diagnostics[path] = nil
+        }
+        semanticUnsupported.remove(key)
+        refreshes[key] = nil
+        warm.answered.remove(key)
+        warm.crashed.remove(key)
+        warm.progress[key] = nil
+        warm.listed.remove(key.root)
+        semanticGeneration &+= 1
+        requestSync()
+    }
+
+    /// The servers running, by name and root. For tests.
+    var running: [Key] { Array(servers.keys) }
 
     private func attach(
         _ document: EditorDocument, url: URL, configs: [LanguageServerConfig], workspaceRoot: URL?
@@ -601,7 +682,7 @@ final class LanguageServers {
         ) { event in
             MainQueue.async { owner.servers?.handle(event, from: key) }
         }
-        let server = Server(client: client, languages: Set(config.languages))
+        let server = Server(client: client, config: config)
         servers[key] = server
         client.start()
         return server

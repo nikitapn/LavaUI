@@ -578,6 +578,169 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(session.active.text, "")
     }
 
+    // MARK: - Language servers follow the window
+
+    /// A stand-in server: a `sleep` with a duration nothing else uses, so
+    /// whether its process still runs can be asked of `pgrep`. It never
+    /// answers `initialize`, which the editor does not need to start it,
+    /// key it by name and root, and stop it.
+    private func writeServerSettings(seconds: String) throws {
+        let settings = """
+            {"lsp": {"servers": {
+              "sourcekit-lsp": {"enabled": false},
+              "clangd": {"enabled": false},
+              "stand-in": {"command": ["/bin/sleep", "\(seconds)"], "languages": ["swift"],
+                           "rootMarkers": ["Package.swift"]}
+            }}}
+            """
+        try writeFile(AppSettings.directoryURL.appendingPathComponent("editor.json"), settings)
+    }
+
+    private func standInRuns(_ seconds: String) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        process.arguments = ["-f", "^/bin/sleep \(seconds)$"]
+        process.standardOutput = FileHandle.nullDevice
+        try? process.run()
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    private func uniqueSeconds() -> String { "4\(Int.random(in: 100_000...999_999)).5" }
+
+    func testSwitchingFoldersStopsTheOldFoldersServersAndKeepsNestedPackages() throws {
+        let seconds = uniqueSeconds()
+        try writeServerSettings(seconds: seconds)
+        let first = scratchRoot.appendingPathComponent("first", isDirectory: true)
+        let second = scratchRoot.appendingPathComponent("second", isDirectory: true)
+        let nested = second.appendingPathComponent("Examples/Nested", isDirectory: true)
+        for folder in [first, second, nested] {
+            try writeFile(folder.appendingPathComponent("Package.swift"), "// swift-tools-version: 6.0\n")
+            try writeFile(folder.appendingPathComponent("main.swift"), "print(1)\n")
+        }
+        let session = EditorSession()
+        defer { session.languageServers.stopAll() }
+        session.openFolder(first)
+        session.open([first.appendingPathComponent("main.swift")])
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            session.syncLanguageServers()
+            return session.languageServers.running.map(\.root) == [first.path]
+        }, "running: \(session.languageServers.running)")
+
+        session.openFolder(second)
+        session.open([nested.appendingPathComponent("main.swift")])
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            session.syncLanguageServers()
+            return session.languageServers.running.map(\.root) == [nested.path]
+        }, "running: \(session.languageServers.running)")
+        XCTAssertFalse(session.documents.contains { $0.url?.path.hasPrefix(first.path) == true })
+
+        // Closing the nested package's last tab keeps its server: it is part
+        // of the folder still open.
+        session.close(try XCTUnwrap(session.documents.firstIndex { $0.url?.path.hasPrefix(nested.path) == true }))
+        session.syncLanguageServers()
+        XCTAssertEqual(session.languageServers.running.map(\.root), [nested.path])
+
+        // Both processes were started; only the first folder's is gone.
+        XCTAssertTrue(waitUntil(timeout: 6) { self.countStandIns(seconds) == 1 },
+                      "stand-ins left: \(countStandIns(seconds))")
+    }
+
+    func testChangingAServersSettingsRestartsItWithTheNewCommand() throws {
+        let before = uniqueSeconds(), after = uniqueSeconds()
+        try writeServerSettings(seconds: before)
+        let folder = scratchRoot.appendingPathComponent("package", isDirectory: true)
+        try writeFile(folder.appendingPathComponent("Package.swift"), "// swift-tools-version: 6.0\n")
+        try writeFile(folder.appendingPathComponent("main.swift"), "print(1)\n")
+        let session = EditorSession()
+        defer { session.languageServers.stopAll() }
+        session.openFolder(folder)
+        session.open([folder.appendingPathComponent("main.swift")])
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            session.syncLanguageServers()
+            return self.standInRuns(before)
+        })
+
+        try writeServerSettings(seconds: after)
+        session.reloadEditorSettings()
+        XCTAssertTrue(waitUntil(timeout: 6) {
+            session.syncLanguageServers()
+            return self.standInRuns(after) && !self.standInRuns(before)
+        }, "before runs: \(standInRuns(before)), after runs: \(standInRuns(after))")
+        XCTAssertEqual(session.languageServers.running.map(\.root), [folder.path])
+    }
+
+    private func countStandIns(_ seconds: String) -> Int {
+        let process = Process()
+        let out = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+        process.arguments = ["-c", "-f", "^/bin/sleep \(seconds)$"]
+        process.standardOutput = out
+        try? process.run()
+        process.waitUntilExit()
+        let text = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        return Int(text.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    }
+
+    // MARK: - Save As starts in the window's folder
+
+    /// A stand-in for the picker: chooses `saved.txt` in whatever folder it
+    /// was told to open in — the last argument. Only inside the scratch
+    /// folder: a picker started anywhere else (the home folder, before the
+    /// fix) answers a path there that no test expects, rather than letting
+    /// the test write a file into the real home folder.
+    private func installStandInPicker() throws -> URL {
+        let script = scratchRoot.appendingPathComponent("picker.sh")
+        try writeFile(script, """
+            #!/bin/sh
+            for arg in "$@"; do
+              case "$arg" in --output=*) output="${arg#--output=}" ;; esac
+              start="$arg"
+            done
+            case "$start" in
+              \(scratchRoot.path)/*) printf '%s/saved.txt\\n' "$start" > "$output" ;;
+              *) printf '%s/outside-scratch/saved.txt\\n' "\(scratchRoot.path)" > "$output" ;;
+            esac
+            """)
+        chmod(script.path, 0o755)
+        setenv("LAVA_FILE_CHOOSER", script.path, 1)
+        return script
+    }
+
+    func testSaveAsOfAnUntitledBufferStartsInTheOpenFolder() throws {
+        _ = try installStandInPicker()
+        defer { unsetenv("LAVA_FILE_CHOOSER") }
+        let folder = scratchRoot.appendingPathComponent("project", isDirectory: true)
+        try writeFile(folder.appendingPathComponent("README.md"), "readme")
+        let session = EditorSession()
+        session.openFolder(folder)
+        session.newDocument()
+        session.documents[session.activeIndex].text = "new file"
+        session.documents[session.activeIndex].isModified = true
+
+        XCTAssertTrue(session.save())
+        let saved = folder.appendingPathComponent("saved.txt")
+        XCTAssertEqual(session.active.url?.standardizedFileURL, saved.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "new file")
+    }
+
+    /// A file saved before opens Save As beside itself, wherever the folder is.
+    func testSaveAsOfASavedFileStartsBesideIt() throws {
+        _ = try installStandInPicker()
+        defer { unsetenv("LAVA_FILE_CHOOSER") }
+        let folder = scratchRoot.appendingPathComponent("project", isDirectory: true)
+        let elsewhere = scratchRoot.appendingPathComponent("elsewhere/deeper", isDirectory: true)
+        let file = elsewhere.appendingPathComponent("notes.txt")
+        try writeFile(folder.appendingPathComponent("README.md"), "readme")
+        try writeFile(file, "notes")
+        let session = EditorSession()
+        session.openFolder(folder)
+        session.open([file])
+        XCTAssertTrue(session.saveDocument(session.activeIndex, choosePath: true))
+        XCTAssertEqual(session.active.url?.standardizedFileURL,
+                       elsewhere.appendingPathComponent("saved.txt").standardizedFileURL)
+    }
+
     // MARK: - Files changed on disk while open
 
     /// A file opened with no folder open — nothing but the tabs' own watch

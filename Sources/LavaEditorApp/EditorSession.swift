@@ -1188,7 +1188,8 @@ final class EditorSession {
         if let url = document.url, !choosePath {
             target = url
         } else {
-            guard let url = FileDialog.saveFile(title: "Save As", defaultName: document.name) else { return false }
+            guard let url = FileDialog.saveFile(title: "Save As", defaultName: document.name,
+                                                directory: saveDirectory(for: document)) else { return false }
             target = url
         }
         if !overwrite, !choosePath, refuseOverwritingChangedFile(index) { return false }
@@ -1204,6 +1205,15 @@ final class EditorSession {
         if !choosePath, document.url != nil { project?.refreshStatus() }
         notice = "Saved \(documents[index].name)"
         return true
+    }
+
+    /// Where Save As opens: beside the file if it has been saved before,
+    /// else in the open folder, else beside the workspace file — never the
+    /// home folder while the window has a place of its own.
+    func saveDirectory(for document: EditorDocument) -> URL? {
+        document.url?.deletingLastPathComponent()
+            ?? project?.tree.root
+            ?? workspaceURL?.deletingLastPathComponent()
     }
 
     func reload() {
