@@ -4,6 +4,13 @@
 /// so the buffer stays plain, selectable, Vim-editable Org text while `Tab`,
 /// `Shift+Tab`, and `Enter` keep every column aligned.
 public enum OrgTable {
+    public enum Style: Sendable {
+        /// Org-mode separator junction (`|---+---+---|`).
+        case org
+        /// GFM Markdown separator junction (`|---|---|---|`).
+        case markdown
+    }
+
     public struct Edit: Equatable, Sendable {
         /// Character offset range in the document buffer to replace.
         public var range: Range<Int>
@@ -25,27 +32,37 @@ public enum OrgTable {
     }
 
     public static func isSeparatorLine(_ line: Substring) -> Bool {
-        let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
-        return trimmed.hasPrefix("|-")
+        var trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+        while let last = trimmed.last, last == " " || last == "\t" { trimmed = trimmed.dropLast() }
+        guard trimmed.first == "|" else { return false }
+        if trimmed.hasPrefix("|-") { return true }
+        // Markdown GFM separator: `| --- | :---: | ---: |` (only `|`, `-`, `:`, `+`, spaces, with at least one `-`).
+        var hasDash = false
+        for ch in trimmed {
+            if ch == "-" { hasDash = true }
+            else if ch == "|" || ch == ":" || ch == "+" || ch == " " || ch == "\t" { continue }
+            else { return false }
+        }
+        return hasDash
     }
 
-    /// Aligns the Org table containing `caretOffset`, keeping the caret in its current cell.
-    public static func align(in text: String, at caretOffset: Int) -> Edit? {
-        transform(in: text, at: caretOffset, action: .align)
+    /// Aligns the Org/Markdown table containing `caretOffset`, keeping the caret in its current cell.
+    public static func align(in text: String, at caretOffset: Int, style: Style = .org) -> Edit? {
+        transform(in: text, at: caretOffset, action: .align, style: style)
     }
 
-    /// Aligns the Org table containing `caretOffset` and advances to the next
+    /// Aligns the Org/Markdown table containing `caretOffset` and advances to the next
     /// (or previous, when `backwards: true`) cell. Appends a new empty row when
     /// advancing past the last cell of the table.
-    public static func tab(in text: String, at caretOffset: Int, backwards: Bool = false) -> Edit? {
-        transform(in: text, at: caretOffset, action: backwards ? .prevCell : .nextCell)
+    public static func tab(in text: String, at caretOffset: Int, backwards: Bool = false, style: Style = .org) -> Edit? {
+        transform(in: text, at: caretOffset, action: backwards ? .prevCell : .nextCell, style: style)
     }
 
-    /// Aligns the Org table containing `caretOffset` and moves to the same column
+    /// Aligns the Org/Markdown table containing `caretOffset` and moves to the same column
     /// in the next row (inserting a new empty row if at the bottom of the table
     /// or directly above a separator).
-    public static func newline(in text: String, at caretOffset: Int) -> Edit? {
-        transform(in: text, at: caretOffset, action: .nextRow)
+    public static func newline(in text: String, at caretOffset: Int, style: Style = .org) -> Edit? {
+        transform(in: text, at: caretOffset, action: .nextRow, style: style)
     }
 
     // MARK: - Implementation
@@ -68,7 +85,7 @@ public enum OrgTable {
         let text: Substring
     }
 
-    private static func transform(in text: String, at caretOffset: Int, action: Action) -> Edit? {
+    private static func transform(in text: String, at caretOffset: Int, action: Action, style: Style) -> Edit? {
         let lines = splitLines(text)
         guard !lines.isEmpty else { return nil }
 
@@ -201,7 +218,8 @@ public enum OrgTable {
             switch row {
             case .separator:
                 let segs = widths.map { String(repeating: "-", count: $0 + 2) }
-                lineStr = indent + "|" + segs.joined(separator: "+") + "|"
+                let junction = style == .markdown ? "|" : "+"
+                lineStr = indent + "|" + segs.joined(separator: junction) + "|"
             case .data(let cells):
                 let isHeader = firstSeparator.map { r < $0 } ?? false
                 var parts: [String] = []

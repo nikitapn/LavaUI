@@ -228,7 +228,7 @@ struct LavaEditorView: View {
                     indentationFormat: indentation,
                     followBuffer: session.active.followBuffer,
                     highlightSource: session.active.highlightSource,
-                    projectionSource: session.active.language == .org ? session.orgProjection : nil,
+                    projectionSource: session.currentProjectionSource,
                     style: documentStyle(appearance),
                     font: session.documentFont(tabSize: indentation.tabSize),
                     showLineNumbers: session.showLineNumbers,

@@ -330,26 +330,43 @@ final class EditorSession {
     /// paint need it, and have no view of their own to ask.
     var imageEditor: Editor? { fontEditor }
     @ObservationIgnored let orgProjection = OrgProjectionSource()
+    @ObservationIgnored let markdownProjection = MarkdownProjectionSource()
     var orgFoldedHeaders: [Int: Set<Int>] = [:]
     @ObservationIgnored private var zoomFonts: [Int: (regular: UIFont, bold: UIFont?, italic: UIFont?, boldItalic: UIFont?)] = [:]
 
+    var currentProjectionSource: RowProjectionSource? {
+        switch active.language {
+        case .org: return orgProjection
+        case .markdown: return markdownProjection
+        default: return nil
+        }
+    }
+
     var currentFoldedLines: [Range<Int>] {
-        guard active.language == .org,
-              let headers = orgFoldedHeaders[active.id],
-              !headers.isEmpty else { return [] }
-        return OrgActions.foldedLineRanges(in: active.text, foldedHeaders: headers)
+        guard let headers = orgFoldedHeaders[active.id], !headers.isEmpty else { return [] }
+        switch active.language {
+        case .org:
+            return OrgActions.foldedLineRanges(in: active.text, foldedHeaders: headers)
+        case .markdown:
+            return MarkdownActions.foldedLineRanges(in: active.text, foldedHeaders: headers)
+        default:
+            return []
+        }
     }
 
     @discardableResult
     func toggleOrgFold(atLine line: Int) -> Bool {
-        guard active.language == .org else { return false }
+        guard active.language == .org || active.language == .markdown else { return false }
         var headers = orgFoldedHeaders[active.id] ?? []
         if headers.contains(line) {
             headers.remove(line)
             orgFoldedHeaders[active.id] = headers.isEmpty ? nil : headers
             return true
         }
-        guard OrgActions.foldableRange(in: active.text, atLine: line) != nil else { return false }
+        let foldable: Range<Int>? = active.language == .org
+            ? OrgActions.foldableRange(in: active.text, atLine: line)
+            : MarkdownActions.foldableRange(in: active.text, atLine: line)
+        guard foldable != nil else { return false }
         headers.insert(line)
         orgFoldedHeaders[active.id] = headers
         return true
@@ -357,13 +374,15 @@ final class EditorSession {
 
     @discardableResult
     func cycleOrgGlobalFolds() -> Bool {
-        guard active.language == .org else { return false }
+        guard active.language == .org || active.language == .markdown else { return false }
         let existing = orgFoldedHeaders[active.id] ?? []
         if !existing.isEmpty {
             orgFoldedHeaders[active.id] = nil
             return true
         }
-        let top = OrgActions.topLevelFoldHeaders(in: active.text)
+        let top = active.language == .org
+            ? OrgActions.topLevelFoldHeaders(in: active.text)
+            : MarkdownActions.topLevelFoldHeaders(in: active.text)
         guard !top.isEmpty else { return false }
         orgFoldedHeaders[active.id] = Set(top)
         return true

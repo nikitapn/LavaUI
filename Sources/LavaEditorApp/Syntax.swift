@@ -74,6 +74,7 @@ enum Language: String, CaseIterable {
             return SyntaxHighlighter(lexer: CodeLexer(.javascript), identity: "javascript")
         case .python: return SyntaxHighlighter(lexer: CodeLexer(.python), identity: "python")
         case .org: return SyntaxHighlighter(lexer: OrgLexer(), identity: "org")
+        case .markdown: return SyntaxHighlighter(lexer: MarkdownLexer(), identity: "markdown")
         default: return SyntaxHighlighter(rules: rules)
         }
     }

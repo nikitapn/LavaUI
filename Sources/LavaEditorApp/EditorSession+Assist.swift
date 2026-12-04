@@ -239,14 +239,16 @@ extension EditorSession {
     }
 
     private func handleOrgKey(_ event: KeyEvent) -> Bool {
-        guard active.language == .org, !active.hasInvalidUTF8,
+        let lang = active.language
+        guard (lang == .org || lang == .markdown), !active.hasInvalidUTF8,
               let caret = controller.caretOffset() else { return false }
+        let tableStyle: OrgTable.Style = lang == .markdown ? .markdown : .org
 
-        // Ctrl+Enter / Alt+Enter: toggle checkbox or cycle TODO keyword on the current line.
+        // Ctrl+Enter / Alt+Enter: toggle checkbox or (in Org) cycle TODO keyword on the current line.
         if event.key == KeyCode.enter, (event.control || event.alt), !event.superKey {
-            if let edit = OrgActions.toggleCheckbox(in: active.text, at: caret)
-                ?? OrgActions.cycleTodo(in: active.text, at: caret)
-            {
+            let edit = OrgActions.toggleCheckbox(in: active.text, at: caret)
+                ?? (lang == .org ? OrgActions.cycleTodo(in: active.text, at: caret) : nil)
+            if let edit {
                 return controller.insert(
                     edit.replacement,
                     replacing: edit.range,
@@ -258,9 +260,9 @@ extension EditorSession {
 
         guard !event.control, !event.alt, !event.superKey else { return false }
 
-        // Inside an Org table: Tab / Shift+Tab / Enter handle alignment & cell navigation.
+        // Inside a pipe table: Tab / Shift+Tab / Enter handle alignment & cell navigation.
         if event.key == KeyCode.tab {
-            if let edit = OrgTable.tab(in: active.text, at: caret, backwards: event.shift) {
+            if let edit = OrgTable.tab(in: active.text, at: caret, backwards: event.shift, style: tableStyle) {
                 return controller.insert(
                     edit.replacement,
                     replacing: edit.range,
@@ -283,7 +285,7 @@ extension EditorSession {
         if event.key == KeyCode.enter, !event.shift,
            !vimEnabled || vimStatus == VimEditing.Mode.insert.rawValue
         {
-            if let edit = OrgTable.newline(in: active.text, at: caret) {
+            if let edit = OrgTable.newline(in: active.text, at: caret, style: tableStyle) {
                 return controller.insert(
                     edit.replacement,
                     replacing: edit.range,
