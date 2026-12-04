@@ -155,6 +155,7 @@ var products: [Product] = [
     .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
     .library(name: "LavaModelGuest", targets: ["LavaModelGuest"]),
     .library(name: "LavaJSONRPC", targets: ["LavaJSONRPC"]),
+    .library(name: "LavaLanguageServer", targets: ["LavaLanguageServer"]),
     .library(name: "LavaExtensionProtocol", targets: ["LavaExtensionProtocol"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
     .library(name: "LavaGuestRuntime", targets: ["LavaGuestRuntime"]),
@@ -624,6 +625,14 @@ var targets: [Target] = [
     // that routes requests to typed handlers — stdlib only, for a model that
     // speaks a protocol such as LSP. Re-exported by LavaModelGuest.
     .target(name: "LavaJSONRPC", dependencies: ["LavaBinaryCoding"]),
+    // A language server for a model to be, on LavaJSONRPC: the protocol's
+    // types, documents kept in step with positions converted, and the
+    // lifecycle, so an extension supplies only hover, definition,
+    // completion, semantic tokens and diagnostics. Stdlib only. Not
+    // re-exported by LavaModelGuest: its Codable conformances are kept in
+    // every binary that links it (~219 KB), so only a model serving a
+    // language depends on it.
+    .target(name: "LavaLanguageServer", dependencies: ["LavaJSONRPC"]),
     .target(
         name: "LavaModelGuest",
         dependencies: [
@@ -836,6 +845,9 @@ var targets: [Target] = [
     ),
     .testTarget(name: "LavaBinaryCodingTests", dependencies: ["LavaBinaryCoding"]),
     .testTarget(name: "LavaJSONRPCTests", dependencies: ["LavaJSONRPC"]),
+    .testTarget(name: "LavaLanguageServerTests", dependencies: ["LavaLanguageServer"]),
+    // The editor's LSP client against the guest SDK's server, in one process.
+    .testTarget(name: "LavaLanguageServerInteropTests", dependencies: ["LavaLanguageServer", "LavaLSPCore"]),
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
     .testTarget(
         name: "LavaGuestRuntimeTests",
