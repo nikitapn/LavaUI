@@ -433,6 +433,8 @@ final class HostModelInstance: @unchecked Sendable {
             event = ExtensionChannelIn(kind: .notice, data: Bytes(), message: text, invocation: 0)
         case .configureServer(let server, let overlay):
             event = ExtensionChannelIn(kind: .configureServer, data: Bytes(overlay), message: server, invocation: 0)
+        case .setSetting(let key, let value, let user):
+            event = ExtensionChannelIn(kind: .setSetting, data: Bytes([user ? 1 : 0] + value), message: key, invocation: 0)
         }
         condition.lock()
         defer { condition.unlock() }

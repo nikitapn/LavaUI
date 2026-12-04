@@ -143,6 +143,14 @@ LAVA_MODEL_IMPORT("configure_server")
 int32_t lava_model_configure_server(const void *_Nullable name, uint32_t name_length,
                                     const void *_Nullable overlay, uint32_t overlay_length);
 
+/// Writes setting `key` of this extension to a settings file — `file` 0 the
+/// folder's, 1 the user's — as `value` (JSON), or removes it when `value` is
+/// empty. The editor checks it against the manifest's `settings`, and the
+/// new value comes back as a `settings` invocation. 0 = sent, -1 = refused.
+LAVA_MODEL_IMPORT("settings_set")
+int32_t lava_model_settings_set(const void *_Nullable key, uint32_t key_length,
+                                const void *_Nullable value, uint32_t value_length, uint32_t file);
+
 /// A line for the editor's notice bar, at most 1000 bytes of UTF-8.
 LAVA_MODEL_IMPORT("show_notice")
 int32_t lava_model_show_notice(const void *_Nullable text, uint32_t length);

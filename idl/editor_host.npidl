@@ -483,6 +483,10 @@ enum ExtensionEventKind: u32 {
   /// this workspace: `data` is the overlay's JSON, or empty to remove it.
   /// The editor checks the extension's manifest allows it.
   configureServer,
+  /// The model asked to write its extension's setting `message`: `data` is
+  /// one byte, 0 for the folder's settings file and 1 for the user's, then
+  /// the value's JSON, or nothing after the byte to remove it.
+  setSetting,
 }
 
 message ExtensionChannelOut {

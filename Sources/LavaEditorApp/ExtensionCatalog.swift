@@ -174,13 +174,16 @@ private struct ExtensionManifest: Decodable {
     /// Language servers its model may configure for the open folder
     /// (`ModelEditor.configureServer`), whoever provides them.
     let configuresServers: [String]?
+    /// Settings its model reads (`ModelSettings`), set under
+    /// `extensions.<id>` in the settings files.
+    let settings: [ExtensionSettingDeclaration]?
 
     var commands: [ExtensionCommand] { commandList ?? [] }
     var languageServers: [ExtensionLanguageServer] { languageServerList ?? [] }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, id, view, model, commandList = "commands", languages
-        case languageServerList = "languageServers", configuresServers
+        case languageServerList = "languageServers", configuresServers, settings
     }
 
     func validate(in bundle: URL) throws -> (commands: [InstalledCommand], languageServers: [InstalledLanguageServer]) {
@@ -247,6 +250,25 @@ private struct ExtensionManifest: Decodable {
         guard configuresServers?.isEmpty != false || model != nil else {
             throw SelectionExtension.Failure(message: "configuresServers needs a model to do the configuring.")
         }
+        if let settings, !settings.isEmpty {
+            guard model != nil else {
+                throw SelectionExtension.Failure(message: "settings need a model to read them.")
+            }
+            guard settings.count <= 256, Set(settings.map(\.key)).count == settings.count else {
+                throw SelectionExtension.Failure(message: "settings: at most 256, each key once.")
+            }
+            for setting in settings {
+                guard !setting.key.isEmpty, setting.key.utf8.count <= 128, setting.key.utf8.allSatisfy({
+                    (97...122).contains($0) || (65...90).contains($0) || (48...57).contains($0) || [45, 95].contains($0)
+                }) else {
+                    throw SelectionExtension.Failure(message: "settings: invalid key \"\(setting.key)\".")
+                }
+                if let value = setting.defaultValue, value != .null, !setting.accepts(value) {
+                    throw SelectionExtension.Failure(
+                        message: "settings: \(setting.key)'s default must be \(setting.typeDescription).")
+                }
+            }
+        }
         let viewURL = try regularFile(views ? view : nil)
         let modelURL = try regularFile(model)
         let installedServers: [InstalledLanguageServer] = try languageServers.map { entry in
@@ -295,6 +317,8 @@ struct ExtensionCatalog {
     var languageServers: [InstalledLanguageServer] = []
     /// The language servers each extension may configure, by extension id.
     var configurableServers: [String: Set<String>] = [:]
+    /// The settings each extension declares, by extension id.
+    var settings: [String: [ExtensionSettingDeclaration]] = [:]
     var errors: [String] = []
 
     /// Where extensions are installed: one folder each.
@@ -363,6 +387,9 @@ struct ExtensionCatalog {
                 catalog.languageServers.append(contentsOf: acceptedServers)
                 if let servers = manifest.configuresServers, !servers.isEmpty {
                     catalog.configurableServers[manifest.id] = Set(servers)
+                }
+                if let settings = manifest.settings, !settings.isEmpty {
+                    catalog.settings[manifest.id] = settings
                 }
             } catch {
                 catalog.errors.append("\(bundle.lastPathComponent): \(error.localizedDescription)")

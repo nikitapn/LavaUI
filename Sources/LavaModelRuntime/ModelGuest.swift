@@ -292,6 +292,7 @@ public final class ModelGuest: @unchecked Sendable {
         link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
         link.onConfigureServer = { [weak self] name, overlay in self?.configureServer(name, overlay: overlay) ?? -1 }
+        link.onSettingsSet = { [weak self] key, value, file in self?.setSetting(key, value: value, file: file) ?? -1 }
         link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
     }
 
@@ -653,6 +654,14 @@ public final class ModelGuest: @unchecked Sendable {
         return 0
     }
 
+    /// `settings_set`: the key's shape is checked here, the rest by the
+    /// editor against the manifest.
+    private func setSetting(_ key: String, value: [UInt8], file: UInt32) -> Int32 {
+        guard let onEditorAction, !key.isEmpty, key.utf8.count <= 128, file <= 1, takeActionToken() else { return -1 }
+        onEditorAction(.setSetting(key: key, value: value, user: file == 1))
+        return 0
+    }
+
     /// The largest overlay a model may send for a language server.
     public static let maximumServerOverlayBytes = 64 << 10
 
@@ -863,6 +872,7 @@ public final class ModelGuest: @unchecked Sendable {
         var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
         var onNotice: (String) -> Int32 = { _ in -1 }
         var onConfigureServer: (String, [UInt8]) -> Int32 = { _, _ in -1 }
+        var onSettingsSet: (String, [UInt8], UInt32) -> Int32 = { _, _, _ in -1 }
         var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
 
         /// A path argument: UTF-8, at most 4 KiB.
@@ -1057,6 +1067,15 @@ public final class ModelGuest: @unchecked Sendable {
                   let overlay = link.bytes(i32(a[2]), i32(a[3]), limit: ModelGuest.maximumServerOverlayBytes)
             else { return refused }
             return [.i32(UInt32(bitPattern: link.onConfigureServer(name, overlay)))]
+        }
+        // (key, key_length, value, value_length, file): the value JSON, or
+        // none to remove; file 0 the folder's, 1 the user's.
+        define("settings_set", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: 128),
+                  let key = String(validating: raw, as: UTF8.self),
+                  let value = link.bytes(i32(a[2]), i32(a[3]), limit: 1 << 20)
+            else { return refused }
+            return [.i32(UInt32(bitPattern: link.onSettingsSet(key, value, i32(a[4]))))]
         }
         define("show_notice", [.i32, .i32], [.i32]) { a in
             guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumNoticeBytes) else {

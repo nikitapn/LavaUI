@@ -280,6 +280,11 @@ public enum EditorCommands {
             reply(id, InvocationResult(error: "The model could not read the editor's request."))
             return
         }
+        if case .settings(let values) = invocation {
+            reply(id, InvocationResult())
+            ModelSettings.receive(values)
+            return
+        }
         if case .languageServer(let name, let session, let event) = invocation {
             // In order, here: a handler task per invocation would not keep it.
             reply(id, InvocationResult())
@@ -292,6 +297,98 @@ public enum EditorCommands {
     private static func reply(_ id: Int32, _ result: InvocationResult) {
         guard var bytes = try? BinaryEncoder().encode(result) else { return }
         _ = bytes.withUnsafeMutableBytes { lava_model_invocation_reply(id, $0.baseAddress, UInt32($0.count)) }
+    }
+}
+
+/// The extension's settings, as its manifest declares them (`"settings"`),
+/// resolved by the editor from the user's and the folder's settings files
+/// — `"extensions": {"<id>": {"<key>": …}}` — with defaults filled in and
+/// values of the wrong type replaced by them. For a remote folder too: the
+/// editor resolves them where the files are and sends them over.
+///
+/// They arrive just after the model starts, and again whenever one changes;
+/// `ready()` waits for the first.
+///
+/// ```swift
+/// await ModelSettings.ready()
+/// let config = ModelSettings.value("config").string
+/// for await changed in ModelSettings.changes() where changed.contains("config") { reload() }
+/// ```
+public enum ModelSettings {
+    /// Which settings file `set` writes.
+    public enum File: UInt8, Sendable {
+        /// `.lava/settings.json` in the open folder.
+        case folder = 0
+        /// The user's `editor.json`.
+        case user = 1
+    }
+
+    nonisolated(unsafe) private static var values: [String: JSONValue] = [:]
+    nonisolated(unsafe) private static var received = false
+    nonisolated(unsafe) private static var waiting: [CheckedContinuation<Void, Never>] = []
+    nonisolated(unsafe) private static var listeners: [Int: AsyncStream<Set<String>>.Continuation] = [:]
+    nonisolated(unsafe) private static var nextListener = 0
+
+    /// Every setting, by key.
+    public static var all: [String: JSONValue] { values }
+
+    /// One setting; `.null` for a key the manifest does not declare, or
+    /// before the first delivery.
+    public static func value(_ key: String) -> JSONValue { values[key] ?? .null }
+
+    /// One setting decoded as `type`.
+    public static func decode<T: Decodable>(_ key: String, as type: T.Type) throws -> T {
+        try JSONValueDecoder().decode(type, from: value(key))
+    }
+
+    /// Whether the editor has sent them yet.
+    public static var isReady: Bool { received }
+
+    /// Returns once the editor has sent them: at once after the first time.
+    public static func ready() async {
+        guard !received else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    /// The keys that changed, each time any do; the first delivery lists
+    /// every key. Each call is a stream of its own.
+    public static func changes() -> AsyncStream<Set<String>> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Set<String>.self, bufferingPolicy: .unbounded)
+        let id = nextListener
+        nextListener += 1
+        listeners[id] = continuation
+        continuation.onTermination = { _ in listeners[id] = nil }
+        return stream
+    }
+
+    /// Writes one setting to a settings file, or removes it with nil. The
+    /// editor checks it against the manifest — a key it declares, a value of
+    /// its type, a file its `scope` allows — writes the file, and the new
+    /// value comes back as a change. False when refused at once (too many
+    /// requests too fast); the editor logs anything it refuses after.
+    @discardableResult
+    public static func set(_ key: String, _ value: JSONValue?, in file: File = .folder) -> Bool {
+        var name = Array(key.utf8)
+        var bytes = value?.serialized() ?? []
+        return name.withUnsafeMutableBytes { name in
+            bytes.withUnsafeMutableBytes { bytes in
+                lava_model_settings_set(name.baseAddress, UInt32(name.count), bytes.baseAddress, UInt32(bytes.count),
+                                        UInt32(file.rawValue))
+            }
+        } == 0
+    }
+
+    static func receive(_ bytes: [UInt8]) {
+        guard case .object(let fields)? = JSONValue.parse(bytes) else { return }
+        let first = !received
+        let changed = first ? Set(fields.keys).union(values.keys)
+            : Set(fields.keys.filter { fields[$0] != values[$0] }).union(values.keys.filter { fields[$0] == nil })
+        values = fields
+        received = true
+        for continuation in waiting { continuation.resume() }
+        waiting.removeAll()
+        guard !changed.isEmpty else { return }
+        for listener in listeners.values { listener.yield(changed) }
     }
 }
 

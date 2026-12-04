@@ -87,6 +87,7 @@ folder being edited. Opening a repository cannot install code.
 | `commands` | The entries below. May be left out by an extension that only declares languages or language servers. |
 | `languages` | Languages it declares, see [Languages](#languages). |
 | `languageServers` | Language servers it provides (native `"command"` or `"server": "model"`). |
+| `settings` | Settings its model reads, see [Settings](#settings). Needs a `model`. |
 | `configuresServers` | Language servers its model may configure for the open folder with `ModelEditor.configureServer`, whoever provides them: `["clangd"]`. Needs a `model`. |
 
 Each command:
@@ -268,6 +269,56 @@ While it answers any request, a model may also ask the editor to open a
 file (`ModelEditor.openFile(path, line:, column:)`) or show a notice
 (`ModelEditor.showNotice`).
 
+### Settings
+
+An extension declares its settings in the manifest, and the user sets them
+in the files the editor's own settings live in — `editor.json`, and the
+folder's `.lava/settings.json` — under the extension's id:
+
+```json
+"settings": [
+  { "key": "config", "type": "string", "title": "Build configuration", "scope": "folder" },
+  { "key": "jobs", "type": "number", "default": 8 },
+  { "key": "includeDirs", "type": "array", "default": [] }
+]
+```
+
+```json
+// .lava/settings.json
+{ "extensions": { "my.extension": { "config": "debug" } } }
+```
+
+| Field | Meaning |
+|---|---|
+| `key` | Letters, digits, `-` and `_`; once each. |
+| `type` | `string`, `number`, `boolean`, `array` or `object`. |
+| `default` | Its value when no file sets it, of that type; `null` without one. |
+| `scope` | `user` or `folder`: the only file that may set it. Without it either may, and the folder's wins. |
+| `title`, `description` | What it is, for people reading the manifest. |
+
+The editor resolves them as it resolves its own: the folder's file over
+the user's over the default. A value of the wrong type, or in a file its
+scope does not allow, is passed over, and the notice bar names its file
+and line, as it does for the editor's own settings.
+
+A model reads them with `ModelSettings`. The editor sends every model of
+the extension its settings when it starts — the commands model and each
+view's, local or on the remote host — and again whenever a file changes
+one:
+
+```swift
+await ModelSettings.ready()                      // the first delivery
+let config = ModelSettings.value("config").string
+let jobs = try ModelSettings.decode("jobs", as: Int.self)
+for await changed in ModelSettings.changes() where changed.contains("config") { reload() }
+```
+
+`ModelSettings.set(key, value, in: .folder)` (or `.user`) writes one, and
+`nil` removes it. The editor checks the key, the type and the scope,
+writes the file, and the new value comes back as a change. Like the
+editor's own settings writes, it rewrites the file as sorted JSON, without
+its comments. Refusals are in the Extension Log.
+
 ### Sections
 
 A `sidebarSection` puts rows under a header in the Explorer or Source
@@ -333,6 +384,7 @@ diagnostics arriving from a server it runs, calls
 | `ModelHost.environment` | The environment processes inherit, on the model's machine: the remote host's for a remote folder, whose `PATH` may not be the editor's. |
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
+| `ModelSettings` | The extension's settings, as the manifest declares them: `ready()`, `value`, `decode`, `changes()`, `set`. See [Settings](#settings). |
 | `ModelEditor.openFile`, `showNotice`, `configureServer` | Requests to the editor showing the extension. They return at once: false when refused on the spot (too many too fast, a path outside the workspace, a name that is not a server's). |
 | `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. `LanguageServer.serveEditor` serves the editor's sessions for a `"server": "model"` entry in the manifest; `Examples/GLSL` does this. |
 | `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base `LanguageServer` is built on. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |

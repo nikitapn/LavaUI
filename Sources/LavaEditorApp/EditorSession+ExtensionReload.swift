@@ -102,6 +102,8 @@ extension EditorSession {
         extensions = ExtensionCatalog.discover()
         // A reloaded model sets its overlays again when it starts.
         serverOverlays.removeAll()
+        // Declarations may have changed; running models get the new values.
+        refreshExtensionSettings()
         languageServers.extensionsReloaded()
         problems.clearExtensions()
         watchExtensionFolders()

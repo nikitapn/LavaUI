@@ -40,6 +40,8 @@ extension EditorSession {
             extensionLog.sink.info("Notice: \(text)", from: origin)
         case .configureServer(let server, let overlay):
             configureServer(server, overlay: overlay, from: extensionID)
+        case .setSetting(let key, let value, let user):
+            setExtensionSetting(key, value: value, inUserFile: user, from: extensionID)
         }
     }
 }

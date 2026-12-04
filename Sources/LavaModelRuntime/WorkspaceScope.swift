@@ -247,4 +247,8 @@ public enum ModelEditorAction: Sendable, Equatable {
     /// `arguments`, `initializationOptions`, `settings` — merged over the
     /// server's configuration, or empty to take this extension's away.
     case configureServer(server: String, overlay: [UInt8])
+    /// Writes the extension's setting `key` to the folder's settings file
+    /// (`user` false) or the user's, as `value` (JSON), or removes it when
+    /// `value` is empty. The editor checks it against the manifest.
+    case setSetting(key: String, value: [UInt8], user: Bool)
 }
