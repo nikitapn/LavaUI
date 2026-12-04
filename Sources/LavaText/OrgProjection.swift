@@ -28,12 +28,14 @@ public final class OrgProjectionSource: RowProjectionSource {
     /// 0 for preamble, headings, and empty lines; `level + 1` for body lines
     /// under a heading of `level` stars so content aligns under the heading title.
     private var bodyIndent: [Int] = []
+    private var tables = TableProjection()
 
     public init() {}
 
     public func prepare(for state: TextEditingState) {
         if cachedRevision == state.revision { return }
         cachedRevision = state.revision
+        tables.rebuild(for: state.text)
         let lines = state.text.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" })
         var indents: [Int] = []
         indents.reserveCapacity(lines.count)
@@ -78,6 +80,9 @@ public final class OrgProjectionSource: RowProjectionSource {
         result.reserveCapacity(result.count + spans.count)
 
         let isTableRow = spans.contains { $0.styleIndex == tablePipe }
+        let colWidths = tables.lineColWidths[line]
+        var lastPipeCol: Int?
+        var cellIndex = 0
         var cellConcealedDelta = 0
 
         for span in spans {
@@ -87,23 +92,33 @@ public final class OrgProjectionSource: RowProjectionSource {
 
             let s = span.styleIndex
             if s == tableRule {
-                // Replace ASCII `|---+---|` with equal-width spaces so the renderer
-                // draws crisp 1px horizontal/vertical grid lines at exact column centers.
-                result.append(InlineReplacement(
-                    range: lo..<hi,
-                    replacement: String(repeating: " ", count: hi - lo),
-                    styleIndex: tableRule
-                ))
-            } else if s == tablePipe {
-                // Compensate for any concealed markup inside the preceding cell so
-                // every vertical column border stays locked across all rows.
-                if cellConcealedDelta > 0 {
-                    result.append(InlineReplacement(
-                        range: lo..<lo,
-                        replacement: String(repeating: " ", count: cellConcealedDelta)
+                if let colWidths {
+                    result.append(contentsOf: tables.separatorReplacements(
+                        chars: chars, span: lo..<hi, colWidths: colWidths, styleIndex: tableRule
                     ))
-                    cellConcealedDelta = 0
+                } else {
+                    result.append(InlineReplacement(
+                        range: lo..<hi,
+                        replacement: String(repeating: " ", count: hi - lo),
+                        styleIndex: tableRule
+                    ))
                 }
+            } else if s == tablePipe {
+                if let prevPipe = lastPipeCol {
+                    let rawCellWidth = lo - prevPipe - 1
+                    let alignPad = (colWidths != nil && cellIndex < colWidths!.count)
+                        ? max(0, colWidths![cellIndex] - rawCellWidth) : 0
+                    let totalPad = alignPad + cellConcealedDelta
+                    if totalPad > 0 {
+                        result.append(InlineReplacement(
+                            range: lo..<lo,
+                            replacement: String(repeating: " ", count: totalPad)
+                        ))
+                    }
+                    cellConcealedDelta = 0
+                    cellIndex += 1
+                }
+                lastPipeCol = lo
                 result.append(InlineReplacement(range: lo..<hi, replacement: " ", styleIndex: tablePipe))
             } else if s == headingStars {
                 let level = hi - lo

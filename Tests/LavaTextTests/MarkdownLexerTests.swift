@@ -89,4 +89,39 @@ final class MarkdownLexerTests: XCTestCase {
         let edit = try XCTUnwrap(OrgTable.align(in: doc, at: alphaOffset, style: .markdown))
         XCTAssertTrue(edit.replacement.contains("|-------|-------|"))
     }
+
+    func testUnalignedMarkdownTableVirtuallyAlignsEveryRowAndSeparator() {
+        let doc = """
+        | Tag | Meaning |
+        |---|---|
+        | absent | Not in the public API |
+        | partial | Exists under a different shape, or only for some types |
+        | different | Present by design, intentionally not SwiftUI-compatible |
+        """
+        let state = TextEditingState(doc)
+        let lexer = MarkdownLexer()
+        let source = MarkdownProjectionSource()
+        source.prepare(for: state)
+
+        let lines = doc.split(omittingEmptySubsequences: false, whereSeparator: { $0 == "\n" }).map(String.init)
+        var projections: [RowProjection] = []
+        var pipeCols: [[Int]] = []
+        for (i, line) in lines.enumerated() {
+            let (spans, _) = lexer.highlight(line, state: .normal)
+            let reps = source.replacements(forLine: i, text: line, spans: spans, isCaretLine: false)
+            let proj = RowProjection(source: line, replacements: reps)
+            projections.append(proj)
+            let rawPipes = line.enumerated().compactMap { $0.element == "|" ? $0.offset : nil }
+            pipeCols.append(rawPipes.map { proj.displayColumn(forBufferColumn: $0) })
+        }
+
+        // Every single row (header, separator, and all 3 data rows) must have identical
+        // total display length AND identical display columns for all 3 vertical borders!
+        let expectedLen = projections[4].displayCount
+        let expectedPipes = pipeCols[4]
+        for i in 0..<projections.count {
+            XCTAssertEqual(projections[i].displayCount, expectedLen, "row \(i) display length mismatch")
+            XCTAssertEqual(pipeCols[i], expectedPipes, "row \(i) pipe columns mismatch")
+        }
+    }
 }
