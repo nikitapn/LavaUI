@@ -249,6 +249,14 @@ public final class ModelGuest: @unchecked Sendable {
 
         link.onLog = { [weak self] text in self?.onLog?(GuestLogLine(.log, text)) }
         link.onProcessStart = { [weak self] argv in self?.startProcess(argv) ?? -1 }
+        link.onProcessStartEx = { [weak self] argv, directory, changes, flags in
+            self?.startProcess(argv, directory: directory, changes: changes, inherit: flags & 1 == 0) ?? -EINVAL
+        }
+        link.onEnvironment = { [weak self] in
+            guard let self else { return [] }
+            return Array(self.inheritedEnvironment.sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }.joined(separator: "\0").utf8)
+        }
         link.onProcessWrite = { [weak self] handle, data in self?.processes[handle]?.write(data) ?? -1 }
         link.onProcessCloseInput = { [weak self] handle in _ = self?.processes[handle]?.write(nil) }
         link.onProcessStop = { [weak self] handle in self?.stopProcess(handle) }
@@ -529,15 +537,56 @@ public final class ModelGuest: @unchecked Sendable {
     }
 
     private func startProcess(_ argv: [String]) -> Int32 {
-        guard !argv.isEmpty, processes.count < limits.maxProcesses else { return -1 }
+        let handle = startProcess(argv, directory: workspaceRoot, environment: processEnvironment)
+        return handle < 0 ? -1 : handle
+    }
+
+    /// The environment a process the model starts inherits: the one the
+    /// model was given, or this process's own.
+    var inheritedEnvironment: [String: String] {
+        processEnvironment ?? ProcessInfo.processInfo.environment
+    }
+
+    /// `process_start_ex`: `directory` resolved inside the workspace (the
+    /// root when empty); `changes` applied over the inherited environment,
+    /// or over none — `NAME=value` sets, a bare `NAME` removes. A handle, or
+    /// a negative errno: `EINVAL` for an empty argv or a bad name, `EPERM` /
+    /// `ENOENT` / `ENOTDIR` for the folder, `EAGAIN` past `maxProcesses`.
+    private func startProcess(_ argv: [String], directory: String, changes: [String], inherit: Bool) -> Int32 {
+        var folder = workspaceRoot
+        if !directory.isEmpty {
+            guard let real = scope.resolve(directory) else {
+                return -WorkspaceScope.Errno(path: directory, scope: scope).code
+            }
+            var info = stat()
+            guard stat(real, &info) == 0 else { return -errno }
+            guard (info.st_mode & S_IFMT) == S_IFDIR else { return -ENOTDIR }
+            folder = real
+        }
+        var environment = inherit ? inheritedEnvironment : [:]
+        for change in changes {
+            if let equals = change.firstIndex(of: "=") {
+                let name = String(change[..<equals])
+                guard !name.isEmpty else { return -EINVAL }
+                environment[name] = String(change[change.index(after: equals)...])
+            } else {
+                environment[change] = nil
+            }
+        }
+        return startProcess(argv, directory: folder, environment: environment)
+    }
+
+    private func startProcess(_ argv: [String], directory: String, environment: [String: String]?) -> Int32 {
+        guard !argv.isEmpty else { return -EINVAL }
+        guard processes.count < limits.maxProcesses else { return -EAGAIN }
         let handle = nextHandle
         nextHandle &+= 1
         do {
             let process = try HostedProcess(
                 handle: handle,
                 argv: argv,
-                directory: workspaceRoot,
-                environment: processEnvironment,
+                directory: directory,
+                environment: environment,
                 post: { [weak self] kind, handle, value, bytes, then in
                     self?.post(kind, handle: handle, value: value, bytes: bytes, then: then)
                 }
@@ -545,7 +594,7 @@ public final class ModelGuest: @unchecked Sendable {
             processes[handle] = process
             return handle
         } catch {
-            return -1
+            return -ENOEXEC
         }
     }
 
@@ -780,6 +829,8 @@ public final class ModelGuest: @unchecked Sendable {
         let workspaceRoot: [UInt8]
         var onLog: (String) -> Void = { _ in }
         var onProcessStart: ([String]) -> Int32 = { _ in -1 }
+        var onProcessStartEx: ([String], String, [String], UInt32) -> Int32 = { _, _, _, _ in -EINVAL }
+        var onEnvironment: () -> [UInt8] = { [] }
         var onProcessWrite: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
         var onProcessCloseInput: (Int32) -> Void = { _ in }
         var onProcessStop: (Int32) -> Void = { _ in }
@@ -860,6 +911,29 @@ public final class ModelGuest: @unchecked Sendable {
             }
             let argv = raw.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
             return [.i32(UInt32(bitPattern: link.onProcessStart(argv)))]
+        }
+        // (argv, argv_length, directory, directory_length, environment,
+        // environment_length, flags): argv and environment NUL-separated,
+        // flags bit 0 to start from an empty environment. A handle, or a
+        // negative errno.
+        define("process_start_ex", [.i32, .i32, .i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            let invalid: [Value] = [.i32(UInt32(bitPattern: -EINVAL))]
+            guard let rawArgv = link.bytes(i32(a[0]), i32(a[1]), limit: 65536),
+                  let directory = i32(a[3]) == 0 ? "" : link.path(i32(a[2]), i32(a[3])),
+                  let rawEnvironment = link.bytes(i32(a[4]), i32(a[5]), limit: 1 << 20) else { return invalid }
+            func strings(_ raw: [UInt8]) -> [String]? {
+                var out: [String] = []
+                for part in raw.split(separator: 0) {
+                    guard let text = String(validating: part, as: UTF8.self) else { return nil }
+                    out.append(text)
+                }
+                return out
+            }
+            guard let argv = strings(rawArgv), let changes = strings(rawEnvironment) else { return invalid }
+            return [.i32(UInt32(bitPattern: link.onProcessStartEx(argv, directory, changes, i32(a[6]))))]
+        }
+        define("environment", [.i32, .i32], [.i32]) { a in
+            link.offer(link.onEnvironment(), at: i32(a[0]), capacity: i32(a[1]))
         }
         define("process_write", [.i32, .i32, .i32], [.i32]) { a in
             guard let data = link.bytes(i32(a[1]), i32(a[2]), limit: 1 << 20) else {

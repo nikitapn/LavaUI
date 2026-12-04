@@ -38,6 +38,29 @@ public enum ModelHost {
         }
     }
 
+    /// The environment a process started by the model inherits, on the
+    /// model's machine — the remote host's for a remote folder, whose `PATH`
+    /// may not be the editor's.
+    public static var environment: [String: String] {
+        var capacity = 16 << 10
+        while true {
+            var out = [UInt8](repeating: 0, count: capacity)
+            let length = out.withUnsafeMutableBytes { lava_model_environment($0.baseAddress, UInt32($0.count)) }
+            guard length >= 0 else { return [:] }
+            if Int(length) > capacity {
+                capacity = Int(length)
+                continue
+            }
+            var result: [String: String] = [:]
+            for entry in out.prefix(Int(length)).split(separator: 0) {
+                guard let equals = entry.firstIndex(of: UInt8(ascii: "=")) else { continue }
+                result[String(decoding: entry[entry.startIndex..<equals], as: UTF8.self)] =
+                    String(decoding: entry[(equals + 1)...], as: UTF8.self)
+            }
+            return result
+        }
+    }
+
     /// Entry point for `lava_start`: installs the host-driven Swift concurrency
     /// executor and starts `body` as the root task.
     public static func start(_ body: @escaping @Sendable () async -> Void) {
@@ -492,6 +515,13 @@ public struct HostFileChunks: AsyncSequence, Sendable {
 
 public struct ProcessGone: Error, Sendable {}
 
+/// A process that could not be started: `code` is the errno — `EINVAL` for
+/// an empty argv or a bad variable name, `EPERM`, `ENOENT` or `ENOTDIR` for
+/// the folder, `EAGAIN` past the model's process limit.
+public struct ProcessStartError: Error, Equatable, Sendable {
+    public let code: Int32
+}
+
 /// A native child process run by the host in `ModelHost.workspaceRoot`.
 public final class HostProcess: @unchecked Sendable {
     public let handle: Int32
@@ -513,6 +543,44 @@ public final class HostProcess: @unchecked Sendable {
         var bytes = Array(argv.joined(separator: "\0").utf8)
         let handle = bytes.withUnsafeMutableBytes { lava_model_process_start($0.baseAddress, UInt32($0.count)) }
         guard handle >= 0 else { throw ProcessGone() }
+        let process = HostProcess(handle: handle)
+        ModelHost.processes[handle] = process
+        return process
+    }
+
+    /// Starts a process in `directory` — inside the workspace, relative to
+    /// its root or absolute; the root when nil — with `environment` applied
+    /// over the one it would inherit (`ModelHost.environment`), or over an
+    /// empty one when `inheritEnvironment` is false. A nil value removes the
+    /// variable. `argv[0]` is found on the resulting `PATH`; there is no
+    /// shell. Throws a `ProcessStartError`.
+    ///
+    /// ```swift
+    /// let build = try HostProcess.start(["ninja", "-C", "out/debug", "all"],
+    ///                                   environment: ["NINJA_STATUS": "[%f/%t] ", "MAKEFLAGS": nil])
+    /// ```
+    public static func start(_ argv: [String], directory: String? = nil, environment: [String: String?] = [:],
+                             inheritEnvironment: Bool = true) throws -> HostProcess {
+        guard !argv.isEmpty else { throw ProcessStartError(code: 22) }   // EINVAL
+        for name in environment.keys where name.isEmpty || name.utf8.contains(UInt8(ascii: "=")) || name.utf8.contains(0) {
+            throw ProcessStartError(code: 22)
+        }
+        var rawArgv = Array(argv.joined(separator: "\0").utf8)
+        var rawDirectory = Array((directory ?? "").utf8)
+        var rawEnvironment = Array(environment.sorted { $0.key < $1.key }
+            .map { name, value in value.map { name + "=" + $0 } ?? name }
+            .joined(separator: "\0").utf8)
+        let handle = rawArgv.withUnsafeMutableBytes { argv in
+            rawDirectory.withUnsafeMutableBytes { directory in
+                rawEnvironment.withUnsafeMutableBytes { environment in
+                    lava_model_process_start_ex(argv.baseAddress, UInt32(argv.count),
+                                                directory.baseAddress, UInt32(directory.count),
+                                                environment.baseAddress, UInt32(environment.count),
+                                                inheritEnvironment ? 0 : 1)
+                }
+            }
+        }
+        guard handle >= 0 else { throw ProcessStartError(code: -handle) }
         let process = HostProcess(handle: handle)
         ModelHost.processes[handle] = process
         return process

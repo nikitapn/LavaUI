@@ -21,6 +21,24 @@ int32_t lava_model_workspace_root(void *_Nullable out, uint32_t capacity);
 LAVA_MODEL_IMPORT("process_start")
 int32_t lava_model_process_start(const void *_Nullable argv, uint32_t length);
 
+/// Starts a child process in `directory` (inside the workspace; the root
+/// when empty) with `environment` applied over the inherited one, or over
+/// none with `flags` bit 0: NUL-separated `NAME=value` to set, `NAME` to
+/// remove. `argv[0]` is found on the resulting PATH. Returns a handle >= 0,
+/// or a negative errno (EINVAL, EPERM, ENOENT, ENOTDIR, EAGAIN past the
+/// process limit).
+LAVA_MODEL_IMPORT("process_start_ex")
+int32_t lava_model_process_start_ex(const void *_Nullable argv, uint32_t argv_length,
+                                    const void *_Nullable directory, uint32_t directory_length,
+                                    const void *_Nullable environment, uint32_t environment_length,
+                                    uint32_t flags);
+
+/// The environment processes inherit on the model's machine, as
+/// NUL-separated `NAME=value`, sorted, written to `out` if it fits in
+/// `capacity`; returns the byte length needed.
+LAVA_MODEL_IMPORT("environment")
+int32_t lava_model_environment(void *_Nullable out, uint32_t capacity);
+
 /// Queues stdin bytes on the host: 0 = room left, 1 = queued past limit
 /// (wait for a `writable` event), -1 = process gone.
 LAVA_MODEL_IMPORT("process_write")
