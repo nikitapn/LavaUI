@@ -293,6 +293,7 @@ public final class ModelGuest: @unchecked Sendable {
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
         link.onConfigureServer = { [weak self] name, overlay in self?.configureServer(name, overlay: overlay) ?? -1 }
         link.onSettingsSet = { [weak self] key, value, file in self?.setSetting(key, value: value, file: file) ?? -1 }
+        link.onPrompt = { [weak self] request in self?.prompt(request) ?? -1 }
         link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
     }
 
@@ -662,6 +663,16 @@ public final class ModelGuest: @unchecked Sendable {
         return 0
     }
 
+    /// The largest question a model may ask: a pick of many rows.
+    public static let maximumPromptBytes = 8 << 20
+
+    /// `prompt`: passed on whole; the editor decodes it and decides.
+    private func prompt(_ request: [UInt8]) -> Int32 {
+        guard let onEditorAction, !request.isEmpty, takeActionToken() else { return -1 }
+        onEditorAction(.prompt(request))
+        return 0
+    }
+
     /// The largest overlay a model may send for a language server.
     public static let maximumServerOverlayBytes = 64 << 10
 
@@ -873,6 +884,7 @@ public final class ModelGuest: @unchecked Sendable {
         var onNotice: (String) -> Int32 = { _ in -1 }
         var onConfigureServer: (String, [UInt8]) -> Int32 = { _, _ in -1 }
         var onSettingsSet: (String, [UInt8], UInt32) -> Int32 = { _, _, _ in -1 }
+        var onPrompt: ([UInt8]) -> Int32 = { _ in -1 }
         var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
 
         /// A path argument: UTF-8, at most 4 KiB.
@@ -1076,6 +1088,13 @@ public final class ModelGuest: @unchecked Sendable {
                   let value = link.bytes(i32(a[2]), i32(a[3]), limit: 1 << 20)
             else { return refused }
             return [.i32(UInt32(bitPattern: link.onSettingsSet(key, value, i32(a[4]))))]
+        }
+        // (request, length): a PromptRequest.
+        define("prompt", [.i32, .i32], [.i32]) { a in
+            guard let request = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumPromptBytes) else {
+                return refused
+            }
+            return [.i32(UInt32(bitPattern: link.onPrompt(request)))]
         }
         define("show_notice", [.i32, .i32], [.i32]) { a in
             guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumNoticeBytes) else {

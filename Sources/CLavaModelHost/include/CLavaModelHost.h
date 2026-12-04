@@ -151,6 +151,13 @@ LAVA_MODEL_IMPORT("settings_set")
 int32_t lava_model_settings_set(const void *_Nullable key, uint32_t key_length,
                                 const void *_Nullable value, uint32_t value_length, uint32_t file);
 
+/// Asks the user something through the editor's palette: `request` is a
+/// LavaExtensionProtocol `PromptRequest`, at most 8 MiB. The answer comes as
+/// an `invoke` event with `EditorInvocation.promptAnswer` of the same id.
+/// 0 = sent, -1 = refused at once (too many too fast).
+LAVA_MODEL_IMPORT("prompt")
+int32_t lava_model_prompt(const void *_Nullable request, uint32_t length);
+
 /// A line for the editor's notice bar, at most 1000 bytes of UTF-8.
 LAVA_MODEL_IMPORT("show_notice")
 int32_t lava_model_show_notice(const void *_Nullable text, uint32_t length);

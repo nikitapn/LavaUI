@@ -265,6 +265,25 @@ model sets it again when it starts. `nil` takes it away. A
 files its database lists go to that server, though the database is in a
 build folder beside the sources rather than above them.
 
+**Asking the user.** A model can ask the user to pick from a list, or to
+type a line, in the editor's palette, and wait for the answer:
+
+```swift
+let config = await ModelEditor.pick(configs.map { PickItem(id: $0, label: $0, description: "out.\($0)") },
+                                    title: "Configuration", placeholder: "Pick a build")
+let target = await ModelEditor.input(title: "Target", value: lastTarget)
+```
+
+Typing narrows a pick as it narrows commands; the answer is the row's
+`id`, or the text, or nil when the user pressed Escape. A model may ask
+only while it answers something the user did — a command, a line action,
+a section's action — or within two seconds of one, or of a message from
+its view. A question nobody asked for is refused: nil at once, and a line
+in the Extension Log. One question is open at a time. The time the user
+spends answering does not count against the request's deadline: a
+command that asks waits as long as the user does, and has its whole
+deadline again after.
+
 While it answers any request, a model may also ask the editor to open a
 file (`ModelEditor.openFile(path, line:, column:)`) or show a notice
 (`ModelEditor.showNotice`).
@@ -385,6 +404,7 @@ diagnostics arriving from a server it runs, calls
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
 | `ModelSettings` | The extension's settings, as the manifest declares them: `ready()`, `value`, `decode`, `changes()`, `set`. See [Settings](#settings). |
+| `ModelEditor.pick`, `input` | A question in the editor's palette, awaited: the picked row's id or the text, nil when dismissed or refused. See [Asking the user](#requests-and-answers). |
 | `ModelEditor.openFile`, `showNotice`, `configureServer` | Requests to the editor showing the extension. They return at once: false when refused on the spot (too many too fast, a path outside the workspace, a name that is not a server's). |
 | `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. `LanguageServer.serveEditor` serves the editor's sessions for a `"server": "model"` entry in the manifest; `Examples/GLSL` does this. |
 | `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base `LanguageServer` is built on. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |

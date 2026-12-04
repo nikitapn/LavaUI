@@ -25,6 +25,9 @@ final class ModelCommands: @unchecked Sendable {
     /// thread.
     private let notices: @Sendable (String, ModelNotice) -> Void
     private let restarted: @Sendable (String) -> Void
+    /// Told when the user asks an extension for something, which is when
+    /// its model may ask the user something back.
+    private let intent: UserIntent
 
     private let lock = NSLock()
     private var instances: [String: Instance] = [:]
@@ -98,7 +101,9 @@ final class ModelCommands: @unchecked Sendable {
     init(runtime: any WorkspaceExtensions, log: ExtensionLogSink,
          actions: @escaping @Sendable (String, ModelEditorAction) -> Void,
          notices: @escaping @Sendable (String, ModelNotice) -> Void = { _, _ in },
-         restarted: @escaping @Sendable (String) -> Void = { _ in }) {
+         restarted: @escaping @Sendable (String) -> Void = { _ in },
+         intent: UserIntent = UserIntent()) {
+        self.intent = intent
         self.runtime = runtime
         self.log = log
         self.actions = actions
@@ -119,7 +124,19 @@ final class ModelCommands: @unchecked Sendable {
     private func invoke(extensionID: String, module: URL, _ invocation: EditorInvocation, root: String,
                         timeout: Double) throws -> InvocationResult {
         let bytes = try BinaryEncoder().encode(invocation)
-        let deadline = DispatchTime.now() + timeout
+        var deadline = DispatchTime.now() + timeout
+        switch invocation {
+        case .command, .selectionEdit, .runAction, .sectionAction:
+            intent.begin(extensionID)
+        default:
+            break
+        }
+        defer {
+            switch invocation {
+            case .command, .selectionEdit, .runAction, .sectionAction: intent.end(extensionID)
+            default: break
+            }
+        }
         let (instance, id, waiter) = lock.withLock { () -> (Instance, Int32, Waiter) in
             let instance = self.instance(for: extensionID, module: module, root: root)
             let id = nextID
@@ -144,9 +161,14 @@ final class ModelCommands: @unchecked Sendable {
             let failure = lock.withLock { instance.failure }
             throw Failure(message: failure ?? (status == 1 ? "The extension is busy." : "The extension did not start in time."))
         }
-        guard waiter.done.wait(timeout: deadline) == .success else {
-            lock.withLock { instance.channel }?.abandon(id)
-            throw Failure(message: "The extension did not answer within \(Int(timeout)) s.")
+        // The time the user spends on a question the model asked them is
+        // not the model's: while one is open, and for `timeout` after it.
+        while waiter.done.wait(timeout: deadline) != .success {
+            guard let later = intent.extended(extensionID, deadline: deadline, timeout: timeout) else {
+                lock.withLock { instance.channel }?.abandon(id)
+                throw Failure(message: "The extension did not answer within \(Int(timeout)) s.")
+            }
+            deadline = later
         }
         if let failure = waiter.failure { throw Failure(message: failure) }
         guard let reply = waiter.reply, !reply.isEmpty else { throw Failure(message: "The extension refused the request.") }

@@ -38,13 +38,18 @@ public enum EditorInvocation: Codable, Equatable, Sendable {
     /// it starts and again whenever a value changes. Answered at once and
     /// with nothing, by the guest SDK (`ModelSettings`).
     case settings(values: [UInt8])
+    /// The answer to the model's `PromptRequest` with this `id`: the picked
+    /// row's id or the text typed, or nil when the user dismissed it or the
+    /// editor would not ask. Answered at once and with nothing, by the
+    /// guest SDK, which resumes the `pick` or `input` waiting for it.
+    case promptAnswer(id: Int32, value: String?)
 
     public var commandID: String {
         switch self {
         case .command(let id, _), .selectionEdit(let id, _), .discoverActions(let id, _), .runAction(let id, _, _),
              .sectionChildren(let id, _, _), .sectionAction(let id, _, _, _), .decorations(let id, _),
              .languageServer(let id, _, _): id
-        case .settings: ""
+        case .settings, .promptAnswer: ""
         }
     }
 }

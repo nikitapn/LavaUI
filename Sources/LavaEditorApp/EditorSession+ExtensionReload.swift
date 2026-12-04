@@ -33,8 +33,14 @@ extension EditorSession {
         let models = ModelCommands(
             runtime: workspaceExtensions, log: extensionLog.sink, actions: extensionActionHandler,
             notices: { id, notice in MainQueue.async { owner.session?.sectionNotice(notice, from: id) } },
-            restarted: { id in MainQueue.async { owner.session?.sectionModelRestarted(id) } })
+            restarted: { id in MainQueue.async { owner.session?.sectionModelRestarted(id) } },
+            intent: extensionSettingsRelay.intent)
         modelCommands = models
+        // Already on the main queue: the relay hops there before calling.
+        extensionSettingsRelay.onPrompt { extensionID, request, allowed, respond in
+            guard let session = owner.session else { return respond(nil) }
+            session.showPrompt(request, from: extensionID, allowed: allowed, respond: respond)
+        }
         languageServers.processes = ModelLanguageServerProcesses(base: processes, models: models)
         let terminal = self.terminal
         extensionLog.isShown = { [weak terminal] in terminal?.isOpen == true && terminal?.content == .extensions }

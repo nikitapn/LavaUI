@@ -251,4 +251,7 @@ public enum ModelEditorAction: Sendable, Equatable {
     /// (`user` false) or the user's, as `value` (JSON), or removes it when
     /// `value` is empty. The editor checks it against the manifest.
     case setSetting(key: String, value: [UInt8], user: Bool)
+    /// A question for the user: a `PromptRequest` (LavaExtensionProtocol),
+    /// which the editor answers with an `EditorInvocation.promptAnswer`.
+    case prompt([UInt8])
 }

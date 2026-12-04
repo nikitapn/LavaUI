@@ -168,6 +168,7 @@ final class RemoteExtensionsTests: XCTestCase {
           (import "lava_model_v1" "show_notice" (func $notice (param i32 i32) (result i32)))
           (import "lava_model_v1" "configure_server" (func $configure (param i32 i32 i32 i32) (result i32)))
           (import "lava_model_v1" "settings_set" (func $set (param i32 i32 i32 i32 i32) (result i32)))
+          (import "lava_model_v1" "prompt" (func $prompt (param i32 i32) (result i32)))
           (memory (export "memory") 1)
           (data (i32.const 100) "f.txt")
           (data (i32.const 120) "2 failed")
@@ -184,7 +185,8 @@ final class RemoteExtensionsTests: XCTestCase {
                 (drop (call $open (i32.const 100) (i32.const 5) (i32.const 2) (i32.const 5)))
                 (drop (call $notice (i32.const 120) (i32.const 8)))
                 (drop (call $configure (i32.const 140) (i32.const 6) (i32.const 160) (i32.const 21)))
-                (drop (call $set (i32.const 200) (i32.const 6) (i32.const 220) (i32.const 7) (i32.const 1))))))
+                (drop (call $set (i32.const 200) (i32.const 6) (i32.const 220) (i32.const 7) (i32.const 1)))
+                (drop (call $prompt (i32.const 200) (i32.const 6))))))
         )
         """#
         let modelURL = HostTestFixture.shared.scratch
@@ -200,11 +202,12 @@ final class RemoteExtensionsTests: XCTestCase {
             onEditorAction: { action in lock.withLock { actions.append(action) } })
         defer { channel.close() }
         let deadline = Date().addingTimeInterval(10)
-        while lock.withLock({ actions.count }) < 4, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        while lock.withLock({ actions.count }) < 5, Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
         XCTAssertEqual(lock.withLock { actions }, [
             .openFile(path: root.path + "/f.txt", line: 2, column: 5), .notice("2 failed"),
             .configureServer(server: "clangd", overlay: Array(#"{"arguments":["--x"]}"#.utf8)),
             .setSetting(key: "config", value: Array(#""debug""#.utf8), user: true),
+            .prompt(Array("config".utf8)),
         ])
     }
 

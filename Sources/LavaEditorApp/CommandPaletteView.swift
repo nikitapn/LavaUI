@@ -34,6 +34,10 @@ struct CommandPaletteView: View {
             case KeyCode.g where event.control, KeyCode.x where event.alt:
                 session.closeCommandPalette()
             case KeyCode.enter:
+                if palette.prompt?.request.kind == .input {
+                    session.answerPrompt(palette.query)
+                    return true
+                }
                 guard palette.selection < matches.count else { return true }
                 session.runCommand(matches[palette.selection])
             case KeyCode.up,
@@ -72,12 +76,24 @@ struct CommandPaletteView: View {
         let session = self.session
         let palette = self.palette
         let pickingBuffer = palette.mode == .buffers
+        let request = palette.prompt?.request
+        let typing = request?.kind == .input
+        let prompt: String
+        let placeholder: String
+        if let request {
+            prompt = request.title.isEmpty ? (typing ? "Input" : "Pick") : request.title
+            placeholder = request.placeholder
+        } else {
+            prompt = pickingBuffer ? "Buffer" : "M-x"
+            placeholder = pickingBuffer ? "Filter open buffers" : "Run a command"
+        }
         return VStack(spacing: 0) {
             HStack(alignment: .center, spacing: 8) {
-                Text(pickingBuffer ? "Buffer" : "M-x", color: theme.accent, font: session.fonts.tab, lineLimit: 1)
+                Text(prompt, color: theme.accent, font: session.fonts.tab, lineLimit: 1)
+                    .agentId("command-prompt")
                 TextField(
                     text: Binding(get: { palette.query }, set: { palette.query = $0 }),
-                    placeholder: pickingBuffer ? "Filter open buffers" : "Run a command",
+                    placeholder: placeholder,
                     font: session.fonts.tab,
                     focusRing: FocusRingStyle.none, restingOutline: false
                 )
@@ -87,13 +103,18 @@ struct CommandPaletteView: View {
                 // At the end, where its width changing as the count does
                 // moves nothing: before the prompt, it shifted the prompt and
                 // the text being typed on every keystroke.
-                Text("\(matches.isEmpty ? 0 : selection + 1)/\(matches.count)",
-                     color: .muted, font: session.fonts.status, lineLimit: 1)
+                if !typing {
+                    Text("\(matches.isEmpty ? 0 : selection + 1)/\(matches.count)",
+                         color: .muted, font: session.fonts.status, lineLimit: 1)
+                }
             }
             .padding(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
 
-            if matches.isEmpty {
-                Text(pickingBuffer ? "No buffer matches “\(palette.query)”." : "No command matches “\(palette.query)”.",
+            if typing {
+                EmptyView()
+            } else if matches.isEmpty {
+                Text(request != nil ? "Nothing matches “\(palette.query)”."
+                     : pickingBuffer ? "No buffer matches “\(palette.query)”." : "No command matches “\(palette.query)”.",
                      color: .muted, font: session.fonts.status)
                     .padding(EdgeInsets(top: 4, leading: 12, bottom: 8, trailing: 12))
             } else {

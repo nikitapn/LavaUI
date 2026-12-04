@@ -5,6 +5,7 @@ import LavaEditorSettings
 import LavaExtensionProtocol
 import LavaLSPCore
 import LavaModelRuntime
+import LavaUI
 
 /// One entry of a manifest's `"settings"`: a value the extension's model
 /// reads (`ModelSettings`) and the user sets in `editor.json` or the
@@ -125,15 +126,106 @@ enum ExtensionSettings {
     }
 }
 
+/// What the user has just asked of each extension, so that a model's
+/// question (`ModelEditor.pick`, `input`) appears only when it answers
+/// something the user did: a request in flight — a command, a line action,
+/// a section's action — or one that ended, or a message from its view,
+/// within `grace` seconds.
+final class UserIntent: @unchecked Sendable {
+    static let grace = 2.0
+    private let lock = NSLock()
+    private var inFlight: [String: Int] = [:]
+    private var last: [String: DispatchTime] = [:]
+    private var prompting: [String: Int] = [:]
+    private var promptClosed: [String: DispatchTime] = [:]
+
+    func begin(_ extensionID: String) { lock.withLock { inFlight[extensionID, default: 0] += 1 } }
+
+    func end(_ extensionID: String) {
+        lock.withLock {
+            inFlight[extensionID] = max(0, (inFlight[extensionID] ?? 1) - 1)
+            last[extensionID] = .now()
+        }
+    }
+
+    /// The user did something in one of its views.
+    func touch(_ extensionID: String) { lock.withLock { last[extensionID] = .now() } }
+
+    func allows(_ extensionID: String) -> Bool {
+        lock.withLock {
+            if (inFlight[extensionID] ?? 0) > 0 { return true }
+            guard let last = last[extensionID] else { return false }
+            return DispatchTime.now().uptimeNanoseconds < last.uptimeNanoseconds + UInt64(Self.grace * 1e9)
+        }
+    }
+
+    func promptOpened(_ extensionID: String) { lock.withLock { prompting[extensionID, default: 0] += 1 } }
+
+    func promptClosed(_ extensionID: String) {
+        lock.withLock {
+            prompting[extensionID] = max(0, (prompting[extensionID] ?? 1) - 1)
+            promptClosed[extensionID] = .now()
+        }
+    }
+
+    /// How much longer to wait for a request than `deadline`, which had
+    /// `timeout` seconds in it: the time the user spends on the model's
+    /// question is not the model's. While one is open, a little longer and
+    /// ask again; once it closed, `timeout` from then. Nil: no longer.
+    func extended(_ extensionID: String, deadline: DispatchTime, timeout: Double) -> DispatchTime? {
+        lock.withLock {
+            if (prompting[extensionID] ?? 0) > 0 { return .now() + 0.5 }
+            guard let closed = promptClosed[extensionID] else { return nil }
+            let after = closed + timeout
+            return after > deadline && after > .now() ? after : nil
+        }
+    }
+}
+
 /// Hands every model the editor starts its extension's settings: when it
 /// starts or starts again (a reset), and whenever they change. One place
 /// for all of them — the commands instance, each view's, local or on the
-/// remote host — as they all come through `WorkspaceExtensions`.
+/// remote host — as they all come through `WorkspaceExtensions`. Its
+/// questions to the user come through here too, and their answers go back
+/// to the instance that asked.
 final class ExtensionSettingsRelay: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [String: [UInt8]] = [:]
     private var channels: [ObjectIdentifier: ChannelBox] = [:]
     private var nextID: Int32 = -1
+    let intent = UserIntent()
+    /// Shows a model's question: the extension, the request, whether the
+    /// user just asked something of it, and where the answer goes — once.
+    /// Called on the main queue; set by the session.
+    private var promptHandler: (@Sendable (String, PromptRequest, Bool, @escaping @Sendable (String?) -> Void) -> Void)?
+
+    func onPrompt(_ handler: @escaping @Sendable (String, PromptRequest, Bool, @escaping @Sendable (String?) -> Void) -> Void) {
+        lock.withLock { promptHandler = handler }
+    }
+
+    /// A `.prompt` from the model on `box`: shown if the user just asked
+    /// something of the extension, else answered nil at once. A request that
+    /// does not decode cannot be answered — it has no id to answer to.
+    func prompt(_ bytes: [UInt8], from box: ChannelBox) {
+        guard let request = try? BinaryDecoder().decode(PromptRequest.self, from: bytes) else { return }
+        let extensionID = box.extensionID
+        let intent = intent
+        let answered = NSLock()
+        nonisolated(unsafe) var done = false
+        let respond: @Sendable (String?) -> Void = { [weak self, weak box] value in
+            guard answered.withLock({ defer { done = true }; return !done }) else { return }
+            intent.promptClosed(extensionID)
+            guard let self, let channel = box?.current else { return }
+            self.send(.promptAnswer(id: request.id, value: value), to: channel)
+        }
+        intent.promptOpened(extensionID)
+        let allowed = intent.allows(extensionID)
+        guard let handler = lock.withLock({ promptHandler }) else {
+            respond(nil)
+            return
+        }
+        MainQueue.async { handler(extensionID, request, allowed, respond) }
+    }
 
     /// A model's channel, which `openModel` returns only after the model
     /// may already have reset.
@@ -203,8 +295,12 @@ final class ExtensionSettingsRelay: @unchecked Sendable {
     /// apart from the caller's own and kept from it.
     static func isSettingsReply(_ id: Int32) -> Bool { id < 0 }
 
-    private func send(_ bytes: [UInt8], to channel: any ExtensionModelChannel, attempt: Int = 0) {
-        guard let invocation = try? BinaryEncoder().encode(EditorInvocation.settings(values: bytes)) else { return }
+    private func send(_ bytes: [UInt8], to channel: any ExtensionModelChannel) {
+        send(.settings(values: bytes), to: channel)
+    }
+
+    private func send(_ request: EditorInvocation, to channel: any ExtensionModelChannel, attempt: Int = 0) {
+        guard let invocation = try? BinaryEncoder().encode(request) else { return }
         let id: Int32 = lock.withLock {
             defer { nextID = nextID == Int32.min ? -1 : nextID - 1 }
             return nextID
@@ -217,7 +313,7 @@ final class ExtensionSettingsRelay: @unchecked Sendable {
             if channel.invoke(id, invocation) == 1, attempt < 20 {
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.1) { [weak self, weak channel] in
                     guard let self, let channel else { return }
-                    self.send(bytes, to: channel, attempt: attempt + 1)
+                    self.send(request, to: channel, attempt: attempt + 1)
                 }
             }
         }
@@ -248,7 +344,14 @@ struct SettingsDeliveringExtensions: WorkspaceExtensions {
                 if let channel = box.resetHappened() { relay.deliver(to: box, channel: channel) }
                 onReset()
             },
-            onError: onError, onLog: onLog, onEditorAction: onEditorAction,
+            onError: onError, onLog: onLog,
+            onEditorAction: { action in
+                if case .prompt(let bytes) = action {
+                    relay.prompt(bytes, from: box)
+                } else {
+                    onEditorAction(action)
+                }
+            },
             onReply: { id, bytes in
                 guard !ExtensionSettingsRelay.isSettingsReply(id) else { return }
                 onReply(id, bytes)
@@ -272,7 +375,11 @@ private final class SettingsChannel: ExtensionModelChannel, @unchecked Sendable 
         self.relay = relay
     }
 
-    func send(_ bytes: [UInt8]) -> Int32 { base.send(bytes) }
+    /// A view's message to its model: the user did something in it.
+    func send(_ bytes: [UInt8]) -> Int32 {
+        relay.intent.touch(box.extensionID)
+        return base.send(bytes)
+    }
     func reset() { base.reset() }
     func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 { base.invoke(id, bytes) }
     func abandon(_ id: Int32) { base.abandon(id) }

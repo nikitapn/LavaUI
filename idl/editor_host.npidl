@@ -487,6 +487,9 @@ enum ExtensionEventKind: u32 {
   /// one byte, 0 for the folder's settings file and 1 for the user's, then
   /// the value's JSON, or nothing after the byte to remove it.
   setSetting,
+  /// The model asked the user something: `data` is a `PromptRequest`
+  /// (LavaExtensionProtocol). The editor answers with an invocation.
+  prompt,
 }
 
 message ExtensionChannelOut {

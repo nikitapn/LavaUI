@@ -212,6 +212,43 @@ public enum ModelEditor {
         } == 0
     }
 
+    nonisolated(unsafe) private static var prompts: [Int32: CheckedContinuation<String?, Never>] = [:]
+    nonisolated(unsafe) private static var nextPrompt: Int32 = 1
+
+    /// Asks the user to pick one of `items` in the editor's palette, where
+    /// typing narrows them as it narrows commands. The picked row's id, or
+    /// nil when the user dismissed it.
+    ///
+    /// Only while the model answers something the user did — a command, a
+    /// line action, a section's action — or just after its view sent it a
+    /// message: a question nobody asked for is refused, and nil comes back
+    /// at once. One question at a time per window.
+    public static func pick(_ items: [PickItem], title: String = "", placeholder: String = "") async -> String? {
+        await ask(PromptRequest(id: 0, kind: .pick, title: title, placeholder: placeholder,
+                                items: Array(items.prefix(PromptRequest.maximumItems))))
+    }
+
+    /// Asks the user for a line of text in the editor's palette, starting
+    /// as `value`. The text, or nil when the user dismissed it. Allowed when
+    /// `pick` is.
+    public static func input(title: String = "", placeholder: String = "", value: String = "") async -> String? {
+        await ask(PromptRequest(id: 0, kind: .input, title: title, placeholder: placeholder, value: value))
+    }
+
+    private static func ask(_ request: PromptRequest) async -> String? {
+        var request = request
+        request.id = nextPrompt
+        nextPrompt = nextPrompt == Int32.max ? 1 : nextPrompt + 1
+        guard var bytes = try? BinaryEncoder().encode(request) else { return nil }
+        let sent = bytes.withUnsafeMutableBytes { lava_model_prompt($0.baseAddress, UInt32($0.count)) } == 0
+        guard sent else { return nil }
+        return await withCheckedContinuation { prompts[request.id] = $0 }
+    }
+
+    static func answered(_ id: Int32, _ value: String?) {
+        prompts.removeValue(forKey: id)?.resume(returning: value)
+    }
+
     /// A line for the editor's notice bar; cut to 1000 bytes.
     @discardableResult
     public static func showNotice(_ text: String) -> Bool {
@@ -278,6 +315,11 @@ public enum EditorCommands {
     static func received(_ id: Int32, _ bytes: [UInt8]) {
         guard let invocation = try? BinaryDecoder().decode(EditorInvocation.self, from: bytes) else {
             reply(id, InvocationResult(error: "The model could not read the editor's request."))
+            return
+        }
+        if case .promptAnswer(let prompt, let value) = invocation {
+            reply(id, InvocationResult())
+            ModelEditor.answered(prompt, value)
             return
         }
         if case .settings(let values) = invocation {

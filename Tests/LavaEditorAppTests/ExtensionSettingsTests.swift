@@ -130,9 +130,12 @@ final class ExtensionSettingsTests: XCTestCase {
             var closed = false
             let onReset: @Sendable () -> Void
             let onReply: @Sendable (Int32, [UInt8]) -> Void
-            init(onReset: @escaping @Sendable () -> Void, onReply: @escaping @Sendable (Int32, [UInt8]) -> Void) {
+            let onEditorAction: @Sendable (ModelEditorAction) -> Void
+            init(onReset: @escaping @Sendable () -> Void, onReply: @escaping @Sendable (Int32, [UInt8]) -> Void,
+                 onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void) {
                 self.onReset = onReset
                 self.onReply = onReply
+                self.onEditorAction = onEditorAction
             }
             func send(_ bytes: [UInt8]) -> Int32 { 0 }
             func reset() {}
@@ -145,6 +148,15 @@ final class ExtensionSettingsTests: XCTestCase {
             }
             func abandon(_ id: Int32) {}
             func close() { lock.withLock { closed = true } }
+
+            /// The answers to questions sent, decoded.
+            var answers: [(Int32, String?)] {
+                lock.withLock { invoked }.compactMap { _, bytes in
+                    guard case .promptAnswer(let id, let value)? = try? BinaryDecoder().decode(EditorInvocation.self,
+                                                                                                from: bytes) else { return nil }
+                    return (id, value)
+                }
+            }
 
             /// The settings sent, decoded.
             var settings: [[String: LavaBinaryCoding.JSONValue]] {
@@ -165,7 +177,7 @@ final class ExtensionSettingsTests: XCTestCase {
                        onError: @escaping @Sendable (String) -> Void, onLog: @escaping @Sendable (GuestLogLine) -> Void,
                        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
                        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void) -> any ExtensionModelChannel {
-            let channel = Channel(onReset: onReset, onReply: onReply)
+            let channel = Channel(onReset: onReset, onReply: onReply, onEditorAction: onEditorAction)
             lock.withLock { opened.append(channel) }
             // A local model can reset before openModel has returned.
             if resetDuringOpen { onReset() }
@@ -274,5 +286,66 @@ final class ExtensionSettingsTests: XCTestCase {
 
         session.setExtensionSetting("config", value: [], inUserFile: false, from: "build")
         XCTAssertFalse(read(folderFile).contains("config"), "an empty value removes it")
+    }
+
+    // MARK: Asking
+
+    func testTheUserIsAskedOnlyRightAfterAskingAndTheAnswerGoesBackOnce() throws {
+        let fake = FakeExtensions()
+        let relay = ExtensionSettingsRelay()
+        let extensions = SettingsDeliveringExtensions(base: fake, relay: relay)
+        let lock = NSLock()
+        nonisolated(unsafe) var asked: [(PromptRequest, Bool, @Sendable (String?) -> Void)] = []
+        relay.onPrompt { _, request, allowed, respond in lock.withLock { asked.append((request, allowed, respond)) } }
+        let channel = extensions.openModel(extensionID: "build", instanceKey: "view", modelURL: scratch, workspaceRoot: "/",
+                                           onMessage: { _ in }, onReset: {}, onError: { _ in }, onLog: { _ in },
+                                           onEditorAction: { _ in XCTFail("a question is the relay's") },
+                                           onReply: { _, _ in })
+        let model = try XCTUnwrap(fake.opened.first)
+        func ask(_ id: Int32) throws {
+            model.onEditorAction(.prompt(try BinaryEncoder().encode(
+                PromptRequest(id: id, kind: .pick, title: "Configuration", items: [PickItem(id: "debug", label: "Debug")]))))
+        }
+
+        try ask(1)
+        waitUntil { MainQueue.drain(); return lock.withLock { asked.count } == 1 }
+        XCTAssertEqual(lock.withLock { asked.first?.1 }, false, "nothing asked of it: not allowed")
+
+        _ = channel.send([1])   // the view, after a click
+        try ask(2)
+        waitUntil { MainQueue.drain(); return lock.withLock { asked.count } == 2 }
+        let (request, allowed, respond) = try XCTUnwrap(lock.withLock { asked.last })
+        XCTAssertTrue(allowed)
+        XCTAssertEqual(request.items.map(\.id), ["debug"])
+        respond("debug")
+        respond("other")
+        waitUntil { model.answers.count == 1 }
+        usleep(50_000)
+        XCTAssertEqual(model.answers.map(\.0), [2])
+        XCTAssertEqual(model.answers.map(\.1), ["debug"], "once, to the instance that asked")
+
+        model.onEditorAction(.prompt([0xFF]))
+        usleep(50_000)
+        MainQueue.drain()
+        XCTAssertEqual(lock.withLock { asked.count }, 2, "a request that does not decode has no one to answer")
+    }
+
+    func testTheUserSpendingTimeOnAQuestionIsNotTheModels() {
+        let intent = UserIntent()
+        XCTAssertFalse(intent.allows("build"))
+        intent.begin("build")
+        XCTAssertTrue(intent.allows("build"), "while a command runs")
+        intent.end("build")
+        XCTAssertTrue(intent.allows("build"), "just after")
+        XCTAssertFalse(intent.allows("other"))
+
+        let deadline = DispatchTime.now()
+        XCTAssertNil(intent.extended("build", deadline: deadline, timeout: 30), "no question: no longer")
+        intent.promptOpened("build")
+        XCTAssertNotNil(intent.extended("build", deadline: deadline, timeout: 30), "while one is open")
+        intent.promptClosed("build")
+        let after = intent.extended("build", deadline: deadline, timeout: 30)
+        XCTAssertGreaterThan(after?.uptimeNanoseconds ?? 0, DispatchTime.now().uptimeNanoseconds + 29_000_000_000,
+                             "the whole timeout again once it closed")
     }
 }
