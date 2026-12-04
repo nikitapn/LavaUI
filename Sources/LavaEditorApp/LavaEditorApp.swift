@@ -23,10 +23,6 @@ public struct LavaEditorApp {
     }
 
     public static func main() {
-        if let status = ExtensionHost.entryPoint(Array(CommandLine.arguments.dropFirst())) {
-            exit(status)
-        }
-        SelectionExtension.start()
         forgetLaunchingAgentSession()
         // Before the session, which reads the wrap and line-number settings
         // out of it in its initialiser.

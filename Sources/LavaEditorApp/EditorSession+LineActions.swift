@@ -1,11 +1,15 @@
 import Foundation
 import LavaDiffCore
+import LavaExtensionProtocol
 import LavaUI
-#if canImport(LavaEditorExtensionAPI)
-import LavaEditorExtensionAPI
-import LavaClient
-import NPRPC
-#endif
+
+struct LineActionReply {
+    var actions: [LineAction] = []
+    var message = ""
+    /// Nil when the provider said nothing about problems this time,
+    /// which leaves what it said before.
+    var diagnostics: [Diagnostic]?
+}
 
 extension EditorSession {
     /// The actions to draw. The last answer for this document, moved to
@@ -32,7 +36,6 @@ extension EditorSession {
     }
 
     func scheduleLineActionDiscovery() {
-        #if canImport(LavaEditorExtensionAPI)
         discoveryTimer?.cancel()
         let owner = LanguageSessionRef(self)
         let timer = DispatchWorkItem {
@@ -40,11 +43,9 @@ extension EditorSession {
         }
         discoveryTimer = timer
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25, execute: timer)
-        #endif
     }
 
     func refreshLineActions() {
-        #if canImport(LavaEditorExtensionAPI)
         let path = active.url?.path ?? ""
         let text = active.text
         if let previous = actionSnapshot, previous.document == active.id, previous.revision == revision,
@@ -55,7 +56,7 @@ extension EditorSession {
         let providers = active.preview == nil ? extensions.commands.filter {
             $0.command.kind == .documentActions && $0.command.matches(language: active.language.rawValue, url: active.url)
         } : []
-        guard !providers.isEmpty, text.utf8.count <= SelectionExtension.limit else {
+        guard !providers.isEmpty, text.utf8.count <= SelectionExtension.limit, let models = modelCommands else {
             // Nothing to ask: nothing to show, rather than an old answer.
             actionSnapshot = (document, version, path, text)
             lineActions = [:]
@@ -66,14 +67,13 @@ extension EditorSession {
         // (see `currentLineActions`).
         scanningActions = true
         let owner = LanguageSessionRef(self)
-        let models = modelCommands, root = extensionWorkspaceRoot, log = extensionLog.sink
+        let root = extensionWorkspaceRoot, log = extensionLog.sink
         DispatchQueue.global(qos: .utility).async {
-            var discovered: [(InstalledCommand, DocumentLineAction)] = []
-            var reported: [(InstalledCommand, [ExtensionDiagnostic])] = []
+            var discovered: [(InstalledCommand, LineAction)] = []
+            var reported: [(InstalledCommand, [Diagnostic])] = []
             for provider in providers {
                 do {
-                    let reply = try LineActionService.invoke(provider, path: path, text: text, action: "",
-                                                             models: models, root: root)
+                    let reply = try models.documentActions(provider, path: path, text: text, action: "", root: root)
                     discovered += reply.actions.map { (provider, $0) }
                     if let diagnostics = reply.diagnostics { reported.append((provider, diagnostics)) }
                 } catch {
@@ -107,7 +107,7 @@ extension EditorSession {
                 let generation = session.actionGeneration
                 var lines: [Int: [EditorLineAction]] = [:]
                 for (provider, action) in results {
-                    lines[Int(action.line), default: []].append(EditorLineAction(gutterPlay: action.gutterPlay, hint: action.hint) { [weak session] in
+                    lines[action.line, default: []].append(EditorLineAction(gutterPlay: action.gutterPlay, hint: action.hint) { [weak session] in
                         guard let session, session.actionGeneration == generation, session.active.id == document,
                               session.revision == version, session.active.text == text, session.active.url?.path == path else { return }
                         session.invokeLineAction(provider, path: path, text: text, action: action)
@@ -118,21 +118,21 @@ extension EditorSession {
                 session.shiftedLineActions = nil
             }
         }
-        #endif
     }
 
-    #if canImport(LavaEditorExtensionAPI)
-    private func invokeLineAction(_ provider: InstalledCommand, path: String, text: String, action: DocumentLineAction) {
-        guard !runningLineAction else { notice = "An extension action is already running."; return }
+    private func invokeLineAction(_ provider: InstalledCommand, path: String, text: String, action: LineAction) {
+        guard !runningLineAction, let models = modelCommands else {
+            if runningLineAction { notice = "An extension action is already running." }
+            return
+        }
         runningLineAction = true
         notice = "\(provider.command.title): \(action.id)…"
         let owner = LanguageSessionRef(self)
-        let models = modelCommands, root = extensionWorkspaceRoot
+        let root = extensionWorkspaceRoot
         DispatchQueue.global(qos: .userInitiated).async {
             let message: String
             do {
-                message = try LineActionService.invoke(provider, path: path, text: text, action: action.id,
-                                                       models: models, root: root).message
+                message = try models.documentActions(provider, path: path, text: text, action: action.id, root: root).message
             } catch { message = error.localizedDescription }
             MainQueue.async {
                 owner.session?.runningLineAction = false
@@ -140,94 +140,4 @@ extension EditorSession {
             }
         }
     }
-    #endif
 }
-
-#if canImport(LavaEditorExtensionAPI)
-final class LineActionService: DocumentActionProviderServant, @unchecked Sendable {
-    struct Reply {
-        var actions: [DocumentLineAction] = []
-        var message = ""
-        /// Nil when the provider said nothing about problems this time,
-        /// which leaves what it said before.
-        var diagnostics: [ExtensionDiagnostic]?
-    }
-    private struct Request {
-        let document: ActionDocument
-        var reply: Reply?
-    }
-    private let lock = NSLock()
-    private var requests: [UInt64: Request] = [:]
-
-    private static let endpoint = Result<(LineActionService, String), Error> {
-        let poa = try ClientRpcRuntime.start().createPoa(maxObjects: 1)
-        let service = LineActionService()
-        let id = try poa.activateObject(service, flags: .shm)
-        guard let object = NPRPCObject.fromObjectId(id) else { throw SelectionExtension.Failure(message: "Invalid line action endpoint.") }
-        return (service, object.toString())
-    }
-
-    static func invoke(_ provider: InstalledCommand, path: String, text: String, action: String,
-                       models: ModelCommands?, root: String) throws -> Reply {
-        if provider.servedByModel, let models {
-            return try models.documentActions(provider, path: path, text: text, action: action, root: root)
-        }
-        let (service, reference) = try endpoint.get()
-        let invocation = service.lock.withLock {
-            let token = invocationToken(excluding: service.requests)
-            service.requests[token] = Request(document: ActionDocument(path: path, text: text, actionId: action))
-            return token
-        }
-        defer { service.lock.withLock { service.requests[invocation] = nil } }
-        try ExtensionHost.invoke(provider, reference: reference, invocation: invocation,
-                                 timeoutMS: action.isEmpty ? 10_000 : 600_000, reuse: action.isEmpty)
-        guard let reply = service.lock.withLock({ service.requests[invocation]?.reply }) else {
-            throw SelectionExtension.Failure(message: "Extension returned without a result.")
-        }
-        return reply
-    }
-
-    override func readDocument(invocation: UInt64) throws -> ActionDocument {
-        try lock.withLock {
-            guard let request = requests[invocation] else { throw ExpiredInvocation() }
-            return request.document
-        }
-    }
-
-    override func setLineActions(invocation: UInt64, actions: [DocumentLineAction]) -> Bool {
-        lock.withLock {
-            guard let request = requests[invocation], request.document.actionId.isEmpty,
-                  actions.count <= 16384 else { return false }
-            if !actions.isEmpty {
-                let lines = request.document.text.utf8.reduce(1) { $1 == 10 ? $0 + 1 : $0 }
-                guard actions.allSatisfy({ Int($0.line) < lines && !$0.id.isEmpty && $0.id.utf8.count <= 1024
-                    && ($0.gutterPlay || !$0.hint.isEmpty) && $0.hint.utf8.count <= 256
-                    && !$0.hint.contains(where: \.isNewline) }) else { return false }
-            }
-            var reply = requests[invocation]?.reply ?? Reply()
-            reply.actions = actions
-            requests[invocation]?.reply = reply
-            return true
-        }
-    }
-
-    override func setDiagnostics(invocation: UInt64, diagnostics: [ExtensionDiagnostic]) -> Bool {
-        lock.withLock {
-            guard let request = requests[invocation], request.document.actionId.isEmpty,
-                  diagnostics.count <= 10_000 else { return false }
-            var reply = request.reply ?? Reply()
-            reply.diagnostics = diagnostics
-            requests[invocation]?.reply = reply
-            return true
-        }
-    }
-
-    override func reportResult(invocation: UInt64, message: String) -> Bool {
-        lock.withLock {
-            guard let request = requests[invocation], !request.document.actionId.isEmpty, message.utf8.count <= 8192 else { return false }
-            requests[invocation]?.reply = Reply(message: message)
-            return true
-        }
-    }
-}
-#endif

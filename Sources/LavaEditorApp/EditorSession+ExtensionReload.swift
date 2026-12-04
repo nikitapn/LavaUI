@@ -56,7 +56,7 @@ extension EditorSession {
             let real = URL(fileURLWithPath: folder).resolvingSymlinksInPath().path
             watched[real] = folder
             for name in (try? files.contentsOfDirectory(atPath: real)) ?? []
-            where name.hasSuffix(".wasm") || name == "extension.json" || name.hasSuffix(".so") {
+            where name.hasSuffix(".wasm") || name == "extension.json" {
                 let target = URL(fileURLWithPath: real + "/" + name).resolvingSymlinksInPath()
                 let parent = target.deletingLastPathComponent().path
                 if parent != real, watched[parent] == nil { watched[parent] = folder }
@@ -98,7 +98,6 @@ extension EditorSession {
     func reloadExtensions(changedFolders: Set<String>? = nil) {
         let before = Dictionary(extensions.commands.map { ($0.extensionID, $0.library.deletingLastPathComponent().path) },
                                 uniquingKeysWith: { first, _ in first })
-        ExtensionHost.reload()
         modelCommands?.stopAll()
         extensions = ExtensionCatalog.discover()
         languageServers.extensionsReloaded()

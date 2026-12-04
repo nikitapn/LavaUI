@@ -1,11 +1,9 @@
 import Foundation
+import LavaExtensionProtocol
 import LavaLSPCore
 import LavaProjectCore
 import LavaUI
 import Observation
-#if canImport(LavaEditorExtensionAPI)
-import LavaEditorExtensionAPI
-#endif
 
 /// The Problems view's own state: which files are folded, which row the
 /// keyboard is on, and the problems extensions reported. The language
@@ -105,19 +103,17 @@ extension EditorSession {
         }
     }
 
-    #if canImport(LavaEditorExtensionAPI)
     /// An extension's report, as problems for `path`.
-    static func problems(_ diagnostics: [ExtensionDiagnostic], path: String, source: String) -> [Problem] {
+    static func problems(_ diagnostics: [Diagnostic], path: String, source: String) -> [Problem] {
         diagnostics.prefix(10_000).map { d in
-            let severity = LavaLSPCore.DiagnosticSeverity(rawValue: Int(d.severity)) ?? .error
-            let start = LSPPosition(line: Int(d.startLine), character: Int(d.startColumn))
-            var end = LSPPosition(line: Int(d.endLine), character: Int(d.endColumn))
+            let severity = LavaLSPCore.DiagnosticSeverity(rawValue: Int(d.severity.rawValue)) ?? .error
+            let start = LSPPosition(line: d.startLine, character: d.startColumn)
+            var end = LSPPosition(line: d.endLine, character: d.endColumn)
             if end < start { end = start }
             return Problem(path: path, range: LSPRange(start: start, end: end), encoding: .utf8,
                            severity: severity, message: String(d.message.prefix(4_000)), source: source)
         }
     }
-    #endif
 }
 
 /// The Problems view: a heading per file, its problems under it. Rows are

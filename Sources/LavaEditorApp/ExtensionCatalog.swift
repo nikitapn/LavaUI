@@ -4,26 +4,21 @@ import LavaMenu
 
 struct ExtensionCommand: Decodable, Sendable {
     enum Kind: String, Decodable {
-        case command, selectionEdit, documentActions, markdownPreview, embeddedSurface
-        /// A LavaUI view in a WASM store inside the editor: the manifest's
-        /// `view` module, not its library (`GuestViewPreview`).
+        case command, selectionEdit, documentActions
+        /// A LavaUI view in a WASM store inside the editor (`GuestViewPreview`).
         case viewSurface
         /// The same kind of view, as a view of the sidebar of its own: an
         /// icon in the activity bar (`ActivityBar`), no document, running
         /// for the window rather than for a tab.
         case sidebarView
         /// Rows in a section of the Explorer or Source Control, which the
-        /// model describes and the editor draws (`ExtensionSection`). Always
-        /// the model's: there is nothing for a library or a view to do.
+        /// model describes and the editor draws (`ExtensionSection`).
         case sidebarSection
         /// Colours and badges on the Explorer's own rows, which the model
-        /// says (`ExtensionDecorations`). The model's too.
+        /// says (`ExtensionDecorations`).
         case fileDecorations
 
-        /// Answered by the model alone — no library, no view.
-        var isModelOnly: Bool { self == .sidebarSection || self == .fileDecorations }
-
-        /// Served by the manifest's `view` module rather than its library.
+        /// Served by the manifest's `view` module rather than its `model`.
         var isView: Bool { self == .viewSurface || self == .sidebarView }
     }
 
@@ -89,17 +84,15 @@ struct ExtensionCommand: Decodable, Sendable {
 
 struct InstalledCommand: Sendable {
     let extensionID: String
-    /// The file that serves the command: the library for a native kind, the
-    /// WASM module for `viewSurface` and `sidebarView`.
+    /// The WASM module that serves the command: `view.wasm` for views,
+    /// `model.wasm` for everything else.
     let library: URL
-    /// Optional paired `model.wasm` for a `viewSurface` extension (ADR 004):
-    /// runs locally or on `LavaEditorHost` for remote workspaces. For any
-    /// other kind, set when the model serves it instead of a library.
+    /// `model.wasm`: paired with `view.wasm` for views (optional), or the
+    /// module that serves every non-view command.
     let model: URL?
     let command: ExtensionCommand
 
-    /// A `command`, `selectionEdit` or `documentActions` its `model.wasm`
-    /// answers (`ModelCommands`), rather than a native library.
+    /// Non-view commands are served by `model.wasm` (`ModelCommands`).
     var servedByModel: Bool { !command.kind.isView && model != nil }
 
     /// `extension/command`: how the editor names one command of one
@@ -167,14 +160,10 @@ private struct ExtensionLanguageServer: Decodable {
 private struct ExtensionManifest: Decodable {
     let schemaVersion: Int
     let id: String
-    /// A native library (`.so`), for every kind but the views — unless
-    /// `model` serves them.
-    let library: String?
     /// A WASM module (`.wasm`), for `viewSurface` and `sidebarView`.
     let view: String?
     /// A WASM model module (`.wasm`): paired with `view`, and serving
-    /// `command`, `selectionEdit` and `documentActions` when there is no
-    /// `library`.
+    /// commands, sections, decorations, and `"server": "model"` language servers.
     let model: String?
     /// Optional: an extension may only declare languages or language servers.
     let commandList: [ExtensionCommand]?
@@ -187,7 +176,7 @@ private struct ExtensionManifest: Decodable {
     var languageServers: [ExtensionLanguageServer] { languageServerList ?? [] }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, library, view, model, commandList = "commands", languages
+        case schemaVersion, id, view, model, commandList = "commands", languages
         case languageServerList = "languageServers"
     }
 
@@ -200,20 +189,18 @@ private struct ExtensionManifest: Decodable {
         func file(_ name: String?, suffix: String) -> Bool {
             name.map { !$0.contains("/") && $0.hasSuffix(suffix) && $0 != suffix } ?? true
         }
-        let native = commands.contains { !$0.kind.isView && !$0.kind.isModelOnly }
         let views = commands.contains { $0.kind.isView }
-        let sections = commands.contains { $0.kind.isModelOnly }
+        let modelCommands = commands.contains { !$0.kind.isView }
         let modelServers = languageServers.contains { $0.server == "model" }
-        guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
+        guard schemaVersion == 1, identifier(id), file(view, suffix: ".wasm"),
               file(model, suffix: ".wasm"),
-              !native || library != nil || model != nil, !views || view != nil, !sections || model != nil,
-              !modelServers || model != nil,
-              model == nil || views || sections || modelServers || (native && library == nil),
+              !views || view != nil, !modelCommands || model != nil, !modelServers || model != nil,
+              model == nil || views || modelCommands || modelServers,
               !commands.isEmpty || !(languages ?? []).isEmpty || !languageServers.isEmpty,
               Set(commands.map(\.id)).count == commands.count,
               Set(languageServers.map(\.name)).count == languageServers.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
-        else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
+        else { throw SelectionExtension.Failure(message: "Invalid extension ID, view, model, commands or schema version.") }
         for command in commands {
             guard (command.kind == .sidebarSection) == (command.container != nil) else {
                 throw SelectionExtension.Failure(
@@ -251,7 +238,6 @@ private struct ExtensionManifest: Decodable {
             }
             return url
         }
-        let libraryURL = try regularFile(native ? library : nil)
         let viewURL = try regularFile(views ? view : nil)
         let modelURL = try regularFile(model)
         let installedServers: [InstalledLanguageServer] = try languageServers.map { entry in
@@ -281,17 +267,11 @@ private struct ExtensionManifest: Decodable {
                 initializationOptions: entry.initializationOptions, settings: entry.settings
             )
         }
-        // Without a library, the model serves the other kinds.
-        let nativeModel = libraryURL == nil ? modelURL : nil
         let installedCommands = commands.map {
             if $0.kind.isView {
                 return InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
             }
-            if $0.kind.isModelOnly {
-                return InstalledCommand(extensionID: id, library: modelURL!, model: modelURL, command: $0)
-            }
-            return InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,
-                                    command: $0)
+            return InstalledCommand(extensionID: id, library: modelURL!, model: modelURL, command: $0)
         }
         return (installedCommands, installedServers)
     }

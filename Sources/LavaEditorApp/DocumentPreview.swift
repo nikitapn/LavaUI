@@ -3,11 +3,6 @@ import LavaGitCore
 import LavaModelRuntime
 import Observation
 import LavaUI
-#if canImport(LavaEditorExtensionAPI)
-import LavaEditorExtensionAPI
-import LavaClient
-import NPRPC
-#endif
 
 enum PreviewOption {
     case markdown
@@ -39,9 +34,6 @@ final class DocumentPreview {
         /// A file as a revision has it — HEAD, a commit — read-only. No
         /// source tab: the working file, if there is one, is its own tab.
         case text(RevisionText)
-        #if canImport(LavaEditorExtensionAPI)
-        case surface(EmbeddedPreview)
-        #endif
         /// A `viewSurface` extension's view, running in the editor.
         case guestView(GuestViewPreview)
     }
@@ -61,7 +53,7 @@ final class DocumentPreview {
         sourceName = source.name
         optionID = option.id
         agentBranch = nil
-        if case .command(let provider) = option, [.embeddedSurface, .viewSurface].contains(provider.command.kind) {
+        if case .command(let provider) = option, provider.command.kind == .viewSurface {
             title = provider.command.title
         } else { title = "Preview" }
     }
@@ -148,65 +140,42 @@ final class DocumentPreview {
         case .markdown:
             content = .markdown(source.text)
         case .command(let provider):
-            #if canImport(LavaEditorExtensionAPI)
             guard source.text.utf8.count <= SelectionExtension.limit else {
                 content = .message("Extension previews support documents up to 8 MiB.")
                 return
             }
-            if provider.command.kind == .viewSurface {
-                // The view keeps running as the document changes, and is
-                // handed the new text: its state stays.
-                let view: GuestViewPreview
-                if case .guestView(let running) = content {
-                    view = running
+            guard provider.command.kind == .viewSurface else { return }
+            // The view keeps running as the document changes, and is
+            // handed the new text: its state stays.
+            let view: GuestViewPreview
+            if case .guestView(let running) = content {
+                view = running
+            } else {
+                let modelConfig: GuestViewPreview.ModelConfig?
+                if let modelURL = provider.model, let workspaceExtensions {
+                    let root = workspaceRoot.isEmpty
+                        ? (source.url?.deletingLastPathComponent().path ?? FileManager.default.currentDirectoryPath)
+                        : workspaceRoot
+                    modelConfig = GuestViewPreview.ModelConfig(
+                        extensionID: provider.extensionID,
+                        instanceKey: "\(provider.command.id):\(sourceID)",
+                        module: modelURL,
+                        workspaceRoot: root,
+                        runtime: workspaceExtensions
+                    )
                 } else {
-                    let modelConfig: GuestViewPreview.ModelConfig?
-                    if let modelURL = provider.model, let workspaceExtensions {
-                        let root = workspaceRoot.isEmpty
-                            ? (source.url?.deletingLastPathComponent().path ?? FileManager.default.currentDirectoryPath)
-                            : workspaceRoot
-                        modelConfig = GuestViewPreview.ModelConfig(
-                            extensionID: provider.extensionID,
-                            instanceKey: "\(provider.command.id):\(sourceID)",
-                            module: modelURL,
-                            workspaceRoot: root,
-                            runtime: workspaceExtensions
-                        )
-                    } else {
-                        modelConfig = nil
-                    }
-                    let extensionID = provider.extensionID
-                    var onEditorAction: (@Sendable (ModelEditorAction) -> Void)?
-                    if let actions {
-                        onEditorAction = { action in actions(extensionID, action) }
-                    }
-                    view = GuestViewPreview(module: provider.library, model: modelConfig,
-                                            extensionID: extensionID, log: log, onEditorAction: onEditorAction)
-                    content = .guestView(view)
+                    modelConfig = nil
                 }
-                view.setDocument(path: source.url?.path ?? "", text: source.text)
-                return
-            }
-            if provider.command.kind == .embeddedSurface {
-                content = .surface(EmbeddedPreview(provider: provider, source: PreviewDocument(
-                    path: source.url?.path ?? "", text: source.text)))
-                return
-            }
-            content = .message("Loading preview…")
-            let expected = generation
-            let input = PreviewDocument(path: source.url?.path ?? "", text: source.text)
-            let owner = PreviewRef(self)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let result = Result { try PreviewService.render(input, using: provider) }
-                MainQueue.async {
-                    guard let preview = owner.preview, preview.generation == expected else { return }
-                    switch result {
-                    case .success(let markdown): preview.content = .markdown(markdown)
-                    case .failure(let error): preview.content = .message("Preview failed: " + error.localizedDescription)
-                    }
+                let extensionID = provider.extensionID
+                var onEditorAction: (@Sendable (ModelEditorAction) -> Void)?
+                if let actions {
+                    onEditorAction = { action in actions(extensionID, action) }
                 }
+                view = GuestViewPreview(module: provider.library, model: modelConfig,
+                                        extensionID: extensionID, log: log, onEditorAction: onEditorAction)
+                content = .guestView(view)
             }
-            #endif
+            view.setDocument(path: source.url?.path ?? "", text: source.text)
         }
     }
 }
@@ -215,12 +184,10 @@ extension EditorSession {
     func previewOptions(for source: EditorDocument) -> [PreviewOption] {
         guard source.preview == nil else { return [] }
         var options: [PreviewOption] = source.language == .markdown ? [.markdown] : []
-        #if canImport(LavaEditorExtensionAPI)
-        for provider in extensions.commands where [.markdownPreview, .embeddedSurface, .viewSurface].contains(provider.command.kind)
+        for provider in extensions.commands where provider.command.kind == .viewSurface
             && provider.command.matches(language: source.language.rawValue, url: source.url) {
             options.append(.command(provider))
         }
-        #endif
         return options
     }
 
@@ -263,20 +230,6 @@ extension EditorSession {
     }
 
     func refreshActivePreview() {
-        #if canImport(LavaEditorExtensionAPI)
-        defer {
-            var next: EmbeddedPreview?
-            if documents.indices.contains(activeIndex), case .surface(let surface) = documents[activeIndex].preview?.content {
-                next = surface
-            } else if case .surface(let surface) = sidePreview?.content {
-                next = surface
-            }
-            if next !== visibleSurface {
-                visibleSurface?.hide()
-                visibleSurface = next
-            }
-        }
-        #endif
         let root = project?.tree.root.path ?? workspaceURL?.deletingLastPathComponent().path ?? ""
         func refresh(_ preview: DocumentPreview) -> Bool {
             guard let source = documents.first(where: { $0.id == preview.sourceID }) else { return false }
@@ -313,63 +266,6 @@ extension EditorSession {
         }
     }
 }
-
-#if canImport(LavaEditorExtensionAPI)
-private final class PreviewRef: @unchecked Sendable {
-    weak var preview: DocumentPreview?
-    init(_ preview: DocumentPreview) { self.preview = preview }
-}
-
-private final class PreviewService: MarkdownPreviewProviderServant, @unchecked Sendable {
-    private struct Request {
-        let input: PreviewDocument
-        var markdown: String?
-    }
-    private let lock = NSLock()
-    private var requests: [UInt64: Request] = [:]
-
-    private static let endpoint = Result<(PreviewService, String), Error> {
-        let poa = try ClientRpcRuntime.start().createPoa(maxObjects: 1)
-        let service = PreviewService()
-        let id = try poa.activateObject(service, flags: .shm)
-        guard let object = NPRPCObject.fromObjectId(id) else {
-            throw SelectionExtension.Failure(message: "Invalid preview endpoint.")
-        }
-        return (service, object.toString())
-    }
-
-    static func render(_ input: PreviewDocument, using command: InstalledCommand) throws -> String {
-        let (service, reference) = try endpoint.get()
-        let token = service.lock.withLock {
-            let token = invocationToken(excluding: service.requests)
-            service.requests[token] = Request(input: input)
-            return token
-        }
-        defer { service.lock.withLock { service.requests[token] = nil } }
-        try ExtensionHost.invoke(command, reference: reference, invocation: token, timeoutMS: 10_000, reuse: true)
-        guard let markdown = service.lock.withLock({ service.requests[token]?.markdown }) else {
-            throw SelectionExtension.Failure(message: "The extension returned without submitting Markdown.")
-        }
-        return markdown
-    }
-
-    override func readDocument(invocation: UInt64) throws -> PreviewDocument {
-        try lock.withLock {
-            guard let request = requests[invocation] else { throw ExpiredInvocation() }
-            return request.input
-        }
-    }
-
-    override func setMarkdown(invocation: UInt64, markdown: String) -> Bool {
-        lock.withLock {
-            guard let request = requests[invocation], request.markdown == nil,
-                  markdown.utf8.count <= SelectionExtension.limit else { return false }
-            requests[invocation]?.markdown = markdown
-            return true
-        }
-    }
-}
-#endif
 
 /// What a revision tab shows: the text, the path it is the text of (which
 /// picks the colours), and an editor of its own so its scroll and selection

@@ -117,9 +117,6 @@ final class EditorSession {
     /// source document is edited.
     var sidePreview: DocumentPreview?
     var sidePreviewFraction: Float = 0.55
-    #if canImport(LavaEditorExtensionAPI)
-    @ObservationIgnored weak var visibleSurface: EmbeddedPreview?
-    #endif
     var extensionRunning = false
     /// Terminal tabs the editor opened with `claude attach`, by session id,
     /// to type into again. See `deliver(_:toRunning:in:done:)`.
@@ -1669,10 +1666,8 @@ final class EditorSession {
         let models = modelCommands, root = extensionWorkspaceRoot
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                if installed.servedByModel, let models {
-                    return try models.command(installed, context: context, root: root)
-                }
-                return try CommandExtension.run(installed, context: context)
+                guard let models else { throw SelectionExtension.Failure(message: "The extension host is not running.") }
+                return try models.command(installed, context: context, root: root)
             }
             MainQueue.async {
                 guard let session = owner.session else { return }
@@ -1701,13 +1696,11 @@ final class EditorSession {
                 : (base ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)).appendingPathComponent(path))
                 .standardizedFileURL
         }
-        #if canImport(LavaEditorExtensionAPI)
         for (path, diagnostics) in outcome.diagnostics {
             let file = resolve(path).path
             problems.publish(Self.problems(diagnostics, path: file, source: installed.command.title),
                              path: file, by: "\(installed.extensionID)/\(installed.command.id)")
         }
-        #endif
         for (path, line) in outcome.opens {
             let url = resolve(path)
             open([url.standardizedFileURL], mode: .normal) {
@@ -1767,12 +1760,9 @@ final class EditorSession {
         let models = modelCommands, root = extensionWorkspaceRoot
         DispatchQueue.global(qos: .userInitiated).async {
             let result = Result {
-                if installed.servedByModel, let models {
-                    return try models.selectionEdit(installed, text: selection, document: documentID,
-                                                    revision: originalRevision, startByte: startByte, root: root)
-                }
-                return try SelectionExtension.run(installed, text: selection, document: documentID,
-                                                  revision: originalRevision, startByte: startByte)
+                guard let models else { throw SelectionExtension.Failure(message: "The extension host is not running.") }
+                return try models.selectionEdit(installed, text: selection, document: documentID,
+                                                revision: originalRevision, startByte: startByte, root: root)
             }
             MainQueue.async {
                 guard let session = owner.session else { return }

@@ -87,7 +87,7 @@ if [[ $do_meson -eq 1 || $do_swift_build -eq 1 ]]; then
     :
   elif [[ -f "$here/../Sources/LavaIDL/lava.swift" \
        && -f "$here/../compositor/src/gen/lava.cpp"
-       && ( $do_swift_build -eq 0 || -f "$here/../Sources/LavaEditorExtensionAPI/Generated/editor_extension.swift" ) ]]; then
+       && ( $do_swift_build -eq 0 || -f "$here/../Sources/LavaEditorHostAPI/Generated/editor_host.swift" ) ]]; then
     lava_info "npidl not found; keeping the stubs already in the tree"
   else
     lava_die "no npidl and no generated stubs — run scripts/build-nprpc.sh"

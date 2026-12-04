@@ -43,11 +43,6 @@ Each entry in the manifest's `commands` has a `kind`:
 | `viewSurface` | a preview tab or a side pane for a matching document (tab menu → Open Preview) | view, optionally with a model |
 | `sidebarView` | an icon in the activity bar that opens a view of the sidebar | view, optionally with a model |
 
-Three older kinds, `markdownPreview`, `embeddedSurface`, and `command`,
-`selectionEdit` and `documentActions` served by a native `.so` instead of a
-model, still work. See [Native libraries](#native-libraries). New
-extensions should use a model.
-
 ## The folder
 
 ```text
@@ -89,9 +84,9 @@ folder being edited. Opening a repository cannot install code.
 | `id` | The extension's id: lowercase letters, digits, `-`, `.` and `_`. Unique among installed extensions. |
 | `model` | The model's file name, ending in `.wasm`. Required for every kind a model serves. |
 | `view` | The view's file name, ending in `.wasm`. Required for `viewSurface` and `sidebarView`. |
-| `library` | A native `.so`, for the older kinds. |
-| `commands` | The entries below. May be left out by an extension that only declares languages. |
+| `commands` | The entries below. May be left out by an extension that only declares languages or language servers. |
 | `languages` | Languages it declares, see [Languages](#languages). |
+| `languageServers` | Language servers it provides (native `"command"` or `"server": "model"`). |
 
 Each command:
 
@@ -542,14 +537,3 @@ To test without the editor:
 | [`Examples/GLSL`](../Examples/GLSL/README.md) | a declared language (colours, indentation, the status bar), and a model: hover on built-ins, a compiler run on the unsaved buffer after typing pauses (`documentActions` problems), every shader in the folder marked in the Explorer (`fileDecorations`, `decorationsChanged`), and logic kept in a stdlib-only target checked natively |
 | [`Examples/JSONOverview`](../Examples/JSONOverview/README.md) | a view only: a preview of the JSON document in front |
 | [`Examples/SwiftTestRunner`](../Examples/SwiftTestRunner/README.md) | a view with a model: a tab and a sidebar view, `swift test` run by the model, a snapshot then diffs over the channel, and Run Test hints in the editor |
-
-## Native libraries
-
-Before models, extensions were native shared libraries
-(`"library": "libX.so"`), run in a supervised worker process over NPRPC.
-They still work, for `command`, `selectionEdit`, `documentActions`,
-`markdownPreview` and `embeddedSurface`, and
-[`Examples/EditorExtensions`](../Examples/EditorExtensions/README.md)
-documents that interface (`idl/editor_extension.npidl`). A library is
-built for one machine and cannot follow a folder to a remote host, so
-prefer a model for anything new.

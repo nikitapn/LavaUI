@@ -186,7 +186,6 @@ var products: [Product] = [
 ]
 
 var targets: [Target] = [
-    .target(name: "CExtensionHost", linkerSettings: [.linkedLibrary("dl")]),
     // Pure text-editing logic: no C++ interop, no Vulkan.
     .target(name: "LavaText"),
     // Application menu IR + DSL. Headless-testable.
@@ -730,12 +729,12 @@ var targets: [Target] = [
     .target(
         name: "LavaEditorApp",
         dependencies: [
-            "CExtensionHost", "LavaOrgNotes",
+            "LavaOrgNotes",
             "LavaUI", "LavaHost", "LavaText", "LavaDiffCore", "LavaGitCore", "LavaProjectCore", "LavaAgentCore",
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
             "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",
             "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore",
-        ] + (haveNprpc ? [Target.Dependency("LavaClient"), "LavaEditorExtensionAPI",
+        ] + (haveNprpc ? [Target.Dependency("LavaClient"),
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
         resources: [.copy("Resources")],
@@ -883,29 +882,12 @@ var targets: [Target] = [
 ]
 
 if haveNprpc {
-    products.append(.library(name: "LavaEditorExtensionAPI", targets: ["LavaEditorExtensionAPI"]))
     products.append(.library(name: "LavaEditorHostAPI", targets: ["LavaEditorHostAPI"]))
     products.append(.library(name: "LavaEditorRemote", targets: ["LavaEditorRemote"]))
     products.append(.executable(name: "lava-editor-host", targets: ["LavaEditorHost"]))
-    if haveSwiftParser {
-        targets.append(.testTarget(name: "SwiftTestExtensionTests", dependencies: ["SwiftTestExtension"],
-                                   swiftSettings: interopCxx + syntaxSettings, linkerSettings: syntaxLinker))
-        products.append(.library(name: "SwiftTestExtension", type: .dynamic, targets: ["SwiftTestExtension"]))
-        targets.append(.target(name: "SwiftTestExtension", dependencies: ["LavaEditorExtensionAPI"],
-                               path: "Examples/SwiftTestExtension", exclude: ["extension.json", "README.md"],
-                               swiftSettings: interopCxx + syntaxSettings + [.enableExperimentalFeature("CheckImplementationOnly")],
-                               linkerSettings: syntaxLinker))
-    }
-    products.append(.library(name: "FormatJSON", type: .dynamic, targets: ["FormatJSON"]))
     targets.append(contentsOf: [
-        Target.target(name: "LavaEditorExtensionAPI",
-                      dependencies: [.product(name: "NPRPC", package: "nprpc_swift")],
-                      swiftSettings: interopCxx),
-        Target.testTarget(name: "LavaEditorExtensionAPITests", dependencies: ["LavaEditorExtensionAPI"],
-                          swiftSettings: interopCxx),
         // idl/editor_host.npidl: what LavaEditor asks of a folder on another
-        // machine, and what the host there answers. Generated, like the
-        // extension API's.
+        // machine, and what the host there answers.
         Target.target(name: "LavaEditorHostAPI",
                       dependencies: [.product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
@@ -928,9 +910,6 @@ if haveNprpc {
                                          "LavaModelRuntime", "LavaBinaryCoding",
                                          .product(name: "NPRPC", package: "nprpc_swift")] + wasmKit("WAT"),
                           swiftSettings: interopCxx + wasmKitUnderCxx),
-        Target.target(name: "FormatJSON", dependencies: ["LavaEditorExtensionAPI", "LavaUI"],
-                      path: "Examples/EditorExtensions", exclude: ["README.md", "extension.json"],
-                      swiftSettings: interopCxx),
         Target.target(
             name: "LavaIDL",
             dependencies: [.product(name: "NPRPC", package: "nprpc_swift")],

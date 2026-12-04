@@ -146,13 +146,6 @@ struct LavaEditorView: View {
     private func previewBody(_ preview: DocumentPreview, appearance: EditorAppearance) -> some View {
         VStack(flexGrow: 1, spacing: 0) {
             switch preview.content {
-            #if canImport(LavaEditorExtensionAPI)
-            case .surface(let surface):
-                if let editor = session.imageEditor, let font = session.documentFont ?? FontStore.default {
-                    EmbeddedPreviewCanvas(surface: surface, editor: editor, font: font,
-                                          foreground: appearance.documentTheme.textPrimary)
-                }
-            #endif
             case .guestView(let view):
                 if let font = session.documentFont ?? FontStore.default {
                     GuestViewCanvas(preview: view, editor: session.imageEditor, font: font,
