@@ -18,6 +18,9 @@ func start() {
                 return formatJSON(selection, pretty: id == "format-json")
             case .discoverActions("todo-lens", let document): return discoverTodos(document)
             case .runAction("todo-lens", let document, let action): return describeTodo(document, action)
+            case .sectionChildren("todos", let parent, _): return await todoSection(parent: parent)
+            case .sectionChildren("branches", _, _): return await branchSection()
+            case .sectionAction("branches", let branch, let action, _): return await branchAction(branch, action)
             default: return InvocationResult(error: "\(invocation.commandID) is not something this model does.")
             }
         }

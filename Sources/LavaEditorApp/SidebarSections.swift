@@ -39,11 +39,39 @@ struct SidebarSectionHeader: View {
     let theme: Theme
     let rowHeight: Float
     let onToggle: () -> Void
+    /// A refresh button at the end, for a section whose rows come from
+    /// somewhere that cannot always say they changed.
+    var onRefresh: (() -> Void)? = nil
+
+    /// Lucide's `refresh-cw` (ISC).
+    static let refreshGlyph: [IconShape] = [
+        .path("M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"), .path("M21 3v5h-5"),
+        .path("M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"), .path("M8 16H3v5"),
+    ]
 
     var body: some View {
+        HStack(height: .pt(rowHeight), padding: 0, alignment: .center, spacing: 0) {
+            label
+            if let onRefresh {
+                Canvas(label: "\(id)-refresh", width: .pt(26), height: .pt(rowHeight), onTap: onRefresh) {
+                    [theme] list, frame in
+                    list.strokeIcon(Self.refreshGlyph, x: frame.x + (frame.w - 14) / 2, y: frame.y + (frame.h - 14) / 2,
+                                    size: 14, color: theme.textSecondary, strokeWidth: 2)
+                }
+                .hoverBackground(theme.hover)
+                .cornerRadius(5)
+                .cursor(.pointer)
+                .tooltip("Refresh")
+                .agentId("\(id)-refresh")
+                Spacer().frame(width: .pt(6))
+            }
+        }
+    }
+
+    private var label: some View {
         let title = title.uppercased(), detail = detail, collapsed = collapsed
         let font = font, theme = theme
-        return Canvas(label: "\(id)-header", width: .pct(100), height: .pt(rowHeight),
+        return Canvas(label: "\(id)-header", width: .pct(100), height: .pt(rowHeight), flexGrow: 1,
                       onTap: onToggle) { list, frame in
             guard let font else { return }
             let midY = frame.y + frame.h / 2

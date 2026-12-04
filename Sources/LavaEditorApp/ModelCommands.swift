@@ -19,6 +19,11 @@ final class ModelCommands: @unchecked Sendable {
     private let runtime: any WorkspaceExtensions
     private let log: ExtensionLogSink
     private let actions: @Sendable (String, ModelEditorAction) -> Void
+    /// What a model says unasked (`ModelNotice`), and that one started again
+    /// and has forgotten everything; both with the extension's id, from any
+    /// thread.
+    private let notices: @Sendable (String, ModelNotice) -> Void
+    private let restarted: @Sendable (String) -> Void
 
     private let lock = NSLock()
     private var instances: [String: Instance] = [:]
@@ -30,6 +35,8 @@ final class ModelCommands: @unchecked Sendable {
         var channel: (any ExtensionModelChannel)?
         var failure: String?
         var waiting: [Int32: Waiter] = [:]
+        /// The first reset is the start itself; any after it, a restart.
+        var started = false
 
         init(module: URL, root: String) {
             self.module = module
@@ -49,10 +56,14 @@ final class ModelCommands: @unchecked Sendable {
     }
 
     init(runtime: any WorkspaceExtensions, log: ExtensionLogSink,
-         actions: @escaping @Sendable (String, ModelEditorAction) -> Void) {
+         actions: @escaping @Sendable (String, ModelEditorAction) -> Void,
+         notices: @escaping @Sendable (String, ModelNotice) -> Void = { _, _ in },
+         restarted: @escaping @Sendable (String) -> Void = { _ in }) {
         self.runtime = runtime
         self.log = log
         self.actions = actions
+        self.notices = notices
+        self.restarted = restarted
     }
 
     /// Asks `installed`'s model and waits for the answer: off the main
@@ -128,14 +139,29 @@ final class ModelCommands: @unchecked Sendable {
         let instance = Instance(module: module, root: root)
         instances[extensionID] = instance
         let origin = extensionID + "/model"
-        let log = log, actions = actions
+        let log = log, actions = actions, notices = notices, restarted = restarted
         instance.channel = runtime.openModel(
             extensionID: extensionID,
             instanceKey: "commands",
             modelURL: module,
             workspaceRoot: root,
-            onMessage: { _ in },
-            onReset: {},
+            // A model serving commands has no view: what it sends on the
+            // channel is for the editor, and only notices are understood.
+            onMessage: { bytes in
+                guard let notice = try? BinaryDecoder().decode(ModelNotice.self, from: bytes) else {
+                    log.failure("Sent a message the editor does not understand.", from: origin)
+                    return
+                }
+                notices(extensionID, notice)
+            },
+            onReset: { [weak self, weak instance] in
+                guard let self, let instance else { return }
+                let again = self.lock.withLock { () -> Bool in
+                    defer { instance.started = true }
+                    return instance.started
+                }
+                if again { restarted(extensionID) }
+            },
             onError: { [weak self, weak instance] message in
                 log.failure(message, from: origin)
                 guard let self, let instance else { return }

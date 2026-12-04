@@ -437,6 +437,8 @@ final class EditorSession {
     var sidebarView: SidebarView = .explorer
     /// The running `sidebarView` extensions, by key. See `ExtensionSidebar`.
     @ObservationIgnored var sidebarGuests: [String: SidebarGuest] = [:]
+    /// The `sidebarSection` extensions' rows, by key. See `ExtensionSection`.
+    @ObservationIgnored var sectionModels: [String: ExtensionSectionModel] = [:]
     var sidebarFraction: Float = 0.24
 
     /// HEAD's copy of each open document that has one, by document id. See

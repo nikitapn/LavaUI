@@ -1,4 +1,7 @@
 import Foundation
+import LavaBinaryCoding
+import LavaExtensionProtocol
+import LavaModelRuntime
 import XCTest
 @testable import LavaEditorApp
 
@@ -73,6 +76,64 @@ final class ExtensionSidebarTests: XCTestCase {
         XCTAssertTrue(ExtensionCatalog.discover().commands.isEmpty)
     }
 
+    /// Installs a bundle with a `model.wasm` (empty: never started here).
+    private func installModel(_ id: String, commands: String) throws {
+        let bundle = ExtensionCatalog.directory.appendingPathComponent(id, isDirectory: true)
+        try FileManager.default.createDirectory(at: bundle, withIntermediateDirectories: true)
+        try Data().write(to: bundle.appendingPathComponent("model.wasm"))
+        let manifest = #"{"schemaVersion": 1, "id": "\#(id)", "model": "model.wasm", "commands": \#(commands)}"#
+        try Data(manifest.utf8).write(to: bundle.appendingPathComponent("extension.json"))
+    }
+
+    func testASidebarSectionIsServedByTheModelInItsContainer() throws {
+        try installModel("a.sections", commands: """
+            [{"id": "todos", "title": "TODOs", "kind": "sidebarSection", "container": "explorer"},
+             {"id": "branches", "title": "Branches", "kind": "sidebarSection", "container": "sourceControl"},
+             {"id": "count", "title": "Count", "kind": "command"}]
+            """)
+        let catalog = ExtensionCatalog.discover()
+        XCTAssertEqual(catalog.errors, [])
+        let todos = try XCTUnwrap(catalog.commands.first { $0.command.id == "todos" })
+        XCTAssertEqual(todos.command.container, .explorer)
+        XCTAssertEqual(todos.model?.lastPathComponent, "model.wasm")
+        XCTAssertTrue(todos.servedByModel)
+        XCTAssertFalse(todos.command.isMenuCommand)
+        XCTAssertEqual(catalog.commands.first { $0.command.id == "branches" }?.command.container, .sourceControl)
+    }
+
+    func testASidebarSectionNeedsAModelAndAContainer() throws {
+        try install("a.noModel", commands: #"[{"id": "s", "title": "S", "kind": "sidebarSection", "container": "explorer"}]"#)
+        try installModel("a.noContainer", commands: #"[{"id": "s", "title": "S", "kind": "sidebarSection"}]"#)
+        try installModel("a.strayContainer", commands: #"[{"id": "c", "title": "C", "kind": "command", "container": "explorer"}]"#)
+        try installModel("a.badContainer", commands: #"[{"id": "s", "title": "S", "kind": "sidebarSection", "container": "outline"}]"#)
+        let catalog = ExtensionCatalog.discover()
+        XCTAssertTrue(catalog.commands.isEmpty, "\(catalog.commands.map(\.extensionID))")
+        XCTAssertEqual(catalog.errors.count, 4)
+    }
+
+    func testAModelsNoticesReachTheEditorAndOnlyItsRestartsCountAsRestarts() throws {
+        try installModel("a.sections", commands: #"[{"id": "todos", "title": "T", "kind": "sidebarSection", "container": "explorer"}]"#)
+        let installed = try XCTUnwrap(ExtensionCatalog.discover().commands.first)
+        let runtime = FakeExtensions()
+        let heard = Heard()
+        let commands = ModelCommands(runtime: runtime, log: ExtensionLog().sink, actions: { _, _ in },
+                                     notices: { id, notice in heard.add("\(id) \(notice)") },
+                                     restarted: { id in heard.add("restarted \(id)") })
+        // Opens the channel; the stand-in answers nothing, so this times out.
+        XCTAssertThrowsError(try commands.invoke(
+            installed, .sectionChildren(commandID: "todos", parentID: nil, context: SectionContext(projectRoot: "/")),
+            root: "/", timeout: 0.05))
+        let channel = try XCTUnwrap(runtime.opened)
+        channel.onReset()  // the start itself
+        channel.onMessage(try BinaryEncoder().encode(ModelNotice.sectionChanged(commandID: "todos", itemID: "a.c")))
+        channel.onMessage([1, 2, 3])  // not a notice: logged, not delivered
+        channel.onReset()  // a reattach
+        XCTAssertEqual(heard.lines, [
+            #"a.sections sectionChanged(commandID: "todos", itemID: Optional("a.c"))"#,
+            "restarted a.sections",
+        ])
+    }
+
     func testTheSavedViewRoundTrips() {
         for view in SidebarView.builtIn + [.extensionView("a.panel/tests")] {
             XCTAssertEqual(SidebarView(rawValue: view.rawValue), view)
@@ -81,5 +142,43 @@ final class ExtensionSidebarTests: XCTestCase {
         XCTAssertEqual(SidebarView(rawValue: "sourceControl"), .sourceControl)
         XCTAssertNil(SidebarView(rawValue: "ext:"))
         XCTAssertNil(SidebarView(rawValue: "outline"))
+    }
+}
+
+private final class Heard: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: [String] = []
+    func add(_ line: String) { lock.withLock { stored.append(line) } }
+    var lines: [String] { lock.withLock { stored } }
+}
+
+/// A model runtime that only records what the editor handed it.
+private final class FakeExtensions: WorkspaceExtensions, @unchecked Sendable {
+    final class Channel: ExtensionModelChannel, @unchecked Sendable {
+        let onMessage: @Sendable ([UInt8]) -> Void
+        let onReset: @Sendable () -> Void
+        init(onMessage: @escaping @Sendable ([UInt8]) -> Void, onReset: @escaping @Sendable () -> Void) {
+            self.onMessage = onMessage
+            self.onReset = onReset
+        }
+        func send(_ bytes: [UInt8]) -> Int32 { 0 }
+        func reset() {}
+        func invoke(_ id: Int32, _ bytes: [UInt8]) -> Int32 { 0 }
+        func abandon(_ id: Int32) {}
+        func close() {}
+    }
+
+    var opened: Channel?
+
+    func openModel(
+        extensionID: String, instanceKey: String, modelURL: URL, workspaceRoot: String,
+        onMessage: @escaping @Sendable ([UInt8]) -> Void, onReset: @escaping @Sendable () -> Void,
+        onError: @escaping @Sendable (String) -> Void, onLog: @escaping @Sendable (GuestLogLine) -> Void,
+        onEditorAction: @escaping @Sendable (ModelEditorAction) -> Void,
+        onReply: @escaping @Sendable (Int32, [UInt8]) -> Void
+    ) -> any ExtensionModelChannel {
+        let channel = Channel(onMessage: onMessage, onReset: onReset)
+        opened = channel
+        return channel
     }
 }

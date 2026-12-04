@@ -82,6 +82,8 @@ struct SourceControlPanel: View {
                                          minHeight: 80, initialWeight: 1.1) {
                         commitsList(font: font, colors: colors, theme: theme, rowH: rowH)
                     }
+                    ExtensionSectionsBuilder.sections(.sourceControl, session: session, sections: model.sections,
+                                                      appearance: appearance)
                 }
             }
         }

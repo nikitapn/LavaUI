@@ -200,6 +200,8 @@ struct ProjectExplorer: View {
                     .focused(Binding(get: { project.treeFocused }, set: { project.treeFocused = $0 }))
                     .agentId("project-rows")
                 }
+                ExtensionSectionsBuilder.sections(.explorer, session: session, sections: project.sections,
+                                                  appearance: appearance)
             }
         }
         .overlay(

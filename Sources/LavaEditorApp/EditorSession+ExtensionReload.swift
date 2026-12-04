@@ -29,11 +29,13 @@ extension EditorSession {
     /// Starts watching the installed extensions; a change reloads them, and
     /// restarts the open views of the extensions that changed.
     func startExtensionWatcher() {
-        modelCommands = ModelCommands(runtime: workspaceExtensions, log: extensionLog.sink,
-                                      actions: extensionActionHandler)
+        let owner = ExtensionSessionRef(self)
+        modelCommands = ModelCommands(
+            runtime: workspaceExtensions, log: extensionLog.sink, actions: extensionActionHandler,
+            notices: { id, notice in MainQueue.async { owner.session?.sectionNotice(notice, from: id) } },
+            restarted: { id in MainQueue.async { owner.session?.sectionModelRestarted(id) } })
         let terminal = self.terminal
         extensionLog.isShown = { [weak terminal] in terminal?.isOpen == true && terminal?.content == .extensions }
-        let owner = ExtensionSessionRef(self)
         // Long enough quiet for a linker or a `cp` to finish writing; a
         // module read half-written fails and the next event reloads again.
         extensionFiles.watcher = FolderWatcher(quiet: 0.4, patience: 2.0) { folders in
@@ -118,6 +120,9 @@ extension EditorSession {
             }
         }
         restarted.formUnion(restartSidebarGuests(where: changed))
+        // The models behind them were stopped above; the next body makes the
+        // sections again, from the catalog as it is now.
+        sectionModels.removeAll()
         refreshActivePreview()
         actionSnapshot = nil
         refreshLineActions()

@@ -11,6 +11,10 @@ struct ExtensionCommand: Decodable, Sendable {
         /// icon in the activity bar (`ActivityBar`), no document, running
         /// for the window rather than for a tab.
         case sidebarView
+        /// Rows in a section of the Explorer or Source Control, which the
+        /// model describes and the editor draws (`ExtensionSection`). Always
+        /// the model's: there is nothing for a library or a view to do.
+        case sidebarSection
 
         /// Served by the manifest's `view` module rather than its library.
         var isView: Bool { self == .viewSurface || self == .sidebarView }
@@ -29,9 +33,15 @@ struct ExtensionCommand: Decodable, Sendable {
     /// icons are drawn the same way (`ActivityBar.glyph`). A single string
     /// is read as one path. Without it the view gets a generic glyph.
     let icon: [String]?
+    /// Which panel a `sidebarSection` is in.
+    let container: SectionContainer?
+
+    enum SectionContainer: String, Decodable, Sendable {
+        case explorer, sourceControl
+    }
 
     private enum CodingKeys: String, CodingKey {
-        case id, title, kind, languages, fileExtensions, shortcut, icon
+        case id, title, kind, languages, fileExtensions, shortcut, icon, container
     }
 
     init(from decoder: any Decoder) throws {
@@ -47,6 +57,7 @@ struct ExtensionCommand: Decodable, Sendable {
         } else {
             icon = try c.decodeIfPresent([String].self, forKey: .icon)
         }
+        container = try c.decodeIfPresent(SectionContainer.self, forKey: .container)
     }
 
     /// Whether it is a row of the Extensions menu, and so of Alt+X.
@@ -113,16 +124,21 @@ private struct ExtensionManifest: Decodable {
         func file(_ name: String?, suffix: String) -> Bool {
             name.map { !$0.contains("/") && $0.hasSuffix(suffix) && $0 != suffix } ?? true
         }
-        let native = commands.contains { !$0.kind.isView }
+        let native = commands.contains { !$0.kind.isView && $0.kind != .sidebarSection }
         let views = commands.contains { $0.kind.isView }
+        let sections = commands.contains { $0.kind == .sidebarSection }
         guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
               file(model, suffix: ".wasm"),
-              !native || library != nil || model != nil, !views || view != nil,
-              model == nil || views || (native && library == nil),
+              !native || library != nil || model != nil, !views || view != nil, !sections || model != nil,
+              model == nil || views || sections || (native && library == nil),
               !commands.isEmpty, Set(commands.map(\.id)).count == commands.count,
               commands.allSatisfy({ identifier($0.id) && !$0.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         else { throw SelectionExtension.Failure(message: "Invalid extension ID, library, view, model, commands or schema version.") }
         for command in commands {
+            guard (command.kind == .sidebarSection) == (command.container != nil) else {
+                throw SelectionExtension.Failure(
+                    message: "\(command.id): a sidebarSection names its container, explorer or sourceControl, and nothing else does.")
+            }
             if let icon = command.icon {
                 guard command.kind == .sidebarView else {
                     throw SelectionExtension.Failure(message: "\(command.id): only a sidebarView takes an icon.")
@@ -161,10 +177,14 @@ private struct ExtensionManifest: Decodable {
         // Without a library, the model serves the other kinds.
         let nativeModel = libraryURL == nil ? modelURL : nil
         return commands.map {
-            $0.kind.isView
-                ? InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
-                : InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,
-                                   command: $0)
+            if $0.kind.isView {
+                return InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
+            }
+            if $0.kind == .sidebarSection {
+                return InstalledCommand(extensionID: id, library: modelURL!, model: modelURL, command: $0)
+            }
+            return InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,
+                                    command: $0)
         }
     }
 }

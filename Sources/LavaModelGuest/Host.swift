@@ -185,6 +185,14 @@ public enum EditorCommands {
         }
     }
 
+    /// Tells the editor a `sidebarSection`'s rows changed, so it asks for
+    /// them again: `itemID`'s, or the whole section's (every opened row
+    /// with it) for nil. Rows not shown are not asked for.
+    @discardableResult
+    public static func sectionChanged(_ commandID: String, itemID: String? = nil) -> Bool {
+        (try? ModelChannel.send(ModelNotice.sectionChanged(commandID: commandID, itemID: itemID))) ?? false
+    }
+
     static func received(_ id: Int32, _ bytes: [UInt8]) {
         guard let invocation = try? BinaryDecoder().decode(EditorInvocation.self, from: bytes) else {
             reply(id, InvocationResult(error: "The model could not read the editor's request."))

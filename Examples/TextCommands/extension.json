@@ -9,6 +9,8 @@
     { "id": "mark-todos", "title": "Mark TODOs (WASM)", "kind": "command" },
     { "id": "format-json", "title": "Format JSON (WASM)", "kind": "selectionEdit", "languages": ["json"] },
     { "id": "compact-json", "title": "Compact JSON (WASM)", "kind": "selectionEdit", "languages": ["json"] },
-    { "id": "todo-lens", "title": "TODO Lens", "kind": "documentActions" }
+    { "id": "todo-lens", "title": "TODO Lens", "kind": "documentActions" },
+    { "id": "todos", "title": "TODOs", "kind": "sidebarSection", "container": "explorer" },
+    { "id": "branches", "title": "Branches", "kind": "sidebarSection", "container": "sourceControl" }
   ]
 }
