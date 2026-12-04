@@ -49,6 +49,7 @@ final class EditorSession {
             refreshActivePreview()
             projectSearch.buffersChanged()
             scheduleLanguageSync()
+            rewatchDocumentFolders()
             if documents.contains(where: { $0.diff != nil }) { scheduleDiffRefresh() }
             if documents.count < oldValue.count || documents.first?.id != oldValue.first?.id {
                 pruneEditorStates()
@@ -233,6 +234,11 @@ final class EditorSession {
     /// changes. Holds the document's id rather than its index — the array can
     /// move underneath a pending question.
     private(set) var pendingClose: Int?
+    /// A save refused because another program wrote the file since this
+    /// buffer last matched it, waiting for the user to say which copy wins.
+    /// A document id, as `pendingClose` is. See `EditorSession+DiskChanges`.
+    var saveConflict: Int?
+    @ObservationIgnored let documentWatch = DocumentWatch()
     private var closeQueue: [(id: Int, includingPinned: Bool)] = []
     private var retainedBufferAfterClose: Int?
 
@@ -1147,7 +1153,9 @@ final class EditorSession {
 
     /// Save All can write a background tab without changing the mounted buffer
     /// or recording its caret on a different document.
-    func saveDocument(_ index: Int, choosePath: Bool = false) -> Bool {
+    /// `overwrite` writes even over a file another program changed since the
+    /// buffer last matched it — the answer to the question that asks.
+    func saveDocument(_ index: Int, choosePath: Bool = false, overwrite: Bool = false) -> Bool {
         guard documents.indices.contains(index) else { return false }
         let document = documents[index]
         if let error = document.saveUnavailable {
@@ -1183,6 +1191,7 @@ final class EditorSession {
             guard let url = FileDialog.saveFile(title: "Save As", defaultName: document.name) else { return false }
             target = url
         }
+        if !overwrite, !choosePath, refuseOverwritingChangedFile(index) { return false }
         if let error = documents[index].save(to: target, files: files) {
             notice = "Could not save \(target.lastPathComponent): \(error)"
             return false
@@ -1288,6 +1297,7 @@ final class EditorSession {
                 return
             }
         }
+        documents[activeIndex].adoptDisk(data, files: files)
         documents[activeIndex].isModified = false
         refreshBaseline(activeIndex)
         notice = "Reverted \(name) — Ctrl+Z brings the changes back"
@@ -1346,6 +1356,7 @@ final class EditorSession {
         let origin = index == activeIndex ? navigationLocation : nil
         defer { if let origin { recordDeparture(origin) } }
         if pendingClose == documents[index].id { pendingClose = nil }
+        if saveConflict == documents[index].id { saveConflict = nil }
         forgetTab(documents[index].id)
         // Clamp against the shorter strip during the closing layout, so
         // the new tab row and its scroll offset reach the renderer together.

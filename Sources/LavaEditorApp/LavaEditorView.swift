@@ -94,6 +94,7 @@ struct LavaEditorView: View {
         let showsFind = session.active.preview == nil && !session.active.showsPicture && session.find.isOpen
         let mainPane = VStack(flexGrow: 1, spacing: 0) {
             if let document = session.closingDocument { unsavedBar(document) }
+            if let document = session.conflictDocument { conflictBar(document) }
             if session.active.preview == nil, !session.active.showsPicture, session.gotoOpen { gotoBar }
             editor(appearance)
                 .overlay(
@@ -450,6 +451,21 @@ struct LavaEditorView: View {
             Button("Discard") { session.resolvePendingClose(save: false) }
                 .agentId("unsaved-discard")
             Button("Cancel") { session.cancelPendingClose() }.agentId("unsaved-cancel")
+        }
+        .background(Environment.current.theme.selectionFill)
+    }
+
+    /// A save that would overwrite another program's change to the file,
+    /// asked in the window like the unsaved-changes question.
+    private func conflictBar(_ document: EditorDocument) -> some View {
+        HStack(padding: 8, alignment: .center, spacing: 8) {
+            Text("\(document.name) changed on disk since it was opened.", color: .primary)
+            Spacer()
+            Button("Overwrite") { session.overwriteChangedFile() }
+                .agentId("conflict-overwrite")
+            Button("Load from Disk") { session.takeChangedFile() }
+                .agentId("conflict-load")
+            Button("Cancel") { session.cancelSaveConflict() }.agentId("conflict-cancel")
         }
         .background(Environment.current.theme.selectionFill)
     }

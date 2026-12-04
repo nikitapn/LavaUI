@@ -60,6 +60,11 @@ struct EditorDocument: EditorTab {
     var loadError: String?
     /// Invalid UTF-8 was replaced for display, so this buffer cannot round-trip.
     private(set) var hasInvalidUTF8 = false
+    /// The file as this buffer last matched it on disk: read from it, or
+    /// written to it. What a save checks first, so a file another program
+    /// wrote since is not silently overwritten. Nil for a buffer that never
+    /// matched a file: untitled, or not read yet.
+    private(set) var disk: DiskVersion?
     /// The file's own indentation, read when the file is. Not refreshed as
     /// the buffer changes: what the user types is following it, not evidence.
     private(set) var detectedIndentation: DetectedIndentation?
@@ -123,7 +128,12 @@ struct EditorDocument: EditorTab {
             return loadRaster(info: files.info(url, followingLinks: true))
         }
         do {
+            // Stat before reading: a write between the two then looks like a
+            // change to the next save, which reads and finds the same bytes,
+            // rather than a recorded date that hides a newer file.
+            let info = files.info(url, followingLinks: true)
             let data = try files.read(url)
+            disk = DiskVersion(data, info: info)
             let decoded = String(data: data, encoding: .utf8)
             hasInvalidUTF8 = decoded == nil
             text = decoded ?? String(decoding: data, as: UTF8.self)
@@ -165,7 +175,9 @@ struct EditorDocument: EditorTab {
     mutating func save(to target: URL, files: any WorkspaceFiles) -> String? {
         if let saveUnavailable { return saveUnavailable }
         do {
-            try files.write(Data(text.utf8), to: target)
+            let data = Data(text.utf8)
+            try files.write(data, to: target)
+            disk = DiskVersion(data, info: files.info(target, followingLinks: true))
             if isModified { picture?.invalidate() }
             url = target
             isModified = false
@@ -175,4 +187,62 @@ struct EditorDocument: EditorTab {
             return error.localizedDescription
         }
     }
+}
+
+extension EditorDocument {
+    /// What the file is now, against what this buffer last matched — read
+    /// only when its size or date moved, so asking costs a `stat` almost
+    /// always. A file whose date moved and whose bytes did not (a `touch`,
+    /// a checkout writing the same text) is not a change, and its new date
+    /// is kept so the next question is a `stat` again.
+    mutating func diskChange(files: any WorkspaceFiles) -> DiskChange {
+        guard let url, let disk else { return .unknown }
+        guard let info = files.info(url, followingLinks: true) else { return .gone }
+        if info.size == disk.size, info.modified == disk.modified { return .same }
+        guard let data = try? files.read(url) else { return .unknown }
+        let now = DiskVersion(data, info: info)
+        guard now.digest != disk.digest else {
+            self.disk = now
+            return .same
+        }
+        return .changed(now.digest)
+    }
+
+    /// The buffer now holds exactly `data`, which is what is on disk — after
+    /// putting the disk's text back into the buffer as an edit.
+    mutating func adoptDisk(_ data: Data, files: any WorkspaceFiles) {
+        guard let url else { return }
+        disk = DiskVersion(data, info: files.info(url, followingLinks: true))
+    }
+}
+
+/// A file's bytes as a digest, with the size and date they were seen at.
+struct DiskVersion: Equatable {
+    let size: Int64
+    let modified: Date?
+    /// Never leaves the process, so the standard library's seeded hash will
+    /// do: it is compared only with digests this process made.
+    let digest: Int
+
+    init(_ data: Data, info: WorkspaceFileInfo?) {
+        size = info?.size ?? Int64(data.count)
+        modified = info?.modified
+        var hasher = Hasher()
+        data.withUnsafeBytes { hasher.combine(bytes: $0) }
+        digest = hasher.finalize()
+    }
+}
+
+/// What `EditorDocument.diskChange` found.
+enum DiskChange: Equatable {
+    /// The bytes this buffer last matched.
+    case same
+    /// Other bytes — another program wrote the file. The digest says which,
+    /// so one write is reported once.
+    case changed(Int)
+    /// Nothing is there: deleted, or moved away. Saving puts it back.
+    case gone
+    /// Nothing to compare: the buffer never matched the file, or the file
+    /// could not be read.
+    case unknown
 }

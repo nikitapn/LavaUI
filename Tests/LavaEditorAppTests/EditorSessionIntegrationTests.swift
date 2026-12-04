@@ -578,6 +578,102 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(session.active.text, "")
     }
 
+    // MARK: - Files changed on disk while open
+
+    /// A file opened with no folder open — nothing but the tabs' own watch
+    /// can notice it changing. Both ways editors save: a write in place, and
+    /// a new file renamed over the old one.
+    func testCleanTabOutsideAnyFolderReloadsOnWriteAndOnAtomicSave() throws {
+        let folder = scratchRoot.appendingPathComponent("elsewhere", isDirectory: true)
+        let file = folder.appendingPathComponent("notes.txt")
+        try writeFile(file, "one")
+        let session = EditorSession()
+        session.open([file])
+        XCTAssertNil(session.project)
+        XCTAssertEqual(session.active.text, "one")
+
+        try writeFile(file, "two")
+        XCTAssertTrue(waitUntil(timeout: 5) { session.active.text == "two" }, "direct write: \(session.active.text)")
+
+        let temporary = folder.appendingPathComponent(".notes.txt.tmp")
+        try writeFile(temporary, "three")
+        XCTAssertEqual(rename(temporary.path, file.path), 0)
+        XCTAssertTrue(waitUntil(timeout: 5) { session.active.text == "three" }, "atomic save: \(session.active.text)")
+        XCTAssertFalse(session.active.isModified)
+    }
+
+    func testSavingOverAFileChangedOnDiskAsksFirst() throws {
+        let file = scratchRoot.appendingPathComponent("elsewhere/shared.txt")
+        try writeFile(file, "original")
+        let session = EditorSession()
+        session.open([file])
+        session.documents[session.activeIndex].text = "mine"
+        session.documents[session.activeIndex].isModified = true
+
+        try writeFile(file, "theirs")
+        XCTAssertTrue(waitUntil(timeout: 5) { session.notice?.contains("changed on disk") == true },
+                      "notice: \(session.notice ?? "nil")")
+        XCTAssertEqual(session.active.text, "mine", "unsaved edits are never replaced")
+
+        XCTAssertFalse(session.save())
+        XCTAssertEqual(session.conflictDocument?.url, file)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "theirs")
+
+        session.cancelSaveConflict()
+        XCTAssertNil(session.conflictDocument)
+        XCTAssertFalse(session.save(), "still asks: the file is still theirs")
+        session.overwriteChangedFile()
+        XCTAssertNil(session.conflictDocument)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "mine")
+        XCTAssertFalse(session.active.isModified)
+
+        // What was just written is what the buffer matches now.
+        session.documents[session.activeIndex].text = "mine again"
+        session.documents[session.activeIndex].isModified = true
+        XCTAssertTrue(session.save())
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "mine again")
+    }
+
+    /// A newer date over the same bytes — a `touch`, a checkout writing the
+    /// same text — is not somebody else's change.
+    func testSameBytesWithANewDateSaveWithoutAsking() throws {
+        let file = scratchRoot.appendingPathComponent("touched.txt")
+        try writeFile(file, "same")
+        let session = EditorSession()
+        session.open([file])
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)],
+                                              ofItemAtPath: file.path)
+        session.documents[session.activeIndex].text = "edited"
+        session.documents[session.activeIndex].isModified = true
+        XCTAssertTrue(session.save())
+        XCTAssertNil(session.conflictDocument)
+        XCTAssertEqual(try String(contentsOf: file, encoding: .utf8), "edited")
+    }
+
+    /// Save All stops at the conflict and shows that tab, rather than
+    /// writing over it from the background.
+    func testSaveAllStopsAtABackgroundFileChangedOnDisk() throws {
+        let first = scratchRoot.appendingPathComponent("a.txt")
+        let second = scratchRoot.appendingPathComponent("b.txt")
+        try writeFile(first, "a")
+        try writeFile(second, "b")
+        let session = EditorSession()
+        session.open([first, second])
+        for index in session.documents.indices where session.documents[index].url != nil {
+            session.loadIfNeeded(index)
+            session.documents[index].text = "edited"
+            session.documents[index].isModified = true
+        }
+        let firstIndex = try XCTUnwrap(session.documents.firstIndex { $0.url == first })
+        try writeFile(first, "theirs")
+        session.activate(try XCTUnwrap(session.documents.firstIndex { $0.url == second }))
+
+        XCTAssertFalse(session.saveAllBuffers())
+        XCTAssertEqual(session.activeIndex, firstIndex)
+        XCTAssertEqual(session.conflictDocument?.url, first)
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "theirs")
+    }
+
     func testSaveAllWritesBackgroundBuffersAndSkipsCleanUntitledTab() throws {
         let first = scratchRoot.appendingPathComponent("first.txt")
         let second = scratchRoot.appendingPathComponent("second.txt")
