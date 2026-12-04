@@ -40,7 +40,6 @@ Each entry in the manifest's `commands` has a `kind`:
 | `documentActions` | buttons in the gutter, hint lines above lines, problems, all refreshed when typing pauses | model |
 | `sidebarSection` | rows in a folding section of the Explorer or Source Control | model |
 | `fileDecorations` | colours, badges and tooltips on the Explorer's own rows | model |
-| `hover` | what to say about the code under the pointer, in the editor's hover card | model |
 | `viewSurface` | a preview tab or a side pane for a matching document (tab menu → Open Preview) | view, optionally with a model |
 | `sidebarView` | an icon in the activity bar that opens a view of the sidebar | view, optionally with a model |
 
@@ -207,7 +206,6 @@ fields of the answer count depends on the request:
 | `.sectionChildren(commandID, parentID:, context: SectionContext)` | a section is shown, a row is opened, or the section is refreshed | `sectionItems`, or `error` to show in place of the rows |
 | `.sectionAction(commandID, itemID:, actionID:, context:)` | a row's button or menu entry | `message`; the section's rows are asked for again after |
 | `.decorations(commandID, context: SectionContext)` | a folder opens, files change, or the model says so | `fileDecorations`, replacing the last answer |
-| `.hover(commandID, document: ActionDocument, offset:)` | the pointer rests on a character for half a second | `hover`, or nil for nothing to say |
 
 `error`, when set, is shown instead of everything else.
 
@@ -237,14 +235,14 @@ line) are the code-lens pattern: the Swift Test Runner's "Run test" is one.
 Discovery runs often, so keep it to a scan of the text and leave real work
 to `runAction`.
 
-**Hover** (`HoverAnswer`) is a list of sections, each code (drawn in the
-code face, as it is) or prose (wrapped), and the byte range it is about,
-usually the word: the card stays up while the pointer is inside it. The
-document comes with unsaved edits and `offset` is a byte offset into it.
-The card is the one a language server's hover uses. When both answer, the
-server's part comes first, and either shows on its own. The editor waits 3
-seconds, so answer from what you have in memory rather than starting a
-process for it.
+**Language servers** (`languageServers` in `extension.json`) route hover,
+go-to-definition, completion, semantic tokens and published diagnostics
+through the editor's own LSP client. Each entry names `name`, `languages`,
+optional `rootMarkers`, `initializationOptions` and `settings`, and either
+a native `"command": [...]` (run on the workspace's machine) or
+`"server": "model"` (served by `model.wasm` via `LavaLanguageServer` and
+`LanguageServer.serveEditor`). Entries merge after the user's `lsp.servers`,
+so `editor.json` always wins on a name clash (including `enabled: false`).
 
 While it answers any request, a model may also ask the editor to open a
 file (`ModelEditor.openFile(path, line:, column:)`) or show a notice
@@ -441,7 +439,7 @@ the editor reconnects both sides hear a reset.
 | A model's memory | 256 MiB |
 | A model's processes | 8 at once |
 | Requests unanswered | 16 per model; past the deadline below the editor stops waiting and the slot is freed |
-| Deadlines | 30 s a command, 15 s a selection edit, 10 s discovery, 10 minutes a line action, 15 s section rows and decorations, 30 s a section action, 3 s a hover |
+| Deadlines | 30 s a command, 15 s a selection edit, 10 s discovery, 10 minutes a line action, 15 s section rows and decorations, 30 s a section action |
 | A request or answer | 20 MiB; documents over 8 MiB are not sent |
 | A channel message | 4 MiB; 256 messages or 8 MiB queued |
 | File requests | 16 in flight; 16 MiB a file |

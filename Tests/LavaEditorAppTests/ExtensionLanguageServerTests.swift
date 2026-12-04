@@ -152,8 +152,54 @@ final class ExtensionLanguageServerTests: XCTestCase {
         XCTAssertEqual(stopped.wait(timeout: .now() + 3), .success, "clean shutdown via exit notice")
     }
 
-    private func wait(_ what: String, _ condition: () -> Bool) {
-        let deadline = Date().addingTimeInterval(5)
+    func testRealGLSLModelWasmAnswersLSPHover() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let wasm = repoRoot.appendingPathComponent("Examples/GLSL/model.wasm")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: wasm.path),
+                          "Examples/GLSL/model.wasm not built")
+
+        let log = ExtensionLogSink(files: nil)
+        let models = ModelCommands(runtime: LocalWorkspaceExtensions(), log: log, actions: { _, _ in })
+        defer { models.stopAll() }
+
+        let processes = ModelLanguageServerProcesses(base: LocalWorkspaceProcesses(), models: models)
+        let config = LanguageServerConfig(
+            name: "glsl",
+            command: ModelLanguageServerCommand.encode(extensionID: "glsl", name: "glsl", module: wasm),
+            languages: ["glsl"]
+        )
+
+        let events = EventBox()
+        let client = LSPClient(
+            config: config, root: scratch,
+            processes: processes, onEvent: events.add
+        )
+        client.start()
+
+        wait("GLSL WASI model initialized", timeout: 25) { events.capabilities != nil }
+        XCTAssertEqual(events.capabilities?.positionEncoding, .utf8)
+
+        let uri = scratch.appendingPathComponent("blur.frag").absoluteString
+        client.didOpen(uri: uri, languageID: "glsl", text: "vec4 c = texture(t, uv);\n")
+
+        let hover: LSPHover? = try waitReply {
+            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 0, character: 10), completion: $0)
+        }
+        let lines = HoverPresentation.lines(try XCTUnwrap(hover)).map(\.text)
+        XCTAssertTrue(lines.contains { $0.contains("texture(") }, "expected GLSL texture signature, got \(lines)")
+        XCTAssertEqual(hover?.range?.start, LavaLSPCore.LSPPosition(line: 0, character: 9))
+        XCTAssertEqual(hover?.range?.end, LavaLSPCore.LSPPosition(line: 0, character: 16))
+
+        let stopped = DispatchSemaphore(value: 0)
+        client.stop(timeout: 5) { stopped.signal() }
+        XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "GLSL model server exited cleanly")
+    }
+
+    private func wait(_ what: String, timeout: TimeInterval = 5, _ condition: () -> Bool) {
+        let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
         XCTAssertTrue(condition(), what)
     }

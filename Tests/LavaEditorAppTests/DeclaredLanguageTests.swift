@@ -82,18 +82,3 @@ final class DeclaredLanguageTests: XCTestCase {
         XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/a.zz")).rawValue, "z2")
     }
 }
-
-/// An extension's hover speaks UTF-8 bytes; the editor, characters.
-final class ExtensionHoverOffsetTests: XCTestCase {
-    func testOffsetsConvertAcrossMultibyteText() {
-        let text = "// ü → x\nvec4 c = texture(t, uv);"
-        // "// ü → x\n" is 9 characters and 12 bytes: ü is 2 bytes, → is 3.
-        let character = text.distance(from: text.startIndex, to: text.range(of: "texture")!.lowerBound)
-        XCTAssertEqual(character, 18)
-        XCTAssertEqual(EditorSession.utf8Offset(ofCharacter: character, in: text), 21)
-        XCTAssertEqual(EditorSession.characterRange(ofBytes: 21..<28, in: text), 18..<25)
-        XCTAssertNil(EditorSession.characterRange(ofBytes: 4..<5, in: text), "inside ü")
-        XCTAssertNil(EditorSession.characterRange(ofBytes: 22..<999, in: text), "past the end")
-        XCTAssertNil(EditorSession.utf8Offset(ofCharacter: 999, in: text))
-    }
-}

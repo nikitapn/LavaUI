@@ -55,12 +55,6 @@ public struct DefinitionResult: Decodable, Sendable, Equatable {
 public struct HoverContent: Sendable, Equatable {
     public let text: String
     public let language: String?
-
-    /// `language` set: code, drawn as it is; nil: prose, wrapped.
-    public init(text: String, language: String?) {
-        self.text = text
-        self.language = language
-    }
 }
 
 public struct LSPHover: Decodable, Sendable, Equatable {
@@ -68,12 +62,6 @@ public struct LSPHover: Decodable, Sendable, Equatable {
     public let range: LSPRange?
 
     private enum CodingKeys: String, CodingKey { case contents, range }
-
-    /// A hover from somewhere other than a server's JSON: an extension's.
-    public init(contents: [HoverContent], range: LSPRange? = nil) {
-        self.contents = contents
-        self.range = range
-    }
 
     private struct Content: Decodable {
         let text: String

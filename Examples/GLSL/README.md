@@ -26,8 +26,8 @@ And it checks GLSL shaders with `glslangValidator`:
 | --- | --- | --- |
 | GLSL | `languages` | `.glsl .vert .frag .geom .comp .tesc .tese .mesh .task` and the ray-tracing stages |
 | GLSL Problems | `documentActions` | files in the GLSL language (`"languages": ["glsl"]`) |
-| GLSL Hover | `hover` | built-ins under the pointer, from a table (`GLSLDocs.swift`) |
 | GLSL Marks | `fileDecorations` | the folder's shaders, listed by `rg --files` (so what git ignores is left out) |
+| `glsl` | `languageServers` (`"server": "model"`) | built-in hover through `LavaLanguageServer` and the editor's LSP client |
 
 It needs `glslangValidator` (glslang) on `PATH` where the folder is: the
 remote host, for a remote folder. Without it the extension says so once in

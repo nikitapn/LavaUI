@@ -18,6 +18,7 @@ let package = Package(
             dependencies: [
                 "GLSLCheck",
                 .product(name: "LavaModelGuest", package: "helloworld"),
+                .product(name: "LavaLanguageServer", package: "helloworld"),
             ]
         ),
     ]

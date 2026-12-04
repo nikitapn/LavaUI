@@ -1,16 +1,21 @@
 import GLSLCheck
+import LavaLanguageServer
 import LavaModelGuest
 
 // The GLSL extension's model: glslangValidator on shaders, as problems in
 // the document being edited (`documentActions`, asked each time typing
 // pauses, with the unsaved text) and as marks on the Explorer's rows
-// (`fileDecorations`, every shader in the folder, from disk). On a remote
-// folder all of it runs on the host, where the shaders and the compiler
-// are. No Foundation.
+// (`fileDecorations`, every shader in the folder, from disk), plus a
+// language server (`LavaLanguageServer`) answering hover for GLSL built-ins.
+// On a remote folder all of it runs on the host, where the shaders and the
+// compiler are. No Foundation.
 
 @_cdecl("lava_start")
 func start() {
-    ModelHost.start {
+    ModelHost.start { () async -> Void in
+        Task {
+            await LanguageServer.serveEditor { _ in makeLanguageServer() }
+        }
         await EditorCommands.serve { invocation in
             switch invocation {
             case .discoverActions("check", let document):
@@ -19,8 +24,6 @@ func start() {
                 return InvocationResult()
             case .decorations("marks", _):
                 return marks()
-            case .hover("hover", let document, let offset):
-                return hover(document, at: offset)
             default:
                 return InvocationResult(error: "\(invocation.commandID) is not something this model does.")
             }
@@ -253,15 +256,18 @@ func check(_ path: String) async {
     Results.disk[path] = (now, outcome(of: parseCompilerOutput(output)))
 }
 
-// MARK: - Hover
+// MARK: - Language server
 
-/// What a built-in under the pointer is: its signatures as code, and a
-/// sentence on what it does. Words GLSL does not define — the shader's own
-/// functions and variables — get no card.
-func hover(_ document: ActionDocument, at offset: Int) -> InvocationResult {
-    guard let (word, start, end) = identifier(at: offset, in: document.text),
-          let doc = builtinDoc(for: word) else { return InvocationResult() }
-    let sections = [HoverAnswer.Section(doc.signatures.joined(separator: "\n"), isCode: true),
-                    HoverAnswer.Section(doc.summary)]
-    return InvocationResult(hover: HoverAnswer(sections: sections, start: start, end: end))
+/// Serves LSP requests from the editor's language-server client over this
+/// model's channel: hover on GLSL built-ins (functions, `gl_*` variables,
+/// and types).
+func makeLanguageServer() -> LanguageServer {
+    var features = LanguageServer.Features()
+    features.hover = { document, offset in
+        guard let (word, start, end) = identifier(at: offset, in: document.text),
+              let doc = builtinDoc(for: word) else { return nil }
+        let markdown = "```glsl\n\(doc.signatures.joined(separator: "\n"))\n```\n\(doc.summary)"
+        return Hover(contents: .markdown(markdown), range: document.range(start..<end))
+    }
+    return LanguageServer(name: "glsl", features: features)
 }

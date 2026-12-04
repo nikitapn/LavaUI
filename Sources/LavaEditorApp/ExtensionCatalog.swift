@@ -19,13 +19,9 @@ struct ExtensionCommand: Decodable, Sendable {
         /// Colours and badges on the Explorer's own rows, which the model
         /// says (`ExtensionDecorations`). The model's too.
         case fileDecorations
-        /// What to say about the code under the pointer, in the hover card
-        /// a language server's answer goes in (`EditorSession+Assist`).
-        /// The model's.
-        case hover
 
         /// Answered by the model alone — no library, no view.
-        var isModelOnly: Bool { self == .sidebarSection || self == .fileDecorations || self == .hover }
+        var isModelOnly: Bool { self == .sidebarSection || self == .fileDecorations }
 
         /// Served by the manifest's `view` module rather than its library.
         var isView: Bool { self == .viewSurface || self == .sidebarView }

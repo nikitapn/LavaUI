@@ -1,5 +1,4 @@
 import Foundation
-import LavaExtensionProtocol
 import LavaLSPCore
 import LavaText
 import LavaUI
@@ -40,7 +39,6 @@ extension EditorSession {
         hoverGeneration &+= 1
         hoverDelay?.cancel()
         hoverDelay = nil
-        hoverParts = [:]
         hoverCard = nil
     }
 
@@ -76,7 +74,6 @@ extension EditorSession {
 
     private func requestHover(at offset: Int, document: Int, revision: Int, generation: Int) {
         guard isCurrentHover(at: offset, document: document, revision: revision, generation: generation) else { return }
-        requestExtensionHover(at: offset, document: document, revision: revision, generation: generation)
         syncLanguageServers()
         guard let server = languageServers.ready(document) else { return }
         let positions = languageServers.positions(for: document, text: active.text, encoding: server.encoding)
@@ -93,89 +90,11 @@ extension EditorSession {
                 let anchor = hover.range.flatMap { positions.characterRange(for: $0) }
                     .flatMap { $0.isEmpty ? nil : $0 } ?? offset..<(offset + 1)
                 guard anchor.contains(offset) else { return }
-                session.showHoverPart(0, anchor: anchor, lines: lines.map { EditorCardLine($0.text, isCode: $0.isCode) })
+                session.hoverCard = EditorHoverCard(
+                    anchor: anchor, lines: lines.map { EditorCardLine($0.text, isCode: $0.isCode) }
+                )
             }
         }
-    }
-
-    /// One source's answer into the card: the parts in order, a blank line
-    /// between them, about the first part's range.
-    private func showHoverPart(_ order: Int, anchor: Range<Int>, lines: [EditorCardLine]) {
-        hoverParts[order] = (anchor, lines)
-        let parts = hoverParts.sorted { $0.key < $1.key }.map(\.value)
-        var merged: [EditorCardLine] = []
-        for part in parts {
-            if !merged.isEmpty { merged.append(EditorCardLine("", isCode: false)) }
-            merged += part.lines
-        }
-        hoverCard = EditorHoverCard(anchor: parts[0].anchor, lines: merged)
-    }
-
-    /// `"kind": "hover"` extensions for the document, asked off the main
-    /// thread with the text as it is; each answer joins the card on arrival.
-    private func requestExtensionHover(at offset: Int, document: Int, revision: Int, generation: Int) {
-        guard let models = modelCommands, active.preview == nil else { return }
-        let providers = extensions.commands.filter {
-            $0.command.kind == .hover && $0.command.matches(language: active.language.rawValue, url: active.url)
-        }
-        let text = active.text
-        guard !providers.isEmpty, text.utf8.count <= SelectionExtension.limit,
-              let byte = Self.utf8Offset(ofCharacter: offset, in: text) else { return }
-        let path = active.url?.path ?? "", root = extensionWorkspaceRoot, log = extensionLog.sink
-        let owner = LanguageSessionRef(self)
-        for (index, provider) in providers.enumerated() {
-            let invocation = EditorInvocation.hover(commandID: provider.command.id,
-                                                    document: ActionDocument(path: path, text: text), offset: byte)
-            DispatchQueue.global(qos: .userInitiated).async {
-                let answer: HoverAnswer?
-                do {
-                    let result = try models.invoke(provider, invocation, root: root, timeout: 3)
-                    if let error = result.error { throw ModelCommands.Failure(message: error) }
-                    answer = result.hover
-                } catch {
-                    log.failure("\(provider.command.title): \((error as? LocalizedError)?.errorDescription ?? "\(error)")",
-                                from: provider.extensionID + "/model")
-                    return
-                }
-                guard let answer else { return }
-                MainQueue.async {
-                    guard let session = owner.session,
-                          session.isCurrentHover(at: offset, document: document, revision: revision, generation: generation)
-                    else { return }
-                    let contents = answer.sections.prefix(16).map {
-                        HoverContent(text: String($0.text.prefix(4000)), language: $0.isCode ? "code" : nil)
-                    }
-                    let lines = HoverPresentation.lines(LSPHover(contents: Array(contents)))
-                    guard !lines.isEmpty else { return }
-                    let anchor = Self.characterRange(ofBytes: answer.start..<max(answer.start, answer.end), in: text)
-                        .flatMap { $0.isEmpty ? nil : $0 } ?? offset..<(offset + 1)
-                    guard anchor.contains(offset) else { return }
-                    session.showHoverPart(index + 1, anchor: anchor,
-                                          lines: lines.map { EditorCardLine($0.text, isCode: $0.isCode) })
-                }
-            }
-        }
-    }
-
-    /// The UTF-8 offset of a character offset, or nil past the end.
-    static func utf8Offset(ofCharacter offset: Int, in text: String) -> Int? {
-        guard offset >= 0, let index = text.index(text.startIndex, offsetBy: offset, limitedBy: text.endIndex)
-        else { return nil }
-        return text.utf8.distance(from: text.utf8.startIndex, to: index)
-    }
-
-    /// Character offsets for a UTF-8 range, or nil when it is outside the
-    /// text or splits a character.
-    static func characterRange(ofBytes range: Range<Int>, in text: String) -> Range<Int>? {
-        let utf8 = text.utf8
-        guard range.lowerBound >= 0, range.upperBound <= utf8.count,
-              let lower = utf8.index(utf8.startIndex, offsetBy: range.lowerBound, limitedBy: utf8.endIndex)
-                .flatMap({ $0.samePosition(in: text) }),
-              let upper = utf8.index(utf8.startIndex, offsetBy: range.upperBound, limitedBy: utf8.endIndex)
-                .flatMap({ $0.samePosition(in: text) })
-        else { return nil }
-        let start = text.distance(from: text.startIndex, to: lower)
-        return start..<(start + text.distance(from: lower, to: upper))
     }
 
     // MARK: Completion

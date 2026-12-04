@@ -415,14 +415,15 @@
       "id": "marks",
       "title": "GLSL Marks",
       "kind": "fileDecorations"
-    },
+    }
+  ],
+  "languageServers": [
     {
-      "id": "hover",
-      "title": "GLSL Hover",
-      "kind": "hover",
+      "name": "glsl",
       "languages": [
         "glsl"
-      ]
+      ],
+      "server": "model"
     }
   ]
 }
