@@ -324,10 +324,13 @@ struct ProjectExplorer: View {
             return AnyView(renameField(row, font: font, rowH: rowH, theme: theme))
         }
         let mark = project.decorations.mark(for: row.node)
+        // An extension's colour over git's: what it marks — an error, a
+        // warning — is the louder news. Its badges go before git's letter.
+        let extra = project.extensionMarks.mark(for: row.node.path, isDirectory: row.node.isDirectory)
         let session = self.session
         let imageEditor = session.imageEditor
         let project = self.project
-        return AnyView(Canvas(
+        let canvas = Canvas(
             label: "project-row",
             width: .pct(100), height: .pt(rowH),
             onGesture: { gesture in
@@ -349,7 +352,8 @@ struct ProjectExplorer: View {
             }
             let indent = frame.x + (12 + Float(row.depth) * 14) * appearance.scale
             let midY = frame.y + frame.h / 2
-            let ink = colors.color(mark, theme: theme)
+            let ink = extra?.tone.map { ExtensionSectionView.ink($0, colors: colors, theme: theme) }
+                ?? colors.color(mark, theme: theme)
             if !row.node.isDirectory {
                 // In the column a folder's chevron takes, so a file's name lines
                 // up with its sibling folders' names.
@@ -376,10 +380,16 @@ struct ProjectExplorer: View {
                 list.text(letter, x: right - 4, y: textY, w: w + 8, h: font.lineHeight,
                           color: ink, font: font)
                 right -= 8
-            } else if mark != nil, mark != .ignored, row.node.isDirectory {
+            } else if (mark != nil && mark != .ignored) || (extra?.tone?.loudness ?? 0) > 0, row.node.isDirectory {
                 // A folder says only that something below it changed.
                 list.roundedRect(x: right - 6, y: midY - 3, w: 6, h: 6, color: ink, radius: 3)
                 right -= 12
+            }
+            for badge in (extra?.badges ?? []).reversed() {
+                let w = font.shapedRun(badge).width
+                right -= w
+                list.text(badge, x: right - 4, y: textY, w: w + 8, h: font.lineHeight, color: ink, font: font)
+                right -= 8
             }
             list.pushClip(x: textX, y: frame.y, w: max(0, right - textX), h: frame.h)
             list.text(row.node.name, x: textX - 4, y: textY, w: right - textX, h: font.lineHeight,
@@ -393,7 +403,11 @@ struct ProjectExplorer: View {
         .hoverInset(horizontal: 6, vertical: 1)
         .cornerRadius(5)
         .hoverSnap()
-        .cursor(.pointer))
+        .cursor(.pointer)
+        // Only a row an extension explained has a tooltip: an empty one is
+        // still a tooltip, and a wrapper around every row besides.
+        if let tooltip = extra?.tooltip, !tooltip.isEmpty { return AnyView(canvas.tooltip(tooltip)) }
+        return AnyView(canvas)
     }
 
     /// The row while its name is edited (F2): the name in a field where the

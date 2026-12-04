@@ -219,6 +219,8 @@ extension EditorSession {
         switch notice {
         case .sectionChanged(let commandID, let itemID):
             sectionModels["\(extensionID)/\(commandID)"]?.reload(itemID, in: self)
+        case .decorationsChanged(let commandID):
+            refreshDecorations(only: "\(extensionID)/\(commandID)")
         }
     }
 
@@ -227,6 +229,10 @@ extension EditorSession {
     func sectionModelRestarted(_ extensionID: String) {
         for section in sectionModels.values where section.installed.extensionID == extensionID {
             section.reload(nil, in: self)
+        }
+        for installed in extensions.commands
+        where installed.extensionID == extensionID && installed.command.kind == .fileDecorations {
+            refreshDecorations(only: installed.sidebarKey)
         }
     }
 

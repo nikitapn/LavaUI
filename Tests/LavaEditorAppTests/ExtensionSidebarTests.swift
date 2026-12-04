@@ -101,6 +101,18 @@ final class ExtensionSidebarTests: XCTestCase {
         XCTAssertEqual(catalog.commands.first { $0.command.id == "branches" }?.command.container, .sourceControl)
     }
 
+    func testFileDecorationsAreServedByTheModelAndNameNoContainer() throws {
+        try installModel("a.marks", commands: #"[{"id": "marks", "title": "Marks", "kind": "fileDecorations"}]"#)
+        try installModel("a.boxed", commands: #"[{"id": "m", "title": "M", "kind": "fileDecorations", "container": "explorer"}]"#)
+        try install("a.viewOnly", commands: #"[{"id": "m", "title": "M", "kind": "fileDecorations"}]"#)
+        let catalog = ExtensionCatalog.discover()
+        XCTAssertEqual(catalog.commands.map(\.extensionID), ["a.marks"])
+        let marks = try XCTUnwrap(catalog.commands.first)
+        XCTAssertTrue(marks.servedByModel)
+        XCTAssertEqual(marks.sidebarKey, "a.marks/marks")
+        XCTAssertEqual(catalog.errors.count, 2)
+    }
+
     func testASidebarSectionNeedsAModelAndAContainer() throws {
         try install("a.noModel", commands: #"[{"id": "s", "title": "S", "kind": "sidebarSection", "container": "explorer"}]"#)
         try installModel("a.noContainer", commands: #"[{"id": "s", "title": "S", "kind": "sidebarSection"}]"#)

@@ -21,6 +21,12 @@ final class ProjectSession {
     private(set) var decorations = GitDecorations()
     /// The Explorer's sections: the files, then any an extension adds.
     let sections = SidebarSections()
+    /// What `fileDecorations` extensions say about the rows, merged. See
+    /// `ExtensionDecorations`.
+    var extensionMarks = ProjectDecorations()
+    /// Called whenever git is to be asked again — the folder watch saw a
+    /// change — so the extensions' marks are asked again too.
+    @ObservationIgnored var onRefresh: (() -> Void)?
     private(set) var branch: String?
     /// What git reports as changed — staged, unstaged, untracked, in
     /// conflict; never ignored. Paths are the repository's, not the tree's.
@@ -247,6 +253,9 @@ final class ProjectSession {
     /// collapse into a single run after it: a build writing a hundred files
     /// is one more status, not a hundred queued.
     func refreshStatus() {
+        // Before the repository check: a folder outside git has marks of
+        // its own to ask for when its files change.
+        onRefresh?()
         guard let repository else { return }
         if statusRunning {
             statusAgain = true

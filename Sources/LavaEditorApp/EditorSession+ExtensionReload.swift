@@ -123,6 +123,9 @@ extension EditorSession {
         // The models behind them were stopped above; the next body makes the
         // sections again, from the catalog as it is now.
         sectionModels.removeAll()
+        // Marks of an extension gone go now; the rest are asked again.
+        mergeDecorations()
+        refreshDecorations()
         refreshActivePreview()
         actionSnapshot = nil
         refreshLineActions()

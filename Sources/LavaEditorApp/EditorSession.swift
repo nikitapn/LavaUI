@@ -427,6 +427,10 @@ final class EditorSession {
     var project: ProjectSession? {
         didSet {
             if oldValue?.tree.root != project?.tree.root { scheduleSettingsReload() }
+            if oldValue !== project {
+                project?.onRefresh = { [weak self] in self?.refreshDecorations() }
+                refreshDecorations()
+            }
         }
     }
     var showsSidebar = true
@@ -439,6 +443,8 @@ final class EditorSession {
     @ObservationIgnored var sidebarGuests: [String: SidebarGuest] = [:]
     /// The `sidebarSection` extensions' rows, by key. See `ExtensionSection`.
     @ObservationIgnored var sectionModels: [String: ExtensionSectionModel] = [:]
+    /// The `fileDecorations` extensions' answers. See `ExtensionDecorations`.
+    @ObservationIgnored let decorationProviders = DecorationProviders()
     var sidebarFraction: Float = 0.24
 
     /// HEAD's copy of each open document that has one, by document id. See

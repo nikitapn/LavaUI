@@ -214,7 +214,7 @@ var targets: [Target] = [
     .target(name: "LavaGitCore", dependencies: ["CGit2"]),
     // An editor's project folder: the lazily listed tree and what git says
     // about each row of it. No engine.
-    .target(name: "LavaProjectCore", dependencies: ["LavaExplorerCore", "LavaGitCore"]),
+    .target(name: "LavaProjectCore", dependencies: ["LavaExplorerCore", "LavaGitCore", "LavaExtensionProtocol"]),
     // A language server client: JSON-RPC over a child's stdio, document sync,
     // positions. No engine, no UI — tested against a fake server.
     .target(name: "LavaLSPCore"),

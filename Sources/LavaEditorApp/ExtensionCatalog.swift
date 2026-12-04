@@ -15,6 +15,12 @@ struct ExtensionCommand: Decodable, Sendable {
         /// model describes and the editor draws (`ExtensionSection`). Always
         /// the model's: there is nothing for a library or a view to do.
         case sidebarSection
+        /// Colours and badges on the Explorer's own rows, which the model
+        /// says (`ExtensionDecorations`). The model's too.
+        case fileDecorations
+
+        /// Answered by the model alone — no library, no view.
+        var isModelOnly: Bool { self == .sidebarSection || self == .fileDecorations }
 
         /// Served by the manifest's `view` module rather than its library.
         var isView: Bool { self == .viewSurface || self == .sidebarView }
@@ -95,7 +101,9 @@ struct InstalledCommand: Sendable {
     /// answers (`ModelCommands`), rather than a native library.
     var servedByModel: Bool { !command.kind.isView && model != nil }
 
-    /// What the sidebar and the saved session call a `sidebarView`.
+    /// `extension/command`: how the editor names one command of one
+    /// extension — a sidebar view, a section, a decoration provider — and
+    /// what the saved session keeps for a `sidebarView`.
     var sidebarKey: String { "\(extensionID)/\(command.id)" }
 
     var menuID: String { "extensions.run.\(extensionID)/\(command.id)" }
@@ -124,9 +132,9 @@ private struct ExtensionManifest: Decodable {
         func file(_ name: String?, suffix: String) -> Bool {
             name.map { !$0.contains("/") && $0.hasSuffix(suffix) && $0 != suffix } ?? true
         }
-        let native = commands.contains { !$0.kind.isView && $0.kind != .sidebarSection }
+        let native = commands.contains { !$0.kind.isView && !$0.kind.isModelOnly }
         let views = commands.contains { $0.kind.isView }
-        let sections = commands.contains { $0.kind == .sidebarSection }
+        let sections = commands.contains { $0.kind.isModelOnly }
         guard schemaVersion == 1, identifier(id), file(library, suffix: ".so"), file(view, suffix: ".wasm"),
               file(model, suffix: ".wasm"),
               !native || library != nil || model != nil, !views || view != nil, !sections || model != nil,
@@ -180,7 +188,7 @@ private struct ExtensionManifest: Decodable {
             if $0.kind.isView {
                 return InstalledCommand(extensionID: id, library: viewURL!, model: modelURL, command: $0)
             }
-            if $0.kind == .sidebarSection {
+            if $0.kind.isModelOnly {
                 return InstalledCommand(extensionID: id, library: modelURL!, model: modelURL, command: $0)
             }
             return InstalledCommand(extensionID: id, library: (libraryURL ?? nativeModel)!, model: nativeModel,

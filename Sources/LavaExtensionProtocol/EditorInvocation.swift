@@ -21,11 +21,14 @@ public enum EditorInvocation: Codable, Equatable, Sendable {
     /// A row's action, from its button or its menu. Answered with `message`
     /// or nothing; the editor asks for the section's rows again after.
     case sectionAction(commandID: String, itemID: String, actionID: String, context: SectionContext)
+    /// `"kind": "fileDecorations"`: every file and folder to mark. Answered
+    /// with `fileDecorations`, which replace what it said before.
+    case decorations(commandID: String, context: SectionContext)
 
     public var commandID: String {
         switch self {
         case .command(let id, _), .selectionEdit(let id, _), .discoverActions(let id, _), .runAction(let id, _, _),
-             .sectionChildren(let id, _, _), .sectionAction(let id, _, _, _): id
+             .sectionChildren(let id, _, _), .sectionAction(let id, _, _, _), .decorations(let id, _): id
         }
     }
 }
@@ -217,6 +220,7 @@ public struct FileDiagnostics: Codable, Equatable, Sendable {
 /// - `sectionChildren`: `sectionItems` (empty for none), or `error`, which
 ///   the section shows in place of its rows.
 /// - `sectionAction`: `message`.
+/// - `decorations`: `fileDecorations`.
 /// Files to open go through `ModelEditor.openFile` while it runs.
 public struct InvocationResult: Codable, Equatable, Sendable {
     public var edits: [TextEdit]?
@@ -226,13 +230,16 @@ public struct InvocationResult: Codable, Equatable, Sendable {
     /// Set when the command failed; shown instead of everything else.
     public var error: String?
     public var sectionItems: [SectionItem]?
+    public var fileDecorations: [FileDecoration]?
 
     public init(edits: [TextEdit]? = nil, diagnostics: [FileDiagnostics]? = nil, lineActions: [LineAction]? = nil,
-                message: String? = nil, error: String? = nil, sectionItems: [SectionItem]? = nil) {
+                message: String? = nil, error: String? = nil, sectionItems: [SectionItem]? = nil,
+                fileDecorations: [FileDecoration]? = nil) {
         self.edits = edits
         self.diagnostics = diagnostics
         self.lineActions = lineActions
         self.sectionItems = sectionItems
+        self.fileDecorations = fileDecorations
         self.message = message
         self.error = error
     }

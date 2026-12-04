@@ -25,6 +25,46 @@ public struct SectionContext: Codable, Equatable, Sendable {
 /// editor picks the theme's shade — the same ones its own git marks use.
 public enum SectionTone: UInt8, Codable, Equatable, Sendable {
     case normal = 0, dim, added, modified, deleted, conflicted, error, warning, info
+
+    /// How loudly a folder reports it from beneath, as git's marks do: an
+    /// error anywhere below outranks any number of edits. `normal` and
+    /// `dim` say nothing about a folder at all.
+    public var loudness: Int {
+        switch self {
+        case .normal, .dim: return 0
+        case .info: return 1
+        case .added: return 2
+        case .modified: return 3
+        case .warning: return 4
+        case .deleted: return 5
+        case .conflicted: return 6
+        case .error: return 7
+        }
+    }
+}
+
+/// How a `fileDecorations` extension marks a file or folder in the
+/// Explorer: its name's colour, a short badge, a tooltip.
+public struct FileDecoration: Codable, Equatable, Sendable {
+    /// Absolute, or relative to the project root; a folder's path marks the
+    /// folder itself.
+    public var path: String
+    public var tone: SectionTone
+    /// One or two characters — "3", "E", "!" — drawn before git's letter.
+    /// Longer is cut.
+    public var badge: String
+    public var tooltip: String
+    /// Whether the folders above take the tone too, as they do git's.
+    public var propagates: Bool
+
+    public init(path: String, tone: SectionTone = .normal, badge: String = "", tooltip: String = "",
+                propagates: Bool = true) {
+        self.path = path
+        self.tone = tone
+        self.badge = badge
+        self.tooltip = tooltip
+        self.propagates = propagates
+    }
 }
 
 /// Something a row can have done to it: a button on the row under the
@@ -97,4 +137,6 @@ public enum ModelNotice: Codable, Equatable, Sendable {
     /// Ask again for `itemID`'s rows — nil for the whole section, every
     /// opened row included.
     case sectionChanged(commandID: String, itemID: String?)
+    /// Ask again for a `fileDecorations` extension's marks.
+    case decorationsChanged(commandID: String)
 }

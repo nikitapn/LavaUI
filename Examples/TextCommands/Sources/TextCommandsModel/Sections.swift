@@ -107,3 +107,30 @@ extension String {
         return text
     }
 }
+
+// MARK: - TODO marks
+
+/// Files with a FIXME in the warning colour and files with only TODOs in
+/// the info colour, each with its count; folders take the loudest beneath.
+func todoDecorations() async -> InvocationResult {
+    func counts(_ word: String) async -> [String: Int] {
+        let (status, output) = await git(["grep", "-c", "-I", "-w", "--untracked", word])
+        guard status == 0 else { return [:] }
+        var out: [String: Int] = [:]
+        for line in lines(output) {
+            guard let colon = line.lastIndex(of: ":"), let n = Int(line[line.index(after: colon)...]) else { continue }
+            out[String(line[..<colon])] = n
+        }
+        return out
+    }
+    let fixmes = await counts("FIXME"), todos = await counts("TODO")
+    let marks = Set(fixmes.keys).union(todos.keys).sorted().map { path -> FileDecoration in
+        let fixme = fixmes[path] ?? 0, todo = todos[path] ?? 0
+        let total = fixme + todo
+        let parts = [fixme > 0 ? "\(fixme) FIXME" : nil, todo > 0 ? "\(todo) TODO" : nil].compactMap { $0 }
+        return FileDecoration(path: path, tone: fixme > 0 ? .warning : .info,
+                              badge: total > 9 ? "9+" : String(total),
+                              tooltip: parts.joined(separator: ", "))
+    }
+    return InvocationResult(fileDecorations: marks)
+}

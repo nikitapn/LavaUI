@@ -193,6 +193,13 @@ public enum EditorCommands {
         (try? ModelChannel.send(ModelNotice.sectionChanged(commandID: commandID, itemID: itemID))) ?? false
     }
 
+    /// Tells the editor a `fileDecorations` extension's marks changed, so it
+    /// asks for them again — a language server's diagnostics arriving, say.
+    @discardableResult
+    public static func decorationsChanged(_ commandID: String) -> Bool {
+        (try? ModelChannel.send(ModelNotice.decorationsChanged(commandID: commandID))) ?? false
+    }
+
     static func received(_ id: Int32, _ bytes: [UInt8]) {
         guard let invocation = try? BinaryDecoder().decode(EditorInvocation.self, from: bytes) else {
             reply(id, InvocationResult(error: "The model could not read the editor's request."))

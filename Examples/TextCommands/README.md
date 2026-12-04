@@ -14,6 +14,7 @@ one instance of the model for the session and asks it with
 | Format / Compact JSON (WASM) | `selectionEdit` | edits inside the selection |
 | TODO Lens | `documentActions` | a hint and a gutter button on each TODO line |
 | TODOs | `sidebarSection` in the Explorer | files with a TODO or FIXME (`git grep`), opening to their lines; a line opens the file there |
+| TODO Marks | `fileDecorations` | the Explorer's own rows: FIXME files in the warning colour, TODO-only in the info colour, a count badge and a tooltip; folders take the loudest beneath |
 | Branches | `sidebarSection` in Source Control | local branches, the checked-out one marked; a row's button or menu shows its last commit |
 
 The JSON commands use `LavaBinaryCoding.JSONValue`, so numbers go through

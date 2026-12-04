@@ -21,6 +21,7 @@ func start() {
             case .sectionChildren("todos", let parent, _): return await todoSection(parent: parent)
             case .sectionChildren("branches", _, _): return await branchSection()
             case .sectionAction("branches", let branch, let action, _): return await branchAction(branch, action)
+            case .decorations("todo-marks", _): return await todoDecorations()
             default: return InvocationResult(error: "\(invocation.commandID) is not something this model does.")
             }
         }
