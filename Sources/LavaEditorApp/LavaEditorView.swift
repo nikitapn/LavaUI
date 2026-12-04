@@ -91,10 +91,10 @@ struct LavaEditorView: View {
     }
 
     private var documentStack: some View {
-        let showsFind = session.active.preview == nil && session.find.isOpen
+        let showsFind = session.active.preview == nil && !session.active.showsPicture && session.find.isOpen
         let mainPane = VStack(flexGrow: 1, spacing: 0) {
             if let document = session.closingDocument { unsavedBar(document) }
-            if session.active.preview == nil, session.gotoOpen { gotoBar }
+            if session.active.preview == nil, !session.active.showsPicture, session.gotoOpen { gotoBar }
             editor(appearance)
                 .overlay(
                     alignment: .topTrailing, insets: EdgeInsets(top: 12, trailing: 32),
@@ -203,7 +203,21 @@ struct LavaEditorView: View {
         let chat = session.inlineChat.flatMap { $0.documentID == session.active.id ? $0 : nil }
         let diff = session.visibleDiff
         return VStack(flexGrow: 1, spacing: 0) {
-            if diff == nil { Spacer().frame(height: .pt(6)).flexGrow(0) }
+            if session.active.isSVG, session.active.isLoaded {
+                HStack(spacing: 0) {
+                    Spacer()
+                    Button(session.active.showsSVGSource ? "Show Preview" : "Show Source") {
+                        session.toggleSVGSource()
+                    }
+                    .agentId("svg-toggle-source")
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(appearance.theme.panel)
+                .flexShrink(0)
+            } else if diff == nil, !session.active.showsPicture {
+                Spacer().frame(height: .pt(6)).flexGrow(0)
+            }
             if let preview = session.active.preview {
                 previewBody(preview, appearance: appearance)
             } else if let diff {
@@ -218,6 +232,13 @@ struct LavaEditorView: View {
                     Text(session.active.name, color: .primary)
                     Text(error, color: .muted)
                 }
+            } else if session.active.showsPicture, let image = session.active.picture,
+                      let url = session.active.url, let editor = session.imageEditor {
+                EditorPictureView(
+                    picture: image, url: url,
+                    svg: session.active.isSVG && session.active.isModified ? session.active.text : nil,
+                    files: session.files, editor: editor
+                )
             } else {
                 let indentation = session.documentIndentation
                 EditorView(
@@ -472,7 +493,7 @@ struct LavaEditorView: View {
     /// prompt, a note on what it would do, the keys of an unfinished command
     /// and the last message. The status bar gives up some height for it.
     private var showsVimCommandLine: Bool {
-        session.vimEnabled && session.active.preview == nil
+        session.vimEnabled && session.active.preview == nil && !session.active.showsPicture
             && (session.visibleDiff != nil || session.active.loadError == nil)
     }
 
@@ -485,6 +506,9 @@ struct LavaEditorView: View {
             }
             if let preview = session.active.preview {
                 Text(preview.tabTitle, color: theme.textSecondary, font: session.fonts.status)
+                statusNotice(theme: theme)
+            } else if session.active.showsPicture {
+                pathLabel(theme: theme)
                 statusNotice(theme: theme)
             } else {
                 if showsVim {

@@ -42,7 +42,8 @@ extension EditorSession {
     /// keeps nothing for a file outside a repository, untracked or not text:
     /// none of those has a gutter to show.
     func refreshBaseline(_ index: Int) {
-        guard documents.indices.contains(index), let url = documents[index].url else { return }
+        guard documents.indices.contains(index), !documents[index].isRasterImage,
+              let url = documents[index].url else { return }
         let id = documents[index].id
         baselineGeneration &+= 1
         let generation = baselineGeneration

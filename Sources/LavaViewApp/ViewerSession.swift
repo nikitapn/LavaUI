@@ -1,5 +1,6 @@
 import Foundation
 import LavaHost
+import LavaImageViewer
 import LavaUI
 import LavaViewCore
 import Observation
@@ -75,11 +76,9 @@ final class ViewerSession: @unchecked Sendable {
     // invalidation level they need instead: `.redraw` for a pan, a full body
     // pass for anything the control bar's labels are computed from.
 
-    @ObservationIgnored private(set) var mode: ZoomMode = .fit
-    @ObservationIgnored private var viewport = Viewport()
-    @ObservationIgnored private var box = PixelSize(width: 0, height: 0)
-    /// Size of the picture as drawn — the decoded size with the turn applied.
-    @ObservationIgnored private(set) var displaySize = PixelSize(width: 0, height: 0)
+    @ObservationIgnored let viewport = ImageViewport()
+    var mode: ZoomMode { viewport.mode }
+    var displaySize: PixelSize { viewport.imageSize }
     /// The texture on screen, whether that is the file itself or a turned copy.
     @ObservationIgnored private(set) var texture: UIImage?
 
@@ -152,28 +151,7 @@ final class ViewerSession: @unchecked Sendable {
         (folder.current as NSString?)?.lastPathComponent ?? "No image"
     }
 
-    /// Scale actually in use, resolved from the mode against the current box.
-    var scale: Float {
-        ViewportMath.scale(
-            for: mode, image: displaySize, box: box, free: viewport.scale
-        )
-    }
-
-    var zoomPercent: Int { Int((scale * 100).rounded()) }
-
-    /// Where the picture is drawn, in canvas-local coordinates.
-    var placement: Viewport {
-        ViewportMath.clamped(
-            Viewport(
-                scale: scale, offsetX: viewport.offsetX, offsetY: viewport.offsetY
-            ),
-            image: displaySize, box: box
-        )
-    }
-
-    var canPan: Bool {
-        ViewportMath.isPannable(placement, image: displaySize, box: box)
-    }
+    var zoomPercent: Int { Int((viewport.scale * 100).rounded()) }
 
     var hasImage: Bool { texture != nil }
     var isBusy: Bool { status == .turning || status == .saving }
@@ -206,25 +184,6 @@ final class ViewerSession: @unchecked Sendable {
     }
 
     // MARK: - Frame hookup
-
-    /// Called from the paint closure with the canvas box.
-    ///
-    /// Returns true only when the box actually changed, which is what keeps
-    /// this from re-dirtying the frame it is painting — the trap documented on
-    /// `@DrawState`, which cost the tab strip a thousand paints a second.
-    @discardableResult
-    func setBox(width: Float, height: Float) -> Bool {
-        let next = PixelSize(width: width, height: height)
-        guard next != box else { return false }
-        box = next
-        // Fit is defined against the box, so a resize moves it; a free zoom is
-        // the user's number and survives, but its offset may now be illegal.
-        viewport = ViewportMath.clamped(
-            Viewport(scale: scale, offsetX: viewport.offsetX, offsetY: viewport.offsetY),
-            image: displaySize, box: box
-        )
-        return true
-    }
 
     /// Resolves the texture for this frame. Called from paint; nil only when
     /// there is genuinely nothing to draw, which is the caller's cue to draw
@@ -302,25 +261,12 @@ final class ViewerSession: @unchecked Sendable {
         emptyReturns = 0
         // Written only when it is true, because this runs during paint.
         if status == .turning { status = .ready }
-        if arrived {
-            awaiting = nil
-            mode = .fit
-        }
+        if arrived { awaiting = nil }
         guard !same || arrived else { return }
-        displaySize = size
-        recentre()
+        viewport.setImageSize(size, resetFit: arrived)
         // Only now is it worth reading ahead — see `prefetchNeighbours`.
         prefetchNeighbours()
         ViewInvalidation.markDirty()
-    }
-
-    private func recentre() {
-        viewport = ViewportMath.centered(
-            scale: ViewportMath.scale(
-                for: mode, image: displaySize, box: box, free: viewport.scale
-            ),
-            image: displaySize, box: box
-        )
     }
 
     // MARK: - Moving through the folder
@@ -436,7 +382,7 @@ final class ViewerSession: @unchecked Sendable {
         loadError = "\(currentName) could not be opened"
         awaiting = nil
         texture = nil
-        displaySize = PixelSize(width: 0, height: 0)
+        viewport.setImageSize(PixelSize(width: 0, height: 0))
         ViewInvalidation.markDirty()
     }
 
@@ -455,60 +401,9 @@ final class ViewerSession: @unchecked Sendable {
 
     // MARK: - Zoom
 
-    func setMode(_ next: ZoomMode) {
-        guard mode != next else { return }
-        mode = next
-        recentre()
-        ViewInvalidation.markDirty()
-    }
-
-    /// One wheel gesture, anchored where the pointer is.
-    func wheelZoom(notches: Float, atX x: Float, atY y: Float) {
-        guard hasImage, notches != 0 else { return }
-        apply(
-            ViewportMath.zoomed(
-                placement, to: ZoomLadder.wheeled(scale, notches: notches),
-                anchorX: x, anchorY: y, image: displaySize, box: box
-            )
-        )
-    }
-
-    /// The `+` / `-` controls: a step on the ladder, about the middle.
-    func stepZoom(_ direction: Int) {
-        guard hasImage, direction != 0 else { return }
-        let target = direction > 0
-            ? ZoomLadder.next(above: scale)
-            : ZoomLadder.next(below: scale)
-        apply(
-            ViewportMath.zoomedCentre(
-                placement, to: target, image: displaySize, box: box
-            )
-        )
-    }
-
-    private func apply(_ next: Viewport) {
-        // Any explicit zoom leaves the modes: the number is now the user's,
-        // and a window resize must not take it away from them.
-        mode = .free
-        viewport = next
-        ViewInvalidation.markDirty()
-    }
-
-    func pan(dx: Float, dy: Float) {
-        guard canPan else { return }
-        viewport = ViewportMath.panned(
-            placement, dx: dx, dy: dy, image: displaySize, box: box
-        )
-        // Nothing in the control bar is computed from the offset, so no body
-        // depends on it — pixels are all that need to move.
-        ViewInvalidation.markNeedsRedraw()
-    }
-
-    /// Double-click, and the middle button on the bar: the toggle people
-    /// actually use, between seeing all of it and seeing it properly.
-    func toggleFitActual() {
-        setMode(mode == .actual ? .fit : .actual)
-    }
+    func setMode(_ next: ZoomMode) { viewport.setMode(next) }
+    func stepZoom(_ direction: Int) { viewport.stepZoom(direction) }
+    func toggleFitActual() { viewport.toggleFitActual() }
 
     // MARK: - Rotation
 

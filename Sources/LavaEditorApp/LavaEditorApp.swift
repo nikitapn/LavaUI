@@ -82,7 +82,8 @@ public struct LavaEditorApp {
         // Its keyboard target exists after that first frame.
         FrameTasks.after {
             guard FocusManager.focusedID == nil, session.pendingWorkspace == nil,
-                  session.active.preview == nil, session.visibleDiff == nil else { return }
+                  session.active.preview == nil, !session.active.showsPicture,
+                  session.visibleDiff == nil else { return }
             session.controller.focus()
         }
 
@@ -280,30 +281,30 @@ public struct LavaEditorApp {
                 MenuItem(
                     "Find…", id: "search.find",
                     shortcut: KeyShortcut(KeyCode.f, .primary),
-                    isEnabled: session.active.preview == nil
+                    isEnabled: session.active.preview == nil && !session.active.showsPicture
                 ) { session.openFind(replace: false) }
                 MenuItem(
                     "Find and Replace…", id: "search.replace",
                     shortcut: KeyShortcut(KeyCode.h, .primary),
-                    isEnabled: session.active.saveUnavailable == nil
+                    isEnabled: session.active.saveUnavailable == nil && !session.active.showsPicture
                 ) { session.openFind(replace: true) }
                 MenuItem(
                     "Find Next", id: "search.next",
                     shortcut: KeyShortcut(KeyCode.g, .primary),
-                    isEnabled: session.active.preview == nil
+                    isEnabled: session.active.preview == nil && !session.active.showsPicture
                 ) { session.findNext() }
                 // Shift+F3 rather than Ctrl+Shift+G, which opens
                 // Source Control — as both are in VS Code.
                 MenuItem(
                     "Find Previous", id: "search.previous",
                     shortcut: KeyShortcut(KeyCode.f3, .shift),
-                    isEnabled: session.active.preview == nil
+                    isEnabled: session.active.preview == nil && !session.active.showsPicture
                 ) { session.findPrevious() }
                 MenuSeparator()
                 MenuItem(
                     "Go to Line…", id: "search.goto",
                     shortcut: KeyShortcut(KeyCode.l, .primary),
-                    isEnabled: session.active.preview == nil
+                    isEnabled: session.active.preview == nil && !session.active.showsPicture
                 ) { session.openGoto() }
             }
             Menu("Notes", id: "notes") {
@@ -320,7 +321,7 @@ public struct LavaEditorApp {
                 MenuItem(
                     "Ask about These Lines", id: "assistant.inline-chat",
                     shortcut: KeyShortcut(KeyCode.i, .primary),
-                    isEnabled: session.active.preview == nil && session.active.isLoaded
+                    isEnabled: session.active.preview == nil && session.active.isLoaded && !session.active.showsPicture
                 ) { session.openInlineChat() }
                 MenuItem(
                     "Close Inline Chat", id: "assistant.close",
@@ -360,6 +361,10 @@ public struct LavaEditorApp {
                 ) { session.stepDiff(forward: false) }
             }
             Menu("View", id: "view") {
+                if session.active.isSVG, session.active.isLoaded {
+                    MenuItem(session.active.showsSVGSource ? "Show SVG Preview" : "Show SVG Source",
+                             id: "view.svg-source") { session.toggleSVGSource() }
+                }
                 MenuItem("Go Back", id: "view.go-back", shortcut: KeyShortcut(KeyCode.left, .option),
                          isEnabled: session.canNavigateBack) { session.navigateHistory(forward: false) }
                 MenuItem("Go Forward", id: "view.go-forward", shortcut: KeyShortcut(KeyCode.right, .option),

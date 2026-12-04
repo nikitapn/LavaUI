@@ -57,6 +57,7 @@ extension EditorSession {
             vimMessage = "Could not open the marked file."
             return
         }
+        if active.isSVG, !active.showsSVGSource { toggleSVGSource() }
         vimMessage = nil
         let destination = active.id
         FrameTasks.after { [weak self] in

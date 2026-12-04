@@ -693,7 +693,7 @@ final class EditorSession {
     }
 
     func sessionSnapshot(useLivePosition: Bool = true) -> EditorSessionSnapshot {
-        let live = useLivePosition && active.isLoaded ? controller.position() : nil
+        let live = useLivePosition && active.isLoaded && !active.showsPicture ? controller.position() : nil
         let files = documents.compactMap { document -> EditorSessionSnapshot.File? in
             guard let url = document.url else { return nil }
             let position = (document.id == active.id ? live : nil) ?? document.position ?? .start
@@ -876,7 +876,8 @@ final class EditorSession {
 
     private var navigationLocation: NavigationLocation {
         let documentController = visibleDiff.flatMap { $0.isEditable ? $0.newController : nil } ?? controller
-        let position = active.preview == nil && active.isLoaded ? documentController.navigationPosition : nil
+        let position = active.preview == nil && active.isLoaded && !active.showsPicture
+            ? documentController.navigationPosition : nil
         return NavigationLocation(id: active.id, url: active.url,
                                   position: position ?? active.position ?? .start)
     }
@@ -977,9 +978,28 @@ final class EditorSession {
         guard documents.indices.contains(activeIndex),
               documents[activeIndex].isLoaded,
               documents[activeIndex].preview == nil,
+              !documents[activeIndex].showsPicture,
               let position = controller.requestedPosition
         else { return }
         documents[activeIndex].position = position
+    }
+
+    func toggleSVGSource() {
+        guard active.isSVG, active.isLoaded else { return }
+        if active.showsSVGSource {
+            stashPosition()
+            closeFind()
+            documents[activeIndex].showsSVGSource = false
+            if controller.isFocused { FocusManager.clear() }
+        } else {
+            let id = active.id
+            documents[activeIndex].showsSVGSource = true
+            controller.restore(active.position ?? .start)
+            FrameTasks.after { [weak self] in
+                guard let self, active.id == id, active.showsSVGSource else { return }
+                controller.focus()
+            }
+        }
     }
 
     func loadIfNeeded(_ index: Int) {
@@ -1193,6 +1213,13 @@ final class EditorSession {
            let fresh = String(data: data, encoding: .utf8) {
             documents[index].text = fresh
             diff.update(new: fresh)
+            return true
+        }
+        if let url = document.url, document.isRasterImage,
+           document.isLoaded || document.loadError != nil {
+            let info = files.info(url, followingLinks: true)
+            guard info != document.rasterInfo else { return false }
+            documents[index].loadRaster(info: info)
             return true
         }
         guard let url = document.url, document.isLoaded, !document.isModified, document.preview == nil,
@@ -1569,7 +1596,9 @@ final class EditorSession {
         extensions.commands.filter { installed in
             let command = installed.command
             guard command.isMenuCommand else { return false }
-            if active.preview != nil || !active.isLoaded { return command.appliesWithoutDocument }
+            if active.preview != nil || active.showsPicture || !active.isLoaded {
+                return command.appliesWithoutDocument
+            }
             return command.matches(language: active.language.rawValue, url: active.url)
         }
     }
@@ -1588,7 +1617,7 @@ final class EditorSession {
     /// not changed meanwhile, the files it opened, its message.
     func runExtensionCommand(_ installed: InstalledCommand) {
         guard !extensionRunning else { return }
-        let hasDocument = active.preview == nil && active.isLoaded
+        let hasDocument = active.preview == nil && active.isLoaded && !active.showsPicture
             && active.text.utf8.count <= SelectionExtension.limit
         guard hasDocument || installed.command.appliesWithoutDocument else { return }
         let position = hasDocument ? controller.position() : nil

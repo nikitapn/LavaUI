@@ -1,4 +1,5 @@
 import Foundation
+import LavaImageViewer
 import LavaUI
 import LavaViewCore
 
@@ -66,114 +67,19 @@ struct ViewerView: View {
     // MARK: - The picture
 
     private var picture: some View {
-        Canvas(
-            label: "picture",
-            flexGrow: 1,
-            minHeight: 80,
-            onGesture: handleGesture,
-            onWheel: { _, dy, x, y in session.wheelZoom(notches: dy, atX: x, atY: y) },
-            paint: paint
-        )
-        .flexGrow(1)
-        // A pointer that can move the picture should say so. `.pointer` is the
-        // nearest thing to a grabbing hand in the shape set both run modes
-        // agree on — see `CursorShape`.
-        .cursor(session.canPan ? .pointer : .arrow)
-        .agentId("picture")
-    }
-
-    /// Drag to pan, double-click to toggle fit and original size.
-    ///
-    /// Coordinates arrive local to the canvas and keep coming after the drag
-    /// leaves it, so a fast pan does not stop at the window edge.
-    private func handleGesture(_ gesture: CanvasGesture) {
-        switch gesture.phase {
-        case .began:
-            FocusManager.clear()
-            if gesture.button == PointerButton.left, gesture.clickCount == 2 {
-                session.toggleFitActual()
+        ImageViewer(viewport: session.viewport, minHeight: 80, image: session.resolveTexture) { list, frame, hasImage in
+            if let waited = session.awaitingFor {
+                FrameScheduler.requestRedraw(
+                    in: waited < Self.arrivalGrace ? Self.arrivalGrace - waited : Self.arrivalPoll
+                )
             }
-            dragAnchor = (gesture.localX, gesture.localY)
-        case .moved:
-            guard let anchor = dragAnchor else { return }
-            session.pan(dx: gesture.localX - anchor.x, dy: gesture.localY - anchor.y)
-            dragAnchor = (gesture.localX, gesture.localY)
-        case .ended:
-            dragAnchor = nil
+            if hasImage {
+                arrivalNotice(list, frame)
+            } else {
+                centred(list, frame, text: waitingText, color: Theme.current.textDim)
+            }
         }
-    }
-
-    /// Where the pointer was on the previous move. `@DrawState` because
-    /// nothing in the tree is built from it — it exists only between two
-    /// pointer events.
-    @DrawState private var dragAnchor: (x: Float, y: Float)?
-
-    private func paint(_ list: DrawList, _ frame: CanvasFrame) {
-        // Report the box first: fit is defined against it, so the very first
-        // frame has to know how big it is. `setBox` compares before it writes
-        // and only asks for a body pass on a real change, which is what stops
-        // this re-dirtying the frame it is painting.
-        if session.setBox(width: frame.w, height: frame.h) {
-            ViewInvalidation.markDirty()
-        }
-
-        // Dark, and darker than the window. A picture is judged against what
-        // surrounds it, and a light surround makes every photograph look
-        // washed out — which is why every viewer that shows photographs for a
-        // living uses a near-black mat.
-        list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: Palette.mat)
-
-        // The loop parks until something wakes it, and a picture arriving on a
-        // worker is not always that something, so ask for the frame that will
-        // notice. Before the guard below, because the first picture of all has
-        // nothing to hold and takes the other branch.
-        if let waited = session.awaitingFor {
-            FrameScheduler.requestRedraw(
-                in: waited < Self.arrivalGrace
-                    ? Self.arrivalGrace - waited
-                    : Self.arrivalPoll
-            )
-        }
-
-        guard let image = session.resolveTexture() else {
-            centred(list, frame, text: waitingText, color: Theme.current.textDim)
-            return
-        }
-
-        // Snapped to whole pixels *here*, and nowhere else. The viewport stays
-        // continuous — a wheel zoom anchors on the pointer and a drag pans by
-        // fractions of one — but what is handed to the draw list must land on
-        // the grid, and at `1:1` that is the difference between the viewer's
-        // central promise and a lie. `ViewportMath.centered` puts the picture
-        // at `(box - image) / 2`, which is a half pixel whenever that
-        // difference is odd, and a half-pixel offset means every texel is
-        // sampled from between two of them: a hard edge measured 240 → 130 →
-        // 20 where the file has 240 → 20. "Original size" was softening the
-        // pixels it exists to show exactly.
-        //
-        // The size is snapped too, so the far edges land on the grid like the
-        // near ones. That shifts the drawn scale by under half a pixel across
-        // the whole picture, which no one can see, and it is what makes the
-        // hairline below one pixel wide everywhere instead of one on two sides
-        // and two on the others.
-        let place = session.placement
-        let w = max(1, (session.displaySize.width * place.scale).rounded())
-        let h = max(1, (session.displaySize.height * place.scale).rounded())
-        let x = (frame.x + place.offsetX).rounded()
-        let y = (frame.y + place.offsetY).rounded()
-
-        // Clipped to the canvas: at any zoom past fit the picture is larger
-        // than its box, and without this it would paint over the control bar.
-        list.pushClip(x: frame.x, y: frame.y, w: frame.w, h: frame.h)
-        checkerboard(list, frame, x: x, y: y, w: w, h: h)
-        list.image(image, x: x, y: y, w: w, h: h)
-        // A hairline *around* the picture, so one that is black at the edges
-        // still reads as a rectangle against a near-black mat. A stroke, not
-        // a filled rect behind it — that version was invisible on every
-        // opaque photograph and showed through every transparent PNG.
-        list.strokedRect(x: x - 1, y: y - 1, w: w + 2, h: h + 2, color: Palette.edge)
-        list.popClip()
-        arrivalNotice(list, frame)
+        .agentId("picture")
     }
 
     /// Says that the next picture is still coming, over the one that is still
@@ -208,53 +114,6 @@ struct ViewerView: View {
             x: x + padX - 4, y: y + padY, w: size.width + 8, h: font.lineHeight,
             color: Theme.current.textPrimary, font: font
         )
-    }
-
-    /// The grey chequer every image editor puts behind transparency.
-    ///
-    /// Without it a transparent PNG is indistinguishable from one that is
-    /// genuinely the colour of the mat, which is the single most common thing
-    /// people open a viewer to check about a PNG.
-    ///
-    /// Only over the part of the picture that is actually on screen: at 3200%
-    /// the picture is tens of thousands of pixels across and the squares
-    /// outside the window are cells nobody can see. Bounded that way it is a
-    /// few thousand quads of one colour with no texture change between them,
-    /// so the renderer emits them as a single batch.
-    private func checkerboard(
-        _ list: DrawList, _ frame: CanvasFrame,
-        x: Float, y: Float, w: Float, h: Float
-    ) {
-        let cell: Float = 12
-        list.rect(x: x, y: y, w: w, h: h, color: Palette.checkerLight)
-
-        let left = max(x, frame.x)
-        let top = max(y, frame.y)
-        let right = min(x + w, frame.x + frame.w)
-        let bottom = min(y + h, frame.y + frame.h)
-        guard right > left, bottom > top else { return }
-
-        // Indices are counted from the picture's own origin, not the window's,
-        // so the pattern is anchored to the image and does not crawl when it
-        // is panned.
-        let firstCol = Int(((left - x) / cell).rounded(.down))
-        let lastCol = Int(((right - x) / cell).rounded(.up))
-        let firstRow = Int(((top - y) / cell).rounded(.down))
-        let lastRow = Int(((bottom - y) / cell).rounded(.up))
-
-        for row in firstRow..<max(firstRow + 1, lastRow) {
-            for col in firstCol..<max(firstCol + 1, lastCol) {
-                guard (row + col) % 2 == 1 else { continue }
-                let cx = x + Float(col) * cell
-                let cy = y + Float(row) * cell
-                // Clamped to the picture so the chequer never spills past the
-                // edge it is standing in for.
-                let cw = min(cell, x + w - cx)
-                let ch = min(cell, y + h - cy)
-                guard cw > 0, ch > 0 else { continue }
-                list.rect(x: cx, y: cy, w: cw, h: ch, color: Palette.checkerDark)
-            }
-        }
     }
 
     private var waitingText: String {
@@ -348,22 +207,6 @@ struct ViewerView: View {
 
 /// Colours that are the app's rather than the theme's.
 enum Palette {
-    /// The mat behind the picture. Not `theme.canvas` — this has to stay dark
-    /// under a light theme too, because it is a viewing surround, not chrome.
-    static let mat = Color(r: 0.07, g: 0.07, b: 0.08)
-    /// The hairline around the picture. Quiet on purpose: it is there so a
-    /// photograph that is black at its edges still reads as a rectangle
-    /// against a near-black mat, and that needs a seam, not a border. At 0.30
-    /// it was +59 over the mat — more contrast than it has against most
-    /// photographs, so it looked like something drawn *around* the picture
-    /// rather than the edge of it. This is +25, which disappears into anything
-    /// that is not nearly as dark as the surround.
-    static let edge = Color(r: 0.17, g: 0.17, b: 0.19)
-    /// The chequer behind transparency. Mid greys rather than the usual white
-    /// pair: this viewer's mat is near-black, and a white chequer would be the
-    /// brightest thing in the window.
-    static let checkerLight = Color(r: 0.29, g: 0.29, b: 0.31)
-    static let checkerDark = Color(r: 0.22, g: 0.22, b: 0.24)
     static let warning = Color(r: 0.95, g: 0.55, b: 0.35)
     /// The chip that says a picture is on its way. Translucent, because it
     /// sits over the previous picture and is not a replacement for it.

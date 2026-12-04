@@ -137,6 +137,14 @@ public enum ImageStore {
         entry.lastUsedOrder = useCounter
     }
 
+    /// Returns a still-resident image without starting a decode. A viewer
+    /// can use this to hold its last frame while a new picture loads.
+    public static func cachedImage(forKey key: String) -> UIImage? {
+        guard let image = cache[key]?.image else { return nil }
+        touch(image)
+        return image
+    }
+
     /// Cache identity for a file decoded at a given cap and turn. `0` and
     /// `.none` add no segment, so existing callers keep their key and two
     /// callers that both want a picture the right way up share one texture.

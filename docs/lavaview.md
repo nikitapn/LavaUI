@@ -14,8 +14,16 @@ under the pointer.
 | Concern | Where |
 |---|---|
 | Folder order, viewport arithmetic, rotation, save format | `Sources/LavaViewCore` (no engine, unit-tested) |
+| Embeddable image canvas, mouse zoom and pan | `Sources/LavaImageViewer` |
 | Window, control bar, keyboard, save flow | `Sources/LavaViewApp` |
 | JPEG encoder for writing a turned photo back | `canvas::encodeRgbaJpeg`, `Editor.encodeJpeg` |
+
+LavaEditor uses the image canvas for files in LavaView's format list. Scroll
+to zoom at the pointer, drag to pan, or double-click to switch between fit
+and actual size. SVG tabs open in preview and have a **Show Source** button
+for editing the SVG. **Show Preview** renders the current buffer, including
+unsaved changes. When switching between image tabs, the editor keeps the
+previous picture on screen until the next one is ready.
 
 ## The rule for what gets in
 

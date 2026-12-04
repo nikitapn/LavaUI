@@ -3,6 +3,7 @@ import LavaEditorSyntax
 import LavaProjectCore
 import LavaText
 import LavaUI
+import LavaViewCore
 
 /// One open file.
 ///
@@ -23,6 +24,19 @@ struct EditorDocument: EditorTab {
     var preview: DocumentPreview?
     var diff: DiffModel?
     var tabState: EditorTabState = .open
+    private(set) var picture: EditorPicture?
+    private(set) var rasterInfo: WorkspaceFileInfo?
+    var showsSVGSource = false
+
+    var isSVG: Bool {
+        preview == nil && diff == nil && url.map { ImageFormats.isVector(path: $0.path) } == true
+    }
+
+    var isRasterImage: Bool {
+        preview == nil && diff == nil && !isSVG && url.map { ImageFormats.isImage(path: $0.path) } == true
+    }
+
+    var showsPicture: Bool { picture != nil && !showsSVGSource }
 
     /// Whether the buffer differs from what is on disk.
     ///
@@ -61,6 +75,7 @@ struct EditorDocument: EditorTab {
     var saveUnavailable: String? {
         if preview != nil { return "Preview tabs are read-only." }
         if let diff { return diff.isEditable ? nil : "Comparison tabs are read-only." }
+        if isRasterImage { return "Image tabs are read-only." }
         guard isLoaded else { return loadError ?? "The file has not been loaded." }
         return hasInvalidUTF8 ? "This file is read-only because it contains invalid UTF-8." : nil
     }
@@ -104,6 +119,9 @@ struct EditorDocument: EditorTab {
     /// Invalid UTF-8 is displayed with replacement characters in read-only mode.
     mutating func load(from files: any WorkspaceFiles) -> Bool {
         guard let url else { return true }
+        if isRasterImage {
+            return loadRaster(info: files.info(url, followingLinks: true))
+        }
         do {
             let data = try files.read(url)
             let decoded = String(data: data, encoding: .utf8)
@@ -113,12 +131,30 @@ struct EditorDocument: EditorTab {
             isLoaded = true
             isModified = false
             loadError = nil
+            picture = isSVG ? EditorPicture() : nil
             return true
         } catch {
             loadError = error.localizedDescription
             isLoaded = false
             return false
         }
+    }
+
+    @discardableResult
+    mutating func loadRaster(info: WorkspaceFileInfo?) -> Bool {
+        rasterInfo = info
+        picture = nil
+        guard info?.kind == .file else {
+            isLoaded = false
+            loadError = "Could not read image file."
+            return false
+        }
+        text = ""
+        picture = EditorPicture()
+        isLoaded = true
+        isModified = false
+        loadError = nil
+        return true
     }
 
     /// Writes `text` to `target`, adopting it as this document's file.
@@ -130,6 +166,7 @@ struct EditorDocument: EditorTab {
         if let saveUnavailable { return saveUnavailable }
         do {
             try files.write(Data(text.utf8), to: target)
+            if isModified { picture?.invalidate() }
             url = target
             isModified = false
             loadError = nil

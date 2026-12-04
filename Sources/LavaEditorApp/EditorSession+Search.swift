@@ -51,6 +51,7 @@ extension EditorSession {
                 notice = "This line has changed. Run the search again to refresh the results."
                 return
             }
+            if active.isSVG { documents[activeIndex].showsSVGSource = true }
             select(range, focus: focus)
         }
     }

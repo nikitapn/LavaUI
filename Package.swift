@@ -131,6 +131,7 @@ var products: [Product] = [
     .library(name: "LavaTerminal", targets: ["LavaTerminal"]),
     .library(name: "WeatherCore", targets: ["WeatherCore"]),
     .library(name: "LavaViewCore", targets: ["LavaViewCore"]),
+    .library(name: "LavaImageViewer", targets: ["LavaImageViewer"]),
     .library(name: "LavaDiffCore", targets: ["LavaDiffCore"]),
     .library(name: "LavaAgentCore", targets: ["LavaAgentCore"]),
     .library(name: "LavaGitCore", targets: ["LavaGitCore"]),
@@ -683,7 +684,7 @@ var targets: [Target] = [
             "LavaUI", "LavaHost", "LavaText", "LavaDiffCore", "LavaGitCore", "LavaProjectCore", "LavaAgentCore",
             "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
             "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",
-            "LavaBinaryCoding",
+            "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"), "LavaEditorExtensionAPI",
                            "LavaEditorRemote", "LavaEditorHostAPI",
                            .product(name: "NPRPC", package: "nprpc_swift")] : []),
@@ -736,9 +737,14 @@ var targets: [Target] = [
         dependencies: ["LavaUI", "LavaHost", "WeatherCore"],
         swiftSettings: interopCxx
     ),
+    .target(
+        name: "LavaImageViewer",
+        dependencies: ["LavaUI", "LavaViewCore"],
+        swiftSettings: interopCxx
+    ),
     .executableTarget(
         name: "LavaViewApp",
-        dependencies: ["LavaUI", "LavaHost", "LavaViewCore"],
+        dependencies: ["LavaUI", "LavaHost", "LavaViewCore", "LavaImageViewer"],
         swiftSettings: interopCxx
     ),
     .executableTarget(
