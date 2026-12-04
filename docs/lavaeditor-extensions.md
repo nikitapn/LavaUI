@@ -1,0 +1,495 @@
+# Writing LavaEditor extensions
+
+An extension adds commands, previews, sidebar views, rows in the Explorer
+and Source Control, and marks on files to LavaEditor. It is a folder with a
+manifest and one or two WebAssembly modules written in Swift. They run
+inside the editor, or beside the folder on the remote host when the folder
+is remote, with no change to the extension.
+
+This page is for extension authors. Why it is built this way is in the
+ADRs: [001](adr/adr-001-runtime.md) (the runtime),
+[003](adr/adr-003-swift-guests.md) (Swift guests) and
+[004](adr/adr-004-extension-view-model.md) (views, models and remote
+folders).
+
+## The two modules
+
+| Module | Runs | Does | SDK |
+|---|---|---|---|
+| `model.wasm` | in the editor, or on the remote host for a remote folder | answers the editor's requests; reads and writes the folder's files; starts processes | `LavaModelGuest` |
+| `view.wasm` | always in the editor | a LavaUI view drawn in a tab or in the sidebar | `LavaUIGuest` |
+
+Most extensions need only a model. A model answers questions with data,
+and the editor draws the answer with its own widgets: menu commands, edits,
+problems, gutter buttons, sidebar rows, file colours and badges. Write a
+view only when the extension needs to draw something of its own, such as a
+test runner's tree or a document overview.
+
+A view and a model in one extension are a pair. The view handles input and
+drawing, the model holds the state and does the work, and they talk over
+one channel (see [A view with a model](#a-view-with-a-model)).
+
+## What an extension can add
+
+Each entry in the manifest's `commands` has a `kind`:
+
+| Kind | What the user sees | Served by |
+|---|---|---|
+| `command` | an item in the Extensions menu and the command palette (Alt+X) | model |
+| `selectionEdit` | a menu item that replaces the selection | model |
+| `documentActions` | buttons in the gutter, hint lines above lines, problems, all refreshed when typing pauses | model |
+| `sidebarSection` | rows in a folding section of the Explorer or Source Control | model |
+| `fileDecorations` | colours, badges and tooltips on the Explorer's own rows | model |
+| `viewSurface` | a preview tab or a side pane for a matching document (tab menu → Open Preview) | view, optionally with a model |
+| `sidebarView` | an icon in the activity bar that opens a view of the sidebar | view, optionally with a model |
+
+Three older kinds, `markdownPreview`, `embeddedSurface`, and `command`,
+`selectionEdit` and `documentActions` served by a native `.so` instead of a
+model, still work. See [Native libraries](#native-libraries). New
+extensions should use a model.
+
+## The folder
+
+```text
+~/.local/share/lavaeditor/extensions/      ($XDG_DATA_HOME/lavaeditor/extensions)
+  my.extension/
+    extension.json
+    model.wasm
+    view.wasm         (only with a view)
+```
+
+The editor reads every folder there at startup. It watches the folder
+too: a changed manifest or `.wasm` reloads that extension and restarts its
+open views, and Extensions → Reload Extensions does the same by hand.
+Files may be symbolic links, which is how to develop one (see
+[The development loop](#the-development-loop)).
+
+Extensions are read only from the user's data folder, never from the
+folder being edited. Opening a repository cannot install code.
+
+## The manifest
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "examples.text-commands",
+  "model": "model.wasm",
+  "commands": [
+    { "id": "sort-lines", "title": "Sort Lines", "kind": "command", "shortcut": "Ctrl+Alt+S" },
+    { "id": "format-json", "title": "Format JSON", "kind": "selectionEdit", "languages": ["json"] },
+    { "id": "todos", "title": "TODOs", "kind": "sidebarSection", "container": "explorer" },
+    { "id": "todo-marks", "title": "TODO Marks", "kind": "fileDecorations" }
+  ]
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `schemaVersion` | `1`. |
+| `id` | The extension's id: lowercase letters, digits, `-`, `.` and `_`. Unique among installed extensions. |
+| `model` | The model's file name, ending in `.wasm`. Required for every kind a model serves. |
+| `view` | The view's file name, ending in `.wasm`. Required for `viewSurface` and `sidebarView`. |
+| `library` | A native `.so`, for the older kinds. |
+| `commands` | One or more entries, below. |
+
+Each command:
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique within the extension, with the same characters as the extension id. It is what the model sees in each request. |
+| `title` | The menu item, the palette row, the section header, the sidebar view's name. |
+| `kind` | One of the kinds above. |
+| `languages` | Editor language ids it applies to: `swift`, `json`, `plain`, …. `plain` includes untitled buffers. |
+| `fileExtensions` | File name suffixes without the dot, case-insensitive. Either selector matching is enough; with neither, the command applies everywhere. |
+| `shortcut` | `command` and `selectionEdit` only. Written as the palette shows shortcuts, such as `"Ctrl+Alt+J"`. A printable key needs Ctrl, Alt or Super. A shortcut the editor already uses stays the editor's, and Reload Extensions says so. |
+| `icon` | `sidebarView` only. SVG path data in a 24-unit box, stroked like [Lucide](https://lucide.dev) icons: one string, or up to 16. Without it the view gets a generic glyph. |
+| `container` | `sidebarSection` only, and required: `"explorer"` or `"sourceControl"`. |
+
+A manifest that breaks any of these is skipped, and the reason is in the
+Extension Log (View → Extension Log).
+
+## Writing a model
+
+A model is a Swift executable target built for WASI. Its `lava_start`
+starts the SDK and answers requests:
+
+```swift
+import LavaModelGuest
+
+@_cdecl("lava_start")
+func start() {
+    ModelHost.start {
+        await EditorCommands.serve { invocation in
+            switch invocation {
+            case .command("sort-lines", let context):
+                return sortLines(context)
+            case .selectionEdit("format-json", let selection):
+                return format(selection)
+            default:
+                return InvocationResult(error: "\(invocation.commandID) is not something this model does.")
+            }
+        }
+    }
+}
+```
+
+`EditorCommands.serve` runs each request in a task of its own, so a slow
+one does not hold up the next, and its return value is the answer. A
+thrown error becomes the answer's `error`. The editor starts one instance
+of the model per extension for these requests and keeps it for the
+session, so state kept in globals survives between requests. If the model
+crashes or traps, it is started again on the next request.
+
+The model is single-threaded: Swift for WASI has no threads. `async` and
+`await` still work. The SDK runs a host-driven executor, so a model can
+await a file, a process's output, or `Task.sleep` without blocking
+anything else.
+
+The request and answer types are in `LavaExtensionProtocol`, which the SDK
+re-exports. Every text offset in them is a **UTF-8 byte offset**, never a
+character count, so a model can slice text without walking characters.
+
+### Requests and answers
+
+`EditorInvocation` is the request; `InvocationResult` is the answer. Which
+fields of the answer count depends on the request:
+
+| Request | When | Answer |
+|---|---|---|
+| `.command(commandID, context: CommandContext)` | the user runs it | `edits`, `diagnostics`, `message` |
+| `.selectionEdit(commandID, selection: SelectionSnapshot)` | the user runs it with a selection | `edits` inside the selection |
+| `.discoverActions(commandID, document: ActionDocument)` | a matching document opens, and each time typing pauses | `lineActions`, and `diagnostics` (nil leaves the last ones) |
+| `.runAction(commandID, document:, actionID:)` | the user clicks a gutter button or a hint | `message` |
+| `.sectionChildren(commandID, parentID:, context: SectionContext)` | a section is shown, a row is opened, or the section is refreshed | `sectionItems`, or `error` to show in place of the rows |
+| `.sectionAction(commandID, itemID:, actionID:, context:)` | a row's button or menu entry | `message`; the section's rows are asked for again after |
+| `.decorations(commandID, context: SectionContext)` | a folder opens, files change, or the model says so | `fileDecorations`, replacing the last answer |
+
+`error`, when set, is shown instead of everything else.
+
+**Edits** (`TextEdit`: `start`, `end`, `text`) are byte ranges of the
+whole document, in order and not overlapping. The editor applies a batch
+as one undo step, and only if the document has not changed since the
+request. Otherwise it drops the whole batch rather than guess. A
+`selectionEdit`'s ranges must lie inside the selection, and the result
+may be at most 8 MiB. `TextEdit.apply(_:to:)` performs the same checks the
+editor does, for tests.
+
+**`CommandContext`** is the tab in front: `path` (empty if never saved),
+`language`, `projectRoot`, the whole `text` with unsaved edits,
+`selectionStart`, `selectionEnd` and `caret`. `hasDocument` is false for a
+preview, a terminal, or a document over 8 MiB; the other fields are then
+empty. `selectedText` and `selectedLines` cover the usual arithmetic.
+
+**Problems** (`FileDiagnostics`: a path and a list of `Diagnostic`) go to
+the Problems panel (Ctrl+Shift+M) and are underlined in the editor. Lines
+are zero-based, and columns are zero-based UTF-8 bytes within their line.
+Each answer replaces what this command said before about that file, and
+an empty list clears it.
+
+**Line actions** (`LineAction`: a zero-based `line`, an `id`,
+`gutterPlay` for a ▶ button, and `hint` for clickable text above the
+line) are the code-lens pattern: the Swift Test Runner's "Run test" is one.
+Discovery runs often, so keep it to a scan of the text and leave real work
+to `runAction`.
+
+While it answers any request, a model may also ask the editor to open a
+file (`ModelEditor.openFile(path, line:, column:)`) or show a notice
+(`ModelEditor.showNotice`).
+
+### Sections
+
+A `sidebarSection` puts rows under a header in the Explorer or Source
+Control, after the panel's own list. The editor draws them like its own
+rows, with the same fonts, hover, folding and right-click menu. The model
+only describes them. A section is data, not a view: a row is a
+`SectionItem`.
+
+| Field | Meaning |
+|---|---|
+| `id` | Unique in the section and **stable**: it keeps a row open and selected across a refresh. |
+| `label`, `description`, `tooltip` | The text, quieter text after it, and the tooltip. |
+| `icon` | SVG path data in a 24-unit box, like a manifest icon. |
+| `tone` | `normal`, `dim`, `added`, `modified`, `deleted`, `conflicted`, `error`, `warning` or `info`: names, not colours, so the theme picks the shade git's marks use. |
+| `badge` | A short pill at the row's end: `"3"`, `"M"`. |
+| `hasChildren`, `startsExpanded` | Whether the row opens; its rows are asked for with its `id` as `parentID`. |
+| `openPath`, `openLine`, `openColumn` | A file to open on click, with a one-based line and column, or 0. The path must be inside the open folder. |
+| `actions` | `SectionAction`s: each is an entry in the row's menu, and also a button on the row when it has an `icon`. |
+
+`SectionContext` gives what the section usually needs without asking back:
+the project root, the selected paths (the Explorer's row or Source
+Control's changes), and the document in front.
+
+The editor asks for rows when the section is shown, when a row opens,
+after an action, and from the header's refresh button. A model that learns
+of a change on its own, such as a process exiting or a timer firing, calls
+`EditorCommands.sectionChanged(commandID, itemID:)`. With `itemID` nil it
+refreshes the whole section and every open row.
+
+### File decorations
+
+A `fileDecorations` provider marks the Explorer's own rows. Each
+`FileDecoration` has a `path` (absolute, or relative to the project root;
+a folder's path marks the folder), a `tone`, a `badge` of one or two
+characters, a `tooltip`, and `propagates`, which lets the folders above
+take the tone. That is how a language-server extension colours a folder
+that contains an error.
+
+Several providers may mark one file. The file takes the loudest tone (an
+error outranks a warning, which outranks a change), every badge, and every
+tooltip. An extension's tone is drawn over git's colour, and its badges
+come before git's letter.
+
+The editor asks when a folder opens, whenever files in it change (saves,
+checkouts, builds), and after a reload. It sends one request per provider
+at a time; a second one arriving meanwhile is sent after the first is
+answered. A model whose marks change for another reason, such as
+diagnostics arriving from a server it runs, calls
+`EditorCommands.decorationsChanged(commandID)`.
+
+### What a model can reach
+
+| API | What it does |
+|---|---|
+| `ModelHost.workspaceRoot` | The open folder, on the model's machine. |
+| `HostFiles.read`, `readText`, `write`, `list` | The folder's files on disk. Not the editor's unsaved edits; those come in the request. Paths are absolute or relative to the root, and must stay inside it once links are followed. Writes are atomic. At most 16 MiB a file. |
+| `HostProcess.start(argv)` | A native process in the folder: `output` and `errors` as `AsyncStream`s, `write` (it waits when the pipe is full), `closeInput`, `stop`, `exitStatus`. |
+| `Task.sleep` | Timers. |
+| `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
+| `ModelEditor.openFile`, `showNotice` | Requests to the editor showing the extension. They return at once. |
+
+Keeping file calls inside the folder catches mistakes, such as a path built
+from a compiler message or a stray `../`. It is not a sandbox: a model can
+start processes, and they can reach whatever the user can. Install only
+extensions you trust.
+
+## Writing a view
+
+A view is a LavaUI view, the same framework as the editor, running in its
+own WebAssembly instance. It exports three functions, and four with a
+model:
+
+```swift
+import LavaUIGuest
+
+@_cdecl("lava_start")
+func start() -> Int32 {
+    let editor = Editor()
+    guard let font = HostFonts.viewport() else { return 1 }
+    font.useFallbacks(HostFonts.fallbacks(pixelSize: font.pixelSize), into: editor)
+    GuestApp.start(editor: editor, font: font) {
+        OverviewView(document: HostDocument.current)
+    }
+    return 0
+}
+
+@_cdecl("lava_frame")
+func frame(width: Float, height: Float, scale: Float) -> Int32 {
+    GuestApp.frame(width: width, height: height, scale: scale)
+}
+
+@_cdecl("lava_input")
+func input(kind: Int32, x: Float, y: Float, dx: Float, dy: Float, code: Int32, mods: Int32, flags: Int32) -> Int32 {
+    GuestApp.input(kind: kind, x: x, y: y, dx: dx, dy: dy, code: code, mods: mods, flags: flags)
+}
+
+// Only a view paired with a model:
+@_cdecl("lava_channel_event")
+func channelEvent() -> Int32 { GuestApp.channelEvent() }
+```
+
+`GuestApp` keeps the view in an `EmbeddedWindow`: layout, focus, hover,
+scrolling and keyboard work as they do in any LavaUI window, and each frame
+is sent to the editor, which checks it and draws it in the tab or the
+sidebar.
+
+- **The document.** `HostDocument.current` is the tab the view previews,
+  as the editor has it, unsaved edits included. A view that reads it in
+  `body` is rebuilt when it changes, and its `@State` is kept. A
+  `sidebarView` previews nothing, so it is empty there.
+- **The theme.** The editor's theme is `Theme.current` inside the view,
+  and follows when the user switches themes.
+- **Fonts.** `HostFonts.viewport()` is the editor's face at the tab's size.
+  Lay text out with it: it is the face the editor draws slot 0 with.
+  `HostFonts.fallbacks` names the editor's fallback chain, and each face
+  is loaded only when a character needs it. Faces bundled in
+  `LavaResources.fontsDirectory` (Figtree) can be loaded by path.
+- **No Foundation.** Keep both modules free of Foundation. It is most of
+  a guest's size: the SDK check went from 55.7 MB to about 9 MB without
+  it, and `LavaUI`'s core does not use it.
+
+A `viewSurface` with `languages` or `fileExtensions` is offered for
+matching documents in the tab's menu (Open Preview, Preview to Side). A
+`sidebarView` gets an activity-bar icon. It runs for the window rather than
+for a tab, keeps running while another sidebar view is shown, and is
+restarted when the folder changes.
+
+### A view with a model
+
+A paired view and model share one channel. Either side may send at any
+time, and the host promises three things:
+
+- **Whole messages, in order.** One `send` arrives as one message,
+  never split or merged.
+- **A reset.** Both sides hear a reset when the channel starts over: the
+  first attach, a remote connection that dropped and came back, or a model
+  that was restarted. On a reset, the model sends a fresh snapshot, and
+  the view replaces its copy and drops updates from before.
+- **Bounded queues.** A view's `send` never blocks: it returns false when
+  the queue is full, so a busy model cannot freeze input. Messages are at
+  most 4 MiB.
+
+```swift
+// The model
+for await event in ModelChannel.events {
+    switch event {
+    case .reset: try ModelChannel.send(ModelToView.snapshot(state))
+    case .message(let bytes): handle(try BinaryDecoder().decode(ViewToModel.self, from: bytes))
+    }
+}
+
+// The view
+GuestChannel.onReset { store.clear() }
+GuestChannel.onMessage { bytes in store.apply(bytes) }   // an @Observable store redraws what read it
+GuestChannel.send(ViewToModel.run(testID))
+```
+
+The message types are the extension's own. Put them in a module both
+targets import, and encode them with `BinaryEncoder` from
+`LavaBinaryCoding`, which the SDKs re-export. It encodes `Codable` types
+compactly with only the standard library. It encodes keys by name, so a
+new optional field or a new enum case does not break an older peer.
+
+For anything that changes often, send the change rather than the whole
+state. The Swift Test Runner sends one snapshot on reset and then
+`TestUpdate`s per test, coalesced every 100 ms. Sending its 287 KB list for
+every result is what made scrolling 1,855 tests slow, since a guest pays
+to decode every byte.
+
+## Remote folders
+
+Nothing changes for the author. For a remote folder the model runs on the
+host, next to the files, so `HostFiles`, `HostProcess` and the paths in
+every request are the host's. The view stays in the editor, and the
+channel is carried over the workspace connection.
+
+A model on the host outlives a dropped connection by 60 seconds, as the
+host's shells and language servers do. A test run carries on, and when
+the editor reconnects both sides hear a reset.
+
+## Limits
+
+| | Limit |
+|---|---|
+| A model call (an event, a request handed in) | 2 s before it is stopped; 20 s in a debug build of the editor |
+| A model starting | 5 s; 50 s in a debug build |
+| A model's memory | 256 MiB |
+| A model's processes | 8 at once |
+| Requests unanswered | 16 per model; past the deadline below the editor stops waiting and the slot is freed |
+| Deadlines | 30 s a command, 15 s a selection edit, 10 s discovery, 10 minutes a line action, 15 s section rows and decorations, 30 s a section action |
+| A request or answer | 20 MiB; documents over 8 MiB are not sent |
+| A channel message | 4 MiB; 256 messages or 8 MiB queued |
+| File requests | 16 in flight; 16 MiB a file |
+| Editor requests (`openFile`, `showNotice`) | 10 in a burst, then 4 a second |
+
+The 2-second limit is for one call into the model, not for a request.
+Awaiting a file or a process returns to the host, so a request can take
+as long as its deadline allows. Code that computes for seconds without
+awaiting is what gets stopped.
+
+A view is bounded the same way: 1 s a call (a frame, an input event; 10 s
+in a debug build), 5 s to start, 256 MiB of memory. A view that runs over
+is stopped, and the Extension Log says why.
+
+## Building
+
+An extension is a SwiftPM package that depends on this repository. Its
+targets are executables built for WASI as reactors:
+
+```swift
+// swift-tools-version: 6.4
+import PackageDescription
+
+let package = Package(
+    name: "MyExtension",
+    dependencies: [.package(name: "helloworld", path: "../..")],   // this repository
+    targets: [
+        .executableTarget(name: "MyModel",
+                          dependencies: [.product(name: "LavaModelGuest", package: "helloworld")]),
+        .executableTarget(name: "MyView",
+                          dependencies: [.product(name: "LavaUIGuest", package: "helloworld")]),
+    ]
+)
+```
+
+```sh
+swift build --package-path . --build-system native \
+    --swift-sdk swift-6.4.3-RELEASE_wasm -c release --product MyModel \
+    -Xswiftc -Xclang-linker -Xswiftc -mexec-model=reactor \
+    -Xlinker --export=lava_start -Xlinker --export=lava_alloc \
+    -Xlinker --export=lava_free -Xlinker --export=lava_event \
+    -Xlinker --strip-all
+```
+
+A view exports `lava_start`, `lava_frame` and `lava_input`, plus
+`lava_channel_event` when it has a model. Add `-Xcxx -fno-exceptions`
+for a view. Copy the example `build.sh` files rather than typing these:
+they also check the module's size (16 MiB at most).
+
+The WebAssembly Swift SDK must match the toolchain: `swift sdk list`
+shows what is installed, and `SWIFT_WASM_SDK` overrides the default in
+the scripts.
+
+**Editor support.** `LavaModelGuest` and `LavaUIGuest` keep their API
+under `#if os(WASI)`, so sourcekit-lsp needs to build the package for WASI
+too, or every SDK call shows as missing. Put a `.sourcekit-lsp/config.json`
+in the package:
+
+```json
+{
+  "backgroundPreparationMode": "noLazy",
+  "swiftPM": { "swiftSDK": "swift-6.4.3-RELEASE_wasm" }
+}
+```
+
+## The development loop
+
+1. Build, then link the outputs into the extensions folder instead of
+   copying them: `Examples/TextCommands/build.sh --link` shows how. The
+   editor watches the link's target too, so each rebuild reloads the
+   extension in a running editor.
+2. Open View → Extension Log. Whatever the model or view prints, every
+   `ModelHost.log` line, and every failure (a manifest refused, a trap, a
+   timeout) is there, labelled `<extension>/model` or `/view`.
+3. The first request after a reload compiles the module, which can take
+   about 5 seconds for an 8 MB model. Wait for it before concluding that
+   nothing happens.
+
+A debug build of the editor runs guests as fast as a release build only
+when WasmKit is prebuilt (`./scripts/prebuild-wasmkit.sh`, see AGENTS.md).
+Without it, WasmKit runs about fifty times slower and a large view can hit
+its deadlines.
+
+To test without the editor:
+- `./scripts/test-wasm-guest.sh` checks the SDK itself: it builds a demo
+  view for WASI and compares its frames with the same view built natively.
+- `Tests/LavaGuestRuntimeTests` and `Tests/LavaModelRuntimeTests` run real
+  example modules headlessly. Copy one of those tests to drive your own.
+
+## Examples
+
+| Example | Shows |
+|---|---|
+| [`Examples/TextCommands`](../Examples/TextCommands/README.md) | a model only: every command kind, the TODOs section (Explorer), Branches (Source Control) with a row action, and TODO marks on files |
+| [`Examples/JSONOverview`](../Examples/JSONOverview/README.md) | a view only: a preview of the JSON document in front |
+| [`Examples/SwiftTestRunner`](../Examples/SwiftTestRunner/README.md) | a view with a model: a tab and a sidebar view, `swift test` run by the model, a snapshot then diffs over the channel, and Run Test hints in the editor |
+
+## Native libraries
+
+Before models, extensions were native shared libraries
+(`"library": "libX.so"`), run in a supervised worker process over NPRPC.
+They still work, for `command`, `selectionEdit`, `documentActions`,
+`markdownPreview` and `embeddedSurface`, and
+[`Examples/EditorExtensions`](../Examples/EditorExtensions/README.md)
+documents that interface (`idl/editor_extension.npidl`). A library is
+built for one machine and cannot follow a folder to a remote host, so
+prefer a model for anything new.
