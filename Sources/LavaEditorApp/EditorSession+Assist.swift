@@ -12,6 +12,9 @@ struct CompletionSession {
     let items: [CompletionItem]
     let isIncomplete: Bool
     let encoding: PositionEncoding
+    /// Where the caret was when the server was asked: what its ranges are
+    /// relative to.
+    var askedAt: Int = 0
     /// Indices into `items`, best first.
     var shown: [Int]
     var selected = 0
@@ -186,7 +189,7 @@ extension EditorSession {
                 let shown = CompletionRanking.rank(list.items, prefix: typed)
                 session.completion = shown.isEmpty ? nil : CompletionSession(
                     documentID: document, anchor: anchor, items: list.items,
-                    isIncomplete: list.isIncomplete, encoding: encoding, shown: shown
+                    isIncomplete: list.isIncomplete, encoding: encoding, askedAt: caret, shown: shown
                 )
             }
         }
@@ -302,6 +305,7 @@ extension EditorSession {
         completion = nil
         let item = open.items[open.shown[row]]
         var start = open.anchor
+        var end = caret
         var text = item.insertText ?? item.label
         if let edit = item.textEdit {
             // The server's range is for the text it was asked about; its end
@@ -309,6 +313,12 @@ extension EditorSession {
             let positions = languageServers.positions(for: active.id, text: active.text, encoding: open.encoding)
             if let range = positions.characterRange(for: edit.insert), range.lowerBound <= caret {
                 start = range.lowerBound
+                // A plain edit (one range, not insert-and-replace) replaces
+                // all of it — a quoted key, its closing quote included —
+                // shifted by what was typed since the server was asked.
+                if edit.insert == edit.replace, range.upperBound > open.askedAt {
+                    end = max(caret, range.upperBound + caret - open.askedAt)
+                }
             }
             text = edit.newText
         }
@@ -319,7 +329,7 @@ extension EditorSession {
             caretAt = expanded.caret
         }
         insertingCompletion = true
-        controller.insert(text, replacing: start..<max(start, caret), caretAt: caretAt)
+        controller.insert(text, replacing: start..<max(start, end), caretAt: caretAt)
         insertingCompletion = false
     }
 }

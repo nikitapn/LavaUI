@@ -41,7 +41,8 @@ extension EditorSession {
             guard let session = owner.session else { return respond(nil) }
             session.showPrompt(request, from: extensionID, allowed: allowed, respond: respond)
         }
-        languageServers.processes = ModelLanguageServerProcesses(base: processes, models: models)
+        languageServers.processes = SettingsServerProcesses(
+            base: ModelLanguageServerProcesses(base: processes, models: models), context: settingsServerContext)
         let terminal = self.terminal
         extensionLog.isShown = { [weak terminal] in terminal?.isOpen == true && terminal?.content == .extensions }
         // Long enough quiet for a linker or a `cp` to finish writing; a
@@ -113,6 +114,7 @@ extension EditorSession {
         refreshExtensionSettings()
         languageServers.extensionsReloaded()
         problems.clearExtensions()
+        refreshSettingsServer()
         watchExtensionFolders()
 
         var folderOf = before

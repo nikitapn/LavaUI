@@ -42,10 +42,12 @@ extension EditorSession {
             serverOverlays.removeAll()
             serverOverlayRoot = root
         }
-        return LanguageServerConfig.from(settingsFiles.effective, extensions: extensions.languageServers).map { config in
+        let configs = LanguageServerConfig.from(settingsFiles.effective, extensions: extensions.languageServers).map { config in
             guard let byExtension = serverOverlays[config.name] else { return config }
             return config.applying(byExtension.keys.sorted().compactMap { byExtension[$0] })
         }
+        // The settings files' own, last: nothing else claims their language.
+        return configs + [SettingsServerProcesses.config]
     }
 
     /// `ModelEditor.configureServer` from `extensionID`'s model: allowed by

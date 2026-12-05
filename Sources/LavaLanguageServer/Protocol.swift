@@ -193,14 +193,34 @@ public struct CompletionItem: Codable, Hashable, Sendable {
     public var documentation: MarkupContent?
     /// What is inserted, when not the label.
     public var insertText: String?
+    /// What to replace and with what, when it is not the word before the
+    /// caret: a quoted key, say, quotes included. Its range covers the
+    /// position asked about.
+    public var textEdit: TextEdit?
+    /// 2 when the text is a snippet (`$1`, `$0` for where the caret goes).
+    public var insertTextFormat: Int?
+    /// What the client sorts by, when not the label: `"0001"` keeps an order.
+    public var sortText: String?
 
     public init(label: String, kind: Int? = nil, detail: String? = nil, documentation: MarkupContent? = nil,
-                insertText: String? = nil) {
+                insertText: String? = nil, textEdit: TextEdit? = nil, isSnippet: Bool = false) {
         self.label = label
         self.kind = kind
         self.detail = detail
         self.documentation = documentation
         self.insertText = insertText
+        self.textEdit = textEdit
+        self.insertTextFormat = isSnippet ? 2 : nil
+    }
+}
+
+public struct TextEdit: Codable, Hashable, Sendable {
+    public var range: LSPRange
+    public var newText: String
+
+    public init(range: LSPRange, newText: String) {
+        self.range = range
+        self.newText = newText
     }
 }
 

@@ -476,3 +476,16 @@ private struct SettingsValidator {
         return strings.count == values.count ? strings : nil
     }
 }
+
+extension EditorSettings {
+    /// The built-in settings, as a file would hold them.
+    public static var defaultsValue: JSONValue {
+        .object([
+            "editor": .object(EditorPreferences.defaults.fields),
+            "lsp": .object(["servers": .object(LanguageServerSettings.defaults.mapValues { .object($0.fields) })]),
+        ])
+    }
+
+    /// The language servers the editor knows without a settings file.
+    public static var builtInServers: [String] { LanguageServerSettings.defaults.keys.sorted() }
+}

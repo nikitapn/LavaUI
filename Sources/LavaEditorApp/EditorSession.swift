@@ -157,6 +157,9 @@ final class EditorSession {
     var commandPalette: CommandPalette?
     /// Extensions → Manage Extensions…, while it is open.
     var extensionManager: ExtensionManager?
+    /// What the settings files' own language server reads (`SettingsServer`).
+    @ObservationIgnored let settingsServerContext = SettingsServerContextBox(
+        userFile: AppSettings.directoryURL.appendingPathComponent("editor.json"))
     /// File → Open Remote Folder…'s minibuffer, while it is up.
     var remoteOpening: RemoteOpening?
     /// For a remote window: whether its host is answering. The status bar

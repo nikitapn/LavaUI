@@ -819,6 +819,8 @@ final class LanguageServers {
     /// C / C++ / Objective-C split; everything else uses the editor's own
     /// language ID (including languages declared by extensions).
     static func languageID(for url: URL) -> String? {
+        // The editor's own settings files have a server of their own.
+        if SettingsServerProcesses.serves(url) { return SettingsServerProcesses.config.languages[0] }
         switch url.pathExtension.lowercased() {
         case "swift": return "swift"
         case "c": return "c"

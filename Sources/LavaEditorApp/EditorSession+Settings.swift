@@ -84,6 +84,7 @@ extension EditorSession {
             messages.append("\(location) — warning: \(warning)")
         }
         reportSettingsMessages(messages)
+        refreshSettingsServer()
     }
 
     private static func settingsWatchPaths(for file: URL) -> [String] {

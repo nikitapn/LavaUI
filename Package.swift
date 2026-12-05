@@ -638,6 +638,8 @@ var targets: [Target] = [
     // language depends on it.
     // Serves the editor's sessions through LavaModelGuest's router.
     .target(name: "LavaLanguageServer", dependencies: ["LavaJSONRPC", "LavaModelGuest"]),
+    // The editor's own settings files, served in the editor's process.
+    .target(name: "LavaSettingsLanguageServer", dependencies: ["LavaLanguageServer", "LavaEditorSettings"]),
     .target(
         name: "LavaModelGuest",
         dependencies: [
@@ -737,7 +739,8 @@ var targets: [Target] = [
         dependencies: [
             "LavaOrgNotes",
             "LavaUI", "LavaHost", "LavaText", "LavaDiffCore", "LavaGitCore", "LavaProjectCore", "LavaAgentCore",
-            "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaTerminal", "LavaEditorSyntax",
+            "LavaExplorerCore", "LavaLSPCore", "LavaEditorSettings", "LavaSettingsLanguageServer",
+            "LavaTerminal", "LavaEditorSyntax",
             "LavaShell", "LavaGuestHost", "LavaGuestRuntime", "LavaModelRuntime", "LavaExtensionProtocol",
             "LavaBinaryCoding", "LavaImageViewer", "LavaViewCore",
         ] + (haveNprpc ? [Target.Dependency("LavaClient"),
@@ -856,6 +859,8 @@ var targets: [Target] = [
     .testTarget(name: "LavaJSONRPCTests", dependencies: ["LavaJSONRPC"]),
     .testTarget(name: "LavaJSONStreamTests", dependencies: ["LavaJSONStream"]),
     .testTarget(name: "LavaLanguageServerTests", dependencies: ["LavaLanguageServer"]),
+    .testTarget(name: "LavaSettingsLanguageServerTests",
+                dependencies: ["LavaSettingsLanguageServer", "LavaEditorSettings"]),
     // The editor's LSP client against the guest SDK's server, in one process.
     .testTarget(name: "LavaLanguageServerInteropTests", dependencies: ["LavaLanguageServer", "LavaLSPCore"]),
     .testTarget(name: "LavaGuestHostTests", dependencies: ["LavaGuestHost", "LavaUI"], swiftSettings: interopCxx),
