@@ -4,9 +4,41 @@ import LavaText
 import LavaUI
 
 extension EditorSession {
+    /// Ctrl+Shift+F. With text selected in the editor, searches for it:
+    /// the selection becomes the query, escaped when the search is a regex.
     func showProjectSearch() {
         showSidebar(.search)
-        if sidebarView == .search { projectSearch.queryFocused = true }
+        guard sidebarView == .search else { return }
+        projectSearch.queryFocused = true
+        guard controller.isFocused, let project, let position = controller.position(),
+              let query = Self.searchQuery(selecting: position.anchor, position.focus, in: active.text)
+        else { return }
+        let root = project.tree.root
+        var options = projectSearch.options(for: root)
+        options.query = options.regularExpression ? Self.regexEscaped(query) : query
+        projectSearch.search(root: root, options: options, immediate: true)
+    }
+
+    /// The selected text as a query: on one line, not blank, and not longer
+    /// than anyone types into a search box. Nil for a plain caret.
+    static func searchQuery(selecting anchor: Int, _ focus: Int, in text: String) -> String? {
+        let lower = min(anchor, focus), upper = max(anchor, focus)
+        guard lower >= 0, upper > lower, upper - lower <= 500, upper <= text.count else { return nil }
+        let start = text.index(text.startIndex, offsetBy: lower)
+        let selected = text[start..<text.index(start, offsetBy: upper - lower)]
+        guard !selected.contains(where: \.isNewline),
+              !selected.allSatisfy(\.isWhitespace) else { return nil }
+        return String(selected)
+    }
+
+    /// `text` matching itself in ripgrep's regex syntax.
+    static func regexEscaped(_ text: String) -> String {
+        var out = ""
+        for character in text {
+            if "\\^$.|?*+()[]{}".contains(character) { out.append("\\") }
+            out.append(character)
+        }
+        return out
     }
 
     /// The documents whose unsaved text project search reads instead of their
