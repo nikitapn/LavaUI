@@ -146,7 +146,6 @@ struct VolumeWindow: View {
             .clipped()
         }
         .padding(EdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8))
-        .background(current ? palette.accent100 : .clear)
         .hoverBackground(current ? palette.activeRowHover : palette.rowHover)
         .cornerRadius(12)
         .cursor(.pointer)
