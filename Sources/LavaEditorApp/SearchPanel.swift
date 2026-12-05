@@ -58,26 +58,30 @@ struct SearchPanel: View {
         VStack(spacing: 7) {
             Text("Search", color: .primary, font: session.fonts.tabSelected)
             HStack(alignment: .center, spacing: 2) {
-                field(\.query, placeholder: "Search", id: "search-query", autoFocus: !activityFocused,
-                      selectionOnFocus: .all, onUp: { activityFocused = true },
+                field(.query, placeholder: "Search", id: "search-query", autoFocus: !activityFocused,
+                      selectionOnFocus: model.querySelection, onUp: { activityFocused = true },
                       onDown: {
                           model.includeFocused = true
                           return true
-                      })
+                      },
+                      onRightAtEnd: { model.focusedToggle = 0 })
                     .focused(Binding(get: { model.queryFocused }, set: { model.queryFocused = $0 }))
-                toggle("Aa", "Match Case", id: "search-case", option: \.caseSensitive)
-                toggle("ab", "Match Whole Word", id: "search-word", option: \.wholeWord)
-                toggle(".*", "Use Regular Expression", id: "search-regex", option: \.regularExpression)
+                toggle("Aa", "Match Case", id: "search-case", index: 0, option: \.caseSensitive)
+                toggle("ab", "Match Whole Word", id: "search-word", index: 1, option: \.wholeWord)
+                toggle(".*", "Use Regular Expression", id: "search-regex", index: 2, option: \.regularExpression)
             }
-            field(\.include, placeholder: "Files to include", id: "search-include",
-                  onUp: { model.queryFocused = true },
+            field(.include, placeholder: "Files to include", id: "search-include",
+                  onUp: {
+                      model.querySelection = .all
+                      model.queryFocused = true
+                  },
                   onDown: {
                       model.excludeFocused = true
                       return true
                   })
                 .focused(Binding(get: { model.includeFocused }, set: { model.includeFocused = $0 }))
                 .tooltip("Files to include, separated by commas")
-            field(\.exclude, placeholder: "Files to exclude", id: "search-exclude",
+            field(.exclude, placeholder: "Files to exclude", id: "search-exclude",
                   onUp: { model.includeFocused = true },
                   onDown: {
                       Self.enterResults(session: session, project: project, model: model, rowHeight: rowHeight)
@@ -91,22 +95,31 @@ struct SearchPanel: View {
         .flexShrink(0)
     }
 
+    /// One of the three text boxes. Up and Down move between them; Ctrl+Up
+    /// and Ctrl+Down walk what was entered in it before, in this folder.
     private func field(
-        _ key: WritableKeyPath<ProjectSearchOptions, String>, placeholder: String,
+        _ field: ProjectSearchHistory.Field, placeholder: String,
         id: String, autoFocus: Bool = false, selectionOnFocus: TextField.FocusSelection = .none,
-        onUp: @escaping () -> Void, onDown: @escaping () -> Bool
+        onUp: @escaping () -> Void, onDown: @escaping () -> Bool,
+        onRightAtEnd: (() -> Void)? = nil
     ) -> some View {
-        TextField(
+        let key = SearchPanelModel.keyPath(field)
+        let session = self.session, model = self.model, root = self.root
+        return TextField(
             text: Binding(get: { model.options(for: root)[keyPath: key] }, set: { value in
                 var options = model.options(for: root)
                 guard options[keyPath: key] != value else { return }
                 options[keyPath: key] = value
+                model.fieldEdited(field)
                 model.search(root: root, options: options)
             }),
             placeholder: placeholder, font: session.fonts.tab, autoFocus: autoFocus,
             selectionOnFocus: selectionOnFocus,
             restingOutline: true,
-            onSubmit: { model.search(root: root, options: model.options(for: root), immediate: true) }
+            onSubmit: {
+                model.search(root: root, options: model.options(for: root), immediate: true)
+                model.recordHistory(key: session.searchHistoryKey)
+            }
         )
         .onKey { event in
             guard event.mods == 0 else { return false }
@@ -118,29 +131,75 @@ struct SearchPanel: View {
             default: return false
             }
         }
+        .onKey { event, caret in
+            if event.mods == KeyMods.control, event.key == KeyCode.up || event.key == KeyCode.down {
+                caret.moveCaretToEnd()
+                model.stepHistory(field, older: event.key == KeyCode.up, root: root, key: session.searchHistoryKey)
+                return true
+            }
+            if event.mods == 0, event.key == KeyCode.right, caret.caretAtEnd, let onRightAtEnd {
+                onRightAtEnd()
+                return true
+            }
+            return false
+        }
         .flexGrow(1)
         .flexShrink(1)
         .agentId(id)
     }
 
+    /// An option button. Reached with Right from the end of the query;
+    /// Left and Right move along them, Space or Enter flips one, Left from
+    /// the first or Escape goes back to the query with the caret at its end.
     private func toggle(
-        _ label: String, _ hint: String, id: String,
+        _ label: String, _ hint: String, id: String, index: Int,
         option: WritableKeyPath<ProjectSearchOptions, Bool>
     ) -> some View {
+        let model = self.model, root = self.root
         let enabled = model.options(for: root)[keyPath: option]
+        let focused = model.focusedToggle == index
+        let flip = {
+            var options = model.options(for: root)
+            options[keyPath: option].toggle()
+            model.search(root: root, options: options, immediate: true)
+        }
+        let backToQuery = {
+            model.focusedToggle = nil
+            model.querySelection = .end
+            model.queryFocused = true
+        }
         return Text(label, color: enabled ? .accent : .muted, font: session.fonts.tabSelected,
-                    align: .center, onClick: {
-                        var options = model.options(for: root)
-                        options[keyPath: option].toggle()
-                        model.search(root: root, options: options, immediate: true)
-                    })
+                    align: .center, onClick: flip)
             .frame(width: .pt(25 * appearance.scale), height: .pt(26 * appearance.scale))
             .flexShrink(0)
             .background(enabled ? theme.selectionFill : .clear)
             .hoverBackground(theme.hover)
+            .border(focused ? theme.accent : .clear, width: 1)
             .cornerRadius(4)
             .cursor(.pointer)
             .tooltip(hint)
+            .focusable(onKey: { event in
+                guard event.mods == 0 else { return false }
+                switch event.key {
+                case KeyCode.left:
+                    if index == 0 { backToQuery() } else { model.focusedToggle = index - 1 }
+                case KeyCode.right:
+                    if index < 2 { model.focusedToggle = index + 1 }
+                case KeyCode.space, KeyCode.enter:
+                    flip()
+                case KeyCode.escape:
+                    backToQuery()
+                case KeyCode.down:
+                    model.focusedToggle = nil
+                    model.includeFocused = true
+                default:
+                    return false
+                }
+                return true
+            })
+            .focused(Binding(get: { model.focusedToggle == index }, set: { isFocused in
+                if isFocused { model.focusedToggle = index } else if model.focusedToggle == index { model.focusedToggle = nil }
+            }))
             .agentId(id)
     }
 

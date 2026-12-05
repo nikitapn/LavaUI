@@ -9,6 +9,7 @@ extension EditorSession {
     func showProjectSearch() {
         showSidebar(.search)
         guard sidebarView == .search else { return }
+        projectSearch.querySelection = .all
         projectSearch.queryFocused = true
         guard controller.isFocused, let project, let position = controller.position(),
               let query = Self.searchQuery(selecting: position.anchor, position.focus, in: active.text)
@@ -17,7 +18,13 @@ extension EditorSession {
         var options = projectSearch.options(for: root)
         options.query = options.regularExpression ? Self.regexEscaped(query) : query
         projectSearch.search(root: root, options: options, immediate: true)
+        projectSearch.recordHistory(key: searchHistoryKey)
     }
+
+    /// Where project search history is kept: per workspace file, folder or
+    /// remote folder, as extensions' per-workspace choices are. Nil for a
+    /// window with no folder, whose history lasts the session.
+    var searchHistoryKey: String? { extensionWorkspace?.key }
 
     /// The selected text as a query: on one line, not blank, and not longer
     /// than anyone types into a search box. Nil for a plain caret.
@@ -77,6 +84,8 @@ extension EditorSession {
     /// to it — a click, Enter — and is off while the results are walked with
     /// the arrows, which keep it.
     func openProjectMatch(_ url: URL, line: ProjectSearchLine, match: Int, focus: Bool = true) {
+        // A result opened is a search worth remembering.
+        projectSearch.recordHistory(key: searchHistoryKey)
         open([url], mode: .preview) {
             guard active.isLoaded, active.url?.standardizedFileURL == url.standardizedFileURL else { return }
             guard let range = line.selection(in: active.text, match: match) else {

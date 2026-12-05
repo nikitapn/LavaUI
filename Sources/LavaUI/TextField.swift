@@ -95,6 +95,23 @@ public struct TextField: PrimitiveView {
     /// Sees each key before the field does; returning true keeps it from the
     /// field. Set with `.onKey(_:)`.
     public var onKey: ((KeyEvent) -> Bool)?
+    /// The same, told where the caret is. Set with `.onKey(_:)` taking a
+    /// `KeyContext`.
+    public var onKeyInContext: ((KeyEvent, KeyContext) -> Bool)?
+
+    /// Where the caret is when a key arrives, for a handler that moves on at
+    /// an edge: Right at the end of a search box to the buttons beside it.
+    public struct KeyContext {
+        public let caretAtStart: Bool
+        public let caretAtEnd: Bool
+        public let hasSelection: Bool
+        fileprivate let moveToEnd: () -> Void
+
+        /// Puts the caret after the last character. Text set through the
+        /// binding next then keeps it there, as typed text would: a history
+        /// entry recalled into the field is text to go on typing after.
+        public func moveCaretToEnd() { moveToEnd() }
+    }
 
     /// Creates a text field.
     /// - Parameters:
@@ -207,6 +224,14 @@ public struct TextField: PrimitiveView {
         return copy
     }
 
+    /// The same field, with `handler` seeing each key first and where the
+    /// caret is. Runs after a plain `onKey(_:)` handler that declined it.
+    public func onKey(_ handler: @escaping (KeyEvent, KeyContext) -> Bool) -> TextField {
+        var copy = self
+        copy.onKeyInContext = handler
+        return copy
+    }
+
     /// The same field, doing `policy` with its selection when focus leaves.
     public func unfocusedSelection(_ policy: UnfocusedSelection) -> TextField {
         var copy = self
@@ -266,9 +291,18 @@ public struct TextField: PrimitiveView {
         leaf.isMultiline = isMultiline
         leaf.maxLines = maxLines
         leaf.wraps = wraps && isMultiline
-        let cancel = onCancel, handler = onKey
-        leaf.keyInterceptor = cancel == nil && handler == nil ? nil : { event in
+        let cancel = onCancel, handler = onKey, inContext = onKeyInContext
+        leaf.keyInterceptor = cancel == nil && handler == nil && inContext == nil ? nil : { [weak leaf] event in
             if let handler, handler(event) { return true }
+            if let inContext, let leaf {
+                let editing = leaf.editing
+                let context = KeyContext(
+                    caretAtStart: !editing.hasSelection && editing.focus == editing.text.startIndex,
+                    caretAtEnd: !editing.hasSelection && editing.focus == editing.text.endIndex,
+                    hasSelection: editing.hasSelection,
+                    moveToEnd: { [weak leaf] in leaf?.editing.moveToEnd() })
+                if inContext(event, context) { return true }
+            }
             guard let cancel, event.key == KeyCode.escape else { return false }
             cancel()
             return true

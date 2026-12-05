@@ -36,6 +36,12 @@ final class SearchPanelModel {
     var queryFocused = false
     var includeFocused = false
     var excludeFocused = false
+    /// What focusing the query selects: all of it, as Ctrl+Shift+F wants,
+    /// or nothing with the caret at the end, coming back with Left from the
+    /// option buttons beside it.
+    var querySelection = TextField.FocusSelection.all
+    /// The option button holding the keyboard (Aa, ab, .*), by index.
+    var focusedToggle: Int?
     /// The result row the keyboard is on, by `Entry.id`.
     var selected: String?
     /// Whether the results hold the keyboard.
@@ -48,6 +54,13 @@ final class SearchPanelModel {
     @ObservationIgnored var buffers: (URL) -> [ProjectSearchBuffer] = { _ in [] }
     /// What searches the disk. The session supplies the window's.
     @ObservationIgnored var engine: any WorkspaceSearch = LocalWorkspaceSearch()
+
+    /// History kept for a window with no folder: this session's only.
+    @ObservationIgnored private var unsavedHistory = ProjectSearchHistory()
+    /// Where each field is while Ctrl+Up and Ctrl+Down walk its history.
+    @ObservationIgnored private var cursors: [ProjectSearchHistory.Field: ProjectSearchHistory.Cursor] = [:]
+    /// The app setting holding every folder's history, by workspace key.
+    static let historySetting = "projectSearchHistory"
 
     @ObservationIgnored let scroll = ScrollPosition()
     @ObservationIgnored private var request: ProjectSearchCancellation?
@@ -75,6 +88,71 @@ final class SearchPanelModel {
 
     func options(for root: URL) -> ProjectSearchOptions {
         self.root == root ? options : ProjectSearchOptions()
+    }
+
+    // MARK: History
+
+    static func keyPath(_ field: ProjectSearchHistory.Field) -> WritableKeyPath<ProjectSearchOptions, String> {
+        switch field {
+        case .query: \.query
+        case .include: \.include
+        case .exclude: \.exclude
+        }
+    }
+
+    /// What was searched for in the window's folder or workspace (`key`, as
+    /// `ExtensionEnablement.Workspace.key` names it), kept in the editor's
+    /// own settings — never in a workspace file, which may be shared.
+    func history(key: String?) -> ProjectSearchHistory {
+        guard let key else { return unsavedHistory }
+        return AppSettings.value(forKey: Self.historySetting, as: [String: ProjectSearchHistory].self)?[key]
+            ?? ProjectSearchHistory()
+    }
+
+    /// Remembers the query and filters as they are: a search submitted, or a
+    /// result opened. Written only when something would change, so walking
+    /// the results with the arrows does not rewrite the settings per row.
+    func recordHistory(key: String?) {
+        guard root != nil else { return }
+        let options = options
+        var history = history(key: key)
+        let before = history
+        for field in ProjectSearchHistory.Field.allCases {
+            history.record(options[keyPath: Self.keyPath(field)], in: field)
+        }
+        cursors.removeAll()
+        guard history != before else { return }
+        guard let key else { unsavedHistory = history; return }
+        AppSettings.update([String: ProjectSearchHistory].self, forKey: Self.historySetting) { stored in
+            var all = stored ?? [:]
+            var mine = all[key] ?? ProjectSearchHistory()
+            for field in ProjectSearchHistory.Field.allCases {
+                mine.record(options[keyPath: Self.keyPath(field)], in: field)
+            }
+            mine.lastUsed = Date().timeIntervalSince1970
+            all[key] = mine
+            return ProjectSearchHistory.pruned(all)
+        }
+    }
+
+    /// Ctrl+Up (`older`) or Ctrl+Down in a field: the next entry of its
+    /// history, searched for as typed text would be. False with nowhere to go.
+    @discardableResult
+    func stepHistory(_ field: ProjectSearchHistory.Field, older: Bool, root: URL, key: String?) -> Bool {
+        let path = Self.keyPath(field)
+        var options = options(for: root)
+        var cursor = cursors[field] ?? ProjectSearchHistory.Cursor()
+        guard let text = cursor.step(older: older, in: history(key: key)[field], current: options[keyPath: path])
+        else { return false }
+        cursors[field] = cursor
+        options[keyPath: path] = text
+        search(root: root, options: options)
+        return true
+    }
+
+    /// The field was typed into: a walk starts over from what it holds.
+    func fieldEdited(_ field: ProjectSearchHistory.Field) {
+        cursors[field] = nil
     }
 
     func summary(for root: URL) -> String {
