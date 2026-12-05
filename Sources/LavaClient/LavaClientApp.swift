@@ -1069,6 +1069,27 @@ public enum LavaClient {
         }
     }
 
+    /// Enables or disables interactive resizing, maximize, and fullscreen for
+    /// this window while still letting the user drag it around the desktop.
+    public static func setResizable(_ resizable: Bool) {
+        pendingResizable = resizable
+        flushResizable()
+    }
+
+    private static func flushResizable() {
+        guard let compositor = Self.compositor, surfaceID != 0,
+              let pending = pendingResizable
+        else { return }
+        report("SetResizable") {
+            try blockingCall {
+                try await compositor.setResizable(
+                    surfaceId: surfaceID,
+                    resizable: pending
+                )
+            }
+        }
+    }
+
     /// Frost the desktop behind this window. `radius` 0 turns it off.
     ///
     /// Remembered like `setMinimumSize`: `open` returns before the surface
@@ -1530,6 +1551,7 @@ public enum LavaClient {
             )
             // Anything the application asked for before it had a surface.
             flushMinimumSize()
+            flushResizable()
             // `CreatePanel` reserves the whole thickness; a panel that asked
             // for less says so now, before anything is laid out around it.
             if let panel = Self.panel, Self.panelReserved < panel.thickness, panel.reserve {
@@ -2223,6 +2245,7 @@ public enum LavaClient {
     nonisolated(unsafe) private static var surfaceID: UInt32 = 0
     /// A minimum size stated before the surface existed. See `setMinimumSize`.
     nonisolated(unsafe) private static var pendingMinSize: (width: Float, height: Float)?
+    nonisolated(unsafe) private static var pendingResizable: Bool?
     /// The main window's backdrop, held from before its surface exists. See
     /// `SurfaceBackdrop`.
     nonisolated(unsafe) private static var mainBackdrop = SurfaceBackdrop()

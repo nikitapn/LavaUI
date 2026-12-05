@@ -359,6 +359,10 @@ struct CompositorHost {
   virtual bool setMinSize(uint32_t surfaceId, uint32_t minWidth,
                           uint32_t minHeight) = 0;
 
+  /// Whether the user may resize, maximize, or fullscreen this surface.
+  /// False if the surface is gone.
+  virtual bool setResizable(uint32_t surfaceId, bool resizable) = 0;
+
   virtual bool setPanelThickness(uint32_t surfaceId, uint32_t thickness,
                                  uint32_t reserved) = 0;
 

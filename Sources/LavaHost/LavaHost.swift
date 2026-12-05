@@ -93,6 +93,19 @@ public enum LavaHost {
         editor.setMinimumSize(width: width, height: height)
     }
 
+    /// Enables or disables user resizing of the window (while keeping it movable).
+    /// Applies through GLFW locally or through the compositor in client mode.
+    public static func setResizable(editor: Editor, resizable: Bool) {
+        #if LAVA_HAS_CLIENT
+        if isClient {
+            LavaClient.setResizable(resizable)
+            return
+        }
+        #endif
+
+        editor.setResizable(resizable)
+    }
+
     /// Frost the desktop behind this window. Client mode only; a windowed
     /// app has no desktop behind it to sample. `radius` 0 turns it off.
     public static func setBackdropBlur(radius: Float) {

@@ -414,6 +414,13 @@ void AppWindow::setMinimumSize(float width, float height)
     glfw_, minWidth, minHeight, GLFW_DONT_CARE, GLFW_DONT_CARE);
 }
 
+void AppWindow::setResizable(bool resizable)
+{
+  if (!glfw_) return;
+  glfwSetWindowAttrib(glfw_, GLFW_RESIZABLE,
+                      resizable ? GLFW_TRUE : GLFW_FALSE);
+}
+
 void AppWindow::setWindowFrame(int x, int y, int width, int height)
 {
   if (render_) render_->setWindowFrame(x, y, width, height);

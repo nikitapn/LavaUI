@@ -22,11 +22,7 @@ struct LavaCalcApp {
             height: CalcWindowLayout.initialHeight
         ) else { exit(1) }
 
-        LavaHost.setMinimumSize(
-            editor: editor,
-            width: CalcWindowLayout.minWidth,
-            height: CalcWindowLayout.minHeight
-        )
+        LavaHost.setResizable(editor: editor, resizable: false)
         LavaHost.setBackdropBlur(radius: 22)
 
         CalcFonts.shared = CalcFonts.load(into: editor)

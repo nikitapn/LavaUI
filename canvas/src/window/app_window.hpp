@@ -228,6 +228,7 @@ class AppWindow {
   /// Constrains interactive GLFW resizes. Zero means no floor on that axis;
   /// client windows have no local surface and ignore this.
   void setMinimumSize(float width, float height);
+  void setResizable(bool resizable);
 
   void setWindowFrame(int x, int y, int width, int height);
   void setWindowVisible(bool visible);

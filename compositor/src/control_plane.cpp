@@ -1342,6 +1342,13 @@ class CompositorImpl final : public ICompositor_Servant {
     }
   }
 
+  void SetResizable(uint32_t surfaceId,
+                    nprpc::flat::Boolean resizable) override {
+    if (!host_.setResizable(surfaceId, resizable.get())) {
+      throw SurfaceNotFound(surfaceId);
+    }
+  }
+
   void SetPanelThickness(uint32_t surfaceId, uint32_t thickness,
                          uint32_t reserved) override {
     if (!host_.setPanelThickness(surfaceId, thickness, reserved)) {

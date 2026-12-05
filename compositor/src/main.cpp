@@ -2148,6 +2148,9 @@ struct ClientSurface {
   /// 0 means it has no opinion about that axis. See `SetMinSize`.
   uint32_t minWidth = 0;
   uint32_t minHeight = 0;
+  /// False when the app asked for a fixed-size window (`SetResizable(false)`):
+  /// still movable, but refuses edge resize, maximize, and fullscreen.
+  bool resizable = true;
 
   /// Panels have no frame and are laid out by their edge, not by the user.
   bool panel = false;
@@ -3254,7 +3257,9 @@ class SurfaceRegistry : public lava::CompositorHost {
       if (s.get() == top.surface) return nullptr;
       // A maximized window has already been given the work area and would
       // fight the next thing that re-applied it; fullscreen has no edges.
-      if (s->maximized || s->fullscreen) continue;
+      if (s->maximized || s->fullscreen || !s->resizable || s->fixedFrame) {
+        continue;
+      }
       const double x0 = s->x, y0 = s->y;
       const double x1 = x0 + s->width, y1 = y0 + s->frameHeight();
       if (lx < x0 - kGrab || lx > x1 + kGrab) continue;
@@ -6476,6 +6481,13 @@ class SurfaceRegistry : public lava::CompositorHost {
     // surface's life is not yet in a state to take one, so the call returned
     // quietly having done nothing. A feature that works only sometimes and
     // says nothing when it does not is worse than one with a stated edge.
+    return true;
+  }
+
+  bool setResizable(uint32_t id, bool resizable) override {
+    ClientSurface *surface = find(id);
+    if (surface == nullptr) return false;
+    surface->resizable = resizable;
     return true;
   }
 
@@ -11266,7 +11278,9 @@ bool perform_binding(Server *server, const BindingSpec &spec,
 
   case BindingAction::Fullscreen: {
     ClientSurface *focused = focusedWindow(server);
-    if (focused == nullptr || focused->fixedFrame) return false;
+    if (focused == nullptr || focused->fixedFrame || !focused->resizable) {
+      return false;
+    }
     server->surfaces->setFullscreen(*focused, !focused->fullscreen);
     return true;
   }
@@ -12453,12 +12467,13 @@ bool Server::openContextMenu(int x, int y, uint32_t target) {
     // of the window.
     items.push_back(
         menuCommand(MenuAction::Minimize, "Minimize", !surface->fullscreen));
-    // Disabled for a fixed window the same way: its frame is the app's.
+    // Disabled for a fixed or non-resizable window the same way.
+    const bool canSize = !surface->fixedFrame && surface->resizable;
     items.push_back(menuCommand(MenuAction::MaximizeRestore,
                                 surface->maximized ? "Restore" : "Maximize",
-                                !surface->fullscreen && !surface->fixedFrame));
+                                !surface->fullscreen && canSize));
     items.push_back(menuCheckbox(MenuAction::Fullscreen, "Fullscreen",
-                                 surface->fullscreen, !surface->fixedFrame,
+                                 surface->fullscreen, canSize,
                                  mod + "+F"));
     items.push_back(menuSeparator());
     items.push_back(menuCommand(MenuAction::Close, "Close", true, mod + "+Q"));
@@ -12650,7 +12665,9 @@ void Server::applyMenuChoice(uint32_t serial, uint32_t chosen) {
       minimizeSurface(*surface);
       return;
     case MenuAction::MaximizeRestore:
-      if (surface->fullscreen || surface->fixedFrame) return;
+      if (surface->fullscreen || surface->fixedFrame || !surface->resizable) {
+        return;
+      }
       surfaces->setMaximized(*surface, !surface->maximized);
       if (surface->isForeign()) {
         // Told, so the client draws itself as maximized — the same courtesy
@@ -12659,7 +12676,7 @@ void Server::applyMenuChoice(uint32_t serial, uint32_t chosen) {
       }
       return;
     case MenuAction::Fullscreen:
-      if (surface->fixedFrame) return;
+      if (surface->fixedFrame || !surface->resizable) return;
       surfaces->setFullscreen(*surface, !surface->fullscreen);
       return;
     case MenuAction::Close:
@@ -13334,7 +13351,10 @@ bool Server::beginInteractiveMove(ClientSurface &surface, bool fromClient) {
 
 bool Server::beginInteractiveResize(ClientSurface &surface, uint32_t edges,
                                     bool fromClient) {
-  if (surfaces == nullptr || surface.panel || surface.fixedFrame) return false;
+  if (surfaces == nullptr || surface.panel || surface.fixedFrame ||
+      !surface.resizable) {
+    return false;
+  }
   if (pointerButtonsDown == 0) return false;
   // A resize with no side named is not a resize. Nothing sensible to grow
   // from, and the drag would move the window instead.
@@ -14684,7 +14704,7 @@ void Server::on_cursor_button(wl_listener *listener, void *data) {
           server->surfaces->requestClose(*frame);
           return;
         case lava::DecorationHit::Maximize:
-          if (frame->fixedFrame) return;
+          if (frame->fixedFrame || !frame->resizable) return;
           server->surfaces->setMaximized(*frame, !frame->maximized);
           if (frame->isForeign()) {
             // Told, so the client draws itself as maximized — squared corners,
@@ -14706,7 +14726,7 @@ void Server::on_cursor_button(wl_listener *listener, void *data) {
               event->time_msec - server->lastBarClickTime <= kDoubleClickMs;
           if (dbl) {
             server->lastBarClickSurface = 0;
-            if (frame->fixedFrame) return;
+            if (frame->fixedFrame || !frame->resizable) return;
             if (frame->fullscreen) {
               server->surfaces->setFullscreen(*frame, false);
             }

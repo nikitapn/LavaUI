@@ -107,6 +107,11 @@ public final class Editor: @unchecked Sendable {
         engine.setMinimumSize(max(0, width), max(0, height), window.raw)
     }
 
+    /// Enables or disables interactive resizing of a local window.
+    public func setResizable(_ resizable: Bool, window: WindowID = .main) {
+        engine.setResizable(resizable, window.raw)
+    }
+
     /// The pointer image over this window.
     ///
     /// Windowed only: a client has no pointer to set, and asks the compositor

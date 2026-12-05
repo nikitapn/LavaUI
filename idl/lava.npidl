@@ -2649,6 +2649,15 @@ interface Compositor {
   /// the device. Ask when a human asks, not on a timer.
   vector<string> DumpAtlasImages(directory: in string) raises(AtlasDumpFailed);
 
+  /// Whether the user may resize, maximize, or fullscreen this window.
+  ///
+  /// Distinct from `WindowTraits.fixedFrame`, which also forbids moving the
+  /// window and disables placement memory: a fixed-size utility window such as
+  /// a calculator is still draggable around the desktop, just locked to its
+  /// current dimensions.
+  void SetResizable(surfaceId: in u32, resizable: in boolean)
+      raises(SurfaceNotFound);
+
 }
 
 /// Image registration that does not stop the desktop.
