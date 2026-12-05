@@ -1692,12 +1692,12 @@ struct AboutWindow: View {
             Text(
                 "Lava is a free and open-source desktop environment. " +
                 "It is designed to be fast, lightweight, and ready to use from the initial launch " +
-                "— no tinkering with the config is needed. It is built by Claude, Grok and ChatGPT " +
+                "— no tinkering with the config is needed. It is built by Claude, Grok, ChatGPT, and Gemini " +
                 "for Nikita to use. During his life, Nikita has always struggled with computers and " +
                 "particularly with Linux Desktop Environments. He has tried many, but none of them " +
                 "have been able to provide him with the experience he desires. Then one day, he decided " +
-                "to have Claude build him a new desktop environment, and thus Lava was born, and now " +
-                "Nikita is not struggling with computers anymore, and he is happy.",
+                "to have Claude build him a new desktop environment, and thus Lava was born. " +
+                "Nikita wanted to avoid editing a config file. Four AIs and a Vulkan renderer later, he succeeded.",
                 color: palette.bar.textSoft, font: font
             )
             .padding(EdgeInsets(top: 0, leading: 4, bottom: 4, trailing: 4))
