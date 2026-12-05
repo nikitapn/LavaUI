@@ -128,6 +128,7 @@ var products: [Product] = [
     .executable(name: "TraceLoom", targets: ["TraceLoomApp"]),
     .executable(name: "LavaSpotify", targets: ["SpotifyApp"]),
     .executable(name: "LavaWeather", targets: ["WeatherApp"]),
+    .executable(name: "LavaCalc", targets: ["LavaCalcApp"]),
     .executable(name: "LavaView", targets: ["LavaViewApp"]),
     .executable(name: "LavaPDF", targets: ["LavaPDFApp"]),
     .executable(name: "LavaPlayer", targets: ["LavaPlayerApp"]),
@@ -170,6 +171,7 @@ var products: [Product] = [
     .library(name: "LavaTermCore", targets: ["LavaTermCore"]),
     .library(name: "LavaTerminal", targets: ["LavaTerminal"]),
     .library(name: "WeatherCore", targets: ["WeatherCore"]),
+    .library(name: "LavaCalcCore", targets: ["LavaCalcCore"]),
     .library(name: "LavaViewCore", targets: ["LavaViewCore"]),
     .library(name: "LavaImageViewer", targets: ["LavaImageViewer"]),
     .library(name: "LavaDiffCore", targets: ["LavaDiffCore"]),
@@ -232,6 +234,7 @@ var targets: [Target] = [
         ]
     ),
     .target(name: "WeatherCore"),
+    .target(name: "LavaCalcCore"),
     // Which pictures are next to this one, and where the picture sits in
     // the window. No engine — see Sources/LavaViewCore.
     .target(name: "LavaViewCore"),
@@ -798,6 +801,11 @@ var targets: [Target] = [
         dependencies: ["LavaUI", "LavaHost", "WeatherCore"],
         swiftSettings: interopCxx
     ),
+    .executableTarget(
+        name: "LavaCalcApp",
+        dependencies: ["LavaUI", "LavaHost", "LavaCalcCore"],
+        swiftSettings: interopCxx
+    ),
     .target(
         name: "LavaImageViewer",
         dependencies: ["LavaUI", "LavaViewCore"],
@@ -876,6 +884,7 @@ var targets: [Target] = [
     .testTarget(name: "LavaTermCoreTests", dependencies: ["LavaTermCore"]),
     .testTarget(name: "LavaTerminalTests", dependencies: ["LavaTerminal", "LavaTermCore"], swiftSettings: interopCxx),
     .testTarget(name: "WeatherCoreTests", dependencies: ["WeatherCore"]),
+    .testTarget(name: "LavaCalcCoreTests", dependencies: ["LavaCalcCore"]),
     .testTarget(name: "LavaViewCoreTests", dependencies: ["LavaViewCore"]),
     .testTarget(name: "LavaDiffCoreTests", dependencies: ["LavaDiffCore"]),
     .testTarget(name: "LavaAgentCoreTests", dependencies: ["LavaAgentCore"]),
