@@ -30,7 +30,7 @@ struct CalcView: View {
         }
         .background(palette.windowWash)
         .border(palette.windowBorder)
-        .backdropBlur(radius: 22, adaptation: 0, saturation: 1.7)
+        .backdropBlur(radius: 22, adaptation: 1, saturation: 1.7)
     }
 
     // MARK: - Header
@@ -216,7 +216,10 @@ private struct CalcKey: View {
             }
         }()
 
-        return HStack(flexGrow: 1, padding: 0, alignment: .center, spacing: 0, onClick: action) {
+        return HStack(
+            flexGrow: 1, width: .pt(0), padding: 0, alignment: .center,
+            spacing: 0, onClick: action
+        ) {
             Spacer()
             if isBackspace {
                 BackspaceGlyph(color: ink)
