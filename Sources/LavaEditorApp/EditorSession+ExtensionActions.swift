@@ -38,6 +38,14 @@ extension EditorSession {
         case .notice(let text):
             notice = text
             extensionLog.sink.info("Notice: \(text)", from: origin)
+        case .configureServer(let server, let overlay):
+            configureServer(server, overlay: overlay, from: extensionID)
+        case .setSetting(let key, let value, let user):
+            setExtensionSetting(key, value: value, inUserFile: user, from: extensionID)
+        case .prompt:
+            // Answered by `ExtensionSettingsRelay`, which knows which
+            // instance asked; one that reaches here has no way back.
+            extensionLog.sink.failure("Asked the user something on a channel the editor cannot answer.", from: origin)
         }
     }
 }

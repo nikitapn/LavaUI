@@ -1,4 +1,5 @@
 import Foundation
+import LavaExtensionProtocol
 import LavaTerminal
 import LavaUI
 import Observation
@@ -11,7 +12,8 @@ import Observation
 /// An extension's commands are in the Extensions menu and come along.
 @Observable
 final class CommandPalette {
-    enum Mode { case commands, buffers }
+    /// `prompt`: an extension's model asked the user something.
+    enum Mode { case commands, buffers, prompt }
 
     let mode: Mode
     var query = "" {
@@ -36,6 +38,8 @@ final class CommandPalette {
     }
     /// Where the keyboard goes back to when the palette closes.
     @ObservationIgnored let returnFocus: ReturnFocus
+    /// In `prompt` mode, the question and where its answer goes.
+    @ObservationIgnored var prompt: ModelPrompt?
 
     enum ReturnFocus {
         case terminal(TerminalSession)
@@ -59,6 +63,30 @@ final class CommandPalette {
         guard count > 0 else { return }
         selection = max(0, min(count - 1, selection + delta))
     }
+}
+
+/// An extension model's question (`ModelEditor.pick`, `input`) on screen:
+/// answered exactly once — with nil if the palette closes, or is replaced,
+/// without an answer, so the model waiting on it always hears back.
+final class ModelPrompt {
+    let extensionID: String
+    let request: PromptRequest
+    private var respond: (@Sendable (String?) -> Void)?
+
+    init(extensionID: String, request: PromptRequest, respond: @escaping @Sendable (String?) -> Void) {
+        self.extensionID = extensionID
+        self.request = request
+        self.respond = respond
+    }
+
+    var isAnswered: Bool { respond == nil }
+
+    func answer(_ value: String?) {
+        respond?(value)
+        respond = nil
+    }
+
+    deinit { respond?(nil) }
 }
 
 extension EditorSession {
@@ -95,6 +123,49 @@ extension EditorSession {
         commandPalette = picker
     }
 
+    /// A model's question, from `ExtensionSettingsRelay`: shown in the
+    /// palette when the user just asked something of its extension and no
+    /// other question is open; otherwise answered nil, and the Extension
+    /// Log says why.
+    func showPrompt(_ request: PromptRequest, from extensionID: String, allowed: Bool,
+                    respond: @escaping @Sendable (String?) -> Void) {
+        let origin = extensionID + "/model"
+        guard allowed else {
+            extensionLog.sink.failure("Asked the user something without being asked for anything: refused.",
+                                      from: origin)
+            respond(nil)
+            return
+        }
+        if let open = commandPalette?.prompt, !open.isAnswered {
+            extensionLog.sink.failure("Asked the user something while another question is open: refused.",
+                                      from: origin)
+            respond(nil)
+            return
+        }
+        guard request.items.count <= PromptRequest.maximumItems,
+              Set(request.items.map(\.id)).count == request.items.count else {
+            extensionLog.sink.failure("Asked the user to pick among rows whose ids repeat: refused.", from: origin)
+            respond(nil)
+            return
+        }
+        if findFile.picker != nil { closeFindFile() }
+        if commandPalette != nil { closeCommandPalette() }
+        let rows = request.items.map { item in
+            MenuCommand(id: MenuID(item.id), title: item.label, path: item.description.map { [$0] } ?? [])
+        }
+        let palette = CommandPalette(mode: .prompt, commands: rows, returnFocus: paletteReturnFocus())
+        palette.prompt = ModelPrompt(extensionID: extensionID, request: request, respond: respond)
+        if request.kind == .input { palette.query = request.value }
+        commandPalette = palette
+    }
+
+    /// The answer to the question on screen, and the palette closed.
+    func answerPrompt(_ value: String?) {
+        guard let prompt = commandPalette?.prompt else { return }
+        prompt.answer(value)
+        closeCommandPalette()
+    }
+
     private func paletteReturnFocus() -> CommandPalette.ReturnFocus {
         for candidate in [terminal.current, activeAgentTerminal?.session] {
             if let candidate, FocusManager.isFocused(candidate.focusID) {
@@ -108,6 +179,7 @@ extension EditorSession {
     /// a terminal, a field or a list in the sidebar.
     func closeCommandPalette() {
         guard let palette = commandPalette else { return }
+        palette.prompt?.answer(nil)
         commandPalette = nil
         switch palette.returnFocus {
         case .terminal(let session):
@@ -124,6 +196,10 @@ extension EditorSession {
     /// wait for it.
     func runCommand(_ command: MenuCommand) {
         guard let palette = commandPalette else { return }
+        if palette.mode == .prompt {
+            answerPrompt(command.id.raw)
+            return
+        }
         closeCommandPalette()
         if palette.mode == .buffers {
             if let id = Int(command.id.raw), let index = documents.firstIndex(where: { $0.id == id }) {

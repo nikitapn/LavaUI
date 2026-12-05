@@ -191,10 +191,13 @@ extension EditorSession {
     /// The installed sections of `container`, each with its rows — made, and
     /// asked for their top rows, the first time a panel shows them, and made
     /// again when the folder changed.
-    func extensionSections(in container: ExtensionCommand.SectionContainer) -> [ExtensionSectionModel] {
+    func extensionSections(in container: ExtensionCommand.SectionContainer,
+                           of extensionID: String? = nil) -> [ExtensionSectionModel] {
         let root = extensionWorkspaceRoot
         return extensions.commands
             .filter { $0.command.kind == .sidebarSection && $0.command.container == container }
+            // An extension's own container holds its own sections only.
+            .filter { container.isBuiltIn || $0.extensionID == extensionID }
             .map { installed in
                 let key = installed.sidebarKey
                 if let existing = sectionModels[key], existing.root == root,
@@ -221,6 +224,8 @@ extension EditorSession {
             sectionModels["\(extensionID)/\(commandID)"]?.reload(itemID, in: self)
         case .decorationsChanged(let commandID):
             refreshDecorations(only: "\(extensionID)/\(commandID)")
+        case .output(let channel, let text, let clear, let show):
+            extensionOutputArrived(channel, text: text, clear: clear, show: show, from: extensionID)
         case .languageServerOutput, .languageServerExited:
             // `ModelCommands` hands these to the session's client.
             break
@@ -260,11 +265,12 @@ extension EditorSession {
 /// The sections extensions add to a panel, after its own: each under a
 /// folding header with a refresh button.
 enum ExtensionSectionsBuilder {
-    static func sections(_ container: ExtensionCommand.SectionContainer, session: EditorSession,
-                         sections state: SidebarSections, appearance: EditorAppearance) -> [SectionStack.Section] {
+    static func sections(_ container: ExtensionCommand.SectionContainer, of extensionID: String? = nil,
+                         session: EditorSession, sections state: SidebarSections,
+                         appearance: EditorAppearance) -> [SectionStack.Section] {
         let font = session.fonts.tab ?? FontStore.default
         let rowH = session.projectRowHeight
-        return session.extensionSections(in: container).map { section in
+        return session.extensionSections(in: container, of: extensionID).map { section in
             let id = "ext:" + section.installed.sidebarKey
             return SectionStack.Section(
                 id: id,

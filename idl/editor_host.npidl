@@ -479,6 +479,17 @@ enum ExtensionEventKind: u32 {
   /// The model's answer to invocation `invocation`: `data` is an
   /// `InvocationResult` (LavaExtensionProtocol).
   reply,
+  /// The model asked to configure the language server named `message` for
+  /// this workspace: `data` is the overlay's JSON, or empty to remove it.
+  /// The editor checks the extension's manifest allows it.
+  configureServer,
+  /// The model asked to write its extension's setting `message`: `data` is
+  /// one byte, 0 for the folder's settings file and 1 for the user's, then
+  /// the value's JSON, or nothing after the byte to remove it.
+  setSetting,
+  /// The model asked the user something: `data` is a `PromptRequest`
+  /// (LavaExtensionProtocol). The editor answers with an invocation.
+  prompt,
 }
 
 message ExtensionChannelOut {

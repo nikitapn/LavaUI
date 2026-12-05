@@ -305,7 +305,9 @@ private struct SettingsValidator {
     var diagnostics: [SettingsDiagnostic]
 
     mutating func readEditor() -> EditorPreferences {
-        warnUnknown(at: [], known: ["editor", "lsp"])
+        // `extensions` holds installed extensions' settings, which the
+        // extensions' manifests declare and the editor checks against them.
+        warnUnknown(at: [], known: ["editor", "lsp", "extensions"])
         checkObject(at: ["editor"])
         warnUnknown(at: ["editor"], known: Set(EditorPreferences.defaults.fields.keys))
         func path(_ key: String) -> [String] { ["editor", key] }

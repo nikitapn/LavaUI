@@ -42,6 +42,7 @@ Each entry in the manifest's `commands` has a `kind`:
 | `fileDecorations` | colours, badges and tooltips on the Explorer's own rows | model |
 | `viewSurface` | a preview tab or a side pane for a matching document (tab menu → Open Preview) | view, optionally with a model |
 | `sidebarView` | an icon in the activity bar that opens a view of the sidebar | view, optionally with a model |
+| `sidebarContainer` | an icon in the activity bar that opens a view of the extension's own sections, drawn by the editor | model (its sections) |
 
 ## The folder
 
@@ -87,6 +88,8 @@ folder being edited. Opening a repository cannot install code.
 | `commands` | The entries below. May be left out by an extension that only declares languages or language servers. |
 | `languages` | Languages it declares, see [Languages](#languages). |
 | `languageServers` | Language servers it provides (native `"command"` or `"server": "model"`). |
+| `settings` | Settings its model reads, see [Settings](#settings). Needs a `model`. |
+| `configuresServers` | Language servers its model may configure for the open folder with `ModelEditor.configureServer`, whoever provides them: `["clangd"]`. Needs a `model`. |
 
 Each command:
 
@@ -98,8 +101,8 @@ Each command:
 | `languages` | Editor language ids it applies to: `swift`, `json`, `plain`, …. `plain` includes untitled buffers. |
 | `fileExtensions` | File name suffixes without the dot, case-insensitive. Either selector matching is enough; with neither, the command applies everywhere. |
 | `shortcut` | `command` and `selectionEdit` only. Written as the palette shows shortcuts, such as `"Ctrl+Alt+J"`. A printable key needs Ctrl, Alt or Super. A shortcut the editor already uses stays the editor's, and Reload Extensions says so. |
-| `icon` | `sidebarView` only. SVG path data in a 24-unit box, stroked like [Lucide](https://lucide.dev) icons: one string, or up to 16. Without it the view gets a generic glyph. |
-| `container` | `sidebarSection` only, and required: `"explorer"` or `"sourceControl"`. |
+| `icon` | `sidebarView` and `sidebarContainer` only. SVG path data in a 24-unit box, stroked like [Lucide](https://lucide.dev) icons: one string, or up to 16. Without it the view gets a generic glyph. |
+| `container` | `sidebarSection` only, and required: `"explorer"`, `"sourceControl"`, or the `id` of a `sidebarContainer` of the same extension, whose view then holds it. |
 
 A manifest that breaks any of these is skipped, and the reason is in the
 Extension Log (View → Extension Log).
@@ -239,9 +242,102 @@ a native `"command": [...]` (run on the workspace's machine) or
 `LanguageServer.serveEditor`). Entries merge after the user's `lsp.servers`,
 so `editor.json` always wins on a name clash (including `enabled: false`).
 
+**Configuring a server at run time.** A model can point a server at what
+it knows and the settings files do not — a build extension that lets the
+user pick a build folder tells clangd where that folder's compile database
+is:
+
+```swift
+ModelEditor.configureServer("clangd", ServerOverlay(
+    arguments: ["--compile-commands-dir=out/debug", "--query-driver=/usr/bin/g++*"]))
+```
+
+The manifest must name the server in `configuresServers`; otherwise the
+editor refuses and says so in the Extension Log. The overlay is applied
+after the user's and the folder's settings: `arguments` are appended to the
+command, `initializationOptions` and `settings` merge over the server's
+(objects key by key, anything else replaced). A change to `arguments` or
+`initializationOptions` restarts the server; a change to `settings` alone is
+sent to it (`workspace/didChangeConfiguration`), so it keeps its index. A
+server the user disabled stays disabled. An overlay is not written to any
+file: it lasts while the folder is open and until Reload Extensions, so a
+model sets it again when it starts. `nil` takes it away. A
+`--compile-commands-dir` argument also counts in choosing the server: the
+files its database lists go to that server, though the database is in a
+build folder beside the sources rather than above them.
+
+**Asking the user.** A model can ask the user to pick from a list, or to
+type a line, in the editor's palette, and wait for the answer:
+
+```swift
+let config = await ModelEditor.pick(configs.map { PickItem(id: $0, label: $0, description: "out.\($0)") },
+                                    title: "Configuration", placeholder: "Pick a build")
+let target = await ModelEditor.input(title: "Target", value: lastTarget)
+```
+
+Typing narrows a pick as it narrows commands; the answer is the row's
+`id`, or the text, or nil when the user pressed Escape. A model may ask
+only while it answers something the user did — a command, a line action,
+a section's action — or within two seconds of one, or of a message from
+its view. A question nobody asked for is refused: nil at once, and a line
+in the Extension Log. One question is open at a time. The time the user
+spends answering does not count against the request's deadline: a
+command that asks waits as long as the user does, and has its whole
+deadline again after.
+
 While it answers any request, a model may also ask the editor to open a
 file (`ModelEditor.openFile(path, line:, column:)`) or show a notice
 (`ModelEditor.showNotice`).
+
+### Settings
+
+An extension declares its settings in the manifest, and the user sets them
+in the files the editor's own settings live in — `editor.json`, and the
+folder's `.lava/settings.json` — under the extension's id:
+
+```json
+"settings": [
+  { "key": "config", "type": "string", "title": "Build configuration", "scope": "folder" },
+  { "key": "jobs", "type": "number", "default": 8 },
+  { "key": "includeDirs", "type": "array", "default": [] }
+]
+```
+
+```json
+// .lava/settings.json
+{ "extensions": { "my.extension": { "config": "debug" } } }
+```
+
+| Field | Meaning |
+|---|---|
+| `key` | Letters, digits, `-` and `_`; once each. |
+| `type` | `string`, `number`, `boolean`, `array` or `object`. |
+| `default` | Its value when no file sets it, of that type; `null` without one. |
+| `scope` | `user` or `folder`: the only file that may set it. Without it either may, and the folder's wins. |
+| `title`, `description` | What it is, for people reading the manifest. |
+
+The editor resolves them as it resolves its own: the folder's file over
+the user's over the default. A value of the wrong type, or in a file its
+scope does not allow, is passed over, and the notice bar names its file
+and line, as it does for the editor's own settings.
+
+A model reads them with `ModelSettings`. The editor sends every model of
+the extension its settings when it starts — the commands model and each
+view's, local or on the remote host — and again whenever a file changes
+one:
+
+```swift
+await ModelSettings.ready()                      // the first delivery
+let config = ModelSettings.value("config").string
+let jobs = try ModelSettings.decode("jobs", as: Int.self)
+for await changed in ModelSettings.changes() where changed.contains("config") { reload() }
+```
+
+`ModelSettings.set(key, value, in: .folder)` (or `.user`) writes one, and
+`nil` removes it. The editor checks the key, the type and the scope,
+writes the file, and the new value comes back as a change. Like the
+editor's own settings writes, it rewrites the file as sorted JSON, without
+its comments. Refusals are in the Extension Log.
 
 ### Sections
 
@@ -298,13 +394,22 @@ diagnostics arriving from a server it runs, calls
 | API | What it does |
 |---|---|
 | `ModelHost.workspaceRoot` | The open folder, on the model's machine. |
-| `HostFiles.read`, `readText`, `write`, `list` | The folder's files on disk. Not the editor's unsaved edits; those come in the request. Paths are absolute or relative to the root, and must stay inside it once links are followed. Writes are atomic. At most 16 MiB a file. |
+| `HostFiles.read`, `readText`, `write`, `list` | The folder's files on disk. Not the editor's unsaved edits; those come in the request. Paths are absolute or relative to the root, and must stay inside it once links are followed. Writes are atomic. A whole read or a write is at most 16 MiB. |
+| `HostFiles.watch` | Changes to files and folders in the workspace, as `HostWatch.changes`: batches of `FileChange` (`created`, `modified`, `deleted`, `overflow`), each `latency` (200 ms) after its first change. A folder is watched one level deep, or every level with `recursive: true`; `matching` filters names with `fnmatch` patterns such as `"*.json"`. A file is watched through its folder, so a build that renames a new file over it reports `modified`, and a file not made yet can be watched while its folder exists. A file being written reports when it is closed. Call `stop()` when done: a watch runs until then. |
+| `HostFiles.readJSON`, `JSONStreamParser` | JSON files of any size, as events (`LavaJSONStream`, re-exported by the SDK): `beginObject`, `key`, `string`, … each with its nesting depth. The handler returns `.skip` to pass over a member or container without decoding its strings, or `.collect` to get it whole as one `JSONValue` — the entries of a large list, one at a time. `readJSON` reads through `chunks`, so each piece is parsed in a call of its own and stays within the call deadline; the guest interpreter parses about 8 MB a second. |
+| `HostFiles.stat`, `listWithStatus` | A file's `FileStatus` — kind, size, modification time, and an `identity` that changes when the file is replaced — without reading it; a folder's entries with theirs in one request. What to check before reading a file again. |
+| `HostFiles.read(_:offset:length:expecting:)`, `chunks` | Files of any size, in pieces of at most 16 MiB. `chunks(path)` is an `AsyncSequence` of pieces, one read ahead of the loop and no further, so a large file never sits in the model's memory whole. Each piece is checked against the status the file had at the start: when a build replaces the file halfway, the next piece throws a `HostFileError` whose `isStale` is true, and the model starts over rather than mixing two versions. |
 | `HostProcess.start(argv)` | A native process in the folder: `output` and `errors` as `AsyncStream`s, `write` (it waits when the pipe is full), `closeInput`, `stop`, `exitStatus`. |
+| `HostProcess.start(argv, directory:, environment:, inheritEnvironment:)` | The same, in a folder inside the workspace, with variables set (or removed, with a nil value) over the inherited environment, or over none. `argv[0]` is found on the resulting `PATH`; there is no shell. Throws a `ProcessStartError` with the errno: `EPERM`, `ENOENT` or `ENOTDIR` for the folder, `EAGAIN` past the process limit. |
+| `ModelHost.environment` | The environment processes inherit, on the model's machine: the remote host's for a remote folder, whose `PATH` may not be the editor's. |
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
-| `ModelEditor.openFile`, `showNotice` | Requests to the editor showing the extension. They return at once. |
-| `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. The editor cannot connect to a model as a server yet. |
-| `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base for models acting as language servers, which the editor cannot connect to yet. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |
+| `ModelOutput.channel(name)` | An output channel in the panel's Output view: `append` text as it comes (a line may arrive in pieces), `clear`, `show`. Sent in batches every 100 ms; 20,000 lines kept a channel. `show` brings the panel up on it only while the user has just asked the extension for something, as with `pick`. From the model serving commands and sections; a view's model talks to its view. |
+| `ModelSettings` | The extension's settings, as the manifest declares them: `ready()`, `value`, `decode`, `changes()`, `set`. See [Settings](#settings). |
+| `ModelEditor.pick`, `input` | A question in the editor's palette, awaited: the picked row's id or the text, nil when dismissed or refused. See [Asking the user](#requests-and-answers). |
+| `ModelEditor.openFile`, `showNotice`, `configureServer` | Requests to the editor showing the extension. They return at once: false when refused on the spot (too many too fast, a path outside the workspace, a name that is not a server's). |
+| `LanguageServer` | A language server (`LavaLanguageServer`, a separate product to depend on): supply `Features` — hover, definition, completion, semantic tokens, diagnostics — as closures over a `TextDocument` and a UTF-8 offset; initialize, document sync and position encodings are handled. `LanguageServer.serveEditor` serves the editor's sessions for a `"server": "model"` entry in the manifest; `Examples/GLSL` does this. |
+| `RPCConnection`, `RPCHandlers` | JSON-RPC 2.0 (`LavaJSONRPC`): framing, typed request and notification handlers, cancellation, requests of its own. For a model that speaks a protocol to a process it starts, and the base `LanguageServer` is built on. `JSONValueEncoder` and `JSONValueDecoder` turn `Codable` values into `JSONValue` and back. |
 
 Keeping file calls inside the folder catches mistakes, such as a path built
 from a compiler message or a stray `../`. It is not a sandbox: a model can
@@ -437,7 +542,8 @@ the editor reconnects both sides hear a reset.
 | Deadlines | 30 s a command, 15 s a selection edit, 10 s discovery, 10 minutes a line action, 15 s section rows and decorations, 30 s a section action |
 | A request or answer | 20 MiB; documents over 8 MiB are not sent |
 | A channel message | 4 MiB; 256 messages or 8 MiB queued |
-| File requests | 16 in flight; 16 MiB a file |
+| File requests | 16 in flight; 16 MiB a whole read, a write, or one piece of a ranged read |
+| File watches | 32 a model, covering 256 folders together (a recursive watch counts each folder under it); a batch past 1,000 changes arrives as one `overflow` |
 | Editor requests (`openFile`, `showNotice`) | 10 in a burst, then 4 a second |
 
 The 2-second limit is for one call into the model, not for a request.

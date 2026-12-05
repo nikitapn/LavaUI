@@ -155,6 +155,7 @@ var products: [Product] = [
     .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
     .library(name: "LavaModelGuest", targets: ["LavaModelGuest"]),
     .library(name: "LavaJSONRPC", targets: ["LavaJSONRPC"]),
+    .library(name: "LavaJSONStream", targets: ["LavaJSONStream"]),
     .library(name: "LavaLanguageServer", targets: ["LavaLanguageServer"]),
     .library(name: "LavaExtensionProtocol", targets: ["LavaExtensionProtocol"]),
     .library(name: "LavaGuestHost", targets: ["LavaGuestHost"]),
@@ -624,6 +625,10 @@ var targets: [Target] = [
     // that routes requests to typed handlers — stdlib only, for a model that
     // speaks a protocol such as LSP. Re-exported by LavaModelGuest.
     .target(name: "LavaJSONRPC", dependencies: ["LavaBinaryCoding"]),
+    // A JSON parser fed in pieces, reporting events, for files too large to
+    // hold whole (`HostFiles.chunks`) — stdlib only. Re-exported by
+    // LavaModelGuest.
+    .target(name: "LavaJSONStream", dependencies: ["LavaBinaryCoding"]),
     // A language server for a model to be, on LavaJSONRPC: the protocol's
     // types, documents kept in step with positions converted, and the
     // lifecycle, so an extension supplies only hover, definition,
@@ -639,6 +644,7 @@ var targets: [Target] = [
             "LavaBinaryCoding",
             "LavaExtensionProtocol",
             "LavaJSONRPC",
+            "LavaJSONStream",
             .target(name: "CLavaModelHost", condition: .when(platforms: [.wasi])),
         ]
     ),
@@ -685,7 +691,7 @@ var targets: [Target] = [
     // view<->model channel. Usable in both LavaEditor and headless LavaEditorHost.
     .target(
         name: "LavaModelRuntime",
-        dependencies: wasmKit("WasmKit", "WasmKitWASI"),
+        dependencies: ["LavaExtensionProtocol"] + wasmKit("WasmKit", "WasmKitWASI"),
         linkerSettings: wasmKitLink
     ),
     // Runtime host selection stays above LavaUI so NPRPC remains optional.
@@ -848,6 +854,7 @@ var targets: [Target] = [
     ),
     .testTarget(name: "LavaBinaryCodingTests", dependencies: ["LavaBinaryCoding"]),
     .testTarget(name: "LavaJSONRPCTests", dependencies: ["LavaJSONRPC"]),
+    .testTarget(name: "LavaJSONStreamTests", dependencies: ["LavaJSONStream"]),
     .testTarget(name: "LavaLanguageServerTests", dependencies: ["LavaLanguageServer"]),
     // The editor's LSP client against the guest SDK's server, in one process.
     .testTarget(name: "LavaLanguageServerInteropTests", dependencies: ["LavaLanguageServer", "LavaLSPCore"]),

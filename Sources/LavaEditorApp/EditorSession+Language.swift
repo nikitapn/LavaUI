@@ -28,9 +28,59 @@ extension EditorSession {
         languageServers.warmEnabled = settingsFiles.effective.editor.warmSemanticTokens
         languageServers.sync(
             documents, active: active.id,
-            configs: LanguageServerConfig.from(settingsFiles.effective, extensions: extensions.languageServers),
+            configs: languageServerConfigs(),
             workspaceRoot: project?.tree.root
         )
+    }
+
+    /// The servers from the settings files and extensions, with what
+    /// extensions' models set for them applied last, in extension id order.
+    /// A server the user disabled is not there to be configured.
+    func languageServerConfigs() -> [LanguageServerConfig] {
+        let root = project?.tree.root.standardizedFileURL.path
+        if serverOverlayRoot != root {
+            serverOverlays.removeAll()
+            serverOverlayRoot = root
+        }
+        return LanguageServerConfig.from(settingsFiles.effective, extensions: extensions.languageServers).map { config in
+            guard let byExtension = serverOverlays[config.name] else { return config }
+            return config.applying(byExtension.keys.sorted().compactMap { byExtension[$0] })
+        }
+    }
+
+    /// `ModelEditor.configureServer` from `extensionID`'s model: allowed by
+    /// its manifest's `configuresServers`, or refused in the Extension Log.
+    /// Empty `overlay` bytes take its overlay away.
+    func configureServer(_ server: String, overlay bytes: [UInt8], from extensionID: String) {
+        let origin = extensionID + "/model"
+        guard extensions.configurableServers[extensionID]?.contains(server) == true else {
+            extensionLog.sink.failure("Not allowed to configure the language server \(server): "
+                + "its manifest's configuresServers does not name it.", from: origin)
+            return
+        }
+        let root = project?.tree.root.standardizedFileURL.path
+        if serverOverlayRoot != root {
+            serverOverlays.removeAll()
+            serverOverlayRoot = root
+        }
+        if bytes.isEmpty {
+            guard serverOverlays[server]?.removeValue(forKey: extensionID) != nil else { return }
+            extensionLog.sink.info("Removed its settings for \(server)", from: origin)
+        } else {
+            let overlay: LanguageServerOverlay
+            do {
+                overlay = try JSONDecoder().decode(LanguageServerOverlay.self, from: Data(bytes))
+            } catch {
+                extensionLog.sink.failure("Settings for \(server) are not an overlay: \(error)", from: origin)
+                return
+            }
+            guard serverOverlays[server]?[extensionID] != overlay else { return }
+            serverOverlays[server, default: [:]][extensionID] = overlay
+            let arguments = overlay.arguments.isEmpty ? "" : " " + overlay.arguments.joined(separator: " ")
+            extensionLog.sink.info("Configured \(server)" + arguments, from: origin)
+        }
+        languageServers.settingsChanged()
+        scheduleLanguageSync()
     }
 
     /// The active document's diagnostics, as the editor draws them. Converted

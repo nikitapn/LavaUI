@@ -113,6 +113,16 @@ final class EditorSession {
 
     /// Installed extensions; see `ExtensionCatalog`.
     var extensions = ExtensionCatalog.discover()
+    /// What extensions' models set for language servers
+    /// (`ModelEditor.configureServer`): by server name, then extension id.
+    /// For the folder in `serverOverlayRoot` only, and never saved: a model
+    /// sets them again when it starts.
+    @ObservationIgnored var serverOverlays: [String: [String: LanguageServerOverlay]] = [:]
+    @ObservationIgnored var serverOverlayRoot: String?
+    /// Extensions' output channels, for the panel's Output view.
+    let extensionOutput = ExtensionOutput()
+    /// Fold and size state of each `sidebarContainer`'s sections.
+    @ObservationIgnored var sidebarContainerSections: [String: SidebarSections] = [:]
     /// A preview opened beside the editor (right pane), refreshed live as its
     /// source document is edited.
     var sidePreview: DocumentPreview?
@@ -498,8 +508,10 @@ final class EditorSession {
     let processes: any WorkspaceProcesses
     /// Where the terminal panel's shells run. See `files`.
     let workspaceTerminals: any WorkspaceTerminals
-    /// Where paired WASM extension models run. See `files`.
+    /// Where paired WASM extension models run. See `files`. Each is handed
+    /// its extension's settings through `extensionSettingsRelay`.
     let workspaceExtensions: any WorkspaceExtensions
+    let extensionSettingsRelay = ExtensionSettingsRelay()
     /// The host this window's folder is on; nil for this machine. A remote
     /// window leaves this machine's own records alone — its session, recent
     /// files and folders, the dock's jump list — which name local paths.
@@ -519,7 +531,7 @@ final class EditorSession {
         git = seam.git
         processes = seam.processes
         workspaceTerminals = seam.terminals
-        workspaceExtensions = seam.extensions
+        workspaceExtensions = SettingsDeliveringExtensions(base: seam.extensions, relay: extensionSettingsRelay)
         remoteHost = seam.host
         self.detachedAgents = seam.host == nil ? detachedAgents : nil
         fontEditor = editor

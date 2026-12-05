@@ -1,6 +1,7 @@
 import Foundation
 import LavaEditorSettings
 import LavaExplorerCore
+import LavaLSPCore
 import LavaProjectCore
 import LavaUI
 
@@ -73,6 +74,7 @@ extension EditorSession {
         do { try reloadProfiles() }
         catch { messages.append("\(profilesFile.path) — \(error.localizedDescription)") }
         messages += diagnostics.map(\.localizedDescription)
+        messages += refreshExtensionSettings()
         if let warning = fontSettingsWarning {
             let location = settings.origin(at: ["editor", "fontFamily"])?.location?.description
                 ?? "Built-in editor.fontFamily"
@@ -110,6 +112,60 @@ extension EditorSession {
             session.settingsFiles.pendingMessages = []
             guard !messages.isEmpty else { return }
             session.notice = ([session.notice].compactMap { $0 } + messages).joined(separator: " • ")
+        }
+    }
+
+    /// Resolves every installed extension's settings from the files as
+    /// last loaded and hands them to its running models. The problems, for
+    /// the notice bar.
+    @discardableResult
+    func refreshExtensionSettings() -> [String] {
+        let user = settingsFiles.loader.document(at: settingsFiles.user)
+        let folder = folderSettingsURL.flatMap { settingsFiles.loader.document(at: $0) }
+        var values: [String: [UInt8]] = [:]
+        var problems: [String] = []
+        for (id, declarations) in extensions.settings {
+            let resolved = ExtensionSettings.resolve(declarations, extensionID: id, user: user, folder: folder)
+            values[id] = ExtensionSettings.encoded(resolved.values)
+            problems += resolved.problems
+        }
+        extensionSettingsRelay.update(values)
+        return problems
+    }
+
+    /// `ModelSettings.set` from `extensionID`'s model: a key its manifest
+    /// declares, a value of its type, a file its scope allows. Empty
+    /// `value` bytes remove the key. Refusals go to the Extension Log.
+    func setExtensionSetting(_ key: String, value bytes: [UInt8], inUserFile: Bool, from extensionID: String) {
+        let origin = extensionID + "/model"
+        guard let declaration = extensions.settings[extensionID]?.first(where: { $0.key == key }) else {
+            extensionLog.sink.failure("Cannot set \(key): the manifest declares no such setting.", from: origin)
+            return
+        }
+        guard declaration.allows(inUserFile ? .user : .folder) else {
+            extensionLog.sink.failure("Cannot set \(key) in the \(inUserFile ? "user" : "folder") settings: "
+                                      + "it is a \(declaration.scope?.rawValue ?? "") setting.", from: origin)
+            return
+        }
+        var value: JSON?
+        if !bytes.isEmpty {
+            guard let decoded = try? JSONDecoder().decode(JSON.self, from: Data(bytes)), declaration.accepts(decoded) else {
+                extensionLog.sink.failure("Cannot set \(key): it must be \(declaration.typeDescription).", from: origin)
+                return
+            }
+            value = decoded
+        }
+        guard let file = inUserFile ? settingsFiles.user : folderSettingsURL else {
+            extensionLog.sink.failure("Cannot set \(key) in the folder settings: no folder is open.", from: origin)
+            return
+        }
+        do {
+            try UserSettingsFile.setExtensionSetting(extensionID, key, to: value.map(ExtensionSettings.settingsValue),
+                                                     at: file)
+            extensionLog.sink.info("Set \(key) in \(file.path)", from: origin)
+            reloadEditorSettings()
+        } catch {
+            extensionLog.sink.failure("Cannot set \(key) in \(file.path): \(error.localizedDescription)", from: origin)
         }
     }
 

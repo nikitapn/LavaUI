@@ -1,5 +1,6 @@
 import Dispatch
 import Foundation
+import LavaExtensionProtocol
 import Glibc
 @_spi(Fuzzing) internal import WasmKit
 internal import WasmKitWASI
@@ -86,6 +87,8 @@ public final class ModelGuest: @unchecked Sendable {
         case fileWritten = 9
         case fileListed = 10
         case invoke = 11
+        case fileStatus = 12
+        case fileChanged = 13
     }
 
     /// The largest request or answer of an editor invocation: an 8 MiB
@@ -97,6 +100,11 @@ public final class ModelGuest: @unchecked Sendable {
 
     /// File requests a model may have in flight at once.
     public static let maximumFileRequests = 16
+    /// File watches a model may hold at once.
+    public static let maximumWatches = 32
+    /// Folders a model's watches may cover together: each is an inotify
+    /// watch, from a per-user limit shared with every other program.
+    public static let maximumWatchedFolders = 256
     /// Editor actions a model may ask for in a burst, and how many a second
     /// after that: enough for a click, not for a loop opening tabs.
     static let editorActionBurst = 10.0
@@ -136,6 +144,10 @@ public final class ModelGuest: @unchecked Sendable {
     private let link: Link
 
     private var processes: [Int32: HostedProcess] = [:]
+    /// Confined to `queue`, as `processes` is.
+    private var watches: [Int32: FileWatch] = [:]
+    private var nextWatch: Int32 = 1
+    private let watchBudget = WatchBudget(limit: ModelGuest.maximumWatchedFolders)
     private var nextHandle: Int32 = 1
     private var nextTimer: Int32 = 1
 
@@ -237,6 +249,14 @@ public final class ModelGuest: @unchecked Sendable {
 
         link.onLog = { [weak self] text in self?.onLog?(GuestLogLine(.log, text)) }
         link.onProcessStart = { [weak self] argv in self?.startProcess(argv) ?? -1 }
+        link.onProcessStartEx = { [weak self] argv, directory, changes, flags in
+            self?.startProcess(argv, directory: directory, changes: changes, inherit: flags & 1 == 0) ?? -EINVAL
+        }
+        link.onEnvironment = { [weak self] in
+            guard let self else { return [] }
+            return Array(self.inheritedEnvironment.sorted { $0.key < $1.key }
+                .map { "\($0.key)=\($0.value)" }.joined(separator: "\0").utf8)
+        }
         link.onProcessWrite = { [weak self] handle, data in self?.processes[handle]?.write(data) ?? -1 }
         link.onProcessCloseInput = { [weak self] handle in _ = self?.processes[handle]?.write(nil) }
         link.onProcessStop = { [weak self] handle in self?.stopProcess(handle) }
@@ -247,13 +267,33 @@ public final class ModelGuest: @unchecked Sendable {
             return 0
         }
         link.onFinish = { [weak self] status in self?.onExit?(status) }
-        link.onFileRead = { [weak self] path in self?.startFileRequest(.fileRead, path: path) ?? -1 }
-        link.onFileWrite = { [weak self] path, bytes in
-            self?.startFileRequest(.fileWritten, path: path, bytes: bytes) ?? -1
+        link.onFileRead = { [weak self] path in
+            self?.startFileRequest(.fileRead) { $0.read(path) } ?? -1
         }
-        link.onFileList = { [weak self] path in self?.startFileRequest(.fileListed, path: path) ?? -1 }
+        link.onFileWrite = { [weak self] path, bytes in
+            self?.startFileRequest(.fileWritten) { $0.write(path, bytes).map { [] } } ?? -1
+        }
+        link.onFileList = { [weak self] path in
+            self?.startFileRequest(.fileListed) { $0.list(path).map { Array($0.joined(separator: "\0").utf8) } } ?? -1
+        }
+        link.onFileStat = { [weak self] path in
+            self?.startFileRequest(.fileStatus) { $0.status(path).map(\.encoded) } ?? -1
+        }
+        link.onFileReadRange = { [weak self] path, offset, length, expecting in
+            self?.startFileRequest(.fileRead) { $0.read(path, offset: offset, length: length, expecting: expecting) } ?? -1
+        }
+        link.onFileListStatus = { [weak self] path in
+            self?.startFileRequest(.fileListed) { $0.listWithStatus(path).map(FileListEntry.encode) } ?? -1
+        }
+        link.onWatchStart = { [weak self] paths, flags, globs, latency in
+            self?.startWatch(paths, recursive: flags & 1 != 0, globs: globs, latencyMilliseconds: latency) ?? -EINVAL
+        }
+        link.onWatchStop = { [weak self] handle in self?.watches.removeValue(forKey: handle)?.stop() }
         link.onOpenFile = { [weak self] path, line, column in self?.openFile(path, line: line, column: column) ?? -1 }
         link.onNotice = { [weak self] text in self?.notice(text) ?? -1 }
+        link.onConfigureServer = { [weak self] name, overlay in self?.configureServer(name, overlay: overlay) ?? -1 }
+        link.onSettingsSet = { [weak self] key, value, file in self?.setSetting(key, value: value, file: file) ?? -1 }
+        link.onPrompt = { [weak self] request in self?.prompt(request) ?? -1 }
         link.onReply = { [weak self] id, bytes in self?.reply(id, bytes) ?? -1 }
     }
 
@@ -261,6 +301,8 @@ public final class ModelGuest: @unchecked Sendable {
         ticker.cancel()
         for process in processes.values { process.terminate() }
         processes.removeAll()
+        for watch in watches.values { watch.stop() }
+        watches.removeAll()
         try? wasi.close()
     }
 
@@ -365,6 +407,51 @@ public final class ModelGuest: @unchecked Sendable {
             guard let self else { return }
             for process in self.processes.values { process.terminate() }
             self.processes.removeAll()
+            for watch in self.watches.values { watch.stop() }
+            self.watches.removeAll()
+        }
+    }
+
+    /// Folders the model's watches cover now. For tests.
+    public var watchedFolderCount: Int { watchBudget.inUse }
+
+    /// `watch_start`: a handle, or a negative errno — `EINVAL` for no paths,
+    /// `EPERM`/`ENOENT` for a path outside the workspace or under a folder
+    /// that does not exist, `EMFILE` past `maximumWatches`, `ENOSPC` past
+    /// `maximumWatchedFolders` or the kernel's limit, `ENOSYS` without
+    /// inotify. A file that does not exist yet may be watched, as long as
+    /// its folder does.
+    private func startWatch(_ paths: [String], recursive: Bool, globs: [String], latencyMilliseconds: UInt32) -> Int32 {
+        guard !paths.isEmpty else { return -EINVAL }
+        guard watches.count < Self.maximumWatches else { return -EMFILE }
+        func file(_ real: String) -> FileWatch.Root {
+            let url = URL(fileURLWithPath: real)
+            return .file(folder: url.deletingLastPathComponent().path, name: url.lastPathComponent)
+        }
+        var roots: [FileWatch.Root] = []
+        for path in paths {
+            if let real = scope.resolve(path) {
+                var info = stat()
+                guard stat(real, &info) == 0 else { return -errno }
+                roots.append((info.st_mode & S_IFMT) == S_IFDIR ? .folder(real) : file(real))
+            } else if let real = scope.resolve(path, forWriting: true) {
+                roots.append(file(real))
+            } else {
+                return -WorkspaceScope.Errno(path: path, scope: scope).code
+            }
+        }
+        let id = nextWatch
+        nextWatch = nextWatch == Int32.max ? 1 : nextWatch + 1
+        let latency = Double(min(max(latencyMilliseconds, 10), 10_000)) / 1000
+        switch FileWatch.start(roots, recursive: recursive, globs: globs, latency: latency, budget: watchBudget,
+                               deliver: { [weak self] batch in
+                                   self?.post(.fileChanged, handle: id, bytes: FileChange.encode(batch))
+                               }) {
+        case .success(let watch):
+            watches[id] = watch
+            return id
+        case .failure(let error):
+            return -error.code
         }
     }
 
@@ -453,15 +540,56 @@ public final class ModelGuest: @unchecked Sendable {
     }
 
     private func startProcess(_ argv: [String]) -> Int32 {
-        guard !argv.isEmpty, processes.count < limits.maxProcesses else { return -1 }
+        let handle = startProcess(argv, directory: workspaceRoot, environment: processEnvironment)
+        return handle < 0 ? -1 : handle
+    }
+
+    /// The environment a process the model starts inherits: the one the
+    /// model was given, or this process's own.
+    var inheritedEnvironment: [String: String] {
+        processEnvironment ?? ProcessInfo.processInfo.environment
+    }
+
+    /// `process_start_ex`: `directory` resolved inside the workspace (the
+    /// root when empty); `changes` applied over the inherited environment,
+    /// or over none — `NAME=value` sets, a bare `NAME` removes. A handle, or
+    /// a negative errno: `EINVAL` for an empty argv or a bad name, `EPERM` /
+    /// `ENOENT` / `ENOTDIR` for the folder, `EAGAIN` past `maxProcesses`.
+    private func startProcess(_ argv: [String], directory: String, changes: [String], inherit: Bool) -> Int32 {
+        var folder = workspaceRoot
+        if !directory.isEmpty {
+            guard let real = scope.resolve(directory) else {
+                return -WorkspaceScope.Errno(path: directory, scope: scope).code
+            }
+            var info = stat()
+            guard stat(real, &info) == 0 else { return -errno }
+            guard (info.st_mode & S_IFMT) == S_IFDIR else { return -ENOTDIR }
+            folder = real
+        }
+        var environment = inherit ? inheritedEnvironment : [:]
+        for change in changes {
+            if let equals = change.firstIndex(of: "=") {
+                let name = String(change[..<equals])
+                guard !name.isEmpty else { return -EINVAL }
+                environment[name] = String(change[change.index(after: equals)...])
+            } else {
+                environment[change] = nil
+            }
+        }
+        return startProcess(argv, directory: folder, environment: environment)
+    }
+
+    private func startProcess(_ argv: [String], directory: String, environment: [String: String]?) -> Int32 {
+        guard !argv.isEmpty else { return -EINVAL }
+        guard processes.count < limits.maxProcesses else { return -EAGAIN }
         let handle = nextHandle
         nextHandle &+= 1
         do {
             let process = try HostedProcess(
                 handle: handle,
                 argv: argv,
-                directory: workspaceRoot,
-                environment: processEnvironment,
+                directory: directory,
+                environment: environment,
                 post: { [weak self] kind, handle, value, bytes, then in
                     self?.post(kind, handle: handle, value: value, bytes: bytes, then: then)
                 }
@@ -469,14 +597,15 @@ public final class ModelGuest: @unchecked Sendable {
             processes[handle] = process
             return handle
         } catch {
-            return -1
+            return -ENOEXEC
         }
     }
 
-    /// Starts a read, write or listing off the model's queue; its answer is
-    /// a `fileRead`/`fileWritten`/`fileListed` event for the request id,
-    /// `value` 0 or a negative errno. -1 when too many are in flight.
-    private func startFileRequest(_ kind: EventKind, path: String, bytes: [UInt8] = []) -> Int32 {
+    /// Starts a file call off the model's queue; its answer is a `kind`
+    /// event for the request id, `value` 0 or a negative errno, and the
+    /// bytes `work` returned. -1 when too many are in flight.
+    private func startFileRequest(_ kind: EventKind,
+                                  _ work: @escaping @Sendable (WorkspaceScope) -> Result<[UInt8], WorkspaceScope.Errno>) -> Int32 {
         let id: Int32? = stateLock.withLock {
             guard fileRequests < Self.maximumFileRequests else { return nil }
             fileRequests += 1
@@ -488,22 +617,9 @@ public final class ModelGuest: @unchecked Sendable {
         fileQueue.async { [weak self] in
             let value: Int64
             var answer: [UInt8] = []
-            switch kind {
-            case .fileRead:
-                switch scope.read(path) {
-                case .success(let data): (value, answer) = (0, data)
-                case .failure(let error): value = -Int64(error.code)
-                }
-            case .fileWritten:
-                switch scope.write(path, bytes) {
-                case .success: value = 0
-                case .failure(let error): value = -Int64(error.code)
-                }
-            default:
-                switch scope.list(path) {
-                case .success(let names): (value, answer) = (0, Array(names.joined(separator: "\0").utf8))
-                case .failure(let error): value = -Int64(error.code)
-                }
+            switch work(scope) {
+            case .success(let data): (value, answer) = (0, data)
+            case .failure(let error): value = -Int64(error.code)
             }
             guard let self else { return }
             self.post(kind, handle: id, value: value, bytes: answer) { [weak self] in
@@ -536,6 +652,38 @@ public final class ModelGuest: @unchecked Sendable {
     private func notice(_ text: String) -> Int32 {
         guard let onEditorAction, !text.isEmpty, takeActionToken() else { return -1 }
         onEditorAction(.notice(text))
+        return 0
+    }
+
+    /// `settings_set`: the key's shape is checked here, the rest by the
+    /// editor against the manifest.
+    private func setSetting(_ key: String, value: [UInt8], file: UInt32) -> Int32 {
+        guard let onEditorAction, !key.isEmpty, key.utf8.count <= 128, file <= 1, takeActionToken() else { return -1 }
+        onEditorAction(.setSetting(key: key, value: value, user: file == 1))
+        return 0
+    }
+
+    /// The largest question a model may ask: a pick of many rows.
+    public static let maximumPromptBytes = 8 << 20
+
+    /// `prompt`: passed on whole; the editor decodes it and decides.
+    private func prompt(_ request: [UInt8]) -> Int32 {
+        guard let onEditorAction, !request.isEmpty, takeActionToken() else { return -1 }
+        onEditorAction(.prompt(request))
+        return 0
+    }
+
+    /// The largest overlay a model may send for a language server.
+    public static let maximumServerOverlayBytes = 64 << 10
+
+    /// `configure_server`: checked for shape here; whether this extension may
+    /// configure that server is the editor's to decide, by its manifest.
+    private func configureServer(_ name: String, overlay: [UInt8]) -> Int32 {
+        guard let onEditorAction, !name.isEmpty, name.utf8.count <= 128,
+              name.utf8.allSatisfy({ (97...122).contains($0) || (65...90).contains($0) || (48...57).contains($0)
+                  || [45, 46, 95].contains($0) }),
+              takeActionToken() else { return -1 }
+        onEditorAction(.configureServer(server: name, overlay: overlay))
         return 0
     }
 
@@ -716,6 +864,8 @@ public final class ModelGuest: @unchecked Sendable {
         let workspaceRoot: [UInt8]
         var onLog: (String) -> Void = { _ in }
         var onProcessStart: ([String]) -> Int32 = { _ in -1 }
+        var onProcessStartEx: ([String], String, [String], UInt32) -> Int32 = { _, _, _, _ in -EINVAL }
+        var onEnvironment: () -> [UInt8] = { [] }
         var onProcessWrite: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
         var onProcessCloseInput: (Int32) -> Void = { _ in }
         var onProcessStop: (Int32) -> Void = { _ in }
@@ -725,8 +875,16 @@ public final class ModelGuest: @unchecked Sendable {
         var onFileRead: (String) -> Int32 = { _ in -1 }
         var onFileWrite: (String, [UInt8]) -> Int32 = { _, _ in -1 }
         var onFileList: (String) -> Int32 = { _ in -1 }
+        var onFileStat: (String) -> Int32 = { _ in -1 }
+        var onFileReadRange: (String, UInt64, Int, FileStatus?) -> Int32 = { _, _, _, _ in -1 }
+        var onFileListStatus: (String) -> Int32 = { _ in -1 }
+        var onWatchStart: ([String], UInt32, [String], UInt32) -> Int32 = { _, _, _, _ in -EINVAL }
+        var onWatchStop: (Int32) -> Void = { _ in }
         var onOpenFile: (String, UInt32, UInt32) -> Int32 = { _, _, _ in -1 }
         var onNotice: (String) -> Int32 = { _ in -1 }
+        var onConfigureServer: (String, [UInt8]) -> Int32 = { _, _ in -1 }
+        var onSettingsSet: (String, [UInt8], UInt32) -> Int32 = { _, _, _ in -1 }
+        var onPrompt: ([UInt8]) -> Int32 = { _ in -1 }
         var onReply: (Int32, [UInt8]) -> Int32 = { _, _ in -1 }
 
         /// A path argument: UTF-8, at most 4 KiB.
@@ -792,6 +950,29 @@ public final class ModelGuest: @unchecked Sendable {
             let argv = raw.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }
             return [.i32(UInt32(bitPattern: link.onProcessStart(argv)))]
         }
+        // (argv, argv_length, directory, directory_length, environment,
+        // environment_length, flags): argv and environment NUL-separated,
+        // flags bit 0 to start from an empty environment. A handle, or a
+        // negative errno.
+        define("process_start_ex", [.i32, .i32, .i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            let invalid: [Value] = [.i32(UInt32(bitPattern: -EINVAL))]
+            guard let rawArgv = link.bytes(i32(a[0]), i32(a[1]), limit: 65536),
+                  let directory = i32(a[3]) == 0 ? "" : link.path(i32(a[2]), i32(a[3])),
+                  let rawEnvironment = link.bytes(i32(a[4]), i32(a[5]), limit: 1 << 20) else { return invalid }
+            func strings(_ raw: [UInt8]) -> [String]? {
+                var out: [String] = []
+                for part in raw.split(separator: 0) {
+                    guard let text = String(validating: part, as: UTF8.self) else { return nil }
+                    out.append(text)
+                }
+                return out
+            }
+            guard let argv = strings(rawArgv), let changes = strings(rawEnvironment) else { return invalid }
+            return [.i32(UInt32(bitPattern: link.onProcessStartEx(argv, directory, changes, i32(a[6]))))]
+        }
+        define("environment", [.i32, .i32], [.i32]) { a in
+            link.offer(link.onEnvironment(), at: i32(a[0]), capacity: i32(a[1]))
+        }
         define("process_write", [.i32, .i32, .i32], [.i32]) { a in
             guard let data = link.bytes(i32(a[1]), i32(a[2]), limit: 1 << 20) else {
                 return [.i32(UInt32(bitPattern: -1))]
@@ -834,6 +1015,52 @@ public final class ModelGuest: @unchecked Sendable {
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
             return [.i32(UInt32(bitPattern: link.onFileList(path)))]
         }
+        define("file_stat", [.i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileStat(path)))]
+        }
+        // (path, path_length, offset, length, expected_status, expected_length):
+        // the status is `FileStatus.encodedSize` bytes, or none to read whatever is there.
+        define("file_read_range", [.i32, .i32, .i64, .i32, .i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])),
+                  Int(i32(a[3])) <= WorkspaceScope.maximumFileBytes,
+                  let raw = link.bytes(i32(a[4]), i32(a[5]), limit: FileStatus.encodedSize)
+            else { return refused }
+            var expecting: FileStatus?
+            if !raw.isEmpty {
+                guard let status = FileStatus(encoded: raw) else { return refused }
+                expecting = status
+            }
+            return [.i32(UInt32(bitPattern: link.onFileReadRange(path, i64(a[2]), Int(i32(a[3])), expecting)))]
+        }
+        define("file_list_status", [.i32, .i32], [.i32]) { a in
+            guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
+            return [.i32(UInt32(bitPattern: link.onFileListStatus(path)))]
+        }
+        // (paths, paths_length, flags, globs, globs_length, latency_ms): paths
+        // and globs NUL-separated, flags bit 0 for recursive. A handle, or a
+        // negative errno.
+        define("watch_start", [.i32, .i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            let invalid: [Value] = [.i32(UInt32(bitPattern: -EINVAL))]
+            guard let rawPaths = link.bytes(i32(a[0]), i32(a[1]), limit: 65536),
+                  let rawGlobs = link.bytes(i32(a[3]), i32(a[4]), limit: 65536) else { return invalid }
+            func list(_ raw: [UInt8]) -> [String]? {
+                var out: [String] = []
+                for part in raw.split(separator: 0) {
+                    guard part.count <= 4096, let text = String(validating: part, as: UTF8.self) else { return nil }
+                    out.append(text)
+                }
+                return out
+            }
+            guard let paths = list(rawPaths), paths.count <= 256, let globs = list(rawGlobs), globs.count <= 64 else {
+                return invalid
+            }
+            return [.i32(UInt32(bitPattern: link.onWatchStart(paths, i32(a[2]), globs, i32(a[5]))))]
+        }
+        define("watch_stop", [.i32], []) { a in
+            link.onWatchStop(s32(a[0]))
+            return []
+        }
         define("open_file", [.i32, .i32, .i32, .i32], [.i32]) { a in
             guard let path = link.path(i32(a[0]), i32(a[1])) else { return refused }
             return [.i32(UInt32(bitPattern: link.onOpenFile(path, i32(a[2]), i32(a[3]))))]
@@ -843,6 +1070,31 @@ public final class ModelGuest: @unchecked Sendable {
                 return refused
             }
             return [.i32(UInt32(bitPattern: link.onReply(s32(a[0]), data)))]
+        }
+        // (name, name_length, overlay, overlay_length): the overlay JSON, or
+        // none to remove this extension's overlay for the server.
+        define("configure_server", [.i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: 128),
+                  let name = String(validating: raw, as: UTF8.self),
+                  let overlay = link.bytes(i32(a[2]), i32(a[3]), limit: ModelGuest.maximumServerOverlayBytes)
+            else { return refused }
+            return [.i32(UInt32(bitPattern: link.onConfigureServer(name, overlay)))]
+        }
+        // (key, key_length, value, value_length, file): the value JSON, or
+        // none to remove; file 0 the folder's, 1 the user's.
+        define("settings_set", [.i32, .i32, .i32, .i32, .i32], [.i32]) { a in
+            guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: 128),
+                  let key = String(validating: raw, as: UTF8.self),
+                  let value = link.bytes(i32(a[2]), i32(a[3]), limit: 1 << 20)
+            else { return refused }
+            return [.i32(UInt32(bitPattern: link.onSettingsSet(key, value, i32(a[4]))))]
+        }
+        // (request, length): a PromptRequest.
+        define("prompt", [.i32, .i32], [.i32]) { a in
+            guard let request = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumPromptBytes) else {
+                return refused
+            }
+            return [.i32(UInt32(bitPattern: link.onPrompt(request)))]
         }
         define("show_notice", [.i32, .i32], [.i32]) { a in
             guard let raw = link.bytes(i32(a[0]), i32(a[1]), limit: ModelGuest.maximumNoticeBytes) else {

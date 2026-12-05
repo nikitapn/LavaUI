@@ -5,6 +5,9 @@ public struct EditorSettingsLoader {
 
     public init() {}
 
+    /// The last version of `file` that parsed: what `load` used for it.
+    public func document(at file: URL) -> SettingsDocument? { lastGood[file] }
+
     public mutating func load(user: URL, folder: URL?) -> (EditorSettings, [SettingsDiagnostic]) {
         var diagnostics: [SettingsDiagnostic] = []
         let userDocument = read(user, diagnostics: &diagnostics)
@@ -69,6 +72,32 @@ public enum UserSettingsFile {
             editor.merge(updates) { _, value in value }
             fields[group] = .object(editor)
             try encoded(.object(fields)).write(to: userFile, options: .atomic)
+        }
+    }
+
+    /// Writes `extensions.<extensionID>.<key>` in `file` — the user's or a
+    /// folder's — as `value`, or removes it with nil, the file created if it
+    /// is not there. Under the same lock as the editor's own writes, and
+    /// with the same cost: the file is rewritten as sorted JSON, without
+    /// comments.
+    public static func setExtensionSetting(_ extensionID: String, _ key: String, to value: JSONValue?,
+                                           at file: URL) throws {
+        try withSettingsFileLock(at: file) {
+            let document = try SettingsDocument.read(at: file)
+            var fields = document?.value.object ?? [:]
+            for (path, current) in [(["extensions"], fields["extensions"]),
+                                    (["extensions", extensionID], fields["extensions"]?.object?[extensionID])]
+            where current != nil && current?.object == nil {
+                throw SettingsDiagnostic(severity: .error,
+                                         location: document?.location(at: path) ?? .init(file: file, line: 1, column: 1),
+                                         message: "\(path.joined(separator: ".")) must be an object")
+            }
+            var extensions = fields["extensions"]?.object ?? [:]
+            var settings = extensions[extensionID]?.object ?? [:]
+            settings[key] = value
+            extensions[extensionID] = settings.isEmpty ? nil : .object(settings)
+            fields["extensions"] = extensions.isEmpty ? nil : .object(extensions)
+            try encoded(.object(fields)).write(to: file, options: .atomic)
         }
     }
 

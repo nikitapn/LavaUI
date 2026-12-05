@@ -13,6 +13,7 @@ struct TerminalPanelView: View {
         let panel = session.terminal
         let showsProblems = panel.content == .problems
         let showsLog = panel.content == .extensions
+        let showsOutput = panel.content == .output
         let showsTerminal = panel.content == .terminal
         let problemCount = session.problemList.count
         let failures = session.extensionLog.unseenFailures
@@ -27,6 +28,8 @@ struct TerminalPanelView: View {
                 pill(failures > 0 ? "EXTENSIONS \(failures)" : "EXTENSIONS",
                      isActive: showsLog, theme: theme) { session.showExtensionLog() }
                     .agentId("panel-extensions")
+                pill("OUTPUT", isActive: showsOutput, theme: theme) { session.showExtensionOutput() }
+                    .agentId("panel-output")
                 pill("TERMINAL", isActive: showsTerminal, theme: theme) {
                     if panel.tabs.isEmpty { session.newTerminal() } else { session.selectTerminal(panel.active) }
                 }
@@ -53,6 +56,15 @@ struct TerminalPanelView: View {
                     pill("Clear", isActive: false, theme: theme) { session.extensionLog.clear() }
                         .agentId("extension-log-clear")
                 }
+                if showsOutput {
+                    if session.extensionOutput.channels.count > 1 { outputChannel }
+                    pill("Copy", isActive: false, theme: theme) { session.copyExtensionOutput() }
+                        .agentId("extension-output-copy")
+                    pill("Clear", isActive: false, theme: theme) {
+                        if let channel = session.extensionOutput.shown { session.extensionOutput.clear(channel) }
+                    }
+                    .agentId("extension-output-clear")
+                }
                 if showsTerminal, let current = panel.current {
                     pill("Kill", isActive: false, theme: theme) { session.closeTerminal(current) }
                         .agentId("terminal-kill")
@@ -67,6 +79,9 @@ struct TerminalPanelView: View {
             } else if showsLog {
                 ExtensionLogView(session: session, appearance: appearance)
                     .flexGrow(1)
+            } else if showsOutput {
+                ExtensionOutputView(session: session, appearance: appearance)
+                    .flexGrow(1)
             } else if let current = panel.current, let font = panel.font ?? FontStore.default {
                 TerminalGrid(
                     session: current, mono: font,
@@ -79,6 +94,22 @@ struct TerminalPanelView: View {
             }
         }
         .background(theme.inset)
+    }
+
+    /// Which output channel the Output view shows, when there is a choice.
+    @ViewBuilder
+    private var outputChannel: some View {
+        let output = session.extensionOutput
+        let items = output.channels.map { ComboBoxItem($0.title, tag: $0.key) }
+        let box = ComboBox(
+            selection: Binding(get: { output.shown?.key ?? "" }, set: { output.selected = $0 }),
+            items: items, width: .pt(220)
+        )
+        if let font = session.fonts.status {
+            box.font(font).agentId("extension-output-channel")
+        } else {
+            box.agentId("extension-output-channel")
+        }
     }
 
     /// Which extension's lines the log shows: all, the editor's own, or one.

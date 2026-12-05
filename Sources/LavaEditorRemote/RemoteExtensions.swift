@@ -289,6 +289,17 @@ public final class RemoteModelChannel: @unchecked Sendable {
         case .notice:
             onEditorAction(.notice(event.message))
             return true
+        case .configureServer:
+            onEditorAction(.configureServer(server: event.message, overlay: Array(event.data)))
+            return true
+        case .setSetting:
+            let data = Array(event.data)
+            guard let file = data.first, file <= 1 else { return true }
+            onEditorAction(.setSetting(key: event.message, value: Array(data.dropFirst()), user: file == 1))
+            return true
+        case .prompt:
+            onEditorAction(.prompt(Array(event.data)))
+            return true
         case .reply:
             onReply(event.invocation, Array(event.data))
             return true

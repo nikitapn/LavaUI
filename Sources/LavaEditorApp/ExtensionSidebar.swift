@@ -25,12 +25,24 @@ extension EditorSession {
     /// Every view the activity bar offers, the editor's own first.
     var sidebarViews: [SidebarView] {
         SidebarView.builtIn + extensions.commands
-            .filter { $0.command.kind == .sidebarView }
+            .filter { $0.command.kind == .sidebarView || $0.command.kind == .sidebarContainer }
             .map { .extensionView($0.sidebarKey) }
     }
 
+    /// A `sidebarView` or a `sidebarContainer`, by its key.
     func sidebarExtension(_ key: String) -> InstalledCommand? {
-        extensions.commands.first { $0.command.kind == .sidebarView && $0.sidebarKey == key }
+        extensions.commands.first {
+            ($0.command.kind == .sidebarView || $0.command.kind == .sidebarContainer) && $0.sidebarKey == key
+        }
+    }
+
+    /// Fold and size state for a `sidebarContainer`'s sections, the window's
+    /// for as long as it is open, as the Explorer's are its folder's.
+    func containerSections(_ key: String) -> SidebarSections {
+        if let existing = sidebarContainerSections[key] { return existing }
+        let sections = SidebarSections()
+        sidebarContainerSections[key] = sections
+        return sections
     }
 
     /// `view` if it can be shown, else the Explorer — an extension view whose
@@ -93,6 +105,40 @@ extension EditorSession {
         }
         sidebarView = available(sidebarView)
         return restarted
+    }
+}
+
+/// A `sidebarContainer`: its extension's sections that name it, stacked as
+/// the Explorer stacks its own, under a header with its title.
+struct ExtensionContainerPanel: View {
+    @Bindable var session: EditorSession
+    let installed: InstalledCommand
+    let appearance: EditorAppearance
+
+    var body: some View {
+        let theme = appearance.theme
+        let key = installed.sidebarKey
+        let container = ExtensionCommand.SectionContainer(rawValue: installed.command.id)
+        let state = session.containerSections(key)
+        let sections = ExtensionSectionsBuilder.sections(container, of: installed.extensionID, session: session,
+                                                         sections: state, appearance: appearance)
+        return VStack(flexGrow: 1, spacing: 0) {
+            HStack(padding: 0, alignment: .center, spacing: 8) {
+                Text(installed.command.title, color: .primary, font: session.fonts.tabSelected, lineLimit: 1)
+                    .agentId("extension-sidebar-title")
+            }
+            .padding(EdgeInsets(top: 10, leading: 14, bottom: 8, trailing: 10))
+            if sections.isEmpty {
+                Text("Nothing here: no section of this extension names it.", color: .muted, font: session.fonts.status)
+                    .padding(EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14))
+                Spacer()
+            } else {
+                SectionStack(weights: state.weightsBinding, style: SectionStack.sidebarStyle(theme)) {
+                    sections
+                }
+            }
+        }
+        .agentId("extension-container")
     }
 }
 

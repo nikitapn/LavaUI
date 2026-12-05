@@ -67,7 +67,7 @@ public final class LSPClient: @unchecked Sendable {
         var text: String
     }
 
-    private let config: LanguageServerConfig
+    private var config: LanguageServerConfig
     private let root: URL
     private let processes: any WorkspaceProcesses
     private let restart: RestartPolicy
@@ -169,6 +169,18 @@ public final class LSPClient: @unchecked Sendable {
         enqueueRequest(timeout: timeout, completion: completion, prepare: { _ in
             (method, params, { try $0.decode(type) })
         })
+    }
+
+    /// New settings for the running server, without a restart: answered to
+    /// its next `workspace/configuration` request, and sent now as
+    /// `workspace/didChangeConfiguration` for a server that reads them from
+    /// there (clangd's `compilationDatabaseChanges`, for one).
+    public func updateSettings(_ settings: JSON?) {
+        stateQueue.async {
+            self.config.settings = settings
+            guard self.state == .ready else { return }
+            self.sendNotification("workspace/didChangeConfiguration", .object(["settings": settings ?? .null]))
+        }
     }
 
     public func notify(_ method: String, params: JSON? = nil) {

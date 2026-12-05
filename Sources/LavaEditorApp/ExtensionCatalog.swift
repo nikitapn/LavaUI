@@ -17,6 +17,11 @@ struct ExtensionCommand: Decodable, Sendable {
         /// Colours and badges on the Explorer's own rows, which the model
         /// says (`ExtensionDecorations`).
         case fileDecorations
+        /// A view of the sidebar of the extension's own — an icon in the
+        /// activity bar — that the editor draws, holding the extension's
+        /// sections that name it as their `container`. Sections, not a
+        /// `view.wasm`: rows the editor draws as it draws its own.
+        case sidebarContainer
 
         /// Served by the manifest's `view` module rather than its `model`.
         var isView: Bool { self == .viewSurface || self == .sidebarView }
@@ -35,11 +40,23 @@ struct ExtensionCommand: Decodable, Sendable {
     /// icons are drawn the same way (`ActivityBar.glyph`). A single string
     /// is read as one path. Without it the view gets a generic glyph.
     let icon: [String]?
-    /// Which panel a `sidebarSection` is in.
+    /// Which panel a `sidebarSection` is in: the Explorer, Source Control,
+    /// or a `sidebarContainer` of its own extension, by that entry's id.
     let container: SectionContainer?
 
-    enum SectionContainer: String, Decodable, Sendable {
-        case explorer, sourceControl
+    struct SectionContainer: Hashable, Decodable, Sendable {
+        let rawValue: String
+        static let explorer = SectionContainer(rawValue: "explorer")
+        static let sourceControl = SectionContainer(rawValue: "sourceControl")
+
+        init(rawValue: String) { self.rawValue = rawValue }
+
+        init(from decoder: any Decoder) throws {
+            rawValue = try decoder.singleValueContainer().decode(String.self)
+        }
+
+        /// The Explorer or Source Control, rather than an extension's own.
+        var isBuiltIn: Bool { self == .explorer || self == .sourceControl }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -171,13 +188,19 @@ private struct ExtensionManifest: Decodable {
     let languages: [LanguageManifest]?
     /// Language servers it provides — native commands or `"server": "model"`.
     let languageServerList: [ExtensionLanguageServer]?
+    /// Language servers its model may configure for the open folder
+    /// (`ModelEditor.configureServer`), whoever provides them.
+    let configuresServers: [String]?
+    /// Settings its model reads (`ModelSettings`), set under
+    /// `extensions.<id>` in the settings files.
+    let settings: [ExtensionSettingDeclaration]?
 
     var commands: [ExtensionCommand] { commandList ?? [] }
     var languageServers: [ExtensionLanguageServer] { languageServerList ?? [] }
 
     private enum CodingKeys: String, CodingKey {
         case schemaVersion, id, view, model, commandList = "commands", languages
-        case languageServerList = "languageServers"
+        case languageServerList = "languageServers", configuresServers, settings
     }
 
     func validate(in bundle: URL) throws -> (commands: [InstalledCommand], languageServers: [InstalledLanguageServer]) {
@@ -204,11 +227,21 @@ private struct ExtensionManifest: Decodable {
         for command in commands {
             guard (command.kind == .sidebarSection) == (command.container != nil) else {
                 throw SelectionExtension.Failure(
-                    message: "\(command.id): a sidebarSection names its container, explorer or sourceControl, and nothing else does.")
+                    message: "\(command.id): a sidebarSection names its container — explorer, sourceControl or a "
+                        + "sidebarContainer of its own — and nothing else does.")
+            }
+            if let container = command.container, !container.isBuiltIn,
+               !commands.contains(where: { $0.kind == .sidebarContainer && $0.id == container.rawValue }) {
+                throw SelectionExtension.Failure(
+                    message: "\(command.id): its container \"\(container.rawValue)\" is neither explorer, sourceControl "
+                        + "nor a sidebarContainer of this extension.")
+            }
+            if command.kind == .sidebarContainer, ExtensionCommand.SectionContainer(rawValue: command.id).isBuiltIn {
+                throw SelectionExtension.Failure(message: "\(command.id): a sidebarContainer cannot be named like a built-in panel.")
             }
             if let icon = command.icon {
-                guard command.kind == .sidebarView else {
-                    throw SelectionExtension.Failure(message: "\(command.id): only a sidebarView takes an icon.")
+                guard command.kind == .sidebarView || command.kind == .sidebarContainer else {
+                    throw SelectionExtension.Failure(message: "\(command.id): only a sidebarView or sidebarContainer takes an icon.")
                 }
                 // A glyph is a handful of strokes; anything longer is not
                 // an icon, and every distinct path stays in `IconPathCache`.
@@ -237,6 +270,31 @@ private struct ExtensionManifest: Decodable {
                 throw SelectionExtension.Failure(message: "Expected a file named \(name).")
             }
             return url
+        }
+        for server in configuresServers ?? [] where !identifier(server) {
+            throw SelectionExtension.Failure(message: "configuresServers: invalid language server name \"\(server)\".")
+        }
+        guard configuresServers?.isEmpty != false || model != nil else {
+            throw SelectionExtension.Failure(message: "configuresServers needs a model to do the configuring.")
+        }
+        if let settings, !settings.isEmpty {
+            guard model != nil else {
+                throw SelectionExtension.Failure(message: "settings need a model to read them.")
+            }
+            guard settings.count <= 256, Set(settings.map(\.key)).count == settings.count else {
+                throw SelectionExtension.Failure(message: "settings: at most 256, each key once.")
+            }
+            for setting in settings {
+                guard !setting.key.isEmpty, setting.key.utf8.count <= 128, setting.key.utf8.allSatisfy({
+                    (97...122).contains($0) || (65...90).contains($0) || (48...57).contains($0) || [45, 95].contains($0)
+                }) else {
+                    throw SelectionExtension.Failure(message: "settings: invalid key \"\(setting.key)\".")
+                }
+                if let value = setting.defaultValue, value != .null, !setting.accepts(value) {
+                    throw SelectionExtension.Failure(
+                        message: "settings: \(setting.key)'s default must be \(setting.typeDescription).")
+                }
+            }
         }
         let viewURL = try regularFile(views ? view : nil)
         let modelURL = try regularFile(model)
@@ -284,6 +342,10 @@ struct ExtensionCatalog {
     var languages: [DeclaredLanguage] = []
     /// Language servers extensions provide, in folder order.
     var languageServers: [InstalledLanguageServer] = []
+    /// The language servers each extension may configure, by extension id.
+    var configurableServers: [String: Set<String>] = [:]
+    /// The settings each extension declares, by extension id.
+    var settings: [String: [ExtensionSettingDeclaration]] = [:]
     var errors: [String] = []
 
     /// Where extensions are installed: one folder each.
@@ -350,6 +412,12 @@ struct ExtensionCatalog {
                 catalog.commands.append(contentsOf: validated.commands)
                 catalog.languages.append(contentsOf: languages)
                 catalog.languageServers.append(contentsOf: acceptedServers)
+                if let servers = manifest.configuresServers, !servers.isEmpty {
+                    catalog.configurableServers[manifest.id] = Set(servers)
+                }
+                if let settings = manifest.settings, !settings.isEmpty {
+                    catalog.settings[manifest.id] = settings
+                }
             } catch {
                 catalog.errors.append("\(bundle.lastPathComponent): \(error.localizedDescription)")
             }
