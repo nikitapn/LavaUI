@@ -1155,13 +1155,17 @@ public final class DrawList {
     @discardableResult
     public func frostDesktop(
         x: Float, y: Float, w: Float, h: Float, radius: Float,
-        cornerRadius: Float = 0
+        cornerRadius: Float = 0,
+        refraction: Float = -1, frost: Float = 0,
+        magnification: Float = 1, saturation: Float = 1
     ) -> Bool {
         guard BackdropBridge.frostOverlays != nil else { return false }
         guard w > 0, h > 0, radius > 0 else { return true }
         desktopFrost.append(
             BackdropBridge.FrostRect(
-                x: x, y: y, w: w, h: h, cornerRadius: cornerRadius
+                x: x, y: y, w: w, h: h, cornerRadius: cornerRadius,
+                refraction: refraction, frost: frost,
+                magnification: magnification, saturation: saturation
             )
         )
         desktopFrostRadius = max(desktopFrostRadius, radius)
@@ -1171,7 +1175,7 @@ public final class DrawList {
     /// Runs `body` with glass on the first fill, image or backdrop it draws,
     /// and on nothing else. `rim` overrides the effect's own, for a backdrop
     /// whose rim a fill on top is going to draw instead.
-    private func withGlass(
+    public func withGlass(
         _ glass: GlassEffect?, rim: Float? = nil, cornerRadius: Float = 0,
         body: () -> Void
     ) {

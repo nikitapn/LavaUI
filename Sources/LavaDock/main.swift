@@ -831,14 +831,21 @@ enum Dock {
     static var plateHeight: Float { iconSize + padding * 2 }
     static let plateInset: Float = 6
     /// The compositor's frost under the plate, in layout pixels.
-    static let frostRadius: Float = 12
-    /// How far the rim of that frost bends, in pixels. Less than a menu's:
-    /// the shelf is one icon tall, and at 28 its top and bottom edges read
-    /// from the middle of the plate and the whole shelf looks like a lens.
-    static let frostRefraction: Float = 20
-    /// The plate's wash over that frost. Lower than the unfrosted plate's, or
-    /// the frost is only a rumour under it. Tuned by eye, not arithmetic.
-    static let frostedPlateAlpha: Float = 0.80
+    static let frostRadius: Float = 14
+    /// How far the rim of that frost bends, in pixels.
+    static let frostRefraction: Float = 24
+    /// Subtle convex lens magnification of the desktop beneath the dock.
+    static let frostMagnification: Float = 1.06
+    /// Colour boost on the frost, matching the panel's `saturate(1.7)`.
+    static let frostSaturation: Float = 1.7
+    /// Specular rim strength drawn on top of the translucent plate wash.
+    static let frostRim: Float = 0.85
+    /// The plate's wash over that frost. Translucent enough that the refracted
+    /// desktop and colour saturation actually read through the glass, matching
+    /// the panel bar's translucency.
+    static func frostedPlateAlpha(for theme: Theme) -> Float {
+        theme.background.luminance > 0.5 ? 0.36 : 0.48
+    }
     /// Room above a magnified icon for the name tooltip.
     static let tooltipRoom: Float = 28
     /// Height of the surface. Tall enough for a magnified icon, its
@@ -1463,20 +1470,33 @@ struct DockView: View {
         // Where the shelf hangs from, and the bottom of the band the pointer
         // crosses to reach it — see `previewHoldsPointer`.
         model.plateTop = plateY
-        let radius = max(WindowBridge.desktopCornerRadius, 12)
+        let radius = max(WindowBridge.desktopCornerRadius, 18)
 
         // The compositor's frost, not `beginBackdropBlur`: that samples this
         // surface's own framebuffer, and behind the shelf it is empty.
         let frosted = list.frostDesktop(
             x: frame.x + plate.x, y: plateY, w: plate.w, h: plateH,
-            radius: Dock.frostRadius, cornerRadius: radius - 4
+            radius: Dock.frostRadius, cornerRadius: radius,
+            refraction: Dock.frostRefraction,
+            magnification: Dock.frostMagnification,
+            saturation: Dock.frostSaturation
         )
-        list.roundedRect(
+        list.shadow(
             x: frame.x + plate.x, y: plateY, w: plate.w, h: plateH,
-            color: Color(r: theme.panel.r, g: theme.panel.g, b: theme.panel.b,
-                         a: frosted ? Dock.frostedPlateAlpha : 0.88),
-            radius: radius
+            cornerRadius: radius, blur: 18,
+            color: Color(r: 0, g: 0, b: 0, a: 0.28), offsetY: 4, hollow: true
         )
+        let plateGlass = frosted
+            ? GlassEffect(refraction: 0, rim: Dock.frostRim)
+            : nil
+        list.withGlass(plateGlass, cornerRadius: radius) {
+            list.roundedRect(
+                x: frame.x + plate.x, y: plateY, w: plate.w, h: plateH,
+                color: Color(r: theme.panel.r, g: theme.panel.g, b: theme.panel.b,
+                             a: frosted ? Dock.frostedPlateAlpha(for: theme) : 0.88),
+                radius: radius
+            )
+        }
 
         // The pointer's own position, read at paint time. A `Canvas` hears
         // about motion only inside a press, and a dock magnifies under a

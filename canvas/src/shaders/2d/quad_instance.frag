@@ -44,7 +44,7 @@ const float kAdaptKnee = 0.45;
 const float kAdaptCeiling = 0.62;
 /// How far red and blue part from green on a refracting rim, as a fraction of
 /// the displacement there. From shaderplay's glass.frag, tuned by eye.
-const float kDispersion = 0.12;
+const float kDispersion = 0.16;
 
 float sdRoundBox(vec2 p, vec2 b, float r) {
   vec2 q = abs(p) - b + r;
@@ -68,7 +68,7 @@ bool glassOn() {
 // flat across the face, steepest at the edge. What sits under it is bent
 // inward along the outline's normal, and it catches a light from the top left.
 
-const float kBezel = 20.0;
+const float kBezel = 22.0;
 
 /// How steep the rim is here, 0 on the face to 1 at the outline, and the
 /// outward normal it bends along.
@@ -80,30 +80,28 @@ const float kBezel = 20.0;
 /// corner shows that miter as a seam through everything below. Past the bezel
 /// `bend` is zero, so where this normal goes to zero nothing reads it.
 float glassBend(float d, out vec2 n) {
-  float rn = min(max(vRadius, kBezel), min(vHalfSize.x, vHalfSize.y));
+  float bezel = min(kBezel, min(vHalfSize.x, vHalfSize.y) * 0.7);
+  float rn = min(max(vRadius, bezel), min(vHalfSize.x, vHalfSize.y));
   vec2 qn = max(abs(vLocal) - vHalfSize + rn, 0.0);
   n = qn / max(length(qn), 1e-6) * sign(vLocal);
-  float t = clamp(1.0 + d / kBezel, 0.0, 1.0);
-  return 1.0 - sqrt(1.0 - t * t);
+  float t = clamp(1.0 + d / max(bezel, 1e-4), 0.0, 1.0);
+  float circ = 1.0 - sqrt(1.0 - t * t);
+  return mix(t * t * t, circ, 0.55);
 }
 
 /// How much white the rim adds here, 0…1, at strength `vGlass.y`.
 ///
 /// Light along the whole rim rather than at its outline, from the top left (y
-/// points down) and weaker on the far side, fading as the bezel flattens into
-/// the face. Plus a thin line at the outline itself, all the way round.
-///
-/// Plain Lambert, `|facing|` to the first power. A tight lobe (shaderplay's
-/// sixth power) pooled at the two corners whose normals point along the light
-/// and left the edges between them nearly dark — on a menu, two bright spots.
-/// A tighter power cannot fix that, since `facing` is 1 at those corners
-/// whatever it is raised to: the spot is set by the strength, and the edges
-/// by the power.
+/// points down) with a softer bounce on the opposite edge, fading as the bezel
+/// flattens into the face. Plus a crisp Fresnel glint along the outline itself,
+/// strongest on the lit edges so it reads as beveled glass rather than a flat
+/// chalk border.
 float glassRim(float d, vec2 n, float bend) {
   float facing = dot(n, normalize(vec2(-0.6, -0.8)));
-  float spec = abs(facing) * (facing > 0.0 ? 1.0 : 0.45);
-  float band = 1.0 - smoothstep(0.0, 1.5, -d);
-  return clamp((0.45 * spec * bend + 0.25 * band) * vGlass.y, 0.0, 1.0);
+  float spec = pow(abs(facing), 1.6) * (facing > 0.0 ? 1.0 : 0.55);
+  float edge = 1.0 - smoothstep(0.0, 1.5, -d);
+  float glint = (0.18 + 0.52 * spec) * edge;
+  return clamp((0.42 * spec * bend + glint) * vGlass.y, 0.0, 1.0);
 }
 
 /// This quad's texture at `vUv`, bent inward at the rim by up to `vGlass.x`
