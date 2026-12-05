@@ -471,6 +471,10 @@ public struct LavaEditorApp {
                     session.runExtension(installed)
                 }
             }
+            MenuItem("Manage Extensions…", id: "extensions.manage",
+                     shortcut: KeyShortcut(KeyCode.x, [.primary, .shift])) {
+                session.openExtensionManager()
+            }
             MenuItem("Reload Extensions", id: "extensions.reload") {
                 session.reloadExtensions()
             }

@@ -174,9 +174,47 @@ private struct ExtensionLanguageServer: Decodable {
     let settings: JSON?
 }
 
+/// An installed extension as the manager shows it: every folder with a
+/// manifest, broken or turned off ones included, which the rest of the
+/// catalog leaves out.
+struct InstalledExtension: Identifiable, Equatable, Sendable {
+    /// The manifest's id, or the folder's name when the manifest cannot be read.
+    let id: String
+    /// As listed in the extensions folder: maybe a link, for an extension
+    /// being developed.
+    let folder: URL
+    /// Where `folder` points, when it is a link.
+    let linkTarget: URL?
+    let name: String
+    let description: String?
+    let version: String?
+    let publisher: String?
+    /// The publisher's address, for the card.
+    let email: String?
+    /// A PNG or SVG file in the folder.
+    let icon: URL?
+    /// What it adds, for the card: "3 commands", "GLSL language", …
+    let provides: [String]
+    /// Why it is not loaded. Empty for one that is fine, on or off.
+    var errors: [String]
+    /// On for this window when the catalog was read: loaded, unless broken.
+    var enabled = true
+}
+
 private struct ExtensionManifest: Decodable {
     let schemaVersion: Int
     let id: String
+    /// Shown by the extension manager; the id when absent.
+    let name: String?
+    let description: String?
+    /// Free text for now: nothing compares versions yet.
+    let version: String?
+    let publisher: String?
+    /// The publisher's email address.
+    let email: String?
+    /// A PNG or SVG file in the extension's folder, for the manager's card.
+    /// Not the commands' `icon`, which is SVG path data for the activity bar.
+    let icon: String?
     /// A WASM module (`.wasm`), for `viewSurface` and `sidebarView`.
     let view: String?
     /// A WASM model module (`.wasm`): paired with `view`, and serving
@@ -199,7 +237,8 @@ private struct ExtensionManifest: Decodable {
     var languageServers: [ExtensionLanguageServer] { languageServerList ?? [] }
 
     private enum CodingKeys: String, CodingKey {
-        case schemaVersion, id, view, model, commandList = "commands", languages
+        case schemaVersion, id, name, description, version, publisher, email, icon
+        case view, model, commandList = "commands", languages
         case languageServerList = "languageServers", configuresServers, settings
     }
 
@@ -266,10 +305,34 @@ private struct ExtensionManifest: Decodable {
             // installed as links into its build output, so a rebuild is
             // what the editor runs (and what its watch notices).
             let target = url.resolvingSymlinksInPath()
-            guard (try target.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+            guard (try? target.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true else {
                 throw SelectionExtension.Failure(message: "Expected a file named \(name).")
             }
             return url
+        }
+        for (field, value) in [("name", name), ("description", description), ("version", version),
+                               ("publisher", publisher)] {
+            guard let value else { continue }
+            let limit = field == "description" ? 1024 : 128
+            guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, value.utf8.count <= limit else {
+                throw SelectionExtension.Failure(message: "\(field): 1–\(limit) bytes of text.")
+            }
+        }
+        if let email {
+            // Something to write to, not a full RFC 5322 check: one @ with
+            // text on both sides, no spaces, a dot in the domain.
+            let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+            guard parts.count == 2, !parts[0].isEmpty, parts[1].contains("."), !parts[1].hasPrefix("."),
+                  !parts[1].hasSuffix("."), email.utf8.count <= 254,
+                  !email.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" })
+            else { throw SelectionExtension.Failure(message: "email: an address like name@example.com.") }
+        }
+        if let icon {
+            let suffix = (icon as NSString).pathExtension.lowercased()
+            guard !icon.contains("/"), icon.utf8.count <= 255, suffix == "png" || suffix == "svg" else {
+                throw SelectionExtension.Failure(message: "icon: a .png or .svg file in the extension's folder.")
+            }
+            _ = try regularFile(icon)
         }
         for server in configuresServers ?? [] where !identifier(server) {
             throw SelectionExtension.Failure(message: "configuresServers: invalid language server name \"\(server)\".")
@@ -333,9 +396,31 @@ private struct ExtensionManifest: Decodable {
         }
         return (installedCommands, installedServers)
     }
+
+    /// What the card lists. Derived, so a manifest says nothing twice.
+    var provides: [String] {
+        var out: [String] = []
+        func count(_ n: Int, _ one: String, _ many: String) {
+            if n > 0 { out.append(n == 1 ? "1 \(one)" : "\(n) \(many)") }
+        }
+        let byKind = Dictionary(grouping: commands, by: \.kind)
+        count((byKind[.command]?.count ?? 0) + (byKind[.selectionEdit]?.count ?? 0), "command", "commands")
+        for language in languages ?? [] { out.append("\(language.title) language") }
+        count(languageServers.count, "language server", "language servers")
+        count(byKind[.documentActions]?.count ?? 0, "document action", "document actions")
+        if byKind[.fileDecorations] != nil { out.append("Explorer marks") }
+        count(byKind[.sidebarSection]?.count ?? 0, "sidebar section", "sidebar sections")
+        count((byKind[.sidebarView]?.count ?? 0) + (byKind[.sidebarContainer]?.count ?? 0), "sidebar view", "sidebar views")
+        count(byKind[.viewSurface]?.count ?? 0, "view", "views")
+        if !(settings ?? []).isEmpty { out.append("settings") }
+        return out
+    }
 }
 
 struct ExtensionCatalog {
+    /// Every extension folder with a manifest, for the manager: on, off and
+    /// broken alike. Everything below is only what is on and loads.
+    var installed: [InstalledExtension] = []
     var commands: [InstalledCommand] = []
     /// The languages extensions declare, in folder order. Installed for
     /// `Language.of` as the catalog is read.
@@ -356,13 +441,15 @@ struct ExtensionCatalog {
         return base.appendingPathComponent("lavaeditor/extensions")
     }
 
-    static func discover() -> Self {
-        let catalog = read()
+    /// `isEnabled` says which extensions to load, by id
+    /// (`ExtensionEnablement`); the rest are only listed in `installed`.
+    static func discover(isEnabled: (String) -> Bool = { _ in true }) -> Self {
+        let catalog = read(isEnabled: isEnabled)
         DeclaredLanguages.install(catalog.languages)
         return catalog
     }
 
-    private static func read() -> Self {
+    private static func read(isEnabled: (String) -> Bool) -> Self {
         let files = FileManager.default
         let directory = Self.directory
         var catalog = Self()
@@ -378,8 +465,25 @@ struct ExtensionCatalog {
         for bundle in bundles.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
             let manifestURL = bundle.appendingPathComponent("extension.json")
             guard files.fileExists(atPath: manifestURL.path) else { continue }
+            let isLink = (try? bundle.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+            let linkTarget = isLink ? bundle.resolvingSymlinksInPath() : nil
+            var listed = InstalledExtension(
+                id: bundle.lastPathComponent, folder: bundle, linkTarget: linkTarget, name: bundle.lastPathComponent,
+                description: nil, version: nil, publisher: nil, email: nil, icon: nil, provides: [], errors: [])
+            defer { catalog.installed.append(listed) }
             do {
                 let manifest = try JSONDecoder().decode(ExtensionManifest.self, from: Data(contentsOf: manifestURL))
+                func trimmed(_ text: String?) -> String? {
+                    guard let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+                    return text
+                }
+                listed = InstalledExtension(
+                    id: manifest.id, folder: bundle, linkTarget: linkTarget,
+                    name: trimmed(manifest.name) ?? manifest.id, description: trimmed(manifest.description),
+                    version: trimmed(manifest.version), publisher: trimmed(manifest.publisher),
+                    email: trimmed(manifest.email),
+                    icon: manifest.icon.map { bundle.appendingPathComponent($0) }, provides: manifest.provides,
+                    errors: [])
                 let validated = try manifest.validate(in: bundle)
                 let languages = try (manifest.languages ?? []).map {
                     try $0.validate(extensionID: manifest.id, generation: generation)
@@ -387,6 +491,11 @@ struct ExtensionCatalog {
                 guard installed.insert(manifest.id).inserted else {
                     throw SelectionExtension.Failure(message: "Duplicate extension ID \(manifest.id).")
                 }
+                // Checked, so the manager can say what is wrong with it,
+                // but not loaded: its languages, servers and commands stay
+                // out, and nothing it claims stands in another's way.
+                listed.enabled = isEnabled(manifest.id)
+                guard listed.enabled else { continue }
                 for language in languages {
                     if let other = catalog.languages.first(where: { $0.id == language.id }) {
                         throw SelectionExtension.Failure(
@@ -419,6 +528,7 @@ struct ExtensionCatalog {
                     catalog.settings[manifest.id] = settings
                 }
             } catch {
+                listed.errors.append(error.localizedDescription)
                 catalog.errors.append("\(bundle.lastPathComponent): \(error.localizedDescription)")
             }
         }

@@ -129,6 +129,19 @@ struct EditorWorkspaceWindow: View {
             }
         }
         .overlay(
+            isPresented: Binding(get: { session.extensionManager != nil }, set: { presented in
+                if !presented, session.extensionManager != nil { session.closeExtensionManager() }
+            }),
+            placement: ExtensionManagerView.placement,
+            style: session.extensionManager.map {
+                ExtensionManagerView.style(session: session, manager: $0, theme: appearance.theme)
+            } ?? OverlayStyle()
+        ) {
+            if let manager = session.extensionManager {
+                ExtensionManagerView(session: session, manager: manager, appearance: appearance)
+            }
+        }
+        .overlay(
             isPresented: Binding(get: { session.remoteOpening != nil }, set: { presented in
                 if !presented, session.remoteOpening != nil { session.closeRemoteFolderPrompt() }
             }),

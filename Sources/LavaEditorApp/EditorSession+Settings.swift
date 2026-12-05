@@ -66,6 +66,9 @@ extension EditorSession {
         settingsFiles.watcher?.watch(Set(files.flatMap(Self.settingsWatchPaths)))
         let (settings, diagnostics) = settingsFiles.loader.load(user: settingsFiles.user, folder: folder)
         settingsFiles.effective = settings
+        // Its file sits beside editor.json, so the same watch brings its
+        // changes; a workspace switch comes through here too.
+        syncExtensionEnablement()
         applyEditorPreferences(settings.editor)
         languageServers.settingsChanged()
         scheduleLanguageSync()

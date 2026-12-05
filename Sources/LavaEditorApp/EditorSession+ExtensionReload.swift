@@ -104,8 +104,9 @@ extension EditorSession {
     func reloadExtensions(changedFolders: Set<String>? = nil) {
         let before = Dictionary(extensions.commands.map { ($0.extensionID, $0.library.deletingLastPathComponent().path) },
                                 uniquingKeysWith: { first, _ in first })
+        let listedBefore = Set(extensions.installed.map(\.folder.lastPathComponent))
         modelCommands?.stopAll()
-        extensions = ExtensionCatalog.discover()
+        extensions = ExtensionCatalog.discover(isEnabled: isExtensionEnabled)
         // A reloaded model sets its overlays again when it starts.
         serverOverlays.removeAll()
         // Declarations may have changed; running models get the new values.
@@ -152,7 +153,18 @@ extension EditorSession {
             guard let shortcut = installed.command.keyShortcut, builtIn.contains(shortcut) else { return nil }
             return "\(installed.command.title): \(shortcut.label) is the editor's own, so it was left off."
         }
-        let problems = extensions.errors + clashes
+        // A reload of some extensions reports theirs: one broken extension
+        // should not speak up every time another is turned on, off or
+        // removed. The folder itself changing ("") is one added or removed:
+        // what is new is what to report.
+        var reported = Set((changedFolders ?? []).filter { !$0.isEmpty }
+            .map { URL(fileURLWithPath: $0).lastPathComponent })
+        if changedFolders?.contains("") == true {
+            reported.formUnion(extensions.installed.map(\.folder.lastPathComponent).filter { !listedBefore.contains($0) })
+        }
+        let errors = changedFolders == nil ? extensions.errors
+            : extensions.errors.filter { error in reported.contains(where: { error.hasPrefix($0 + ": ") }) }
+        let problems = errors + clashes
         let log = extensionLog.sink
         for problem in problems { log.failure(problem, from: "extensions") }
 

@@ -112,7 +112,10 @@ final class EditorSession {
     var gotoFocused = false
 
     /// Installed extensions; see `ExtensionCatalog`.
-    var extensions = ExtensionCatalog.discover()
+    var extensions = ExtensionCatalog.discover(isEnabled: EditorSession.globallyEnabledExtensions())
+    /// Which extensions are on, globally and per workspace, as last read
+    /// from `editor-extensions.json`; see `EditorSession+ExtensionEnablement`.
+    @ObservationIgnored var extensionEnablement = ExtensionEnablement()
     /// What extensions' models set for language servers
     /// (`ModelEditor.configureServer`): by server name, then extension id.
     /// For the folder in `serverOverlayRoot` only, and never saved: a model
@@ -152,6 +155,8 @@ final class EditorSession {
     var profile = EditorProfiles.defaults.entries[0]
     var orgNotes: OrgNotesPicker?
     var commandPalette: CommandPalette?
+    /// Extensions → Manage Extensions…, while it is open.
+    var extensionManager: ExtensionManager?
     /// File → Open Remote Folder…'s minibuffer, while it is up.
     var remoteOpening: RemoteOpening?
     /// For a remote window: whether its host is answering. The status bar
@@ -1909,6 +1914,11 @@ final class EditorSession {
         if !FileLocation.open(folder) {
             notice = "Could not open file location"
         }
+    }
+
+    /// A folder of this machine in the desktop's file manager.
+    func openInFileManager(_ folder: URL) {
+        if !FileLocation.open(folder) { notice = "Could not open \(folder.path)" }
     }
 
     /// Opens a link clicked in a Markdown preview: web/mailto URLs go to the

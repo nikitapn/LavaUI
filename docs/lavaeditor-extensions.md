@@ -63,12 +63,43 @@ Files may be symbolic links, which is how to develop one (see
 Extensions are read only from the user's data folder, never from the
 folder being edited. Opening a repository cannot install code.
 
+### Managing them
+
+Extensions → Manage Extensions… (Ctrl+Shift+X, or the palette) lists every
+installed extension as a card: its icon, name, version, publisher, the
+description, what it adds (worked out from the manifest), and why it is
+broken if it is. From a card:
+
+- **On / Off**, everywhere, or **in this workspace** only. A workspace's
+  choice wins over the global one, and *Use global setting* drops it. The
+  workspace is the window's workspace file, else its folder; a remote
+  folder is its own workspace, apart from the same path on this machine.
+  A window with no folder has only the global choice.
+- **Uninstall** moves the folder to the Trash. An extension installed as
+  a link (the development loop) loses only the link; its build folder is
+  untouched.
+- **Log** shows its lines in the Extension Log, **Folder** opens its folder.
+
+The choices are kept in `~/.config/LavaEditor/editor-extensions.json`
+(`$XDG_CONFIG_HOME`), beside `editor.json`, and every open window follows
+a change. Never in a folder's `.lava/settings.json`: a repository must not
+be able to turn on an extension its user turned off. An extension that is
+off is not loaded at all: no commands, languages, language servers or
+views, and nothing it claims (a file suffix, a server name) stands in
+another's way.
+
 ## The manifest
 
 ```json
 {
   "schemaVersion": 1,
   "id": "examples.text-commands",
+  "name": "Text Commands",
+  "description": "Sort lines, format JSON, and list TODOs.",
+  "version": "1.0.0",
+  "publisher": "Examples",
+  "email": "examples@example.com",
+  "icon": "icon.svg",
   "model": "model.wasm",
   "commands": [
     { "id": "sort-lines", "title": "Sort Lines", "kind": "command", "shortcut": "Ctrl+Alt+S" },
@@ -83,6 +114,12 @@ folder being edited. Opening a repository cannot install code.
 |---|---|
 | `schemaVersion` | `1`. |
 | `id` | The extension's id: lowercase letters, digits, `-`, `.` and `_`. Unique among installed extensions. |
+| `name` | What the extension manager calls it. The `id` when absent. |
+| `description` | A sentence or two for its card, up to 1024 bytes; the manager's search reads it. |
+| `version` | Free text for now, `"1.2.0"`: nothing compares versions yet. |
+| `publisher` | Who made it. |
+| `email` | The publisher's address, shown beside the name: `name@example.com`. |
+| `icon` | A `.png` or `.svg` file in the extension's folder, about 128 px square, for its card. Not the commands' `icon`, which is SVG path data for the activity bar. Without one the card shows the name's first letter. |
 | `model` | The model's file name, ending in `.wasm`. Required for every kind a model serves. |
 | `view` | The view's file name, ending in `.wasm`. Required for `viewSurface` and `sidebarView`. |
 | `commands` | The entries below. May be left out by an extension that only declares languages or language servers. |
@@ -105,7 +142,8 @@ Each command:
 | `container` | `sidebarSection` only, and required: `"explorer"`, `"sourceControl"`, or the `id` of a `sidebarContainer` of the same extension, whose view then holds it. |
 
 A manifest that breaks any of these is skipped, and the reason is in the
-Extension Log (View → Extension Log).
+Extension Log (View → Extension Log) and on its card in the extension
+manager, which still offers to uninstall it.
 
 ## Languages
 

@@ -166,7 +166,7 @@ extension EditorSession {
         closeCommandPalette()
     }
 
-    private func paletteReturnFocus() -> CommandPalette.ReturnFocus {
+    func paletteReturnFocus() -> CommandPalette.ReturnFocus {
         for candidate in [terminal.current, activeAgentTerminal?.session] {
             if let candidate, FocusManager.isFocused(candidate.focusID) {
                 return .terminal(candidate)
