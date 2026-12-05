@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "nprpc.npidl",
+  "languages": [
+    {
+      "id": "npidl",
+      "title": "NPIDL",
+      "fileExtensions": ["npidl"],
+      "lineComment": "//",
+      "blockComment": ["/*", "*/"],
+      "strings": [{ "open": "'", "close": "'", "escapes": false }],
+      "indentation": "braces",
+      "keywords": [
+        "alias", "const", "direct", "enum", "exception", "false", "helper",
+        "import", "in", "interface", "message", "module", "namespace", "of",
+        "one", "out", "raises", "true"
+      ],
+      "types": [
+        "bidi_stream", "boolean", "client_stream", "f32", "f64", "fd",
+        "i8", "i16", "i32", "i64", "object", "server_stream", "stream",
+        "string", "u8", "u16", "u32", "u64", "vector", "void"
+      ]
+    }
+  ],
+  "languageServers": [
+    {
+      "name": "npidl",
+      "languages": ["npidl"],
+      "command": ["/usr/local/bin/npidl", "--lsp"],
+      "rootMarkers": [".git"]
+    }
+  ]
+}
