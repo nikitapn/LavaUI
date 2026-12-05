@@ -7,12 +7,15 @@ public struct ServerCapabilities: Decodable, Sendable {
     public let syncKind: SyncKind
     public let openClose: Bool
     public let saveIncludesText: Bool?
+    public let supportsPullDiagnostics: Bool
+    let diagnosticIdentifier: String?
+    let diagnosticsHaveInterFileDependencies: Bool
     public let semanticTokens: SemanticTokenLegend?
     public let supportsSemanticTokensFull: Bool
     public let supportsSemanticTokensDelta: Bool
 
     private enum CodingKeys: String, CodingKey {
-        case positionEncoding, textDocumentSync, semanticTokensProvider
+        case positionEncoding, textDocumentSync, semanticTokensProvider, diagnosticProvider
     }
 
     private struct Sync: Decodable {
@@ -44,6 +47,12 @@ public struct ServerCapabilities: Decodable, Sendable {
             }
         }
 
+        let diagnosticProvider = try fields.decodeIfPresent(JSON.self, forKey: .diagnosticProvider)
+        if case .object = diagnosticProvider { supportsPullDiagnostics = true }
+        else { supportsPullDiagnostics = false }
+        diagnosticIdentifier = diagnosticProvider?["identifier"]?.string
+        diagnosticsHaveInterFileDependencies = diagnosticProvider?["interFileDependencies"] == .bool(true)
+
         let provider = try fields.decodeIfPresent(Tokens.self, forKey: .semanticTokensProvider)
         semanticTokens = provider?.legend
         switch provider?.full {
@@ -60,11 +69,13 @@ public struct ServerCapabilities: Decodable, Sendable {
         // request with nothing, and asks for another once it knows more.
         "workspace": .object([
             "configuration": .bool(true),
+            "diagnostics": .object(["refreshSupport": .bool(true)]),
             "semanticTokens": .object(["refreshSupport": .bool(true)]),
         ]),
         "window": .object(["workDoneProgress": .bool(true)]),
         "textDocument": .object([
             "publishDiagnostics": .object(["versionSupport": .bool(true)]),
+            "diagnostic": .object(["relatedDocumentSupport": .bool(false)]),
             "definition": .object(["linkSupport": .bool(true)]),
             "hover": .object(["contentFormat": .array([.string("plaintext"), .string("markdown")])]),
             // Snippets are what tell an editor where in `foo(, )` the caret

@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "id": "microsoft.typescript-go",
+  "languageServers": [
+    {
+      "name": "typescript-go",
+      "languages": ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+      "command": [
+        "/bin/sh",
+        "-c",
+        "case ${XDG_DATA_HOME:-} in /*) data_dir=\"$XDG_DATA_HOME\" ;; *) data_dir=\"$HOME/.local/share\" ;; esac; dir=\"$data_dir/lavaeditor/extensions/microsoft.typescript-go\"; IFS= read -r version < \"$dir/server-version\" || exit 1; exec \"$dir/server/$version/lib/tsc\" \"$@\"",
+        "lava-typescript-go",
+        "--lsp",
+        "--stdio"
+      ],
+      "rootMarkers": ["tsconfig.json", "jsconfig.json", ".git"]
+    }
+  ]
+}

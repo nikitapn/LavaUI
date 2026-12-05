@@ -18,6 +18,11 @@ public struct PublishedDiagnostics: Decodable, Sendable, Equatable {
     public let diagnostics: [LSPDiagnostic]
 }
 
+struct DocumentDiagnosticReport: Decodable {
+    let kind: String
+    let items: [LSPDiagnostic]?
+}
+
 public struct LSPLocation: Codable, Sendable, Equatable {
     public let uri: String
     public let range: LSPRange

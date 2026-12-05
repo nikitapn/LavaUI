@@ -94,6 +94,21 @@ final class ExtensionLanguageServerTests: XCTestCase {
         XCTAssertTrue(merged.contains { $0.name == "glsl" })
     }
 
+    func testTypeScriptAndJavaScriptLanguageIDs() {
+        for (suffixes, language) in [
+            (["ts", "mts", "cts"], "typescript"),
+            (["tsx"], "typescriptreact"),
+            (["js", "mjs", "cjs"], "javascript"),
+            (["jsx"], "javascriptreact"),
+        ] {
+            for suffix in suffixes {
+                let file = URL(fileURLWithPath: "/project/file.\(suffix)")
+                XCTAssertEqual(LanguageServers.languageID(for: file), language)
+                XCTAssertEqual(Language.of(file), .javascript)
+            }
+        }
+    }
+
     func testModelBackedLanguageServerThroughLSPClient() throws {
         let modelRuntime = InProcessModelLanguageServerRuntime { _ in
             var features = LavaLanguageServer.LanguageServer.Features()

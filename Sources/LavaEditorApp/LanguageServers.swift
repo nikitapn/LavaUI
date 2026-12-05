@@ -159,6 +159,10 @@ final class LanguageServers {
         unserved.formIntersection(live)
         retireUnrelatedServers(workspaceRoot)
         semantic = semantic.filter { live.contains($0.key) }
+        // Pulled problems are asked again for the tab in front only, for the
+        // same reason as the highlighting below.
+        let front = opened[active]
+        for (key, server) in servers { server.client.focus(uri: front?.key == key ? front?.uri : nil) }
         // Highlighting only for the tab in front: it is what is on screen,
         // and a server asked about every tab after each edit does the work
         // of all of them.
@@ -425,7 +429,7 @@ final class LanguageServers {
         }
         let uri = URL(fileURLWithPath: path).absoluteString
         let encoding = capabilities.positionEncoding
-        server.client.didOpen(uri: uri, languageID: language, text: text)
+        server.client.didOpen(uri: uri, languageID: language, text: text, pullDiagnostics: false)
         let owner = LanguageServersRef(self)
         server.client.semanticTokens(uri: uri) { result in
             MainQueue.async {
@@ -820,6 +824,10 @@ final class LanguageServers {
         case "c": return "c"
         case "h", "hh", "hpp", "hxx", "cc", "cpp", "cxx", "c++", "ipp", "inl": return "cpp"
         case "m", "mm": return "objective-c"
+        case "ts", "mts", "cts": return "typescript"
+        case "tsx": return "typescriptreact"
+        case "js", "mjs", "cjs": return "javascript"
+        case "jsx": return "javascriptreact"
         default:
             let language = Language.of(url)
             return language == .plain ? nil : language.rawValue

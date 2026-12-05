@@ -70,7 +70,7 @@ struct Language: Hashable {
         case "swift": return .swift
         case "c", "h", "cc", "cpp", "cxx", "c++", "hpp", "hh", "hxx", "ipp", "inl", "m", "mm": return .c
         case "py", "pyw": return .python
-        case "js", "mjs", "ts", "jsx", "tsx": return .javascript
+        case "js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx": return .javascript
         case "json": return .json
         case "md", "markdown": return .markdown
         case "org": return .org

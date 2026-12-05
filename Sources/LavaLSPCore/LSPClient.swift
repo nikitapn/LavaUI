@@ -65,6 +65,10 @@ public final class LSPClient: @unchecked Sendable {
         var language: String
         var version: Int
         var text: String
+        var pullDiagnostics: Bool
+        /// Its pulled problems may be out of date because another file
+        /// changed; asked again when it comes to the front.
+        var diagnosticsStale = false
     }
 
     private var config: LanguageServerConfig
@@ -83,6 +87,9 @@ public final class LSPClient: @unchecked Sendable {
     private var retryDelay: TimeInterval = 0
     private var pending: [String: Reply<JSON>] = [:]
     private var documents: [String: Document] = [:]
+    private var diagnosticRequests: [String: LSPRequestID] = [:]
+    /// The document in front, the one pulled again when another changes.
+    private var focusedDocument: String?
     private var stopCallbacks: [@Sendable () -> Void] = []
 
     /// `processes` starts the server — here, or on the host of a remote
@@ -299,6 +306,7 @@ public final class LSPClient: @unchecked Sendable {
         transport = nil
         capabilities = nil
         state = stopping ? .stopping : .idle
+        diagnosticRequests.removeAll()
         failRequests(.serverExited(exit))
         let willRestart = !stopping && retries < restart.maxRetries
         emit(.exited(exit, willRestart: willRestart))
@@ -373,6 +381,13 @@ public final class LSPClient: @unchecked Sendable {
             if let id = message["id"] {
                 reply(to: method, id: id, params: message["params"])
             } else if method == "textDocument/publishDiagnostics", let params = message["params"] {
+                // A server that answers pulls has its pushes ignored for
+                // documents that pull, on purpose: typescript-go pushes an
+                // empty list and reports problems only on pull, and the push
+                // would wipe the pulled report. A server that pushed some
+                // problems and pulled others would lose the pushed ones.
+                if capabilities?.supportsPullDiagnostics == true,
+                   let uri = params["uri"]?.string, documents[uri]?.pullDiagnostics == true { return }
                 do { emit(.diagnostics(try params.decode(PublishedDiagnostics.self))) }
                 catch { emit(.failed(.invalidResponse(String(describing: error)))) }
             } else {
@@ -407,6 +422,9 @@ public final class LSPClient: @unchecked Sendable {
             // saying what it said before is out of date.
             send(["id": id, "result": .null])
             emit(.refresh(.semanticTokens))
+        case "workspace/diagnostic/refresh":
+            send(["id": id, "result": .null])
+            markDiagnosticsStale(except: nil)
         default:
             send(["id": id, "error": .object(["code": .integer(-32601), "message": .string("Method not found")])])
         }
@@ -419,10 +437,21 @@ public final class LSPClient: @unchecked Sendable {
 
 extension LSPClient {
     /// Keeps the latest open snapshots for replay after an automatic restart.
-    public func didOpen(uri: String, languageID: String, text: String, version: Int = 1) {
+    public func didOpen(uri: String, languageID: String, text: String, version: Int = 1,
+                        pullDiagnostics: Bool = true) {
         stateQueue.async {
-            guard self.state != .stopping, self.documents[uri] == nil else { return }
-            let document = Document(language: languageID, version: version, text: text)
+            guard self.state != .stopping else { return }
+            if var document = self.documents[uri] {
+                // A tab can take over a document opened to warm semantic tokens.
+                if pullDiagnostics, !document.pullDiagnostics {
+                    document.pullDiagnostics = true
+                    self.documents[uri] = document
+                    self.scheduleDiagnostics(for: uri)
+                }
+                return
+            }
+            let document = Document(language: languageID, version: version, text: text,
+                                    pullDiagnostics: pullDiagnostics)
             self.documents[uri] = document
             if self.state == .ready { self.openOnServer(uri, document) }
         }
@@ -457,28 +486,36 @@ extension LSPClient {
                     "contentChanges": .array([content]),
                 ]))
             }
+            self.scheduleDiagnostics(for: uri)
+            if self.capabilities?.diagnosticsHaveInterFileDependencies == true {
+                self.markDiagnosticsStale(except: uri)
+            }
         }
     }
 
     public func didSave(uri: String) {
         stateQueue.async {
-            guard self.state == .ready, let document = self.documents[uri],
-                  let includeText = self.capabilities?.saveIncludesText else { return }
-            var params = ["textDocument": Self.documentID(uri)]
-            if includeText { params["text"] = .string(document.text) }
-            self.sendNotification("textDocument/didSave", .object(params))
+            guard self.state == .ready, let document = self.documents[uri] else { return }
+            if let includeText = self.capabilities?.saveIncludesText {
+                var params = ["textDocument": Self.documentID(uri)]
+                if includeText { params["text"] = .string(document.text) }
+                self.sendNotification("textDocument/didSave", .object(params))
+            }
+            self.scheduleDiagnostics(for: uri)
         }
     }
 
     public func didClose(uri: String) {
         stateQueue.async {
-            guard self.documents.removeValue(forKey: uri) != nil,
-                  self.state == .ready, self.capabilities?.openClose == true else { return }
+            guard self.documents.removeValue(forKey: uri) != nil else { return }
+            self.cancelDiagnostics(for: uri)
+            guard self.state == .ready, self.capabilities?.openClose == true else { return }
             self.sendNotification("textDocument/didClose", .object(["textDocument": Self.documentID(uri)]))
         }
     }
 
     private func openOnServer(_ uri: String, _ document: Document) {
+        scheduleDiagnostics(for: uri)
         guard capabilities?.openClose == true else { return }
         sendNotification("textDocument/didOpen", .object([
             "textDocument": .object([
@@ -486,6 +523,80 @@ extension LSPClient {
                 "version": .integer(document.version), "text": .string(document.text),
             ]),
         ]))
+    }
+
+    /// Says which document is in front, nil for none of this server's. One
+    /// whose problems went out of date while it was behind is pulled now.
+    public func focus(uri: String?) {
+        stateQueue.async {
+            guard self.focusedDocument != uri else { return }
+            self.focusedDocument = uri
+            if let uri, self.documents[uri]?.diagnosticsStale == true { self.scheduleDiagnostics(for: uri, delay: .milliseconds(0)) }
+        }
+    }
+
+    /// Another file changed, or the server said its reports are out of date.
+    /// Only the document in front is pulled again; asking about every open
+    /// file after each edit costs a full check of each, and nobody sees the
+    /// rest until they come to the front.
+    private func markDiagnosticsStale(except changed: String?) {
+        for uri in documents.keys where uri != changed {
+            if uri == focusedDocument {
+                scheduleDiagnostics(for: uri, delay: changed == nil ? .milliseconds(0) : .milliseconds(750))
+            } else if documents[uri]?.pullDiagnostics == true {
+                documents[uri]?.diagnosticsStale = true
+            }
+        }
+    }
+
+    /// `attempt` counts retries after the server cancelled: each waits twice
+    /// as long, and after `maxDiagnosticRetries` the document waits for an
+    /// edit, a refresh or coming to the front.
+    private func scheduleDiagnostics(for uri: String, delay: DispatchTimeInterval = .milliseconds(200),
+                                     attempt: Int = 0) {
+        guard state == .ready, capabilities?.supportsPullDiagnostics == true,
+              let document = documents[uri], document.pullDiagnostics else { return }
+        cancelDiagnostics(for: uri)
+        documents[uri]?.diagnosticsStale = false
+        let id = LSPRequestID()
+        let version = document.version
+        diagnosticRequests[uri] = id
+        stateQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.state == .ready, self.diagnosticRequests[uri] == id else { return }
+            var params = ["textDocument": Self.documentID(uri)]
+            if let identifier = self.capabilities?.diagnosticIdentifier {
+                params["identifier"] = .string(identifier)
+            }
+            self.sendRequest(id, method: "textDocument/diagnostic", params: .object(params), timeout: 30) { [weak self] result in
+                guard let self, self.diagnosticRequests[uri] == id else { return }
+                self.diagnosticRequests[uri] = nil
+                guard self.state == .ready, self.documents[uri]?.version == version else { return }
+                // ServerCancelled requests are retried unless the server opts
+                // out, backing off: a server still loading a project can
+                // cancel every request for a while.
+                if case .failure(.rpc(code: -32802, message: _, data: let data)) = result,
+                   data?["retriggerRequest"] != .bool(false) {
+                    if attempt < Self.maxDiagnosticRetries {
+                        let wait = min(200 << (attempt + 1), 5000)
+                        self.scheduleDiagnostics(for: uri, delay: .milliseconds(wait), attempt: attempt + 1)
+                    } else {
+                        self.documents[uri]?.diagnosticsStale = true
+                    }
+                    return
+                }
+                guard let report = try? result.get().decode(DocumentDiagnosticReport.self),
+                      report.kind == "full", let items = report.items else { return }
+                self.emit(.diagnostics(.init(uri: uri, version: version, diagnostics: items)))
+            }
+        }
+    }
+
+    static let maxDiagnosticRetries = 6
+
+    private func cancelDiagnostics(for uri: String) {
+        guard let id = diagnosticRequests.removeValue(forKey: uri),
+              pending.removeValue(forKey: id.value) != nil else { return }
+        sendNotification("$/cancelRequest", .object(["id": .string(id.value)]))
     }
 
     static func documentID(_ uri: String) -> JSON {

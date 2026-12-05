@@ -10,6 +10,8 @@ stdin = sys.stdin.buffer
 stdout = sys.stdout.buffer
 seen = []
 waiting = set()
+held_diagnostic = None
+pulled = []
 answers = {}
 shutting_down = False
 
@@ -54,6 +56,9 @@ while (message := read()) is not None:
             "full": {"delta": True}}}
         if mode != "full":
             caps["positionEncoding"] = "utf-8"
+        if mode == "pull":
+            assert params["capabilities"]["workspace"]["diagnostics"]["refreshSupport"]
+            caps["diagnosticProvider"] = {"identifier": "fake", "interFileDependencies": True}
         reply({"capabilities": caps})
     elif method == "initialized":
         sys.stderr.write("x" * 80000 + "\nready\n")
@@ -80,18 +85,46 @@ while (message := read()) is not None:
         send(id=20, method="workspace/configuration", params={"items": [{"section": "editor.option"}]})
     elif method == "fake/seen":
         reply(seen)
+    elif method == "fake/pulled":
+        reply(pulled)
+    elif method == "fake/refreshDiagnostics":
+        send(id="diagnostic-refresh", method="workspace/diagnostic/refresh")
     elif method == "fake/echo":
         reply(params)
     elif method == "fake/wait":
         waiting.add(message["id"])
     elif method == "$/cancelRequest":
         request_id = params["id"]
-        assert request_id in waiting
-        waiting.remove(request_id)
-        send(id=request_id, error={"code": -32800, "message": "cancelled"})
-        notify("fake/cancelled", None)
+        if request_id == held_diagnostic:
+            # An out-of-date reply racing with the client's cancellation.
+            send(id=request_id, result={"kind": "full", "items": []})
+            held_diagnostic = None
+        else:
+            assert request_id in waiting
+            waiting.remove(request_id)
+            send(id=request_id, error={"code": -32800, "message": "cancelled"})
+            notify("fake/cancelled", None)
     elif method == "textDocument/semanticTokens/full":
         reply({"resultId": "full", "data": [0, 4, 1, 0, 1]})
+    elif method == "textDocument/diagnostic":
+        assert mode == "pull" and params["identifier"] == "fake"
+        uri = params["textDocument"]["uri"]
+        pulled.append(uri.rsplit("/", 1)[-1])
+        doc = next(entry["params"]["textDocument"] for entry in reversed(seen)
+                   if entry["params"]["textDocument"]["uri"] == uri)
+        if uri.endswith("cancelled.ts") and pulled.count("cancelled.ts") <= 2:
+            # Still loading the project: try again later.
+            send(id=message["id"], error={"code": -32802, "message": "loading",
+                                          "data": {"retriggerRequest": True}})
+        elif uri.endswith("held.ts") and doc["version"] == 2:
+            held_diagnostic = message["id"]
+            notify("fake/diagnosticHeld", None)
+        else:
+            items = [] if doc["version"] > 1 else [{
+                "range": {"start": {"line": 0, "character": 0},
+                          "end": {"line": 0, "character": 1}},
+                "severity": 1, "message": "pulled error"}]
+            reply({"kind": "full", "items": items})
     elif method == "textDocument/semanticTokens/full/delta":
         assert params["previousResultId"] == "full"
         reply({"resultId": "delta", "edits": [{"start": 1, "deleteCount": 1, "data": [6]}]})

@@ -146,6 +146,85 @@ extension LavaLSPCoreTests {
         #expect(exit == ServerExit(status: 9, signaled: true))
     }
 
+    @Test func diagnosticsArePulledOnOpenChangeAndRefresh() async throws {
+        let workspace = try temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let events = Inbox<LSPEvent>()
+        let client = fakeClient("pull", root: workspace, events: events)
+        defer { client.stop() }
+        client.start()
+        let capabilities = try await ready(events)
+        #expect(capabilities.supportsPullDiagnostics)
+
+        let uri = workspace.appendingPathComponent("held.ts").absoluteString
+        client.didOpen(uri: uri, languageID: "typescript", text: "error")
+        client.focus(uri: uri)
+        let first = try await diagnostics(events, uri: uri)
+        #expect(first.version == 1)
+        #expect(first.diagnostics.map(\.message) == ["pulled error"])
+
+        client.didChange(uri: uri, text: "still broken")
+        _ = try await events.take("out-of-date request", matching: notification("fake/diagnosticHeld"))
+        client.didChange(uri: uri, text: "fixed")
+        let updated = try await diagnostics(events, uri: uri)
+        #expect(updated.version == 3)
+        #expect(updated.diagnostics.isEmpty)
+
+        client.notify("fake/refreshDiagnostics")
+        let refreshed = try await diagnostics(events, uri: uri)
+        #expect(refreshed == updated)
+    }
+
+    @Test func otherFilesArePulledAgainWhenTheyComeToTheFront() async throws {
+        let workspace = try temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let events = Inbox<LSPEvent>()
+        let client = fakeClient("pull", root: workspace, events: events)
+        defer { client.stop() }
+        client.start()
+        _ = try await ready(events)
+
+        let a = workspace.appendingPathComponent("a.ts").absoluteString
+        let b = workspace.appendingPathComponent("b.ts").absoluteString
+        client.didOpen(uri: a, languageID: "typescript", text: "error")
+        client.didOpen(uri: b, languageID: "typescript", text: "error")
+        client.focus(uri: a)
+        _ = try await diagnostics(events, uri: a)
+        _ = try await diagnostics(events, uri: b)
+
+        // The server's problems depend on other files, but only the file in
+        // front is asked again: b waits until it is shown.
+        client.didChange(uri: a, text: "fixed")
+        #expect(try await diagnostics(events, uri: a).version == 2)
+        try await Task.sleep(for: .seconds(1))
+        let pulled: [String] = try await response("pulls") {
+            client.request("fake/pulled", as: [String].self, completion: $0)
+        }
+        #expect(pulled.sorted() == ["a.ts", "a.ts", "b.ts"])
+
+        client.focus(uri: b)
+        #expect(try await diagnostics(events, uri: b).version == 1)
+    }
+
+    @Test func aCancelledPullIsRetried() async throws {
+        let workspace = try temporaryWorkspace()
+        defer { try? FileManager.default.removeItem(at: workspace) }
+        let events = Inbox<LSPEvent>()
+        let client = fakeClient("pull", root: workspace, events: events)
+        defer { client.stop() }
+        client.start()
+        _ = try await ready(events)
+
+        // Cancelled twice by the server, answered the third time.
+        let uri = workspace.appendingPathComponent("cancelled.ts").absoluteString
+        client.didOpen(uri: uri, languageID: "typescript", text: "error")
+        #expect(try await diagnostics(events, uri: uri).diagnostics.map(\.message) == ["pulled error"])
+        let pulled: [String] = try await response("pulls") {
+            client.request("fake/pulled", as: [String].self, completion: $0)
+        }
+        #expect(pulled == ["cancelled.ts", "cancelled.ts", "cancelled.ts"])
+    }
+
     @Test(.enabled(if: FileManager.default.isExecutableFile(atPath: "/usr/bin/sourcekit-lsp"),
                    "/usr/bin/sourcekit-lsp is absent"))
     func sourceKitLSPIntegration() async throws {
