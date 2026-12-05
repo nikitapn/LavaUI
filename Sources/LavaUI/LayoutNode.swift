@@ -655,6 +655,15 @@ final class LeafNode: YogaBoxNode {
     var highlightSource: HighlightSource?
     /// `EditorView.projectionSource`.
     var projectionSource: RowProjectionSource?
+    /// What `projectionSource` answered for each logical line, for the
+    /// revision and source it answered about. A wrapped line is many rows,
+    /// and each asked for the whole line's replacements — a 4,000-character
+    /// Markdown table row on screen was copied and projected twenty-five
+    /// times a frame — and every line on screen was projected again on every
+    /// frame of a scroll, when nothing but the offset had changed.
+    private var lineProjections: (source: ObjectIdentifier, revision: UInt64,
+                                  lines: [Int: (isCaretLine: Bool, spans: [HighlightSpan],
+                                                replacements: [InlineReplacement])])?
     var codeStyle: CodeStyle?
     var showsGutter = false
     var gutterWidth: Float = 0
@@ -1258,14 +1267,12 @@ final class LeafNode: YogaBoxNode {
         let logical = logicalLine ?? self.logicalLine(ofRow: row)
         let caretLine = caretLogicalLine ?? self.logicalLine(ofRow: displayCaretPosition().row)
         let isCaretLine = logical == caretLine
-        let fullText: String
-        if !wraps {
-            fullText = lineText
-        } else {
+        var fullText: String {
+            guard wraps else { return lineText }
             let extent = logicalLineRange(ofRow: row)
             let start = textIndex(atOffset: extent.lowerBound)
             let end = editing.text.index(start, offsetBy: extent.upperBound - extent.lowerBound)
-            fullText = String(editing.text[start..<end])
+            return String(editing.text[start..<end])
         }
         let spans: [HighlightSpan]
         if let logicalSpans {
@@ -1280,9 +1287,21 @@ final class LeafNode: YogaBoxNode {
         } else {
             spans = []
         }
-        let raw = source.replacements(
-            forLine: logical, text: fullText, spans: spans, isCaretLine: isCaretLine
-        )
+        let raw: [InlineReplacement]
+        let key = (ObjectIdentifier(source), editing.revision)
+        if let known = lineProjections, known.source == key.0, known.revision == key.1,
+           let entry = known.lines[logical], entry.isCaretLine == isCaretLine, entry.spans == spans {
+            raw = entry.replacements
+        } else {
+            raw = source.replacements(
+                forLine: logical, text: fullText, spans: spans, isCaretLine: isCaretLine
+            )
+            if lineProjections?.source != key.0 || lineProjections?.revision != key.1
+                || (lineProjections?.lines.count ?? 0) >= 1024 {
+                lineProjections = (key.0, key.1, [:])
+            }
+            lineProjections?.lines[logical] = (isCaretLine, spans, raw)
+        }
         guard !raw.isEmpty else { return .identity(lineText) }
         let rowReplacements = wraps
             ? raw.clipped(to: columnStart(ofRow: row)..<(columnStart(ofRow: row) + lineText.count))

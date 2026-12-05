@@ -1506,7 +1506,13 @@ so headless test runs skip it too.
 3. **Do not** link NPRPC into `LavaUI`. Keep unsafeFlags out of the framework
    package.
 4. Prefer **UTF-8 byte offsets** for hot text paths (`LavaText`); grapheme
-   walks are O(n) and show up as typing cost on large buffers.
+   walks are O(n) and show up as typing cost on large buffers. Asking a
+   shaped line about many columns — spans, matches, fills — goes through
+   `ShapedRun.columns()` (built once, kept with the run by `UIFont.shapedRun`),
+   never `caretX(for:)` plus `index(_:offsetBy:)` per column: that was a walk
+   of the line per span, and 130 ms a frame scrolling past one 8,000-character
+   Markdown table row in this file. `emitCodeLine` also draws only what falls
+   inside the editor's width.
 5. Keep pure logic in `LavaText` / `*Core` so tests stay headless.
 6. Match existing prose style in this codebase: short comments that explain
    *why*, especially around process boundaries and ownership.

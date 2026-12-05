@@ -149,6 +149,10 @@ public final class UIFont: @unchecked Sendable {
     /// Shaped runs keyed by line text. Shaping is the expensive part of text,
     /// so this is what keeps re-emission cheap.
     private var shapeCache: [String: [ShapedGlyph]] = [:]
+    /// The same lines' `ShapedRun`s: their grapheme and caret tables are a
+    /// walk of the line, which the editor asked for on every row of every
+    /// frame. Bounded and dropped like `shapeCache`.
+    private var runCache: [String: ShapedRun] = [:]
     private var spaceMetricsCache: (glyphId: UInt32, advance: Float)?
 
     /// Trimmed-with-ellipsis lines, keyed by the untrimmed line and the width
@@ -513,6 +517,17 @@ public final class UIFont: @unchecked Sendable {
 
     private static let shapeCacheLimit = 4096
 
+    func cachedRun(_ text: String) -> ShapedRun? { runCache[text] }
+
+    /// A run's tables are some 28 bytes a character; a minified file's one
+    /// line is megabytes, and is rebuilt rather than kept.
+    func remember(_ run: ShapedRun) -> ShapedRun {
+        guard run.text.utf8.count <= 65_536 else { return run }
+        if runCache.count >= Self.shapeCacheLimit { runCache.removeAll(keepingCapacity: true) }
+        runCache[run.text] = run
+        return run
+    }
+
     /// Raw shaping against this face alone. `glyphId == 0` is HarfBuzz's
     /// `.notdef` — the character is not in this face's cmap, and rendering it
     /// draws a tofu box.
@@ -783,6 +798,7 @@ public final class UIFont: @unchecked Sendable {
     /// are keyed by string only, since a `UIFont` is one face at one size.
     public func clearShapeCache() {
         shapeCache.removeAll(keepingCapacity: true)
+        runCache.removeAll(keepingCapacity: true)
         ellipsisCache.removeAll(keepingCapacity: true)
     }
 

@@ -2894,6 +2894,7 @@ extension DrawList {
         leaf.clampScroll(font: font)
 
         let textX = x + leaf.gutterWidth + inset - leaf.scrollX
+        let visibleText = (x + leaf.gutterWidth)...max(x + leaf.gutterWidth, x + w)
 
         // Both cached on `leaf` against the exact `focus`/`affinity` they
         // were computed from — see `LeafNode.focusOffset()`/`focusRow()`.
@@ -3349,12 +3350,13 @@ extension DrawList {
                 }
             }
 
-            func shownX(_ column: Int) -> Float {
-                let clamped = max(0, min(column, shownText.count))
-                return run.caretX(for: shownText.index(shownText.startIndex, offsetBy: clamped))
-            }
+            // One pass over the row for every column question below: each
+            // used to walk the line from its start (see `ShapedRun.Columns`).
+            let columns = run.columns()
+            let lineCount = lineText.count
+            func shownX(_ column: Int) -> Float { columns.caretX(column) }
             func columnX(_ column: Int) -> Float {
-                shownX(shown(max(0, min(column, lineText.count))))
+                shownX(shown(max(0, min(column, lineCount))))
             }
 
             if !leaf.rangeFills.isEmpty {
@@ -3464,7 +3466,8 @@ extension DrawList {
                 }
                 emitCodeLine(
                     shownText, spans: drawSpans,
-                    style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
+                    style: style, run: run, columns: columns, visible: visibleText,
+                    font: font, x: textX, y: rowTop, h: lineH
                 )
             } else {
                 // The buffer's spans moved to where their text is shown; an
@@ -3482,7 +3485,8 @@ extension DrawList {
                 }
                 emitCodeLine(
                     shownText, spans: shownSpans,
-                    style: style, run: run, font: font, x: textX, y: rowTop, h: lineH
+                    style: style, run: run, columns: columns, visible: visibleText,
+                    font: font, x: textX, y: rowTop, h: lineH
                 )
             }
             // Struck through over the glyphs, so it reads as "this goes".
@@ -3733,73 +3737,86 @@ extension DrawList {
     /// span boundary — a ligature spanning a keyword edge would break. That is
     /// the same trade every token-colouring editor makes, and it only shows on
     /// text where a ligature straddles two token types.
+    /// `visible` is the window-space x span the row is seen through, when the
+    /// caller knows it: a piece of the line wholly outside it is not drawn,
+    /// and one reaching past it is cut a character beyond the edge. A line
+    /// with no wrapping can be thousands of characters long, and every glyph
+    /// of it went into the draw list on every frame of a scroll.
     private func emitCodeLine(
         _ line: String, spans: [HighlightSpan], style: CodeStyle,
-        run: ShapedRun, font: UIFont, x: Float, y: Float, h: Float
+        run: ShapedRun, columns: ShapedRun.Columns? = nil, visible: ClosedRange<Float>? = nil,
+        font: UIFont, x: Float, y: Float, h: Float
     ) {
         guard !line.isEmpty else { return }
-        guard !spans.isEmpty else {
-            text(line, x: x - 4, y: y, w: 10_000, h: h, color: style.text, font: font)
-            return
+        let columns = columns ?? run.columns()
+        let count = columns.count
+
+        /// The part of `a..<b` worth drawing, or nil when none is.
+        func shownPart(_ a: Int, _ b: Int) -> Range<Int>? {
+            guard let visible else { return a..<b }
+            let left = x + columns.caretX(a), right = x + columns.caretX(b)
+            guard right >= visible.lowerBound, left <= visible.upperBound else { return nil }
+            var from = a, to = b
+            if left < visible.lowerBound {
+                from = max(a, columns.firstColumn(atOrAfter: visible.lowerBound - x) - 2)
+            }
+            if right > visible.upperBound {
+                to = min(b, columns.firstColumn(atOrAfter: visible.upperBound - x) + 2)
+            }
+            return from < to ? from..<to : nil
+        }
+        func plain(_ a: Int, _ b: Int, color: Color, font: UIFont) {
+            guard let part = shownPart(a, b) else { return }
+            text(
+                String(columns.slice(line, part)), x: x + columns.caretX(part.lowerBound) - 4, y: y,
+                w: 10_000, h: h, color: color, font: font
+            )
         }
 
-        func slice(_ r: Range<Int>) -> String {
-            let a = line.index(line.startIndex, offsetBy: max(0, min(r.lowerBound, line.count)))
-            let b = line.index(line.startIndex, offsetBy: max(0, min(r.upperBound, line.count)))
-            return String(line[a..<b])
-        }
-        func xFor(_ column: Int) -> Float {
-            let c = max(0, min(column, line.count))
-            return run.caretX(for: line.index(line.startIndex, offsetBy: c))
+        guard !spans.isEmpty else {
+            plain(0, count, color: style.text, font: font)
+            return
         }
 
         let rich = style.hasSpanStyles
         var cursor = 0
-        for span in spans.sorted(by: { $0.range.lowerBound < $1.range.lowerBound }) {
-            if span.range.lowerBound > cursor {
-                let plain = slice(cursor..<span.range.lowerBound)
-                text(
-                    plain, x: x + xFor(cursor) - 4, y: y, w: 10_000, h: h,
-                    color: style.text, font: font
-                )
+        let inOrder = zip(spans, spans.dropFirst()).allSatisfy { $0.range.lowerBound <= $1.range.lowerBound }
+        let ordered = inOrder ? spans : spans.sorted { $0.range.lowerBound < $1.range.lowerBound }
+        for span in ordered {
+            let lower = max(0, min(span.range.lowerBound, count))
+            let upper = max(lower, min(span.range.upperBound, count))
+            if lower > cursor {
+                plain(cursor, lower, color: style.text, font: font)
             }
             let spanStyle = rich ? style.spanStyle(for: span.styleIndex) : nil
             let spanColor = spanStyle?.color ?? style.color(for: span.styleIndex)
             let spanFont = rich ? style.font(for: spanStyle, base: font) : font
-            let startX = x + xFor(span.range.lowerBound)
+            let startX = x + columns.caretX(lower)
             if let spanStyle, spanStyle.background != nil || spanStyle.underline || spanStyle.strikethrough {
-                let endX = x + xFor(span.range.upperBound)
+                let endX = x + columns.caretX(upper)
                 let spanW = endX - startX
-                if let bg = spanStyle.background, spanW > 0 {
+                let seen = visible.map { endX >= $0.lowerBound && startX <= $0.upperBound } ?? true
+                if seen, let bg = spanStyle.background, spanW > 0 {
                     roundedRect(
                         x: startX - 2, y: y + 1,
                         w: spanW + 4, h: max(1, h - 2),
                         color: bg, radius: spanStyle.cornerRadius
                     )
                 }
-                text(
-                    slice(span.range), x: startX - 4, y: y,
-                    w: 10_000, h: h, color: spanColor, font: spanFont
-                )
-                if spanStyle.underline, spanW > 0 {
+                plain(lower, upper, color: spanColor, font: spanFont)
+                if seen, spanStyle.underline, spanW > 0 {
                     rect(x: startX, y: y + h - 2, w: spanW, h: 1, color: spanColor.opacity(0.75))
                 }
-                if spanStyle.strikethrough, spanW > 0 {
+                if seen, spanStyle.strikethrough, spanW > 0 {
                     rect(x: startX, y: y + (h / 2).rounded(), w: spanW, h: 1, color: spanColor.opacity(0.8))
                 }
             } else {
-                text(
-                    slice(span.range), x: startX - 4, y: y,
-                    w: 10_000, h: h, color: spanColor, font: spanFont
-                )
+                plain(lower, upper, color: spanColor, font: spanFont)
             }
-            cursor = max(cursor, span.range.upperBound)
+            cursor = max(cursor, upper)
         }
-        if cursor < line.count {
-            text(
-                slice(cursor..<line.count), x: x + xFor(cursor) - 4, y: y,
-                w: 10_000, h: h, color: style.text, font: font
-            )
+        if cursor < count {
+            plain(cursor, count, color: style.text, font: font)
         }
     }
 
