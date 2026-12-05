@@ -16,12 +16,14 @@ enum Fonts {
     /// twenty-point text read as the same weight of mark on a screen.
     private static let sizeForWidth: [Float: Float] = [2: 14, 4: 20, 7: 28, 12: 40]
 
-    static func warm() {
+    static func warm(into editor: Editor) {
         for width in ShotOutput.widths {
-            guard let size = sizeForWidth[width] else { continue }
-            faces[width] = UIFont.loadUI(
-                assetsRoot: LavaResources.root, pixelSize: size
-            )
+            guard let size = sizeForWidth[width],
+                  let face = UIFont.loadUI(
+                      assetsRoot: LavaResources.root, pixelSize: size
+                  ) else { continue }
+            face.registerWithEngine(editor)
+            faces[width] = face
         }
     }
 

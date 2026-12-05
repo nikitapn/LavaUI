@@ -30,7 +30,10 @@ guard let editor = LavaClient.open(
     options: [.singleInstance, .alwaysOnTop, .fixedFrame]
 ) else { exit(1) }
 
-FindFonts.small = UIFont.loadUI(assetsRoot: LavaResources.root, pixelSize: 13)
+if let small = UIFont.loadUI(assetsRoot: LavaResources.root, pixelSize: 13) {
+    small.registerWithEngine(editor)
+    FindFonts.small = small
+}
 FindFonts.mono = {
     // Registered with the editor or the glyph ids are looked up in some other
     // face on the compositor's side — see LavaDebug's `mono`.

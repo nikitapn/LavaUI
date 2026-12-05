@@ -28,7 +28,7 @@ struct LavaShotApp {
 
         // Before the first frame: a label typed into a face that is still
         // loading draws at the wrong size and jumps when it arrives.
-        Fonts.warm()
+        Fonts.warm(into: editor)
 
         let session = ShotSession(editor: editor)
         session.onQuit { [session] in

@@ -230,7 +230,10 @@ BootTrace.mark("compositor connected")
 
 // After `open`: a face is registered with the compositor, which only now
 // exists to register it with.
-LauncherLayout.smallFont = UIFont.loadUI(assetsRoot: LavaResources.root, pixelSize: 13)
+if let small = UIFont.loadUI(assetsRoot: LavaResources.root, pixelSize: 13) {
+    small.registerWithEngine(editor)
+    LauncherLayout.smallFont = small
+}
 
 // Seeded here rather than left to the ruler, which only runs at paint and so
 // would be a frame late. A frame late is not a cosmetic problem: the decode

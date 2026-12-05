@@ -656,6 +656,7 @@ public final class DrawList {
         color: Color, font: UIFont? = nil
     ) {
         guard let font = font ?? FontStore.default, !string.isEmpty else { return }
+        font.ensureRegistered(with: editor)
         let run = font.shape(string)
         guard !run.isEmpty else { return }
 
@@ -4082,9 +4083,10 @@ extension DrawList {
         pushClip(x: box.x, y: box.y, w: box.w, h: box.h)
         defer { popClip() }
         let base = UInt32(glyphCount)
+        font.ensureRegistered(with: editor)
         var engineIDs: [UInt32: UInt32] = [0: font.engineId]
         for (id, face) in fonts where id != 0 {
-            if face.engineId == 0 { face.registerWithEngine(editor) }
+            face.ensureRegistered(with: editor)
             engineIDs[id] = face.engineId
         }
         for var glyph in surface.glyphs {

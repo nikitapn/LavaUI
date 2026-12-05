@@ -145,6 +145,11 @@ public final class UIFont: @unchecked Sendable {
     /// `GlyphInstance` so the renderer resolves face-relative glyph ids
     /// against the face they were actually shaped with.
     public internal(set) var engineId: UInt32 = 0
+    /// Whether `registerWithEngine` has succeeded for this face. Separate from
+    /// `engineId == 0` because slot 0 is a valid registered id in the engine.
+    private var engineRegistered = false
+    /// Avoids repeating a failed registration RPC on every text draw.
+    private var registrationAttempted = false
 
     /// Shaped runs keyed by line text. Shaping is the expensive part of text,
     /// so this is what keeps re-emission cheap.
@@ -792,6 +797,7 @@ public final class UIFont: @unchecked Sendable {
     /// never loaded. See `GPUResourceHost`.
     @discardableResult
     public func registerWithEngine(_ editor: Editor) -> Bool {
+        registrationAttempted = true
         guard let id = editor.resources.registerFont(
             path: path, pixelSize26_6: pixelSize26_6,
             faceIndex: faceIndex, rasterFlags: raster.raw
@@ -799,8 +805,25 @@ public final class UIFont: @unchecked Sendable {
             StandardError.write("UIFont: engine registerFont failed for \(path)\n")
             return false
         }
+        let changed = !engineRegistered || engineId != id
         engineId = id
+        engineRegistered = true
+        // Any run shaped before registration stamped `fontId = 0`; drop the
+        // cache so subsequent draws carry the real id.
+        if changed { clearShapeCache() }
         return true
+    }
+
+    /// Registers this face lazily if it has not been registered yet.
+    ///
+    /// Called by `DrawList` right before shaping so an app that loads a face
+    /// and forgets `registerWithEngine` cannot silently emit `fontId = 0`
+    /// (which resolves its glyph ids against whatever unrelated face holds
+    /// slot 0 in the compositor's atlas).
+    @discardableResult
+    public func ensureRegistered(with editor: Editor) -> Bool {
+        if registrationAttempted { return engineRegistered }
+        return registerWithEngine(editor)
     }
 
     /// Drops cached shaped runs. Call if the cache grows unbounded; entries

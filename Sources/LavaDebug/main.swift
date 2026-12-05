@@ -62,6 +62,7 @@ else {
     FileHandle.standardError.write(Data("LavaDebug: no UI font.\n".utf8))
     exit(1)
 }
+small.registerWithEngine(editor)
 // A real monospace face where numbers are compared down a column, and the UI
 // face when there is none — the tables stay readable either way.
 //
