@@ -1737,7 +1737,7 @@ extension LeafNode {
         guard prefix.contains("{"), let highlighter, highlighter.isStateful else { return false }
         // Enter can follow an edit in the same input batch, before paint
         // has refreshed the lexer's state for this logical line.
-        highlightCache.update(lines: editing.lines, with: highlighter)
+        highlightCache.update(state: editing, with: highlighter)
         let row = logicalLine(containingOffset: editing.offset(of: start))
         var spans = highlightCache.spans(atRow: row)[...]
         var lastCodeCharacter: Character?

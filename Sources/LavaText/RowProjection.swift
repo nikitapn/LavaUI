@@ -100,8 +100,10 @@ public struct RowProjection: Equatable, Sendable {
             return
         }
 
-        let chars = Array(source)
-        let n = chars.count
+        // The kept text is appended as slices of `source` from one index
+        // that only moves forward: a `[Character]` copy appended a character
+        // at a time was most of an editor frame, rebuilt for every row.
+        let n = source.count
         let sorted = replacements.sorted {
             if $0.range.lowerBound != $1.range.lowerBound {
                 return $0.range.lowerBound < $1.range.lowerBound
@@ -110,12 +112,16 @@ public struct RowProjection: Equatable, Sendable {
         }
 
         var out = ""
-        out.reserveCapacity(source.count)
+        out.reserveCapacity(source.utf8.count)
         var built: [Entry] = []
         built.reserveCapacity(sorted.count)
 
         var bufCursor = 0
         var dispCursor = 0
+        var at = source.startIndex
+        func index(_ column: Int) -> String.Index {
+            source.index(at, offsetBy: column - bufCursor)
+        }
 
         for item in sorted {
             let lo = max(0, min(item.range.lowerBound, n))
@@ -123,11 +129,13 @@ public struct RowProjection: Equatable, Sendable {
             // Skip if this overlaps an already-applied replacement.
             guard lo >= bufCursor else { continue }
 
+            let loIndex = index(lo)
             if lo > bufCursor {
-                out.append(contentsOf: chars[bufCursor..<lo])
+                out.append(contentsOf: source[at..<loIndex])
                 dispCursor += lo - bufCursor
-                bufCursor = lo
             }
+            at = loIndex
+            bufCursor = lo
 
             let repCount = item.replacement.count
             if repCount > 0 {
@@ -140,11 +148,12 @@ public struct RowProjection: Equatable, Sendable {
             )
             built.append(entry)
             dispCursor += repCount
+            at = index(hi)
             bufCursor = hi
         }
 
         if bufCursor < n {
-            out.append(contentsOf: chars[bufCursor..<n])
+            out.append(contentsOf: source[at...])
             dispCursor += n - bufCursor
         }
 

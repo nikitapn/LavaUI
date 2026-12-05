@@ -663,7 +663,10 @@ final class LeafNode: YogaBoxNode {
     /// frame of a scroll, when nothing but the offset had changed.
     private var lineProjections: (source: ObjectIdentifier, revision: UInt64,
                                   lines: [Int: (isCaretLine: Bool, spans: [HighlightSpan],
-                                                replacements: [InlineReplacement])])?
+                                                replacements: [InlineReplacement],
+                                                /// Unwrapped, the row is the line, so the
+                                                /// display text itself is kept too.
+                                                projection: RowProjection?)])?
     var codeStyle: CodeStyle?
     var showsGutter = false
     var gutterWidth: Float = 0
@@ -1279,7 +1282,7 @@ final class LeafNode: YogaBoxNode {
             spans = logicalSpans
         } else if let highlighter, !highlighter.isEmpty {
             if highlighter.isStateful {
-                highlightCache.update(lines: editing.lines, with: highlighter)
+                highlightCache.update(state: editing, with: highlighter)
                 spans = highlightCache.spans(atRow: logical)
             } else {
                 spans = highlighter.spans(in: fullText)
@@ -1287,26 +1290,30 @@ final class LeafNode: YogaBoxNode {
         } else {
             spans = []
         }
-        let raw: [InlineReplacement]
         let key = (ObjectIdentifier(source), editing.revision)
         if let known = lineProjections, known.source == key.0, known.revision == key.1,
            let entry = known.lines[logical], entry.isCaretLine == isCaretLine, entry.spans == spans {
-            raw = entry.replacements
-        } else {
-            raw = source.replacements(
-                forLine: logical, text: fullText, spans: spans, isCaretLine: isCaretLine
-            )
-            if lineProjections?.source != key.0 || lineProjections?.revision != key.1
-                || (lineProjections?.lines.count ?? 0) >= 1024 {
-                lineProjections = (key.0, key.1, [:])
-            }
-            lineProjections?.lines[logical] = (isCaretLine, spans, raw)
+            if !wraps, let projection = entry.projection { return projection }
+            return clipped(entry.replacements)
         }
-        guard !raw.isEmpty else { return .identity(lineText) }
-        let rowReplacements = wraps
-            ? raw.clipped(to: columnStart(ofRow: row)..<(columnStart(ofRow: row) + lineText.count))
-            : raw
-        return RowProjection(source: lineText, replacements: rowReplacements)
+        let raw = source.replacements(
+            forLine: logical, text: fullText, spans: spans, isCaretLine: isCaretLine
+        )
+        let projection = wraps ? nil : clipped(raw)
+        if lineProjections?.source != key.0 || lineProjections?.revision != key.1
+            || (lineProjections?.lines.count ?? 0) >= 1024 {
+            lineProjections = (key.0, key.1, [:])
+        }
+        lineProjections?.lines[logical] = (isCaretLine, spans, raw, projection)
+        return projection ?? clipped(raw)
+
+        func clipped(_ raw: [InlineReplacement]) -> RowProjection {
+            guard !raw.isEmpty else { return .identity(lineText) }
+            let rowReplacements = wraps
+                ? raw.clipped(to: columnStart(ofRow: row)..<(columnStart(ofRow: row) + lineText.count))
+                : raw
+            return RowProjection(source: lineText, replacements: rowReplacements)
+        }
     }
 
     /// Pulls both offsets back inside the current content and viewport.

@@ -310,9 +310,23 @@ public struct SyntaxHighlighter {
         private var lines: [Substring] = []
         private var startStates: [AnyHashable] = []
         private var lineSpans: [[HighlightSpan]] = []
+        /// The buffer revision `update(state:with:)` last brought this up to.
+        private var revision: UInt64?
 
         /// Creates an empty cache.
         public init() {}
+
+        /// `update(lines:with:)` for `state`, skipped when the cache already
+        /// holds its revision. Splitting the buffer into lines and comparing
+        /// each with the cache's is a pass over the whole file, and the
+        /// editor asked for it on every frame and on every pointer move over
+        /// it (hit-testing a projected row), whether anything changed or not.
+        /// A different highlighter is a fresh cache (`EditorView` drops it).
+        public mutating func update(state: TextEditingState, with highlighter: SyntaxHighlighter) {
+            guard !highlighter.isStateful || revision != state.revision else { return }
+            update(lines: state.lines, with: highlighter)
+            if highlighter.isStateful { revision = state.revision }
+        }
 
         /// Spans for `row`, valid only immediately after `update(lines:with:)`
         /// with the same `row` in range.
@@ -324,6 +338,7 @@ public struct SyntaxHighlighter {
         /// changed line until the lexer's state converges with what was cached. A
         /// rule-list highlighter clears the cache instead, since it needs none.
         public mutating func update(lines newLines: [Substring], with highlighter: SyntaxHighlighter) {
+            revision = nil
             guard highlighter.isStateful else {
                 // The rule-list form doesn't need this cache — spans(in:) is
                 // already O(that line) and independent of everything else.

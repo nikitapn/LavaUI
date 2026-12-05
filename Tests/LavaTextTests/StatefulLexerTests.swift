@@ -128,6 +128,24 @@ final class StatefulLexerTests: XCTestCase {
         XCTAssertEqual(cache.spans(atRow: 2), [HighlightSpan(range: 0..<5, styleIndex: 0)])
     }
 
+    func testUpdatingForTheSameRevisionDoesNothing() {
+        let counter = CallCounter()
+        let highlighter = SyntaxHighlighter(lexer: CountingBlockCommentLexer(counter: counter))
+        var cache = SyntaxHighlighter.Cache()
+        var state = TextEditingState("one\ntwo\nthree")
+
+        cache.update(state: state, with: highlighter)
+        XCTAssertEqual(counter.count, 3)
+        counter.count = 0
+        cache.update(state: state, with: highlighter)
+        XCTAssertEqual(counter.count, 0, "same revision: not even split into lines")
+
+        state.replace(offsets: 0..<0, with: "/* ")
+        cache.update(state: state, with: highlighter)
+        XCTAssertGreaterThan(counter.count, 0, "an edit is a new revision")
+        XCTAssertEqual(cache.spans(atRow: 2), [HighlightSpan(range: 0..<5, styleIndex: 0)])
+    }
+
     func testCacheHandlesInsertedLineWithoutMisalignment() {
         let highlighter = SyntaxHighlighter(lexer: BlockCommentLexer())
         var cache = SyntaxHighlighter.Cache()

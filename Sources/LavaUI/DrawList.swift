@@ -2873,7 +2873,7 @@ extension DrawList {
         // this is what stops it from even trying every frame.
         if let highlighter = leaf.highlighter, highlighter.isStateful {
             EditorProbe.measure("emit.highlight") {
-                leaf.highlightCache.update(lines: state.lines, with: highlighter)
+                leaf.highlightCache.update(state: state, with: highlighter)
             }
         }
 
