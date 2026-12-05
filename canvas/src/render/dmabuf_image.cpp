@@ -519,11 +519,17 @@ void DmabufImage::recordRelease(VkCommandBuffer cmd, uint32_t srcQueueFamily,
 {
   const bool wasWrittenByTransfer =
     from == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+  // GENERAL is used when a direct-to-export frame also copied a 1-pixel guard
+  // border into the step-allocation slack, so both attachment and transfer
+  // writes must be made visible before handing the image to the consumer.
+  const VkAccessFlags srcAccess =
+    from == VK_IMAGE_LAYOUT_GENERAL
+      ? (VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT)
+      : (wasWrittenByTransfer ? VK_ACCESS_TRANSFER_WRITE_BIT
+                              : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
   VkImageMemoryBarrier release {
     .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    .srcAccessMask       = wasWrittenByTransfer
-                             ? VK_ACCESS_TRANSFER_WRITE_BIT
-                             : VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+    .srcAccessMask       = srcAccess,
     .dstAccessMask       = 0,
     .oldLayout           = from,
     .newLayout           = VK_IMAGE_LAYOUT_GENERAL,

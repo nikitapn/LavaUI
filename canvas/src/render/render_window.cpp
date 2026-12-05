@@ -980,11 +980,86 @@ void RenderWindow::submitFrame(
       VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
       0, 0, nullptr, 0, nullptr, 1, &toPresent);
   } else if (directToExport()) {
-    // Nothing to copy: the render pass resolved into the shared image, and its
-    // final layout already left it in TRANSFER_SRC. All that is left is to say
-    // it is not ours any more — GENERAL, and over to the foreign queue.
-    exportTarget_->recordRelease(cmd, dev_.graphicsQueueFamily(),
-                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    // Exported buffers are step-allocated (`Application::exportCapacity`), so
+    // the image is usually larger than `extent_` and the slack past the right
+    // and bottom edges holds uninitialized VRAM or a recycled window's pixels.
+    // Whenever the consumer upscales this buffer with linear filtering (e.g. a
+    // scale-1 frost plate or shadow tile on a HiDPI output, or a fractional
+    // scale rounding up by a pixel), the last output texel samples past
+    // `extent_ - 0.5` and blends in texel `extent_`, showing a 1-pixel line of
+    // stale pixels along the cropped edge. Replicating the last column and row
+    // by one pixel restores `CLAMP_TO_EDGE` behaviour at the crop boundary.
+    const bool padRight =
+      extent_.width > 0 && extent_.width < exportTarget_->width();
+    const bool padBottom =
+      extent_.height > 0 && extent_.height < exportTarget_->height();
+    const bool needGuard =
+      (padRight || padBottom) && !(partialFrame_ && partialRects_.empty());
+    if (needGuard) {
+      VkImage img = exportTarget_->image();
+      VkImageMemoryBarrier toGeneral {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask =
+          VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = img,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      vkCmdPipelineBarrier(
+        cmd,
+        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+          VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0, nullptr, 1,
+        &toGeneral);
+
+      const VkImageSubresourceLayers sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+      const int32_t w = static_cast<int32_t>(extent_.width);
+      const int32_t h = static_cast<int32_t>(extent_.height);
+      VkImageCopy copies[3];
+      uint32_t copyCount = 0;
+      if (padRight) {
+        copies[copyCount++] = {
+          .srcSubresource = sub,
+          .srcOffset = {w - 1, 0, 0},
+          .dstSubresource = sub,
+          .dstOffset = {w, 0, 0},
+          .extent = {1, extent_.height, 1},
+        };
+      }
+      if (padBottom) {
+        copies[copyCount++] = {
+          .srcSubresource = sub,
+          .srcOffset = {0, h - 1, 0},
+          .dstSubresource = sub,
+          .dstOffset = {0, h, 0},
+          .extent = {extent_.width, 1, 1},
+        };
+      }
+      if (padRight && padBottom) {
+        copies[copyCount++] = {
+          .srcSubresource = sub,
+          .srcOffset = {w - 1, h - 1, 0},
+          .dstSubresource = sub,
+          .dstOffset = {w, h, 0},
+          .extent = {1, 1, 1},
+        };
+      }
+      vkCmdCopyImage(cmd, img, VK_IMAGE_LAYOUT_GENERAL, img,
+                     VK_IMAGE_LAYOUT_GENERAL, copyCount, copies);
+      exportTarget_->recordRelease(cmd, dev_.graphicsQueueFamily(),
+                                   VK_IMAGE_LAYOUT_GENERAL);
+    } else {
+      // Nothing to copy: the render pass resolved into the shared image, and
+      // its final layout already left it in TRANSFER_SRC. All that is left is
+      // to say it is not ours any more — GENERAL, and over to the foreign
+      // queue.
+      exportTarget_->recordRelease(cmd, dev_.graphicsQueueFamily(),
+                                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    }
   } else if (exportTarget_ != nullptr) {
     // Export the long way round: blit resolve → the shared image, then hand it
     // over. For a buffer that cannot be a colour attachment — see
@@ -1002,20 +1077,52 @@ void RenderWindow::submitFrame(
     // allocated in steps so that a resize can reuse it. Blitting to its full
     // extent would scale the frame up into the slack; the consumer crops the
     // slack away instead, and what it crops to is exactly this rectangle.
-    VkImageBlit blit {
-      .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-      .srcOffsets = {{0, 0, 0},
-                     {static_cast<int32_t>(extent_.width),
-                      static_cast<int32_t>(extent_.height), 1}},
-      .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-      .dstOffsets = {{0, 0, 0},
-                     {static_cast<int32_t>(extent_.width),
-                      static_cast<int32_t>(extent_.height), 1}},
+    // Replicate the 1-pixel right and bottom edges into the slack so linear
+    // upscaling at the consumer's crop boundary clamps to the edge instead of
+    // sampling stale or uninitialized pixels past `extent_`.
+    const int32_t w = static_cast<int32_t>(extent_.width);
+    const int32_t h = static_cast<int32_t>(extent_.height);
+    const bool padRight =
+      extent_.width > 0 && extent_.width < exportTarget_->width();
+    const bool padBottom =
+      extent_.height > 0 && extent_.height < exportTarget_->height();
+    const VkImageSubresourceLayers sub{VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+    VkImageBlit blits[4];
+    uint32_t blitCount = 0;
+    blits[blitCount++] = {
+      .srcSubresource = sub,
+      .srcOffsets = {{0, 0, 0}, {w, h, 1}},
+      .dstSubresource = sub,
+      .dstOffsets = {{0, 0, 0}, {w, h, 1}},
     };
+    if (padRight) {
+      blits[blitCount++] = {
+        .srcSubresource = sub,
+        .srcOffsets = {{w - 1, 0, 0}, {w, h, 1}},
+        .dstSubresource = sub,
+        .dstOffsets = {{w, 0, 0}, {w + 1, h, 1}},
+      };
+    }
+    if (padBottom) {
+      blits[blitCount++] = {
+        .srcSubresource = sub,
+        .srcOffsets = {{0, h - 1, 0}, {w, h, 1}},
+        .dstSubresource = sub,
+        .dstOffsets = {{0, h, 0}, {w, h + 1, 1}},
+      };
+    }
+    if (padRight && padBottom) {
+      blits[blitCount++] = {
+        .srcSubresource = sub,
+        .srcOffsets = {{w - 1, h - 1, 0}, {w, h, 1}},
+        .dstSubresource = sub,
+        .dstOffsets = {{w, h, 0}, {w + 1, h + 1, 1}},
+      };
+    }
     vkCmdBlitImage(cmd,
                    resolveImage_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                    exportTarget_->image(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   1, &blit, VK_FILTER_LINEAR);
+                   blitCount, blits, VK_FILTER_NEAREST);
 
     exportTarget_->recordRelease(cmd, dev_.graphicsQueueFamily());
   } else if (stagingBuffer_ != VK_NULL_HANDLE) {
