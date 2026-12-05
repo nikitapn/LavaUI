@@ -367,6 +367,8 @@ public final class EditorController {
     fileprivate weak var leaf: LeafNode?
     private var pendingLine: Int?
     private var pendingPosition: EditorPosition?
+    /// The pending position's `topOffset` is to be centred, not put at the top.
+    private var pendingCentred = false
 
     /// Creates a controller that is not yet attached to any editor.
     public init() {}
@@ -403,6 +405,14 @@ public final class EditorController {
 
     /// Where the editor is right now, or nil if it is not mounted.
     public func position() -> EditorPosition? { captureAction?() }
+
+    /// Whether the editor shows the document stored under `key` (its
+    /// `stateKey`) with `offset`'s row on screen — a jump there needs no
+    /// scroll, as Vim's `n` leaves a match already in view where it is.
+    public func isOnScreen(_ offset: Int, key: AnyHashable) -> Bool {
+        guard let leaf, leaf.editingKey == key, let font = leaf.font ?? FontStore.default else { return false }
+        return leaf.rowIsOnScreen(ofOffset: offset, lineHeight: font.lineHeight)
+    }
 
     /// The destination of an outstanding restore, or the mounted position.
     /// During a tab switch the mounted editor can still contain the previous buffer.
@@ -531,7 +541,16 @@ public final class EditorController {
     /// pass that installs the new text is the only point at which the position
     /// means what it says.
     public func restore(_ position: EditorPosition) {
+        restore(position, centred: false)
+    }
+
+    /// `restore(_:)` with `position.topOffset`'s row centred in the view
+    /// rather than at its top — where a jump from elsewhere lands (`zz`).
+    /// Resolved as the destination is laid out, so no frame shows it at the
+    /// top first.
+    public func restore(_ position: EditorPosition, centred: Bool) {
         pendingPosition = position
+        pendingCentred = centred
         // A restore usually rides along with a model change that would rebuild
         // the body anyway. Asking for one regardless is what makes the call
         // stand on its own rather than quietly waiting for the next unrelated
@@ -543,7 +562,7 @@ public final class EditorController {
         reveal: @escaping (Int) -> Bool,
         revealRange: @escaping (Range<Int>) -> Bool,
         capture: @escaping () -> EditorPosition?,
-        restore: @escaping (EditorPosition) -> Bool,
+        restore: @escaping (EditorPosition, Bool) -> Bool,
         replace: @escaping ([Range<Int>], String) -> Int,
         metrics: @escaping (String?) -> (bytes: Int, lines: Int)?,
         caretLine: @escaping () -> Int?,
@@ -562,8 +581,9 @@ public final class EditorController {
         metricsAction = metrics
         caretLineAction = caretLine
         focusAction = focus
-        if let pendingPosition, restore(pendingPosition) {
+        if let pendingPosition, restore(pendingPosition, pendingCentred) {
             self.pendingPosition = nil
+            pendingCentred = false
         }
         if let pendingLine, reveal(pendingLine) {
             self.pendingLine = nil
@@ -1316,9 +1336,10 @@ public struct EditorView: PrimitiveView {
                 return true
             },
             capture: { [weak leaf] in leaf?.editorPosition() },
-            restore: { [weak leaf] position in
+            restore: { [weak leaf] position, centred in
                 guard let leaf else { return false }
                 leaf.apply(position)
+                leaf.pendingAnchorCentred = centred && position.topOffset != nil
                 return true
             },
             replace: { [weak leaf] ranges, replacement in
@@ -1661,12 +1682,21 @@ extension LeafNode {
         scrollX = position.scrollX.isFinite ? max(0, position.scrollX) : 0
         pendingTopLine = nil
         pendingFontAnchor = nil
+        pendingAnchorCentred = false
         if let offset = position.topOffset {
             let fraction = position.topFraction ?? 0
             pendingFontAnchor = (min(max(0, offset), total),
                                  fraction.isFinite ? min(0.999, max(-1, fraction)) : 0)
         }
         ViewInvalidation.markNeedsRedraw()
+    }
+
+    func rowIsOnScreen(ofOffset offset: Int, lineHeight: Float) -> Bool {
+        let rows = editing.layout.rows
+        guard !rows.isEmpty, viewportHeight > 0 else { return false }
+        let row = editing.layout.rowIndex(ofOffset: min(max(0, offset), rows.last?.upperBound ?? 0))
+        let y = screenY(ofRow: row, lineHeight: lineHeight)
+        return y >= 0 && y + lineHeight <= max(lineHeight, viewportHeight - textInset * 2)
     }
 
     /// Selects and centers a one-based logical line.

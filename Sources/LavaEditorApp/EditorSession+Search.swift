@@ -56,15 +56,24 @@ extension EditorSession {
         }
     }
 
-    /// Selects `range` in the document in front and scrolls it into view.
+    /// Selects `range` in the document in front and brings it on screen as
+    /// Vim's `n` does: left where it is when it is already in view, centred
+    /// otherwise (`zz`) — a project search hit, a definition, anything
+    /// landed on from elsewhere.
     func select(_ range: Range<Int>, focus: Bool = true) {
         if visibleDiff != nil { closeDiff() }
 
         let destination = active.id
+        if controller.isOnScreen(range.lowerBound, key: AnyHashable(destination)),
+           controller.reveal(range: range) {
+            if let position = controller.position() { documents[activeIndex].position = position }
+            if focus { controller.focus() }
+            return
+        }
         let position = EditorPosition(anchor: range.lowerBound, focus: range.upperBound,
                                       topOffset: range.lowerBound)
         documents[activeIndex].position = position
-        controller.restore(position)
+        controller.restore(position, centred: true)
         // The controller still points at the outgoing buffer until the next
         // frame. After layout it can also reveal the match horizontally.
         FrameTasks.after { [weak self] in

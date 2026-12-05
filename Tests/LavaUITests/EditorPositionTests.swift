@@ -122,6 +122,62 @@ final class EditorPositionTests: XCTestCase {
         XCTAssertEqual(position.scrollY, 120, accuracy: 0.5)
         XCTAssertEqual(position.focus, 30)
     }
+    /// A search hit or a definition landed on from another document is
+    /// centred, as Vim's `zz` puts it — resolved as the destination is laid
+    /// out, so no frame shows it at the top of the view first.
+    func testACentredRestorePutsItsRowInTheMiddle() throws {
+        var text = Self.shortText
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let controller = EditorController()
+        settle(text: binding, controller: controller)
+
+        text = Self.longText
+        let target = try XCTUnwrap(Self.longText.range(of: "line 200\n")).lowerBound
+        let offset = Self.longText.distance(from: Self.longText.startIndex, to: target)
+        controller.restore(EditorPosition(anchor: offset, focus: offset, topOffset: offset), centred: true)
+        settle(text: binding, controller: controller)
+
+        let leaf = try leaf()
+        let lineHeight = try XCTUnwrap(leaf.font ?? FontStore.default).lineHeight
+        let row = leaf.editing.layout.rowIndex(ofOffset: offset)
+        let visible = leaf.viewportHeight - leaf.textInset * 2
+        let y = leaf.screenY(ofRow: row, lineHeight: lineHeight)
+        XCTAssertEqual(y, (visible - lineHeight) / 2, accuracy: lineHeight, "line 200 is mid-view")
+        XCTAssertTrue(controller.isOnScreen(offset, key: AnyHashable(Optional<Int>.none)) == false,
+                      "an editor with no state key shows no keyed document")
+
+        // A plain restore of the same position still puts it at the top.
+        controller.restore(EditorPosition(anchor: offset, focus: offset, topOffset: offset))
+        settle(text: binding, controller: controller)
+        XCTAssertEqual(leaf.screenY(ofRow: row, lineHeight: lineHeight), 0, accuracy: 0.5)
+    }
+
+    /// What `select` asks before moving the view: is the destination in the
+    /// document shown, and on screen.
+    func testIsOnScreenAsksAboutTheShownDocument() throws {
+        let text = Self.longText
+        let controller = EditorController()
+        let store = EditorStateStore()
+        func show(_ key: Int) {
+            host.setRoot(EditorView(text: .constant(text), visibleLines: 10, controller: controller,
+                                    stateStore: store, stateKey: key))
+            _ = host.calculateLayout(width: Self.viewport.w, height: Self.viewport.h)
+            if let root = host.rootNode {
+                let list = DrawList(editor: editor)
+                list.clear()
+                list.emitTree(root, viewportW: Self.viewport.w, viewportH: Self.viewport.h)
+            }
+        }
+        show(1)
+        let line3 = Self.longText.distance(from: Self.longText.startIndex,
+                                           to: try XCTUnwrap(Self.longText.range(of: "line 3\n")).lowerBound)
+        let line300 = Self.longText.distance(from: Self.longText.startIndex,
+                                             to: try XCTUnwrap(Self.longText.range(of: "line 300\n")).lowerBound)
+        XCTAssertTrue(controller.isOnScreen(line3, key: 1))
+        XCTAssertFalse(controller.isOnScreen(line300, key: 1), "below the view")
+        XCTAssertFalse(controller.isOnScreen(line3, key: 2), "another document")
+    }
+
     func testWrappedPositionRestoresIntoFreshEditor() throws {
         let oldBudget = LeafNode.wrapBudget
         LeafNode.wrapBudget = 0 // The destination must work before background wrapping finishes.

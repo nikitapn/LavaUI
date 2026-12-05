@@ -1537,6 +1537,9 @@ final class LeafNode: YogaBoxNode {
     /// Text at the viewport's top before a font change, plus the fractional
     /// row offset. Unlike a logical line, this survives a very long soft wrap.
     var pendingFontAnchor: (offset: Int, fraction: Float)?
+    /// `pendingFontAnchor` names the row to centre rather than the top one:
+    /// a search hit or a definition landed on from elsewhere (`zz`).
+    var pendingAnchorCentred = false
     /// The text a resize is holding in place — the caret, or the middle of
     /// the view — and its height below the top of the view. Kept across the
     /// width changes of one drag, so each step anchors on where the drag

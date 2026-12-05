@@ -508,7 +508,16 @@ extension LeafNode {
         guard let anchor = pendingFontAnchor else { return }
         pendingFontAnchor = nil
         let row = editing.layout.rowIndex(ofOffset: anchor.offset)
-        scrollY = max(0, documentY(ofRow: row, lineHeight: font.lineHeight) + Double(anchor.fraction) * Double(font.lineHeight))
+        let top = documentY(ofRow: row, lineHeight: font.lineHeight)
+        if pendingAnchorCentred {
+            pendingAnchorCentred = false
+            // As `placeCaretRow(.center)` does; the bottom is clamped at emit.
+            let visible = viewportHeight > 0 ? max(font.lineHeight, viewportHeight - textInset * 2)
+                : Float(max(1, maxLines)) * font.lineHeight
+            scrollY = max(0, top - Double(max(0, (visible - font.lineHeight) / 2)))
+            return
+        }
+        scrollY = max(0, top + Double(anchor.fraction) * Double(font.lineHeight))
     }
 
     // MARK: Soft wrap, one window at a time
