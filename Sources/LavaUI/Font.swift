@@ -465,6 +465,15 @@ public final class UIFont: @unchecked Sendable {
         fallbacks.removeAll()
     }
 
+    /// Gives a derived face the source's full fallback chain at the new size.
+    /// The faces already loaded are the head of that chain. Keep its unloaded
+    /// tail too, since a glyph may first be drawn after zooming.
+    public func useFallbacks(from source: UIFont, into editor: Editor?) {
+        let loaded = source.fallbacks.map { FontFallback(path: $0.path, pixelSize: pixelSize) }
+        let pending = source.pendingFallbacks.map { FontFallback(path: $0.path, pixelSize: pixelSize) }
+        useFallbacks(loaded + pending, into: editor)
+    }
+
     /// The `index`-th fallback, loading and registering as far down the chain
     /// as `index` reaches. Nil once the chain is exhausted.
     ///
@@ -1081,11 +1090,7 @@ public enum FontStore {
               ),
               face.registerWithEngine(editor)
         else { return base }
-        if !base.fallbacks.isEmpty {
-            face.useFallbacks(base.fallbacks.map {
-                FontFallback(path: $0.path, pixelSize: clamped)
-            }, into: editor)
-        }
+        face.useFallbacks(from: base, into: editor)
         derivedCache[key] = face
         return face
     }

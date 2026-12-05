@@ -799,9 +799,7 @@ final class EditorSession {
                                 raster: base.raster, lineHeightMultiple: editorPreferences.lineHeight,
                                 tabColumns: tabColumns),
               font.registerWithEngine(editor) else { return nil }
-        font.useFallbacks(base.fallbacks.map {
-            FontFallback(path: $0.path, pixelSize: size)
-        }, into: editor)
+        font.useFallbacks(from: base, into: editor)
         return font
     }
 

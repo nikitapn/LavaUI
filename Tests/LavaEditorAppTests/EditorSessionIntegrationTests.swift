@@ -1,6 +1,7 @@
 import Foundation
 import LavaDiffCore
 import LavaGitCore
+import LavaText
 @testable import LavaProjectCore
 @testable import LavaUI
 import XCTest
@@ -71,6 +72,41 @@ final class EditorSessionIntegrationTests: XCTestCase {
         }
         MainQueue.drain()
         return condition()
+    }
+
+    func testProjectedOrgHeadingKeepsItsGlyphWhenTheDocumentFontChanges() throws {
+        try writeFile(AppSettings.directoryURL.appendingPathComponent("editor.json"),
+                      #"{"editor":{"fontFamily":"JetBrainsMono Nerd Font"}}"#)
+        let editor = try XCTUnwrap(Editor.openClient(width: 400, height: 250))
+        _ = try XCTUnwrap(FontStore.bootstrap(assetsRoot: LavaResources.root, into: editor))
+        let session = EditorSession(editor: editor)
+        let base = try XCTUnwrap(session.documentBoldFont)
+        let primary = try XCTUnwrap(UIFont(path: base.path, pixelSize: base.pixelSize, faceIndex: base.faceIndex))
+        let bullet = "✸"
+        guard primary.shape(bullet).first?.glyphId == 0 else {
+            throw XCTSkip("The configured document face already covers the Org bullet")
+        }
+
+        let heading = "*** TODO Choose a fallback"
+        let (spans, _) = OrgLexer().highlight(heading, state: .normal)
+        let replacements = session.orgProjection.replacements(
+            forLine: 0, text: heading, spans: spans, isCaretLine: false
+        )
+        let projected = RowProjection(source: heading, replacements: replacements)
+        XCTAssertTrue(projected.displayText.hasPrefix("  \(bullet) TODO"))
+
+        // Do both before the original document fonts have drawn a symbol.
+        let tabSize = UIFont.tabColumns == 2 ? 4 : 2
+        let tabFont = try XCTUnwrap(session.documentFont(tabSize: tabSize))
+        session.zoom(by: 1)
+        let zoomedBold = try XCTUnwrap(session.documentBoldFont)
+        XCTAssertGreaterThan(zoomedBold.pixelSize, base.pixelSize)
+        for font in [tabFont, zoomedBold] {
+            let glyph = try XCTUnwrap(font.shape(projected.displayText).first { $0.cluster == 2 })
+            XCTAssertNotEqual(glyph.glyphId, 0, "the projected bullet needs a glyph")
+            XCTAssertNotEqual(glyph.fontId, font.engineId, "the glyph comes from a fallback")
+            XCTAssertNotEqual(glyph.fontId, 0, "the fallback must be registered for drawing")
+        }
     }
 
     // MARK: - Per-folder session persistence
