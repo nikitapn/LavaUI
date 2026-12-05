@@ -17,6 +17,11 @@ struct ExtensionCommand: Decodable, Sendable {
         /// Colours and badges on the Explorer's own rows, which the model
         /// says (`ExtensionDecorations`).
         case fileDecorations
+        /// A view of the sidebar of the extension's own — an icon in the
+        /// activity bar — that the editor draws, holding the extension's
+        /// sections that name it as their `container`. Sections, not a
+        /// `view.wasm`: rows the editor draws as it draws its own.
+        case sidebarContainer
 
         /// Served by the manifest's `view` module rather than its `model`.
         var isView: Bool { self == .viewSurface || self == .sidebarView }
@@ -35,11 +40,23 @@ struct ExtensionCommand: Decodable, Sendable {
     /// icons are drawn the same way (`ActivityBar.glyph`). A single string
     /// is read as one path. Without it the view gets a generic glyph.
     let icon: [String]?
-    /// Which panel a `sidebarSection` is in.
+    /// Which panel a `sidebarSection` is in: the Explorer, Source Control,
+    /// or a `sidebarContainer` of its own extension, by that entry's id.
     let container: SectionContainer?
 
-    enum SectionContainer: String, Decodable, Sendable {
-        case explorer, sourceControl
+    struct SectionContainer: Hashable, Decodable, Sendable {
+        let rawValue: String
+        static let explorer = SectionContainer(rawValue: "explorer")
+        static let sourceControl = SectionContainer(rawValue: "sourceControl")
+
+        init(rawValue: String) { self.rawValue = rawValue }
+
+        init(from decoder: any Decoder) throws {
+            rawValue = try decoder.singleValueContainer().decode(String.self)
+        }
+
+        /// The Explorer or Source Control, rather than an extension's own.
+        var isBuiltIn: Bool { self == .explorer || self == .sourceControl }
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -210,11 +227,21 @@ private struct ExtensionManifest: Decodable {
         for command in commands {
             guard (command.kind == .sidebarSection) == (command.container != nil) else {
                 throw SelectionExtension.Failure(
-                    message: "\(command.id): a sidebarSection names its container, explorer or sourceControl, and nothing else does.")
+                    message: "\(command.id): a sidebarSection names its container — explorer, sourceControl or a "
+                        + "sidebarContainer of its own — and nothing else does.")
+            }
+            if let container = command.container, !container.isBuiltIn,
+               !commands.contains(where: { $0.kind == .sidebarContainer && $0.id == container.rawValue }) {
+                throw SelectionExtension.Failure(
+                    message: "\(command.id): its container \"\(container.rawValue)\" is neither explorer, sourceControl "
+                        + "nor a sidebarContainer of this extension.")
+            }
+            if command.kind == .sidebarContainer, ExtensionCommand.SectionContainer(rawValue: command.id).isBuiltIn {
+                throw SelectionExtension.Failure(message: "\(command.id): a sidebarContainer cannot be named like a built-in panel.")
             }
             if let icon = command.icon {
-                guard command.kind == .sidebarView else {
-                    throw SelectionExtension.Failure(message: "\(command.id): only a sidebarView takes an icon.")
+                guard command.kind == .sidebarView || command.kind == .sidebarContainer else {
+                    throw SelectionExtension.Failure(message: "\(command.id): only a sidebarView or sidebarContainer takes an icon.")
                 }
                 // A glyph is a handful of strokes; anything longer is not
                 // an icon, and every distinct path stays in `IconPathCache`.

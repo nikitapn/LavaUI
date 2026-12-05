@@ -417,6 +417,7 @@ public struct LavaEditorApp {
                     shortcut: KeyShortcut(KeyCode.m, [.primary, .shift])
                 ) { session.toggleProblems() }
                 MenuItem("Extension Log", id: "view.extension-log") { session.showExtensionLog() }
+                MenuItem("Output", id: "view.extension-output") { session.showExtensionOutput() }
                 MenuItem(
                     "Terminal", id: "view.terminal",
                     shortcut: KeyShortcut(KeyCode.graveAccent, .primary)

@@ -42,6 +42,7 @@ Each entry in the manifest's `commands` has a `kind`:
 | `fileDecorations` | colours, badges and tooltips on the Explorer's own rows | model |
 | `viewSurface` | a preview tab or a side pane for a matching document (tab menu → Open Preview) | view, optionally with a model |
 | `sidebarView` | an icon in the activity bar that opens a view of the sidebar | view, optionally with a model |
+| `sidebarContainer` | an icon in the activity bar that opens a view of the extension's own sections, drawn by the editor | model (its sections) |
 
 ## The folder
 
@@ -100,8 +101,8 @@ Each command:
 | `languages` | Editor language ids it applies to: `swift`, `json`, `plain`, …. `plain` includes untitled buffers. |
 | `fileExtensions` | File name suffixes without the dot, case-insensitive. Either selector matching is enough; with neither, the command applies everywhere. |
 | `shortcut` | `command` and `selectionEdit` only. Written as the palette shows shortcuts, such as `"Ctrl+Alt+J"`. A printable key needs Ctrl, Alt or Super. A shortcut the editor already uses stays the editor's, and Reload Extensions says so. |
-| `icon` | `sidebarView` only. SVG path data in a 24-unit box, stroked like [Lucide](https://lucide.dev) icons: one string, or up to 16. Without it the view gets a generic glyph. |
-| `container` | `sidebarSection` only, and required: `"explorer"` or `"sourceControl"`. |
+| `icon` | `sidebarView` and `sidebarContainer` only. SVG path data in a 24-unit box, stroked like [Lucide](https://lucide.dev) icons: one string, or up to 16. Without it the view gets a generic glyph. |
+| `container` | `sidebarSection` only, and required: `"explorer"`, `"sourceControl"`, or the `id` of a `sidebarContainer` of the same extension, whose view then holds it. |
 
 A manifest that breaks any of these is skipped, and the reason is in the
 Extension Log (View → Extension Log).
@@ -403,6 +404,7 @@ diagnostics arriving from a server it runs, calls
 | `ModelHost.environment` | The environment processes inherit, on the model's machine: the remote host's for a remote folder, whose `PATH` may not be the editor's. |
 | `Task.sleep` | Timers. |
 | `ModelHost.log`, `print` | Lines in the Extension Log. `ModelHost.log` arrives at once; `print` is buffered by the WASI C library and can show up late. |
+| `ModelOutput.channel(name)` | An output channel in the panel's Output view: `append` text as it comes (a line may arrive in pieces), `clear`, `show`. Sent in batches every 100 ms; 20,000 lines kept a channel. `show` brings the panel up on it only while the user has just asked the extension for something, as with `pick`. From the model serving commands and sections; a view's model talks to its view. |
 | `ModelSettings` | The extension's settings, as the manifest declares them: `ready()`, `value`, `decode`, `changes()`, `set`. See [Settings](#settings). |
 | `ModelEditor.pick`, `input` | A question in the editor's palette, awaited: the picked row's id or the text, nil when dismissed or refused. See [Asking the user](#requests-and-answers). |
 | `ModelEditor.openFile`, `showNotice`, `configureServer` | Requests to the editor showing the extension. They return at once: false when refused on the spot (too many too fast, a path outside the workspace, a name that is not a server's). |

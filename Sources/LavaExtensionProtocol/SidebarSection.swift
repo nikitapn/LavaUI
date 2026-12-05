@@ -144,4 +144,9 @@ public enum ModelNotice: Codable, Equatable, Sendable {
     case languageServerOutput(session: Int32, bytes: [UInt8])
     /// That server ended — it was told `exit` — and reads nothing more.
     case languageServerExited(session: Int32)
+    /// Text for the extension's output channel `channel` in the editor's
+    /// Output panel: `clear` first empties it, then `text` is added; `show`
+    /// asks for the panel on that channel, which the editor grants only
+    /// while the user has just asked the extension for something.
+    case output(channel: String, text: String, clear: Bool, show: Bool)
 }

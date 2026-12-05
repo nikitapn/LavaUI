@@ -299,7 +299,7 @@ final class ModelCommands: @unchecked Sendable {
                 case .languageServerExited(let session):
                     let handle = self?.lock.withLock { instance?.languageServers.removeValue(forKey: session) }
                     handle?.finish(ServerExit(status: 0, signaled: false))
-                case .sectionChanged, .decorationsChanged:
+                case .sectionChanged, .decorationsChanged, .output:
                     notices(extensionID, notice)
                 }
             },

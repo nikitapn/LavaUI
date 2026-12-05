@@ -55,12 +55,12 @@ final class ExtensionSidebarTests: XCTestCase {
         XCTAssertEqual(catalog.commands.first?.command.icon, ["M3 3h18"])
     }
 
-    func testAnIconBelongsOnlyToASidebarView() throws {
+    func testAnIconBelongsOnlyToASidebarViewOrContainer() throws {
         try install("a.tab", commands: #"[{"id": "t", "title": "T", "kind": "viewSurface", "icon": ["M3 3h18"]}]"#)
         let catalog = ExtensionCatalog.discover()
         XCTAssertTrue(catalog.commands.isEmpty)
         XCTAssertEqual(catalog.errors.count, 1)
-        XCTAssertTrue(catalog.errors[0].contains("only a sidebarView takes an icon"), catalog.errors[0])
+        XCTAssertTrue(catalog.errors[0].contains("only a sidebarView or sidebarContainer takes an icon"), catalog.errors[0])
     }
 
     func testAnEmptyIconIsRefused() throws {
@@ -99,6 +99,40 @@ final class ExtensionSidebarTests: XCTestCase {
         XCTAssertTrue(todos.servedByModel)
         XCTAssertFalse(todos.command.isMenuCommand)
         XCTAssertEqual(catalog.commands.first { $0.command.id == "branches" }?.command.container, .sourceControl)
+    }
+
+    func testASidebarContainerIsAViewOfItsOwnHoldingItsExtensionsSections() throws {
+        try installModel("a.build", commands: """
+            [{"id": "builds", "title": "Builds", "kind": "sidebarContainer", "icon": "M4 17h16"},
+             {"id": "state", "title": "State", "kind": "sidebarSection", "container": "builds"},
+             {"id": "todos", "title": "TODOs", "kind": "sidebarSection", "container": "explorer"}]
+            """)
+        try installModel("b.other", commands: """
+            [{"id": "stray", "title": "Stray", "kind": "sidebarSection", "container": "builds"}]
+            """)
+        try installModel("c.named", commands: """
+            [{"id": "explorer", "title": "X", "kind": "sidebarContainer"}]
+            """)
+        try installModel("d.iconic", commands: """
+            [{"id": "s", "title": "S", "kind": "sidebarSection", "container": "explorer", "icon": "M0 0"}]
+            """)
+        let catalog = ExtensionCatalog.discover()
+        XCTAssertEqual(Set(catalog.commands.map(\.extensionID)), ["a.build"])
+        let errors = catalog.errors.joined(separator: "\n")
+        XCTAssertTrue(errors.contains(#"its container "builds" is neither"#), "another extension's container: \(errors)")
+        XCTAssertTrue(errors.contains("cannot be named like a built-in panel"), errors)
+        XCTAssertTrue(errors.contains("only a sidebarView or sidebarContainer takes an icon"), errors)
+
+        let session = EditorSession()
+        session.extensions = catalog
+        XCTAssertEqual(session.sidebarViews.last, .extensionView("a.build/builds"))
+        XCTAssertEqual(session.sidebarTitle(.extensionView("a.build/builds")), "Builds")
+        XCTAssertEqual(session.sidebarExtension("a.build/builds")?.command.kind, .sidebarContainer)
+        let container = ExtensionCommand.SectionContainer(rawValue: "builds")
+        XCTAssertEqual(session.extensionSections(in: container, of: "a.build").map(\.installed.command.id), ["state"])
+        XCTAssertEqual(session.extensionSections(in: container, of: "b.other").map(\.installed.command.id), [],
+                       "an extension's container holds its own sections only")
+        XCTAssertEqual(session.extensionSections(in: .explorer).map(\.installed.command.id), ["todos"])
     }
 
     func testFileDecorationsAreServedByTheModelAndNameNoContainer() throws {

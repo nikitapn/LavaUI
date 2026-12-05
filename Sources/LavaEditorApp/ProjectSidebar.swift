@@ -113,7 +113,11 @@ struct ProjectSidebar: View {
             case .agents:
                 AgentsPanel(session: session, project: project, appearance: appearance)
             case .extensionView(let key):
-                ExtensionSidebarPanel(session: session, key: key, appearance: appearance)
+                if let installed = session.sidebarExtension(key), installed.command.kind == .sidebarContainer {
+                    ExtensionContainerPanel(session: session, installed: installed, appearance: appearance)
+                } else {
+                    ExtensionSidebarPanel(session: session, key: key, appearance: appearance)
+                }
             }
         }
         .background(appearance.theme.panel)

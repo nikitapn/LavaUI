@@ -342,6 +342,76 @@ public enum EditorCommands {
     }
 }
 
+/// An output channel of the extension's in the editor's Output panel: a
+/// build's log, a server's. Text is sent in batches, every 100 ms at most,
+/// so a tool that prints thousands of lines a second costs a few messages.
+///
+/// ```swift
+/// let log = ModelOutput.channel("Build")
+/// log.clear()
+/// log.show()                       // the panel, on this channel
+/// for await chunk in process.output { log.append(chunk) }
+/// ```
+///
+/// From the model that serves the extension's commands and sections: a
+/// view's model talks to its view.
+public struct OutputChannel: Sendable {
+    public let name: String
+
+    /// Adds text, as it comes: a line may arrive in pieces.
+    public func append(_ text: String) { ModelOutput.add(name, text) }
+    public func append(_ bytes: [UInt8]) { ModelOutput.add(name, String(decoding: bytes, as: UTF8.self)) }
+    public func appendLine(_ line: String) { ModelOutput.add(name, line + "\n") }
+    /// Empties it; what was appended before and not yet sent is dropped.
+    public func clear() { ModelOutput.send(name, text: "", clear: true, show: false, dropPending: true) }
+    /// Brings the Output panel up on it. The editor does only while the
+    /// user has just asked the extension for something — a command, a
+    /// section's action — not on its own.
+    public func show() { ModelOutput.send(name, text: "", clear: false, show: true, dropPending: false) }
+}
+
+public enum ModelOutput {
+    public static func channel(_ name: String) -> OutputChannel { OutputChannel(name: name) }
+
+    nonisolated(unsafe) private static var pending: [String: String] = [:]
+    nonisolated(unsafe) private static var order: [String] = []
+    nonisolated(unsafe) private static var scheduled = false
+    /// Under the channel's 4 MiB a message, with room for the encoding.
+    static let maximumText = 1 << 20
+
+    static func add(_ name: String, _ text: String) {
+        guard !text.isEmpty else { return }
+        if pending[name] == nil { order.append(name) }
+        pending[name, default: ""] += text
+        if pending[name]!.utf8.count >= maximumText { flush(name) }
+        guard !scheduled else { return }
+        scheduled = true
+        Task {
+            try? await Task.sleep(for: .milliseconds(100))
+            scheduled = false
+            for name in order { flush(name) }
+        }
+    }
+
+    static func send(_ name: String, text: String, clear: Bool, show: Bool, dropPending: Bool) {
+        if dropPending { pending[name] = nil; order.removeAll { $0 == name } } else { flush(name) }
+        _ = try? ModelChannel.send(ModelNotice.output(channel: name, text: text, clear: clear, show: show))
+    }
+
+    private static func flush(_ name: String) {
+        guard var text = pending.removeValue(forKey: name) else { return }
+        order.removeAll { $0 == name }
+        while !text.isEmpty {
+            var cut = text.utf8.count <= maximumText ? text.endIndex
+                : text.utf8.index(text.utf8.startIndex, offsetBy: maximumText)
+            while cut != text.endIndex, !text.unicodeScalars.indices.contains(cut) { cut = text.utf8.index(before: cut) }
+            let piece = String(text[..<cut])
+            text = String(text[cut...])
+            _ = try? ModelChannel.send(ModelNotice.output(channel: name, text: piece, clear: false, show: false))
+        }
+    }
+}
+
 /// The extension's settings, as its manifest declares them (`"settings"`),
 /// resolved by the editor from the user's and the folder's settings files
 /// — `"extensions": {"<id>": {"<key>": …}}` — with defaults filled in and

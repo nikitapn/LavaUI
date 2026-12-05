@@ -119,6 +119,10 @@ final class EditorSession {
     /// sets them again when it starts.
     @ObservationIgnored var serverOverlays: [String: [String: LanguageServerOverlay]] = [:]
     @ObservationIgnored var serverOverlayRoot: String?
+    /// Extensions' output channels, for the panel's Output view.
+    let extensionOutput = ExtensionOutput()
+    /// Fold and size state of each `sidebarContainer`'s sections.
+    @ObservationIgnored var sidebarContainerSections: [String: SidebarSections] = [:]
     /// A preview opened beside the editor (right pane), refreshed live as its
     /// source document is edited.
     var sidePreview: DocumentPreview?

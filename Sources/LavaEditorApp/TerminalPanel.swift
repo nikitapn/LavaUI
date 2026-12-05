@@ -14,7 +14,7 @@ final class TerminalPanel {
     var isOpen = false
     /// What the panel shows: the terminals, the Problems list, or what
     /// extensions wrote.
-    enum Content { case terminal, problems, extensions }
+    enum Content { case terminal, problems, extensions, output }
     var content: Content = .terminal
     private(set) var tabs: [TerminalSession] = []
     var active = 0
