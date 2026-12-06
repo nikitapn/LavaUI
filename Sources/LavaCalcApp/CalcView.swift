@@ -30,6 +30,7 @@ struct CalcView: View {
         }
         .background(palette.windowWash)
         .border(palette.windowBorder)
+        .cornerRadius(WindowBridge.desktopCornerRadius)
         .backdropBlur(radius: 22, adaptation: 1, saturation: 1.7)
     }
 
