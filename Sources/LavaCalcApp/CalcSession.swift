@@ -30,7 +30,7 @@ enum CalcMode: String, CaseIterable, Equatable {
         switch self {
         case .basic: return 524
         case .scientific: return 524
-        case .programmer: return 616
+        case .programmer: return 624
         }
     }
 }

@@ -229,7 +229,7 @@ struct CalcFonts {
               let keyUtility = face("Figtree-SemiBold", 17),
               let keySci = face("Figtree-SemiBold", 14.5),
               let badge = face("Figtree-Bold", 10.5, letterSpacing: 0.06),
-              let radixValue = face("Figtree-Medium", 13, features: ["tnum"])
+              let radixValue = face("Figtree-Regular", 13, features: ["tnum"])
         else { return nil }
 
         return CalcFonts(

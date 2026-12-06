@@ -465,7 +465,7 @@ struct CalcView: View {
                 font: fonts?.badge,
                 lineLimit: 1
             )
-            .frame(width: .pt(30))
+            .frame(width: .pt(36))
 
             Spacer()
 
