@@ -410,3 +410,42 @@ a.xref code { color: var(--accent); }
   border-top: 1px solid var(--rule);
   font-size: 0.9rem; color: var(--muted);
 }
+
+/* ---- the desktop tour (articles/desktop-tour.html) ---------------------
+   Screenshots with numbered pins over them and the matching notes below.
+   Pins are placed in percentages of the picture, so they stay on their
+   target at any width; they ignore the pointer, so a click anywhere on the
+   picture still enlarges it. */
+.essay.tour { max-width: 64rem; }
+.essay.tour > section > figure.shot { max-width: none; }
+/* A capture smaller than the column stays at its own size: upscaled, it blurs. */
+.essay.tour > section > figure.shot.narrow .shot-frame { max-width: 30rem; }
+.shot-frame { position: relative; }
+.shot-frame a { display: block; cursor: zoom-in; }
+.shot-frame img {
+  display: block; width: 100%; height: auto;
+  border: 1px solid var(--border); border-radius: 10px; box-shadow: var(--shadow);
+}
+.shot .pin {
+  position: absolute; transform: translate(-50%, -50%); pointer-events: none;
+  display: grid; place-items: center;
+  width: 1.5rem; height: 1.5rem; border-radius: 50%;
+  background: var(--accent); color: #fff; border: 2px solid #fff;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 40%);
+  font: 700 0.72rem/1 var(--mono);
+}
+.shot .callouts {
+  max-width: var(--measure); margin: 0.9rem 0 0; padding: 0;
+  list-style: none; counter-reset: callout;
+  font-size: 0.9rem; line-height: 1.55; color: var(--text);
+}
+.shot .callouts li { counter-increment: callout; position: relative; padding-left: 2rem; margin-bottom: 0.45rem; }
+.shot .callouts li::before {
+  content: counter(callout);
+  position: absolute; left: 0; top: 0.1rem;
+  display: grid; place-items: center;
+  width: 1.3rem; height: 1.3rem; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  font: 700 0.68rem/1 var(--mono);
+}
+@media (max-width: 40rem) { .shot .pin { width: 1.1rem; height: 1.1rem; font-size: 0.6rem; border-width: 1px; } }

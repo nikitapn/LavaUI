@@ -1,0 +1,479 @@
+<article class="essay tour">
+<header class="essay-head">
+  <p class="eyebrow">Showcase</p>
+  <h1>A tour of the Lava desktop</h1>
+  <p class="standfirst">The compositor, the panel and dock, the code editor and the everyday apps, in screenshots from a real session. <strong>Every pixel inside a Lava window is LavaUI.</strong> Click a screenshot to see it full size. The numbers on it match the notes below.</p>
+</header>
+
+<section>
+  <p class="stage">The desktop</p>
+  <h2>Everything on this screen is one framework</h2>
+  <p>Lava is a Wayland compositor, the shell around it, and the applications people use every day. All of them are written with LavaUI. The panel, the dock, the file manager, the calculator and the terminal below are separate processes. Each one lays out its own window and hands the compositor a list of draw commands. The compositor renders them all on one GPU device.</p>
+
+  <figure class="shot" id="tour-1">
+    <div class="shot-frame">
+      <a href="/tour/1.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/1.webp" width="1920" height="1200" loading="lazy" alt="The Lava desktop: LavaExplorer with two panes, LavaCalc, LavaTerm running top, the panel along the top and the dock along the bottom" />
+      </a>
+      <span class="pin" style="left:6.8%;top:4.6%" aria-hidden="true">1</span>
+      <span class="pin" style="left:21.4%;top:4.6%" aria-hidden="true">2</span>
+      <span class="pin" style="left:84.5%;top:4.6%" aria-hidden="true">3</span>
+      <span class="pin" style="left:17.1%;top:11.4%" aria-hidden="true">4</span>
+      <span class="pin" style="left:40.0%;top:45.7%" aria-hidden="true">5</span>
+      <span class="pin" style="left:85.7%;top:36.6%" aria-hidden="true">6</span>
+      <span class="pin" style="left:66.8%;top:93.7%" aria-hidden="true">7</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>The panel draws the focused window's menu. Here it is LavaCalc's, which has <b>Calculator</b> and <b>Window</b> menus. LavaUI apps, Qt apps and Electron apps all put their menus here.</li>
+        <li>Now playing. The chip follows any MPRIS player, here Chrome, and opens a card with transport controls (see <a href="#tour-29">LavaView</a> below).</li>
+        <li>The workspace dots, then Bluetooth, network, sound and battery. Each icon opens a card drawn by the panel itself.</li>
+        <li>LavaExplorer, with profiles, places, favourites and devices in the sidebar, and tabs in each of its two panes.</li>
+        <li>LavaCalc, with Basic, Scientific and Programmer modes. <b>Copied</b> appears after a click on the display or Ctrl+C puts the result on the clipboard.</li>
+        <li>LavaTerm running <code>top</code>. The compositor at the head of the list is drawing every window on screen at 4% of one core.</li>
+        <li>The dock: pinned apps, and a dot under each app that has windows open.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="stage">The shell</p>
+  <h2>Panel, notifications and menus</h2>
+  <p>The panel is one LavaUI process. It draws the bar, the menus of the focused window, the cards behind each tray icon, and notification toasts. Its surface reaches down the screen far enough to hold a dropdown. An input region gives the clicks outside its drawing to the windows underneath.</p>
+
+  <figure class="shot narrow" id="tour-2">
+    <div class="shot-frame">
+      <a href="/tour/2.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/2.webp" width="893" height="726" loading="lazy" alt="The panel&#x27;s sound card: output and input devices with volume sliders, and a slider for each application" />
+      </a>
+      <span class="pin" style="left:23.0%;top:11.7%" aria-hidden="true">1</span>
+      <span class="pin" style="left:21.8%;top:44.1%" aria-hidden="true">2</span>
+      <span class="pin" style="left:30.8%;top:76.2%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>The output volume and which device plays it. Choosing a device makes it the default.</li>
+        <li>The same for the microphone.</li>
+        <li>One slider for each application that is playing sound.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-3">
+    <div class="shot-frame">
+      <a href="/tour/3.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/3.webp" width="1920" height="1200" loading="lazy" alt="glogg, a Qt log viewer, with its Encoding menu opened from the Lava panel" />
+      </a>
+      <span class="pin" style="left:33.6%;top:6.9%" aria-hidden="true">1</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>glogg is a Qt app, and Lava did not build it. It publishes its menus over DBusMenu. The panel imports them and draws them in the same style as LavaUI menus, so a foreign app gets no menu bar of its own in its window.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-8">
+    <div class="shot-frame">
+      <a href="/tour/8.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/8.webp" width="1920" height="1200" loading="lazy" alt="The desktop with nothing focused: the panel shows Desktop, Go, Workspaces and Help, and a Chrome notification sits at the top right" />
+      </a>
+      <span class="pin" style="left:9.3%;top:4.6%" aria-hidden="true">1</span>
+      <span class="pin" style="left:77.5%;top:6.9%" aria-hidden="true">2</span>
+      <span class="pin" style="left:96.2%;top:25.4%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>With nothing focused, the panel shows the desktop's own menus. They change the wallpaper, go to a place, switch workspaces and show the desktop.</li>
+        <li>The panel is the session's notification daemon. This card came from Chrome over <code>org.freedesktop.Notifications</code>, with its icon, body and urgency.</li>
+        <li>A notification's actions are buttons. Hovering the card pauses its countdown.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-9">
+    <div class="shot-frame">
+      <a href="/tour/9.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/9.webp" width="1920" height="1200" loading="lazy" alt="The panel&#x27;s Go menu, frosted, over LavaTerm running neofetch" />
+      </a>
+      <span class="pin" style="left:21.4%;top:9.1%" aria-hidden="true">1</span>
+      <span class="pin" style="left:46.4%;top:44.7%" aria-hidden="true">2</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>The Go menu lists your places. Each one opens in LavaExplorer.</li>
+        <li>neofetch reports the desktop environment as Lava and the terminal as LavaTerm.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="stage">The shell</p>
+  <h2>Dock, previews and jump lists</h2>
+  <p>The dock lists the windows on the current workspace, grouped by app, beside the apps you have pinned to it. Pins are kept per workspace. A window's picture is a live thumbnail of the buffer the compositor last received from it. The dock does not need its own copy of that picture.</p>
+
+  <figure class="shot" id="tour-4">
+    <div class="shot-frame">
+      <a href="/tour/4.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/4.webp" width="1920" height="1200" loading="lazy" alt="Hovering LavaEditor in the dock shows live thumbnails of its two windows" />
+      </a>
+      <span class="pin" style="left:56.4%;top:78.9%" aria-hidden="true">1</span>
+      <span class="pin" style="left:53.9%;top:91.4%" aria-hidden="true">2</span>
+      <span class="pin" style="left:31.4%;top:31.1%" aria-hidden="true">3</span>
+      <span class="pin" style="left:90.1%;top:75.7%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Two LavaEditor windows, each a live thumbnail. Clicking one raises it.</li>
+        <li>The badge counts the app's windows on this workspace.</li>
+        <li>Behind them, the editor's live Markdown mode hides <code>#</code> markers and lays the table out in columns as you type.</li>
+        <li>The window behind runs a GLSL shader in a language that an extension declares.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-5">
+    <div class="shot-frame">
+      <a href="/tour/5.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/5.webp" width="1920" height="1200" loading="lazy" alt="Right-clicking LavaEditor in the dock: New Window, recent folders, remote folders and Unpin" />
+      </a>
+      <span class="pin" style="left:70.7%;top:74.3%" aria-hidden="true">1</span>
+      <span class="pin" style="left:70.7%;top:84.6%" aria-hidden="true">2</span>
+      <span class="pin" style="left:71.4%;top:13.1%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>A jump list. The editor writes its recent folders to a file. The dock reads that file when its menu opens.</li>
+        <li>Remote folders open as remote windows. The host runs on the other machine over ssh.</li>
+        <li>An agent's chat open as a tab. The editor follows the Claude Code session's transcript while it works.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-10">
+    <div class="shot-frame">
+      <a href="/tour/10.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/10.webp" width="1920" height="1200" loading="lazy" alt="LavaLauncher: application categories on the left, a search box and a grid of applications" />
+      </a>
+      <span class="pin" style="left:5.7%;top:4.6%" aria-hidden="true">1</span>
+      <span class="pin" style="left:28.2%;top:27.4%" aria-hidden="true">2</span>
+      <span class="pin" style="left:68.6%;top:24.6%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>The launcher is a LavaUI app too, so it has a global menu like the others.</li>
+        <li>Categories come from the installed desktop entries, for Lava apps and everything else.</li>
+        <li>Type to search. The launcher stacks above windows that are pinned always on top. It should not be possible to type into a launcher you cannot see.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="stage">LavaEditor</p>
+  <h2>A code editor built on the same framework</h2>
+  <p>LavaEditor is the largest LavaUI app. It has language servers, git, Vim and Org modes, remote folders, and extensions written in Swift and compiled to WebAssembly. It is also where most of Lava is written.</p>
+
+  <figure class="shot" id="tour-11">
+    <div class="shot-frame">
+      <a href="/tour/11.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/11.webp" width="1920" height="1200" loading="lazy" alt="LavaEditor in a dark theme: a C++ file with a clang error, and the Problems panel listing it" />
+      </a>
+      <span class="pin" style="left:16.6%;top:30.6%" aria-hidden="true">1</span>
+      <span class="pin" style="left:51.4%;top:72.0%" aria-hidden="true">2</span>
+      <span class="pin" style="left:7.7%;top:8.6%" aria-hidden="true">3</span>
+      <span class="pin" style="left:15.3%;top:52.1%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>clangd reports a missing semicolon. The gutter dot, the underline and the status bar count all come from that diagnostic.</li>
+        <li>The Problems panel groups problems by file. Extensions can report problems here too.</li>
+        <li>Source Control's badge shows one changed file.</li>
+        <li>Git status in the tree. Folders take the loudest mark of anything inside them.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-12">
+    <div class="shot-frame">
+      <a href="/tour/12.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/12.webp" width="1920" height="1200" loading="lazy" alt="A side-by-side diff of a commit&#x27;s file, with the commit list in the Source Control panel" />
+      </a>
+      <span class="pin" style="left:37.1%;top:64.0%" aria-hidden="true">1</span>
+      <span class="pin" style="left:77.1%;top:64.0%" aria-hidden="true">2</span>
+      <span class="pin" style="left:7.9%;top:68.6%" aria-hidden="true">3</span>
+      <span class="pin" style="left:99.5%;top:80.0%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Removed lines on the left, added lines on the right.</li>
+        <li>Hatched rows pad the shorter side, so lines that did not change stay level and both sides scroll together.</li>
+        <li>COMMITS lists the history from HEAD. A commit opens to show its files, and a file opens as a read-only diff against the commit's parent.</li>
+        <li>The scrollbar marks every change in the file.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-13">
+    <div class="shot-frame">
+      <a href="/tour/13.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/13.webp" width="1920" height="1200" loading="lazy" alt="Inline git blame at the end of a line, and a card with the full commit message" />
+      </a>
+      <span class="pin" style="left:67.9%;top:18.9%" aria-hidden="true">1</span>
+      <span class="pin" style="left:71.4%;top:52.6%" aria-hidden="true">2</span>
+      <span class="pin" style="left:12.9%;top:23.3%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Ctrl+X B opens the blame card: author, date, the whole message and the hash.</li>
+        <li>The blame for the caret's line sits at the end of the line.</li>
+        <li>Staged changes and unstaged changes are listed separately. Enter in the message box commits.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-16">
+    <div class="shot-frame">
+      <a href="/tour/16.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/16.webp" width="1920" height="1200" loading="lazy" alt="Project search for registerWithEngine across Swift files, and a Vim search on the command line" />
+      </a>
+      <span class="pin" style="left:14.3%;top:15.4%" aria-hidden="true">1</span>
+      <span class="pin" style="left:14.3%;top:23.7%" aria-hidden="true">2</span>
+      <span class="pin" style="left:61.4%;top:51.4%" aria-hidden="true">3</span>
+      <span class="pin" style="left:16.4%;top:98.5%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Project search uses ripgrep, with case, word and regex toggles, plus include and exclude filters. Each folder keeps its own search history.</li>
+        <li>Results are grouped by file. A tab with unsaved edits is searched in memory, not on disk.</li>
+        <li>The search match, centred on screen the way Vim's <code>zz</code> centres a line.</li>
+        <li>Vim's own <code>/</code> search, with <code>\c</code> for case-insensitive matching and a match count.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-17">
+    <div class="shot-frame">
+      <a href="/tour/17.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/17.webp" width="1920" height="1200" loading="lazy" alt="The which-key popup listing buffer commands after pressing SPC b" />
+      </a>
+      <span class="pin" style="left:21.4%;top:90.3%" aria-hidden="true">1</span>
+      <span class="pin" style="left:10.7%;top:98.1%" aria-hidden="true">2</span>
+      <span class="pin" style="left:91.3%;top:80.9%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Press <b>SPC b</b> and a which-key popup lists what can follow it, in the style of Doom Emacs.</li>
+        <li>The keys pressed so far.</li>
+        <li>GLSL is a language an extension declares, with the extension's own language server behind it.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-18">
+    <div class="shot-frame">
+      <a href="/tour/18.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/18.webp" width="1920" height="1200" loading="lazy" alt="An Org file: IN-PROGRESS and DONE headings, checkboxes and inline code" />
+      </a>
+      <span class="pin" style="left:75.7%;top:19.0%" aria-hidden="true">1</span>
+      <span class="pin" style="left:50.4%;top:35.1%" aria-hidden="true">2</span>
+      <span class="pin" style="left:80.0%;top:72.5%" aria-hidden="true">3</span>
+      <span class="pin" style="left:51.4%;top:8.9%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Org mode: heading stars, TODO keywords and markup are hidden except on the caret's line.</li>
+        <li><code>[X]</code> displays as ☑. The caret's line shows the raw text, ready to edit.</li>
+        <li>Cycle TODO states, fold headings, and move between cells of aligned tables.</li>
+        <li>Pinned tabs stay at the left of the tab strip.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-19">
+    <div class="shot-frame">
+      <a href="/tour/19.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/19.webp" width="1920" height="1200" loading="lazy" alt="The live Markdown mode beside the rendered preview of the same README" />
+      </a>
+      <span class="pin" style="left:37.9%;top:16.6%" aria-hidden="true">1</span>
+      <span class="pin" style="left:40.0%;top:35.4%" aria-hidden="true">2</span>
+      <span class="pin" style="left:98.6%;top:45.7%" aria-hidden="true">3</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>The live Markdown mode hides heading markers and draws GFM tables as tables while you edit.</li>
+        <li>The table's source shows on the caret's row only.</li>
+        <li>The rendered preview, side by side.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-20">
+    <div class="shot-frame">
+      <a href="/tour/20.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/20.webp" width="1920" height="1200" loading="lazy" alt="Manage Extensions: six installed extensions as cards, with what each provides" />
+      </a>
+      <span class="pin" style="left:44.3%;top:17.9%" aria-hidden="true">1</span>
+      <span class="pin" style="left:41.8%;top:24.3%" aria-hidden="true">2</span>
+      <span class="pin" style="left:56.4%;top:73.9%" aria-hidden="true">3</span>
+      <span class="pin" style="left:63.2%;top:29.3%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Extensions → Manage Extensions… (Ctrl+Shift+X) lists every installed extension, including ones that are off or broken.</li>
+        <li>Each card says what the extension adds: languages, language servers, views, Explorer marks.</li>
+        <li>Turn an extension on or off for every window, or only for this workspace.</li>
+        <li>Uninstall moves the folder to the Trash.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-21">
+    <div class="shot-frame">
+      <a href="/tour/21.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/21.webp" width="1920" height="1200" loading="lazy" alt="The Swift Test Runner extension in the sidebar, with Run above each test in the source" />
+      </a>
+      <span class="pin" style="left:11.9%;top:8.7%" aria-hidden="true">1</span>
+      <span class="pin" style="left:21.4%;top:26.7%" aria-hidden="true">2</span>
+      <span class="pin" style="left:29.3%;top:29.9%" aria-hidden="true">3</span>
+      <span class="pin" style="left:95.4%;top:49.7%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li><b>Testing</b> is an extension's view in the activity bar. It is Swift compiled to WebAssembly and drawn with LavaUI inside the editor.</li>
+        <li>Each test can be run on its own and shows its result. In a remote folder the tests run on the host.</li>
+        <li>A Run line above each test, and ▶ in the gutter. The same extension provides both through document actions.</li>
+        <li>sourcekit-lsp's hover, shown as eldoc.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<section>
+  <p class="stage">The applications</p>
+  <h2>The rest of the desktop</h2>
+  <p>Each app is a core library of plain Swift, tested without a GPU, plus a LavaUI app on top. They share the theme, the fonts, the menus and the file chooser.</p>
+
+  <figure class="shot" id="tour-28">
+    <div class="shot-frame">
+      <a href="/tour/28.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/28.webp" width="1920" height="1200" loading="lazy" alt="LavaExplorer in a dark theme with two panes: thumbnails on the left, two tab groups on the right" />
+      </a>
+      <span class="pin" style="left:17.1%;top:13.7%" aria-hidden="true">1</span>
+      <span class="pin" style="left:42.9%;top:24.0%" aria-hidden="true">2</span>
+      <span class="pin" style="left:75.7%;top:46.6%" aria-hidden="true">3</span>
+      <span class="pin" style="left:17.1%;top:68.2%" aria-hidden="true">4</span>
+      <span class="pin" style="left:88.6%;top:78.9%" aria-hidden="true">5</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>Profiles: each one keeps its own tabs, favourites and servers. The workspace's name can pick a profile.</li>
+        <li>Thumbnails of the pictures in the folder.</li>
+        <li>The second pane can be split again. Each half has its own tabs.</li>
+        <li>Devices mount and eject from the sidebar. Servers covers FTP, FTPS and SFTP.</li>
+        <li>Show hidden files, and dual pane.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-29">
+    <div class="shot-frame">
+      <a href="/tour/29.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/29.webp" width="1920" height="1200" loading="lazy" alt="LavaView showing a camera raw photo with its EXIF panel, and the panel&#x27;s media card" />
+      </a>
+      <span class="pin" style="left:38.9%;top:17.1%" aria-hidden="true">1</span>
+      <span class="pin" style="left:89.3%;top:16.0%" aria-hidden="true">2</span>
+      <span class="pin" style="left:48.6%;top:80.6%" aria-hidden="true">3</span>
+      <span class="pin" style="left:79.3%;top:6.3%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>The now-playing card, here controlling Chrome.</li>
+        <li>A Canon CR2, opened by finding the JPEG the camera embedded rather than developing the raw data: 0.7 ms to find it. The EXIF reader is plain Swift.</li>
+        <li>Fit and 1:1, wheel zoom at the cursor, the folder as a cycle, and two rotate buttons that can write the turn back to the file.</li>
+        <li>Picture 70 of the 148 in the folder.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-30">
+    <div class="shot-frame">
+      <a href="/tour/30-31.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/30-31.webp" width="1920" height="1200" loading="lazy" alt="LavaPDF reading the Tracy manual beside LavaPlayer playing a film" />
+      </a>
+      <span class="pin" style="left:21.4%;top:9.1%" aria-hidden="true">1</span>
+      <span class="pin" style="left:64.3%;top:78.3%" aria-hidden="true">2</span>
+      <span class="pin" style="left:85.2%;top:75.4%" aria-hidden="true">3</span>
+      <span class="pin" style="left:92.9%;top:18.3%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>LavaPDF uses poppler. Pages render as tiles at the exact zoom, on two worker threads.</li>
+        <li>LavaPlayer uses libmpv. mpv renders into dma-bufs on the compositor's own GPU, so a video frame is never copied through the CPU.</li>
+        <li>Subtitle and audio tracks. A right click lists them all.</li>
+        <li>Eighth of the nine files in the folder.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-33">
+    <div class="shot-frame">
+      <a href="/tour/33.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/33.webp" width="1920" height="1200" loading="lazy" alt="htop running in LavaTerm" />
+      </a>
+      <span class="pin" style="left:50.0%;top:28.6%" aria-hidden="true">1</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>LavaTerm runs full-screen terminal apps such as htop, and reflows its lines when the window is resized. Its grid is the same library as LavaEditor's terminal panel.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-35">
+    <div class="shot-frame">
+      <a href="/tour/35.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/35.webp" width="1920" height="1200" loading="lazy" alt="LavaPass with its demo vault open: groups, entries and an entry&#x27;s fields" />
+      </a>
+      <span class="pin" style="left:37.1%;top:12.2%" aria-hidden="true">1</span>
+      <span class="pin" style="left:64.3%;top:31.8%" aria-hidden="true">2</span>
+      <span class="pin" style="left:76.1%;top:35.7%" aria-hidden="true">3</span>
+      <span class="pin" style="left:78.1%;top:15.4%" aria-hidden="true">4</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>LavaPass opens KeePass vaults. This is <code>--demo</code>, a vault of made-up entries.</li>
+        <li>Password strength.</li>
+        <li>Copy puts the field on the clipboard.</li>
+        <li>Lock closes the vault.</li>
+      </ol>
+    </figcaption>
+  </figure>
+
+  <figure class="shot" id="tour-37">
+    <div class="shot-frame">
+      <a href="/tour/37.webp" data-lightbox hx-boost="false" aria-label="Enlarge the screenshot">
+        <img src="/tour/37.webp" width="1920" height="1200" loading="lazy" alt="LavaDebug&#x27;s VRAM overview beside LavaWeather" />
+      </a>
+      <span class="pin" style="left:21.4%;top:22.9%" aria-hidden="true">1</span>
+      <span class="pin" style="left:37.1%;top:28.6%" aria-hidden="true">2</span>
+      <span class="pin" style="left:37.1%;top:45.7%" aria-hidden="true">3</span>
+      <span class="pin" style="left:76.4%;top:17.1%" aria-hidden="true">4</span>
+      <span class="pin" style="left:81.1%;top:63.4%" aria-hidden="true">5</span>
+    </div>
+    <figcaption>
+      <ol class="callouts">
+        <li>LavaDebug shows where the compositor's VRAM went: by window, atlas, texture and allocation.</li>
+        <li>Three totals that are meant to disagree: what the driver charges, what the allocator holds, and what the ledger can name an owner for.</li>
+        <li>By category. Exported frames are the windows' own buffers.</li>
+        <li>LavaWeather uses Open-Meteo and needs no API key.</li>
+        <li>The week, with each day's range drawn against the whole week's.</li>
+      </ol>
+    </figcaption>
+  </figure>
+</section>
+
+<p class="close">How the pixels get from a <code>body</code> to the screen is in <a href="/article/how-lavaui-draws">How LavaUI draws</a>. How the test runner above runs in two places is in <a href="/article/how-editor-extensions-work">How an editor extension runs in two places</a>.</p>
+</article>
