@@ -47,11 +47,13 @@ struct LayoutView {
     let articles: [NavItem]
     let guides: [NavItem]
     let query: String
+    let styleVersion: String
     let has_articles: Bool
 
     init(title: String, content: String, meta: PageMeta, canonical: String?, image: String,
          brand: String, modules: [NavItem], articles: [NavItem], guides: [NavItem],
-         query: String) {
+         query: String, styleVersion: String = "") {
+        self.styleVersion = styleVersion
         self.title = title
         self.content = content
         description = meta.description

@@ -45,6 +45,7 @@ do {
     let site = try DocsSite(store: store,
                             templateDirectory: root + "/templates",
                             articleDirectory: root + "/articles",
+                            staticDirectory: root + "/web",
                             hotReload: env["DOCS_TEMPLATE_RELOAD"] == "1",
                             baseURL: env["DOCS_BASE_URL"])
 

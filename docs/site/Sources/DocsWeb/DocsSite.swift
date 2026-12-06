@@ -51,15 +51,31 @@ public struct DocsSite: Sendable {
     private let articles: ArticleStore
     /// Scheme and host the site is reached at, no trailing slash.
     private let baseURL: String
+    /// A hash of the stylesheet, appended to its URL. The file is served with
+    /// a long max-age, so without it a returning reader gets this deploy's
+    /// HTML on the last deploy's CSS until their copy expires. The static
+    /// root ignores the query.
+    private let styleVersion: String
 
     public init(store: DocsStore, templateDirectory: String, articleDirectory: String,
+                staticDirectory: String? = nil,
                 hotReload: Bool = false, baseURL: String? = nil) throws {
         self.store = store
+        self.styleVersion = staticDirectory.flatMap {
+            FileManager.default.contents(atPath: $0 + "/style.css")
+        }.map(Self.shortHash) ?? ""
         var base = baseURL ?? Site.defaultBaseURL
         while base.hasSuffix("/") { base.removeLast() }
         self.baseURL = base
         self.library = try TemplateLibrary(directory: templateDirectory, hotReload: hotReload)
         self.articles = ArticleStore(directory: articleDirectory, reload: hotReload)
+    }
+
+    /// FNV-1a, 32 bits in hex: enough to tell two versions of one file apart.
+    private static func shortHash(_ data: Data) -> String {
+        var h: UInt32 = 2_166_136_261
+        for byte in data { h = (h ^ UInt32(byte)) &* 16_777_619 }
+        return String(h, radix: 16)
     }
 
     public var articleNames: [String] { articles.all.map(\.slug) }
@@ -269,7 +285,7 @@ public struct DocsSite: Sendable {
             canonical: path.map { baseURL + $0 }, image: baseURL + (meta.image ?? Site.previewImage),
             brand: Site.name, modules: apiNav(index),
             articles: articles.all.map { NavItem(title: $0.title, url: "/article/" + $0.slug) },
-            guides: guideNav(index), query: query)
+            guides: guideNav(index), query: query, styleVersion: styleVersion)
         guard let html = library.render(layout, withTemplate: "layout") else {
             return templateMissing("layout")
         }
