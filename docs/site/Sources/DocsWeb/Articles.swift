@@ -12,6 +12,9 @@ struct Article: Sendable {
     let title: String
     /// The text of its `.standfirst` paragraph, for the home page.
     let summary: String?
+    /// The link-preview picture, a site path, from `data-preview` on the
+    /// `<article>` tag; nil uses the site's own.
+    let preview: String?
     let html: String
 }
 
@@ -50,8 +53,17 @@ final class ArticleStore: @unchecked Sendable {
             return Article(slug: slug,
                            title: text(of: "<h1", closedBy: "</h1>", in: body) ?? slug,
                            summary: text(of: "class=\"standfirst\"", closedBy: "</p>", in: body),
+                           preview: attribute("data-preview", in: body),
                            html: html)
         }
+    }
+
+    /// The value of the first `name="…"` attribute in `html`.
+    private static func attribute(_ name: String, in html: String) -> String? {
+        guard let start = html.range(of: name + "=\""),
+              let end = html[start.upperBound...].firstIndex(of: "\"")
+        else { return nil }
+        return String(html[start.upperBound..<end])
     }
 
     /// The text inside the first element whose opening tag contains `marker`,

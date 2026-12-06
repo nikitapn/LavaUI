@@ -152,7 +152,8 @@ public struct DocsSite: Sendable {
             }
             return page("article", ArticleView(html: article.html), title: article.title,
                         index: index, fragment: fragment, path: path,
-                        meta: PageMeta(description: article.summary.flatMap { Site.plainText($0) }))
+                        meta: PageMeta(description: article.summary.flatMap { Site.plainText($0) },
+                                      image: article.preview))
 
         case "search":
             let query = request.queryItems["q"] ?? ""
@@ -275,7 +276,7 @@ public struct DocsSite: Sendable {
         }
         let layout = LayoutView(
             title: fullTitle, content: content, meta: meta,
-            canonical: path.map { baseURL + $0 }, image: baseURL + Site.previewImage,
+            canonical: path.map { baseURL + $0 }, image: baseURL + (meta.image ?? Site.previewImage),
             brand: Site.name, modules: apiNav(index),
             articles: articles.all.map { NavItem(title: $0.title, url: "/article/" + $0.slug) },
             guides: guideNav(index), query: query)

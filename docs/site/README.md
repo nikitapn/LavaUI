@@ -63,7 +63,9 @@ light and dark themes. SVG fills name tokens (`var(--hot)`, `var(--cool)`)
 rather than colours for the same reason.
 
 The title in the sidebar and on the home page is the text of the `<h1>`. The
-summary is the `.standfirst` paragraph. The page is served at
+summary is the `.standfirst` paragraph. A link preview shows the site's picture unless the
+`<article>` tag names its own with `data-preview="/path.jpg"` — a JPEG, 1200×630,
+since not every preview reader takes webp. The page is served at
 `/article/<slug>`. `DOCS_TEMPLATE_RELOAD=1` re-reads articles as well as
 templates.
 

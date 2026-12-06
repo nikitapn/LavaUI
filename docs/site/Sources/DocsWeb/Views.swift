@@ -27,6 +27,8 @@ struct PageMeta {
     /// False for pages with nothing worth ranking: search results, a 404, an
     /// API page whose declarations carry no documentation.
     var indexable = true
+    /// Site path of the link-preview picture; nil uses `Site.previewImage`.
+    var image: String?
 }
 
 struct LayoutView {
