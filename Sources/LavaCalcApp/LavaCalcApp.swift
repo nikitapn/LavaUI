@@ -3,13 +3,6 @@ import LavaCalcCore
 import LavaHost
 import LavaUI
 
-enum CalcWindowLayout {
-    static let initialWidth: Float = 340
-    static let initialHeight: Float = 524
-    static let minWidth: Float = 300
-    static let minHeight: Float = 472
-}
-
 @main
 struct LavaCalcApp {
     static func main() {
@@ -18,8 +11,8 @@ struct LavaCalcApp {
 
         guard let editor = LavaHost.open(
             title: "Calculator",
-            width: CalcWindowLayout.initialWidth,
-            height: CalcWindowLayout.initialHeight
+            width: CalcMode.basic.windowWidth,
+            height: CalcMode.basic.windowHeight
         ) else { exit(1) }
 
         LavaHost.setResizable(editor: editor, resizable: false)

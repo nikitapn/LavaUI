@@ -1,14 +1,51 @@
 import Foundation
 
-/// Binary operators supported in Basic mode.
+/// Binary operators supported in Basic and Scientific modes.
 public enum CalculatorOperator: String, Sendable, Equatable, CaseIterable {
     case add = "+"
     case subtract = "−"
     case multiply = "×"
     case divide = "÷"
+    case power = "^"
+    case modulo = "mod"
 
     /// Symbol shown on the keypad and expression line.
     public var symbol: String { rawValue }
+}
+
+/// Angle unit used by trigonometric functions in Scientific mode.
+public enum AngleUnit: String, Sendable, Equatable, CaseIterable {
+    case deg = "DEG"
+    case rad = "RAD"
+}
+
+/// Immediate unary mathematical functions in Scientific mode.
+public enum ScientificUnaryOp: String, Sendable, Equatable, CaseIterable {
+    case sin
+    case cos
+    case tan
+    case asin
+    case acos
+    case atan
+    case ln
+    case log10
+    case log2
+    case exp
+    case pow10
+    case pow2
+    case square
+    case cube
+    case sqrt
+    case cbrt
+    case reciprocal
+    case factorial
+    case abs
+}
+
+/// Built-in mathematical constants in Scientific mode.
+public enum ScientificConstant: String, Sendable, Equatable, CaseIterable {
+    case pi = "π"
+    case e = "e"
 }
 
 /// Pure, UI-free state machine for a Basic-mode pocket calculator.
@@ -30,12 +67,26 @@ public struct CalculatorEngine: Sendable, Equatable {
         var rhs: Decimal
     }
 
+    private struct ParenFrame: Sendable, Equatable {
+        var accumulator: Decimal?
+        var pendingOperator: CalculatorOperator?
+    }
+
     /// Accumulated left-hand operand while an operation is pending or displayed.
     private var accumulator: Decimal?
     /// Operator waiting for the right-hand operand.
     public private(set) var pendingOperator: CalculatorOperator?
     /// Last applied `(operator, rhs)` for repeated `=`.
     private var lastRepeat: RepeatOp?
+    /// Saved outer scopes for open parentheses `(` in Scientific mode.
+    private var parenStack: [ParenFrame] = []
+    /// True when `currentValue` came from a unary op, constant, or closing `)`,
+    /// so pressing the next operator treats it as an entered RHS rather than
+    /// merely replacing the pending operator.
+    private var hasFreshValue: Bool = false
+
+    /// Angle unit for trigonometric functions in Scientific mode.
+    public var angleUnit: AngleUnit = .deg
 
     /// Raw text of the number currently being typed (`nil` when showing a
     /// computed value rather than an in-progress entry).
@@ -47,6 +98,9 @@ public struct CalculatorEngine: Sendable, Equatable {
 
     /// Secondary expression line shown above the primary readout (e.g. `12 × 4 =`).
     public private(set) var expressionText: String = ""
+
+    /// Number of currently unclosed `(` groups.
+    public var openParenCount: Int { parenStack.count }
 
     public init() {}
 
@@ -68,7 +122,7 @@ public struct CalculatorEngine: Sendable, Equatable {
     /// Highlights while an operator is pending and the user has not yet
     /// started typing the right-hand operand.
     public var activeOperator: CalculatorOperator? {
-        guard !isError, entryText == nil else { return nil }
+        guard !isError, entryText == nil, !hasFreshValue else { return nil }
         return pendingOperator
     }
 
@@ -103,6 +157,7 @@ public struct CalculatorEngine: Sendable, Equatable {
             allClear()
         }
         lastRepeat = nil
+        hasFreshValue = false
         if pendingOperator == nil && entryText == nil {
             // Starting a fresh calculation clears the completed `a op b =` line.
             expressionText = ""
@@ -130,6 +185,7 @@ public struct CalculatorEngine: Sendable, Equatable {
             allClear()
         }
         lastRepeat = nil
+        hasFreshValue = false
         if pendingOperator == nil && entryText == nil {
             expressionText = ""
         }
@@ -177,6 +233,8 @@ public struct CalculatorEngine: Sendable, Equatable {
         accumulator = nil
         pendingOperator = nil
         lastRepeat = nil
+        parenStack.removeAll()
+        hasFreshValue = false
         entryText = nil
         currentValue = 0
         isError = false
@@ -224,7 +282,7 @@ public struct CalculatorEngine: Sendable, Equatable {
         lastRepeat = nil
 
         if let existingOp = pendingOperator, let lhs = accumulator {
-            if let _ = entryText {
+            if entryText != nil || hasFreshValue {
                 // Evaluate the chained operation left-to-right.
                 let rhs = effectiveCurrentValue()
                 guard let result = Self.apply(existingOp, lhs, rhs) else {
@@ -234,6 +292,7 @@ public struct CalculatorEngine: Sendable, Equatable {
                 currentValue = result
                 accumulator = result
                 entryText = nil
+                hasFreshValue = false
             }
             // If no RHS was typed yet, simply switch the pending operator.
             pendingOperator = op
@@ -244,14 +303,20 @@ public struct CalculatorEngine: Sendable, Equatable {
             accumulator = lhs
             pendingOperator = op
             entryText = nil
+            hasFreshValue = false
             expressionText = "\(Self.formatDecimal(lhs)) \(op.symbol)"
         }
     }
 
     /// Evaluates the pending operation, or repeats the last operation if `=` is
-    /// pressed again immediately.
+    /// pressed again immediately. Auto-closes any open parentheses.
     public mutating func evaluate() {
         if isError { return }
+
+        while !parenStack.isEmpty {
+            closeParen()
+            if isError { return }
+        }
 
         if let op = pendingOperator, let lhs = accumulator {
             let rhs = effectiveCurrentValue()
@@ -264,6 +329,7 @@ public struct CalculatorEngine: Sendable, Equatable {
             accumulator = nil
             pendingOperator = nil
             entryText = nil
+            hasFreshValue = false
             lastRepeat = RepeatOp(op: op, rhs: rhs)
         } else if let repeatOp = lastRepeat {
             let lhs = effectiveCurrentValue()
@@ -274,10 +340,226 @@ public struct CalculatorEngine: Sendable, Equatable {
             expressionText = "\(Self.formatDecimal(lhs)) \(repeatOp.op.symbol) \(Self.formatDecimal(repeatOp.rhs)) ="
             currentValue = result
             entryText = nil
+            hasFreshValue = false
         } else if let _ = entryText {
             let val = effectiveCurrentValue()
             currentValue = val
             entryText = nil
+            hasFreshValue = false
+        }
+    }
+
+    // MARK: - Scientific actions
+
+    /// Toggles between degrees (`DEG`) and radians (`RAD`).
+    public mutating func toggleAngleUnit() {
+        angleUnit = angleUnit == .deg ? .rad : .deg
+    }
+
+    /// Opens a parenthesized sub-expression `(`.
+    public mutating func openParen() {
+        if isError { allClear() }
+        // Limit nesting depth so repeated presses stay bounded.
+        guard parenStack.count < 16 else { return }
+        lastRepeat = nil
+        parenStack.append(ParenFrame(
+            accumulator: accumulator,
+            pendingOperator: pendingOperator
+        ))
+        accumulator = nil
+        pendingOperator = nil
+        entryText = nil
+        hasFreshValue = false
+        currentValue = 0
+        expressionText = String(repeating: "(", count: parenStack.count)
+    }
+
+    /// Closes the innermost parenthesized sub-expression `)`.
+    public mutating func closeParen() {
+        if isError { return }
+        guard let frame = parenStack.popLast() else { return }
+        var innerValue = effectiveCurrentValue()
+        if let op = pendingOperator, let lhs = accumulator {
+            guard let result = Self.apply(op, lhs, innerValue) else {
+                triggerError()
+                return
+            }
+            innerValue = result
+        }
+        accumulator = frame.accumulator
+        pendingOperator = frame.pendingOperator
+        currentValue = innerValue
+        entryText = nil
+        hasFreshValue = true
+        lastRepeat = nil
+        if let outerOp = pendingOperator, let outerLhs = accumulator {
+            expressionText = "\(Self.formatDecimal(outerLhs)) \(outerOp.symbol) (\(Self.formatDecimal(innerValue)))"
+        } else {
+            expressionText = "(\(Self.formatDecimal(innerValue)))"
+        }
+    }
+
+    /// Inserts a mathematical constant (`π` or `e`) as the current operand.
+    public mutating func inputConstant(_ constant: ScientificConstant) {
+        if isError { allClear() }
+        lastRepeat = nil
+        let val: Decimal
+        switch constant {
+        case .pi:
+            val = Decimal(string: "3.141592653589793", locale: Locale(identifier: "en_US_POSIX")) ?? Decimal(Double.pi)
+        case .e:
+            val = Decimal(string: "2.718281828459045", locale: Locale(identifier: "en_US_POSIX")) ?? Decimal(M_E)
+        }
+        currentValue = val
+        entryText = nil
+        hasFreshValue = true
+        if pendingOperator == nil {
+            expressionText = constant.rawValue
+        }
+    }
+
+    /// Applies an immediate unary scientific function to the current value.
+    public mutating func applyUnary(_ fn: ScientificUnaryOp) {
+        if isError { return }
+        lastRepeat = nil
+        let dec = effectiveCurrentValue()
+        let x = NSDecimalNumber(decimal: dec).doubleValue
+        let unit = angleUnit
+        let toRad: (Double) -> Double = { unit == .deg ? $0 * .pi / 180.0 : $0 }
+        let fromRad: (Double) -> Double = { unit == .deg ? $0 * 180.0 / .pi : $0 }
+
+        let resultDouble: Double?
+        let label: String
+        switch fn {
+        case .sin:
+            resultDouble = Foundation.sin(toRad(x))
+            label = "sin"
+        case .cos:
+            resultDouble = Foundation.cos(toRad(x))
+            label = "cos"
+        case .tan:
+            if angleUnit == .deg {
+                let mod = x.truncatingRemainder(dividingBy: 180.0)
+                if abs(abs(mod) - 90.0) < 1e-12 {
+                    resultDouble = nil
+                } else {
+                    resultDouble = Foundation.tan(toRad(x))
+                }
+            } else {
+                let c = Foundation.cos(x)
+                resultDouble = abs(c) < 1e-15 ? nil : Foundation.tan(x)
+            }
+            label = "tan"
+        case .asin:
+            resultDouble = (x >= -1.0 && x <= 1.0) ? fromRad(Foundation.asin(x)) : nil
+            label = "sin⁻¹"
+        case .acos:
+            resultDouble = (x >= -1.0 && x <= 1.0) ? fromRad(Foundation.acos(x)) : nil
+            label = "cos⁻¹"
+        case .atan:
+            resultDouble = fromRad(Foundation.atan(x))
+            label = "tan⁻¹"
+        case .ln:
+            resultDouble = x > 0 ? Foundation.log(x) : nil
+            label = "ln"
+        case .log10:
+            resultDouble = x > 0 ? Foundation.log10(x) : nil
+            label = "log₁₀"
+        case .log2:
+            resultDouble = x > 0 ? Foundation.log2(x) : nil
+            label = "log₂"
+        case .exp:
+            resultDouble = Foundation.exp(x)
+            label = "e^"
+        case .pow10:
+            resultDouble = Foundation.pow(10.0, x)
+            label = "10^"
+        case .pow2:
+            resultDouble = Foundation.pow(2.0, x)
+            label = "2^"
+        case .square:
+            if let sq = Self.apply(.multiply, dec, dec) {
+                currentValue = sq
+                entryText = nil
+                hasFreshValue = true
+                if pendingOperator == nil {
+                    expressionText = "(\(Self.formatDecimal(dec)))²"
+                }
+                return
+            }
+            triggerError()
+            return
+        case .cube:
+            if let sq = Self.apply(.multiply, dec, dec),
+               let cu = Self.apply(.multiply, sq, dec) {
+                currentValue = cu
+                entryText = nil
+                hasFreshValue = true
+                if pendingOperator == nil {
+                    expressionText = "(\(Self.formatDecimal(dec)))³"
+                }
+                return
+            }
+            triggerError()
+            return
+        case .sqrt:
+            resultDouble = x >= 0 ? Foundation.sqrt(x) : nil
+            label = "√"
+        case .cbrt:
+            resultDouble = Foundation.cbrt(x)
+            label = "∛"
+        case .reciprocal:
+            if dec == 0 {
+                triggerError()
+                return
+            }
+            if let r = Self.apply(.divide, 1, dec) {
+                currentValue = r
+                entryText = nil
+                hasFreshValue = true
+                if pendingOperator == nil {
+                    expressionText = "1/(\(Self.formatDecimal(dec)))"
+                }
+                return
+            }
+            triggerError()
+            return
+        case .factorial:
+            // Only defined for non-negative integers up to 170 (Double.greatestFiniteMagnitude).
+            guard x >= 0, x <= 170, x.rounded() == x else {
+                triggerError()
+                return
+            }
+            let n = Int(x)
+            var acc = 1.0
+            if n > 1 {
+                for i in 2...n { acc *= Double(i) }
+            }
+            resultDouble = acc
+            label = "fact"
+        case .abs:
+            currentValue = dec < 0 ? -dec : dec
+            entryText = nil
+            hasFreshValue = true
+            if pendingOperator == nil {
+                expressionText = "|\(Self.formatDecimal(dec))|"
+            }
+            return
+        }
+
+        guard let r = resultDouble, let converted = Self.decimal(fromDouble: r) else {
+            triggerError()
+            return
+        }
+        currentValue = converted
+        entryText = nil
+        hasFreshValue = true
+        if pendingOperator == nil {
+            if fn == .factorial {
+                expressionText = "\(Self.formatDecimal(dec))!"
+            } else {
+                expressionText = "\(label)(\(Self.formatDecimal(dec)))"
+            }
         }
     }
 
@@ -320,6 +602,8 @@ public struct CalculatorEngine: Sendable, Equatable {
         accumulator = nil
         pendingOperator = nil
         lastRepeat = nil
+        parenStack.removeAll()
+        hasFreshValue = false
         entryText = nil
         currentValue = 0
         expressionText = ""
@@ -340,11 +624,40 @@ public struct CalculatorEngine: Sendable, Equatable {
         case .divide:
             if b == 0 { return nil }
             error = NSDecimalDivide(&result, &a, &b, .plain)
+        case .power:
+            let ld = NSDecimalNumber(decimal: lhs).doubleValue
+            let rd = NSDecimalNumber(decimal: rhs).doubleValue
+            return decimal(fromDouble: Foundation.pow(ld, rd))
+        case .modulo:
+            if b == 0 { return nil }
+            var quot = Decimal()
+            let divErr = NSDecimalDivide(&quot, &a, &b, .plain)
+            if divErr == .overflow || divErr == .divideByZero || quot.isNaN {
+                return nil
+            }
+            var truncated = Decimal()
+            let roundMode: NSDecimalNumber.RoundingMode = quot < 0 ? .up : .down
+            NSDecimalRound(&truncated, &quot, 0, roundMode)
+            var prod = Decimal()
+            _ = NSDecimalMultiply(&prod, &truncated, &b, .plain)
+            error = NSDecimalSubtract(&result, &a, &prod, .plain)
         }
         if error == .overflow || error == .divideByZero || result.isNaN {
             return nil
         }
         return normalized(result)
+    }
+
+    /// Converts a `Double` back to `Decimal`, rejecting NaN/infinity and
+    /// snapping tiny floating-point noise (e.g. `sin(180°)`) to exact `0`.
+    private static func decimal(fromDouble value: Double) -> Decimal? {
+        guard value.isFinite else { return nil }
+        if abs(value) < 1e-12 { return 0 }
+        let str = String(format: "%.12g", value)
+        guard let d = Decimal(string: str, locale: Locale(identifier: "en_US_POSIX")), !d.isNaN else {
+            return nil
+        }
+        return normalized(d)
     }
 
     /// Eliminates `-0` and rounds tiny trailing decimal noise past 12 significant digits.
