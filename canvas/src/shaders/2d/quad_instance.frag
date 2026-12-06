@@ -91,17 +91,15 @@ float glassBend(float d, out vec2 n) {
 
 /// How much white the rim adds here, 0…1, at strength `vGlass.y`.
 ///
-/// Light along the whole rim rather than at its outline, from the top left (y
-/// points down) with a softer bounce on the opposite edge, fading as the bezel
-/// flattens into the face. Plus a crisp Fresnel glint along the outline itself,
-/// strongest on the lit edges so it reads as beveled glass rather than a flat
-/// chalk border.
-float glassRim(float d, vec2 n, float bend) {
+/// A crisp specular outline along the edge rather than a wash across the bevel:
+/// brightest where the edge faces the top-left light (y points down), with a
+/// softer bounce on the opposite side and a faint hairline everywhere else so
+/// the glass silhouette stays clean on dark backdrops.
+float glassRim(float d, vec2 n) {
   float facing = dot(n, normalize(vec2(-0.6, -0.8)));
-  float spec = pow(abs(facing), 1.6) * (facing > 0.0 ? 1.0 : 0.55);
-  float edge = 1.0 - smoothstep(0.0, 1.5, -d);
-  float glint = (0.18 + 0.52 * spec) * edge;
-  return clamp((0.42 * spec * bend + glint) * vGlass.y, 0.0, 1.0);
+  float spec = pow(abs(facing), 1.6) * (facing > 0.0 ? 1.0 : 0.45);
+  float edge = 1.0 - smoothstep(0.0, 1.75, -d);
+  return clamp((0.12 + 0.50 * spec) * edge * vGlass.y, 0.0, 1.0);
 }
 
 /// This quad's texture at `vUv`, bent inward at the rim by up to `vGlass.x`
@@ -287,7 +285,7 @@ void main() {
       // plate the size of a terminal is not nothing.
       vec3 surface = vGlass.z > 0.0 ? frostSurface() * vGlass.z : vec3(0.0);
       sampled = glassSample(n, bend, surface.yz * FROST_SHIFT_PX);
-      rimAdd = vec3(glassRim(d, n, bend));
+      rimAdd = vec3(glassRim(d, n));
       // Signed: the slopes facing the light brighten and the ones facing
       // away darken, so the plate's average brightness does not move.
       frost = dot(surface.yz, normalize(vec2(-0.6, -0.8))) * FROST_LIGHT
@@ -356,7 +354,7 @@ void main() {
       float bend = glassBend(d, n);
       vec4 c = glassSample(n, bend, vec2(0.0)) * vColor;
       float a = c.a * coverage;
-      outColor = overRim(vec4(c.rgb * a, a), glassRim(d, n, bend) * coverage);
+      outColor = overRim(vec4(c.rgb * a, a), glassRim(d, n) * coverage);
       if (outColor.a <= 0.001) discard;
       return;
     }
@@ -384,7 +382,8 @@ void main() {
     // on the backdrop beneath, where the tint would bury it.
     if (vGlass.y > 0.0) {
       vec2 n;
-      rim = glassRim(d, n, glassBend(d, n));
+      glassBend(d, n);
+      rim = glassRim(d, n);
     }
     // The antialias width comes from the *unfolded* field — see quad.frag.
     float aa = max(fwidth(d), 1e-5);
