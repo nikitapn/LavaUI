@@ -23,8 +23,8 @@ if [ "${1:-}" = "setup" ]; then
   exec python3 "$SETUP"
 fi
 
-# Prefer the release build when both exist. The default bootstrap builds into
-# build/, so a debug-only checkout can start a session too.
+# Prefer the release build, which is what bootstrap makes. build/ is dev-run's
+# debug one, so a checkout that only has that can start a session too.
 if [ -z "${BUILD_DIR:-}" ]; then
   if [ -n "${LAVA_COMPOSITOR:-}" ]; then
     BUILD_DIR="$(dirname "$(dirname "$LAVA_COMPOSITOR")")"

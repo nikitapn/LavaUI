@@ -2,14 +2,17 @@
 # Bring a Debian or Arch machine from a git clone to a built compositor
 # (and, with Swift, the shell clients).
 #
-#   scripts/bootstrap.sh                 # deps + nprpc + meson debug + swift
-#   scripts/bootstrap.sh --release       # release compositor and clients
+#   scripts/bootstrap.sh                 # deps + nprpc + compositor + apps
 #   scripts/bootstrap.sh --deps-only     # just the system packages
 #   scripts/bootstrap.sh --no-deps       # packages already installed
 #   scripts/bootstrap.sh --no-swift      # C++ compositor only
 #   scripts/bootstrap.sh --no-nprpc      # no control plane
 #   scripts/bootstrap.sh --no-install    # skip desktop entries and icons
 #   scripts/bootstrap.sh --check         # scripts/check-env.sh
+#
+# Always a release build: this is what installs the desktop, and a debug
+# compositor and shell are too slow to live in. Development builds are
+# dev-run's and the build-debug.sh wrapper's business.
 #
 # NPRPC is cloned into third-party/nprpc (or reused from ../nprpc). Meson
 # and Package.swift both look there, so a sibling checkout keeps working.
@@ -19,7 +22,6 @@ here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/lava.sh
 source "$here/lib/lava.sh"
 
-flavour=debug
 do_deps=1
 do_swift=1
 do_nprpc=1
@@ -37,7 +39,6 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage 0 ;;
     -y|--yes) yes=1; shift ;;
-    --release|-r) flavour=release; shift ;;
     --deps-only) do_meson=0; do_swift_build=0; do_nprpc=0; do_swift=0; shift ;;
     --no-deps) do_deps=0; shift ;;
     --no-swift) do_swift=0; do_swift_build=0; shift ;;
@@ -114,13 +115,7 @@ if [[ $do_meson -eq 1 && $(lava_os) == debian ]]; then
 fi
 
 if [[ $do_meson -eq 1 ]]; then
-  if [[ $flavour == release ]]; then
-    build=build-release
-    meson_type=release
-  else
-    build=build
-    meson_type=debug
-  fi
+  build=build-release
   cxx="$(lava_ensure_cxx)"
   cc="$(lava_cc_for_cxx "$cxx")"
   nprpc_args=()
@@ -135,7 +130,7 @@ if [[ $do_meson -eq 1 ]]; then
     rm -rf "$build"
     # --wrap-mode: Debian's meson defaults to nodownload, which refuses the
     # vendored wlroots subproject (third-party/wlroots.wrap).
-    CC="$cc" CXX="$cxx" meson setup "$build" --buildtype="$meson_type" \
+    CC="$cc" CXX="$cxx" meson setup "$build" --buildtype=release \
       --wrap-mode=default "${nprpc_args[@]}"
   elif [[ ${#nprpc_args[@]} -gt 0 ]]; then
     meson configure "$build" "${nprpc_args[@]}" || true
@@ -154,22 +149,18 @@ if [[ $do_swift_build -eq 1 ]]; then
   # release speed (scripts/prebuild-wasmkit.sh). Before the build below:
   # Package.swift chooses when it is read.
   "$here/prebuild-wasmkit.sh"
-  if [[ $flavour == release ]]; then
-    swift build -c release
-  else
-    swift build
-  fi
-  lava_info "swift products in .build/$flavour"
+  swift build -c release
+  lava_info "swift products in .build/release"
   if [[ $do_install -eq 1 ]]; then
-    LAVA_BIN_DIR=".build/$flavour" LAVA_MESON_DIR="$build" \
+    LAVA_BIN_DIR=".build/release" LAVA_MESON_DIR=build-release \
       "$LAVA_ROOT/packaging/install.sh" --apps-only --no-default
   fi
 fi
 
 echo
 "$here/check-env.sh" || true
-lava_info "bootstrap done ($flavour)."
+lava_info "bootstrap done."
 if [[ $do_meson -eq 1 ]]; then
-  echo "  compositor: compositor/scripts/dev-run"
+  echo "  compositor: compositor/scripts/dev-run -r"
   echo "  session:    compositor/scripts/start-lava-compositor"
 fi

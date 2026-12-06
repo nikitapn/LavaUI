@@ -32,5 +32,5 @@ ENV PATH="/opt/swift/usr/bin:/usr/local/bin:${PATH}" \
 
 RUN /src/lava/scripts/bootstrap.sh --no-deps --yes
 
-RUN meson test -C build --print-errorlogs
+RUN meson test -C build-release --print-errorlogs
 RUN swift test

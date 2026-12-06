@@ -590,7 +590,7 @@ its arguments through, e.g. `./build-release.sh --product LavaEditor` or
 `./test-debug.sh --filter EmbeddedWindowTests`.
 
 ```bash
-# Clean Debian/Arch machine (packages, wlroots 0.19, nprpc, both builds)
+# Clean Debian/Arch machine (packages, wlroots 0.19, nprpc, release builds)
 ./scripts/bootstrap.sh --yes          # see docs/install.md
 ./scripts/check-env.sh
 

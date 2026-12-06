@@ -182,7 +182,7 @@ check_vm() {
     cd "$HOME/LavaUI"
     exec 9>"$HOME/.lava-vm-check.lock"
     flock -n 9 || { echo "A VM check is already running." >&2; exit 1; }
-    { ./scripts/bootstrap.sh --yes && meson test -C build --print-errorlogs; } 2>&1 | tee "$HOME/vm-check.log"
+    { ./scripts/bootstrap.sh --yes && meson test -C build-release --print-errorlogs; } 2>&1 | tee "$HOME/vm-check.log"
   '
 }
 
