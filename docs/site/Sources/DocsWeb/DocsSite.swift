@@ -70,10 +70,6 @@ public struct DocsSite: Sendable {
     public func handle(_ request: PageRequest) -> PageResponse? {
         guard request.method == "GET" || request.method == "HEAD" else { return nil }
         let index = store.current
-        // htmx navigation swaps #content, so it needs the page body alone. A
-        // history restore wants the whole document back.
-        let fragment = request.headers["hx-request"] == "true"
-            && request.headers["hx-history-restore-request"] != "true"
 
         let parts = request.path.split(separator: "/").map {
             String($0).removingPercentEncoding ?? String($0)
@@ -94,7 +90,7 @@ public struct DocsSite: Sendable {
                 articles: articles.all.map { ArticleCard(title: $0.title, summary: $0.summary,
                                                          url: "/article/" + $0.slug) },
                 guides: guideNav(index))
-            return page("home", view, title: Site.homeTitle, index: index, fragment: fragment,
+            return page("home", view, title: Site.homeTitle, index: index,
                         path: path, meta: PageMeta(description: Site.homeDescription))
 
         // Served here rather than from the static root so their URLs come
@@ -106,13 +102,13 @@ public struct DocsSite: Sendable {
 
         case "api":
             guard parts.count >= 2, let language = Language.named(parts[1]) else {
-                return notFound(index: index, fragment: fragment)
+                return notFound(index: index)
             }
             if parts.count == 2 {
                 let description = Site.languageSummaries[language.id]
                     ?? "API reference for \(Site.title(of: language)) in LavaUI."
                 return page("lang", LangView(language: language, index: index),
-                            title: "\(Site.title(of: language)) API", index: index, fragment: fragment,
+                            title: "\(Site.title(of: language)) API", index: index,
                             path: path, meta: PageMeta(description: description))
             }
             let components = Array(parts.dropFirst(2))
@@ -121,7 +117,7 @@ public struct DocsSite: Sendable {
                 // its own name lists what is in it.
                 let view = LangView(language: language, index: index,
                                     namespace: components.joined(separator: language.separator))
-                guard !view.namespaces.isEmpty else { return notFound(index: index, fragment: fragment) }
+                guard !view.namespaces.isEmpty else { return notFound(index: index) }
                 let module = Site.modules.first { $0.name == view.title }?.summary
                 let description = module.map { "\(view.title): \($0)" }
                     ?? "API reference for \(view.title): \(view.symbols) declarations."
@@ -129,49 +125,48 @@ public struct DocsSite: Sendable {
                 let kind = language.id == "swift" && !view.title.contains(language.separator)
                     ? "module" : "API"
                 return page("lang", view, title: "\(view.title) \(kind)", index: index,
-                            fragment: fragment, path: path, meta: PageMeta(description: description))
+                            path: path, meta: PageMeta(description: description))
             }
             let view = SymbolPageView(page: p, index: index)
             let name = p.components.joined(separator: language.separator)
             return page("symbol", view, title: "\(name) — \(Site.title(of: language))",
-                        index: index, fragment: fragment, path: path, meta: symbolMeta(p, name: name, index: index))
+                        index: index, path: path, meta: symbolMeta(p, name: name, index: index))
 
         case "guide":
             guard parts.count == 2, let guide = index.guide(slug: parts[1]) else {
-                return notFound(index: index, fragment: fragment)
+                return notFound(index: index)
             }
             let html = Site.linkOutside(guide.html, from: guide.file)
             return page("guide", GuideView(title: guide.title, html: html, file: guide.file,
                                            source: Site.repository + guide.file),
-                        title: guide.title, index: index, fragment: fragment,
+                        title: guide.title, index: index,
                         path: path, meta: PageMeta(description: Site.firstParagraph(guide.html)))
 
         case "article":
             guard parts.count == 2, let article = articles.article(slug: parts[1]) else {
-                return notFound(index: index, fragment: fragment)
+                return notFound(index: index)
             }
             return page("article", ArticleView(html: article.html), title: article.title,
-                        index: index, fragment: fragment, path: path,
+                        index: index, path: path,
                         meta: PageMeta(description: article.summary.flatMap { Site.plainText($0) },
                                       image: article.preview))
 
         case "search":
             let query = request.queryItems["q"] ?? ""
-            // The header box asks for a short list to drop down; a submitted
-            // search (or no JavaScript) gets a full results page.
-            if request.headers["hx-target"] == "search-results" {
+            if parts == ["search", "suggestions"] {
                 let view = SearchView(query: query, index: index, limit: Self.dropdownResults)
                 return render("partials/search_results", view)
             }
+            guard parts.count == 1 else { return notFound(index: index) }
             let view = SearchView(query: query, index: index, limit: Self.pageResults)
             return page("search", view, title: "Search: \(query)", index: index,
-                        fragment: fragment, path: path, meta: PageMeta(indexable: false),
+                        path: path, meta: PageMeta(indexable: false),
                         query: query)
 
         default:
             // Assets (/style.css, /vendor/htmx.min.js) go to the static root.
             if parts.last?.contains(".") == true { return nil }
-            return notFound(index: index, fragment: fragment)
+            return notFound(index: index)
         }
     }
 
@@ -263,17 +258,12 @@ public struct DocsSite: Sendable {
     }
 
     private func page(_ template: String, _ view: Any, title: String, index: DocsIndex,
-                      fragment: Bool, path: String?, meta: PageMeta, query: String = "",
+                      path: String?, meta: PageMeta, query: String = "",
                       status: Int = 200) -> PageResponse {
         guard let content = library.render(view, withTemplate: template) else {
             return templateMissing(template)
         }
         let fullTitle = title == Site.homeTitle ? title : "\(title) · \(Site.name)"
-        if fragment {
-            // htmx takes the document title from a <title> in the swapped
-            // content.
-            return PageResponse(html: "<title>\(escape(fullTitle))</title>\n" + content, status: status)
-        }
         let layout = LayoutView(
             title: fullTitle, content: content, meta: meta,
             canonical: path.map { baseURL + $0 }, image: baseURL + (meta.image ?? Site.previewImage),
@@ -296,9 +286,9 @@ public struct DocsSite: Sendable {
         return PageResponse(html: html)
     }
 
-    private func notFound(index: DocsIndex, fragment: Bool) -> PageResponse {
+    private func notFound(index: DocsIndex) -> PageResponse {
         page("not_found", NavItem(title: "", url: ""), title: "Not found", index: index,
-             fragment: fragment, path: nil, meta: PageMeta(indexable: false), status: 404)
+             path: nil, meta: PageMeta(indexable: false), status: 404)
     }
 
     private func templateMissing(_ name: String) -> PageResponse {

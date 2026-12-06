@@ -97,7 +97,8 @@ To pick up a fix from NPRPC's site, copy the changed files across. Keep
 - `/api/idl`: the control plane.
 - `/guide/<name>`: `guides/<name>.md`.
 - `/article/<slug>`: `articles/<slug>.html`.
-- `/search?q=`: the header box fetches a short list as you type.
+- `/search?q=`: the full search results page.
+- `/search/suggestions?q=`: the header box fetches a short list as you type.
 
 Inline code that names exactly one symbol, like `` `VStack` ``, becomes a
 link to it.

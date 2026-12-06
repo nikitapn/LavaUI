@@ -26,16 +26,16 @@
   <script type="module" src="/code.js"></script>
   <script type="module" src="/lightbox.js"></script>
 </head>
-{{! Links anywhere in the page load into #content and push the URL; the
-    server answers those requests with the page body alone. }}
-<body hx-boost="true" hx-target="#content" hx-swap="innerHTML show:window:top">
+{{! Use the same full document for direct loads and boosted links so both
+    can share a cached response. Select only the contents of main for swaps. }}
+<body hx-boost="true" hx-target="#content" hx-select="#content > *" hx-swap="innerHTML show:window:top">
   <header class="topbar">
     <a class="brand" href="/">{{brand}} <span>docs</span></a>
     <form class="search" action="/search" method="get" role="search">
       <input type="search" name="q" value="{{query}}" placeholder="Search the API…"
              autocomplete="off" aria-label="Search the API"
-             hx-get="/search" hx-trigger="input changed delay:150ms, search"
-             hx-target="#search-results" hx-swap="innerHTML" hx-push-url="false" />
+             hx-get="/search/suggestions" hx-trigger="input changed delay:150ms, search"
+             hx-target="#search-results" hx-select="unset" hx-swap="innerHTML" hx-push-url="false" />
       <div id="search-results" class="search-results"></div>
     </form>
     {{! Off-site, so not boosted: htmx would fetch GitHub into #content. }}
