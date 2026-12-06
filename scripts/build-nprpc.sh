@@ -5,6 +5,7 @@
 #   scripts/build-nprpc.sh --install          # also cmake --install (needs root
 #                                             # if the prefix is /usr/local)
 #   PREFIX=/opt/nprpc scripts/build-nprpc.sh --install
+#   NPRPC_USE_BORINGSSL=OFF scripts/build-nprpc.sh # use system OpenSSL
 #
 # The full transport build, in nprpc's own .build_relwith_debinfo: shared
 # memory for the desktop's control plane, and TCP, HTTP, WebSocket, TLS, QUIC
@@ -14,11 +15,9 @@
 # shared-memory-only .build_lava_shm beside it, and which of the two a
 # product linked depended on which existed.
 #
-# QUIC's TLS is system OpenSSL 3.5 or newer (ngtcp2's ossl backend); ngtcp2,
-# nghttp3, zlib and brotli are nprpc submodules, which fetch-nprpc.sh checks
-# out. SSR, JS, the SNI router and the tests stay off unless the tree was
-# already configured with them: an existing tree keeps its own options and
-# only has missing transports turned on.
+# TLS uses NPRPC's pinned BoringSSL submodule by default. The system OpenSSL
+# backend needs OpenSSL 3.5 or newer for QUIC. Existing builds keep their other
+# options and are reconfigured if a transport or the TLS backend changes.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -36,6 +35,11 @@ while [[ $# -gt 0 ]]; do
     *) lava_die "unknown option: $1" ;;
   esac
 done
+
+case "$NPRPC_USE_BORINGSSL" in
+  ON|OFF) ;;
+  *) lava_die "NPRPC_USE_BORINGSSL must be ON or OFF" ;;
+esac
 
 "$here/fetch-nprpc.sh"
 root="$(lava_find_nprpc_root)" || lava_die "nprpc sources not found (fetch-nprpc.sh failed?)"
@@ -69,6 +73,7 @@ transports=(
   -DNPRPC_ENABLE_QUIC=ON
   -DNPRPC_ENABLE_HTTP3=ON
 )
+tls_backend="-DNPRPC_USE_BORINGSSL=$NPRPC_USE_BORINGSSL"
 
 if [[ ! -f $build/build.ninja && ! -f $build/Makefile ]]; then
   lava_info "configuring nprpc in $build"
@@ -79,23 +84,24 @@ if [[ ! -f $build/build.ninja && ! -f $build/Makefile ]]; then
     -DBUILD_SHARED_LIBS=ON \
     -DNPRPC_BUILD_TOOLS=ON \
     "${transports[@]}" \
+    "$tls_backend" \
     -DNPRPC_ENABLE_SSR=OFF \
     -DNPRPC_BUILD_JS=OFF \
     -DNPRPC_BUILD_ROUTER=OFF \
-    -DNPRPC_USE_BORINGSSL=OFF \
     -DNPRPC_BUILD_DEV_DOCKER=OFF \
     -DNPRPC_BUILD_TESTS=OFF
 else
-  # A tree configured before (by hand, or as the old shared-memory-only
-  # build): turn on what is missing and leave the rest as it was.
-  missing=0
+  reconfigure=0
+  if ! grep -Fxq "NPRPC_USE_BORINGSSL:BOOL=$NPRPC_USE_BORINGSSL" "$build/CMakeCache.txt"; then
+    reconfigure=1
+  fi
   for t in "${transports[@]}"; do
     name="${t#-D}"; name="${name%=ON}"
-    grep -q "^$name:BOOL=ON\$" "$build/CMakeCache.txt" || missing=1
+    grep -Fxq "$name:BOOL=ON" "$build/CMakeCache.txt" || reconfigure=1
   done
-  if [[ $missing -eq 1 ]]; then
-    lava_info "enabling every transport in $build"
-    cmake -S "$root" -B "$build" "${transports[@]}"
+  if [[ $reconfigure -eq 1 ]]; then
+    lava_info "configuring NPRPC transports and TLS in $build"
+    cmake -S "$root" -B "$build" "${transports[@]}" "$tls_backend"
   fi
 fi
 

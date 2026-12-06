@@ -33,7 +33,11 @@ lava_nprpc_submodules=(
 init_lava_submodules() {
   local root=$1 sm
   local -a wanted=()
-  for sm in "${lava_nprpc_submodules[@]}"; do
+  local -a submodules=("${lava_nprpc_submodules[@]}")
+  if [[ $NPRPC_USE_BORINGSSL == ON ]]; then
+    submodules+=(third_party/boringssl)
+  fi
+  for sm in "${submodules[@]}"; do
     [[ -e $root/$sm/.git ]] && continue
     # A plain copy (rsync, a tarball) that has the sources but no .git.
     [[ -f $root/$sm/CMakeLists.txt ]] && continue

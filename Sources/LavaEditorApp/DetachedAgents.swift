@@ -135,7 +135,7 @@ struct DetachedAgents: Sendable {
         posix_spawn_file_actions_addclosefrom_np(&actions, 3)
 
         var client: pid_t = 0
-        let failure = posix_spawn(&client, program, &actions, nil, argv, environ)
+        let failure = posix_spawn(&client, program, &actions, nil, argv, Glibc.environ)
         close(ends[1])
         guard failure == 0 else { throw commandError(failure) }
         let data = FileHandle(fileDescriptor: ends[0]).readDataToEndOfFile()

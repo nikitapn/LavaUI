@@ -1,3 +1,0 @@
-#!/usr/bin/env bash
-# Compatibility wrapper — the VM is a whole-repo install test now.
-exec "$(cd "$(dirname "$0")/../.." && pwd)/scripts/vm-init" "$@"

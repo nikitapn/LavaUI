@@ -17,7 +17,7 @@ if lava_have_wlroots; then
   exit 0
 fi
 
-# --no-deps / a VM restart skips install-deps. Pull the wrap-build extras
+# bootstrap --no-deps skips install-deps. Pull the wrap-build extras
 # here so a missing libxml2 does not fail meson after the wayland wrap.
 if [[ $(lava_os) == debian ]]; then
   extra=(); _ignore=()
@@ -30,9 +30,7 @@ fi
 
 tag="$LAVA_WLROOTS_VERSION"
 url="https://gitlab.freedesktop.org/wlroots/wlroots.git"
-# The VM 9p-mounts the repo read-only at first boot. Cloning into
-# $LAVA_ROOT/third-party/wlroots then fails, install-deps exits, and
-# bootstrap --no-deps never retries. Prefer a writable cache.
+# Use a writable cache when the source tree is mounted read-only.
 src="${LAVA_WLROOTS_SRC:-}"
 if [[ -z $src ]]; then
   if mkdir -p "$LAVA_ROOT/third-party" 2>/dev/null && [[ -w $LAVA_ROOT/third-party ]]; then

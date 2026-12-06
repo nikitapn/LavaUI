@@ -106,7 +106,7 @@ final class WindowReload {
         let argv = args.map { strdup($0) } + [nil]
         defer { for arg in argv { free(arg) } }
         var pid: pid_t = 0
-        let error = posix_spawn(&pid, shell, &actions, &attributes, argv, environ)
+        let error = posix_spawn(&pid, shell, &actions, &attributes, argv, Glibc.environ)
         guard error == 0 else {
             close(ends[1])
             throw POSIXFailure(code: error)

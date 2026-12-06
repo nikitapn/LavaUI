@@ -65,8 +65,7 @@ if [[ $do_swift -eq 1 ]]; then
   "$here/install-swift.sh"
 fi
 
-# --no-deps still has to produce wlroots 0.19: first-boot install-deps
-# may have failed to clone into a read-only 9p tree.
+# --no-deps still has to provide wlroots 0.19 for the Meson build.
 if [[ $do_meson -eq 1 ]] && ! lava_have_wlroots; then
   lava_info "wlroots >= 0.19 not in pkg-config — building from source"
   "$here/build-wlroots.sh"

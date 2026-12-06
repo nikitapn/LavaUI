@@ -37,7 +37,7 @@
 #
 # So `-x` is useful for checking that a window and socket appear, and useless
 # for looking at pixels. Headless renders in software with no GPU involved at
-# all, which is both dependable and deterministic; the VM (scripts/vm-run) is
+# all, which is both dependable and deterministic; the VM (scripts/vm-debian) is
 # still the way to see real output, on a virtio GPU that has none of this mess.
 set -euo pipefail
 

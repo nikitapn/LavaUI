@@ -101,7 +101,7 @@ canvas_assets = meson.project_source_root() / 'canvas/Sources/CanvasResources'
 
 # The face the compositor draws window titles in. Same files LavaUI clients
 # use, so its own text does not look like a different desktop.
-lava_ui_fonts = meson.project_source_root() / 'Sources/LavaUI/Resources/fonts'
+lava_ui_fonts = meson.project_source_root() / 'Sources/LavaUIResources/Resources/fonts'
 
 # ── Control plane (NPRPC) ───────────────────────────────────────────────────
 #

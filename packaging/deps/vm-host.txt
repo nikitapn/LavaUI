@@ -1,4 +1,4 @@
-# Host tools for scripts/vm-init + scripts/vm-run. Not needed to build Lava.
+# Optional host tools for scripts/vm-debian and scripts/vm-arch.
 # The script picks the debian or arch column from the current distro.
 
 # debian | arch

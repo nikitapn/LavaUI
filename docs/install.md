@@ -69,7 +69,9 @@ Software Vulkan (`mesa-vulkan-drivers` / `vulkan-swrast`) is installed so Docker
 NPRPC is CMake, not meson. It is not a wrap, and it is not a git submodule: both would either drag MsQuic/BoringSSL in or force a clone on people who only want windowed LavaUI.
 
 `scripts/build-nprpc.sh` builds the shared-memory, TCP, TLS, HTTP, WebSocket,
-QUIC and HTTP/3 transports. It also builds `npidl` for `scripts/gen_stubs.sh`.
+QUIC and HTTP/3 transports. TLS uses the BoringSSL revision pinned by NPRPC.
+Set `NPRPC_USE_BORINGSSL=OFF` to build with system OpenSSL 3.5 or newer.
+The script also builds `npidl` for `scripts/gen_stubs.sh`.
 
 `scripts/fetch-nprpc.sh` initializes the native build dependencies and the
 `swift-mustache` submodule required by NPRPC's Swift manifest. Git uses HTTPS
@@ -103,79 +105,77 @@ This does **not** start a compositor or look at pixels. It answers "do the packa
 
 ## VM
 
-### Arch Linux build check
-
-`scripts/install-deps.sh --vm-host` installs the QEMU host tools and OVMF
-firmware. Run the headless guest in one terminal. The first run downloads the
-Arch cloud image and creates a guest disk and SSH key under `.vm/arch`.
+Debian 13 (Trixie) and Arch Linux have the same QEMU workflow. Install the
+host tools and OVMF firmware once, then boot a guest.
 
 ```sh
-scripts/vm-arch run
+scripts/install-deps.sh --vm-host
+scripts/vm-debian run
 ```
 
-Once the guest has booted, use another terminal to build LavaUI and run the
-Meson tests, connect to the guest, or power it off.
+The first run downloads the distribution's cloud image and creates a disk and
+SSH key. Run `scripts/vm-debian init` to prepare those files without booting.
+In a second terminal, wait for provisioning to finish, then build LavaUI and
+run the Meson tests.
 
 ```sh
-scripts/vm-arch check
-scripts/vm-arch ssh
-scripts/vm-arch ssh sudo poweroff
+scripts/vm-debian ssh cloud-init status --wait
+scripts/vm-debian check
+scripts/vm-debian ssh
 ```
 
-The first check copies the local checkout's tracked source files and initialized
-submodules into `~/LavaUI`. Later checks reuse that guest checkout and its build
-cache. The latest check is logged to `~/vm-check.log` in the guest. Set
-`VM_ARCH_DIR=.vm/arch-fresh` for both `run` and `check` to test with a fresh
-guest disk. Set `VM_ARCH_PORT` to use a different SSH port if needed.
+For Arch, use `scripts/vm-arch` with the same commands. The first `check`
+copies the local checkout's tracked files and initialized submodules to
+`~/LavaUI`. Later checks reuse that guest checkout and its build cache.
+The latest log is `~/vm-check.log` in the guest.
 
-The default console username and password are both `builder`. SSH uses the
-VM key. If a guest was created before the console password was added, set
-it through SSH with `sudo passwd builder`.
+| Guest | Default disk directory | SSH port on localhost | Overrides |
+| --- | --- | --- | --- |
+| Debian 13 | `.vm/debian` | 2271 | `VM_DEBIAN_DIR`, `VM_DEBIAN_PORT` |
+| Arch Linux | `.vm/arch` | 2269 | `VM_ARCH_DIR`, `VM_ARCH_PORT` |
 
-Install the guest's VirtIO Vulkan driver before using the graphical display.
+Set the directory override on each command to use a fresh guest disk.
+`VM_CPUS` and `VM_MEMORY` set guest resources. The console username and
+password are both `builder`. SSH uses the VM key. For older Arch guests,
+set the console password with `scripts/vm-arch ssh sudo passwd builder`.
+
+### Graphical session
+
+For Debian 13, install the Mesa packages from `trixie-backports` inside
+the guest. Trixie's stock Mesa 25.0.7 fails to export the VirtIO display
+buffers in this setup. Enable `trixie-backports` in APT if it is absent
+from the guest's sources.
 
 ```sh
-scripts/vm-arch ssh
-sudo pacman -S --needed vulkan-virtio
-sudo poweroff
+sudo apt-get update
+sudo apt-get install --no-remove \
+    mesa-vulkan-drivers/trixie-backports libgl1-mesa-dri/trixie-backports \
+    libegl-mesa0/trixie-backports libgbm-dev/trixie-backports \
+    libglx-mesa0/trixie-backports
 ```
 
-From the host's graphical session, run `scripts/vm-arch run --gui`. In the
-QEMU window, log in and start LavaUI from that console.
+For Arch, install the guest driver with
+`sudo pacman -S --needed vulkan-virtio`.
+
+If the VM is running headlessly, shut it down before starting it with a
+window. From the host's graphical session, run:
+
+```sh
+scripts/vm-debian ssh sudo poweroff
+scripts/vm-debian run --gui
+```
+
+Log in from the QEMU window and start the compositor there.
 
 ```sh
 cd ~/LavaUI
 ./compositor/scripts/start-lava-compositor --vm
 ```
 
-The `--vm` launcher uses wlroots' GLES2 renderer through Zink so it and
-LavaUI's Vulkan canvas share the guest's Venus driver. It also draws the
-cursor into the guest framebuffer so it appears in the QEMU window.
-
-The window uses QEMU's SDL OpenGL display and a VirtIO GPU with Venus. On an
-Arch host the QEMU modules are `qemu-ui-sdl` and
-`qemu-hw-display-virtio-vga-gl`. Press Ctrl+Alt+G to release QEMU's grab.
-
-### Ubuntu compositor VM
-
-A QEMU guest that is Ubuntu 24.04 on purpose: oldest glibc Swift still publishes, and the Debian-family path that has to compile wlroots 0.19.
-
-```sh
-scripts/install-deps.sh --vm-host
-scripts/vm-init
-scripts/vm-run
-```
-
-First boot downloads build deps, wlroots, Swift and NPRPC — several minutes, watch the serial console. The graphical window is the compositor's DRM output on virtio-gpu (GLES2: virtio's Vulkan is not something we rely on). User `dev` / password `dev`, SSH on localhost:2222.
-
-```sh
-scripts/vm-ssh sudo journalctl -u lava-compositor -f
-scripts/vm-ssh sudo systemctl restart lava-compositor   # rsync + rebuild
-```
-
-The source tree is 9p-mounted read-only. Restarting the unit copies it to `/opt/lava` and runs `scripts/bootstrap.sh --release` again. Reset the guest with `rm .vm/lava.qcow2 && scripts/vm-init`.
-
-`compositor/scripts/vm-*` still work; they exec these.
+LavaUI's Vulkan canvas and wlroots' GLES2 renderer share the guest's Venus
+driver through Zink. The compositor draws the cursor into the guest
+framebuffer. On an Arch host the QEMU display modules are `qemu-ui-sdl`
+and `qemu-hw-display-virtio-vga-gl`. Press Ctrl+Alt+G to release QEMU's grab.
 
 ## What this does not do
 

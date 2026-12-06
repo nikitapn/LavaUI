@@ -43,6 +43,7 @@ libxrandr-dev
 libboost-stacktrace-dev
 
 # ── compositor (wlroots 0.19) ──────────────────────────────────────────────
+dbus-user-session
 hwdata
 libdisplay-info-dev
 libegl-dev
@@ -66,7 +67,8 @@ xwayland
 # ── NPRPC (every transport: shared memory, TCP, HTTP, WebSocket, QUIC) ─────
 libboost-dev
 libboost-program-options-dev
-# TLS for HTTPS/WSS and for QUIC (ngtcp2's OpenSSL backend needs 3.5+).
+liburing-dev
+# Required when building NPRPC with NPRPC_USE_BORINGSSL=OFF.
 libssl-dev
 
 # ── apps ───────────────────────────────────────────────────────────────────

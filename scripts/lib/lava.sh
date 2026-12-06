@@ -9,6 +9,7 @@ LAVA_LIB_LOADED=1
 LAVA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAVA_NPRPC_URL="${LAVA_NPRPC_URL:-https://github.com/nikitapn/nprpc.git}"
 LAVA_NPRPC_REF="${LAVA_NPRPC_REF:-main}"
+NPRPC_USE_BORINGSSL="${NPRPC_USE_BORINGSSL:-ON}"
 LAVA_WLROOTS_VERSION="${LAVA_WLROOTS_VERSION:-0.19.3}"
 LAVA_SWIFT_VERSION="${LAVA_SWIFT_VERSION:-6.4.3}"
 
@@ -80,7 +81,7 @@ lava_cxx_has_deducing_this() {
 }
 
 # Prints the compiler to use for nprpc / meson. Installs g++-14 on Debian
-# family when the default one is too old (the Ubuntu 24.04 VM case).
+# family when the default one is too old, as on Ubuntu 24.04.
 lava_ensure_cxx() {
   local c
   for c in ${CXX:-} g++-14 clang++-18 clang++ c++ g++; do

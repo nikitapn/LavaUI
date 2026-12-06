@@ -35,36 +35,26 @@ way to see real KMS output on a machine you would rather not log out of.
 
 ## Start the VM
 
-The QEMU guest is an **install test**, not the day-to-day loop: it runs the
-same `scripts/bootstrap.sh` a Debian box would, including wlroots 0.19 from
-source and NPRPC from GitHub. Nested `scripts/dev-run` is faster when you
-already have a session. Full detail: **[docs/install.md](../docs/install.md)**.
-
-Host requirements: `qemu-system-x86_64`, `qemu-img`, `curl`, and `xorriso`
-(`../scripts/install-deps.sh --vm-host`).
+The Debian 13 and Arch Linux QEMU guests run the same `scripts/bootstrap.sh`
+as a machine with a fresh checkout. Use the host setup and guest graphics
+packages in [the VM install guide](../docs/install.md#vm).
 
 ```sh
-../scripts/vm-init
-../scripts/vm-run
+../scripts/vm-debian run --gui
 ```
 
-The first boot downloads build dependencies, Swift and NPRPC, so it can take
-quite a few minutes. Watch progress on the serial console. When the
-compositor unit finishes, the graphical QEMU window is the DRM output.
-QEMU's default grab release shortcut is `Ctrl+Alt+G`.
-
-The source tree is shared read-only with the guest. Restarting the service
-copies the latest source, rebuilds it, and launches it on the virtual DRM GPU:
+In another terminal, wait for the guest to finish provisioning and run the
+build check.
 
 ```sh
-../scripts/vm-ssh sudo systemctl restart lava-compositor
-../scripts/vm-ssh sudo journalctl -u lava-compositor -f
+../scripts/vm-debian ssh cloud-init status --wait
+../scripts/vm-debian check
 ```
 
-The development account is `dev` with password `dev`. SSH is forwarded only to
-localhost on port 2222. This deliberately convenient configuration is for an
-isolated development VM, not production. The wrappers `scripts/vm-*` in this
-directory exec the repo-root scripts.
+Log in to the graphical console as `builder` with password `builder`, then
+run `cd ~/LavaUI` and `./compositor/scripts/start-lava-compositor --vm`.
+For Arch, substitute `../scripts/vm-arch` in the host commands. QEMU uses KVM
+when `/dev/kvm` is accessible and TCG otherwise.
 
 ## The shell
 
@@ -394,17 +384,6 @@ nothing is sampled or blurred per frame.
 ## Useful commands
 
 ```sh
-# Inspect first-boot provisioning
-../scripts/vm-ssh cloud-init status --wait
-../scripts/vm-ssh sudo journalctl -u cloud-final -f
-
-# Rebuild without restarting
-../scripts/vm-ssh sudo /usr/local/sbin/build-lava
-
-# Reset the guest while retaining the downloaded base image
-rm ../.vm/lava.qcow2
-../scripts/vm-init
+../scripts/vm-debian ssh 'tail -f ~/vm-check.log'
+../scripts/vm-debian ssh sudo poweroff
 ```
-
-If `/dev/kvm` is accessible, `vm-run` uses hardware acceleration. Otherwise it
-falls back to TCG emulation, which is substantially slower.

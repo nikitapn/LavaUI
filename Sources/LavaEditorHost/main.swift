@@ -157,7 +157,7 @@ if detach {
         ?? CommandLine.arguments[0]
     let argv = ([executable] + serveArguments).map { strdup($0) } + [nil]
     var child: pid_t = 0
-    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, environ)
+    let spawned = posix_spawn(&child, executable, &actions, &attributes, argv, Glibc.environ)
     guard spawned == 0 else { fail("cannot start the host: \(String(cString: strerror(spawned)))") }
     close(pipeEnds[1])
     var line = Data()

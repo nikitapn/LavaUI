@@ -9,8 +9,9 @@ curl
 git
 meson
 ninja
-# NPRPC's TLS, HTTPS/WSS and QUIC (ngtcp2's OpenSSL backend needs 3.5+).
+# Required when building NPRPC with NPRPC_USE_BORINGSSL=OFF.
 openssl
+liburing
 pkgconf
 python
 rsync
