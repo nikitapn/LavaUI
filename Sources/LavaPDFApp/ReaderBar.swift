@@ -21,7 +21,7 @@ struct ReaderBar: View {
             }
             // The one thing on the bar whose length nobody chose for it, so the
             // one thing that gives way: truncated, before any control moves.
-            Text(session.hasDocument ? session.fileName : "LavaPDF", color: Theme.current.textPrimary,
+            Text(session.hasDocument ? session.fileName : "Reader", color: Theme.current.textPrimary,
                  lineLimit: 1)
                 .flexShrink(1)
                 .windowDrag()
