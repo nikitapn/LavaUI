@@ -15,7 +15,8 @@ LavaUI runs on Linux only for now. You need:
 On Debian or Arch, the repository's scripts install all of it:
 
 ```bash
-git clone https://github.com/nikitapn/LavaUI.git
+git -c url.https://github.com/.insteadOf=git@github.com: \
+    clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
 cd LavaUI
 ./scripts/install-deps.sh --yes     # system packages
 ./scripts/install-swift.sh          # the toolchain, if you have none

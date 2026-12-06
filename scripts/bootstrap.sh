@@ -8,6 +8,7 @@
 #   scripts/bootstrap.sh --no-deps       # packages already installed
 #   scripts/bootstrap.sh --no-swift      # C++ compositor only
 #   scripts/bootstrap.sh --no-nprpc      # no control plane
+#   scripts/bootstrap.sh --no-install    # skip desktop entries and icons
 #   scripts/bootstrap.sh --check         # scripts/check-env.sh
 #
 # NPRPC is cloned into third-party/nprpc (or reused from ../nprpc). Meson
@@ -24,10 +25,11 @@ do_swift=1
 do_nprpc=1
 do_meson=1
 do_swift_build=1
+do_install=1
 yes=0
 
 usage() {
-  sed -n '2,16p' "$0" | sed 's/^# \?//'
+  sed -n '2,/^set -euo pipefail/p' "$0" | sed '$d; s/^# \?//'
   exit "${1:-0}"
 }
 
@@ -40,6 +42,7 @@ while [[ $# -gt 0 ]]; do
     --no-deps) do_deps=0; shift ;;
     --no-swift) do_swift=0; do_swift_build=0; shift ;;
     --no-nprpc) do_nprpc=0; shift ;;
+    --no-install) do_install=0; shift ;;
     --meson-only) do_swift_build=0; shift ;;
     --check) exec "$here/check-env.sh" ;;
     *) lava_die "unknown option: $1 (see --help)" ;;
@@ -158,6 +161,10 @@ if [[ $do_swift_build -eq 1 ]]; then
     swift build
   fi
   lava_info "swift products in .build/$flavour"
+  if [[ $do_install -eq 1 ]]; then
+    LAVA_BIN_DIR=".build/$flavour" LAVA_MESON_DIR="$build" \
+      "$LAVA_ROOT/packaging/install.sh" --apps-only --no-default
+  fi
 fi
 
 echo

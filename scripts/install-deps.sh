@@ -81,7 +81,7 @@ install_debian() {
   fi
   if [[ $vm_host -eq 1 ]]; then
     lava_as_root "${apt[@]}" install --no-install-recommends \
-      qemu-system-x86 qemu-utils xorriso
+      qemu-system-x86 qemu-system-gui qemu-utils xorriso ovmf openssh-client
   fi
 }
 
@@ -100,7 +100,8 @@ install_arch() {
       || lava_warn "optional package $p not available"
   done
   if [[ $vm_host -eq 1 ]]; then
-    lava_as_root "${pac[@]}" -S qemu-system-x86 qemu-img xorriso
+    lava_as_root "${pac[@]}" -S qemu-system-x86 qemu-ui-sdl qemu-hw-display-virtio-vga-gl \
+      qemu-img xorriso edk2-ovmf openssh
   fi
 }
 

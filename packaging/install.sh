@@ -4,6 +4,7 @@
 #   packaging/install.sh              # every app in apps.conf
 #   packaging/install.sh LavaTerm LavaSpotify
 #   packaging/install.sh --list
+#   packaging/install.sh --apps-only  # omit services from the default targets
 #   packaging/install.sh --no-default # do not become the default file handler
 #   packaging/install.sh lava-index   # just the file index service
 #   LAVA_BIN_DIR=.build/debug packaging/install.sh
@@ -59,6 +60,7 @@ usage() {
 
 # Whether to claim the declared MIME types. On by default; see the header.
 set_default=1
+apps_only=0
 
 # ─── Catalog ────────────────────────────────────────────────────────────────
 
@@ -399,6 +401,7 @@ if [[ ${1:-} == --list ]]; then list_apps; exit 0; fi
 args=()
 for arg in "$@"; do
   case $arg in
+    --apps-only) apps_only=1 ;;
     --no-default) set_default=0 ;;
     --set-default) set_default=1 ;;
     # Already the behaviour with no products named; kept so the spelling that
@@ -414,7 +417,10 @@ load_catalog
 
 targets=("$@")
 if [[ ${#targets[@]} -eq 0 ]]; then
-  targets=("${products[@]}" "${services[@]}")
+  targets=("${products[@]}")
+  if [[ $apps_only -eq 0 ]]; then
+    targets+=("${services[@]}")
+  fi
 fi
 
 echo "installing into XDG dirs (bin root: $bin_root, meson root: $meson_root)"

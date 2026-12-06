@@ -192,9 +192,10 @@ font_hinting_test = executable(
   dependencies: [dependency('freetype2'), dependency('harfbuzz')],
   build_by_default: false,
 )
+bundled_fonts = meson.project_source_root() / 'Sources/LavaUIResources/Resources/fonts'
 test('font hinting', font_hinting_test, args: [
-  meson.project_source_root() / 'Sources/LavaUI/Resources/fonts/Figtree-SemiBold.ttf',
-  meson.project_source_root() / 'Sources/LavaUI/Resources/fonts/Figtree-Regular.ttf',
-  meson.project_source_root() / 'Sources/LavaUI/Resources/fonts/OpenSans-Regular.ttf',
-  meson.project_source_root() / 'Sources/LavaUI/Resources/fonts/NotoSansSymbols2-Regular.ttf',
+  bundled_fonts / 'Figtree-SemiBold.ttf',
+  bundled_fonts / 'Figtree-Regular.ttf',
+  bundled_fonts / 'OpenSans-Regular.ttf',
+  bundled_fonts / 'NotoSansSymbols2-Regular.ttf',
 ])

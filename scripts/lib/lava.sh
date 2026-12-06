@@ -10,7 +10,7 @@ LAVA_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 LAVA_NPRPC_URL="${LAVA_NPRPC_URL:-https://github.com/nikitapn/nprpc.git}"
 LAVA_NPRPC_REF="${LAVA_NPRPC_REF:-main}"
 LAVA_WLROOTS_VERSION="${LAVA_WLROOTS_VERSION:-0.19.3}"
-LAVA_SWIFT_VERSION="${LAVA_SWIFT_VERSION:-6.4.1}"
+LAVA_SWIFT_VERSION="${LAVA_SWIFT_VERSION:-6.4.3}"
 
 # ── logging ────────────────────────────────────────────────────────────────
 
@@ -164,17 +164,11 @@ lava_export_pkgconfig() {
   export PKG_CONFIG_PATH="${joined}${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 }
 
-# GitHub SSH remotes (nprpc's .gitmodules) fail in a VM / CI with no deploy
-# key. insteadOf on the superproject's *local* config is not inherited by the
-# `git clone` that creates a submodule — the child only sees env and -c.
-# GIT_CONFIG_* is inherited. Call this just around submodule fetches.
+# Use public HTTPS for GitHub submodules on machines without SSH credentials.
+# Command-line Git config is inherited by the submodule clone processes.
 lava_git_https() {
-  # GIT_CONFIG_COUNT may already be set by an outer git; append if so.
-  local n="${GIT_CONFIG_COUNT:-0}"
-  export GIT_CONFIG_COUNT=$((n + 1))
-  export GIT_CONFIG_KEY_${n}="url.https://github.com/.insteadOf"
-  export GIT_CONFIG_VALUE_${n}="git@github.com:"
-  git "$@"
+  git -c url.https://github.com/.insteadOf=git@github.com: \
+      -c url.https://github.com/.insteadOf=ssh://git@github.com/ "$@"
 }
 
 # ── nprpc locations ────────────────────────────────────────────────────────

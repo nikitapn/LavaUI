@@ -2,7 +2,7 @@
 # Install a Swift 6.3+ toolchain if this machine does not already have one.
 #
 #   scripts/install-swift.sh
-#   LAVA_SWIFT_VERSION=6.4.1 scripts/install-swift.sh
+#   LAVA_SWIFT_VERSION=6.4.3 scripts/install-swift.sh
 #
 # Order:
 #   1. an existing `swift` on PATH that is already 6.3+
@@ -17,6 +17,20 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=lib/lava.sh
 source "$here/lib/lava.sh"
+
+adapt_swift_to_arch() {
+  local toolchain=$1 binary needed library
+  # SwiftPM launches some tools without LD_LIBRARY_PATH. Update the downloaded
+  # binaries to use Arch's wide-character ncurses libraries directly.
+  while IFS= read -r -d '' binary; do
+    needed="$(patchelf --print-needed "$binary" 2>/dev/null)" || continue
+    for library in ncurses form menu panel; do
+      if grep -Fxq "lib$library.so.6" <<<"$needed"; then
+        patchelf --replace-needed "lib$library.so.6" "lib${library}w.so.6" "$binary"
+      fi
+    done
+  done < <(find "$toolchain/usr" -type f \( -executable -o -name '*.so*' \) -print0)
+}
 
 if lava_swift_at_least 6.3; then
   lava_info "swift $(lava_swift_version) already usable ($(lava_swift_bin))"
@@ -35,6 +49,8 @@ if [[ $os == arch ]]; then
       break
     fi
   done
+  # Ubuntu SwiftPM links to the older libxml2 ABI, available separately on Arch.
+  lava_as_root pacman --noconfirm --needed -S libxml2-legacy ncurses patchelf
 fi
 
 ver="$LAVA_SWIFT_VERSION"
@@ -62,9 +78,14 @@ if [[ ! -x $stamp/usr/bin/swift ]]; then
   trap 'rm -rf "$tmp"' EXIT
   curl --fail --location --progress-bar "$url" -o "$tmp/swift.tar.gz"
   tar -C "$tmp" -xzf "$tmp/swift.tar.gz"
+  if [[ $os == arch ]]; then
+    adapt_swift_to_arch "$tmp/$name"
+  fi
   rm -rf "$stamp"
   mkdir -p "$prefix"
   mv "$tmp/$name" "$stamp"
+elif [[ $os == arch ]]; then
+  adapt_swift_to_arch "$stamp"
 fi
 
 link="$prefix/swift"

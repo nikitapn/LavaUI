@@ -3,6 +3,9 @@
 
 # debian | arch
 qemu-system-x86 | qemu-system-x86
+qemu-system-gui | qemu-ui-sdl qemu-hw-display-virtio-vga-gl
 qemu-utils | qemu-img
 xorriso | xorriso
 curl | curl
+ovmf | edk2-ovmf
+openssh-client | openssh

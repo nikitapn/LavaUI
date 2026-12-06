@@ -6,7 +6,8 @@ GitHub repo — fetched into `third-party/nprpc`, not vendored — because the
 control plane is optional: windowed LavaUI still builds without it.
 
 ```sh
-git clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
+git -c url.https://github.com/.insteadOf=git@github.com: \
+    clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
 cd LavaUI
 ./scripts/bootstrap.sh --yes          # debug compositor + clients
 # or
@@ -18,21 +19,29 @@ cd LavaUI
 | Step | Script | What |
 |---|---|---|
 | 1 | `scripts/install-deps.sh` | Distro packages. Builds wlroots 0.19 into `/usr/local` when the distro does not have it (Debian 13 / Ubuntu 24.04 still ship 0.17/0.18; Arch extra has moved on to 0.20). Ubuntu 24.04 also gets `g++-14`: the default is GCC 13, which cannot parse nprpc's C++23 `this Self&`. |
-| 2 | `scripts/install-swift.sh` | Swift 6.3+ if `swift` is missing or too old. Arch uses the distro package when it is new enough; otherwise the Ubuntu 24.04 tarball from swift.org (Debian has no Swift package). |
-| 3 | `scripts/fetch-nprpc.sh` + `scripts/build-nprpc.sh` | Clone https://github.com/nikitapn/nprpc (or reuse `../nprpc`) and build `libnprpc.so` without QUIC/HTTP/3. |
-| 4 | meson + `swift build` | Compositor in `build/` (or `build-release/`), clients in `.build/`. |
+| 2 | `scripts/install-swift.sh` | Reuses Swift 6.3+ or a suitable Arch package. The fallback is the Swift 6.4.3 Ubuntu 24.04 tarball from swift.org. On Arch the script installs the compatibility packages and adapts that toolchain to Arch's ncurses libraries. |
+| 3 | `scripts/fetch-nprpc.sh` + `scripts/build-nprpc.sh` | Clone https://github.com/nikitapn/nprpc (or reuse `../nprpc`) and build `libnprpc.so` with the transports used by the desktop and remote workspaces. |
+| 4 | Meson, SwiftPM and `packaging/install.sh` | Builds the compositor in `build/` (or `build-release/`) and the clients in `.build/`. Installs the clients' desktop entries and icons for the current user. |
 
 `--no-nprpc` skips the control plane. `--no-swift` stops after the C++ compositor. `--deps-only` is just the packages. `--check` runs `scripts/check-env.sh`.
 
 A sibling checkout at `../nprpc` — the layout this repo was developed with — is still found automatically. `fetch-nprpc.sh` will symlink it into `third-party/nprpc` so meson does not need `-Dnprpc_root=`.
 
-Then, if you want the apps on the desktop:
+Bootstrap installs XDG desktop entries, icons, and links in `~/.local/bin`
+for the build it just finished. Use `--no-install` for a build-only run.
+Run the installer separately to register the default file handlers and set up
+the index service:
 
 ```sh
-packaging/install.sh          # XDG desktop entries + ~/.local/bin
+LAVA_BIN_DIR=.build/debug LAVA_MESON_DIR=build packaging/install.sh
 ```
 
-A session on a real GPU is `compositor/scripts/start-lava-compositor`. Nested in the Wayland session you are already in: `compositor/scripts/dev-run`.
+For a release build, the installer defaults to `.build/release` and
+`build-release`.
+
+Use `compositor/scripts/start-lava-compositor` to start a DRM session. It
+prefers `build-release/` and falls back to the default bootstrap's `build/`.
+Use `compositor/scripts/dev-run` for a nested Wayland session.
 
 ## Packages
 
@@ -59,15 +68,13 @@ Software Vulkan (`mesa-vulkan-drivers` / `vulkan-swrast`) is installed so Docker
 
 NPRPC is CMake, not meson. It is not a wrap, and it is not a git submodule: both would either drag MsQuic/BoringSSL in or force a clone on people who only want windowed LavaUI.
 
-`scripts/build-nprpc.sh` configures it for what Lava actually calls:
+`scripts/build-nprpc.sh` builds the shared-memory, TCP, TLS, HTTP, WebSocket,
+QUIC and HTTP/3 transports. It also builds `npidl` for `scripts/gen_stubs.sh`.
 
-```
--DNPRPC_ENABLE_QUIC=OFF -DNPRPC_ENABLE_HTTP3=OFF -DNPRPC_ENABLE_SSR=OFF
--DNPRPC_BUILD_TESTS=OFF -DNPRPC_BUILD_ROUTER=OFF
--DNPRPC_BUILD_TOOLS=ON          # npidl, for scripts/gen_stubs.sh
-```
-
-Only the `glaze` and `unordered_dense` submodules are initialised (SSH remotes in nprpc's `.gitmodules` are rewritten to HTTPS). `--install` runs `cmake --install` into `PREFIX` (default `/usr/local`).
+`scripts/fetch-nprpc.sh` initializes the native build dependencies and the
+`swift-mustache` submodule required by NPRPC's Swift manifest. Git uses HTTPS
+for the GitHub submodule fetches. `--install` runs `cmake --install` into
+`PREFIX` (default `/usr/local`).
 
 Meson, Package.swift and `scripts/gen_stubs.sh` search, in order:
 
@@ -95,6 +102,61 @@ The first build downloads the Swift tarball (~1 GB) and compiles the engine twic
 This does **not** start a compositor or look at pixels. It answers "do the packages and the two build systems still work on a clean Debian/Arch".
 
 ## VM
+
+### Arch Linux build check
+
+`scripts/install-deps.sh --vm-host` installs the QEMU host tools and OVMF
+firmware. Run the headless guest in one terminal. The first run downloads the
+Arch cloud image and creates a guest disk and SSH key under `.vm/arch`.
+
+```sh
+scripts/vm-arch run
+```
+
+Once the guest has booted, use another terminal to build LavaUI and run the
+Meson tests, connect to the guest, or power it off.
+
+```sh
+scripts/vm-arch check
+scripts/vm-arch ssh
+scripts/vm-arch ssh sudo poweroff
+```
+
+The first check copies the local checkout's tracked source files and initialized
+submodules into `~/LavaUI`. Later checks reuse that guest checkout and its build
+cache. The latest check is logged to `~/vm-check.log` in the guest. Set
+`VM_ARCH_DIR=.vm/arch-fresh` for both `run` and `check` to test with a fresh
+guest disk. Set `VM_ARCH_PORT` to use a different SSH port if needed.
+
+The default console username and password are both `builder`. SSH uses the
+VM key. If a guest was created before the console password was added, set
+it through SSH with `sudo passwd builder`.
+
+Install the guest's VirtIO Vulkan driver before using the graphical display.
+
+```sh
+scripts/vm-arch ssh
+sudo pacman -S --needed vulkan-virtio
+sudo poweroff
+```
+
+From the host's graphical session, run `scripts/vm-arch run --gui`. In the
+QEMU window, log in and start LavaUI from that console.
+
+```sh
+cd ~/LavaUI
+./compositor/scripts/start-lava-compositor --vm
+```
+
+The `--vm` launcher uses wlroots' GLES2 renderer through Zink so it and
+LavaUI's Vulkan canvas share the guest's Venus driver. It also draws the
+cursor into the guest framebuffer so it appears in the QEMU window.
+
+The window uses QEMU's SDL OpenGL display and a VirtIO GPU with Venus. On an
+Arch host the QEMU modules are `qemu-ui-sdl` and
+`qemu-hw-display-virtio-vga-gl`. Press Ctrl+Alt+G to release QEMU's grab.
+
+### Ubuntu compositor VM
 
 A QEMU guest that is Ubuntu 24.04 on purpose: oldest glibc Swift still publishes, and the Debian-family path that has to compile wlroots 0.19.
 

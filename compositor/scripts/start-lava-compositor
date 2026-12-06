@@ -3,19 +3,16 @@
 #
 #   start-lava-compositor           start (setup first if the GPU is unset)
 #   start-lava-compositor setup     just the TUI; writes ~/.config/lava/lava.conf
+#   start-lava-compositor --vm      start a QEMU session with Zink and Venus
 #
 # GPU devices come from lava.conf [core], not from this script. Hardcoding
 # card0 here is how a hybrid laptop always came up on the wrong GPU.
-
-# The build directory containing the compiled compositor binaries.
-BUILD_DIR="${BUILD_DIR:-build-release}"
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 cd "$ROOT"
 
 SETUP="$SCRIPT_DIR/setup"
-COMPOSITOR="${LAVA_COMPOSITOR:-$ROOT/$BUILD_DIR/compositor/compositor}"
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'
@@ -26,9 +23,30 @@ if [ "${1:-}" = "setup" ]; then
   exec python3 "$SETUP"
 fi
 
-if [ ! -x "$COMPOSITOR" ] && [ ! -f "$COMPOSITOR" ]; then
-  echo "start-lava-compositor: no compositor at $COMPOSITOR" >&2
-  echo "  meson compile -C $BUILD_DIR or set LAVA_COMPOSITOR=" >&2
+# Prefer the release build when both exist. The default bootstrap builds into
+# build/, so a debug-only checkout can start a session too.
+if [ -z "${BUILD_DIR:-}" ]; then
+  if [ -n "${LAVA_COMPOSITOR:-}" ]; then
+    BUILD_DIR="$(dirname "$(dirname "$LAVA_COMPOSITOR")")"
+  elif [ ! -x "$ROOT/build-release/compositor/compositor" ] &&
+       [ -x "$ROOT/build/compositor/compositor" ]; then
+    BUILD_DIR=build
+  else
+    BUILD_DIR=build-release
+  fi
+fi
+case "$BUILD_DIR" in
+  /*) compositor_build="$BUILD_DIR" ;;
+  *) compositor_build="$ROOT/$BUILD_DIR" ;;
+esac
+COMPOSITOR="${LAVA_COMPOSITOR:-$compositor_build/compositor/compositor}"
+
+if [ ! -f "$COMPOSITOR" ] || [ ! -x "$COMPOSITOR" ]; then
+  echo "start-lava-compositor: no executable compositor at $COMPOSITOR" >&2
+  if [ -z "${LAVA_COMPOSITOR:-}" ]; then
+    echo "  run scripts/bootstrap.sh or meson compile -C $BUILD_DIR" >&2
+  fi
+  echo "  set LAVA_COMPOSITOR to the path of the compositor executable" >&2
   exit 1
 fi
 
@@ -44,7 +62,13 @@ export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 # Match the prebuilt shell to the standard Meson build directories. Custom
 # layouts can select their SwiftPM products explicitly with LAVA_SHELL_DIR.
 case "$(basename "$BUILD_DIR")" in
-  build) shell_dir=.build/debug-only/debug ;;
+  build)
+    shell_dir=.build/debug
+    if [ ! -x "$ROOT/$shell_dir/LavaPanel" ] &&
+       [ -x "$ROOT/.build/debug-only/debug/LavaPanel" ]; then
+      shell_dir=.build/debug-only/debug
+    fi
+    ;;
   build-tracy) shell_dir=.build-tracy/release ;;
   *) shell_dir=.build/release ;;
 esac
@@ -53,6 +77,14 @@ export LAVA_SHELL_DIR="${LAVA_SHELL_DIR:-$ROOT/$shell_dir}"
 # drm,libinput is a seat session. Do not set WLR_DRM_DEVICES here: the
 # compositor reads [core] from lava.conf before it creates the backend.
 export WLR_BACKENDS="${WLR_BACKENDS:-drm,libinput}"
+if [ "${1:-}" = "--vm" ]; then
+  # Put the GLES2 compositor and the Vulkan canvas on the same Venus driver.
+  # Mixing VirGL and Venus can abort the host renderer on a DMA-BUF import.
+  export WLR_RENDERER="${WLR_RENDERER:-gles2}"
+  export MESA_LOADER_DRIVER_OVERRIDE="${MESA_LOADER_DRIVER_OVERRIDE:-zink}"
+  # Draw the cursor in the guest framebuffer for QEMU displays.
+  export WLR_NO_HARDWARE_CURSORS="${WLR_NO_HARDWARE_CURSORS:-1}"
+fi
 export WLR_RENDERER="${WLR_RENDERER:-vulkan}"
 export LAVA_CLIENT=1
 

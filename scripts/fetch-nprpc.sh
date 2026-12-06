@@ -9,9 +9,7 @@
 #   3. a sibling checkout at ../nprpc (symlinked in — the development layout)
 #   4. a shallow clone of https://github.com/nikitapn/nprpc.git
 #
-# Only the two submodules the Lava control plane needs (glaze, unordered_dense)
-# are initialised. MsQuic / ngtcp2 / BoringSSL stay out: Lava talks shared
-# memory, not QUIC.
+# Initialise the submodules required by the native build and Swift package.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -22,11 +20,6 @@ dest="$LAVA_ROOT/third-party/nprpc"
 url="${LAVA_NPRPC_URL}"
 ref="${LAVA_NPRPC_REF}"
 
-# nprpc's .gitmodules lists git@github.com:… — that is an SSH remote, not a
-# requirement for a GitHub account, but it does need a deploy key. A VM has
-# none. `insteadOf` on the nprpc repo is *not* inherited by the `git clone`
-# that creates each submodule (separate process). Rewrite the URLs that
-# `submodule init` copied into .git/config, then update.
 # The submodules a full-transport build compiles in (scripts/build-nprpc.sh):
 # glaze and unordered_dense everywhere, zlib and brotli for HTTP, ngtcp2 for
 # QUIC, nghttp3 (and its sfparse) for HTTP/3. A submodule already checked out
@@ -38,7 +31,7 @@ lava_nprpc_submodules=(
 )
 
 init_lava_submodules() {
-  local root=$1 sm key url
+  local root=$1 sm
   local -a wanted=()
   for sm in "${lava_nprpc_submodules[@]}"; do
     [[ -e $root/$sm/.git ]] && continue
@@ -47,21 +40,14 @@ init_lava_submodules() {
     [[ -d $root/$sm ]] && rm -rf "${root:?}/$sm"
     wanted+=("$sm")
   done
+  # SwiftPM resolves NPRPCWeb's local dependency even when Lava only uses NPRPC.
+  # Older NPRPC refs may not declare this submodule.
+  if [[ ! -f $root/third_party/swift-mustache/Package.swift ]] &&
+     git config -f "$root/.gitmodules" --get submodule.third_party/swift-mustache.path >/dev/null; then
+    wanted+=(third_party/swift-mustache)
+  fi
   if [[ ${#wanted[@]} -gt 0 ]]; then
-    git -C "$root" submodule init "${wanted[@]}"
-    while IFS= read -r key; do
-      [[ -n $key ]] || continue
-      url="$(git -C "$root" config --get "$key")"
-      case "$url" in
-        git@github.com:*)
-          git -C "$root" config "$key" "https://github.com/${url#git@github.com:}"
-          ;;
-        ssh://git@github.com/*)
-          git -C "$root" config "$key" "https://github.com/${url#ssh://git@github.com/}"
-          ;;
-      esac
-    done < <(git -C "$root" config --name-only --get-regexp '^submodule\..*\.url$' || true)
-    lava_git_https -C "$root" submodule update --depth 1 "${wanted[@]}"
+    lava_git_https -C "$root" submodule update --init --depth 1 "${wanted[@]}"
   fi
   # nghttp3 vendors its structured-field parser as a submodule of its own.
   if [[ ! -f $root/third_party/nghttp3/lib/sfparse/sfparse.h ]]; then

@@ -33,7 +33,9 @@ Linux only for now.
 On Debian or Arch:
 
 ```bash
-git clone https://github.com/nikitapn/LavaUI.git && cd LavaUI
+git -c url.https://github.com/.insteadOf=git@github.com: \
+    clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
+cd LavaUI
 ./scripts/bootstrap.sh --yes      # installs everything, builds everything
 swift run HelloWorld              # the demo
 ```
