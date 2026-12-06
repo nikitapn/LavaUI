@@ -56,7 +56,7 @@ struct CalcView: View {
     }
 
     private func divider(palette: CalcPalette) -> some View {
-        Spacer()
+        HStack(padding: 0, spacing: 0) {}
             .frame(height: .pt(1))
             .background(palette.divider)
             .padding(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
@@ -367,7 +367,7 @@ struct CalcView: View {
         let readoutFont = fonts?.displayFont(for: readout, wide: false)
         let copied = session.showCopiedBadge
 
-        return VStack(padding: 0, spacing: 4) {
+        return VStack(flexGrow: 1, padding: 0, spacing: 4) {
             // Toolbar row: word size & signedness pills on left, expression or COPIED on right.
             HStack(padding: 0, alignment: .center, spacing: 6) {
                 HStack(
