@@ -2266,6 +2266,17 @@ struct ClientSurface {
     std::chrono::steady_clock::time_point deadline;
   };
   std::optional<FullscreenRequest> pendingFullscreen;
+  /// Same atomic hold for a programmatic `ResizeSurface` (e.g. LavaCalc
+  /// switching between Basic, Scientific, and Programmer layouts): keep the
+  /// old frame, shadow, and frost on screen until the client presents a frame
+  /// laid out for the new size.
+  struct ResizeRequest {
+    uint32_t width;
+    uint32_t height;
+    uint32_t serial;
+    std::chrono::steady_clock::time_point deadline;
+  };
+  std::optional<ResizeRequest> pendingResize;
   bool deferredWhileOccluded = false;
   /// The client published a frame that has not been drawn yet, and the
   /// newest input serial among those it presented since the last one that
@@ -6488,7 +6499,48 @@ class SurfaceRegistry : public lava::CompositorHost {
     ClientSurface *surface = find(id);
     if (surface == nullptr) return false;
     surface->resizable = resizable;
+    // A fixed-size window (e.g. LavaCalc opening in Basic mode after closing
+    // in Scientific/Programmer mode) keeps its remembered position but must
+    // open at the exact size it asked for in `CreateSurface`.
+    if (!resizable && surface->awaitingFirstFrame && surface->askedWidth > 0 &&
+        surface->askedHeight > 0 &&
+        (surface->width != surface->askedWidth ||
+         surface->height != surface->askedHeight)) {
+      commitProgrammaticResize(*surface, surface->askedWidth,
+                               surface->askedHeight);
+      if (surface->resizeSerial != 0) {
+        surface->revealSerial = surface->resizeSerial;
+      }
+    }
     return true;
+  }
+
+  void commitProgrammaticResize(ClientSurface &surface, uint32_t width,
+                                uint32_t height) {
+    const WorkArea area = workAreaAt(surface.x, surface.y);
+    if (area.width > 0 && width > area.width) width = area.width;
+    if (area.height > 0 && height > area.height) height = area.height;
+    if (width == surface.width && height == surface.height) {
+      if (surface.canvas && surface.canvas->redraw()) damage(surface);
+      return;
+    }
+    resizeSurface(surface, width, height);
+    // Keep the resized window inside the work area if growing pushed an edge out.
+    if (area.width > 0 && area.height > 0) {
+      int nx = surface.x;
+      int ny = surface.y;
+      const int right = area.x + static_cast<int>(area.width);
+      const int bottom = area.y + static_cast<int>(area.height);
+      if (nx + static_cast<int>(surface.width) > right) {
+        nx = std::max(area.x, right - static_cast<int>(surface.width));
+      }
+      if (ny + static_cast<int>(surface.height) > bottom) {
+        ny = std::max(area.y, bottom - static_cast<int>(surface.height));
+      }
+      if (nx != surface.x || ny != surface.y) {
+        moveSurface(surface, nx, ny);
+      }
+    }
   }
 
   bool resizeSurfaceById(uint32_t id, uint32_t width,
@@ -6498,24 +6550,35 @@ class SurfaceRegistry : public lava::CompositorHost {
     const WorkArea area = workAreaAt(surface->x, surface->y);
     if (area.width > 0 && width > area.width) width = area.width;
     if (area.height > 0 && height > area.height) height = area.height;
-    if (width == surface->width && height == surface->height) return true;
-    resizeSurface(*surface, width, height);
-    // Keep the resized window inside the work area if growing pushed an edge out.
-    if (area.width > 0 && area.height > 0) {
-      int nx = surface->x;
-      int ny = surface->y;
-      const int right = area.x + static_cast<int>(area.width);
-      const int bottom = area.y + static_cast<int>(area.height);
-      if (nx + static_cast<int>(surface->width) > right) {
-        nx = std::max(area.x, right - static_cast<int>(surface->width));
-      }
-      if (ny + static_cast<int>(surface->height) > bottom) {
-        ny = std::max(area.y, bottom - static_cast<int>(surface->height));
-      }
-      if (nx != surface->x || ny != surface->y) {
-        moveSurface(*surface, nx, ny);
-      }
+    if (width == 0 || height == 0) return true;
+    if (!surface->canvas || !control_ || !frameShown(*surface)) {
+      surface->pendingResize.reset();
+      commitProgrammaticResize(*surface, width, height);
+      return true;
     }
+    const auto &pending = surface->pendingResize;
+    if (pending && pending->width == width && pending->height == height) {
+      return true;
+    }
+    if (!pending && surface->width == width && surface->height == height) {
+      return true;
+    }
+    // Configure the client without resizing its exported canvas, frost, or
+    // shadow yet — the old frame stays clean on screen until a frame laid out
+    // at the new size arrives in `drawPresented`.
+    const uint32_t serial = control_->postInput(
+        id, static_cast<uint32_t>(canvas::InputEventKind::resize),
+        width, height, 0, 0);
+    if (serial == 0) {
+      surface->pendingResize.reset();
+      commitProgrammaticResize(*surface, width, height);
+      return true;
+    }
+    surface->pendingResize = ClientSurface::ResizeRequest{
+        width, height, serial,
+        std::chrono::steady_clock::now() +
+            std::chrono::milliseconds(kRevealHoldMs)};
+    sweepRevealDeadlines();
     return true;
   }
 
@@ -7474,7 +7537,7 @@ class SurfaceRegistry : public lava::CompositorHost {
       // Keep the already rendered pixels while a fullscreen resize waits
       // for its layout. A video client may have moved on from the textures
       // that the old draw list references.
-      if (surface->pendingFullscreen) continue;
+      if (surface->pendingFullscreen || surface->pendingResize) continue;
       if (fullyOccluded(*surface)) {
         if (surface->canvas->takeInternalRepaint()) {
           surface->deferredWhileOccluded = true;
@@ -7639,6 +7702,15 @@ class SurfaceRegistry : public lava::CompositorHost {
       if (surface->canvas->consumeArena()) commitFullscreen(*surface);
       return;
     }
+    if (surface->pendingResize) {
+      const auto request = *surface->pendingResize;
+      if (serial < request.serial) return;
+      if (surface->canvas->consumeArena()) {
+        surface->pendingResize.reset();
+        commitProgrammaticResize(*surface, request.width, request.height);
+      }
+      return;
+    }
     if (fullyOccluded(*surface)) {
       if (surface->canvas->consumeArena()) surface->deferredWhileOccluded = true;
       return;
@@ -7768,6 +7840,7 @@ class SurfaceRegistry : public lava::CompositorHost {
     const auto now = std::chrono::steady_clock::now();
     int soonestMs = 0;
     std::vector<ClientSurface *> fullscreenDue;
+    std::vector<ClientSurface *> resizeDue;
     const auto trackDeadline = [&](auto deadline) {
       const int left = std::max<int>(
           1, static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -7778,6 +7851,11 @@ class SurfaceRegistry : public lava::CompositorHost {
       if (surface->pendingFullscreen) {
         const auto deadline = surface->pendingFullscreen->deadline;
         if (now >= deadline) fullscreenDue.push_back(surface.get());
+        else trackDeadline(deadline);
+      }
+      if (surface->pendingResize) {
+        const auto deadline = surface->pendingResize->deadline;
+        if (now >= deadline) resizeDue.push_back(surface.get());
         else trackDeadline(deadline);
       }
       // Every window still holding, not only those still short of an ack: the
@@ -7808,6 +7886,14 @@ class SurfaceRegistry : public lava::CompositorHost {
       wlr_log(WLR_INFO, "window %u: fullscreen layout wait timed out",
               surface->id);
       commitFullscreen(*surface);
+    }
+    for (auto *surface : resizeDue) {
+      if (!surface->pendingResize) continue;
+      const auto req = *surface->pendingResize;
+      surface->pendingResize.reset();
+      wlr_log(WLR_INFO, "window %u: programmatic resize wait timed out",
+              surface->id);
+      commitProgrammaticResize(*surface, req.width, req.height);
     }
     if (soonestMs > 0 && revealTimer_ != nullptr) {
       wl_event_source_timer_update(revealTimer_, soonestMs);
@@ -8776,8 +8862,16 @@ void SurfaceRegistry::rememberPlacement(const ClientSurface &surface) {
   } else {
     placement.x = surface.x;
     placement.y = surface.y;
-    placement.width = surface.width;
-    placement.height = surface.height;
+    // A fixed-size window (e.g. a calculator with mode-driven widths) remembers
+    // where the user placed it, not whichever mode width it happened to close in.
+    if (!surface.resizable && surface.askedWidth > 0 &&
+        surface.askedHeight > 0) {
+      placement.width = surface.askedWidth;
+      placement.height = surface.askedHeight;
+    } else {
+      placement.width = surface.width;
+      placement.height = surface.height;
+    }
     placement.maximized = false;
   }
   if (!placement.usable()) return;
