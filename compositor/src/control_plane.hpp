@@ -363,6 +363,10 @@ struct CompositorHost {
   /// False if the surface is gone.
   virtual bool setResizable(uint32_t surfaceId, bool resizable) = 0;
 
+  /// Programmatically resizes a client surface. False if the surface is gone.
+  virtual bool resizeSurfaceById(uint32_t surfaceId, uint32_t width,
+                                 uint32_t height) = 0;
+
   virtual bool setPanelThickness(uint32_t surfaceId, uint32_t thickness,
                                  uint32_t reserved) = 0;
 

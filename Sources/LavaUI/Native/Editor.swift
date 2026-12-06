@@ -112,6 +112,13 @@ public final class Editor: @unchecked Sendable {
         engine.setResizable(resizable, window.raw)
     }
 
+    /// Programmatically resizes a local window.
+    public func setWindowSize(
+        width: Float, height: Float, window: WindowID = .main
+    ) {
+        engine.setWindowSize(max(1, width), max(1, height), window.raw)
+    }
+
     /// The pointer image over this window.
     ///
     /// Windowed only: a client has no pointer to set, and asks the compositor

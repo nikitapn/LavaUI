@@ -163,6 +163,7 @@ class Engine {
   /// constraint on that axis; no-op in client mode.
   void setMinimumSize(float width, float height, uint32_t windowId = 0);
   void setResizable(bool resizable, uint32_t windowId = 0);
+  void setWindowSize(float width, float height, uint32_t windowId = 0);
 
   /// Queues an event that arrived already formed — from a renderer in
   /// another process. See `AppWindow::postInputEvent`.

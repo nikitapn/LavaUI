@@ -106,6 +106,20 @@ public enum LavaHost {
         editor.setResizable(resizable)
     }
 
+    /// Programmatically resizes the main window (e.g. when switching between
+    /// fixed-size layouts). Applies through GLFW locally or the compositor in
+    /// client mode.
+    public static func setSize(editor: Editor, width: Float, height: Float) {
+        #if LAVA_HAS_CLIENT
+        if isClient {
+            LavaClient.setSize(width: width, height: height)
+            return
+        }
+        #endif
+
+        editor.setWindowSize(width: width, height: height)
+    }
+
     /// Frost the desktop behind this window. Client mode only; a windowed
     /// app has no desktop behind it to sample. `radius` 0 turns it off.
     public static func setBackdropBlur(radius: Float) {

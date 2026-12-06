@@ -1090,6 +1090,22 @@ public enum LavaClient {
         }
     }
 
+    /// Programmatically resizes the main client surface.
+    public static func setSize(width: Float, height: Float) {
+        guard let compositor = Self.compositor, surfaceID != 0 else { return }
+        let w = UInt32(max(1, width.rounded()))
+        let h = UInt32(max(1, height.rounded()))
+        report("ResizeSurface") {
+            try blockingCall {
+                try await compositor.resizeSurface(
+                    surfaceId: surfaceID,
+                    width: w,
+                    height: h
+                )
+            }
+        }
+    }
+
     /// Frost the desktop behind this window. `radius` 0 turns it off.
     ///
     /// Remembered like `setMinimumSize`: `open` returns before the surface

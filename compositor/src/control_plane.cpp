@@ -1349,6 +1349,13 @@ class CompositorImpl final : public ICompositor_Servant {
     }
   }
 
+  void ResizeSurface(uint32_t surfaceId, uint32_t width,
+                     uint32_t height) override {
+    if (!host_.resizeSurfaceById(surfaceId, width, height)) {
+      throw SurfaceNotFound(surfaceId);
+    }
+  }
+
   void SetPanelThickness(uint32_t surfaceId, uint32_t thickness,
                          uint32_t reserved) override {
     if (!host_.setPanelThickness(surfaceId, thickness, reserved)) {

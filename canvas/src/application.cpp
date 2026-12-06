@@ -798,6 +798,11 @@ void Application::setResizable(bool resizable, uint32_t windowId)
   if (AppWindow *w = impl_->win(windowId)) w->setResizable(resizable);
 }
 
+void Application::setWindowSize(float width, float height, uint32_t windowId)
+{
+  if (AppWindow *w = impl_->win(windowId)) w->setSize(width, height);
+}
+
 void Application::postInputEvent(uint32_t kind, float x, float y, int32_t button,
                                  int32_t mods, uint32_t windowId)
 {

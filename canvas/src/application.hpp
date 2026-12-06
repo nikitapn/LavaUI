@@ -120,6 +120,9 @@ public:
   /// See `AppWindow::setResizable`. No-op on a client window.
   void setResizable(bool resizable, uint32_t windowId = 0);
 
+  /// See `AppWindow::setSize`. No-op on a client window.
+  void setWindowSize(float width, float height, uint32_t windowId = 0);
+
   /// See `AppWindow::postInputEvent`.
   void postInputEvent(uint32_t kind, float x, float y, int32_t button,
                       int32_t mods, uint32_t windowId = 0);

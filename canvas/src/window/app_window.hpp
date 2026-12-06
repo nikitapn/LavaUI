@@ -229,6 +229,7 @@ class AppWindow {
   /// client windows have no local surface and ignore this.
   void setMinimumSize(float width, float height);
   void setResizable(bool resizable);
+  void setSize(float width, float height);
 
   void setWindowFrame(int x, int y, int width, int height);
   void setWindowVisible(bool visible);

@@ -2658,6 +2658,13 @@ interface Compositor {
   void SetResizable(surfaceId: in u32, resizable: in boolean)
       raises(SurfaceNotFound);
 
+  /// Resizes a client surface programmatically (for example when a fixed-size
+  /// utility window like LavaCalc switches between Basic, Scientific, and
+  /// Programmer layouts). Nudges the window inside the work area if growing
+  /// would push an edge off-screen.
+  void ResizeSurface(surfaceId: in u32, width: in u32, height: in u32)
+      raises(SurfaceNotFound);
+
 }
 
 /// Image registration that does not stop the desktop.

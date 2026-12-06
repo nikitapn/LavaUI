@@ -6491,6 +6491,34 @@ class SurfaceRegistry : public lava::CompositorHost {
     return true;
   }
 
+  bool resizeSurfaceById(uint32_t id, uint32_t width,
+                         uint32_t height) override {
+    ClientSurface *surface = find(id);
+    if (surface == nullptr) return false;
+    const WorkArea area = workAreaAt(surface->x, surface->y);
+    if (area.width > 0 && width > area.width) width = area.width;
+    if (area.height > 0 && height > area.height) height = area.height;
+    if (width == surface->width && height == surface->height) return true;
+    resizeSurface(*surface, width, height);
+    // Keep the resized window inside the work area if growing pushed an edge out.
+    if (area.width > 0 && area.height > 0) {
+      int nx = surface->x;
+      int ny = surface->y;
+      const int right = area.x + static_cast<int>(area.width);
+      const int bottom = area.y + static_cast<int>(area.height);
+      if (nx + static_cast<int>(surface->width) > right) {
+        nx = std::max(area.x, right - static_cast<int>(surface->width));
+      }
+      if (ny + static_cast<int>(surface->height) > bottom) {
+        ny = std::max(area.y, bottom - static_cast<int>(surface->height));
+      }
+      if (nx != surface->x || ny != surface->y) {
+        moveSurface(*surface, nx, ny);
+      }
+    }
+    return true;
+  }
+
   /// The floor for one axis: the client's own, never below the compositor's
   /// and never above what the work area can show — a minimum that does not
   /// fit on the screen is not a minimum anybody can honour.

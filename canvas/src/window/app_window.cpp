@@ -421,6 +421,14 @@ void AppWindow::setResizable(bool resizable)
                       resizable ? GLFW_TRUE : GLFW_FALSE);
 }
 
+void AppWindow::setSize(float width, float height)
+{
+  if (!glfw_) return;
+  const int w = std::max(1, static_cast<int>(std::round(width)));
+  const int h = std::max(1, static_cast<int>(std::round(height)));
+  glfwSetWindowSize(glfw_, w, h);
+}
+
 void AppWindow::setWindowFrame(int x, int y, int width, int height)
 {
   if (render_) render_->setWindowFrame(x, y, width, height);
