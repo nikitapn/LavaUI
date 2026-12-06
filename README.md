@@ -36,12 +36,12 @@ On Debian or Arch:
 git -c url.https://github.com/.insteadOf=git@github.com: \
     clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
 cd LavaUI
-./scripts/bootstrap.sh --yes      # installs everything, builds everything
-swift run HelloWorld              # the demo
+./scripts/bootstrap.sh --yes      # installs the Lava desktop and its apps
+compositor/scripts/dev-run -r     # try it in a window
 ```
 
-[docs/install.md](docs/install.md) explains what that does, and how to install
-only what the framework needs.
+[Getting started](docs/getting-started.md) explains starting a session and
+setting up an app of your own, and how to install only the framework.
 
 ## Using LavaUI in your app
 
@@ -99,11 +99,11 @@ See [compositor/README.md](compositor/README.md).
 
 | | |
 |---|---|
-| [Getting started](docs/getting-started.md) | From an empty package to a running window |
+| [Getting started](docs/getting-started.md) | Install Lava, then write an app for it |
 | [API guide](docs/api.md) | Views, layout, modifiers, theming, animation |
 | [SwiftUI parity](docs/swiftui-parity.md) | What carries over from SwiftUI and what differs |
 | [How it works](docs/architecture.md) | The rendering pipeline and the repo layout |
-| [Installing](docs/install.md) | Packages, Docker, the test VM |
+| [Installing Lava](docs/install.md) | What the install script does, Docker, the test VM |
 | [Performance](docs/performance.md) | Benchmarks and baselines |
 | [AGENTS.md](AGENTS.md) | The in-depth guide for contributors and coding agents |
 

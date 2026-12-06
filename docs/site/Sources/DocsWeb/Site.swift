@@ -39,7 +39,7 @@ enum Site {
     ]
 
     /// Guides in reading order; the rest follow alphabetically.
-    static let guideOrder = ["getting-started", "api", "install", "swiftui-parity"]
+    static let guideOrder = ["getting-started", "api", "swiftui-parity"]
 
     static func title(of language: Language) -> String {
         language.id == "idl" ? "Control plane" : language.title

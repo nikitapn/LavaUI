@@ -1,38 +1,45 @@
 # Getting started
 
-This page takes you from an empty directory to a running window. The
-[API guide](api.md) covers the rest.
+Lava is a desktop for Linux: a Wayland compositor, a panel, a dock and the
+everyday apps, all written with LavaUI. This page installs it, then sets up an
+app of your own that runs on it.
 
-## What you need
+## Install Lava
 
-LavaUI runs on Linux only for now. You need:
-
-- a Swift 6.3 toolchain,
-- a working Vulkan driver (`vulkan-radeon`, `vulkan-intel` or `nvidia-utils`),
-- the development packages for GLFW, FreeType, HarfBuzz and, for global menus,
-  GLib and libdbusmenu-glib.
-
-On Debian or Arch, the repository's scripts install all of it:
+You need Debian 13 or Arch Linux and a GPU with a Vulkan driver.
 
 ```bash
 git -c url.https://github.com/.insteadOf=git@github.com: \
     clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
 cd LavaUI
-./scripts/install-deps.sh --yes     # system packages
-./scripts/install-swift.sh          # the toolchain, if you have none
-./scripts/check-env.sh              # what the build can see
+./scripts/bootstrap.sh --yes
 ```
 
-[Installing LavaUI](install.md) covers the details, including Docker images
-and the full desktop (compositor, NPRPC).
+The script installs the system packages and a Swift toolchain, then builds the
+desktop and its apps. The first run takes a while, mostly compiling. The apps
+then appear in your application menu.
 
-A quick way to check the setup is to run the demo from the clone:
+## Start the desktop
+
+To try Lava in a window inside the desktop you already use:
 
 ```bash
-swift run HelloWorld
+compositor/scripts/dev-run -r
 ```
 
-## A new package
+To use it as your desktop, switch to a text console (Ctrl+Alt+F3), log in, and
+run:
+
+```bash
+cd LavaUI
+compositor/scripts/start-lava-compositor
+```
+
+The first time, it asks which GPU and keyboard layout to use.
+
+## Your first app
+
+A LavaUI app is a Swift package. Create one next to the `LavaUI` folder:
 
 ```bash
 mkdir MyApp && cd MyApp
@@ -47,37 +54,29 @@ import PackageDescription
 
 let package = Package(
     name: "MyApp",
-    platforms: [.macOS(.v13)], // ignored on Linux; keeps the manifest valid
     dependencies: [
-        .package(url: "https://github.com/nikitapn/LavaUI.git", branch: "main"),
+        .package(path: "../LavaUI"),
     ],
     targets: [
         .executableTarget(
             name: "MyApp",
             dependencies: [
                 .product(name: "LavaUI", package: "LavaUI"),
+                .product(name: "LavaHost", package: "LavaUI"),
             ],
-            swiftSettings: [
-                // Required: LavaUI calls its C++ engine through C++ interop.
-                .interoperabilityMode(.Cxx),
-            ]
+            // LavaUI's engine is C++, and Swift calls it directly.
+            swiftSettings: [.interoperabilityMode(.Cxx)]
         ),
     ],
-    // Match the engine, which uses C++23.
     cxxLanguageStandard: .gnucxx2b
 )
 ```
 
-SwiftPM builds the C++ engine and Yoga from the same checkout, so you need no
-Meson, Ninja or prebuilt library. To work against a local clone instead, use
-`.package(path: "../LavaUI")`.
-
-## A first window
-
-Put this in `Sources/MyApp/main.swift`, replacing the generated file:
+Replace the file in `Sources/MyApp` with `main.swift`:
 
 ```swift
 import Foundation
+import LavaHost
 import LavaUI
 
 struct Counter: View {
@@ -85,120 +84,63 @@ struct Counter: View {
 
     var body: some View {
         VStack(padding: 16, spacing: 8) {
+            // On Lava, an app draws its own window buttons.
+            if WindowBridge.drawsOwnChrome {
+                WindowControls()
+            }
             Text("Count: \(count)", color: .accent)
             HStack(spacing: 8) {
                 Button("Increment") { count += 1 }
                 Button("Reset") { count = 0 }
             }
         }
+        .windowDrag() // the empty space moves the window
     }
 }
 
-guard let editor = LavaApp.open(title: "My App", width: 480, height: 320) else {
+guard let editor = LavaHost.open(title: "My App", width: 480, height: 320) else {
     exit(1)
 }
-LavaApp.run(editor: editor) {
+LavaHost.run(editor: editor) {
     Counter()
 }
 ```
 
-Then build and run it:
+Run it:
 
 ```bash
 swift run MyApp
 ```
 
-The first build takes a few minutes because it compiles the engine. Later
-builds compile only what changed.
+The first build compiles the engine and takes a few minutes. Later builds are
+quick.
 
-`LavaApp.open` creates the window, the Vulkan device and the default fonts.
-`LavaApp.run` owns the loop until the window closes. The loop is frame-driven:
-changing `count` marks the view dirty, and the next frame recomputes only the
-`body` that read it. An idle window costs nothing, because the loop sleeps
-until input arrives.
+Started from a terminal on the Lava desktop, the app opens as a Lava window.
+Anywhere else, it opens a window of its own. Changing `count` redraws only
+what reads it, and an idle app uses no CPU.
 
-## Lists and input
+## Without the desktop
 
-`ForEach` needs a stable key. A plain `for` loop is not allowed in a
-`body`, because identity by index breaks when rows move. `TextField` binds to
-state through `$`:
+LavaUI also works on its own, on any Linux desktop. Then you only need the
+packages and the toolchain, not the compositor:
 
-```swift
-struct Todo: Identifiable {
-    let id = UUID()
-    var title: String
-}
-
-struct TodoList: View {
-    @State private var items: [Todo] = []
-    @State private var draft = ""
-
-    var body: some View {
-        VStack(padding: 16, spacing: 8) {
-            TextField(text: $draft, placeholder: "New item", onSubmit: add)
-            ForEach(items) { item in
-                Text(item.title)
-            }
-        }
-    }
-
-    private func add() {
-        guard !draft.isEmpty else { return }
-        items.append(Todo(title: draft))
-        draft = ""
-    }
-}
+```bash
+./scripts/install-deps.sh --yes
+./scripts/install-swift.sh
 ```
 
-For state that code outside the view tree also uses, such as a menu or a
-network client, use an `@Observable` class and `@Bindable`. See
-[State and bindings](api.md#state-and-bindings).
-
-## Images and other assets
-
-LavaUI ships its own fonts and shaders. Your images belong to your target:
+Depend on the package by URL instead of by path, and use only the `LavaUI`
+product, with `LavaApp.open` and `LavaApp.run`:
 
 ```swift
-// Package.swift, on the MyApp target:
-resources: [.process("Resources")],
+.package(url: "https://github.com/nikitapn/LavaUI.git", branch: "main"),
 ```
-
-```swift
-let logo = ImageStore.loadAsset(named: "logo.png", bundle: .module, into: editor)
-```
-
-Load assets after `LavaApp.open` and before `LavaApp.run`, and pass them into
-the root view.
-
-## On the Lava desktop
-
-The same app can also run as a client of the Lava compositor. It then has no
-window, no GPU and no Vulkan device of its own: it lays out and writes its
-draw list into shared memory, and the compositor draws it. To support both
-modes, depend on `LavaHost` as well and open through it:
-
-```swift
-import LavaHost
-
-guard let editor = LavaHost.open(title: "My App") else { exit(1) }
-LavaHost.run(editor: editor) { Counter() }
-```
-
-`LavaHost` picks the client when `LAVA_CLIENT=1` is set and a local window
-otherwise. The client needs the NPRPC library. The
-[API guide](api.md#running-under-the-compositor) explains what changes between
-the two modes.
 
 ## Where next
 
-- [API guide](api.md): layout, modifiers, the built-in views, overlays,
-  `Canvas`, `Scene3D`, theming and animation.
-- [SwiftUI parity](swiftui-parity.md): what carries over from SwiftUI, and
-  what is different.
-- [Colour and blending](colour-and-blending.md): read this before choosing an
-  alpha.
-- [Native menus](native-menus.md): application menus, including the global
-  menu on the Lava panel.
-- [Agent control](agent.md): drive a running app over TCP, including layout
-  queries, input and screenshots.
+- [API guide](api.md): layout, modifiers, lists and input, images, theming
+  and animation.
+- [SwiftUI parity](swiftui-parity.md): what carries over from SwiftUI.
+- [Installing Lava](install.md): what the install script does, step by step,
+  and the Docker and VM test setups.
 - The API reference, generated from the source, is in the sidebar.

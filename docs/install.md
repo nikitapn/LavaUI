@@ -1,17 +1,19 @@
-# Installing LavaUI
+# Installing Lava
+
+[Getting started](getting-started.md) is the short version. This page is what
+the install script does, step by step, and how the install is tested.
 
 A Debian or Arch machine should be able to clone this repo, run one script,
-and end up with a compositor and the Swift clients. NPRPC is a second
-GitHub repo — fetched into `third-party/nprpc`, not vendored — because the
-control plane is optional: windowed LavaUI still builds without it.
+and end up with the Lava desktop: the compositor and the apps, built for
+release. NPRPC is a second GitHub repo — fetched into `third-party/nprpc`, not
+vendored — because the control plane is optional: windowed LavaUI still builds
+without it.
 
 ```sh
 git -c url.https://github.com/.insteadOf=git@github.com: \
     clone --recurse-submodules https://github.com/nikitapn/LavaUI.git
 cd LavaUI
-./scripts/bootstrap.sh --yes          # debug compositor + clients
-# or
-./scripts/bootstrap.sh --yes --release
+./scripts/bootstrap.sh --yes
 ```
 
 `bootstrap.sh` is four steps that can also be run on their own:
@@ -21,7 +23,7 @@ cd LavaUI
 | 1 | `scripts/install-deps.sh` | Distro packages. Builds wlroots 0.19 into `/usr/local` when the distro does not have it (Debian 13 / Ubuntu 24.04 still ship 0.17/0.18; Arch extra has moved on to 0.20). Ubuntu 24.04 also gets `g++-14`: the default is GCC 13, which cannot parse nprpc's C++23 `this Self&`. |
 | 2 | `scripts/install-swift.sh` | Reuses Swift 6.3+ or a suitable Arch package. The fallback is the Swift 6.4.3 Ubuntu 24.04 tarball from swift.org. On Arch the script installs the compatibility packages and adapts that toolchain to Arch's ncurses libraries. |
 | 3 | `scripts/fetch-nprpc.sh` + `scripts/build-nprpc.sh` | Clone https://github.com/nikitapn/nprpc (or reuse `../nprpc`) and build `libnprpc.so` with the transports used by the desktop and remote workspaces. |
-| 4 | Meson, SwiftPM and `packaging/install.sh` | Builds the compositor in `build/` (or `build-release/`) and the clients in `.build/`. Installs the clients' desktop entries and icons for the current user. |
+| 4 | Meson, SwiftPM and `packaging/install.sh` | Builds the compositor in `build-release/` and the apps in `.build/release`. Installs the apps' desktop entries and icons for the current user. |
 
 `--no-nprpc` skips the control plane. `--no-swift` stops after the C++ compositor. `--deps-only` is just the packages. `--check` runs `scripts/check-env.sh`.
 
@@ -33,15 +35,16 @@ Run the installer separately to register the default file handlers and set up
 the index service:
 
 ```sh
-LAVA_BIN_DIR=.build/debug LAVA_MESON_DIR=build packaging/install.sh
+packaging/install.sh
 ```
 
-For a release build, the installer defaults to `.build/release` and
-`build-release`.
+It installs from `.build/release` and `build-release`, the build bootstrap
+just made.
 
-Use `compositor/scripts/start-lava-compositor` to start a DRM session. It
-prefers `build-release/` and falls back to the default bootstrap's `build/`.
-Use `compositor/scripts/dev-run` for a nested Wayland session.
+Use `compositor/scripts/start-lava-compositor` to start a DRM session, and
+`compositor/scripts/dev-run -r` for a nested Wayland session. Bootstrap builds
+release only; `dev-run` without `-r` builds and runs a debug compositor in
+`build/` for working on Lava itself.
 
 ## Packages
 

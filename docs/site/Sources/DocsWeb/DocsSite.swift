@@ -149,6 +149,12 @@ public struct DocsSite: Sendable {
                         index: index, path: path, meta: symbolMeta(p, name: name, index: index))
 
         case "guide":
+            // Merged into Getting started; the old address may be linked.
+            if parts == ["guide", "install"] {
+                return PageResponse(status: 301, headers: ["location": "/guide/getting-started",
+                                                           "cache-control": "public, max-age=86400"],
+                                    body: [])
+            }
             guard parts.count == 2, let guide = index.guide(slug: parts[1]) else {
                 return notFound(index: index)
             }
