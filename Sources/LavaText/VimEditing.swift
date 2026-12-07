@@ -19,6 +19,32 @@ public final class VimRegisters {
     fileprivate var searchHistory: [String] = []
     /// `?` and `#` search backward, and `n` follows them.
     fileprivate var searchBackward = false
+    /// `q{register}` in progress: what it records into, and the keys so
+    /// far. Window-wide, as Vim's is: switching tabs keeps recording.
+    fileprivate var recording: (register: Character, keys: String)?
+    /// The register `@@` runs again.
+    fileprivate var lastMacro: Character?
+    /// The register being recorded into, for "recording @a".
+    public var recordingRegister: Character? { recording?.register }
+
+    /// A finished recording. It is plain keys, as Vim's is — `^[` for
+    /// Escape, `^M` for Enter — so `"ap` shows it and a line yanked back
+    /// runs. Unlike a yank it leaves the unnamed register and the
+    /// clipboard alone, except when recording into `"` itself.
+    fileprivate func storeMacro(_ keys: String, into name: Character) {
+        let value = VimRegister(text: keys, linewise: false)
+        if name == "\"" {
+            text = keys
+            linewise = false
+            blockWidth = nil
+            clipboardWrite?(keys)
+        } else if name.isUppercase {
+            let lower = Character(name.lowercased())
+            stored[lower] = stored[lower].map { $0.appending(value) } ?? value
+        } else {
+            stored[name] = value
+        }
+    }
     /// The last `f`, `F`, `t` or `T`, for `;` and `,`.
     fileprivate var find: (kind: Character, char: Character)?
     public init() {}
@@ -210,6 +236,12 @@ public enum VimAction: Equatable {
     case switchTab(next: Bool)
     case setMark(Character, VimMark)
     case jumpToMark(Character, linewise: Bool)
+    /// `q{register}` started recording into it, or `q` stopped (nil): what
+    /// Vim shows as "recording @a".
+    case recording(Character?)
+    /// What a macro asked the host for, in order: marks it set, and the
+    /// action that ended it early, if one did.
+    case sequence([VimAction])
 }
 
 /// Each mounted document has its own parser. The native editing state owns every splice.
@@ -318,6 +350,21 @@ public final class VimEditing {
     private var insertCount = 1
     private var preferredColumn: Int?
     private var replaying = false
+    /// Calls into the public entry points currently open: a key typed by
+    /// the user is depth 1, anything they run on its behalf is deeper and
+    /// is not recorded again.
+    private var entryDepth = 0
+    /// Macros running, nested `@a` inside `@b` included.
+    private var macroDepth = 0
+    /// Keys a top-level `@` has played, against a runaway recursive macro.
+    private var macroBudget = 0
+    private var macroActions: [VimAction] = []
+    private var macroStopped = false
+    /// Marks a running macro set: the host applies `.setMark` only once the
+    /// macro is over, and a `'a` later in the same macro must find it.
+    private var macroMarks: [Character: VimMark] = [:]
+    /// The text the last Insert mode put in, for a recording.
+    private var lastInserted = ""
     /// The indent `o` or `O` put on the line it opened, removed again if
     /// nothing is typed there, and repeated with the line for a count.
     private var openedIndent: String?
@@ -372,6 +419,139 @@ public final class VimEditing {
             rest = rest.dropFirst(2).drop(while: { $0.isNumber })
         }
         return register + String(count) + rest
+    }
+
+    // MARK: Macros
+
+    /// `@a`, `@@`, `@:`, with a count.
+    private func run(_ name: Character, count: Int, state: inout TextEditingState, readOnly: Bool) -> VimAction? {
+        let register = name == "@" ? registers.lastMacro : name
+        guard let register else { return .notice("No previous macro") }
+        let keys: String
+        if register == ":" {
+            guard let command = registers.contents(of: ":")?.text else { return .notice("No previous command line") }
+            keys = ":" + command + "\r"
+        } else {
+            guard let text = registers.contents(of: register)?.text else { return nil }
+            keys = text
+        }
+        registers.lastMacro = register
+        return play(keys, count: count, state: &state, readOnly: readOnly)
+    }
+
+    /// Plays `keys` as if typed, `count` times. Vim's rule for ending one
+    /// early is kept: a key that fails — a search with no match, a motion
+    /// that cannot move — stops every repetition and any macro running it,
+    /// which is how `100@a` and a macro that calls itself come to an end.
+    private func play(_ keys: String, count: Int, state: inout TextEditingState, readOnly: Bool) -> VimAction? {
+        let top = macroDepth == 0
+        if top {
+            macroBudget = 0
+            macroActions = []
+            macroMarks = [:]
+            macroStopped = false
+        }
+        if macroDepth >= 100 {
+            macroActions.append(.notice("Macro nested too deeply"))
+            macroStopped = true
+        } else {
+            macroDepth += 1
+            playing: for _ in 0..<count {
+                var chars = Substring(keys)
+                while let c = chars.popFirst() {
+                    macroBudget += 1
+                    if macroBudget > Self.macroKeyLimit {
+                        macroActions.append(.notice("Macro stopped after \(Self.macroKeyLimit) keys"))
+                        macroStopped = true
+                        break playing
+                    }
+                    if let action = playKey(c, rest: &chars, state: &state, readOnly: readOnly) {
+                        macroActions.append(action)
+                        if case .setMark(let name, let mark) = action {
+                            macroMarks[name] = mark
+                        } else {
+                            // Anything else the host must do — a notice, a
+                            // jump, another tab — ends the macro here.
+                            macroStopped = true
+                        }
+                    }
+                    if macroStopped { break playing }
+                }
+            }
+            macroDepth -= 1
+        }
+        guard top else { return nil }
+        let actions = macroActions
+        macroActions = []
+        macroMarks = [:]
+        return actions.count <= 1 ? actions.first : .sequence(actions)
+    }
+
+    static let macroKeyLimit = 1_000_000
+
+    /// One key of a macro. Insert mode's text goes in as a run up to its
+    /// Escape, and a prompt as a whole line up to its Enter.
+    private func playKey(_ c: Character, rest: inout Substring, state: inout TextEditingState,
+                         readOnly: Bool) -> VimAction? {
+        if mode == .insert {
+            if c == "\u{1B}" { cancel(in: &state); return nil }
+            var run = c == "\r" ? "\n" : String(c)
+            while let next = rest.first, next != "\u{1B}" {
+                run.append(next == "\r" ? "\n" : next)
+                rest.removeFirst()
+            }
+            if !readOnly { state.insert(run) }
+            return nil
+        }
+        switch c {
+        case "\u{1B}":
+            cancel(in: &state)
+            return nil
+        case "\r", "\n":
+            if !prompt.isEmpty { return submit(in: &state, readOnly: readOnly) }
+            // Enter in Normal mode is `+`: the next line's first non-blank.
+            if let failed = failure(of: "j", state: &state, readOnly: readOnly) { return failed }
+            return input("^", in: &state, readOnly: readOnly)
+        case "\u{08}", "\u{7F}":
+            if !prompt.isEmpty { editPrompt(.backspace, in: state) }
+            return nil
+        case "\u{12}":
+            redo(in: &state, readOnly: readOnly)
+            return nil
+        default:
+            break
+        }
+        let promptWasOpen = !prompt.isEmpty
+        let finding = "fFtT".contains(prefix)
+        let action = failure(of: c, finding: finding, state: &state, readOnly: readOnly)
+        if !promptWasOpen, !prompt.isEmpty {
+            // The rest of the line is the prompt. A recorded `:` from Visual
+            // mode already holds the `'<,'>` that typing `:` there adds.
+            var typed = String(c)
+            while let next = rest.first, next != "\r", next != "\n", next != "\u{1B}" {
+                typed.append(next)
+                rest.removeFirst()
+            }
+            prompt = typed.hasPrefix(prompt) ? typed : prompt + typed.dropFirst()
+            promptCursor = prompt.count
+            if rest.isEmpty { updatePreview(in: state) }
+        }
+        return action
+    }
+
+    /// `input`, and a notice when the key was a motion that could not move:
+    /// `l` at the end of a line, `j` on the last, an `f` with nothing to
+    /// find. Vim beeps there, and a beep ends a macro.
+    private func failure(of key: Character, finding: Bool = false, state: inout TextEditingState,
+                         readOnly: Bool) -> VimAction? {
+        let focus = state.focus, revision = state.revision
+        let motion = finding || ("hjkl".contains(key) && prefix.isEmpty && operation == nil)
+        let action = input(key, in: &state, readOnly: readOnly)
+        if action == nil, motion, state.focus == focus, state.revision == revision, prefix.isEmpty,
+           operation == nil {
+            return .notice("Macro stopped: " + String(key) + " could not move")
+        }
+        return action
     }
 
     /// The register named for this command, once: whatever stores or
@@ -441,8 +621,10 @@ public final class VimEditing {
     }
 
     private func finishInsert(_ state: inout TextEditingState, retreat: Bool = true) {
+        lastInserted = ""
         if let start = insertStart, start <= state.utf8Offset(of: state.focus) {
             let inserted = String(state.text[state.index(atUTF8Offset: start)..<state.focus])
+            lastInserted = inserted
             if inserted.isEmpty, let indent = openedIndent, !indent.isEmpty {
                 // `o` then Escape leaves an empty line, not the indent.
                 let from = state.index(atUTF8Offset: start - indent.utf8.count)
@@ -916,6 +1098,9 @@ public final class VimEditing {
     }
 
     public func submit(in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
+        entryDepth += 1
+        defer { entryDepth -= 1 }
+        if recordsNow, registers.recording != nil, !prompt.isEmpty { registers.recording!.keys += prompt + "\r" }
         let input = prompt
         remember(prompt: input)
         historyWalk = nil
@@ -1196,6 +1381,39 @@ public final class VimEditing {
     /// Called only for committed characters outside native Insert mode.
     public func input(_ key: Character, in state: inout TextEditingState, readOnly: Bool = false) -> VimAction? {
         guard mode != .insert else { return nil }
+        entryDepth += 1
+        defer { entryDepth -= 1 }
+        let recorded = recordsNow && registers.recording != nil
+        let promptWasOpen = !prompt.isEmpty
+        let action = handle(key, in: &state, readOnly: readOnly)
+        // A prompt is recorded whole when it is submitted (`submit`), so its
+        // opening key and what is typed into it are not recorded here; nor
+        // is the `q` that stopped the recording.
+        if recorded, registers.recording != nil, !promptWasOpen, prompt.isEmpty {
+            registers.recording!.keys.append(key)
+        }
+        return action
+    }
+
+    /// Whether the call in progress is a key the user pressed, and not one a
+    /// macro or another command is playing.
+    private var recordsNow: Bool { entryDepth == 1 && macroDepth == 0 }
+
+    /// Escape, as the user presses it. Internal cancels are not keys, and are
+    /// not recorded.
+    public func escape(in state: inout TextEditingState) {
+        entryDepth += 1
+        defer { entryDepth -= 1 }
+        let inserting = mode == .insert
+        let promptWasOpen = !prompt.isEmpty
+        cancel(in: &state, clearSearchHighlight: true)
+        guard recordsNow, registers.recording != nil, !promptWasOpen else { return }
+        // What Insert mode typed went to the native editor, not through
+        // here: recorded as the text it left, as `.` repeats it.
+        registers.recording!.keys += (inserting ? lastInserted : "") + "\u{1B}"
+    }
+
+    private func handle(_ key: Character, in state: inout TextEditingState, readOnly: Bool) -> VimAction? {
         // A jump remembers where it left from, for `''`.
         let jumpFrom = mode == .normal && navigation(for: key) == .jump
             ? VimMark(offset: state.utf8Offset(of: state.focus), revision: state.revision) : nil
@@ -1260,8 +1478,32 @@ public final class VimEditing {
             return nil
         }
         let count = min(9999, max(1, digits) * operatorCount)
+        if prefix == "q" {
+            clearCommand()
+            guard macroDepth == 0, key.isASCII, key.isLetter || key.isNumber || key == "\"" else { return nil }
+            registers.recording = (key, "")
+            return .recording(key)
+        }
+        if prefix == "@" {
+            let count = max(1, digits)
+            clearCommand()
+            return run(key, count: count, state: &state, readOnly: readOnly)
+        }
         if prefix.isEmpty, operation == nil, mode == .normal {
             if key == " " { prefix = " "; return nil }
+            if key == "q" {
+                if let recording = registers.recording {
+                    // Stopping: the `q` itself is not part of the macro.
+                    clearCommand()
+                    guard macroDepth == 0 else { return nil }
+                    registers.recording = nil
+                    registers.storeMacro(recording.keys, into: recording.register)
+                    return .recording(nil)
+                }
+                prefix = "q"
+                return nil
+            }
+            if key == "@" { prefix = "@"; return nil }
             if key == ":" || key == "/" || key == "?" {
                 prompt = String(key)
                 promptCursor = 1
@@ -1408,18 +1650,19 @@ public final class VimEditing {
         if prefix.isEmpty, operation == nil, mode == .normal, key == "m" { prefix = "m"; return nil }
         if prefix == "m" {
             clearCommand()
-            guard key.isASCII, key.isLowercase else { return nil }
+            guard let key = Self.markName(key) else { return nil }
             let mark = VimMark(offset: state.utf8Offset(of: state.focus), revision: state.revision)
             if fileMark != nil { return .setMark(key, mark) }
             marks[key] = mark
             return nil
         }
         if prefix.isEmpty, key == "'" || key == "`" { prefix = String(key); return nil }
-        if prefix == "'" || prefix == "`", case .otherDocument? = fileMark?(key) {
+        if prefix == "'" || prefix == "`", let name = Self.markName(key), macroMarks[name] == nil,
+           case .otherDocument? = fileMark?(name) {
             let linewise = prefix == "'"
             let canJump = operation == nil && mode == .normal
             clearCommand()
-            return canJump ? .jumpToMark(key, linewise: linewise) : .notice("Mark is in another document")
+            return canJump ? .jumpToMark(name, linewise: linewise) : .notice("Mark is in another document")
         }
         if prefix.isEmpty, key == "z", operation == nil, mode == .normal { prefix = "z"; return nil }
         if prefix == "z" {
@@ -1538,6 +1781,10 @@ public final class VimEditing {
     }
 
     public func redo(in state: inout TextEditingState, readOnly: Bool) {
+        entryDepth += 1
+        defer { entryDepth -= 1 }
+        // Its count was recorded already, as the digits were typed.
+        if recordsNow, registers.recording != nil { registers.recording!.keys += "\u{12}" }
         guard !readOnly else { clearCommand(); return }
         for _ in 0..<max(1, digits) {
             if !state.redo(atChangeStart: true) { break }
@@ -2621,6 +2868,8 @@ extension VimEditing {
             guard let (a, b) = lastVisual else { return nil }
             return name == "<" ? a : b
         default:
+            guard let name = Self.markName(name) else { return nil }
+            if let mark = macroMarks[name] { return mark.rebased(in: state).offset }
             if let fileMark {
                 guard case .here(let mark)? = fileMark(name) else { return nil }
                 return mark.rebased(in: state).offset
@@ -2630,6 +2879,17 @@ extension VimEditing {
             marks[name] = current
             return current.offset
         }
+    }
+
+    /// The mark a typed name sets or jumps to: `a`–`z`, and `0`–`9` as Doom
+    /// Emacs (evil) allows — Vim keeps those for its own history, which this
+    /// editor does not have. Every mark is window-wide already, which is
+    /// what Vim's capitals add, so `A` is `a`. Nil for anything else.
+    static func markName(_ key: Character) -> Character? {
+        guard key.isASCII else { return nil }
+        if key.isLowercase || key.isNumber { return key }
+        if key.isUppercase { return Character(key.lowercased()) }
+        return nil
     }
 
     /// A mark's line, for ranges such as `:'a,'bs`.

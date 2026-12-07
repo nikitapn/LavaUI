@@ -186,6 +186,8 @@ final class EditorSession {
     /// Vim's last message — an unmatched pattern, a read-only target — shown
     /// on the command line until the next command, as Vim does.
     var vimMessage: String?
+    /// The register `q` is recording into, for "recording @a" in the status bar.
+    var vimRecording: Character?
     /// Doom-style which-key popup shown after a brief pause on a pending prefix.
     var whichKey: WhichKeyPage?
     @ObservationIgnored var whichKeyTimer: DispatchWorkItem?

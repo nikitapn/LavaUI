@@ -54,7 +54,7 @@ public struct VimLineRange: Equatable, Sendable {
                 else if c == "$" { base = .last; rest = rest.dropFirst() }
                 else if rest.hasPrefix("'<") { base = .visualStart; rest = rest.dropFirst(2) }
                 else if rest.hasPrefix("'>") { base = .visualEnd; rest = rest.dropFirst(2) }
-                else if c == "'", let name = rest.dropFirst().first, name.isASCII, name.isLetter {
+                else if c == "'", let name = rest.dropFirst().first, name.isASCII, name.isLetter || name.isNumber {
                     base = .mark(name)
                     rest = rest.dropFirst(2)
                 }

@@ -524,6 +524,10 @@ struct LavaEditorView: View {
                     let label = session.vimStatus
                     Text(label.hasPrefix("/") || label.hasPrefix("?") || label.hasPrefix(":") ? VimEditing.Mode.normal.rawValue : label, color: theme.accent, font: session.fonts.status)
                         .agentId("vim-mode")
+                    if let register = session.vimRecording {
+                        Text("recording @" + String(register), color: theme.accent, font: session.fonts.status)
+                            .agentId("vim-recording")
+                    }
                 }
                 pathLabel(theme: theme)
                 statusNotice(theme: theme)
@@ -813,8 +817,12 @@ extension EditorView {
         view.onVimPending = {
             session.updateWhichKey(pending: $0)
         }
-        view.onVimAction = { action in
+        func perform(_ action: VimAction) {
             switch action {
+            case .sequence(let actions):
+                actions.forEach(perform)
+            case .recording(let register):
+                session.vimRecording = register
             case .command("file.save") where document == nil:
                 session.vimMessage = "This comparison is read-only."
             case .command(let id):
@@ -868,6 +876,7 @@ extension EditorView {
                 session.cycleBuffers(forward: next)
             }
         }
+        view.onVimAction = perform
         return view
     }
 }

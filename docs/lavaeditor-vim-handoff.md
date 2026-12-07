@@ -26,7 +26,7 @@ Roadmap milestones 5 to 8 are shipped, plus everyday keys that sit outside the m
 Tests: 735 LavaText + LavaUI tests pass. The Neovim fixture holds 334 cases.
 The WASI guest check passes; its 14 frames are identical to native.
 
-LavaEditor uses one set of window-wide marks, `ma`–`mz`. Use `'a` for the
+LavaEditor uses one set of window-wide marks, `ma`–`mz` and `m0`–`m9` (Doom Emacs's digit marks; Vim reserves digits for its history). A capital is the lowercase mark (`VimEditing.markName`). Use `'a` for the
 first nonblank character on the marked line or backtick followed by `a`
 for the exact position. A jump can reopen a closed file and centers its
 destination when the row is outside the viewport. Mark addresses in Ex
@@ -38,7 +38,7 @@ Roughly in the order the user is likely to want them:
 
 1. **Milestone 9 — registers and customisation.**
    - Registers are done (2026-12-07): `VimRegisters.record` applies Vim's rules for which register a yank or delete fills, `contents(of:)` reads one, and `VimRegister.appending` is `"A`. Not yet: Visual `p`, `:registers`, `:d x` / `:y x` / `:put x`, `".` and `"%`, and Insert-mode `Ctrl+R`.
-   - Macros (`q`, `@`, `@@`).
+   - Macros are done (2026-12-07): `VimEditing.play`. Recording happens at the public entry points only (`input`, `escape`, `submit`, `redo`; `entryDepth == 1`, no macro running), so what a command plays on the user's behalf is not recorded twice. A prompt is recorded whole on submit, Insert mode as the text it left on Escape. While a macro runs, `.setMark` is held in `macroMarks` and returned at the end in a `.sequence`; any other host action ends the macro. Not recorded: the leaf's own scrolling keys and `Ctrl+O`/`Ctrl+I`.
    - User Normal-mode mappings, scoped to the focused editor. Define how incomplete and recursive mappings end.
 2. **`R` replace mode.** It needs the leaf's native insert to overwrite, and Backspace to restore what was overwritten.
 3. **Text objects `it`/`at` (tags) and `is`/`as` (sentences).**

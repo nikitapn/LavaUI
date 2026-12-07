@@ -1512,7 +1512,7 @@ extension LeafNode {
             // Only a cancelled prompt goes back; Escape in `:s///c` keeps
             // what was replaced, and the caret it leaves is followed.
             let scroll = vim.prompt.isEmpty ? nil : vimPromptScroll
-            performVimInput(binding: binding) { vim.cancel(in: &$0, clearSearchHighlight: true); return nil }
+            performVimInput(binding: binding) { vim.escape(in: &$0); return nil }
             // A cancelled search or substitute leaves the view where it was.
             if let scroll {
                 scrollY = scroll.y

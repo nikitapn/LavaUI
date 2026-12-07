@@ -170,9 +170,10 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Close the tab: as is, saving first, saving if modified, or discarding changes | `:q`, `:wq`, `:x`, `:q!` |
 | Open a file (relative to the current file's folder), read it again, or revert it | `:e path`, `:e`, `:e!` |
 | Next or previous tab | `:bn`, `:bp` |
+| Record keys into a register, stop, play them, play the last again | `qa` … `q`, `@a` (`5@a` five times), `@@`; `@:` repeats the last `:` command; `qA` appends |
 | Run a command on every line that matches, or does not | `:g/pattern/d`, `:g/pattern/s/old/new/`, `:v/pattern/d` (`:g!` is `:v`), `:2,8g/…` for a range |
 | Sort lines (whole buffer, a range or the selection) | `:sort`, with `!` reversed, `i` ignore case, `n` by number, `u` unique |
-| Set a mark, go to its line or its exact place, go back to before the last jump | `ma`, `'a`, `` `a ``, `''` or ``` `` ``` |
+| Set a mark, go to its line or its exact place, go back to before the last jump | `ma`, `'a`, `` `a ``, `''` or ``` `` ```; `m1`–`m9` too, as in Doom Emacs, and `mA` is `ma` (every mark is window-wide) |
 | Move by screen row on a wrapped line | `gj`, `gk` |
 | Hide the search highlight until the next search | `:noh` |
 | Open Find File or Find File in Project | `Space f f`, `Space p f` |
@@ -263,6 +264,16 @@ six words in one undo step. Registers are shared by every tab of a window, so
 named also go to the system clipboard, and `p` with none named pastes the clipboard,
 as Vim's `clipboard=unnamedplus` does; a named register leaves the clipboard alone.
 Pressing `.` after `"1p` pastes `"2`, then `"3`, walking back through deletes.
+
+A macro is kept as the keys themselves, as in Vim: `"ap` shows it, and a line
+yanked into a register runs with `@a`. "recording @a" shows in the status bar
+while one is recorded, and recording carries on across tabs. A key that fails
+stops the macro and every repetition, as a beep does in Vim: a search with no
+match, `f` with nothing to find, or `h j k l` that cannot move. That is what ends
+`100@a` and a macro that calls itself. Insert mode records the text it left
+behind, as `.` repeats it, so arrow keys inside one insertion are not replayed.
+Scrolling keys (`Ctrl+D`, `Ctrl+F` and the rest) and `Ctrl+O` / `Ctrl+I` are not
+recorded.
 
 Dragging across text enters characterwise Visual mode. The block cursor marks
 the active character in all Visual modes. In Visual Block, motions extend the
