@@ -35,6 +35,9 @@ struct LavaEditorView: View {
                 .onAnyPress { _ in session.dismissWhichKey() }
             if let page = session.whichKey {
                 WhichKeyView(page: page, font: session.fonts.document, appearance: appearance)
+            } else if let listing = session.vimRegisterListing {
+                VimRegisterListView(lines: listing, font: session.fonts.document, appearance: appearance)
+                    .onAnyPress { _ in session.vimRegisterListing = nil }
             } else if showsVimCommandLine {
                 vimCommandLine(appearance)
             }
@@ -798,6 +801,13 @@ extension EditorView {
         if session.vimEnabled {
             view.vimFileMark = { session.vimMarkTarget($0, in: markBuffer) }
         }
+        // `"%`: relative to the open folder when inside it, as Vim names a
+        // file relative to its working directory.
+        if document != nil, let url = (session.active.url ?? session.visibleDiff?.url)?.standardizedFileURL {
+            let root = session.project.map { $0.tree.root.standardizedFileURL.path + "/" }
+            view.vimFileName = root.flatMap { url.path.hasPrefix($0) ? String(url.path.dropFirst($0.count)) : nil }
+                ?? url.path
+        }
         if let markBuffer {
             let file = (session.active.url ?? session.visibleDiff?.url)?.standardizedFileURL
             let follow = view.followBuffer
@@ -823,6 +833,8 @@ extension EditorView {
                 actions.forEach(perform)
             case .recording(let register):
                 session.vimRecording = register
+            case .registers(let listing):
+                session.vimRegisterListing = listing
             case .command("file.save") where document == nil:
                 session.vimMessage = "This comparison is read-only."
             case .command(let id):

@@ -1269,6 +1269,12 @@ extension LeafNode {
                     return true
                 }
                 guard !self.isReadOnly else { return true }
+                // The register `Ctrl+R` waits for, typed in instead.
+                if let vim = self.vim, vim.awaitsInsertRegister {
+                    vim.willInsert(in: self.editing)
+                    self.performVimInput(binding: binding) { _ = vim.insertRegister(character, in: &$0); return nil }
+                    return true
+                }
                 self.vim?.willInsert(in: self.editing)
                 let before = self.secureSnapshot()
                 self.lastCaretKeyTime = nil
@@ -1522,6 +1528,10 @@ extension LeafNode {
             return true
         }
         if vim.mode == .insert {
+            if event.key == KeyCode.r, event.control, !event.alt, !event.shift, !event.superKey {
+                vim.beginInsertRegister()
+                return true
+            }
             switch event.key {
             case KeyCode.left, KeyCode.right, KeyCode.up, KeyCode.down, KeyCode.home, KeyCode.end, KeyCode.pageUp, KeyCode.pageDown:
                 vim.pointerWillMove(in: &editing)

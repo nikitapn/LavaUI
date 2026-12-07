@@ -24,6 +24,11 @@ public final class VimRegisters {
     fileprivate var recording: (register: Character, keys: String)?
     /// The register `@@` runs again.
     fileprivate var lastMacro: Character?
+    /// `":`: the last command line run, without its `:`. Set once it has
+    /// run, so `:reg` lists the one before itself, as Vim's does.
+    fileprivate var lastCommand = ""
+    /// `".`: what the last Insert mode put in, in any tab.
+    fileprivate var lastInsert = ""
     /// The register being recorded into, for "recording @a".
     public var recordingRegister: Character? { recording?.register }
 
@@ -71,8 +76,8 @@ public final class VimRegisters {
                 value = stored[name!]
             }
         case "/": value = VimRegister(text: search, linewise: false)
-        case ":":
-            value = commandHistory.last.map { VimRegister(text: String($0.dropFirst()), linewise: false) }
+        case ".": value = VimRegister(text: lastInsert, linewise: false)
+        case ":": value = VimRegister(text: lastCommand, linewise: false)
         case let name?:
             value = stored[name.isUppercase ? Character(name.lowercased()) : name]
         }
@@ -83,7 +88,7 @@ public final class VimRegisters {
     /// Whether `name` may follow `"`.
     static func isRegisterName(_ name: Character) -> Bool {
         guard name.isASCII else { return false }
-        return name.isLetter || name.isNumber || "\"-_+*/:".contains(name)
+        return name.isLetter || name.isNumber || "\"-_+*/:.%".contains(name)
     }
 
     /// What yanking or deleting does to the registers, by Vim's rules
@@ -95,7 +100,7 @@ public final class VimRegisters {
     /// `_` keeps nothing; `/` and `:` are read-only, and keep nothing either.
     fileprivate func record(_ value: VimRegister, into name: Character?, deleting: Bool, multiline: Bool) {
         let name: Character? = name == "\"" ? nil : name
-        if name == "_" || name == "/" || name == ":" { return }
+        if name == "_" || name == "/" || name == ":" || name == "." || name == "%" { return }
         var unnamed = value
         switch name {
         case nil, "+", "*":
@@ -242,6 +247,36 @@ public enum VimAction: Equatable {
     /// What a macro asked the host for, in order: marks it set, and the
     /// action that ended it early, if one did.
     case sequence([VimAction])
+    /// `:registers`: what to list, in Vim's order.
+    case registers([VimRegisterLine])
+}
+
+/// One row of `:registers`: its name, `c`, `l` or `b` for how it pastes, and
+/// its text with line breaks as `^J` and control characters as `^X`, as
+/// Vim prints them.
+public struct VimRegisterLine: Equatable, Sendable {
+    public var name: Character
+    public var type: Character
+    public var text: String
+
+    public init(name: Character, type: Character, text: String) {
+        self.name = name
+        self.type = type
+        self.text = text
+    }
+
+    init(name: Character, _ register: VimRegister) {
+        self.name = name
+        type = register.blockWidth != nil ? "b" : (register.linewise ? "l" : "c")
+        var shown = ""
+        for scalar in register.text.unicodeScalars {
+            if scalar == "\n" { shown += "^J" }
+            else if scalar.value < 32 { shown += "^" + String(Character(Unicode.Scalar(scalar.value + 64)!)) }
+            else if scalar.value == 127 { shown += "^?" }
+            else { shown.unicodeScalars.append(scalar) }
+        }
+        text = shown
+    }
 }
 
 /// Each mounted document has its own parser. The native editing state owns every splice.
@@ -554,6 +589,52 @@ public final class VimEditing {
         return action
     }
 
+    /// `"%`: the document's file name, as the host knows it.
+    public var fileName: String?
+
+    /// A register's contents for pasting: `"%` is this document's, the rest
+    /// are the window's.
+    private func value(of name: Character?) -> VimRegister? {
+        if name == "%" { return fileName.flatMap { $0.isEmpty ? nil : VimRegister(text: $0, linewise: false) } }
+        return registers.contents(of: name)
+    }
+
+    /// `:registers` / `:display`: every register that holds something, in
+    /// Vim's order, or only those named.
+    private func registerListing(_ names: String) -> [VimRegisterLine] {
+        let order = Array("\"0123456789abcdefghijklmnopqrstuvwxyz-*+.:%/")
+        let wanted = names.isEmpty ? order : order.filter { names.lowercased().contains($0) }
+        return wanted.compactMap { name in
+            // The unnamed register without the clipboard: listing must not
+            // pull the clipboard into it.
+            let register = name == "\"" ? VimRegister(text: registers.text, linewise: registers.linewise,
+                                                     blockWidth: registers.blockWidth)
+                : value(of: name)
+            guard let register, !register.text.isEmpty else { return nil }
+            return VimRegisterLine(name: name, register)
+        }
+    }
+
+    // MARK: Insert mode's Ctrl+R
+
+    /// After `Ctrl+R` in Insert mode, the next character names a register.
+    public private(set) var awaitsInsertRegister = false
+
+    public func beginInsertRegister() {
+        guard mode == .insert else { return }
+        awaitsInsertRegister = true
+    }
+
+    /// The register named after `Ctrl+R`, typed in at the caret as text —
+    /// whole lines too, as Vim does there. False when nothing was waiting.
+    public func insertRegister(_ name: Character, in state: inout TextEditingState) -> Bool {
+        guard awaitsInsertRegister else { return false }
+        awaitsInsertRegister = false
+        guard VimRegisters.isRegisterName(name), let register = value(of: name) else { return true }
+        state.insert(register.text)
+        return true
+    }
+
     /// The register named for this command, once: whatever stores or
     /// pastes asks, so a `c` left in Insert mode does not keep it.
     private func takeRegister() -> Character? {
@@ -625,6 +706,7 @@ public final class VimEditing {
         if let start = insertStart, start <= state.utf8Offset(of: state.focus) {
             let inserted = String(state.text[state.index(atUTF8Offset: start)..<state.focus])
             lastInserted = inserted
+            if !inserted.isEmpty { registers.lastInsert = inserted }
             if inserted.isEmpty, let indent = openedIndent, !indent.isEmpty {
                 // `o` then Escape leaves an empty line, not the indent.
                 let from = state.index(atUTF8Offset: start - indent.utf8.count)
@@ -933,6 +1015,12 @@ public final class VimEditing {
     /// its lines and the break after the last, or — for a run that ends the
     /// buffer — the break before the first, so no empty line is left behind.
     private func lineDeletions(_ lines: [Int], in text: String) -> [Range<Int>] {
+        lineDeletionRuns(lines, in: text).map(\.range)
+    }
+
+    /// As `lineDeletions`, saying which runs took the break before their
+    /// first line instead of the one after their last.
+    private func lineDeletionRuns(_ lines: [Int], in text: String) -> [(range: Range<Int>, leadingBreak: Bool)] {
         guard !lines.isEmpty else { return [] }
         var runs: [ClosedRange<Int>] = []
         for line in lines {
@@ -957,24 +1045,33 @@ public final class VimEditing {
         }
         if ends.count < starts.count { ends.append(text.count) }
         return runs.map { run in
-            if run.upperBound + 1 < starts.count { return starts[run.lowerBound]..<starts[run.upperBound + 1] }
-            if run.lowerBound > 0 { return ends[run.lowerBound - 1]..<text.count }
-            return 0..<text.count
+            if run.upperBound + 1 < starts.count { return (starts[run.lowerBound]..<starts[run.upperBound + 1], false) }
+            if run.lowerBound > 0 { return (ends[run.lowerBound - 1]..<text.count, true) }
+            return (0..<text.count, false)
         }
     }
 
     /// `:g/…/d` as one undo step. The register holds the last line deleted,
     /// as Vim's does after `:g` ran `:d` once per line, and the caret lands
     /// on the first non-blank of the line that followed it.
-    private func deleteLines(_ lines: [Int], in state: inout TextEditingState) {
-        let ranges = lineDeletions(lines, in: state.text)
-        guard let lastRange = ranges.last, let lastLine = lines.last else { return }
-        let lastText = texts(of: [lastRange], in: state.text)[0]
-        var line = lastText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+    /// `whole`: the register gets every line (`:2,5d`), not only the last
+    /// (`:g/…/d`, which in Vim is one `:d` per line).
+    private func deleteLines(_ lines: [Int], register: Character? = nil, whole: Bool = false,
+                             in state: inout TextEditingState) {
+        let runs = lineDeletionRuns(lines, in: state.text)
+        let ranges = runs.map(\.range)
+        guard let lastRun = runs.last, let lastLine = lines.last else { return }
+        let texts = self.texts(of: ranges, in: state.text)
+        var line = texts.last!.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         // The run's own last line: a run ending the buffer starts with a break.
-        let tail = lastRange.upperBound == state.text.count && lastRange.lowerBound > 0
+        let tail = lastRun.leadingBreak
         if tail { line.removeFirst() } else { line.removeLast() }
-        registers.store(String(line.last ?? "") + "\n", linewise: true)
+        var payload = String(line.last ?? "") + "\n"
+        if whole {
+            payload = zip(runs, texts).map { $0.leadingBreak ? String($1.dropFirst()) : $1 }.joined()
+            if payload.last?.isNewline != true { payload += "\n" }
+        }
+        registers.record(VimRegister(text: payload, linewise: true), into: register, deleting: true, multiline: true)
         var target = max(0, lastLine + 1 - lines.count)
         state.setCursor(state.index(atOffset: ranges[0].lowerBound))
         state.replaceEach(ranges.map { ($0, "") })
@@ -982,6 +1079,102 @@ public final class VimEditing {
         target = min(target, state.text.last?.isNewline == true ? max(0, newLast - 1) : newLast)
         let start = vertical(from: state.text.startIndex, delta: target, in: state.text, column: 0)
         state.setCursor(firstNonblank(start, in: state.text))
+    }
+
+    /// The lines `:d` and `:y` act on: the range, or with a count that many
+    /// from the range's last line, as in Vim. A notice when the range is bad.
+    private func exLines(_ range: VimLineRange, count: Int?, in state: TextEditingState,
+                         _ act: (ClosedRange<Int>) -> Void) -> VimAction? {
+        do {
+            var lines = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                          visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
+            if let count {
+                let last = lastLine(in: state) - (state.text.last?.isNewline == true ? 1 : 0)
+                lines = lines.upperBound...min(max(lines.upperBound, last), lines.upperBound + count - 1)
+            }
+            act(lines)
+            return nil
+        } catch let error as VimRegex.Error {
+            return .notice(error.message)
+        } catch { return nil }
+    }
+
+    /// `:y`: the lines into a register; the caret stays.
+    private func yankLines(_ lines: ClosedRange<Int>, register: Character?, in state: TextEditingState) {
+        let text = state.text
+        let first = vertical(from: text.startIndex, delta: lines.lowerBound, in: text, column: 0)
+        let lastStart = vertical(from: text.startIndex, delta: lines.upperBound, in: text, column: 0)
+        var payload = String(text[first..<lineEnd(lastStart, in: text)])
+        payload += "\n"
+        registers.record(VimRegister(text: payload, linewise: true), into: register, deleting: false, multiline: true)
+    }
+
+    /// `:put`: a register as whole lines — characters too — below `line`, or
+    /// above it. The caret lands on the last line put, at its first
+    /// non-blank.
+    private func putLines(_ register: VimRegister, at line: Int, above: Bool, in state: inout TextEditingState) {
+        var body = register.text
+        if body.last?.isNewline != true { body += "\n" }
+        let text = state.text
+        let start = vertical(from: text.startIndex, delta: line, in: text, column: 0)
+        var at = start
+        if !above {
+            at = lineEnd(start, in: text)
+            if at < text.endIndex { at = text.index(after: at) } else { body = "\n" + body.dropLast() }
+        }
+        let offset = state.offset(of: at)
+        state.beginVimChange()
+        state.replace(at..<at, with: body)
+        state.endVimChange()
+        var landing = offset + body.count - 1
+        if let lastBreak = body.dropLast().lastIndex(where: \.isNewline) {
+            landing = offset + body.distance(from: body.startIndex, to: lastBreak) + 1
+        } else {
+            landing = offset + (body.first?.isNewline == true ? 1 : 0)
+        }
+        state.setCursor(firstNonblank(state.index(atOffset: min(landing, state.text.count)), in: state.text))
+    }
+
+    /// Visual `p` and `P`: the selection replaced by a register. `p` puts
+    /// what it replaced in the unnamed register; `P` leaves that alone.
+    /// Whole lines into characters split the line around them; characters
+    /// into whole lines become a line of their own, as in Vim.
+    private func replaceSelection(keepUnnamed: Bool, count: Int, state: inout TextEditingState) {
+        // Read first: `p` is about to overwrite the unnamed register.
+        let register = value(of: takeRegister()) ?? VimRegister(text: "", linewise: false)
+        let linewiseSelection = mode == .lines
+        // A Visual line selection is whole lines already, its break included.
+        let range = state.selectedRange
+        let replaced = String(state.text[range])
+        var body = String(repeating: register.text, count: count)
+        if linewiseSelection {
+            if !register.linewise { body = String(repeating: register.text + "\n", count: count) }
+            if range.upperBound == state.text.endIndex, replaced.last?.isNewline != true, body.last == "\n" {
+                body.removeLast()
+            }
+        } else if register.linewise {
+            body = "\n" + body
+        }
+        let start = state.offset(of: range.lowerBound)
+        visualStart = nil
+        visualCursor = nil
+        mode = .normal
+        state.beginVimChange()
+        state.replace(range, with: body)
+        state.endVimChange()
+        if !keepUnnamed, !replaced.isEmpty {
+            var payload = replaced
+            if linewiseSelection, payload.last?.isNewline != true { payload += "\n" }
+            registers.record(VimRegister(text: payload, linewise: linewiseSelection), into: nil, deleting: true,
+                             multiline: linewiseSelection || payload.contains(where: \.isNewline))
+        }
+        if linewiseSelection || register.linewise {
+            let first = start + (linewiseSelection ? 0 : 1)
+            state.setCursor(firstNonblank(state.index(atOffset: min(first, state.text.count)), in: state.text))
+        } else {
+            let end = start + body.count
+            state.setCursor(normalIndex(state.index(atOffset: max(start, end - 1)), in: state.text))
+        }
     }
 
     /// Recomputes `preview` and `promptHint` from the prompt and the buffer
@@ -1016,7 +1209,16 @@ public final class VimEditing {
         }
         guard prompt.hasPrefix(":") else { return (nil, nil) }
         switch VimExCommand.parse(prompt, previous: registers.replacement) {
-        case .write, .incomplete, .quit, .edit, .buffer, .noHighlight: return (nil, nil)
+        case .write, .incomplete, .quit, .edit, .buffer, .noHighlight, .registers: return (nil, nil)
+        case .deleteLines(let range, _, _), .yankLines(let range, _, _), .put(let range?, _, _):
+            do {
+                _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                      visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
+                return (nil, nil)
+            } catch let error as VimRegex.Error {
+                return (nil, PromptHint(error.message, isError: true))
+            } catch { return (nil, nil) }
+        case .put(nil, _, _): return (nil, nil)
         case .sort(let range, _, _, _, _):
             do {
                 _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
@@ -1103,6 +1305,7 @@ public final class VimEditing {
         if recordsNow, registers.recording != nil, !prompt.isEmpty { registers.recording!.keys += prompt + "\r" }
         let input = prompt
         remember(prompt: input)
+        defer { if input.hasPrefix(":"), input.count > 1 { registers.lastCommand = String(input.dropFirst()) } }
         historyWalk = nil
         let jumpFrom = VimMark(offset: state.utf8Offset(of: state.focus), revision: state.revision)
         defer {
@@ -1134,6 +1337,37 @@ public final class VimEditing {
             }
             clearPrompt()
             return global(command, in: &state, readOnly: readOnly)
+        case .registers(let names):
+            clearPrompt()
+            let listing = registerListing(names)
+            return listing.isEmpty ? .notice("No registers to show") : .registers(listing)
+        case .deleteLines(let range, let register, let count):
+            clearPrompt()
+            guard !readOnly else { return .notice("The document is read-only") }
+            return exLines(range, count: count, in: state) { lines in
+                deleteLines(Array(lines), register: register, whole: true, in: &state)
+            }
+        case .yankLines(let range, let register, let count):
+            clearPrompt()
+            return exLines(range, count: count, in: state) { lines in
+                yankLines(lines, register: register, in: state)
+            }
+        case .put(let range, let above, let register):
+            clearPrompt()
+            guard !readOnly else { return .notice("The document is read-only") }
+            guard let value = value(of: register) else {
+                return .notice("Nothing in register " + String(register ?? "\""))
+            }
+            do {
+                let line = try range.map {
+                    try $0.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                   visual: visualLines(in: state), mark: { self.markLine($0, in: state) }).upperBound
+                } ?? 0
+                putLines(value, at: line, above: above, in: &state)
+                return nil
+            } catch let error as VimRegex.Error {
+                return .notice(error.message)
+            } catch { return nil }
         case .write:
             clearPrompt()
             return .command("file.save")
@@ -1234,7 +1468,7 @@ public final class VimEditing {
                 highlightsSearch = true
                 if lines.isEmpty { return .notice("Pattern not found: " + pattern) }
                 return .notice((lines.count == 1 ? "1 line" : "\(lines.count) lines") + "; add a command, as in :g/…/d")
-            case .delete:
+            case .delete(let register):
                 guard !readOnly else { return .notice("The document is read-only") }
                 let lines = try markedLines(command, in: state)
                 registers.search = pattern
@@ -1242,7 +1476,7 @@ public final class VimEditing {
                     return .notice(command.invert ? "Pattern found in every line: " + pattern
                                                   : "Pattern not found: " + pattern)
                 }
-                deleteLines(lines, in: &state)
+                deleteLines(lines, register: register, in: &state)
                 return nil
             case .substitute(let inner):
                 if let problem = inner.problem { return .notice(problem) }
@@ -1526,7 +1760,7 @@ public final class VimEditing {
                 return nil
             }
             if key == "P" {
-                if !readOnly, let value = registers.contents(of: takeRegister()) {
+                if !readOnly, let value = value(of: takeRegister()) {
                     paste(value, count, into: &state, before: true)
                     remember()
                 }
@@ -1588,7 +1822,7 @@ public final class VimEditing {
                 return nil
             }
             if key == "p" {
-                if !readOnly, let value = registers.contents(of: takeRegister()) {
+                if !readOnly, let value = value(of: takeRegister()) {
                     paste(value, count, into: &state, before: false)
                     remember()
                 }
@@ -1619,6 +1853,15 @@ public final class VimEditing {
         }
         if mode == .block, prefix.isEmpty, key == "I" || key == "A" {
             if !readOnly { insertInBlock(append: key == "A", state: &state) }
+            return nil
+        }
+        if prefix.isEmpty, operation == nil, mode == .visual || mode == .lines, key == "p" || key == "P" {
+            if readOnly {
+                cancel(in: &state)
+            } else {
+                replaceSelection(keepUnnamed: key == "P", count: count, state: &state)
+            }
+            clearCommand()
             return nil
         }
         if prefix.isEmpty, operation == nil, mode != .normal, mode != .block, "uU~".contains(key) {

@@ -91,6 +91,16 @@ public struct LavaEditorApp {
             editor: editor,
             menu: session.commandMenu,
             onRawKey: { event in
+                // `:registers` stays up until the next key, as Vim's "Press
+                // ENTER" does: Enter, Escape and Space only close it; any other
+                // key closes it and goes on to do what it does.
+                if session.vimRegisterListing != nil, event.x > 0 {
+                    session.vimRegisterListing = nil
+                    if [KeyCode.enter, KeyCode.escape, KeyCode.space].contains(event.button) {
+                        LavaApp.suppressRawKeyText()
+                        return true
+                    }
+                }
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleAlternateLeader(event) { return true }
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }

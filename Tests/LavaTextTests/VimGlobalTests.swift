@@ -62,6 +62,17 @@ final class VimGlobalTests: XCTestCase {
         XCTAssertEqual(caretLine(state), 1, "the last line, not the empty one after the final break")
     }
 
+    func testTheRegisterIsRightWhenTheLastLineGoes() {
+        // The run that reaches the end of the buffer once lost its first
+        // character here: it was taken to start with the break before it.
+        let registers = VimRegisters()
+        XCTAssertEqual(run(":g/a/d\n", on: "x\nab\n", registers: registers).1.text, "x\n")
+        XCTAssertEqual(registers.text, "ab\n")
+        let unterminated = VimRegisters()
+        XCTAssertEqual(run(":g/a/d\n", on: "x\nab", registers: unterminated).1.text, "x")
+        XCTAssertEqual(unterminated.text, "ab\n")
+    }
+
     func testInverseRangeAndBufferEnd() {
         XCTAssertEqual(run(":v/a/d\n", on: "a\n\n\n\nb\n\nc\n").1.text, "a\n")
         XCTAssertEqual(run(":g!/b/d\n", on: "a\n\n\n\nb\n\nc\n").1.text, "b\n")

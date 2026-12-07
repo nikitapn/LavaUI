@@ -199,7 +199,8 @@ public struct VimGlobal {
     public enum Command {
         /// Still being typed: the pattern, or nothing after it yet.
         case none
-        case delete
+        /// `d`, into a register if one is named (`:g/x/d a`).
+        case delete(Character?)
         /// `s` on each marked line; an empty pattern is `:g`'s own.
         case substitute(VimSubstitution)
     }
@@ -253,10 +254,17 @@ public struct VimGlobal {
         let commandName = command.prefix { $0.isLetter }
         // `s` on its way to its delimiter.
         if command.count == commandName.count, "substitute".hasPrefix(commandName) { return result }
-        if !commandName.isEmpty, "delete".hasPrefix(commandName), commandName != "dl",
-           command.dropFirst(commandName.count).allSatisfy({ $0 == " " }) {
-            result.command = .delete
-            return result
+        if VimExName.resolve(commandName) == "delete" {
+            let argument = command.dropFirst(commandName.count).filter { $0 != " " }
+            if argument.isEmpty {
+                result.command = .delete(nil)
+                return result
+            }
+            if argument.count == 1, let register = argument.first, !register.isNumber,
+               VimRegisters.isRegisterName(register) {
+                result.command = .delete(register)
+                return result
+            }
         }
         if let substitution = VimSubstitution.parse(":" + command, previous: previous) {
             if VimLineRange.parse(command).0 != nil {
@@ -287,6 +295,15 @@ public enum VimExCommand {
     case sort(VimLineRange, reverse: Bool, ignoreCase: Bool, numeric: Bool, unique: Bool)
     case substitute(VimSubstitution)
     case global(VimGlobal)
+    /// `:reg`, `:di`, with the registers to show (all when empty).
+    case registers(String)
+    /// `:[range]d [x] [count]`.
+    case deleteLines(VimLineRange, register: Character?, count: Int?)
+    /// `:[range]y [x] [count]`.
+    case yankLines(VimLineRange, register: Character?, count: Int?)
+    /// `:[line]pu[t][!] [x]`: the register as whole lines, below the line or
+    /// (with `!`) above it. A nil line is `:0put`, above the first.
+    case put(VimLineRange?, above: Bool, register: Character?)
     /// `:42`, `:$`, `:'<`: go to that line.
     case line(VimLineRange)
     /// Still on its way to a command this knows.
@@ -301,35 +318,98 @@ public enum VimExCommand {
         let (range, after) = VimLineRange.parse(rest)
         rest = after.drop { $0 == " " }
         if rest.isEmpty { return range.map(VimExCommand.line) ?? .incomplete }
-        let name = rest.prefix { $0.isLetter }
-        let tail = rest.dropFirst(name.count)
+        let typed = rest.prefix { $0.isLetter }
+        let tail = rest.dropFirst(typed.count)
         let bang = tail.first == "!"
         let argument = String((bang ? tail.dropFirst() : tail).drop { $0 == " " })
-        let separated = tail.isEmpty || bang || tail.first == " "
-        if tail.isEmpty, range == nil, name == "w" { return .write }
-        if range == nil, separated {
-            if name == "e" || name == "edit" { return .edit(path: argument, force: bang) }
-            if argument.isEmpty {
-                if name == "q" || name == "quit" { return .quit(write: false, onlyIfModified: false, force: bang) }
-                if name == "wq" { return .quit(write: true, onlyIfModified: false, force: bang) }
-                if name == "x" || name == "xit" { return .quit(write: true, onlyIfModified: true, force: bang) }
-                if ["bn", "bnext"].contains(name) { return .buffer(next: true) }
-                if ["bp", "bprevious", "bprev", "bN", "bNext"].contains(name) { return .buffer(next: false) }
-                if !bang, name == "noh" || name == "nohlsearch" { return .noHighlight }
-            }
+        // A digit may follow `:d` and `:y` directly, as a count (`:d3`).
+        let separated = tail.isEmpty || bang || tail.first == " " || tail.first?.isNumber == true
+        guard let name = VimExName.resolve(typed), separated else {
+            // `:'` waiting for its mark, or a name still on its way to the
+            // shortest form it may take (`:re` of `:reg`).
+            if rest == "'" || (tail.isEmpty && VimExName.isPartial(typed)) { return .incomplete }
+            return .unknown
         }
-        if name == "sort" || name == "sor", separated {
+        switch name {
+        case "write" where range == nil && tail.isEmpty: return .write
+        case "edit" where range == nil: return .edit(path: argument, force: bang)
+        case "quit" where range == nil && argument.isEmpty:
+            return .quit(write: false, onlyIfModified: false, force: bang)
+        case "wq" where range == nil && argument.isEmpty: return .quit(write: true, onlyIfModified: false, force: bang)
+        case "xit" where range == nil && argument.isEmpty: return .quit(write: true, onlyIfModified: true, force: bang)
+        case "bnext" where range == nil && argument.isEmpty: return .buffer(next: true)
+        case "bprevious", "bNext": return range == nil && argument.isEmpty ? .buffer(next: false) : .unknown
+        case "nohlsearch" where range == nil && argument.isEmpty && !bang: return .noHighlight
+        case "sort":
             let flags = argument.filter { $0 != " " }
             guard flags.allSatisfy({ "inu".contains($0) }) else { return .unknown }
             return .sort(range ?? .whole, reverse: bang, ignoreCase: flags.contains("i"),
                          numeric: flags.contains("n"), unique: flags.contains("u"))
+        case "registers", "display":
+            guard range == nil, !bang else { return .unknown }
+            return .registers(argument.filter { $0 != " " })
+        case "delete", "yank":
+            guard !bang, let (register, count) = registerAndCount(argument) else { return .unknown }
+            return name == "delete" ? .deleteLines(range ?? .current, register: register, count: count)
+                                    : .yankLines(range ?? .current, register: register, count: count)
+        case "put":
+            let register: Character?
+            switch argument.count {
+            case 0: register = nil
+            case 1 where VimRegisters.isRegisterName(argument.first!): register = argument.first
+            default: return .unknown
+            }
+            // `:0put` goes above the first line, an address no other
+            // command takes.
+            if let start = range?.start, start == VimAddress(base: .line(0)), range?.end == nil {
+                return .put(nil, above: true, register: register)
+            }
+            return .put(range ?? .current, above: bang, register: register)
+        case "substitute", "global", "vglobal":
+            // Their own parsers took them once the delimiter is typed.
+            return tail.isEmpty ? .incomplete : .unknown
+        default:
+            return .unknown
         }
-        let known = ["substitute", "quit", "wq", "xit", "edit", "bnext", "bprevious", "nohlsearch", "sort",
-                     "global", "vglobal"]
-        if tail.isEmpty, !name.isEmpty, known.contains(where: { $0.hasPrefix(name) }) { return .incomplete }
-        // `'` waiting for its mark.
-        if rest == "'" { return .incomplete }
-        return .unknown
+    }
+
+    /// `:d` and `:y`'s argument: a register, a count, or both (`:d a 3`).
+    /// A digit is a count, never a numbered register, as in Vim.
+    static func registerAndCount(_ argument: String) -> (Character?, Int?)? {
+        var rest = Substring(argument)
+        var register: Character?
+        if let first = rest.first, !first.isNumber {
+            guard VimRegisters.isRegisterName(first) else { return nil }
+            register = first
+            rest = rest.dropFirst().drop { $0 == " " }
+        }
+        guard !rest.isEmpty else { return (register, nil) }
+        guard let count = Int(rest), count > 0 else { return nil }
+        return (register, count)
+    }
+}
+
+/// Ex command names, and the shortest each may be typed as — Vim's
+/// `:reg[isters]`. Not a prefix tree: Vim's rule is not "shortest unique
+/// prefix" (`:s` is substitute although `:sort` and `:set` start with it),
+/// so the shortest form is part of each name, and resolving is one pass
+/// over a short table — a few hundred nanoseconds, against a keystroke.
+public enum VimExName {
+    static let table: [(name: String, shortest: Int)] = [
+        ("bNext", 2), ("bnext", 2), ("bprevious", 2), ("delete", 1), ("display", 2), ("edit", 1),
+        ("global", 1), ("nohlsearch", 3), ("put", 2), ("quit", 1), ("registers", 3), ("sort", 3),
+        ("substitute", 1), ("vglobal", 1), ("wq", 2), ("write", 1), ("xit", 1), ("yank", 1),
+    ]
+
+    /// The full name `typed` stands for, or nil.
+    public static func resolve(_ typed: Substring) -> String? {
+        guard !typed.isEmpty else { return nil }
+        return table.first { typed.count >= $0.shortest && $0.name.hasPrefix(typed) }?.name
+    }
+
+    /// Whether `typed` is on its way to a name, but shorter than it may be.
+    static func isPartial(_ typed: Substring) -> Bool {
+        !typed.isEmpty && table.contains { $0.name.hasPrefix(typed) }
     }
 }
 

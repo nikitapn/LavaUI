@@ -151,7 +151,11 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Edit | `x`, `d` / `c` / `y` followed by a motion, `dd`, `cc`, `yy`, `p` |
 | Insert at the line's start or end, or on a new line below or above | `I`, `A`, `o`, `O` |
 | Paste before, replace characters, join lines | `P`, `r` then a character, `J` |
-| Use a register for the next yank, delete or paste | `"a` before the command: `"ayy`, `"ap`, `"a2dd`; `"A` appends to `a`; `"0` the last yank, `"1`–`"9` the last line deletes, `"-` the last smaller one, `"_` keeps nothing, `"+` / `"*` the clipboard, `"/` the last search, `":` the last command |
+| Use a register for the next yank, delete or paste | `"a` before the command: `"ayy`, `"ap`, `"a2dd`; `"A` appends to `a`; `"0` the last yank, `"1`–`"9` the last line deletes, `"-` the last smaller one, `"_` keeps nothing, `"+` / `"*` the clipboard, `"/` the last search, `":` the last command, `".` the last insert, `"%` the file |
+| Replace a Visual selection with a register | `p` (what it replaced goes to the unnamed register), `P` (it does not), `"ap` |
+| Type a register's contents in Insert mode | `Ctrl+R` then the register: `Ctrl+R a`, `Ctrl+R "` |
+| List the registers | `:reg` / `:registers` (`:reg ab` for some), `:di`; Enter closes the list |
+| Delete, yank or put whole lines through a register | `:2,8d a`, `:y a`, `:d 3` (three lines), `:pu a` below the line, `:pu! a` above, `:0pu` at the top, `:g/x/d a` |
 | Shorthands | `D` (`d$`), `C` (`c$`), `X` (`dh`), `s` (`cl`), `S` (`cc`), `Y` (`yy`) |
 | Indent and outdent | `>>`, `<<`, `>` / `<` with a motion or object (`>ip`), or on a Visual selection |
 | Change case | `~`, `gu` `gU` `g~` with a motion (`gUiw`, `guu`), Visual `u` `U` `~` |
@@ -264,6 +268,7 @@ six words in one undo step. Registers are shared by every tab of a window, so
 named also go to the system clipboard, and `p` with none named pastes the clipboard,
 as Vim's `clipboard=unnamedplus` does; a named register leaves the clipboard alone.
 Pressing `.` after `"1p` pastes `"2`, then `"3`, walking back through deletes.
+`:` commands take Vim's abbreviations: `:reg`, `:di`, `:sor`, `:noh`, `:pu`, `:d`, `:y`.
 
 A macro is kept as the keys themselves, as in Vim: `"ap` shows it, and a line
 yanked into a register runs with `@a`. "recording @a" shows in the status bar

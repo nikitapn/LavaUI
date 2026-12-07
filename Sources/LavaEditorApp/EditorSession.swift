@@ -188,6 +188,8 @@ final class EditorSession {
     var vimMessage: String?
     /// The register `q` is recording into, for "recording @a" in the status bar.
     var vimRecording: Character?
+    /// `:registers`, shown over the command line until the next key.
+    var vimRegisterListing: [VimRegisterLine]?
     /// Doom-style which-key popup shown after a brief pause on a pending prefix.
     var whichKey: WhichKeyPage?
     @ObservationIgnored var whichKeyTimer: DispatchWorkItem?
