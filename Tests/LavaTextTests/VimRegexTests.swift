@@ -55,8 +55,23 @@ final class VimRegexTests: XCTestCase {
         XCTAssertEqual(try ranges("\\<über\\>", "über übers"), [0..<4])
     }
 
+    func testLineBreaksMatchOnlyWhereThePatternSaysSo() throws {
+        XCTAssertEqual(try ranges("a\\nb", "a\nb a\nb"), [0..<3, 4..<7])
+        XCTAssertEqual(try ranges("\\n", "a\nb\n"), [1..<2, 3..<4])
+        XCTAssertEqual(try ranges("^$\\n", "a\n\n\nb\n"), [2..<3, 3..<4], "$ before \\n is an anchor")
+        XCTAssertEqual(try ranges("\\n^b", "a\nb\nc"), [1..<3], "^ after \\n is an anchor")
+        XCTAssertEqual(try ranges("^\\n\\+", "a\n\n\nb"), [2..<4])
+        XCTAssertEqual(try ranges("a\\nb", "a\r\nb"), [0..<3], "CRLF is one break, and one character")
+        XCTAssertEqual(try ranges("a\\_.b", "a\nb axb"), [0..<3, 4..<7])
+        XCTAssertEqual(try ranges("a\\_s*b", "a \n  b"), [0..<6])
+        XCTAssertEqual(try ranges("a\\_[x]*b", "ax\nxb"), [0..<5])
+        XCTAssertEqual(try ranges("a[\\n]b", "a\nb"), [0..<3])
+        XCTAssertEqual(try ranges("a.b", "a\nb"), [], "only \\n and \\_ cross a line")
+        XCTAssertEqual(try ranges("a\\sb", "a\nb"), [])
+    }
+
     func testErrorsSayWhatIsWrong() {
-        for (pattern, message) in [("\\(a", "Unmatched \\("), ("a\\)", "Unmatched \\)"), ("a\\nb", "\\n"),
+        for (pattern, message) in [("\\(a", "Unmatched \\("), ("a\\)", "Unmatched \\)"), ("a\\_z", "\\_z"),
                                    ("a\\{x}", "Invalid count"), ("\\1", "Back-references"), ("~", "~")] {
             XCTAssertThrowsError(try VimRegex(pattern), pattern) { error in
                 XCTAssertTrue((error as? VimRegex.Error)?.message.contains(message) == true, "\(pattern): \(error)")

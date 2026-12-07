@@ -43,7 +43,7 @@ final class VimSubstituteTests: XCTestCase {
     }
 
     func testRefusesWhatItDoesNotImplement() {
-        for command in [":s/a\\nb/x/", ":s/\\_s/x/", ":s/\\(a\\)\\1/x/", ":s/a\\@=/x/", ":s/a/\\n/",
+        for command in [":s/\\(a\\)\\1/x/", ":s/a\\@=/x/", ":s/a/\\n/",
                         ":s/a/\\=1/", ":s/a/b/z", ":s/a/b/g 3", ":s/~/x/", ":s/\\(a/x/"] {
             XCTAssertNotNil(VimSubstitution.parse(command).flatMap { cmd in
                 cmd.problem ?? (try? VimRegex(cmd.pattern)).map { _ in nil } ?? "regex"

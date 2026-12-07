@@ -6,14 +6,17 @@
 ///
 /// A pattern compiles to a small program run by a backtracking machine over
 /// the buffer's UTF-8 bytes, with a step budget so a pathological pattern
-/// reports itself instead of hanging the editor. Matches never cross a line
-/// break: nothing here matches one (`\n` and `\_x` are refused), which is
-/// also what keeps `:s`'s per-line rules simple.
+/// reports itself instead of hanging the editor. Only `\n`, `\_x` and a
+/// collection holding `\n` cross a line break — one break of any kind (LF,
+/// CRLF, CR) each, as `\n` is end-of-line in Vim; `.` and the classes never
+/// do. A match's line is the line it starts on, which is what `:s` and `:g`
+/// count by.
 ///
 /// Supported: literal characters; `.` `*` `\+` `\=` `\?` `\{n,m}` and its
 /// lazy `\{-n,m}`; `^` `$` `\<` `\>` `\zs` `\ze`; `[...]` with ranges,
 /// negation and `[:alpha:]`-style classes; `\s \d \w \a \l \u \x \o \h \k \i`
-/// and their capitals; `\(\)`, `\%(\)`, `\|`; `\c` `\C`; `\v` `\m` `\M` `\V`.
+/// and their capitals; `\n`, and `\_` before a class, `.` or `[`;
+/// `\(\)`, `\%(\)`, `\|`; `\c` `\C`; `\v` `\m` `\M` `\V`.
 public struct VimRegex {
     public struct Error: Swift.Error, Equatable {
         public let message: String
@@ -105,7 +108,9 @@ public struct VimRegex {
             guard seen.insert(pc).inserted else { continue }
             switch program[pc] {
             case .char(let c): add(c)
+            case .newline: table[10] = true; table[13] = true
             case .set(let id):
+                if sets[id].newline { table[10] = true; table[13] = true }
                 for b in 0..<128 where b != 10 && b != 13 {
                     if sets[id].contains(Unicode.Scalar(UInt8(b)), ignoreCase: ignoreCase) { table[b] = true }
                 }
@@ -228,6 +233,8 @@ private indirect enum Node {
     case char(Unicode.Scalar)
     case any
     case set(CharSet)
+    /// `\n`: one line break, CRLF included.
+    case newline
     case bol, eol, wordStart, wordEnd, matchStart, matchEnd
     case group(Int?, Node)
     case concat([Node])
@@ -236,7 +243,7 @@ private indirect enum Node {
 
     var canBeEmpty: Bool {
         switch self {
-        case .char, .any, .set: return false
+        case .char, .any, .set, .newline: return false
         case .bol, .eol, .wordStart, .wordEnd, .matchStart, .matchEnd: return true
         case .group(_, let n): return n.canBeEmpty
         case .concat(let ns): return ns.allSatisfy(\.canBeEmpty)
@@ -266,6 +273,8 @@ struct CharSet {
     var ranges: [ClosedRange<UInt32>] = []
     var named: [(Named, Bool)] = []  // class, negated
     var negated = false
+    /// `\_x`, `\_[...]`, `[\n]`: a line break matches too, negated or not.
+    var newline = false
 
     func contains(_ c: Unicode.Scalar, ignoreCase: Bool) -> Bool {
         func test(_ c: Unicode.Scalar) -> Bool {
@@ -328,6 +337,11 @@ private struct Parser {
         case char(Unicode.Scalar)
         case op(String)  // ( ) %( | * + = ? { < > . [ ^ $ zs ze
         case named(CharSet.Named, Bool)
+        /// `\_s` and the like: the class or a line break.
+        case namedOrBreak(CharSet.Named, Bool)
+        case newline
+        /// `\_.`: any character or a line break.
+        case anyOrBreak
         case end
     }
 
@@ -378,31 +392,21 @@ private struct Parser {
                 case "m": magic = 3; continue
                 case "M": magic = 2; continue
                 case "V": magic = 1; continue
-                case "s": return .named(.space, false)
-                case "S": return .named(.space, true)
-                case "d": return .named(.digit, false)
-                case "D": return .named(.digit, true)
-                case "w": return .named(.word, false)
-                case "W": return .named(.word, true)
-                case "a": return .named(.alpha, false)
-                case "A": return .named(.alpha, true)
-                case "l": return .named(.lower, false)
-                case "L": return .named(.lower, true)
-                case "u": return .named(.upper, false)
-                case "U": return .named(.upper, true)
-                case "x": return .named(.hex, false)
-                case "X": return .named(.hex, true)
-                case "o": return .named(.octal, false)
-                case "O": return .named(.octal, true)
-                case "h": return .named(.head, false)
-                case "H": return .named(.head, true)
-                case "k", "i": return .named(.keyword, false)
-                case "K", "I": return .named(.keyword, true)
                 case "t": return .char("\t")
                 case "e": return .char("\u{1B}")
                 case "r": return .char("\r")
-                case "n": throw VimRegex.Error("\\n (patterns spanning lines) is not supported")
-                case "_": throw VimRegex.Error("\\_ (patterns spanning lines) is not supported")
+                case "n": return .newline
+                case "_":
+                    guard i < scalars.count else { throw VimRegex.Error("Trailing \\_") }
+                    let x = scalars[i]
+                    i += 1
+                    switch x {
+                    case ".": return .anyOrBreak
+                    case "[": return .op("_[")
+                    default:
+                        if let (named, negated) = Self.namedClass(x) { return .namedOrBreak(named, negated) }
+                        throw VimRegex.Error("\\_" + String(Character(x)) + " is not supported")
+                    }
                 case "z":
                     guard i < scalars.count else { throw VimRegex.Error("Trailing \\z") }
                     let z = scalars[i]
@@ -414,6 +418,7 @@ private struct Parser {
                 case "@": throw VimRegex.Error("\\@ (look-around) is not supported")
                 case "&": throw VimRegex.Error("\\& is not supported")
                 default:
+                    if let (named, negated) = Self.namedClass(e) { return .named(named, negated) }
                     if let op = special(e, escaped: true) { return op }
                     return .char(e)
                 }
@@ -422,6 +427,17 @@ private struct Parser {
             return .char(c)
         }
         return .end
+    }
+
+    /// The class `\\x` names: `s` space, `D` not a digit, and so on.
+    static func namedClass(_ e: Unicode.Scalar) -> (CharSet.Named, Bool)? {
+        let table: [Unicode.Scalar: CharSet.Named] = [
+            "s": .space, "d": .digit, "w": .word, "a": .alpha, "l": .lower, "u": .upper,
+            "x": .hex, "o": .octal, "h": .head, "k": .keyword, "i": .keyword,
+        ]
+        if let named = table[e] { return (named, false) }
+        if e.properties.isUppercase, let named = table[VimRegex.lower(e)] { return (named, true) }
+        return nil
     }
 
     /// Whether `c`, escaped or not, is an operator at the current magic level.
@@ -466,13 +482,30 @@ private struct Parser {
                 var set = CharSet()
                 set.named = [(named, negated)]
                 atom = .set(set)
+            case .newline: atom = .newline
+            case .anyOrBreak:
+                var set = CharSet()
+                set.negated = true  // nothing excluded: any character
+                set.newline = true
+                atom = .set(set)
+            case .namedOrBreak(let named, let negated):
+                var set = CharSet()
+                set.named = [(named, negated)]
+                set.newline = true
+                atom = .set(set)
             case .op("^"):
-                atom = items.isEmpty ? .bol : .char("^")
+                // Vim: an anchor at the start of a branch, or after `\n`.
+                atom = items.isEmpty || { if case .newline = items.last! { return true } else { return false } }()
+                    ? .bol : .char("^")
             case .op("$"):
                 let after = try peek()
-                atom = after == .end || after == .op("|") || after == .op(")") ? .eol : .char("$")
+                atom = after == .end || after == .op("|") || after == .op(")") || after == .newline ? .eol : .char("$")
             case .op("."): atom = .any
             case .op("["): atom = try bracket()
+            case .op("_["):
+                guard case .set(var set) = try bracket() else { throw VimRegex.Error("Unmatched \\_[") }
+                set.newline = true
+                atom = .set(set)
             case .op("~"): throw VimRegex.Error("~ (the last replacement) is not supported in a pattern")
             case .op("@"): throw VimRegex.Error("\\@ (look-around) is not supported")
             case .op("%"): throw VimRegex.Error("This \\% item is not supported")
@@ -591,7 +624,10 @@ private struct Parser {
                 case "t": c = "\t"
                 case "e": c = "\u{1B}"
                 case "r": c = "\r"
-                case "n": throw VimRegex.Error("\\n (patterns spanning lines) is not supported")
+                case "n":
+                    set.newline = true
+                    previous = nil
+                    continue
                 case "\\", "]", "^", "-": c = e
                 default:
                     // Vim keeps the backslash of an escape it does not know.
@@ -623,6 +659,7 @@ private enum Inst {
     case char(Unicode.Scalar)
     case any
     case set(Int)
+    case newline
     case bol, eol, wordStart, wordEnd
     case save(Int)
     case split(Int, Int)
@@ -650,6 +687,7 @@ private struct Compiler {
         switch node {
         case .char(let c): emit(.char(ignoreCase ? VimRegex.lower(c) : c))
         case .any: emit(.any)
+        case .newline: emit(.newline)
         case .set(let set):
             sets.append(set)
             emit(.set(sets.count - 1))
@@ -747,6 +785,14 @@ private struct Machine {
         return (Unicode.Scalar(value) ?? "\u{FFFD}", length)
     }
 
+    /// Past the line break at `i` (CRLF as one), or nil when there is none.
+    func lineBreak(at i: Int) -> Int? {
+        guard i < bytes.count else { return nil }
+        if bytes[i] == 10 { return i + 1 }
+        if bytes[i] == 13 { return i + 1 < bytes.count && bytes[i + 1] == 10 ? i + 2 : i + 1 }
+        return nil
+    }
+
     func scalar(before i: Int) -> Unicode.Scalar? {
         guard i > 0 else { return nil }
         var j = i - 1
@@ -782,8 +828,17 @@ private struct Machine {
                     sp += len
                     pc += 1
                 case .set(let id):
+                    if sets[id].newline, let after = lineBreak(at: sp) {
+                        sp = after
+                        pc += 1
+                        continue
+                    }
                     guard let (s, len) = scalar(at: sp), sets[id].contains(s, ignoreCase: ignoreCase) else { break thread }
                     sp += len
+                    pc += 1
+                case .newline:
+                    guard let after = lineBreak(at: sp) else { break thread }
+                    sp = after
                     pc += 1
                 case .bol:
                     guard sp == 0 || bytes[sp - 1] == 10 || bytes[sp - 1] == 13 else { break thread }

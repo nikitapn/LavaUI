@@ -3203,6 +3203,8 @@ extension DrawList {
             ..< leaf.logicalLineRange(ofRow: lastRow).upperBound
         let vimPreview = (leaf.vim?.preview ?? leaf.vim?.searchHighlight(in: state, lines: shownLines))
             .flatMap { $0.revision == state.revision ? $0 : nil }
+        // How wide a previewed line break is drawn: one column.
+        let breakWidth = vimPreview == nil ? 0 : font.shapedRun(" ").width
 
         var drawRow = firstRow
         while drawRow <= lastRow {
@@ -3289,7 +3291,16 @@ extension DrawList {
             // Every column below is still the buffer's, and `shown(_:)` says
             // where it landed — after any replacement inserted at or before
             // it, so the next token moves aside instead of being covered.
-            let previewHits = vimPreview.map { Self.previewMatches(overlapping: range, in: $0.matches) } ?? 0..<0
+            // A row that ends at a line break, rather than where the line
+            // wraps: a match taking the break (`\n`) shows it as one more
+            // column after the text, or a blank line's would show nothing.
+            let endsAtBreak = row + 1 < rows.count && rows[row + 1].lowerBound > range.upperBound
+            let previewHits = vimPreview.map {
+                Self.previewMatches(overlapping: range, in: $0.matches, endsAtBreak: endsAtBreak)
+            } ?? 0..<0
+            func takesBreak(_ match: Range<Int>) -> Bool {
+                endsAtBreak && match.lowerBound <= range.upperBound && match.upperBound > range.upperBound
+            }
             var insertions: [(column: Int, text: String)] = []
             if let replacements = vimPreview?.replacements {
                 for i in previewHits {
@@ -3401,9 +3412,9 @@ extension DrawList {
                     let from = max(match.lowerBound, range.lowerBound) - range.lowerBound
                     let to = min(match.upperBound, range.upperBound) - range.lowerBound
                     // A match ending where this row starts belongs to the one before.
-                    if from == to, !match.isEmpty { continue }
+                    if from == to, !match.isEmpty, !takesBreak(match) { continue }
                     let a = columnX(from)
-                    let b = shownX(shown(to, before: true))
+                    let b = shownX(shown(to, before: true)) + (takesBreak(match) ? breakWidth : 0)
                     if let replacements = vimPreview.replacements {
                         if !match.isEmpty {
                             roundedRect(x: textX + a, y: rowTop, w: max(2, b - a), h: lineH,
@@ -3500,8 +3511,8 @@ extension DrawList {
                     let match = vimPreview.matches[i]
                     let from = max(match.lowerBound, range.lowerBound) - range.lowerBound
                     let to = min(match.upperBound, range.upperBound) - range.lowerBound
-                    guard from < to else { continue }
-                    let a = columnX(from), b = shownX(shown(to, before: true))
+                    guard from < to || takesBreak(match) else { continue }
+                    let a = columnX(from), b = shownX(shown(to, before: true)) + (takesBreak(match) ? breakWidth : 0)
                     rect(x: textX + a, y: rowTop + (lineH / 2).rounded(), w: b - a, h: 1, color: style.text)
                 }
             }
@@ -3832,7 +3843,8 @@ extension DrawList {
     /// overlapping each other (a diff's words): back from the first fill
     /// that starts past the row, while they still end inside it.
     /// The indices of the matches, sorted and disjoint, that reach into `row`.
-    static func previewMatches(overlapping row: Range<Int>, in matches: [Range<Int>]) -> Range<Int> {
+    static func previewMatches(overlapping row: Range<Int>, in matches: [Range<Int>],
+                               endsAtBreak: Bool = false) -> Range<Int> {
         var low = 0, high = matches.count
         while low < high {
             let mid = (low + high) / 2
@@ -3843,7 +3855,7 @@ extension DrawList {
         var end = low
         while end < matches.count,
               matches[end].lowerBound < row.upperBound
-                || (matches[end].isEmpty && matches[end].lowerBound == row.upperBound) { end += 1 }
+                || (matches[end].lowerBound == row.upperBound && (matches[end].isEmpty || endsAtBreak)) { end += 1 }
         return low..<end
     }
 

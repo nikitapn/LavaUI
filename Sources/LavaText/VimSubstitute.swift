@@ -190,6 +190,86 @@ public struct VimSubstitution {
     }
 }
 
+/// `:g/pattern/command`, `:g!` and `:v` (its inverse): run a command on
+/// every line in the range — the whole buffer unless one is given — that
+/// has a match, or that has none. The commands are `d` and `s`, which is
+/// what `:g` is mostly used for; anything else is a `problem`, for the same
+/// reason as in `VimSubstitution`.
+public struct VimGlobal {
+    public enum Command {
+        /// Still being typed: the pattern, or nothing after it yet.
+        case none
+        case delete
+        /// `s` on each marked line; an empty pattern is `:g`'s own.
+        case substitute(VimSubstitution)
+    }
+    public var range: VimLineRange
+    /// Empty means the last search pattern.
+    public var pattern: String
+    /// `:g!` and `:v`: the lines without a match.
+    public var invert: Bool
+    public var command: Command = .none
+    public var problem: String?
+
+    public static func parse(_ prompt: String, previous: String = "") -> VimGlobal? {
+        var rest = Substring(prompt)
+        guard rest.first == ":" else { return nil }
+        rest = rest.dropFirst().drop { $0 == " " }
+        let (parsedRange, afterRange) = VimLineRange.parse(rest)
+        rest = afterRange.drop { $0 == " " }
+        let name = rest.prefix { $0.isLetter }
+        let isGlobal = !name.isEmpty && "global".hasPrefix(name)
+        let isInverse = !name.isEmpty && name.first == "v" && "vglobal".hasPrefix(name)
+        guard isGlobal || isInverse else { return nil }
+        rest = rest.dropFirst(name.count)
+        var invert = isInverse
+        if rest.first == "!" {
+            // `:v!` is not a command; `:g!` is `:v`.
+            guard isGlobal else { return nil }
+            invert = true
+            rest = rest.dropFirst()
+        }
+        guard let delimiter = rest.first else { return nil }
+        guard delimiter.isASCII, !delimiter.isLetter, !delimiter.isNumber,
+              !"\\\"| ".contains(delimiter) else { return nil }
+        rest = rest.dropFirst()
+
+        var result = VimGlobal(range: parsedRange ?? .whole, pattern: "", invert: invert)
+        var closed = false
+        while let c = rest.first {
+            rest = rest.dropFirst()
+            if c == delimiter { closed = true; break }
+            if c == "\\", let next = rest.first {
+                rest = rest.dropFirst()
+                if next == delimiter { result.pattern.append(next) } else { result.pattern += "\\" + String(next) }
+                continue
+            }
+            result.pattern.append(c)
+        }
+        guard closed else { return result }
+
+        let command = rest.drop { $0 == " " }
+        if command.isEmpty { return result }
+        let commandName = command.prefix { $0.isLetter }
+        // `s` on its way to its delimiter.
+        if command.count == commandName.count, "substitute".hasPrefix(commandName) { return result }
+        if !commandName.isEmpty, "delete".hasPrefix(commandName), commandName != "dl",
+           command.dropFirst(commandName.count).allSatisfy({ $0 == " " }) {
+            result.command = .delete
+            return result
+        }
+        if let substitution = VimSubstitution.parse(":" + command, previous: previous) {
+            if VimLineRange.parse(command).0 != nil {
+                result.problem = "A range inside :g is not supported"
+            }
+            result.command = .substitute(substitution)
+            return result
+        }
+        result.problem = "Only d and s are supported after :g"
+        return result
+    }
+}
+
 /// What a `:` prompt is, as far as the parts this implements go.
 public enum VimExCommand {
     case write
@@ -206,6 +286,7 @@ public enum VimExCommand {
     /// `u` unique. No range means the whole buffer.
     case sort(VimLineRange, reverse: Bool, ignoreCase: Bool, numeric: Bool, unique: Bool)
     case substitute(VimSubstitution)
+    case global(VimGlobal)
     /// `:42`, `:$`, `:'<`: go to that line.
     case line(VimLineRange)
     /// Still on its way to a command this knows.
@@ -214,6 +295,7 @@ public enum VimExCommand {
 
     public static func parse(_ prompt: String, previous: String = "") -> VimExCommand {
         if let substitution = VimSubstitution.parse(prompt, previous: previous) { return .substitute(substitution) }
+        if let global = VimGlobal.parse(prompt, previous: previous) { return .global(global) }
         var rest = Substring(prompt.dropFirst()).drop { $0 == " " }
         if rest.isEmpty { return .incomplete }
         let (range, after) = VimLineRange.parse(rest)
@@ -242,7 +324,8 @@ public enum VimExCommand {
             return .sort(range ?? .whole, reverse: bang, ignoreCase: flags.contains("i"),
                          numeric: flags.contains("n"), unique: flags.contains("u"))
         }
-        let known = ["substitute", "quit", "wq", "xit", "edit", "bnext", "bprevious", "nohlsearch", "sort"]
+        let known = ["substitute", "quit", "wq", "xit", "edit", "bnext", "bprevious", "nohlsearch", "sort",
+                     "global", "vglobal"]
         if tail.isEmpty, !name.isEmpty, known.contains(where: { $0.hasPrefix(name) }) { return .incomplete }
         // `'` waiting for its mark.
         if rest == "'" { return .incomplete }

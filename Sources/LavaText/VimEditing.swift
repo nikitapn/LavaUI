@@ -533,7 +533,9 @@ public final class VimEditing {
     /// The matches `command` addresses — every one in its lines while only
     /// the pattern is typed, as Vim's incremental search shows them — and,
     /// once it has a replacement, what each becomes. Throws what is wrong.
-    private func plan(_ command: VimSubstitution, everyMatch: Bool, in state: TextEditingState) throws -> Plan {
+    /// `onlyLines` narrows the range further, for `:g/…/s`.
+    private func plan(_ command: VimSubstitution, everyMatch: Bool, in state: TextEditingState,
+                      onlyLines: Set<Int>? = nil) throws -> Plan {
         if let problem = command.problem { throw VimRegex.Error(problem) }
         let pattern = command.pattern.isEmpty ? registers.search : command.pattern
         guard !pattern.isEmpty else { throw VimRegex.Error("No previous search pattern") }
@@ -542,7 +544,7 @@ public final class VimEditing {
         let all = try found(pattern, ignoreCase: command.ignoreCase, in: state).get()
         var picked: [VimRegex.Match] = []
         var lastLine = -1
-        for (match, line) in zip(all.matches, all.lines) where lines.contains(line) {
+        for (match, line) in zip(all.matches, all.lines) where lines.contains(line) && onlyLines?.contains(line) != false {
             if !command.global, !everyMatch, line == lastLine { continue }
             lastLine = line
             picked.append(match)
@@ -550,7 +552,15 @@ public final class VimEditing {
         guard let replacement = command.replacement, !everyMatch else {
             return Plan(matches: picked.map(\.range), replacements: nil)
         }
-        let ranges = picked.map(\.range)
+        var ranges = picked.map(\.range)
+        // The break that ends the buffer is the file's last end-of-line, as
+        // Vim keeps it: `\n` matches it, and a substitution leaves it be —
+        // `:%s/\n//` joins every line and the file still ends in one.
+        let length = state.text.count
+        if state.text.last?.isNewline == true, let last = ranges.last, last.upperBound == length,
+           last.lowerBound < length {
+            ranges[ranges.count - 1] = last.lowerBound..<(length - 1)
+        }
         guard replacement.usesMatch else {
             let text = replacement.expand { _ in "" }
             return Plan(matches: ranges, replacements: Array(repeating: text, count: ranges.count))
@@ -565,6 +575,93 @@ public final class VimEditing {
             })
         }
         return Plan(matches: ranges, replacements: replacements)
+    }
+
+    // MARK: `:g` and `:v`
+
+    /// The zero-based lines `command` marks, ascending: those in its range
+    /// with a match starting on them, or with none for `:v`.
+    private func markedLines(_ command: VimGlobal, in state: TextEditingState) throws -> [Int] {
+        if let problem = command.problem { throw VimRegex.Error(problem) }
+        let pattern = command.pattern.isEmpty ? registers.search : command.pattern
+        guard !pattern.isEmpty else { throw VimRegex.Error("No previous search pattern") }
+        var lines = try command.range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
+                                              visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
+        // The empty line after a final break is the file's end-of-line, not
+        // a line Vim would have: `:v/x/d` must not take it, and the break.
+        if state.text.last?.isNewline == true, lines.upperBound == lastLine(in: state), lines.count > 1 {
+            lines = lines.lowerBound...(lines.upperBound - 1)
+        }
+        let all = try found(pattern, ignoreCase: nil, in: state).get()
+        var hit = Set<Int>()
+        for line in all.lines where lines.contains(line) { hit.insert(line) }
+        return command.invert ? lines.filter { !hit.contains($0) } : hit.sorted()
+    }
+
+    /// `:g/…/s` as a substitution over every line of the buffer, and the
+    /// lines it is narrowed to.
+    private func globalSubstitution(_ command: VimGlobal, _ inner: VimSubstitution,
+                                    in state: TextEditingState) throws -> (VimSubstitution, Set<Int>) {
+        let lines = try markedLines(command, in: state)
+        var inner = inner
+        inner.range = .whole
+        if inner.pattern.isEmpty { inner.pattern = command.pattern.isEmpty ? registers.search : command.pattern }
+        return (inner, Set(lines))
+    }
+
+    /// Each run of consecutive `lines` as the characters deleting it takes:
+    /// its lines and the break after the last, or — for a run that ends the
+    /// buffer — the break before the first, so no empty line is left behind.
+    private func lineDeletions(_ lines: [Int], in text: String) -> [Range<Int>] {
+        guard !lines.isEmpty else { return [] }
+        var runs: [ClosedRange<Int>] = []
+        for line in lines {
+            if let last = runs.last, last.upperBound + 1 == line {
+                runs[runs.count - 1] = last.lowerBound...line
+            } else {
+                runs.append(line...line)
+            }
+        }
+        // Start offset of every line up to one past the last wanted, and the
+        // offset each line's text ends at (before its break).
+        let wanted = runs.last!.upperBound + 1
+        var starts = [0], ends: [Int] = []
+        var offset = 0
+        for c in text {
+            if c.isNewline {
+                ends.append(offset)
+                starts.append(offset + 1)
+                if starts.count > wanted { break }
+            }
+            offset += 1
+        }
+        if ends.count < starts.count { ends.append(text.count) }
+        return runs.map { run in
+            if run.upperBound + 1 < starts.count { return starts[run.lowerBound]..<starts[run.upperBound + 1] }
+            if run.lowerBound > 0 { return ends[run.lowerBound - 1]..<text.count }
+            return 0..<text.count
+        }
+    }
+
+    /// `:g/…/d` as one undo step. The register holds the last line deleted,
+    /// as Vim's does after `:g` ran `:d` once per line, and the caret lands
+    /// on the first non-blank of the line that followed it.
+    private func deleteLines(_ lines: [Int], in state: inout TextEditingState) {
+        let ranges = lineDeletions(lines, in: state.text)
+        guard let lastRange = ranges.last, let lastLine = lines.last else { return }
+        let lastText = texts(of: [lastRange], in: state.text)[0]
+        var line = lastText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        // The run's own last line: a run ending the buffer starts with a break.
+        let tail = lastRange.upperBound == state.text.count && lastRange.lowerBound > 0
+        if tail { line.removeFirst() } else { line.removeLast() }
+        registers.store(String(line.last ?? "") + "\n", linewise: true)
+        var target = max(0, lastLine + 1 - lines.count)
+        state.setCursor(state.index(atOffset: ranges[0].lowerBound))
+        state.replaceEach(ranges.map { ($0, "") })
+        let newLast = self.lastLine(in: state)
+        target = min(target, state.text.last?.isNewline == true ? max(0, newLast - 1) : newLast)
+        let start = vertical(from: state.text.startIndex, delta: target, in: state.text, column: 0)
+        state.setCursor(firstNonblank(start, in: state.text))
     }
 
     /// Recomputes `preview` and `promptHint` from the prompt and the buffer
@@ -609,6 +706,44 @@ public final class VimEditing {
                 return (nil, PromptHint(error.message, isError: true))
             } catch { return (nil, nil) }
         case .unknown: return (nil, PromptHint("Unknown command", isError: true))
+        case .global(let command):
+            if let problem = command.problem { return (nil, PromptHint(problem, isError: true)) }
+            if command.pattern.isEmpty, case .none = command.command { return (nil, nil) }
+            do {
+                switch command.command {
+                case .substitute(let inner):
+                    if let problem = inner.problem { return (nil, PromptHint(problem, isError: true)) }
+                    let (substitution, lines) = try globalSubstitution(command, inner, in: state)
+                    let plan = try plan(substitution, everyMatch: substitution.replacement == nil,
+                                        in: state, onlyLines: lines)
+                    guard !plan.matches.isEmpty else { return (nil, PromptHint("No match", isError: true)) }
+                    let n = plan.matches.count
+                    let hint = plan.replacements != nil
+                        ? (n == 1 ? "1 substitution" : "\(n) substitutions") : (n == 1 ? "1 match" : "\(n) matches")
+                    return (VimPreview(revision: state.revision, matches: plan.matches,
+                                       replacements: plan.replacements, current: 0), PromptHint(hint))
+                case .none, .delete:
+                    let lines = try markedLines(command, in: state)
+                    guard !lines.isEmpty else { return (nil, PromptHint("No match", isError: true)) }
+                    let hint = PromptHint(lines.count == 1 ? "1 line" : "\(lines.count) lines")
+                    if case .none = command.command, !command.invert {
+                        // Only the pattern so far: its matches, as a search shows them.
+                        let marked = Set(lines)
+                        let all = try found(command.pattern.isEmpty ? registers.search : command.pattern,
+                                            ignoreCase: nil, in: state).get()
+                        let matches = zip(all.matches, all.lines).filter { marked.contains($0.1) }.map(\.0.range)
+                        return (VimPreview(revision: state.revision, matches: matches, current: 0), hint)
+                    }
+                    // Whole lines, struck through once `d` is typed.
+                    let ranges = lineDeletions(lines, in: state.text)
+                    let deleting: Bool
+                    if case .delete = command.command { deleting = true } else { deleting = false }
+                    return (VimPreview(revision: state.revision, matches: ranges,
+                                       replacements: deleting ? ranges.map { _ in "" } : nil, current: 0), hint)
+                }
+            } catch let error as VimRegex.Error {
+                return (nil, PromptHint(error.message, isError: true))
+            } catch { return (nil, nil) }
         case .line(let range):
             do {
                 _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state), visual: visualLines(in: state), mark: { self.markLine($0, in: state) })
@@ -669,6 +804,13 @@ public final class VimEditing {
             }
             clearPrompt()
             return substitute(command, in: &state, readOnly: readOnly)
+        case .global(let command):
+            if let preview, preview.revision != state.revision {
+                updatePreview(in: state)
+                return .notice("The document changed; check the preview and press Enter again")
+            }
+            clearPrompt()
+            return global(command, in: &state, readOnly: readOnly)
         case .write:
             clearPrompt()
             return .command("file.save")
@@ -755,6 +897,58 @@ public final class VimEditing {
         }
         apply(plan.matches, replacements, in: &state)
         return nil
+    }
+
+    private func global(_ command: VimGlobal, in state: inout TextEditingState, readOnly: Bool) -> VimAction? {
+        if let problem = command.problem { return .notice(problem) }
+        let pattern = command.pattern.isEmpty ? registers.search : command.pattern
+        guard !pattern.isEmpty else { return .notice("No previous search pattern") }
+        do {
+            switch command.command {
+            case .none:
+                let lines = try markedLines(command, in: state)
+                registers.search = pattern
+                highlightsSearch = true
+                if lines.isEmpty { return .notice("Pattern not found: " + pattern) }
+                return .notice((lines.count == 1 ? "1 line" : "\(lines.count) lines") + "; add a command, as in :g/…/d")
+            case .delete:
+                guard !readOnly else { return .notice("The document is read-only") }
+                let lines = try markedLines(command, in: state)
+                registers.search = pattern
+                guard !lines.isEmpty else {
+                    return .notice(command.invert ? "Pattern found in every line: " + pattern
+                                                  : "Pattern not found: " + pattern)
+                }
+                deleteLines(lines, in: &state)
+                return nil
+            case .substitute(let inner):
+                if let problem = inner.problem { return .notice(problem) }
+                guard !readOnly else { return .notice("The document is read-only") }
+                var (substitution, lines) = try globalSubstitution(command, inner, in: state)
+                if substitution.replacement == nil {
+                    substitution.replacement = try? VimReplacement("")
+                    substitution.replacementSource = ""
+                }
+                let plan = try self.plan(substitution, everyMatch: false, in: state, onlyLines: lines)
+                registers.search = pattern
+                registers.replacement = substitution.replacementSource ?? ""
+                highlightsSearch = true
+                guard !plan.matches.isEmpty, let replacements = plan.replacements else {
+                    return substitution.quiet ? nil : .notice("Pattern not found: " + substitution.pattern)
+                }
+                if substitution.confirm {
+                    confirm = Confirm(matches: plan.matches, replacements: replacements)
+                    state.setCursor(state.index(atOffset: plan.matches[0].lowerBound))
+                    scrollRequest = .centerIfHidden
+                    updatePreview(in: state)
+                    return nil
+                }
+                apply(plan.matches, replacements, in: &state)
+                return nil
+            }
+        } catch let error as VimRegex.Error {
+            return .notice(error.message)
+        } catch { return nil }
     }
 
     /// One undo step for a substitution. The recorded edit starts at the
