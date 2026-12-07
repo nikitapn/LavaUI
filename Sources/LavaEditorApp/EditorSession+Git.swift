@@ -75,24 +75,24 @@ extension EditorSession {
     }
 
     func baselineHunks(for id: Int, text: String, baseline: GitBaseline) -> [DiffHunk] {
-        let key = GitDiffKey(document: id, revision: revision, bytes: text.utf8.count,
-                             baseline: baseline.generation)
-        if let cached = baselineDiffCache, cached.key == key { return cached.hunks }
+        let key = GitDiffKey(text: text, baseline: baseline.generation)
+        if let cached = baselineDiffCache[id], cached.key == key { return cached.hunks }
         let hunks = LineDiff.hunks(from: baseline.lines, to: TextLines(text).lines)
-        baselineDiffCache = (key, hunks)
+        baselineDiffCache[id] = (key, hunks)
         return hunks
     }
 
-    /// Marks for the document in front: what it has gained, changed and lost
-    /// since the last commit. Empty without a baseline.
+    /// Marks for a document — the one in front unless another pane shows
+    /// another: what it has gained, changed and lost since the last commit.
+    /// Empty without a baseline.
     ///
     /// Memoised on the document, its revision and length, the baseline and
     /// the look — the body is rebuilt for reasons that have nothing to do
     /// with the text, and a diff of a large file is not free. Not observed,
     /// for the same reason as `activeLineCount`'s memo: a write from inside
     /// the body that reads it would invalidate that body.
-    func changeMarks(_ appearance: EditorAppearance) -> [EditorLineMark] {
-        let document = active
+    func changeMarks(_ appearance: EditorAppearance, for shown: EditorDocument? = nil) -> [EditorLineMark] {
+        let document = shown ?? active
         guard let base = gitBaselines[document.id], document.isLoaded else { return [] }
         let bytes = document.text.utf8.count
         // A few megabytes of buffer is a diff per keystroke the typing would
@@ -100,11 +100,8 @@ extension EditorSession {
         guard bytes <= 4 << 20 else { return [] }
         let colors = ChangeColors(appearance)
         let fills = highlightsChangedLines
-        let key = MarksKey(
-            document: document.id, revision: revision, bytes: bytes,
-            baseline: base.generation, fills: fills, colors: colors
-        )
-        if let cached = marksCache, cached.key == key { return cached.marks }
+        let key = MarksKey(text: document.text, baseline: base.generation, fills: fills, colors: colors)
+        if let cached = marksCache[document.id], cached.key == key { return cached.marks }
 
         let hunks = baselineHunks(for: document.id, text: document.text, baseline: base)
         // The gutter and scrollbar both read the bar, even with line fills disabled.
@@ -119,22 +116,22 @@ extension EditorSession {
                 fill: fills ? (added ? colors.addedFill : colors.modifiedFill) : nil
             )
         }
-        marksCache = (key, marks)
+        marksCache[document.id] = (key, marks)
         return marks
     }
 }
 
+/// The text itself rather than the window's edit count: an edit in one pane
+/// must not re-diff the file another pane shows. Comparing a string with
+/// an unchanged copy of itself is a pointer check; a changed one usually
+/// differs in length.
 struct GitDiffKey: Equatable {
-    var document: Int
-    var revision: Int
-    var bytes: Int
+    var text: String
     var baseline: Int
 }
 
 struct MarksKey: Equatable {
-    var document: Int
-    var revision: Int
-    var bytes: Int
+    var text: String
     var baseline: Int
     var fills: Bool
     var colors: ChangeColors

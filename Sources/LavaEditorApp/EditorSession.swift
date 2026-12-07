@@ -509,9 +509,10 @@ final class EditorSession {
     let blame = BlameState()
     @ObservationIgnored var baselineHeads: [Int: GitHead] = [:]
     @ObservationIgnored var baselineRequests: [Int: Int] = [:]
-    @ObservationIgnored var baselineDiffCache: (key: GitDiffKey, hunks: [DiffHunk])?
+    /// Per document: every pane on screen asks for its own file's marks.
+    @ObservationIgnored var baselineDiffCache: [Int: (key: GitDiffKey, hunks: [DiffHunk])] = [:]
     @ObservationIgnored var baselineGeneration = 0
-    @ObservationIgnored var marksCache: (key: MarksKey, marks: [EditorLineMark])?
+    @ObservationIgnored var marksCache: [Int: (key: MarksKey, marks: [EditorLineMark])] = [:]
     /// Fill changed lines as well as marking them in the gutter.
     var highlightsChangedLines: Bool {
         get { EditorToggle.highlightChangedLines.value(in: editorPreferences) }
@@ -1601,6 +1602,8 @@ final class EditorSession {
         baselineRequests[id] = nil
         gitBaselines[id] = nil
         tabFrames = tabFrames.filter { $0.key.document != id }
+        baselineDiffCache[id] = nil
+        marksCache[id] = nil
     }
 
     // MARK: - Find and replace

@@ -117,7 +117,8 @@ final class LanguageServers {
     /// once rather than on every sync.
     @ObservationIgnored private var cacheLooked: Set<Int> = []
 
-    @ObservationIgnored private var positionsMemo: (id: Int, text: String, encoding: PositionEncoding, positions: DocumentPositions)?
+    /// Per document: each pane on screen converts its own file's problems.
+    @ObservationIgnored private var positionsMemo: [Int: (text: String, encoding: PositionEncoding, positions: DocumentPositions)] = [:]
 
     // MARK: Keeping servers in step
 
@@ -722,6 +723,7 @@ final class LanguageServers {
         guard let open = opened.removeValue(forKey: id) else { return }
         servers[open.key]?.client.didClose(uri: open.uri)
         diagnostics[open.path] = nil
+        positionsMemo[id] = nil
         semantic[id] = nil
         semanticRetries[id] = nil
         cacheLooked.remove(id)
@@ -812,11 +814,11 @@ final class LanguageServers {
     /// line table is a pass over the whole buffer, and every frame that
     /// shows diagnostics asks again about the same text.
     func positions(for id: Int, text: String, encoding: PositionEncoding) -> DocumentPositions {
-        if let memo = positionsMemo, memo.id == id, memo.encoding == encoding, memo.text == text {
+        if let memo = positionsMemo[id], memo.encoding == encoding, memo.text == text {
             return memo.positions
         }
         let positions = DocumentPositions(text, encoding: encoding)
-        positionsMemo = (id, text, encoding, positions)
+        positionsMemo[id] = (text, encoding, positions)
         return positions
     }
 

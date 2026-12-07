@@ -85,21 +85,23 @@ extension EditorSession {
         scheduleLanguageSync()
     }
 
-    /// The active document's diagnostics, as the editor draws them. Converted
-    /// against the text as it is now: the server's ranges are for the version
-    /// it last saw, which while typing is a keystroke or two behind.
-    func languageDecorations() -> [EditorDecoration] {
-        guard let url = active.url else { return [] }
-        return serverDecorations(url) + extensionDecorations(url)
+    /// A document's diagnostics — the one in front unless another pane
+    /// shows another — as the editor draws them. Converted against the text
+    /// as it is now: the server's ranges are for the version it last saw,
+    /// which while typing is a keystroke or two behind.
+    func languageDecorations(for shown: EditorDocument? = nil) -> [EditorDecoration] {
+        let document = shown ?? active
+        guard let url = document.url else { return [] }
+        return serverDecorations(url, document) + extensionDecorations(url, document)
     }
 
     /// What extensions reported for the file in front. Their columns are
     /// UTF-8 bytes, so they are converted against the text on their own.
-    private func extensionDecorations(_ url: URL) -> [EditorDecoration] {
+    private func extensionDecorations(_ url: URL, _ document: EditorDocument) -> [EditorDecoration] {
         let path = url.standardizedFileURL.path
         let reported = problems.fromExtensions.values.flatMap { $0[path] ?? [] }
         guard !reported.isEmpty else { return [] }
-        let positions = DocumentPositions(active.text, encoding: .utf8)
+        let positions = DocumentPositions(document.text, encoding: .utf8)
         let count = positions.characterCount
         return reported.compactMap { problem in
             guard var range = positions.characterRange(for: problem.range) else { return nil }
@@ -114,10 +116,10 @@ extension EditorSession {
         }
     }
 
-    private func serverDecorations(_ url: URL) -> [EditorDecoration] {
+    private func serverDecorations(_ url: URL, _ document: EditorDocument) -> [EditorDecoration] {
         guard let published = languageServers.diagnostics[url.standardizedFileURL.path],
-              let server = languageServers.ready(active.id) else { return [] }
-        let positions = languageServers.positions(for: active.id, text: active.text, encoding: server.encoding)
+              let server = languageServers.ready(document.id) else { return [] }
+        let positions = languageServers.positions(for: document.id, text: document.text, encoding: server.encoding)
         let count = positions.characterCount
         return published.compactMap { diagnostic in
             guard var range = positions.characterRange(for: diagnostic.range) else { return nil }
