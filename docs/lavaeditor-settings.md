@@ -154,6 +154,7 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Use a register for the next yank, delete or paste | `"a` before the command: `"ayy`, `"ap`, `"a2dd`; `"A` appends to `a`; `"0` the last yank, `"1`–`"9` the last line deletes, `"-` the last smaller one, `"_` keeps nothing, `"+` / `"*` the clipboard, `"/` the last search, `":` the last command, `".` the last insert, `"%` the file |
 | Replace a Visual selection with a register | `p` (what it replaced goes to the unnamed register), `P` (it does not), `"ap` |
 | Type a register's contents in Insert mode | `Ctrl+R` then the register: `Ctrl+R a`, `Ctrl+R "` |
+| Run one Normal-mode command from Insert mode, then keep typing | `Ctrl+O` then the command: `Ctrl+O zz`, `Ctrl+O dd`, `Ctrl+O $`; the status shows `(INSERT)` meanwhile, and Escape goes back without one |
 | List the registers | `:reg` / `:registers` (`:reg ab` for some), `:di`; Enter closes the list |
 | Delete, yank or put whole lines through a register | `:2,8d a`, `:y a`, `:d 3` (three lines), `:pu a` below the line, `:pu! a` above, `:0pu` at the top, `:g/x/d a` |
 | Shorthands | `D` (`d$`), `C` (`c$`), `X` (`dh`), `s` (`cl`), `S` (`cc`), `Y` (`yy`) |
@@ -255,6 +256,7 @@ spaces or tabs as configured) and leave empty lines alone. As in Neovim, where
 'startofline' is off, these keep the cursor's column: `G`, `gg`, `42G`, `H`, `M`, `L`,
 `Ctrl+D`, `Ctrl+U`, `dd`, `>>` and `<<`.
 
+In Insert mode Vim takes `Ctrl+O` and `Ctrl+R` ahead of the menus, so there `Ctrl+O` is not Open.
 In Normal and Visual mode, Vim takes these Ctrl keys ahead of the menus: `Ctrl+A`,
 `Ctrl+X`, `Ctrl+D`, `Ctrl+U`, `Ctrl+E`, `Ctrl+Y`, `Ctrl+O`, `Ctrl+I`, `Ctrl+F`, `Ctrl+B`,
 `Ctrl+V` and `Ctrl+R`. So there `Ctrl+O` is not Open, `Ctrl+A` is not Select All and

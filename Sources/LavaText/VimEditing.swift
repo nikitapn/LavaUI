@@ -286,7 +286,12 @@ public final class VimEditing {
     }
     public private(set) var mode = Mode.normal
     public private(set) var prompt = ""
-    public var label: String { prompt.isEmpty ? mode.rawValue : prompt }
+    public var label: String {
+        guard prompt.isEmpty else { return prompt }
+        // Vim's "-- (insert) --": one command, then back to Insert mode.
+        guard oneCommand != nil else { return mode.rawValue }
+        return mode == .normal ? "(INSERT)" : "(INSERT) " + mode.rawValue
+    }
     /// Input still awaiting a motion, command suffix, or prompt submission.
     public var pendingInput: String {
         guard mode == .normal, confirm == nil else { return "" }
@@ -400,6 +405,10 @@ public final class VimEditing {
     private var macroMarks: [Character: VimMark] = [:]
     /// The text the last Insert mode put in, for a recording.
     private var lastInserted = ""
+    /// Insert mode's `Ctrl+O` waiting for its one command: the line it left,
+    /// whether the caret was past the line's end, and the entry depth the
+    /// command's keys arrive at — the user's own, or a macro's.
+    private var oneCommand: (line: Int, atLineEnd: Bool, depth: Int)?
     /// The indent `o` or `O` put on the line it opened, removed again if
     /// nothing is typed there, and repeated with the line for a count.
     private var openedIndent: String?
@@ -530,8 +539,9 @@ public final class VimEditing {
                          readOnly: Bool) -> VimAction? {
         if mode == .insert {
             if c == "\u{1B}" { cancel(in: &state); return nil }
+            if c == "\u{0F}" { beginInsertCommand(in: &state); return nil }
             var run = c == "\r" ? "\n" : String(c)
-            while let next = rest.first, next != "\u{1B}" {
+            while let next = rest.first, next != "\u{1B}", next != "\u{0F}" {
                 run.append(next == "\r" ? "\n" : next)
                 rest.removeFirst()
             }
@@ -613,6 +623,53 @@ public final class VimEditing {
             guard let register, !register.text.isEmpty else { return nil }
             return VimRegisterLine(name: name, register)
         }
+    }
+
+    // MARK: Insert mode's Ctrl+O
+
+    /// `preferredColumn` after `$`: the end of whatever line.
+    static let endOfLine = Int.max / 2
+
+    /// `Ctrl+O` in Insert mode: one Normal-mode command, then Insert mode
+    /// again. What was typed so far becomes its own undo step, as in Vim.
+    public func beginInsertCommand(in state: inout TextEditingState) {
+        guard mode == .insert, oneCommand == nil else { return }
+        let depth = entryDepth + 1
+        entryDepth += 1
+        defer { entryDepth -= 1 }
+        let text = state.text
+        let atLineEnd = (state.focus == text.endIndex || text[state.focus].isNewline)
+            && state.focus > text.startIndex && !text[text.index(before: state.focus)].isNewline
+        let line = caretLine(in: state)
+        insertCount = 1
+        finishInsert(&state, retreat: false)
+        if recordsNow, registers.recording != nil { registers.recording!.keys += lastInserted + "\u{0F}" }
+        // Normal mode cannot sit past the end: on the last character, and
+        // back to the end afterwards if the command leaves it there.
+        normalize(&state)
+        oneCommand = (line, atLineEnd, depth)
+    }
+
+    /// Back to Insert mode once `Ctrl+O`'s command is complete: nothing
+    /// pending, no Visual mode, no prompt. A command that started Insert
+    /// mode itself (`o`, `cw`) has already done it.
+    private func resumeInsertIfDone(_ state: inout TextEditingState) {
+        guard let pending = oneCommand, entryDepth == pending.depth else { return }
+        if mode == .insert { oneCommand = nil; return }
+        guard mode == .normal, prompt.isEmpty, confirm == nil, prefix.isEmpty, operation == nil, digits == 0,
+              register == nil else { return }
+        oneCommand = nil
+        let text = state.text
+        let askedForEnd = preferredColumn == Self.endOfLine
+        let wantsEnd = askedForEnd || (pending.atLineEnd && caretLine(in: state) == pending.line)
+        if wantsEnd, state.focus < text.endIndex, !text[state.focus].isNewline {
+            let next = text.index(after: state.focus)
+            if next == text.endIndex || text[next].isNewline { state.setCursor(next) }
+        }
+        startInsert(&state)
+        // Typing at the end keeps it the end; an arrow key starts a new
+        // insertion, which clears this again.
+        if askedForEnd { preferredColumn = Self.endOfLine }
     }
 
     // MARK: Insert mode's Ctrl+R
@@ -1303,6 +1360,7 @@ public final class VimEditing {
         entryDepth += 1
         defer { entryDepth -= 1 }
         if recordsNow, registers.recording != nil, !prompt.isEmpty { registers.recording!.keys += prompt + "\r" }
+        defer { resumeInsertIfDone(&state) }
         let input = prompt
         remember(prompt: input)
         defer { if input.hasPrefix(":"), input.count > 1 { registers.lastCommand = String(input.dropFirst()) } }
@@ -1626,6 +1684,7 @@ public final class VimEditing {
         if recorded, registers.recording != nil, !promptWasOpen, prompt.isEmpty {
             registers.recording!.keys.append(key)
         }
+        resumeInsertIfDone(&state)
         return action
     }
 
@@ -1641,6 +1700,8 @@ public final class VimEditing {
         let inserting = mode == .insert
         let promptWasOpen = !prompt.isEmpty
         cancel(in: &state, clearSearchHighlight: true)
+        // Escape while `Ctrl+O` waits goes back to Insert mode, as in Vim.
+        resumeInsertIfDone(&state)
         guard recordsNow, registers.recording != nil, !promptWasOpen else { return }
         // What Insert mode typed went to the native editor, not through
         // here: recorded as the text it left, as `.` repeats it.
@@ -2028,6 +2089,7 @@ public final class VimEditing {
         defer { entryDepth -= 1 }
         // Its count was recorded already, as the digits were typed.
         if recordsNow, registers.recording != nil { registers.recording!.keys += "\u{12}" }
+        defer { resumeInsertIfDone(&state) }
         guard !readOnly else { clearCommand(); return }
         for _ in 0..<max(1, digits) {
             if !state.redo(atChangeStart: true) { break }
@@ -2749,6 +2811,9 @@ public final class VimEditing {
         case "0": return lineStart(i, in: text)
         case "$":
             if count > 1 { i = vertical(from: i, delta: count - 1, in: text, column: 0) }
+            // Vim's curswant at MAXCOL: `j` and `k` after `$` keep to the end
+            // of each line, and Insert mode's `Ctrl+O $` returns past it.
+            if mode != .block { preferredColumn = Self.endOfLine }
             return normalIndex(lineEnd(i, in: text), in: text)
         case "gg", "G":
             let last = TextLines.lineNumbers(of: [Int.max], in: text)[0]

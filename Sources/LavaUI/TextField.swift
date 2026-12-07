@@ -1532,6 +1532,10 @@ extension LeafNode {
                 vim.beginInsertRegister()
                 return true
             }
+            if event.key == KeyCode.o, event.control, !event.alt, !event.shift, !event.superKey {
+                performVimInput(binding: binding) { vim.beginInsertCommand(in: &$0); return nil }
+                return true
+            }
             switch event.key {
             case KeyCode.left, KeyCode.right, KeyCode.up, KeyCode.down, KeyCode.home, KeyCode.end, KeyCode.pageUp, KeyCode.pageDown:
                 vim.pointerWillMove(in: &editing)

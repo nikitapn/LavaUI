@@ -14,7 +14,9 @@ public struct LavaEditorApp {
     /// Visual mode's, or the command line's editing keys while a prompt is
     /// open. Insert mode takes none.
     static func vimTakes(_ key: Int32, status: String) -> Bool {
-        if status == VimEditing.Mode.insert.rawValue { return false }
+        // Insert mode keeps the editor's Ctrl keys, but for Vim's Ctrl+O
+        // (one Normal-mode command) — not Open — and Ctrl+R (a register).
+        if status == VimEditing.Mode.insert.rawValue { return key == KeyCode.o || key == KeyCode.r }
         if status.hasPrefix(":") || status.hasPrefix("/") || status.hasPrefix("?") {
             return [KeyCode.w, KeyCode.u, KeyCode.b, KeyCode.e, KeyCode.h, KeyCode.p, KeyCode.n].contains(key)
         }
