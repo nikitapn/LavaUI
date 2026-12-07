@@ -304,6 +304,8 @@ public enum VimExCommand {
     /// `:[line]pu[t][!] [x]`: the register as whole lines, below the line or
     /// (with `!`) above it. A nil line is `:0put`, above the first.
     case put(VimLineRange?, above: Bool, register: Character?)
+    /// `:split`, `:vsplit`, `:new`, `:vnew`, `:only`, `:close`.
+    case window(VimWindowCommand)
     /// `:42`, `:$`, `:'<`: go to that line.
     case line(VimLineRange)
     /// Still on its way to a command this knows.
@@ -365,6 +367,15 @@ public enum VimExCommand {
                 return .put(nil, above: true, register: register)
             }
             return .put(range ?? .current, above: bang, register: register)
+        case "split", "vsplit":
+            guard range == nil else { return .unknown }
+            return .window(.split(columns: name == "vsplit", path: argument.isEmpty ? nil : argument))
+        case "new", "vnew":
+            guard range == nil, argument.isEmpty else { return .unknown }
+            return .window(.new(columns: name == "vnew"))
+        case "only", "close":
+            guard range == nil, argument.isEmpty else { return .unknown }
+            return .window(name == "only" ? .only : .close)
         case "substitute", "global", "vglobal":
             // Their own parsers took them once the delimiter is typed.
             return tail.isEmpty ? .incomplete : .unknown
@@ -396,9 +407,10 @@ public enum VimExCommand {
 /// over a short table — a few hundred nanoseconds, against a keystroke.
 public enum VimExName {
     static let table: [(name: String, shortest: Int)] = [
-        ("bNext", 2), ("bnext", 2), ("bprevious", 2), ("delete", 1), ("display", 2), ("edit", 1),
-        ("global", 1), ("nohlsearch", 3), ("put", 2), ("quit", 1), ("registers", 3), ("sort", 3),
-        ("substitute", 1), ("vglobal", 1), ("wq", 2), ("write", 1), ("xit", 1), ("yank", 1),
+        ("bNext", 2), ("bnext", 2), ("bprevious", 2), ("close", 3), ("delete", 1), ("display", 2),
+        ("edit", 1), ("global", 1), ("new", 3), ("nohlsearch", 3), ("only", 2), ("put", 2), ("quit", 1),
+        ("registers", 3), ("sort", 3), ("split", 2), ("substitute", 1), ("vglobal", 1), ("vnew", 3),
+        ("vsplit", 2), ("wq", 2), ("write", 1), ("xit", 1), ("yank", 1),
     ]
 
     /// The full name `typed` stands for, or nil.

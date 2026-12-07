@@ -249,6 +249,25 @@ public enum VimAction: Equatable {
     case sequence([VimAction])
     /// `:registers`: what to list, in Vim's order.
     case registers([VimRegisterLine])
+    /// `Ctrl+W …` and `:split` and friends: the host's panes.
+    case window(VimWindowCommand)
+}
+
+/// What `Ctrl+W` and the window Ex commands ask of the host's panes.
+public enum VimWindowCommand: Equatable {
+    /// `Ctrl+W v` / `:vsplit` (columns), `Ctrl+W s` / `:split`: this pane in
+    /// two, the new one showing the same document, or `path` when given.
+    case split(columns: Bool, path: String?)
+    /// `Ctrl+W n` / `:new`, `:vnew`: a new pane with an empty document.
+    case new(columns: Bool)
+    /// `Ctrl+W w` / `Ctrl+W W`: the next or previous pane, round.
+    case next, previous
+    /// `Ctrl+W h j k l`.
+    case left, down, up, right
+    /// `Ctrl+W q` / `Ctrl+W c` / `:close`.
+    case close
+    /// `Ctrl+W o` / `:only`.
+    case only
 }
 
 /// One row of `:registers`: its name, `c`, `l` or `b` for how it pastes, and
@@ -1266,7 +1285,7 @@ public final class VimEditing {
         }
         guard prompt.hasPrefix(":") else { return (nil, nil) }
         switch VimExCommand.parse(prompt, previous: registers.replacement) {
-        case .write, .incomplete, .quit, .edit, .buffer, .noHighlight, .registers: return (nil, nil)
+        case .write, .incomplete, .quit, .edit, .buffer, .noHighlight, .registers, .window: return (nil, nil)
         case .deleteLines(let range, _, _), .yankLines(let range, _, _), .put(let range?, _, _):
             do {
                 _ = try range.resolve(caretLine: caretLine(in: state), lastLine: lastLine(in: state),
@@ -1395,6 +1414,9 @@ public final class VimEditing {
             }
             clearPrompt()
             return global(command, in: &state, readOnly: readOnly)
+        case .window(let command):
+            clearPrompt()
+            return .window(command)
         case .registers(let names):
             clearPrompt()
             let listing = registerListing(names)
@@ -1773,6 +1795,29 @@ public final class VimEditing {
             return nil
         }
         let count = min(9999, max(1, digits) * operatorCount)
+        if prefix == "\u{17}" {
+            // `Ctrl+W` then one key; Ctrl with the key means the same.
+            clearCommand()
+            let command: VimWindowCommand? = switch key {
+            case "w", "\u{17}": .next
+            case "W": .previous
+            case "h", "\u{08}": .left
+            case "j", "\u{0A}": .down
+            case "k", "\u{0B}": .up
+            case "l", "\u{0C}": .right
+            case "s", "S", "\u{13}": .split(columns: false, path: nil)
+            case "v", "\u{16}": .split(columns: true, path: nil)
+            case "n", "\u{0E}": .new(columns: false)
+            case "q", "c", "\u{11}": .close
+            case "o", "\u{0F}": .only
+            default: nil
+            }
+            return command.map(VimAction.window)
+        }
+        if prefix.isEmpty, operation == nil, mode == .normal, key == "\u{17}" {
+            prefix = "\u{17}"
+            return nil
+        }
         if prefix == "q" {
             clearCommand()
             guard macroDepth == 0, key.isASCII, key.isLetter || key.isNumber || key == "\"" else { return nil }

@@ -55,7 +55,8 @@ struct LavaEditorView: View {
 
     @ViewBuilder
     private func tabChrome(showsWindowControls: Bool) -> some View {
-        if session.showsTabs {
+        // Split, each pane has a strip of its own (`paneView`).
+        if session.showsTabs, !session.isSplit || session.showsOnlyFocusedPane {
             EditorTabs(session: session, appearance: appearance, showsWindowControls: showsWindowControls)
         } else if showsWindowControls, WindowBridge.drawsOwnChrome {
             let scale = appearance.scale
@@ -94,12 +95,74 @@ struct LavaEditorView: View {
     }
 
     private var documentStack: some View {
-        let showsFind = session.active.preview == nil && !session.active.showsPicture && session.find.isOpen
-        let mainPane = VStack(flexGrow: 1, spacing: 0) {
-            if let document = session.closingDocument { unsavedBar(document) }
-            if let document = session.conflictDocument { conflictBar(document) }
-            if session.active.preview == nil, !session.active.showsPicture, session.gotoOpen { gotoBar }
-            editor(appearance)
+        VStack(flexGrow: 1, spacing: 0) {
+            if let side = session.sidePreview {
+                HSplitView(
+                    fraction: $session.sidePreviewFraction,
+                    minLeading: 200,
+                    minTrailing: 200
+                ) {
+                    panesView
+                } trailing: {
+                    sidePreviewPane(side, appearance: appearance)
+                }
+            } else {
+                panesView
+            }
+        }
+    }
+
+    /// The panes as they are arranged; one pane — the window as it always
+    /// was — until something splits it. A diff in front of the focused pane
+    /// has the whole area, the others hidden until it is not.
+    private var panesView: some View {
+        let only = !session.isSplit || session.showsOnlyFocusedPane
+        return VStack(flexGrow: 1, spacing: 0) {
+            if only {
+                paneView(session.focusedPane)
+            } else {
+                paneTree(session.paneLayout)
+            }
+        }
+    }
+
+    /// `AnyView` for the recursion a split tree is.
+    private func paneTree(_ layout: PaneLayout) -> AnyView {
+        switch layout {
+        case .pane(let id):
+            guard let pane = session.pane(id) else { return AnyView(Spacer()) }
+            return AnyView(paneView(pane))
+        case .split(let id, let axis, let first, let second):
+            if axis == .columns {
+                return AnyView(HSplitView(fraction: session.paneFraction(id), minLeading: 160, minTrailing: 160) {
+                    paneTree(first)
+                } trailing: {
+                    paneTree(second)
+                })
+            }
+            return AnyView(VSplitView(fraction: session.paneFraction(id), minTop: 80, minBottom: 80) {
+                paneTree(first)
+            } bottom: {
+                paneTree(second)
+            })
+        }
+    }
+
+    /// One pane: its tab strip while the window is split (one pane uses
+    /// the strip at the top of the window), the bars that belong to the
+    /// focused pane, and its editor. A press anywhere in it focuses it.
+    private func paneView(_ pane: EditorPane) -> some View {
+        let focused = pane.id == session.focusedPaneID
+        let split = session.isSplit && !session.showsOnlyFocusedPane
+        let showsFind = focused && session.active.preview == nil && !session.active.showsPicture && session.find.isOpen
+        return VStack(flexGrow: 1, spacing: 0) {
+            if split, session.showsTabs {
+                EditorTabs(session: session, appearance: appearance, showsWindowControls: false, pane: pane)
+            }
+            if focused, let document = session.closingDocument { unsavedBar(document) }
+            if focused, let document = session.conflictDocument { conflictBar(document) }
+            if focused, session.active.preview == nil, !session.active.showsPicture, session.gotoOpen { gotoBar }
+            editor(appearance, pane: pane)
                 .overlay(
                     alignment: .topTrailing, insets: EdgeInsets(top: 12, trailing: 32),
                     style: showsFind ? OverlayStyle(cornerRadius: 8, padding: 0) : nil
@@ -107,21 +170,13 @@ struct LavaEditorView: View {
                     if showsFind { findBar }
                 }
         }
-        return VStack(flexGrow: 1, spacing: 0) {
-            if let side = session.sidePreview {
-                HSplitView(
-                    fraction: $session.sidePreviewFraction,
-                    minLeading: 200,
-                    minTrailing: 200
-                ) {
-                    mainPane
-                } trailing: {
-                    sidePreviewPane(side, appearance: appearance)
-                }
-            } else {
-                mainPane
-            }
+        // Which pane has the keyboard, while there is more than one.
+        .border(split && focused ? appearance.theme.accent.opacity(0.6) : .clear)
+        .onFrame { session.paneFrames[pane.id] = $0 }
+        .onAnyPress { _ in
+            if pane.id != session.focusedPaneID { session.focusPane(pane.id, keyboard: false) }
         }
+        .agentId("pane-\(pane.id)")
     }
 
     private func sidePreviewPane(_ preview: DocumentPreview, appearance: EditorAppearance) -> some View {
@@ -196,14 +251,21 @@ struct LavaEditorView: View {
         }
     }
 
-    private func editor(_ appearance: EditorAppearance) -> some View {
-        let chat = session.inlineChat.flatMap { $0.documentID == session.active.id ? $0 : nil }
-        let diff = session.visibleDiff
+    /// The editor of one pane, showing the document in front of it. The
+    /// focused pane has everything; another pane shows its document with
+    /// syntax colours and its own caret, and gets the language server's
+    /// colours, problems, git marks, completion and chat once focused —
+    /// those are kept for the document in front of the focused pane.
+    private func editor(_ appearance: EditorAppearance, pane: EditorPane) -> some View {
+        let focused = pane.id == session.focusedPaneID
+        let doc = (focused ? session.active : session.document(in: pane)) ?? session.active
+        let chat = focused ? session.inlineChat.flatMap { $0.documentID == doc.id ? $0 : nil } : nil
+        let diff = focused ? session.visibleDiff : doc.diff
         return VStack(flexGrow: 1, spacing: 0) {
-            if session.active.isSVG, session.active.isLoaded {
+            if doc.isSVG, doc.isLoaded {
                 HStack(spacing: 0) {
                     Spacer()
-                    Button(session.active.showsSVGSource ? "Show Preview" : "Show Source") {
+                    Button(doc.showsSVGSource ? "Show Preview" : "Show Source") {
                         session.toggleSVGSource()
                     }
                     .agentId("svg-toggle-source")
@@ -212,80 +274,80 @@ struct LavaEditorView: View {
                 .padding(.vertical, 4)
                 .background(appearance.theme.panel)
                 .flexShrink(0)
-            } else if diff == nil, !session.active.showsPicture {
+            } else if diff == nil, !doc.showsPicture {
                 Spacer().frame(height: .pt(6)).flexGrow(0)
             }
-            if let preview = session.active.preview {
+            if let preview = doc.preview {
                 previewBody(preview, appearance: appearance)
             } else if let diff {
                 DiffPane(session: session, model: diff, appearance: appearance, style: documentStyle(appearance))
                     .flexGrow(1)
                     .theme(appearance.documentTheme)
-            } else if let error = session.active.loadError {
+            } else if let error = doc.loadError {
                 // The file could not be read. Saying so beats an empty buffer,
                 // which looks exactly like an empty file — and would overwrite
                 // the real one on the next Ctrl+S.
                 VStack(flexGrow: 1, padding: 24, alignment: .center, spacing: 12) {
-                    Text(session.active.name, color: .primary)
+                    Text(doc.name, color: .primary)
                     Text(error, color: .muted)
                 }
-            } else if session.active.showsPicture, let image = session.active.picture,
-                      let url = session.active.url, let editor = session.imageEditor {
+            } else if doc.showsPicture, let image = doc.picture,
+                      let url = doc.url, let editor = session.imageEditor {
                 EditorPictureView(
                     picture: image, url: url,
-                    svg: session.active.isSVG && session.active.isModified ? session.active.text : nil,
+                    svg: doc.isSVG && doc.isModified ? doc.text : nil,
                     files: session.files, editor: editor
                 )
             } else {
-                let indentation = session.documentIndentation
+                let indentation = focused ? session.documentIndentation : session.indentationFormat(for: doc)
                 EditorView(
-                    text: session.text,
-                    isReadOnly: session.active.hasInvalidUTF8,
-                    highlighter: session.active.language.highlighter,
-                    indentation: session.active.indentation,
+                    text: focused ? session.text : session.textBinding(for: doc.id),
+                    isReadOnly: doc.hasInvalidUTF8,
+                    highlighter: doc.language.highlighter,
+                    indentation: doc.indentation,
                     indentationFormat: indentation,
-                    followBuffer: session.active.followBuffer,
-                    highlightSource: session.active.highlightSource,
-                    projectionSource: session.currentProjectionSource,
+                    followBuffer: doc.followBuffer,
+                    highlightSource: doc.highlightSource,
+                    projectionSource: focused ? session.currentProjectionSource : nil,
                     style: documentStyle(appearance),
                     font: session.documentFont(tabSize: indentation.tabSize),
                     showLineNumbers: session.showLineNumbers,
                     wraps: session.wraps,
                     visibleLines: 24,
                     search: session.find.isOpen ? session.find.search : TextSearch(),
-                    decorations: session.languageDecorations(),
-                    lineMarks: session.changeMarks(appearance),
-                    lineActions: session.currentLineActions,
+                    decorations: focused ? session.languageDecorations() : [],
+                    lineMarks: focused ? session.changeMarks(appearance) : [],
+                    lineActions: focused ? session.currentLineActions : [:],
                     onDecorationTap: { session.notice = $0.message },
-                    controller: session.controller,
+                    controller: pane.controller,
                     onZoom: { session.zoom(by: $0) },
-                    semanticHighlights: session.languageHighlights(),
-                    hoverCard: session.hoverCard,
-                    completion: session.completionList(),
+                    semanticHighlights: focused ? session.languageHighlights() : nil,
+                    hoverCard: focused ? session.hoverCard : nil,
+                    completion: focused ? session.completionList() : nil,
                     onCompletionPick: { session.completionPicked($0) },
                     onPointerOffset: { session.pointerMoved(to: $0) },
-                    onCaretDeparture: { [id = session.active.id] in session.recordCaretDeparture($0, documentID: id) },
+                    onCaretDeparture: { [id = doc.id] in session.recordCaretDeparture($0, documentID: id) },
                     onKey: { session.editorKey($0) },
                     onFollow: { session.follow(at: $0) },
                     lineGaps: chat.map { [EditorLineGap(line: session.chatAnchor.line, rows: $0.rows)] } ?? [],
-                    foldedLines: session.currentFoldedLines,
+                    foldedLines: focused ? session.currentFoldedLines : [],
                     stateStore: session.editorStates,
-                    stateKey: session.active.id,
+                    stateKey: doc.id,
                     zone: session.chatAnchor,
-                    lineEndHint: session.inlineBlameHint(),
+                    lineEndHint: focused ? session.inlineBlameHint() : nil,
                     overviewMarks: true
                 )
-                .documentVim(session, document: session.controller)
+                .documentVim(session, document: pane.controller)
                 .flexGrow(1)
                 .theme(appearance.documentTheme)
-                .agentId("editor")
+                .agentId(focused ? "editor" : "editor-pane-\(pane.id)")
                 .editorZone(session.chatAnchor, rows: chat?.rows ?? 0, isPresented: chat != nil) {
                     if let chat {
                         InlineChatView(session: session, chat: chat, appearance: appearance)
                     }
                 }
                 .overlay(
-                    isPresented: Binding(get: { session.isBlameCardVisible },
+                    isPresented: Binding(get: { focused && session.isBlameCardVisible },
                                          set: { if !$0 { session.dismissBlameCard() } }),
                     placement: BlameCard.placement(session.blame.anchor, scale: appearance.scale),
                     style: CommitCard.style(appearance)
@@ -853,6 +915,15 @@ extension EditorView {
                 session.vimMessage = nil
             case .jumpToMark(let name, let linewise):
                 session.jumpToVimMark(name, linewise: linewise)
+            case .closeTab(let write, let onlyIfModified, let force) where session.isSplit && document != nil:
+                // Split, `:q` closes the pane, as Vim's closes the window. Its
+                // tabs are not closed — they join the pane that takes focus —
+                // so nothing unsaved is at stake.
+                if write, !onlyIfModified || session.active.isModified {
+                    guard session.save() else { return }
+                }
+                _ = force
+                session.closePane()
             case .closeTab(let write, let onlyIfModified, let force):
                 guard document != nil else { session.vimMessage = "This comparison has no file to close."; return }
                 if write, !onlyIfModified || session.active.isModified {
@@ -886,6 +957,8 @@ extension EditorView {
                 session.open([url])
             case .switchTab(let next):
                 session.cycleBuffers(forward: next)
+            case .window(let command):
+                session.performWindowCommand(command)
             }
         }
         view.onVimAction = perform

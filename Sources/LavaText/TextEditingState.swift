@@ -718,6 +718,63 @@ public struct TextEditingState: Equatable {
 
 // MARK: - Lines and vertical movement
 
+/// The parts of an editing state that belong to one view of a buffer
+/// rather than to the buffer: the selection, the column vertical movement
+/// aims for, and the rows the view wrapped the text into. Two editors
+/// showing one document share its text and undo history, as Vim's windows
+/// on one buffer do, and each parks these while the other holds the state.
+public struct TextViewParts {
+    let revision: UInt64
+    let anchor: String.Index
+    let focus: String.Index
+    let anchorUTF8: Int
+    let focusUTF8: Int
+    let desiredColumn: Int?
+    let visualRows: [Range<Int>]?
+    let affinity: CaretAffinity
+}
+
+extension TextEditingState {
+    /// This view's parts, to park while another view holds the state.
+    public var viewParts: TextViewParts {
+        TextViewParts(revision: revision, anchor: anchor, focus: focus,
+                      anchorUTF8: utf8Offset(of: anchor), focusUTF8: utf8Offset(of: focus),
+                      desiredColumn: desiredColumn, visualRows: visualRows, affinity: affinity)
+    }
+
+    /// Puts a parked view's parts back. When the text has moved on since —
+    /// the other view edited — the selection follows the edits, as a mark
+    /// does, and the rows are dropped: they describe text that is gone, and
+    /// the view wraps again on its next pass.
+    public mutating func adoptViewParts(_ parts: TextViewParts) {
+        if parts.revision == revision {
+            anchor = parts.anchor
+            focus = parts.focus
+            visualRows = parts.visualRows
+            desiredColumn = parts.desiredColumn
+            affinity = parts.affinity
+            return
+        }
+        func rebased(_ offset: Int) -> Int {
+            guard let changes = changes(since: parts.revision) else { return min(offset, text.utf8.count) }
+            var offset = offset
+            for change in changes {
+                if offset >= change.offset + change.removedLength {
+                    offset += change.inserted.utf8.count - change.removedLength
+                } else if offset > change.offset {
+                    offset = change.offset
+                }
+            }
+            return min(max(0, offset), text.utf8.count)
+        }
+        anchor = index(atUTF8Offset: rebased(parts.anchorUTF8))
+        focus = index(atUTF8Offset: rebased(parts.focusUTF8))
+        visualRows = nil
+        desiredColumn = nil
+        affinity = .downstream
+    }
+}
+
 extension TextEditingState {
     /// Whether the buffer contains any hard line break.
     public var isMultiline: Bool { text.contains("\n") }

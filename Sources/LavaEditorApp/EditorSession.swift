@@ -45,6 +45,7 @@ final class EditorSession {
         // Every edit, save, reload and close passes through here, which is the
         // one place project search can hear about all of them. It debounces.
         didSet {
+            syncPanesWithDocuments(from: oldValue)
             dismissBlameCard()
             refreshActivePreview()
             projectSearch.buffersChanged()
@@ -69,6 +70,8 @@ final class EditorSession {
     var activeIndex = 0 {
         // The tab in front is the one whose highlighting a server is asked for.
         didSet {
+            // Whatever moved it, it is the focused pane's tab in front now.
+            syncFocusedPaneActive()
             guard activeIndex != oldValue else { return }
             refreshActivePreview()
             focusActiveAgentTerminal()
@@ -414,7 +417,23 @@ final class EditorSession {
     }
     @ObservationIgnored private var zoomRemainder: Float = 0
 
-    let controller = EditorController()
+    /// The window's editor panes, and how they are arranged. One pane until
+    /// something splits it; see `EditorPanes.swift` and `EditorSession+Panes`.
+    var panes: [EditorPane] = [EditorPane(id: 0, tabIDs: [], activeID: -1)]
+    var paneLayout: PaneLayout = .pane(0)
+    var focusedPaneID = 0
+    /// Where each split's divider is, by split id.
+    var paneFractions: [Int: Float] = [:]
+    /// Each pane's frame from the last layout, for `Ctrl+W h j k l`.
+    @ObservationIgnored var paneFrames: [Int: CanvasFrame] = [:]
+    @ObservationIgnored var nextPaneID = 1
+    /// Panes by when they last had the focus, latest first: what
+    /// `Ctrl+W h j k l` picks between two panes equally in the way.
+    @ObservationIgnored var recentPanes: [Int] = []
+
+    var focusedPane: EditorPane { panes.first { $0.id == focusedPaneID } ?? panes[0] }
+    /// The focused pane's editor: what every command acts on.
+    var controller: EditorController { focusedPane.controller }
     private var nextID = 1
 
     /// The terminals under the editor. See `TerminalPanel`.
@@ -497,7 +516,8 @@ final class EditorSession {
     @ObservationIgnored var tabStripFrame = CanvasFrame(x: 0, y: 0, w: 0, h: 0)
     @ObservationIgnored var tabViewportFrame = CanvasFrame(x: 0, y: 0, w: 0, h: 0)
     @ObservationIgnored var tabPanTime: Double = 0
-    @ObservationIgnored let tabScroll = ScrollPosition()
+    /// The focused pane's tab strip scroll position.
+    var tabScroll: ScrollPosition { focusedPane.tabScroll }
 
     /// Memo behind `activeLineCount`. Ignored by observation on purpose: it is
     /// derived from state that is already observed, and registering a write
@@ -828,29 +848,49 @@ final class EditorSession {
     var text: Binding<String> {
         Binding(
             get: { [weak self] in self?.active.text ?? "" },
+            set: { [weak self] in self?.activeTextEdited($0) }
+        )
+    }
+
+    /// The text of document `id`, for a pane's editor. Only the focused
+    /// pane's editor has the keyboard, so only the document in front is ever
+    /// written through one of these; a write to another is taken as-is.
+    func textBinding(for id: Int) -> Binding<String> {
+        Binding(
+            get: { [weak self] in self?.documents.first { $0.id == id }?.text ?? "" },
             set: { [weak self] newValue in
-                guard let self, self.documents.indices.contains(self.activeIndex) else { return }
-                guard self.documents[self.activeIndex].saveUnavailable == nil else { return }
-                guard self.documents[self.activeIndex].text != newValue else { return }
-                // Bytes, not characters: `utf8.count` is stored, a character
-                // count walks the buffer. One typed character is one to four.
-                let grew = newValue.utf8.count - self.documents[self.activeIndex].text.utf8.count
-                self.dismissBlameCard()
-                self.documents[self.activeIndex].text = newValue
-                self.markModified()
-                if let diff = self.documents[self.activeIndex].diff, diff.isEditable,
-                   let sourceIdx = self.diffSourceIndex(for: diff), sourceIdx != self.activeIndex {
-                    self.documents[sourceIdx].text = newValue
-                    self.documents[sourceIdx].isModified = true
-                }
+                guard let self else { return }
+                if self.active.id == id { self.activeTextEdited(newValue); return }
+                guard let index = self.documents.firstIndex(where: { $0.id == id }),
+                      self.documents[index].text != newValue else { return }
+                self.documents[index].text = newValue
+                self.documents[index].isModified = true
                 self.revision &+= 1
-                // Matches found against the previous text point at characters
-                // that have moved. Re-run rather than clear, so the bar keeps
-                // working while the user types into the document.
-                if self.find.isOpen, !self.find.query.isEmpty { self.runSearch() }
-                if !self.insertingCompletion { self.textEdited(typedOne: (1...4).contains(grew)) }
             }
         )
+    }
+
+    private func activeTextEdited(_ newValue: String) {
+        guard documents.indices.contains(activeIndex) else { return }
+        guard documents[activeIndex].saveUnavailable == nil else { return }
+        guard documents[activeIndex].text != newValue else { return }
+        // Bytes, not characters: `utf8.count` is stored, a character
+        // count walks the buffer. One typed character is one to four.
+        let grew = newValue.utf8.count - documents[activeIndex].text.utf8.count
+        dismissBlameCard()
+        documents[activeIndex].text = newValue
+        markModified()
+        if let diff = documents[activeIndex].diff, diff.isEditable,
+           let sourceIdx = diffSourceIndex(for: diff), sourceIdx != activeIndex {
+            documents[sourceIdx].text = newValue
+            documents[sourceIdx].isModified = true
+        }
+        revision &+= 1
+        // Matches found against the previous text point at characters
+        // that have moved. Re-run rather than clear, so the bar keeps
+        // working while the user types into the document.
+        if find.isOpen, !find.query.isEmpty { runSearch() }
+        if !insertingCompletion { textEdited(typedOne: (1...4).contains(grew)) }
     }
 
     /// Lines in the document in front, for the status bar.
@@ -988,10 +1028,13 @@ final class EditorSession {
         followActive()
     }
 
+    /// `:bn`, `:bp` and their menu items: the next tab of the focused pane.
     func cycleBuffers(forward: Bool) {
-        let count = documents.count
-        guard count > 1 else { return }
-        activateBuffer((activeIndex + (forward ? 1 : count - 1)) % count)
+        let tabs = paneTabs.map(\.id)
+        let count = tabs.count
+        guard count > 1, let at = tabs.firstIndex(of: active.id) else { return }
+        let next = tabs[(at + (forward ? 1 : count - 1)) % count]
+        if let index = documents.firstIndex(where: { $0.id == next }) { activateBuffer(index) }
     }
 
     func activateBuffer(_ index: Int) {
@@ -1363,7 +1406,11 @@ final class EditorSession {
         } else {
             ownsUnsaved = documents[target].isModified
         }
-        if ownsUnsaved {
+        // Another pane still has it open: closing this tab loses nothing.
+        let shownElsewhere = isSplit && panes.contains {
+            $0.id != focusedPaneID && $0.tabIDs.contains(documents[target].id)
+        }
+        if ownsUnsaved, !shownElsewhere {
             if target != activeIndex { activate(target) }
             pendingClose = documents[target].id
             return
@@ -1386,6 +1433,8 @@ final class EditorSession {
         defer { if let origin { recordDeparture(origin) } }
         if pendingClose == documents[index].id { pendingClose = nil }
         if saveConflict == documents[index].id { saveConflict = nil }
+        // Split: another pane may still show it, and then only this tab goes.
+        if closeTabInPane(documents[index].id) { return }
         forgetTab(documents[index].id)
         // Clamp against the shorter strip during the closing layout, so
         // the new tab row and its scroll offset reach the renderer together.
@@ -1398,9 +1447,13 @@ final class EditorSession {
         }
         let closingActive = index == activeIndex
         let activeID = active.id
+        // The neighbour in this pane's strip, which is the document list's
+        // order until the window is split.
+        let neighbour = closingActive ? closedTabNeighbour(of: documents[index].id) : nil
         documents.remove(at: index)
         if closingActive {
-            activeIndex = min(index, documents.count - 1)
+            activeIndex = neighbour.flatMap { id in documents.firstIndex { $0.id == id } }
+                ?? min(index, documents.count - 1)
             controller.restore(documents[activeIndex].position ?? .start)
             loadIfNeeded(activeIndex)
         } else if let i = documents.firstIndex(where: { $0.id == activeID }) {
@@ -1410,17 +1463,26 @@ final class EditorSession {
 
     /// Drops `id` at `dest` and keeps `activeIndex` on the same document.
     func reorderTab(id: Int, to dest: Int) {
-        guard let from = documents.firstIndex(where: { $0.id == id }) else {
+        // In the focused pane's strip; the document list follows while there
+        // is one pane, as it is what a saved session's tab order is read from.
+        let tabs = paneTabs
+        guard let from = tabs.firstIndex(where: { $0.id == id }) else {
             return
         }
-        let isPinned = documents[from].tabState == .pinned
+        let isPinned = tabs[from].tabState == .pinned
         let destination = EditorTabPolicy.dragDestination(
-            dest, in: documents.filter { $0.id != id }, isPinned: isPinned
+            dest, in: tabs.filter { $0.id != id }, isPinned: isPinned
         )
         guard from != destination else { return }
+        let pane = focusedPane
+        var order = tabs.map(\.id)
+        order.remove(at: from)
+        order.insert(id, at: destination)
+        pane.tabIDs = order
+        guard !isSplit else { return }
         let activeID = active.id
-        let document = documents.remove(at: from)
-        documents.insert(document, at: destination)
+        let byID = Dictionary(documents.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        documents = order.compactMap { byID[$0] }
         if let index = documents.firstIndex(where: { $0.id == activeID }) {
             activeIndex = index
         }
@@ -1458,7 +1520,7 @@ final class EditorSession {
 
     private func updateTabDrag(_ id: Int, x: Float) {
         let isPinned = documents.first(where: { $0.id == id })?.tabState == .pinned
-        let remaining = documents.filter { $0.id != id }
+        let remaining = paneTabs.filter { $0.id != id }
         let proposed = remaining.firstIndex { document in
             guard let frame = tabFrames[document.id] else { return false }
             return x < frame.x + frame.w * 0.5

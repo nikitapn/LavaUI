@@ -669,8 +669,38 @@ final class EditingSlot {
     /// Whether anything has been put here yet — a new slot's state is an
     /// empty placeholder, not a document.
     var isFilled = false
+    /// The editor whose selection and wrapped rows are in `state` now. Two
+    /// editors on one document (a split) share its text and undo history;
+    /// each holds its own caret and rows, swapped in when it touches the
+    /// state (`claim`). With one editor this is a comparison and nothing else.
+    private var holder: ObjectIdentifier?
+    private var parked: [ObjectIdentifier: TextViewParts] = [:]
 
     init(_ state: TextEditingState = TextEditingState("")) { self.state = state }
+
+    /// Makes `state` carry `viewer`'s selection and rows, parking whoever
+    /// held it. A viewer seen for the first time starts where the holder is,
+    /// as a new Vim window on a buffer does.
+    @inline(__always)
+    func claim(for viewer: ObjectIdentifier) {
+        guard holder != viewer else { return }
+        swapIn(viewer)
+    }
+
+    private func swapIn(_ viewer: ObjectIdentifier) {
+        if let holder { parked[holder] = state.viewParts }
+        if let mine = parked.removeValue(forKey: viewer) { state.adoptViewParts(mine) }
+        holder = viewer
+    }
+
+    /// `viewer` no longer shows this document: forget its view.
+    func release(_ viewer: ObjectIdentifier) {
+        parked[viewer] = nil
+        if holder == viewer { holder = nil }
+    }
+
+    /// How many editors have a view of this document, for tests.
+    var viewerCount: Int { parked.count + (holder == nil ? 0 : 1) }
 }
 
 /// Editing state kept per document rather than per editor: undo history,

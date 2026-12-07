@@ -1558,6 +1558,10 @@ extension LeafNode {
             case KeyCode.v:
                 vimCharacter("\u{16}", vim: vim, binding: binding)
                 return true
+            case KeyCode.w where vim.mode == .normal:
+                // Vim's window commands: `Ctrl+W` then a key.
+                vimCharacter("\u{17}", vim: vim, binding: binding)
+                return true
             case KeyCode.o where vim.mode == .normal, KeyCode.i where vim.mode == .normal:
                 // Vim's jump list is the editor's navigation history.
                 performVimInput(binding: binding) {

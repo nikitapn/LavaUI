@@ -6,20 +6,35 @@ struct EditorTabs: View {
     /// False when something to the left — the project sidebar — carries the
     /// window's buttons, as it does when it runs the full height of the window.
     var showsWindowControls = true
+    /// The pane whose tabs these are; the focused pane's when nil, which is
+    /// the window's only strip until it is split.
+    var pane: EditorPane? = nil
     @State private var contextMenu: TabContextMenu.Anchor? = nil
 
     private var stripHeight: Float { 54 * appearance.scale }
     private var tabHeight: Float { 42 * appearance.scale }
 
+    private var shownPane: EditorPane { pane ?? session.focusedPane }
+    /// Whether this strip is the focused pane's: only that one is measured
+    /// and dragged in, as there is one drag and one set of tab frames.
+    private var isFocusedStrip: Bool { shownPane.id == session.focusedPaneID }
+
+    /// A click in another pane's strip focuses that pane first: everything
+    /// a tab does acts on the focused pane.
+    private func focusThisPane() {
+        if !isFocusedStrip { session.focusPane(shownPane.id, keyboard: false) }
+    }
+
     var body: some View {
         let theme = appearance.theme
         let menuStyle = TabContextMenu.style(theme: theme)
         let anchor = contextMenu
+        let focusedStrip = isFocusedStrip
         return TabStrip(
             style: .init(height: stripHeight, tabHeight: tabHeight, spacing: 4 * appearance.scale,
                          tabInsets: .zero, dragAreaMinWidth: 32),
-            position: session.tabScroll,
-            onViewport: { session.tabViewportFrame = $0 }
+            position: shownPane.tabScroll,
+            onViewport: { if focusedStrip { session.tabViewportFrame = $0 } }
         ) {
             if showsWindowControls, WindowBridge.drawsOwnChrome {
                 WindowControls(style: appearance.windowControls)
@@ -32,7 +47,10 @@ struct EditorTabs: View {
             }
         } newButton: {
             HStack(height: .pt(tabHeight), padding: 0, alignment: .center, spacing: 0) {
-                HStack(padding: 9 * appearance.scale, alignment: .center, onClick: { session.newDocument() }) {
+                HStack(padding: 9 * appearance.scale, alignment: .center, onClick: {
+                    focusThisPane()
+                    session.newDocument()
+                }) {
                     Mark(.plus, size: 11 * appearance.scale, color: theme.textSecondary, lineWidth: 1.8)
                 }
                 .hoverBackground(theme.hover)
@@ -42,12 +60,12 @@ struct EditorTabs: View {
                 .agentId("new-document")
             }
         } content: {
-            ForEach(session.documents) { document in
+            ForEach(session.tabs(of: shownPane)) { document in
                 tab(document)
             }
         }
         .background(theme.panel)
-        .onFrame { session.tabStripFrame = $0 }
+        .onFrame { if focusedStrip { session.tabStripFrame = $0 } }
         .overlayLayer {
             Canvas(label: "tab-drop", width: .pct(100), height: .pct(100),
                    continuousRedraw: session.tabDrag != nil) { list, frame in
@@ -80,7 +98,7 @@ struct EditorTabs: View {
     }
 
     private func tab(_ document: EditorDocument) -> some View {
-        let selected = document.id == session.active.id
+        let selected = document.id == (session.isSplit ? shownPane.activeID : session.active.id)
         let theme = appearance.theme
         let pinned = document.tabState == .pinned
         let uprightFont = selected ? session.fonts.tabSelected : session.fonts.tab
@@ -103,6 +121,7 @@ struct EditorTabs: View {
                 }
             } : nil,
             onSelect: {
+                focusThisPane()
                 if let index = session.documents.firstIndex(where: { $0.id == document.id }) {
                     let point = PointerState.window
                     let clicks = ClickCounter.register(x: point.x, y: point.y)
@@ -110,15 +129,17 @@ struct EditorTabs: View {
                     session.activate(index)
                 }
             }, onClose: {
+                focusThisPane()
                 if let index = session.documents.firstIndex(where: { $0.id == document.id }) {
                     session.requestClose(index)
                 }
             }
         )
-        .onFrame { session.tabFrames[document.id] = $0 }
-        .onDragGesture { session.dragTab(document.id, $0) }
+        .onFrame { if isFocusedStrip { session.tabFrames[document.id] = $0 } }
+        .onDragGesture { if isFocusedStrip { session.dragTab(document.id, $0) } }
         .onAnyPress { button in
             guard button == PointerButton.right else { return }
+            focusThisPane()
             let point = PointerState.window
             contextMenu = TabContextMenu.Anchor(id: document.id, x: point.x, y: point.y)
         }

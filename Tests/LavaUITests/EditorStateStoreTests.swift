@@ -90,6 +90,69 @@ final class EditorStateStoreTests: XCTestCase {
         XCTAssertFalse(try leaf().editing.canUndo)
     }
 
+    private func editorLeaves() throws -> [LeafNode] {
+        var found: [LeafNode] = []
+        func walk(_ node: any AnyViewNode) {
+            if let leaf = node as? LeafNode, leaf.kind == .editor { found.append(leaf) }
+            node.childNodes.forEach(walk)
+        }
+        walk(try XCTUnwrap(host.rootNode))
+        return found
+    }
+
+    /// Two editors on one document — a split — share its text and undo
+    /// history, as Vim's windows on one buffer do, and each keeps its own
+    /// caret, which follows the other's edits as a mark would.
+    func testTwoEditorsOnOneDocumentShareTextAndHistoryNotTheCaret() throws {
+        let store = EditorStateStore()
+        let left = EditorController(), right = EditorController()
+        var text = "alpha\nbeta\n"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let split = HStack {
+            EditorView(text: binding, controller: left, stateStore: store, stateKey: 1)
+            EditorView(text: binding, controller: right, stateStore: store, stateKey: 1)
+        }
+        settle(split)
+        let leaves = try editorLeaves()
+        XCTAssertEqual(leaves.count, 2)
+        let (a, b) = (leaves[0], leaves[1])
+
+        // The right editor's caret on "beta".
+        b.editing.setCursor(b.editing.index(atOffset: 8))
+        // An edit on the left, before it.
+        a.editing.setCursor(a.editing.text.startIndex)
+        a.editing.insert(">> ")
+        text = a.editing.text
+        settle(split)
+
+        XCTAssertEqual(b.editing.text, ">> alpha\nbeta\n", "one buffer")
+        XCTAssertEqual(b.editing.offset(of: b.editing.focus), 11, "the right caret moved with the edit before it")
+        XCTAssertEqual(a.editing.offset(of: a.editing.focus), 3, "the left caret is its own")
+
+        // Undo from the right takes back the left's edit: one history.
+        XCTAssertTrue(b.editing.canUndo)
+        XCTAssertTrue(b.editing.undo())
+        XCTAssertEqual(a.editing.text, "alpha\nbeta\n")
+    }
+
+    func testAnEditorLeavingADocumentGivesUpItsView() throws {
+        let store = EditorStateStore()
+        var text = "one\n"
+        let binding = Binding(get: { text }, set: { text = $0 })
+        settle(HStack {
+            EditorView(text: binding, stateStore: store, stateKey: 1)
+            EditorView(text: binding, stateStore: store, stateKey: 1)
+        })
+        _ = try editorLeaves().map { $0.editing.text }
+        XCTAssertEqual(store.slot(for: 1).viewerCount, 2)
+        settle(HStack {
+            EditorView(text: binding, stateStore: store, stateKey: 1)
+            EditorView(text: .constant("two\n"), stateStore: store, stateKey: 2)
+        })
+        _ = try editorLeaves().map { $0.editing.text }
+        XCTAssertEqual(store.slot(for: 1).viewerCount, 1)
+    }
+
     func testRetainForgetsClosedDocuments() {
         let store = EditorStateStore()
         let slot = store.slot(for: 1)

@@ -21,7 +21,7 @@ public struct LavaEditorApp {
             return [KeyCode.w, KeyCode.u, KeyCode.b, KeyCode.e, KeyCode.h, KeyCode.p, KeyCode.n].contains(key)
         }
         return [KeyCode.b, KeyCode.f, KeyCode.v, KeyCode.r, KeyCode.o, KeyCode.i, KeyCode.a, KeyCode.x,
-                KeyCode.d, KeyCode.u, KeyCode.e, KeyCode.y].contains(key)
+                KeyCode.d, KeyCode.u, KeyCode.e, KeyCode.y, KeyCode.w].contains(key)
     }
 
     public static func main() {
@@ -377,6 +377,14 @@ public struct LavaEditorApp {
                          isEnabled: session.canNavigateBack) { session.navigateHistory(forward: false) }
                 MenuItem("Go Forward", id: "view.go-forward", shortcut: KeyShortcut(KeyCode.right, .option),
                          isEnabled: session.canNavigateForward) { session.navigateHistory(forward: true) }
+                MenuSeparator()
+                MenuItem("Split Right", id: "view.split-right") { session.splitPane(.columns) }
+                MenuItem("Split Down", id: "view.split-down") { session.splitPane(.rows) }
+                MenuItem("Next Split", id: "view.next-split", isEnabled: session.isSplit) { session.focusNextPane() }
+                MenuItem("Close Split", id: "view.close-split", isEnabled: session.isSplit) { session.closePane() }
+                MenuItem("Close Other Splits", id: "view.only-split", isEnabled: session.isSplit) {
+                    session.closeOtherPanes()
+                }
                 MenuSeparator()
                 MenuItem("Zoom In", id: "view.zoom-in", shortcut: KeyShortcut(KeyCode.equal, [.primary, .shift])) {
                     session.zoomWindow(.increase)

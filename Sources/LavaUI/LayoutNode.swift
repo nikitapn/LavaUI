@@ -499,9 +499,20 @@ final class LeafNode: YogaBoxNode {
     /// itself, so an edit mutates in place exactly as a stored property
     /// would — a get/set pair would copy the buffer on every keystroke.
     var editing: TextEditingState {
-        get { editingSlot.state }
-        _modify { yield &editingSlot.state }
-        set { editingSlot.state = newValue }
+        // Another editor on the same document may hold the slot: claiming
+        // puts this one's caret and rows back first (`EditingSlot.claim`).
+        get {
+            editingSlot.claim(for: ObjectIdentifier(self))
+            return editingSlot.state
+        }
+        _modify {
+            editingSlot.claim(for: ObjectIdentifier(self))
+            yield &editingSlot.state
+        }
+        set {
+            editingSlot.claim(for: ObjectIdentifier(self))
+            editingSlot.state = newValue
+        }
     }
     /// Where `editing` lives: the node's own, or a store's.
     var cursorBlink = true
@@ -512,7 +523,10 @@ final class LeafNode: YogaBoxNode {
     var onVimPending: ((String) -> Void)?
     var onVimHover: ((Int?) -> Void)?
     var onVimAction: ((VimAction) -> Void)?
-    var editingSlot = EditingSlot()
+    var editingSlot = EditingSlot() {
+        // Off to another document: this editor no longer has a view of that one.
+        didSet { if oldValue !== editingSlot { oldValue.release(ObjectIdentifier(self)) } }
+    }
     /// The store key `editingSlot` came from, if any.
     var editingKey: AnyHashable?
     var isReadOnly = false
@@ -608,7 +622,9 @@ final class LeafNode: YogaBoxNode {
     var pointerCursor: CursorShape?
 
     deinit {
+        editingSlot.claim(for: ObjectIdentifier(self))
         vim?.cancel(in: &editingSlot.state, completeCount: false)
+        editingSlot.release(ObjectIdentifier(self))
         // A leaf can go away with its handler still installed — an unmount, a
         // window closing — and the count has to come back down, or the walk
         // stays switched on for a widget that no longer exists.
