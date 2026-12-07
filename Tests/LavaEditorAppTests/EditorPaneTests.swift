@@ -1,4 +1,5 @@
 import Foundation
+import LavaProjectCore
 import LavaText
 @testable import LavaUI
 import XCTest
@@ -225,5 +226,85 @@ final class EditorPaneTests: XCTestCase {
         session.showsSidebar = false
         session.performWindowCommand(.left)
         XCTAssertFalse(project.treeFocused)
+    }
+
+    func testSplitPanesSaveAndRestoreWithSession() throws {
+        let a = try file("a.txt", "alpha\n")
+        let b = try file("b.txt", "beta\n")
+        let c = try file("c.txt", "gamma\n")
+        let d = try file("d.txt", "delta\n")
+
+        let session = EditorSession()
+        session.open([a, b])
+        let leftID = session.focusedPaneID
+        session.splitPane(.columns)
+        session.open([c])
+        guard case .split(let colSplitID, .columns, _, _) = session.paneLayout else {
+            return XCTFail("expected column split: \(session.paneLayout)")
+        }
+        session.paneFractions[colSplitID] = 0.35
+
+        session.splitPane(.rows)
+        session.open([d])
+        guard case .split(_, .columns, _, .split(let rowSplitID, .rows, _, _)) = session.paneLayout else {
+            return XCTFail("expected nested row split: \(session.paneLayout)")
+        }
+        session.paneFractions[rowSplitID] = 0.7
+
+        // Focus left pane and switch it to a.txt.
+        session.focusPane(leftID, keyboard: false)
+        let aIndex = try XCTUnwrap(session.documents.firstIndex { $0.name == "a.txt" })
+        session.activate(aIndex)
+
+        // Round-trip through EditorWorkspace (relative paths) and JSON.
+        let snapshot = session.sessionSnapshot()
+        XCTAssertNotNil(snapshot.paneLayout)
+        let workspaceURL = scratchRoot.appendingPathComponent("test.lava-workspace")
+        let data = try EditorWorkspace.encode(snapshot, at: workspaceURL)
+        let decoded = try EditorWorkspace.decode(data, at: workspaceURL)
+
+        let restored = EditorSession()
+        restored.applySession(decoded, revealActive: false)
+
+        XCTAssertTrue(restored.isSplit)
+        XCTAssertEqual(restored.panes.count, 3)
+        guard case .split(let rColID, .columns, .pane(let rLeft),
+                          .split(let rRowID, .rows, .pane(let rTopRight), .pane(let rBottomRight))) = restored.paneLayout
+        else {
+            return XCTFail("unexpected restored layout: \(restored.paneLayout)")
+        }
+        XCTAssertEqual(restored.paneFractions[rColID] ?? 0, 0.35, accuracy: 0.001)
+        XCTAssertEqual(restored.paneFractions[rRowID] ?? 0, 0.7, accuracy: 0.001)
+        XCTAssertEqual(restored.focusedPaneID, rLeft)
+        XCTAssertEqual(restored.active.name, "a.txt")
+
+        let leftPane = try XCTUnwrap(restored.pane(rLeft))
+        let topRightPane = try XCTUnwrap(restored.pane(rTopRight))
+        let bottomRightPane = try XCTUnwrap(restored.pane(rBottomRight))
+        XCTAssertEqual(names(restored, leftPane), ["a.txt", "b.txt"])
+        XCTAssertEqual(names(restored, topRightPane), ["b.txt", "c.txt"])
+        XCTAssertEqual(names(restored, bottomRightPane), ["c.txt", "d.txt"])
+        XCTAssertEqual(restored.document(in: leftPane)?.name, "a.txt")
+        XCTAssertEqual(restored.document(in: topRightPane)?.name, "c.txt")
+        XCTAssertEqual(restored.document(in: bottomRightPane)?.name, "d.txt")
+
+        // Every visible pane's active document is loaded on restore.
+        for pane in restored.panes {
+            let doc = try XCTUnwrap(restored.document(in: pane))
+            XCTAssertTrue(doc.isLoaded, "\(doc.name) should be loaded for visible pane")
+        }
+    }
+
+    func testApplyingSinglePaneSessionResetsPreviousSplit() throws {
+        let session = try session()
+        session.splitPane(.columns)
+        XCTAssertTrue(session.isSplit)
+
+        let single = EditorSessionSnapshot(files: [.init(path: try file("only.txt").path)])
+        session.applySession(single, revealActive: false)
+        XCTAssertFalse(session.isSplit)
+        XCTAssertEqual(session.panes.count, 1)
+        XCTAssertTrue(session.paneFractions.isEmpty)
+        XCTAssertEqual(session.active.name, "only.txt")
     }
 }

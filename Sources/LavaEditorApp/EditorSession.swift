@@ -720,6 +720,7 @@ final class EditorSession {
             documents = [EditorDocument(id: takeID(), url: nil, text: "")]
         }
         activeIndex = documents.firstIndex { $0.url?.path == saved.activePath } ?? 0
+        restorePanes(from: saved.paneLayout)
         tabScroll.scrollToTop()
 
         resetDocumentZoom()
@@ -730,6 +731,14 @@ final class EditorSession {
         if let size = saved.fontSize { zoomDocument(to: size) }
         controller.restore(active.position ?? .start)
         loadIfNeeded(activeIndex)
+        if isSplit {
+            for pane in panes where pane.id != focusedPaneID {
+                if let index = documents.firstIndex(where: { $0.id == pane.activeID }) {
+                    loadIfNeeded(index)
+                    pane.controller.restore(documents[index].position ?? .start)
+                }
+            }
+        }
         if revealActive {
             followActive()
         } else if let url = active.url, let project {
@@ -778,7 +787,8 @@ final class EditorSession {
             sidebarFraction: hasProjectChrome ? sidebarFraction : nil,
             sidebarView: hasProjectChrome ? sidebarView.rawValue : nil,
             bottomPanelFraction: terminal.editorFraction == 0.66 ? nil : terminal.editorFraction,
-            showsTabs: showsTabs ? nil : false
+            showsTabs: showsTabs ? nil : false,
+            paneLayout: snapshotPaneLayout()
         )
     }
 

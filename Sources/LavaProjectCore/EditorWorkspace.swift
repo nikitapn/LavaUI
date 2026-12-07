@@ -49,6 +49,27 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    public indirect enum PaneNode: Codable, Equatable, Sendable {
+        public enum Axis: String, Codable, Equatable, Sendable {
+            case columns
+            case rows
+        }
+
+        case pane(tabs: [String], activePath: String?, focused: Bool?)
+        case split(axis: Axis, fraction: Float, first: PaneNode, second: PaneNode)
+
+        fileprivate func mappingPaths(_ transform: (String) -> String) -> Self {
+            switch self {
+            case .pane(let tabs, let activePath, let focused):
+                return .pane(tabs: tabs.map(transform), activePath: activePath.map(transform), focused: focused)
+            case .split(let axis, let fraction, let first, let second):
+                return .split(axis: axis, fraction: fraction,
+                              first: first.mappingPaths(transform),
+                              second: second.mappingPaths(transform))
+            }
+        }
+    }
+
     public var files: [File]
     public var activePath: String?
     /// Document-only zoom in unscaled font pixels.
@@ -60,11 +81,13 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
     public var sidebarView: String?
     public var bottomPanelFraction: Float?
     public var showsTabs: Bool?
+    public var paneLayout: PaneNode?
 
     public init(files: [File] = [], activePath: String? = nil, fontSize: Int? = nil,
                 projectRoot: String? = nil, expandedFolders: [String]? = nil,
                 showsSidebar: Bool? = nil, sidebarFraction: Float? = nil,
-                sidebarView: String? = nil, bottomPanelFraction: Float? = nil, showsTabs: Bool? = nil) {
+                sidebarView: String? = nil, bottomPanelFraction: Float? = nil,
+                showsTabs: Bool? = nil, paneLayout: PaneNode? = nil) {
         self.files = files
         self.activePath = activePath
         self.fontSize = fontSize
@@ -75,11 +98,12 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         self.sidebarView = sidebarView
         self.bottomPanelFraction = bottomPanelFraction
         self.showsTabs = showsTabs
+        self.paneLayout = paneLayout
     }
 
     private enum CodingKeys: String, CodingKey {
         case files, activePath, fontSize = "documentZoomSize", projectRoot, expandedFolders,
-             showsSidebar, sidebarFraction, sidebarView, bottomPanelFraction, showsTabs
+             showsSidebar, sidebarFraction, sidebarView, bottomPanelFraction, showsTabs, paneLayout
     }
     private enum LegacyKeys: String, CodingKey { case fontSize }
 
@@ -97,6 +121,7 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
         sidebarView = try values.decodeIfPresent(String.self, forKey: .sidebarView)
         bottomPanelFraction = try values.decodeIfPresent(Float.self, forKey: .bottomPanelFraction)
         showsTabs = try values.decodeIfPresent(Bool.self, forKey: .showsTabs)
+        paneLayout = try values.decodeIfPresent(PaneNode.self, forKey: .paneLayout)
     }
 
     fileprivate func mappingPaths(_ transform: (String) -> String) -> Self {
@@ -108,6 +133,7 @@ public struct EditorSessionSnapshot: Codable, Equatable, Sendable {
             file.path = transform(file.path)
             return file
         }
+        result.paneLayout = paneLayout?.mappingPaths(transform)
         return result
     }
 }

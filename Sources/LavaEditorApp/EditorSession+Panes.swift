@@ -1,4 +1,5 @@
 import Foundation
+import LavaProjectCore
 import LavaText
 import LavaUI
 
@@ -336,5 +337,136 @@ extension EditorSession {
     func paneFraction(_ splitID: Int) -> Binding<Float> {
         Binding(get: { [weak self] in self?.paneFractions[splitID] ?? 0.5 },
                 set: { [weak self] in self?.paneFractions[splitID] = $0 })
+    }
+
+    // MARK: Persistence
+
+    /// Encodes the split tree for `EditorSessionSnapshot`. Nil when not split
+    /// (or when only one pane has saved file tabs), keeping single-pane
+    /// snapshots unchanged.
+    func snapshotPaneLayout() -> EditorSessionSnapshot.PaneNode? {
+        guard isSplit else { return nil }
+        let pathByID: [Int: String] = Dictionary(
+            uniqueKeysWithValues: documents.compactMap { doc in
+                doc.url.map { (doc.id, $0.standardizedFileURL.path) }
+            }
+        )
+        func encode(_ layout: PaneLayout) -> EditorSessionSnapshot.PaneNode? {
+            switch layout {
+            case .pane(let id):
+                guard let pane = pane(id) else { return nil }
+                var seen = Set<String>()
+                let tabs = pane.tabIDs.compactMap { pathByID[$0] }.filter { seen.insert($0).inserted }
+                guard !tabs.isEmpty else { return nil }
+                let active = pathByID[pane.activeID] ?? tabs.first
+                return .pane(tabs: tabs, activePath: active, focused: id == focusedPaneID ? true : nil)
+            case .split(let id, let axis, let first, let second):
+                let a = encode(first)
+                let b = encode(second)
+                switch (a, b) {
+                case (let a?, let b?):
+                    let savedAxis: EditorSessionSnapshot.PaneNode.Axis = axis == .columns ? .columns : .rows
+                    return .split(axis: savedAxis, fraction: paneFractions[id] ?? 0.5, first: a, second: b)
+                case (let single?, nil), (nil, let single?):
+                    return single
+                case (nil, nil):
+                    return nil
+                }
+            }
+        }
+        guard case .split? = encode(paneLayout) else { return nil }
+        return encode(paneLayout)
+    }
+
+    /// Rebuilds `panes`, `paneLayout`, `paneFractions`, and `focusedPaneID`
+    /// from a saved snapshot after `documents` has been populated. Falls back
+    /// cleanly to a single pane when `saved` is nil or collapses to one pane.
+    func restorePanes(from saved: EditorSessionSnapshot.PaneNode?) {
+        func resetSinglePane() {
+            let activeID = documents.indices.contains(activeIndex) ? documents[activeIndex].id : -1
+            let root = EditorPane(id: 0, tabIDs: documents.map(\.id), activeID: activeID)
+            panes = [root]
+            paneLayout = .pane(0)
+            focusedPaneID = 0
+            paneFractions = [:]
+            paneFrames = [:]
+            recentPanes = []
+            nextPaneID = 1
+        }
+
+        guard let saved else {
+            resetSinglePane()
+            return
+        }
+
+        var idByPath: [String: Int] = [:]
+        for doc in documents {
+            if let path = doc.url?.standardizedFileURL.path, idByPath[path] == nil {
+                idByPath[path] = doc.id
+            }
+        }
+
+        var nextID = 0
+        var newPanes: [EditorPane] = []
+        var newFractions: [Int: Float] = [:]
+        var restoredFocusedID: Int?
+
+        func decode(_ node: EditorSessionSnapshot.PaneNode) -> PaneLayout? {
+            switch node {
+            case .pane(let tabs, let activePath, let focused):
+                var seen = Set<Int>()
+                let tabIDs = tabs.compactMap { idByPath[URL(fileURLWithPath: $0).standardizedFileURL.path] }
+                    .filter { seen.insert($0).inserted }
+                guard !tabIDs.isEmpty else { return nil }
+                let resolvedActive = activePath
+                    .flatMap { idByPath[URL(fileURLWithPath: $0).standardizedFileURL.path] }
+                    .flatMap { tabIDs.contains($0) ? $0 : nil }
+                    ?? tabIDs[0]
+                let id = nextID
+                nextID += 1
+                newPanes.append(EditorPane(id: id, tabIDs: tabIDs, activeID: resolvedActive))
+                if focused == true, restoredFocusedID == nil { restoredFocusedID = id }
+                return .pane(id)
+            case .split(let axis, let fraction, let first, let second):
+                let a = decode(first)
+                let b = decode(second)
+                switch (a, b) {
+                case (let a?, let b?):
+                    let splitID = nextID
+                    nextID += 1
+                    newFractions[splitID] = min(0.9, max(0.1, fraction))
+                    return .split(id: splitID, axis: axis == .columns ? .columns : .rows, first: a, second: b)
+                case (let single?, nil), (nil, let single?):
+                    return single
+                case (nil, nil):
+                    return nil
+                }
+            }
+        }
+
+        guard let layout = decode(saved), newPanes.count > 1 else {
+            resetSinglePane()
+            return
+        }
+
+        let targetFocus = restoredFocusedID ?? newPanes[0].id
+        let shown = Set(newPanes.flatMap(\.tabIDs))
+        let orphans = documents.map(\.id).filter { !shown.contains($0) }
+        if !orphans.isEmpty, let focused = newPanes.first(where: { $0.id == targetFocus }) {
+            focused.tabIDs += orphans
+        }
+
+        panes = newPanes
+        paneLayout = layout
+        paneFractions = newFractions
+        focusedPaneID = targetFocus
+        paneFrames = [:]
+        recentPanes = []
+        nextPaneID = nextID
+
+        if let focused = pane(targetFocus),
+           let index = documents.firstIndex(where: { $0.id == focused.activeID }) {
+            activeIndex = index
+        }
     }
 }
