@@ -3,6 +3,11 @@ import Glibc
 import LavaProjectCore
 import LavaUI
 
+enum PendingExit: Equatable {
+    case quit
+    case reload
+}
+
 /// Relaunches the binary at its original path. The build may have already
 /// replaced the inode that /proc/self/exe points to by the time we reload.
 final class WindowReload {
@@ -45,10 +50,10 @@ final class WindowReload {
         return state
     }
 
-    func request(session: EditorSession, editor: Editor) {
+    func request(session: EditorSession, editor: Editor, force: Bool = false) {
         guard !scheduled else { return }
-        guard !session.hasUnsavedWork else {
-            session.notice = "Save modified buffers before reloading the window."
+        if !force, session.hasUnsavedWork {
+            session.pendingExit = .reload
             return
         }
         guard FileManager.default.isExecutableFile(atPath: executable) else {

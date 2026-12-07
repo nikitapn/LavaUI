@@ -980,6 +980,62 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertTrue(hintText?.contains("Add sample") == true, "hint: \(hintText ?? "nil")")
     }
 
+    func testRequestExitPromptsWithModifiedFilesAndSupportsCancelContinueAndSaveAll() throws {
+        let first = scratchRoot.appendingPathComponent("a.txt")
+        let second = scratchRoot.appendingPathComponent("b.txt")
+        let clean = scratchRoot.appendingPathComponent("c.txt")
+        try writeFile(first, "a0")
+        try writeFile(second, "b0")
+        try writeFile(clean, "c0")
+
+        let session = EditorSession()
+        var confirmed: [PendingExit] = []
+        session.onConfirmExit = { confirmed.append($0) }
+        session.open([first, second, clean])
+
+        // Clean session exits immediately without prompting.
+        XCTAssertTrue(session.requestExit(.quit))
+        XCTAssertNil(session.pendingExit)
+        XCTAssertEqual(confirmed, [.quit])
+        confirmed.removeAll()
+
+        for file in [first, second] {
+            let idx = try XCTUnwrap(session.documents.firstIndex { $0.url == file })
+            session.loadIfNeeded(idx)
+            session.documents[idx].text = "edited-\(file.lastPathComponent)"
+            session.documents[idx].isModified = true
+        }
+
+        // Reload with unsaved work opens the modal and lists only modified files.
+        XCTAssertFalse(session.requestExit(.reload))
+        XCTAssertEqual(session.pendingExit, .reload)
+        XCTAssertEqual(confirmed, [])
+        XCTAssertEqual(session.modifiedDocuments.map(\.name), ["a.txt", "b.txt"])
+
+        // Cancel closes the modal without exiting.
+        session.cancelPendingExit()
+        XCTAssertNil(session.pendingExit)
+        XCTAssertEqual(confirmed, [])
+
+        // Continue Exit proceeds without saving to disk.
+        XCTAssertFalse(session.requestExit(.quit))
+        session.resolvePendingExit(save: false)
+        XCTAssertNil(session.pendingExit)
+        XCTAssertEqual(confirmed, [.quit])
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "a0")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "b0")
+        confirmed.removeAll()
+
+        // Save All writes all modified buffers and proceeds with the reload.
+        XCTAssertFalse(session.requestExit(.reload))
+        session.resolvePendingExit(save: true)
+        XCTAssertNil(session.pendingExit)
+        XCTAssertEqual(confirmed, [.reload])
+        XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "edited-a.txt")
+        XCTAssertEqual(try String(contentsOf: second, encoding: .utf8), "edited-b.txt")
+        XCTAssertFalse(session.hasUnsavedWork)
+    }
+
     func testSaveAllWritesBackgroundBuffersAndSkipsCleanUntitledTab() throws {
         let first = scratchRoot.appendingPathComponent("first.txt")
         let second = scratchRoot.appendingPathComponent("second.txt")

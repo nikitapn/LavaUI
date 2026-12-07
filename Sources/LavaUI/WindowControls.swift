@@ -51,6 +51,11 @@ public enum WindowBridge {
     /// Hides the window without ending it.
     nonisolated(unsafe) public static var minimize: (@Sendable () -> Void)?
 
+    /// Optional gate for the main window's close button (`WindowControls`).
+    /// Return `false` to keep the window open (for example, while showing an
+    /// unsaved-changes dialog); returning `true` proceeds with closing.
+    nonisolated(unsafe) public static var shouldClose: (() -> Bool)?
+
     /// Fills the screen with this window, or gives it its old shape back.
     ///
     /// Nil in a windowed build, where the window manager owns the decision.
@@ -144,7 +149,9 @@ public enum WindowBridge {
     /// Ends the window the caller is drawing in. Takes effect at the end of
     /// the frame, so it is safe to call from a control's own handler.
     static func requestClose() {
-        LavaApp.closeWindow(WindowScope.currentOrMain.windowID)
+        let id = WindowScope.currentOrMain.windowID
+        if id == .main, let shouldClose, !shouldClose() { return }
+        LavaApp.closeWindow(id)
     }
 }
 
@@ -379,8 +386,16 @@ private func control(
                     && gesture.localX <= gesture.frame.w
                     && gesture.localY <= gesture.frame.h
                 if inside {
+                    if kind == .close, WindowScope.currentOrMain.windowID == .main,
+                       let shouldClose = WindowBridge.shouldClose, !shouldClose() {
+                        return
+                    }
                     beforeAction?()
-                    WindowControlPainter.perform(kind)
+                    if kind == .close {
+                        LavaApp.closeWindow(WindowScope.currentOrMain.windowID)
+                    } else {
+                        WindowControlPainter.perform(kind)
+                    }
                 }
             }
         },

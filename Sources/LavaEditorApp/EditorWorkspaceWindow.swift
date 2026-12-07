@@ -191,6 +191,17 @@ struct EditorWorkspaceWindow: View {
                 DeletedFileDialog(session: session, document: document)
             }
         }
+        .overlay(
+            isPresented: Binding(get: { session.pendingExit != nil }, set: { presented in
+                if !presented { session.cancelPendingExit() }
+            }),
+            placement: UnsavedExitDialog.placement,
+            style: UnsavedExitDialog.style(session: session, theme: appearance.theme)
+        ) {
+            if let action = session.pendingExit {
+                UnsavedExitDialog(session: session, action: action, appearance: appearance)
+            }
+        }
     }
 }
 
@@ -314,5 +325,86 @@ struct DeletedFileDialog: View {
             }
         }
         .agentId("deleted-file-dialog")
+    }
+}
+
+/// Asked when closing or reloading the window while buffers have unsaved
+/// edits. Lists the modified files and lets the user save all, continue
+/// without saving, or cancel.
+struct UnsavedExitDialog: View {
+    let session: EditorSession
+    let action: PendingExit
+    let appearance: EditorAppearance
+
+    static let placement = OverlayPlacement { context in
+        let size = context.idealSize
+        return OverlayFrame(x: max(0, (context.viewport.width - size.width) / 2),
+                            y: max(0, (context.viewport.height - size.height) / 2),
+                            width: size.width, height: size.height)
+    }
+
+    static func style(session: EditorSession, theme: Theme) -> OverlayStyle {
+        var style = OverlayStyle(background: theme.panel, border: theme.border,
+                                 padding: 16, scrim: Color(r: 0, g: 0, b: 0, a: 0.35), modal: true)
+        style.onKey = { event in
+            switch event.key {
+            case KeyCode.escape:
+                session.cancelPendingExit()
+            default:
+                return false
+            }
+            return true
+        }
+        return style
+    }
+
+    var body: some View {
+        let session = self.session
+        let theme = appearance.theme
+        let modified = session.modifiedDocuments
+        let shown = Array(modified.prefix(8))
+        let overflow = max(0, modified.count - shown.count)
+        let title = action == .reload
+            ? "Save changes before reloading the window?"
+            : "Save changes before exiting?"
+        let detail = modified.count == 1
+            ? "The following file has unsaved changes. Save all buffers, continue without saving, or cancel."
+            : "The following \(modified.count) files have unsaved changes. Save all buffers, continue without saving, or cancel."
+        return VStack(width: .pt(440), spacing: 12) {
+            Text(title, color: .primary, font: session.fonts.tabSelected)
+            Text(detail, color: .muted, font: session.fonts.status)
+            if !shown.isEmpty {
+                VStack(spacing: 4) {
+                    ForEach(shown, id: \.id) { document in
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(document.name, color: .primary, font: session.fonts.tab, lineLimit: 1)
+                                .flexShrink(0)
+                            if let folder = document.detail {
+                                Text(folder, color: .muted, font: session.fonts.status, lineLimit: 1)
+                                    .flexShrink(1)
+                            }
+                        }
+                    }
+                    if overflow > 0 {
+                        Text("… and \(overflow) more", color: .muted, font: session.fonts.status, lineLimit: 1)
+                    }
+                }
+                .padding(8)
+                .background(theme.inset)
+                .cornerRadius(6)
+            }
+            HStack(alignment: .center, spacing: 8) {
+                Button(action == .reload ? "Continue Reload" : "Continue Exit") {
+                    session.resolvePendingExit(save: false)
+                }
+                .agentId("exit-continue")
+                Spacer()
+                Button("Cancel") { session.cancelPendingExit() }
+                    .agentId("exit-cancel")
+                Button("Save All") { session.resolvePendingExit(save: true) }
+                    .agentId("exit-save-all")
+            }
+        }
+        .agentId("unsaved-exit-dialog")
     }
 }

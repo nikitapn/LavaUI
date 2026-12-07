@@ -85,6 +85,21 @@ public struct LavaEditorApp {
             session.controller.focus()
         }
 
+        session.onConfirmExit = { action in
+            switch action {
+            case .quit:
+                editor.requestClose()
+            case .reload:
+                windowReload.request(session: session, editor: editor, force: true)
+            }
+        }
+        WindowBridge.shouldClose = {
+            if session.hasUnsavedWork {
+                session.pendingExit = .quit
+                return false
+            }
+            return true
+        }
         session.commandMenu = {
             menuBar(session: session, fontDialog: fontDialog, editor: editor, windowReload: windowReload)
         }
@@ -105,14 +120,15 @@ public struct LavaEditorApp {
                 }
                 if session.handleSidebarWindowChord(event) { return true }
                 let handledBlame = session.handleBlameKey(event)
-                if session.pendingWorkspace == nil, session.handleAlternateLeader(event) { return true }
-                if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }
+                let noModal = session.pendingWorkspace == nil && session.pendingExit == nil && session.deletedDocument == nil
+                if noModal, session.handleAlternateLeader(event) { return true }
+                if noModal, session.handleKeyChord(event) { return true }
                 // Vim's Ctrl keys come before the menu shortcuts they share
                 // (Ctrl+O is Open, Ctrl+A Select All, Ctrl+I inline chat…) —
                 // in Normal and Visual mode, and on the command line its
                 // editing keys. Insert mode keeps the editor's; a key Vim
                 // does not take still reaches the menu.
-                if session.pendingWorkspace == nil, event.x > 0,
+                if noModal, event.x > 0,
                    Int32(event.y) & (KeyMods.control | KeyMods.shift | KeyMods.alt | KeyMods.superKey) == KeyMods.control,
                    session.vimEnabled, session.vimEditorFocused,
                    Self.vimTakes(event.button, status: session.vimStatus),
@@ -122,12 +138,12 @@ public struct LavaEditorApp {
                 }
                 // Take these even at the end of history: a disabled menu item
                 // would pass the arrow on to the editor and move the caret.
-                if session.pendingWorkspace == nil, Int32(event.y) & (KeyMods.alt | KeyMods.control | KeyMods.shift | KeyMods.superKey) == KeyMods.alt,
+                if noModal, Int32(event.y) & (KeyMods.alt | KeyMods.control | KeyMods.shift | KeyMods.superKey) == KeyMods.alt,
                    event.button == KeyCode.left || event.button == KeyCode.right {
                     if event.x > 0 { session.navigateHistory(forward: event.button == KeyCode.right) }
                     return true
                 }
-                if session.pendingWorkspace == nil, event.x > 0, KeyMods.controlShift(Int32(event.y)) {
+                if noModal, event.x > 0, KeyMods.controlShift(Int32(event.y)) {
                     let command: EditorSession.WindowZoom? = switch event.button {
                     case KeyCode.kpAdd: .increase
                     case KeyCode.kpSub: .decrease
@@ -143,7 +159,7 @@ public struct LavaEditorApp {
                 if handledBlame { return true }
                 // Escape in the chat's field closes the chat, wherever the
                 // field's own handling would have sent it.
-                if let chat = session.inlineChat, chat.inputFocused, session.pendingWorkspace == nil,
+                if let chat = session.inlineChat, chat.inputFocused, noModal,
                    event.button == KeyCode.escape {
                     if event.x > 0 { session.closeInlineChat() }
                     return true
@@ -194,13 +210,13 @@ public struct LavaEditorApp {
                 }
                 MenuSeparator()
                 MenuItem("Reload Window", id: "app.reload-window") {
-                    windowReload.request(session: session, editor: editor)
+                    session.requestExit(.reload)
                 }
                 MenuItem(
                     "Quit", id: "app.quit",
                     shortcut: KeyShortcut(KeyCode.q, .primary)
                 ) {
-                    editor.requestClose()
+                    session.requestExit(.quit)
                 }
             }
             Menu("File", id: "file") {

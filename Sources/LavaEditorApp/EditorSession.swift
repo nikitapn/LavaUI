@@ -264,6 +264,11 @@ final class EditorSession {
     /// waiting for the user to keep or close each tab. Document ids, in the
     /// order noticed (the active tab first when several go at once).
     var pendingDeleted: [Int] = []
+    /// A window close or reload held back because buffers have unsaved edits.
+    var pendingExit: PendingExit?
+    /// Performs the actual close or reload once confirmed (or immediately when
+    /// there is no unsaved work). Wired by `LavaEditorApp`.
+    @ObservationIgnored var onConfirmExit: ((PendingExit) -> Void)?
     @ObservationIgnored let documentWatch = DocumentWatch()
     private var closeQueue: [(id: Int, includingPinned: Bool)] = []
     private var retainedBufferAfterClose: Int?
@@ -1974,6 +1979,46 @@ final class EditorSession {
     /// True when anything anywhere is unsaved — what the window asks before
     /// letting itself be closed.
     var hasUnsavedWork: Bool { documents.contains { $0.isModified } }
+
+    /// Open documents with unsaved edits, deduplicated against diff tabs that
+    /// mirror an open normal tab.
+    var modifiedDocuments: [EditorDocument] {
+        documents.filter { document in
+            guard document.isModified else { return false }
+            if let diff = document.diff, diffSourceIndex(for: diff) != nil { return false }
+            return true
+        }
+    }
+
+    /// Requests closing or reloading the window. Opens the unsaved-changes
+    /// modal and returns `false` if any buffer has unsaved edits; otherwise
+    /// performs the action via `onConfirmExit` and returns `true`.
+    @discardableResult
+    func requestExit(_ action: PendingExit) -> Bool {
+        if hasUnsavedWork {
+            pendingExit = action
+            return false
+        }
+        pendingExit = nil
+        onConfirmExit?(action)
+        return true
+    }
+
+    func cancelPendingExit() {
+        pendingExit = nil
+    }
+
+    /// Resolves `pendingExit`: `save: true` runs Save All first and proceeds
+    /// only if every modified buffer saves; `save: false` discards unsaved
+    /// edits and continues immediately.
+    func resolvePendingExit(save: Bool) {
+        guard let action = pendingExit else { return }
+        pendingExit = nil
+        if save {
+            guard saveAllBuffers() else { return }
+        }
+        onConfirmExit?(action)
+    }
 
     // MARK: - Path actions (status-bar context menu)
 
