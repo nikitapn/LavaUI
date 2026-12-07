@@ -1108,4 +1108,37 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertTrue(session.editorKey(KeyEvent(key: KeyCode.tab, mods: 0)))
         XCTAssertEqual(session.currentFoldedLines, [])
     }
+
+    /// Putting back text that was only deleted is an insertion over an empty
+    /// range, which the search-replace path skips: Revert File used to say
+    /// "the editor is not showing it" after a deletion and nothing else.
+    func testRevertFileAfterOnlyDeletingPutsTheTextBack() throws {
+        let file = scratchRoot.appendingPathComponent("mock.py")
+        let original = "import os\n\nprint(os.getcwd())\n"
+        try writeFile(file, original)
+
+        let session = EditorSession()
+        session.open([file])
+        session.loadIfNeeded(session.activeIndex)
+        let view = EditorView(text: session.text, controller: session.controller)
+        // Held: the controller reaches the editor weakly.
+        let pane = try XCTUnwrap(view.mountPrimitive() as? LeafNode)
+        defer { withExtendedLifetime(pane) {} }
+
+        // Delete "import " and nothing else.
+        XCTAssertTrue(session.controller.insert("", replacing: 0..<7))
+        XCTAssertEqual(session.active.text, "os\n\nprint(os.getcwd())\n")
+        XCTAssertTrue(session.active.isModified)
+
+        session.revertFile()
+        XCTAssertEqual(session.active.text, original)
+        XCTAssertFalse(session.active.isModified)
+        XCTAssertEqual(session.notice?.hasPrefix("Reverted"), true, session.notice ?? "no notice")
+
+        // And a deletion inside the file, after typing elsewhere.
+        XCTAssertTrue(session.controller.insert("", replacing: 12..<18))
+        XCTAssertTrue(session.controller.insert("# x\n", replacing: 0..<0))
+        session.revertFile()
+        XCTAssertEqual(session.active.text, original)
+    }
 }

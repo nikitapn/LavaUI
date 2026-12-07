@@ -1414,8 +1414,11 @@ final class EditorSession {
     /// comparison's new side while the document is in a diff.
     @discardableResult
     func replaceWholeText(with new: String, through editor: EditorController? = nil) -> Bool {
+        // `insert`, not `replace`: `replace` is for search matches and skips
+        // an empty range, which is what putting back text that was only
+        // deleted comes to — Revert File refused exactly that edit.
         guard let splice = TextSplice.between(active.text, new),
-              (editor ?? controller).replace([splice.range], with: splice.replacement) == 1 else { return false }
+              (editor ?? controller).insert(splice.replacement, replacing: splice.range) else { return false }
         revision &+= 1
         markModified()
         if find.isOpen { runSearch() }
