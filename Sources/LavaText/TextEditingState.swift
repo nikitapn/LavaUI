@@ -954,4 +954,20 @@ extension TextEditingState {
         if !extending { anchor = focus }
         desiredColumn = target
     }
+
+    /// Moves the caret directly to visual `targetRow`, preserving the preferred
+    /// column (`desiredColumn`) and upstream/downstream affinity just like
+    /// `moveUp`/`moveDown`. Used when paging over folded rows.
+    public mutating func moveToRow(_ targetRow: Int, extending: Bool = false) {
+        let l = layout
+        guard l.count > 0 else { return }
+        let clamped = min(max(0, targetRow), l.count - 1)
+        let here = offset(of: focus)
+        let target = desiredColumn ?? l.column(ofOffset: here, affinity: affinity)
+        let landed = l.offset(row: clamped, column: target)
+        affinity = landed == l.rows[clamped].upperBound ? .upstream : .downstream
+        focus = index(atOffset: landed)
+        if !extending { anchor = focus }
+        desiredColumn = target
+    }
 }

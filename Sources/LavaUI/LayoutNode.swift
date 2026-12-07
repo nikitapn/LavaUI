@@ -1118,7 +1118,7 @@ final class LeafNode: YogaBoxNode {
     /// same numbers the paint does, and a drag that computed its own would be
     /// a second definition of where the thumb is.
     func verticalScrollbar(font: UIFont) -> Scrollbar.Metrics? {
-        let content = Float(editing.layout.count + rowGaps.total) * font.lineHeight + textInset * 2
+        let content = Float(totalDisplaySlots) * font.lineHeight + textInset * 2
         return Scrollbar.metrics(
             track: viewportHeight, content: content,
             offset: Float(scrollY), maxOffset: Float(maxScrollY(lineHeight: font.lineHeight))
@@ -1137,16 +1137,17 @@ final class LeafNode: YogaBoxNode {
     func overviewMarks(font: UIFont, track: Float) -> [OverviewMark] {
         let state = editing
         let matches = search.matches
+        let folds = rowFolds
         let key = OverviewKey(
             revision: state.revision, rows: state.layout.count, gaps: rowGaps.total,
-            track: track, lineHeight: font.lineHeight, inset: textInset, marks: lineMarks,
-            decorations: decorations.count, firstDecoration: decorations.first?.range,
-            lastDecoration: decorations.last?.range, matches: matches.count,
-            firstMatch: matches.first, lastMatch: matches.last
+            folds: folds, track: track, lineHeight: font.lineHeight, inset: textInset,
+            marks: lineMarks, decorations: decorations.count,
+            firstDecoration: decorations.first?.range, lastDecoration: decorations.last?.range,
+            matches: matches.count, firstMatch: matches.first, lastMatch: matches.last
         )
         if let cache = overviewCache, cache.key == key { return cache.marks }
         let lineH = font.lineHeight
-        let content = Float(state.layout.count + rowGaps.total) * lineH + textInset * 2
+        let content = Float(totalDisplaySlots) * lineH + textInset * 2
         guard content > 0, track > 0 else { return [] }
         let scale = track / content
         func y(ofRow row: Int) -> Float {
@@ -3512,6 +3513,7 @@ struct OverviewKey: Equatable {
     let revision: UInt64
     let rows: Int
     let gaps: Int
+    let folds: FoldMap
     let track: Float
     let lineHeight: Float
     let inset: Float

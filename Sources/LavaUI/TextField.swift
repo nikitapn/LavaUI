@@ -1459,21 +1459,28 @@ extension LeafNode {
         let caret = displayCaretPosition()
         let column = caret.offset - rows[caret.row].lowerBound
         let maxTop = maxScrollY(lineHeight: lineHeight)
+        let folds = rowFolds
+        let totalVisible = max(1, rows.count - folds.totalHidden)
         var targetRow = caret.row
         var newTop = scrollY
         switch key {
         case KeyCode.d, KeyCode.u:
             let half = max(1, visibleRows / 2)
             let down = key == KeyCode.d
-            if down ? caret.row >= rows.count - 1 : caret.row == 0 { return }
+            let currentVis = folds.visibleIndex(ofRow: caret.row)
+            if down ? currentVis >= totalVisible - 1 : currentVis == 0 { return }
             newTop = min(maxTop, max(0, scrollY + Double(down ? half : -half) * Double(lineHeight)))
-            targetRow = min(rows.count - 1, max(0, caret.row + (down ? half : -half)))
+            let targetVis = min(totalVisible - 1, max(0, currentVis + (down ? half : -half)))
+            targetRow = min(rows.count - 1, folds.row(atVisibleIndex: targetVis))
         default:
             let down = key == KeyCode.e
             newTop = min(maxTop, max(0, scrollY + (down ? 1 : -1) * Double(lineHeight)))
             let top = row(atDocumentY: newTop + 0.5, lineHeight: lineHeight)
-            let bottom = min(rows.count - 1, top + visibleRows - 1)
-            targetRow = min(max(caret.row, top), bottom)
+            let topVis = folds.visibleIndex(ofRow: top)
+            let bottomVis = min(totalVisible - 1, topVis + visibleRows - 1)
+            let caretVis = folds.visibleIndex(ofRow: caret.row)
+            let clampedVis = min(max(caretVis, topVis), bottomVis)
+            targetRow = min(rows.count - 1, folds.row(atVisibleIndex: clampedVis))
         }
         let range = rows[targetRow]
         let offset = range.lowerBound + min(column, max(0, range.count - 1))
@@ -1863,11 +1870,34 @@ extension LeafNode {
                 ? Int(viewportHeight / lineHeight)
                 : max(1, maxLines)
             let step = max(1, screenful - 1)
-            for _ in 0..<step {
-                if event.key == KeyCode.pageUp {
-                    editing.moveUp(extending: shift)
+            let folds = rowFolds
+            let rows = editing.layout.rows
+            if !folds.isEmpty, !rows.isEmpty {
+                let currentRow = editing.layout.rowIndex(ofOffset: focusOffset(), affinity: editing.affinity)
+                let currentVisible = folds.visibleIndex(ofRow: currentRow)
+                let totalVisible = max(1, rows.count - folds.totalHidden)
+                let targetVisible = event.key == KeyCode.pageUp
+                    ? max(0, currentVisible - step)
+                    : min(totalVisible - 1, currentVisible + step)
+                let targetRow = min(rows.count - 1, folds.row(atVisibleIndex: targetVisible))
+                if targetRow == currentRow {
+                    if event.key == KeyCode.pageUp {
+                        editing.moveToStart(extending: shift)
+                    } else if targetRow == rows.count - 1 {
+                        editing.moveToEnd(extending: shift)
+                    } else {
+                        editing.moveToLineEnd(extending: shift)
+                    }
                 } else {
-                    editing.moveDown(extending: shift)
+                    editing.moveToRow(targetRow, extending: shift)
+                }
+            } else {
+                for _ in 0..<step {
+                    if event.key == KeyCode.pageUp {
+                        editing.moveUp(extending: shift)
+                    } else {
+                        editing.moveDown(extending: shift)
+                    }
                 }
             }
         case KeyCode.tab where kind == .editor && !event.shift:
