@@ -138,7 +138,6 @@ var products: [Product] = [
     .executable(name: "LavaTerm", targets: ["LavaTermApp"]),
     .executable(name: "LavaEditor", targets: ["LavaEditor"]),
     .executable(name: "LavaBench", targets: ["LavaBench"]),
-    .executable(name: "TwoWindows", targets: ["TwoWindows"]),
     .executable(name: "LavaSurface", targets: ["LavaSurface"]),
     .executable(name: "LavaPanel", targets: ["LavaPanel"]),
     .executable(name: "LavaDock", targets: ["LavaDock"]),
@@ -442,11 +441,6 @@ var targets: [Target] = [
     // No mpv — what a player *decides* is a test, not a screenshot.
     .target(name: "LavaPlayerCore"),
 
-    .executableTarget(
-        name: "TwoWindows",
-        dependencies: ["LavaUI"],
-        swiftSettings: interopCxx
-    ),
     // A LavaUI app with no window and no GPU, drawn by the wlroots compositor
     // and driven by input it forwards. See Sources/LavaSurface/main.swift.
     .executableTarget(
