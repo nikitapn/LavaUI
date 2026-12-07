@@ -307,4 +307,66 @@ final class EditorPaneTests: XCTestCase {
         XCTAssertTrue(session.paneFractions.isEmpty)
         XCTAssertEqual(session.active.name, "only.txt")
     }
+
+    // MARK: Dragging tabs between panes
+
+    func testATabMovedToAnotherPaneLeavesItsOwn() throws {
+        let session = try session()
+        let left = session.focusedPane
+        session.splitPane(.columns)
+        let right = session.focusedPane
+        let a = try XCTUnwrap(session.documents.first { $0.name == "a.txt" })
+        session.focusPane(left.id)
+        session.moveTab(a.id, from: left.id, to: right.id, at: 0)
+        XCTAssertEqual(names(session, left), ["b.txt"])
+        XCTAssertEqual(names(session, right), ["a.txt", "b.txt"])
+        XCTAssertEqual(session.focusedPaneID, right.id, "the pane it went to has the focus")
+        XCTAssertEqual(session.active.name, "a.txt")
+    }
+
+    func testMovingAPanesLastTabClosesThePane() throws {
+        let session = try session()
+        let left = session.focusedPane
+        session.splitPane(.columns)
+        let right = session.focusedPane
+        let b = session.active.id
+        // The right pane has only b; moving it out leaves nothing there.
+        session.moveTab(b, from: right.id, to: left.id)
+        XCTAssertFalse(session.isSplit)
+        XCTAssertEqual(session.focusedPaneID, left.id)
+        XCTAssertEqual(session.documents.count, 2, "no file was closed")
+    }
+
+    func testATabDroppedOnAnEdgeSplitsThatPane() throws {
+        let session = try session()
+        let pane = session.focusedPane
+        let a = try XCTUnwrap(session.documents.first { $0.name == "a.txt" })
+        session.splitOff(a.id, from: pane.id, beside: pane.id, on: .left)
+        XCTAssertTrue(session.isSplit)
+        let added = session.focusedPane
+        XCTAssertNotEqual(added.id, pane.id)
+        XCTAssertEqual(names(session, added), ["a.txt"])
+        XCTAssertEqual(names(session, pane), ["b.txt"])
+        // On the left edge: the new pane comes first.
+        XCTAssertEqual(session.paneLayout.paneIDs, [added.id, pane.id])
+        guard case .split(_, let axis, _, _) = session.paneLayout else { return XCTFail("not split") }
+        XCTAssertEqual(axis, .columns)
+
+        session.splitOff(a.id, from: added.id, beside: pane.id, on: .bottom)
+        XCTAssertEqual(session.panes.count, 2, "the pane it left, now empty, closed")
+        XCTAssertEqual(session.paneLayout.paneIDs.first, pane.id)
+        XCTAssertEqual(names(session, session.focusedPane), ["a.txt"])
+    }
+
+    func testThePaneATabLeftShowsItsNeighbourRead() throws {
+        let session = EditorSession()
+        session.open([try file("a.txt", "a\n"), try file("b.txt", "b\n"), try file("c.txt", "c\n")])
+        let pane = session.focusedPane
+        let c = session.active.id
+        session.splitOff(c, from: pane.id, beside: pane.id, on: .right)
+        let shown = try XCTUnwrap(session.document(in: pane))
+        XCTAssertEqual(shown.name, "b.txt")
+        XCTAssertTrue(shown.isLoaded, "never in front before the drag, and in front now")
+        XCTAssertEqual(shown.text, "b\n")
+    }
 }

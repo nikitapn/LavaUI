@@ -15,8 +15,8 @@ struct EditorTabs: View {
     private var tabHeight: Float { 42 * appearance.scale }
 
     private var shownPane: EditorPane { pane ?? session.focusedPane }
-    /// Whether this strip is the focused pane's: only that one is measured
-    /// and dragged in, as there is one drag and one set of tab frames.
+    /// Whether this strip is the focused pane's: the one whose end scrolls
+    /// it while a tab is dragged there.
     private var isFocusedStrip: Bool { shownPane.id == session.focusedPaneID }
 
     /// A click in another pane's strip focuses that pane first: everything
@@ -30,6 +30,7 @@ struct EditorTabs: View {
         let menuStyle = TabContextMenu.style(theme: theme)
         let anchor = contextMenu
         let focusedStrip = isFocusedStrip
+        let paneID = shownPane.id
         return TabStrip(
             style: .init(height: stripHeight, tabHeight: tabHeight, spacing: 4 * appearance.scale,
                          tabInsets: .zero, dragAreaMinWidth: 32),
@@ -65,13 +66,13 @@ struct EditorTabs: View {
             }
         }
         .background(theme.panel)
-        .onFrame { if focusedStrip { session.tabStripFrame = $0 } }
+        .onFrame { session.stripFrames[paneID] = $0 }
         .overlayLayer {
             Canvas(label: "tab-drop", width: .pct(100), height: .pct(100),
                    continuousRedraw: session.tabDrag != nil) { list, frame in
                 session.advanceTabDrag()
-                if let drag = session.tabDrag {
-                    let x = min(max(drag.caretX, frame.x + 2), frame.x + frame.w - 2)
+                if let target = session.tabDrag?.target, target.paneID == paneID, let caretX = target.caretX {
+                    let x = min(max(caretX, frame.x + 2), frame.x + frame.w - 2)
                     list.roundedRect(x: x - 1, y: frame.y + 15, w: 2, h: frame.h - 20,
                                      color: theme.accent, radius: 1)
                 }
@@ -135,8 +136,8 @@ struct EditorTabs: View {
                 }
             }
         )
-        .onFrame { if isFocusedStrip { session.tabFrames[document.id] = $0 } }
-        .onDragGesture { if isFocusedStrip { session.dragTab(document.id, $0) } }
+        .onFrame { [paneID = shownPane.id] in session.tabFrames[PaneTab(pane: paneID, document: document.id)] = $0 }
+        .onDragGesture { [paneID = shownPane.id] in session.dragTab(document.id, in: paneID, $0) }
         .onAnyPress { button in
             guard button == PointerButton.right else { return }
             focusThisPane()

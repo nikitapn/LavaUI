@@ -1,4 +1,5 @@
 import Foundation
+import LavaExplorerCore
 import LavaText
 import LavaUI
 
@@ -44,13 +45,38 @@ struct LavaEditorView: View {
         }
         .background(appearance.theme.panel)
         .overlayLayer {
-            Canvas(label: "session-checkpoint", width: .pct(100), height: .pct(100)) { _, _ in
+            Canvas(label: "session-checkpoint", width: .pct(100), height: .pct(100)) { list, frame in
                 session.checkpointSession()
                 session.tickBlame()
+                drawTabGhost(list, frame: frame)
             }
         }
         // Dropping files on the window is how most people open the second one.
         .onDrop { urls in session.open(urls) }
+    }
+
+    /// The tab being dragged, beside the pointer, over the whole window so
+    /// it can cross from one pane to another: accent-edged while letting go
+    /// would do something.
+    private func drawTabGhost(_ list: DrawList, frame: CanvasFrame) {
+        guard let drag = session.tabDrag else { return }
+        let theme = appearance.theme
+        let scale = appearance.scale
+        let font = session.fonts.tab
+        let pointer = PointerState.window
+        let w = 180 * scale, h = 34 * scale
+        // Inside the window: splitting at the right edge is exactly where a
+        // ghost hung off the right of the pointer would be cut in half.
+        let x = min(max(frame.x, pointer.x + 12), frame.x + frame.w - w - 4)
+        let y = min(max(frame.y, pointer.y + 8), frame.y + frame.h - h - 4)
+        let lineHeight = font?.lineHeight ?? 16
+        list.roundedRect(x: x, y: y, w: w, h: h, color: theme.panel.opacity(0.94), radius: 8 * scale)
+        list.strokedRect(x: x, y: y, w: w, h: h, color: drag.target == nil ? theme.border : theme.accent,
+                         radius: 8 * scale, width: 1)
+        list.pushClip(x: x + 12 * scale, y: y, w: w - 24 * scale, h: h)
+        list.text(drag.title, x: x + 12 * scale, y: y + (h - lineHeight) * 0.5, w: w - 24 * scale, h: lineHeight,
+                  color: theme.textPrimary, font: font)
+        list.popClip()
     }
 
     @ViewBuilder
@@ -172,6 +198,21 @@ struct LavaEditorView: View {
         }
         // Which pane has the keyboard, while there is more than one.
         .border(split && focused ? appearance.theme.accent.opacity(0.6) : .clear)
+        .overlayLayer {
+            // Where a dragged tab would land: half the pane for a split, all
+            // of it for a move. A place among the tabs is the strip's bar.
+            Canvas(label: "pane-drop", width: .pct(100), height: .pct(100)) { [session, appearance] list, frame in
+                guard let target = session.tabDrag?.target, target.paneID == pane.id, target.caretX == nil else { return }
+                let area = PaneDropZone.preview(for: target.side,
+                                                in: PaneRect(x: frame.x, y: frame.y, w: frame.w, h: frame.h))
+                let inset: Float = 4
+                let w = max(0, area.w - inset * 2), h = max(0, area.h - inset * 2)
+                let accent = appearance.theme.accent
+                list.roundedRect(x: area.x + inset, y: area.y + inset, w: w, h: h, color: accent.opacity(0.16), radius: 8)
+                list.strokedRect(x: area.x + inset, y: area.y + inset, w: w, h: h, color: accent.opacity(0.7),
+                                 radius: 8, width: 2)
+            }
+        }
         .onFrame { session.paneFrames[pane.id] = $0 }
         .onAnyPress { _ in
             if pane.id != session.focusedPaneID { session.focusPane(pane.id, keyboard: false) }

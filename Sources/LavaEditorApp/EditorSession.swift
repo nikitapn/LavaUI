@@ -518,14 +518,13 @@ final class EditorSession {
         set { setEditorSetting(.highlightChangedLines, to: newValue) }
     }
 
-    struct TabDrag {
-        var documentID: Int
-        var destination: Int
-        var caretX: Float
-    }
+    /// A tab being dragged; see `EditorSession+TabDrag`. Observed, and
+    /// written only when where it would land changes.
     var tabDrag: TabDrag?
-    @ObservationIgnored var tabFrames: [Int: CanvasFrame] = [:]
-    @ObservationIgnored var tabStripFrame = CanvasFrame(x: 0, y: 0, w: 0, h: 0)
+    /// Where each pane's strip laid out each of its tabs, and the strips —
+    /// every pane's, so a tab can be dropped among another pane's tabs.
+    @ObservationIgnored var tabFrames: [PaneTab: CanvasFrame] = [:]
+    @ObservationIgnored var stripFrames: [Int: CanvasFrame] = [:]
     @ObservationIgnored var tabViewportFrame = CanvasFrame(x: 0, y: 0, w: 0, h: 0)
     @ObservationIgnored var tabPanTime: Double = 0
     /// The focused pane's tab strip scroll position.
@@ -1524,57 +1523,6 @@ final class EditorSession {
         }
     }
 
-    func dragTab(_ id: Int, _ value: DragGestureValue) {
-        if value.phase == .ended {
-            defer { tabDrag = nil }
-            guard let drag = tabDrag, drag.documentID == id,
-                  value.y >= tabStripFrame.y, value.y <= tabStripFrame.y + tabStripFrame.h else { return }
-            reorderTab(id: id, to: drag.destination)
-            return
-        }
-        // A renderer-side scroll moves tabs without a layout pass. Refresh
-        // their frames before the next drag event resolves a destination.
-        ViewInvalidation.markNeedsLayout()
-        updateTabDrag(id, x: value.x)
-    }
-
-    func advanceTabDrag() {
-        guard let drag = tabDrag else { return }
-        let now = FrameScheduler.now()
-        let dt = min(0.05, max(0, now - tabPanTime))
-        tabPanTime = now
-        let pointer = PointerState.window
-        guard pointer.y >= tabViewportFrame.y,
-              pointer.y <= tabViewportFrame.y + tabViewportFrame.h else { return }
-        let direction: Float = pointer.x < tabViewportFrame.x + 24 ? -1
-            : (pointer.x > tabViewportFrame.x + tabViewportFrame.w - 24 ? 1 : 0)
-        if direction != 0 {
-            tabScroll.scroll(to: tabScroll.offset + direction * 480 * Float(dt))
-        }
-        updateTabDrag(drag.documentID, x: pointer.x)
-    }
-
-    private func updateTabDrag(_ id: Int, x: Float) {
-        let isPinned = documents.first(where: { $0.id == id })?.tabState == .pinned
-        let remaining = paneTabs.filter { $0.id != id }
-        let proposed = remaining.firstIndex { document in
-            guard let frame = tabFrames[document.id] else { return false }
-            return x < frame.x + frame.w * 0.5
-        } ?? remaining.count
-        let destination = EditorTabPolicy.dragDestination(proposed, in: remaining, isPinned: isPinned)
-        let caretX: Float
-        if destination < remaining.count, let frame = tabFrames[remaining[destination].id] {
-            caretX = frame.x - 2
-        } else if let last = remaining.last, let frame = tabFrames[last.id] {
-            caretX = frame.x + frame.w + 2
-        } else {
-            caretX = tabStripFrame.x + 4
-        }
-        if tabDrag?.documentID != id || tabDrag?.destination != destination || tabDrag?.caretX != caretX {
-            tabDrag = TabDrag(documentID: id, destination: destination, caretX: caretX)
-        }
-    }
-
     /// Resolves the pending question. `save` writes first and keeps the
     /// document open if the write fails — losing the file to a failed save is
     /// the same loss the question exists to prevent.
@@ -1652,7 +1600,7 @@ final class EditorSession {
         baselineHeads[id] = nil
         baselineRequests[id] = nil
         gitBaselines[id] = nil
-        tabFrames[id] = nil
+        tabFrames = tabFrames.filter { $0.key.document != id }
     }
 
     // MARK: - Find and replace

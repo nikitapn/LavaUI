@@ -49,17 +49,20 @@ indirect enum PaneLayout: Equatable {
         }
     }
 
-    /// `pane` divided in two along `axis`, the new pane `newPane` after it.
-    func splitting(_ pane: Int, axis: PaneAxis, newPane: Int, splitID: Int) -> PaneLayout {
+    /// `pane` divided in two along `axis`, the new pane `newPane` after it
+    /// — or before it, `leading`, as a tab dropped on a pane's left or top
+    /// edge puts it.
+    func splitting(_ pane: Int, axis: PaneAxis, newPane: Int, splitID: Int, leading: Bool = false) -> PaneLayout {
         switch self {
         case .pane(let id) where id == pane:
-            return .split(id: splitID, axis: axis, first: .pane(id), second: .pane(newPane))
+            return .split(id: splitID, axis: axis,
+                          first: .pane(leading ? newPane : id), second: .pane(leading ? id : newPane))
         case .pane:
             return self
         case .split(let id, let ax, let first, let second):
             return .split(id: id, axis: ax,
-                          first: first.splitting(pane, axis: axis, newPane: newPane, splitID: splitID),
-                          second: second.splitting(pane, axis: axis, newPane: newPane, splitID: splitID))
+                          first: first.splitting(pane, axis: axis, newPane: newPane, splitID: splitID, leading: leading),
+                          second: second.splitting(pane, axis: axis, newPane: newPane, splitID: splitID, leading: leading))
         }
     }
 
