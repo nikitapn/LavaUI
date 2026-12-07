@@ -176,7 +176,9 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Open a file (relative to the current file's folder), read it again, or revert it | `:e path`, `:e`, `:e!` |
 | Next or previous tab | `:bn`, `:bp` (in the focused pane, while split) |
 | Split the editor, side by side or one above the other | `Ctrl+W v` / `:vs [file]`, `Ctrl+W s` / `:sp [file]`, `Ctrl+W n` / `:new` / `:vne` for an empty file; View → Split Right / Split Down |
-| Move between panes | `Ctrl+W w` (next), `Ctrl+W W` (previous), `Ctrl+W h j k l`; or click in one |
+| Move between panes | `Ctrl+W w` (next), `Ctrl+W W` (previous), `Ctrl+W h j k l` or the arrows; or click in one |
+| Into the sidebar and back | `Ctrl+W ←` (or `h`) from the leftmost pane, when the sidebar is open; from the file tree or the Source Control list, `Ctrl+W →` (or `l`, `w`) back to the editor |
+| From the file tree up to the sidebar's row of views | `Ctrl+↑` (in or out of Vim mode); there `←` `→` pick a view and `↓` or Enter goes into it |
 | Close a pane, or every other pane | `Ctrl+W q` / `Ctrl+W c` / `:clo` / `:q`, `Ctrl+W o` / `:on`; its tabs join the pane that takes its place, nothing is closed |
 | Record keys into a register, stop, play them, play the last again | `qa` … `q`, `@a` (`5@a` five times), `@@`; `@:` repeats the last `:` command; `qA` appends |
 | Run a command on every line that matches, or does not | `:g/pattern/d`, `:g/pattern/s/old/new/`, `:v/pattern/d` (`:g!` is `:v`), `:2,8g/…` for a range |

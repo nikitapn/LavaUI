@@ -44,6 +44,9 @@ final class ProjectSession {
     /// Whether the tree holds the keyboard — set to hand it back after a
     /// rename, which took it for the name field.
     var treeFocused = false
+    /// The sidebar's row of views has the keyboard: Down or Enter there
+    /// goes into the view, Ctrl+Up in the tree comes back to it.
+    var activityFocused = false
     @ObservationIgnored var typeAhead = ProjectTypeAhead()
 
     @ObservationIgnored private(set) var repository: (any WorkspaceRepository)?

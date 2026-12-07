@@ -162,11 +162,71 @@ extension EditorSession {
         focusPane(order[(at + (backward ? order.count - 1 : 1)) % order.count])
     }
 
-    /// `Ctrl+W h j k l`: the pane that way, by where they were laid out.
+    /// `Ctrl+W h j k l` (and the arrows): the pane that way, by where they
+    /// were laid out. Left of the leftmost pane is the sidebar, when it is
+    /// open, as a file tree is a window of its own in Vim.
     func focusPane(toward direction: PaneDirection) {
-        guard isSplit, let from = paneFrames[focusedPaneID] else { return }
-        let others = paneFrames.filter { $0.key != focusedPaneID && pane($0.key) != nil }.map { (id: $0.key, frame: $0.value) }
-        if let id = direction.neighbor(of: from, among: others, recent: recentPanes) { focusPane(id) }
+        if isSplit, let from = paneFrames[focusedPaneID] {
+            let others = paneFrames.filter { $0.key != focusedPaneID && pane($0.key) != nil }
+                .map { (id: $0.key, frame: $0.value) }
+            if let id = direction.neighbor(of: from, among: others, recent: recentPanes) {
+                focusPane(id)
+                return
+            }
+        }
+        if direction == .left { _ = focusSidebar() }
+    }
+
+    /// Gives the keyboard to what the open sidebar view holds: the file
+    /// tree, the Source Control list, the search box, an extension's view.
+    /// False when the sidebar is closed or the view has nothing to take it.
+    @discardableResult
+    func focusSidebar() -> Bool {
+        guard showsSidebar else { return false }
+        switch sidebarView {
+        case .search:
+            projectSearch.queryFocused = true
+        case .explorer:
+            guard let project else { return false }
+            project.treeFocused = true
+        case .sourceControl:
+            guard let project, project.isInRepository else { return false }
+            project.sourceControl.listFocused = true
+        case .agents:
+            return false
+        case .extensionView(let key):
+            guard let guest = sidebarGuest(key) else { return false }
+            guest.takeFocus()
+        }
+        return true
+    }
+
+    /// `Ctrl+W` then `→`, `l` or `w` in the file tree or the Source Control
+    /// list: back to the editor, the way `Ctrl+W ←` came. Those lists have
+    /// no Vim of their own to read the chord; a text field (the search box)
+    /// keeps `Ctrl+W` for deleting a word.
+    func handleSidebarWindowChord(_ event: InputEvent) -> Bool {
+        guard vimEnabled, event.x > 0 else { return false }
+        let mods = Int32(event.y) & (KeyMods.control | KeyMods.shift | KeyMods.alt | KeyMods.superKey)
+        if sidebarWindowChord {
+            if (KeyCode.leftShift...KeyCode.rightSuper).contains(event.button) { return false }
+            sidebarWindowChord = false
+            updateWhichKey(pending: "")
+            let back = [KeyCode.right, KeyCode.l, KeyCode.w].contains(event.button)
+                && (mods == 0 || mods == KeyMods.control)
+            if back {
+                project?.treeFocused = false
+                project?.sourceControl.listFocused = false
+                focusPane(focusedPaneID)
+            }
+            LavaApp.suppressRawKeyText()
+            return true
+        }
+        let listFocused = project.map { $0.treeFocused || $0.sourceControl.listFocused } ?? false
+        guard listFocused, mods == KeyMods.control, event.button == KeyCode.w else { return false }
+        sidebarWindowChord = true
+        LavaApp.suppressRawKeyText()
+        return true
     }
 
     /// `Ctrl+W q`, `:q` while split: the pane goes, and its sibling takes

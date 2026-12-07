@@ -95,19 +95,21 @@ struct ProjectSidebar: View {
     @Bindable var session: EditorSession
     let project: ProjectSession
     let appearance: EditorAppearance
-    @State private var activityFocused = false
+    private var activityFocused: Binding<Bool> {
+        Binding(get: { [project] in project.activityFocused }, set: { [project] in project.activityFocused = $0 })
+    }
 
     var body: some View {
         VStack(flexGrow: 1, spacing: 0) {
             titleStrip
             ActivityBar(session: session, project: project, appearance: appearance,
-                        isFocused: $activityFocused)
+                        isFocused: activityFocused)
             switch session.sidebarView {
             case .explorer:
                 ProjectExplorer(session: session, project: project, appearance: appearance)
             case .search:
                 SearchPanel(session: session, project: project, appearance: appearance,
-                            activityFocused: $activityFocused)
+                            activityFocused: activityFocused)
             case .sourceControl:
                 SourceControlPanel(session: session, project: project, appearance: appearance)
             case .agents:
@@ -240,6 +242,13 @@ struct ProjectExplorer: View {
     private static func handleKey(
         _ event: KeyEvent, session: EditorSession, project: ProjectSession, rowHeight: Float
     ) -> Bool {
+        // Ctrl+Up leaves the rows, selection and all, for the row of views
+        // above them — where Down or Enter comes back.
+        if event.mods == KeyMods.control, event.key == KeyCode.up {
+            project.treeFocused = false
+            project.activityFocused = true
+            return true
+        }
         // Anything held with the key is somebody else's shortcut.
         guard event.mods == 0 else { return false }
         switch event.key {

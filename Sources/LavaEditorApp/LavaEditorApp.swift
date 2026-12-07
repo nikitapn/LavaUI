@@ -103,6 +103,7 @@ public struct LavaEditorApp {
                         return true
                     }
                 }
+                if session.handleSidebarWindowChord(event) { return true }
                 let handledBlame = session.handleBlameKey(event)
                 if session.pendingWorkspace == nil, session.handleAlternateLeader(event) { return true }
                 if session.pendingWorkspace == nil, session.handleKeyChord(event) { return true }

@@ -68,17 +68,7 @@ struct ActivityBar: View {
             let next = index + step
             if views.indices.contains(next) { session.showSidebar(views[next]) }
         case KeyCode.down, KeyCode.enter:
-            switch session.sidebarView {
-            case .search: session.projectSearch.queryFocused = true
-            case .explorer: project.treeFocused = true
-            case .sourceControl:
-                guard project.isInRepository else { return false }
-                project.sourceControl.listFocused = true
-            case .agents: return false
-            case .extensionView(let key):
-                guard let guest = session.sidebarGuest(key) else { return false }
-                guest.takeFocus()
-            }
+            return session.focusSidebar()
         case KeyCode.escape:
             session.controller.focus()
         default:

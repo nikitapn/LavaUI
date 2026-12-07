@@ -430,6 +430,9 @@ final class EditorSession {
     /// Panes by when they last had the focus, latest first: what
     /// `Ctrl+W h j k l` picks between two panes equally in the way.
     @ObservationIgnored var recentPanes: [Int] = []
+    /// `Ctrl+W` pressed in the file tree or Source Control list, waiting
+    /// for the key that says where to (`handleSidebarWindowChord`).
+    @ObservationIgnored var sidebarWindowChord = false
 
     var focusedPane: EditorPane { panes.first { $0.id == focusedPaneID } ?? panes[0] }
     /// The focused pane's editor: what every command acts on.

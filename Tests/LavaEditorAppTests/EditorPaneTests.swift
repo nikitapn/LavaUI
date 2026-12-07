@@ -195,4 +195,35 @@ final class EditorPaneTests: XCTestCase {
         XCTAssertEqual(session.active.id, replacement.id)
         XCTAssertEqual(names(session, pane).count, 3)
     }
+
+    /// `Ctrl+W ←` / `h` with nothing to the left goes into the open sidebar.
+    func testLeftOfTheLeftmostPaneIsTheSidebar() throws {
+        let session = try session()
+        session.openFolder(scratchRoot)
+        XCTAssertTrue(session.showsSidebar)
+        session.sidebarView = .explorer
+        let project = try XCTUnwrap(session.project)
+        project.treeFocused = false
+        session.performWindowCommand(.left)
+        XCTAssertTrue(project.treeFocused, "one pane: straight to the tree")
+
+        // Split: the right pane's left is the left pane, then the sidebar.
+        project.treeFocused = false
+        let left = session.focusedPane
+        session.splitPane(.columns)
+        let right = session.focusedPane
+        session.paneFrames = [left.id: CanvasFrame(x: 300, y: 0, w: 300, h: 400),
+                              right.id: CanvasFrame(x: 600, y: 0, w: 300, h: 400)]
+        session.performWindowCommand(.left)
+        XCTAssertEqual(session.focusedPaneID, left.id)
+        XCTAssertFalse(project.treeFocused)
+        session.performWindowCommand(.left)
+        XCTAssertTrue(project.treeFocused)
+
+        // Closed, there is nowhere to go.
+        project.treeFocused = false
+        session.showsSidebar = false
+        session.performWindowCommand(.left)
+        XCTAssertFalse(project.treeFocused)
+    }
 }
