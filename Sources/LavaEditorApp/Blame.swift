@@ -13,9 +13,21 @@ struct BlameKey: Hashable, Sendable {
 
 /// Commit metadata is shared across files, but the libgit2 operations stay on
 /// the worker. A result is published only if its request still owns the key.
+/// `wanted` tracks the latest key asked for on the main thread so rapidly
+/// skimming through preview tabs skips superseded blame jobs on the serial queue.
 private final class BlameWorker: @unchecked Sendable {
     let queue = DispatchQueue(label: "lavaeditor.blame", qos: .userInitiated)
     var commits: [String: GitBlameCommit] = [:]
+    private let lock = NSLock()
+    private var wanted: BlameKey?
+
+    func want(_ key: BlameKey) {
+        lock.withLock { wanted = key }
+    }
+
+    func isWanted(_ key: BlameKey) -> Bool {
+        lock.withLock { wanted == key }
+    }
 }
 
 /// Mutated on the frame loop. Workers only return values through MainQueue.
@@ -47,12 +59,20 @@ final class BlameState: @unchecked Sendable {
     @ObservationIgnored private var watchedFile: URL?
 
     func attribution(_ key: BlameKey, repository: any WorkspaceRepository) -> GitBlame? {
+        worker.want(key)
         if let cached = files[key] { return cached }
         guard requests[key] == nil else { return nil }
         let request = UUID()
         requests[key] = request
         let worker = self.worker
         worker.queue.async { [weak self] in
+            guard worker.isWanted(key) else {
+                MainQueue.async { [weak self] in
+                    guard let self, self.requests[key] == request else { return }
+                    self.requests[key] = nil
+                }
+                return
+            }
             let result = try? repository.blame(key.path, at: key.head, commits: &worker.commits)
             MainQueue.async { [weak self] in
                 guard let self, self.requests[key] == request else { return }
@@ -204,8 +224,7 @@ extension EditorSession {
     }
 
     private var canShowBlame: Bool {
-        blame.enabled && active.isLoaded && active.preview == nil && active.tabState != .preview
-            && visibleDiff == nil
+        blame.enabled && active.isLoaded && active.preview == nil && visibleDiff == nil
     }
 
     func watchBlameHead() {

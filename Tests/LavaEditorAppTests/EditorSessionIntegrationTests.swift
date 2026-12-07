@@ -955,6 +955,31 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertFalse(session.active.isModified)
     }
 
+    func testInlineBlameWorksInPreviewMode() throws {
+        let repo = scratchRoot.appendingPathComponent("blame-preview-repo", isDirectory: true)
+        try FileManager.default.createDirectory(at: repo, withIntermediateDirectories: true)
+        let file = repo.appendingPathComponent("Sample.swift")
+        try writeFile(file, "let value = 1\n")
+
+        try runGit(["init"], in: repo)
+        try runGit(["config", "user.email", "alice@example.com"], in: repo)
+        try runGit(["config", "user.name", "Alice"], in: repo)
+        try runGit(["add", "."], in: repo)
+        try runGit(["commit", "-m", "Add sample"], in: repo)
+
+        let session = EditorSession()
+        session.blame.enabled = true
+        session.open([file], mode: .treeClick)
+        XCTAssertEqual(session.active.tabState, .preview)
+
+        var hintText: String?
+        XCTAssertTrue(waitUntil(timeout: 5) {
+            hintText = session.inlineBlameHint()?.text(0)
+            return hintText != nil
+        }, "inline blame should load in preview mode")
+        XCTAssertTrue(hintText?.contains("Add sample") == true, "hint: \(hintText ?? "nil")")
+    }
+
     func testSaveAllWritesBackgroundBuffersAndSkipsCleanUntitledTab() throws {
         let first = scratchRoot.appendingPathComponent("first.txt")
         let second = scratchRoot.appendingPathComponent("second.txt")
