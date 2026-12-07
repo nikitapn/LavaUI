@@ -77,6 +77,7 @@ extension EditorSession {
         do { try reloadProfiles() }
         catch { messages.append("\(profilesFile.path) — \(error.localizedDescription)") }
         messages += diagnostics.map(\.localizedDescription)
+        messages += installFileAssociations(settings)
         messages += refreshExtensionSettings()
         if let warning = fontSettingsWarning {
             let location = settings.origin(at: ["editor", "fontFamily"])?.location?.description
@@ -85,6 +86,22 @@ extension EditorSession {
         }
         reportSettingsMessages(messages)
         refreshSettingsServer()
+    }
+
+    /// Puts `editor.fileAssociations` into effect, and says which patterns
+    /// name a language nothing here knows — no colours for it and no
+    /// language server serving it.
+    private func installFileAssociations(_ settings: EditorSettings) -> [String] {
+        let patterns = settings.editor.fileAssociations
+        LanguageAssociations.install(FileAssociations(patterns))
+        let served = Set(settings.servers.values.flatMap(\.languages))
+        return patterns.keys.sorted().compactMap { pattern in
+            let id = patterns[pattern]!.lowercased()
+            guard Language.named(id) == nil, !served.contains(id) else { return nil }
+            let location = settings.origin(at: ["editor", "fileAssociations", pattern])?.location?.description
+                ?? "editor.fileAssociations"
+            return "\(location) — warning: no language '\(id)': \(pattern) files open as plain text"
+        }
     }
 
     private static func settingsWatchPaths(for file: URL) -> [String] {

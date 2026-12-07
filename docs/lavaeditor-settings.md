@@ -56,6 +56,7 @@ Org notes use the active profile to choose a collection. An entry can include an
 | `detectIndentation` | Boolean | `true` |
 | `warmSemanticTokens` | Boolean | `true` |
 | `languages` | Object keyed by language ID | `{}` |
+| `fileAssociations` | Object of file-name pattern → language ID | `{}` |
 
 Font settings apply to the document. If fontconfig can't locate the requested
 family, LavaEditor tries the default family, then bundled Figtree.
@@ -94,6 +95,35 @@ setting. Use `c` for C and `cpp` for C++ and shared `.h` headers.
   }
 }
 ```
+
+Use `editor.fileAssociations` to say which language files are when their
+names alone would get it wrong: templates that are nearly HTML, a build file
+with no suffix. A pattern matches the whole file name, case ignored, with `*`
+for any run of characters and `?` for one; where several match, the longest
+pattern wins. An association comes before the file's suffix and before any
+language an extension declares. It is usually a folder's: put it in
+`.lava/settings.json` beside the folder or the workspace file, and it is merged
+pattern by pattern over the user's.
+
+```json
+{
+  "editor": {
+    "fileAssociations": {
+      "*.mustache": "html",
+      "*.hbs": "html",
+      "Justfile": "shell"
+    }
+  }
+}
+```
+
+The value is a language ID: the editor's own (`plain`, `swift`, `c`, `python`,
+`javascript`, `json`, `html`, `css`, `markdown`, `org`, `shell`, `yaml`,
+`toml`, `ini`), a common alias for one (`cpp`, `typescript`, `bash`, …), or one
+an extension declares. A language server is told the ID as written, so an ID
+only a configured server lists under `languages` still reaches that server; an
+ID neither knows is warned about and the files open as plain text. Changes
+apply to open tabs as soon as the file is saved.
 
 Language-server colours are cached per file, so a file opened again is
 coloured at once rather than when its server has warmed up.

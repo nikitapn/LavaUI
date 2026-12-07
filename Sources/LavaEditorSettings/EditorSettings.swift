@@ -42,12 +42,16 @@ public struct EditorPreferences: Equatable, Sendable {
     /// opened, through the language servers already running.
     public let warmSemanticTokens: Bool
     public let languageIndentation: [String: EditorIndentationPreferences]
+    /// Which language files are, over what their names say: a file-name
+    /// pattern (`*.mustache`, `Jenkinsfile`) to a language id (`html`).
+    public let fileAssociations: [String: String]
 
     public static let defaults = Self(
         fontFamily: "Noto Sans Mono", fontSize: 14, lineHeight: 1.5,
         cursorBlink: true, vimMode: false, eldocMode: true,
         wordWrap: false, lineNumbers: true, highlightChangedLines: true,
-        tabSize: 4, insertSpaces: true, detectIndentation: true, warmSemanticTokens: true, languageIndentation: [:]
+        tabSize: 4, insertSpaces: true, detectIndentation: true, warmSemanticTokens: true, languageIndentation: [:],
+        fileAssociations: [:]
     )
 
     public func indentation(for language: String) -> EditorIndentationPreferences {
@@ -68,6 +72,7 @@ public struct EditorPreferences: Equatable, Sendable {
             "languages": .object(languageIndentation.mapValues {
                 .object(["tabSize": .number(String($0.tabSize)), "insertSpaces": .bool($0.insertSpaces)])
             }),
+            "fileAssociations": .object(fileAssociations.mapValues(JSONValue.string)),
         ]
     }
 }
@@ -343,8 +348,30 @@ private struct SettingsValidator {
             warmSemanticTokens: read(
                 path("warmSemanticTokens"), "a Boolean", fallback: fallback.warmSemanticTokens, Self.bool
             ),
-            languageIndentation: readLanguageIndentation(tabSize: tabSize, insertSpaces: insertSpaces)
+            languageIndentation: readLanguageIndentation(tabSize: tabSize, insertSpaces: insertSpaces),
+            fileAssociations: readFileAssociations()
         )
+    }
+
+    /// A folder's patterns are merged over the user's key by key, as any
+    /// object is: a folder adds its own and overrides one the user set.
+    private mutating func readFileAssociations() -> [String: String] {
+        let path = ["editor", "fileAssociations"]
+        guard checkObject(at: path), let patterns = root.node(at: path)?.object else { return [:] }
+        var result: [String: String] = [:]
+        for pattern in patterns.keys.sorted() {
+            guard let node = patterns[pattern] else { continue }
+            if pattern.isEmpty {
+                node.report(.error, "editor.fileAssociations needs a nonempty pattern", to: &diagnostics)
+                continue
+            }
+            guard case .string(let language) = node.value, !language.isEmpty else {
+                node.report(.error, "editor.fileAssociations.\(pattern) must be a language id", to: &diagnostics)
+                continue
+            }
+            result[pattern] = language
+        }
+        return result
     }
 
     private mutating func readLanguageIndentation(

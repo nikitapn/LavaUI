@@ -243,6 +243,9 @@ struct SettingsFeatures {
         if type == "boolean" {
             return [ValueCandidate(json: .bool(true), isKeyword: true), ValueCandidate(json: .bool(false), isKeyword: true)]
         }
+        if path.count == 3, path[0] == "editor", path[1] == "fileAssociations" {
+            return context.languageIDs.sorted().map { ValueCandidate(json: .string($0), detail: "language") }
+        }
         if path == ["editor", "fontFamily"] {
             return context.fontFamilies.map { ValueCandidate(json: .string($0), detail: "font") }
         }

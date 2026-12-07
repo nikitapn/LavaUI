@@ -352,6 +352,28 @@ final class EditorSettingsTests: XCTestCase {
         try .parse(Data(source.utf8), at: file)
     }
 
+    func testFileAssociationsMergeByPatternAndRejectNonStrings() throws {
+        let settings = try merged(
+            user: #"{"editor": {"fileAssociations": {"*.mustache": "xml", "*.tpl": "html"}}}"#,
+            folder: """
+            {
+              "editor": {
+                "fileAssociations": {
+                  "*.mustache": "html",
+                  "*.inc": 3
+                }
+              }
+            }
+            """
+        )
+        XCTAssertEqual(settings.editor.fileAssociations, ["*.mustache": "html", "*.tpl": "html"])
+        XCTAssertEqual(settings.origin(at: ["editor", "fileAssociations", "*.mustache"])?.layer, .folder)
+        XCTAssertEqual(settings.diagnostics, [
+            .init(severity: .error, location: .init(file: folder, line: 5, column: 7),
+                  message: "editor.fileAssociations.*.inc must be a language id"),
+        ])
+    }
+
     private func merged(user userText: String, folder folderText: String) throws -> EditorSettings {
         try .init(user: parse(userText, at: user), folder: parse(folderText, at: folder))
     }

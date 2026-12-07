@@ -70,6 +70,9 @@ final class LanguageServers {
         let key: Key
         let uri: String
         let path: String
+        /// The language id it was opened as: a changed
+        /// `editor.fileAssociations` can make the same file another language.
+        let language: String
         var text: String
         var modified: Bool
     }
@@ -134,8 +137,10 @@ final class LanguageServers {
             let path = url.standardizedFileURL.path
             live.insert(document.id)
             if var open = opened[document.id] {
-                guard open.path == path, let server = servers[open.key] else {
-                    // Saved under another name: the server knows it by the old one.
+                guard open.path == path, open.language == Self.languageID(for: url),
+                      let server = servers[open.key] else {
+                    // Saved under another name, or now another language: the
+                    // server knows it as it was, and the next sync opens it again.
                     close(document.id)
                     continue
                 }
@@ -687,7 +692,7 @@ final class LanguageServers {
         // for: the text here would be whatever it was before the lookup.
         let uri = file.absoluteString
         server.client.didOpen(uri: uri, languageID: language, text: "")
-        opened[id] = Opened(key: key, uri: uri, path: file.path, text: "", modified: false)
+        opened[id] = Opened(key: key, uri: uri, path: file.path, language: language, text: "", modified: false)
         requestSync()
     }
 
@@ -821,6 +826,8 @@ final class LanguageServers {
     static func languageID(for url: URL) -> String? {
         // The editor's own settings files have a server of their own.
         if SettingsServerProcesses.serves(url) { return SettingsServerProcesses.config.languages[0] }
+        // An association says what the file is, whatever its suffix.
+        if let associated = LanguageAssociations.languageID(for: url) { return associated }
         switch url.pathExtension.lowercased() {
         case "swift": return "swift"
         case "c": return "c"

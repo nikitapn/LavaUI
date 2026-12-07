@@ -83,6 +83,11 @@ public enum SettingsSchema {
               constraint: "1 to 32"),
         .init(["editor", "languages", "*", "insertSpaces"], .boolean,
               "Indent this language with spaces rather than tabs."),
+        .init(["editor", "fileAssociations"], .object,
+              "Which language files are, by name: \"*.mustache\": \"html\". A pattern matches the file's name, "
+                  + "with * for any run of characters and ? for one; the longest pattern that matches wins."),
+        .init(["editor", "fileAssociations", "*"], .string,
+              "The language id files matching this pattern are: \"html\", \"cpp\", \"python\", …"),
 
         .init(["lsp"], .object, "Language servers."),
         .init(["lsp", "servers"], .object, "Language servers by name: the built-in clangd and sourcekit-lsp, "

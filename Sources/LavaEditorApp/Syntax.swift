@@ -1,4 +1,5 @@
 import Foundation
+import LavaEditorSettings
 import LavaEditorSyntax
 import LavaText
 import LavaUI
@@ -46,6 +47,8 @@ struct Language: Hashable {
     static let python = Language("python", "Python")
     static let javascript = Language("javascript", "JavaScript")
     static let json = Language("json", "JSON")
+    static let html = Language("html", "HTML")
+    static let css = Language("css", "CSS")
     static let markdown = Language("markdown", "Markdown")
     static let org = Language("org", "Org")
     static let shell = Language("shell", "Shell")
@@ -54,14 +57,35 @@ struct Language: Hashable {
     static let ini = Language("ini", "INI")
 
     /// The editor's own, which a declared language may not take the id of.
-    static let builtIn: [Language] = [.plain, .swift, .c, .python, .javascript, .json, .markdown, .org, .shell,
-                                      .yaml, .toml, .ini]
+    static let builtIn: [Language] = [.plain, .swift, .c, .python, .javascript, .json, .html, .css, .markdown,
+                                      .org, .shell, .yaml, .toml, .ini]
 
     static func of(_ url: URL?) -> Language {
+        // The user's or the folder's word on it comes first.
+        if let url, let associated = LanguageAssociations.language(for: url) { return associated }
         let own = builtIn(url)
         // A declared language takes only what the editor would call plain.
         guard own == .plain, let url else { return own }
         return DeclaredLanguages.language(for: url) ?? own
+    }
+
+    /// The language a settings file means by `id`: an editor language's id,
+    /// a common name for one (`cpp`, `typescript`, `bash`), or a declared
+    /// language's. Nil for one nobody knows.
+    static func named(_ id: String) -> Language? {
+        let id = id.lowercased()
+        if let own = builtIn.first(where: { $0.rawValue == id }) { return own }
+        switch id {
+        case "cpp", "c++", "objective-c", "objc", "objective-cpp": return .c
+        case "typescript", "ts", "js", "jsx", "tsx", "typescriptreact", "javascriptreact": return .javascript
+        case "py": return .python
+        case "sh", "bash", "zsh": return .shell
+        case "yml": return .yaml
+        case "md": return .markdown
+        case "htm", "xhtml": return .html
+        case "text", "plaintext", "txt": return .plain
+        default: return DeclaredLanguages.all.first { $0.rawValue == id }
+        }
     }
 
     private static func builtIn(_ url: URL?) -> Language {
@@ -72,6 +96,8 @@ struct Language: Hashable {
         case "py", "pyw": return .python
         case "js", "mjs", "cjs", "ts", "mts", "cts", "jsx", "tsx": return .javascript
         case "json": return .json
+        case "html", "htm", "xhtml": return .html
+        case "css": return .css
         case "md", "markdown": return .markdown
         case "org": return .org
         case "sh", "bash", "zsh", "fish": return .shell
@@ -113,6 +139,8 @@ struct Language: Hashable {
             return SyntaxHighlighter(lexer: CodeLexer(.javascript), identity: "javascript")
         case .python: return SyntaxHighlighter(lexer: CodeLexer(.python), identity: "python")
         case .org: return SyntaxHighlighter(lexer: OrgLexer(), identity: "org")
+        case .html: return SyntaxHighlighter(lexer: HTMLLexer(), identity: "html")
+        case .css: return SyntaxHighlighter(lexer: CSSLexer(), identity: "css")
         case .markdown: return SyntaxHighlighter(lexer: MarkdownLexer(), identity: "markdown")
         default: return SyntaxHighlighter(rules: rules)
         }
@@ -314,6 +342,13 @@ struct Language: Hashable {
                     "constructor": type,
                     "namespace": type,
                     "attribute": type,
+                    // HTML and CSS: element names, their attributes, and
+                    // the angle brackets kept quiet.
+                    "tag": keyword,
+                    "tag.attribute": Color(rgb24: 0x2d_6a_5a),
+                    "tag.delimiter": comment,
+                    // A template's `{{ }}` (Mustache, Handlebars, Jinja).
+                    "punctuation.special": function,
                 ],
                 spanStyles: [
                     "org.heading.stars": SpanStyle(color: comment.opacity(0.65), bold: true),
@@ -374,6 +409,10 @@ struct Language: Hashable {
                 "constructor": type,
                 "namespace": type,
                 "attribute": type,
+                "tag": keyword,
+                "tag.attribute": Color(r: 0.55, g: 0.82, b: 0.80),
+                "tag.delimiter": comment,
+                "punctuation.special": function,
             ],
             spanStyles: [
                 "org.heading.stars": SpanStyle(color: comment, bold: true),
@@ -410,3 +449,35 @@ struct Language: Hashable {
     }
 }
 
+
+/// The window's `editor.fileAssociations`, as the settings last loaded had
+/// them — the user's, with the open folder's or workspace's over them.
+///
+/// Global like `DeclaredLanguages`, because `Language.of` is asked from
+/// everywhere a URL is at hand, with no session to hand.
+enum LanguageAssociations {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var current = FileAssociations.none
+
+    /// Takes effect for everything asked after; returns whether it changed.
+    @discardableResult
+    static func install(_ associations: FileAssociations) -> Bool {
+        lock.withLock {
+            guard current != associations else { return false }
+            current = associations
+            return true
+        }
+    }
+
+    /// The language id an association gives the file, exactly as written —
+    /// what a language server is told it is (`cpp` stays `cpp`).
+    static func languageID(for url: URL) -> String? {
+        let associations = lock.withLock { current }
+        guard !associations.isEmpty else { return nil }
+        return associations.language(forFileName: url.lastPathComponent)?.lowercased()
+    }
+
+    static func language(for url: URL) -> Language? {
+        languageID(for: url).flatMap(Language.named)
+    }
+}
