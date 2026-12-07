@@ -49,16 +49,42 @@ extension EditorSession {
     }
 
     /// Clean tabs in `folders` take the disk's text; a tab with unsaved
-    /// edits keeps them, and is told the file changed under it.
+    /// edits keeps them, and is told the file changed under it. Any open
+    /// file that disappeared on disk is queued for the deleted-file overlay.
     func documentFoldersChanged(_ folders: Set<String>) {
         rereadChangedDocuments(inFolders: folders)
         let watch = documentWatch
         let open = Set(documents.map(\.id))
         for id in watch.reported.keys where !open.contains(id) { watch.reported[id] = nil }
-        for index in documents.indices where documents[index].isModified && documents[index].diff == nil {
-            guard let dir = documents[index].url?.standardizedFileURL.deletingLastPathComponent().path,
-                  folders.contains(dir) else { continue }
+        pendingDeleted.removeAll { !open.contains($0) }
+
+        var newlyDeleted: [Int] = []
+        for index in documents.indices {
+            guard documents[index].diff == nil,
+                  documents[index].preview == nil,
+                  !documents[index].isRasterImage,
+                  documents[index].isLoaded,
+                  let url = documents[index].url else { continue }
+            let dir = url.standardizedFileURL.deletingLastPathComponent().path
+            guard folders.contains(dir) else { continue }
             let id = documents[index].id
+
+            if files.info(url, followingLinks: true) == nil {
+                watch.reported[id] = nil
+                if saveConflict == id { saveConflict = nil }
+                if !documents[index].isDeletedOnDisk {
+                    documents[index].isDeletedOnDisk = true
+                    if !pendingDeleted.contains(id) { newlyDeleted.append(id) }
+                }
+                continue
+            }
+
+            if documents[index].isDeletedOnDisk, pendingDeleted.contains(id) {
+                documents[index].isDeletedOnDisk = false
+                pendingDeleted.removeAll { $0 == id }
+            }
+
+            guard documents[index].isModified else { continue }
             switch documents[index].diskChange(files: files) {
             case .changed(let digest):
                 guard watch.reported[id] != digest else { continue }
@@ -69,6 +95,13 @@ extension EditorSession {
             case .gone, .unknown:
                 continue
             }
+        }
+        if !newlyDeleted.isEmpty {
+            let activeID = active.id
+            if let pos = newlyDeleted.firstIndex(of: activeID), pos > 0 {
+                newlyDeleted.swapAt(0, pos)
+            }
+            pendingDeleted.append(contentsOf: newlyDeleted)
         }
     }
 
@@ -112,6 +145,43 @@ extension EditorSession {
 
     func cancelSaveConflict() {
         saveConflict = nil
+    }
+
+    var deletedDocument: EditorDocument? {
+        for id in pendingDeleted {
+            if let document = documents.first(where: { $0.id == id }) { return document }
+        }
+        return nil
+    }
+
+    /// Keeps the deleted file's tab open in memory. Marks it modified so it is
+    /// not silently discarded later; saving it will ask for a new path.
+    func keepDeletedDocument() {
+        guard let document = deletedDocument,
+              let index = documents.firstIndex(where: { $0.id == document.id }) else {
+            pendingDeleted.removeAll()
+            return
+        }
+        pendingDeleted.removeAll { $0 == document.id }
+        documents[index].isDeletedOnDisk = true
+        if documents[index].saveUnavailable == nil {
+            documents[index].isModified = true
+        }
+    }
+
+    /// Closes the tab whose file was deleted on disk without asking again.
+    func closeDeletedDocument() {
+        guard let document = deletedDocument,
+              let index = documents.firstIndex(where: { $0.id == document.id }) else {
+            pendingDeleted.removeAll()
+            return
+        }
+        pendingDeleted.removeAll { $0 == document.id }
+        if isSplit, !focusedPane.tabIDs.contains(document.id),
+           let pane = panes.first(where: { $0.tabIDs.contains(document.id) }) {
+            focusPane(pane.id, keyboard: false)
+        }
+        close(index)
     }
 }
 

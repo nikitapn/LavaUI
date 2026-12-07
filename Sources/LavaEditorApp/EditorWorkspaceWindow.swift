@@ -180,6 +180,17 @@ struct EditorWorkspaceWindow: View {
                 AgentLaunchView(session: session, launch: launch, appearance: appearance)
             }
         }
+        .overlay(
+            isPresented: Binding(get: { session.deletedDocument != nil }, set: { presented in
+                if !presented { session.keepDeletedDocument() }
+            }),
+            placement: DeletedFileDialog.placement,
+            style: DeletedFileDialog.style(session: session, theme: appearance.theme)
+        ) {
+            if let document = session.deletedDocument {
+                DeletedFileDialog(session: session, document: document)
+            }
+        }
     }
 }
 
@@ -250,5 +261,58 @@ struct DiscardDialog: View {
             }
         }
         .agentId("scm-discard-dialog")
+    }
+}
+
+/// Shown when an open file is deleted outside the editor. Modal, so the user
+/// explicitly chooses to keep the buffer (saving later treats it as Save As)
+/// or close the tab; Escape and Enter keep the tab so nothing is lost by
+/// accident.
+struct DeletedFileDialog: View {
+    let session: EditorSession
+    let document: EditorDocument
+
+    static let placement = OverlayPlacement { context in
+        let size = context.idealSize
+        return OverlayFrame(x: max(0, (context.viewport.width - size.width) / 2),
+                            y: max(0, (context.viewport.height - size.height) / 2),
+                            width: size.width, height: size.height)
+    }
+
+    static func style(session: EditorSession, theme: Theme) -> OverlayStyle {
+        var style = OverlayStyle(background: theme.panel, border: theme.border,
+                                 padding: 16, scrim: Color(r: 0, g: 0, b: 0, a: 0.35), modal: true)
+        style.onKey = { event in
+            switch event.key {
+            case KeyCode.escape, KeyCode.enter:
+                session.keepDeletedDocument()
+            default:
+                return false
+            }
+            return true
+        }
+        return style
+    }
+
+    var body: some View {
+        let session = self.session
+        let detail = document.isModified
+            ? "This file was removed outside the editor and has unsaved changes. Keep the tab to save it as a new file, or close it."
+            : "This file was removed outside the editor. Keep the tab to save it as a new file, or close it."
+        return VStack(width: .pt(420), spacing: 12) {
+            Text("\(document.name) was deleted on disk.", color: .primary, font: session.fonts.tabSelected)
+            if let path = document.url?.path {
+                Text(path, color: .muted, font: session.fonts.status, lineLimit: 1)
+            }
+            Text(detail, color: .muted, font: session.fonts.status)
+            HStack(alignment: .center, spacing: 8) {
+                Spacer()
+                Button("Close Tab") { session.closeDeletedDocument() }
+                    .agentId("deleted-file-close")
+                Button("Keep Tab") { session.keepDeletedDocument() }
+                    .agentId("deleted-file-keep")
+            }
+        }
+        .agentId("deleted-file-dialog")
     }
 }

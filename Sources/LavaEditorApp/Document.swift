@@ -60,6 +60,9 @@ struct EditorDocument: EditorTab {
     var loadError: String?
     /// Invalid UTF-8 was replaced for display, so this buffer cannot round-trip.
     private(set) var hasInvalidUTF8 = false
+    /// The file this tab was loaded from is gone on disk. Saving treats it as
+    /// a new file (Save As) until it is written somewhere.
+    var isDeletedOnDisk = false
     /// The file as this buffer last matched it on disk: read from it, or
     /// written to it. What a save checks first, so a file another program
     /// wrote since is not silently overwritten. Nil for a buffer that never
@@ -140,6 +143,7 @@ struct EditorDocument: EditorTab {
             detectedIndentation = DetectedIndentation.detect(in: text)
             isLoaded = true
             isModified = false
+            isDeletedOnDisk = false
             loadError = nil
             picture = isSVG ? EditorPicture() : nil
             return true
@@ -181,6 +185,7 @@ struct EditorDocument: EditorTab {
             if isModified { picture?.invalidate() }
             url = target
             isModified = false
+            isDeletedOnDisk = false
             loadError = nil
             return nil
         } catch {
@@ -213,6 +218,7 @@ extension EditorDocument {
     mutating func adoptDisk(_ data: Data, files: any WorkspaceFiles) {
         guard let url else { return }
         disk = DiskVersion(data, info: files.info(url, followingLinks: true))
+        isDeletedOnDisk = false
     }
 }
 
@@ -240,7 +246,7 @@ enum DiskChange: Equatable {
     /// Other bytes — another program wrote the file. The digest says which,
     /// so one write is reported once.
     case changed(Int)
-    /// Nothing is there: deleted, or moved away. Saving puts it back.
+    /// Nothing is there: deleted, or moved away. Saving treats it as a new file.
     case gone
     /// Nothing to compare: the buffer never matched the file, or the file
     /// could not be read.

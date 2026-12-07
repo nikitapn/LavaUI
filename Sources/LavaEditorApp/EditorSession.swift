@@ -260,6 +260,10 @@ final class EditorSession {
     /// buffer last matched it, waiting for the user to say which copy wins.
     /// A document id, as `pendingClose` is. See `EditorSession+DiskChanges`.
     var saveConflict: Int?
+    /// Open documents whose files were deleted on disk outside the editor,
+    /// waiting for the user to keep or close each tab. Document ids, in the
+    /// order noticed (the active tab first when several go at once).
+    var pendingDeleted: [Int] = []
     @ObservationIgnored let documentWatch = DocumentWatch()
     private var closeQueue: [(id: Int, includingPinned: Bool)] = []
     private var retainedBufferAfterClose: Int?
@@ -1249,19 +1253,24 @@ final class EditorSession {
                 return false
             }
         }
+        let gone = document.isDeletedOnDisk
+            || (!choosePath && document.url != nil && documents[index].diskChange(files: files) == .gone)
+        let treatAsNew = choosePath || gone
         let target: URL
-        if let url = document.url, !choosePath {
+        if let url = document.url, !treatAsNew {
             target = url
         } else {
+            if index != activeIndex { activate(index) }
             guard let url = FileDialog.saveFile(title: "Save As", defaultName: document.name,
                                                 directory: saveDirectory(for: document)) else { return false }
             target = url
         }
-        if !overwrite, !choosePath, refuseOverwritingChangedFile(index) { return false }
+        if !overwrite, !treatAsNew, refuseOverwritingChangedFile(index) { return false }
         if let error = documents[index].save(to: target, files: files) {
             notice = "Could not save \(target.lastPathComponent): \(error)"
             return false
         }
+        pendingDeleted.removeAll { $0 == documents[index].id }
         keepTabOpen(index)
         if let url = documents[index].url { rememberFile(url) }
         // The file may have just become tracked, or the user committed from
@@ -1276,8 +1285,10 @@ final class EditorSession {
     /// else in the open folder, else beside the workspace file — never the
     /// home folder while the window has a place of its own.
     func saveDirectory(for document: EditorDocument) -> URL? {
-        document.url?.deletingLastPathComponent()
-            ?? project?.tree.root
+        if let dir = document.url?.deletingLastPathComponent(), files.isDirectory(dir) {
+            return dir
+        }
+        return project?.tree.root
             ?? workspaceURL?.deletingLastPathComponent()
     }
 
@@ -1342,7 +1353,10 @@ final class EditorSession {
     }
 
     var canRevert: Bool {
-        documents.indices.contains(activeIndex) && active.url != nil && active.saveUnavailable == nil
+        documents.indices.contains(activeIndex)
+            && active.url != nil
+            && !active.isDeletedOnDisk
+            && active.saveUnavailable == nil
     }
 
     /// Puts the file as it is on disk back into the buffer, as one edit.
@@ -1436,6 +1450,7 @@ final class EditorSession {
         defer { if let origin { recordDeparture(origin) } }
         if pendingClose == documents[index].id { pendingClose = nil }
         if saveConflict == documents[index].id { saveConflict = nil }
+        pendingDeleted.removeAll { $0 == documents[index].id }
         // Split: another pane may still show it, and then only this tab goes.
         if closeTabInPane(documents[index].id) { return }
         forgetTab(documents[index].id)

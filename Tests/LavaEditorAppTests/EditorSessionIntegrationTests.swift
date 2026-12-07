@@ -877,6 +877,84 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: first, encoding: .utf8), "theirs")
     }
 
+    func testDeletedFileOnDiskPromptsAndKeepTabTreatsSaveAsNewFile() throws {
+        _ = try installStandInPicker()
+        defer { unsetenv("LAVA_FILE_CHOOSER") }
+        let folder = scratchRoot.appendingPathComponent("elsewhere", isDirectory: true)
+        let file = folder.appendingPathComponent("notes.txt")
+        try writeFile(file, "important")
+        let session = EditorSession()
+        session.open([file])
+        XCTAssertEqual(session.active.text, "important")
+
+        try FileManager.default.removeItem(at: file)
+        XCTAssertTrue(waitUntil(timeout: 5) { session.deletedDocument?.url == file })
+
+        session.keepDeletedDocument()
+        XCTAssertNil(session.deletedDocument)
+        XCTAssertEqual(session.active.text, "important")
+        XCTAssertTrue(session.active.isDeletedOnDisk)
+        XCTAssertTrue(session.active.isModified)
+        XCTAssertFalse(session.canRevert)
+
+        // Another change in the same folder does not re-open the overlay.
+        session.documentFoldersChanged([folder.standardizedFileURL.path])
+        XCTAssertNil(session.deletedDocument)
+
+        // Saving treats the kept tab as a new file (Save As).
+        XCTAssertTrue(session.save())
+        let saved = folder.appendingPathComponent("saved.txt")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(session.active.url?.standardizedFileURL, saved.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "important")
+        XCTAssertFalse(session.active.isDeletedOnDisk)
+        XCTAssertFalse(session.active.isModified)
+    }
+
+    func testDeletedFileOnDiskCloseTabClosesWithoutUnsavedPrompt() throws {
+        let folder = scratchRoot.appendingPathComponent("elsewhere", isDirectory: true)
+        let first = folder.appendingPathComponent("first.txt")
+        let second = folder.appendingPathComponent("second.txt")
+        try writeFile(first, "one")
+        try writeFile(second, "two")
+        let session = EditorSession()
+        session.open([first, second])
+        let secondIndex = try XCTUnwrap(session.documents.firstIndex { $0.url == second })
+        session.activate(secondIndex)
+        session.documents[secondIndex].text = "edited"
+        session.documents[secondIndex].isModified = true
+
+        try FileManager.default.removeItem(at: second)
+        XCTAssertTrue(waitUntil(timeout: 5) { session.deletedDocument?.url == second })
+
+        session.closeDeletedDocument()
+        XCTAssertNil(session.deletedDocument)
+        XCTAssertNil(session.closingDocument)
+        XCTAssertFalse(session.documents.contains { $0.url == second })
+        XCTAssertTrue(session.documents.contains { $0.url == first })
+    }
+
+    func testSavingDeletedFileBeforeWatchFiresTreatsItAsSaveAs() throws {
+        _ = try installStandInPicker()
+        defer { unsetenv("LAVA_FILE_CHOOSER") }
+        let folder = scratchRoot.appendingPathComponent("elsewhere", isDirectory: true)
+        let file = folder.appendingPathComponent("ephemeral.txt")
+        try writeFile(file, "draft")
+        let session = EditorSession()
+        session.open([file])
+        session.documents[session.activeIndex].text = "revised"
+        session.documents[session.activeIndex].isModified = true
+
+        try FileManager.default.removeItem(at: file)
+        XCTAssertTrue(session.save())
+        let saved = folder.appendingPathComponent("saved.txt")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertEqual(session.active.url?.standardizedFileURL, saved.standardizedFileURL)
+        XCTAssertEqual(try String(contentsOf: saved, encoding: .utf8), "revised")
+        XCTAssertFalse(session.active.isDeletedOnDisk)
+        XCTAssertFalse(session.active.isModified)
+    }
+
     func testSaveAllWritesBackgroundBuffersAndSkipsCleanUntitledTab() throws {
         let first = scratchRoot.appendingPathComponent("first.txt")
         let second = scratchRoot.appendingPathComponent("second.txt")
