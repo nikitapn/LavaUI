@@ -110,6 +110,12 @@ public struct LanguageServerSettings: Equatable, Sendable {
             command: ["clangd"], languages: ["c", "cpp", "objective-c"],
             rootMarkers: ["compile_commands.json", "build/compile_commands.json", "compile_flags.txt", ".git"]
         ),
+        // python-lsp-server: hover, definitions and completion through jedi;
+        // problems only with its pyflakes or pycodestyle plugin installed.
+        "pylsp": .init(
+            command: ["pylsp"], languages: ["python"],
+            rootMarkers: ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt", ".git"]
+        ),
     ]
 
     fileprivate var fields: [String: JSONValue] {

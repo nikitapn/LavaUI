@@ -138,13 +138,19 @@ progress (indexing), and on battery.
 `lsp.servers` maps a server name to `command` (an array containing the executable
 and its arguments), `languages` and `rootMarkers` (arrays of strings), `enabled`
 (Boolean), and optional `initializationOptions` and `settings` (JSON values).
-Both built-ins start enabled, with optional JSON fields unset. A new user server
+The built-ins start enabled, with optional JSON fields unset. A new user server
 defaults to enabled with empty language and root-marker lists, and needs a command.
 
 | Server | Command | Languages | Root markers |
 | --- | --- | --- | --- |
 | `sourcekit-lsp` | `["sourcekit-lsp"]` | `swift` | `Package.swift`, `.git` |
 | `clangd` | `["clangd"]` | `c`, `cpp`, `objective-c` | `compile_commands.json`, `compile_flags.txt`, `.git` |
+| `pylsp` | `["pylsp"]` | `python` | `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt`, `.git` |
+
+`pylsp` is python-lsp-server. Hover, go to definition and completion come from
+its jedi plugin; problems need pyflakes (undefined names, unused imports) or
+pycodestyle (style) installed beside it — `python-pyflakes` and
+`python-pycodestyle` on Arch, `python3-pyflakes` on Debian.
 
 Define commands and new servers in the user file. A folder can change
 `enabled`, `initializationOptions`, and `settings` for a server defined by the

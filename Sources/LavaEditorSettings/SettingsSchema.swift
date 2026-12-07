@@ -90,7 +90,7 @@ public enum SettingsSchema {
               "The language id files matching this pattern are: \"html\", \"cpp\", \"python\", …"),
 
         .init(["lsp"], .object, "Language servers."),
-        .init(["lsp", "servers"], .object, "Language servers by name: the built-in clangd and sourcekit-lsp, "
+        .init(["lsp", "servers"], .object, "Language servers by name: the built-in clangd, sourcekit-lsp and pylsp, "
                   + "and any defined here."),
         .init(["lsp", "servers", "*"], .object, "One language server."),
         .init(["lsp", "servers", "*", "command"], .stringArray,

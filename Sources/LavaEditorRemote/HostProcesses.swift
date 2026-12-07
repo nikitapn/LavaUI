@@ -63,10 +63,11 @@ public final class HostProcessTable: @unchecked Sendable {
 /// means — said in the editor's window when it connects, and when one fails
 /// to start.
 public enum HostTools {
-    public static let required = ["rg", "clangd", "sourcekit-lsp"]
+    public static let required = ["rg", "clangd", "sourcekit-lsp", "pylsp"]
 
     public static let summary = "A remote host needs ripgrep (rg) for search and Find File, "
-        + "clangd for C and C++, and the Swift toolchain (sourcekit-lsp) for Swift."
+        + "clangd for C and C++, the Swift toolchain (sourcekit-lsp) for Swift, "
+        + "and python-lsp-server (pylsp) for Python."
 
     /// `name`, as `env` would find it on `PATH`.
     public static func find(_ name: String,

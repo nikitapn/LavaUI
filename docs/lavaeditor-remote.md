@@ -445,7 +445,7 @@ a dot — green while it answers, the accent colour while reconnecting, red
 when it could not — and the title is `LavaEditor — <host>`.
 
 **What the host lacks is said up front.** `EditorHost.MissingTools` names
-whichever of `rg`, `clangd` and `sourcekit-lsp` is not on the host's PATH,
+whichever of `rg`, `clangd`, `sourcekit-lsp` and `pylsp` is not on the host's PATH,
 and the window says so when it connects, with what each is for. A server
 missing there is refused by name rather than started to fail; a search
 says ripgrep is not installed on the host. The host's PATH is a login
