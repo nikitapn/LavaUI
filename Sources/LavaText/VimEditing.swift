@@ -23,11 +23,85 @@ public final class VimRegisters {
     fileprivate var find: (kind: Character, char: Character)?
     public init() {}
 
+    /// Every register but the unnamed one, by name: `a`–`z`, `0`–`9`, `-`,
+    /// and `+`/`*` when no clipboard is wired up. Window-wide, as the unnamed
+    /// register is, so `"ayy` in one tab and `"ap` in another agree.
+    fileprivate var stored: [Character: VimRegister] = [:]
+
+    /// What a register holds now, for `"xp` and for tests; nil when it is
+    /// empty or not a register. `A`–`Z` read their lowercase register, and
+    /// `+`/`*` the system clipboard when there is one.
+    public func contents(of name: Character? = nil) -> VimRegister? {
+        let value: VimRegister?
+        switch name {
+        case nil, "\"":
+            syncFromClipboard()
+            value = VimRegister(text: text, linewise: linewise, blockWidth: blockWidth)
+        case "+", "*":
+            if let raw = clipboardRead?() {
+                let normalized = Self.normalizeLineEndings(raw)
+                value = VimRegister(text: normalized, linewise: normalized.last == "\n")
+            } else {
+                value = stored[name!]
+            }
+        case "/": value = VimRegister(text: search, linewise: false)
+        case ":":
+            value = commandHistory.last.map { VimRegister(text: String($0.dropFirst()), linewise: false) }
+        case let name?:
+            value = stored[name.isUppercase ? Character(name.lowercased()) : name]
+        }
+        guard let value, !value.text.isEmpty else { return nil }
+        return value
+    }
+
+    /// Whether `name` may follow `"`.
+    static func isRegisterName(_ name: Character) -> Bool {
+        guard name.isASCII else { return false }
+        return name.isLetter || name.isNumber || "\"-_+*/:".contains(name)
+    }
+
+    /// What yanking or deleting does to the registers, by Vim's rules
+    /// (`:help registers`). Unnamed points at whatever was written last, and
+    /// with the clipboard wired up it is also the clipboard — `unnamedplus` —
+    /// but only when no register was named, or `+`/`*` was. A yank with no
+    /// name also goes to `0`. A delete of a line or more shifts `1`–`9`, even
+    /// into a named register; a smaller one goes to `-` when none was named.
+    /// `_` keeps nothing; `/` and `:` are read-only, and keep nothing either.
+    fileprivate func record(_ value: VimRegister, into name: Character?, deleting: Bool, multiline: Bool) {
+        let name: Character? = name == "\"" ? nil : name
+        if name == "_" || name == "/" || name == ":" { return }
+        var unnamed = value
+        switch name {
+        case nil, "+", "*":
+            if let name, clipboardWrite == nil { stored[name] = value }
+            clipboardWrite?(value.text)
+        case let name? where name.isUppercase:
+            let lower = Character(name.lowercased())
+            unnamed = stored[lower].map { $0.appending(value) } ?? value
+            stored[lower] = unnamed
+        case let name?:
+            stored[name] = value
+        }
+        text = unnamed.text
+        linewise = unnamed.linewise
+        blockWidth = unnamed.blockWidth
+        if !deleting {
+            if name == nil { stored["0"] = value }
+        } else if multiline {
+            for k in stride(from: 9, to: 1, by: -1) {
+                stored[Character(String(k))] = stored[Character(String(k - 1))]
+            }
+            stored["1"] = value
+        } else if name == nil {
+            stored["-"] = value
+        }
+    }
+
+    /// The unnamed register written without the clipboard: `:g/…/d`, whose
+    /// lines Vim also puts there.
     fileprivate func store(_ payload: String, linewise: Bool, blockWidth: Int? = nil) {
-        self.blockWidth = blockWidth
-        self.text = payload
-        self.linewise = linewise
-        clipboardWrite?(payload)
+        record(VimRegister(text: payload, linewise: linewise, blockWidth: blockWidth), into: nil,
+               deleting: true, multiline: linewise)
     }
 
     @discardableResult
@@ -66,6 +140,36 @@ public final class VimRegisters {
             }
         }
         return out
+    }
+}
+
+/// One register's contents and how it pastes: characters, whole lines, or a
+/// block `blockWidth` columns wide.
+public struct VimRegister: Equatable, Sendable {
+    public var text: String
+    public var linewise: Bool
+    public var blockWidth: Int?
+
+    public init(text: String, linewise: Bool, blockWidth: Int? = nil) {
+        self.text = text
+        self.linewise = linewise
+        self.blockWidth = blockWidth
+    }
+
+    /// `"Ayy` and friends. Whole lines appended to characters, or the other
+    /// way round, start a line of their own and make the register linewise,
+    /// as Vim does.
+    func appending(_ more: VimRegister) -> VimRegister {
+        if blockWidth != nil || more.blockWidth != nil {
+            return VimRegister(text: text + "\n" + more.text, linewise: false,
+                               blockWidth: max(blockWidth ?? 0, more.blockWidth ?? 0))
+        }
+        switch (linewise, more.linewise) {
+        case (false, false): return VimRegister(text: text + more.text, linewise: false)
+        case (true, false): return VimRegister(text: text + more.text + "\n", linewise: true)
+        case (false, true): return VimRegister(text: text + "\n" + more.text, linewise: true)
+        case (true, true): return VimRegister(text: text + more.text, linewise: true)
+        }
     }
 }
 
@@ -171,6 +275,9 @@ public final class VimEditing {
     /// Extra Normal-mode sequences supplied by the document host, including the leading space.
     public var leaderCommands: [String: String] = [:]
     private var prefix = ""
+    /// The register `"x` named for the command being typed; taken by the
+    /// yank, delete or put that uses it.
+    private var register: Character?
     private var keys = ""
     private var insertStart: Int?
     private var visualStart: String.Index?
@@ -240,7 +347,38 @@ public final class VimEditing {
         operatorCount = 1
         operation = nil
         prefix = ""
+        register = nil
         keys = ""
+    }
+
+    /// `"1p` repeated is `"2p`, and so on to `"9p`, which stays.
+    static func nextNumberedRegister(_ keys: String) -> String {
+        var chars = Array(keys)
+        var i = 0
+        while i < chars.count, chars[i].isNumber { i += 1 }
+        guard i + 1 < chars.count, chars[i] == "\"", let n = chars[i + 1].wholeNumberValue,
+              (1...8).contains(n) else { return keys }
+        chars[i + 1] = Character(String(n + 1))
+        return String(chars)
+    }
+
+    /// A count given to `.` replaces the command's own, which may come
+    /// before its register or after it (`3"ayy`, `"a3yy`).
+    static func replacingCount(in keys: String, with count: Int) -> String {
+        var rest = Substring(keys).drop(while: { $0.isNumber })
+        var register = ""
+        if rest.first == "\"", rest.count >= 2 {
+            register = String(rest.prefix(2))
+            rest = rest.dropFirst(2).drop(while: { $0.isNumber })
+        }
+        return register + String(count) + rest
+    }
+
+    /// The register named for this command, once: whatever stores or
+    /// pastes asks, so a `c` left in Insert mode does not keep it.
+    private func takeRegister() -> Character? {
+        defer { register = nil }
+        return register
     }
 
     /// `applyConfirmed: false` drops what `:s///c` was told to replace
@@ -1107,6 +1245,16 @@ public final class VimEditing {
             default: return nil
             }
         }
+        if prefix == "\"" {
+            prefix = ""
+            guard VimRegisters.isRegisterName(key) else { clearCommand(); return nil }
+            register = key
+            return nil
+        }
+        if prefix.isEmpty, operation == nil, key == "\"" {
+            prefix = "\""
+            return nil
+        }
         if prefix.isEmpty, let n = key.wholeNumberValue, key.isASCII, n != 0 || digits != 0 {
             digits = min(9999, digits * 10 + n)
             return nil
@@ -1136,7 +1284,10 @@ public final class VimEditing {
                 return nil
             }
             if key == "P" {
-                if !readOnly, registers.syncFromClipboard() { paste(count, into: &state, before: true); remember() }
+                if !readOnly, let value = registers.contents(of: takeRegister()) {
+                    paste(value, count, into: &state, before: true)
+                    remember()
+                }
                 clearCommand()
                 return nil
             }
@@ -1160,10 +1311,12 @@ public final class VimEditing {
                 let replacementCount = digits
                 clearCommand()
                 guard !readOnly, let change = registers.lastChange else { return nil }
-                var commands = change.keys
+                var commands = Self.nextNumberedRegister(change.keys)
                 if replacementCount > 0 {
-                    commands = String(replacementCount) + commands.drop(while: { $0.isNumber })
+                    commands = Self.replacingCount(in: commands, with: replacementCount)
                 }
+                // `"1p..` walks back through the deletes: the next `.` is `"3p`.
+                registers.lastChange = (commands, change.insertion)
                 replaying = true
                 for command in commands { _ = input(command, in: &state) }
                 if mode == .insert {
@@ -1193,7 +1346,10 @@ public final class VimEditing {
                 return nil
             }
             if key == "p" {
-                if !readOnly, registers.syncFromClipboard() { paste(count, into: &state, before: false); remember() }
+                if !readOnly, let value = registers.contents(of: takeRegister()) {
+                    paste(value, count, into: &state, before: false)
+                    remember()
+                }
                 clearCommand()
                 return nil
             }
@@ -1497,7 +1653,9 @@ public final class VimEditing {
             if row == block.lines.upperBound { break }
             row = state.text.index(after: lineEnd(row, in: state.text))
         }
-        registers.store(pieces.joined(separator: "\n"), linewise: false, blockWidth: block.columns.count)
+        registers.record(VimRegister(text: pieces.joined(separator: "\n"), linewise: false,
+                                     blockWidth: block.columns.count),
+                         into: takeRegister(), deleting: op != "y", multiline: pieces.count > 1)
         cancel(in: &state)
         let top = ranges[0].bytes.lowerBound
         state.setCursor(state.index(atUTF8Offset: top))
@@ -1523,13 +1681,13 @@ public final class VimEditing {
         }
     }
 
-    private func pasteBlock(count: Int, before: Bool = false, state: inout TextEditingState) {
+    private func pasteBlock(_ register: VimRegister, count: Int, before: Bool = false, state: inout TextEditingState) {
         var row = lineStart(state.focus, in: state.text)
         let column = Block.width(state.text[row..<(before ? state.focus : advance(state.focus, by: 1, in: state.text))],
                                  tabWidth: tabWidth)
         var first = 0
         state.beginVimChange()
-        for (index, part) in registers.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
+        for (index, part) in register.text.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
             if index > 0 {
                 let end = lineEnd(row, in: state.text)
                 if end == state.text.endIndex { state.replace(end..<end, with: "\n") }
@@ -1611,7 +1769,10 @@ public final class VimEditing {
         guard !range.isEmpty || op == "c" || linewise else { return }
         var payload = String(state.text[range])
         if linewise, payload.last?.isNewline != true { payload.append("\n") }
-        registers.store(payload, linewise: linewise)
+        // Vim fills `1` for these motions even within a line (`:help quote1`).
+        let viMotion = keys.last.map { "%(){}nN".contains($0) } ?? false
+        registers.record(VimRegister(text: payload, linewise: linewise), into: takeRegister(), deleting: op != "y",
+                         multiline: linewise || viMotion || payload.contains(where: \.isNewline))
         if op == "y" {
             // Yanking a selection or a text object leaves the cursor at its start.
             if wasVisual || object { state.setCursor(range.lowerBound) }
@@ -1647,18 +1808,18 @@ public final class VimEditing {
         }
     }
 
-    private func paste(_ count: Int, into state: inout TextEditingState, before: Bool) {
-        if registers.blockWidth != nil {
-            pasteBlock(count: count, before: before, state: &state)
+    private func paste(_ register: VimRegister, _ count: Int, into state: inout TextEditingState, before: Bool) {
+        if register.blockWidth != nil {
+            pasteBlock(register, count: count, before: before, state: &state)
             return
         }
-        var text = String(repeating: registers.text, count: count)
+        var text = String(repeating: register.text, count: count)
         var at = state.focus
         var appendAtEOF = false
         if before {
             // `P`: at the caret, or above the line for whole lines.
-            if registers.linewise { at = lineStart(at, in: state.text) }
-        } else if registers.linewise {
+            if register.linewise { at = lineStart(at, in: state.text) }
+        } else if register.linewise {
             at = lineEnd(at, in: state.text)
             if at < state.text.endIndex { at = state.text.index(after: at) }
             else { appendAtEOF = true; text = "\n" + String(text.dropLast()) }
@@ -1669,7 +1830,7 @@ public final class VimEditing {
         state.beginVimChange()
         state.replace(at..<at, with: text)
         state.endVimChange()
-        if registers.linewise {
+        if register.linewise {
             let landed = state.index(atUTF8Offset: start + (appendAtEOF ? 1 : 0))
             state.setCursor(firstNonblank(landed, in: state.text))
         } else if state.focus > state.text.startIndex {

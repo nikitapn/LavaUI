@@ -37,7 +37,7 @@ ranges and operator motions apply within the current buffer.
 Roughly in the order the user is likely to want them:
 
 1. **Milestone 9 — registers and customisation.**
-   - Named registers (`"ayy`, `"ap`) and clipboard registers (`"+`, `"*`). The unnamed one lives in `VimRegisters` and is shared by a window's tabs.
+   - Registers are done (2026-12-07): `VimRegisters.record` applies Vim's rules for which register a yank or delete fills, `contents(of:)` reads one, and `VimRegister.appending` is `"A`. Not yet: Visual `p`, `:registers`, `:d x` / `:y x` / `:put x`, `".` and `"%`, and Insert-mode `Ctrl+R`.
    - Macros (`q`, `@`, `@@`).
    - User Normal-mode mappings, scoped to the focused editor. Define how incomplete and recursive mappings end.
 2. **`R` replace mode.** It needs the leaf's native insert to overwrite, and Backspace to restore what was overwritten.

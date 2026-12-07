@@ -151,6 +151,7 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Edit | `x`, `d` / `c` / `y` followed by a motion, `dd`, `cc`, `yy`, `p` |
 | Insert at the line's start or end, or on a new line below or above | `I`, `A`, `o`, `O` |
 | Paste before, replace characters, join lines | `P`, `r` then a character, `J` |
+| Use a register for the next yank, delete or paste | `"a` before the command: `"ayy`, `"ap`, `"a2dd`; `"A` appends to `a`; `"0` the last yank, `"1`–`"9` the last line deletes, `"-` the last smaller one, `"_` keeps nothing, `"+` / `"*` the clipboard, `"/` the last search, `":` the last command |
 | Shorthands | `D` (`d$`), `C` (`c$`), `X` (`dh`), `s` (`cl`), `S` (`cc`), `Y` (`yy`) |
 | Indent and outdent | `>>`, `<<`, `>` / `<` with a motion or object (`>ip`), or on a Visual selection |
 | Change case | `~`, `gu` `gU` `g~` with a motion (`gUiw`, `guu`), Visual `u` `U` `~` |
@@ -169,6 +170,7 @@ file pickers, and terminals keep their ordinary keyboard input.
 | Close the tab: as is, saving first, saving if modified, or discarding changes | `:q`, `:wq`, `:x`, `:q!` |
 | Open a file (relative to the current file's folder), read it again, or revert it | `:e path`, `:e`, `:e!` |
 | Next or previous tab | `:bn`, `:bp` |
+| Run a command on every line that matches, or does not | `:g/pattern/d`, `:g/pattern/s/old/new/`, `:v/pattern/d` (`:g!` is `:v`), `:2,8g/…` for a range |
 | Sort lines (whole buffer, a range or the selection) | `:sort`, with `!` reversed, `i` ignore case, `n` by number, `u` unique |
 | Set a mark, go to its line or its exact place, go back to before the last jump | `ma`, `'a`, `` `a ``, `''` or ``` `` ``` |
 | Move by screen row on a wrapped line | `gj`, `gk` |
@@ -256,7 +258,11 @@ the editor's shortcuts. While a `:` or search prompt is open, its editing keys
 (`Ctrl+W`, `Ctrl+U` and the others) come before the menus too.
 
 Counts combine across an operator and motion. For example, `2d3w` deletes
-six words in one undo step. The unnamed register is shared across tabs.
+six words in one undo step. Registers are shared by every tab of a window, so
+`"ayy` in one file and `"ap` in another work. Yanks and deletes with no register
+named also go to the system clipboard, and `p` with none named pastes the clipboard,
+as Vim's `clipboard=unnamedplus` does; a named register leaves the clipboard alone.
+Pressing `.` after `"1p` pastes `"2`, then `"3`, walking back through deletes.
 
 Dragging across text enters characterwise Visual mode. The block cursor marks
 the active character in all Visual modes. In Visual Block, motions extend the
