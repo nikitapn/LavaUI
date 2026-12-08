@@ -30,6 +30,8 @@
 #include "glass_frag.h"
 #include "mesh_frag.h"
 #include "mesh_vert.h"
+#include "overlay_frag.h"
+#include "overlay_vert.h"
 #include "volume_cells.h"
 #include "volume_field.h"
 #include "volume_quads.h"
@@ -134,6 +136,9 @@ struct Buffer {
   // and a buffer is only drawn into again once its own fence has signalled.
   Allocation instances;
   Allocation commands;
+  /// Per-frame 3D overlay geometry (gizmo lines and triangles).
+  Allocation overlayLines;
+  Allocation overlayTris;
   VkDescriptorSet set = VK_NULL_HANDLE;
 };
 
@@ -185,6 +190,7 @@ struct LFRenderer {
   /// Whether an indirect draw may start past instance 0. Without it each
   /// mesh is drawn directly instead, with the same arguments.
   bool indirectFirstInstance = false;
+  bool wideLines = false;
 
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.
@@ -192,6 +198,10 @@ struct LFRenderer {
   VkPipeline glassPipeline = VK_NULL_HANDLE;
   /// `scene` into the compositor's buffer: a triangle over the screen.
   VkPipeline copyPipeline = VK_NULL_HANDLE;
+  /// Unlit 3D overlays (transform gizmos): lines and triangles, drawn last
+  /// with no depth test so they stay visible over the selected object.
+  VkPipeline linePipeline = VK_NULL_HANDLE;
+  VkPipeline overlayTriPipeline = VK_NULL_HANDLE;
 
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
@@ -209,6 +219,16 @@ struct LFRenderer {
   VkImage depth = VK_NULL_HANDLE;
   VkDeviceMemory depthMemory = VK_NULL_HANDLE;
   VkImageView depthView = VK_NULL_HANDLE;
+  /// Multisampled colour target shared by both passes when `samples > 1`.
+  /// Pass 1 draws opaque geometry into it and resolves into `scene`; pass 2
+  /// loads it, draws glass and see-through geometry into it, and resolves
+  /// into the compositor's single-sample dma-buf.
+  VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+  VkImage msaaColor = VK_NULL_HANDLE;
+  VkDeviceMemory msaaColorMemory = VK_NULL_HANDLE;
+  VkImageView msaaColorView = VK_NULL_HANDLE;
+
+  bool hasMsaa() const { return samples != VK_SAMPLE_COUNT_1_BIT; }
 
   std::vector<uint64_t> modifiers;
   std::vector<Buffer> buffers;
@@ -245,6 +265,8 @@ struct LFRenderer {
       if (b.memory) vkFreeMemory(device, b.memory, nullptr);
       release(b.instances);
       release(b.commands);
+      release(b.overlayLines);
+      release(b.overlayTris);
       if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
     }
     buffers.clear();
@@ -256,6 +278,12 @@ struct LFRenderer {
     sceneView = VK_NULL_HANDLE;
     scene = VK_NULL_HANDLE;
     sceneMemory = VK_NULL_HANDLE;
+    if (msaaColorView) vkDestroyImageView(device, msaaColorView, nullptr);
+    if (msaaColor) vkDestroyImage(device, msaaColor, nullptr);
+    if (msaaColorMemory) vkFreeMemory(device, msaaColorMemory, nullptr);
+    msaaColorView = VK_NULL_HANDLE;
+    msaaColor = VK_NULL_HANDLE;
+    msaaColorMemory = VK_NULL_HANDLE;
     if (depthView) vkDestroyImageView(device, depthView, nullptr);
     if (depth) vkDestroyImage(device, depth, nullptr);
     if (depthMemory) vkFreeMemory(device, depthMemory, nullptr);
@@ -275,7 +303,8 @@ struct LFRenderer {
       for (auto &[handle, volume] : volumes) releaseVolume(volume);
       volumes.clear();
       for (VkPipeline p : {volumeField, volumeCells, volumeQuads, blendPipeline,
-                           glassPipeline, copyPipeline}) {
+                           glassPipeline, copyPipeline, linePipeline,
+                           overlayTriPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
       }
       if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
@@ -437,6 +466,30 @@ struct LFRenderer {
     return true;
   }
 
+  /// Grows buffer `b`'s overlay vertex buffers as needed and uploads the
+  /// frame's gizmo lines and triangles.
+  void uploadOverlay(Buffer &b, const LFOverlayVertex *lines, uint32_t lineCount,
+                     const LFOverlayVertex *tris, uint32_t triCount,
+                     uint32_t &outLines, uint32_t &outTris) {
+    outLines = 0;
+    outTris = 0;
+    auto copyInto = [&](Allocation &alloc, const LFOverlayVertex *src, uint32_t count) -> uint32_t {
+      if (src == nullptr || count == 0) return 0;
+      const VkDeviceSize bytes = VkDeviceSize(count) * sizeof(LFOverlayVertex);
+      if (alloc.size < bytes) {
+        release(alloc);
+        if (!allocateShared(alloc, std::max<VkDeviceSize>(bytes * 2, 4096),
+                            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+          return 0;
+        }
+      }
+      std::memcpy(alloc.mapped, src, bytes);
+      return count;
+    };
+    outLines = copyInto(b.overlayLines, lines, lineCount);
+    outTris = copyInto(b.overlayTris, tris, triCount);
+  }
+
   // ─── Bring-up ──────────────────────────────────────────────────────────
 
   bool pickDevice(const char *node, char *error, size_t cap) {
@@ -489,6 +542,25 @@ struct LFRenderer {
       }
       physical = candidate;
       name = props.properties.deviceName;
+      VkSampleCountFlags counts =
+        props.properties.limits.framebufferColorSampleCounts &
+        props.properties.limits.framebufferDepthSampleCounts;
+      VkImageFormatProperties colorProps{}, depthProps{};
+      if (vkGetPhysicalDeviceImageFormatProperties(
+            physical, kColorFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0, &colorProps) == VK_SUCCESS) {
+        counts &= colorProps.sampleCounts;
+      }
+      if (vkGetPhysicalDeviceImageFormatProperties(
+            physical, kDepthFormat, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL,
+            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, 0, &depthProps) ==
+          VK_SUCCESS) {
+        counts &= depthProps.sampleCounts;
+      }
+      if (counts & VK_SAMPLE_COUNT_8_BIT) samples = VK_SAMPLE_COUNT_8_BIT;
+      else if (counts & VK_SAMPLE_COUNT_4_BIT) samples = VK_SAMPLE_COUNT_4_BIT;
+      else if (counts & VK_SAMPLE_COUNT_2_BIT) samples = VK_SAMPLE_COUNT_2_BIT;
+      else samples = VK_SAMPLE_COUNT_1_BIT;
       return true;
     }
     say(error, cap, "no Vulkan device is %s", node);
@@ -586,6 +658,8 @@ struct LFRenderer {
     VkPhysicalDeviceFeatures enabled{};
     enabled.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
     indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
+    enabled.wideLines = supported.wideLines;
+    wideLines = supported.wideLines == VK_TRUE;
     VkDeviceCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .queueCreateInfoCount = 1,
@@ -639,31 +713,36 @@ struct LFRenderer {
   }
 
   bool createPipeline(char *error, size_t cap) {
+    const bool msaa = hasMsaa();
     VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference depthRef{
       1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+    VkAttachmentReference resolveRef{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkSubpassDescription subpass{
       .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
       .colorAttachmentCount = 1,
       .pColorAttachments = &colorRef,
+      .pResolveAttachments = msaa ? &resolveRef : nullptr,
       .pDepthStencilAttachment = &depthRef,
     };
 
-    // The scene pass: cleared, kept, and left for sampling.
-    VkAttachmentDescription sceneAttachments[2] = {
+    // The scene pass: cleared, kept, and left for sampling (or resolved into
+    // `scene` when MSAA is on, keeping the multisampled colour for pass 2).
+    VkAttachmentDescription sceneAttachments[3] = {
       {
         .format = kColorFormat,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .samples = samples,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .finalLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
       {
         .format = kDepthFormat,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .samples = samples,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -671,10 +750,20 @@ struct LFRenderer {
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
       },
+      {
+        .format = kColorFormat,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
     };
-    // One scene image and one depth image serve every buffer. In: after the
-    // last frame's present pass has read both (sampled the scene, tested
-    // depth). Out: before this frame's present pass reads them.
+    // One scene image, one MSAA colour image, and one depth image serve every
+    // buffer. In: after the last frame's present pass has finished reading/
+    // writing them. Out: before this frame's present pass loads/samples them.
     VkSubpassDependency sceneDependencies[2] = {
       {
         .srcSubpass = VK_SUBPASS_EXTERNAL,
@@ -685,8 +774,10 @@ struct LFRenderer {
                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-        .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
       },
@@ -695,18 +786,22 @@ struct LFRenderer {
         .dstSubpass = VK_SUBPASS_EXTERNAL,
         .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+        .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
                         VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
                         VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
         .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_SHADER_READ_BIT |
                          VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
       },
     };
+    const uint32_t attachmentCount = msaa ? 3u : 2u;
     VkRenderPassCreateInfo sceneInfo{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-      .attachmentCount = 2,
+      .attachmentCount = attachmentCount,
       .pAttachments = sceneAttachments,
       .subpassCount = 1,
       .pSubpasses = &subpass,
@@ -714,10 +809,34 @@ struct LFRenderer {
       .pDependencies = sceneDependencies,
     };
 
-    // The present pass: the compositor's buffer, all of it overwritten by
-    // the copy, so nothing of the last frame is kept — which is also why no
-    // acquire from EXTERNAL is needed before it. Depth is the scene's, read.
-    VkAttachmentDescription presentAttachments[2] = {
+    // The present pass: with MSAA, loads the multisampled scene, draws glass
+    // and see-through geometry into it, and resolves into the compositor's
+    // single-sample buffer. Without MSAA, draws directly into the buffer
+    // (overwritten by the copy, so nothing of the last frame is kept).
+    VkAttachmentDescription presentAttachments[3] = {
+      {
+        .format = kColorFormat,
+        .samples = samples,
+        .loadOp = msaa ? VK_ATTACHMENT_LOAD_OP_LOAD
+                       : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .storeOp = msaa ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                        : VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                              : VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      },
+      {
+        .format = kDepthFormat,
+        .samples = samples,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      },
       {
         .format = kColorFormat,
         .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -728,16 +847,6 @@ struct LFRenderer {
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       },
-      {
-        .format = kDepthFormat,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-      },
     };
     // The scene pass's dependencies, word for word: render passes that
     // differ in their dependencies are not compatible, and the pipelines,
@@ -746,7 +855,7 @@ struct LFRenderer {
     // within the first of them already.
     VkRenderPassCreateInfo presentInfo{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-      .attachmentCount = 2,
+      .attachmentCount = attachmentCount,
       .pAttachments = presentAttachments,
       .subpassCount = 1,
       .pSubpasses = &subpass,
@@ -866,6 +975,8 @@ struct LFRenderer {
     VkShaderModule glassFrag = module(glass_frag_spv, sizeof glass_frag_spv);
     VkShaderModule screenVert = module(fullscreen_vert_spv, sizeof fullscreen_vert_spv);
     VkShaderModule copyFrag = module(copy_frag_spv, sizeof copy_frag_spv);
+    VkShaderModule overlayVert = module(overlay_vert_spv, sizeof overlay_vert_spv);
+    VkShaderModule overlayFrag = module(overlay_frag_spv, sizeof overlay_frag_spv);
     VkPipelineShaderStageCreateInfo stages[2] = {
       {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -918,7 +1029,7 @@ struct LFRenderer {
     };
     VkPipelineMultisampleStateCreateInfo multisample{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-      .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+      .rasterizationSamples = samples,
     };
     VkPipelineDepthStencilStateCreateInfo depthState{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -998,7 +1109,36 @@ struct LFRenderer {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
     };
 
-    VkGraphicsPipelineCreateInfo infos[4] = {info, info, info, info};
+    // Overlays (transform gizmos): unlit position + RGBA, alpha-blended, no
+    // depth test, both faces, line list (2px when wideLines is supported) and
+    // triangle list.
+    VkPipelineShaderStageCreateInfo overlayStages[2] = {stages[0], stages[1]};
+    overlayStages[0].module = overlayVert;
+    overlayStages[1].module = overlayFrag;
+    VkVertexInputBindingDescription overlayBinding{
+      .binding = 0,
+      .stride = sizeof(LFOverlayVertex),
+      .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    };
+    VkVertexInputAttributeDescription overlayAttributes[2] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, uint32_t(offsetof(LFOverlayVertex, position))},
+      {1, 0, VK_FORMAT_R32G32B32A32_SFLOAT, uint32_t(offsetof(LFOverlayVertex, color))},
+    };
+    VkPipelineVertexInputStateCreateInfo overlayVertexInput{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+      .vertexBindingDescriptionCount = 1,
+      .pVertexBindingDescriptions = &overlayBinding,
+      .vertexAttributeDescriptionCount = 2,
+      .pVertexAttributeDescriptions = overlayAttributes,
+    };
+    VkPipelineInputAssemblyStateCreateInfo lineAssembly{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+      .topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
+    };
+    VkPipelineRasterizationStateCreateInfo lineRaster = bothFaces;
+    lineRaster.lineWidth = wideLines ? 2.5f : 1.0f;
+
+    VkGraphicsPipelineCreateInfo infos[6] = {info, info, info, info, info, info};
     infos[1].pDepthStencilState = &seeThroughDepth;
     infos[1].pColorBlendState = &over;
     infos[2].pStages = glassStages;
@@ -1007,10 +1147,22 @@ struct LFRenderer {
     infos[3].pVertexInputState = &noVertices;
     infos[3].pRasterizationState = &bothFaces;
     infos[3].pDepthStencilState = &noDepth;
-    VkPipeline made[4] = {};
-    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 4,
+    infos[4].pStages = overlayStages;
+    infos[4].pVertexInputState = &overlayVertexInput;
+    infos[4].pInputAssemblyState = &lineAssembly;
+    infos[4].pRasterizationState = &lineRaster;
+    infos[4].pDepthStencilState = &noDepth;
+    infos[4].pColorBlendState = &over;
+    infos[5].pStages = overlayStages;
+    infos[5].pVertexInputState = &overlayVertexInput;
+    infos[5].pRasterizationState = &bothFaces;
+    infos[5].pDepthStencilState = &noDepth;
+    infos[5].pColorBlendState = &over;
+    VkPipeline made[6] = {};
+    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 6,
                                                       infos, nullptr, made);
-    for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag}) {
+    for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
+                             overlayVert, overlayFrag}) {
       vkDestroyShaderModule(device, m, nullptr);
     }
     if (result != VK_SUCCESS) {
@@ -1021,6 +1173,8 @@ struct LFRenderer {
     blendPipeline = made[1];
     glassPipeline = made[2];
     copyPipeline = made[3];
+    linePipeline = made[4];
+    overlayTriPipeline = made[5];
     return createVolumePipelines(error, cap);
   }
 
@@ -1218,7 +1372,7 @@ struct LFRenderer {
       .extent = {width, height, 1},
       .mipLevels = 1,
       .arrayLayers = 1,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .samples = samples,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -1298,11 +1452,57 @@ struct LFRenderer {
       say(error, cap, "scene view failed");
       return false;
     }
-    VkImageView views[2] = {sceneView, depthView};
+    if (hasMsaa()) {
+      VkImageCreateInfo msaaInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+        .imageType = VK_IMAGE_TYPE_2D,
+        .format = kColorFormat,
+        .extent = {width, height, 1},
+        .mipLevels = 1,
+        .arrayLayers = 1,
+        .samples = samples,
+        .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      };
+      if (vkCreateImage(device, &msaaInfo, nullptr, &msaaColor) != VK_SUCCESS) {
+        say(error, cap, "MSAA color image failed");
+        return false;
+      }
+      VkMemoryRequirements msaaReqs{};
+      vkGetImageMemoryRequirements(device, msaaColor, &msaaReqs);
+      VkMemoryAllocateInfo msaaAlloc{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+        .allocationSize = msaaReqs.size,
+        .memoryTypeIndex =
+          memoryType(msaaReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+      };
+      if (vkAllocateMemory(device, &msaaAlloc, nullptr, &msaaColorMemory) != VK_SUCCESS ||
+          vkBindImageMemory(device, msaaColor, msaaColorMemory, 0) != VK_SUCCESS) {
+        say(error, cap, "MSAA color memory failed");
+        return false;
+      }
+      VkImageViewCreateInfo msaaViewInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = msaaColor,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = kColorFormat,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      if (vkCreateImageView(device, &msaaViewInfo, nullptr, &msaaColorView) != VK_SUCCESS) {
+        say(error, cap, "MSAA color view failed");
+        return false;
+      }
+    }
+    VkImageView views[3] = {
+      hasMsaa() ? msaaColorView : sceneView,
+      depthView,
+      sceneView,
+    };
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
       .renderPass = pass,
-      .attachmentCount = 2,
+      .attachmentCount = hasMsaa() ? 3u : 2u,
       .pAttachments = views,
       .width = width,
       .height = height,
@@ -1422,17 +1622,23 @@ struct LFRenderer {
       .format = kColorFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    VkImageView views[2];
+    VkImageView views[3];
     if (vkCreateImageView(device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
       say(error, cap, "image view failed");
       return false;
     }
-    views[0] = b.view;
-    views[1] = depthView;
+    if (hasMsaa()) {
+      views[0] = msaaColorView;
+      views[1] = depthView;
+      views[2] = b.view;
+    } else {
+      views[0] = b.view;
+      views[1] = depthView;
+    }
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
       .renderPass = presentPass,
-      .attachmentCount = 2,
+      .attachmentCount = hasMsaa() ? 3u : 2u,
       .pAttachments = views,
       .width = width,
       .height = height,
@@ -1620,7 +1826,8 @@ struct LFRenderer {
     out.material[3] = 0;
   }
 
-  void record(Buffer &b, const LFCamera &camera, const Frame &frame) {
+  void record(Buffer &b, const LFCamera &camera, const Frame &frame,
+              uint32_t overlayLineVertices, uint32_t overlayTriVertices) {
     VkCommandBufferBeginInfo begin{
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -1703,6 +1910,18 @@ struct LFRenderer {
                                  sizeof(VkDrawIndexedIndirectCommand));
       }
     }
+    // Overlays last (transform gizmos): drawn with no depth test so they stay
+    // crisp and clickable over the selected object.
+    if (overlayTriVertices > 0) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayTriPipeline);
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
+      vkCmdDraw(b.cmd, overlayTriVertices, 1, 0, 0);
+    }
+    if (overlayLineVertices > 0) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
+      vkCmdDraw(b.cmd, overlayLineVertices, 1, 0, 0);
+    }
     vkCmdEndRenderPass(b.cmd);
 
     // ── The compositor's buffer: the scene, then what looks through it ──
@@ -1717,8 +1936,13 @@ struct LFRenderer {
     // layout, and dynamic state lives in the command buffer, not the pass.
     vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
                             1, &sceneSet, 0, nullptr);
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
-    vkCmdDraw(b.cmd, 3, 1, 0, 0);
+    // With MSAA, the present pass loads the multisampled scene directly and
+    // resolves into the compositor's buffer at the end of the pass; only the
+    // 1x path copies the resolved `scene` image over first.
+    if (!hasMsaa()) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
+      vkCmdDraw(b.cmd, 3, 1, 0, 0);
+    }
     if (!frame.glass.empty()) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
       for (const Draw &draw : frame.glass) {
@@ -1735,6 +1959,18 @@ struct LFRenderer {
         vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
         vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
       }
+    }
+    // Overlays last (transform gizmos): drawn with no depth test so they stay
+    // crisp and clickable over the selected object.
+    if (overlayTriVertices > 0) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayTriPipeline);
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
+      vkCmdDraw(b.cmd, overlayTriVertices, 1, 0, 0);
+    }
+    if (overlayLineVertices > 0) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
+      vkCmdDraw(b.cmd, overlayLineVertices, 1, 0, 0);
     }
     vkCmdEndRenderPass(b.cmd);
 
@@ -1820,7 +2056,11 @@ int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
 
 int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
                      const LFInstance *instances, uint32_t count,
-                     const LFVolume *volumes, uint32_t volume_count) {
+                     const LFVolume *volumes, uint32_t volume_count,
+                     const LFOverlayVertex *overlay_lines,
+                     uint32_t overlay_line_vertices,
+                     const LFOverlayVertex *overlay_tris,
+                     uint32_t overlay_tri_vertices) {
   if (index >= r->buffers.size()) return -2;
   Buffer &b = r->buffers[index];
   // The caller only draws into a buffer the compositor has finished copying,
@@ -1831,7 +2071,11 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
     vkResetFences(r->device, 1, &b.fence);
   }
   vkResetCommandBuffer(b.cmd, 0);
-  r->record(b, *camera, r->prepare(b, *camera, instances, count, volumes, volume_count));
+  uint32_t lineCount = 0, triCount = 0;
+  r->uploadOverlay(b, overlay_lines, overlay_line_vertices, overlay_tris,
+                   overlay_tri_vertices, lineCount, triCount);
+  r->record(b, *camera, r->prepare(b, *camera, instances, count, volumes, volume_count),
+            lineCount, triCount);
 
   VkSubmitInfo submit{
     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,

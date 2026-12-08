@@ -19,6 +19,7 @@ final class ForgeSession: @unchecked Sendable {
     var scene = SceneSummary(nodes: [], selected: -1, paused: false)
     var notice: String?
     var framesPerSecond = 0
+    var fullscreen = false
 
     /// The project's folder; nil when LavaForge was started without one.
     let project: String?
@@ -58,6 +59,11 @@ final class ForgeSession: @unchecked Sendable {
         builder = project.map { ScriptBuilder(project: $0) }
         link.onStatus = { [unowned self] in statusChanged($0) }
         link.onScene = { [unowned self] in scene = $0 }
+        link.onTransform = { [unowned self] node, transform in
+            if scene.selected == node {
+                scene.selectedTransform = transform
+            }
+        }
         link.onNotice = { [unowned self] in notice = $0 }
         link.onRate = { [unowned self] in framesPerSecond = $0 }
         builder?.onEvent = { [unowned self] in buildEvent($0) }
@@ -81,11 +87,58 @@ final class ForgeSession: @unchecked Sendable {
 
     var canBuild: Bool { builder?.exists ?? false }
 
+    var selectedEntry: SceneSummary.Entry? {
+        scene.nodes.first { $0.id == scene.selected }
+    }
+
     func select(_ node: Int32) { link.send("Select") { try await $0.select(node: node) } }
+
+    func setGizmoMode(_ mode: GizmoMode) {
+        scene.gizmoMode = mode
+        link.send("SetGizmoMode") { try await $0.setGizmoMode(mode: mode.rawValue) }
+    }
+
+    func setTransform(_ transform: Transform) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedTransform = transform
+        let ft = ForgeTransform(transform)
+        link.send("SetTransform") { try await $0.setTransform(node: id, transform: ft) }
+    }
+
+    func hover(x: Float, y: Float) {
+        link.sendUnreliable { $0.hover(x: x, y: y) }
+    }
+
+    func pointerDown(x: Float, y: Float) {
+        link.send("PointerDown") { try await $0.pointerDown(x: x, y: y) }
+    }
+
+    func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        link.sendUnreliable { $0.pointerMove(x: x, y: y, dx: dx, dy: dy) }
+    }
+
+    func pointerUp(x: Float, y: Float, moved: Float) {
+        link.send("PointerUp") { try await $0.pointerUp(x: x, y: y, moved: moved) }
+    }
 
     func togglePaused() {
         let paused = !scene.paused
         link.send("SetPaused") { try await $0.setPaused(paused: paused) }
+    }
+
+    func toggleFullscreen() {
+        guard let set = WindowBridge.setFullscreen else {
+            WindowBridge.toggleMaximize?()
+            return
+        }
+        fullscreen.toggle()
+        set(fullscreen)
+    }
+
+    func leaveFullscreen() {
+        guard fullscreen else { return }
+        toggleFullscreen()
     }
 
     func resetScene() { link.send("ResetScene") { try await $0.resetScene() } }

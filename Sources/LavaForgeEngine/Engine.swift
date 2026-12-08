@@ -27,6 +27,13 @@ final class Engine: @unchecked Sendable {
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
+    var gizmoMode: GizmoMode = .move
+    var hoveredHandle: GizmoHandle?
+    var activeDrag: GizmoDrag?
+    /// Last transform sent to the app for `selected`, to avoid redundant updates
+    /// when a playing scene has a stationary selected node.
+    private var lastSentTransform: Transform?
+    private var lastTransformSentAt: Double = 0
 
     var generation: UInt32 = 0
     var width: UInt32 = 0
@@ -75,6 +82,8 @@ final class Engine: @unchecked Sendable {
 
     func select(_ node: Int32) {
         selected = node
+        hoveredHandle = nil
+        activeDrag = nil
         dirty = true
         sendScene()
     }
@@ -83,6 +92,8 @@ final class Engine: @unchecked Sendable {
         let aspect = Float(width) / Float(max(height, 1))
         guard let ray = camera.ray(x: x, y: y, aspect: aspect) else { return }
         selected = scene.pick(ray, bounds: meshes.bounds(of:)) ?? -1
+        hoveredHandle = nil
+        activeDrag = nil
         dirty = true
         sendScene()
     }
@@ -95,6 +106,106 @@ final class Engine: @unchecked Sendable {
     func zoom(_ notches: Float) {
         camera.zoom(notches)
         dirty = true
+    }
+
+    func setGizmoMode(_ raw: UInt8) {
+        let next = GizmoMode(rawValue: raw) ?? .move
+        guard next != gizmoMode else { return }
+        gizmoMode = next
+        hoveredHandle = nil
+        activeDrag = nil
+        dirty = true
+        sendScene()
+    }
+
+    func setTransform(node id: Int32, _ transform: Transform) {
+        guard scene[id] != nil else { return }
+        scene.update(id) { $0.transform = transform }
+        authored.update(id) { $0.transform = transform }
+        dirty = true
+        if id == selected { sendTransform(id, transform) }
+    }
+
+    func hover(x: Float, y: Float) {
+        guard activeDrag == nil else { return }
+        let hit = hitTestGizmo(x: x, y: y)
+        if hit != hoveredHandle {
+            hoveredHandle = hit
+            dirty = true
+        }
+    }
+
+    func pointerDown(x: Float, y: Float) {
+        activeDrag = nil
+        guard selected >= 0, let node = scene[selected],
+              let frame = selectedGizmoFrame(),
+              let ray = viewportRay(x: x, y: y),
+              let handle = Gizmo.hitTest(ray: ray, frame: frame, mode: gizmoMode)
+        else { return }
+        let parentWorld = worldMatrix(of: node.parent) ?? .identity
+        activeDrag = GizmoDrag.begin(
+            nodeID: selected, mode: gizmoMode, handle: handle,
+            frame: frame, startTransform: node.transform,
+            parentWorld: parentWorld, ray: ray
+        )
+        hoveredHandle = handle
+        dirty = true
+    }
+
+    func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        if var drag = activeDrag {
+            guard let ray = viewportRay(x: x, y: y) else { return }
+            let updated = drag.updatedTransform(for: ray)
+            activeDrag = drag
+            scene.update(drag.nodeID) { $0.transform = updated }
+            authored.update(drag.nodeID) { $0.transform = updated }
+            dirty = true
+            sendTransform(drag.nodeID, updated)
+        } else {
+            camera.orbit(dx: dx, dy: dy)
+            dirty = true
+        }
+    }
+
+    func pointerUp(x: Float, y: Float, moved: Float) {
+        if let drag = activeDrag {
+            activeDrag = nil
+            if let transform = scene[drag.nodeID]?.transform {
+                sendTransform(drag.nodeID, transform)
+            }
+            hoveredHandle = hitTestGizmo(x: x, y: y)
+            dirty = true
+            return
+        }
+        if moved < 4 {
+            pick(x: x, y: y)
+        }
+    }
+
+    private func viewportRay(x: Float, y: Float) -> Ray? {
+        let aspect = Float(width) / Float(max(height, 1))
+        return camera.ray(x: x, y: y, aspect: aspect)
+    }
+
+    private func worldMatrix(of id: Int32) -> Mat4? {
+        guard id >= 0, let idx = scene.index(of: id) else { return nil }
+        return scene.worldMatrices()[idx]
+    }
+
+    private func selectedGizmoFrame() -> GizmoFrame? {
+        guard selected >= 0, let world = worldMatrix(of: selected) else { return nil }
+        return GizmoFrame.forNode(world: world, cameraEye: camera.eye, mode: gizmoMode)
+    }
+
+    private func hitTestGizmo(x: Float, y: Float) -> GizmoHandle? {
+        guard let frame = selectedGizmoFrame(), let ray = viewportRay(x: x, y: y) else { return nil }
+        return Gizmo.hitTest(ray: ray, frame: frame, mode: gizmoMode)
+    }
+
+    private func sendTransform(_ id: Int32, _ transform: Transform) {
+        lastSentTransform = transform
+        let ft = ForgeTransform(transform)
+        outbox?.sendUnreliable { $0.transformChanged(node: id, transform: ft) }
     }
 
     func setPaused(_ value: Bool) {
@@ -120,7 +231,9 @@ final class Engine: @unchecked Sendable {
         scene = authored
         time = 0
         scripts.bind(scene)
+        activeDrag = nil
         dirty = true
+        sendScene()
     }
 
     // MARK: - Meshes and models
@@ -205,7 +318,8 @@ final class Engine: @unchecked Sendable {
     }
 
     func sendScene() {
-        let scene = ForgeScene(SceneSummary(scene, selected: selected, paused: paused))
+        lastSentTransform = scene[selected]?.transform
+        let scene = ForgeScene(SceneSummary(scene, selected: selected, paused: paused, gizmoMode: gizmoMode))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
     }
 
@@ -248,6 +362,13 @@ final class Engine: @unchecked Sendable {
             time += delta
             scripts.run(&scene, authored: authored, time: time, delta: delta)
             dirty = true
+            // Keep the properties panel live when a script moves the selected node
+            // (~20 Hz so the UI isn't flooded on every frame).
+            if activeDrag == nil, selected >= 0, let transform = scene[selected]?.transform,
+               transform != lastSentTransform, time - lastTransformSentAt >= 0.05 {
+                lastTransformSentAt = time
+                sendTransform(selected, transform)
+            }
         }
         guard dirty, let renderer, outbox != nil, let index = nextBuffer() else { return }
         draw(renderer, into: index)
@@ -358,6 +479,25 @@ final class Engine: @unchecked Sendable {
             }
             instances.append(instance)
         }
+        var overlayLines: [LFOverlayVertex] = []
+        var overlayTris: [LFOverlayVertex] = []
+        if let frame = selectedGizmoFrame() {
+            let geo = Gizmo.buildGeometry(
+                frame: frame, mode: gizmoMode, hovered: hoveredHandle, active: activeDrag?.handle
+            )
+            overlayLines = geo.lines.map { v in
+                LFOverlayVertex(
+                    position: (v.position.x, v.position.y, v.position.z),
+                    color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                )
+            }
+            overlayTris = geo.triangles.map { v in
+                LFOverlayVertex(
+                    position: (v.position.x, v.position.y, v.position.z),
+                    color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                )
+            }
+        }
         let fence = blobs.withUnsafeBufferPointer { blobBuffer in
             for (i, range) in blobRanges.enumerated() {
                 volumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
@@ -365,10 +505,16 @@ final class Engine: @unchecked Sendable {
             }
             return instances.withUnsafeBufferPointer { inst in
                 volumes.withUnsafeBufferPointer { vols in
-                    lf_renderer_draw(
-                        renderer, index, &cam, inst.baseAddress, UInt32(inst.count),
-                        vols.baseAddress, UInt32(vols.count)
-                    )
+                    overlayLines.withUnsafeBufferPointer { lines in
+                        overlayTris.withUnsafeBufferPointer { tris in
+                            lf_renderer_draw(
+                                renderer, index, &cam, inst.baseAddress, UInt32(inst.count),
+                                vols.baseAddress, UInt32(vols.count),
+                                lines.baseAddress, UInt32(lines.count),
+                                tris.baseAddress, UInt32(tris.count)
+                            )
+                        }
+                    }
                 }
             }
         }

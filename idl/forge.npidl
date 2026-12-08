@@ -48,12 +48,30 @@ message ForgeNode {
   script: string;
 }
 
+/// Local position, unit quaternion rotation (w last) and scale.
+message ForgeTransform {
+  px: f32;
+  py: f32;
+  pz: f32;
+  rx: f32;
+  ry: f32;
+  rz: f32;
+  rw: f32;
+  sx: f32;
+  sy: f32;
+  sz: f32;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
   /// -1 for none.
   selected: i32;
   paused: boolean;
+  /// Selected node's local transform (meaningful when `selected >= 0`).
+  selectedTransform: ForgeTransform;
+  /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
+  gizmoMode: u8;
 }
 
 /// The project's scripts as the engine has them, after `LoadScripts`.
@@ -107,6 +125,10 @@ interface ForgeViewport {
 
   void SceneChanged(scene: in ForgeScene);
 
+  /// Live transform update for the selected node (during gizmo drags or
+  /// playback) without re-sending the whole scene tree.
+  [unreliable] void TransformChanged(node: in i32, transform: in ForgeTransform);
+
   /// Something the user should see. The engine carries on if it can.
   void Failed(message: in string);
 }
@@ -132,6 +154,21 @@ interface ForgeEngine {
   /// one is a slightly shorter drag.
   [unreliable] void Orbit(dx: in f32, dy: in f32);
   [unreliable] void Zoom(notches: in f32);
+
+  /// Gizmo mode: 0 move, 1 rotate, 2 scale.
+  void SetGizmoMode(mode: in u8);
+
+  /// Directly sets a node's local transform (from the properties panel).
+  void SetTransform(node: in i32, transform: in ForgeTransform);
+
+  /// Pointer hover over the viewport (0...1, y down) for gizmo highlighting.
+  [unreliable] void Hover(x: in f32, y: in f32);
+
+  /// Primary-button pointer gesture in the viewport (0...1, y down): drags a
+  /// gizmo handle if one was hit, else orbits the camera or picks on release.
+  void PointerDown(x: in f32, y: in f32);
+  [unreliable] void PointerMove(x: in f32, y: in f32, dx: in f32, dy: in f32);
+  void PointerUp(x: in f32, y: in f32, moved: in f32);
 
   void SetPaused(paused: in boolean);
 

@@ -52,6 +52,18 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func pick(x: Float, y: Float) { engine.pick(x: x, y: y) }
     override func orbit(dx: Float, dy: Float) { engine.orbit(dx: dx, dy: dy) }
     override func zoom(notches: Float) { engine.zoom(notches) }
+    override func setGizmoMode(mode: UInt8) { engine.setGizmoMode(mode) }
+    override func setTransform(node: Int32, transform: ForgeTransform) {
+        engine.setTransform(node: node, Transform(transform))
+    }
+    override func hover(x: Float, y: Float) { engine.hover(x: x, y: y) }
+    override func pointerDown(x: Float, y: Float) { engine.pointerDown(x: x, y: y) }
+    override func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        engine.pointerMove(x: x, y: y, dx: dx, dy: dy)
+    }
+    override func pointerUp(x: Float, y: Float, moved: Float) {
+        engine.pointerUp(x: x, y: y, moved: moved)
+    }
     override func setPaused(paused: Bool) { engine.setPaused(paused) }
     override func loadScripts(path: String) throws -> ForgeScripts { try engine.loadScripts(path) }
     override func resetScene() { engine.resetScene() }

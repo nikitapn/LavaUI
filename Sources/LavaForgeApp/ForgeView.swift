@@ -1,28 +1,63 @@
+import Foundation
 import LavaForgeCore
 import LavaUI
 
-/// The window: the scene tree on the left, the viewport on the right.
+/// The window: the scene tree on the left, the viewport in the middle, and the
+/// object properties panel on the right. In fullscreen, all chrome hides so the
+/// viewport fills the entire output.
 struct ForgeView: View {
     @Bindable var session: ForgeSession
+    private let keyTarget = NodeID.generate()
 
     var body: some View {
-        VStack(flexGrow: 1, spacing: 0) {
+        FocusManager.setDefault(
+            keyTarget,
+            onKey: { [session] event in handleKey(event, session: session) },
+            onChar: { _ in false }
+        )
+
+        return VStack(flexGrow: 1, spacing: 0) {
             HStack(flexGrow: 1, spacing: 0) {
-                SceneTree(session: session)
+                if !session.fullscreen { SceneTree(session: session) }
                 VStack(flexGrow: 1, spacing: 0) {
-                    Toolbar(session: session)
-                    if let notice = session.notice { noticeBar(notice) }
-                    if let problems = session.scripts?.problems, !problems.isEmpty {
+                    if !session.fullscreen { Toolbar(session: session) }
+                    if !session.fullscreen, let notice = session.notice { noticeBar(notice) }
+                    if !session.fullscreen, let problems = session.scripts?.problems, !problems.isEmpty {
                         ProblemsBar(problems: problems)
                     }
-                    Viewport(session: session)
-                    if session.showsBuildLog, case .failed(let log) = session.build {
+                    HStack(flexGrow: 1, spacing: 0) {
+                        Viewport(session: session)
+                        if !session.fullscreen { PropertiesPanel(session: session) }
+                    }
+                    if !session.fullscreen, session.showsBuildLog, case .failed(let log) = session.build {
                         BuildLog(log: log, onClose: { session.showsBuildLog = false })
                     }
                 }
             }
         }
         .background(Theme.current.background)
+    }
+
+    private func handleKey(_ event: KeyEvent, session: ForgeSession) -> Bool {
+        let plain = !event.control && !event.alt && !event.superKey
+        switch event.key {
+        case KeyCode.f where plain:
+            session.toggleFullscreen()
+        case KeyCode.escape:
+            guard session.fullscreen else { return false }
+            session.leaveFullscreen()
+        case KeyCode.w where plain:
+            session.setGizmoMode(.move)
+        case KeyCode.e where plain:
+            session.setGizmoMode(.rotate)
+        case KeyCode.r where plain:
+            session.setGizmoMode(.scale)
+        case KeyCode.space where plain:
+            session.togglePaused()
+        default:
+            return false
+        }
+        return true
     }
 
     private func noticeBar(_ message: String) -> some View {
@@ -48,6 +83,11 @@ private struct Toolbar: View {
             background: Theme.current.panel, hover: Theme.current.hover,
             cornerRadius: 6, padding: 7
         )
+        let activeStyle = ButtonStyle(
+            background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+            cornerRadius: 6, padding: 7
+        )
+        let mode = session.scene.gizmoMode
         return HStack(height: .pt(44), padding: 8, alignment: .center, spacing: 8) {
             Button(session.scene.paused ? "Play" : "Pause", style: style) {
                 session.togglePaused()
@@ -55,6 +95,20 @@ private struct Toolbar: View {
             .agentId("play-pause")
             Button("Reset", style: style) { session.resetScene() }
                 .agentId("reset")
+            HStack(spacing: 4) {
+                Button("Move", style: mode == .move ? activeStyle : style) {
+                    session.setGizmoMode(.move)
+                }
+                .agentId("mode-move")
+                Button("Rotate", style: mode == .rotate ? activeStyle : style) {
+                    session.setGizmoMode(.rotate)
+                }
+                .agentId("mode-rotate")
+                Button("Scale", style: mode == .scale ? activeStyle : style) {
+                    session.setGizmoMode(.scale)
+                }
+                .agentId("mode-scale")
+            }
             Button("Restart engine", style: style) { session.restartEngine() }
                 .agentId("restart")
             Button("Crash engine", style: style) { session.crashEngine() }
@@ -243,11 +297,17 @@ private struct BuildLog: View {
     }()
 }
 
-/// The engine's frames. A drag orbits the camera, a click picks, the wheel
-/// zooms — all of it sent to the engine, which owns the camera.
+private final class ViewportSizeBox: @unchecked Sendable {
+    var w: Float = 1
+    var h: Float = 1
+}
+
+/// The engine's frames. A drag on a gizmo handle transforms the selected node;
+/// a drag elsewhere orbits the camera; a click picks; the wheel zooms.
 private struct Viewport: View {
     let session: ForgeSession
-    @State private var drag: (x: Float, y: Float, moved: Float)?
+    @State private var drag: (x: Float, y: Float, moved: Float, button: Int32)?
+    @State private var viewportSize = ViewportSizeBox()
 
     var body: some View {
         Canvas(
@@ -255,26 +315,37 @@ private struct Viewport: View {
             flexGrow: 1,
             minHeight: 60,
             onGesture: { gesture in
+                let w = max(gesture.frame.w, 1), h = max(gesture.frame.h, 1)
+                let nx = gesture.localX / w, ny = gesture.localY / h
                 switch gesture.phase {
                 case .began:
-                    drag = (gesture.localX, gesture.localY, 0)
+                    drag = (gesture.localX, gesture.localY, 0, gesture.button)
+                    if gesture.button == 0 {
+                        session.pointerDown(x: nx, y: ny)
+                    }
                 case .moved:
                     guard let last = drag else { return }
                     let dx = gesture.localX - last.x, dy = gesture.localY - last.y
-                    drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy))
-                    session.link.sendUnreliable { $0.orbit(dx: dx, dy: dy) }
+                    drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy), last.button)
+                    if last.button == 0 {
+                        session.pointerMove(x: nx, y: ny, dx: dx, dy: dy)
+                    } else {
+                        session.link.sendUnreliable { $0.orbit(dx: dx, dy: dy) }
+                    }
                 case .ended:
-                    // A press that barely moved is a click: pick under it.
-                    if let last = drag, last.moved < 4,
-                       gesture.frame.w > 0, gesture.frame.h > 0 {
-                        let x = gesture.localX / gesture.frame.w
-                        let y = gesture.localY / gesture.frame.h
-                        session.link.send("Pick") { try await $0.pick(x: x, y: y) }
+                    if let last = drag, last.button == 0 {
+                        session.pointerUp(x: nx, y: ny, moved: last.moved)
                     }
                     drag = nil
                 }
             },
             onWheel: { _, dy, _, _ in session.link.sendUnreliable { $0.zoom(notches: dy) } },
+            onPointerMove: { localX, localY in
+                if drag == nil, viewportSize.w > 0, viewportSize.h > 0 {
+                    session.hover(x: localX / viewportSize.w, y: localY / viewportSize.h)
+                }
+                return nil
+            },
             paint: paint
         )
         .flexGrow(1)
@@ -282,6 +353,8 @@ private struct Viewport: View {
     }
 
     private func paint(_ list: DrawList, _ frame: CanvasFrame) {
+        viewportSize.w = frame.w
+        viewportSize.h = frame.h
         session.link.setSize(width: frame.w, height: frame.h)
         list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: Color(r: 0.11, g: 0.12, b: 0.14))
 
@@ -328,8 +401,163 @@ private struct Viewport: View {
     }
 }
 
+/// Right-hand inspector showing the selected node's transform coordinates.
+private struct PropertiesPanel: View {
+    let session: ForgeSession
+
+    var body: some View {
+        VStack(width: .pt(244), padding: 12, spacing: 12) {
+            Text("PROPERTIES", color: Theme.current.textDim)
+            if let entry = session.selectedEntry {
+                VStack(spacing: 2) {
+                    Text(entry.name, color: Theme.current.textPrimary, lineLimit: 1)
+                    Text(shapeLabel(entry), color: Theme.current.textDim, lineLimit: 1)
+                }
+                let t = session.scene.selectedTransform
+                let radToDeg: Float = 180 / .pi
+                let degToRad: Float = .pi / 180
+
+                TransformSection(
+                    title: "Position",
+                    x: t.position.x, y: t.position.y, z: t.position.z,
+                    nodeID: entry.id,
+                    onChange: { x, y, z in
+                        var next = session.scene.selectedTransform
+                        next.position = Vec3(x, y, z)
+                        session.setTransform(next)
+                    }
+                )
+                let euler = t.eulerAngles
+                TransformSection(
+                    title: "Rotation (°)",
+                    x: euler.x * radToDeg,
+                    y: euler.y * radToDeg,
+                    z: euler.z * radToDeg,
+                    nodeID: entry.id,
+                    onChange: { x, y, z in
+                        var next = session.scene.selectedTransform
+                        next.eulerAngles = Vec3(x * degToRad, y * degToRad, z * degToRad)
+                        session.setTransform(next)
+                    }
+                )
+                TransformSection(
+                    title: "Scale",
+                    x: t.scale.x, y: t.scale.y, z: t.scale.z,
+                    nodeID: entry.id,
+                    onChange: { x, y, z in
+                        var next = session.scene.selectedTransform
+                        next.scale = Vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01))
+                        session.setTransform(next)
+                    }
+                )
+                Spacer()
+            } else {
+                Text("Select an object to inspect or transform it.", color: Theme.current.textDim)
+                Spacer()
+            }
+        }
+        .background(Theme.current.panel)
+        .agentId("properties")
+    }
+
+    private func shapeLabel(_ entry: SceneSummary.Entry) -> String {
+        let kind: String
+        switch entry.shape {
+        case .group: kind = "Group"
+        case .mesh: kind = "Mesh"
+        case .volume: kind = "Metaball Volume"
+        }
+        return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
+    }
+}
+
+private struct TransformSection: View {
+    let title: String
+    let x: Float
+    let y: Float
+    let z: Float
+    let nodeID: Int32
+    let onChange: (Float, Float, Float) -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(title, color: Theme.current.textSecondary)
+            AxisField(axis: "X", accent: ForgeColors.axisX, value: x, nodeID: nodeID) {
+                onChange($0, y, z)
+            }
+            AxisField(axis: "Y", accent: ForgeColors.axisY, value: y, nodeID: nodeID) {
+                onChange(x, $0, z)
+            }
+            AxisField(axis: "Z", accent: ForgeColors.axisZ, value: z, nodeID: nodeID) {
+                onChange(x, y, $0)
+            }
+        }
+    }
+}
+
+private struct AxisField: View {
+    let axis: String
+    let accent: Color
+    let value: Float
+    let nodeID: Int32
+    let onCommit: (Float) -> Void
+
+    @State private var draft: String = ""
+    @State private var editing = false
+    @State private var lastValue: Float = .nan
+    @State private var lastNodeID: Int32 = -1
+
+    var body: some View {
+        let binding = Binding<String>(
+            get: {
+                if editing, lastNodeID == nodeID, abs(value - lastValue) < 1e-3 {
+                    return draft
+                }
+                return formatCoordinate(value)
+            },
+            set: { newText in
+                editing = true
+                draft = newText
+                lastNodeID = nodeID
+                if let parsed = Float(newText.trimmingCharacters(in: .whitespaces)), parsed.isFinite {
+                    lastValue = parsed
+                    onCommit(parsed)
+                } else {
+                    lastValue = value
+                }
+            }
+        )
+        return HStack(alignment: .center, spacing: 6) {
+            Text(axis, color: accent)
+                .frame(width: .pt(14))
+            TextField(
+                text: binding,
+                selectionOnFocus: .all,
+                onCancel: { editing = false },
+                onSubmit: {
+                    if let parsed = Float(draft.trimmingCharacters(in: .whitespaces)), parsed.isFinite {
+                        lastValue = parsed
+                        onCommit(parsed)
+                    }
+                    editing = false
+                }
+            )
+            .flexGrow(1)
+            .frame(height: .pt(26))
+        }
+    }
+
+    private func formatCoordinate(_ v: Float) -> String {
+        let cleaned = abs(v) < 0.0005 ? 0 : v
+        return String(format: "%.2f", cleaned)
+    }
+}
+
 /// The theme has no colour for trouble; these read on both of its panels.
 enum ForgeColors {
     static let error = Color(r: 0.94, g: 0.42, b: 0.40)
     static let warning = Color(r: 0.92, g: 0.70, b: 0.32)
+    static let axisX = Color(r: 0.95, g: 0.28, b: 0.26)
+    static let axisY = Color(r: 0.28, g: 0.84, b: 0.38)
+    static let axisZ = Color(r: 0.32, g: 0.58, b: 0.98)
 }

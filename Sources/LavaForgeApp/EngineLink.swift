@@ -58,6 +58,7 @@ final class EngineLink: @unchecked Sendable {
     /// Main thread, always.
     var onStatus: ((Status) -> Void)?
     var onScene: ((SceneSummary) -> Void)?
+    var onTransform: ((Int32, Transform) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -417,6 +418,12 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onScene?(summary) }
     }
 
+    fileprivate func transformChanged(node: Int32, _ transform: ForgeTransform, instance: Int) {
+        guard isCurrent(instance) else { return }
+        let value = Transform(transform)
+        MainQueue.async { [self] in onTransform?(node, value) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -514,6 +521,10 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func sceneChanged(scene: ForgeScene) {
         link?.sceneChanged(scene, instance: epoch)
+    }
+
+    override func transformChanged(node: Int32, transform: ForgeTransform) {
+        link?.transformChanged(node: node, transform, instance: epoch)
     }
 
     override func failed(message: String) {

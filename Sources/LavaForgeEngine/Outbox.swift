@@ -31,6 +31,12 @@ final class Outbox: @unchecked Sendable {
         }
     }
 
+    /// Queues an unreliable call (fire-and-forget).
+    func sendUnreliable(_ call: @escaping @Sendable (ForgeViewport) -> Void) {
+        let viewport = viewport
+        queue.async { call(viewport) }
+    }
+
     /// Queues the calls and waits for them — for `Resize`, which promises the
     /// buffers are attached before it returns.
     func sendAndWait(_ what: String, _ call: @escaping @Sendable (ForgeViewport) async throws -> Void) throws {

@@ -1,4 +1,5 @@
 import Foundation
+import LavaForgeCore
 import LavaHost
 import LavaUI
 
@@ -61,6 +62,25 @@ struct LavaForgeApp {
                         MenuItem("Restart Engine", id: "engine.restart") { session.restartEngine() }
                         MenuSeparator()
                         MenuItem("Crash Engine", id: "engine.crash") { session.crashEngine() }
+                    }
+                    Menu("Transform", id: "transform") {
+                        MenuItem(
+                            "Move", id: "transform.move",
+                            shortcut: KeyShortcut(KeyCode.w, .primary)
+                        ) { session.setGizmoMode(.move) }
+                        MenuItem(
+                            "Rotate", id: "transform.rotate",
+                            shortcut: KeyShortcut(KeyCode.e, .primary)
+                        ) { session.setGizmoMode(.rotate) }
+                        MenuItem(
+                            "Scale", id: "transform.scale",
+                            shortcut: KeyShortcut(KeyCode.r, .primary)
+                        ) { session.setGizmoMode(.scale) }
+                    }
+                    Menu("View", id: "view") {
+                        MenuItem("Fullscreen", id: "view.fullscreen") {
+                            session.toggleFullscreen()
+                        }
                     }
                 }
             },

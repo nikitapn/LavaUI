@@ -10,7 +10,7 @@ final class ForgeMathTests: XCTestCase {
     }
 
     func testInverseUndoesATransform() throws {
-        let m = Transform(position: Vec3(1, 2, 3), rotation: Vec3(0.3, 1.1, -0.4), scale: Vec3(2, 2, 2)).matrix
+        let m = Transform(position: Vec3(1, 2, 3), rotation: .eulerZXY(Vec3(0.3, 1.1, -0.4)), scale: Vec3(2, 2, 2)).matrix
         let inverse = try XCTUnwrap(m.inverse)
         let p = Vec3(0.5, -0.25, 4)
         assertClose(inverse.transformPoint(m.transformPoint(p)), p)
@@ -67,7 +67,7 @@ final class ForgeSceneTests: XCTestCase {
         let wide = scene.add("Wide", transform: Transform(scale: Vec3(6, 1, 1)), mesh: 0)
         let ray = Ray(origin: Vec3(2.5, 0, 10), direction: Vec3(0, 0, -1))
         XCTAssertEqual(scene.pick(ray, bounds: cubeBounds), wide)
-        scene.update(wide) { $0.transform.rotation.y = .pi / 2 }
+        scene.update(wide) { $0.transform.rotation = .axisAngle(Vec3(0, 1, 0), .pi / 2) }
         XCTAssertNil(scene.pick(ray, bounds: cubeBounds))
     }
 
@@ -181,7 +181,7 @@ final class ForgeMeshTests: XCTestCase {
 
     func testDecomposingATransformGivesItBack() {
         let original = Transform(
-            position: Vec3(1, -2, 3), rotation: Vec3(0.3, -1.1, 0.7), scale: Vec3(2, 0.5, 1.5)
+            position: Vec3(1, -2, 3), rotation: .eulerZXY(Vec3(0.3, -1.1, 0.7)), scale: Vec3(2, 0.5, 1.5)
         )
         let back = original.matrix.decomposed
         assertClose(back.matrix, original.matrix)
@@ -192,7 +192,7 @@ final class ForgeMeshTests: XCTestCase {
         // 90° about y: x goes to −z.
         let half = Float.pi / 4
         let q = Quat(x: 0, y: sinf(half), z: 0, w: cosf(half))
-        let transform = Transform(rotation: q.matrix.eulerZXY)
+        let transform = Transform(rotation: q)
         let x = transform.matrix.transformDirection(Vec3(1, 0, 0))
         XCTAssertEqual(x.z, -1, accuracy: 1e-5)
         XCTAssertEqual(x.x, 0, accuracy: 1e-5)
@@ -404,5 +404,89 @@ final class GlassTests: XCTestCase {
         let model = try GLTFModel.parse(JSONSerialization.data(withJSONObject: json))
         XCTAssertEqual(model.meshes[0].glass, Glass(ior: 1.38, thickness: 0.45))
         XCTAssertNil(model.meshes[1].glass)
+    }
+}
+
+final class GizmoTests: XCTestCase {
+    func testMoveHitTestsAxisAndPlane() {
+        let frame = GizmoFrame(origin: .zero, scale: 1.0)
+        // Ray straight at the X arm at x = 0.6.
+        let rayX = Ray(origin: Vec3(0.6, 0, 5), direction: Vec3(0, 0, -1))
+        XCTAssertEqual(Gizmo.hitTest(ray: rayX, frame: frame, mode: .move), .axisX)
+
+        // Ray straight at the XY plane square at (0.35, 0.35, 0).
+        let rayXY = Ray(origin: Vec3(0.35, 0.35, 5), direction: Vec3(0, 0, -1))
+        XCTAssertEqual(Gizmo.hitTest(ray: rayXY, frame: frame, mode: .move), .planeXY)
+
+        // Ray far away misses.
+        let miss = Ray(origin: Vec3(3, 3, 5), direction: Vec3(0, 0, -1))
+        XCTAssertNil(Gizmo.hitTest(ray: miss, frame: frame, mode: .move))
+    }
+
+    func testRotateHitTestsRing() {
+        let frame = GizmoFrame(origin: .zero, scale: 1.0)
+        // Z ring lies in XY plane at radius 0.86.
+        let rayZ = Ray(origin: Vec3(0.86, 0, 5), direction: Vec3(0, 0, -1))
+        XCTAssertEqual(Gizmo.hitTest(ray: rayZ, frame: frame, mode: .rotate), .axisZ)
+    }
+
+    func testAxisMoveDragTranslatesAlongAxisOnly() throws {
+        let frame = GizmoFrame(origin: .zero, scale: 1.0)
+        let start = Transform(position: Vec3(1, 2, 3))
+        let startRay = Ray(origin: Vec3(0.5, 0, 5), direction: Vec3(0, 0, -1))
+        var drag = try XCTUnwrap(GizmoDrag.begin(
+            nodeID: 1, mode: .move, handle: .axisX, frame: frame,
+            startTransform: start, parentWorld: .identity, ray: startRay
+        ))
+        let endRay = Ray(origin: Vec3(2.0, 4.0, 5), direction: Vec3(0, 0, -1))
+        let updated = drag.updatedTransform(for: endRay)
+        XCTAssertEqual(updated.position.x, 2.5, accuracy: 1e-4)
+        XCTAssertEqual(updated.position.y, 2.0, accuracy: 1e-4)
+        XCTAssertEqual(updated.position.z, 3.0, accuracy: 1e-4)
+    }
+
+    func testAxisScaleDragScalesOneAxis() throws {
+        let frame = GizmoFrame(origin: .zero, scale: 1.0)
+        let start = Transform(scale: Vec3(1, 1, 1))
+        let startRay = Ray(origin: Vec3(0.5, 0, 5), direction: Vec3(0, 0, -1))
+        var drag = try XCTUnwrap(GizmoDrag.begin(
+            nodeID: 1, mode: .scale, handle: .axisX, frame: frame,
+            startTransform: start, parentWorld: .identity, ray: startRay
+        ))
+        let endRay = Ray(origin: Vec3(1.5, 0, 5), direction: Vec3(0, 0, -1))
+        let updated = drag.updatedTransform(for: endRay)
+        XCTAssertEqual(updated.scale.x, 2.0, accuracy: 1e-4)
+        XCTAssertEqual(updated.scale.y, 1.0, accuracy: 1e-4)
+        XCTAssertEqual(updated.scale.z, 1.0, accuracy: 1e-4)
+    }
+
+    func testRotateDragRotatesAroundZ() throws {
+        let frame = GizmoFrame(origin: .zero, scale: 1.0)
+        let start = Transform()
+        let startRay = Ray(origin: Vec3(0.86, 0, 5), direction: Vec3(0, 0, -1))
+        var drag = try XCTUnwrap(GizmoDrag.begin(
+            nodeID: 1, mode: .rotate, handle: .axisZ, frame: frame,
+            startTransform: start, parentWorld: .identity, ray: startRay
+        ))
+        // 90 degrees CCW around +Z: (0.86, 0) -> (0, 0.86).
+        let endRay = Ray(origin: Vec3(0, 0.86, 5), direction: Vec3(0, 0, -1))
+        let updated = drag.updatedTransform(for: endRay)
+        XCTAssertEqual(updated.eulerAngles.z, Float.pi / 2, accuracy: 1e-4)
+        let rotatedX = updated.matrix.transformDirection(Vec3(1, 0, 0))
+        XCTAssertEqual(rotatedX.x, 0, accuracy: 1e-4)
+        XCTAssertEqual(rotatedX.y, 1, accuracy: 1e-4)
+    }
+
+    func testGeometryEmitsLinesAndTrianglesForAllModes() {
+        let frame = GizmoFrame(origin: .zero, scale: 1.0)
+        let moveGeo = Gizmo.buildGeometry(frame: frame, mode: .move, hovered: .axisX, active: nil)
+        XCTAssertFalse(moveGeo.lines.isEmpty)
+        XCTAssertFalse(moveGeo.triangles.isEmpty)
+        let scaleGeo = Gizmo.buildGeometry(frame: frame, mode: .scale, hovered: nil, active: .planeXY)
+        XCTAssertFalse(scaleGeo.lines.isEmpty)
+        XCTAssertFalse(scaleGeo.triangles.isEmpty)
+        let rotGeo = Gizmo.buildGeometry(frame: frame, mode: .rotate, hovered: .axisY, active: nil)
+        XCTAssertFalse(rotGeo.lines.isEmpty)
+        XCTAssertTrue(rotGeo.triangles.isEmpty)
     }
 }

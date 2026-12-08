@@ -30,6 +30,12 @@ typedef struct {
   uint32_t stride;
 } LFBufferInfo;
 
+/// One vertex of a 3D overlay (transform gizmos): world position and sRGB RGBA.
+typedef struct {
+  float position[3];
+  float color[4];
+} LFOverlayVertex;
+
 /// One vertex of a mesh, as the vertex shader reads it.
 typedef struct {
   float position[3];
@@ -141,7 +147,11 @@ void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
 int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
                      const LFCamera *camera,
                      const LFInstance *instances, uint32_t instance_count,
-                     const LFVolume *volumes, uint32_t volume_count);
+                     const LFVolume *volumes, uint32_t volume_count,
+                     const LFOverlayVertex *overlay_lines,
+                     uint32_t overlay_line_vertices,
+                     const LFOverlayVertex *overlay_tris,
+                     uint32_t overlay_tri_vertices);
 
 /// The device's name, for the log.
 const char *lf_renderer_device_name(const LFRenderer *renderer);

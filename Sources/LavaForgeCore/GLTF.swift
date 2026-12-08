@@ -299,7 +299,7 @@ public struct GLTFModel: Sendable {
             if let t = node.translation, t.count == 3 { transform.position = Vec3(t[0], t[1], t[2]) }
             if let s = node.scale, s.count == 3 { transform.scale = Vec3(s[0], s[1], s[2]) }
             if let r = node.rotation, r.count == 4 {
-                transform.rotation = Quat(x: r[0], y: r[1], z: r[2], w: r[3]).matrix.eulerZXY
+                transform.rotation = Quat(x: r[0], y: r[1], z: r[2], w: r[3]).normalized
             }
             return transform
         }

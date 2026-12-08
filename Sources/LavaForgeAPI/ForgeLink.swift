@@ -6,13 +6,35 @@ import NPRPC
 // LavaForgeCore's types, references as strings, and a way to make a call from
 // a thread that is not async.
 
+extension ForgeTransform {
+    public init(_ transform: Transform) {
+        self.init(
+            px: transform.position.x, py: transform.position.y, pz: transform.position.z,
+            rx: transform.rotation.x, ry: transform.rotation.y, rz: transform.rotation.z, rw: transform.rotation.w,
+            sx: transform.scale.x, sy: transform.scale.y, sz: transform.scale.z
+        )
+    }
+}
+
+extension Transform {
+    public init(_ t: ForgeTransform) {
+        self.init(
+            position: Vec3(t.px, t.py, t.pz),
+            rotation: Quat(x: t.rx, y: t.ry, z: t.rz, w: t.rw).normalized,
+            scale: Vec3(t.sx, t.sy, t.sz)
+        )
+    }
+}
+
 extension ForgeScene {
     public init(_ summary: SceneSummary) {
         self.init(
             nodes: summary.nodes.map {
                 ForgeNode(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape.rawValue, script: $0.script)
             },
-            selected: summary.selected, paused: summary.paused
+            selected: summary.selected, paused: summary.paused,
+            selectedTransform: ForgeTransform(summary.selectedTransform),
+            gizmoMode: summary.gizmoMode.rawValue
         )
     }
 }
@@ -24,7 +46,9 @@ extension SceneSummary {
                 Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: Shape(rawValue: $0.shape) ?? .group,
                       script: $0.script)
             },
-            selected: scene.selected, paused: scene.paused
+            selected: scene.selected, paused: scene.paused,
+            selectedTransform: Transform(scene.selectedTransform),
+            gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move
         )
     }
 }

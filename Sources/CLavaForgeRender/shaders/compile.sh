@@ -3,7 +3,7 @@
 # shader here; the headers are checked in, like canvas's SPIR-V.
 set -e
 cd "$(dirname "$0")"
-for stage in mesh.vert mesh.frag glass.frag fullscreen.vert copy.frag; do
+for stage in mesh.vert mesh.frag glass.frag fullscreen.vert copy.frag overlay.vert overlay.frag; do
   name=$(echo "$stage" | tr . _)
   glslangValidator -V --vn ${name}_spv -o ../${name}.h $stage
 done

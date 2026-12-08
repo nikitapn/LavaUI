@@ -21,19 +21,30 @@ public struct SceneSummary: Equatable, Sendable {
     /// -1 for none.
     public var selected: Int32
     public var paused: Bool
+    /// Local transform of `selected` (identity when `selected < 0`).
+    public var selectedTransform: Transform
+    /// Active 3D viewport gizmo mode.
+    public var gizmoMode: GizmoMode
 
-    public init(nodes: [Entry], selected: Int32, paused: Bool) {
+    public init(
+        nodes: [Entry], selected: Int32, paused: Bool,
+        selectedTransform: Transform = Transform(), gizmoMode: GizmoMode = .move
+    ) {
         self.nodes = nodes
         self.selected = selected
         self.paused = paused
+        self.selectedTransform = selectedTransform
+        self.gizmoMode = gizmoMode
     }
 
-    public init(_ scene: Scene, selected: Int32, paused: Bool) {
+    public init(_ scene: Scene, selected: Int32, paused: Bool, gizmoMode: GizmoMode = .move) {
         self.init(
             nodes: scene.nodes.map {
                 Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape, script: $0.script?.name ?? "")
             },
-            selected: selected, paused: paused
+            selected: selected, paused: paused,
+            selectedTransform: scene[selected]?.transform ?? Transform(),
+            gizmoMode: gizmoMode
         )
     }
 

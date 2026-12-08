@@ -4,23 +4,27 @@ import Glibc
 import Darwin
 #endif
 
-/// Position, rotation and scale, relative to the parent.
+/// Position, rotation (unit quaternion) and scale, relative to the parent.
 public struct Transform: Equatable, Sendable {
     public var position: Vec3
-    /// Euler angles in radians, applied Z, then X, then Y (yaw last).
-    public var rotation: Vec3
+    public var rotation: Quat
     public var scale: Vec3
 
-    public init(position: Vec3 = .zero, rotation: Vec3 = .zero, scale: Vec3 = .one) {
+    public init(position: Vec3 = .zero, rotation: Quat = .identity, scale: Vec3 = .one) {
         self.position = position
         self.rotation = rotation
         self.scale = scale
     }
 
+    /// Convenience view of `rotation` as ZXY Euler angles in radians (for UI
+    /// inspectors and simple scripts).
+    public var eulerAngles: Vec3 {
+        get { rotation.eulerZXY }
+        set { rotation = .eulerZXY(newValue) }
+    }
+
     public var matrix: Mat4 {
-        Mat4.translation(position)
-            * Mat4.rotationY(rotation.y) * Mat4.rotationX(rotation.x) * Mat4.rotationZ(rotation.z)
-            * Mat4.scale(scale)
+        Mat4.translation(position) * rotation.matrix * Mat4.scale(scale)
     }
 }
 

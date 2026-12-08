@@ -166,9 +166,10 @@ struct ScriptLoadError: Error, CustomStringConvertible {
 extension LFScriptNode {
     init(_ node: SceneNode) {
         let t = node.transform
+        let euler = t.eulerAngles
         self.init(
             position: (t.position.x, t.position.y, t.position.z),
-            rotation: (t.rotation.x, t.rotation.y, t.rotation.z),
+            rotation: (euler.x, euler.y, euler.z),
             scale: (t.scale.x, t.scale.y, t.scale.z),
             color: (node.color.x, node.color.y, node.color.z, node.color.w)
         )
@@ -176,7 +177,7 @@ extension LFScriptNode {
 
     func apply(to node: inout SceneNode) {
         node.transform.position = Vec3(position.0, position.1, position.2)
-        node.transform.rotation = Vec3(rotation.0, rotation.1, rotation.2)
+        node.transform.eulerAngles = Vec3(rotation.0, rotation.1, rotation.2)
         node.transform.scale = Vec3(scale.0, scale.1, scale.2)
         node.color = Vec4(color.0, color.1, color.2, color.3)
     }

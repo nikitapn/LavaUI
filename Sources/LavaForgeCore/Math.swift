@@ -254,12 +254,72 @@ public struct Box: Equatable, Sendable {
 public struct Quat: Equatable, Sendable {
     public var x, y, z, w: Float
 
+    public static let identity = Quat(x: 0, y: 0, z: 0, w: 1)
+
     public init(x: Float, y: Float, z: Float, w: Float) {
         self.x = x
         self.y = y
         self.z = z
         self.w = w
     }
+
+    public var normalized: Quat {
+        let n = (x * x + y * y + z * z + w * w).squareRoot()
+        guard n > 0 else { return .identity }
+        return Quat(x: x / n, y: y / n, z: z / n, w: w / n)
+    }
+
+    public var conjugate: Quat { Quat(x: -x, y: -y, z: -z, w: w) }
+
+    public static func * (a: Quat, b: Quat) -> Quat {
+        Quat(
+            x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+            y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+            z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+            w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+        )
+    }
+
+    /// Rotation of `radians` around unit `axis`.
+    public static func axisAngle(_ axis: Vec3, _ radians: Float) -> Quat {
+        let a = axis.normalized
+        let half = radians * 0.5
+        let s = sinf(half)
+        return Quat(x: a.x * s, y: a.y * s, z: a.z * s, w: cosf(half))
+    }
+
+    /// From ZXY Euler angles in radians (Z, then X, then Y — yaw last),
+    /// matching `Mat4.rotationY(y) * Mat4.rotationX(x) * Mat4.rotationZ(z)`.
+    public static func eulerZXY(_ angles: Vec3) -> Quat {
+        let qx = axisAngle(Vec3(1, 0, 0), angles.x)
+        let qy = axisAngle(Vec3(0, 1, 0), angles.y)
+        let qz = axisAngle(Vec3(0, 0, 1), angles.z)
+        return (qy * qx * qz).normalized
+    }
+
+    /// From an orthonormal 3×3 rotation matrix (upper-left of `m`).
+    public init(rotationMatrix m: Mat4) {
+        let r00 = m[0, 0], r01 = m[1, 0], r02 = m[2, 0]
+        let r10 = m[0, 1], r11 = m[1, 1], r12 = m[2, 1]
+        let r20 = m[0, 2], r21 = m[1, 2], r22 = m[2, 2]
+        let trace = r00 + r11 + r22
+        if trace > 0 {
+            let s = (trace + 1).squareRoot() * 2
+            self.init(x: (r21 - r12) / s, y: (r02 - r20) / s, z: (r10 - r01) / s, w: 0.25 * s)
+        } else if r00 > r11 && r00 > r22 {
+            let s = (1 + r00 - r11 - r22).squareRoot() * 2
+            self.init(x: 0.25 * s, y: (r01 + r10) / s, z: (r02 + r20) / s, w: (r21 - r12) / s)
+        } else if r11 > r22 {
+            let s = (1 + r11 - r00 - r22).squareRoot() * 2
+            self.init(x: (r01 + r10) / s, y: 0.25 * s, z: (r12 + r21) / s, w: (r02 - r20) / s)
+        } else {
+            let s = (1 + r22 - r00 - r11).squareRoot() * 2
+            self.init(x: (r02 + r20) / s, y: (r12 + r21) / s, z: 0.25 * s, w: (r10 - r01) / s)
+        }
+        self = normalized
+    }
+
+    public var eulerZXY: Vec3 { matrix.eulerZXY }
 
     public var matrix: Mat4 {
         let n = (x * x + y * y + z * z + w * w).squareRoot()
@@ -300,7 +360,7 @@ extension Mat4 {
         rotation.c1 = sy > 0 ? c1 / sy : c1
         rotation.c2 = sz > 0 ? c2 / sz : c2
         return Transform(
-            position: Vec3(c3.x, c3.y, c3.z), rotation: rotation.eulerZXY, scale: Vec3(sx, sy, sz)
+            position: Vec3(c3.x, c3.y, c3.z), rotation: Quat(rotationMatrix: rotation), scale: Vec3(sx, sy, sz)
         )
     }
 }
