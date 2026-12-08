@@ -258,6 +258,77 @@ final class ExtensionLanguageServerTests: XCTestCase {
         XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "GLSL model server exited cleanly")
     }
 
+    /// `Examples/GN`: the real model, over a small source tree with a build
+    /// config, a template and a build argument in an imported file.
+    func testRealGNModelWasmAnswersThroughLSPClient() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let wasm = repoRoot.appendingPathComponent("Examples/GN/model.wasm")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: wasm.path), "Examples/GN/model.wasm not built")
+
+        func write(_ path: String, _ text: String) throws {
+            let url = scratch.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try write(".gn", "buildconfig = \"//build/BUILDCONFIG.gn\"\n")
+        try write("build/BUILDCONFIG.gn", "import(\"//build/args.gni\")\n")
+        try write("build/args.gni", "declare_args() {\n  # Use the system's zlib.\n  use_system_zlib = false\n}\n")
+        try write("base/BUILD.gn", "static_library(\"base\") {\n}\n")
+
+        let log = ExtensionLogSink(files: nil)
+        let models = ModelCommands(runtime: LocalWorkspaceExtensions(), log: log, actions: { _, _ in })
+        defer { models.stopAll() }
+        let processes = ModelLanguageServerProcesses(base: LocalWorkspaceProcesses(), models: models)
+        let config = LanguageServerConfig(
+            name: "gn", command: ModelLanguageServerCommand.encode(extensionID: "examples.gn", name: "gn", module: wasm),
+            languages: ["gn"])
+        let events = EventBox()
+        let client = LSPClient(config: config, root: scratch, processes: processes, onEvent: events.add)
+        client.start()
+        wait("GN model initialized", timeout: 25) { events.capabilities != nil }
+
+        let text = """
+        import("//build/missing.gni")
+        executable("app") {
+          deps = [ "//base" ]
+          outputs = [ "$target_gen_dir/x" ]
+          if (use_system_zlib) { }
+        }
+        """
+        try write("app/BUILD.gn", text)
+        let uri = scratch.appendingPathComponent("app/BUILD.gn").absoluteString
+        client.didOpen(uri: uri, languageID: "gn", text: text)
+
+        let hover: LSPHover? = try waitReply {
+            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 4, character: 8), completion: $0)
+        }
+        let lines = HoverPresentation.lines(try XCTUnwrap(hover)).map(\.text).joined(separator: "\n")
+        XCTAssertTrue(lines.contains("Use the system's zlib."), lines)
+
+        let label: [LavaLSPCore.LSPLocation] = try waitReply {
+            client.definition(uri: uri, at: LavaLSPCore.LSPPosition(line: 2, character: 13), completion: $0)
+        }
+        XCTAssertEqual(label.first?.uri, scratch.appendingPathComponent("base/BUILD.gn").absoluteString)
+        XCTAssertEqual(label.first?.range.start.character, 15)
+
+        let tokens = try XCTUnwrap(try waitReply { client.semanticTokens(uri: uri, completion: $0) })
+        XCTAssertTrue(tokens.tokens.contains { $0.type == "parameter" && $0.line == 3 }, "\(tokens.tokens)")
+
+        let completion: CompletionResult = try waitReply {
+            client.completion(uri: uri, at: LavaLSPCore.LSPPosition(line: 4, character: 9), completion: $0)
+        }
+        XCTAssertTrue(completion.items.contains { $0.label == "use_system_zlib" }, "\(completion.items.map(\.label))")
+
+        wait("missing import reported", timeout: 10) {
+            events.diagnostics.contains { $0.uri == uri && $0.diagnostics.contains { $0.message.contains("missing.gni") } }
+        }
+
+        let stopped = DispatchSemaphore(value: 0)
+        client.stop(timeout: 5) { stopped.signal() }
+        XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "GN model server exited cleanly")
+    }
+
     private func wait(_ what: String, timeout: TimeInterval = 5, _ condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }

@@ -1,5 +1,6 @@
 import Foundation
 import LavaEditorSyntax
+import LavaText
 import XCTest
 @testable import LavaEditorApp
 
@@ -80,5 +81,35 @@ final class DeclaredLanguageTests: XCTestCase {
         XCTAssertEqual(catalog.languages.map(\.id), ["z1", "z2"])
         XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/a.z")).rawValue, "z1")
         XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/a.zz")).rawValue, "z2")
+    }
+
+    /// The GN example's manifest (`Examples/GN`): its language loads and colours.
+    func testTheGNExampleColoursABuildFile() throws {
+        let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Examples/GN/extension.json").standardizedFileURL
+        try installLanguage("examples.gn", manifest: String(contentsOf: example, encoding: .utf8))
+        // Its language server is a model; the colours here need none of it.
+        try Data([0x00, 0x61, 0x73, 0x6D]).write(
+            to: ExtensionCatalog.directory.appendingPathComponent("examples.gn/model.wasm"))
+        let catalog = ExtensionCatalog.discover()
+        defer { DeclaredLanguages.install([]) }
+        XCTAssertEqual(catalog.errors, [])
+        for name in ["BUILD.gn", "toolchain.gni", ".gn"] {
+            XCTAssertEqual(Language.of(URL(fileURLWithPath: "/src/\(name)")).rawValue, "gn", name)
+        }
+        let gn = Language.of(URL(fileURLWithPath: "/src/BUILD.gn"))
+        let line = #"if (is_linux) { static_library(target_name) { sources += [ "a.cc" ] } }  # note"#
+        let (spans, _) = gn.highlighter.highlight(line, state: gn.highlighter.initialState)
+        func style(of word: String) -> String? {
+            let start = line.distance(from: line.startIndex, to: line.range(of: word)!.lowerBound)
+            return spans.first { $0.range.contains(start) }.flatMap { HighlightName.name(at: $0.styleIndex) }
+        }
+        XCTAssertEqual(style(of: "if"), "keyword")
+        XCTAssertEqual(style(of: "static_library"), "type")
+        XCTAssertNotNil(style(of: "target_name"))
+        XCTAssertNotNil(style(of: "sources"))
+        XCTAssertEqual(style(of: "\"a.cc\""), "string")
+        XCTAssertEqual(style(of: "# note"), "comment")
+        XCTAssertNil(style(of: "is_linux"), "an argument of the build's own is plain")
     }
 }
