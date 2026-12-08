@@ -107,7 +107,7 @@ final class SettingsFeaturesTests: XCTestCase {
         (text, offset) = caret("{\"lsp\": {\"servers\": {\"|\"}}}")
         let servers = features(user: #"{"lsp": {"servers": {"npidl": {"command": ["npidl"]}}}}"#)
             .completions(in: text, at: offset).map(\.label)
-        XCTAssertEqual(servers, ["clangd", "npidl", "sourcekit-lsp"])
+        XCTAssertEqual(servers, ["clangd", "npidl", "pylsp", "sourcekit-lsp"])
     }
 
     func testAFolderFileIsNotOfferedAServersCommand() {

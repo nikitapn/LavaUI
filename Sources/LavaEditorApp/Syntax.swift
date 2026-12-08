@@ -55,10 +55,11 @@ struct Language: Hashable {
     static let yaml = Language("yaml", "YAML")
     static let toml = Language("toml", "TOML")
     static let ini = Language("ini", "INI")
+    static let diff = Language("diff", "Diff")
 
     /// The editor's own, which a declared language may not take the id of.
     static let builtIn: [Language] = [.plain, .swift, .c, .python, .javascript, .json, .html, .css, .markdown,
-                                      .org, .shell, .yaml, .toml, .ini]
+                                      .org, .shell, .yaml, .toml, .ini, .diff]
 
     static func of(_ url: URL?) -> Language {
         // The user's or the folder's word on it comes first.
@@ -84,6 +85,7 @@ struct Language: Hashable {
         case "md": return .markdown
         case "htm", "xhtml": return .html
         case "text", "plaintext", "txt": return .plain
+        case "patch", "udiff": return .diff
         default: return DeclaredLanguages.all.first { $0.rawValue == id }
         }
     }
@@ -104,6 +106,7 @@ struct Language: Hashable {
         case "yaml", "yml": return .yaml
         case "toml": return .toml
         case "ini", "conf", "cfg", "desktop": return .ini
+        case "diff", "patch", "rej": return .diff
         default:
             // Files that are known by name rather than by suffix. A Makefile
             // has no extension at all and neither does a dotfile.
@@ -142,6 +145,7 @@ struct Language: Hashable {
         case .html: return SyntaxHighlighter(lexer: HTMLLexer(), identity: "html")
         case .css: return SyntaxHighlighter(lexer: CSSLexer(), identity: "css")
         case .markdown: return SyntaxHighlighter(lexer: MarkdownLexer(), identity: "markdown")
+        case .diff: return SyntaxHighlighter(lexer: DiffLexer(), identity: "diff")
         default: return SyntaxHighlighter(rules: rules)
         }
     }
@@ -349,6 +353,10 @@ struct Language: Hashable {
                     "tag.delimiter": comment,
                     // A template's `{{ }}` (Mustache, Handlebars, Jinja).
                     "punctuation.special": function,
+                    // Patches: what a hunk adds and removes, and its ranges.
+                    "diff.plus": doneColor,
+                    "diff.minus": todoColor,
+                    "diff.hunk": type,
                 ],
                 spanStyles: [
                     "org.heading.stars": SpanStyle(color: comment.opacity(0.65), bold: true),
@@ -380,6 +388,7 @@ struct Language: Hashable {
                     "org.timestamp.active": SpanStyle(color: function, background: function.opacity(0.12)),
                     "org.timestamp.inactive": SpanStyle(color: comment, background: pillTint),
                     "org.quote": SpanStyle(color: comment, italic: true),
+                    "diff.header": SpanStyle(color: keyword, bold: true),
                 ]
             )
         }
@@ -413,6 +422,9 @@ struct Language: Hashable {
                 "tag.attribute": Color(r: 0.55, g: 0.82, b: 0.80),
                 "tag.delimiter": comment,
                 "punctuation.special": function,
+                "diff.plus": doneColor,
+                "diff.minus": todoColor,
+                "diff.hunk": type,
             ],
             spanStyles: [
                 "org.heading.stars": SpanStyle(color: comment, bold: true),
@@ -444,6 +456,7 @@ struct Language: Hashable {
                 "org.timestamp.active": SpanStyle(color: function, background: function.opacity(0.16)),
                 "org.timestamp.inactive": SpanStyle(color: comment, background: pillTint),
                 "org.quote": SpanStyle(color: comment, italic: true),
+                "diff.header": SpanStyle(color: keyword, bold: true),
             ]
         )
     }
