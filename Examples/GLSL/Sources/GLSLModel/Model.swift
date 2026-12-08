@@ -113,6 +113,16 @@ func outcome(of messages: [CompilerMessage]) -> Outcome {
 
 // MARK: - The document being edited
 
+/// Whether a shader targets Vulkan GLSL, checking `#include`d headers when the
+/// shader itself has no Vulkan-specific qualifiers.
+func isVulkanShader(_ text: String, path: String) async -> Bool {
+    if isVulkan(text) { return true }
+    let includes = analyzeGLSL(text).includes
+    guard !includes.isEmpty else { return false }
+    let included = await collectIncludedDocuments(startingFrom: includes, relativeTo: path)
+    return isVulkan(text, included: included.map(\.text))
+}
+
 /// The document's problems, from the text in the editor. A `.glsl` other
 /// files include is not compiled on its own, and has none.
 func checkDocument(_ document: ActionDocument) async -> InvocationResult {
@@ -121,7 +131,8 @@ func checkDocument(_ document: ActionDocument) async -> InvocationResult {
     }
     let folder = document.path.split(separator: "/", omittingEmptySubsequences: false).dropLast()
         .joined(separator: "/")
-    let argv = checkCommand(stage: stage, vulkan: isVulkan(document.text),
+    let vulkan = await isVulkanShader(document.text, path: document.path)
+    let argv = checkCommand(stage: stage, vulkan: vulkan,
                             includeDirectory: folder.isEmpty ? ModelHost.workspaceRoot : folder, file: nil)
     guard let (_, output) = await compile(argv, input: document.text) else {
         return InvocationResult(diagnostics: nil)
@@ -251,7 +262,8 @@ func check(_ path: String) async {
     }
     let absolute = ModelHost.workspaceRoot + "/" + path
     let folder = absolute.split(separator: "/", omittingEmptySubsequences: false).dropLast().joined(separator: "/")
-    let argv = checkCommand(stage: stage, vulkan: isVulkan(text), includeDirectory: folder, file: absolute)
+    let vulkan = await isVulkanShader(text, path: absolute)
+    let argv = checkCommand(stage: stage, vulkan: vulkan, includeDirectory: folder, file: absolute)
     guard let (_, output) = await compile(argv, input: nil) else { return }
     Results.disk[path] = (now, outcome(of: parseCompilerOutput(output)))
 }
