@@ -329,6 +329,72 @@ final class ExtensionLanguageServerTests: XCTestCase {
         XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "GN model server exited cleanly")
     }
 
+    /// `Examples/Meson`: the real model, over a project whose variable is
+    /// set in a sibling folder and whose option is in meson.options.
+    func testRealMesonModelWasmAnswersThroughLSPClient() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let wasm = repoRoot.appendingPathComponent("Examples/Meson/model.wasm")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: wasm.path), "Examples/Meson/model.wasm not built")
+
+        func write(_ path: String, _ text: String) throws {
+            let url = scratch.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try write("meson.build", "project('demo', 'c')\nsubdir('lib')\nsubdir('app')\n")
+        try write("meson.options", "option('with_gui', type : 'boolean', value : false, description : 'Build the window')\n")
+        try write("lib/meson.build", "# The library everything links.\nmylib = static_library('my', 'my.c')\n")
+
+        let log = ExtensionLogSink(files: nil)
+        let models = ModelCommands(runtime: LocalWorkspaceExtensions(), log: log, actions: { _, _ in })
+        defer { models.stopAll() }
+        let processes = ModelLanguageServerProcesses(base: LocalWorkspaceProcesses(), models: models)
+        let config = LanguageServerConfig(
+            name: "meson",
+            command: ModelLanguageServerCommand.encode(extensionID: "examples.meson", name: "meson", module: wasm),
+            languages: ["meson"])
+        let events = EventBox()
+        let client = LSPClient(config: config, root: scratch, processes: processes, onEvent: events.add)
+        client.start()
+        wait("Meson model initialized", timeout: 25) { events.capabilities != nil }
+
+        let text = """
+        exe = executable('app', 'main.c', link_with : mylib)
+        if get_option('with_gui')
+        """
+        try write("app/meson.build", text)
+        let uri = scratch.appendingPathComponent("app/meson.build").absoluteString
+        client.didOpen(uri: uri, languageID: "meson", text: text)
+
+        let hover: LSPHover? = try waitReply {
+            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 0, character: 47), completion: $0)
+        }
+        let lines = HoverPresentation.lines(try XCTUnwrap(hover)).map(\.text).joined(separator: "\n")
+        XCTAssertTrue(lines.contains("The library everything links."), lines)
+
+        let option: [LavaLSPCore.LSPLocation] = try waitReply {
+            client.definition(uri: uri, at: LavaLSPCore.LSPPosition(line: 1, character: 17), completion: $0)
+        }
+        XCTAssertEqual(option.first?.uri, scratch.appendingPathComponent("meson.options").absoluteString)
+
+        let tokens = try XCTUnwrap(try waitReply { client.semanticTokens(uri: uri, completion: $0) })
+        XCTAssertTrue(tokens.tokens.contains { $0.type == "parameter" && $0.line == 0 }, "\(tokens.tokens)")
+
+        let completion: CompletionResult = try waitReply {
+            client.completion(uri: uri, at: LavaLSPCore.LSPPosition(line: 1, character: 18), completion: $0)
+        }
+        XCTAssertTrue(completion.items.contains { $0.label == "with_gui" }, "\(completion.items.map(\.label))")
+
+        wait("the open if reported", timeout: 10) {
+            events.diagnostics.contains { $0.uri == uri && $0.diagnostics.contains { $0.message.contains("endif") } }
+        }
+
+        let stopped = DispatchSemaphore(value: 0)
+        client.stop(timeout: 5) { stopped.signal() }
+        XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "Meson model server exited cleanly")
+    }
+
     private func wait(_ what: String, timeout: TimeInterval = 5, _ condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }

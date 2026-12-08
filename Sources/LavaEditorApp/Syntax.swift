@@ -67,7 +67,13 @@ struct Language: Hashable {
         let own = builtIn(url)
         // A declared language takes only what the editor would call plain.
         guard own == .plain, let url else { return own }
-        return DeclaredLanguages.language(for: url) ?? own
+        return DeclaredLanguages.language(for: url) ?? fallback(url) ?? own
+    }
+
+    /// Files the editor colours as something close when no extension
+    /// declares their language: a `meson.build` reads well enough as Python.
+    private static func fallback(_ url: URL) -> Language? {
+        url.lastPathComponent.lowercased() == "meson.build" ? .python : nil
     }
 
     /// The language a settings file means by `id`: an editor language's id,
@@ -113,7 +119,6 @@ struct Language: Hashable {
             switch url.lastPathComponent.lowercased() {
             case "makefile", "dockerfile": return .shell
             case ".bashrc", ".zshrc", ".profile", ".bash_profile": return .shell
-            case "meson.build": return .python
             default: return .plain
             }
         }

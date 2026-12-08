@@ -112,4 +112,32 @@ final class DeclaredLanguageTests: XCTestCase {
         XCTAssertEqual(style(of: "# note"), "comment")
         XCTAssertNil(style(of: "is_linux"), "an argument of the build's own is plain")
     }
+
+    /// meson.build is Python to the editor until an extension declares
+    /// Meson, which then takes it.
+    func testAnExtensionTakesMesonBuildFromThePythonFallback() throws {
+        let build = URL(fileURLWithPath: "/p/meson.build")
+        XCTAssertEqual(Language.of(build), .python)
+        let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Examples/Meson/extension.json").standardizedFileURL
+        try installLanguage("examples.meson", manifest: String(contentsOf: example, encoding: .utf8))
+        try Data([0x00, 0x61, 0x73, 0x6D]).write(
+            to: ExtensionCatalog.directory.appendingPathComponent("examples.meson/model.wasm"))
+        let catalog = ExtensionCatalog.discover()
+        defer { DeclaredLanguages.install([]) }
+        XCTAssertEqual(catalog.errors, [])
+        XCTAssertEqual(Language.of(build).rawValue, "meson")
+        XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/meson_options.txt")).rawValue, "meson")
+        let meson = Language.of(build)
+        let line = "if host_machine.system() == 'linux'  # note"
+        let (spans, _) = meson.highlighter.highlight(line, state: meson.highlighter.initialState)
+        func style(of word: String) -> String? {
+            let start = line.distance(from: line.startIndex, to: line.range(of: word)!.lowerBound)
+            return spans.first { $0.range.contains(start) }.flatMap { HighlightName.name(at: $0.styleIndex) }
+        }
+        XCTAssertEqual(style(of: "if"), "keyword")
+        XCTAssertNotNil(style(of: "host_machine"))
+        XCTAssertEqual(style(of: "'linux'"), "string")
+        XCTAssertEqual(style(of: "# note"), "comment")
+    }
 }
