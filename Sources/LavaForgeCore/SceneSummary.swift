@@ -5,12 +5,15 @@ public struct SceneSummary: Equatable, Sendable {
         public var parent: Int32
         public var name: String
         public var shape: Shape
+        /// The bound script's name; empty for none.
+        public var script: String
 
-        public init(id: Int32, parent: Int32, name: String, shape: Shape) {
+        public init(id: Int32, parent: Int32, name: String, shape: Shape, script: String = "") {
             self.id = id
             self.parent = parent
             self.name = name
             self.shape = shape
+            self.script = script
         }
     }
 
@@ -27,7 +30,9 @@ public struct SceneSummary: Equatable, Sendable {
 
     public init(_ scene: Scene, selected: Int32, paused: Bool) {
         self.init(
-            nodes: scene.nodes.map { Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape) },
+            nodes: scene.nodes.map {
+                Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape, script: $0.script?.name ?? "")
+            },
             selected: selected, paused: paused
         )
     }

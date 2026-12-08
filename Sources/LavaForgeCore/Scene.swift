@@ -31,6 +31,22 @@ public enum Shape: UInt8, Sendable {
     case cube = 1
 }
 
+/// Which script runs on a node, and how it is configured.
+///
+/// By name, never by type: the scripts are the project's, built into a
+/// library the engine loads and reloads, and a scene must still open when the
+/// library is missing, stale or broken. `parameters` is the text the script
+/// parses (`axis = 0 1 0; speed = 0.5`, see `LavaForgeScript.Parameters`).
+public struct ScriptBinding: Equatable, Sendable {
+    public var name: String
+    public var parameters: String
+
+    public init(_ name: String, _ parameters: String = "") {
+        self.name = name
+        self.parameters = parameters
+    }
+}
+
 public struct SceneNode: Equatable, Sendable {
     public var id: Int32
     public var name: String
@@ -42,10 +58,12 @@ public struct SceneNode: Equatable, Sendable {
     public var color: Vec4
     /// Squares per side on the top face; 0 for none.
     public var checker: Float
+    public var script: ScriptBinding?
 
     public init(
         id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
-        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0
+        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
+        script: ScriptBinding? = nil
     ) {
         self.id = id
         self.name = name
@@ -54,6 +72,7 @@ public struct SceneNode: Equatable, Sendable {
         self.shape = shape
         self.color = color
         self.checker = checker
+        self.script = script
     }
 }
 
@@ -71,14 +90,15 @@ public struct Scene: Sendable {
     @discardableResult
     public mutating func add(
         _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
-        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0
+        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
+        script: ScriptBinding? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
         let id = nextID
         nextID += 1
         nodes.append(SceneNode(
             id: id, name: name, parent: parent, transform: transform,
-            shape: shape, color: color, checker: checker
+            shape: shape, color: color, checker: checker, script: script
         ))
         return id
     }

@@ -10,7 +10,10 @@ final class Engine: @unchecked Sendable {
 
     var renderer: OpaquePointer?
     var scene: Scene
-    var scripts: [(node: Int32, script: any NodeScript)]
+    /// The scene as it was made: what `ResetScene` returns to, and each
+    /// script's `Node.authored`.
+    let authored: Scene
+    let scripts = ScriptHost()
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
@@ -31,7 +34,8 @@ final class Engine: @unchecked Sendable {
 
     init(loop: EngineLoop) {
         self.loop = loop
-        (scene, scripts) = DemoScene.make()
+        authored = DemoScene.make()
+        scene = authored
     }
 
     // MARK: - What the app asks (ForgeEngine, on the loop thread)
@@ -83,6 +87,26 @@ final class Engine: @unchecked Sendable {
         sendScene()
     }
 
+    func loadScripts(_ path: String) throws -> ForgeScripts {
+        do {
+            let report = try scripts.load(path, binding: scene)
+            log("scripts v\(report.version): \(report.names.joined(separator: ", "))"
+                + (report.problems.isEmpty ? "" : "; \(report.problems.count) problem(s)"))
+            dirty = true
+            return ForgeScripts(version: report.version, names: report.names, problems: report.problems)
+        } catch {
+            log("scripts not loaded: \(error)")
+            throw EngineFailure(message: "Scripts not loaded: \(error)")
+        }
+    }
+
+    func resetScene() {
+        scene = authored
+        time = 0
+        scripts.bind(scene)
+        dirty = true
+    }
+
     func sendScene() {
         let scene = ForgeScene(SceneSummary(scene, selected: selected, paused: paused))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
@@ -125,10 +149,7 @@ final class Engine: @unchecked Sendable {
     func tick(delta: Double) {
         if !paused {
             time += delta
-            for i in scripts.indices {
-                let id = scripts[i].node
-                scene.update(id) { node in scripts[i].script.update(&node, time: time, delta: delta) }
-            }
+            scripts.run(&scene, authored: authored, time: time, delta: delta)
             dirty = true
         }
         guard dirty, let renderer, outbox != nil, let index = nextBuffer() else { return }

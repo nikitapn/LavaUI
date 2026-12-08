@@ -10,6 +10,10 @@ import LavaUI
 /// GPU, into dma-bufs it hands here; this side attaches them to the compositor
 /// and names each finished one. See `EngineLink` and idl/forge.npidl.
 ///
+/// `LavaForge <project>` opens a project: a folder whose `Scripts/` package
+/// builds the scripts the scene names (Examples/ForgeDemo). Without one the
+/// scene stands still.
+///
 /// Client mode only for now (`LAVA_CLIENT=1`): windowed, there is no
 /// compositor to import the engine's buffers, and the window says so.
 @main
@@ -22,12 +26,12 @@ struct LavaForgeApp {
         }
         LavaHost.setMinimumSize(editor: editor, width: 640, height: 360)
 
-        let session = ForgeSession(host: editor.resources)
+        let session = ForgeSession(host: editor.resources, project: projectArgument())
 
         // From the first frame, as LavaPlayer does: in client mode the
         // compositor connection, and with it the video target, only exists
         // once `run` has created the surface.
-        FrameTasks.after { session.link.start() }
+        FrameTasks.after { session.start() }
 
         LavaHost.run(
             editor: editor,
@@ -44,6 +48,11 @@ struct LavaForgeApp {
                             session.scene.paused ? "Play" : "Pause", id: "engine.pause",
                             shortcut: KeyShortcut(KeyCode.space, .primary)
                         ) { session.togglePaused() }
+                        MenuItem("Reset Scene", id: "engine.reset") { session.resetScene() }
+                        MenuItem(
+                            "Build Scripts", id: "engine.build",
+                            shortcut: KeyShortcut(KeyCode.b, .primary)
+                        ) { session.buildScripts() }
                         MenuItem("Restart Engine", id: "engine.restart") { session.restartEngine() }
                         MenuSeparator()
                         MenuItem("Crash Engine", id: "engine.crash") { session.crashEngine() }
@@ -53,4 +62,15 @@ struct LavaForgeApp {
             makeRoot: { ForgeView(session: session) }
         )
     }
+}
+
+/// The first argument that is not an option, as an absolute path.
+private func projectArgument() -> String? {
+    guard let raw = CommandLine.arguments.dropFirst().first(where: { !$0.hasPrefix("-") }) else {
+        return nil
+    }
+    let url = raw.hasPrefix("/")
+        ? URL(fileURLWithPath: raw)
+        : URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent(raw)
+    return url.standardizedFileURL.path
 }

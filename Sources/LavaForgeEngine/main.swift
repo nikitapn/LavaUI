@@ -53,6 +53,8 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func orbit(dx: Float, dy: Float) { engine.orbit(dx: dx, dy: dy) }
     override func zoom(notches: Float) { engine.zoom(notches) }
     override func setPaused(paused: Bool) { engine.setPaused(paused) }
+    override func loadScripts(path: String) throws -> ForgeScripts { try engine.loadScripts(path) }
+    override func resetScene() { engine.resetScene() }
 
     override func crash() {
         log("crashing, as asked")

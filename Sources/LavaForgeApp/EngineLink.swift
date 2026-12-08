@@ -104,7 +104,7 @@ final class EngineLink: @unchecked Sendable {
         }
 
         let engine = Self.enginePath()
-        guard let child = Self.spawn(engine, arguments: ["--viewport", reference]) else {
+        guard let child = spawn(engine, arguments: ["--viewport", reference]) else {
             poa?.deactivateObject(oid)
             post(.stopped("Could not start \(engine)."))
             return
@@ -153,12 +153,88 @@ final class EngineLink: @unchecked Sendable {
         return (me as NSString).deletingLastPathComponent + "/LavaForgeEngine"
     }
 
-    private static func spawn(_ path: String, arguments: [String]) -> pid_t? {
+    /// Starts the engine with its stderr on a pipe of ours, so that what a
+    /// dying script said reaches the window (`lastWords`). Everything is
+    /// passed on to our own stderr as well.
+    private func spawn(_ path: String, arguments: [String]) -> pid_t? {
         let args = [path] + arguments
         var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
-        defer { for arg in argv { free(arg) } }
+        // A crash backtrace that is quick to write: the crashed thread,
+        // symbolicated without inlined frames. The full one took 11 s in a
+        // debug build, with the viewport frozen on its last frame and the
+        // app none the wiser until it ended. A user's own setting wins.
+        var env = ProcessInfo.processInfo.environment
+        if env["SWIFT_BACKTRACE"] == nil {
+            env["SWIFT_BACKTRACE"] = "enable=yes,interactive=no,color=no,threads=crashed,"
+                + "registers=none,images=none,symbolicate=fast"
+        }
+        var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            for arg in argv { free(arg) }
+            for item in envp { free(item) }
+        }
+
+        var pipe: [Int32] = [-1, -1]
+        guard pipe2(&pipe, O_CLOEXEC) == 0 else { return nil }
+        lock.lock()
+        stderrTail = []
+        lock.unlock()
+        var actions = posix_spawn_file_actions_t()
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        // dup2 clears close-on-exec on the copy, so only fd 2 survives.
+        posix_spawn_file_actions_adddup2(&actions, pipe[1], 2)
+
         var child: pid_t = 0
-        return posix_spawn(&child, path, nil, nil, &argv, environ) == 0 ? child : nil
+        let spawned = posix_spawn(&child, path, &actions, nil, &argv, &envp) == 0
+        close(pipe[1])
+        guard spawned else {
+            close(pipe[0])
+            return nil
+        }
+        let readEnd = pipe[0]
+        let reader = Thread { [self] in readStderr(readEnd) }
+        reader.name = "lava-forge-engine-stderr"
+        reader.start()
+        return child
+    }
+
+    /// The engine's last lines, newest last.
+    private var stderrTail: [String] = []
+
+    /// Until every writer is gone — the engine, and the backtracer it runs.
+    private func readStderr(_ fd: Int32) {
+        defer { close(fd) }
+        var pending = [UInt8]()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n < 0, errno == EINTR { continue }
+            guard n > 0 else { break }
+            FileHandle.standardError.write(Data(chunk[0..<n]))
+            pending += chunk[0..<n]
+            while let newline = pending.firstIndex(of: 10) {
+                let line = String(decoding: pending[..<newline], as: UTF8.self)
+                pending.removeSubrange(...newline)
+                lock.lock()
+                stderrTail.append(line)
+                if stderrTail.count > 60 { stderrTail.removeFirst(stderrTail.count - 60) }
+                lock.unlock()
+            }
+        }
+    }
+
+    /// What Swift printed when it trapped — `…/Scripts.swift:58: Fatal error:
+    /// Pulse broke` — from the end of the engine's stderr.
+    private func lastWords() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let line = stderrTail.last(where: { $0.contains("Fatal error:") }) else { return nil }
+        // The path as far as the file's name.
+        guard let colon = line.range(of: ": Fatal error:") else { return line }
+        let place = line[..<colon.lowerBound]
+        let file = place.split(separator: "/").last.map(String.init) ?? String(place)
+        return file + line[colon.lowerBound...]
     }
 
     private func engineStopped(instance: Int, status: Int32) {
@@ -170,6 +246,7 @@ final class EngineLink: @unchecked Sendable {
             let signal = status & 0x7f
             let name = strsignal(signal).map { String(cString: $0) } ?? "signal \(signal)"
             how = "The engine stopped: \(name)."
+                + (lastWords().map { " \($0)." } ?? "")
         }
         lock.lock()
         let oid = viewportObject
@@ -223,6 +300,21 @@ final class EngineLink: @unchecked Sendable {
                 FileHandle.standardError.write(Data("LavaForge: \(what) failed: \(error)\n".utf8))
             }
         }
+    }
+
+    /// An `[unreliable]` call, sent from the calling thread at once.
+    ///
+    /// Nothing comes back, so it need not wait its turn on the command queue,
+    /// where a `LoadScripts` or `Resize` in progress would hold a drag's
+    /// motion until it finished. It can overtake a reliable call still queued
+    /// there — a pick on release ahead of the drag's last motion is not
+    /// possible, since motion stops before the release is sent.
+    func sendUnreliable(_ call: (ForgeEngine) -> Void) {
+        lock.lock()
+        let engine = engine
+        lock.unlock()
+        guard let engine else { return }
+        call(engine)
     }
 
     // MARK: - The engine's calls (viewport queue)

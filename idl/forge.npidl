@@ -44,6 +44,8 @@ message ForgeNode {
   name: string;
   /// 0 a group, 1 a cube (`LavaForgeCore.Shape`).
   shape: u8;
+  /// The bound script's name; empty for none.
+  script: string;
 }
 
 message ForgeScene {
@@ -52,6 +54,17 @@ message ForgeScene {
   /// -1 for none.
   selected: i32;
   paused: boolean;
+}
+
+/// The project's scripts as the engine has them, after `LoadScripts`.
+message ForgeScripts {
+  /// Counts libraries loaded in this engine, from 1; 0 while none is.
+  version: u32;
+  /// Every script the library offers.
+  names: vector<string>;
+  /// Bindings that did not take, one line each: a script the library does
+  /// not have, or parameters it refused. Those nodes stand still.
+  problems: vector<string>;
 }
 
 /// The engine could not do what was asked; `message` is for the user.
@@ -112,6 +125,20 @@ interface ForgeEngine {
   [unreliable] void Zoom(notches: in f32);
 
   void SetPaused(paused: in boolean);
+
+  /// Loads the project's script library at `path`, built by the app, and
+  /// binds the scene to it. Every script instance starts over; nodes keep
+  /// where they are. The same file as last time is not loaded again.
+  ///
+  /// A library that will not load leaves the one before it running, and
+  /// raises. Each load is a copy under a name of its own and none is ever
+  /// unloaded: the Swift runtime keeps pointers into every image it has
+  /// seen, so closing one would leave them dangling.
+  ForgeScripts LoadScripts(path: in string) raises(EngineFailure);
+
+  /// The scene as it was made: every node back where it was authored, play
+  /// time at zero, every script instance new.
+  void ResetScene();
 
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.

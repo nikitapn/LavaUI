@@ -104,6 +104,9 @@ let lavaUISwiftSettings: [SwiftSetting] = [
 
 var packageDependencies: [Package.Dependency] = [
     .package(path: "canvas"),
+    // LavaForge's script SDK: a package of its own so that a project's
+    // scripts build against it alone. The engine takes only its C header.
+    .package(path: "ForgeSDK"),
     .package(url: "https://github.com/shadone/KDBXKit.git", exact: "1.3.0"),
     .package(url: "https://github.com/tree-sitter/tree-sitter", exact: "0.25.10"),
     // Python 0.23.6 explicitly compiles its indentation scanner. The 0.25.0
@@ -950,6 +953,7 @@ if haveNprpc {
                       swiftSettings: interopCxx),
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
+                                               .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
                                                .product(name: "NPRPC", package: "nprpc_swift")],
                                 swiftSettings: interopCxx),
         // LavaClient for the process's one NPRPC runtime, which the viewport

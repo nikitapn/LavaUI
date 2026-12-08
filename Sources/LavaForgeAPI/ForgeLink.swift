@@ -10,7 +10,7 @@ extension ForgeScene {
     public init(_ summary: SceneSummary) {
         self.init(
             nodes: summary.nodes.map {
-                ForgeNode(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape.rawValue)
+                ForgeNode(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape.rawValue, script: $0.script)
             },
             selected: summary.selected, paused: summary.paused
         )
@@ -21,7 +21,8 @@ extension SceneSummary {
     public init(_ scene: ForgeScene) {
         self.init(
             nodes: scene.nodes.map {
-                Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: Shape(rawValue: $0.shape) ?? .group)
+                Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: Shape(rawValue: $0.shape) ?? .group,
+                      script: $0.script)
             },
             selected: scene.selected, paused: scene.paused
         )

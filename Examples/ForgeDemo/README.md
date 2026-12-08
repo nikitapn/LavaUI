@@ -1,0 +1,18 @@
+# ForgeDemo
+
+A LavaForge project: the scripts the built-in demo scene names (`Spin`, `Bob`,
+`Pulse`).
+
+    LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
+
+LavaForge builds `Scripts/` when it opens the project and again whenever a file
+under it is saved, and the running engine picks up the new library without
+restarting. A build that fails leaves the previous scripts running and shows
+the compiler's errors under the viewport. A script that traps takes the engine
+down, never the editor; the library stays unloaded until the next build, which
+starts the engine again.
+
+A script is a `NodeScript` from `ForgeSDK` (`LavaForgeScript`), listed in the
+library's one entry point, `lava_forge_scripts`. Its own fields are lost on
+every reload: what has to carry over belongs on the node, and
+`node.authored` is where the scene put it.

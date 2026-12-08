@@ -555,7 +555,17 @@ Sources/
                    leaks nothing. The engine must take its buffers in turn:
                    reusing the one just shown makes the compositor replace its
                    texture every frame, and the viewport flickers blank.
+                   Scripts are the project's (`LavaForge <project>`, e.g.
+                   Examples/ForgeDemo): its `Scripts/` package is a dynamic
+                   library the app rebuilds on every save and the engine
+                   loads by `LoadScripts`, from a fresh copy each time and
+                   never unloaded (Swift images cannot be). One C table
+                   crosses (`ForgeSDK/.../lava_forge_script.h`); instances are
+                   remade on reload, so script state lives on the node. A
+                   library that crashed the engine is held back until rebuilt.
                    Client mode only; needs nprpc
+ForgeSDK/          LavaForge's script SDK, a package of its own so a project's
+                   scripts build without the root package's graph
   LavaShot*/       Screenshot tool (core headless + app): freezes the screen
                    with `CaptureScreen`, select and annotate, copy or save.
                    Client mode only

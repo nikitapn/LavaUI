@@ -86,6 +86,15 @@ final class ForgeSceneTests: XCTestCase {
         XCTAssertGreaterThan(ray.direction.y, 0)
     }
 
+    func testTheSummaryNamesEachNodesScript() {
+        var scene = Scene()
+        let group = scene.add("Orbit", shape: .group, script: ScriptBinding("Spin", "speed = 2"))
+        scene.add("Still", parent: group)
+        let summary = SceneSummary(scene, selected: -1, paused: false)
+        XCTAssertEqual(summary.nodes.map(\.script), ["Spin", ""])
+        XCTAssertEqual(scene[group]?.script, ScriptBinding("Spin", "speed = 2"))
+    }
+
     func testSummaryDepths() {
         var scene = Scene()
         let a = scene.add("A", shape: .group)

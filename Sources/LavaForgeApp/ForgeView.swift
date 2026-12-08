@@ -12,7 +12,13 @@ struct ForgeView: View {
                 VStack(flexGrow: 1, spacing: 0) {
                     Toolbar(session: session)
                     if let notice = session.notice { noticeBar(notice) }
+                    if let problems = session.scripts?.problems, !problems.isEmpty {
+                        ProblemsBar(problems: problems)
+                    }
                     Viewport(session: session)
+                    if session.showsBuildLog, case .failed(let log) = session.build {
+                        BuildLog(log: log, onClose: { session.showsBuildLog = false })
+                    }
                 }
             }
         }
@@ -47,16 +53,44 @@ private struct Toolbar: View {
                 session.togglePaused()
             }
             .agentId("play-pause")
+            Button("Reset", style: style) { session.resetScene() }
+                .agentId("reset")
             Button("Restart engine", style: style) { session.restartEngine() }
                 .agentId("restart")
             Button("Crash engine", style: style) { session.crashEngine() }
                 .agentId("crash")
             Spacer()
+            if session.project != nil {
+                Text(scriptsLine, color: scriptsColor, lineLimit: 1,
+                     onClick: { session.showsBuildLog.toggle() })
+                    .flexShrink(1)
+                    .agentId("scripts")
+            }
             Text(statusLine, color: Theme.current.textDim, lineLimit: 1)
                 .flexShrink(1)
                 .agentId("status")
         }
         .windowDrag()
+    }
+
+    /// What the scripts are doing: a build, the version loaded, or why not.
+    private var scriptsLine: String {
+        switch session.build {
+        case .building: return "Building scripts…"
+        case .failed: return "Scripts: build failed"
+        case .none where !session.canBuild: return "No scripts package"
+        case .none, .built:
+            if session.heldBack != nil { return "Scripts held back" }
+            guard let scripts = session.scripts else { return "Scripts not loaded" }
+            let count = scripts.names.count
+            return "Scripts v\(scripts.version) · \(count) script\(count == 1 ? "" : "s")"
+        }
+    }
+
+    private var scriptsColor: Color {
+        if case .failed = session.build { return ForgeColors.error }
+        if session.heldBack != nil { return ForgeColors.warning }
+        return Theme.current.textDim
     }
 
     private var statusLine: String {
@@ -122,6 +156,9 @@ private struct SceneRow: View {
             Text(entry.name,
                  color: selected ? Theme.current.textPrimary : Theme.current.textSecondary)
             Spacer()
+            if !entry.script.isEmpty {
+                Text(entry.script, color: Theme.current.textDim, lineLimit: 1)
+            }
         }
         .padding(EdgeInsets(top: 6, leading: 10 + Float(depth) * 16, bottom: 6, trailing: 10))
         .background(selected ? Theme.current.selectionFill : .clear)
@@ -129,6 +166,70 @@ private struct SceneRow: View {
         .cornerRadius(6)
         .agentId("node-\(entry.name)")
     }
+}
+
+/// Bindings the loaded library did not take: a script it lacks, or
+/// parameters it refused. Those nodes stand still.
+private struct ProblemsBar: View {
+    let problems: [String]
+
+    var body: some View {
+        VStack(padding: 8, spacing: 2) {
+            ForEach(Array(problems.prefix(4).enumerated()), id: \.offset) { pair in
+                Text(pair.element, color: ForgeColors.warning, lineLimit: 1)
+            }
+            if problems.count > 4 {
+                Text("and \(problems.count - 4) more", color: Theme.current.textDim)
+            }
+        }
+        .background(Theme.current.panel)
+        .agentId("script-problems")
+    }
+}
+
+/// The compiler's output for a build that failed, errors first.
+private struct BuildLog: View {
+    let log: String
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(height: .pt(220), spacing: 0) {
+            HStack(height: .pt(30), padding: 8, alignment: .center, spacing: 8) {
+                Text("BUILD FAILED", color: ForgeColors.error)
+                Spacer()
+                Text("Close", color: .accent, onClick: onClose)
+                    .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .cornerRadius(4)
+                    .cursor(.pointer)
+            }
+            ScrollView(.vertical) {
+                VStack(padding: 8, spacing: 0) {
+                    ForEach(Array(log.split(separator: "\n", omittingEmptySubsequences: false)
+                        .prefix(400).enumerated()), id: \.offset) { pair in
+                        Text(String(pair.element), color: Theme.current.textSecondary, lineLimit: 1)
+                    }
+                }
+            }
+            .flexGrow(1)
+            .font(BuildLog.mono ?? FontStore.default!)
+        }
+        .background(Theme.current.panel)
+        .agentId("build-log")
+    }
+
+    nonisolated(unsafe) static let mono: UIFont? = {
+        let candidates = [
+            "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+        ]
+        for path in candidates {
+            if let font = UIFont(path: path, pixelSize: 12) { return font }
+        }
+        return nil
+    }()
 }
 
 /// The engine's frames. A drag orbits the camera, a click picks, the wheel
@@ -150,7 +251,7 @@ private struct Viewport: View {
                     guard let last = drag else { return }
                     let dx = gesture.localX - last.x, dy = gesture.localY - last.y
                     drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy))
-                    session.link.send("Orbit") { await $0.orbit(dx: dx, dy: dy) }
+                    session.link.sendUnreliable { $0.orbit(dx: dx, dy: dy) }
                 case .ended:
                     // A press that barely moved is a click: pick under it.
                     if let last = drag, last.moved < 4,
@@ -162,7 +263,7 @@ private struct Viewport: View {
                     drag = nil
                 }
             },
-            onWheel: { _, dy, _, _ in session.link.send("Zoom") { await $0.zoom(notches: dy) } },
+            onWheel: { _, dy, _, _ in session.link.sendUnreliable { $0.zoom(notches: dy) } },
             paint: paint
         )
         .flexGrow(1)
@@ -188,24 +289,36 @@ private struct Viewport: View {
             return
         }
 
-        let message: String
+        let lines: [String]
         switch session.status {
-        case .starting, .running: message = "Waiting for the engine…"
-        case .stopped(let how): message = "\(how) Restart it from the toolbar."
-        case .unsupported(let why): message = why
+        case .starting, .running: lines = ["Waiting for the engine…"]
+        case .stopped(let how) where session.heldBack != nil:
+            lines = [how, "Fix the scripts and save: the engine starts again with the new build."]
+        case .stopped(let how): lines = [how, "Restart it from the toolbar."]
+        case .unsupported(let why): lines = [why]
         }
-        centred(list, frame, message, Theme.current.textDim)
+        centred(list, frame, lines, Theme.current.textDim)
     }
 
-    private func centred(_ list: DrawList, _ frame: CanvasFrame, _ text: String, _ color: Color) {
-        guard let font = Environment.current.font ?? FontStore.default, !text.isEmpty else { return }
-        let size = font.measure(text)
-        list.text(
-            text,
-            x: frame.x + (frame.w - size.width) / 2 - 4,
-            y: frame.y + (frame.h - font.lineHeight) / 2,
-            w: size.width + 8, h: font.lineHeight,
-            color: color, font: font
-        )
+    private func centred(_ list: DrawList, _ frame: CanvasFrame, _ lines: [String], _ color: Color) {
+        guard let font = Environment.current.font ?? FontStore.default else { return }
+        let step = font.lineHeight * 1.4
+        var y = frame.y + (frame.h - step * Float(lines.count)) / 2
+        for text in lines {
+            let size = font.measure(text)
+            list.text(
+                text,
+                x: frame.x + max(8, (frame.w - size.width) / 2 - 4), y: y,
+                w: min(size.width + 8, frame.w - 16), h: font.lineHeight,
+                color: color, font: font
+            )
+            y += step
+        }
     }
+}
+
+/// The theme has no colour for trouble; these read on both of its panels.
+enum ForgeColors {
+    static let error = Color(r: 0.94, g: 0.42, b: 0.40)
+    static let warning = Color(r: 0.92, g: 0.70, b: 0.32)
 }
