@@ -1,0 +1,45 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 5) readonly buffer Accum { int accum[]; };
+layout(std430, set = 0, binding = 6) buffer Vel { vec4 vel[]; };
+layout(std430, set = 0, binding = 7) writeonly buffer VelOld { vec4 velOld[]; };
+layout(std430, set = 0, binding = 8) writeonly buffer Density { float density[]; };
+
+void main() {
+  uvec3 c = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(c, pc.res.xyz))) return;
+  uint idx = cellIndex(c);
+  uint base = idx * 5u;
+
+  if (isSolidCell(ivec3(c))) {
+    vel[idx] = vec4(0.0, 0.0, 0.0, 0.5);
+    velOld[idx] = vec4(0.0, 0.0, 0.0, 0.5);
+    density[idx] = 0.0;
+    return;
+  }
+
+  float w = float(accum[base + 4u]) * kInvFixedScale;
+  vec4 prev = vel[idx];
+  vec4 cur;
+  if (w > 1e-4) {
+    float invW = 1.0 / w;
+    vec3 v = vec3(
+      float(accum[base + 0u]) * kInvFixedScale * invW,
+      float(accum[base + 1u]) * kInvFixedScale * invW,
+      float(accum[base + 2u]) * kInvFixedScale * invW
+    );
+    float temp = clamp(float(accum[base + 3u]) * kInvFixedScale * invW, 0.0, 1.0);
+    // Blend particle velocity with ambient liquid velocity where sparse.
+    float frac = clamp(w / kRestParticles, 0.0, 1.0);
+    cur = vec4(mix(prev.xyz * 0.92, v, frac), temp);
+  } else {
+    // Surrounding clear liquid gently damps and carries ambient temperature.
+    cur = vec4(prev.xyz * 0.92, mix(prev.w, 0.45, 0.05));
+  }
+  vel[idx] = cur;
+  velOld[idx] = cur;
+  density[idx] = clamp(w / kRestParticles, 0.0, 1.0);
+}

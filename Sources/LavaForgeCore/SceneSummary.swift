@@ -23,17 +23,22 @@ public struct SceneSummary: Equatable, Sendable {
     public var paused: Bool
     /// Local transform of `selected` (identity when `selected < 0`).
     public var selectedTransform: Transform
+    /// Fluid parameters of `selected` (default when `selected` is not a volume).
+    public var selectedFluid: FluidParams
     /// Active 3D viewport gizmo mode.
     public var gizmoMode: GizmoMode
 
     public init(
         nodes: [Entry], selected: Int32, paused: Bool,
-        selectedTransform: Transform = Transform(), gizmoMode: GizmoMode = .move
+        selectedTransform: Transform = Transform(),
+        selectedFluid: FluidParams = FluidParams(),
+        gizmoMode: GizmoMode = .move
     ) {
         self.nodes = nodes
         self.selected = selected
         self.paused = paused
         self.selectedTransform = selectedTransform
+        self.selectedFluid = selectedFluid
         self.gizmoMode = gizmoMode
     }
 
@@ -44,6 +49,7 @@ public struct SceneSummary: Equatable, Sendable {
             },
             selected: selected, paused: paused,
             selectedTransform: scene[selected]?.transform ?? Transform(),
+            selectedFluid: scene[selected]?.volume?.fluid ?? FluidParams(),
             gizmoMode: gizmoMode
         )
     }

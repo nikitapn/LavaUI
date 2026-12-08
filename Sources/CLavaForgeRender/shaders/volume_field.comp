@@ -3,12 +3,32 @@
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 #include "volume_common.glsl"
 
+layout(std430, set = 0, binding = 1) writeonly buffer Field { float field[]; };
+layout(std430, set = 0, binding = 8) readonly buffer Density { float density[]; };
+
 void main() {
   uvec3 g = gl_GlobalInvocationID;
   if (any(greaterThan(g, pc.res.xyz))) return;
-  float s = fieldAt(position(vec3(g))) - pc.boxMin.w;
-  // Outside on every wall, so a blob the box cuts through is closed there
-  // rather than left open.
-  if (any(equal(g, uvec3(0u))) || any(equal(g, pc.res.xyz))) s = -1.0;
-  field[pointIndex(g)] = s;
+
+  // Outside on every wall, so wax touching the floor or walls stays closed.
+  if (any(equal(g, uvec3(0u))) || any(equal(g, pc.res.xyz))) {
+    field[pointIndex(g)] = -1.0;
+    return;
+  }
+
+  // Average the 8 cells meeting at grid corner g.
+  ivec3 ig = ivec3(g);
+  float sum = 0.0;
+  for (int dz = -1; dz <= 0; ++dz) {
+    for (int dy = -1; dy <= 0; ++dy) {
+      for (int dx = -1; dx <= 0; ++dx) {
+        ivec3 c = ig + ivec3(dx, dy, dz);
+        if (!isSolidCell(c)) {
+          sum += density[cellIndexI(c)];
+        }
+      }
+    }
+  }
+  float phi = sum * 0.125;
+  field[pointIndex(g)] = phi - pc.boxMin.w;
 }

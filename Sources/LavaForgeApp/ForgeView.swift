@@ -401,59 +401,73 @@ private struct Viewport: View {
     }
 }
 
-/// Right-hand inspector showing the selected node's transform coordinates.
+/// Right-hand inspector showing the selected node's transform coordinates and,
+/// for a fluid volume, its live physics knobs.
 private struct PropertiesPanel: View {
     let session: ForgeSession
 
     var body: some View {
-        VStack(width: .pt(244), padding: 12, spacing: 12) {
-            Text("PROPERTIES", color: Theme.current.textDim)
+        VStack(width: .pt(260), spacing: 0) {
+            HStack(padding: 12, alignment: .center, spacing: 0) {
+                Text("PROPERTIES", color: Theme.current.textDim)
+                Spacer()
+            }
             if let entry = session.selectedEntry {
-                VStack(spacing: 2) {
-                    Text(entry.name, color: Theme.current.textPrimary, lineLimit: 1)
-                    Text(shapeLabel(entry), color: Theme.current.textDim, lineLimit: 1)
-                }
-                let t = session.scene.selectedTransform
-                let radToDeg: Float = 180 / .pi
-                let degToRad: Float = .pi / 180
+                ScrollView(.vertical) {
+                    VStack(padding: 12, spacing: 12) {
+                        VStack(spacing: 2) {
+                            Text(entry.name, color: Theme.current.textPrimary, lineLimit: 1)
+                            Text(shapeLabel(entry), color: Theme.current.textDim, lineLimit: 1)
+                        }
+                        let t = session.scene.selectedTransform
+                        let radToDeg: Float = 180 / .pi
+                        let degToRad: Float = .pi / 180
 
-                TransformSection(
-                    title: "Position",
-                    x: t.position.x, y: t.position.y, z: t.position.z,
-                    nodeID: entry.id,
-                    onChange: { x, y, z in
-                        var next = session.scene.selectedTransform
-                        next.position = Vec3(x, y, z)
-                        session.setTransform(next)
+                        TransformSection(
+                            title: "Position",
+                            x: t.position.x, y: t.position.y, z: t.position.z,
+                            nodeID: entry.id,
+                            onChange: { x, y, z in
+                                var next = session.scene.selectedTransform
+                                next.position = Vec3(x, y, z)
+                                session.setTransform(next)
+                            }
+                        )
+                        let euler = t.eulerAngles
+                        TransformSection(
+                            title: "Rotation (°)",
+                            x: euler.x * radToDeg,
+                            y: euler.y * radToDeg,
+                            z: euler.z * radToDeg,
+                            nodeID: entry.id,
+                            onChange: { x, y, z in
+                                var next = session.scene.selectedTransform
+                                next.eulerAngles = Vec3(x * degToRad, y * degToRad, z * degToRad)
+                                session.setTransform(next)
+                            }
+                        )
+                        TransformSection(
+                            title: "Scale",
+                            x: t.scale.x, y: t.scale.y, z: t.scale.z,
+                            nodeID: entry.id,
+                            onChange: { x, y, z in
+                                var next = session.scene.selectedTransform
+                                next.scale = Vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01))
+                                session.setTransform(next)
+                            }
+                        )
+                        if entry.shape == .volume {
+                            FluidPhysicsSection(session: session)
+                        }
                     }
-                )
-                let euler = t.eulerAngles
-                TransformSection(
-                    title: "Rotation (°)",
-                    x: euler.x * radToDeg,
-                    y: euler.y * radToDeg,
-                    z: euler.z * radToDeg,
-                    nodeID: entry.id,
-                    onChange: { x, y, z in
-                        var next = session.scene.selectedTransform
-                        next.eulerAngles = Vec3(x * degToRad, y * degToRad, z * degToRad)
-                        session.setTransform(next)
-                    }
-                )
-                TransformSection(
-                    title: "Scale",
-                    x: t.scale.x, y: t.scale.y, z: t.scale.z,
-                    nodeID: entry.id,
-                    onChange: { x, y, z in
-                        var next = session.scene.selectedTransform
-                        next.scale = Vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01))
-                        session.setTransform(next)
-                    }
-                )
-                Spacer()
+                }
+                .flexGrow(1)
             } else {
-                Text("Select an object to inspect or transform it.", color: Theme.current.textDim)
-                Spacer()
+                VStack(padding: 12, spacing: 0) {
+                    Text("Select an object to inspect or transform it.", color: Theme.current.textDim)
+                    Spacer()
+                }
+                .flexGrow(1)
             }
         }
         .background(Theme.current.panel)
@@ -465,9 +479,120 @@ private struct PropertiesPanel: View {
         switch entry.shape {
         case .group: kind = "Group"
         case .mesh: kind = "Mesh"
-        case .volume: kind = "Metaball Volume"
+        case .volume: kind = "Fluid Volume"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
+    }
+}
+
+private struct FluidPhysicsSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let f = session.scene.selectedFluid
+        let style = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 6, padding: 6
+        )
+        return VStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("PHYSICS", color: Theme.current.textDim)
+                Spacer()
+                Button("Defaults", style: style) {
+                    session.setFluidParams(FluidParams())
+                }
+            }
+            FluidSlider(
+                label: "Speed (steps/frame)", value: Float(f.steps),
+                range: 1...8, step: 1, decimals: 0
+            ) {
+                var next = session.scene.selectedFluid
+                next.steps = UInt32(max(1, min(8, $0.rounded())))
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Heater power", value: f.heaterPower, range: 0...2.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.heaterPower = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Glass cooling", value: f.glassCooling, range: 0...2.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.glassCooling = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Room temperature", value: f.roomTemp, range: 0...0.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.roomTemp = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Buoyancy (g·Δβ)", value: f.buoyancy, range: 0...8.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.buoyancy = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Crossover temp T*", value: f.crossoverTemp, range: 0.2...0.8, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.crossoverTemp = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Surface tension σ", value: f.surfaceTension, range: 0...1.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.surfaceTension = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Cohesion", value: f.cohesion, range: 0...1.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.cohesion = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Hot wax drag", value: f.hotWaxDrag, range: 0...3.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.hotWaxDrag = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Viscosity vs temp", value: f.viscositySensitivity, range: 0...5.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.viscositySensitivity = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Liquid drag", value: f.liquidDrag, range: 0...3.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.liquidDrag = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Wax heat diffusion", value: f.waxHeatDiffusion, range: 0...1.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.waxHeatDiffusion = $0
+                session.setFluidParams(next)
+            }
+        }
+    }
+}
+
+private struct FluidSlider: View {
+    let label: String
+    let value: Float
+    let range: ClosedRange<Float>
+    var step: Float? = nil
+    var decimals: Int = 2
+    let onChange: (Float) -> Void
+
+    var body: some View {
+        let binding = Binding<Float>(
+            get: { value },
+            set: { onChange($0) }
+        )
+        let formatted = decimals == 0
+            ? String(Int(value.rounded()))
+            : String(format: "%.\(decimals)f", value)
+        return VStack(spacing: 2) {
+            HStack(alignment: .center, spacing: 4) {
+                Text(label, color: Theme.current.textSecondary, lineLimit: 1)
+                Spacer()
+                Text(formatted, color: ForgeColors.warning, lineLimit: 1)
+            }
+            Slider(value: binding, in: range, step: step)
+        }
     }
 }
 

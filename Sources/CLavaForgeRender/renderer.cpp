@@ -26,6 +26,15 @@
 #include <vulkan/vulkan.h>
 
 #include "copy_frag.h"
+#include "fluid_clear.h"
+#include "fluid_forces.h"
+#include "fluid_g2p.h"
+#include "fluid_init.h"
+#include "fluid_normalize.h"
+#include "fluid_p2g.h"
+#include "fluid_pressure.h"
+#include "fluid_project.h"
+#include "fluid_smooth.h"
 #include "fullscreen_vert.h"
 #include "glass_frag.h"
 #include "mesh_frag.h"
@@ -90,24 +99,35 @@ struct Mesh {
   uint32_t indexCount = 0;
 };
 
-/// The most blobs one volume takes: the field pass loops over all of them
-/// at every grid point.
-constexpr uint32_t kMaxBlobs = 64;
+/// Wax particles simulated on the GPU per fluid volume (FLIP/PIC hybrid).
+constexpr uint32_t kFluidParticles = 32768;
 
-/// A metaball volume's mesh, rebuilt on the GPU every frame it is drawn —
-/// see shaders/volume_common.glsl. All of it device-local: the CPU writes
-/// only through `vkCmdUpdateBuffer`, in the frame's own command buffer, so
-/// a frame still drawing the last mesh is never written under.
+/// A GPU FLIP/PIC fluid volume, simulated and meshed (surface nets) on the GPU
+/// every frame — see shaders/volume_common.glsl and shaders/fluid_*.comp.
 struct Volume {
   uint32_t res[3] = {0, 0, 0};
-  Allocation blobs;
+  Allocation particles;
   Allocation field;
   /// One vertex slot per cell, written only where the surface crosses it.
   Allocation vertices;
   Allocation indices;
   /// A VkDrawIndexedIndirectCommand whose index count the quad pass writes.
   Allocation command;
+  /// Fixed-point P2G accumulation buffer (5 ints per cell: vx, vy, vz, T, w).
+  Allocation accum;
+  /// Cell-centered velocity (xyz) and temperature (w), current and pre-force.
+  Allocation vel;
+  Allocation velOld;
+  /// Smoothed wax density ping-pong buffers (used for CSF surface tension and
+  /// surface-nets isosurface extraction).
+  Allocation density;
+  Allocation densityTmp;
+  /// Pressure Jacobi ping-pong buffers.
+  Allocation pressure;
+  Allocation pressureTmp;
   VkDescriptorSet set = VK_NULL_HANDLE;
+  bool initialized = false;
+  uint32_t frameCounter = 0;
 
   uint32_t cells() const { return res[0] * res[1] * res[2]; }
   uint32_t points() const { return (res[0] + 1) * (res[1] + 1) * (res[2] + 1); }
@@ -120,7 +140,12 @@ struct VolumePush {
   float boxMin[4];
   float boxMax[4];
   uint32_t res[4];
+  uint32_t params[4];
+  float fluid0[4];
+  float fluid1[4];
+  float fluid2[4];
 };
+static_assert(sizeof(VolumePush) <= 128, "the guaranteed push size");
 
 struct Buffer {
   VkImage image = VK_NULL_HANDLE;
@@ -212,6 +237,15 @@ struct LFRenderer {
   VkPipeline volumeField = VK_NULL_HANDLE;
   VkPipeline volumeCells = VK_NULL_HANDLE;
   VkPipeline volumeQuads = VK_NULL_HANDLE;
+  VkPipeline fluidInit = VK_NULL_HANDLE;
+  VkPipeline fluidClear = VK_NULL_HANDLE;
+  VkPipeline fluidP2G = VK_NULL_HANDLE;
+  VkPipeline fluidNormalize = VK_NULL_HANDLE;
+  VkPipeline fluidSmooth = VK_NULL_HANDLE;
+  VkPipeline fluidForces = VK_NULL_HANDLE;
+  VkPipeline fluidPressure = VK_NULL_HANDLE;
+  VkPipeline fluidProject = VK_NULL_HANDLE;
+  VkPipeline fluidG2P = VK_NULL_HANDLE;
   std::map<uint32_t, Volume> volumes;
   uint32_t nextVolume = 1;
   bool warnedNoVolumes = false;
@@ -302,9 +336,11 @@ struct LFRenderer {
       meshes.clear();
       for (auto &[handle, volume] : volumes) releaseVolume(volume);
       volumes.clear();
-      for (VkPipeline p : {volumeField, volumeCells, volumeQuads, blendPipeline,
-                           glassPipeline, copyPipeline, linePipeline,
-                           overlayTriPipeline}) {
+      for (VkPipeline p : {volumeField, volumeCells, volumeQuads, fluidInit,
+                           fluidClear, fluidP2G, fluidNormalize, fluidSmooth,
+                           fluidForces, fluidPressure, fluidProject, fluidG2P,
+                           blendPipeline, glassPipeline, copyPipeline,
+                           linePipeline, overlayTriPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
       }
       if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
@@ -1179,8 +1215,9 @@ struct LFRenderer {
   }
 
   bool createVolumePipelines(char *error, size_t cap) {
-    VkDescriptorSetLayoutBinding bindings[5];
-    for (uint32_t i = 0; i < 5; ++i) {
+    constexpr uint32_t kBindings = 12;
+    VkDescriptorSetLayoutBinding bindings[kBindings];
+    for (uint32_t i = 0; i < kBindings; ++i) {
       bindings[i] = VkDescriptorSetLayoutBinding{
         .binding = i,
         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1190,11 +1227,11 @@ struct LFRenderer {
     }
     VkDescriptorSetLayoutCreateInfo setInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 5,
+      .bindingCount = kBindings,
       .pBindings = bindings,
     };
     VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                  5 * kMaxVolumes};
+                                  kBindings * kMaxVolumes};
     VkDescriptorPoolCreateInfo poolInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
@@ -1248,7 +1285,16 @@ struct LFRenderer {
     };
     if (!compute(volume_field_spv, sizeof volume_field_spv, volumeField) ||
         !compute(volume_cells_spv, sizeof volume_cells_spv, volumeCells) ||
-        !compute(volume_quads_spv, sizeof volume_quads_spv, volumeQuads)) {
+        !compute(volume_quads_spv, sizeof volume_quads_spv, volumeQuads) ||
+        !compute(fluid_init_spv, sizeof fluid_init_spv, fluidInit) ||
+        !compute(fluid_clear_spv, sizeof fluid_clear_spv, fluidClear) ||
+        !compute(fluid_p2g_spv, sizeof fluid_p2g_spv, fluidP2G) ||
+        !compute(fluid_normalize_spv, sizeof fluid_normalize_spv, fluidNormalize) ||
+        !compute(fluid_smooth_spv, sizeof fluid_smooth_spv, fluidSmooth) ||
+        !compute(fluid_forces_spv, sizeof fluid_forces_spv, fluidForces) ||
+        !compute(fluid_pressure_spv, sizeof fluid_pressure_spv, fluidPressure) ||
+        !compute(fluid_project_spv, sizeof fluid_project_spv, fluidProject) ||
+        !compute(fluid_g2p_spv, sizeof fluid_g2p_spv, fluidG2P)) {
       say(error, cap, "volume compute pipelines failed");
       return false;
     }
@@ -1262,15 +1308,23 @@ struct LFRenderer {
       return allocate(out, size, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     };
-    if (!local(v.blobs, kMaxBlobs * 4 * sizeof(float), VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
+    const VkDeviceSize nCells = VkDeviceSize(v.cells());
+    if (!local(v.particles, VkDeviceSize(kFluidParticles) * 8 * sizeof(float), 0) ||
         !local(v.field, VkDeviceSize(v.points()) * sizeof(float), 0) ||
-        !local(v.vertices, VkDeviceSize(v.cells()) * sizeof(LFVertex),
+        !local(v.vertices, nCells * sizeof(LFVertex),
                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
         !local(v.indices, VkDeviceSize(v.indexCapacity()) * sizeof(uint32_t),
                VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ||
         !local(v.command, sizeof(VkDrawIndexedIndirectCommand),
-               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
-      say(error, cap, "a %ux%ux%u volume's buffers failed", v.res[0], v.res[1], v.res[2]);
+               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
+        !local(v.accum, nCells * 5 * sizeof(int32_t), 0) ||
+        !local(v.vel, nCells * 4 * sizeof(float), 0) ||
+        !local(v.velOld, nCells * 4 * sizeof(float), 0) ||
+        !local(v.density, nCells * sizeof(float), 0) ||
+        !local(v.densityTmp, nCells * sizeof(float), 0) ||
+        !local(v.pressure, nCells * sizeof(float), 0) ||
+        !local(v.pressureTmp, nCells * sizeof(float), 0)) {
+      say(error, cap, "a %ux%ux%u fluid volume's buffers failed", v.res[0], v.res[1], v.res[2]);
       return false;
     }
     VkDescriptorSetAllocateInfo alloc{
@@ -1284,10 +1338,14 @@ struct LFRenderer {
       say(error, cap, "no descriptor set left for another volume");
       return false;
     }
-    const Allocation *buffers[5] = {&v.blobs, &v.field, &v.vertices, &v.indices, &v.command};
-    VkDescriptorBufferInfo infos[5];
-    VkWriteDescriptorSet writes[5];
-    for (uint32_t i = 0; i < 5; ++i) {
+    constexpr uint32_t kBindings = 12;
+    const Allocation *buffers[kBindings] = {
+      &v.particles, &v.field, &v.vertices, &v.indices, &v.command, &v.accum,
+      &v.vel, &v.velOld, &v.density, &v.densityTmp, &v.pressure, &v.pressureTmp,
+    };
+    VkDescriptorBufferInfo infos[kBindings];
+    VkWriteDescriptorSet writes[kBindings];
+    for (uint32_t i = 0; i < kBindings; ++i) {
       infos[i] = {buffers[i]->buffer, 0, VK_WHOLE_SIZE};
       writes[i] = VkWriteDescriptorSet{
         .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
@@ -1298,24 +1356,24 @@ struct LFRenderer {
         .pBufferInfo = &infos[i],
       };
     }
-    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+    vkUpdateDescriptorSets(device, kBindings, writes, 0, nullptr);
     return true;
   }
 
   void releaseVolume(Volume &v) {
-    for (Allocation *a : {&v.blobs, &v.field, &v.vertices, &v.indices, &v.command}) release(*a);
+    for (Allocation *a : {&v.particles, &v.field, &v.vertices, &v.indices, &v.command,
+                          &v.accum, &v.vel, &v.velOld, &v.density, &v.densityTmp,
+                          &v.pressure, &v.pressureTmp}) {
+      release(*a);
+    }
     if (v.set) vkFreeDescriptorSets(device, volumePool, 1, &v.set);
     v.set = VK_NULL_HANDLE;
   }
 
-  /// Builds this frame's mesh for `in`, before the render pass: blobs and
-  /// command in through the command stream, then field, cells and quads.
-  void recordVolume(VkCommandBuffer cmd, const Volume &v, const LFVolume &in,
+  /// Steps the GPU FLIP/PIC fluid simulation for `v` and extracts its
+  /// surface-nets mesh before the render pass.
+  void recordVolume(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
                     uint32_t row) {
-    const uint32_t blobCount = std::min(in.blob_count, kMaxBlobs);
-    if (blobCount > 0) {
-      vkCmdUpdateBuffer(cmd, v.blobs.buffer, 0, blobCount * sizeof(LFBlob), in.blobs);
-    }
     const VkDrawIndexedIndirectCommand start{
       .indexCount = 0, .instanceCount = 1, .firstIndex = 0, .vertexOffset = 0,
       .firstInstance = row,
@@ -1325,28 +1383,118 @@ struct LFRenderer {
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
+    const uint32_t steps = in.dt > 0.0f ? std::clamp(in.fluid.steps, 1u, 8u) : 1u;
+    const float subDt = in.dt > 0.0f ? in.dt : 0.0f;
+
     VolumePush push{};
     std::memcpy(push.boxMin, in.box_min, 3 * sizeof(float));
     std::memcpy(push.boxMax, in.box_max, 3 * sizeof(float));
     push.boxMin[3] = in.threshold;
+    push.boxMax[3] = subDt;
     push.res[0] = v.res[0];
     push.res[1] = v.res[1];
     push.res[2] = v.res[2];
-    push.res[3] = blobCount;
+    push.res[3] = kFluidParticles;
+    push.params[0] = 0;
+    push.params[1] = v.frameCounter;
+    push.fluid0[0] = in.fluid.heater_power;
+    push.fluid0[1] = in.fluid.glass_cooling;
+    push.fluid0[2] = in.fluid.room_temp;
+    push.fluid0[3] = in.fluid.buoyancy;
+    push.fluid1[0] = in.fluid.crossover_temp;
+    push.fluid1[1] = in.fluid.surface_tension;
+    push.fluid1[2] = in.fluid.hot_wax_drag;
+    push.fluid1[3] = in.fluid.viscosity_sensitivity;
+    push.fluid2[0] = in.fluid.liquid_drag;
+    push.fluid2[1] = in.fluid.wax_heat_diffusion;
+    push.fluid2[2] = in.fluid.cohesion;
+    push.fluid2[3] = 0.0f;
+
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeLayout, 0, 1,
                             &v.set, 0, nullptr);
-    vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                       sizeof push, &push);
-    // Points for the field and the quads, cells for the vertices; groups of
-    // four along each axis.
+    auto pushNow = [&](uint32_t passParam) {
+      push.params[0] = passParam;
+      push.params[1] = v.frameCounter;
+      vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                         sizeof push, &push);
+    };
+    auto computeBarrier = [&]() {
+      barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    };
+
     const auto groups = [](uint32_t n) { return (n + 3) / 4; };
+    const uint32_t cx = groups(v.res[0]), cy = groups(v.res[1]), cz = groups(v.res[2]);
     const uint32_t px = groups(v.res[0] + 1), py = groups(v.res[1] + 1), pz = groups(v.res[2] + 1);
+    const uint32_t pGroups = (kFluidParticles + 127) / 128;
+
+    pushNow(0);
+    if (!v.initialized || in.reset != 0) {
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidInit);
+      vkCmdDispatch(cmd, pGroups, 1, 1);
+      computeBarrier();
+      v.initialized = true;
+    }
+
+    auto scatterAndSmooth = [&]() {
+      pushNow(0);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidClear);
+      vkCmdDispatch(cmd, cx, cy, cz);
+      computeBarrier();
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidP2G);
+      vkCmdDispatch(cmd, pGroups, 1, 1);
+      computeBarrier();
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidNormalize);
+      vkCmdDispatch(cmd, cx, cy, cz);
+      computeBarrier();
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidSmooth);
+      pushNow(0);
+      vkCmdDispatch(cmd, cx, cy, cz);
+      computeBarrier();
+      pushNow(1);
+      vkCmdDispatch(cmd, cx, cy, cz);
+      computeBarrier();
+    };
+
+    if (in.dt > 0.0f) {
+      for (uint32_t step = 0; step < steps; ++step) {
+        ++v.frameCounter;
+        scatterAndSmooth();
+
+        pushNow(0);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidForces);
+        vkCmdDispatch(cmd, cx, cy, cz);
+        computeBarrier();
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPressure);
+        constexpr uint32_t kPressureIterations = 16;
+        for (uint32_t k = 0; k < kPressureIterations; ++k) {
+          pushNow(k & 1u);
+          vkCmdDispatch(cmd, cx, cy, cz);
+          computeBarrier();
+        }
+
+        pushNow(0);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidProject);
+        vkCmdDispatch(cmd, cx, cy, cz);
+        computeBarrier();
+
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidG2P);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+      }
+    } else {
+      scatterAndSmooth();
+    }
+
+    // 4. Extract smooth surface-nets mesh from the smoothed density field.
+    pushNow(0);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeField);
     vkCmdDispatch(cmd, px, py, pz);
-    barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    computeBarrier();
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeCells);
-    vkCmdDispatch(cmd, groups(v.res[0]), groups(v.res[1]), groups(v.res[2]));
+    vkCmdDispatch(cmd, cx, cy, cz);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeQuads);
     vkCmdDispatch(cmd, px, py, pz);
   }
@@ -1709,7 +1857,7 @@ struct LFRenderer {
     /// See-through instances, one row each, farthest first.
     std::vector<Draw> seeThrough;
     struct VolumeDraw {
-      const Volume *volume;
+      Volume *volume;
       const LFVolume *in;
       uint32_t row;
     };

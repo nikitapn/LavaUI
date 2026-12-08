@@ -106,6 +106,14 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetTransform") { try await $0.setTransform(node: id, transform: ft) }
     }
 
+    func setFluidParams(_ params: FluidParams) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedFluid = params
+        let fp = ForgeFluidParams(params)
+        link.send("SetFluidParams") { try await $0.setFluidParams(node: id, params: fp) }
+    }
+
     func hover(x: Float, y: Float) {
         link.sendUnreliable { $0.hover(x: x, y: y) }
     }

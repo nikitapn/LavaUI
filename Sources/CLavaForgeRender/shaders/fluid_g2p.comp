@@ -1,0 +1,98 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 5) readonly buffer Accum { int accum[]; };
+layout(std430, set = 0, binding = 6) readonly buffer Vel { vec4 vel[]; };
+layout(std430, set = 0, binding = 7) readonly buffer VelOld { vec4 velOld[]; };
+
+vec4 sampleGrid(vec3 pos, bool old) {
+  vec3 g = (pos - pc.boxMin.xyz) / cellSize() - 0.5;
+  ivec3 base = ivec3(floor(g));
+  vec3 frac = clamp(g - vec3(base), 0.0, 1.0);
+  vec4 acc = vec4(0.0);
+  for (int dz = 0; dz <= 1; ++dz) {
+    float wz = dz == 0 ? (1.0 - frac.z) : frac.z;
+    for (int dy = 0; dy <= 1; ++dy) {
+      float wy = dy == 0 ? (1.0 - frac.y) : frac.y;
+      for (int dx = 0; dx <= 1; ++dx) {
+        float wx = dx == 0 ? (1.0 - frac.x) : frac.x;
+        uint idx = cellIndexI(base + ivec3(dx, dy, dz));
+        acc += (old ? velOld[idx] : vel[idx]) * (wx * wy * wz);
+      }
+    }
+  }
+  return acc;
+}
+
+float excessDensity(ivec3 c) {
+  if (isSolidCell(c)) return 1.5;
+  float raw = float(accum[cellIndexI(c) * 5u + 4u]) * kInvFixedScale / kRestParticles;
+  return max(raw - 1.0, 0.0);
+}
+
+vec3 antiClumpPush(vec3 pos) {
+  vec3 dx = cellSize();
+  vec3 g = (pos - pc.boxMin.xyz) / dx - 0.5;
+  ivec3 c = ivec3(round(g));
+  vec3 grad = 0.5 * vec3(
+    excessDensity(c + ivec3(1, 0, 0)) - excessDensity(c - ivec3(1, 0, 0)),
+    excessDensity(c + ivec3(0, 1, 0)) - excessDensity(c - ivec3(0, 1, 0)),
+    excessDensity(c + ivec3(0, 0, 1)) - excessDensity(c - ivec3(0, 0, 1))
+  );
+  return -grad * dx * 0.22;
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.res.w) return;
+
+  float dt = min(pc.boxMax.w, 0.02);
+  if (dt <= 0.0) return;
+
+  vec4 pt = particles[i].posTemp;
+  vec3 pVel = particles[i].velPad.xyz;
+
+  vec4 gridNew = sampleGrid(pt.xyz, false);
+  vec4 gridOld = sampleGrid(pt.xyz, true);
+
+  // FLIP/PIC blend (0.80 FLIP + 0.20 PIC): keeps momentum without jitter.
+  vec3 vPic = gridNew.xyz;
+  vec3 vFlip = pVel + (gridNew.xyz - gridOld.xyz);
+  vec3 newVel = mix(vPic, vFlip, 0.80);
+
+  // Smoothly track grid temperature (diffusion + bulb heating + top cooling).
+  float newTemp = clamp(mix(pt.w, gridNew.w, 0.30), 0.0, 1.0);
+
+  // Advect + push apart over-compressed cells so wax keeps its full volume.
+  vec3 pos = pt.xyz + newVel * dt + antiClumpPush(pt.xyz);
+
+  // Keep every particle cleanly inside the tapered bottle walls.
+  float h = max(boxSize().y, 1e-4);
+  float yMin = pc.boxMin.y + 0.025;
+  float yMax = pc.boxMax.y - 0.04;
+  if (pos.y < yMin) {
+    pos.y = yMin;
+    if (newVel.y < 0.0) newVel.y = -0.1 * newVel.y;
+  } else if (pos.y > yMax) {
+    pos.y = yMax;
+    if (newVel.y > 0.0) newVel.y = -0.1 * newVel.y;
+  }
+
+  vec2 centerXZ = 0.5 * (pc.boxMin.xz + pc.boxMax.xz);
+  float yNorm = (pos.y - pc.boxMin.y) / h;
+  float maxR = max(bottleRadius(yNorm) - 0.03, 0.05);
+  vec2 radial = pos.xz - centerXZ;
+  float dist = length(radial);
+  if (dist > maxR && dist > 1e-5) {
+    vec2 n = radial / dist;
+    pos.xz = centerXZ + n * maxR;
+    float vn = dot(newVel.xz, n);
+    if (vn > 0.0) newVel.xz -= 1.1 * vn * n;
+  }
+
+  particles[i].posTemp = vec4(pos, newTemp);
+  particles[i].velPad = vec4(newVel, 0.0);
+}

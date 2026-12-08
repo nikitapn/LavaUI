@@ -39,6 +39,7 @@ layout(location = 2) out vec3 vWorld;
 layout(location = 3) flat out vec4 vColor;
 layout(location = 4) flat out vec4 vParams;
 layout(location = 5) flat out vec4 vMaterial;
+layout(location = 6) out vec2 vUv;
 
 void main() {
   Instance inst = items[gl_InstanceIndex];
@@ -51,5 +52,6 @@ void main() {
   vColor = inst.color;
   vParams = inst.params;
   vMaterial = inst.material;
+  vUv = inUv;
   gl_Position = pc.viewProj * world;
 }

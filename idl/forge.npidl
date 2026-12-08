@@ -62,6 +62,22 @@ message ForgeTransform {
   sz: f32;
 }
 
+/// Tunable GPU fluid physics parameters for a volume node.
+message ForgeFluidParams {
+  steps: u32;
+  heaterPower: f32;
+  glassCooling: f32;
+  roomTemp: f32;
+  buoyancy: f32;
+  crossoverTemp: f32;
+  surfaceTension: f32;
+  hotWaxDrag: f32;
+  viscositySensitivity: f32;
+  liquidDrag: f32;
+  waxHeatDiffusion: f32;
+  cohesion: f32;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
@@ -70,6 +86,8 @@ message ForgeScene {
   paused: boolean;
   /// Selected node's local transform (meaningful when `selected >= 0`).
   selectedTransform: ForgeTransform;
+  /// Selected volume's fluid physics parameters (meaningful when selected is a volume).
+  selectedFluid: ForgeFluidParams;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
   gizmoMode: u8;
 }
@@ -160,6 +178,9 @@ interface ForgeEngine {
 
   /// Directly sets a node's local transform (from the properties panel).
   void SetTransform(node: in i32, transform: in ForgeTransform);
+
+  /// Updates a volume node's fluid simulation parameters live.
+  void SetFluidParams(node: in i32, params: in ForgeFluidParams);
 
   /// Pointer hover over the viewport (0...1, y down) for gizmo highlighting.
   [unreliable] void Hover(x: in f32, y: in f32);

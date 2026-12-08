@@ -74,6 +74,22 @@ typedef struct {
   float reach;
 } LFBlob;
 
+/// Live-tunable parameters for the GPU FLIP/PIC fluid simulation.
+typedef struct {
+  uint32_t steps;
+  float heater_power;
+  float glass_cooling;
+  float room_temp;
+  float buoyancy;
+  float crossover_temp;
+  float surface_tension;
+  float hot_wax_drag;
+  float viscosity_sensitivity;
+  float liquid_drag;
+  float wax_heat_diffusion;
+  float cohesion;
+} LFFluidParams;
+
 /// A surface the GPU makes this frame from blobs: their summed field's
 /// crossing of `threshold` over the box, closed at its walls. Drawn with
 /// `model`, like an instance, and shaded as wax: hottest, so brightest, at
@@ -88,7 +104,13 @@ typedef struct {
   float box_min[3];
   float box_max[3];
   float threshold;
-  /// At most 64; the rest are left out.
+  /// Simulation time step in seconds (0 when paused).
+  float dt;
+  /// Non-zero to reinitialize the fluid particles to the bottom wax pool.
+  uint32_t reset;
+  /// Live physics knobs for the fluid simulation.
+  LFFluidParams fluid;
+  /// Unused by the FLIP fluid simulation; kept for ABI compatibility.
   const LFBlob *blobs;
   uint32_t blob_count;
 } LFVolume;

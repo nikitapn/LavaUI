@@ -61,16 +61,77 @@ public struct Glass: Equatable, Sendable {
 /// `threshold`, so blobs that come near each other merge and pull apart
 /// again. It is extracted over `box`, a grid of `resolution` cells, and is
 /// closed at the box's walls.
+/// Tunable physics parameters for the GPU FLIP/PIC lava-lamp fluid simulation.
+public struct FluidParams: Equatable, Sendable {
+    /// Simulation substeps per frame (1…8).
+    public var steps: UInt32
+    /// Bottom heating coil strength.
+    public var heaterPower: Float
+    /// Top cap / glass wall cooling rate.
+    public var glassCooling: Float
+    /// Ambient room temperature (0…0.5) that cooling pulls toward.
+    public var roomTemp: Float
+    /// Thermal buoyancy strength (g · Δβ).
+    public var buoyancy: Float
+    /// Neutral buoyancy crossover temperature T* (0.2…0.8).
+    public var crossoverTemp: Float
+    /// Continuum Surface Force surface tension σ.
+    public var surfaceTension: Float
+    /// Drag/damping on hot wax.
+    public var hotWaxDrag: Float
+    /// How strongly wax thickens as it cools: drag · exp(sensitivity · (1 − T)).
+    public var viscositySensitivity: Float
+    /// Drag/damping on the surrounding clear liquid.
+    public var liquidDrag: Float
+    /// Heat diffusion rate between adjacent wax cells.
+    public var waxHeatDiffusion: Float
+    /// Interface immiscibility cohesion (keeps wisps pulled into round blobs).
+    public var cohesion: Float
+
+    public init(
+        steps: UInt32 = 2,
+        heaterPower: Float = 0.85,
+        glassCooling: Float = 0.95,
+        roomTemp: Float = 0.10,
+        buoyancy: Float = 3.2,
+        crossoverTemp: Float = 0.48,
+        surfaceTension: Float = 0.55,
+        hotWaxDrag: Float = 0.65,
+        viscositySensitivity: Float = 2.0,
+        liquidDrag: Float = 1.1,
+        waxHeatDiffusion: Float = 0.25,
+        cohesion: Float = 0.45
+    ) {
+        self.steps = steps
+        self.heaterPower = heaterPower
+        self.glassCooling = glassCooling
+        self.roomTemp = roomTemp
+        self.buoyancy = buoyancy
+        self.crossoverTemp = crossoverTemp
+        self.surfaceTension = surfaceTension
+        self.hotWaxDrag = hotWaxDrag
+        self.viscositySensitivity = viscositySensitivity
+        self.liquidDrag = liquidDrag
+        self.waxHeatDiffusion = waxHeatDiffusion
+        self.cohesion = cohesion
+    }
+}
+
 public struct MetaballVolume: Equatable, Sendable {
     public var box: Box
     public var resolution: SIMD3<Int32>
     /// 0…1. Lower makes blobs reach further towards each other.
     public var threshold: Float
+    public var fluid: FluidParams
 
-    public init(box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25) {
+    public init(
+        box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25,
+        fluid: FluidParams = FluidParams()
+    ) {
         self.box = box
         self.resolution = resolution
         self.threshold = threshold
+        self.fluid = fluid
     }
 
     /// How far a blob's field reaches, for a blob whose surface on its own

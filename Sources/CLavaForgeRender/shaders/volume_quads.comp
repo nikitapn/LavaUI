@@ -3,6 +3,7 @@
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 #include "volume_common.glsl"
 
+layout(std430, set = 0, binding = 1) readonly buffer Field { float field[]; };
 layout(std430, set = 0, binding = 3) writeonly buffer Indices { uint indices[]; };
 // A VkDrawIndexedIndirectCommand; the renderer zeroes the count and fills in
 // the rest before this runs.

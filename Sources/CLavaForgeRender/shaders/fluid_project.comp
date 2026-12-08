@@ -1,0 +1,38 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 6) buffer Vel { vec4 vel[]; };
+layout(std430, set = 0, binding = 10) readonly buffer Pressure { float pressure[]; };
+
+float readP(ivec3 c, float fallback) {
+  if (isSolidCell(c)) return fallback;
+  return pressure[cellIndexI(c)];
+}
+
+void main() {
+  uvec3 cu = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(cu, pc.res.xyz))) return;
+  ivec3 c = ivec3(cu);
+  uint idx = cellIndex(cu);
+
+  if (isSolidCell(c)) {
+    vel[idx].xyz = vec3(0.0);
+    return;
+  }
+
+  vec3 dx = cellSize();
+  float pC = pressure[idx];
+  vec3 gradP = vec3(
+    (readP(c + ivec3(1, 0, 0), pC) - readP(c - ivec3(1, 0, 0), pC)) / (2.0 * dx.x),
+    (readP(c + ivec3(0, 1, 0), pC) - readP(c - ivec3(0, 1, 0), pC)) / (2.0 * dx.y),
+    (readP(c + ivec3(0, 0, 1), pC) - readP(c - ivec3(0, 0, 1), pC)) / (2.0 * dx.z)
+  );
+
+  vec4 cur = vel[idx];
+  cur.xyz -= gradP;
+  float speed = length(cur.xyz);
+  if (speed > 2.2) cur.xyz *= (2.2 / speed);
+  vel[idx] = cur;
+}

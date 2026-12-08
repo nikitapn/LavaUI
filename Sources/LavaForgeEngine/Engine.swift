@@ -34,6 +34,10 @@ final class Engine: @unchecked Sendable {
     /// when a playing scene has a stationary selected node.
     private var lastSentTransform: Transform?
     private var lastTransformSentAt: Double = 0
+    /// Accumulated simulation time step for GPU fluid volumes; 0 while paused.
+    private var pendingSimDt: Float = 0
+    /// Reinitializes fluid volumes on the next draw (after Reset Scene).
+    private var pendingVolumeReset = false
 
     var generation: UInt32 = 0
     var width: UInt32 = 0
@@ -124,6 +128,13 @@ final class Engine: @unchecked Sendable {
         authored.update(id) { $0.transform = transform }
         dirty = true
         if id == selected { sendTransform(id, transform) }
+    }
+
+    func setFluidParams(node id: Int32, _ params: FluidParams) {
+        guard scene[id]?.volume != nil else { return }
+        scene.update(id) { $0.volume?.fluid = params }
+        authored.update(id) { $0.volume?.fluid = params }
+        dirty = true
     }
 
     func hover(x: Float, y: Float) {
@@ -232,6 +243,8 @@ final class Engine: @unchecked Sendable {
         time = 0
         scripts.bind(scene)
         activeDrag = nil
+        pendingVolumeReset = true
+        pendingSimDt = 0
         dirty = true
         sendScene()
     }
@@ -360,6 +373,7 @@ final class Engine: @unchecked Sendable {
     func tick(delta: Double) {
         if !paused {
             time += delta
+            pendingSimDt = min(pendingSimDt + Float(delta), 0.05)
             scripts.run(&scene, authored: authored, time: time, delta: delta)
             dirty = true
             // Keep the properties panel live when a script moves the selected node
@@ -438,6 +452,11 @@ final class Engine: @unchecked Sendable {
         var children: [Int32: [SceneNode]] = [:]
         for node in scene.nodes where node.parent >= 0 { children[node.parent, default: []].append(node) }
 
+        let simDt = paused ? Float(0) : pendingSimDt
+        let resetVolumes = pendingVolumeReset
+        pendingSimDt = 0
+        pendingVolumeReset = false
+
         for (node, world) in zip(scene.nodes, scene.worldMatrices()) {
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
             if let volume = node.volume {
@@ -451,6 +470,23 @@ final class Engine: @unchecked Sendable {
                 copy([volume.box.min.x, volume.box.min.y, volume.box.min.z], into: &v.box_min)
                 copy([volume.box.max.x, volume.box.max.y, volume.box.max.z], into: &v.box_max)
                 v.threshold = volume.threshold
+                v.dt = simDt
+                v.reset = resetVolumes ? 1 : 0
+                let f = volume.fluid
+                v.fluid = LFFluidParams(
+                    steps: f.steps,
+                    heater_power: f.heaterPower,
+                    glass_cooling: f.glassCooling,
+                    room_temp: f.roomTemp,
+                    buoyancy: f.buoyancy,
+                    crossover_temp: f.crossoverTemp,
+                    surface_tension: f.surfaceTension,
+                    hot_wax_drag: f.hotWaxDrag,
+                    viscosity_sensitivity: f.viscositySensitivity,
+                    liquid_drag: f.liquidDrag,
+                    wax_heat_diffusion: f.waxHeatDiffusion,
+                    cohesion: f.cohesion
+                )
                 let first = blobs.count
                 for blob in children[node.id] ?? [] {
                     var b = LFBlob()

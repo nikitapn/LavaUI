@@ -26,6 +26,30 @@ extension Transform {
     }
 }
 
+extension ForgeFluidParams {
+    public init(_ p: FluidParams) {
+        self.init(
+            steps: p.steps, heaterPower: p.heaterPower, glassCooling: p.glassCooling,
+            roomTemp: p.roomTemp, buoyancy: p.buoyancy, crossoverTemp: p.crossoverTemp,
+            surfaceTension: p.surfaceTension, hotWaxDrag: p.hotWaxDrag,
+            viscositySensitivity: p.viscositySensitivity, liquidDrag: p.liquidDrag,
+            waxHeatDiffusion: p.waxHeatDiffusion, cohesion: p.cohesion
+        )
+    }
+}
+
+extension FluidParams {
+    public init(_ p: ForgeFluidParams) {
+        self.init(
+            steps: p.steps, heaterPower: p.heaterPower, glassCooling: p.glassCooling,
+            roomTemp: p.roomTemp, buoyancy: p.buoyancy, crossoverTemp: p.crossoverTemp,
+            surfaceTension: p.surfaceTension, hotWaxDrag: p.hotWaxDrag,
+            viscositySensitivity: p.viscositySensitivity, liquidDrag: p.liquidDrag,
+            waxHeatDiffusion: p.waxHeatDiffusion, cohesion: p.cohesion
+        )
+    }
+}
+
 extension ForgeScene {
     public init(_ summary: SceneSummary) {
         self.init(
@@ -34,6 +58,7 @@ extension ForgeScene {
             },
             selected: summary.selected, paused: summary.paused,
             selectedTransform: ForgeTransform(summary.selectedTransform),
+            selectedFluid: ForgeFluidParams(summary.selectedFluid),
             gizmoMode: summary.gizmoMode.rawValue
         )
     }
@@ -48,6 +73,7 @@ extension SceneSummary {
             },
             selected: scene.selected, paused: scene.paused,
             selectedTransform: Transform(scene.selectedTransform),
+            selectedFluid: FluidParams(scene.selectedFluid),
             gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move
         )
     }

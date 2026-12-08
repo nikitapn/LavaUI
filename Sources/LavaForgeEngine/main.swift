@@ -56,6 +56,9 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setTransform(node: Int32, transform: ForgeTransform) {
         engine.setTransform(node: node, Transform(transform))
     }
+    override func setFluidParams(node: Int32, params: ForgeFluidParams) {
+        engine.setFluidParams(node: node, FluidParams(params))
+    }
     override func hover(x: Float, y: Float) { engine.hover(x: x, y: y) }
     override func pointerDown(x: Float, y: Float) { engine.pointerDown(x: x, y: y) }
     override func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
