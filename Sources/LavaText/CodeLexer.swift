@@ -52,14 +52,21 @@ public struct CodeLanguage: Sendable {
     /// Variables and constants it provides (`gl_Position`): coloured as
     /// `variable.builtin`.
     public var builtinVariables: Set<String>
+    /// Characters that continue a word past the identifier ones, so it is
+    /// read as one: CMake's `/`, `.` and `-`, which make
+    /// `include/version.hpp` one argument rather than the command `include`
+    /// and some punctuation.
+    public var wordCharacters: Set<Character>
 
     public init(
         keywords: Set<String>, lineComments: [String],
         blockComment: (open: String, close: String)? = nil, nestedComments: Bool = false,
         strings: [StringForm], preprocessor: Bool = false,
         attributeMarks: Set<Character> = [], capitalizedAreTypes: Bool = true,
-        types: Set<String> = [], builtinFunctions: Set<String> = [], builtinVariables: Set<String> = []
+        types: Set<String> = [], builtinFunctions: Set<String> = [], builtinVariables: Set<String> = [],
+        wordCharacters: Set<Character> = []
     ) {
+        self.wordCharacters = wordCharacters
         self.types = types
         self.builtinFunctions = builtinFunctions
         self.builtinVariables = builtinVariables
@@ -200,8 +207,13 @@ public struct CodeLexer: StatefulLexer {
             }
             if isIdentifierStart(ch) {
                 var j = i + 1
-                while j < c.count, isIdentifier(c[j]) { j += 1 }
+                while j < c.count, isIdentifier(c[j]) || language.wordCharacters.contains(c[j]) { j += 1 }
                 let word = String(c[i..<j])
+                // `${dir}/include`: the rest of a word something else began.
+                if i > 0, language.wordCharacters.contains(c[i - 1]) {
+                    i = j
+                    continue
+                }
                 if language.keywords.contains(word) {
                     emit(i, j, Self.keyword)
                 } else if language.types.contains(word) {

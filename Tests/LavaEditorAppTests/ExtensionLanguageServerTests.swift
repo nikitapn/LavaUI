@@ -395,6 +395,74 @@ final class ExtensionLanguageServerTests: XCTestCase {
         XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "Meson model server exited cleanly")
     }
 
+    /// `Examples/CMake`: the real model, over a project with a target in a
+    /// subdirectory and an option at the top.
+    func testRealCMakeModelWasmAnswersThroughLSPClient() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let wasm = repoRoot.appendingPathComponent("Examples/CMake/model.wasm")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: wasm.path), "Examples/CMake/model.wasm not built")
+
+        func write(_ path: String, _ text: String) throws {
+            let url = scratch.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        try write("CMakeLists.txt", "project(demo CXX)\noption(WITH_GUI \"Build the window\" OFF)\nadd_subdirectory(lib)\nadd_subdirectory(app)\n")
+        try write("lib/CMakeLists.txt", "# The library everything links.\nadd_library(mylib STATIC my.cpp)\n")
+
+        let log = ExtensionLogSink(files: nil)
+        let models = ModelCommands(runtime: LocalWorkspaceExtensions(), log: log, actions: { _, _ in })
+        defer { models.stopAll() }
+        let processes = ModelLanguageServerProcesses(base: LocalWorkspaceProcesses(), models: models)
+        let config = LanguageServerConfig(
+            name: "cmake",
+            command: ModelLanguageServerCommand.encode(extensionID: "examples.cmake", name: "cmake", module: wasm),
+            languages: ["cmake"])
+        let events = EventBox()
+        let client = LSPClient(config: config, root: scratch, processes: processes, onEvent: events.add)
+        client.start()
+        wait("CMake model initialized", timeout: 25) { events.capabilities != nil }
+
+        let text = """
+        add_executable(app main.cpp)
+        target_link_libraries(app PRIVATE mylib)
+        if(${WITH_GUI})
+        """
+        try write("app/CMakeLists.txt", text)
+        let uri = scratch.appendingPathComponent("app/CMakeLists.txt").absoluteString
+        client.didOpen(uri: uri, languageID: "cmake", text: text)
+
+        let hover: LSPHover? = try waitReply {
+            client.hover(uri: uri, at: LavaLSPCore.LSPPosition(line: 1, character: 36), completion: $0)
+        }
+        let lines = HoverPresentation.lines(try XCTUnwrap(hover)).map(\.text).joined(separator: "\n")
+        XCTAssertTrue(lines.contains("The library everything links."), lines)
+
+        let option: [LavaLSPCore.LSPLocation] = try waitReply {
+            client.definition(uri: uri, at: LavaLSPCore.LSPPosition(line: 2, character: 7), completion: $0)
+        }
+        XCTAssertEqual(option.first?.uri, scratch.appendingPathComponent("CMakeLists.txt").absoluteString)
+        XCTAssertEqual(option.first?.range.start.line, 1)
+
+        let tokens = try XCTUnwrap(try waitReply { client.semanticTokens(uri: uri, completion: $0) })
+        XCTAssertTrue(tokens.tokens.contains { $0.type == "parameter" && $0.line == 2 }, "\(tokens.tokens)")
+        XCTAssertTrue(tokens.tokens.contains { $0.type == "type" && $0.line == 1 }, "\(tokens.tokens)")
+
+        let completion: CompletionResult = try waitReply {
+            client.completion(uri: uri, at: LavaLSPCore.LSPPosition(line: 2, character: 8), completion: $0)
+        }
+        XCTAssertTrue(completion.items.contains { $0.label == "WITH_GUI" }, "\(completion.items.map(\.label))")
+
+        wait("the open if reported", timeout: 10) {
+            events.diagnostics.contains { $0.uri == uri && $0.diagnostics.contains { $0.message.contains("endif") } }
+        }
+
+        let stopped = DispatchSemaphore(value: 0)
+        client.stop(timeout: 5) { stopped.signal() }
+        XCTAssertEqual(stopped.wait(timeout: .now() + 5), .success, "CMake model server exited cleanly")
+    }
+
     private func wait(_ what: String, timeout: TimeInterval = 5, _ condition: () -> Bool) {
         let deadline = Date().addingTimeInterval(timeout)
         while !condition(), Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }

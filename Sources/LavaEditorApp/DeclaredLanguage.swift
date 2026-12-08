@@ -57,6 +57,9 @@ struct LanguageManifest: Decodable {
     let capitalizedAreTypes: Bool?
     /// `"braces"`, or `"inherit"` (keep the line's indentation; the default).
     let indentation: String?
+    /// Characters that continue a word, as one string: `"/.-"` reads
+    /// `include/a.hpp` as one word, so the `include` in it is not coloured.
+    let wordCharacters: String?
 
     func validate(extensionID: String, generation: Int) throws -> DeclaredLanguage {
         func fail(_ message: String) -> Error { SelectionExtension.Failure(message: "language \(id): \(message)") }
@@ -82,6 +85,10 @@ struct LanguageManifest: Decodable {
         case nil, "braces", "inherit": break
         default: throw fail("indentation is \"braces\" or \"inherit\".")
         }
+        let joining = Set(wordCharacters ?? "")
+        guard joining.allSatisfy({ !$0.isWhitespace && !"\"'()[]{}#;,".contains($0) }) else {
+            throw fail("wordCharacters may not hold spaces, quotes, brackets, '#', ';' or ','.")
+        }
         let words = [keywords, types, builtinFunctions, builtinVariables].map { $0 ?? [] }
         guard words.joined().count <= 5000, words.joined().allSatisfy({ !$0.isEmpty && $0.count <= 64 }) else {
             throw fail("keywords, types and built-ins are at most 5,000 words of up to 64 characters.")
@@ -94,7 +101,8 @@ struct LanguageManifest: Decodable {
                 CodeLanguage.StringForm($0.open, $0.close, multiline: $0.multiline ?? false, escapes: $0.escapes ?? true)
             },
             preprocessor: preprocessor ?? false, capitalizedAreTypes: capitalizedAreTypes ?? false,
-            types: Set(words[1]), builtinFunctions: Set(words[2]), builtinVariables: Set(words[3])
+            types: Set(words[1]), builtinFunctions: Set(words[2]), builtinVariables: Set(words[3]),
+            wordCharacters: joining
         )
         return DeclaredLanguage(id: id, title: title, fileExtensions: suffixes, fileNames: names, code: code,
                                 braces: indentation == "braces", extensionID: extensionID, generation: generation)

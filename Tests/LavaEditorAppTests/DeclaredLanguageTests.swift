@@ -140,4 +140,40 @@ final class DeclaredLanguageTests: XCTestCase {
         XCTAssertEqual(style(of: "'linux'"), "string")
         XCTAssertEqual(style(of: "# note"), "comment")
     }
+
+    /// The CMake example's manifest: CMakeLists.txt and .cmake files.
+    func testTheCMakeExampleColoursAListsFile() throws {
+        let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Examples/CMake/extension.json").standardizedFileURL
+        try installLanguage("examples.cmake", manifest: String(contentsOf: example, encoding: .utf8))
+        try Data([0x00, 0x61, 0x73, 0x6D]).write(
+            to: ExtensionCatalog.directory.appendingPathComponent("examples.cmake/model.wasm"))
+        let catalog = ExtensionCatalog.discover()
+        defer { DeclaredLanguages.install([]) }
+        XCTAssertEqual(catalog.errors, [])
+        XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/CMakeLists.txt")).rawValue, "cmake")
+        XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/cmake/Helpers.cmake")).rawValue, "cmake")
+        XCTAssertEqual(Language.of(URL(fileURLWithPath: "/p/notes.txt")), .plain)
+        let cmake = Language.of(URL(fileURLWithPath: "/p/CMakeLists.txt"))
+        let line = #"target_link_libraries(app PRIVATE "${LIBS}")  # note"#
+        let (spans, _) = cmake.highlighter.highlight(line, state: cmake.highlighter.initialState)
+        func style(of word: String) -> String? {
+            let start = line.distance(from: line.startIndex, to: line.range(of: word)!.lowerBound)
+            return spans.first { $0.range.contains(start) }.flatMap { HighlightName.name(at: $0.styleIndex) }
+        }
+        XCTAssertNotNil(style(of: "target_link_libraries"))
+        XCTAssertEqual(style(of: "PRIVATE"), "keyword")
+        XCTAssertEqual(style(of: "\"${LIBS}\""), "string")
+        XCTAssertEqual(style(of: "# note"), "comment")
+        XCTAssertNil(style(of: "app"))
+
+        // A path is one argument: the `include` in it is not the command.
+        for path in ["  include/nprpc_base_ext.hpp", "  ${ROOT}/include", "  src/install.cpp"] {
+            let (pathSpans, _) = cmake.highlighter.highlight(path, state: cmake.highlighter.initialState)
+            XCTAssertFalse(pathSpans.contains { HighlightName.name(at: $0.styleIndex)?.hasPrefix("function") == true },
+                           "\(path): \(pathSpans)")
+        }
+        let (call, _) = cmake.highlighter.highlight("include(GNUInstallDirs)", state: cmake.highlighter.initialState)
+        XCTAssertEqual(call.first?.range, 0..<7, "the command itself still is")
+    }
 }

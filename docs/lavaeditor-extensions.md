@@ -179,6 +179,7 @@ apply. No module is needed; it is all in the manifest.
 | `preprocessor` | A `#` first on a line colours the directive. |
 | `keywords`, `types`, `builtinFunctions`, `builtinVariables` | Words, coloured as the theme colours `keyword`, `type`, `function.builtin` and `variable.builtin`. At most 5,000 together. |
 | `capitalizedAreTypes` | Colour every capitalised word as a type. Off unless set. |
+| `wordCharacters` | Characters that continue a word, as one string. CMake's `"/.-+"` reads `include/a.hpp` as one word, so the `include` in it is not coloured as the command. |
 | `indentation` | `"braces"` (indent after `{`, outdent at `}`) or `"inherit"` (keep the line's), the default. |
 
 The editor keeps its own languages: a declared language takes only files
