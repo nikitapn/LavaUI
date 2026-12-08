@@ -1,0 +1,119 @@
+/// LavaForge: the app and its engine, two processes on one machine.
+///
+/// The engine holds the scene and its scripts and renders with Vulkan on the
+/// compositor's GPU, into dma-bufs it hands to the app. The app owns
+/// everything the compositor sees: it attaches those buffers under its own
+/// connection and names each finished frame. The engine never talks to the
+/// compositor — it has no window, so it would have no input subscription, and
+/// the compositor gives a connection's buffers back only when its last
+/// subscription ends. An engine that crashed would leave its buffers on the
+/// desktop's GPU until the desktop restarted.
+///
+/// Both sides host an object. `ForgeViewport` is the app's, one per engine it
+/// starts: its reference is the engine's `--viewport` argument, and it is
+/// deactivated when that engine ends, so a dead engine's last calls cannot
+/// land on its successor. `ForgeEngine` is the engine's, and reaches the app
+/// in `Hello`.
+///
+/// Shared memory only (fds travel nowhere else), and fds on it go through a
+/// side socket — so a frame, which always carries one, is not cheaper than
+/// it would be on a plain socket. What lives on the ring is everything else.
+///
+/// Frames are calls, not a stream, because npidl allows no `fd` in a
+/// streaming method; and the engine is the caller, because a frame is ready
+/// when the engine says so.
+module lava.forge;
+
+/// One single-plane dma-buf, as `AttachVideoBuffer` wants it described.
+message ForgeBufferLayout {
+  width: u32;
+  height: u32;
+  /// DRM FourCC: `ABGR8888`, RGBA in memory.
+  fourcc: u32;
+  modifier: u64;
+  /// Not `offset`, for the reason `lava.VideoBufferLayout` gives.
+  planeOffset: u32;
+  stride: u32;
+}
+
+/// A row of the scene tree: names and shape, no transforms.
+message ForgeNode {
+  id: i32;
+  /// -1 at the root.
+  parent: i32;
+  name: string;
+  /// 0 a group, 1 a cube (`LavaForgeCore.Shape`).
+  shape: u8;
+}
+
+message ForgeScene {
+  /// Parents before their children.
+  nodes: vector<ForgeNode>;
+  /// -1 for none.
+  selected: i32;
+  paused: boolean;
+}
+
+/// The engine could not do what was asked; `message` is for the user.
+exception EngineFailure {
+  message: string;
+}
+
+/// Hosted by the app. Every call comes from the engine.
+interface ForgeViewport {
+  /// The engine is up. `engine` is its `ForgeEngine`, as a reference string.
+  void Hello(engine: in string);
+
+  /// Buffer `slot` of set `generation`, which has `count` buffers. A set is
+  /// complete — and replaces the one before — when its last buffer arrives.
+  /// One call per buffer because npidl has no `vector<fd>`, which is also how
+  /// the compositor's own `AttachVideoBuffer` takes them.
+  void AttachBuffer(generation: in u32, slot: in u32, count: in u32,
+                    dmabuf: in fd, layout: in ForgeBufferLayout);
+
+  /// Buffer `slot` holds a frame; `done` is a sync_file that signals when the
+  /// engine's GPU work has finished.
+  ///
+  /// **The reply is the release**: the app answers after the compositor has
+  /// copied the frame, so the engine may draw into the buffer again as soon
+  /// as it arrives — the same contract as `lava.ShowVideoBuffer`.
+  void Present(generation: in u32, slot: in u32, done: in fd);
+
+  /// `Present` for an engine that could not export a sync_file and waited on
+  /// the CPU instead. A separate call because an `fd` cannot be optional.
+  void PresentFinished(generation: in u32, slot: in u32);
+
+  void SceneChanged(scene: in ForgeScene);
+
+  /// Something the user should see. The engine carries on if it can.
+  void Failed(message: in string);
+}
+
+/// Hosted by the engine. Every call comes from the app, and runs on the
+/// engine's own loop thread, between frames.
+interface ForgeEngine {
+  /// Where frames must be allocated: the compositor's GPU and the modifiers
+  /// it can import. Once, before anything else. Answers with the device's
+  /// name, for the window to show.
+  string Start(renderNode: in string, modifiers: in vector<u64>) raises(EngineFailure);
+
+  /// A new set of buffers at this size, in pixels, attached through
+  /// `ForgeViewport.AttachBuffer` before this returns.
+  void Resize(width: in u32, height: in u32) raises(EngineFailure);
+
+  void Select(node: in i32);
+
+  /// A click in the viewport, 0...1 with y down.
+  void Pick(x: in f32, y: in f32);
+
+  /// `[unreliable]`: pointer motion, sent many times a second, and a lost
+  /// one is a slightly shorter drag.
+  [unreliable] void Orbit(dx: in f32, dy: in f32);
+  [unreliable] void Zoom(notches: in f32);
+
+  void SetPaused(paused: in boolean);
+
+  /// For trying the app's recovery: the engine aborts. Unreliable because
+  /// nothing would be left to reply.
+  [unreliable] void Crash();
+}

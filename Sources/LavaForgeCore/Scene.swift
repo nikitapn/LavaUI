@@ -1,0 +1,184 @@
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
+/// Position, rotation and scale, relative to the parent.
+public struct Transform: Equatable, Sendable {
+    public var position: Vec3
+    /// Euler angles in radians, applied Z, then X, then Y (yaw last).
+    public var rotation: Vec3
+    public var scale: Vec3
+
+    public init(position: Vec3 = .zero, rotation: Vec3 = .zero, scale: Vec3 = .one) {
+        self.position = position
+        self.rotation = rotation
+        self.scale = scale
+    }
+
+    public var matrix: Mat4 {
+        Mat4.translation(position)
+            * Mat4.rotationY(rotation.y) * Mat4.rotationX(rotation.x) * Mat4.rotationZ(rotation.z)
+            * Mat4.scale(scale)
+    }
+}
+
+public enum Shape: UInt8, Sendable {
+    /// Draws nothing; holds children.
+    case group = 0
+    /// The unit cube, scaled by the transform.
+    case cube = 1
+}
+
+public struct SceneNode: Equatable, Sendable {
+    public var id: Int32
+    public var name: String
+    /// -1 for a node at the root.
+    public var parent: Int32
+    public var transform: Transform
+    public var shape: Shape
+    /// sRGB, like every colour in Lava.
+    public var color: Vec4
+    /// Squares per side on the top face; 0 for none.
+    public var checker: Float
+
+    public init(
+        id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
+        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.parent = parent
+        self.transform = transform
+        self.shape = shape
+        self.color = color
+        self.checker = checker
+    }
+}
+
+/// The engine's scene: a flat list of nodes, each naming its parent.
+///
+/// Flat because that is what crosses the socket and what the tree view walks;
+/// the hierarchy is in `parent`. A parent must come before its children,
+/// which `add` keeps true by construction.
+public struct Scene: Sendable {
+    public private(set) var nodes: [SceneNode] = []
+    private var nextID: Int32 = 1
+
+    public init() {}
+
+    @discardableResult
+    public mutating func add(
+        _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
+        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0
+    ) -> Int32 {
+        precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
+        let id = nextID
+        nextID += 1
+        nodes.append(SceneNode(
+            id: id, name: name, parent: parent, transform: transform,
+            shape: shape, color: color, checker: checker
+        ))
+        return id
+    }
+
+    public func index(of id: Int32) -> Int? { nodes.firstIndex { $0.id == id } }
+
+    public subscript(id: Int32) -> SceneNode? {
+        get { index(of: id).map { nodes[$0] } }
+        set {
+            guard let i = index(of: id), let newValue else { return }
+            nodes[i] = newValue
+        }
+    }
+
+    public mutating func update(_ id: Int32, _ change: (inout SceneNode) -> Void) {
+        guard let i = index(of: id) else { return }
+        change(&nodes[i])
+    }
+
+    /// Every node's world matrix, in `nodes` order. One pass, because parents
+    /// come first.
+    public func worldMatrices() -> [Mat4] {
+        var byID: [Int32: Mat4] = [:]
+        var result: [Mat4] = []
+        result.reserveCapacity(nodes.count)
+        for node in nodes {
+            let parent = node.parent == -1 ? Mat4.identity : (byID[node.parent] ?? .identity)
+            let world = parent * node.transform.matrix
+            byID[node.id] = world
+            result.append(world)
+        }
+        return result
+    }
+
+    /// The nearest drawn node `ray` hits, in world space.
+    public func pick(_ ray: Ray) -> Int32? {
+        var best: (id: Int32, t: Float)?
+        for (node, world) in zip(nodes, worldMatrices()) where node.shape == .cube {
+            guard let inverse = world.inverse else { continue }
+            // An affine map keeps the ray's parameter, so `t` in the node's
+            // own space is comparable across nodes.
+            let local = Ray(
+                origin: inverse.transformPoint(ray.origin),
+                direction: inverse.transformDirection(ray.direction)
+            )
+            guard let t = local.hitUnitCube() else { continue }
+            if best == nil || t < best!.t { best = (node.id, t) }
+        }
+        return best?.id
+    }
+}
+
+/// A camera circling a point: what a viewport's drag and wheel move.
+public struct OrbitCamera: Equatable, Sendable {
+    public var target: Vec3
+    /// Around +y, radians.
+    public var yaw: Float
+    /// Above the horizon, radians; kept short of straight up or down.
+    public var pitch: Float
+    public var distance: Float
+    public var fovY: Float = 50 * .pi / 180
+
+    public init(target: Vec3 = .zero, yaw: Float = 0.6, pitch: Float = 0.45, distance: Float = 9) {
+        self.target = target
+        self.yaw = yaw
+        self.pitch = pitch
+        self.distance = distance
+    }
+
+    public var eye: Vec3 {
+        target + Vec3(
+            distance * cosf(pitch) * sinf(yaw),
+            distance * sinf(pitch),
+            distance * cosf(pitch) * cosf(yaw)
+        )
+    }
+
+    public var view: Mat4 { Mat4.lookAt(eye: eye, target: target, up: Vec3(0, 1, 0)) }
+
+    public func projection(aspect: Float) -> Mat4 {
+        Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: 200)
+    }
+
+    public mutating func orbit(dx: Float, dy: Float) {
+        yaw -= dx * 0.008
+        pitch = min(max(pitch + dy * 0.008, -1.45), 1.45)
+    }
+
+    public mutating func zoom(_ notches: Float) {
+        distance = min(max(distance * powf(0.88, notches), 1.5), 80)
+    }
+
+    /// The ray through a point of the viewport, `x` and `y` from 0 to 1 with
+    /// y down — the way a pointer reports it.
+    public func ray(x: Float, y: Float, aspect: Float) -> Ray? {
+        guard let inverse = (projection(aspect: aspect) * view).inverse else { return nil }
+        // The projection already flips y, so NDC y runs down like the pointer.
+        let ndcX = x * 2 - 1, ndcY = y * 2 - 1
+        let near = inverse.transformPoint(Vec3(ndcX, ndcY, 0))
+        let far = inverse.transformPoint(Vec3(ndcX, ndcY, 1))
+        return Ray(origin: near, direction: (far - near).normalized)
+    }
+}

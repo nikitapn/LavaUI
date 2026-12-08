@@ -1,0 +1,70 @@
+import Foundation
+import LavaForgeCore
+import NPRPC
+
+// What both ends of idl/forge.npidl need beyond the stubs: the conversions to
+// LavaForgeCore's types, references as strings, and a way to make a call from
+// a thread that is not async.
+
+extension ForgeScene {
+    public init(_ summary: SceneSummary) {
+        self.init(
+            nodes: summary.nodes.map {
+                ForgeNode(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape.rawValue)
+            },
+            selected: summary.selected, paused: summary.paused
+        )
+    }
+}
+
+extension SceneSummary {
+    public init(_ scene: ForgeScene) {
+        self.init(
+            nodes: scene.nodes.map {
+                Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: Shape(rawValue: $0.shape) ?? .group)
+            },
+            selected: scene.selected, paused: scene.paused
+        )
+    }
+}
+
+public enum ForgeReference {
+    /// The string another process turns back into a proxy for `oid`.
+    public static func string(for oid: detail.ObjectId) -> String? {
+        NPRPCObject.fromObjectId(oid)?.toString()
+    }
+
+    /// A proxy for the object `reference` names, or nil if it does not name a
+    /// `T` or no endpoint of it can be reached.
+    ///
+    /// `timeoutMs` replaces NPRPC's one-second default: `Present` waits for
+    /// a GPU fence and the compositor's copy, and a cold first frame is
+    /// slower than that.
+    public static func connect<T: NPRPCObject>(_ reference: String, as type: T.Type, timeoutMs: UInt32) -> T? {
+        guard let object = NPRPCObject.fromString(reference), object.selectEndpoint(),
+              let proxy = narrow(object, to: type)
+        else { return nil }
+        proxy.timeout = timeoutMs
+        return proxy
+    }
+}
+
+public enum ForgeCallError: Error {
+    case timedOut
+}
+
+/// Runs an async proxy call to completion from synchronous code. The same
+/// thing as LavaClient's `blockingCall`, which the engine does not link; see
+/// that one for why awaiting from a plain thread is not an option.
+public func forgeBlocking<T>(
+    timeout: TimeInterval = 5, _ body: @escaping @Sendable () async throws -> T
+) throws -> T {
+    let done = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var outcome: Result<T, Error>?
+    Task.detached {
+        do { outcome = .success(try await body()) } catch { outcome = .failure(error) }
+        done.signal()
+    }
+    guard done.wait(timeout: .now() + timeout) == .success else { throw ForgeCallError.timedOut }
+    return try outcome!.get()
+}

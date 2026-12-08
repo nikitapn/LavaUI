@@ -546,6 +546,16 @@ Sources/
                    into dma-bufs on the compositor's GPU through CLavaVideo's
                    EGL bridge; software frames when it cannot. Subtitle and
                    audio tracks from CC / language buttons (right click lists)
+  LavaForge*/      3D engine editor, prototype (core headless + app + engine).
+                   The engine is its own process (`LavaForgeEngine`, Vulkan
+                   via `CLavaForgeRender`) rendering into dma-bufs on the
+                   compositor's GPU; it hands them, and a sync_file per frame,
+                   to the app over NPRPC (`idl/forge.npidl`, both sides host an
+                   object). Only the app attaches them, so a crashed engine
+                   leaks nothing. The engine must take its buffers in turn:
+                   reusing the one just shown makes the compositor replace its
+                   texture every frame, and the viewport flickers blank.
+                   Client mode only; needs nprpc
   LavaShot*/       Screenshot tool (core headless + app): freezes the screen
                    with `CaptureScreen`, select and annotate, copy or save.
                    Client mode only

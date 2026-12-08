@@ -1,0 +1,87 @@
+// LavaForge's renderer: a headless Vulkan device on the compositor's GPU,
+// drawing into dma-bufs the compositor imports.
+//
+// C, so the Swift engine above it needs no C++ interop (the reason CLavaPDF
+// and CLavaVideo are C too). Nothing here knows about a window, a socket or
+// the compositor: it is handed a render node and a list of modifiers, makes
+// buffers, draws into one when asked, and says when the drawing is done with
+// a sync_file. Who gets the buffers and the fence is the caller's business.
+#ifndef LAVA_FORGE_RENDER_H
+#define LAVA_FORGE_RENDER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct LFRenderer LFRenderer;
+
+/// One exported buffer, described the way `AttachVideoBuffer` wants it.
+/// `fd` is a new descriptor the caller owns and must close.
+typedef struct {
+  int32_t fd;
+  uint32_t width;
+  uint32_t height;
+  uint32_t fourcc;
+  uint64_t modifier;
+  uint32_t offset;
+  uint32_t stride;
+} LFBufferInfo;
+
+/// One cube to draw. Column-major, like everything Vulkan reads.
+typedef struct {
+  float model[16];
+  float color[4];
+  /// Squares per side on the top face, for a ground plane; 0 for none.
+  float checker;
+  uint32_t selected;
+} LFInstance;
+
+typedef struct {
+  float view_proj[16];
+  float clear[4];
+} LFCamera;
+
+/// Opens a device on the GPU `render_node` names (render or primary node) and
+/// keeps the modifiers of `modifiers` this device can also render into.
+/// NULL with a reason in `error` when there is no such device, it cannot
+/// export dma-bufs, or no modifier is common to both sides.
+LFRenderer *lf_renderer_create(const char *render_node,
+                               const uint64_t *modifiers, size_t modifier_count,
+                               char *error, size_t error_capacity);
+
+void lf_renderer_destroy(LFRenderer *renderer);
+
+/// Replaces the buffer set with `count` new ones at this size, waiting for
+/// the GPU to finish with the old ones first. The compositor keeps its own
+/// reference to each import, so freeing ours does not take its texture away.
+/// Fills `out[0..count)`; returns 0, or -1 with a reason in `error`.
+int lf_renderer_allocate(LFRenderer *renderer, uint32_t width, uint32_t height,
+                         uint32_t count, LFBufferInfo *out,
+                         char *error, size_t error_capacity);
+
+/// Draws into buffer `index` of the current set.
+///
+/// Returns a sync_file descriptor that signals when the GPU has finished —
+/// the caller owns it — or -1 when one could not be exported, in which case
+/// this has already waited on the CPU and the buffer is finished on return.
+/// -2 on failure.
+int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
+                     const LFCamera *camera,
+                     const LFInstance *instances, uint32_t instance_count);
+
+/// The device's name, for the log.
+const char *lf_renderer_device_name(const LFRenderer *renderer);
+
+/// Has the kernel send `signal` to this process when its parent exits, and
+/// reports whether the parent is still `parent`. Here rather than in Swift
+/// because `prctl` is variadic, and variadic C does not import.
+int lf_die_with_parent(int parent, int signal);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -1,0 +1,109 @@
+import CLavaForgeRender
+import Foundation
+import LavaForgeAPI
+import LavaForgeCore
+import NPRPC
+
+/// LavaForge's engine: the scene, its scripts and the renderer, in a process
+/// of its own with no window.
+///
+/// Started by LavaForge with `--viewport <reference>`: the app's
+/// `ForgeViewport`, which frames and scene changes go to. The engine then
+/// hosts its own `ForgeEngine`, says hello with its reference, and from there
+/// on runs the app's calls between frames on its one thread. See
+/// idl/forge.npidl for the contract, and why the app, not this, talks to the
+/// compositor.
+///
+/// Dies with the app: the kernel is asked to signal it when the parent goes,
+/// because NPRPC has no disconnect callback to say so.
+
+func log(_ message: String) {
+    FileHandle.standardError.write(Data("LavaForgeEngine: \(message)\n".utf8))
+}
+
+let arguments = CommandLine.arguments
+guard let at = arguments.firstIndex(of: "--viewport"), at + 1 < arguments.count else {
+    log("started without --viewport; LavaForge starts this, not a shell")
+    exit(2)
+}
+let viewportReference = arguments[at + 1]
+
+let parent = getppid()
+guard lf_die_with_parent(parent, SIGTERM) == 1 else { exit(0) }
+
+/// The app's calls, run on the loop thread by the POA's executor.
+final class EngineServant: ForgeEngineServant, @unchecked Sendable {
+    let engine: Engine
+
+    init(engine: Engine) {
+        self.engine = engine
+        super.init()
+    }
+
+    override func start(renderNode: String, modifiers: [UInt64]) throws -> String {
+        try engine.start(renderNode: renderNode, modifiers: modifiers)
+    }
+
+    override func resize(width: UInt32, height: UInt32) throws {
+        try engine.resize(width: width, height: height)
+    }
+
+    override func select(node: Int32) { engine.select(node) }
+    override func pick(x: Float, y: Float) { engine.pick(x: x, y: y) }
+    override func orbit(dx: Float, dy: Float) { engine.orbit(dx: dx, dy: dy) }
+    override func zoom(notches: Float) { engine.zoom(notches) }
+    override func setPaused(paused: Bool) { engine.setPaused(paused) }
+
+    override func crash() {
+        log("crashing, as asked")
+        abort()
+    }
+}
+
+let loop = EngineLoop()
+let engine = Engine(loop: loop)
+
+let rpc: Rpc
+let ownReference: String
+do {
+    rpc = try RpcBuilder().setLogLevel(.warn).build()
+    try rpc.startThreadPool(2)
+    let poa = try rpc.createPoa(maxObjects: 1, dispatch: .loop(loop))
+    let oid = try poa.activateObject(EngineServant(engine: engine), flags: .shm)
+    guard let reference = ForgeReference.string(for: oid) else {
+        log("no reference for the engine object")
+        exit(1)
+    }
+    ownReference = reference
+} catch {
+    log("NPRPC would not start: \(error)")
+    exit(1)
+}
+
+guard let viewport = ForgeReference.connect(viewportReference, as: ForgeViewport.self, timeoutMs: 5000) else {
+    log("cannot reach the app's viewport")
+    exit(1)
+}
+let outbox = Outbox(viewport: viewport)
+engine.outbox = outbox
+outbox.send("Hello") { try await $0.hello(engine: ownReference) }
+
+let frameInterval = 1.0 / 60
+var last = Date().timeIntervalSince1970
+var nextFrame = last + frameInterval
+
+while getppid() == parent {
+    let now = Date().timeIntervalSince1970
+    // Posted calls run inside `wait`, before the frame: a release that came
+    // with them is a buffer this frame can use.
+    loop.wait(timeoutMs: max(0, Int32(((nextFrame - now) * 1000).rounded(.up))))
+    let after = Date().timeIntervalSince1970
+    if after >= nextFrame {
+        engine.tick(delta: min(after - last, 0.1))
+        last = after
+        nextFrame += frameInterval
+        // Behind by more than a frame (a stall, a debugger): start over
+        // rather than run the missed frames back to back.
+        if nextFrame < after { nextFrame = after + frameInterval }
+    }
+}
