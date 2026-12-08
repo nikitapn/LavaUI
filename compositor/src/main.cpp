@@ -1434,15 +1434,19 @@ struct Server {
   /// pointing at something nobody can see.
   void minimizeSurface(ClientSurface &surface);
 
-  /// Windows Win+D: hide every window on this workspace, or bring back
-  /// the ones that press hid. What a press does is decided by what is on
-  /// screen now, not by what the last press did — anything visible is
-  /// something to hide, however it got there.
+  /// Windows Win+D: hide every window on the cursor's monitor on this
+  /// workspace, or bring back the ones that press hid. What a press does is
+  /// decided by what is on that monitor now, not by what the last press did —
+  /// anything visible is something to hide, however it got there.
   void toggleShowDesktop();
 
-  /// Windows Win+M: put every window on this workspace away. One-way; the
-  /// undo is Mod+Shift+M, which is `restoreAllWindows`.
-  void hideAllWindows();
+  /// Windows Win+M: put every window on this workspace away (or only those on
+  /// `output` when non-null). One-way; the undo is Mod+Shift+M, which is
+  /// `restoreAllWindows`.
+  void hideAllWindows(wlr_output *output = nullptr);
+
+  /// The output currently under the pointer, or nullptr if outside every output.
+  wlr_output *cursorOutput() const;
 
   /// Windows Win+Shift+M: bring back every window this workspace has
   /// hidden, whether Mod+M, Mod+D, or a title-bar button put it there.
@@ -3017,10 +3021,10 @@ class SurfaceRegistry : public lava::CompositorHost {
     // rectangle in this list while the user can see straight through it, and
     // a click there belongs to whatever it is not covering yet.
     if (!frameShown(surface)) return false;
-    // Hidden, not gone: a fullscreen window on this workspace owns the
+    // Hidden, not gone: a fullscreen window on this panel's output owns that
     // output, and the panel staying clickable on top of a game is how
     // fullscreen failed to be fullscreen.
-    if (surface.panel && fullscreenCoversShell()) return false;
+    if (surface.panel && fullscreenCoversPanel(surface)) return false;
     return surface.panel || workspaces_ == nullptr ||
            surface.workspace == workspaces_->current;
   }
@@ -3373,50 +3377,88 @@ class SurfaceRegistry : public lava::CompositorHost {
     SurfaceRegistry &registry_;
   };
 
-  /// The windows Mod+D and Mod+M act on: this workspace's real ones.
-  /// Panels and the context menu are the desktop's own furniture, and the
-  /// Alt+Tab overlay is a transient that puts itself away.
-  bool hideable(const ClientSurface &surface) const {
+  /// The windows Mod+D and Mod+M act on: this workspace's real ones, optionally
+  /// restricted to a single output. Panels and the context menu are the
+  /// desktop's own furniture, and the Alt+Tab overlay is a transient that puts
+  /// itself away.
+  bool hideable(const ClientSurface &surface,
+                wlr_output *output = nullptr) const {
     if (surface.furniture()) return false;
     if (surface.appId == kSwitcherAppId) return false;
     if (workspaces_ != nullptr && surface.workspace != workspaces_->current) {
       return false;
     }
+    if (output != nullptr) {
+      wlr_output *on = surfaceOutput(surface);
+      if (on != nullptr && on != output) return false;
+    }
     return true;
   }
 
-  /// Hide every visible window on the current workspace. Remembers them
-  /// so `restoreDesktop` can put the same set back.
-  void hideDesktop() {
+  /// Drops any per-output Mod+D memory for an output that is going away.
+  void forgetOutput(wlr_output *output) { desktopHidden_.erase(output); }
+
+  /// Hide every visible window on the current workspace (or on `output` when
+  /// non-null). Remembers them per output so `restoreDesktop` can put the same
+  /// set back.
+  void hideDesktop(wlr_output *output = nullptr) {
     BulkChange batch(*this);
-    desktopHidden_.clear();
-    for (const auto &s : surfaces_) {
-      if (!hideable(*s) || s->minimized) continue;
-      desktopHidden_.push_back(s->id);
+    std::vector<uint32_t> toHide;
+    if (output != nullptr) {
+      auto &bucket = desktopHidden_[output];
+      bucket.clear();
+      for (const auto &s : surfaces_) {
+        if (!hideable(*s, output) || s->minimized) continue;
+        bucket.push_back(s->id);
+        toHide.push_back(s->id);
+      }
+    } else {
+      desktopHidden_.clear();
+      for (const auto &s : surfaces_) {
+        if (!hideable(*s) || s->minimized) continue;
+        desktopHidden_[surfaceOutput(*s)].push_back(s->id);
+        toHide.push_back(s->id);
+      }
     }
     // Back-most first, so the window that was in front is the last one onto
     // `minimizedOrder_` and the first back off it: whatever the user was
     // looking at is what a restore puts in front of them again.
-    for (auto it = desktopHidden_.rbegin(); it != desktopHidden_.rend(); ++it) {
+    for (auto it = toHide.rbegin(); it != toHide.rend(); ++it) {
       if (ClientSurface *s = find(*it)) setMinimized(*s, true);
     }
   }
 
-  /// Bring back what `hideDesktop` hid. Returns the window that was in
-  /// front, or 0 if there was nothing to restore.
-  uint32_t restoreDesktop() {
+  /// Bring back what `hideDesktop` hid on `output` (or across all outputs when
+  /// null). Returns the window that was in front, or 0 if there was nothing to
+  /// restore.
+  uint32_t restoreDesktop(wlr_output *output = nullptr) {
     BulkChange batch(*this);
     uint32_t front = 0;
-    for (auto it = desktopHidden_.rbegin(); it != desktopHidden_.rend(); ++it) {
-      ClientSurface *s = find(*it);
-      // Closed while hidden, brought back another way, or moved to another
-      // workspace since — restoring that last one would put a window the user
-      // cannot see back on a desktop they did not ask about.
-      if (s == nullptr || !s->minimized || !hideable(*s)) continue;
-      setMinimized(*s, false);
-      front = *it;
+    auto restoreBucket = [&](const std::vector<uint32_t> &ids) {
+      for (auto it = ids.rbegin(); it != ids.rend(); ++it) {
+        ClientSurface *s = find(*it);
+        // Closed while hidden, brought back another way, or moved to another
+        // workspace or monitor since — restoring that last one would put a
+        // window the user cannot see back on a desktop they did not ask about.
+        if (s == nullptr || !s->minimized || !hideable(*s, output)) continue;
+        setMinimized(*s, false);
+        front = *it;
+      }
+    };
+    if (output != nullptr) {
+      auto it = desktopHidden_.find(output);
+      if (it == desktopHidden_.end()) return 0;
+      const std::vector<uint32_t> ids = std::move(it->second);
+      desktopHidden_.erase(it);
+      restoreBucket(ids);
+      return front;
     }
+    auto all = std::move(desktopHidden_);
     desktopHidden_.clear();
+    for (const auto &[out, ids] : all) {
+      (void)out;
+      restoreBucket(ids);
+    }
     return front;
   }
 
@@ -3442,17 +3484,17 @@ class SurfaceRegistry : public lava::CompositorHost {
     return front;
   }
 
-  /// Whether the desktop is bare: nothing on this workspace but the
-  /// wallpaper and the panels.
+  /// Whether the desktop is bare on `output` (or across all outputs when null):
+  /// nothing on this workspace but the wallpaper and the panels.
   ///
   /// Asked of the windows rather than remembered in a flag, because a flag
   /// set by `hideDesktop` goes stale the moment one window comes back by some
   /// other route — the panel, Mod+Shift+M, or simply a new window opening —
   /// and the next Mod+D would then restore where it should hide. A desktop
   /// with something on it is one to hide, whoever put that there.
-  bool desktopShown() const {
+  bool desktopShown(wlr_output *output = nullptr) const {
     for (const auto &s : surfaces_) {
-      if (hideable(*s) && !s->minimized) return false;
+      if (hideable(*s, output) && !s->minimized) return false;
     }
     return true;
   }
@@ -4367,12 +4409,15 @@ class SurfaceRegistry : public lava::CompositorHost {
     resizeSurface(surface, w, h);
   }
 
-  /// Whether a fullscreen window on the current workspace owns the output.
+  /// Whether a fullscreen window on the current workspace owns `panel`'s
+  /// output.
   ///
-  /// Any such window, not only the focused one: a game that is still
-  /// fullscreen underneath a raised terminal is still a game that should
-  /// not have a panel painted across it.
-  bool fullscreenCoversShell() const {
+  /// Any such window on that output, not only the focused one: a game that is
+  /// still fullscreen underneath a raised terminal is still a game that should
+  /// not have a panel painted across it. A fullscreen window on *another*
+  /// monitor leaves this panel alone.
+  bool fullscreenCoversPanel(const ClientSurface &panel) const {
+    wlr_output *panelOut = surfaceOutput(panel);
     for (const auto &s : surfaces_) {
       // `frameShown` rather than `!minimized`: a window that has not been
       // revealed yet covers nothing, and taking the panel down for one that
@@ -4382,12 +4427,16 @@ class SurfaceRegistry : public lava::CompositorHost {
       if (workspaces_ != nullptr && s->workspace != workspaces_->current) {
         continue;
       }
+      wlr_output *winOut = surfaceOutput(*s);
+      if (panelOut != nullptr && winOut != nullptr && panelOut != winOut) {
+        continue;
+      }
       return true;
     }
     return false;
   }
 
-  /// Hides the panel tree while a fullscreen window owns the output.
+  /// Hides each panel whose output is owned by a fullscreen window.
   ///
   /// Panels live in a tree created after the workspaces, so they draw on
   /// top of every window. Disabling their nodes is what makes fullscreen
@@ -4397,10 +4446,10 @@ class SurfaceRegistry : public lava::CompositorHost {
   /// children, so a panel that frosts left a blurred strip of the desktop
   /// over the game when only its node went.
   void syncShellForFullscreen() {
-    const bool hide = fullscreenCoversShell();
     bool returned = false;
     for (auto &s : surfaces_) {
       if (!s->panel || s->node == nullptr) continue;
+      const bool hide = fullscreenCoversPanel(*s);
       const bool show = !hide && frameShown(*s);
       returned |= show && !s->node->node.enabled && !s->frostPlates.empty();
       wlr_scene_node_set_enabled(&s->node->node, show);
@@ -4544,6 +4593,8 @@ class SurfaceRegistry : public lava::CompositorHost {
     // A scale change resizes the output's box, which is how it gets here; the
     // windows on it may not have moved at all.
     for (auto &surface : surfaces_) syncScale(*surface);
+    // Panels may have moved onto or off of an output with a fullscreen window.
+    syncShellForFullscreen();
   }
 
   /// A window that lived entirely on an output that just vanished is
@@ -5200,7 +5251,7 @@ class SurfaceRegistry : public lava::CompositorHost {
     // rather than below, because below puts the surface's node back on with
     // `frameShown`, which knows nothing of fullscreen — every recapture
     // after a game went fullscreen brought the whole panel back over it.
-    const bool shellHidden = surface.panel && fullscreenCoversShell();
+    const bool shellHidden = surface.panel && fullscreenCoversPanel(surface);
     if (surface.minimized || surface.fullscreen || shellHidden ||
         (surface.menu && !visible(surface) && !heldPopup)) {
       hidePlates(surface);
@@ -7800,7 +7851,7 @@ class SurfaceRegistry : public lava::CompositorHost {
     // so this is not only about windows that frost anything themselves.
     scheduleBackdropRefresh();
     // A window made fullscreen before its first frame (`fillScreen: .output`)
-    // was refused the panel's place by `fullscreenCoversShell` while it was
+    // was refused the panel's place by `fullscreenCoversPanel` while it was
     // still held; this is the moment it starts covering anything.
     syncShellForFullscreen();
     damage(surface);
@@ -8481,6 +8532,14 @@ class SurfaceRegistry : public lava::CompositorHost {
     return surface.y + surface.frameHeight() / 2;
   }
 
+  /// The output under `surface`'s centre, or nullptr if outside every output.
+  wlr_output *surfaceOutput(const ClientSurface &surface) const {
+    if (server_ == nullptr || server_->output_layout == nullptr) return nullptr;
+    return wlr_output_layout_output_at(server_->output_layout,
+                                       surfaceCenterX(surface),
+                                       surfaceCenterY(surface));
+  }
+
   /// The config block for a connector, created if the file never had one.
   ///
   /// Never the `[output *]` fallback: a change made to one screen is about
@@ -8614,10 +8673,10 @@ class SurfaceRegistry : public lava::CompositorHost {
   /// Minimized windows, oldest first — see `restoreAllMinimized`, which
   /// walks it in that order so the last one hidden comes back on top.
   std::vector<uint32_t> minimizedOrder_;
-  /// Ids Mod+D hid, in front-to-back order, so the next press can put
-  /// them back. Empty is the idle desktop; whether one *is* shown is
-  /// `desktopShown()`, which asks the windows.
-  std::vector<uint32_t> desktopHidden_;
+  /// Ids Mod+D hid, per output and in front-to-back order, so the next press
+  /// on that monitor can put them back. Empty is the idle desktop; whether one
+  /// *is* shown is `desktopShown(output)`, which asks the windows.
+  std::unordered_map<wlr_output *, std::vector<uint32_t>> desktopHidden_;
   /// Nesting depth of `BulkChange`. Non-zero holds the shell notifications.
   int bulk_ = 0;
   /// The one canvas device. Every surface is a window on it, sharing its
@@ -9739,6 +9798,7 @@ Output::~Output() {
     compositeLocked = false;
   }
   server->outputs.remove(this);
+  if (server->surfaces != nullptr) server->surfaces->forgetOutput(wlr);
   // After the removal, and only if this screen was the reason: a monitor
   // unplugged mid-game must not leave the cache standing down for a desktop
   // that is now on somebody else's screen.
@@ -14322,29 +14382,38 @@ void Server::injectSwitcherCommit() {
   surfaces->pump(*surface);
 }
 
+wlr_output *Server::cursorOutput() const {
+  if (output_layout == nullptr || cursor == nullptr) return nullptr;
+  return wlr_output_layout_output_at(output_layout, cursor->x, cursor->y);
+}
+
 void Server::toggleShowDesktop() {
   if (surfaces == nullptr) return;
-  if (surfaces->desktopShown()) {
-    const uint32_t front = surfaces->restoreDesktop();
+  wlr_output *target = cursorOutput();
+  if (surfaces->desktopShown(target)) {
+    const uint32_t front = surfaces->restoreDesktop(target);
     if (ClientSurface *surface = surfaces->find(front)) {
       focusSurface(*surface);
-    } else {
+    } else if (target == nullptr) {
       focus(frontToplevel(workspaces.current));
     }
     update_pointer_focus(0);
     return;
   }
-  hideAllWindows();
+  hideAllWindows(target);
 }
 
-void Server::hideAllWindows() {
+void Server::hideAllWindows(wlr_output *output) {
   if (surfaces == nullptr) return;
-  surfaces->hideDesktop();
-  // Nothing on screen to type into. Clearing both halves is the same
-  // as the last minimize in a stack of them.
-  setFocusedSurface(0);
-  surfaces->setFocused(0);
-  wlr_seat_keyboard_notify_clear_focus(seat);
+  surfaces->hideDesktop(output);
+  // Clear keyboard focus when hiding everything or when the focused window was
+  // just hidden. A window left visible on another monitor keeps its focus.
+  ClientSurface *focused = surfaces->find(surfaces->focusedId());
+  if (output == nullptr || focused == nullptr || focused->minimized) {
+    setFocusedSurface(0);
+    surfaces->setFocused(0);
+    wlr_seat_keyboard_notify_clear_focus(seat);
+  }
   update_pointer_focus(0);
 }
 
