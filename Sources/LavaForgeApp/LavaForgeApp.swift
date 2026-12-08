@@ -39,6 +39,11 @@ struct LavaForgeApp {
                 MenuBar {
                     Menu("LavaForge", id: "app") {
                         MenuItem(
+                            "Import Model…", id: "app.import",
+                            shortcut: KeyShortcut(KeyCode.i, .primary)
+                        ) { session.importModel() }
+                        MenuSeparator()
+                        MenuItem(
                             "Quit", id: "app.quit",
                             shortcut: KeyShortcut(KeyCode.q, .primary)
                         ) { editor.requestClose() }

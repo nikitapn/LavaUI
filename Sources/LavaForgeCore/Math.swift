@@ -198,18 +198,25 @@ public struct Ray: Equatable, Sendable {
     }
 
     /// Where along the ray it enters the unit cube centred on the origin, or
-    /// nil if it misses. The slab test; a ray starting inside answers 0.
+    /// nil if it misses. A ray starting inside answers 0.
     public func hitUnitCube() -> Float? {
+        hit(Box(min: Vec3(repeating: -0.5), max: Vec3(repeating: 0.5)))
+    }
+
+    /// Where along the ray it enters `box`, or nil if it misses. The slab
+    /// test; a ray starting inside answers 0.
+    public func hit(_ box: Box) -> Float? {
         var near = -Float.infinity
         var far = Float.infinity
         for axis in 0..<3 {
             let o = origin[axis], d = direction[axis]
+            let lo = box.min[axis], hi = box.max[axis]
             if abs(d) < 1e-9 {
-                if o < -0.5 || o > 0.5 { return nil }
+                if o < lo || o > hi { return nil }
                 continue
             }
-            var t0 = (-0.5 - o) / d
-            var t1 = (0.5 - o) / d
+            var t0 = (lo - o) / d
+            var t1 = (hi - o) / d
             if t0 > t1 { swap(&t0, &t1) }
             near = max(near, t0)
             far = min(far, t1)
@@ -217,5 +224,83 @@ public struct Ray: Equatable, Sendable {
         }
         guard far >= 0 else { return nil }
         return max(near, 0)
+    }
+}
+
+/// An axis-aligned box: a mesh's bounds, in its own space.
+public struct Box: Equatable, Sendable {
+    public var min: Vec3
+    public var max: Vec3
+
+    public init(min: Vec3, max: Vec3) {
+        self.min = min
+        self.max = max
+    }
+
+    /// The smallest box holding every point; nil for none.
+    public init?(around points: some Sequence<Vec3>) {
+        var iterator = points.makeIterator()
+        guard let first = iterator.next() else { return nil }
+        var lo = first, hi = first
+        while let p = iterator.next() {
+            lo = pointwiseMin(lo, p)
+            hi = pointwiseMax(hi, p)
+        }
+        self.init(min: lo, max: hi)
+    }
+}
+
+/// A unit quaternion, `w` last as glTF writes it.
+public struct Quat: Equatable, Sendable {
+    public var x, y, z, w: Float
+
+    public init(x: Float, y: Float, z: Float, w: Float) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.w = w
+    }
+
+    public var matrix: Mat4 {
+        let n = (x * x + y * y + z * z + w * w).squareRoot()
+        guard n > 0 else { return .identity }
+        let x = self.x / n, y = self.y / n, z = self.z / n, w = self.w / n
+        return Mat4(
+            Vec4(1 - 2 * (y * y + z * z), 2 * (x * y + z * w), 2 * (x * z - y * w), 0),
+            Vec4(2 * (x * y - z * w), 1 - 2 * (x * x + z * z), 2 * (y * z + x * w), 0),
+            Vec4(2 * (x * z + y * w), 2 * (y * z - x * w), 1 - 2 * (x * x + y * y), 0),
+            Vec4(0, 0, 0, 1)
+        )
+    }
+}
+
+extension Mat4 {
+    /// The Euler angles `Transform` uses — Z, then X, then Y — of this
+    /// matrix's rotation, its columns taken as unit length. For a rotation
+    /// R = Ry·Rx·Rz: R[1][2] = −sin x, R[0][2] = sin y cos x, R[2][2] =
+    /// cos y cos x, R[1][0] = cos x sin z, R[1][1] = cos x cos z (row, column).
+    /// At cos x = 0 only y + z is defined; z is taken as 0.
+    public var eulerZXY: Vec3 {
+        let r = { (row: Int, column: Int) in self[column, row] }
+        let sx = -r(1, 2)
+        let x = asinf(Swift.min(Swift.max(sx, -1), 1))
+        if abs(sx) > 0.99999 {
+            return Vec3(x, atan2f(-r(2, 0), r(0, 0)), 0)
+        }
+        return Vec3(x, atan2f(r(0, 2), r(2, 2)), atan2f(r(1, 0), r(1, 1)))
+    }
+
+    /// Translation, rotation and scale, for a matrix that has no shear.
+    public var decomposed: Transform {
+        let sx = Vec3(c0.x, c0.y, c0.z).length
+        let sy = Vec3(c1.x, c1.y, c1.z).length
+        let sz = Vec3(c2.x, c2.y, c2.z).length
+        var rotation = self
+        rotation.c0 = sx > 0 ? c0 / sx : c0
+        rotation.c1 = sy > 0 ? c1 / sy : c1
+        rotation.c2 = sz > 0 ? c2 / sz : c2
+        return Transform(
+            position: Vec3(c3.x, c3.y, c3.z), rotation: rotation.eulerZXY, scale: Vec3(sx, sy, sz)
+        )
     }
 }

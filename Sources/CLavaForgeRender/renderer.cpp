@@ -14,9 +14,12 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -32,6 +35,9 @@ constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t kFourcc = 0x34324241;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+// Descriptor sets: one per buffer, and a resize frees the old set before it
+// makes the new one. Eight is twice the most a set has ever been.
+constexpr uint32_t kMaxSets = 8;
 
 const char *const kDeviceExtensions[] = {
   VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
@@ -41,11 +47,34 @@ const char *const kDeviceExtensions[] = {
 };
 
 struct PushConstants {
-  float mvp[16];
-  float normalRows[12];
-  float color[4];
+  float viewProj[16];
+  float eye[4];
 };
-static_assert(sizeof(PushConstants) == 128, "the guaranteed push size");
+static_assert(sizeof(PushConstants) <= 128, "the guaranteed push size");
+
+/// A row of the instance table, as `mesh.vert` reads it (std430).
+struct GpuInstance {
+  float model[16];
+  float normalColumns[12];
+  float color[4];
+  float params[4];
+};
+static_assert(sizeof(GpuInstance) == 144, "the shader's Instance");
+
+/// A buffer object and the memory under it.
+struct Allocation {
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  /// Mapped for the buffer's life when host-visible; null otherwise.
+  void *mapped = nullptr;
+  VkDeviceSize size = 0;
+};
+
+struct Mesh {
+  Allocation vertices;
+  Allocation indices;
+  uint32_t indexCount = 0;
+};
 
 struct Buffer {
   VkImage image = VK_NULL_HANDLE;
@@ -56,6 +85,12 @@ struct Buffer {
   VkFence fence = VK_NULL_HANDLE;
   VkSemaphore done = VK_NULL_HANDLE;
   bool submitted = false;
+  // This frame's instance table and draw commands. Per buffer, not shared:
+  // the GPU may still be reading the last frame's while this one is written,
+  // and a buffer is only drawn into again once its own fence has signalled.
+  Allocation instances;
+  Allocation commands;
+  VkDescriptorSet set = VK_NULL_HANDLE;
 };
 
 void say(char *error, size_t capacity, const char *format, ...) {
@@ -74,18 +109,6 @@ bool hasExtension(const std::vector<VkExtensionProperties> &available,
                      });
 }
 
-void multiply(const float *a, const float *b, float *out) {
-  float r[16];
-  for (int c = 0; c < 4; ++c) {
-    for (int row = 0; row < 4; ++row) {
-      float sum = 0;
-      for (int k = 0; k < 4; ++k) sum += a[k * 4 + row] * b[c * 4 + k];
-      r[c * 4 + row] = sum;
-    }
-  }
-  std::memcpy(out, r, sizeof r);
-}
-
 }  // namespace
 
 struct LFRenderer {
@@ -96,8 +119,16 @@ struct LFRenderer {
   VkQueue queue = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
   VkRenderPass pass = VK_NULL_HANDLE;
+  VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
+  VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
+  /// Whether an indirect draw may start past instance 0. Without it each
+  /// mesh is drawn directly instead, with the same arguments.
+  bool indirectFirstInstance = false;
+
+  std::map<uint32_t, Mesh> meshes;
+  uint32_t nextMesh = 1;
 
   VkImage depth = VK_NULL_HANDLE;
   VkDeviceMemory depthMemory = VK_NULL_HANDLE;
@@ -136,6 +167,9 @@ struct LFRenderer {
       if (b.view) vkDestroyImageView(device, b.view, nullptr);
       if (b.image) vkDestroyImage(device, b.image, nullptr);
       if (b.memory) vkFreeMemory(device, b.memory, nullptr);
+      release(b.instances);
+      release(b.commands);
+      if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
     }
     buffers.clear();
     if (depthView) vkDestroyImageView(device, depthView, nullptr);
@@ -149,13 +183,162 @@ struct LFRenderer {
   ~LFRenderer() {
     destroyBuffers();
     if (device) {
+      for (auto &[handle, mesh] : meshes) {
+        release(mesh.vertices);
+        release(mesh.indices);
+      }
+      meshes.clear();
       if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
       if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
+      if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
+      if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
       if (pass) vkDestroyRenderPass(device, pass, nullptr);
       if (pool) vkDestroyCommandPool(device, pool, nullptr);
       vkDestroyDevice(device, nullptr);
     }
     if (instance) vkDestroyInstance(instance, nullptr);
+  }
+
+  // ─── Memory ────────────────────────────────────────────────────────────
+
+  bool allocate(Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage,
+                VkMemoryPropertyFlags properties) {
+    VkBufferCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+      .size = size,
+      .usage = usage,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+    };
+    if (vkCreateBuffer(device, &info, nullptr, &out.buffer) != VK_SUCCESS) {
+      out.buffer = VK_NULL_HANDLE;
+      return false;
+    }
+    VkMemoryRequirements reqs{};
+    vkGetBufferMemoryRequirements(device, out.buffer, &reqs);
+    VkMemoryAllocateInfo alloc{
+      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      .allocationSize = reqs.size,
+      .memoryTypeIndex = memoryType(reqs.memoryTypeBits, properties),
+    };
+    if (alloc.memoryTypeIndex == UINT32_MAX ||
+        vkAllocateMemory(device, &alloc, nullptr, &out.memory) != VK_SUCCESS ||
+        vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) {
+      release(out);
+      return false;
+    }
+    if ((properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
+        vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) !=
+          VK_SUCCESS) {
+      release(out);
+      return false;
+    }
+    out.size = size;
+    return true;
+  }
+
+  void release(Allocation &a) {
+    if (device == VK_NULL_HANDLE) return;
+    if (a.mapped) vkUnmapMemory(device, a.memory);
+    if (a.buffer) vkDestroyBuffer(device, a.buffer, nullptr);
+    if (a.memory) vkFreeMemory(device, a.memory, nullptr);
+    a = Allocation{};
+  }
+
+  /// Host memory the CPU writes each frame and the GPU reads once.
+  bool allocateShared(Allocation &out, VkDeviceSize size,
+                      VkBufferUsageFlags usage) {
+    return allocate(out, size, usage,
+                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                      VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+  }
+
+  /// Copies `bytes` into a new device-local buffer through a staging one,
+  /// and waits: a mesh is uploaded once, between frames.
+  bool upload(Allocation &out, const void *bytes, VkDeviceSize size,
+              VkBufferUsageFlags usage) {
+    Allocation staging;
+    if (!allocateShared(staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+      return false;
+    }
+    std::memcpy(staging.mapped, bytes, size);
+    if (!allocate(out, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      release(staging);
+      return false;
+    }
+    VkCommandBufferAllocateInfo cmdInfo{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      .commandPool = pool,
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      .commandBufferCount = 1,
+    };
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    bool ok = vkAllocateCommandBuffers(device, &cmdInfo, &cmd) == VK_SUCCESS &&
+              vkCreateFence(device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
+    if (ok) {
+      VkCommandBufferBeginInfo begin{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+      };
+      vkBeginCommandBuffer(cmd, &begin);
+      VkBufferCopy region{.size = size};
+      vkCmdCopyBuffer(cmd, staging.buffer, out.buffer, 1, &region);
+      vkEndCommandBuffer(cmd);
+      VkSubmitInfo submit{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd,
+      };
+      // Fenced: the next frame's submit on the same queue would order the
+      // copy before its reads anyway, but the staging buffer is freed below.
+      ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS &&
+           vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+    }
+    if (cmd) vkFreeCommandBuffers(device, pool, 1, &cmd);
+    if (fence) vkDestroyFence(device, fence, nullptr);
+    release(staging);
+    if (!ok) release(out);
+    return ok;
+  }
+
+  /// Grows buffer `b`'s instance table and command list to hold this many,
+  /// pointing its descriptor at the new table. Only for a buffer whose last
+  /// frame has finished.
+  bool reserve(Buffer &b, uint32_t instanceCount, uint32_t commandCount) {
+    const VkDeviceSize wantInstances =
+      std::max<VkDeviceSize>(64, instanceCount) * sizeof(GpuInstance);
+    if (b.instances.size < wantInstances) {
+      release(b.instances);
+      // Doubled, so a scene that grows one node at a time does not
+      // reallocate every frame.
+      if (!allocateShared(b.instances, wantInstances * 2,
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+        return false;
+      }
+      VkDescriptorBufferInfo bufferInfo{b.instances.buffer, 0, VK_WHOLE_SIZE};
+      VkWriteDescriptorSet write{
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = b.set,
+        .dstBinding = 0,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &bufferInfo,
+      };
+      vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    }
+    const VkDeviceSize wantCommands =
+      std::max<VkDeviceSize>(16, commandCount) *
+      sizeof(VkDrawIndexedIndirectCommand);
+    if (b.commands.size < wantCommands) {
+      release(b.commands);
+      if (!allocateShared(b.commands, wantCommands * 2,
+                          VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   // ─── Bring-up ──────────────────────────────────────────────────────────
@@ -302,10 +485,16 @@ struct LFRenderer {
       .queueCount = 1,
       .pQueuePriorities = &priority,
     };
+    VkPhysicalDeviceFeatures supported{};
+    vkGetPhysicalDeviceFeatures(physical, &supported);
+    VkPhysicalDeviceFeatures enabled{};
+    enabled.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
+    indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
     VkDeviceCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .queueCreateInfoCount = 1,
       .pQueueCreateInfos = &queueInfo,
+      .pEnabledFeatures = &enabled,
       .enabledExtensionCount =
         uint32_t(sizeof kDeviceExtensions / sizeof kDeviceExtensions[0]),
       .ppEnabledExtensionNames = kDeviceExtensions,
@@ -420,8 +609,41 @@ struct LFRenderer {
       .offset = 0,
       .size = sizeof(PushConstants),
     };
+    // The instance table: one storage buffer, read by the vertex shader.
+    VkDescriptorSetLayoutBinding binding{
+      .binding = 0,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .descriptorCount = 1,
+      .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+    };
+    VkDescriptorSetLayoutCreateInfo setInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      .bindingCount = 1,
+      .pBindings = &binding,
+    };
+    if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout) !=
+        VK_SUCCESS) {
+      say(error, cap, "vkCreateDescriptorSetLayout failed");
+      return false;
+    }
+    // A set per buffer, freed with the buffer set on every resize.
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets};
+    VkDescriptorPoolCreateInfo poolInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+      .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+      .maxSets = kMaxSets,
+      .poolSizeCount = 1,
+      .pPoolSizes = &poolSize,
+    };
+    if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) !=
+        VK_SUCCESS) {
+      say(error, cap, "vkCreateDescriptorPool failed");
+      return false;
+    }
     VkPipelineLayoutCreateInfo layoutInfo{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .setLayoutCount = 1,
+      .pSetLayouts = &setLayout,
       .pushConstantRangeCount = 1,
       .pPushConstantRanges = &range,
     };
@@ -457,8 +679,22 @@ struct LFRenderer {
         .pName = "main",
       },
     };
+    VkVertexInputBindingDescription vertexBinding{
+      .binding = 0,
+      .stride = sizeof(LFVertex),
+      .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    };
+    VkVertexInputAttributeDescription vertexAttributes[3] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, uint32_t(offsetof(LFVertex, position))},
+      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, uint32_t(offsetof(LFVertex, normal))},
+      {2, 0, VK_FORMAT_R32G32_SFLOAT, uint32_t(offsetof(LFVertex, uv))},
+    };
     VkPipelineVertexInputStateCreateInfo vertexInput{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+      .vertexBindingDescriptionCount = 1,
+      .pVertexBindingDescriptions = &vertexBinding,
+      .vertexAttributeDescriptionCount = 3,
+      .pVertexAttributeDescriptions = vertexAttributes,
     };
     VkPipelineInputAssemblyStateCreateInfo assembly{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
@@ -473,7 +709,7 @@ struct LFRenderer {
       .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
       .polygonMode = VK_POLYGON_MODE_FILL,
       .cullMode = VK_CULL_MODE_BACK_BIT,
-      // Counter-clockwise from outside, as the shader lists them. The
+      // Counter-clockwise from outside, as meshes are wound. The
       // projection's Y flip puts the picture upright in Vulkan's y-down
       // framebuffer, and the winding as seen stays counter-clockwise.
       .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
@@ -707,6 +943,17 @@ struct LFRenderer {
       say(error, cap, "command buffer or fence failed");
       return false;
     }
+    VkDescriptorSetAllocateInfo setAlloc{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      .descriptorPool = descriptorPool,
+      .descriptorSetCount = 1,
+      .pSetLayouts = &setLayout,
+    };
+    if (vkAllocateDescriptorSets(device, &setAlloc, &b.set) != VK_SUCCESS ||
+        !reserve(b, 0, 0)) {
+      say(error, cap, "instance table failed");
+      return false;
+    }
     if (canExportFence) {
       VkExportSemaphoreCreateInfo exportable{
         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
@@ -727,8 +974,73 @@ struct LFRenderer {
 
   // ─── Drawing ───────────────────────────────────────────────────────────
 
-  void record(Buffer &b, const LFCamera &camera, const LFInstance *instances,
-              uint32_t count) {
+  /// One mesh's run of rows in the instance table.
+  struct Draw {
+    const Mesh *mesh;
+    uint32_t first;
+    uint32_t count;
+  };
+
+  /// Writes buffer `b`'s instance table and draw commands for this frame,
+  /// grouped by mesh, and returns the draws. Instances of a mesh the
+  /// renderer does not have are left out.
+  std::vector<Draw> prepare(Buffer &b, const LFInstance *instances,
+                            uint32_t count) {
+    std::map<uint32_t, std::vector<uint32_t>> byMesh;
+    for (uint32_t i = 0; i < count; ++i) {
+      if (meshes.count(instances[i].mesh)) byMesh[instances[i].mesh].push_back(i);
+    }
+    uint32_t total = 0;
+    for (auto &[mesh, list] : byMesh) total += uint32_t(list.size());
+    std::vector<Draw> draws;
+    if (!reserve(b, total, uint32_t(byMesh.size()))) return draws;
+
+    auto *rows = static_cast<GpuInstance *>(b.instances.mapped);
+    auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(b.commands.mapped);
+    uint32_t row = 0;
+    for (auto &[handle, list] : byMesh) {
+      const Mesh &mesh = meshes.at(handle);
+      commands[draws.size()] = VkDrawIndexedIndirectCommand{
+        .indexCount = mesh.indexCount,
+        .instanceCount = uint32_t(list.size()),
+        .firstIndex = 0,
+        .vertexOffset = 0,
+        .firstInstance = row,
+      };
+      draws.push_back({&mesh, row, uint32_t(list.size())});
+      for (uint32_t i : list) write(rows[row++], instances[i]);
+    }
+    return draws;
+  }
+
+  static void write(GpuInstance &out, const LFInstance &in) {
+    std::memcpy(out.model, in.model, sizeof out.model);
+    // The normal matrix: the upper 3x3's inverse transpose, which is its
+    // cofactor matrix over its determinant. M(r, c) reads column-major.
+    const auto M = [&](int r, int c) { return in.model[c * 4 + r]; };
+    float C[3][3];
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 3; ++c) {
+        const int r1 = (r + 1) % 3, r2 = (r + 2) % 3;
+        const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
+        // Cyclic indices carry the cofactor's sign with them.
+        C[r][c] = M(r1, c1) * M(r2, c2) - M(r1, c2) * M(r2, c1);
+      }
+    }
+    const float det = M(0, 0) * C[0][0] + M(0, 1) * C[0][1] + M(0, 2) * C[0][2];
+    const float inv = std::abs(det) > 1e-20f ? 1.0f / det : 0.0f;
+    for (int c = 0; c < 3; ++c) {
+      for (int r = 0; r < 3; ++r) out.normalColumns[c * 4 + r] = C[r][c] * inv;
+      out.normalColumns[c * 4 + 3] = 0;
+    }
+    std::memcpy(out.color, in.color, sizeof out.color);
+    out.params[0] = in.checker;
+    out.params[1] = in.selected ? 1.0f : 0.0f;
+    out.params[2] = in.cube_edges ? 1.0f : 0.0f;
+    out.params[3] = 0;
+  }
+
+  void record(Buffer &b, const LFCamera &camera, const std::vector<Draw> &draws) {
     VkCommandBufferBeginInfo begin{
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -752,29 +1064,32 @@ struct LFRenderer {
     VkRect2D scissor{{0, 0}, {width, height}};
     vkCmdSetViewport(b.cmd, 0, 1, &viewport);
     vkCmdSetScissor(b.cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
+                            1, &b.set, 0, nullptr);
+    PushConstants push{};
+    std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
+    std::memcpy(push.eye, camera.eye, sizeof push.eye);
+    vkCmdPushConstants(b.cmd, layout,
+                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof push, &push);
 
-    for (uint32_t i = 0; i < count; ++i) {
-      const LFInstance &inst = instances[i];
-      PushConstants push{};
-      multiply(camera.view_proj, inst.model, push.mvp);
-      // Rows of the model's 3x3, normalised: right for rotation and uniform
-      // scale, which is all the scene has. The ground's flattened scale
-      // would need the inverse transpose; its normals are all +y anyway.
-      for (int row = 0; row < 3; ++row) {
-        float x = inst.model[0 * 4 + row], y = inst.model[1 * 4 + row],
-              z = inst.model[2 * 4 + row];
-        push.normalRows[row * 4 + 0] = x;
-        push.normalRows[row * 4 + 1] = y;
-        push.normalRows[row * 4 + 2] = z;
-        push.normalRows[row * 4 + 3] = 0;
+    // A mesh at a time, its instances as one draw whose arguments are read
+    // from `commands` — the shape a mesh made on the GPU will need, whose
+    // index count only the GPU knows.
+    for (size_t i = 0; i < draws.size(); ++i) {
+      const Draw &draw = draws[i];
+      const VkDeviceSize offset = 0;
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &offset);
+      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0,
+                           VK_INDEX_TYPE_UINT32);
+      if (indirectFirstInstance) {
+        vkCmdDrawIndexedIndirect(
+          b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
+          1, sizeof(VkDrawIndexedIndirectCommand));
+      } else {
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0,
+                         draw.first);
       }
-      push.normalRows[3] = inst.checker;
-      std::memcpy(push.color, inst.color, sizeof push.color);
-      push.color[3] = inst.selected ? 2.0f : 1.0f;
-      vkCmdPushConstants(b.cmd, layout,
-                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                         0, sizeof push, &push);
-      vkCmdDraw(b.cmd, 36, 1, 0, 0);
     }
     vkCmdEndRenderPass(b.cmd);
 
@@ -870,7 +1185,7 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
     vkResetFences(r->device, 1, &b.fence);
   }
   vkResetCommandBuffer(b.cmd, 0);
-  r->record(b, *camera, instances, count);
+  r->record(b, *camera, r->prepare(b, instances, count));
 
   VkSubmitInfo submit{
     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -903,6 +1218,49 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
   }
   vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
   return -1;
+}
+
+uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
+                                 uint32_t vertex_count, const uint32_t *indices,
+                                 uint32_t index_count, char *error,
+                                 size_t error_capacity) {
+  if (vertex_count == 0 || index_count == 0 || index_count % 3 != 0) {
+    say(error, error_capacity, "a mesh needs vertices and whole triangles");
+    return 0;
+  }
+  // An index past the end reads memory the mesh does not own, on the GPU,
+  // where nothing reports it.
+  for (uint32_t i = 0; i < index_count; ++i) {
+    if (indices[i] >= vertex_count) {
+      say(error, error_capacity, "index %u names vertex %u of %u", i,
+          indices[i], vertex_count);
+      return 0;
+    }
+  }
+  Mesh mesh;
+  if (!r->upload(mesh.vertices, vertices, VkDeviceSize(vertex_count) * sizeof(LFVertex),
+                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+      !r->upload(mesh.indices, indices, VkDeviceSize(index_count) * sizeof(uint32_t),
+                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+    r->release(mesh.vertices);
+    say(error, error_capacity, "could not upload %u vertices", vertex_count);
+    return 0;
+  }
+  mesh.indexCount = index_count;
+  const uint32_t handle = r->nextMesh++;
+  r->meshes[handle] = mesh;
+  return handle;
+}
+
+void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
+  auto it = r->meshes.find(handle);
+  if (it == r->meshes.end()) return;
+  // Rare — a mesh nothing will name again — so the simple wait, rather than
+  // a queue of meshes freed once their frames retire.
+  vkDeviceWaitIdle(r->device);
+  r->release(it->second.vertices);
+  r->release(it->second.indices);
+  r->meshes.erase(it);
 }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {

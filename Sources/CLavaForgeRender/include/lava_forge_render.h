@@ -30,17 +30,32 @@ typedef struct {
   uint32_t stride;
 } LFBufferInfo;
 
-/// One cube to draw. Column-major, like everything Vulkan reads.
+/// One vertex of a mesh, as the vertex shader reads it.
+typedef struct {
+  float position[3];
+  float normal[3];
+  float uv[2];
+} LFVertex;
+
+/// One mesh to draw, somewhere. Column-major, like everything Vulkan reads.
 typedef struct {
   float model[16];
+  /// sRGB, alpha last.
   float color[4];
+  /// What `lf_renderer_create_mesh` returned.
+  uint32_t mesh;
   /// Squares per side on the top face, for a ground plane; 0 for none.
   float checker;
   uint32_t selected;
+  /// Outline the edges of the unit cube: only right for a mesh whose local
+  /// coordinates are that cube's.
+  uint32_t cube_edges;
 } LFInstance;
 
 typedef struct {
   float view_proj[16];
+  /// Where the camera is, for the selection's rim light; `[3]` unused.
+  float eye[4];
   float clear[4];
 } LFCamera;
 
@@ -62,7 +77,19 @@ int lf_renderer_allocate(LFRenderer *renderer, uint32_t width, uint32_t height,
                          uint32_t count, LFBufferInfo *out,
                          char *error, size_t error_capacity);
 
-/// Draws into buffer `index` of the current set.
+/// Uploads a mesh, once, into memory on the GPU. Returns its handle, never 0,
+/// or 0 with a reason in `error`. Indices are triangles, counter-clockwise
+/// seen from outside; each must name one of `vertex_count` vertices.
+uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
+                                 const LFVertex *vertices, uint32_t vertex_count,
+                                 const uint32_t *indices, uint32_t index_count,
+                                 char *error, size_t error_capacity);
+
+/// Frees a mesh, after any frame drawing it. Unknown handles are ignored.
+void lf_renderer_destroy_mesh(LFRenderer *renderer, uint32_t mesh);
+
+/// Draws into buffer `index` of the current set. An instance naming a mesh
+/// the renderer does not have is skipped.
 ///
 /// Returns a sync_file descriptor that signals when the GPU has finished —
 /// the caller owns it — or -1 when one could not be exported, in which case

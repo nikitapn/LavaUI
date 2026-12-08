@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Writes lamp.glb beside this file: a lava lamp's body, for LavaForge.
+
+Three meshes turned on a lathe from profile curves — the base, the bottle and
+the cap — under one node, "Lava Lamp". Standard library only; run it again
+after changing a profile. The bottle is opaque until the engine draws glass:
+the wax inside it is the next thing to build.
+
+glTF stores colours linear; the picks below are sRGB, as everything else in
+LavaForge is, and converted on the way out.
+"""
+
+import json
+import math
+import struct
+from pathlib import Path
+
+SEGMENTS = 64  # around the axis
+CREASE = math.radians(35)  # sharper than this between profile segments is an edge
+
+# (radius, height) from the axis outwards and upwards, each closed at the
+# axis so the mesh has no holes. Counter-clockwise faces need the profile to
+# run bottom to top.
+BASE = [(0.0, 0.0), (0.95, 0.0), (0.95, 0.08), (0.55, 1.35), (0.50, 1.40), (0.0, 1.40)]
+BOTTLE = [
+    (0.0, 1.40), (0.48, 1.40), (0.57, 1.60), (0.62, 1.90), (0.61, 2.20),
+    (0.56, 2.60), (0.48, 3.00), (0.39, 3.35), (0.33, 3.60), (0.0, 3.60),
+]
+CAP = [(0.0, 3.60), (0.36, 3.60), (0.35, 3.70), (0.15, 4.25), (0.0, 4.25)]
+
+PARTS = [
+    ("Base", BASE, (0.55, 0.56, 0.60)),
+    ("Bottle", BOTTLE, (0.42, 0.22, 0.62)),
+    ("Cap", CAP, (0.55, 0.56, 0.60)),
+]
+
+
+def linear(c):
+    return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+
+def normalize(v):
+    length = math.sqrt(sum(x * x for x in v))
+    return tuple(x / length for x in v) if length > 0 else v
+
+
+def lathe(profile):
+    """Positions, normals, uvs and indices of `profile` turned about y."""
+    # Each profile segment's outward normal in the (r, y) plane.
+    seg_normals = []
+    for (r0, y0), (r1, y1) in zip(profile, profile[1:]):
+        dr, dy = r1 - r0, y1 - y0
+        seg_normals.append(normalize((dy, -dr)))
+
+    def end_normal(i, at_start):
+        """Segment i's normal at one end: shared with its neighbour there
+        when the profile bends gently, its own at a crease."""
+        n = seg_normals[i]
+        j = i - 1 if at_start else i + 1
+        if 0 <= j < len(seg_normals):
+            m = seg_normals[j]
+            if math.acos(max(-1.0, min(1.0, n[0] * m[0] + n[1] * m[1]))) < CREASE:
+                return normalize((n[0] + m[0], n[1] + m[1]))
+        return n
+
+    length = [0.0]
+    for (r0, y0), (r1, y1) in zip(profile, profile[1:]):
+        length.append(length[-1] + math.hypot(r1 - r0, y1 - y0))
+
+    positions, normals, uvs, indices = [], [], [], []
+    for i, ((r0, y0), (r1, y1)) in enumerate(zip(profile, profile[1:])):
+        rings = []
+        for (r, y), n, v in ((( r0, y0), end_normal(i, True), length[i]),
+                             ((r1, y1), end_normal(i, False), length[i + 1])):
+            ring = len(positions)
+            for j in range(SEGMENTS + 1):  # the seam column twice, for its uv
+                a = 2 * math.pi * j / SEGMENTS
+                c, s = math.cos(a), math.sin(a)
+                positions.append((r * c, y, r * s))
+                normals.append(normalize((n[0] * c, n[1], n[0] * s)))
+                uvs.append((j / SEGMENTS, 1 - v / length[-1]))
+            rings.append(ring)
+        a, b = rings
+        for j in range(SEGMENTS):
+            # Counter-clockwise from outside, profile running upwards.
+            indices += [a + j, b + j, a + j + 1, a + j + 1, b + j, b + j + 1]
+    return positions, normals, uvs, indices
+
+
+def check_winding(positions, normals, indices):
+    """Every triangle with area faces the way its normals do."""
+    for t in range(0, len(indices), 3):
+        p = [positions[i] for i in indices[t:t + 3]]
+        e1 = [p[1][k] - p[0][k] for k in range(3)]
+        e2 = [p[2][k] - p[0][k] for k in range(3)]
+        face = (e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0])
+        if sum(x * x for x in face) < 1e-12:
+            continue  # a sliver at the axis
+        n = [sum(normals[i][k] for i in indices[t:t + 3]) for k in range(3)]
+        assert sum(face[k] * n[k] for k in range(3)) > 0, f"triangle {t // 3} faces inwards"
+
+
+def main():
+    binary = bytearray()
+    views, accessors, meshes, materials, nodes = [], [], [], [], []
+
+    def add_view(data, target):
+        while len(binary) % 4:
+            binary.append(0)
+        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data), "target": target})
+        binary.extend(data)
+        return len(views) - 1
+
+    def add_floats(rows, kind):
+        flat = [x for row in rows for x in row]
+        view = add_view(struct.pack(f"<{len(flat)}f", *flat), 34962)
+        width = len(rows[0])
+        accessor = {"bufferView": view, "componentType": 5126, "count": len(rows), "type": kind}
+        if kind == "VEC3":
+            accessor["min"] = [min(r[k] for r in rows) for k in range(width)]
+            accessor["max"] = [max(r[k] for r in rows) for k in range(width)]
+        accessors.append(accessor)
+        return len(accessors) - 1
+
+    for name, profile, colour in PARTS:
+        positions, normals, uvs, indices = lathe(profile)
+        check_winding(positions, normals, indices)
+        p = add_floats(positions, "VEC3")
+        n = add_floats(normals, "VEC3")
+        t = add_floats(uvs, "VEC2")
+        iv = add_view(struct.pack(f"<{len(indices)}I", *indices), 34963)
+        accessors.append({"bufferView": iv, "componentType": 5125, "count": len(indices), "type": "SCALAR"})
+        materials.append({
+            "name": name,
+            "pbrMetallicRoughness": {"baseColorFactor": [linear(c) for c in colour] + [1.0]},
+        })
+        meshes.append({"name": name, "primitives": [{
+            "attributes": {"POSITION": p, "NORMAL": n, "TEXCOORD_0": t},
+            "indices": len(accessors) - 1, "material": len(materials) - 1,
+        }]})
+        nodes.append({"name": name, "mesh": len(meshes) - 1})
+
+    # The lamp is drawn at 0.6 of the profile's size, which puts it about as
+    # tall as the scene's orbit, standing in the middle of it.
+    nodes.insert(0, {"name": "Lava Lamp", "scale": [0.6, 0.6, 0.6], "children": [1, 2, 3]})
+    document = {
+        "asset": {"version": "2.0", "generator": "make_lamp.py"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": nodes,
+        "meshes": meshes,
+        "materials": materials,
+        "accessors": accessors,
+        "bufferViews": views,
+        "buffers": [{"byteLength": len(binary)}],
+    }
+
+    text = json.dumps(document, separators=(",", ":")).encode()
+    text += b" " * (-len(text) % 4)
+    binary += b"\0" * (-len(binary) % 4)
+    out = struct.pack("<III", 0x46546C67, 2, 12 + 8 + len(text) + 8 + len(binary))
+    out += struct.pack("<II", len(text), 0x4E4F534A) + text
+    out += struct.pack("<II", len(binary), 0x004E4942) + bytes(binary)
+    target = Path(__file__).with_name("lamp.glb")
+    target.write_bytes(out)
+    print(f"{target}: {len(out)} bytes")
+
+
+if __name__ == "__main__":
+    main()

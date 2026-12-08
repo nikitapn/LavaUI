@@ -55,6 +55,7 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setPaused(paused: Bool) { engine.setPaused(paused) }
     override func loadScripts(path: String) throws -> ForgeScripts { try engine.loadScripts(path) }
     override func resetScene() { engine.resetScene() }
+    override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
 
     override func crash() {
         log("crashing, as asked")

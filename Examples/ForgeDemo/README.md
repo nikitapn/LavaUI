@@ -1,7 +1,7 @@
 # ForgeDemo
 
 A LavaForge project: the scripts the built-in demo scene names (`Spin`, `Bob`,
-`Pulse`).
+`Pulse`), and a lava lamp's body in `Assets/lamp.glb`.
 
     LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 
@@ -16,3 +16,9 @@ A script is a `NodeScript` from `ForgeSDK` (`LavaForgeScript`), listed in the
 library's one entry point, `lava_forge_scripts`. Its own fields are lost on
 every reload: what has to carry over belongs on the node, and
 `node.authored` is where the scene put it.
+
+Every `.glb` and `.gltf` in `Assets/` is imported into the scene when an
+engine starts — a stand-in until scenes are saved in a project. Import Model…
+(Ctrl+I) adds any other. `Assets/make_lamp.py` writes the lamp: three meshes
+turned on a lathe from profile curves, standard library only. A node's glTF
+`extras` can bind a script: `{"script": "Spin", "parameters": "speed = 2"}`.

@@ -42,9 +42,12 @@ final class ForgeMathTests: XCTestCase {
 }
 
 final class ForgeSceneTests: XCTestCase {
+    /// Mesh 0 is the unit cube, as in the engine.
+    private let cubeBounds: (Int32) -> Box? = { $0 == 0 ? MeshData.cube.bounds : nil }
+
     func testChildrenInheritTheirParentsTransform() {
         var scene = Scene()
-        let parent = scene.add("Parent", transform: Transform(position: Vec3(10, 0, 0)), shape: .group)
+        let parent = scene.add("Parent", transform: Transform(position: Vec3(10, 0, 0)))
         scene.add("Child", parent: parent, transform: Transform(position: Vec3(0, 1, 0)))
         let world = scene.worldMatrices()
         XCTAssertEqual(world[1].transformPoint(.zero), Vec3(10, 1, 0))
@@ -52,25 +55,26 @@ final class ForgeSceneTests: XCTestCase {
 
     func testPickFindsTheNearestCube() {
         var scene = Scene()
-        let far = scene.add("Far", transform: Transform(position: Vec3(0, 0, -5)))
-        let near = scene.add("Near", transform: Transform(position: Vec3(0, 0, 0)))
+        let far = scene.add("Far", transform: Transform(position: Vec3(0, 0, -5)), mesh: 0)
+        let near = scene.add("Near", transform: Transform(position: Vec3(0, 0, 0)), mesh: 0)
         _ = far
         let ray = Ray(origin: Vec3(0, 0, 10), direction: Vec3(0, 0, -1))
-        XCTAssertEqual(scene.pick(ray), near)
+        XCTAssertEqual(scene.pick(ray, bounds: cubeBounds), near)
     }
 
     func testPickRespectsScaleAndRotation() {
         var scene = Scene()
-        let wide = scene.add("Wide", transform: Transform(scale: Vec3(6, 1, 1)))
-        XCTAssertEqual(scene.pick(Ray(origin: Vec3(2.5, 0, 10), direction: Vec3(0, 0, -1))), wide)
+        let wide = scene.add("Wide", transform: Transform(scale: Vec3(6, 1, 1)), mesh: 0)
+        let ray = Ray(origin: Vec3(2.5, 0, 10), direction: Vec3(0, 0, -1))
+        XCTAssertEqual(scene.pick(ray, bounds: cubeBounds), wide)
         scene.update(wide) { $0.transform.rotation.y = .pi / 2 }
-        XCTAssertNil(scene.pick(Ray(origin: Vec3(2.5, 0, 10), direction: Vec3(0, 0, -1))))
+        XCTAssertNil(scene.pick(ray, bounds: cubeBounds))
     }
 
     func testGroupsAreNotPickable() {
         var scene = Scene()
-        scene.add("Group", shape: .group)
-        XCTAssertNil(scene.pick(Ray(origin: Vec3(0, 0, 10), direction: Vec3(0, 0, -1))))
+        scene.add("Group")
+        XCTAssertNil(scene.pick(Ray(origin: Vec3(0, 0, 10), direction: Vec3(0, 0, -1)), bounds: cubeBounds))
     }
 
     func testCameraRayThroughTheCentreHitsTheTarget() throws {
@@ -88,8 +92,8 @@ final class ForgeSceneTests: XCTestCase {
 
     func testTheSummaryNamesEachNodesScript() {
         var scene = Scene()
-        let group = scene.add("Orbit", shape: .group, script: ScriptBinding("Spin", "speed = 2"))
-        scene.add("Still", parent: group)
+        let group = scene.add("Orbit", script: ScriptBinding("Spin", "speed = 2"))
+        scene.add("Still", parent: group, mesh: 0)
         let summary = SceneSummary(scene, selected: -1, paused: false)
         XCTAssertEqual(summary.nodes.map(\.script), ["Spin", ""])
         XCTAssertEqual(scene[group]?.script, ScriptBinding("Spin", "speed = 2"))
@@ -97,7 +101,7 @@ final class ForgeSceneTests: XCTestCase {
 
     func testSummaryDepths() {
         var scene = Scene()
-        let a = scene.add("A", shape: .group)
+        let a = scene.add("A")
         let b = scene.add("B", parent: a)
         scene.add("C", parent: b)
         scene.add("D")
@@ -151,5 +155,176 @@ final class BufferSetsTests: XCTestCase {
         XCTAssertNotNil(sets.request(width: 10, height: 10))
         sets.requestFailed()
         XCTAssertNotNil(sets.request(width: 10, height: 10))
+    }
+}
+
+final class ForgeMeshTests: XCTestCase {
+    func testTheCubeIsWholeAndFacesOutward() throws {
+        let cube = MeshData.cube
+        XCTAssertTrue(cube.isValid)
+        XCTAssertEqual(cube.indices.count, 36)
+        XCTAssertEqual(cube.bounds, Box(min: Vec3(repeating: -0.5), max: Vec3(repeating: 0.5)))
+        // Every triangle counter-clockwise from outside: its winding normal
+        // agrees with the vertex normals.
+        for t in stride(from: 0, to: cube.indices.count, by: 3) {
+            let a = Int(cube.indices[t]), b = Int(cube.indices[t + 1]), c = Int(cube.indices[t + 2])
+            let face = (cube.positions[b] - cube.positions[a]).cross(cube.positions[c] - cube.positions[a])
+            XCTAssertGreaterThan(face.dot(cube.normals[a]), 0)
+        }
+    }
+
+    func testARayHitsABoxAnywhere() {
+        let box = Box(min: Vec3(1, 1, 1), max: Vec3(2, 3, 2))
+        XCTAssertEqual(Ray(origin: Vec3(1.5, 2, 10), direction: Vec3(0, 0, -1)).hit(box), 8)
+        XCTAssertNil(Ray(origin: Vec3(0, 0, 10), direction: Vec3(0, 0, -1)).hit(box))
+    }
+
+    func testDecomposingATransformGivesItBack() {
+        let original = Transform(
+            position: Vec3(1, -2, 3), rotation: Vec3(0.3, -1.1, 0.7), scale: Vec3(2, 0.5, 1.5)
+        )
+        let back = original.matrix.decomposed
+        assertClose(back.matrix, original.matrix)
+        XCTAssertEqual(back.scale.x, 2, accuracy: 1e-5)
+    }
+
+    func testAQuaternionBecomesTheSameRotation() {
+        // 90° about y: x goes to −z.
+        let half = Float.pi / 4
+        let q = Quat(x: 0, y: sinf(half), z: 0, w: cosf(half))
+        let transform = Transform(rotation: q.matrix.eulerZXY)
+        let x = transform.matrix.transformDirection(Vec3(1, 0, 0))
+        XCTAssertEqual(x.z, -1, accuracy: 1e-5)
+        XCTAssertEqual(x.x, 0, accuracy: 1e-5)
+    }
+
+    private func assertClose(_ a: Mat4, _ b: Mat4, file: StaticString = #filePath, line: UInt = #line) {
+        for (x, y) in zip(a.floats, b.floats) { XCTAssertEqual(x, y, accuracy: 1e-4, file: file, line: line) }
+    }
+}
+
+final class GLTFTests: XCTestCase {
+    /// A GLB with one buffer: whatever `binary` holds, padded.
+    private func glb(_ json: [String: Any], _ binary: Data) throws -> Data {
+        var text = try JSONSerialization.data(withJSONObject: json)
+        while text.count % 4 != 0 { text.append(0x20) }
+        var bin = binary
+        while bin.count % 4 != 0 { bin.append(0) }
+        var out = Data()
+        func u32(_ v: UInt32) { withUnsafeBytes(of: v.littleEndian) { out.append(contentsOf: $0) } }
+        u32(0x4654_6C67); u32(2); u32(UInt32(12 + 8 + text.count + 8 + bin.count))
+        u32(UInt32(text.count)); u32(0x4E4F_534A); out.append(text)
+        u32(UInt32(bin.count)); u32(0x004E_4942); out.append(bin)
+        return out
+    }
+
+    private func bytes<T>(_ values: [T]) -> Data { values.withUnsafeBytes { Data($0) } }
+
+    /// A triangle (positions, u16 indices), no normals, in a mesh with a red
+    /// material; under a parent with a matrix that has a script in extras.
+    private func triangleModel() throws -> Data {
+        let positions = bytes([Float(0), 0, 0, 1, 0, 0, 0, 1, 0])  // 36 bytes
+        let indices = bytes([UInt16(0), 1, 2])  // 6 bytes
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "scene": 0,
+            "scenes": [["nodes": [0]]],
+            "nodes": [
+                ["name": "Holder", "children": [1],
+                 "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1],
+                 "extras": ["script": "Spin", "parameters": "speed = 2"]],
+                ["name": "Tri", "mesh": 0, "translation": [0, 1, 0], "scale": [2, 2, 2]],
+            ],
+            "meshes": [["name": "Triangle", "primitives": [["attributes": ["POSITION": 0], "indices": 1, "material": 0]]]],
+            "materials": [["pbrMetallicRoughness": ["baseColorFactor": [1, 0, 0.5, 1]]]],
+            "accessors": [
+                ["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"],
+                ["bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"],
+            ],
+            "bufferViews": [
+                ["buffer": 0, "byteOffset": 0, "byteLength": 36],
+                ["buffer": 0, "byteOffset": 36, "byteLength": 6],
+            ],
+            "buffers": [["byteLength": 42]],
+        ]
+        return try glb(json, positions + indices)
+    }
+
+    func testAGLBBecomesMeshesAndNodes() throws {
+        let model = try GLTFModel.parse(triangleModel())
+        XCTAssertEqual(model.meshes.count, 1)
+        let mesh = model.meshes[0]
+        XCTAssertEqual(mesh.data.indices, [0, 1, 2])
+        XCTAssertEqual(mesh.data.positions[1], Vec3(1, 0, 0))
+        // No normals in the file: made from the face, which faces +z.
+        XCTAssertEqual(mesh.data.normals[0], Vec3(0, 0, 1))
+        // Linear 0.5 in the file is sRGB ~0.735 here.
+        XCTAssertEqual(mesh.color.x, 1, accuracy: 1e-5)
+        XCTAssertEqual(mesh.color.z, 0.7354, accuracy: 1e-3)
+
+        XCTAssertEqual(model.nodes.map(\.name), ["Holder", "Tri"])
+        XCTAssertEqual(model.nodes[1].parent, 0)
+        XCTAssertEqual(model.nodes[0].transform.position, Vec3(5, 0, 0))
+        XCTAssertEqual(model.nodes[0].script, ScriptBinding("Spin", "speed = 2"))
+        XCTAssertNil(model.nodes[0].mesh)
+        XCTAssertEqual(model.nodes[1].mesh, 0)
+        XCTAssertEqual(model.nodes[1].transform.scale, Vec3(repeating: 2))
+    }
+
+    func testAGLTFWithADataURIReads() throws {
+        let payload = bytes([Float(0), 0, 0, 0, 0, 1, 1, 0, 0])
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [["mesh": 0]],
+            "meshes": [["primitives": [["attributes": ["POSITION": 0]]]]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"]],
+            "bufferViews": [["buffer": 0, "byteLength": 36]],
+            "buffers": [["byteLength": 36,
+                         "uri": "data:application/octet-stream;base64," + payload.base64EncodedString()]],
+        ]
+        let model = try GLTFModel.parse(JSONSerialization.data(withJSONObject: json))
+        // No indices: the vertices in order.
+        XCTAssertEqual(model.meshes.first?.data.indices, [0, 1, 2])
+        XCTAssertEqual(model.nodes.count, 1)
+    }
+
+    func testAMeshOfTwoMaterialsIsAChildNodeEach() throws {
+        let positions = bytes([Float(0), 0, 0, 1, 0, 0, 0, 1, 0])
+        let primitive: [String: Any] = ["attributes": ["POSITION": 0]]
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [["name": "Both", "mesh": 0], ["name": "Again", "mesh": 0]],
+            "meshes": [["name": "Pair", "primitives": [primitive, primitive, ["attributes": ["POSITION": 0], "mode": 1]]]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"]],
+            "bufferViews": [["buffer": 0, "byteLength": 36]],
+            "buffers": [["byteLength": 36]],
+        ]
+        let model = try GLTFModel.parse(glb(json, positions))
+        // Read once though two nodes use it; the line primitive skipped.
+        XCTAssertEqual(model.meshes.map(\.name), ["Pair #0", "Pair #1"])
+        XCTAssertEqual(model.skipped.count, 1)
+        XCTAssertEqual(model.nodes.map(\.name), ["Both", "Pair #0", "Pair #1", "Again", "Pair #0", "Pair #1"])
+        XCTAssertEqual(model.nodes[1].parent, 0)
+        XCTAssertEqual(model.nodes[4].parent, 3)
+    }
+
+    func testBrokenFilesSayWhy() throws {
+        XCTAssertThrowsError(try GLTFModel.parse(Data("not json".utf8)))
+        let outside: [String: Any] = [
+            "asset": ["version": "2.0"], "buffers": [["byteLength": 4, "uri": "../secret.bin"]],
+        ]
+        XCTAssertThrowsError(try GLTFModel.parse(
+            JSONSerialization.data(withJSONObject: outside), baseURL: URL(fileURLWithPath: "/tmp")
+        )) { XCTAssertTrue("\($0)".contains("outside")) }
+        // An accessor reaching past its buffer.
+        let short: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [["mesh": 0]],
+            "meshes": [["primitives": [["attributes": ["POSITION": 0]]]]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 30, "type": "VEC3"]],
+            "bufferViews": [["buffer": 0, "byteLength": 36]],
+            "buffers": [["byteLength": 36]],
+        ]
+        XCTAssertThrowsError(try GLTFModel.parse(glb(short, bytes([Float](repeating: 0, count: 9)))))
     }
 }

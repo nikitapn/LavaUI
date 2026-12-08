@@ -3,13 +3,15 @@
 // compositor treats its bytes as sRGB already (docs/colour-and-blending.md).
 
 layout(push_constant) uniform Push {
-  mat4 mvp;
-  vec4 normalRows[3];
-  vec4 color;
+  mat4 viewProj;
+  vec4 eye;
 } pc;
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec3 vLocal;
+layout(location = 2) in vec3 vWorld;
+layout(location = 3) flat in vec4 vColor;
+layout(location = 4) flat in vec4 vParams;
 layout(location = 0) out vec4 outColor;
 
 vec3 toLinear(vec3 c) {
@@ -23,33 +25,39 @@ vec3 toSrgb(vec3 c) {
 }
 
 void main() {
-  vec3 base = toLinear(pc.color.rgb);
+  vec3 base = toLinear(vColor.rgb);
 
-  float checker = pc.normalRows[0].w;
+  float checker = vParams.x;
   if (checker > 0.0) {
     vec2 cell = floor((vLocal.xz + 0.5) * checker);
     base *= mod(cell.x + cell.y, 2.0) < 0.5 ? 1.0 : 0.82;
   }
 
   vec3 n = normalize(vNormal);
+  vec3 view = normalize(pc.eye.xyz - vWorld);
   const vec3 light = normalize(vec3(0.45, 0.85, 0.35));
   float diffuse = max(dot(n, light), 0.0);
   float sky = 0.5 + 0.5 * n.y;
   vec3 lit = base * (0.18 + 0.12 * sky + 0.8 * diffuse);
 
-  // Edges: where two of the local coordinates sit on the cube's surface.
-  // fwidth keeps the line a pixel or so wide at any distance or scale.
-  vec3 d = 0.5 - abs(vLocal);
-  vec3 w = fwidth(vLocal) * 1.5;
-  vec3 near = 1.0 - smoothstep(vec3(0.0), w, d);
-  float edge = clamp(near.x * near.y + near.y * near.z + near.x * near.z, 0.0, 1.0);
+  bool selected = vParams.y > 0.5;
+  vec3 orange = toLinear(vec3(1.0, 0.62, 0.18));
 
-  bool selected = pc.color.a > 1.5;
-  if (checker <= 0.0) {
-    vec3 edgeColor = selected ? toLinear(vec3(1.0, 0.62, 0.18)) : lit * 0.55;
-    lit = mix(lit, edgeColor, edge);
+  // The unit cube's edges: where two of the local coordinates sit on its
+  // surface. fwidth keeps the line a pixel or so wide at any distance.
+  if (vParams.z > 0.5) {
+    vec3 d = 0.5 - abs(vLocal);
+    vec3 w = fwidth(vLocal) * 1.5;
+    vec3 near = 1.0 - smoothstep(vec3(0.0), w, d);
+    float edge = clamp(near.x * near.y + near.y * near.z + near.x * near.z, 0.0, 1.0);
+    lit = mix(lit, selected ? orange : lit * 0.55, edge);
   }
-  if (selected) lit += toLinear(vec3(0.10, 0.06, 0.0));
+  // Any other mesh shows it is selected by its silhouette: a rim that is
+  // brightest where the surface turns away from the eye.
+  if (selected) {
+    float rim = pow(1.0 - max(dot(n, view), 0.0), 2.5);
+    lit += orange * rim * 0.9 + toLinear(vec3(0.10, 0.06, 0.0));
+  }
 
   outColor = vec4(toSrgb(lit), 1.0);
 }

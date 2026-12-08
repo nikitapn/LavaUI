@@ -10,10 +10,17 @@ final class Engine: @unchecked Sendable {
 
     var renderer: OpaquePointer?
     var scene: Scene
-    /// The scene as it was made: what `ResetScene` returns to, and each
-    /// script's `Node.authored`.
-    let authored: Scene
+    /// The scene as it was made, imports included: what `ResetScene` returns
+    /// to, and each script's `Node.authored`.
+    var authored: Scene
     let scripts = ScriptHost()
+
+    /// Every mesh a node can name. The data goes to the renderer once and is
+    /// not kept; until there is a renderer it waits in `unuploaded`.
+    var meshes = MeshLibrary()
+    var meshHandles: [Int32: UInt32] = [:]
+    var unuploaded: [Int32: MeshData] = [:]
+    let cubeMesh: Int32
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
@@ -34,7 +41,9 @@ final class Engine: @unchecked Sendable {
 
     init(loop: EngineLoop) {
         self.loop = loop
-        authored = DemoScene.make()
+        cubeMesh = meshes.add("Cube", bounds: MeshData.cube.bounds!)
+        unuploaded[cubeMesh] = MeshData.cube
+        authored = DemoScene.make(cube: cubeMesh)
         scene = authored
     }
 
@@ -53,6 +62,10 @@ final class Engine: @unchecked Sendable {
         }
         let name = String(cString: lf_renderer_device_name(renderer))
         log("rendering on \(name) (\(node))")
+        for (id, data) in unuploaded.sorted(by: { $0.key < $1.key }) {
+            try upload(data, as: id, name: meshes.entries[Int(id)].name)
+        }
+        unuploaded = [:]
         sendScene()
         return name
     }
@@ -66,7 +79,7 @@ final class Engine: @unchecked Sendable {
     func pick(x: Float, y: Float) {
         let aspect = Float(width) / Float(max(height, 1))
         guard let ray = camera.ray(x: x, y: y, aspect: aspect) else { return }
-        selected = scene.pick(ray) ?? -1
+        selected = scene.pick(ray, bounds: meshes.bounds(of:)) ?? -1
         dirty = true
         sendScene()
     }
@@ -105,6 +118,85 @@ final class Engine: @unchecked Sendable {
         time = 0
         scripts.bind(scene)
         dirty = true
+    }
+
+    // MARK: - Meshes and models
+
+    /// Adds `data` to the library — uploaded now if there is a renderer,
+    /// when there is one otherwise. Nil for a mesh with nothing in it.
+    func addMesh(_ name: String, _ data: MeshData) throws -> Int32? {
+        guard data.isValid, let bounds = data.bounds else { return nil }
+        let id = meshes.add(name, bounds: bounds)
+        if renderer != nil {
+            try upload(data, as: id, name: name)
+        } else {
+            unuploaded[id] = data
+        }
+        return id
+    }
+
+    private func upload(_ data: MeshData, as id: Int32, name: String) throws {
+        guard let renderer else { return }
+        var vertices = [LFVertex](repeating: LFVertex(), count: data.positions.count)
+        for i in vertices.indices {
+            let p = data.positions[i], n = data.normals[i], uv = data.uvs[i]
+            vertices[i].position = (p.x, p.y, p.z)
+            vertices[i].normal = (n.x, n.y, n.z)
+            vertices[i].uv = (uv.x, uv.y)
+        }
+        var error = [CChar](repeating: 0, count: 256)
+        let handle = vertices.withUnsafeBufferPointer { v in
+            data.indices.withUnsafeBufferPointer { i in
+                lf_renderer_create_mesh(
+                    renderer, v.baseAddress, UInt32(v.count), i.baseAddress, UInt32(i.count),
+                    &error, error.count
+                )
+            }
+        }
+        guard handle != 0 else {
+            throw EngineFailure(message: "Mesh \(name) could not be uploaded: \(cText(error))")
+        }
+        meshHandles[id] = handle
+    }
+
+    /// Reads a glTF model and adds it to the scene under a group named for
+    /// the file, at the root. Part of the authored scene from then on, so
+    /// Reset keeps it.
+    func importModel(_ path: String) throws -> ForgeImport {
+        let model: GLTFModel
+        do {
+            model = try GLTFModel.load(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            throw EngineFailure(message: "\((path as NSString).lastPathComponent): \(error)")
+        }
+        var meshIDs: [Int32?] = []
+        for mesh in model.meshes { meshIDs.append(try addMesh(mesh.name, mesh.data)) }
+
+        let root = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let rootID = authored.add(root)
+        var ids: [Int32] = []
+        for node in model.nodes {
+            let parent = node.parent >= 0 ? ids[node.parent] : rootID
+            let mesh = node.mesh.flatMap { meshIDs[$0] } ?? -1
+            let color = node.mesh.map { model.meshes[$0].color } ?? Vec4(0.8, 0.8, 0.8, 1)
+            ids.append(authored.add(
+                node.name, parent: parent, transform: node.transform, mesh: mesh,
+                color: color, script: node.script
+            ))
+        }
+        // The playing scene gains the same nodes, as authored: ids agree
+        // because both were made by the same sequence of `add`s.
+        var playing = scene
+        for node in authored.nodes where playing.index(of: node.id) == nil {
+            playing.adopt(node)
+        }
+        scene = playing
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+        log("imported \(root): \(model.meshes.count) mesh(es), \(model.nodes.count) node(s)"
+            + (model.skipped.isEmpty ? "" : "; skipped \(model.skipped.joined(separator: "; "))"))
+        return ForgeImport(root: rootID, meshes: UInt32(model.meshes.count), skipped: model.skipped)
     }
 
     func sendScene() {
@@ -185,13 +277,23 @@ final class Engine: @unchecked Sendable {
         // The window's own dark, sRGB like every colour here.
         copy([0.11, 0.12, 0.14, 1], into: &cam.clear)
 
+        let eye = camera.eye
+        copy([eye.x, eye.y, eye.z, 1], into: &cam.eye)
+
+        // A selected group shows as everything under it. Parents come first,
+        // so one pass knows each node's answer from its parent's.
+        var lit = Set<Int32>()
         var instances: [LFInstance] = []
-        for (node, world) in zip(scene.nodes, scene.worldMatrices()) where node.shape == .cube {
+        for (node, world) in zip(scene.nodes, scene.worldMatrices()) {
+            if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
+            guard node.mesh >= 0, let handle = meshHandles[node.mesh] else { continue }
             var instance = LFInstance()
             copy(world.floats, into: &instance.model)
             copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
+            instance.mesh = handle
             instance.checker = node.checker
-            instance.selected = node.id == selected ? 1 : 0
+            instance.selected = lit.contains(node.id) ? 1 : 0
+            instance.cube_edges = node.mesh == cubeMesh && node.checker == 0 ? 1 : 0
             instances.append(instance)
         }
         let fence = instances.withUnsafeBufferPointer {

@@ -24,11 +24,12 @@ public struct Transform: Equatable, Sendable {
     }
 }
 
+/// What a node is, as the scene tree shows it.
 public enum Shape: UInt8, Sendable {
     /// Draws nothing; holds children.
     case group = 0
-    /// The unit cube, scaled by the transform.
-    case cube = 1
+    /// Draws a mesh.
+    case mesh = 1
 }
 
 /// Which script runs on a node, and how it is configured.
@@ -53,23 +54,26 @@ public struct SceneNode: Equatable, Sendable {
     /// -1 for a node at the root.
     public var parent: Int32
     public var transform: Transform
-    public var shape: Shape
+    /// A `MeshLibrary` id; -1 for a group, which draws nothing.
+    public var mesh: Int32
     /// sRGB, like every colour in Lava.
     public var color: Vec4
     /// Squares per side on the top face; 0 for none.
     public var checker: Float
     public var script: ScriptBinding?
 
+    public var shape: Shape { mesh < 0 ? .group : .mesh }
+
     public init(
         id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
-        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
+        mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
         script: ScriptBinding? = nil
     ) {
         self.id = id
         self.name = name
         self.parent = parent
         self.transform = transform
-        self.shape = shape
+        self.mesh = mesh
         self.color = color
         self.checker = checker
         self.script = script
@@ -90,7 +94,7 @@ public struct Scene: Sendable {
     @discardableResult
     public mutating func add(
         _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
-        shape: Shape = .cube, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
+        mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
         script: ScriptBinding? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
@@ -98,9 +102,19 @@ public struct Scene: Sendable {
         nextID += 1
         nodes.append(SceneNode(
             id: id, name: name, parent: parent, transform: transform,
-            shape: shape, color: color, checker: checker, script: script
+            mesh: mesh, color: color, checker: checker, script: script
         ))
         return id
+    }
+
+    /// Takes a node made by another scene, keeping its id — for two scenes
+    /// that grow together, as the engine's authored and playing ones do.
+    /// Its parent must be here already.
+    public mutating func adopt(_ node: SceneNode) {
+        precondition(node.parent == -1 || index(of: node.parent) != nil, "parent first")
+        precondition(index(of: node.id) == nil, "ids are unique")
+        nodes.append(node)
+        nextID = max(nextID, node.id + 1)
     }
 
     public func index(of id: Int32) -> Int? { nodes.firstIndex { $0.id == id } }
@@ -133,18 +147,19 @@ public struct Scene: Sendable {
         return result
     }
 
-    /// The nearest drawn node `ray` hits, in world space.
-    public func pick(_ ray: Ray) -> Int32? {
+    /// The nearest drawn node `ray` hits, in world space, by the bounds of
+    /// its mesh — a box, not the triangles: good enough to click on.
+    public func pick(_ ray: Ray, bounds: (Int32) -> Box?) -> Int32? {
         var best: (id: Int32, t: Float)?
-        for (node, world) in zip(nodes, worldMatrices()) where node.shape == .cube {
-            guard let inverse = world.inverse else { continue }
+        for (node, world) in zip(nodes, worldMatrices()) where node.mesh >= 0 {
+            guard let box = bounds(node.mesh), let inverse = world.inverse else { continue }
             // An affine map keeps the ray's parameter, so `t` in the node's
             // own space is comparable across nodes.
             let local = Ray(
                 origin: inverse.transformPoint(ray.origin),
                 direction: inverse.transformDirection(ray.direction)
             )
-            guard let t = local.hitUnitCube() else { continue }
+            guard let t = local.hit(box) else { continue }
             if best == nil || t < best!.t { best = (node.id, t) }
         }
         return best?.id

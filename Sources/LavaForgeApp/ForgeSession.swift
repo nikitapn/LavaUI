@@ -92,6 +92,40 @@ final class ForgeSession: @unchecked Sendable {
 
     func buildScripts() { builder?.buildNow() }
 
+    /// Asks for a glTF file and adds it to the scene, selected.
+    func importModel() {
+        guard let url = FileDialog.openFile(
+            title: "Import Model",
+            filters: [FileDialog.Filter(name: "glTF models", extensions: ["glb", "gltf"])]
+        ) else { return }
+        importModel(url.path, select: true)
+    }
+
+    private func importModel(_ path: String, select: Bool) {
+        link.send("ImportModel") { [self] engine in
+            let report = try await engine.importModel(path: path)
+            MainQueue.async { [self] in
+                if !report.skipped.isEmpty {
+                    let file = (path as NSString).lastPathComponent
+                    notice = "\(file): skipped \(report.skipped.joined(separator: "; "))"
+                }
+                if select { self.select(report.root) }
+            }
+        }
+    }
+
+    /// Until scenes are saved in a project, its models are: every `.glb` and
+    /// `.gltf` in `Assets/` is imported into each engine that starts, in
+    /// name order.
+    private func importAssets() {
+        guard let project else { return }
+        let folder = (project as NSString).appendingPathComponent("Assets")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        for file in files.sorted() where ["glb", "gltf"].contains((file as NSString).pathExtension.lowercased()) {
+            importModel((folder as NSString).appendingPathComponent(file), select: false)
+        }
+    }
+
     func crashEngine() {
         crashAsked = true
         link.sendUnreliable { $0.crash() }
@@ -110,6 +144,7 @@ final class ForgeSession: @unchecked Sendable {
         case .running:
             crashAsked = false
             loadScripts()
+            importAssets()
         case .stopped:
             if let loadAsked, !crashAsked {
                 heldBack = loadAsked

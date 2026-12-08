@@ -574,7 +574,11 @@ Sources/
                    crosses (`ForgeSDK/.../lava_forge_script.h`); instances are
                    remade on reload, so script state lives on the node. A
                    library that crashed the engine is held back until rebuilt.
-                   Client mode only; needs nprpc
+                   Meshes are glTF (`GLTFModel` in LavaForgeCore, static
+                   geometry and base colours) uploaded once and named by id;
+                   the renderer draws each mesh's instances with one indexed
+                   indirect draw from a per-frame instance table, the shape
+                   a GPU-generated mesh will need. Client mode only; needs nprpc
 ForgeSDK/          LavaForge's script SDK, a package of its own so a project's
                    scripts build without the root package's graph
   LavaShot*/       Screenshot tool (core headless + app): freezes the screen
