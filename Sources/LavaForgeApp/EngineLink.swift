@@ -15,8 +15,9 @@ import NPRPC
 /// Three threads meet here:
 ///
 ///   * **the viewport queue** runs `ForgeViewport`, the engine's calls. A
-///     frame is answered there: wait for its sync_file, name it to the
-///     compositor, reply — and the reply gives the buffer back.
+///     frame is answered there: name it to the compositor with its
+///     sync_file, which the compositor waits for before it copies, then
+///     reply — and the reply gives the buffer back.
 ///   * **the command queue** makes this side's calls to `ForgeEngine`, one
 ///     at a time and in order, so the UI loop never waits for the engine.
 ///   * **the main thread** paints whichever frame is newest, and asks for a
@@ -383,17 +384,16 @@ final class EngineLink: @unchecked Sendable {
 
     fileprivate func present(generation: UInt32, slot: UInt32, fence: Int32?, instance: Int) {
         guard isCurrent(instance) else { return }
-        if let fence {
-            // Readable once the GPU has finished. Waiting costs this queue
-            // only; a frame that takes two seconds is a hung GPU, and showing
-            // it unfinished is no worse.
-            var p = pollfd(fd: fence, events: Int16(POLLIN), revents: 0)
-            _ = poll(&p, 1, 2000)
-        }
         lock.lock()
         let handle = sets.handle(generation: generation, index: slot)
         lock.unlock()
-        guard let handle, let frame = videoHost?.showVideoBuffer(handle) else { return }
+        guard let handle, let videoHost else { return }
+        // The engine's sync_file goes on to the compositor, which waits for
+        // it before copying (`ShowFencedVideoBuffer`); nothing here waits for
+        // the GPU. An engine that could not export one waited itself.
+        let shown = fence.map { videoHost.showVideoBuffer(handle, ready: $0) }
+            ?? videoHost.showVideoBuffer(handle)
+        guard let frame = shown else { return }
         lock.lock()
         latest = (frame, generation)
         shownThisSecond += 1

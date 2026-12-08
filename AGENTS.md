@@ -247,16 +247,26 @@ Consequences that surprise people:
   can import. Each is handed over once; per frame the client `glFinish`es and
   names one, and the compositor blits it into a texture it keeps per buffer
   (`TextureManager::refreshFromImported`), overwriting in place unless a frame
-  in flight still samples it. Three things are load-bearing. **There is no
-  acquire fence** — NVIDIA does not honour implicit ones, so the client's own
-  wait is the fence, and it costs only the client's render thread. **The
-  reply is the release**, as with `UploadPixels`. And a client draw list's
+  in flight still samples it. Three things are load-bearing. **The acquire
+  fence is explicit or it is the client's own wait** — NVIDIA does not honour
+  implicit ones. mpv's GL path `glFinish`es and calls `ShowVideoBuffer`; a
+  producer with a sync_file (LavaForge's engine) sends it with
+  `ShowFencedVideoBuffer`, and the compositor waits for it on the RPC pool
+  thread serving the call — never on the loop, which draws every window —
+  then copies on the loop as before. **The reply is the release**, as with
+  `UploadPixels`. And a client draw list's
   textures are stamped with the frame's submission index
   (`TextureManager::noteWindowSampled`): before that, a texture only the
   compositor's own frost ever refreshed was "never sampled" from a client's
   point of view, and would have been overwritten under the frame drawing it.
   Measured headless at 1100×600: 0.77 ms a round trip, the copy included, and
-  in 600 frames not one texture replaced rather than overwritten. A resize
+  in 600 frames not one texture replaced rather than overwritten. When one
+  *is* replaced, the old texture is kept under its id while any window's
+  current draw list still names it (`TextureManager::supersedeLocked`), and
+  freed once none does: erased at once, a redraw of the list the window
+  already had drew the picture blank. A producer that reused the buffer just
+  shown replaced a texture every frame and blanked 14 of 40 captures; it
+  blanks none now. A resize
   is a new set of buffers, and **the old set is kept until the app has
   presented a frame from the new one** (`lava_video_shown`): detaching
   discards the textures the window's last draw list still names, and freed
@@ -554,7 +564,8 @@ Sources/
                    object). Only the app attaches them, so a crashed engine
                    leaks nothing. The engine must take its buffers in turn:
                    reusing the one just shown makes the compositor replace its
-                   texture every frame, and the viewport flickers blank.
+                   texture every frame (it no longer flickers, but each frame
+                   is then a new texture rather than a copy into one).
                    Scripts are the project's (`LavaForge <project>`, e.g.
                    Examples/ForgeDemo): its `Scripts/` package is a dynamic
                    library the app rebuilds on every save and the engine

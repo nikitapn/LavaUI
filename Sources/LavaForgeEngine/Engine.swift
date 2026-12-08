@@ -162,8 +162,10 @@ final class Engine: @unchecked Sendable {
     /// copied it, so "lowest free" is buffer 0 every frame, and the
     /// compositor's texture for buffer 0 is then always the one the window
     /// is still sampling: it replaces it with a new one instead of writing
-    /// into it, the id changes every frame, and a window redraw that still
-    /// names the old id draws nothing. Taking turns leaves each texture two
+    /// into it, and the id changes every frame. (That used to blank the
+    /// viewport for a frame each time; the compositor now keeps the old
+    /// texture while a draw list names it, but a new texture per frame is
+    /// still an allocation per frame.) Taking turns leaves each texture two
     /// frames to go quiet, which is what LavaPlayer's three buffers do too.
     private var lastDrawn: UInt32 = bufferCount - 1
 
