@@ -25,6 +25,9 @@
 
 #include <vulkan/vulkan.h>
 
+#include "copy_frag.h"
+#include "fullscreen_vert.h"
+#include "glass_frag.h"
 #include "mesh_frag.h"
 #include "mesh_vert.h"
 #include "volume_cells.h"
@@ -63,8 +66,12 @@ struct GpuInstance {
   float normalColumns[12];
   float color[4];
   float params[4];
+  float material[4];
 };
-static_assert(sizeof(GpuInstance) == 144, "the shader's Instance");
+static_assert(sizeof(GpuInstance) == 160, "the shader's Instance");
+
+/// `GpuInstance::material[0]`, as the shaders branch on it.
+constexpr float kPaint = 0, kGlass = 1, kWax = 2;
 
 /// A buffer object and the memory under it.
 struct Allocation {
@@ -155,7 +162,22 @@ struct LFRenderer {
   uint32_t queueFamily = 0;
   VkQueue queue = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
+  // A frame is two passes. The first draws everything opaque into `scene`,
+  // an image of our own; the second copies it into the buffer the
+  // compositor gets and draws over it whatever has to see the opaque
+  // picture behind it — glass, which samples `scene` where its refracted
+  // ray lands, and then blended surfaces. The two passes are compatible
+  // (one subpass, the same formats), so every pipeline works in either.
   VkRenderPass pass = VK_NULL_HANDLE;
+  VkRenderPass presentPass = VK_NULL_HANDLE;
+  VkImage scene = VK_NULL_HANDLE;
+  VkDeviceMemory sceneMemory = VK_NULL_HANDLE;
+  VkImageView sceneView = VK_NULL_HANDLE;
+  VkFramebuffer sceneFramebuffer = VK_NULL_HANDLE;
+  VkSampler sampler = VK_NULL_HANDLE;
+  /// Set 1: `scene`, for the second pass.
+  VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
+  VkDescriptorSet sceneSet = VK_NULL_HANDLE;
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -167,6 +189,9 @@ struct LFRenderer {
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.
   VkPipeline blendPipeline = VK_NULL_HANDLE;
+  VkPipeline glassPipeline = VK_NULL_HANDLE;
+  /// `scene` into the compositor's buffer: a triangle over the screen.
+  VkPipeline copyPipeline = VK_NULL_HANDLE;
 
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
@@ -223,6 +248,14 @@ struct LFRenderer {
       if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
     }
     buffers.clear();
+    if (sceneFramebuffer) vkDestroyFramebuffer(device, sceneFramebuffer, nullptr);
+    if (sceneView) vkDestroyImageView(device, sceneView, nullptr);
+    if (scene) vkDestroyImage(device, scene, nullptr);
+    if (sceneMemory) vkFreeMemory(device, sceneMemory, nullptr);
+    sceneFramebuffer = VK_NULL_HANDLE;
+    sceneView = VK_NULL_HANDLE;
+    scene = VK_NULL_HANDLE;
+    sceneMemory = VK_NULL_HANDLE;
     if (depthView) vkDestroyImageView(device, depthView, nullptr);
     if (depth) vkDestroyImage(device, depth, nullptr);
     if (depthMemory) vkFreeMemory(device, depthMemory, nullptr);
@@ -241,7 +274,8 @@ struct LFRenderer {
       meshes.clear();
       for (auto &[handle, volume] : volumes) releaseVolume(volume);
       volumes.clear();
-      for (VkPipeline p : {volumeField, volumeCells, volumeQuads, blendPipeline}) {
+      for (VkPipeline p : {volumeField, volumeCells, volumeQuads, blendPipeline,
+                           glassPipeline, copyPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
       }
       if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
@@ -252,6 +286,9 @@ struct LFRenderer {
       if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
       if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
       if (pass) vkDestroyRenderPass(device, pass, nullptr);
+      if (presentPass) vkDestroyRenderPass(device, presentPass, nullptr);
+      if (sampler) vkDestroySampler(device, sampler, nullptr);
+      if (sceneSetLayout) vkDestroyDescriptorSetLayout(device, sceneSetLayout, nullptr);
       if (pool) vkDestroyCommandPool(device, pool, nullptr);
       vkDestroyDevice(device, nullptr);
     }
@@ -602,30 +639,6 @@ struct LFRenderer {
   }
 
   bool createPipeline(char *error, size_t cap) {
-    VkAttachmentDescription attachments[2] = {
-      {
-        .format = kColorFormat,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        // Every frame is drawn whole, so nothing of the last one is kept —
-        // which is also why no acquire from EXTERNAL is needed before it.
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-      },
-      {
-        .format = kDepthFormat,
-        .samples = VK_SAMPLE_COUNT_1_BIT,
-        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-      },
-    };
     VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
     VkAttachmentReference depthRef{
       1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
@@ -635,31 +648,127 @@ struct LFRenderer {
       .pColorAttachments = &colorRef,
       .pDepthStencilAttachment = &depthRef,
     };
-    // One depth image serves every buffer, so a frame's depth clear must wait
-    // for the previous frame's depth writes.
-    VkSubpassDependency dependency{
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-      .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+
+    // The scene pass: cleared, kept, and left for sampling.
+    VkAttachmentDescription sceneAttachments[2] = {
+      {
+        .format = kColorFormat,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      },
+      {
+        .format = kDepthFormat,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      },
     };
-    VkRenderPassCreateInfo passInfo{
+    // One scene image and one depth image serve every buffer. In: after the
+    // last frame's present pass has read both (sampled the scene, tested
+    // depth). Out: before this frame's present pass reads them.
+    VkSubpassDependency sceneDependencies[2] = {
+      {
+        .srcSubpass = VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+        .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+      },
+      {
+        .srcSubpass = 0,
+        .dstSubpass = VK_SUBPASS_EXTERNAL,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+      },
+    };
+    VkRenderPassCreateInfo sceneInfo{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
       .attachmentCount = 2,
-      .pAttachments = attachments,
+      .pAttachments = sceneAttachments,
       .subpassCount = 1,
       .pSubpasses = &subpass,
-      .dependencyCount = 1,
-      .pDependencies = &dependency,
+      .dependencyCount = 2,
+      .pDependencies = sceneDependencies,
     };
-    if (vkCreateRenderPass(device, &passInfo, nullptr, &pass) != VK_SUCCESS) {
+
+    // The present pass: the compositor's buffer, all of it overwritten by
+    // the copy, so nothing of the last frame is kept — which is also why no
+    // acquire from EXTERNAL is needed before it. Depth is the scene's, read.
+    VkAttachmentDescription presentAttachments[2] = {
+      {
+        .format = kColorFormat,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      },
+      {
+        .format = kDepthFormat,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      },
+    };
+    // The scene pass's dependencies, word for word: render passes that
+    // differ in their dependencies are not compatible, and the pipelines,
+    // made against the scene pass, draw in this one too. What this pass
+    // needs — its colour written after the last write into the buffer — is
+    // within the first of them already.
+    VkRenderPassCreateInfo presentInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+      .attachmentCount = 2,
+      .pAttachments = presentAttachments,
+      .subpassCount = 1,
+      .pSubpasses = &subpass,
+      .dependencyCount = 2,
+      .pDependencies = sceneDependencies,
+    };
+    if (vkCreateRenderPass(device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS) {
       say(error, cap, "vkCreateRenderPass failed");
+      return false;
+    }
+
+    VkSamplerCreateInfo samplerInfo{
+      .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+      .magFilter = VK_FILTER_LINEAR,
+      .minFilter = VK_FILTER_LINEAR,
+      .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+      .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+    };
+    if (vkCreateSampler(device, &samplerInfo, nullptr, &sampler) != VK_SUCCESS) {
+      say(error, cap, "vkCreateSampler failed");
       return false;
     }
 
@@ -680,29 +789,59 @@ struct LFRenderer {
       .bindingCount = 1,
       .pBindings = &binding,
     };
+    VkDescriptorSetLayoutBinding sceneBinding{
+      .binding = 0,
+      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .descriptorCount = 1,
+      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    };
+    VkDescriptorSetLayoutCreateInfo sceneSetInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      .bindingCount = 1,
+      .pBindings = &sceneBinding,
+    };
     if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout) !=
-        VK_SUCCESS) {
+          VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(device, &sceneSetInfo, nullptr, &sceneSetLayout) !=
+          VK_SUCCESS) {
       say(error, cap, "vkCreateDescriptorSetLayout failed");
       return false;
     }
-    // A set per buffer, freed with the buffer set on every resize.
-    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets};
+    // A set per buffer, freed with the buffer set on every resize, and the
+    // one scene set, kept and pointed at each new scene image.
+    VkDescriptorPoolSize poolSizes[2] = {
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+    };
     VkDescriptorPoolCreateInfo poolInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-      .maxSets = kMaxSets,
-      .poolSizeCount = 1,
-      .pPoolSizes = &poolSize,
+      .maxSets = kMaxSets + 1,
+      .poolSizeCount = 2,
+      .pPoolSizes = poolSizes,
     };
     if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) !=
         VK_SUCCESS) {
       say(error, cap, "vkCreateDescriptorPool failed");
       return false;
     }
+    VkDescriptorSetAllocateInfo sceneAlloc{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      .descriptorPool = descriptorPool,
+      .descriptorSetCount = 1,
+      .pSetLayouts = &sceneSetLayout,
+    };
+    if (vkAllocateDescriptorSets(device, &sceneAlloc, &sceneSet) != VK_SUCCESS) {
+      say(error, cap, "scene descriptor set failed");
+      return false;
+    }
+    // Set 1 is bound for the present pass only; the scene pass's pipelines
+    // never touch it while `scene` is the attachment being drawn.
+    const VkDescriptorSetLayout setLayouts[2] = {setLayout, sceneSetLayout};
     VkPipelineLayoutCreateInfo layoutInfo{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-      .setLayoutCount = 1,
-      .pSetLayouts = &setLayout,
+      .setLayoutCount = 2,
+      .pSetLayouts = setLayouts,
       .pushConstantRangeCount = 1,
       .pPushConstantRanges = &range,
     };
@@ -724,6 +863,9 @@ struct LFRenderer {
     };
     VkShaderModule vert = module(mesh_vert_spv, sizeof mesh_vert_spv);
     VkShaderModule frag = module(mesh_frag_spv, sizeof mesh_frag_spv);
+    VkShaderModule glassFrag = module(glass_frag_spv, sizeof glass_frag_spv);
+    VkShaderModule screenVert = module(fullscreen_vert_spv, sizeof fullscreen_vert_spv);
+    VkShaderModule copyFrag = module(copy_frag_spv, sizeof copy_frag_spv);
     VkPipelineShaderStageCreateInfo stages[2] = {
       {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -839,20 +981,46 @@ struct LFRenderer {
       .layout = layout,
       .renderPass = pass,
     };
-    VkGraphicsPipelineCreateInfo infos[2] = {info, info};
+    // Glass: the mesh's vertices, its own fragment shader, which writes the
+    // whole colour itself — no blending — over the opaque depth.
+    VkPipelineShaderStageCreateInfo glassStages[2] = {stages[0], stages[1]};
+    glassStages[1].module = glassFrag;
+    // The copy: no vertices, no depth, both faces of its one triangle.
+    VkPipelineShaderStageCreateInfo copyStages[2] = {stages[0], stages[1]};
+    copyStages[0].module = screenVert;
+    copyStages[1].module = copyFrag;
+    VkPipelineVertexInputStateCreateInfo noVertices{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    };
+    VkPipelineRasterizationStateCreateInfo bothFaces = raster;
+    bothFaces.cullMode = VK_CULL_MODE_NONE;
+    VkPipelineDepthStencilStateCreateInfo noDepth{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+    };
+
+    VkGraphicsPipelineCreateInfo infos[4] = {info, info, info, info};
     infos[1].pDepthStencilState = &seeThroughDepth;
     infos[1].pColorBlendState = &over;
-    VkPipeline made[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
-    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 2,
+    infos[2].pStages = glassStages;
+    infos[2].pDepthStencilState = &seeThroughDepth;
+    infos[3].pStages = copyStages;
+    infos[3].pVertexInputState = &noVertices;
+    infos[3].pRasterizationState = &bothFaces;
+    infos[3].pDepthStencilState = &noDepth;
+    VkPipeline made[4] = {};
+    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 4,
                                                       infos, nullptr, made);
-    vkDestroyShaderModule(device, vert, nullptr);
-    vkDestroyShaderModule(device, frag, nullptr);
+    for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag}) {
+      vkDestroyShaderModule(device, m, nullptr);
+    }
     if (result != VK_SUCCESS) {
       say(error, cap, "vkCreateGraphicsPipelines failed");
       return false;
     }
     pipeline = made[0];
     blendPipeline = made[1];
+    glassPipeline = made[2];
+    copyPipeline = made[3];
     return createVolumePipelines(error, cap);
   }
 
@@ -1084,6 +1252,78 @@ struct LFRenderer {
       say(error, cap, "depth view failed");
       return false;
     }
+    return createScene(error, cap);
+  }
+
+  /// The scene pass's picture: what the present pass copies out and glass
+  /// looks through. One, at the buffers' size, like depth.
+  bool createScene(char *error, size_t cap) {
+    VkImageCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = kColorFormat,
+      .extent = {width, height, 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    if (vkCreateImage(device, &info, nullptr, &scene) != VK_SUCCESS) {
+      say(error, cap, "scene image failed");
+      return false;
+    }
+    VkMemoryRequirements reqs{};
+    vkGetImageMemoryRequirements(device, scene, &reqs);
+    VkMemoryAllocateInfo alloc{
+      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+      .allocationSize = reqs.size,
+      .memoryTypeIndex =
+        memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+    };
+    if (vkAllocateMemory(device, &alloc, nullptr, &sceneMemory) != VK_SUCCESS ||
+        vkBindImageMemory(device, scene, sceneMemory, 0) != VK_SUCCESS) {
+      say(error, cap, "scene memory failed");
+      return false;
+    }
+    VkImageViewCreateInfo viewInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = scene,
+      .viewType = VK_IMAGE_VIEW_TYPE_2D,
+      .format = kColorFormat,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+    };
+    if (vkCreateImageView(device, &viewInfo, nullptr, &sceneView) != VK_SUCCESS) {
+      say(error, cap, "scene view failed");
+      return false;
+    }
+    VkImageView views[2] = {sceneView, depthView};
+    VkFramebufferCreateInfo fbInfo{
+      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+      .renderPass = pass,
+      .attachmentCount = 2,
+      .pAttachments = views,
+      .width = width,
+      .height = height,
+      .layers = 1,
+    };
+    if (vkCreateFramebuffer(device, &fbInfo, nullptr, &sceneFramebuffer) != VK_SUCCESS) {
+      say(error, cap, "scene framebuffer failed");
+      return false;
+    }
+    // Every buffer is drawn into only after its own fence, and a resize
+    // waits for the device to idle first, so nothing is reading the set.
+    VkDescriptorImageInfo image{sampler, sceneView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet write{
+      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .dstSet = sceneSet,
+      .dstBinding = 0,
+      .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .pImageInfo = &image,
+    };
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
     return true;
   }
 
@@ -1191,7 +1431,7 @@ struct LFRenderer {
     views[1] = depthView;
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = pass,
+      .renderPass = presentPass,
       .attachmentCount = 2,
       .pAttachments = views,
       .width = width,
@@ -1258,6 +1498,8 @@ struct LFRenderer {
   struct Frame {
     /// Opaque meshes, one indirect draw each.
     std::vector<Draw> opaque;
+    /// Glass, one row each, farthest first.
+    std::vector<Draw> glass;
     /// See-through instances, one row each, farthest first.
     std::vector<Draw> seeThrough;
     struct VolumeDraw {
@@ -1274,31 +1516,32 @@ struct LFRenderer {
   Frame prepare(Buffer &b, const LFCamera &camera, const LFInstance *instances,
                 uint32_t count, const LFVolume *passed, uint32_t volumeCount) {
     std::map<uint32_t, std::vector<uint32_t>> byMesh;
-    std::vector<std::pair<float, uint32_t>> clear;  // distance², instance
+    std::vector<std::pair<float, uint32_t>> glass, clear;  // distance², instance
     for (uint32_t i = 0; i < count; ++i) {
       const LFInstance &in = instances[i];
       if (!meshes.count(in.mesh)) continue;
-      if (in.color[3] < 0.999f) {
+      if (in.glass || in.color[3] < 0.999f) {
         float d2 = 0;
         for (int k = 0; k < 3; ++k) {
           const float d = in.model[12 + k] - camera.eye[k];
           d2 += d * d;
         }
-        clear.emplace_back(d2, i);
+        (in.glass ? glass : clear).emplace_back(d2, i);
       } else {
         byMesh[in.mesh].push_back(i);
       }
     }
-    // Back to front: each blends over what is behind it.
-    std::sort(clear.begin(), clear.end(),
-              [](const auto &a, const auto &b) { return a.first > b.first; });
+    // Back to front: each goes over what is behind it.
+    const auto farthestFirst = [](const auto &a, const auto &b) { return a.first > b.first; };
+    std::sort(glass.begin(), glass.end(), farthestFirst);
+    std::sort(clear.begin(), clear.end(), farthestFirst);
     std::vector<uint32_t> drawable;
     for (uint32_t i = 0; i < volumeCount; ++i) {
       if (volumes.count(passed[i].volume)) drawable.push_back(i);
     }
 
     Frame frame;
-    uint32_t total = uint32_t(clear.size() + drawable.size());
+    uint32_t total = uint32_t(glass.size() + clear.size() + drawable.size());
     for (auto &[mesh, list] : byMesh) total += uint32_t(list.size());
     if (!reserve(b, total, uint32_t(byMesh.size()))) return frame;
 
@@ -1317,6 +1560,10 @@ struct LFRenderer {
       frame.opaque.push_back({&mesh, row, uint32_t(list.size())});
       for (uint32_t i : list) write(rows[row++], instances[i]);
     }
+    for (auto &[distance, i] : glass) {
+      frame.glass.push_back({&meshes.at(instances[i].mesh), row, 1});
+      write(rows[row++], instances[i]);
+    }
     for (auto &[distance, i] : clear) {
       frame.seeThrough.push_back({&meshes.at(instances[i].mesh), row, 1});
       write(rows[row++], instances[i]);
@@ -1329,7 +1576,12 @@ struct LFRenderer {
       as.selected = in.selected;
       as.emissive = in.emissive;
       frame.volumes.push_back({&volumes.at(in.volume), &in, row});
-      write(rows[row++], as);
+      write(rows[row], as);
+      // Wax: its heat runs from the bottom of the box to the top.
+      rows[row].material[0] = kWax;
+      rows[row].material[1] = in.box_min[1];
+      rows[row].material[2] = in.box_max[1];
+      ++row;
     }
     return frame;
   }
@@ -1359,6 +1611,13 @@ struct LFRenderer {
     out.params[1] = in.selected ? 1.0f : 0.0f;
     out.params[2] = in.cube_edges ? 1.0f : 0.0f;
     out.params[3] = std::clamp(in.emissive, 0.0f, 1.0f);
+    out.material[0] = in.glass ? kGlass : kPaint;
+    // Thickness is in the mesh's own units; the shader walks it in world
+    // units, so it grows with the model's scale.
+    const float scale = std::sqrt(M(0, 0) * M(0, 0) + M(1, 0) * M(1, 0) + M(2, 0) * M(2, 0));
+    out.material[1] = in.ior;
+    out.material[2] = in.thickness * scale;
+    out.material[3] = 0;
   }
 
   void record(Buffer &b, const LFCamera &camera, const Frame &frame) {
@@ -1396,30 +1655,31 @@ struct LFRenderer {
     VkClearValue clears[2];
     std::memcpy(clears[0].color.float32, camera.clear, sizeof camera.clear);
     clears[1].depthStencil = {1.0f, 0};
-    VkRenderPassBeginInfo passBegin{
+    VkRenderPassBeginInfo sceneBegin{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
       .renderPass = pass,
-      .framebuffer = b.framebuffer,
+      .framebuffer = sceneFramebuffer,
       .renderArea = {{0, 0}, {width, height}},
       .clearValueCount = 2,
       .pClearValues = clears,
     };
-    vkCmdBeginRenderPass(b.cmd, &passBegin, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     VkViewport viewport{0, 0, float(width), float(height), 0, 1};
     VkRect2D scissor{{0, 0}, {width, height}};
+    PushConstants push{};
+    std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
+    std::memcpy(push.eye, camera.eye, sizeof push.eye);
+    const VkDeviceSize zero = 0;
+
+    // ── The scene: everything opaque ──
+    vkCmdBeginRenderPass(b.cmd, &sceneBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
     vkCmdSetViewport(b.cmd, 0, 1, &viewport);
     vkCmdSetScissor(b.cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
                             1, &b.set, 0, nullptr);
-    PushConstants push{};
-    std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
-    std::memcpy(push.eye, camera.eye, sizeof push.eye);
     vkCmdPushConstants(b.cmd, layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof push, &push);
-
-    const VkDeviceSize zero = 0;
     // A mesh at a time, its instances as one draw whose arguments are read
     // from `commands`.
     for (size_t i = 0; i < frame.opaque.size(); ++i) {
@@ -1443,8 +1703,31 @@ struct LFRenderer {
                                  sizeof(VkDrawIndexedIndirectCommand));
       }
     }
-    // See-through last, so whatever is behind them is already there. The
-    // set and push constants carry over: both pipelines share the layout.
+    vkCmdEndRenderPass(b.cmd);
+
+    // ── The compositor's buffer: the scene, then what looks through it ──
+    VkRenderPassBeginInfo presentBegin{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = presentPass,
+      .framebuffer = b.framebuffer,
+      .renderArea = {{0, 0}, {width, height}},
+    };
+    vkCmdBeginRenderPass(b.cmd, &presentBegin, VK_SUBPASS_CONTENTS_INLINE);
+    // Set 0, the push constants, viewport and scissor carry over: one
+    // layout, and dynamic state lives in the command buffer, not the pass.
+    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                            1, &sceneSet, 0, nullptr);
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
+    vkCmdDraw(b.cmd, 3, 1, 0, 0);
+    if (!frame.glass.empty()) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
+      for (const Draw &draw : frame.glass) {
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+      }
+    }
+    // See-through last, over the glass too.
     if (!frame.seeThrough.empty()) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
       for (const Draw &draw : frame.seeThrough) {

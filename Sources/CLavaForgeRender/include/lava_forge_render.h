@@ -53,6 +53,12 @@ typedef struct {
   /// 0…1, the share of the colour shown whatever the light. An alpha below
   /// one in `color` draws it see-through, after everything opaque.
   float emissive;
+  /// Non-zero: glass, `color` its tint. What is behind it is seen along the
+  /// view ray refracted at `ior` and carried `thickness` (world units) into
+  /// it, with a reflection that grows at grazing angles.
+  uint32_t glass;
+  float ior;
+  float thickness;
 } LFInstance;
 
 /// One metaball, in its volume's space.
@@ -64,7 +70,8 @@ typedef struct {
 
 /// A surface the GPU makes this frame from blobs: their summed field's
 /// crossing of `threshold` over the box, closed at its walls. Drawn with
-/// `model`, like an instance.
+/// `model`, like an instance, and shaded as wax: hottest, so brightest, at
+/// the bottom of the box, where its lamp would be.
 typedef struct {
   /// What `lf_renderer_create_volume` returned.
   uint32_t volume;

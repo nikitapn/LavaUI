@@ -185,7 +185,8 @@ final class Engine: @unchecked Sendable {
             let emissive = node.volume != nil ? node.emissive : node.mesh.map { model.meshes[$0].emissive } ?? 0
             ids.append(authored.add(
                 node.name, parent: parent, transform: node.transform, mesh: mesh,
-                color: color, emissive: emissive, script: node.script, volume: node.volume
+                color: color, emissive: emissive, script: node.script, volume: node.volume,
+                glass: node.mesh.flatMap { model.meshes[$0].glass }
             ))
         }
         // The playing scene gains the same nodes, as authored: ids agree
@@ -350,6 +351,11 @@ final class Engine: @unchecked Sendable {
             instance.selected = lit.contains(node.id) ? 1 : 0
             instance.cube_edges = node.mesh == cubeMesh && node.checker == 0 ? 1 : 0
             instance.emissive = node.emissive
+            if let glass = node.glass {
+                instance.glass = 1
+                instance.ior = glass.ior
+                instance.thickness = glass.thickness
+            }
             instances.append(instance)
         }
         let fence = blobs.withUnsafeBufferPointer { blobBuffer in

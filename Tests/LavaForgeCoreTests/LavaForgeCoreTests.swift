@@ -376,3 +376,33 @@ final class MetaballTests: XCTestCase {
         XCTAssertThrowsError(try GLTFModel.parse(JSONSerialization.data(withJSONObject: broken)))
     }
 }
+
+final class GlassTests: XCTestCase {
+    func testTransmissionMakesAMaterialGlass() throws {
+        let positions = [Float(0), 0, 0, 1, 0, 0, 0, 1, 0].withUnsafeBytes { Data($0) }
+        let material: [String: Any] = [
+            "pbrMetallicRoughness": ["baseColorFactor": [0.5, 0.2, 0.8, 1]],
+            "extensions": [
+                "KHR_materials_transmission": ["transmissionFactor": 1.0],
+                "KHR_materials_ior": ["ior": 1.38],
+                "KHR_materials_volume": ["thicknessFactor": 0.45],
+            ],
+        ]
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [["mesh": 0], ["mesh": 1]],
+            "meshes": [
+                ["primitives": [["attributes": ["POSITION": 0], "material": 0]]],
+                ["primitives": [["attributes": ["POSITION": 0], "material": 1]]],
+            ],
+            "materials": [material, ["pbrMetallicRoughness": ["baseColorFactor": [1, 1, 1, 1]]]],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"]],
+            "bufferViews": [["buffer": 0, "byteLength": 36]],
+            "buffers": [["byteLength": 36,
+                         "uri": "data:application/octet-stream;base64," + positions.base64EncodedString()]],
+        ]
+        let model = try GLTFModel.parse(JSONSerialization.data(withJSONObject: json))
+        XCTAssertEqual(model.meshes[0].glass, Glass(ior: 1.38, thickness: 0.45))
+        XCTAssertNil(model.meshes[1].glass)
+    }
+}

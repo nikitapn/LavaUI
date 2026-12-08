@@ -22,6 +22,10 @@ public struct GLTFModel: Sendable {
         /// The material's `emissiveFactor`, as the share of the colour that
         /// shows unlit.
         public var emissive: Float
+        /// From `KHR_materials_transmission` (any transmission makes it
+        /// glass), `KHR_materials_ior` and `KHR_materials_volume`'s
+        /// thickness.
+        public var glass: Glass?
     }
 
     public struct Node: Sendable {
@@ -184,7 +188,16 @@ public struct GLTFModel: Sendable {
             var name: String?
             var pbrMetallicRoughness: PBR?
             var emissiveFactor: [Float]?
+            var extensions: Extensions?
             struct PBR: Decodable { var baseColorFactor: [Float]? }
+            struct Extensions: Decodable {
+                var KHR_materials_transmission: Transmission?
+                var KHR_materials_ior: IOR?
+                var KHR_materials_volume: Volume?
+                struct Transmission: Decodable { var transmissionFactor: Float? }
+                struct IOR: Decodable { var ior: Float? }
+                struct Volume: Decodable { var thicknessFactor: Float? }
+            }
         }
 
         var asset: Asset
@@ -322,9 +335,16 @@ public struct GLTFModel: Sendable {
                 }
                 let material = primitive.material.flatMap { document.materials?[safe: $0] }
                 let emissive = material?.emissiveFactor?.max() ?? 0
+                var glass: Glass?
+                if let ext = material?.extensions, (ext.KHR_materials_transmission?.transmissionFactor ?? 0) > 0 {
+                    glass = Glass(
+                        ior: ext.KHR_materials_ior?.ior ?? 1.5,
+                        thickness: ext.KHR_materials_volume?.thicknessFactor ?? 0.5
+                    )
+                }
                 model.meshes.append(Mesh(
                     name: name, data: data, color: color(of: primitive.material),
-                    emissive: min(max(emissive, 0), 1)
+                    emissive: min(max(emissive, 0), 1), glass: glass
                 ))
                 made.append(model.meshes.count - 1)
             }

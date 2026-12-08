@@ -18,6 +18,10 @@ struct Instance {
   // x: checker squares per side (0 = none); y: selected; z: cube edges;
   // w: emissive share.
   vec4 params;
+  // x: 0 paint, 1 glass, 2 wax. Glass: y the index of refraction, z the
+  // thickness in world units. Wax: y and z the heights, in the mesh's own
+  // space, of the bulb and of the coolest point above it.
+  vec4 material;
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Instances {
@@ -34,6 +38,7 @@ layout(location = 1) out vec3 vLocal;
 layout(location = 2) out vec3 vWorld;
 layout(location = 3) flat out vec4 vColor;
 layout(location = 4) flat out vec4 vParams;
+layout(location = 5) flat out vec4 vMaterial;
 
 void main() {
   Instance inst = items[gl_InstanceIndex];
@@ -45,5 +50,6 @@ void main() {
   vWorld = world.xyz;
   vColor = inst.color;
   vParams = inst.params;
+  vMaterial = inst.material;
   gl_Position = pc.viewProj * world;
 }

@@ -29,3 +29,10 @@ resolution, a threshold, a colour and how much of it glows), whose children
 are blobs — position the centre, half the x scale the radius. The GPU makes
 its surface every frame, so blobs that pass near each other merge and part
 again by themselves; `Wax` only moves them up and down.
+
+The bottle is glass through the standard glTF material extensions —
+`KHR_materials_transmission` makes it glass, `KHR_materials_ior` and
+`KHR_materials_volume`'s thickness say how it bends what is behind it, and its
+`emissiveFactor` is the liquid's own glow — so a model from any exporter that
+writes those draws the same way. The wax is shaded hotter, brighter and
+yellower, the nearer it is to the bottom of its volume, where the bulb is.

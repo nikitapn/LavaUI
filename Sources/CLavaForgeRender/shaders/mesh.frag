@@ -12,6 +12,7 @@ layout(location = 1) in vec3 vLocal;
 layout(location = 2) in vec3 vWorld;
 layout(location = 3) flat in vec4 vColor;
 layout(location = 4) flat in vec4 vParams;
+layout(location = 5) flat in vec4 vMaterial;
 layout(location = 0) out vec4 outColor;
 
 vec3 toLinear(vec3 c) {
@@ -45,6 +46,18 @@ void main() {
   lit += vec3(0.35 * specular);
   // Emissive: that share of the colour shows whatever the light does.
   lit = mix(lit, base, vParams.w);
+
+  // Wax, lit by the bulb under it and glowing with its heat: hotter, so
+  // brighter and yellower, near the bulb; and brighter at the silhouette,
+  // where the wax is thin and the light behind it comes through.
+  if (vMaterial.x > 1.5) {
+    float heat = 1.0 - clamp((vLocal.y - vMaterial.y) / max(vMaterial.z - vMaterial.y, 1e-3), 0.0, 1.0);
+    vec3 hot = mix(base, toLinear(vec3(1.0, 0.86, 0.42)), 0.7 * heat * heat);
+    float bulb = max(-n.y, 0.0);
+    float edge = pow(1.0 - max(dot(n, view), 0.0), 2.0);
+    vec3 glow = hot * (0.3 + 0.9 * heat) + hot * edge * (0.35 + 0.6 * heat);
+    lit = mix(lit, glow, vParams.w) + hot * bulb * 0.35 * heat;
+  }
 
   bool selected = vParams.y > 0.5;
   vec3 orange = toLinear(vec3(1.0, 0.62, 0.18));

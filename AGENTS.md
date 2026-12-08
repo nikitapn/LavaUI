@@ -583,8 +583,15 @@ Sources/
                    meshed every frame by three compute passes (naive surface
                    nets: field, a vertex per crossed cell, a quad per crossed
                    edge with an atomic index count) and drawn from the count
-                   the GPU wrote. Alpha below one draws in a blended pass,
-                   back to front. Client mode only; needs nprpc
+                   the GPU wrote. A frame is two render passes: everything
+                   opaque into an image of the renderer's own, then that
+                   copied into the compositor's buffer with glass over it
+                   (glTF KHR_materials_transmission/ior/volume; screen-space
+                   refraction from that image, Schlick Fresnel) and blended
+                   surfaces last. The two passes must stay compatible — same
+                   formats and the same dependencies, word for word — since
+                   every pipeline is built against the first. Client mode
+                   only; needs nprpc
 ForgeSDK/          LavaForge's script SDK, a package of its own so a project's
                    scripts build without the root package's graph
   LavaShot*/       Screenshot tool (core headless + app): freezes the screen

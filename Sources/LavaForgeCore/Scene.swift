@@ -34,6 +34,21 @@ public enum Shape: UInt8, Sendable {
     case volume = 2
 }
 
+/// A see-through, refracting material: what is behind it is seen bent and
+/// tinted by the node's colour, with a reflection at grazing angles.
+public struct Glass: Equatable, Sendable {
+    /// Index of refraction: 1.33 water, 1.5 glass.
+    public var ior: Float
+    /// How far, in the node's own units, light travels through it before it
+    /// comes out: how strongly it bends what is behind.
+    public var thickness: Float
+
+    public init(ior: Float = 1.5, thickness: Float = 0.5) {
+        self.ior = ior
+        self.thickness = thickness
+    }
+}
+
 /// A surface made on the GPU, every frame, from the node's children.
 ///
 /// Each child is a blob: its position is the centre, half its x scale the
@@ -95,13 +110,16 @@ public struct SceneNode: Equatable, Sendable {
     public var emissive: Float
     public var script: ScriptBinding?
     public var volume: MetaballVolume?
+    /// Drawn as glass rather than lit paint. A mesh's own; a volume ignores it.
+    public var glass: Glass?
 
     public var shape: Shape { volume != nil ? .volume : mesh < 0 ? .group : .mesh }
 
     public init(
         id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
-        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil
+        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
+        glass: Glass? = nil
     ) {
         self.id = id
         self.name = name
@@ -113,6 +131,7 @@ public struct SceneNode: Equatable, Sendable {
         self.emissive = emissive
         self.script = script
         self.volume = volume
+        self.glass = glass
     }
 }
 
@@ -131,7 +150,8 @@ public struct Scene: Sendable {
     public mutating func add(
         _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
-        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil
+        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
+        glass: Glass? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
         let id = nextID
@@ -139,7 +159,7 @@ public struct Scene: Sendable {
         nodes.append(SceneNode(
             id: id, name: name, parent: parent, transform: transform,
             mesh: mesh, color: color, checker: checker, emissive: emissive, script: script,
-            volume: volume
+            volume: volume, glass: glass
         ))
         return id
     }

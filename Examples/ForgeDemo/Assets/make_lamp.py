@@ -29,12 +29,18 @@ BOTTLE = [
 ]
 CAP = [(0.0, 3.60), (0.36, 3.60), (0.35, 3.70), (0.15, 4.25), (0.0, 4.25)]
 
-# Name, profile, sRGB colour, alpha. The bottle is the liquid seen through
-# glass: tinted, and see-through enough to show the wax.
+# Name, profile, sRGB colour, glass. The bottle is glass full of liquid, one
+# solid of it as far as light is concerned: the colour is the liquid's tint,
+# and the standard glTF extensions say how it bends light —
+# KHR_materials_transmission that it does, KHR_materials_ior by how much
+# (a lava lamp's liquid is mostly water and glycol), KHR_materials_volume
+# through how much of it.
+# `glow` is the liquid's own light, scattered from the bulb: emissiveFactor.
+GLASS = {"ior": 1.38, "thickness": 0.45, "glow": 0.22}
 PARTS = [
-    ("Base", BASE, (0.55, 0.56, 0.60), 1.0),
-    ("Bottle", BOTTLE, (0.42, 0.22, 0.62), 0.38),
-    ("Cap", CAP, (0.55, 0.56, 0.60), 1.0),
+    ("Base", BASE, (0.55, 0.56, 0.60), None),
+    ("Bottle", BOTTLE, (0.55, 0.30, 0.85), GLASS),
+    ("Cap", CAP, (0.55, 0.56, 0.60), None),
 ]
 
 # The wax, in the bottle's space: the volume starts at its floor. Its box is
@@ -46,7 +52,7 @@ WAX = {
     "resolution": [40, 72, 40],
     "threshold": 0.25,
     "color": [1.0, 0.55, 0.12, 1.0],
-    "emissive": 0.55,
+    "emissive": 0.75,
 }
 # (name, x, z, diameter, script parameters or None)
 BLOBS = [
@@ -146,7 +152,7 @@ def main():
         accessors.append(accessor)
         return len(accessors) - 1
 
-    for name, profile, colour, alpha in PARTS:
+    for name, profile, colour, glass in PARTS:
         positions, normals, uvs, indices = lathe(profile)
         check_winding(positions, normals, indices)
         p = add_floats(positions, "VEC3")
@@ -156,10 +162,15 @@ def main():
         accessors.append({"bufferView": iv, "componentType": 5125, "count": len(indices), "type": "SCALAR"})
         material = {
             "name": name,
-            "pbrMetallicRoughness": {"baseColorFactor": [linear(c) for c in colour] + [alpha]},
+            "pbrMetallicRoughness": {"baseColorFactor": [linear(c) for c in colour] + [1.0]},
         }
-        if alpha < 1:
-            material["alphaMode"] = "BLEND"
+        if glass:
+            material["emissiveFactor"] = [glass["glow"]] * 3
+            material["extensions"] = {
+                "KHR_materials_transmission": {"transmissionFactor": 1.0},
+                "KHR_materials_ior": {"ior": glass["ior"]},
+                "KHR_materials_volume": {"thicknessFactor": glass["thickness"]},
+            }
         materials.append(material)
         meshes.append({"name": name, "primitives": [{
             "attributes": {"POSITION": p, "NORMAL": n, "TEXCOORD_0": t},
@@ -187,6 +198,7 @@ def main():
     nodes.insert(0, {"name": "Lava Lamp", "scale": [0.6, 0.6, 0.6], "children": [1, 2, 3, wax + 1]})
     document = {
         "asset": {"version": "2.0", "generator": "make_lamp.py"},
+        "extensionsUsed": ["KHR_materials_transmission", "KHR_materials_ior", "KHR_materials_volume"],
         "scene": 0,
         "scenes": [{"nodes": [0]}],
         "nodes": nodes,
