@@ -30,6 +30,36 @@ public enum Shape: UInt8, Sendable {
     case group = 0
     /// Draws a mesh.
     case mesh = 1
+    /// Draws the surface its children make together: a `MetaballVolume`.
+    case volume = 2
+}
+
+/// A surface made on the GPU, every frame, from the node's children.
+///
+/// Each child is a blob: its position is the centre, half its x scale the
+/// radius — the unit-diameter convention the cube has — both in this node's
+/// space. Their fields add, and the surface is where the sum crosses
+/// `threshold`, so blobs that come near each other merge and pull apart
+/// again. It is extracted over `box`, a grid of `resolution` cells, and is
+/// closed at the box's walls.
+public struct MetaballVolume: Equatable, Sendable {
+    public var box: Box
+    public var resolution: SIMD3<Int32>
+    /// 0…1. Lower makes blobs reach further towards each other.
+    public var threshold: Float
+
+    public init(box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25) {
+        self.box = box
+        self.resolution = resolution
+        self.threshold = threshold
+    }
+
+    /// How far a blob's field reaches, for a blob whose surface on its own
+    /// is at `radius`. The kernel is (1 − d²/R²)³ inside R, so alone it
+    /// crosses `threshold` at d = R·√(1 − threshold^⅓).
+    public func reach(ofRadius radius: Float) -> Float {
+        radius / max(sqrtf(1 - powf(min(max(threshold, 0.001), 0.999), 1.0 / 3.0)), 0.01)
+    }
 }
 
 /// Which script runs on a node, and how it is configured.
@@ -60,14 +90,18 @@ public struct SceneNode: Equatable, Sendable {
     public var color: Vec4
     /// Squares per side on the top face; 0 for none.
     public var checker: Float
+    /// 0…1: how much of the colour shows regardless of light — wax with a
+    /// lamp under it.
+    public var emissive: Float
     public var script: ScriptBinding?
+    public var volume: MetaballVolume?
 
-    public var shape: Shape { mesh < 0 ? .group : .mesh }
+    public var shape: Shape { volume != nil ? .volume : mesh < 0 ? .group : .mesh }
 
     public init(
         id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
-        script: ScriptBinding? = nil
+        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil
     ) {
         self.id = id
         self.name = name
@@ -76,7 +110,9 @@ public struct SceneNode: Equatable, Sendable {
         self.mesh = mesh
         self.color = color
         self.checker = checker
+        self.emissive = emissive
         self.script = script
+        self.volume = volume
     }
 }
 
@@ -95,14 +131,15 @@ public struct Scene: Sendable {
     public mutating func add(
         _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
-        script: ScriptBinding? = nil
+        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
         let id = nextID
         nextID += 1
         nodes.append(SceneNode(
             id: id, name: name, parent: parent, transform: transform,
-            mesh: mesh, color: color, checker: checker, script: script
+            mesh: mesh, color: color, checker: checker, emissive: emissive, script: script,
+            volume: volume
         ))
         return id
     }
@@ -148,11 +185,13 @@ public struct Scene: Sendable {
     }
 
     /// The nearest drawn node `ray` hits, in world space, by the bounds of
-    /// its mesh — a box, not the triangles: good enough to click on.
+    /// its mesh or its volume's box — a box, not the triangles: good enough
+    /// to click on.
     public func pick(_ ray: Ray, bounds: (Int32) -> Box?) -> Int32? {
         var best: (id: Int32, t: Float)?
-        for (node, world) in zip(nodes, worldMatrices()) where node.mesh >= 0 {
-            guard let box = bounds(node.mesh), let inverse = world.inverse else { continue }
+        for (node, world) in zip(nodes, worldMatrices()) where node.mesh >= 0 || node.volume != nil {
+            guard let box = node.volume?.box ?? bounds(node.mesh), let inverse = world.inverse
+            else { continue }
             // An affine map keeps the ray's parameter, so `t` in the node's
             // own space is comparable across nodes.
             let local = Ray(

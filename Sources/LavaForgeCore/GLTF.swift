@@ -19,6 +19,9 @@ public struct GLTFModel: Sendable {
         /// The material's base colour, sRGB like every colour here (glTF
         /// writes it linear).
         public var color: Vec4
+        /// The material's `emissiveFactor`, as the share of the colour that
+        /// shows unlit.
+        public var emissive: Float
     }
 
     public struct Node: Sendable {
@@ -31,6 +34,11 @@ public struct GLTFModel: Sendable {
         /// `extras.script` and `extras.parameters`, which an exporter writes
         /// from an object's custom properties (Blender does).
         public var script: ScriptBinding?
+        /// `extras.volume`: this node is a `MetaballVolume` and its children
+        /// are the blobs. LavaForge's own, so its colour is sRGB as written.
+        public var volume: MetaballVolume?
+        public var color: Vec4?
+        public var emissive: Float = 0
     }
 
     public var meshes: [Mesh] = []
@@ -134,6 +142,16 @@ public struct GLTFModel: Sendable {
         struct Extras: Decodable {
             var script: String?
             var parameters: String?
+            var volume: Volume?
+        }
+        /// `{"box": [x0, y0, z0, x1, y1, z1], "resolution": [x, y, z],
+        ///   "threshold": 0.25, "color": [r, g, b, a], "emissive": 0.5}`
+        struct Volume: Decodable {
+            var box: [Float]
+            var resolution: [Int32]
+            var threshold: Float?
+            var color: [Float]?
+            var emissive: Float?
         }
         struct Mesh: Decodable {
             var name: String?
@@ -165,6 +183,7 @@ public struct GLTFModel: Sendable {
         struct Material: Decodable {
             var name: String?
             var pbrMetallicRoughness: PBR?
+            var emissiveFactor: [Float]?
             struct PBR: Decodable { var baseColorFactor: [Float]? }
         }
 
@@ -221,10 +240,27 @@ public struct GLTFModel: Sendable {
 
             var meshIndices: [Int] = []
             if let mesh = node.mesh { meshIndices = try meshes(of: mesh) }
+            var volume: MetaballVolume?
+            var volumeColor: Vec4?
+            var volumeEmissive: Float = 0
+            if let v = node.extras?.volume {
+                guard v.box.count == 6, v.resolution.count == 3,
+                      v.resolution.allSatisfy({ (2...256).contains($0) }),
+                      v.box[0] < v.box[3], v.box[1] < v.box[4], v.box[2] < v.box[5]
+                else { throw GLTFError("\(name): extras.volume needs a box of 6 and a resolution of 3 (2…256)") }
+                volume = MetaballVolume(
+                    box: Box(min: Vec3(v.box[0], v.box[1], v.box[2]), max: Vec3(v.box[3], v.box[4], v.box[5])),
+                    resolution: SIMD3(v.resolution[0], v.resolution[1], v.resolution[2]),
+                    threshold: v.threshold ?? 0.25
+                )
+                if let c = v.color, c.count == 4 { volumeColor = Vec4(c[0], c[1], c[2], c[3]) }
+                volumeEmissive = v.emissive ?? 0
+            }
             let me = model.nodes.count
             model.nodes.append(Node(
                 name: name, parent: parent, transform: transform(of: node),
-                mesh: meshIndices.count == 1 ? meshIndices[0] : nil, script: script
+                mesh: meshIndices.count == 1 ? meshIndices[0] : nil, script: script,
+                volume: volume, color: volumeColor, emissive: volumeEmissive
             ))
             // A mesh of several primitives — several materials — is a child
             // node per primitive, since a node draws one mesh in one colour.
@@ -232,7 +268,7 @@ public struct GLTFModel: Sendable {
                 for primitive in meshIndices {
                     model.nodes.append(Node(
                         name: model.meshes[primitive].name, parent: me, transform: Transform(),
-                        mesh: primitive, script: nil
+                        mesh: primitive, script: nil, volume: nil, color: nil
                     ))
                 }
             }
@@ -284,7 +320,12 @@ public struct GLTFModel: Sendable {
                     model.skipped.append("\(name): attribute counts or indices do not agree")
                     continue
                 }
-                model.meshes.append(Mesh(name: name, data: data, color: color(of: primitive.material)))
+                let material = primitive.material.flatMap { document.materials?[safe: $0] }
+                let emissive = material?.emissiveFactor?.max() ?? 0
+                model.meshes.append(Mesh(
+                    name: name, data: data, color: color(of: primitive.material),
+                    emissive: min(max(emissive, 0), 1)
+                ))
                 made.append(model.meshes.count - 1)
             }
             primitives[index] = made

@@ -1,7 +1,8 @@
 # ForgeDemo
 
 A LavaForge project: the scripts the built-in demo scene names (`Spin`, `Bob`,
-`Pulse`), and a lava lamp's body in `Assets/lamp.glb`.
+`Pulse`), and a lava lamp in `Assets/lamp.glb` whose wax the `Wax` script
+moves.
 
     LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 
@@ -22,3 +23,9 @@ engine starts — a stand-in until scenes are saved in a project. Import Model�
 (Ctrl+I) adds any other. `Assets/make_lamp.py` writes the lamp: three meshes
 turned on a lathe from profile curves, standard library only. A node's glTF
 `extras` can bind a script: `{"script": "Spin", "parameters": "speed = 2"}`.
+
+The wax is a metaball volume: a node with `extras.volume` (a box, a grid
+resolution, a threshold, a colour and how much of it glows), whose children
+are blobs — position the centre, half the x scale the radius. The GPU makes
+its surface every frame, so blobs that pass near each other merge and part
+again by themselves; `Wax` only moves them up and down.

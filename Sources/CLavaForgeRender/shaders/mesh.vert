@@ -15,7 +15,8 @@ struct Instance {
   vec4 normalColumns[3];
   // sRGB.
   vec4 color;
-  // x: checker squares per side (0 = none); y: selected; z: cube edges.
+  // x: checker squares per side (0 = none); y: selected; z: cube edges;
+  // w: emissive share.
   vec4 params;
 };
 

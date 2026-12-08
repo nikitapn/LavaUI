@@ -2,9 +2,10 @@
 """Writes lamp.glb beside this file: a lava lamp's body, for LavaForge.
 
 Three meshes turned on a lathe from profile curves — the base, the bottle and
-the cap — under one node, "Lava Lamp". Standard library only; run it again
-after changing a profile. The bottle is opaque until the engine draws glass:
-the wax inside it is the next thing to build.
+the cap — under one node, "Lava Lamp", and the wax: a metaball volume inside
+the bottle (LavaForge's own `extras.volume`) whose children are blobs, moved
+by the project's `Wax` script. Standard library only; run it again after
+changing anything here.
 
 glTF stores colours linear; the picks below are sRGB, as everything else in
 LavaForge is, and converted on the way out.
@@ -28,10 +29,32 @@ BOTTLE = [
 ]
 CAP = [(0.0, 3.60), (0.36, 3.60), (0.35, 3.70), (0.15, 4.25), (0.0, 4.25)]
 
+# Name, profile, sRGB colour, alpha. The bottle is the liquid seen through
+# glass: tinted, and see-through enough to show the wax.
 PARTS = [
-    ("Base", BASE, (0.55, 0.56, 0.60)),
-    ("Bottle", BOTTLE, (0.42, 0.22, 0.62)),
-    ("Cap", CAP, (0.55, 0.56, 0.60)),
+    ("Base", BASE, (0.55, 0.56, 0.60), 1.0),
+    ("Bottle", BOTTLE, (0.42, 0.22, 0.62), 0.38),
+    ("Cap", CAP, (0.55, 0.56, 0.60), 1.0),
+]
+
+# The wax, in the bottle's space: the volume starts at its floor. Its box is
+# a little narrower than the bottle's widest, and blobs stay near the axis
+# where the bottle narrows towards the top.
+WAX_FLOOR = 1.42
+WAX = {
+    "box": [-0.58, 0.0, -0.58, 0.58, 2.16, 0.58],
+    "resolution": [40, 72, 40],
+    "threshold": 0.25,
+    "color": [1.0, 0.55, 0.12, 1.0],
+    "emissive": 0.55,
+}
+# (name, x, z, diameter, script parameters or None)
+BLOBS = [
+    ("Pool", 0.0, 0.0, 0.95, None),
+    ("Blob 1", 0.06, 0.02, 0.44, "low = 0.25; high = 1.80; period = 11; phase = 0.00; wobble = 0.05"),
+    ("Blob 2", -0.05, 0.05, 0.36, "low = 0.25; high = 1.70; period = 9; phase = 0.35; wobble = 0.06"),
+    ("Blob 3", 0.02, -0.07, 0.40, "low = 0.30; high = 1.85; period = 13; phase = 0.60; wobble = 0.04"),
+    ("Blob 4", -0.03, -0.02, 0.32, "low = 0.25; high = 1.60; period = 8; phase = 0.80; wobble = 0.07"),
 ]
 
 
@@ -123,7 +146,7 @@ def main():
         accessors.append(accessor)
         return len(accessors) - 1
 
-    for name, profile, colour in PARTS:
+    for name, profile, colour, alpha in PARTS:
         positions, normals, uvs, indices = lathe(profile)
         check_winding(positions, normals, indices)
         p = add_floats(positions, "VEC3")
@@ -131,19 +154,37 @@ def main():
         t = add_floats(uvs, "VEC2")
         iv = add_view(struct.pack(f"<{len(indices)}I", *indices), 34963)
         accessors.append({"bufferView": iv, "componentType": 5125, "count": len(indices), "type": "SCALAR"})
-        materials.append({
+        material = {
             "name": name,
-            "pbrMetallicRoughness": {"baseColorFactor": [linear(c) for c in colour] + [1.0]},
-        })
+            "pbrMetallicRoughness": {"baseColorFactor": [linear(c) for c in colour] + [alpha]},
+        }
+        if alpha < 1:
+            material["alphaMode"] = "BLEND"
+        materials.append(material)
         meshes.append({"name": name, "primitives": [{
             "attributes": {"POSITION": p, "NORMAL": n, "TEXCOORD_0": t},
             "indices": len(accessors) - 1, "material": len(materials) - 1,
         }]})
         nodes.append({"name": name, "mesh": len(meshes) - 1})
 
+    # The wax: a volume node, its blobs its children.
+    wax = len(nodes)
+    nodes.append({
+        "name": "Wax", "translation": [0.0, WAX_FLOOR, 0.0],
+        "extras": {"volume": WAX}, "children": [],
+    })
+    for name, x, z, diameter, parameters in BLOBS:
+        blob = {"name": name, "translation": [x, 0.05 if parameters is None else 0.3, z],
+                "scale": [diameter] * 3}
+        if parameters:
+            blob["extras"] = {"script": "Wax", "parameters": parameters}
+        nodes[wax]["children"].append(len(nodes) + 1)  # +1: the root goes in front
+        nodes.append(blob)
+
     # The lamp is drawn at 0.6 of the profile's size, which puts it about as
-    # tall as the scene's orbit, standing in the middle of it.
-    nodes.insert(0, {"name": "Lava Lamp", "scale": [0.6, 0.6, 0.6], "children": [1, 2, 3]})
+    # tall as the scene's orbit, standing in the middle of it. Indices above
+    # were counted without it; it goes first, so every one moves up by one.
+    nodes.insert(0, {"name": "Lava Lamp", "scale": [0.6, 0.6, 0.6], "children": [1, 2, 3, wax + 1]})
     document = {
         "asset": {"version": "2.0", "generator": "make_lamp.py"},
         "scene": 0,

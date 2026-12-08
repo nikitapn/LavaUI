@@ -328,3 +328,51 @@ final class GLTFTests: XCTestCase {
         XCTAssertThrowsError(try GLTFModel.parse(glb(short, bytes([Float](repeating: 0, count: 9)))))
     }
 }
+
+final class MetaballTests: XCTestCase {
+    func testABlobAloneHasTheRadiusItWasGiven() {
+        let volume = MetaballVolume(box: Box(min: .zero, max: .one), resolution: SIMD3(8, 8, 8), threshold: 0.25)
+        let reach = volume.reach(ofRadius: 0.3)
+        // The kernel the field pass sums, at the radius, is the threshold.
+        let q = (0.3 * 0.3) / (reach * reach)
+        let k = 1 - q
+        XCTAssertEqual(k * k * k, 0.25, accuracy: 1e-5)
+    }
+
+    func testAVolumeNodeIsAVolumeAndPicksByItsBox() {
+        var scene = Scene()
+        let volume = MetaballVolume(
+            box: Box(min: Vec3(-1, 0, -1), max: Vec3(1, 2, 1)), resolution: SIMD3(8, 8, 8)
+        )
+        let wax = scene.add("Wax", volume: volume)
+        scene.add("Blob", parent: wax)
+        XCTAssertEqual(scene[wax]?.shape, .volume)
+        let ray = Ray(origin: Vec3(0, 1, 10), direction: Vec3(0, 0, -1))
+        XCTAssertEqual(scene.pick(ray, bounds: { _ in nil }), wax)
+    }
+
+    func testGLTFExtrasDeclareAVolume() throws {
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [
+                ["name": "Wax", "children": [1], "extras": ["volume": [
+                    "box": [-1, 0, -1, 1, 2, 1], "resolution": [10, 20, 10], "threshold": 0.3,
+                    "color": [1, 0.5, 0.1, 1], "emissive": 0.4,
+                ]]],
+                ["name": "Blob", "scale": [0.5, 0.5, 0.5], "extras": ["script": "Wax"]],
+            ],
+        ]
+        let model = try GLTFModel.parse(JSONSerialization.data(withJSONObject: json))
+        let wax = model.nodes[0]
+        XCTAssertEqual(wax.volume?.resolution, SIMD3(10, 20, 10))
+        XCTAssertEqual(wax.volume?.threshold, 0.3)
+        XCTAssertEqual(wax.volume?.box.max, Vec3(1, 2, 1))
+        XCTAssertEqual(wax.color, Vec4(1, 0.5, 0.1, 1))
+        XCTAssertEqual(wax.emissive, 0.4)
+        XCTAssertEqual(model.nodes[1].parent, 0)
+
+        var broken = json
+        broken["nodes"] = [["name": "Wax", "extras": ["volume": ["box": [0, 0, 0], "resolution": [10, 20, 10]]]]]
+        XCTAssertThrowsError(try GLTFModel.parse(JSONSerialization.data(withJSONObject: broken)))
+    }
+}

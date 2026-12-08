@@ -21,6 +21,9 @@ final class Engine: @unchecked Sendable {
     var meshHandles: [Int32: UInt32] = [:]
     var unuploaded: [Int32: MeshData] = [:]
     let cubeMesh: Int32
+    /// The renderer's volume for each metaball node, made the first time it
+    /// is drawn and again when its resolution changes.
+    var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
@@ -178,10 +181,11 @@ final class Engine: @unchecked Sendable {
         for node in model.nodes {
             let parent = node.parent >= 0 ? ids[node.parent] : rootID
             let mesh = node.mesh.flatMap { meshIDs[$0] } ?? -1
-            let color = node.mesh.map { model.meshes[$0].color } ?? Vec4(0.8, 0.8, 0.8, 1)
+            let color = node.color ?? node.mesh.map { model.meshes[$0].color } ?? Vec4(0.8, 0.8, 0.8, 1)
+            let emissive = node.volume != nil ? node.emissive : node.mesh.map { model.meshes[$0].emissive } ?? 0
             ids.append(authored.add(
                 node.name, parent: parent, transform: node.transform, mesh: mesh,
-                color: color, script: node.script
+                color: color, emissive: emissive, script: node.script, volume: node.volume
             ))
         }
         // The playing scene gains the same nodes, as authored: ids agree
@@ -249,6 +253,26 @@ final class Engine: @unchecked Sendable {
         dirty = false
     }
 
+    /// The renderer's volume for node `id`, made or remade to `volume`'s
+    /// resolution. Nil, said once, when the renderer cannot make it.
+    private func volumeHandle(for id: Int32, _ volume: MetaballVolume, _ renderer: OpaquePointer) -> UInt32? {
+        if let known = volumeHandles[id] {
+            if known.resolution == volume.resolution { return known.handle == 0 ? nil : known.handle }
+            lf_renderer_destroy_volume(renderer, known.handle)
+            volumeHandles[id] = nil
+        }
+        let r = volume.resolution
+        var error = [CChar](repeating: 0, count: 256)
+        let handle = lf_renderer_create_volume(renderer, UInt32(r.x), UInt32(r.y), UInt32(r.z), &error, error.count)
+        guard handle != 0 else {
+            log("volume \(id): \(cText(error))")
+            volumeHandles[id] = (0, volume.resolution)
+            return nil
+        }
+        volumeHandles[id] = (handle, volume.resolution)
+        return handle
+    }
+
     /// The buffer after the last one drawn, in turn — never simply the
     /// lowest free one. A buffer comes back as soon as the compositor has
     /// copied it, so "lowest free" is buffer 0 every frame, and the
@@ -284,8 +308,39 @@ final class Engine: @unchecked Sendable {
         // so one pass knows each node's answer from its parent's.
         var lit = Set<Int32>()
         var instances: [LFInstance] = []
+        var volumes: [LFVolume] = []
+        // Every volume's blobs end to end; each volume points into it once
+        // the array can no longer move.
+        var blobs: [LFBlob] = []
+        var blobRanges: [Range<Int>] = []
+        var children: [Int32: [SceneNode]] = [:]
+        for node in scene.nodes where node.parent >= 0 { children[node.parent, default: []].append(node) }
+
         for (node, world) in zip(scene.nodes, scene.worldMatrices()) {
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
+            if let volume = node.volume {
+                guard let handle = volumeHandle(for: node.id, volume, renderer) else { continue }
+                var v = LFVolume()
+                v.volume = handle
+                copy(world.floats, into: &v.model)
+                copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &v.color)
+                v.emissive = node.emissive
+                v.selected = lit.contains(node.id) ? 1 : 0
+                copy([volume.box.min.x, volume.box.min.y, volume.box.min.z], into: &v.box_min)
+                copy([volume.box.max.x, volume.box.max.y, volume.box.max.z], into: &v.box_max)
+                v.threshold = volume.threshold
+                let first = blobs.count
+                for blob in children[node.id] ?? [] {
+                    var b = LFBlob()
+                    let c = blob.transform.position
+                    copy([c.x, c.y, c.z], into: &b.center)
+                    b.reach = volume.reach(ofRadius: blob.transform.scale.x * 0.5)
+                    blobs.append(b)
+                }
+                blobRanges.append(first..<blobs.count)
+                volumes.append(v)
+                continue
+            }
             guard node.mesh >= 0, let handle = meshHandles[node.mesh] else { continue }
             var instance = LFInstance()
             copy(world.floats, into: &instance.model)
@@ -294,10 +349,22 @@ final class Engine: @unchecked Sendable {
             instance.checker = node.checker
             instance.selected = lit.contains(node.id) ? 1 : 0
             instance.cube_edges = node.mesh == cubeMesh && node.checker == 0 ? 1 : 0
+            instance.emissive = node.emissive
             instances.append(instance)
         }
-        let fence = instances.withUnsafeBufferPointer {
-            lf_renderer_draw(renderer, index, &cam, $0.baseAddress, UInt32($0.count))
+        let fence = blobs.withUnsafeBufferPointer { blobBuffer in
+            for (i, range) in blobRanges.enumerated() {
+                volumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
+                volumes[i].blob_count = UInt32(range.count)
+            }
+            return instances.withUnsafeBufferPointer { inst in
+                volumes.withUnsafeBufferPointer { vols in
+                    lf_renderer_draw(
+                        renderer, index, &cam, inst.baseAddress, UInt32(inst.count),
+                        vols.baseAddress, UInt32(vols.count)
+                    )
+                }
+            }
         }
         guard fence != -2, let outbox else {
             log("a frame could not be drawn")

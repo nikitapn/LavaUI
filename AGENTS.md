@@ -578,7 +578,13 @@ Sources/
                    geometry and base colours) uploaded once and named by id;
                    the renderer draws each mesh's instances with one indexed
                    indirect draw from a per-frame instance table, the shape
-                   a GPU-generated mesh will need. Client mode only; needs nprpc
+                   a GPU-generated mesh will need — and metaball volumes are
+                   one: a node with `extras.volume` whose children are blobs,
+                   meshed every frame by three compute passes (naive surface
+                   nets: field, a vertex per crossed cell, a quad per crossed
+                   edge with an atomic index count) and drawn from the count
+                   the GPU wrote. Alpha below one draws in a blended pass,
+                   back to front. Client mode only; needs nprpc
 ForgeSDK/          LavaForge's script SDK, a package of its own so a project's
                    scripts build without the root package's graph
   LavaShot*/       Screenshot tool (core headless + app): freezes the screen

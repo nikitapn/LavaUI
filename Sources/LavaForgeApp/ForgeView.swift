@@ -113,6 +113,8 @@ private struct SceneTree: View {
     var body: some View {
         let scene = session.scene
         let depths = scene.depths()
+        // A volume's children are its blobs, not groups.
+        let volumes = Set(scene.nodes.filter { $0.shape == .volume }.map(\.id))
         return VStack(width: .pt(220), spacing: 0) {
             // The window's buttons sit at its top-left, over the sidebar, as
             // LavaDebug's and Settings' do.
@@ -131,6 +133,7 @@ private struct SceneTree: View {
                     ForEach(Array(scene.nodes.enumerated()), id: \.element.id) { pair in
                         SceneRow(
                             entry: pair.element, depth: depths[pair.offset],
+                            isBlob: volumes.contains(pair.element.parent),
                             selected: pair.element.id == scene.selected,
                             onSelect: { session.select(pair.element.id) }
                         )
@@ -146,13 +149,21 @@ private struct SceneTree: View {
 private struct SceneRow: View {
     let entry: SceneSummary.Entry
     let depth: Int
+    let isBlob: Bool
     let selected: Bool
     let onSelect: () -> Void
 
+    private var icon: String {
+        switch entry.shape {
+        case .group: isBlob ? "○" : "▾"
+        case .mesh: "■"
+        case .volume: "●"
+        }
+    }
+
     var body: some View {
         HStack(padding: 0, alignment: .center, spacing: 8, onClick: onSelect) {
-            Text(entry.shape == .group ? "▾" : "■",
-                 color: entry.shape == .group ? Theme.current.textDim : Theme.current.textSecondary)
+            Text(icon, color: entry.shape == .group ? Theme.current.textDim : Theme.current.textSecondary)
             Text(entry.name,
                  color: selected ? Theme.current.textPrimary : Theme.current.textSecondary)
             Spacer()

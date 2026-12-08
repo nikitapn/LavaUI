@@ -39,6 +39,12 @@ void main() {
   float diffuse = max(dot(n, light), 0.0);
   float sky = 0.5 + 0.5 * n.y;
   vec3 lit = base * (0.18 + 0.12 * sky + 0.8 * diffuse);
+  // A highlight from the same light, which is most of what tells glass and
+  // wax from paint.
+  float specular = pow(max(dot(n, normalize(light + view)), 0.0), 48.0);
+  lit += vec3(0.35 * specular);
+  // Emissive: that share of the colour shows whatever the light does.
+  lit = mix(lit, base, vParams.w);
 
   bool selected = vParams.y > 0.5;
   vec3 orange = toLinear(vec3(1.0, 0.62, 0.18));
@@ -59,5 +65,6 @@ void main() {
     lit += orange * rim * 0.9 + toLinear(vec3(0.10, 0.06, 0.0));
   }
 
-  outColor = vec4(toSrgb(lit), 1.0);
+  // Blended, when alpha is below one, in sRGB as the rest of Lava blends.
+  outColor = vec4(toSrgb(lit), vColor.a);
 }

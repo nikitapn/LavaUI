@@ -50,7 +50,35 @@ typedef struct {
   /// Outline the edges of the unit cube: only right for a mesh whose local
   /// coordinates are that cube's.
   uint32_t cube_edges;
+  /// 0…1, the share of the colour shown whatever the light. An alpha below
+  /// one in `color` draws it see-through, after everything opaque.
+  float emissive;
 } LFInstance;
+
+/// One metaball, in its volume's space.
+typedef struct {
+  float center[3];
+  /// Where its field falls to nothing: (1 − d²/reach²)³ inside.
+  float reach;
+} LFBlob;
+
+/// A surface the GPU makes this frame from blobs: their summed field's
+/// crossing of `threshold` over the box, closed at its walls. Drawn with
+/// `model`, like an instance.
+typedef struct {
+  /// What `lf_renderer_create_volume` returned.
+  uint32_t volume;
+  float model[16];
+  float color[4];
+  float emissive;
+  uint32_t selected;
+  float box_min[3];
+  float box_max[3];
+  float threshold;
+  /// At most 64; the rest are left out.
+  const LFBlob *blobs;
+  uint32_t blob_count;
+} LFVolume;
 
 typedef struct {
   float view_proj[16];
@@ -88,8 +116,16 @@ uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
 /// Frees a mesh, after any frame drawing it. Unknown handles are ignored.
 void lf_renderer_destroy_mesh(LFRenderer *renderer, uint32_t mesh);
 
+/// Room on the GPU for a metaball volume of this many cells along each axis
+/// (2…256). Returns its handle, never 0, or 0 with a reason in `error`.
+uint32_t lf_renderer_create_volume(LFRenderer *renderer, uint32_t x, uint32_t y,
+                                   uint32_t z, char *error, size_t error_capacity);
+
+/// Frees a volume, after any frame drawing it. Unknown handles are ignored.
+void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
+
 /// Draws into buffer `index` of the current set. An instance naming a mesh
-/// the renderer does not have is skipped.
+/// the renderer does not have is skipped, and so is a volume.
 ///
 /// Returns a sync_file descriptor that signals when the GPU has finished —
 /// the caller owns it — or -1 when one could not be exported, in which case
@@ -97,7 +133,8 @@ void lf_renderer_destroy_mesh(LFRenderer *renderer, uint32_t mesh);
 /// -2 on failure.
 int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
                      const LFCamera *camera,
-                     const LFInstance *instances, uint32_t instance_count);
+                     const LFInstance *instances, uint32_t instance_count,
+                     const LFVolume *volumes, uint32_t volume_count);
 
 /// The device's name, for the log.
 const char *lf_renderer_device_name(const LFRenderer *renderer);

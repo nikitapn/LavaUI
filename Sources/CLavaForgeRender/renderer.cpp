@@ -27,6 +27,9 @@
 
 #include "mesh_frag.h"
 #include "mesh_vert.h"
+#include "volume_cells.h"
+#include "volume_field.h"
+#include "volume_quads.h"
 
 namespace {
 
@@ -38,6 +41,8 @@ constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 // Descriptor sets: one per buffer, and a resize frees the old set before it
 // makes the new one. Eight is twice the most a set has ever been.
 constexpr uint32_t kMaxSets = 8;
+// Metaball volumes alive at once, each with a descriptor set of its own.
+constexpr uint32_t kMaxVolumes = 32;
 
 const char *const kDeviceExtensions[] = {
   VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
@@ -74,6 +79,38 @@ struct Mesh {
   Allocation vertices;
   Allocation indices;
   uint32_t indexCount = 0;
+};
+
+/// The most blobs one volume takes: the field pass loops over all of them
+/// at every grid point.
+constexpr uint32_t kMaxBlobs = 64;
+
+/// A metaball volume's mesh, rebuilt on the GPU every frame it is drawn —
+/// see shaders/volume_common.glsl. All of it device-local: the CPU writes
+/// only through `vkCmdUpdateBuffer`, in the frame's own command buffer, so
+/// a frame still drawing the last mesh is never written under.
+struct Volume {
+  uint32_t res[3] = {0, 0, 0};
+  Allocation blobs;
+  Allocation field;
+  /// One vertex slot per cell, written only where the surface crosses it.
+  Allocation vertices;
+  Allocation indices;
+  /// A VkDrawIndexedIndirectCommand whose index count the quad pass writes.
+  Allocation command;
+  VkDescriptorSet set = VK_NULL_HANDLE;
+
+  uint32_t cells() const { return res[0] * res[1] * res[2]; }
+  uint32_t points() const { return (res[0] + 1) * (res[1] + 1) * (res[2] + 1); }
+  /// Every grid edge crossed is a quad, and a point has three edges: the
+  /// most there could ever be, so the quad pass never runs out.
+  uint32_t indexCapacity() const { return points() * 18; }
+};
+
+struct VolumePush {
+  float boxMin[4];
+  float boxMax[4];
+  uint32_t res[4];
 };
 
 struct Buffer {
@@ -127,8 +164,22 @@ struct LFRenderer {
   /// mesh is drawn directly instead, with the same arguments.
   bool indirectFirstInstance = false;
 
+  /// The same, blending and not writing depth: anything see-through,
+  /// drawn after everything opaque and back to front.
+  VkPipeline blendPipeline = VK_NULL_HANDLE;
+
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
+
+  VkDescriptorSetLayout volumeSetLayout = VK_NULL_HANDLE;
+  VkDescriptorPool volumePool = VK_NULL_HANDLE;
+  VkPipelineLayout volumeLayout = VK_NULL_HANDLE;
+  VkPipeline volumeField = VK_NULL_HANDLE;
+  VkPipeline volumeCells = VK_NULL_HANDLE;
+  VkPipeline volumeQuads = VK_NULL_HANDLE;
+  std::map<uint32_t, Volume> volumes;
+  uint32_t nextVolume = 1;
+  bool warnedNoVolumes = false;
 
   VkImage depth = VK_NULL_HANDLE;
   VkDeviceMemory depthMemory = VK_NULL_HANDLE;
@@ -188,6 +239,14 @@ struct LFRenderer {
         release(mesh.indices);
       }
       meshes.clear();
+      for (auto &[handle, volume] : volumes) releaseVolume(volume);
+      volumes.clear();
+      for (VkPipeline p : {volumeField, volumeCells, volumeQuads, blendPipeline}) {
+        if (p) vkDestroyPipeline(device, p, nullptr);
+      }
+      if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
+      if (volumePool) vkDestroyDescriptorPool(device, volumePool, nullptr);
+      if (volumeSetLayout) vkDestroyDescriptorSetLayout(device, volumeSetLayout, nullptr);
       if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
       if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
       if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
@@ -494,10 +553,10 @@ struct LFRenderer {
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .queueCreateInfoCount = 1,
       .pQueueCreateInfos = &queueInfo,
-      .pEnabledFeatures = &enabled,
       .enabledExtensionCount =
         uint32_t(sizeof kDeviceExtensions / sizeof kDeviceExtensions[0]),
       .ppEnabledExtensionNames = kDeviceExtensions,
+      .pEnabledFeatures = &enabled,
     };
     if (vkCreateDevice(physical, &info, nullptr, &device) != VK_SUCCESS) {
       say(error, cap, "vkCreateDevice failed on %s", name.c_str());
@@ -729,6 +788,30 @@ struct LFRenderer {
       .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
+    // Over what is there, in sRGB like the compositor; the frame's own alpha
+    // stays one, since the window shows it as an opaque picture.
+    VkPipelineColorBlendAttachmentState overAttachment{
+      .blendEnable = VK_TRUE,
+      .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
+      .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+      .colorBlendOp = VK_BLEND_OP_ADD,
+      .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
+      .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .alphaBlendOp = VK_BLEND_OP_ADD,
+      .colorWriteMask = blendAttachment.colorWriteMask,
+    };
+    VkPipelineColorBlendStateCreateInfo over{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+      .attachmentCount = 1,
+      .pAttachments = &overAttachment,
+    };
+    // Tested against what is opaque, never hiding what is behind it.
+    VkPipelineDepthStencilStateCreateInfo seeThroughDepth{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+      .depthTestEnable = VK_TRUE,
+      .depthWriteEnable = VK_FALSE,
+      .depthCompareOp = VK_COMPARE_OP_LESS,
+    };
     VkPipelineColorBlendStateCreateInfo blend{
       .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
       .attachmentCount = 1,
@@ -756,15 +839,205 @@ struct LFRenderer {
       .layout = layout,
       .renderPass = pass,
     };
-    const VkResult made = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 1,
-                                                    &info, nullptr, &pipeline);
+    VkGraphicsPipelineCreateInfo infos[2] = {info, info};
+    infos[1].pDepthStencilState = &seeThroughDepth;
+    infos[1].pColorBlendState = &over;
+    VkPipeline made[2] = {VK_NULL_HANDLE, VK_NULL_HANDLE};
+    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 2,
+                                                      infos, nullptr, made);
     vkDestroyShaderModule(device, vert, nullptr);
     vkDestroyShaderModule(device, frag, nullptr);
-    if (made != VK_SUCCESS) {
+    if (result != VK_SUCCESS) {
       say(error, cap, "vkCreateGraphicsPipelines failed");
       return false;
     }
+    pipeline = made[0];
+    blendPipeline = made[1];
+    return createVolumePipelines(error, cap);
+  }
+
+  bool createVolumePipelines(char *error, size_t cap) {
+    VkDescriptorSetLayoutBinding bindings[5];
+    for (uint32_t i = 0; i < 5; ++i) {
+      bindings[i] = VkDescriptorSetLayoutBinding{
+        .binding = i,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      };
+    }
+    VkDescriptorSetLayoutCreateInfo setInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      .bindingCount = 5,
+      .pBindings = bindings,
+    };
+    VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                  5 * kMaxVolumes};
+    VkDescriptorPoolCreateInfo poolInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+      .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+      .maxSets = kMaxVolumes,
+      .poolSizeCount = 1,
+      .pPoolSizes = &poolSize,
+    };
+    VkPushConstantRange range{
+      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+      .offset = 0,
+      .size = sizeof(VolumePush),
+    };
+    if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &volumeSetLayout) != VK_SUCCESS ||
+        vkCreateDescriptorPool(device, &poolInfo, nullptr, &volumePool) != VK_SUCCESS) {
+      say(error, cap, "volume descriptors failed");
+      return false;
+    }
+    VkPipelineLayoutCreateInfo layoutInfo{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .setLayoutCount = 1,
+      .pSetLayouts = &volumeSetLayout,
+      .pushConstantRangeCount = 1,
+      .pPushConstantRanges = &range,
+    };
+    if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &volumeLayout) != VK_SUCCESS) {
+      say(error, cap, "volume pipeline layout failed");
+      return false;
+    }
+    const auto compute = [&](const uint32_t *code, size_t bytes, VkPipeline &out) {
+      VkShaderModuleCreateInfo moduleInfo{
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = bytes,
+        .pCode = code,
+      };
+      VkShaderModule module = VK_NULL_HANDLE;
+      if (vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) return false;
+      VkComputePipelineCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+        .stage = {
+          .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+          .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+          .module = module,
+          .pName = "main",
+        },
+        .layout = volumeLayout,
+      };
+      const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info,
+                                               nullptr, &out) == VK_SUCCESS;
+      vkDestroyShaderModule(device, module, nullptr);
+      return ok;
+    };
+    if (!compute(volume_field_spv, sizeof volume_field_spv, volumeField) ||
+        !compute(volume_cells_spv, sizeof volume_cells_spv, volumeCells) ||
+        !compute(volume_quads_spv, sizeof volume_quads_spv, volumeQuads)) {
+      say(error, cap, "volume compute pipelines failed");
+      return false;
+    }
     return true;
+  }
+
+  // ─── Volumes ───────────────────────────────────────────────────────────
+
+  bool makeVolume(Volume &v, char *error, size_t cap) {
+    const auto local = [&](Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage) {
+      return allocate(out, size, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                      VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    };
+    if (!local(v.blobs, kMaxBlobs * 4 * sizeof(float), VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
+        !local(v.field, VkDeviceSize(v.points()) * sizeof(float), 0) ||
+        !local(v.vertices, VkDeviceSize(v.cells()) * sizeof(LFVertex),
+               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+        !local(v.indices, VkDeviceSize(v.indexCapacity()) * sizeof(uint32_t),
+               VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ||
+        !local(v.command, sizeof(VkDrawIndexedIndirectCommand),
+               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+      say(error, cap, "a %ux%ux%u volume's buffers failed", v.res[0], v.res[1], v.res[2]);
+      return false;
+    }
+    VkDescriptorSetAllocateInfo alloc{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+      .descriptorPool = volumePool,
+      .descriptorSetCount = 1,
+      .pSetLayouts = &volumeSetLayout,
+    };
+    if (vkAllocateDescriptorSets(device, &alloc, &v.set) != VK_SUCCESS) {
+      v.set = VK_NULL_HANDLE;
+      say(error, cap, "no descriptor set left for another volume");
+      return false;
+    }
+    const Allocation *buffers[5] = {&v.blobs, &v.field, &v.vertices, &v.indices, &v.command};
+    VkDescriptorBufferInfo infos[5];
+    VkWriteDescriptorSet writes[5];
+    for (uint32_t i = 0; i < 5; ++i) {
+      infos[i] = {buffers[i]->buffer, 0, VK_WHOLE_SIZE};
+      writes[i] = VkWriteDescriptorSet{
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = v.set,
+        .dstBinding = i,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &infos[i],
+      };
+    }
+    vkUpdateDescriptorSets(device, 5, writes, 0, nullptr);
+    return true;
+  }
+
+  void releaseVolume(Volume &v) {
+    for (Allocation *a : {&v.blobs, &v.field, &v.vertices, &v.indices, &v.command}) release(*a);
+    if (v.set) vkFreeDescriptorSets(device, volumePool, 1, &v.set);
+    v.set = VK_NULL_HANDLE;
+  }
+
+  /// Builds this frame's mesh for `in`, before the render pass: blobs and
+  /// command in through the command stream, then field, cells and quads.
+  void recordVolume(VkCommandBuffer cmd, const Volume &v, const LFVolume &in,
+                    uint32_t row) {
+    const uint32_t blobCount = std::min(in.blob_count, kMaxBlobs);
+    if (blobCount > 0) {
+      vkCmdUpdateBuffer(cmd, v.blobs.buffer, 0, blobCount * sizeof(LFBlob), in.blobs);
+    }
+    const VkDrawIndexedIndirectCommand start{
+      .indexCount = 0, .instanceCount = 1, .firstIndex = 0, .vertexOffset = 0,
+      .firstInstance = row,
+    };
+    vkCmdUpdateBuffer(cmd, v.command.buffer, 0, sizeof start, &start);
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+
+    VolumePush push{};
+    std::memcpy(push.boxMin, in.box_min, 3 * sizeof(float));
+    std::memcpy(push.boxMax, in.box_max, 3 * sizeof(float));
+    push.boxMin[3] = in.threshold;
+    push.res[0] = v.res[0];
+    push.res[1] = v.res[1];
+    push.res[2] = v.res[2];
+    push.res[3] = blobCount;
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeLayout, 0, 1,
+                            &v.set, 0, nullptr);
+    vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+                       sizeof push, &push);
+    // Points for the field and the quads, cells for the vertices; groups of
+    // four along each axis.
+    const auto groups = [](uint32_t n) { return (n + 3) / 4; };
+    const uint32_t px = groups(v.res[0] + 1), py = groups(v.res[1] + 1), pz = groups(v.res[2] + 1);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeField);
+    vkCmdDispatch(cmd, px, py, pz);
+    barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeCells);
+    vkCmdDispatch(cmd, groups(v.res[0]), groups(v.res[1]), groups(v.res[2]));
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeQuads);
+    vkCmdDispatch(cmd, px, py, pz);
+  }
+
+  static void barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage,
+                      VkAccessFlags srcAccess, VkPipelineStageFlags dstStage,
+                      VkAccessFlags dstAccess) {
+    VkMemoryBarrier memory{
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      .srcAccessMask = srcAccess,
+      .dstAccessMask = dstAccess,
+    };
+    vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &memory, 0, nullptr, 0, nullptr);
   }
 
   // ─── Buffers ───────────────────────────────────────────────────────────
@@ -981,36 +1254,84 @@ struct LFRenderer {
     uint32_t count;
   };
 
-  /// Writes buffer `b`'s instance table and draw commands for this frame,
-  /// grouped by mesh, and returns the draws. Instances of a mesh the
-  /// renderer does not have are left out.
-  std::vector<Draw> prepare(Buffer &b, const LFInstance *instances,
-                            uint32_t count) {
+  /// What a frame draws, its rows already written.
+  struct Frame {
+    /// Opaque meshes, one indirect draw each.
+    std::vector<Draw> opaque;
+    /// See-through instances, one row each, farthest first.
+    std::vector<Draw> seeThrough;
+    struct VolumeDraw {
+      const Volume *volume;
+      const LFVolume *in;
+      uint32_t row;
+    };
+    std::vector<VolumeDraw> volumes;
+  };
+
+  /// Writes buffer `b`'s instance table and draw commands for this frame.
+  /// Instances of a mesh the renderer does not have are left out, and so
+  /// are volumes it does not have.
+  Frame prepare(Buffer &b, const LFCamera &camera, const LFInstance *instances,
+                uint32_t count, const LFVolume *passed, uint32_t volumeCount) {
     std::map<uint32_t, std::vector<uint32_t>> byMesh;
+    std::vector<std::pair<float, uint32_t>> clear;  // distance², instance
     for (uint32_t i = 0; i < count; ++i) {
-      if (meshes.count(instances[i].mesh)) byMesh[instances[i].mesh].push_back(i);
+      const LFInstance &in = instances[i];
+      if (!meshes.count(in.mesh)) continue;
+      if (in.color[3] < 0.999f) {
+        float d2 = 0;
+        for (int k = 0; k < 3; ++k) {
+          const float d = in.model[12 + k] - camera.eye[k];
+          d2 += d * d;
+        }
+        clear.emplace_back(d2, i);
+      } else {
+        byMesh[in.mesh].push_back(i);
+      }
     }
-    uint32_t total = 0;
+    // Back to front: each blends over what is behind it.
+    std::sort(clear.begin(), clear.end(),
+              [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::vector<uint32_t> drawable;
+    for (uint32_t i = 0; i < volumeCount; ++i) {
+      if (volumes.count(passed[i].volume)) drawable.push_back(i);
+    }
+
+    Frame frame;
+    uint32_t total = uint32_t(clear.size() + drawable.size());
     for (auto &[mesh, list] : byMesh) total += uint32_t(list.size());
-    std::vector<Draw> draws;
-    if (!reserve(b, total, uint32_t(byMesh.size()))) return draws;
+    if (!reserve(b, total, uint32_t(byMesh.size()))) return frame;
 
     auto *rows = static_cast<GpuInstance *>(b.instances.mapped);
     auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(b.commands.mapped);
     uint32_t row = 0;
     for (auto &[handle, list] : byMesh) {
       const Mesh &mesh = meshes.at(handle);
-      commands[draws.size()] = VkDrawIndexedIndirectCommand{
+      commands[frame.opaque.size()] = VkDrawIndexedIndirectCommand{
         .indexCount = mesh.indexCount,
         .instanceCount = uint32_t(list.size()),
         .firstIndex = 0,
         .vertexOffset = 0,
         .firstInstance = row,
       };
-      draws.push_back({&mesh, row, uint32_t(list.size())});
+      frame.opaque.push_back({&mesh, row, uint32_t(list.size())});
       for (uint32_t i : list) write(rows[row++], instances[i]);
     }
-    return draws;
+    for (auto &[distance, i] : clear) {
+      frame.seeThrough.push_back({&meshes.at(instances[i].mesh), row, 1});
+      write(rows[row++], instances[i]);
+    }
+    for (uint32_t i : drawable) {
+      const LFVolume &in = passed[i];
+      LFInstance as{};
+      std::memcpy(as.model, in.model, sizeof as.model);
+      std::memcpy(as.color, in.color, sizeof as.color);
+      as.selected = in.selected;
+      as.emissive = in.emissive;
+      frame.volumes.push_back({&volumes.at(in.volume), &in, row});
+      write(rows[row++], as);
+    }
+    return frame;
   }
 
   static void write(GpuInstance &out, const LFInstance &in) {
@@ -1037,15 +1358,40 @@ struct LFRenderer {
     out.params[0] = in.checker;
     out.params[1] = in.selected ? 1.0f : 0.0f;
     out.params[2] = in.cube_edges ? 1.0f : 0.0f;
-    out.params[3] = 0;
+    out.params[3] = std::clamp(in.emissive, 0.0f, 1.0f);
   }
 
-  void record(Buffer &b, const LFCamera &camera, const std::vector<Draw> &draws) {
+  void record(Buffer &b, const LFCamera &camera, const Frame &frame) {
     VkCommandBufferBeginInfo begin{
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(b.cmd, &begin);
+
+    // Volumes first, outside the render pass. The first barrier orders this
+    // frame's writes after every earlier frame's reads and writes of the
+    // same buffers — a barrier reaches back over earlier submissions on the
+    // queue, which is why one set of buffers per volume is enough.
+    const bool volumesDrawn = !frame.volumes.empty() && indirectFirstInstance;
+    if (!frame.volumes.empty() && !indirectFirstInstance && !warnedNoVolumes) {
+      warnedNoVolumes = true;
+      fprintf(stderr, "LavaForge renderer: %s cannot start an indirect draw past "
+                      "instance 0; metaball volumes are not drawn\n", name.c_str());
+    }
+    if (volumesDrawn) {
+      barrier(b.cmd,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+              VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT |
+                VK_ACCESS_SHADER_WRITE_BIT);
+      for (const auto &v : frame.volumes) recordVolume(b.cmd, *v.volume, *v.in, v.row);
+      barrier(b.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+              VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
+                VK_ACCESS_INDEX_READ_BIT);
+    }
 
     VkClearValue clears[2];
     std::memcpy(clears[0].color.float32, camera.clear, sizeof camera.clear);
@@ -1073,22 +1419,38 @@ struct LFRenderer {
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof push, &push);
 
+    const VkDeviceSize zero = 0;
     // A mesh at a time, its instances as one draw whose arguments are read
-    // from `commands` — the shape a mesh made on the GPU will need, whose
-    // index count only the GPU knows.
-    for (size_t i = 0; i < draws.size(); ++i) {
-      const Draw &draw = draws[i];
-      const VkDeviceSize offset = 0;
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &offset);
-      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0,
-                           VK_INDEX_TYPE_UINT32);
+    // from `commands`.
+    for (size_t i = 0; i < frame.opaque.size(); ++i) {
+      const Draw &draw = frame.opaque[i];
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
       if (indirectFirstInstance) {
         vkCmdDrawIndexedIndirect(
           b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
           1, sizeof(VkDrawIndexedIndirectCommand));
       } else {
-        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0,
-                         draw.first);
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+      }
+    }
+    // Volumes: the arguments the quad pass wrote, index count and all.
+    if (volumesDrawn) {
+      for (const auto &v : frame.volumes) {
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      }
+    }
+    // See-through last, so whatever is behind them is already there. The
+    // set and push constants carry over: both pipelines share the layout.
+    if (!frame.seeThrough.empty()) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
+      for (const Draw &draw : frame.seeThrough) {
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
       }
     }
     vkCmdEndRenderPass(b.cmd);
@@ -1174,7 +1536,8 @@ int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
 }
 
 int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
-                     const LFInstance *instances, uint32_t count) {
+                     const LFInstance *instances, uint32_t count,
+                     const LFVolume *volumes, uint32_t volume_count) {
   if (index >= r->buffers.size()) return -2;
   Buffer &b = r->buffers[index];
   // The caller only draws into a buffer the compositor has finished copying,
@@ -1185,7 +1548,7 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
     vkResetFences(r->device, 1, &b.fence);
   }
   vkResetCommandBuffer(b.cmd, 0);
-  r->record(b, *camera, r->prepare(b, instances, count));
+  r->record(b, *camera, r->prepare(b, *camera, instances, count, volumes, volume_count));
 
   VkSubmitInfo submit{
     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1261,6 +1624,33 @@ void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
   r->release(it->second.vertices);
   r->release(it->second.indices);
   r->meshes.erase(it);
+}
+
+uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,
+                                   uint32_t z, char *error, size_t error_capacity) {
+  if (x < 2 || y < 2 || z < 2 || x > 256 || y > 256 || z > 256) {
+    say(error, error_capacity, "a volume is 2 to 256 cells along each axis, not %ux%ux%u", x, y, z);
+    return 0;
+  }
+  Volume volume;
+  volume.res[0] = x;
+  volume.res[1] = y;
+  volume.res[2] = z;
+  if (!r->makeVolume(volume, error, error_capacity)) {
+    r->releaseVolume(volume);
+    return 0;
+  }
+  const uint32_t handle = r->nextVolume++;
+  r->volumes[handle] = volume;
+  return handle;
+}
+
+void lf_renderer_destroy_volume(LFRenderer *r, uint32_t handle) {
+  auto it = r->volumes.find(handle);
+  if (it == r->volumes.end()) return;
+  vkDeviceWaitIdle(r->device);
+  r->releaseVolume(it->second);
+  r->volumes.erase(it);
 }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {

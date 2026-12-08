@@ -1,0 +1,14 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+void main() {
+  uvec3 g = gl_GlobalInvocationID;
+  if (any(greaterThan(g, pc.res.xyz))) return;
+  float s = fieldAt(position(vec3(g))) - pc.boxMin.w;
+  // Outside on every wall, so a blob the box cuts through is closed there
+  // rather than left open.
+  if (any(equal(g, uvec3(0u))) || any(equal(g, pc.res.xyz))) s = -1.0;
+  field[pointIndex(g)] = s;
+}

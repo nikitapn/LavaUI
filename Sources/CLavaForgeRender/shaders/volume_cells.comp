@@ -1,0 +1,57 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+// As LFVertex: position, normal, uv — eight floats.
+layout(std430, set = 0, binding = 2) writeonly buffer Vertices { float vertices[]; };
+
+const uvec3 kCorner[8] = uvec3[](
+  uvec3(0, 0, 0), uvec3(1, 0, 0), uvec3(0, 1, 0), uvec3(1, 1, 0),
+  uvec3(0, 0, 1), uvec3(1, 0, 1), uvec3(0, 1, 1), uvec3(1, 1, 1)
+);
+// The twelve edges of a cell, as pairs of corners.
+const uvec2 kEdge[12] = uvec2[](
+  uvec2(0, 1), uvec2(2, 3), uvec2(4, 5), uvec2(6, 7),
+  uvec2(0, 2), uvec2(1, 3), uvec2(4, 6), uvec2(5, 7),
+  uvec2(0, 4), uvec2(1, 5), uvec2(2, 6), uvec2(3, 7)
+);
+
+void main() {
+  uvec3 c = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(c, pc.res.xyz))) return;
+  float s[8];
+  uint inside = 0u;
+  for (int i = 0; i < 8; ++i) {
+    s[i] = field[pointIndex(c + kCorner[i])];
+    if (s[i] > 0.0) ++inside;
+  }
+  // Not crossed: no quad will name this cell, so its slot is left as is.
+  if (inside == 0u || inside == 8u) return;
+
+  // The vertex: the average of where the surface crosses the cell's edges.
+  vec3 sum = vec3(0.0);
+  float crossings = 0.0;
+  for (int e = 0; e < 12; ++e) {
+    float a = s[kEdge[e].x], b = s[kEdge[e].y];
+    if ((a > 0.0) == (b > 0.0)) continue;
+    float t = a / (a - b);
+    sum += mix(vec3(kCorner[kEdge[e].x]), vec3(kCorner[kEdge[e].y]), t);
+    crossings += 1.0;
+  }
+  vec3 p = position(vec3(c) + sum / crossings);
+  // Outward is where the field falls. A point at the walls, where the field
+  // was forced, may have none: then straight out of the box will do.
+  vec3 g = gradientAt(p);
+  vec3 n = dot(g, g) > 1e-12 ? normalize(-g) : normalize(p - 0.5 * (pc.boxMin.xyz + pc.boxMax.xyz));
+
+  uint at = cellIndex(c) * 8u;
+  vertices[at + 0u] = p.x;
+  vertices[at + 1u] = p.y;
+  vertices[at + 2u] = p.z;
+  vertices[at + 3u] = n.x;
+  vertices[at + 4u] = n.y;
+  vertices[at + 5u] = n.z;
+  vertices[at + 6u] = 0.0;
+  vertices[at + 7u] = 0.0;
+}
