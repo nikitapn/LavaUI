@@ -253,6 +253,13 @@ void TextureManager::cleanUp() {
         }
     }
 
+    for (auto& superseded : superseded_) {
+        if (device_ && superseded->view != VK_NULL_HANDLE)
+            vkDestroyImageView(device_->getDevice(), superseded->view, nullptr);
+        if (device_) device_->destroyImage(superseded->image, superseded->allocation);
+    }
+    superseded_.clear();
+
     for (auto& [key, prepared] : prepared_) destroyPreparedLocked(prepared);
     prepared_.clear();
 
@@ -766,12 +773,17 @@ TextureHandle TextureManager::refreshImported(
     if (mustWait) imported->waitReady();
 
     {
-        // Replacing, not overwriting. The old image goes to the deferred
-        // destroy queue exactly as an eviction would, so a frame still holding
-        // its view keeps working until it retires.
+        // Replacing, not overwriting: the old image is still being sampled.
+        // It is not simply erased, because "a frame in flight samples it" is
+        // the GPU's half of the story and the window's draw list is the other:
+        // until the client sends a list naming the new id, any redraw of the
+        // window — a scroll the renderer eases, a frost behind it, a resize —
+        // replays the list it has, which names this one. Erased, that id
+        // resolved to nothing and the picture drew blank for a frame, which
+        // is the flicker a producer reusing one buffer used to cause.
         std::lock_guard lock(mutex_);
         if (auto it = textures_.find(key); it != textures_.end()) {
-            eraseTextureLocked(it);
+            supersedeLocked(it);
         }
     }
 
@@ -1073,6 +1085,36 @@ void TextureManager::sweepDiscardedLocked() {
     for (TextureData *data : gone) eraseByPointerLocked(data);
 }
 
+void TextureManager::supersedeLocked(TextureIter it) {
+    TextureData &data = *it->second;
+    // Only an image of its own can outlive its key; an atlas cell is reused
+    // in place and an external view has another owner.
+    if (!data.ownsImage || data.atlased || !windowUsers_.contains(data.id)) {
+        eraseTextureLocked(it);
+        return;
+    }
+    if (data.dormant) {
+        data.dormant = false;
+        dormantBytes_ -= std::min(dormantBytes_, data.bytes);
+    }
+    superseded_.push_back(std::move(it->second));
+    textures_.erase(it);
+}
+
+void TextureManager::sweepSupersededLocked() {
+    std::erase_if(superseded_, [&](std::unique_ptr<TextureData> &data) {
+        if (windowUsers_.contains(data->id)) return false;
+        textureById_.erase(data->id);
+        imageBytes_ -= std::min(imageBytes_, data->bytes);
+        // A list naming it is gone, but a frame that drew that list may still
+        // be running: the deferred queue waits for it, as for any eviction.
+        waitBlitsInto(data->image);
+        if (device_)
+            device_->destroyImageDeferred(data->image, data->allocation, data->view);
+        return true;
+    });
+}
+
 void TextureManager::unloadTexture(uint32_t textureId) {
     // One lock for lookup *and* release. Resolving the id to a path, dropping
     // the lock and re-entering by path would let an eviction and a fresh
@@ -1142,6 +1184,7 @@ void TextureManager::updateWindowTextureReferences(
     // Before the budget-driven eviction: an entry already known to be dead is
     // not a candidate to be weighed against a budget, it is simply finished.
     sweepDiscardedLocked();
+    sweepSupersededLocked();
     evictDormantLocked();
     evictAtlasSlotsLocked();
 }
@@ -1171,6 +1214,7 @@ void TextureManager::removeWindowTextureReferences(const void *window) {
     }
     windowTextures_.erase(found);
     sweepDiscardedLocked();
+    sweepSupersededLocked();
     evictDormantLocked();
     evictAtlasSlotsLocked();
 }
