@@ -273,7 +273,7 @@ public enum LavaClient {
             let serial = inputChannel?.consumedSerial ?? 0
             Task.detached { [compositor] in
                 // Unreliable: write and return; no reply waiter (see sendUnreliable).
-                await compositor.present(surfaceId: surfaceID, serial: serial)
+                compositor.present(surfaceId: surfaceID, serial: serial)
             }
         }) else {
             fail("failed to create arena '\(arenaID)' — is one already running?")
@@ -1712,7 +1712,7 @@ public enum LavaClient {
         ScrollBridge.handBack = { [compositor] dx, dy, window in
             let surface = Self.surface(forWindow: window)
             Task.detached {
-                await compositor.scrollUnclaimed(surfaceId: surface, dx: dx, dy: dy)
+                compositor.scrollUnclaimed(surfaceId: surface, dx: dx, dy: dy)
             }
         }
 
@@ -1725,7 +1725,7 @@ public enum LavaClient {
             let surface = Self.surface(forWindow: window)
             let resolved = LavaIDL.CursorShape(rawValue: shape) ?? .arrow
             Task.detached {
-                await compositor.setCursor(surfaceId: surface, shape: resolved)
+                compositor.setCursor(surfaceId: surface, shape: resolved)
             }
         }
 
@@ -2110,7 +2110,7 @@ public enum LavaClient {
             guard surface != 0 else { return }
             let serial = extra.input?.consumedSerial ?? 0
             Task.detached {
-                await compositor.present(surfaceId: surface, serial: serial)
+                compositor.present(surfaceId: surface, serial: serial)
             }
         }) else {
             editor.closeWindow(window)
@@ -2363,7 +2363,7 @@ public enum LavaClient {
                     // reported. `[unreliable]`, so this neither waits for a
                     // reply nor blocks the loop it is running on.
                     Task.detached {
-                        await compositor.heartbeat(surfaceId: surface)
+                        compositor.heartbeat(surfaceId: surface)
                     }
                 }
             }
