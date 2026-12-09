@@ -559,4 +559,36 @@ final class SceneFileTests: XCTestCase {
         XCTAssertEqual(rebuilt.nodes[1].glass, Glass(ior: 1.38, thickness: 0.45))
         XCTAssertEqual(decoded.camera?.orbitCamera, cam)
     }
+
+    func testSceneParameterBinder() {
+        var scene = Scene()
+        let vol = MetaballVolume(
+            box: Box(min: Vec3(-0.5, 0, -0.5), max: Vec3(0.5, 2, 0.5)),
+            resolution: SIMD3(32, 48, 32), threshold: 0.25, fluid: FluidParams()
+        )
+        let waxId = scene.add("Wax", color: Vec4(1, 0.4, 0.1, 1), emissive: 0.5, volume: vol)
+        let camId = scene.add("LockCamera", camera: CameraConfig(width: 420, height: 760, transparent: false))
+
+        let binder = SceneParameterBinder(parameters: [
+            SceneDocument.ParameterRecord(name: "heater", target: "fluid.heaterPower", min: 0.0, max: 0.5),
+            SceneDocument.ParameterRecord(name: "waxColor", target: "Wax.color"),
+        ])
+
+        // Exposed alias with clamping
+        let changedId = binder.setFloat("heater", value: 0.9, in: &scene)
+        XCTAssertEqual(changedId, waxId)
+        XCTAssertEqual(scene[waxId]?.volume?.fluid.heaterPower, 0.5)
+
+        // Direct dotted path
+        XCTAssertEqual(binder.setFloat("fluid.buoyancy", value: 0.42, in: &scene), waxId)
+        XCTAssertEqual(scene[waxId]?.volume?.fluid.buoyancy, 0.42)
+
+        // Vec4 color alias
+        binder.setVec4("waxColor", Vec4(0.2, 0.9, 0.4, 1.0), in: &scene)
+        XCTAssertEqual(scene[waxId]?.color, Vec4(0.2, 0.9, 0.4, 1.0))
+
+        // Bool property on camera
+        binder.setBool("LockCamera.transparent", true, in: &scene)
+        XCTAssertEqual(scene[camId]?.camera?.transparent, true)
+    }
 }

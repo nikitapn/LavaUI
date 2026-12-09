@@ -523,7 +523,8 @@ var targets: [Target] = [
         name: "LavaLock",
         dependencies: ["LavaUI"]
             + (haveNprpc ? [Target.Dependency("LavaClient"),
-                            Target.Dependency("LavaIDL")] : []),
+                            Target.Dependency("LavaIDL"),
+                            Target.Dependency("LavaBakedScene")] : []),
         swiftSettings: interopCxx
     ),
     // The control plane from a shell script: no window, no GPU, one answer
@@ -921,6 +922,7 @@ if haveNprpc {
     products.append(.executable(name: "lava-editor-host", targets: ["LavaEditorHost"]))
     products.append(.executable(name: "LavaForge", targets: ["LavaForgeApp"]))
     products.append(.executable(name: "LavaForgeEngine", targets: ["LavaForgeEngine"]))
+    products.append(.library(name: "LavaBakedScene", targets: ["LavaBakedScene"]))
     targets.append(contentsOf: [
         // idl/editor_host.npidl: what LavaEditor asks of a folder on another
         // machine, and what the host there answers.
@@ -950,6 +952,12 @@ if haveNprpc {
         // conversions to LavaForgeCore's types.
         Target.target(name: "LavaForgeAPI",
                       dependencies: ["LavaForgeCore", .product(name: "NPRPC", package: "nprpc_swift")],
+                      swiftSettings: interopCxx),
+        // Embeddable live 3D scene view (`BakedScene` + `BakedSceneController`)
+        // backed by a headless `LavaForgeEngine --play` process.
+        Target.target(name: "LavaBakedScene",
+                      dependencies: ["LavaUI", "LavaClient", "LavaForgeCore", "LavaForgeAPI",
+                                     .product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",

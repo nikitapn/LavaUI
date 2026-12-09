@@ -127,19 +127,50 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var camera: CameraConfig?
     }
 
+    /// A public parameter exposed by a scene to host apps embedding it via `BakedScene`.
+    /// Maps a friendly name (e.g. `"heater"`) to an internal target path (e.g. `"fluid.heaterPower"`,
+    /// `"Wax.color"`, `"Camera.fov"`).
+    public struct ParameterRecord: Codable, Equatable, Sendable {
+        public var name: String
+        public var target: String
+        public var min: Float?
+        public var max: Float?
+
+        public init(name: String, target: String, min: Float? = nil, max: Float? = nil) {
+            self.name = name
+            self.target = target
+            self.min = min
+            self.max = max
+        }
+    }
+
     public var version: Int = 1
     public var camera: CameraRecord?
+    public var parameters: [ParameterRecord]?
     public var nodes: [NodeRecord]
 
-    public init(version: Int = 1, camera: CameraRecord? = nil, nodes: [NodeRecord]) {
+    public init(
+        version: Int = 1,
+        camera: CameraRecord? = nil,
+        parameters: [ParameterRecord]? = nil,
+        nodes: [NodeRecord]
+    ) {
         self.version = version
         self.camera = camera
+        self.parameters = parameters
         self.nodes = nodes
     }
 
-    public init(scene: Scene, meshes: MeshLibrary, camera: OrbitCamera? = nil, baseDirectory: String? = nil) {
+    public init(
+        scene: Scene,
+        meshes: MeshLibrary,
+        camera: OrbitCamera? = nil,
+        parameters: [ParameterRecord]? = nil,
+        baseDirectory: String? = nil
+    ) {
         self.version = 1
         self.camera = camera.map(CameraRecord.init)
+        self.parameters = parameters
         let prefix: String? = baseDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         self.nodes = scene.nodes.map { node in
             let source: MeshSource? = meshes.source(of: node.mesh).map { src in

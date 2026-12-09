@@ -264,3 +264,60 @@ interface ForgeEngine {
   /// nothing would be left to reply.
   [unreliable] void Crash();
 }
+
+// ─── Embeddable Scene Player (`BakedScene` ↔ `LavaForgeEngine --play`) ──────
+
+/// Hosted by any Lava app embedding a `BakedScene`. Every call comes from the
+/// headless scene runner.
+interface ScenePlayerViewport {
+  /// The player is up. `player` is its `ScenePlayer` reference string.
+  void Hello(player: in string);
+
+  /// Buffer `slot` of set `generation`, which has `count` buffers.
+  void AttachBuffer(generation: in u32, slot: in u32, count: in u32,
+                    dmabuf: in fd, layout: in ForgeBufferLayout);
+
+  /// Buffer `slot` holds a frame; `done` is a sync_file signalling GPU completion.
+  void Present(generation: in u32, slot: in u32, done: in fd);
+
+  /// `Present` when the runner waited on the CPU instead of exporting a fence.
+  void PresentFinished(generation: in u32, slot: in u32);
+
+  /// Fatal or non-fatal notice from the scene runner.
+  void Failed(message: in string);
+}
+
+/// Hosted by `LavaForgeEngine --play`. Scene-agnostic realtime control channel
+/// between a host app's `BakedScene` view and a headless Vulkan scene runner.
+interface ScenePlayer {
+  /// Initialize Vulkan on the compositor's GPU, load `scenePath`, and bind
+  /// `cameraName` (empty = first camera in scene). If `width` or `height` is 0,
+  /// the camera's authored dimensions are used.
+  void Start(renderNode: in string, modifiers: in vector<u64>,
+             scenePath: in string, cameraName: in string,
+             width: in u32, height: in u32) raises(EngineFailure);
+
+  /// Reallocate the player's dma-buf set to a new pixel size.
+  void Resize(width: in u32, height: in u32) raises(EngineFailure);
+
+  /// Set a named float parameter (exposed by the scene or dotted target path).
+  [unreliable] void SetFloat(name: in string, value: in f32);
+
+  /// Set a named vec4 / RGBA color parameter.
+  [unreliable] void SetVec4(name: in string, x: in f32, y: in f32, z: in f32, w: in f32);
+
+  /// Set a named boolean parameter.
+  [unreliable] void SetBool(name: in string, value: in boolean);
+
+  /// Fire a named one-shot trigger (e.g. "flare", "pulse", "reset").
+  [unreliable] void Trigger(name: in string);
+
+  /// Pause or resume simulation and frame presentation (0 GPU work while paused).
+  void SetPaused(paused: in boolean);
+
+  /// Cap presentation frame rate (default 60; 0 resets to 60).
+  void SetMaxFps(fps: in u32);
+
+  /// Normalized viewport pointer event (x, y in 0...1, y down; kind: 0 move, 1 down, 2 up).
+  [unreliable] void Pointer(x: in f32, y: in f32, kind: in u8);
+}

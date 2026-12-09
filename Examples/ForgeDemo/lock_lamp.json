@@ -1,0 +1,288 @@
+{
+  "nodes" : [
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 7,
+      "name" : "lamp",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 8,
+      "name" : "Lava Lamp",
+      "parent" : 7,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.6,
+        0.6,
+        0.6
+      ]
+    },
+    {
+      "color" : [
+        0.55,
+        0.56,
+        0.59999996,
+        1
+      ],
+      "id" : 9,
+      "mesh" : {
+        "asset" : {
+          "index" : 0,
+          "path" : "Assets/lamp.glb"
+        }
+      },
+      "name" : "Base",
+      "parent" : 8,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.55,
+        0.29999998,
+        0.84999996,
+        1
+      ],
+      "emissive" : 0.22,
+      "glass" : {
+        "ior" : 1.38,
+        "thickness" : 0.45
+      },
+      "id" : 10,
+      "mesh" : {
+        "asset" : {
+          "index" : 1,
+          "path" : "Assets/lamp.glb"
+        }
+      },
+      "name" : "Bottle",
+      "parent" : 8,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.55,
+        0.56,
+        0.59999996,
+        1
+      ],
+      "id" : 11,
+      "mesh" : {
+        "asset" : {
+          "index" : 2,
+          "path" : "Assets/lamp.glb"
+        }
+      },
+      "name" : "Cap",
+      "parent" : 8,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        1,
+        0.55,
+        0.12,
+        1
+      ],
+      "emissive" : 0.75,
+      "id" : 12,
+      "name" : "Wax",
+      "parent" : 8,
+      "position" : [
+        0,
+        1.42,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "volume" : {
+        "boxMax" : [
+          0.58,
+          2.16,
+          0.58
+        ],
+        "boxMin" : [
+          -0.58,
+          0,
+          -0.58
+        ],
+        "fluid" : {
+          "buoyancy" : 4.8081193,
+          "cohesion" : 0.39398867,
+          "crossoverTemp" : 0.43334997,
+          "glassCooling" : 0.4605231,
+          "heaterPower" : 1.5213169,
+          "hotWaxDrag" : 0.50694376,
+          "liquidDrag" : 0.895882,
+          "roomTemp" : 0.13758123,
+          "steps" : 2,
+          "surfaceTension" : 0.5193462,
+          "viscositySensitivity" : 2.513311,
+          "waxHeatDiffusion" : 0.25428644
+        },
+        "resolution" : [
+          40,
+          72,
+          40
+        ],
+        "threshold" : 0.25
+      }
+    },
+    {
+      "camera" : {
+        "far" : 200,
+        "fovDegrees" : 45,
+        "height" : 760,
+        "near" : 0.1,
+        "transparent" : true,
+        "width" : 420
+      },
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 13,
+      "name" : "LockScreen",
+      "parent" : -1,
+      "position" : [
+        0.03725505,
+        2.4436798,
+        4.059086
+      ],
+      "rotation" : [
+        -0.13429958,
+        0,
+        0,
+        0.9909408
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    }
+  ],
+  "parameters" : [
+    {
+      "max" : 4.0,
+      "min" : 0.2,
+      "name" : "heater",
+      "target" : "fluid.heaterPower"
+    },
+    {
+      "max" : 8.0,
+      "min" : 1.0,
+      "name" : "buoyancy",
+      "target" : "fluid.buoyancy"
+    },
+    {
+      "max" : 8.0,
+      "min" : 0.0,
+      "name" : "steps",
+      "target" : "fluid.steps"
+    },
+    {
+      "name" : "waxColor",
+      "target" : "Wax.color"
+    },
+    {
+      "max" : 2.0,
+      "min" : 0.0,
+      "name" : "waxEmissive",
+      "target" : "Wax.emissive"
+    }
+  ],
+  "version" : 1
+}

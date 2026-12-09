@@ -1,13 +1,13 @@
 {
   "camera" : {
     "distance" : 6.1332474,
-    "pitch" : 0.17726235,
+    "pitch" : 0.15674679,
     "target" : [
-      0.037468735,
-      1.9428291,
-      2.4519866
+      2.8442094,
+      0.95643884,
+      0.17634195
     ],
-    "yaw" : 4.6770506
+    "yaw" : 4.683074
   },
   "nodes" : [
     {
@@ -240,18 +240,18 @@
           -0.58
         ],
         "fluid" : {
-          "buoyancy" : 3.2,
-          "cohesion" : 0.45,
-          "crossoverTemp" : 0.48,
-          "glassCooling" : 0.95,
-          "heaterPower" : 0.85,
-          "hotWaxDrag" : 0.65,
-          "liquidDrag" : 1.1,
-          "roomTemp" : 0.1,
+          "buoyancy" : 4.8081193,
+          "cohesion" : 0.39398867,
+          "crossoverTemp" : 0.43334997,
+          "glassCooling" : 0.4605231,
+          "heaterPower" : 1.5213169,
+          "hotWaxDrag" : 0.50694376,
+          "liquidDrag" : 0.895882,
+          "roomTemp" : 0.13758123,
           "steps" : 2,
-          "surfaceTension" : 0.55,
-          "viscositySensitivity" : 2,
-          "waxHeatDiffusion" : 0.25
+          "surfaceTension" : 0.5193462,
+          "viscositySensitivity" : 2.513311,
+          "waxHeatDiffusion" : 0.25428644
         },
         "resolution" : [
           40,
