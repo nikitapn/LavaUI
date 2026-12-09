@@ -99,7 +99,12 @@ extension ForgeScene {
             },
             selected: summary.selected, paused: summary.paused,
             selectedTransform: ForgeTransform(summary.selectedTransform),
-            selectedMaterial: ForgeMaterial(r: c.x, g: c.y, b: c.z, a: c.w, emissive: summary.selectedEmissive),
+            selectedMaterial: ForgeMaterial(
+                r: c.x, g: c.y, b: c.z, a: c.w,
+                emissive: summary.selectedEmissive,
+                metallic: summary.selectedMetallic,
+                roughness: summary.selectedRoughness
+            ),
             selectedFluid: ForgeFluidParams(summary.selectedFluid),
             selectedCamera: ForgeCameraConfig(summary.selectedCamera),
             selectedLight: ForgeLightConfig(summary.selectedLight),
@@ -124,6 +129,8 @@ extension SceneSummary {
             selectedTransform: Transform(scene.selectedTransform),
             selectedColor: Vec4(m.r, m.g, m.b, m.a),
             selectedEmissive: m.emissive,
+            selectedMetallic: m.metallic,
+            selectedRoughness: m.roughness,
             selectedFluid: FluidParams(scene.selectedFluid),
             selectedCamera: CameraConfig(scene.selectedCamera),
             selectedLight: LightConfig(scene.selectedLight),

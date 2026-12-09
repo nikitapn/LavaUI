@@ -78,13 +78,15 @@ message ForgeFluidParams {
   cohesion: f32;
 }
 
-/// Selected node's material colour (sRGB RGBA) and emissive share.
+/// Selected node's material colour (sRGB RGBA), emissive share, and PBR metallic/roughness.
 message ForgeMaterial {
   r: f32;
   g: f32;
   b: f32;
   a: f32;
   emissive: f32;
+  metallic: f32;
+  roughness: f32;
 }
 
 /// Configurable scene camera component (for preview windows and embedded views).

@@ -800,30 +800,59 @@ private struct MaterialSection: View {
     var body: some View {
         let c = session.scene.selectedColor
         let em = session.scene.selectedEmissive
+        let met = session.scene.selectedMetallic
+        let rough = session.scene.selectedRoughness
         return VStack(spacing: 6) {
             Text("MATERIAL", color: Theme.current.textDim)
             FluidSlider(label: "Red", value: c.x, range: 0...1, decimals: 2) {
                 var next = session.scene.selectedColor
                 next.x = $0
-                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+                session.setMaterial(
+                    color: next, emissive: session.scene.selectedEmissive,
+                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
+                )
             }
             FluidSlider(label: "Green", value: c.y, range: 0...1, decimals: 2) {
                 var next = session.scene.selectedColor
                 next.y = $0
-                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+                session.setMaterial(
+                    color: next, emissive: session.scene.selectedEmissive,
+                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
+                )
             }
             FluidSlider(label: "Blue", value: c.z, range: 0...1, decimals: 2) {
                 var next = session.scene.selectedColor
                 next.z = $0
-                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+                session.setMaterial(
+                    color: next, emissive: session.scene.selectedEmissive,
+                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
+                )
             }
             FluidSlider(label: "Alpha", value: c.w, range: 0.05...1, decimals: 2) {
                 var next = session.scene.selectedColor
                 next.w = $0
-                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+                session.setMaterial(
+                    color: next, emissive: session.scene.selectedEmissive,
+                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
+                )
             }
             FluidSlider(label: "Emissive", value: em, range: 0...1, decimals: 2) {
-                session.setMaterial(color: session.scene.selectedColor, emissive: $0)
+                session.setMaterial(
+                    color: session.scene.selectedColor, emissive: $0,
+                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
+                )
+            }
+            FluidSlider(label: "Metallic", value: met, range: 0...1, decimals: 2) {
+                session.setMaterial(
+                    color: session.scene.selectedColor, emissive: session.scene.selectedEmissive,
+                    metallic: $0, roughness: session.scene.selectedRoughness
+                )
+            }
+            FluidSlider(label: "Roughness", value: rough, range: 0.04...1, decimals: 2) {
+                session.setMaterial(
+                    color: session.scene.selectedColor, emissive: session.scene.selectedEmissive,
+                    metallic: session.scene.selectedMetallic, roughness: $0
+                )
             }
         }
     }

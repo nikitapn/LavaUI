@@ -68,6 +68,14 @@ final class EngineLink: @unchecked Sendable {
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
+    /// Optional DRM render node override (e.g. `"/dev/dri/renderD129"` for a
+    /// discrete GPU). Nil uses the compositor's GPU (`target.renderNode`).
+    private var _preferredRenderNode: String?
+    var preferredRenderNode: String? {
+        get { lock.lock(); defer { lock.unlock() }; return _preferredRenderNode }
+        set { lock.lock(); _preferredRenderNode = newValue; lock.unlock() }
+    }
+
     init(host: any GPUResourceHost) {
         videoHost = host as? any VideoFrameHost
     }
@@ -344,12 +352,19 @@ final class EngineLink: @unchecked Sendable {
         lock.lock()
         engine = proxy
         let target = target
+        let preferred = _preferredRenderNode
         lock.unlock()
         guard let target else { return }
+        let renderNode = preferred ?? target.renderNode
+        // Cross-GPU PRIME dma-buf handover requires a vendor-neutral modifier:
+        // DRM_FORMAT_MOD_LINEAR (0). Tiled modifiers only match same-GPU.
+        let modifiers: [UInt64] = (renderNode != target.renderNode && target.modifiers.contains(0))
+            ? [0]
+            : target.modifiers
         commandQueue.async { [self] in
             do {
                 let device = try blockingCall(timeout: 10) {
-                    try await proxy.start(renderNode: target.renderNode, modifiers: target.modifiers)
+                    try await proxy.start(renderNode: renderNode, modifiers: modifiers)
                 }
                 post(.running(device: device))
                 // The next paint asks for buffers at the viewport's size.

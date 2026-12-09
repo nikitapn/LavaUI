@@ -143,7 +143,9 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setMaterial(node: Int32, material: ForgeMaterial) {
         engine.setMaterial(
             node, color: Vec4(material.r, material.g, material.b, material.a),
-            emissive: material.emissive
+            emissive: material.emissive,
+            metallic: material.metallic,
+            roughness: material.roughness
         )
     }
     override func newScene() { engine.newScene() }

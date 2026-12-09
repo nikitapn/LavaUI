@@ -93,6 +93,16 @@ struct LavaForgeApp {
                         ) { session.buildScripts() }
                         MenuItem("Restart Engine", id: "engine.restart") { session.restartEngine() }
                         MenuSeparator()
+                        Menu("GPU", id: "engine.gpu") {
+                            for gpu in session.availableGPUs {
+                                MenuItem(
+                                    gpu.label,
+                                    id: "engine.gpu.\(gpu.id)",
+                                    isChecked: session.gpuPreference == gpu.id
+                                ) { session.setGPUPreference(gpu.id) }
+                            }
+                        }
+                        MenuSeparator()
                         MenuItem("Crash Engine", id: "engine.crash") { session.crashEngine() }
                     }
                     Menu("Transform", id: "transform") {

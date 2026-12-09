@@ -54,6 +54,18 @@ final class ForgeSession: @unchecked Sendable {
 
     enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
 
+    struct GPUOption: Equatable, Identifiable {
+        let id: String
+        let label: String
+    }
+
+    static let gpuSettingKey = "engine.gpu"
+
+    /// Discovered GPU choices (`auto` + each `/dev/dri/renderD*` node).
+    let availableGPUs: [GPUOption]
+    /// Active GPU preference (`"auto"` or a `/dev/dri/renderD*` path).
+    var gpuPreference: String
+
     struct LibraryStamp: Equatable {
         var path: String
         var modified: Date?
@@ -80,7 +92,14 @@ final class ForgeSession: @unchecked Sendable {
     init(host: any GPUResourceHost, project: String?) {
         self.project = project
         self.scenePath = project.map { ($0 as NSString).appendingPathComponent("scene.json") }
+        let gpus = Self.discoverGPUs()
+        self.availableGPUs = gpus
+        let envGPU = ProcessInfo.processInfo.environment["LAVA_FORGE_GPU"]
+        let savedGPU = AppSettings.string(forKey: Self.gpuSettingKey)
+        let chosen = Self.resolveGPUPreference(envGPU ?? savedGPU ?? "auto", in: gpus)
+        self.gpuPreference = chosen
         link = EngineLink(host: host)
+        link.preferredRenderNode = (chosen == "auto") ? nil : chosen
         builder = project.map { ScriptBuilder(project: $0) }
         link.onStatus = { [unowned self] in statusChanged($0) }
         link.onScene = { [unowned self] in scene = $0 }
@@ -190,12 +209,17 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: -1) }
     }
 
-    func setMaterial(color: Vec4, emissive: Float) {
+    func setMaterial(color: Vec4, emissive: Float, metallic: Float, roughness: Float) {
         let id = scene.selected
         guard id >= 0 else { return }
         scene.selectedColor = color
         scene.selectedEmissive = emissive
-        let mat = ForgeMaterial(r: color.x, g: color.y, b: color.z, a: color.w, emissive: emissive)
+        scene.selectedMetallic = metallic
+        scene.selectedRoughness = roughness
+        let mat = ForgeMaterial(
+            r: color.x, g: color.y, b: color.z, a: color.w,
+            emissive: emissive, metallic: metallic, roughness: roughness
+        )
         link.send("SetMaterial") { try await $0.setMaterial(node: id, material: mat) }
     }
 
@@ -370,6 +394,52 @@ final class ForgeSession: @unchecked Sendable {
     func restartEngine() {
         notice = nil
         link.restart()
+    }
+
+    func setGPUPreference(_ id: String) {
+        let resolved = Self.resolveGPUPreference(id, in: availableGPUs)
+        gpuPreference = resolved
+        if resolved == "auto" {
+            AppSettings.remove(Self.gpuSettingKey)
+            link.preferredRenderNode = nil
+        } else {
+            AppSettings.set(resolved, forKey: Self.gpuSettingKey)
+            link.preferredRenderNode = resolved
+        }
+        restartEngine()
+    }
+
+    private static func discoverGPUs() -> [GPUOption] {
+        var out = [GPUOption(id: "auto", label: "Auto (Compositor GPU)")]
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: "/dev/dri") else { return out }
+        for name in entries.filter({ $0.hasPrefix("renderD") }).sorted() {
+            let node = "/dev/dri/\(name)"
+            let vendorPath = "/sys/class/drm/\(name)/device/vendor"
+            let vendorRaw = (try? String(contentsOfFile: vendorPath, encoding: .utf8))?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            let vendor: String
+            switch vendorRaw {
+            case "0x10de": vendor = "NVIDIA"
+            case "0x1002": vendor = "AMD"
+            case "0x8086": vendor = "Intel"
+            default: vendor = "GPU"
+            }
+            out.append(GPUOption(id: node, label: "\(vendor) (\(name))"))
+        }
+        return out
+    }
+
+    private static func resolveGPUPreference(_ raw: String, in gpus: [GPUOption]) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed == "auto" { return "auto" }
+        if trimmed == "discrete" {
+            if let nvidia = gpus.first(where: { $0.label.hasPrefix("NVIDIA") }) { return nvidia.id }
+            return "auto"
+        }
+        if gpus.contains(where: { $0.id == trimmed }) { return trimmed }
+        return "auto"
     }
 
     // MARK: - Engine and build events

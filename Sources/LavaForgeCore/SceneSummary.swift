@@ -27,6 +27,9 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedColor: Vec4
     /// Emissive share (0…1) of `selected`.
     public var selectedEmissive: Float
+    /// PBR metallic (0…1) and perceptual roughness (0.04…1) of `selected`.
+    public var selectedMetallic: Float
+    public var selectedRoughness: Float
     /// Fluid parameters of `selected` (default when `selected` is not a volume).
     public var selectedFluid: FluidParams
     /// Camera config of `selected` (default when `selected` is not a camera).
@@ -49,6 +52,8 @@ public struct SceneSummary: Equatable, Sendable {
         selectedTransform: Transform = Transform(),
         selectedColor: Vec4 = Vec4(0.8, 0.8, 0.8, 1),
         selectedEmissive: Float = 0,
+        selectedMetallic: Float = 0,
+        selectedRoughness: Float = 0.45,
         selectedFluid: FluidParams = FluidParams(),
         selectedCamera: CameraConfig = CameraConfig(),
         selectedLight: LightConfig = LightConfig(),
@@ -64,6 +69,8 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedTransform = selectedTransform
         self.selectedColor = selectedColor
         self.selectedEmissive = selectedEmissive
+        self.selectedMetallic = selectedMetallic
+        self.selectedRoughness = selectedRoughness
         self.selectedFluid = selectedFluid
         self.selectedCamera = selectedCamera
         self.selectedLight = selectedLight
@@ -88,6 +95,8 @@ public struct SceneSummary: Equatable, Sendable {
             selectedTransform: sel?.transform ?? Transform(),
             selectedColor: sel?.color ?? Vec4(0.8, 0.8, 0.8, 1),
             selectedEmissive: sel?.emissive ?? 0,
+            selectedMetallic: sel?.metallic ?? 0,
+            selectedRoughness: sel?.roughness ?? 0.45,
             selectedFluid: sel?.volume?.fluid ?? FluidParams(),
             selectedCamera: sel?.camera ?? CameraConfig(),
             selectedLight: sel?.light ?? LightConfig(),

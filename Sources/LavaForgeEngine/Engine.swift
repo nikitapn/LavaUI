@@ -382,16 +382,22 @@ final class Engine: @unchecked Sendable {
         sendScene()
     }
 
-    func setMaterial(_ id: Int32, color: Vec4, emissive: Float) {
+    func setMaterial(_ id: Int32, color: Vec4, emissive: Float, metallic: Float, roughness: Float) {
         guard scene[id] != nil else { return }
-        let clamped = min(max(emissive, 0), 1)
+        let em = min(max(emissive, 0), 1)
+        let met = min(max(metallic, 0), 1)
+        let rough = min(max(roughness, 0.04), 1)
         scene.update(id) {
             $0.color = color
-            $0.emissive = clamped
+            $0.emissive = em
+            $0.metallic = met
+            $0.roughness = rough
         }
         authored.update(id) {
             $0.color = color
-            $0.emissive = clamped
+            $0.emissive = em
+            $0.metallic = met
+            $0.roughness = rough
         }
         dirty = true
     }
@@ -671,9 +677,12 @@ final class Engine: @unchecked Sendable {
             let mesh = node.mesh.flatMap { meshIDs[$0] } ?? -1
             let color = node.color ?? node.mesh.map { model.meshes[$0].color } ?? Vec4(0.8, 0.8, 0.8, 1)
             let emissive = node.volume != nil ? node.emissive : node.mesh.map { model.meshes[$0].emissive } ?? 0
+            let metallic = node.mesh.map { model.meshes[$0].metallic } ?? 0
+            let roughness = node.mesh.map { model.meshes[$0].roughness } ?? 0.45
             ids.append(authored.add(
                 node.name, parent: parent, transform: node.transform, mesh: mesh,
-                color: color, emissive: emissive, script: node.script, volume: node.volume,
+                color: color, emissive: emissive, metallic: metallic, roughness: roughness,
+                script: node.script, volume: node.volume,
                 glass: node.mesh.flatMap { model.meshes[$0].glass }
             ))
         }

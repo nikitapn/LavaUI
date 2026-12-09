@@ -151,9 +151,13 @@ def main():
         t = add_floats(uvs, "VEC2")
         iv = add_view(struct.pack(f"<{len(indices)}I", *indices), 34963)
         accessors.append({"bufferView": iv, "componentType": 5125, "count": len(indices), "type": "SCALAR"})
+        pbr = {"baseColorFactor": [linear(c) for c in colour] + [1.0]}
+        if not glass:
+            pbr["metallicFactor"] = 0.88
+            pbr["roughnessFactor"] = 0.28
         material = {
             "name": name,
-            "pbrMetallicRoughness": {"baseColorFactor": [linear(c) for c in colour] + [1.0]},
+            "pbrMetallicRoughness": pbr,
         }
         if glass:
             material["emissiveFactor"] = [glass["glow"]] * 3

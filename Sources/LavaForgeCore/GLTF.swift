@@ -22,6 +22,9 @@ public struct GLTFModel: Sendable {
         /// The material's `emissiveFactor`, as the share of the colour that
         /// shows unlit.
         public var emissive: Float
+        /// PBR metallic (0…1) and perceptual roughness (0.04…1).
+        public var metallic: Float = 0
+        public var roughness: Float = 0.45
         /// From `KHR_materials_transmission` (any transmission makes it
         /// glass), `KHR_materials_ior` and `KHR_materials_volume`'s
         /// thickness.
@@ -189,7 +192,11 @@ public struct GLTFModel: Sendable {
             var pbrMetallicRoughness: PBR?
             var emissiveFactor: [Float]?
             var extensions: Extensions?
-            struct PBR: Decodable { var baseColorFactor: [Float]? }
+            struct PBR: Decodable {
+                var baseColorFactor: [Float]?
+                var metallicFactor: Float?
+                var roughnessFactor: Float?
+            }
             struct Extensions: Decodable {
                 var KHR_materials_transmission: Transmission?
                 var KHR_materials_ior: IOR?
@@ -342,9 +349,13 @@ public struct GLTFModel: Sendable {
                         thickness: ext.KHR_materials_volume?.thicknessFactor ?? 0.5
                     )
                 }
+                let pbr = material?.pbrMetallicRoughness
+                let metallic = min(max(pbr?.metallicFactor ?? 0, 0), 1)
+                let roughness = min(max(pbr?.roughnessFactor ?? 0.45, 0.04), 1)
                 model.meshes.append(Mesh(
                     name: name, data: data, color: color(of: primitive.material),
-                    emissive: min(max(emissive, 0), 1), glass: glass
+                    emissive: min(max(emissive, 0), 1),
+                    metallic: metallic, roughness: roughness, glass: glass
                 ))
                 made.append(model.meshes.count - 1)
             }

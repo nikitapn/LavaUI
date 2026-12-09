@@ -523,6 +523,14 @@ struct RenderTarget {
   /// Samples `hdrResolved` (binding 0) and `bloom[0]` (binding 1).
   VkDescriptorSet tonemapSet = VK_NULL_HANDLE;
 
+  /// Only used when the exported dma-buf modifier supports TRANSFER_DST but
+  /// not COLOR_ATTACHMENT (e.g. NVIDIA DRM_FORMAT_MOD_LINEAR): compositePass
+  /// renders here and copies into the exported buffer.
+  VkImage composite = VK_NULL_HANDLE;
+  VmaAllocation compositeAlloc = VK_NULL_HANDLE;
+  VkImageView compositeView = VK_NULL_HANDLE;
+  VkFramebuffer compositeFramebuffer = VK_NULL_HANDLE;
+
   std::vector<Buffer> buffers;
   uint32_t width = 0, height = 0;
 };
@@ -629,6 +637,9 @@ struct LFRenderer {
   bool hasMsaa() const { return samples != VK_SAMPLE_COUNT_1_BIT; }
 
   std::vector<uint64_t> modifiers;
+  /// True when exported dma-bufs cannot be rendered into directly (e.g. NVIDIA
+  /// DRM_FORMAT_MOD_LINEAR) and instead receive a GPU copy from `t.composite`.
+  bool exportViaCopy = false;
   RenderTarget targets[kMaxTargets];
   bool canExportFence = false;
   std::string name;
@@ -675,12 +686,14 @@ struct LFRenderer {
   PFN_vkGetSemaphoreFdKHR getSemaphoreFd = nullptr;
   PFN_vkGetImageDrmFormatModifierPropertiesEXT getModifier = nullptr;
 
-  uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags wanted) const {
+  uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags wanted,
+                      VkMemoryPropertyFlags forbidden = 0) const {
     VkPhysicalDeviceMemoryProperties props{};
     vkGetPhysicalDeviceMemoryProperties(physical, &props);
     for (uint32_t i = 0; i < props.memoryTypeCount; ++i) {
       if ((bits & (1u << i)) &&
-          (props.memoryTypes[i].propertyFlags & wanted) == wanted) {
+          (props.memoryTypes[i].propertyFlags & wanted) == wanted &&
+          (props.memoryTypes[i].propertyFlags & forbidden) == 0) {
         return i;
       }
     }
@@ -717,6 +730,13 @@ struct LFRenderer {
       t.bloomWidth[i] = 0;
       t.bloomHeight[i] = 0;
     }
+    if (t.compositeFramebuffer) vkDestroyFramebuffer(device, t.compositeFramebuffer, nullptr);
+    if (t.compositeView) vkDestroyImageView(device, t.compositeView, nullptr);
+    if (t.composite) vmaDestroyImage(allocator, t.composite, t.compositeAlloc);
+    t.compositeFramebuffer = VK_NULL_HANDLE;
+    t.compositeView = VK_NULL_HANDLE;
+    t.composite = VK_NULL_HANDLE;
+    t.compositeAlloc = VK_NULL_HANDLE;
     if (t.hdrPresentFramebuffer) vkDestroyFramebuffer(device, t.hdrPresentFramebuffer, nullptr);
     if (t.hdrResolvedView) vkDestroyImageView(device, t.hdrResolvedView, nullptr);
     if (t.hdrResolved) vmaDestroyImage(allocator, t.hdrResolved, t.hdrResolvedAlloc);
@@ -1065,51 +1085,57 @@ struct LFRenderer {
     list.pDrmFormatModifierProperties = entries.data();
     vkGetPhysicalDeviceFormatProperties2(physical, kColorFormat, &props);
 
-    for (const auto &entry : entries) {
-      if (entry.drmFormatModifierPlaneCount != 1) continue;
-      if (!(entry.drmFormatModifierTilingFeatures &
-            VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) {
-        continue;
+    auto probe = [&](VkFormatFeatureFlags feature, VkImageUsageFlags usage) {
+      for (const auto &entry : entries) {
+        if (entry.drmFormatModifierPlaneCount != 1) continue;
+        if (!(entry.drmFormatModifierTilingFeatures & feature)) continue;
+        if (std::find(offered, offered + count, entry.drmFormatModifier) ==
+            offered + count) {
+          continue;
+        }
+        VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifierInfo{
+          .sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+          .drmFormatModifier = entry.drmFormatModifier,
+          .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        };
+        VkPhysicalDeviceExternalImageFormatInfo externalInfo{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+          .pNext = &modifierInfo,
+          .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+        };
+        VkPhysicalDeviceImageFormatInfo2 formatInfo{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+          .pNext = &externalInfo,
+          .format = kColorFormat,
+          .type = VK_IMAGE_TYPE_2D,
+          .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+          .usage = usage,
+        };
+        VkExternalImageFormatProperties externalProps{
+          .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+        };
+        VkImageFormatProperties2 imageProps{
+          .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+          .pNext = &externalProps,
+        };
+        if (vkGetPhysicalDeviceImageFormatProperties2(physical, &formatInfo,
+                                                      &imageProps) != VK_SUCCESS) {
+          continue;
+        }
+        if (!(externalProps.externalMemoryProperties.externalMemoryFeatures &
+              VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
+          continue;
+        }
+        modifiers.push_back(entry.drmFormatModifier);
       }
-      if (std::find(offered, offered + count, entry.drmFormatModifier) ==
-          offered + count) {
-        continue;
-      }
-      VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifierInfo{
-        .sType =
-          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
-        .drmFormatModifier = entry.drmFormatModifier,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-      };
-      VkPhysicalDeviceExternalImageFormatInfo externalInfo{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-        .pNext = &modifierInfo,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-      };
-      VkPhysicalDeviceImageFormatInfo2 formatInfo{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-        .pNext = &externalInfo,
-        .format = kColorFormat,
-        .type = VK_IMAGE_TYPE_2D,
-        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-        .usage = kColorUsage,
-      };
-      VkExternalImageFormatProperties externalProps{
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-      };
-      VkImageFormatProperties2 imageProps{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
-        .pNext = &externalProps,
-      };
-      if (vkGetPhysicalDeviceImageFormatProperties2(physical, &formatInfo,
-                                                    &imageProps) != VK_SUCCESS) {
-        continue;
-      }
-      if (!(externalProps.externalMemoryProperties.externalMemoryFeatures &
-            VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
-        continue;
-      }
-      modifiers.push_back(entry.drmFormatModifier);
+    };
+
+    exportViaCopy = false;
+    probe(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, kColorUsage);
+    if (modifiers.empty()) {
+      probe(VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+      if (!modifiers.empty()) exportViaCopy = true;
     }
   }
 
@@ -2784,10 +2810,61 @@ struct LFRenderer {
     }
     updateSampler(t.tonemapSet, 0, t.hdrResolvedView);
     updateSampler(t.tonemapSet, 1, t.bloomView[0]);
+
+    if (exportViaCopy) {
+      VkImageCreateInfo compImgInfo = info;
+      compImgInfo.format = kColorFormat;
+      compImgInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                          VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+      if (vmaCreateImage(allocator, &compImgInfo, &allocInfo, &t.composite,
+                         &t.compositeAlloc, nullptr) != VK_SUCCESS) {
+        say(error, cap, "composite image failed");
+        return false;
+      }
+      VkImageViewCreateInfo compViewInfo = viewInfo;
+      compViewInfo.image = t.composite;
+      compViewInfo.format = kColorFormat;
+      if (vkCreateImageView(device, &compViewInfo, nullptr, &t.compositeView) != VK_SUCCESS) {
+        say(error, cap, "composite view failed");
+        return false;
+      }
+      VkFramebufferCreateInfo compFbInfo{
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = compositePass,
+        .attachmentCount = 1,
+        .pAttachments = &t.compositeView,
+        .width = t.width,
+        .height = t.height,
+        .layers = 1,
+      };
+      if (vkCreateFramebuffer(device, &compFbInfo, nullptr, &t.compositeFramebuffer) != VK_SUCCESS) {
+        say(error, cap, "composite framebuffer failed");
+        return false;
+      }
+    }
     return true;
   }
 
   bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
+    // When exporting a linear dma-buf cross-GPU (e.g. NVIDIA -> AMD RADV),
+    // NVIDIA aligns linear rowPitch to 128 bytes while AMD RADV requires
+    // 256-byte alignment. Passing an explicit 256-byte aligned rowPitch lets
+    // both GPUs agree on the exact stride for every viewport width.
+    const bool useExplicitLinear =
+      exportViaCopy && modifiers.size() == 1 && modifiers[0] == 0;
+    VkSubresourceLayout explicitPlane{
+      .offset = 0,
+      .size = 0,
+      .rowPitch = (VkDeviceSize(t.width) * 4u + 255u) & ~VkDeviceSize(255u),
+      .arrayPitch = 0,
+      .depthPitch = 0,
+    };
+    VkImageDrmFormatModifierExplicitCreateInfoEXT explicitMod{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+      .drmFormatModifier = 0,
+      .drmFormatModifierPlaneCount = 1,
+      .pPlaneLayouts = &explicitPlane,
+    };
     VkImageDrmFormatModifierListCreateInfoEXT modifierList{
       .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
       .drmFormatModifierCount = uint32_t(modifiers.size()),
@@ -2795,7 +2872,8 @@ struct LFRenderer {
     };
     VkExternalMemoryImageCreateInfo external{
       .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
-      .pNext = &modifierList,
+      .pNext = useExplicitLinear ? static_cast<const void *>(&explicitMod)
+                                 : static_cast<const void *>(&modifierList),
       .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
     };
     VkImageCreateInfo info{
@@ -2808,7 +2886,7 @@ struct LFRenderer {
       .arrayLayers = 1,
       .samples = VK_SAMPLE_COUNT_1_BIT,
       .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-      .usage = kColorUsage,
+      .usage = exportViaCopy ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : kColorUsage,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
@@ -2829,12 +2907,25 @@ struct LFRenderer {
       .pNext = &dedicated,
       .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
     };
+    // Cross-GPU PRIME export (e.g. NVIDIA dGPU -> AMD iGPU compositor): the
+    // exported linear dma-buf must live in shared system RAM (HOST_VISIBLE,
+    // not DEVICE_LOCAL discrete VRAM), otherwise `amdgpu` fails command
+    // submission with ENOMEM when trying to pin discrete VRAM into GTT.
+    uint32_t memType = UINT32_MAX;
+    if (exportViaCopy) {
+      memType = memoryType(
+        reqs.memoryTypeBits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
+    if (memType == UINT32_MAX) {
+      memType = memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     VkMemoryAllocateInfo alloc{
       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
       .pNext = &exportInfo,
       .allocationSize = reqs.size,
-      .memoryTypeIndex =
-        memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
+      .memoryTypeIndex = memType,
     };
     if (alloc.memoryTypeIndex == UINT32_MAX ||
         vkAllocateMemory(device, &alloc, nullptr, &b.memory) != VK_SUCCESS ||
@@ -2875,30 +2966,32 @@ struct LFRenderer {
       .stride = uint32_t(planeLayout.rowPitch),
     };
 
-    VkImageViewCreateInfo viewInfo{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = b.image,
-      .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = kColorFormat,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-    };
-    if (vkCreateImageView(device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
-      say(error, cap, "image view failed");
-      return false;
-    }
-    VkFramebufferCreateInfo fbInfo{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = compositePass,
-      .attachmentCount = 1,
-      .pAttachments = &b.view,
-      .width = t.width,
-      .height = t.height,
-      .layers = 1,
-    };
-    if (vkCreateFramebuffer(device, &fbInfo, nullptr, &b.framebuffer) !=
-        VK_SUCCESS) {
-      say(error, cap, "framebuffer failed");
-      return false;
+    if (!exportViaCopy) {
+      VkImageViewCreateInfo viewInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = b.image,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = kColorFormat,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      if (vkCreateImageView(device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
+        say(error, cap, "image view failed");
+        return false;
+      }
+      VkFramebufferCreateInfo fbInfo{
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = compositePass,
+        .attachmentCount = 1,
+        .pAttachments = &b.view,
+        .width = t.width,
+        .height = t.height,
+        .layers = 1,
+      };
+      if (vkCreateFramebuffer(device, &fbInfo, nullptr, &b.framebuffer) !=
+          VK_SUCCESS) {
+        say(error, cap, "framebuffer failed");
+        return false;
+      }
     }
 
     VkCommandBufferAllocateInfo cmdInfo{
@@ -3422,7 +3515,7 @@ struct LFRenderer {
     VkRenderPassBeginInfo compBegin{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
       .renderPass = compositePass,
-      .framebuffer = b.framebuffer,
+      .framebuffer = exportViaCopy ? t.compositeFramebuffer : b.framebuffer,
       .renderArea = {{0, 0}, {t.width, t.height}},
     };
     PostPush tmPush{{1.0f, 0.22f, 0.0f, 0.0f}};
@@ -3456,20 +3549,71 @@ struct LFRenderer {
 
     // Handed to the compositor's device: GENERAL, released to EXTERNAL —
     // the pair its importer acquires from.
-    VkImageMemoryBarrier release{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = 0,
-      .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-      .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-      .srcQueueFamilyIndex = queueFamily,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
-      .image = b.image,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-    };
-    vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &release);
+    if (exportViaCopy) {
+      VkImageMemoryBarrier preCopy[2] = {
+        {
+          .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+          .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+          .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+          .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+          .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .image = t.composite,
+          .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        },
+        {
+          .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+          .srcAccessMask = 0,
+          .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+          .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+          .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .image = b.image,
+          .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        },
+      };
+      vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                           nullptr, 2, preCopy);
+      VkImageCopy region{
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .extent = {t.width, t.height, 1},
+      };
+      vkCmdCopyImage(b.cmd, t.composite, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     b.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      VkImageMemoryBarrier release{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = 0,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = queueFamily,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+        .image = b.image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
+                           nullptr, 1, &release);
+    } else {
+      VkImageMemoryBarrier release{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = 0,
+        .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = queueFamily,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+        .image = b.image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
+                           nullptr, 1, &release);
+    }
     vkEndCommandBuffer(b.cmd);
   }
 };
