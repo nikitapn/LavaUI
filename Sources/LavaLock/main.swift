@@ -376,7 +376,7 @@ func findLampScene() -> String? {
 let lampController: BakedSceneController? = {
     guard let scenePath = findLampScene() else { return nil }
     let controller = BakedSceneController(
-        host: editor, scenePath: scenePath, camera: "LockScreen", width: 420, height: 760
+        host: editor.resources, scenePath: scenePath, camera: "LockScreen", width: 420, height: 760
     )
     return controller.start() ? controller : nil
 }()
