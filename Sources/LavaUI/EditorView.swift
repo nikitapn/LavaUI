@@ -380,6 +380,8 @@ public final class EditorController {
         let requested = max(1, line)
         if revealAction?(requested) == true {
             pendingLine = nil
+            pendingPosition = nil
+            pendingCentred = false
         } else {
             pendingLine = requested
         }
@@ -400,7 +402,14 @@ public final class EditorController {
     /// mounted — a caller stepping through matches wants to know.
     @discardableResult
     public func reveal(range: Range<Int>) -> Bool {
-        revealRangeAction?(range) ?? false
+        guard revealRangeAction?(range) == true else { return false }
+        // Supersedes any restore queued earlier in the same turn (such as
+        // re-opening the already active document before jumping to a match on
+        // screen), which would otherwise snap the caret back on the next pass.
+        pendingPosition = nil
+        pendingCentred = false
+        pendingLine = nil
+        return true
     }
 
     /// Where the editor is right now, or nil if it is not mounted.
@@ -433,6 +442,9 @@ public final class EditorController {
     @discardableResult
     public func revealVimMark(_ mark: VimMark, linewise: Bool) -> Bool {
         guard let leaf, let vim = leaf.vim else { return false }
+        pendingPosition = nil
+        pendingCentred = false
+        pendingLine = nil
         let viewTop = leaf.scrollY
         leaf.caretBeforeScroll = nil
         leaf.lastCaretKeyTime = nil
