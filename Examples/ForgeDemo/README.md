@@ -36,3 +36,20 @@ The bottle is glass through the standard glTF material extensions —
 `emissiveFactor` is the liquid's own glow — so a model from any exporter that
 writes those draws the same way. The wax is shaded hotter, brighter and
 yellower, the nearer it is to the bottom of its volume, where the bulb is.
+
+## Shaders and Vulkan validation
+
+The engine watches `Sources/CLavaForgeRender/shaders/` via inotify and
+recompiles edited `.vert`, `.frag`, `.comp`, and `volume_common.glsl` files on
+the fly with `glslangValidator`, swapping pipelines without restarting (failed
+compiles log to stderr and keep the previous pipelines running). Set
+`LAVA_FORGE_SHADERS=<dir>` to watch another folder, or `LAVA_FORGE_SHADERS=0`
+to disable watching.
+
+To run with Vulkan validation layers enabled:
+
+    LAVA_FORGE_VK_VALIDATION=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
+    LAVA_FORGE_VK_VALIDATION=sync LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
+
+`=1` enables `VK_LAYER_KHRONOS_validation` with a `VK_EXT_debug_utils` stderr
+callback; `=sync` (or `=2`) also enables synchronization validation.

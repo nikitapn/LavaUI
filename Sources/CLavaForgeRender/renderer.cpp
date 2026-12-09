@@ -8,22 +8,39 @@
 
 #include "lava_forge_render.h"
 
+#include <fcntl.h>
+#include <sys/inotify.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cmath>
 #include <cstdarg>
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <vulkan/vulkan.h>
+
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnullability-completeness"
+#pragma clang diagnostic ignored "-Wunused-private-field"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#endif
+#include "vk_mem_alloc.h"
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #include "copy_frag.h"
 #include "fluid_clear.h"
@@ -92,10 +109,10 @@ static_assert(sizeof(GpuInstance) == 160, "the shader's Instance");
 /// `GpuInstance::material[0]`, as the shaders branch on it.
 constexpr float kPaint = 0, kGlass = 1, kWax = 2;
 
-/// A buffer object and the memory under it.
+/// A buffer object and the VMA allocation under it.
 struct Allocation {
   VkBuffer buffer = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VmaAllocation allocation = VK_NULL_HANDLE;
   /// Mapped for the buffer's life when host-visible; null otherwise.
   void *mapped = nullptr;
   VkDeviceSize size = 0;
@@ -214,19 +231,175 @@ bool hasExtension(const std::vector<VkExtensionProperties> &available,
                      });
 }
 
+bool hasLayer(const std::vector<VkLayerProperties> &available,
+              const char *name) {
+  return std::any_of(available.begin(), available.end(),
+                     [name](const VkLayerProperties &l) {
+                       return std::strcmp(l.layerName, name) == 0;
+                     });
+}
+
+VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
+    VkDebugUtilsMessageSeverityFlagBitsEXT severity,
+    VkDebugUtilsMessageTypeFlagsEXT /*type*/,
+    const VkDebugUtilsMessengerCallbackDataEXT *data,
+    void * /*userData*/) {
+  const char *level = "INFO";
+  if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT) {
+    level = "ERROR";
+  } else if (severity & VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT) {
+    level = "WARN";
+  }
+  fprintf(stderr, "LavaForgeRender [VK %s]: %s\n", level,
+          data && data->pMessage ? data->pMessage : "(null)");
+  return VK_FALSE;
+}
+
+enum GraphicsShaderIndex : size_t {
+  kMeshVert = 0,
+  kMeshFrag,
+  kGlassFrag,
+  kFullscreenVert,
+  kCopyFrag,
+  kOverlayVert,
+  kOverlayFrag,
+  kGraphicsShaderCount,
+};
+
+struct EmbeddedShader {
+  const char *file;
+  const uint32_t *code;
+  size_t bytes;
+};
+
+constexpr EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
+  {"mesh.vert", mesh_vert_spv, sizeof mesh_vert_spv},
+  {"mesh.frag", mesh_frag_spv, sizeof mesh_frag_spv},
+  {"glass.frag", glass_frag_spv, sizeof glass_frag_spv},
+  {"fullscreen.vert", fullscreen_vert_spv, sizeof fullscreen_vert_spv},
+  {"copy.frag", copy_frag_spv, sizeof copy_frag_spv},
+  {"overlay.vert", overlay_vert_spv, sizeof overlay_vert_spv},
+  {"overlay.frag", overlay_frag_spv, sizeof overlay_frag_spv},
+};
+
+std::string defaultShaderDir() {
+  if (const char *env = std::getenv("LAVA_FORGE_SHADERS")) {
+    if (env[0] == '\0' || std::strcmp(env, "0") == 0) return {};
+    return env;
+  }
+  std::string here = __FILE__;
+  const size_t slash = here.rfind('/');
+  if (slash == std::string::npos) return {};
+  return here.substr(0, slash) + "/shaders";
+}
+
+bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
+                        std::string &outError) {
+  char tmpTemplate[] = "/tmp/lavaforge-spv-XXXXXX";
+  int tmpFd = mkstemp(tmpTemplate);
+  if (tmpFd < 0) {
+    outError = "mkstemp failed";
+    return false;
+  }
+  close(tmpFd);
+
+  int pipefd[2] = {-1, -1};
+  if (pipe2(pipefd, O_CLOEXEC) != 0) {
+    unlink(tmpTemplate);
+    outError = "pipe2 failed";
+    return false;
+  }
+
+  pid_t pid = fork();
+  if (pid < 0) {
+    close(pipefd[0]);
+    close(pipefd[1]);
+    unlink(tmpTemplate);
+    outError = "fork failed";
+    return false;
+  }
+  if (pid == 0) {
+    dup2(pipefd[1], STDOUT_FILENO);
+    dup2(pipefd[1], STDERR_FILENO);
+    close(pipefd[0]);
+    close(pipefd[1]);
+    char *const argv[] = {
+      const_cast<char *>("glslangValidator"),
+      const_cast<char *>("-V"),
+      const_cast<char *>("-o"),
+      tmpTemplate,
+      const_cast<char *>(path.c_str()),
+      nullptr,
+    };
+    execvp("glslangValidator", argv);
+    const char msg[] = "failed to exec glslangValidator\n";
+    (void)write(STDERR_FILENO, msg, sizeof(msg) - 1);
+    _exit(127);
+  }
+
+  close(pipefd[1]);
+  std::string output;
+  char buf[1024];
+  for (;;) {
+    ssize_t n = read(pipefd[0], buf, sizeof(buf));
+    if (n > 0) {
+      output.append(buf, size_t(n));
+    } else if (n < 0 && errno == EINTR) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  close(pipefd[0]);
+
+  int status = 0;
+  while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    unlink(tmpTemplate);
+    outError = output.empty() ? "glslangValidator failed" : output;
+    return false;
+  }
+
+  FILE *f = fopen(tmpTemplate, "rb");
+  if (!f) {
+    unlink(tmpTemplate);
+    outError = "failed to open compiled SPIR-V";
+    return false;
+  }
+  fseek(f, 0, SEEK_END);
+  long bytes = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  if (bytes <= 0 || (bytes % 4) != 0) {
+    fclose(f);
+    unlink(tmpTemplate);
+    outError = "invalid SPIR-V size";
+    return false;
+  }
+  outSpv.resize(size_t(bytes) / 4);
+  const size_t readCount = fread(outSpv.data(), 1, size_t(bytes), f);
+  fclose(f);
+  unlink(tmpTemplate);
+  if (readCount != size_t(bytes)) {
+    outSpv.clear();
+    outError = "short read on compiled SPIR-V";
+    return false;
+  }
+  return true;
+}
+
 struct RenderTarget {
   VkImage scene = VK_NULL_HANDLE;
-  VkDeviceMemory sceneMemory = VK_NULL_HANDLE;
+  VmaAllocation sceneAlloc = VK_NULL_HANDLE;
   VkImageView sceneView = VK_NULL_HANDLE;
   VkFramebuffer sceneFramebuffer = VK_NULL_HANDLE;
   VkDescriptorSet sceneSet = VK_NULL_HANDLE;
 
   VkImage depth = VK_NULL_HANDLE;
-  VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+  VmaAllocation depthAlloc = VK_NULL_HANDLE;
   VkImageView depthView = VK_NULL_HANDLE;
 
   VkImage msaaColor = VK_NULL_HANDLE;
-  VkDeviceMemory msaaColorMemory = VK_NULL_HANDLE;
+  VmaAllocation msaaColorAlloc = VK_NULL_HANDLE;
   VkImageView msaaColorView = VK_NULL_HANDLE;
 
   std::vector<Buffer> buffers;
@@ -237,8 +410,10 @@ struct RenderTarget {
 
 struct LFRenderer {
   VkInstance instance = VK_NULL_HANDLE;
+  VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
   VkPhysicalDevice physical = VK_NULL_HANDLE;
   VkDevice device = VK_NULL_HANDLE;
+  VmaAllocator allocator = VK_NULL_HANDLE;
   uint32_t queueFamily = 0;
   VkQueue queue = VK_NULL_HANDLE;
   VkCommandPool pool = VK_NULL_HANDLE;
@@ -310,6 +485,44 @@ struct LFRenderer {
   bool canExportFence = false;
   std::string name;
 
+  // Shader hot-reload state (inotify watch on GLSL directory + active SPIR-V).
+  std::string shaderDir;
+  int inotifyFd = -1;
+  int shaderWatch = -1;
+  std::vector<uint32_t> graphicsSpv[kGraphicsShaderCount];
+
+  struct ComputeShaderDesc {
+    const char *file;
+    const uint32_t *code;
+    size_t bytes;
+    VkPipeline LFRenderer::*pipeline;
+  };
+
+  static const std::vector<ComputeShaderDesc> &computeShaders() {
+    static const std::vector<ComputeShaderDesc> table = {
+      {"volume_field.comp", volume_field_spv, sizeof volume_field_spv, &LFRenderer::volumeField},
+      {"volume_cells.comp", volume_cells_spv, sizeof volume_cells_spv, &LFRenderer::volumeCells},
+      {"volume_quads.comp", volume_quads_spv, sizeof volume_quads_spv, &LFRenderer::volumeQuads},
+      {"fluid_init.comp", fluid_init_spv, sizeof fluid_init_spv, &LFRenderer::fluidInit},
+      {"fluid_clear.comp", fluid_clear_spv, sizeof fluid_clear_spv, &LFRenderer::fluidClear},
+      {"fluid_p2g.comp", fluid_p2g_spv, sizeof fluid_p2g_spv, &LFRenderer::fluidP2G},
+      {"fluid_normalize.comp", fluid_normalize_spv, sizeof fluid_normalize_spv, &LFRenderer::fluidNormalize},
+      {"fluid_smooth.comp", fluid_smooth_spv, sizeof fluid_smooth_spv, &LFRenderer::fluidSmooth},
+      {"fluid_forces.comp", fluid_forces_spv, sizeof fluid_forces_spv, &LFRenderer::fluidForces},
+      {"fluid_pressure.comp", fluid_pressure_spv, sizeof fluid_pressure_spv, &LFRenderer::fluidPressure},
+      {"fluid_project.comp", fluid_project_spv, sizeof fluid_project_spv, &LFRenderer::fluidProject},
+      {"fluid_g2p.comp", fluid_g2p_spv, sizeof fluid_g2p_spv, &LFRenderer::fluidG2P},
+      {"fluid_bin.comp", fluid_bin_spv, sizeof fluid_bin_spv, &LFRenderer::fluidBin},
+      {"fluid_pbf_lambda.comp", fluid_pbf_lambda_spv, sizeof fluid_pbf_lambda_spv, &LFRenderer::fluidPbfLambda},
+      {"fluid_pbf_delta.comp", fluid_pbf_delta_spv, sizeof fluid_pbf_delta_spv, &LFRenderer::fluidPbfDelta},
+      {"fluid_pbf_apply.comp", fluid_pbf_apply_spv, sizeof fluid_pbf_apply_spv, &LFRenderer::fluidPbfApply},
+      {"fluid_st_normal.comp", fluid_st_normal_spv, sizeof fluid_st_normal_spv, &LFRenderer::fluidStNormal},
+      {"fluid_st_force.comp", fluid_st_force_spv, sizeof fluid_st_force_spv, &LFRenderer::fluidStForce},
+      {"volume_blobs.comp", volume_blobs_spv, sizeof volume_blobs_spv, &LFRenderer::volumeBlobs},
+    };
+    return table;
+  }
+
   PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;
   PFN_vkGetSemaphoreFdKHR getSemaphoreFd = nullptr;
   PFN_vkGetImageDrmFormatModifierPropertiesEXT getModifier = nullptr;
@@ -346,24 +559,21 @@ struct LFRenderer {
     t.buffers.clear();
     if (t.sceneFramebuffer) vkDestroyFramebuffer(device, t.sceneFramebuffer, nullptr);
     if (t.sceneView) vkDestroyImageView(device, t.sceneView, nullptr);
-    if (t.scene) vkDestroyImage(device, t.scene, nullptr);
-    if (t.sceneMemory) vkFreeMemory(device, t.sceneMemory, nullptr);
+    if (t.scene) vmaDestroyImage(allocator, t.scene, t.sceneAlloc);
     t.sceneFramebuffer = VK_NULL_HANDLE;
     t.sceneView = VK_NULL_HANDLE;
     t.scene = VK_NULL_HANDLE;
-    t.sceneMemory = VK_NULL_HANDLE;
+    t.sceneAlloc = VK_NULL_HANDLE;
     if (t.msaaColorView) vkDestroyImageView(device, t.msaaColorView, nullptr);
-    if (t.msaaColor) vkDestroyImage(device, t.msaaColor, nullptr);
-    if (t.msaaColorMemory) vkFreeMemory(device, t.msaaColorMemory, nullptr);
+    if (t.msaaColor) vmaDestroyImage(allocator, t.msaaColor, t.msaaColorAlloc);
     t.msaaColorView = VK_NULL_HANDLE;
     t.msaaColor = VK_NULL_HANDLE;
-    t.msaaColorMemory = VK_NULL_HANDLE;
+    t.msaaColorAlloc = VK_NULL_HANDLE;
     if (t.depthView) vkDestroyImageView(device, t.depthView, nullptr);
-    if (t.depth) vkDestroyImage(device, t.depth, nullptr);
-    if (t.depthMemory) vkFreeMemory(device, t.depthMemory, nullptr);
+    if (t.depth) vmaDestroyImage(allocator, t.depth, t.depthAlloc);
     t.depthView = VK_NULL_HANDLE;
     t.depth = VK_NULL_HANDLE;
-    t.depthMemory = VK_NULL_HANDLE;
+    t.depthAlloc = VK_NULL_HANDLE;
     t.width = 0;
     t.height = 0;
   }
@@ -373,6 +583,11 @@ struct LFRenderer {
   }
 
   ~LFRenderer() {
+    if (inotifyFd >= 0) {
+      close(inotifyFd);
+      inotifyFd = -1;
+      shaderWatch = -1;
+    }
     destroyBuffers();
     if (device) {
       for (auto &[handle, mesh] : meshes) {
@@ -403,7 +618,14 @@ struct LFRenderer {
       if (sampler) vkDestroySampler(device, sampler, nullptr);
       if (sceneSetLayout) vkDestroyDescriptorSetLayout(device, sceneSetLayout, nullptr);
       if (pool) vkDestroyCommandPool(device, pool, nullptr);
+      if (allocator) vmaDestroyAllocator(allocator);
       vkDestroyDevice(device, nullptr);
+    }
+    if (debugMessenger && instance) {
+      auto destroyMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+        vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
+      if (destroyMessenger) destroyMessenger(instance, debugMessenger, nullptr);
+      debugMessenger = VK_NULL_HANDLE;
     }
     if (instance) vkDestroyInstance(instance, nullptr);
   }
@@ -412,44 +634,38 @@ struct LFRenderer {
 
   bool allocate(Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage,
                 VkMemoryPropertyFlags properties) {
+    if (allocator == VK_NULL_HANDLE) return false;
     VkBufferCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
       .size = size,
       .usage = usage,
       .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     };
-    if (vkCreateBuffer(device, &info, nullptr, &out.buffer) != VK_SUCCESS) {
-      out.buffer = VK_NULL_HANDLE;
+    VmaAllocationCreateInfo allocInfo{};
+    if (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+      allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+      allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                        VMA_ALLOCATION_CREATE_MAPPED_BIT;
+      if (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) {
+        allocInfo.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+      }
+    } else {
+      allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    }
+    VmaAllocationInfo resultInfo{};
+    if (vmaCreateBuffer(allocator, &info, &allocInfo, &out.buffer,
+                        &out.allocation, &resultInfo) != VK_SUCCESS) {
+      out = Allocation{};
       return false;
     }
-    VkMemoryRequirements reqs{};
-    vkGetBufferMemoryRequirements(device, out.buffer, &reqs);
-    VkMemoryAllocateInfo alloc{
-      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      .allocationSize = reqs.size,
-      .memoryTypeIndex = memoryType(reqs.memoryTypeBits, properties),
-    };
-    if (alloc.memoryTypeIndex == UINT32_MAX ||
-        vkAllocateMemory(device, &alloc, nullptr, &out.memory) != VK_SUCCESS ||
-        vkBindBufferMemory(device, out.buffer, out.memory, 0) != VK_SUCCESS) {
-      release(out);
-      return false;
-    }
-    if ((properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) &&
-        vkMapMemory(device, out.memory, 0, VK_WHOLE_SIZE, 0, &out.mapped) !=
-          VK_SUCCESS) {
-      release(out);
-      return false;
-    }
+    out.mapped = resultInfo.pMappedData;
     out.size = size;
     return true;
   }
 
   void release(Allocation &a) {
-    if (device == VK_NULL_HANDLE) return;
-    if (a.mapped) vkUnmapMemory(device, a.memory);
-    if (a.buffer) vkDestroyBuffer(device, a.buffer, nullptr);
-    if (a.memory) vkFreeMemory(device, a.memory, nullptr);
+    if (allocator == VK_NULL_HANDLE) return;
+    if (a.buffer) vmaDestroyBuffer(allocator, a.buffer, a.allocation);
     a = Allocation{};
   }
 
@@ -757,6 +973,15 @@ struct LFRenderer {
       say(error, cap, "vkCreateDevice failed on %s", name.c_str());
       return false;
     }
+    VmaAllocatorCreateInfo vmaInfo{};
+    vmaInfo.vulkanApiVersion = VK_API_VERSION_1_2;
+    vmaInfo.physicalDevice = physical;
+    vmaInfo.device = device;
+    vmaInfo.instance = instance;
+    if (vmaCreateAllocator(&vmaInfo, &allocator) != VK_SUCCESS) {
+      say(error, cap, "vmaCreateAllocator failed on %s", name.c_str());
+      return false;
+    }
     vkGetDeviceQueue(device, queueFamily, 0, &queue);
     getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
       vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
@@ -1046,23 +1271,50 @@ struct LFRenderer {
       return false;
     }
 
-    auto module = [this](const uint32_t *code, size_t bytes) {
+    VkPipeline made[6] = {};
+    if (!buildGraphicsPipelines(graphicsSpv, made, error, cap)) return false;
+    pipeline = made[0];
+    blendPipeline = made[1];
+    glassPipeline = made[2];
+    copyPipeline = made[3];
+    linePipeline = made[4];
+    overlayTriPipeline = made[5];
+    return createVolumePipelines(error, cap);
+  }
+
+  bool buildGraphicsPipelines(
+      const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
+      VkPipeline made[6], char *error, size_t cap) {
+    auto module = [this, &spv](GraphicsShaderIndex idx) {
+      const uint32_t *code =
+        spv[idx].empty() ? kGraphicsShaders[idx].code : spv[idx].data();
+      const size_t bytes =
+        spv[idx].empty() ? kGraphicsShaders[idx].bytes : spv[idx].size() * 4;
       VkShaderModuleCreateInfo info{
         .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
         .codeSize = bytes,
         .pCode = code,
       };
-      VkShaderModule made = VK_NULL_HANDLE;
-      vkCreateShaderModule(device, &info, nullptr, &made);
-      return made;
+      VkShaderModule created = VK_NULL_HANDLE;
+      vkCreateShaderModule(device, &info, nullptr, &created);
+      return created;
     };
-    VkShaderModule vert = module(mesh_vert_spv, sizeof mesh_vert_spv);
-    VkShaderModule frag = module(mesh_frag_spv, sizeof mesh_frag_spv);
-    VkShaderModule glassFrag = module(glass_frag_spv, sizeof glass_frag_spv);
-    VkShaderModule screenVert = module(fullscreen_vert_spv, sizeof fullscreen_vert_spv);
-    VkShaderModule copyFrag = module(copy_frag_spv, sizeof copy_frag_spv);
-    VkShaderModule overlayVert = module(overlay_vert_spv, sizeof overlay_vert_spv);
-    VkShaderModule overlayFrag = module(overlay_frag_spv, sizeof overlay_frag_spv);
+    VkShaderModule vert = module(kMeshVert);
+    VkShaderModule frag = module(kMeshFrag);
+    VkShaderModule glassFrag = module(kGlassFrag);
+    VkShaderModule screenVert = module(kFullscreenVert);
+    VkShaderModule copyFrag = module(kCopyFrag);
+    VkShaderModule overlayVert = module(kOverlayVert);
+    VkShaderModule overlayFrag = module(kOverlayFrag);
+    if (!vert || !frag || !glassFrag || !screenVert || !copyFrag ||
+        !overlayVert || !overlayFrag) {
+      for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
+                               overlayVert, overlayFrag}) {
+        if (m) vkDestroyShaderModule(device, m, nullptr);
+      }
+      say(error, cap, "vkCreateShaderModule failed");
+      return false;
+    }
     VkPipelineShaderStageCreateInfo stages[2] = {
       {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
@@ -1244,7 +1496,6 @@ struct LFRenderer {
     infos[5].pRasterizationState = &bothFaces;
     infos[5].pDepthStencilState = &noDepth;
     infos[5].pColorBlendState = &over;
-    VkPipeline made[6] = {};
     const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 6,
                                                       infos, nullptr, made);
     for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
@@ -1255,13 +1506,33 @@ struct LFRenderer {
       say(error, cap, "vkCreateGraphicsPipelines failed");
       return false;
     }
-    pipeline = made[0];
-    blendPipeline = made[1];
-    glassPipeline = made[2];
-    copyPipeline = made[3];
-    linePipeline = made[4];
-    overlayTriPipeline = made[5];
-    return createVolumePipelines(error, cap);
+    return true;
+  }
+
+  bool createComputePipeline(const uint32_t *code, size_t bytes, VkPipeline &out) {
+    VkShaderModuleCreateInfo moduleInfo{
+      .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+      .codeSize = bytes,
+      .pCode = code,
+    };
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
+      return false;
+    }
+    VkComputePipelineCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+      .stage = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+        .module = module,
+        .pName = "main",
+      },
+      .layout = volumeLayout,
+    };
+    const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info,
+                                             nullptr, &out) == VK_SUCCESS;
+    vkDestroyShaderModule(device, module, nullptr);
+    return ok;
   }
 
   bool createVolumePipelines(char *error, size_t cap) {
@@ -1310,52 +1581,182 @@ struct LFRenderer {
       say(error, cap, "volume pipeline layout failed");
       return false;
     }
-    const auto compute = [&](const uint32_t *code, size_t bytes, VkPipeline &out) {
-      VkShaderModuleCreateInfo moduleInfo{
-        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize = bytes,
-        .pCode = code,
-      };
-      VkShaderModule module = VK_NULL_HANDLE;
-      if (vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) return false;
-      VkComputePipelineCreateInfo info{
-        .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-        .stage = {
-          .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-          .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-          .module = module,
-          .pName = "main",
-        },
-        .layout = volumeLayout,
-      };
-      const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info,
-                                               nullptr, &out) == VK_SUCCESS;
-      vkDestroyShaderModule(device, module, nullptr);
-      return ok;
-    };
-    if (!compute(volume_field_spv, sizeof volume_field_spv, volumeField) ||
-        !compute(volume_cells_spv, sizeof volume_cells_spv, volumeCells) ||
-        !compute(volume_quads_spv, sizeof volume_quads_spv, volumeQuads) ||
-        !compute(fluid_init_spv, sizeof fluid_init_spv, fluidInit) ||
-        !compute(fluid_clear_spv, sizeof fluid_clear_spv, fluidClear) ||
-        !compute(fluid_p2g_spv, sizeof fluid_p2g_spv, fluidP2G) ||
-        !compute(fluid_normalize_spv, sizeof fluid_normalize_spv, fluidNormalize) ||
-        !compute(fluid_smooth_spv, sizeof fluid_smooth_spv, fluidSmooth) ||
-        !compute(fluid_forces_spv, sizeof fluid_forces_spv, fluidForces) ||
-        !compute(fluid_pressure_spv, sizeof fluid_pressure_spv, fluidPressure) ||
-        !compute(fluid_project_spv, sizeof fluid_project_spv, fluidProject) ||
-        !compute(fluid_g2p_spv, sizeof fluid_g2p_spv, fluidG2P) ||
-        !compute(fluid_bin_spv, sizeof fluid_bin_spv, fluidBin) ||
-        !compute(fluid_pbf_lambda_spv, sizeof fluid_pbf_lambda_spv, fluidPbfLambda) ||
-        !compute(fluid_pbf_delta_spv, sizeof fluid_pbf_delta_spv, fluidPbfDelta) ||
-        !compute(fluid_pbf_apply_spv, sizeof fluid_pbf_apply_spv, fluidPbfApply) ||
-        !compute(fluid_st_normal_spv, sizeof fluid_st_normal_spv, fluidStNormal) ||
-        !compute(fluid_st_force_spv, sizeof fluid_st_force_spv, fluidStForce) ||
-        !compute(volume_blobs_spv, sizeof volume_blobs_spv, volumeBlobs)) {
-      say(error, cap, "volume compute pipelines failed");
-      return false;
+    for (const ComputeShaderDesc &desc : computeShaders()) {
+      if (!createComputePipeline(desc.code, desc.bytes, this->*desc.pipeline)) {
+        say(error, cap, "volume compute pipeline failed (%s)", desc.file);
+        return false;
+      }
     }
     return true;
+  }
+
+  // ─── Shader hot reload (inotify) ───────────────────────────────────────
+
+  bool watchShaders(const char *dir) {
+    if (inotifyFd >= 0) {
+      close(inotifyFd);
+      inotifyFd = -1;
+      shaderWatch = -1;
+    }
+    shaderDir.clear();
+    if (!dir || dir[0] == '\0') return false;
+    struct stat st{};
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    int fd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (fd < 0) return false;
+    constexpr uint32_t kMask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE;
+    int wd = inotify_add_watch(fd, dir, kMask);
+    if (wd < 0) {
+      close(fd);
+      return false;
+    }
+    inotifyFd = fd;
+    shaderWatch = wd;
+    shaderDir = dir;
+    fprintf(stderr, "LavaForgeRender: watching shaders in %s\n", dir);
+    return true;
+  }
+
+  int pollShaders() {
+    if (inotifyFd < 0 || device == VK_NULL_HANDLE) return 0;
+    std::set<std::string> changed;
+    alignas(inotify_event) char buf[4096];
+    for (;;) {
+      ssize_t n = read(inotifyFd, buf, sizeof(buf));
+      if (n <= 0) {
+        if (n < 0 && errno == EINTR) continue;
+        break;
+      }
+      ssize_t offset = 0;
+      while (offset < n) {
+        const auto *ev = reinterpret_cast<const inotify_event *>(buf + offset);
+        if (ev->len > 0 && ev->name[0] != '\0') {
+          changed.emplace(ev->name);
+        }
+        offset += ssize_t(sizeof(inotify_event) + ev->len);
+      }
+    }
+    if (changed.empty()) return 0;
+
+    int reloaded = 0;
+
+    // 1. Graphics shaders (7 stages -> 6 pipelines, swapped atomically).
+    bool anyGraphics = false;
+    for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
+      if (changed.count(kGraphicsShaders[i].file)) {
+        anyGraphics = true;
+        break;
+      }
+    }
+    if (anyGraphics) {
+      std::vector<uint32_t> candidate[kGraphicsShaderCount];
+      for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
+        candidate[i] = graphicsSpv[i];
+      }
+      bool compiledAll = true;
+      for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
+        if (!changed.count(kGraphicsShaders[i].file)) continue;
+        std::string err;
+        const std::string path = shaderDir + "/" + kGraphicsShaders[i].file;
+        if (!compileShaderToSpv(path, candidate[i], err)) {
+          fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
+                  kGraphicsShaders[i].file, err.c_str());
+          compiledAll = false;
+        }
+      }
+      if (compiledAll) {
+        VkPipeline made[6] = {};
+        char err[256] = {};
+        if (buildGraphicsPipelines(candidate, made, err, sizeof(err))) {
+          vkDeviceWaitIdle(device);
+          for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
+            graphicsSpv[i] = std::move(candidate[i]);
+          }
+          for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
+                               copyPipeline, linePipeline, overlayTriPipeline}) {
+            if (p) vkDestroyPipeline(device, p, nullptr);
+          }
+          pipeline = made[0];
+          blendPipeline = made[1];
+          glassPipeline = made[2];
+          copyPipeline = made[3];
+          linePipeline = made[4];
+          overlayTriPipeline = made[5];
+          reloaded += 6;
+          fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
+        } else {
+          fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",
+                  err);
+        }
+      }
+    }
+
+    // 2. Compute shaders (volume_common.glsl triggers an atomic rebuild of all
+    //    19 compute passes; a single .comp file rebuilds just that pass).
+    const auto &computes = computeShaders();
+    if (changed.count("volume_common.glsl")) {
+      std::vector<VkPipeline> made(computes.size(), VK_NULL_HANDLE);
+      bool allOk = true;
+      for (size_t i = 0; i < computes.size(); ++i) {
+        std::vector<uint32_t> spv;
+        std::string err;
+        const std::string path = shaderDir + "/" + computes[i].file;
+        if (!compileShaderToSpv(path, spv, err)) {
+          fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
+                  computes[i].file, err.c_str());
+          allOk = false;
+          break;
+        }
+        if (!createComputePipeline(spv.data(), spv.size() * 4, made[i])) {
+          fprintf(stderr, "LavaForgeRender: compute pipeline rebuild failed (%s)\n",
+                  computes[i].file);
+          allOk = false;
+          break;
+        }
+      }
+      if (allOk) {
+        vkDeviceWaitIdle(device);
+        for (size_t i = 0; i < computes.size(); ++i) {
+          VkPipeline &slot = this->*computes[i].pipeline;
+          if (slot) vkDestroyPipeline(device, slot, nullptr);
+          slot = made[i];
+        }
+        reloaded += int(computes.size());
+        fprintf(stderr,
+                "LavaForgeRender: hot-reloaded volume_common.glsl (%zu compute pipelines)\n",
+                computes.size());
+      } else {
+        for (VkPipeline p : made) {
+          if (p) vkDestroyPipeline(device, p, nullptr);
+        }
+      }
+    } else {
+      for (const ComputeShaderDesc &desc : computes) {
+        if (!changed.count(desc.file)) continue;
+        std::vector<uint32_t> spv;
+        std::string err;
+        const std::string path = shaderDir + "/" + desc.file;
+        if (!compileShaderToSpv(path, spv, err)) {
+          fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
+                  desc.file, err.c_str());
+          continue;
+        }
+        VkPipeline made = VK_NULL_HANDLE;
+        if (!createComputePipeline(spv.data(), spv.size() * 4, made)) {
+          fprintf(stderr, "LavaForgeRender: compute pipeline rebuild failed (%s)\n",
+                  desc.file);
+          continue;
+        }
+        vkDeviceWaitIdle(device);
+        VkPipeline &slot = this->*desc.pipeline;
+        if (slot) vkDestroyPipeline(device, slot, nullptr);
+        slot = made;
+        reloaded += 1;
+        fprintf(stderr, "LavaForgeRender: hot-reloaded %s\n", desc.file);
+      }
+    }
+
+    return reloaded;
   }
 
   // ─── Volumes ───────────────────────────────────────────────────────────
@@ -1651,21 +2052,12 @@ struct LFRenderer {
       .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (vkCreateImage(device, &info, nullptr, &t.depth) != VK_SUCCESS) {
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    if (vmaCreateImage(allocator, &info, &allocInfo, &t.depth, &t.depthAlloc,
+                       nullptr) != VK_SUCCESS) {
       say(error, cap, "depth image failed");
-      return false;
-    }
-    VkMemoryRequirements reqs{};
-    vkGetImageMemoryRequirements(device, t.depth, &reqs);
-    VkMemoryAllocateInfo alloc{
-      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      .allocationSize = reqs.size,
-      .memoryTypeIndex =
-        memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
-    };
-    if (vkAllocateMemory(device, &alloc, nullptr, &t.depthMemory) != VK_SUCCESS ||
-        vkBindImageMemory(device, t.depth, t.depthMemory, 0) != VK_SUCCESS) {
-      say(error, cap, "depth memory failed");
       return false;
     }
     VkImageViewCreateInfo viewInfo{
@@ -1698,21 +2090,12 @@ struct LFRenderer {
       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (vkCreateImage(device, &info, nullptr, &t.scene) != VK_SUCCESS) {
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    if (vmaCreateImage(allocator, &info, &allocInfo, &t.scene, &t.sceneAlloc,
+                       nullptr) != VK_SUCCESS) {
       say(error, cap, "scene image failed");
-      return false;
-    }
-    VkMemoryRequirements reqs{};
-    vkGetImageMemoryRequirements(device, t.scene, &reqs);
-    VkMemoryAllocateInfo alloc{
-      .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-      .allocationSize = reqs.size,
-      .memoryTypeIndex =
-        memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
-    };
-    if (vkAllocateMemory(device, &alloc, nullptr, &t.sceneMemory) != VK_SUCCESS ||
-        vkBindImageMemory(device, t.scene, t.sceneMemory, 0) != VK_SUCCESS) {
-      say(error, cap, "scene memory failed");
       return false;
     }
     VkImageViewCreateInfo viewInfo{
@@ -1739,21 +2122,9 @@ struct LFRenderer {
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
       };
-      if (vkCreateImage(device, &msaaInfo, nullptr, &t.msaaColor) != VK_SUCCESS) {
+      if (vmaCreateImage(allocator, &msaaInfo, &allocInfo, &t.msaaColor,
+                         &t.msaaColorAlloc, nullptr) != VK_SUCCESS) {
         say(error, cap, "MSAA color image failed");
-        return false;
-      }
-      VkMemoryRequirements msaaReqs{};
-      vkGetImageMemoryRequirements(device, t.msaaColor, &msaaReqs);
-      VkMemoryAllocateInfo msaaAlloc{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
-        .allocationSize = msaaReqs.size,
-        .memoryTypeIndex =
-          memoryType(msaaReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
-      };
-      if (vkAllocateMemory(device, &msaaAlloc, nullptr, &t.msaaColorMemory) != VK_SUCCESS ||
-          vkBindImageMemory(device, t.msaaColor, t.msaaColorMemory, 0) != VK_SUCCESS) {
-        say(error, cap, "MSAA color memory failed");
         return false;
       }
       VkImageViewCreateInfo msaaViewInfo{
@@ -2284,14 +2655,97 @@ LFRenderer *lf_renderer_create(const char *render_node,
     .pApplicationName = "LavaForgeEngine",
     .apiVersion = VK_API_VERSION_1_2,
   };
+
+  // LAVA_FORGE_VK_VALIDATION=1 enables VK_LAYER_KHRONOS_validation + debug
+  // messenger; =sync (or =2) also enables synchronization validation.
+  bool wantValidation = false;
+  bool wantSyncValidation = false;
+  if (const char *env = std::getenv("LAVA_FORGE_VK_VALIDATION")) {
+    if (env[0] != '\0' && std::strcmp(env, "0") != 0 &&
+        std::strcmp(env, "false") != 0) {
+      wantValidation = true;
+      wantSyncValidation = (std::strcmp(env, "sync") == 0 ||
+                            std::strcmp(env, "2") == 0);
+    }
+  }
+
+  std::vector<const char *> instanceLayers;
+  std::vector<const char *> instanceExtensions;
+  bool useDebugUtils = false;
+
+  if (wantValidation) {
+    uint32_t layerCount = 0;
+    vkEnumerateInstanceLayerProperties(&layerCount, nullptr);
+    std::vector<VkLayerProperties> layers(layerCount);
+    vkEnumerateInstanceLayerProperties(&layerCount, layers.data());
+
+    uint32_t extCount = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, nullptr);
+    std::vector<VkExtensionProperties> exts(extCount);
+    vkEnumerateInstanceExtensionProperties(nullptr, &extCount, exts.data());
+
+    constexpr const char *kValidationLayer = "VK_LAYER_KHRONOS_validation";
+    if (hasLayer(layers, kValidationLayer)) {
+      instanceLayers.push_back(kValidationLayer);
+      if (hasExtension(exts, VK_EXT_DEBUG_UTILS_EXTENSION_NAME)) {
+        instanceExtensions.push_back(VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
+        useDebugUtils = true;
+      }
+      fprintf(stderr, "LavaForgeRender: Vulkan validation enabled%s\n",
+              wantSyncValidation ? " (with synchronization validation)" : "");
+    } else {
+      fprintf(stderr,
+              "LavaForgeRender: LAVA_FORGE_VK_VALIDATION set, but %s is not installed\n",
+              kValidationLayer);
+    }
+  }
+
+  VkDebugUtilsMessengerCreateInfoEXT debugInfo{
+    .sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT,
+    .messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT |
+                       VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT,
+    .messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT |
+                   VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT |
+                   VK_DEBUG_UTILS_MESSAGE_TYPE_PERFORMANCE_BIT_EXT,
+    .pfnUserCallback = debugCallback,
+  };
+  const VkValidationFeatureEnableEXT syncFeature =
+    VK_VALIDATION_FEATURE_ENABLE_SYNCHRONIZATION_VALIDATION_EXT;
+  VkValidationFeaturesEXT validationFeatures{
+    .sType = VK_STRUCTURE_TYPE_VALIDATION_FEATURES_EXT,
+    .pNext = useDebugUtils ? static_cast<const void *>(&debugInfo) : nullptr,
+    .enabledValidationFeatureCount = 1,
+    .pEnabledValidationFeatures = &syncFeature,
+  };
+
+  const void *instanceNext = nullptr;
+  if (!instanceLayers.empty() && wantSyncValidation) {
+    instanceNext = &validationFeatures;
+  } else if (useDebugUtils) {
+    instanceNext = &debugInfo;
+  }
+
   VkInstanceCreateInfo info{
     .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
+    .pNext = instanceNext,
     .pApplicationInfo = &app,
+    .enabledLayerCount = uint32_t(instanceLayers.size()),
+    .ppEnabledLayerNames = instanceLayers.empty() ? nullptr : instanceLayers.data(),
+    .enabledExtensionCount = uint32_t(instanceExtensions.size()),
+    .ppEnabledExtensionNames =
+      instanceExtensions.empty() ? nullptr : instanceExtensions.data(),
   };
   if (vkCreateInstance(&info, nullptr, &r->instance) != VK_SUCCESS) {
     say(error, error_capacity, "vkCreateInstance failed");
     delete r;
     return nullptr;
+  }
+  if (useDebugUtils) {
+    auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
+      vkGetInstanceProcAddr(r->instance, "vkCreateDebugUtilsMessengerEXT"));
+    if (createMessenger) {
+      createMessenger(r->instance, &debugInfo, nullptr, &r->debugMessenger);
+    }
   }
   if (!r->pickDevice(render_node, error, error_capacity)) {
     delete r;
@@ -2310,6 +2764,8 @@ LFRenderer *lf_renderer_create(const char *render_node,
     delete r;
     return nullptr;
   }
+  const std::string shaders = defaultShaderDir();
+  if (!shaders.empty()) r->watchShaders(shaders.c_str());
   return r;
 }
 
@@ -2488,6 +2944,18 @@ void lf_renderer_destroy_volume(LFRenderer *r, uint32_t handle) {
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {
   return renderer->name.c_str();
+}
+
+int lf_renderer_watch_shaders(LFRenderer *renderer, const char *dir) {
+  return renderer && renderer->watchShaders(dir) ? 1 : 0;
+}
+
+int lf_renderer_shader_watch_fd(const LFRenderer *renderer) {
+  return renderer ? renderer->inotifyFd : -1;
+}
+
+int lf_renderer_poll_shaders(LFRenderer *renderer) {
+  return renderer ? renderer->pollShaders() : 0;
 }
 
 int lf_die_with_parent(int parent, int signal) {

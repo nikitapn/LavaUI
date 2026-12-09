@@ -100,6 +100,7 @@ final class Engine: @unchecked Sendable {
         }
         let name = String(cString: lf_renderer_device_name(renderer))
         log("rendering on \(name) (\(node))")
+        loop.setExtraPollFd(lf_renderer_shader_watch_fd(renderer))
         for (id, data) in unuploaded.sorted(by: { $0.key < $1.key }) {
             try upload(data, as: id, name: meshes.entries[Int(id)].name)
         }
@@ -719,6 +720,9 @@ final class Engine: @unchecked Sendable {
     }
 
     func tick(delta: Double) {
+        if let renderer, lf_renderer_poll_shaders(renderer) > 0 {
+            dirty = true
+        }
         if flyKeys != 0 {
             let fwd: Float = (flyKeys & 1 != 0 ? 1 : 0) - (flyKeys & 2 != 0 ? 1 : 0)
             let rgt: Float = (flyKeys & 8 != 0 ? 1 : 0) - (flyKeys & 4 != 0 ? 1 : 0)

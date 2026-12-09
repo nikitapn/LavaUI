@@ -208,6 +208,22 @@ int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
 /// The device's name, for the log.
 const char *lf_renderer_device_name(const LFRenderer *renderer);
 
+/// Watches `dir` with inotify for GLSL edits (`.vert`, `.frag`, `.comp`,
+/// `.glsl`). Passing NULL or "" disables watching. By default `lf_renderer_create`
+/// watches `LAVA_FORGE_SHADERS` if set, otherwise the source tree's shaders
+/// folder when present. Returns 1 when a watch is active, 0 otherwise.
+int lf_renderer_watch_shaders(LFRenderer *renderer, const char *dir);
+
+/// Non-blocking inotify file descriptor for polling alongside the engine loop,
+/// or -1 when shader watching is inactive.
+int lf_renderer_shader_watch_fd(const LFRenderer *renderer);
+
+/// Drains queued shader inotify events, recompiles changed shaders with
+/// `glslangValidator`, and atomically swaps their pipelines. Failed compiles
+/// log to stderr and keep the previous pipelines live. Returns the number of
+/// pipelines reloaded (0 when nothing changed or compilation failed).
+int lf_renderer_poll_shaders(LFRenderer *renderer);
+
 /// Has the kernel send `signal` to this process when its parent exits, and
 /// reports whether the parent is still `parent`. Here rather than in Swift
 /// because `prctl` is variadic, and variadic C does not import.

@@ -817,6 +817,8 @@ reproducible, completely fictional bug.
 | `LAVA_LOG_FILE` | Where `start-lava-compositor` sends the session log. Default `/tmp/lava-compositor-$(id -u).log` — tmpfs, and outlives the session that crashed |
 | `LAVA_BOOT_TRACE=1` | Where the time before a client's first frame went |
 | `CANVAS_VK_VALIDATION=1` | Vulkan validation layers |
+| `LAVA_FORGE_VK_VALIDATION=1` / `=sync` | LavaForgeEngine: enable `VK_LAYER_KHRONOS_validation` + `VK_EXT_debug_utils` stderr logging (`sync` or `2` also enables synchronization validation) |
+| `LAVA_FORGE_SHADERS` | LavaForgeEngine: directory to watch with inotify for live GLSL hot reload (`0` or empty disables; defaults to `Sources/CLavaForgeRender/shaders` when present) |
 | `NPRPC_SWIFT_PATH` | Override path to `nprpc_swift` package |
 | `NPRPC_ROOT` / `NPRPC_BUILD_DIR` | In-tree nprpc link for Swift bridge |
 

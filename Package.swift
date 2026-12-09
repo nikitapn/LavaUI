@@ -453,6 +453,9 @@ var targets: [Target] = [
     .target(
         name: "CLavaForgeRender",
         exclude: ["shaders"],
+        cxxSettings: [
+            .headerSearchPath("../../canvas/third-party/vma/include"),
+        ],
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
     // Scene, math, picking and the buffer-set book. No engine, no GPU and no

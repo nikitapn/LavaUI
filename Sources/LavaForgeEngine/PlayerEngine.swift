@@ -99,9 +99,10 @@ final class PlayerEngine: @unchecked Sendable {
             renderer = modifiers.withUnsafeBufferPointer { mods in
                 lf_renderer_create(node, mods.baseAddress, mods.count, &error, error.count)
             }
-            guard renderer != nil else {
+            guard let renderer else {
                 throw EngineFailure(message: "Could not start renderer: \(cText(error))")
             }
+            loop.setExtraPollFd(lf_renderer_shader_watch_fd(renderer))
             try upload(MeshData.cube, as: cubeMesh, name: "Cube")
             try upload(MeshData.sphere, as: sphereMesh, name: "Sphere")
             try upload(MeshData.plane, as: planeMesh, name: "Plane")
@@ -261,6 +262,9 @@ final class PlayerEngine: @unchecked Sendable {
 
     func tick(delta: Double) {
         guard !paused, let renderer, outbox != nil, width > 0, height > 0 else { return }
+        if lf_renderer_poll_shaders(renderer) > 0 {
+            dirty = true
+        }
         let dt = Float(delta)
         pendingSimDt = min(pendingSimDt + dt, 0.05)
         if flareTimer > 0 {
