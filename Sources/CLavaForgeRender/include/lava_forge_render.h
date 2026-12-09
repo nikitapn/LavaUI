@@ -67,11 +67,17 @@ typedef struct {
   float thickness;
 } LFInstance;
 
-/// One metaball, in its volume's space.
+/// One metaball, in its volume's space: an ellipsoid, round in x and z.
 typedef struct {
   float center[3];
-  /// Where its field falls to nothing: (1 − d²/reach²)³ inside.
+  /// Where its field falls to nothing across: (1 − q²)³ inside, with
+  /// q² = (dx² + dz²)/reach² + dy²/reach_y².
   float reach;
+  /// The same, up and down.
+  float reach_y;
+  /// 0…1, for the wax's glow where this blob dominates.
+  float temperature;
+  float pad[2];
 } LFBlob;
 
 /// Live-tunable parameters for the GPU FLIP/PIC fluid simulation.
@@ -89,6 +95,8 @@ typedef struct {
   float wax_heat_diffusion;
   float cohesion;
 } LFFluidParams;
+
+#define LF_MAX_BLOBS 64
 
 /// A surface the GPU makes this frame from blobs: their summed field's
 /// crossing of `threshold` over the box, closed at its walls. Drawn with
@@ -110,7 +118,9 @@ typedef struct {
   uint32_t reset;
   /// Live physics knobs for the fluid simulation.
   LFFluidParams fluid;
-  /// Unused by the FLIP fluid simulation; kept for ABI compatibility.
+  /// When non-empty, the surface is these metaballs' (the lamp model,
+  /// LavaLampModel) and the fluid simulation does not run; at most
+  /// LF_MAX_BLOBS are drawn.
   const LFBlob *blobs;
   uint32_t blob_count;
 } LFVolume;

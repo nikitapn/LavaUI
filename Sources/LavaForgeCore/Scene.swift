@@ -163,21 +163,33 @@ public struct FluidParams: Equatable, Sendable {
     }
 }
 
+/// What makes a volume's wax move.
+public enum VolumeModel: String, Codable, Equatable, Sendable {
+    /// The GPU fluid simulation (shaders/fluid_*): wax as particles in a
+    /// liquid on a grid.
+    case fluid
+    /// `LavaLampModel`: the pool, plumes and blobs a lamp is seen to have,
+    /// stepped on the CPU and drawn as metaballs. Real time at any size.
+    case lamp
+}
+
 public struct MetaballVolume: Equatable, Sendable {
     public var box: Box
     public var resolution: SIMD3<Int32>
     /// 0…1. Lower makes blobs reach further towards each other.
     public var threshold: Float
     public var fluid: FluidParams
+    public var model: VolumeModel
 
     public init(
         box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25,
-        fluid: FluidParams = FluidParams()
+        fluid: FluidParams = FluidParams(), model: VolumeModel = .fluid
     ) {
         self.box = box
         self.resolution = resolution
         self.threshold = threshold
         self.fluid = fluid
+        self.model = model
     }
 
     /// How far a blob's field reaches, for a blob whose surface on its own

@@ -1,0 +1,556 @@
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
+// A lava lamp's wax as a handful of bodies rather than a fluid.
+//
+// The GPU fluid (FLIP with a density constraint, shaders/fluid_*) keeps wax
+// together and moves it with heat, but a lamp's look is a neck a few percent
+// of the bottle wide pinching off a plume, and at a grid that runs in real
+// time that neck is a few cells — below what a grid can resolve. So this
+// models what a lamp is seen to do, with the physics that drives it kept:
+//
+// - The pool is a thin layer on the floor. The coil heats its core, and when
+//   the core is hot enough a plume grows out of it: a head that fills from
+//   the pool and rises on a stem, the stem thinning as the head climbs until
+//   it snaps at a height that differs each time. What is left of the stem
+//   falls back.
+// - A free blob has its own heat. Hotter than the crossover it rises, cooler
+//   it sinks, against drag; it trades heat with liquid that is a little
+//   warmer over the coil than under the cap, slower the bigger it is. So a
+//   blob climbs, hangs under the cap while it cools, sinks, may warm and
+//   bob back up on the way, and merges into the pool when it lands there.
+// - Blobs press against the cap, the glass and each other, stretch into an
+//   egg while they move and flatten where they rest. Touching blobs merge
+//   only after a long contact, as wax in a lamp does.
+//
+// Everything is in the volume's own space and conserves the wax's volume.
+// It is drawn as metaballs (`blobs`), and the surface between blobs that
+// come close — the stem's taper, a blob joining the pool — is the field's.
+// The knobs are `FluidParams`', so the same sliders work for either model.
+
+/// One metaball the renderer draws: an ellipsoid with a horizontal and a
+/// vertical radius (its surface on its own, not its field's reach) and a
+/// temperature for the wax's glow.
+public struct LampBlob: Equatable, Sendable {
+    public var center: Vec3
+    public var radius: Float
+    public var radiusY: Float
+    public var temperature: Float
+
+    public init(center: Vec3, radius: Float, radiusY: Float, temperature: Float) {
+        self.center = center
+        self.radius = radius
+        self.radiusY = radiusY
+        self.temperature = temperature
+    }
+}
+
+public struct LavaLampModel: Sendable {
+    /// A free blob of wax.
+    public struct Body: Equatable, Sendable {
+        public var position: Vec3
+        public var velocity: Vec3
+        public var volume: Float
+        public var temperature: Float
+        /// Vertical over horizontal radius: above 1 an egg, below a lens.
+        public var stretch: Float = 1
+        /// How fast `stretch` is changing: the shape is a damped spring,
+        /// so a blob that lets go as a disk wobbles through an egg before it
+        /// settles, as a drop of low surface tension does.
+        var stretchRate: Float = 0
+        /// Seconds since it let go of its stem.
+        var age: Float = 100
+        /// How long it has been pressed against another blob.
+        var contact: Float = 0
+        /// Landing in the pool: its volume is draining into it.
+        var merging = false
+
+        /// The horizontal and vertical radii of a body of this volume.
+        public var radii: (horizontal: Float, vertical: Float) {
+            let s = max(stretch, 0.2)
+            let r = cbrtf(3 * volume / (4 * .pi * s))
+            return (r, r * s)
+        }
+    }
+
+    /// The plume growing out of the pool, and what is left of its stem.
+    struct Plume: Sendable {
+        var head: Body
+        /// Where its stem meets the pool, on the floor.
+        var base: SIMD2<Float>
+        /// The head's volume when it lets go.
+        var targetVolume: Float
+        /// How far above the pool's surface it lets go.
+        var detachHeight: Float
+    }
+
+    /// A stem left behind when a head let go, falling back into the pool.
+    struct Remnant: Sendable {
+        var base: SIMD2<Float>
+        var top: Float
+        var radius: Float
+        var age: Float
+    }
+
+    public let box: Box
+    public private(set) var bodies: [Body] = []
+    public private(set) var poolVolume: Float
+    public private(set) var poolTemperature: Float
+    /// The pool's core over the coil, which a plume grows out of.
+    public private(set) var coreTemperature: Float
+    var plume: Plume?
+    var remnant: Remnant?
+    var rng: SplitMix
+    public private(set) var time: Float = 0
+
+    /// The most free blobs at once; a plume waits while there are this many.
+    static let maxBodies = 5
+    static let remnantSeconds: Float = 1.4
+
+    /// A lamp in `box` (a volume's box: the bottle's inside, floor at
+    /// min.y). `seed` makes the run reproducible.
+    public init(box: Box, crossover: Float = 0.43, seed: UInt64 = 1) {
+        self.box = box
+        rng = SplitMix(seed: seed)
+        let blob = Self.typicalVolume(box)
+        poolVolume = 3.0 * blob
+        poolTemperature = crossover - 0.08
+        coreTemperature = crossover - 0.02
+        // A lamp seen warm: one blob hanging under the cap, one on its way
+        // down, the pool about to send up another.
+        let h = box.max.y - box.min.y
+        let c = center
+        bodies = [
+            Body(position: Vec3(c.x + 0.04 * halfWidth, box.min.y + 0.84 * h, c.y - 0.03 * halfWidth),
+                 velocity: .zero, volume: 1.3 * blob, temperature: crossover + 0.03),
+            Body(position: Vec3(c.x - 0.12 * halfWidth, box.min.y + 0.55 * h, c.y + 0.08 * halfWidth),
+                 velocity: Vec3(0, -0.03, 0), volume: 0.9 * blob, temperature: crossover - 0.06),
+        ]
+    }
+
+    // MARK: - Geometry
+
+    var height: Float { box.max.y - box.min.y }
+    var halfWidth: Float { 0.5 * min(box.max.x - box.min.x, box.max.z - box.min.z) }
+    var center: SIMD2<Float> {
+        SIMD2((box.min.x + box.max.x) * 0.5, (box.min.z + box.max.z) * 0.5)
+    }
+    /// Under the cap's glass.
+    var ceiling: Float { box.max.y - 0.02 * height }
+
+    /// A blob's volume when nothing has grown or merged it.
+    static func typicalVolume(_ box: Box) -> Float {
+        let r = 0.34 * 0.5 * min(box.max.x - box.min.x, box.max.z - box.min.z)
+        return 4 / 3 * .pi * r * r * r
+    }
+
+    /// The inside radius of the bottle at height `y`, the lathe profile of
+    /// Examples/ForgeDemo/Assets/make_lamp.py — the same table as
+    /// `bottleRadius` in shaders/volume_common.glsl.
+    public func bottleRadius(atY y: Float) -> Float {
+        let t = min(max((y - box.min.y) / max(height, 1e-4), 0), 1)
+        let ts: [Float] = [0.00, 0.08, 0.22, 0.36, 0.55, 0.73, 0.89, 1.00]
+        let rs: [Float] = [0.76, 0.90, 0.96, 0.95, 0.86, 0.72, 0.57, 0.46]
+        for i in 0..<7 where t <= ts[i + 1] {
+            let f = (t - ts[i]) / max(ts[i + 1] - ts[i], 1e-4)
+            return (rs[i] + (rs[i + 1] - rs[i]) * f) * halfWidth
+        }
+        return rs[7] * halfWidth
+    }
+
+    /// The pool's surface: its volume spread over the floor.
+    public var poolTop: Float {
+        let r = bottleRadius(atY: box.min.y)
+        return box.min.y + poolVolume / (.pi * r * r * 0.85)
+    }
+
+    /// All the wax there is, which nothing changes.
+    public var totalVolume: Float {
+        poolVolume + bodies.reduce(0) { $0 + $1.volume } + (plume?.head.volume ?? 0)
+    }
+
+    // MARK: - Stepping
+
+    /// Advances `dt` seconds (in steps of at most a 60th, and at most a
+    /// tenth of a second in all: a stall is not a reason to jump).
+    public mutating func step(_ dt: Float, _ p: FluidParams) {
+        var left = min(max(dt, 0), 0.1)
+        while left > 1e-5 {
+            let h = min(left, 1.0 / 60)
+            substep(h, p)
+            left -= h
+        }
+    }
+
+    mutating func substep(_ h: Float, _ p: FluidParams) {
+        time += h
+        let crossover = p.crossoverTemp
+        let heater = max(p.heaterPower, 0)
+
+        // The pool sits a little under the crossover; its core, over the
+        // coil, warms toward hot and gives some back to the pool.
+        poolTemperature += h * 0.05 * ((crossover - 0.08) - poolTemperature)
+        coreTemperature += h * (0.03 * heater * (1 - coreTemperature)
+            - 0.04 * (coreTemperature - poolTemperature))
+
+        growPlume(h, p)
+        if plume == nil, remnant == nil, bodies.count < Self.maxBodies,
+           coreTemperature > crossover + 0.12, poolVolume > 2.2 * Self.typicalVolume(box) {
+            startPlume(crossover)
+        }
+        if var r = remnant {
+            r.age += h
+            remnant = r.age < Self.remnantSeconds ? r : nil
+        }
+
+        for i in bodies.indices { moveBody(i, h, p) }
+        collideBodies(h)
+        bodies.removeAll { $0.volume < 1e-6 }
+    }
+
+    mutating func startPlume(_ crossover: Float) {
+        let blob = Self.typicalVolume(box)
+        let wander = 0.10 * halfWidth
+        let base = center + SIMD2(rng.uniform(-wander, wander), rng.uniform(-wander, wander))
+        let start = 0.12 * blob
+        poolVolume -= start
+        let head = Body(
+            position: Vec3(base.x, poolTop, base.y), velocity: .zero,
+            volume: start, temperature: coreTemperature, stretch: 0.9)
+        plume = Plume(
+            head: head, base: base,
+            targetVolume: blob * rng.uniform(0.7, 1.5),
+            detachHeight: height * rng.uniform(0.22, 0.38))
+    }
+
+    mutating func growPlume(_ h: Float, _ p: FluidParams) {
+        guard var plume else { return }
+        // The head fills from the pool, faster with more heat under it.
+        let fill = min(plume.targetVolume / 7 * max(p.heaterPower, 0.2) * h,
+                       max(plume.targetVolume - plume.head.volume, 0),
+                       // The pool never drains: a lamp's floor is always covered.
+                       max(poolVolume - 1.2 * Self.typicalVolume(box), 0))
+        plume.head.volume += fill
+        poolVolume -= fill
+        plume.head.temperature += h * 0.5 * (coreTemperature - plume.head.temperature)
+        // It carries the core's heat away with it.
+        coreTemperature -= h * 0.03 * (coreTemperature - poolTemperature)
+
+        // Held back by its stem: half a free blob's pace.
+        let lift = max(p.buoyancy * (plume.head.temperature - p.crossoverTemp), 0.02)
+        let speed = 0.5 * lift / max(p.liquidDrag, 0.2)
+        let (_, ry) = plume.head.radii
+        let floorOfHead = max(poolTop, plume.head.position.y - ry)
+        plume.head.position.y = max(plume.head.position.y, poolTop + ry * 0.4) + speed * h
+        plume.head.position.x += (plume.base.x - plume.head.position.x) * min(h * 2, 1)
+        plume.head.position.z += (plume.base.y - plume.head.position.z) * min(h * 2, 1)
+        plume.head.velocity = Vec3(0, speed, 0)
+        // A mushroom: the liquid it pushes up through stops on top of it
+        // and presses it flat, and wax fed up the stem spreads it from
+        // below, so the head widens into a disk the faster it is fed.
+        let progress = min((floorOfHead - poolTop) / plume.detachHeight, 1)
+        plume.head.stretch = 0.85 - 0.25 * progress
+
+        if floorOfHead - poolTop >= plume.detachHeight {
+            // The neck snaps: the head is a blob of its own, the stem falls.
+            var free = plume.head
+            free.velocity = Vec3(0, speed * 1.4, 0)
+            free.age = 0
+            free.stretchRate = 0
+            bodies.append(free)
+            remnant = Remnant(base: plume.base, top: floorOfHead,
+                              radius: stemRadius(plume, at: 0.85), age: 0)
+            coreTemperature = poolTemperature + 0.02
+            self.plume = nil
+            return
+        }
+        self.plume = plume
+    }
+
+    /// The stem's radius a fraction `t` of the way from the pool (0) to the
+    /// head (1): a trumpet at the pool, a neck under the head that thins as
+    /// the head climbs.
+    func stemRadius(_ plume: Plume, at t: Float) -> Float {
+        let (r, ry) = plume.head.radii
+        let climbed = min(max((plume.head.position.y - ry - poolTop) / plume.detachHeight, 0), 1)
+        let neck = r * (0.42 * (1 - climbed) + 0.10)
+        let flare = r * 0.75
+        let s = t * t * (3 - 2 * t)
+        return flare + (neck - flare) * s
+    }
+
+    /// Liquid temperature at height `y`: under the crossover everywhere,
+    /// but warmest at the top, where the liquid's own convection carries the
+    /// coil's heat. Were it over the crossover anywhere, a blob would find
+    /// the height where the two agree and hover there for good (they did,
+    /// all six at once); the only heat that lifts wax is the coil's, carried
+    /// up by the plume. Warm up there, a blob under the cap cools toward
+    /// neutral only slowly and hangs, as a lamp's do; the cooler liquid
+    /// below hurries it once it has let go.
+    func ambient(atY y: Float, crossover: Float) -> Float {
+        let t = min(max((y - box.min.y) / height, 0), 1)
+        return crossover - 0.07 + 0.05 * t
+    }
+
+    mutating func moveBody(_ i: Int, _ h: Float, _ p: FluidParams) {
+        var b = bodies[i]
+        let reference = cbrtf(Self.typicalVolume(box) * 3 / (4 * .pi))
+        var (r, ry) = b.radii
+
+        if b.merging {
+            // Settling into the pool over a few seconds, giving it its wax
+            // faster the deeper it is in. Snapping it down to the surface
+            // on landing made it vanish into the pool between two frames.
+            let submerged = min(max((poolTop - (b.position.y - ry)) / max(2 * ry, 1e-4), 0), 1)
+            var drain = b.volume * h * (0.15 + 0.9 * submerged)
+            if b.volume - drain < 0.03 * Self.typicalVolume(box) { drain = b.volume }
+            b.volume -= drain
+            poolVolume += drain
+            poolTemperature += (b.temperature - poolTemperature) * min(drain / max(poolVolume, 1e-6), 1)
+            b.velocity.y += h * (-0.04 - 2 * b.velocity.y)
+            b.velocity.x *= max(1 - 2 * h, 0)
+            b.velocity.z *= max(1 - 2 * h, 0)
+            b.position += b.velocity * h
+            // It spreads as it goes in.
+            b.stretchRate += h * (6 * (0.55 - b.stretch) - 3 * b.stretchRate)
+            b.stretch = min(max(b.stretch + h * b.stretchRate, 0.3), 1.8)
+            keepInsideGlass(&b)
+            bodies[i] = b
+            return
+        }
+        b.age += h
+
+        // Heat: toward the liquid around it, slower the bigger it is; and
+        // under the cap, toward the room through the glass.
+        let surfaceRate = 0.05 * reference / max(r, 1e-3)
+        b.temperature += h * surfaceRate * (ambient(atY: b.position.y, crossover: p.crossoverTemp) - b.temperature)
+        let atCap = b.position.y + ry >= ceiling - 0.01 * height
+        if atCap {
+            // Gently: a lamp's blobs hang up there a long while.
+            b.temperature += h * 0.02 * p.glassCooling * (p.roomTemp - b.temperature)
+        }
+
+        // Buoyancy against drag, and a slow sideways drift.
+        let lift = p.buoyancy * (b.temperature - p.crossoverTemp)
+        let drag = max(p.liquidDrag, 0.2)
+        b.velocity.y += h * (lift - drag * b.velocity.y)
+        let wander = SIMD2(rng.uniform(-1, 1), rng.uniform(-1, 1)) * 0.02
+        b.velocity.x += h * (wander.x - drag * b.velocity.x)
+        b.velocity.z += h * (wander.y - drag * b.velocity.z)
+        b.position += b.velocity * h
+
+        // Shape: an egg while it moves, round at rest, a lens under the cap.
+        let moving = min(abs(b.velocity.y) / 0.12, 1)
+        var target: Float = 1 + 0.22 * moving
+        if atCap { target = 0.72 }
+        // Surface tension pulls toward the target and the liquid damps it:
+        // underdamped, so a fresh disk overshoots into an egg once.
+        b.stretchRate += h * (5 * (target - b.stretch) - 2 * b.stretchRate)
+        b.stretch = min(max(b.stretch + h * b.stretchRate, 0.35), 1.8)
+        (r, ry) = b.radii
+
+        // The cap and the glass.
+        if b.position.y + ry > ceiling {
+            b.position.y = ceiling - ry
+            b.velocity.y = min(b.velocity.y, 0)
+        }
+        keepInsideGlass(&b)
+
+        // The pool: a sinking blob that reaches it joins it; a rising one
+        // rests on it.
+        let bottom = b.position.y - ry
+        if bottom <= poolTop {
+            if b.velocity.y <= 0, b.temperature < p.crossoverTemp + 0.02 {
+                b.merging = true
+            } else {
+                b.position.y = poolTop + ry
+                b.velocity.y = max(b.velocity.y, 0)
+            }
+        }
+        bodies[i] = b
+    }
+
+    /// Keeps a blob's middle far enough from the glass that it only just
+    /// touches it, and takes away what of its velocity went outwards.
+    func keepInsideGlass(_ b: inout Body) {
+        let r = b.radii.horizontal
+        let c = center
+        var radial = SIMD2(b.position.x - c.x, b.position.z - c.y)
+        let d = (radial * radial).sum().squareRoot()
+        let room = max(bottleRadius(atY: b.position.y) - 0.9 * r, 0)
+        guard d > room, d > 1e-6 else { return }
+        radial *= room / d
+        b.position.x = c.x + radial.x
+        b.position.z = c.y + radial.y
+        let n = radial / max(room, 1e-6)
+        let vn = b.velocity.x * n.x + b.velocity.z * n.y
+        if vn > 0 {
+            b.velocity.x -= vn * n.x
+            b.velocity.z -= vn * n.y
+        }
+    }
+
+    /// Blobs press against each other and part again; held together long
+    /// enough, they merge.
+    mutating func collideBodies(_ h: Float) {
+        var merged = Set<Int>()
+        for i in bodies.indices where !bodies[i].merging {
+            for j in bodies.indices where j > i && !bodies[j].merging && !merged.contains(j) && !merged.contains(i) {
+                let ri = cbrtf(bodies[i].volume * 3 / (4 * .pi))
+                let rj = cbrtf(bodies[j].volume * 3 / (4 * .pi))
+                var delta = bodies[j].position - bodies[i].position
+                // Measured in each one's own shape: vertical distance counts
+                // for less when they are eggs.
+                delta.y /= max(0.5 * (bodies[i].stretch + bodies[j].stretch), 0.3)
+                let d = max((delta * delta).sum().squareRoot(), 1e-5)
+                // A little apart, so the metaballs touch rather than bridge.
+                let reach = (ri + rj) * 1.1
+                guard d < reach else {
+                    continue
+                }
+                bodies[i].contact += h
+                bodies[j].contact += h
+                // Not past twice a blob's size: under the cap, merging every
+                // pair that rested together grew one slab the width of the
+                // bottle, where a lamp's big blobs press together and stay two.
+                if bodies[i].contact > 9 && bodies[j].contact > 9,
+                   bodies[i].volume + bodies[j].volume <= 2 * Self.typicalVolume(box) {
+                    merge(into: i, from: j)
+                    merged.insert(j)
+                    continue
+                }
+                let n = delta / d
+                let push = (reach - d) * 0.5 * min(h * 8, 1)
+                let wi = bodies[j].volume / (bodies[i].volume + bodies[j].volume)
+                bodies[i].position -= n * push * wi
+                bodies[j].position += n * push * (1 - wi)
+                let vRel = ((bodies[j].velocity - bodies[i].velocity) * n).sum()
+                if vRel < 0 {
+                    bodies[i].velocity += n * vRel * 0.5
+                    bodies[j].velocity -= n * vRel * 0.5
+                }
+            }
+        }
+        for i in bodies.indices { bodies[i].contact = max(bodies[i].contact - h * 0.5, 0) }
+        if !merged.isEmpty {
+            bodies = bodies.enumerated().filter { !merged.contains($0.offset) }.map(\.element)
+        }
+    }
+
+    mutating func merge(into i: Int, from j: Int) {
+        let a = bodies[i], b = bodies[j]
+        let v = a.volume + b.volume
+        bodies[i].position = (a.position * a.volume + b.position * b.volume) / v
+        bodies[i].velocity = (a.velocity * a.volume + b.velocity * b.volume) / v
+        bodies[i].temperature = (a.temperature * a.volume + b.temperature * b.volume) / v
+        bodies[i].volume = v
+        bodies[i].contact = 0
+    }
+
+    // MARK: - Drawing
+
+    /// The metaballs to draw this frame: the pool, the plume's head and
+    /// stem, a falling stem's remnant, and every free blob.
+    public var blobs: [LampBlob] {
+        var out: [LampBlob] = []
+        let floorR = bottleRadius(atY: box.min.y)
+        let depth = poolTop - box.min.y
+        // The pool: a wide lens centred on the floor, so half of it is below
+        // the box and the floor closes it; the glass flattens its rim.
+        out.append(LampBlob(
+            center: Vec3(center.x, box.min.y, center.y),
+            radius: floorR * 1.15, radiusY: max(depth * 1.25, 0.01),
+            temperature: poolTemperature))
+        // Hotter over the coil.
+        out.append(LampBlob(
+            center: Vec3(center.x, box.min.y, center.y),
+            radius: floorR * 0.45, radiusY: max(depth * 1.45, 0.01),
+            temperature: coreTemperature))
+
+        if let plume {
+            let (r, ry) = plume.head.radii
+            out.append(LampBlob(center: plume.head.position, radius: r, radiusY: ry,
+                                temperature: plume.head.temperature))
+            let climbed = min(max((plume.head.position.y - ry - poolTop) / plume.detachHeight, 0), 1)
+            out.append(contentsOf: Self.roll(under: plume.head, amount: climbed))
+            let bottom = poolTop - 0.3 * depth
+            let top = plume.head.position.y - 0.6 * ry
+            if top > bottom {
+                let count = 6
+                for k in 0..<count {
+                    let t = (Float(k) + 0.5) / Float(count)
+                    let y = bottom + (top - bottom) * t
+                    let s = stemRadius(plume, at: t)
+                    let x = plume.base.x + (plume.head.position.x - plume.base.x) * t
+                    let z = plume.base.y + (plume.head.position.z - plume.base.y) * t
+                    let step = (top - bottom) / Float(count)
+                    out.append(LampBlob(
+                        center: Vec3(x, y, z), radius: s, radiusY: max(step * 0.9, s),
+                        temperature: plume.head.temperature))
+                }
+            }
+        }
+
+        if let remnant {
+            // Sliding back down and thinning as it goes.
+            let f = remnant.age / Self.remnantSeconds
+            let top = poolTop + (remnant.top - poolTop) * (1 - f) * (1 - f)
+            let r = remnant.radius * (1 - f)
+            if top > poolTop, r > 1e-3 {
+                let count = 4
+                for k in 0..<count {
+                    let t = (Float(k) + 0.5) / Float(count)
+                    let y = poolTop + (top - poolTop) * t
+                    out.append(LampBlob(
+                        center: Vec3(remnant.base.x, y, remnant.base.y),
+                        radius: r * (1.4 - 0.6 * t), radiusY: max((top - poolTop) / Float(count), r),
+                        temperature: coreTemperature))
+                }
+            }
+        }
+
+        for b in bodies {
+            let (r, ry) = b.radii
+            out.append(LampBlob(center: b.position, radius: r, radiusY: ry, temperature: b.temperature))
+            if !b.merging, b.age < Self.rollSeconds {
+                let f = b.age / Self.rollSeconds
+                out.append(contentsOf: Self.roll(under: b, amount: (1 - f) * (1 - f)))
+            }
+        }
+        return out
+    }
+
+    static let rollSeconds: Float = 3
+
+    /// The rim a rising head rolls up under itself — the liquid it climbs
+    /// through runs down round its edge and curls the wax there under, so a
+    /// young head is a cap over a wider, flatter ring: a mushroom. Drawn,
+    /// not simulated; it fades as the blob rounds off.
+    static func roll(under b: Body, amount: Float) -> [LampBlob] {
+        guard amount > 0.02 else { return [] }
+        let (r, ry) = b.radii
+        return [LampBlob(
+            center: b.position - Vec3(0, ry * 0.55 * amount, 0),
+            radius: r * (1 + 0.08 * amount), radiusY: ry * (1 - 0.45 * amount),
+            temperature: b.temperature)]
+    }
+}
+
+/// A small deterministic generator, so a lamp's run can be reproduced.
+struct SplitMix: Sendable {
+    var state: UInt64
+    init(seed: UInt64) { state = seed }
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+    mutating func uniform(_ lo: Float, _ hi: Float) -> Float {
+        lo + (hi - lo) * Float(next() >> 40) / Float(1 << 24)
+    }
+}

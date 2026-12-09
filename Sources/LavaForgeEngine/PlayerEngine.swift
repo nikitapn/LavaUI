@@ -55,6 +55,8 @@ final class PlayerEngine: @unchecked Sendable {
     private var meshHandles: [Int32: UInt32] = [:]
     private var assetMeshes: [String: [Int32?]] = [:]
     private var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
+    /// Each `lamp` volume's wax, by node; stepped once a frame.
+    private var lampModels: [Int32: LavaLampModel] = [:]
     private let cubeMesh: Int32
     private let sphereMesh: Int32
     private let planeMesh: Int32
@@ -355,6 +357,8 @@ final class PlayerEngine: @unchecked Sendable {
 
         var instances: [LFInstance] = []
         var volumes: [LFVolume] = []
+        var blobs: [LFBlob] = []
+        var blobRanges: [Range<Int>] = []
         for (node, world) in zip(scene.nodes, worlds) {
             if let volume = node.volume {
                 guard let handle = volumeHandle(for: node.id, volume, renderer) else { continue }
@@ -387,6 +391,19 @@ final class PlayerEngine: @unchecked Sendable {
                     wax_heat_diffusion: f.waxHeatDiffusion,
                     cohesion: f.cohesion
                 )
+                let first = blobs.count
+                if volume.model == .lamp {
+                    var lamp = resetVolumes ? nil : lampModels[node.id]
+                    if lamp == nil || lamp!.box != volume.box {
+                        lamp = LavaLampModel(box: volume.box, crossover: f.crossoverTemp)
+                    }
+                    var stepped = f
+                    stepped.heaterPower += flare * 0.6
+                    lamp!.step(simDt, stepped)
+                    lampModels[node.id] = lamp
+                    blobs += lamp!.blobs.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
+                }
+                blobRanges.append(first..<blobs.count)
                 volumes.append(v)
                 continue
             }
@@ -407,13 +424,19 @@ final class PlayerEngine: @unchecked Sendable {
             instances.append(instance)
         }
 
-        let fence = instances.withUnsafeBufferPointer { inst in
-            volumes.withUnsafeBufferPointer { vols in
-                lf_renderer_draw_target(
-                    renderer, 0, slot, &cam, inst.baseAddress, UInt32(inst.count),
-                    vols.baseAddress, UInt32(vols.count), 1,
-                    nil, 0, nil, 0
-                )
+        let fence = blobs.withUnsafeBufferPointer { blobBuffer in
+            for (i, range) in blobRanges.enumerated() where !range.isEmpty {
+                volumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
+                volumes[i].blob_count = UInt32(range.count)
+            }
+            return instances.withUnsafeBufferPointer { inst in
+                volumes.withUnsafeBufferPointer { vols in
+                    lf_renderer_draw_target(
+                        renderer, 0, slot, &cam, inst.baseAddress, UInt32(inst.count),
+                        vols.baseAddress, UInt32(vols.count), 1,
+                        nil, 0, nil, 0
+                    )
+                }
             }
         }
         guard fence != -2, let outbox else {

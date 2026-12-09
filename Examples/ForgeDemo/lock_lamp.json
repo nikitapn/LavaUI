@@ -215,7 +215,8 @@
           72,
           40
         ],
-        "threshold" : 0.25
+        "model" : "lamp",
+        "threshold" : 0.15
       }
     },
     {

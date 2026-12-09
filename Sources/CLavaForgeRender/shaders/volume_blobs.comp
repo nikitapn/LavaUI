@@ -1,0 +1,51 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+// The lamp model's surface (LavaLampModel): its metaballs' summed field on
+// the grid's points, in place of the fluid simulation, and the wax
+// temperature per cell for the glow. params.z blobs.
+
+layout(std430, set = 0, binding = 1) writeonly buffer Field { float field[]; };
+layout(std430, set = 0, binding = 6) writeonly buffer Vel { vec4 vel[]; };
+// As LFBlob: center, reach; reach_y, temperature, two unused.
+struct Blob {
+  vec4 centerReach;
+  vec4 reachYTemp;
+};
+layout(std430, set = 0, binding = 17) readonly buffer Blobs { Blob blobs[]; };
+
+void main() {
+  uvec3 g = gl_GlobalInvocationID;
+  if (any(greaterThan(g, pc.res.xyz))) return;
+  vec3 p = position(vec3(g));
+
+  float f = 0.0;
+  float heat = 0.0;
+  for (uint i = 0u; i < pc.params.z; ++i) {
+    vec3 d = p - blobs[i].centerReach.xyz;
+    float r = blobs[i].centerReach.w;
+    float ry = blobs[i].reachYTemp.x;
+    float q2 = dot(d.xz, d.xz) / (r * r) + d.y * d.y / (ry * ry);
+    if (q2 >= 1.0) continue;
+    float w = (1.0 - q2) * (1.0 - q2) * (1.0 - q2);
+    f += w;
+    heat += w * blobs[i].reachYTemp.y;
+  }
+
+  // Wax goes no further than the glass: past it the field is pushed under
+  // the threshold, so wax that reaches the glass lies flat against it
+  // instead of poking through the bottle.
+  vec2 centerXZ = 0.5 * (pc.boxMin.xz + pc.boxMax.xz);
+  float yNorm = (p.y - pc.boxMin.y) / max(boxSize().y, 1e-4);
+  float outside = length(p.xz - centerXZ) - bottleRadius(yNorm);
+  float s = min(f - pc.boxMin.w, -outside / cellSize().x);
+  // Outside on every wall, so wax the box cuts through is closed there.
+  if (any(equal(g, uvec3(0u))) || any(equal(g, pc.res.xyz))) s = -1.0;
+  field[pointIndex(g)] = s;
+
+  if (all(lessThan(g, pc.res.xyz))) {
+    vel[cellIndex(g)] = vec4(0.0, 0.0, 0.0, f > 1e-4 ? heat / f : 0.3);
+  }
+}

@@ -29,6 +29,8 @@ final class Engine: @unchecked Sendable {
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
+    /// Each `lamp` volume's wax, by node; stepped once a frame.
+    var lampModels: [Int32: LavaLampModel] = [:]
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
@@ -770,8 +772,6 @@ final class Engine: @unchecked Sendable {
         // the array can no longer move.
         var blobs: [LFBlob] = []
         var blobRanges: [Range<Int>] = []
-        var children: [Int32: [SceneNode]] = [:]
-        for node in scene.nodes where node.parent >= 0 { children[node.parent, default: []].append(node) }
 
         let simDt = paused ? Float(0) : pendingSimDt
         let resetVolumes = pendingVolumeReset
@@ -809,12 +809,14 @@ final class Engine: @unchecked Sendable {
                     cohesion: f.cohesion
                 )
                 let first = blobs.count
-                for blob in children[node.id] ?? [] {
-                    var b = LFBlob()
-                    let c = blob.transform.position
-                    copy([c.x, c.y, c.z], into: &b.center)
-                    b.reach = volume.reach(ofRadius: blob.transform.scale.x * 0.5)
-                    blobs.append(b)
+                if volume.model == .lamp {
+                    var lamp = resetVolumes ? nil : lampModels[node.id]
+                    if lamp == nil || lamp!.box != volume.box {
+                        lamp = LavaLampModel(box: volume.box, crossover: f.crossoverTemp)
+                    }
+                    lamp!.step(simDt, f)
+                    lampModels[node.id] = lamp
+                    blobs += lamp!.blobs.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
                 }
                 blobRanges.append(first..<blobs.count)
                 volumes.append(v)
@@ -977,3 +979,15 @@ func copy<T>(_ values: [Float], into tuple: inout T) {
     }
 }
 
+
+extension LFBlob {
+    /// A lamp model's blob as the renderer draws it: its surface radii
+    /// turned into its field's reach at `volume`'s threshold.
+    init(_ volume: MetaballVolume, _ blob: LampBlob) {
+        self.init()
+        center = (blob.center.x, blob.center.y, blob.center.z)
+        reach = volume.reach(ofRadius: blob.radius)
+        reach_y = volume.reach(ofRadius: blob.radiusY)
+        temperature = blob.temperature
+    }
+}

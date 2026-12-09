@@ -41,6 +41,7 @@
 #include "fluid_pbf_apply.h"
 #include "fluid_st_normal.h"
 #include "fluid_st_force.h"
+#include "volume_blobs.h"
 #include "fullscreen_vert.h"
 #include "glass_frag.h"
 #include "mesh_frag.h"
@@ -146,6 +147,9 @@ struct Volume {
   Allocation lambda;
   Allocation delta;
   Allocation accel;
+  /// The lamp model's metaballs this frame (LF_MAX_BLOBS LFBlobs), when it
+  /// rather than the fluid makes the surface.
+  Allocation blobs;
   VkDescriptorSet set = VK_NULL_HANDLE;
   bool initialized = false;
   uint32_t frameCounter = 0;
@@ -172,6 +176,7 @@ struct VolumePush {
   float fluid2[4];
 };
 static_assert(sizeof(VolumePush) <= 128, "the guaranteed push size");
+static_assert(sizeof(LFBlob) == 32, "volume_blobs.comp reads an LFBlob as two vec4s");
 
 struct Buffer {
   VkImage image = VK_NULL_HANDLE;
@@ -292,6 +297,7 @@ struct LFRenderer {
   VkPipeline fluidPbfApply = VK_NULL_HANDLE;
   VkPipeline fluidStNormal = VK_NULL_HANDLE;
   VkPipeline fluidStForce = VK_NULL_HANDLE;
+  VkPipeline volumeBlobs = VK_NULL_HANDLE;
   std::map<uint32_t, Volume> volumes;
   uint32_t nextVolume = 1;
   bool warnedNoVolumes = false;
@@ -380,7 +386,7 @@ struct LFRenderer {
                            fluidClear, fluidP2G, fluidNormalize, fluidSmooth,
                            fluidForces, fluidPressure, fluidProject, fluidG2P,
                            fluidBin, fluidPbfLambda, fluidPbfDelta, fluidPbfApply,
-                           fluidStNormal, fluidStForce,
+                           fluidStNormal, fluidStForce, volumeBlobs,
                            blendPipeline, glassPipeline, copyPipeline,
                            linePipeline, overlayTriPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
@@ -1259,7 +1265,7 @@ struct LFRenderer {
   }
 
   bool createVolumePipelines(char *error, size_t cap) {
-    constexpr uint32_t kBindings = 17;
+    constexpr uint32_t kBindings = 18;
     VkDescriptorSetLayoutBinding bindings[kBindings];
     for (uint32_t i = 0; i < kBindings; ++i) {
       bindings[i] = VkDescriptorSetLayoutBinding{
@@ -1344,7 +1350,8 @@ struct LFRenderer {
         !compute(fluid_pbf_delta_spv, sizeof fluid_pbf_delta_spv, fluidPbfDelta) ||
         !compute(fluid_pbf_apply_spv, sizeof fluid_pbf_apply_spv, fluidPbfApply) ||
         !compute(fluid_st_normal_spv, sizeof fluid_st_normal_spv, fluidStNormal) ||
-        !compute(fluid_st_force_spv, sizeof fluid_st_force_spv, fluidStForce)) {
+        !compute(fluid_st_force_spv, sizeof fluid_st_force_spv, fluidStForce) ||
+        !compute(volume_blobs_spv, sizeof volume_blobs_spv, volumeBlobs)) {
       say(error, cap, "volume compute pipelines failed");
       return false;
     }
@@ -1378,7 +1385,8 @@ struct LFRenderer {
         !local(v.binItems, nCells * kBinCapacity * sizeof(uint32_t), 0) ||
         !local(v.lambda, VkDeviceSize(v.particleCount()) * 2 * sizeof(float), 0) ||
         !local(v.delta, VkDeviceSize(v.particleCount()) * 4 * sizeof(float), 0) ||
-        !local(v.accel, VkDeviceSize(v.particleCount()) * 4 * sizeof(float), 0)) {
+        !local(v.accel, VkDeviceSize(v.particleCount()) * 4 * sizeof(float), 0) ||
+        !local(v.blobs, LF_MAX_BLOBS * sizeof(LFBlob), VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
       say(error, cap, "a %ux%ux%u fluid volume's buffers failed", v.res[0], v.res[1], v.res[2]);
       return false;
     }
@@ -1393,11 +1401,11 @@ struct LFRenderer {
       say(error, cap, "no descriptor set left for another volume");
       return false;
     }
-    constexpr uint32_t kBindings = 17;
+    constexpr uint32_t kBindings = 18;
     const Allocation *buffers[kBindings] = {
       &v.particles, &v.field, &v.vertices, &v.indices, &v.command, &v.accum,
       &v.vel, &v.velOld, &v.density, &v.densityTmp, &v.pressure, &v.pressureTmp,
-      &v.binCount, &v.binItems, &v.lambda, &v.delta, &v.accel,
+      &v.binCount, &v.binItems, &v.lambda, &v.delta, &v.accel, &v.blobs,
     };
     VkDescriptorBufferInfo infos[kBindings];
     VkWriteDescriptorSet writes[kBindings];
@@ -1420,7 +1428,7 @@ struct LFRenderer {
     for (Allocation *a : {&v.particles, &v.field, &v.vertices, &v.indices, &v.command,
                           &v.accum, &v.vel, &v.velOld, &v.density, &v.densityTmp,
                           &v.pressure, &v.pressureTmp, &v.binCount, &v.binItems,
-                          &v.lambda, &v.delta, &v.accel}) {
+                          &v.lambda, &v.delta, &v.accel, &v.blobs}) {
       release(*a);
     }
     if (v.set) vkFreeDescriptorSets(device, volumePool, 1, &v.set);
@@ -1486,6 +1494,25 @@ struct LFRenderer {
     const uint32_t px = groups(v.res[0] + 1), py = groups(v.res[1] + 1), pz = groups(v.res[2] + 1);
     const uint32_t pGroups = (v.particleCount() + 127) / 128;
     const uint32_t cellGroups = (v.cells() + 127) / 128;
+
+    // The lamp model (LavaLampModel): its metaballs make the surface, and
+    // there is nothing to simulate here.
+    if (in.blob_count > 0 && in.blobs != nullptr) {
+      const uint32_t count = std::min<uint32_t>(in.blob_count, LF_MAX_BLOBS);
+      vkCmdUpdateBuffer(cmd, v.blobs.buffer, 0, count * sizeof(LFBlob), in.blobs);
+      barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+      push.params[2] = count;
+      pushNow(0);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeBlobs);
+      vkCmdDispatch(cmd, px, py, pz);
+      computeBarrier();
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeCells);
+      vkCmdDispatch(cmd, cx, cy, cz);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeQuads);
+      vkCmdDispatch(cmd, px, py, pz);
+      return;
+    }
 
     pushNow(0);
     if (!v.initialized || in.reset != 0) {

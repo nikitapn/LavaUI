@@ -578,13 +578,23 @@ Sources/
                    geometry and base colours) uploaded once and named by id;
                    the renderer draws each mesh's instances with one indexed
                    indirect draw from a per-frame instance table, the shape
-                   a GPU-generated mesh will need — and metaball volumes are
-                   one: a node with `extras.volume` whose children are blobs,
-                   meshed every frame by three compute passes (naive surface
-                   nets: field, a vertex per crossed cell, a quad per crossed
-                   edge with an atomic index count) and drawn from the count
-                   the GPU wrote. A frame is two render passes: everything
-                   opaque into an image of the renderer's own, then that
+                   a GPU-generated mesh will need — and wax volumes are one: a
+                   node with `extras.volume`, its surface meshed every frame by
+                   three compute passes (naive surface nets: field, a vertex
+                   per crossed cell, a quad per crossed edge with an atomic
+                   index count) and drawn from the count the GPU wrote. A
+                   volume's wax has one of two models (`"model"` in a scene
+                   file): `fluid`, the GPU simulation (FLIP on a grid, with a
+                   position-based density constraint and particle surface
+                   tension, shaders/fluid_*), and `lamp`, `LavaLampModel` in
+                   LavaForgeCore — a pool, plumes that pinch off on a thinning
+                   stem, and blobs with their own heat, stepped on the CPU and
+                   handed over as metaballs (`LFVolume.blobs`,
+                   shaders/volume_blobs.comp). The fluid cannot pinch a lamp's
+                   neck off at a grid that runs in real time (40x72x40;
+                   80x144x80 is about 1 fps), which is why the demo and the
+                   lock screen use `lamp`. A frame is two render passes:
+                   everything opaque into an image of the renderer's own, then that
                    copied into the compositor's buffer with glass over it
                    (glTF KHR_materials_transmission/ior/volume; screen-space
                    refraction from that image, Schlick Fresnel) and blended

@@ -7,7 +7,7 @@ for stage in mesh.vert mesh.frag glass.frag fullscreen.vert copy.frag overlay.ve
   name=$(echo "$stage" | tr . _)
   glslangValidator -V --vn ${name}_spv -o ../${name}.h $stage
 done
-for pass in field cells quads; do
+for pass in field cells quads blobs; do
   glslangValidator -V --vn volume_${pass}_spv -o ../volume_${pass}.h volume_${pass}.comp
 done
 for pass in init clear p2g normalize smooth forces pressure project g2p bin pbf_lambda pbf_delta pbf_apply st_normal st_force; do
