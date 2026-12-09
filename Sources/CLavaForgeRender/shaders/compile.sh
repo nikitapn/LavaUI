@@ -10,6 +10,6 @@ done
 for pass in field cells quads; do
   glslangValidator -V --vn volume_${pass}_spv -o ../volume_${pass}.h volume_${pass}.comp
 done
-for pass in init clear p2g normalize smooth forces pressure project g2p; do
+for pass in init clear p2g normalize smooth forces pressure project g2p bin pbf_lambda pbf_delta pbf_apply st_normal st_force; do
   glslangValidator -V --vn fluid_${pass}_spv -o ../fluid_${pass}.h fluid_${pass}.comp
 done

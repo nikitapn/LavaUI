@@ -251,7 +251,7 @@
           "steps" : 2,
           "surfaceTension" : 0.5193462,
           "viscositySensitivity" : 2.513311,
-          "waxHeatDiffusion" : 0.25428644
+          "waxHeatDiffusion" : 0.05
         },
         "resolution" : [
           40,

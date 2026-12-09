@@ -197,18 +197,18 @@
           -0.58
         ],
         "fluid" : {
-          "buoyancy" : 4.8081193,
-          "cohesion" : 0.39398867,
+          "buoyancy" : 1.5,
+          "cohesion" : 0.45,
           "crossoverTemp" : 0.43334997,
           "glassCooling" : 0.4605231,
           "heaterPower" : 1.5213169,
           "hotWaxDrag" : 0.50694376,
-          "liquidDrag" : 0.895882,
+          "liquidDrag" : 2.0,
           "roomTemp" : 0.13758123,
           "steps" : 2,
           "surfaceTension" : 0.5193462,
           "viscositySensitivity" : 2.513311,
-          "waxHeatDiffusion" : 0.25428644
+          "waxHeatDiffusion" : 0.05
         },
         "resolution" : [
           40,

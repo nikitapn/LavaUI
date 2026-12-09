@@ -4,7 +4,11 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 #include "volume_common.glsl"
 
 layout(std430, set = 0, binding = 1) writeonly buffer Field { float field[]; };
-layout(std430, set = 0, binding = 8) readonly buffer Density { float density[]; };
+// The density after ONE smoothing pass (fluid_smooth's B buffer), not the
+// twice-smoothed field surface tension reads: with the corner average below
+// that made three blurs, which closed a one- or two-cell gap, and blobs that
+// had separated in the simulation were still drawn as one.
+layout(std430, set = 0, binding = 9) readonly buffer Density { float density[]; };
 
 void main() {
   uvec3 g = gl_GlobalInvocationID;

@@ -35,6 +35,12 @@
 #include "fluid_pressure.h"
 #include "fluid_project.h"
 #include "fluid_smooth.h"
+#include "fluid_bin.h"
+#include "fluid_pbf_lambda.h"
+#include "fluid_pbf_delta.h"
+#include "fluid_pbf_apply.h"
+#include "fluid_st_normal.h"
+#include "fluid_st_force.h"
 #include "fullscreen_vert.h"
 #include "glass_frag.h"
 #include "mesh_frag.h"
@@ -100,8 +106,13 @@ struct Mesh {
   uint32_t indexCount = 0;
 };
 
-/// Wax particles simulated on the GPU per fluid volume (FLIP/PIC hybrid).
+/// Wax particles simulated on the GPU per fluid volume (FLIP/PIC hybrid) at
+/// the lamp's 40x72x40 cells; a volume of another resolution scales this by
+/// its cell count, so the wax keeps 4 particles a cell (kRestParticles).
 constexpr uint32_t kFluidParticles = 32768;
+constexpr uint32_t kFluidReferenceCells = 40 * 72 * 40;
+/// Particles a neighbour bin holds; `kBinCapacity` in volume_common.glsl.
+constexpr uint32_t kBinCapacity = 16;
 
 /// A GPU FLIP/PIC fluid volume, simulated and meshed (surface nets) on the GPU
 /// every frame — see shaders/volume_common.glsl and shaders/fluid_*.comp.
@@ -126,11 +137,25 @@ struct Volume {
   /// Pressure Jacobi ping-pong buffers.
   Allocation pressure;
   Allocation pressureTmp;
+  /// The density constraint's neighbour bins (a count and kBinCapacity
+  /// particle indices per cell), each particle's lambda and density, its
+  /// correction (then its surface normal), and its surface-tension
+  /// acceleration.
+  Allocation binCount;
+  Allocation binItems;
+  Allocation lambda;
+  Allocation delta;
+  Allocation accel;
   VkDescriptorSet set = VK_NULL_HANDLE;
   bool initialized = false;
   uint32_t frameCounter = 0;
 
   uint32_t cells() const { return res[0] * res[1] * res[2]; }
+  /// The wax at 4 particles a cell, a whole number of 128-wide groups.
+  uint32_t particleCount() const {
+    const uint64_t n = uint64_t(kFluidParticles) * cells() / kFluidReferenceCells;
+    return uint32_t(std::max<uint64_t>((n + 127) / 128 * 128, 1024));
+  }
   uint32_t points() const { return (res[0] + 1) * (res[1] + 1) * (res[2] + 1); }
   /// Every grid edge crossed is a quad, and a point has three edges: the
   /// most there could ever be, so the quad pass never runs out.
@@ -261,6 +286,12 @@ struct LFRenderer {
   VkPipeline fluidPressure = VK_NULL_HANDLE;
   VkPipeline fluidProject = VK_NULL_HANDLE;
   VkPipeline fluidG2P = VK_NULL_HANDLE;
+  VkPipeline fluidBin = VK_NULL_HANDLE;
+  VkPipeline fluidPbfLambda = VK_NULL_HANDLE;
+  VkPipeline fluidPbfDelta = VK_NULL_HANDLE;
+  VkPipeline fluidPbfApply = VK_NULL_HANDLE;
+  VkPipeline fluidStNormal = VK_NULL_HANDLE;
+  VkPipeline fluidStForce = VK_NULL_HANDLE;
   std::map<uint32_t, Volume> volumes;
   uint32_t nextVolume = 1;
   bool warnedNoVolumes = false;
@@ -348,6 +379,8 @@ struct LFRenderer {
       for (VkPipeline p : {volumeField, volumeCells, volumeQuads, fluidInit,
                            fluidClear, fluidP2G, fluidNormalize, fluidSmooth,
                            fluidForces, fluidPressure, fluidProject, fluidG2P,
+                           fluidBin, fluidPbfLambda, fluidPbfDelta, fluidPbfApply,
+                           fluidStNormal, fluidStForce,
                            blendPipeline, glassPipeline, copyPipeline,
                            linePipeline, overlayTriPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
@@ -1226,7 +1259,7 @@ struct LFRenderer {
   }
 
   bool createVolumePipelines(char *error, size_t cap) {
-    constexpr uint32_t kBindings = 12;
+    constexpr uint32_t kBindings = 17;
     VkDescriptorSetLayoutBinding bindings[kBindings];
     for (uint32_t i = 0; i < kBindings; ++i) {
       bindings[i] = VkDescriptorSetLayoutBinding{
@@ -1305,7 +1338,13 @@ struct LFRenderer {
         !compute(fluid_forces_spv, sizeof fluid_forces_spv, fluidForces) ||
         !compute(fluid_pressure_spv, sizeof fluid_pressure_spv, fluidPressure) ||
         !compute(fluid_project_spv, sizeof fluid_project_spv, fluidProject) ||
-        !compute(fluid_g2p_spv, sizeof fluid_g2p_spv, fluidG2P)) {
+        !compute(fluid_g2p_spv, sizeof fluid_g2p_spv, fluidG2P) ||
+        !compute(fluid_bin_spv, sizeof fluid_bin_spv, fluidBin) ||
+        !compute(fluid_pbf_lambda_spv, sizeof fluid_pbf_lambda_spv, fluidPbfLambda) ||
+        !compute(fluid_pbf_delta_spv, sizeof fluid_pbf_delta_spv, fluidPbfDelta) ||
+        !compute(fluid_pbf_apply_spv, sizeof fluid_pbf_apply_spv, fluidPbfApply) ||
+        !compute(fluid_st_normal_spv, sizeof fluid_st_normal_spv, fluidStNormal) ||
+        !compute(fluid_st_force_spv, sizeof fluid_st_force_spv, fluidStForce)) {
       say(error, cap, "volume compute pipelines failed");
       return false;
     }
@@ -1320,7 +1359,7 @@ struct LFRenderer {
                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     };
     const VkDeviceSize nCells = VkDeviceSize(v.cells());
-    if (!local(v.particles, VkDeviceSize(kFluidParticles) * 8 * sizeof(float), 0) ||
+    if (!local(v.particles, VkDeviceSize(v.particleCount()) * 8 * sizeof(float), 0) ||
         !local(v.field, VkDeviceSize(v.points()) * sizeof(float), 0) ||
         !local(v.vertices, nCells * sizeof(LFVertex),
                VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
@@ -1334,7 +1373,12 @@ struct LFRenderer {
         !local(v.density, nCells * sizeof(float), 0) ||
         !local(v.densityTmp, nCells * sizeof(float), 0) ||
         !local(v.pressure, nCells * sizeof(float), 0) ||
-        !local(v.pressureTmp, nCells * sizeof(float), 0)) {
+        !local(v.pressureTmp, nCells * sizeof(float), 0) ||
+        !local(v.binCount, nCells * sizeof(uint32_t), 0) ||
+        !local(v.binItems, nCells * kBinCapacity * sizeof(uint32_t), 0) ||
+        !local(v.lambda, VkDeviceSize(v.particleCount()) * 2 * sizeof(float), 0) ||
+        !local(v.delta, VkDeviceSize(v.particleCount()) * 4 * sizeof(float), 0) ||
+        !local(v.accel, VkDeviceSize(v.particleCount()) * 4 * sizeof(float), 0)) {
       say(error, cap, "a %ux%ux%u fluid volume's buffers failed", v.res[0], v.res[1], v.res[2]);
       return false;
     }
@@ -1349,10 +1393,11 @@ struct LFRenderer {
       say(error, cap, "no descriptor set left for another volume");
       return false;
     }
-    constexpr uint32_t kBindings = 12;
+    constexpr uint32_t kBindings = 17;
     const Allocation *buffers[kBindings] = {
       &v.particles, &v.field, &v.vertices, &v.indices, &v.command, &v.accum,
       &v.vel, &v.velOld, &v.density, &v.densityTmp, &v.pressure, &v.pressureTmp,
+      &v.binCount, &v.binItems, &v.lambda, &v.delta, &v.accel,
     };
     VkDescriptorBufferInfo infos[kBindings];
     VkWriteDescriptorSet writes[kBindings];
@@ -1374,7 +1419,8 @@ struct LFRenderer {
   void releaseVolume(Volume &v) {
     for (Allocation *a : {&v.particles, &v.field, &v.vertices, &v.indices, &v.command,
                           &v.accum, &v.vel, &v.velOld, &v.density, &v.densityTmp,
-                          &v.pressure, &v.pressureTmp}) {
+                          &v.pressure, &v.pressureTmp, &v.binCount, &v.binItems,
+                          &v.lambda, &v.delta, &v.accel}) {
       release(*a);
     }
     if (v.set) vkFreeDescriptorSets(device, volumePool, 1, &v.set);
@@ -1405,7 +1451,7 @@ struct LFRenderer {
     push.res[0] = v.res[0];
     push.res[1] = v.res[1];
     push.res[2] = v.res[2];
-    push.res[3] = kFluidParticles;
+    push.res[3] = v.particleCount();
     push.params[0] = 0;
     push.params[1] = v.frameCounter;
     push.fluid0[0] = in.fluid.heater_power;
@@ -1438,7 +1484,8 @@ struct LFRenderer {
     const auto groups = [](uint32_t n) { return (n + 3) / 4; };
     const uint32_t cx = groups(v.res[0]), cy = groups(v.res[1]), cz = groups(v.res[2]);
     const uint32_t px = groups(v.res[0] + 1), py = groups(v.res[1] + 1), pz = groups(v.res[2] + 1);
-    const uint32_t pGroups = (kFluidParticles + 127) / 128;
+    const uint32_t pGroups = (v.particleCount() + 127) / 128;
+    const uint32_t cellGroups = (v.cells() + 127) / 128;
 
     pushNow(0);
     if (!v.initialized || in.reset != 0) {
@@ -1479,8 +1526,10 @@ struct LFRenderer {
         computeBarrier();
 
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPressure);
-        constexpr uint32_t kPressureIterations = 16;
-        for (uint32_t k = 0; k < kPressureIterations; ++k) {
+        // Jacobi carries pressure about a cell an iteration, so a finer grid
+        // needs more of them to settle the same distance: 16 at 72 cells tall.
+        const uint32_t pressureIterations = std::clamp(v.res[1] * 16 / 72, 16u, 64u);
+        for (uint32_t k = 0; k < pressureIterations; ++k) {
           pushNow(k & 1u);
           vkCmdDispatch(cmd, cx, cy, cz);
           computeBarrier();
@@ -1494,6 +1543,45 @@ struct LFRenderer {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidG2P);
         vkCmdDispatch(cmd, pGroups, 1, 1);
         computeBarrier();
+
+        // Wax as a fluid of its own: the particles are moved toward their
+        // rest density (shaders/fluid_pbf_*). Binned once per step; within
+        // the iterations particles move a fraction of a cell, which the
+        // 3x3x3 search absorbs.
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidBin);
+        pushNow(0);
+        vkCmdDispatch(cmd, cellGroups, 1, 1);
+        computeBarrier();
+        pushNow(1);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        pushNow(0);
+        constexpr uint32_t kDensityIterations = 3;
+        for (uint32_t k = 0; k < kDensityIterations; ++k) {
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfLambda);
+          vkCmdDispatch(cmd, pGroups, 1, 1);
+          computeBarrier();
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfDelta);
+          vkCmdDispatch(cmd, pGroups, 1, 1);
+          computeBarrier();
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfApply);
+          vkCmdDispatch(cmd, pGroups, 1, 1);
+          computeBarrier();
+        }
+
+        // Surface tension between the particles (shaders/fluid_st_*), from
+        // the densities the last lambda pass measured.
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidStNormal);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidStForce);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        pushNow(1);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfApply);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        pushNow(0);
       }
     } else {
       scatterAndSmooth();

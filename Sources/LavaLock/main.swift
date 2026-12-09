@@ -60,13 +60,13 @@ final class LockModel {
     /// Optional live 3D lava lamp embedded on the right side of the lock screen.
     @ObservationIgnored var lamp: BakedSceneController?
     private static let baseHeater: Float = 1.52
-    private static let baseBuoyancy: Float = 4.80
+    private static let baseBuoyancy: Float = 1.50
 
     private func syncLampActivity() {
         guard let lamp else { return }
         let activity = min(Float(typed) / 12.0, 1.0)
         lamp.setFloat("heater", Self.baseHeater + activity * 1.1)
-        lamp.setFloat("buoyancy", Self.baseBuoyancy + activity * 1.0)
+        lamp.setFloat("buoyancy", Self.baseBuoyancy + activity * 0.3)
     }
 
     /// Typing is accepted while a check runs. It used to be swallowed, and

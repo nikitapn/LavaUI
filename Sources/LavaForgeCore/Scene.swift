@@ -145,7 +145,7 @@ public struct FluidParams: Equatable, Sendable {
         hotWaxDrag: Float = 0.65,
         viscositySensitivity: Float = 2.0,
         liquidDrag: Float = 1.1,
-        waxHeatDiffusion: Float = 0.25,
+        waxHeatDiffusion: Float = 0.05,
         cohesion: Float = 0.45
     ) {
         self.steps = steps

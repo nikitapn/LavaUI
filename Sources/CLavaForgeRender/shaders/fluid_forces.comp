@@ -3,7 +3,6 @@
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 #include "volume_common.glsl"
 
-layout(std430, set = 0, binding = 5) readonly buffer Accum { int accum[]; };
 layout(std430, set = 0, binding = 6) writeonly buffer VelOut { vec4 velOut[]; };
 layout(std430, set = 0, binding = 7) readonly buffer VelIn { vec4 velIn[]; };
 layout(std430, set = 0, binding = 8) readonly buffer Density { float density[]; };
@@ -60,10 +59,8 @@ void main() {
   float viscSens = pc.fluid1.w;
   float liquidDrag = pc.fluid2.x;
   float waxHeatDiff = pc.fluid2.y;
-  float cohesion = pc.fluid2.z;
 
   float phi = density[idx];
-  float rawDensity = float(accum[idx * 5u + 4u]) * kInvFixedScale / kRestParticles;
 
   // Velocity viscosity across all interior cells; thermal conduction ONLY
   // between wax cells (phi > 0.15) so rising/sinking blobs carry their heat.
@@ -103,12 +100,26 @@ void main() {
   float rHot = length(p.xz - hotSpot) / maxR;
   float rWall = length(p.xz - centerXZ) / maxR;
 
+  // The coil is narrower than the floor: heat comes up through part of the
+  // pool, which lifts a plume out of it instead of the whole pool at once.
   float temp = v0.w + waxHeatDiff * dt * lapT;
-  float bottomFactor = smoothstep(0.18, 0.0, yNorm) * smoothstep(1.0, 0.05, rHot);
+  float bottomFactor = smoothstep(0.18, 0.0, yNorm) * smoothstep(0.55, 0.05, rHot);
   temp += heaterPower * dt * bottomFactor * (1.0 - temp);
   float topFactor = smoothstep(0.68, 0.94, yNorm);
   float wallFactor = 0.12 * smoothstep(0.70, 1.0, rWall);
   temp -= glassCooling * dt * (topFactor + wallFactor) * (temp - roomTemp);
+  // Wax trades heat with the liquid around it everywhere, and the liquid is
+  // stratified: warm over the coil, near room temperature under the cap.
+  // Without this a lump of wax away from the heater and the cap kept its
+  // heat for ever, settled where it was neutrally buoyant and floated there.
+  // With it, a blob that rises cools until it sinks and one that sinks warms
+  // until it rises, each on its own history — which is what pulls a lamp's
+  // wax apart into separate blobs rather than one mass going up and down.
+  // The liquid is below the crossover at every height: were it above it
+  // anywhere, wax would find the height where the two agree and hover
+  // there as a flat disc (it did). Slow, so a blob overshoots both ways.
+  float ambient = mix(crossoverTemp - 0.06, roomTemp, smoothstep(0.05, 0.85, yNorm));
+  temp -= 0.15 * glassCooling * dt * (temp - ambient);
   temp = clamp(temp, 0.0, 1.0);
 
   // Temperature-dependent wax viscosity: cool wax stiffens while hot wax flows.
@@ -121,7 +132,10 @@ void main() {
   // Buoyancy: hot wax (T > T*) rises, cool wax (T < T*) sinks.
   v.y += buoyancy * (temp - crossoverTemp) * waxMask * dt;
 
-  // Continuum Surface Force + under-dense interface cohesion.
+  // Continuum Surface Force: rounds blobs off. Holding wax together is the
+  // density constraint's job now (fluid_pbf_*, which `cohesion` drives); the
+  // under-dense pull this used to add here reached across the blurred field
+  // into the liquid and fused anything nearby.
   vec3 gPhi = gradPhiGrid(c);
   float gLen = length(gPhi);
   if (gLen > 0.02) {
@@ -131,8 +145,7 @@ void main() {
       (unitNormalGrid(c + ivec3(0, 0, 1)).z - unitNormalGrid(c - ivec3(0, 0, 1)).z)
     );
     float kappa = clamp(-divN, -1.5, 1.5);
-    float underDense = smoothstep(0.90, 0.25, rawDensity);
-    v += (surfaceTension * kappa + cohesion * underDense) * gPhi * dt;
+    v += surfaceTension * kappa * gPhi * dt;
   }
 
   v *= exp(-effDrag * dt);

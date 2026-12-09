@@ -4,7 +4,6 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 #include "volume_common.glsl"
 
 layout(std430, set = 0, binding = 0) buffer Particles { Particle particles[]; };
-layout(std430, set = 0, binding = 5) readonly buffer Accum { int accum[]; };
 layout(std430, set = 0, binding = 6) readonly buffer Vel { vec4 vel[]; };
 layout(std430, set = 0, binding = 7) readonly buffer VelOld { vec4 velOld[]; };
 
@@ -27,24 +26,6 @@ vec4 sampleGrid(vec3 pos, bool old) {
   return acc;
 }
 
-float excessDensity(ivec3 c) {
-  if (isSolidCell(c)) return 1.5;
-  float raw = float(accum[cellIndexI(c) * 5u + 4u]) * kInvFixedScale / kRestParticles;
-  return max(raw - 1.0, 0.0);
-}
-
-vec3 antiClumpPush(vec3 pos) {
-  vec3 dx = cellSize();
-  vec3 g = (pos - pc.boxMin.xyz) / dx - 0.5;
-  ivec3 c = ivec3(round(g));
-  vec3 grad = 0.5 * vec3(
-    excessDensity(c + ivec3(1, 0, 0)) - excessDensity(c - ivec3(1, 0, 0)),
-    excessDensity(c + ivec3(0, 1, 0)) - excessDensity(c - ivec3(0, 1, 0)),
-    excessDensity(c + ivec3(0, 0, 1)) - excessDensity(c - ivec3(0, 0, 1))
-  );
-  return -grad * dx * 0.22;
-}
-
 void main() {
   uint i = gl_GlobalInvocationID.x;
   if (i >= pc.res.w) return;
@@ -63,35 +44,20 @@ void main() {
   vec3 vFlip = pVel + (gridNew.xyz - gridOld.xyz);
   vec3 newVel = mix(vPic, vFlip, 0.80);
 
-  // Smoothly track grid temperature (diffusion + bulb heating + top cooling).
-  float newTemp = clamp(mix(pt.w, gridNew.w, 0.30), 0.0, 1.0);
+  // Temperature is carried the way FLIP carries velocity: the particle keeps
+  // its own heat and takes only what this step's heating, cooling and
+  // conduction changed on the grid. Pulling it toward the grid's average
+  // (30% a step, as this did) evened out every connected lump of wax within
+  // a fraction of a second, and a lump at one temperature rises or sinks as
+  // one piece — the blobs never pinched off the pool. A sliver of PIC keeps
+  // the scatter's noise from accumulating.
+  float flipTemp = pt.w + (gridNew.w - gridOld.w);
+  float newTemp = clamp(mix(flipTemp, gridNew.w, 0.02), 0.0, 1.0);
 
-  // Advect + push apart over-compressed cells so wax keeps its full volume.
-  vec3 pos = pt.xyz + newVel * dt + antiClumpPush(pt.xyz);
-
-  // Keep every particle cleanly inside the tapered bottle walls.
-  float h = max(boxSize().y, 1e-4);
-  float yMin = pc.boxMin.y + 0.025;
-  float yMax = pc.boxMax.y - 0.04;
-  if (pos.y < yMin) {
-    pos.y = yMin;
-    if (newVel.y < 0.0) newVel.y = -0.1 * newVel.y;
-  } else if (pos.y > yMax) {
-    pos.y = yMax;
-    if (newVel.y > 0.0) newVel.y = -0.1 * newVel.y;
-  }
-
-  vec2 centerXZ = 0.5 * (pc.boxMin.xz + pc.boxMax.xz);
-  float yNorm = (pos.y - pc.boxMin.y) / h;
-  float maxR = max(bottleRadius(yNorm) - 0.03, 0.05);
-  vec2 radial = pos.xz - centerXZ;
-  float dist = length(radial);
-  if (dist > maxR && dist > 1e-5) {
-    vec2 n = radial / dist;
-    pos.xz = centerXZ + n * maxR;
-    float vn = dot(newVel.xz, n);
-    if (vn > 0.0) newVel.xz -= 1.1 * vn * n;
-  }
+  // Advect. Over- and under-packed wax is the density constraint's to
+  // settle (fluid_pbf_*), which runs right after this.
+  vec3 pos = pt.xyz + newVel * dt;
+  confine(pos, newVel);
 
   particles[i].posTemp = vec4(pos, newTemp);
   particles[i].velPad = vec4(newVel, 0.0);

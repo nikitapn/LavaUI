@@ -1,0 +1,24 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+// Files each particle under its grid cell for the density constraint's
+// neighbour search. params.x 0 empties every bin (one invocation a cell),
+// 1 files the particles (one a particle).
+
+layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 12) buffer BinCount { uint binCount[]; };
+layout(std430, set = 0, binding = 13) writeonly buffer BinItems { uint binItems[]; };
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (pc.params.x == 0u) {
+    if (i < pc.res.x * pc.res.y * pc.res.z) binCount[i] = 0u;
+    return;
+  }
+  if (i >= pc.res.w) return;
+  uint cell = cellIndex(uvec3(cellOf(particles[i].posTemp.xyz)));
+  uint slot = atomicAdd(binCount[cell], 1u);
+  if (slot < kBinCapacity) binItems[cell * kBinCapacity + slot] = i;
+}
