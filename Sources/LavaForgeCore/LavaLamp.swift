@@ -87,12 +87,31 @@ public struct LavaLampModel: Sendable {
         var detachHeight: Float
     }
 
-    /// A stem left behind when a head let go, falling back into the pool.
+    /// The stem a head left behind. It stands a moment as a point; the wax
+    /// still running up it gathers at the tip into a knob that sags on a
+    /// thinning neck and lets go as a small blob of its own; then what is
+    /// left slides back into the pool. Not every stem makes a knob.
     struct Remnant: Sendable {
+        enum Phase: Sendable { case standing, knob, retracting }
         var base: SIMD2<Float>
         var top: Float
+        /// Its tip's radius, and its flare's where it meets the pool.
         var radius: Float
-        var age: Float
+        var baseRadius: Float
+        /// The stem as it was drawn the moment the head let go — its top and
+        /// its tip — which it eases from, so the snap is not a jump.
+        var snapTop: Float
+        var snapTip: Float
+        var temperature: Float
+        var phase: Phase = .standing
+        /// Seconds in the current phase.
+        var age: Float = 0
+        var standSeconds: Float
+        /// The knob's wax, taken from the pool, and what it grows to (0: none).
+        var knobVolume: Float = 0
+        var knobTarget: Float
+        /// The neck under the knob, 1 as wide as the stem, 0 parted.
+        var neck: Float = 1
     }
 
     public let box: Box
@@ -170,6 +189,7 @@ public struct LavaLampModel: Sendable {
     /// All the wax there is, which nothing changes.
     public var totalVolume: Float {
         poolVolume + bodies.reduce(0) { $0 + $1.volume } + (plume?.head.volume ?? 0)
+            + (remnant?.knobVolume ?? 0)
     }
 
     // MARK: - Stepping
@@ -201,10 +221,7 @@ public struct LavaLampModel: Sendable {
            coreTemperature > crossover + 0.12, poolVolume > 2.2 * Self.typicalVolume(box) {
             startPlume(crossover)
         }
-        if var r = remnant {
-            r.age += h
-            remnant = r.age < Self.remnantSeconds ? r : nil
-        }
+        updateRemnant(h)
 
         for i in bodies.indices { moveBody(i, h, p) }
         collideBodies(h)
@@ -223,7 +240,7 @@ public struct LavaLampModel: Sendable {
         plume = Plume(
             head: head, base: base,
             targetVolume: blob * rng.uniform(0.7, 1.5),
-            detachHeight: height * rng.uniform(0.22, 0.38))
+            detachHeight: height * rng.uniform(0.30, 0.45))
     }
 
     mutating func growPlume(_ h: Float, _ p: FluidParams) {
@@ -261,13 +278,109 @@ public struct LavaLampModel: Sendable {
             free.age = 0
             free.stretchRate = 0
             bodies.append(free)
-            remnant = Remnant(base: plume.base, top: floorOfHead,
-                              radius: stemRadius(plume, at: 0.85), age: 0)
+            let knob = rng.uniform(0, 1) < 0.75 && bodies.count < Self.maxBodies
+            // The thread under the head snaps back into the column, so what
+            // stands is shorter than the head was high, and blunter.
+            let flare = stemRadius(plume, at: 0)
+            let neck = stemRadius(plume, at: 1)
+            remnant = Remnant(
+                base: plume.base, top: poolTop + 0.72 * (floorOfHead - poolTop),
+                radius: max(neck, 0.2 * flare), baseRadius: flare,
+                snapTop: stemTop(plume), snapTip: neck,
+                temperature: free.temperature,
+                standSeconds: rng.uniform(1.3, 2.0),
+                knobTarget: knob ? Self.typicalVolume(box) * rng.uniform(0.06, 0.14) : 0)
             coreTemperature = poolTemperature + 0.02
             self.plume = nil
             return
         }
         self.plume = plume
+    }
+
+    mutating func updateRemnant(_ h: Float) {
+        guard var r = remnant else { return }
+        r.age += h
+        switch r.phase {
+        case .standing:
+            // Wax still runs up it, so the point creeps up a little more.
+            r.top += h * 0.03 * height * max(1 - r.age / r.standSeconds, 0)
+            if r.age >= r.standSeconds {
+                r.phase = r.knobTarget > 0 ? .knob : .retracting
+                r.age = 0
+            }
+        case .knob:
+            let fill = min(r.knobTarget / 2.2 * h, r.knobTarget - r.knobVolume,
+                           max(poolVolume - 1.2 * Self.typicalVolume(box), 0))
+            r.knobVolume += fill
+            poolVolume -= fill
+            // Once the knob is heavy enough the neck under it draws thin.
+            if r.knobVolume > 0.6 * r.knobTarget || r.age > 4 {
+                r.neck -= h / 1.1
+            }
+            if r.neck <= 0 {
+                if r.knobVolume > 0 {
+                    let (c, _, _) = knob(r)
+                    bodies.append(Body(
+                        position: c, velocity: Vec3(0, 0.02, 0), volume: r.knobVolume,
+                        temperature: r.temperature, stretch: Self.knobStretch, age: Self.rollSeconds))
+                }
+                r.knobVolume = 0
+                r.phase = .retracting
+                r.age = 0
+            }
+        case .retracting:
+            if r.age >= Self.remnantSeconds {
+                remnant = nil
+                return
+            }
+        }
+        remnant = r
+    }
+
+    /// A knob hangs a little long, as a drop does.
+    static let knobStretch: Float = 1.2
+
+    /// Where the knob is and its radii. It sits on the point at first and
+    /// sinks over it as it fills — wax heavier than the liquid it hangs in
+    /// once it is away from the coil — so the point ends up inside it.
+    func knob(_ r: Remnant) -> (center: Vec3, radius: Float, radiusY: Float) {
+        let kr = cbrtf(3 * max(r.knobVolume, 1e-9) / (4 * .pi * Self.knobStretch))
+        let kry = kr * Self.knobStretch
+        let f = min(r.knobVolume / max(r.knobTarget, 1e-9), 1)
+        let y = r.top + kry * (0.85 - 0.45 * f) + 0.35 * kry * (1 - r.neck)
+        return (Vec3(r.base.x, y, r.base.y), kr, kry)
+    }
+
+    /// Where the stem being drawn ends, inside the head.
+    func stemTop(_ plume: Plume) -> Float {
+        plume.head.position.y - 0.6 * plume.head.radii.vertical
+    }
+
+    static let snapSeconds: Float = 1.0
+
+    /// A stem from the pool up to `top`, as metaballs. The plume's and the
+    /// one left behind are drawn by this one function, so that at the snap
+    /// the same balls carry on from where they were: drawn two ways, the
+    /// stem changed shape between two frames. `pointed` goes from the
+    /// plume's trumpet (0) to a cone to a point (1); `neck` thins the top.
+    func stem(base: SIMD2<Float>, topXZ: SIMD2<Float>, top: Float, flare: Float, tip: Float,
+              pointed: Float, neck: Float, temperature: Float) -> [LampBlob] {
+        let bottom = poolTop - 0.3 * (poolTop - box.min.y)
+        guard top > bottom, flare > 1e-3 else { return [] }
+        let count = 8
+        let span = (top - bottom) / Float(count)
+        return (0..<count).map { k in
+            let t = (Float(k) + 0.5) / Float(count)
+            let trumpet = 1 - t * t * (3 - 2 * t)
+            // A point keeps the trumpet's shoulders and only draws the top in.
+            let cone = trumpet * (1 - 0.35 * t)
+            var radius = tip + (flare - tip) * (trumpet + (cone - trumpet) * pointed)
+            if t > 0.55 { radius *= 0.35 + 0.65 * neck }
+            let xz = base + (topXZ - base) * t
+            return LampBlob(center: Vec3(xz.x, bottom + span * (Float(k) + 0.5), xz.y),
+                            radius: radius, radiusY: max(span * 0.9, radius),
+                            temperature: temperature)
+        }
     }
 
     /// The stem's radius a fraction `t` of the way from the pool (0) to the
@@ -476,39 +589,42 @@ public struct LavaLampModel: Sendable {
                                 temperature: plume.head.temperature))
             let climbed = min(max((plume.head.position.y - ry - poolTop) / plume.detachHeight, 0), 1)
             out.append(contentsOf: Self.roll(under: plume.head, amount: climbed))
-            let bottom = poolTop - 0.3 * depth
-            let top = plume.head.position.y - 0.6 * ry
-            if top > bottom {
-                let count = 6
-                for k in 0..<count {
-                    let t = (Float(k) + 0.5) / Float(count)
-                    let y = bottom + (top - bottom) * t
-                    let s = stemRadius(plume, at: t)
-                    let x = plume.base.x + (plume.head.position.x - plume.base.x) * t
-                    let z = plume.base.y + (plume.head.position.z - plume.base.y) * t
-                    let step = (top - bottom) / Float(count)
-                    out.append(LampBlob(
-                        center: Vec3(x, y, z), radius: s, radiusY: max(step * 0.9, s),
-                        temperature: plume.head.temperature))
-                }
-            }
+            out.append(contentsOf: stem(
+                base: plume.base,
+                topXZ: SIMD2(plume.head.position.x, plume.head.position.z),
+                top: stemTop(plume), flare: stemRadius(plume, at: 0), tip: stemRadius(plume, at: 1),
+                pointed: 0, neck: 1, temperature: plume.head.temperature))
         }
 
         if let remnant {
-            // Sliding back down and thinning as it goes.
-            let f = remnant.age / Self.remnantSeconds
-            let top = poolTop + (remnant.top - poolTop) * (1 - f) * (1 - f)
-            let r = remnant.radius * (1 - f)
-            if top > poolTop, r > 1e-3 {
-                let count = 4
-                for k in 0..<count {
-                    let t = (Float(k) + 0.5) / Float(count)
-                    let y = poolTop + (top - poolTop) * t
-                    out.append(LampBlob(
-                        center: Vec3(remnant.base.x, y, remnant.base.y),
-                        radius: r * (1.4 - 0.6 * t), radiusY: max((top - poolTop) / Float(count), r),
-                        temperature: coreTemperature))
-                }
+            // A cone to a point; sliding back down and thinning once it is
+            // done.
+            var top = remnant.top
+            var tip = remnant.radius
+            var flare = remnant.baseRadius
+            var pointed: Float = 1
+            switch remnant.phase {
+            case .standing:
+                // The thread snapping back: from the plume's stem to a point.
+                let e0 = min(remnant.age / Self.snapSeconds, 1)
+                let e = e0 * e0 * (3 - 2 * e0)
+                top = remnant.snapTop + (remnant.top - remnant.snapTop) * e
+                tip = remnant.snapTip + (remnant.radius - remnant.snapTip) * e
+                pointed = e
+            case .knob:
+                break
+            case .retracting:
+                let f = min(remnant.age / Self.remnantSeconds, 1)
+                top = poolTop + (remnant.top - poolTop) * (1 - f) * (1 - f)
+                tip *= 1 - f
+                flare *= 1 - f
+            }
+            out.append(contentsOf: stem(
+                base: remnant.base, topXZ: remnant.base, top: top, flare: flare, tip: tip,
+                pointed: pointed, neck: remnant.neck, temperature: remnant.temperature))
+            if remnant.knobVolume > 0 {
+                let (c, kr, kry) = knob(remnant)
+                out.append(LampBlob(center: c, radius: kr, radiusY: kry, temperature: remnant.temperature))
             }
         }
 

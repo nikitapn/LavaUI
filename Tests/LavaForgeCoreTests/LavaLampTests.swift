@@ -63,6 +63,32 @@ final class LavaLampTests: XCTestCase {
         XCTAssertLessThan(lamp.poolTop - box.min.y, 0.2 * (box.max.y - box.min.y), "the pool stays a thin layer")
     }
 
+    /// The stem a head leaves behind carries on from the plume's stem: the
+    /// same balls, a frame's motion apart, not a stem of another shape.
+    func testTheStemDoesNotJumpWhenTheHeadLetsGo() {
+        var lamp = LavaLampModel(box: box)
+        let height = box.max.y - box.min.y
+        var snaps = 0
+        var before = lamp.blobs
+        var hadPlume = lamp.plume != nil
+        for _ in 0..<(60 * 240) {
+            lamp.step(1.0 / 60, params)
+            let after = lamp.blobs
+            if hadPlume, lamp.plume == nil, lamp.remnant != nil {
+                snaps += 1
+                // Before: pool (2), head, its rim, stem (8). After: pool (2), stem (8).
+                let old = Array(before[4..<12]), new = Array(after[2..<10])
+                for (o, n) in zip(old, new) {
+                    XCTAssertEqual(o.center.y, n.center.y, accuracy: 0.01 * height)
+                    XCTAssertEqual(o.radius, n.radius, accuracy: 0.01 * height)
+                }
+            }
+            hadPlume = lamp.plume != nil
+            before = after
+        }
+        XCTAssertGreaterThanOrEqual(snaps, 3)
+    }
+
     func testTheSameSeedRunsTheSameLamp() {
         var a = LavaLampModel(box: box, seed: 7)
         var b = LavaLampModel(box: box, seed: 7)
