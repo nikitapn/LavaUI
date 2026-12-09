@@ -115,6 +115,13 @@ message ForgeScene {
   previewCamera: i32;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
   gizmoMode: u8;
+  /// `selected`'s volume model: 0 not a volume, 1 fluid, 2 lamp.
+  selectedModel: u8;
+  /// A lamp volume's clips (LampClip, LavaForgeCore), as the scene file's
+  /// JSON; empty for none. Text rather than messages: a clip is a tree of
+  /// keys and bones the editor and engine both decode with the same
+  /// Codable, and it changes only when edited.
+  selectedClips: string;
 }
 
 /// The project's scripts as the engine has them, after `LoadScripts`.
@@ -168,6 +175,10 @@ interface ForgeViewport {
 
   /// Something the user should see. The engine carries on if it can.
   void Failed(message: in string);
+
+  /// While a clip is auditioned on `node`, where it is: `time` seconds into
+  /// `clip`, a few times a second; `time` below zero when it has stopped.
+  [unreliable] void ClipPlayback(node: in i32, clip: in string, time: in f32);
 }
 
 /// Hosted by the engine. Every call comes from the app, and runs on the
@@ -206,6 +217,15 @@ interface ForgeEngine {
 
   /// Updates a volume node's fluid simulation parameters live.
   void SetFluidParams(node: in i32, params: in ForgeFluidParams);
+
+  /// Replaces a lamp volume's clips (JSON, as `ForgeScene.selectedClips`)
+  /// without starting the lamp over.
+  void SetLampClips(node: in i32, clips: in string) raises(EngineFailure);
+
+  /// Takes the choice of clip from a lamp volume, to look at one: `mode` 0
+  /// gives it back, 1 holds `clip` still at `time`, 2 plays it once from
+  /// `time`, 3 plays it over and over.
+  void AuditionClip(node: in i32, clip: in string, time: in f32, mode: in u8);
 
   /// Updates a camera node's dimensions, FOV, and transparency live.
   void SetCameraConfig(node: in i32, config: in ForgeCameraConfig);

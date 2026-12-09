@@ -116,6 +116,12 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setFluidParams(node: Int32, params: ForgeFluidParams) {
         engine.setFluidParams(node: node, FluidParams(params))
     }
+    override func setLampClips(node: Int32, clips: String) throws {
+        engine.setLampClips(node: node, LampClip.decode(clips))
+    }
+    override func auditionClip(node: Int32, clip: String, time: Float, mode: UInt8) {
+        engine.auditionClip(node: node, clip: clip, time: time, mode: mode)
+    }
     override func setCameraConfig(node: Int32, config: ForgeCameraConfig) {
         engine.setCameraConfig(node: node, CameraConfig(config))
     }

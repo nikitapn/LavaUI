@@ -36,6 +36,24 @@ final class ForgeSession: @unchecked Sendable {
     /// a build makes a new one.
     var heldBack: LibraryStamp?
 
+    // MARK: Clip editor (a lamp volume's keyframed scenarios)
+
+    /// The clip editor is open below the viewport.
+    var showsClips = false
+    /// The viewport's share of the height while the clip editor is open.
+    var clipSplit: Float = 0.5
+    /// Which of the selected lamp's clips is being edited.
+    var clipIndex = 0
+    /// The key selected on the timeline, if any.
+    var keyIndex: Int?
+    /// Where the editor is looking in the clip, in its seconds.
+    var playhead: Float = 0
+    /// How the engine is showing the clip: off, held at the playhead,
+    /// playing once, or looping.
+    var clipMode = ClipMode.off
+
+    enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
+
     struct LibraryStamp: Equatable {
         var path: String
         var modified: Date?
@@ -69,6 +87,14 @@ final class ForgeSession: @unchecked Sendable {
         link.onTransform = { [unowned self] node, transform in
             if scene.selected == node {
                 scene.selectedTransform = transform
+            }
+        }
+        link.onClipPlayback = { [unowned self] node, _, time in
+            guard node == scene.selected else { return }
+            if time < 0 {
+                if clipMode == .play || clipMode == .loop { clipMode = .off }
+            } else if clipMode != .hold {
+                playhead = time
             }
         }
         link.onNotice = { [unowned self] in notice = $0 }
@@ -390,6 +416,155 @@ final class ForgeSession: @unchecked Sendable {
         link.send("LoadScripts") { [self] engine in
             let report = try await engine.loadScripts(path: library)
             MainQueue.async { [self] in scripts = report }
+        }
+    }
+}
+
+// MARK: - Clip editor
+
+extension ForgeSession {
+    var lampSelected: Bool { scene.selectedModel == .lamp }
+
+    var clips: [LampClip] { scene.selectedClips }
+
+    var currentClip: LampClip? {
+        clips.indices.contains(clipIndex) ? clips[clipIndex] : nil
+    }
+
+    /// Every edit ends here: the engine gets the whole list, and the clip
+    /// held still at the playhead shows the edit at once.
+    func setClips(_ next: [LampClip]) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedClips = next
+        let json = LampClip.json(next)
+        link.send("SetLampClips") { try await $0.setLampClips(node: id, clips: json) }
+    }
+
+    func editClip(_ change: (inout LampClip) -> Void) {
+        guard var clip = currentClip else { return }
+        change(&clip)
+        var all = clips
+        all[clipIndex] = clip
+        setClips(all)
+        if clipMode == .hold || clipMode == .off { hold(at: playhead) }
+    }
+
+    func selectClip(_ index: Int) {
+        clipIndex = index
+        keyIndex = nil
+        playhead = 0
+        if clipMode != .off { hold(at: 0) }
+    }
+
+    func newClip() {
+        var all = clips
+        all.append(.starter(named: LampClip.unusedName("clip", among: all)))
+        setClips(all)
+        selectClip(all.count - 1)
+        hold(at: 0)
+    }
+
+    func duplicateClip() {
+        guard var copy = currentClip else { return }
+        copy.name = LampClip.unusedName(copy.name, among: clips)
+        var all = clips
+        all.insert(copy, at: clipIndex + 1)
+        setClips(all)
+        selectClip(clipIndex + 1)
+    }
+
+    func deleteClip() {
+        guard currentClip != nil else { return }
+        stopAudition()
+        var all = clips
+        all.remove(at: clipIndex)
+        setClips(all)
+        selectClip(max(0, min(clipIndex, all.count - 1)))
+    }
+
+    /// Shows the clip standing still at `t`.
+    func hold(at t: Float) {
+        guard let clip = currentClip else { return }
+        playhead = max(0, min(t, clip.length))
+        clipMode = .hold
+        audition(.hold, at: playhead)
+    }
+
+    func play(loop: Bool) {
+        guard let clip = currentClip else { return }
+        if playhead >= clip.length - 0.05 { playhead = 0 }
+        clipMode = loop ? .loop : .play
+        audition(clipMode, at: playhead)
+    }
+
+    /// Gives the choice of clip back to the lamp.
+    func stopAudition() {
+        clipMode = .off
+        audition(.off, at: 0)
+    }
+
+    private func audition(_ mode: ClipMode, at t: Float) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        let name = currentClip?.name ?? ""
+        link.send("AuditionClip") {
+            try await $0.auditionClip(node: id, clip: name, time: t, mode: mode.rawValue)
+        }
+    }
+
+    func selectKey(_ index: Int?) {
+        keyIndex = index
+        if let index, let clip = currentClip, clip.keys.indices.contains(index) {
+            hold(at: clip.keys[index].time)
+        }
+    }
+
+    func addKeyAtPlayhead() {
+        var index = 0
+        editClip { index = $0.insertKey(at: playhead) }
+        keyIndex = index
+    }
+
+    func deleteKey() {
+        guard let k = keyIndex else { return }
+        editClip { $0.removeKey(k) }
+        keyIndex = nil
+    }
+
+    func setKeyTime(_ t: Float) {
+        guard let k = keyIndex else { return }
+        var index = k
+        playhead = t
+        editClip { index = $0.setKeyTime(k, t) }
+        keyIndex = index
+    }
+
+    /// Changes bone `b` of the selected key.
+    func editBone(_ b: Int, _ change: (inout LampClip.BonePose) -> Void) {
+        guard let k = keyIndex else { return }
+        editClip { clip in
+            guard clip.keys.indices.contains(k), clip.keys[k].bones.indices.contains(b) else { return }
+            change(&clip.keys[k].bones[b])
+        }
+    }
+
+    func addBone(rod: Bool) {
+        guard let k = keyIndex else { return }
+        editClip { clip in
+            guard clip.keys.indices.contains(k) else { return }
+            var bone = LampClip.BonePose(
+                name: clip.unusedBoneName(rod ? "stem" : "ball"), at: [0, 0.5, 0], radius: 0.2)
+            if rod { bone.setRod(true) }
+            clip.keys[k].bones.append(bone)
+        }
+    }
+
+    func removeBone(_ b: Int) {
+        guard let k = keyIndex else { return }
+        editClip { clip in
+            guard clip.keys.indices.contains(k), clip.keys[k].bones.indices.contains(b) else { return }
+            clip.keys[k].bones.remove(at: b)
         }
     }
 }

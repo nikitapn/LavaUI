@@ -26,9 +26,18 @@ struct ForgeView: View {
                     if !session.fullscreen, let problems = session.scripts?.problems, !problems.isEmpty {
                         ProblemsBar(problems: problems)
                     }
-                    HStack(flexGrow: 1, spacing: 0) {
-                        Viewport(session: session)
-                        if !session.fullscreen { PropertiesPanel(session: session) }
+                    // The clip editor stays mounted under the viewport and only
+                    // collapses, so opening it does not rebuild the viewport.
+                    VSplitView(
+                        fraction: $session.clipSplit, minTop: 160, minBottom: 220,
+                        collapsesBottom: session.fullscreen || !session.showsClips || !session.lampSelected
+                    ) {
+                        HStack(flexGrow: 1, spacing: 0) {
+                            Viewport(session: session)
+                            if !session.fullscreen { PropertiesPanel(session: session) }
+                        }
+                    } bottom: {
+                        ClipEditor(session: session)
                     }
                     if !session.fullscreen, session.showsBuildLog, case .failed(let log) = session.build {
                         BuildLog(log: log, onClose: { session.showsBuildLog = false })
@@ -138,6 +147,13 @@ private struct Toolbar: View {
                     session.setGizmoMode(.scale)
                 }
                 .agentId("mode-scale")
+            }
+            if session.lampSelected {
+                Button("Clips", style: session.showsClips ? activeStyle : style) {
+                    session.showsClips.toggle()
+                    if !session.showsClips { session.stopAudition() }
+                }
+                .agentId("clips")
             }
             Button("Restart engine", style: style) { session.restartEngine() }
                 .agentId("restart")

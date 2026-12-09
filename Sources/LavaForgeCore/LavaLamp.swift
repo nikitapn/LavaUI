@@ -120,7 +120,26 @@ public struct LavaLampModel: Sendable {
     public private(set) var time: Float = 0
     /// The scenarios a plume plays (LampClip.swift); none, and the plume is
     /// the built-in one, `growPlume` and `updateRemnant`.
-    public let clips: [LampClip]
+    public private(set) var clips: [LampClip]
+    /// What an editor has asked to see instead of the lamp's own choice.
+    public private(set) var audition: Audition = .off
+
+    /// An editor's hold on which clip plays.
+    public enum Audition: Equatable, Sendable {
+        /// The lamp picks its clips itself.
+        case off
+        /// `clip` stands still at `time`: its bones as keyed there, nothing
+        /// released — for scrubbing.
+        case hold(clip: String, time: Float)
+        /// `clip` plays from `from`, now, whatever the pool says; then again
+        /// if `loop`, else the lamp goes back to choosing.
+        case play(clip: String, from: Float, loop: Bool)
+    }
+
+    /// The clip playing and how far in, in its own seconds.
+    public var playback: (clip: String, time: Float)? {
+        playing.map { ($0.clip.name, $0.t) }
+    }
     var playing: Playing?
     /// The crossover the last step ran with, for a clip bone's `heat`.
     var crossover: Float
@@ -236,7 +255,10 @@ public struct LavaLampModel: Sendable {
             substep(h, p)
             left -= h
         }
-        rig.follow(targetBones, dt: total)
+        // Paused (no time at all), the bones go straight where they are
+        // asked: an editor scrubbing a held clip must see the pose it
+        // chose, and a paused engine draws only the frames it is asked for.
+        rig.follow(targetBones, dt: total > 0 ? total : 1)
     }
 
     mutating func substep(_ h: Float, _ p: FluidParams) {
@@ -260,7 +282,8 @@ public struct LavaLampModel: Sendable {
             updateRemnant(h)
         } else {
             playClip(h, p)
-            if playing == nil, bodies.count < Self.maxBodies, coreTemperature > crossover + 0.12 {
+            if playing == nil, audition == .off, bodies.count < Self.maxBodies,
+               coreTemperature > crossover + 0.12 {
                 startClip()
             }
         }
@@ -282,19 +305,83 @@ public struct LavaLampModel: Sendable {
             pick -= weight(c)
             if pick <= 0 { clip = c; break }
         }
-        let range = clip.scale ?? [1, 1]
-        let lo = range.first ?? 1, hi = range.count > 1 ? range[1] : lo
-        let unit = halfWidth * rng.uniform(min(lo, hi), max(lo, hi))
+        let unit = unit(for: clip)
         // Only if the pool has the wax for it, and keeps its floor covered.
         let needs = clip.releasedVolume * unit * unit * unit
         let releases = clip.releases?.count ?? 0
         guard poolVolume - needs > 1.2 * Self.typicalVolume(box),
               bodies.count + releases <= Self.maxBodies + 1 else { return }
+        begin(clip, unit: unit, at: 0)
+    }
+
+    mutating func unit(for clip: LampClip) -> Float {
+        let range = clip.scale ?? [1, 1]
+        let lo = range.first ?? 1, hi = range.count > 1 ? range[1] : lo
+        return halfWidth * rng.uniform(min(lo, hi), max(lo, hi))
+    }
+
+    /// Starts `clip` at `t`; a release before `t` is taken as done.
+    mutating func begin(_ clip: LampClip, unit: Float, at t: Float) {
         let wander = 0.10 * halfWidth
         let base = center + SIMD2(rng.uniform(-wander, wander), rng.uniform(-wander, wander))
         var ids: [String: UInt32] = [:]
         for name in clip.boneNames { ids[name] = newID() }
-        playing = Playing(clip: clip, base: base, unit: unit, ids: ids)
+        var play = Playing(clip: clip, t: t, base: base, unit: unit, ids: ids)
+        if case .play = audition {
+            for r in clip.releases ?? [] where r.time < t { play.released.insert(r.bone) }
+        }
+        playing = play
+    }
+
+    /// Stops the clip playing, giving back the wax it held.
+    mutating func endClip() {
+        guard let play = playing else { return }
+        poolVolume += play.reserved
+        playing = nil
+    }
+
+    /// Replaces the clips — an editor's edit — without starting the lamp
+    /// over: a clip playing carries on as its new version, its bones under
+    /// the ids they had.
+    public mutating func setClips(_ new: [LampClip]) {
+        clips = new
+        guard var play = playing else { return }
+        guard let clip = new.first(where: { $0.name == play.clip.name }), !clip.keys.isEmpty else {
+            endClip()
+            return
+        }
+        play.clip = clip
+        for name in clip.boneNames where play.ids[name] == nil { play.ids[name] = newID() }
+        playing = play
+    }
+
+    /// Takes the choice of clip from the lamp (`audition`), or gives it back.
+    public mutating func setAudition(_ next: Audition) {
+        let was = audition
+        audition = next
+        switch next {
+        case .off:
+            if case .hold = was { endClip() }
+        case .hold(let name, let t):
+            guard let clip = clips.first(where: { $0.name == name }), !clip.keys.isEmpty else {
+                audition = .off
+                return
+            }
+            if var play = playing, play.clip.name == name, case .hold = was {
+                play.t = t
+                playing = play
+            } else {
+                endClip()
+                begin(clip, unit: unit(for: clip), at: t)
+            }
+        case .play(let name, let from, _):
+            guard let clip = clips.first(where: { $0.name == name }), !clip.keys.isEmpty else {
+                audition = .off
+                return
+            }
+            endClip()
+            begin(clip, unit: unit(for: clip), at: from)
+        }
     }
 
     /// Where a clip's point is in the volume: from the plume's base on the
@@ -309,8 +396,10 @@ public struct LavaLampModel: Sendable {
 
     mutating func playClip(_ h: Float, _ p: FluidParams) {
         guard var play = playing else { return }
+        var held = false
+        if case .hold = audition { held = true }
         // More heat under it, a quicker plume.
-        play.t += h * min(max(p.heaterPower / 1.5, 0.3), 2)
+        if !held { play.t += h * min(max(p.heaterPower / 1.5, 0.3), 2) }
         // It carries the core's heat away with it.
         coreTemperature -= h * 0.03 * (coreTemperature - poolTemperature)
 
@@ -323,7 +412,7 @@ public struct LavaLampModel: Sendable {
         poolVolume -= reserved - play.reserved
         play.reserved = reserved
 
-        for r in play.clip.releases ?? [] where r.time <= play.t && !play.released.contains(r.bone) {
+        for r in play.clip.releases ?? [] where !held && r.time <= play.t && !play.released.contains(r.bone) {
             play.released.insert(r.bone)
             guard let pose = play.clip.pose(of: r.bone, at: play.t), let id = play.ids[r.bone] else { continue }
             let volume = pose.ballVolume * cube
@@ -340,11 +429,18 @@ public struct LavaLampModel: Sendable {
             if let pose = play.clip.pose(of: name, at: play.t) { play.last[name] = place(pose.at, play) }
         }
 
-        if play.t >= play.clip.length {
+        if !held, play.t >= play.clip.length {
             // What was held for a release that never came goes back.
             poolVolume += play.reserved
             coreTemperature = poolTemperature + 0.02
             playing = nil
+            if case .play(let name, _, let loop) = audition {
+                if loop, let clip = clips.first(where: { $0.name == name }) {
+                    begin(clip, unit: unit(for: clip), at: 0)
+                } else {
+                    audition = .off
+                }
+            }
             return
         }
         playing = play

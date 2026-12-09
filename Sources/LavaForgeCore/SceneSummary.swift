@@ -35,6 +35,10 @@ public struct SceneSummary: Equatable, Sendable {
     public var previewCamera: Int32
     /// Active 3D viewport gizmo mode.
     public var gizmoMode: GizmoMode
+    /// `selected`'s volume model; nil when it is not a volume.
+    public var selectedModel: VolumeModel?
+    /// A lamp volume's clips (`selected`'s).
+    public var selectedClips: [LampClip]
 
     public init(
         nodes: [Entry], selected: Int32, paused: Bool,
@@ -44,7 +48,9 @@ public struct SceneSummary: Equatable, Sendable {
         selectedFluid: FluidParams = FluidParams(),
         selectedCamera: CameraConfig = CameraConfig(),
         previewCamera: Int32 = -1,
-        gizmoMode: GizmoMode = .move
+        gizmoMode: GizmoMode = .move,
+        selectedModel: VolumeModel? = nil,
+        selectedClips: [LampClip] = []
     ) {
         self.nodes = nodes
         self.selected = selected
@@ -56,6 +62,8 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedCamera = selectedCamera
         self.previewCamera = previewCamera
         self.gizmoMode = gizmoMode
+        self.selectedModel = selectedModel
+        self.selectedClips = selectedClips
     }
 
     public init(
@@ -74,7 +82,9 @@ public struct SceneSummary: Equatable, Sendable {
             selectedFluid: sel?.volume?.fluid ?? FluidParams(),
             selectedCamera: sel?.camera ?? CameraConfig(),
             previewCamera: previewCamera,
-            gizmoMode: gizmoMode
+            gizmoMode: gizmoMode,
+            selectedModel: sel?.volume?.model,
+            selectedClips: sel?.volume?.clips ?? []
         )
     }
 

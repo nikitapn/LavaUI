@@ -63,6 +63,8 @@ final class EngineLink: @unchecked Sendable {
     var onStatus: ((Status) -> Void)?
     var onScene: ((SceneSummary) -> Void)?
     var onTransform: ((Int32, Transform) -> Void)?
+    /// An auditioned clip's playhead: node, clip, seconds (below zero: stopped).
+    var onClipPlayback: ((Int32, String, Float) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -449,6 +451,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onTransform?(node, value) }
     }
 
+    fileprivate func clipPlayback(node: Int32, clip: String, time: Float, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onClipPlayback?(node, clip, time) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -570,5 +577,9 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func failed(message: String) {
         link?.notice(message)
+    }
+
+    override func clipPlayback(node: Int32, clip: String, time: Float) {
+        link?.clipPlayback(node: node, clip: clip, time: time, instance: epoch)
     }
 }

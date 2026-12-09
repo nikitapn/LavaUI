@@ -600,7 +600,15 @@ Sources/
                    keyframed bones in the plume's frame, in the bottle's
                    half-width, with releases that hand a bone to the physics
                    as a free blob; the lamp picks one by weight when the pool
-                   is ready. No clips, and it plays its built-in plume. The fluid cannot pinch a lamp's
+                   is ready. No clips, and it plays its built-in plume.
+                   The app edits them (Clips in the toolbar on a lamp
+                   volume, `Sources/LavaForgeApp/ClipEditor.swift`; the
+                   editing itself is `LampClipEditing.swift`, tested): every
+                   change goes to the engine as JSON (`SetLampClips`, which
+                   swaps clips without starting the lamp over) while the clip
+                   is held at the playhead (`AuditionClip`), and Play/Loop
+                   hand it to the physics, the engine sending the playhead
+                   back (`ClipPlayback`). Save Scene writes them. The fluid cannot pinch a lamp's
                    neck off at a grid that runs in real time (40x72x40;
                    80x144x80 is about 1 fps), which is why the demo and the
                    lock screen use `lamp`. A frame is two render passes:

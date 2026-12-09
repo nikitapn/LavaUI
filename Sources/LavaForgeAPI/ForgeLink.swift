@@ -81,7 +81,9 @@ extension ForgeScene {
             selectedFluid: ForgeFluidParams(summary.selectedFluid),
             selectedCamera: ForgeCameraConfig(summary.selectedCamera),
             previewCamera: summary.previewCamera,
-            gizmoMode: summary.gizmoMode.rawValue
+            gizmoMode: summary.gizmoMode.rawValue,
+            selectedModel: summary.selectedModel.map { $0 == .lamp ? 2 : 1 } ?? 0,
+            selectedClips: LampClip.json(summary.selectedClips)
         )
     }
 }
@@ -101,7 +103,9 @@ extension SceneSummary {
             selectedFluid: FluidParams(scene.selectedFluid),
             selectedCamera: CameraConfig(scene.selectedCamera),
             previewCamera: scene.previewCamera,
-            gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move
+            gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move,
+            selectedModel: scene.selectedModel == 0 ? nil : scene.selectedModel == 2 ? .lamp : .fluid,
+            selectedClips: LampClip.decode(scene.selectedClips)
         )
     }
 }
@@ -145,4 +149,19 @@ public func forgeBlocking<T>(
     }
     guard done.wait(timeout: .now() + timeout) == .success else { throw ForgeCallError.timedOut }
     return try outcome!.get()
+}
+
+extension LampClip {
+    /// Clips as `ForgeScene.selectedClips` and `SetLampClips` carry them:
+    /// the scene file's JSON. Empty text for none.
+    public static func json(_ clips: [LampClip]) -> String {
+        guard !clips.isEmpty, let data = try? JSONEncoder().encode(clips) else { return "" }
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// The other way; text that does not decode is no clips.
+    public static func decode(_ text: String) -> [LampClip] {
+        guard !text.isEmpty else { return [] }
+        return (try? JSONDecoder().decode([LampClip].self, from: Data(text.utf8))) ?? []
+    }
 }

@@ -31,6 +31,10 @@ final class Engine: @unchecked Sendable {
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
     /// Each `lamp` volume's wax, by node; stepped once a frame.
     var lampModels: [Int32: LavaLampModel] = [:]
+    /// The lamp whose clip the app is auditioning, and when its playhead
+    /// was last sent.
+    var auditioned: Int32?
+    var playbackSent = ContinuousClock.now
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
@@ -178,6 +182,43 @@ final class Engine: @unchecked Sendable {
         scene.update(id) { $0.volume?.fluid = params }
         authored.update(id) { $0.volume?.fluid = params }
         dirty = true
+    }
+
+    func setLampClips(node id: Int32, _ clips: [LampClip]) {
+        guard scene[id]?.volume != nil else { return }
+        scene.update(id) { $0.volume?.clips = clips }
+        authored.update(id) { $0.volume?.clips = clips }
+        lampModels[id]?.setClips(clips)
+        dirty = true
+    }
+
+    /// `mode`: 0 off, 1 hold, 2 play once, 3 loop (`AuditionClip`).
+    func auditionClip(node id: Int32, clip: String, time: Float, mode: UInt8) {
+        guard var lamp = lampModels[id] else { return }
+        switch mode {
+        case 1: lamp.setAudition(.hold(clip: clip, time: time))
+        case 2, 3: lamp.setAudition(.play(clip: clip, from: time, loop: mode == 3))
+        default: lamp.setAudition(.off)
+        }
+        lampModels[id] = lamp
+        auditioned = lamp.audition == .off ? nil : id
+        dirty = true
+    }
+
+    /// Where an auditioned clip is, to the app, at most fifteen times a
+    /// second; once more when it stops.
+    func reportPlayback() {
+        guard let id = auditioned else { return }
+        let lamp = lampModels[id]
+        let now = ContinuousClock.now
+        if lamp == nil || lamp!.audition == .off {
+            auditioned = nil
+            outbox?.sendUnreliable { $0.clipPlayback(node: id, clip: "", time: -1) }
+            return
+        }
+        guard now - playbackSent > .milliseconds(66), let p = lamp!.playback else { return }
+        playbackSent = now
+        outbox?.sendUnreliable { $0.clipPlayback(node: id, clip: p.clip, time: p.time) }
     }
 
     func setCameraConfig(node id: Int32, _ raw: CameraConfig) {
@@ -811,11 +852,14 @@ final class Engine: @unchecked Sendable {
                 let first = blobs.count
                 if volume.model == .lamp {
                     var lamp = resetVolumes ? nil : lampModels[node.id]
-                    if lamp == nil || lamp!.box != volume.box || lamp!.clips != volume.clips {
+                    if lamp == nil || lamp!.box != volume.box {
                         lamp = LavaLampModel(box: volume.box, crossover: f.crossoverTemp, clips: volume.clips)
+                    } else if lamp!.clips != volume.clips {
+                        lamp!.setClips(volume.clips)
                     }
                     lamp!.step(simDt, f)
                     lampModels[node.id] = lamp
+                    if auditioned == node.id { reportPlayback() }
                     blobs += lamp!.bones.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
                 }
                 blobRanges.append(first..<blobs.count)
