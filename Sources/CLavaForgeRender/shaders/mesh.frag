@@ -1,6 +1,23 @@
 #version 450
-// Lit in linear light, written sRGB-encoded: the target is UNORM and the
-// compositor treats its bytes as sRGB already (docs/colour-and-blending.md).
+// Forward PBR (Cook-Torrance GGX) surface shader writing linear HDR.
+// Tonemapping (AgX), bloom, and sRGB encoding run in the final composite pass.
+
+const float PI = 3.14159265359;
+
+struct Light {
+  vec4 posKind;    // xyz = world position, w = float(kind: 0 dir, 1 point, 2 spot)
+  vec4 dirRange;   // xyz = normalized direction, w = range (0 = infinite)
+  vec4 colorInt;   // rgb = linear color, w = intensity
+  vec4 spotRadius; // x = innerCos, y = outerCos, z = source radius
+};
+
+layout(std430, set = 0, binding = 1) readonly buffer Lights {
+  uint lightCount;
+  uint _pad0;
+  uint _pad1;
+  uint _pad2;
+  Light lights[];
+};
 
 layout(push_constant) uniform Push {
   mat4 viewProj;
@@ -14,58 +31,263 @@ layout(location = 3) flat in vec4 vColor;
 layout(location = 4) flat in vec4 vParams;
 layout(location = 5) flat in vec4 vMaterial;
 layout(location = 6) in vec2 vUv;
+layout(location = 7) flat in vec4 vPbr;
 layout(location = 0) out vec4 outColor;
 
 vec3 toLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
 }
 
-vec3 toSrgb(vec3 c) {
-  c = clamp(c, 0.0, 1.0);
-  return mix(c * 12.92, 1.055 * pow(c, vec3(1.0 / 2.4)) - 0.055,
-             step(0.0031308, c));
+float hash31(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.x + p.y) * p.z);
+}
+
+vec3 hash33(vec3 p) {
+  p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  p += dot(p, p.yxz + 33.33);
+  return fract((p.xxy + p.yxx) * p.zyx);
+}
+
+float noise3D(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  vec3 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash31(i + vec3(0, 0, 0)), hash31(i + vec3(1, 0, 0)), u.x),
+        mix(hash31(i + vec3(0, 1, 0)), hash31(i + vec3(1, 1, 0)), u.x), u.y),
+    mix(mix(hash31(i + vec3(0, 0, 1)), hash31(i + vec3(1, 0, 1)), u.x),
+        mix(hash31(i + vec3(0, 1, 1)), hash31(i + vec3(1, 1, 1)), u.x), u.y),
+    u.z
+  );
+}
+
+// Sparse 3D trapped micro-bubbles inside molten wax (Worley-style pinpoints).
+float microBubbles(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  float minD = 1.0;
+  float seed = 0.0;
+  for (int z = -1; z <= 1; ++z) {
+    for (int y = -1; y <= 1; ++y) {
+      for (int x = -1; x <= 1; ++x) {
+        vec3 cell = i + vec3(x, y, z);
+        vec3 rnd = hash33(cell);
+        vec3 diff = vec3(x, y, z) + rnd - f;
+        float d = length(diff);
+        if (d < minD) {
+          minD = d;
+          seed = rnd.x;
+        }
+      }
+    }
+  }
+  // Only ~30% of cells contain a visible micro-bubble.
+  float keep = step(0.70, seed);
+  return keep * smoothstep(0.18, 0.04, minD);
+}
+
+// Subtle procedural 3D bump for molten wax normal perturbation.
+vec3 waxBumpNormal(vec3 N, vec3 p) {
+  float e = 0.025;
+  float n0 = noise3D(p * 11.0) * 0.65 + noise3D(p * 26.0) * 0.35;
+  float nx = noise3D((p + vec3(e, 0, 0)) * 11.0) * 0.65 + noise3D((p + vec3(e, 0, 0)) * 26.0) * 0.35;
+  float ny = noise3D((p + vec3(0, e, 0)) * 11.0) * 0.65 + noise3D((p + vec3(0, e, 0)) * 26.0) * 0.35;
+  float nz = noise3D((p + vec3(0, 0, e)) * 11.0) * 0.65 + noise3D((p + vec3(0, 0, e)) * 26.0) * 0.35;
+  vec3 grad = (vec3(nx, ny, nz) - vec3(n0)) / e;
+  // Project gradient onto tangent plane so it only tilts the normal.
+  grad -= N * dot(grad, N);
+  return normalize(N - grad * 0.014);
+}
+
+float D_GGX(float NdotH, float alpha) {
+  float a2 = alpha * alpha;
+  float d = (NdotH * NdotH) * (a2 - 1.0) + 1.0;
+  return a2 / max(PI * d * d, 1e-6);
+}
+
+float G_SchlickGGX(float NdotV, float k) {
+  return NdotV / max(NdotV * (1.0 - k) + k, 1e-6);
+}
+
+float G_Smith(float NdotV, float NdotL, float roughness) {
+  float r = roughness + 1.0;
+  float k = (r * r) * 0.125;
+  return G_SchlickGGX(NdotV, k) * G_SchlickGGX(NdotL, k);
+}
+
+vec3 F_Schlick(float cosTheta, vec3 F0) {
+  return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+vec3 evalEnvironment(vec3 dir, float roughness) {
+  vec3 floorCol = vec3(0.02, 0.02, 0.026);
+  vec3 horizonCol = vec3(0.06, 0.065, 0.08);
+  vec3 skyCol = vec3(0.15, 0.17, 0.21);
+  float t = dir.y * 0.5 + 0.5;
+  vec3 env = t < 0.5 ? mix(floorCol, horizonCol, t * 2.0)
+                     : mix(horizonCol, skyCol, (t - 0.5) * 2.0);
+  float strip = pow(max(dir.y, 0.0), mix(18.0, 2.0, roughness));
+  return env + vec3(0.24, 0.26, 0.30) * strip * (1.0 - 0.5 * roughness);
 }
 
 void main() {
-  vec3 base = toLinear(vColor.rgb);
+  vec3 albedo = toLinear(vColor.rgb);
 
   float checker = vParams.x;
   if (checker > 0.0) {
     vec2 cell = floor((vLocal.xz + 0.5) * checker);
-    base *= mod(cell.x + cell.y, 2.0) < 0.5 ? 1.0 : 0.82;
+    albedo *= mod(cell.x + cell.y, 2.0) < 0.5 ? 1.0 : 0.80;
   }
 
-  vec3 n = normalize(vNormal);
-  vec3 view = normalize(pc.eye.xyz - vWorld);
-  const vec3 light = normalize(vec3(0.45, 0.85, 0.35));
-  float diffuse = max(dot(n, light), 0.0);
-  float sky = 0.5 + 0.5 * n.y;
-  vec3 lit = base * (0.18 + 0.12 * sky + 0.8 * diffuse);
-  // A highlight from the same light, which is most of what tells glass and
-  // wax from paint.
-  float specular = pow(max(dot(n, normalize(light + view)), 0.0), 48.0);
-  lit += vec3(0.35 * specular);
-  // Emissive: that share of the colour shows whatever the light does.
-  lit = mix(lit, base, vParams.w);
+  vec3 N = normalize(vNormal);
+  vec3 V = normalize(pc.eye.xyz - vWorld);
+  bool isWax = vMaterial.x > 1.5;
 
-  // Wax, lit by the bulb under it and glowing with its simulated temperature
-  // (carried in vUv.x): hot rising wax glows bright yellow-orange, while cool
-  // sinking wax deepens toward rich orange-red.
-  if (vMaterial.x > 1.5) {
-    float heightHeat = 1.0 - clamp((vLocal.y - vMaterial.y) / max(vMaterial.z - vMaterial.y, 1e-3), 0.0, 1.0);
-    float heat = clamp(mix(heightHeat, vUv.x, 0.72), 0.0, 1.0);
-    vec3 hot = mix(base, toLinear(vec3(1.0, 0.88, 0.42)), 0.75 * heat * heat);
-    float bulb = max(-n.y, 0.0);
-    float edge = pow(1.0 - max(dot(n, view), 0.0), 2.0);
-    vec3 glow = hot * (0.3 + 0.9 * heat) + hot * edge * (0.35 + 0.6 * heat);
-    lit = mix(lit, glow, vParams.w) + hot * bulb * 0.35 * heightHeat;
+  if (isWax) {
+    N = waxBumpNormal(N, vLocal);
+  }
+  float NdotV = max(dot(N, V), 1e-4);
+
+  float metallic = isWax ? 0.0 : clamp(vPbr.x, 0.0, 1.0);
+  // Molten wax in liquid has a smooth, glossy interface (~0.13 roughness)
+  // that catches sharp specular/refraction rings from the bulb underneath.
+  float roughness = isWax ? 0.13 : clamp(vPbr.y, 0.04, 1.0);
+  float alpha = roughness * roughness;
+  vec3 F0 = mix(vec3(0.04), albedo, metallic);
+
+  // Ambient IBL (scaled by pc.eye.w: 1.0 in Studio mode, ~0.04 in Scene mode).
+  float ambientScale = max(pc.eye.w, 0.0);
+  vec3 Fenv = F0 + (max(vec3(1.0 - roughness), F0) - F0) *
+                   pow(clamp(1.0 - NdotV, 0.0, 1.0), 5.0);
+  vec3 kD_env = (1.0 - Fenv) * (1.0 - metallic);
+  vec3 irradiance = evalEnvironment(N, 1.0) * ambientScale;
+  vec3 prefiltered = evalEnvironment(reflect(-V, N), roughness) * ambientScale;
+  vec3 lit = kD_env * albedo * irradiance + Fenv * prefiltered * (isWax ? 0.25 : 0.65);
+
+  // Direct lighting from all scene lights (directional, point, spot).
+  vec3 waxSubsurface = vec3(0.0);
+  vec3 waxCaustic = vec3(0.0);
+  uint count = min(lightCount, 64u);
+  for (uint i = 0u; i < count; ++i) {
+    Light light = lights[i];
+    int kind = int(light.posKind.w + 0.5);
+    vec3 L;
+    float attenuation = 1.0;
+    float dist = 1e6;
+
+    if (kind == 0) {
+      L = normalize(-light.dirRange.xyz);
+    } else {
+      vec3 toLight = light.posKind.xyz - vWorld;
+      float d2 = dot(toLight, toLight);
+      dist = sqrt(max(d2, 1e-6));
+      L = toLight / dist;
+      float radius = max(light.spotRadius.z, 0.05);
+      attenuation = 1.0 / (d2 + radius * radius);
+      float range = light.dirRange.w;
+      if (range > 0.0) {
+        float ratio = clamp(dist / range, 0.0, 1.0);
+        float window = 1.0 - ratio * ratio * ratio * ratio;
+        attenuation *= max(window * window, 0.0);
+      }
+      if (kind == 2) {
+        float cosTheta = dot(-L, normalize(light.dirRange.xyz));
+        float denom = max(light.spotRadius.x - light.spotRadius.y, 1e-4);
+        attenuation *= clamp((cosTheta - light.spotRadius.y) / denom, 0.0, 1.0);
+      }
+    }
+
+    vec3 radiance = light.colorInt.rgb * light.colorInt.w * attenuation;
+    if (dot(radiance, radiance) < 1e-8) continue;
+
+    float specAlpha = clamp(alpha + light.spotRadius.z / max(2.0 * dist, 0.1),
+                            0.0016, 1.0);
+    vec3 H = normalize(V + L);
+    float NdotL = max(dot(N, L), 0.0);
+    float NdotH = max(dot(N, H), 0.0);
+    float HdotV = max(dot(H, V), 0.0);
+
+    if (NdotL > 0.0) {
+      float D = D_GGX(NdotH, specAlpha);
+      float G = G_Smith(NdotV, NdotL, roughness);
+      vec3 F = F_Schlick(HdotV, F0);
+      vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-5);
+      vec3 kD = (1.0 - F) * (1.0 - metallic);
+      lit += (kD * albedo / PI + spec) * radiance * NdotL;
+    }
+
+    // Molten wax optical transmission + glossy underside bulb caustic ring:
+    // the bulb underneath refracts through the rounded bottom of each floating
+    // blob, creating a bright golden lens/ring on the underside and a warm
+    // translucent rim around the silhouette.
+    if (isWax && kind == 1) {
+      float facingBulb = clamp(dot(N, L), 0.0, 1.0);
+      float wrap = clamp((dot(N, L) + 0.65) / 1.65, 0.0, 1.0);
+      // Internal refraction ray entering the wax ball from the viewer:
+      vec3 refr = refract(-V, N, 1.0 / 1.32);
+      float refrAlign = max(dot(normalize(refr), L), 0.0);
+      // Focused caustic ring on the underside belly facing the bulb:
+      float causticCore = pow(refrAlign, 10.0) * smoothstep(0.15, 0.65, facingBulb);
+      float causticRing = smoothstep(0.50, 0.78, facingBulb) *
+                          (1.0 - smoothstep(0.82, 0.98, facingBulb)) *
+                          pow(1.0 - NdotV, 0.65);
+      waxCaustic += radiance * (causticCore * 0.95 + causticRing * 1.15);
+
+      // Back-lit subsurface transmission through thinner edges & necks.
+      float backLit = pow(clamp(dot(V, -L + N * 0.35), 0.0, 1.0), 2.5);
+      waxSubsurface += radiance * (0.42 * wrap + 0.55 * backLit);
+    }
+  }
+
+  // Emissive contribution (HDR-capable so bright emissives bloom).
+  if (!isWax) {
+    lit = mix(lit, albedo * 1.4, vParams.w);
+  } else {
+    float yNorm = clamp((vLocal.y - vMaterial.y) /
+                        max(vMaterial.z - vMaterial.y, 1e-3), 0.0, 1.0);
+    float heightHeat = 1.0 - yNorm;
+    float heat = clamp(mix(heightHeat, vUv.x, 0.55), 0.0, 1.0);
+
+    // Subtle organic internal mottling & trapped micro-bubbles.
+    float mottle = 0.90 + 0.20 * noise3D(vLocal * 7.5);
+    float bubbles = microBubbles(vLocal * 22.0);
+
+    // Real lava lamp colour ramp:
+    //   cool upper blobs -> deep fiery red-orange
+    //   warm mid/stem    -> glowing tangerine
+    //   bottom bulb pool -> intense creamy white-yellow (HDR > 4.0 -> blooms!)
+    vec3 deepRed = albedo * vec3(1.05, 0.32, 0.06);
+    vec3 midOrange = mix(albedo, toLinear(vec3(1.0, 0.42, 0.04)), 0.55);
+    vec3 hotYellow = toLinear(vec3(1.0, 0.94, 0.62));
+    vec3 bulbWhite = toLinear(vec3(1.0, 0.99, 0.86));
+
+    // Thick blob centres stay deeper red-orange; thinner grazing edges glow brighter.
+    float rim = pow(1.0 - NdotV, 2.2);
+    vec3 bodyCol = mix(deepRed, midOrange, clamp(heat * 1.15 + rim * 0.45, 0.0, 1.0));
+    bodyCol = mix(bodyCol, hotYellow, smoothstep(0.55, 0.95, heat) * 0.85);
+    bodyCol *= mottle;
+
+    // Blinding incandescent bulb pool right at the bottom of the bottle.
+    float bulbPool = exp(-yNorm * 6.8);
+    vec3 baseGlow = mix(hotYellow, bulbWhite, smoothstep(0.35, 0.85, bulbPool)) *
+                    (4.8 * bulbPool);
+
+    // Translucent outer glow + underside refracted caustic + micro-bubble glints.
+    vec3 selfGlow = bodyCol * (0.55 + 1.05 * heat)
+                  + mix(midOrange, hotYellow, heat) * rim * (0.45 + 0.85 * heat)
+                  + baseGlow;
+    vec3 sss = bodyCol * waxSubsurface * (0.35 + 0.55 * heat);
+    vec3 causticCol = mix(hotYellow, bulbWhite, 0.55) * waxCaustic * (0.55 + 0.75 * heightHeat);
+    vec3 bubbleCol = mix(hotYellow, bulbWhite, bulbPool) * bubbles * (0.35 + 1.4 * heightHeat);
+
+    lit = mix(lit, selfGlow, vParams.w) + sss + causticCol + bubbleCol;
   }
 
   bool selected = vParams.y > 0.5;
   vec3 orange = toLinear(vec3(1.0, 0.62, 0.18));
 
-  // The unit cube's edges: where two of the local coordinates sit on its
-  // surface. fwidth keeps the line a pixel or so wide at any distance.
   if (vParams.z > 0.5) {
     vec3 d = 0.5 - abs(vLocal);
     vec3 w = fwidth(vLocal) * 1.5;
@@ -73,13 +295,10 @@ void main() {
     float edge = clamp(near.x * near.y + near.y * near.z + near.x * near.z, 0.0, 1.0);
     lit = mix(lit, selected ? orange : lit * 0.55, edge);
   }
-  // Any other mesh shows it is selected by its silhouette: a rim that is
-  // brightest where the surface turns away from the eye.
   if (selected) {
-    float rim = pow(1.0 - max(dot(n, view), 0.0), 2.5);
-    lit += orange * rim * 0.9 + toLinear(vec3(0.10, 0.06, 0.0));
+    float rim = pow(1.0 - NdotV, 2.5);
+    lit += orange * rim * 1.2 + toLinear(vec3(0.10, 0.06, 0.0));
   }
 
-  // Blended, when alpha is below one, in sRGB as the rest of Lava blends.
-  outColor = vec4(toSrgb(lit), vColor.a);
+  outColor = vec4(max(lit, vec3(0.0)), vColor.a);
 }

@@ -38,6 +38,8 @@ final class Engine: @unchecked Sendable {
     var camera = OrbitCamera()
     var selected: Int32 = -1
     var paused = false
+    /// Whether the editor's auxiliary studio light and ambient IBL are on.
+    var studioLight = true
     var gizmoMode: GizmoMode = .move
     var hoveredHandle: GizmoHandle?
     var activeDrag: GizmoDrag?
@@ -238,6 +240,27 @@ final class Engine: @unchecked Sendable {
         if id == selected { sendScene() }
     }
 
+    func setLightConfig(node id: Int32, _ raw: LightConfig) {
+        guard scene[id]?.light != nil else { return }
+        var config = raw
+        config.intensity = max(0, min(config.intensity, 200))
+        config.range = max(0, min(config.range, 500))
+        config.radius = max(0.01, min(config.radius, 10))
+        config.innerAngleDegrees = max(1, min(config.innerAngleDegrees, 89))
+        config.outerAngleDegrees = max(config.innerAngleDegrees, min(config.outerAngleDegrees, 90))
+        scene.update(id) { $0.light = config }
+        authored.update(id) { $0.light = config }
+        dirty = true
+        if id == selected { sendScene() }
+    }
+
+    func setStudioLight(_ enabled: Bool) {
+        guard studioLight != enabled else { return }
+        studioLight = enabled
+        dirty = true
+        sendScene()
+    }
+
     func setPreviewCamera(_ id: Int32) throws {
         if id < 0 {
             previewCamera = -1
@@ -296,6 +319,12 @@ final class Engine: @unchecked Sendable {
                 uniqueName("Camera"), parent: validParent,
                 transform: Transform(position: Vec3(0, 1.5, 4.2)),
                 camera: CameraConfig()
+            )
+        case 6: // Light
+            id = authored.add(
+                uniqueName("Light"), parent: validParent,
+                transform: Transform(position: Vec3(0, 2.2, 1.5)),
+                light: LightConfig()
             )
         default: // Group
             id = authored.add(uniqueName("Group"), parent: validParent)
@@ -667,7 +696,8 @@ final class Engine: @unchecked Sendable {
         lastSentTransform = scene[selected]?.transform
         let scene = ForgeScene(SceneSummary(
             scene, selected: selected, paused: paused,
-            gizmoMode: gizmoMode, previewCamera: previewCamera
+            gizmoMode: gizmoMode, previewCamera: previewCamera,
+            studioLight: studioLight
         ))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
     }
@@ -802,11 +832,17 @@ final class Engine: @unchecked Sendable {
         let viewProj = camera.projection(aspect: aspect) * camera.view
         var cam = LFCamera()
         copy(viewProj.floats, into: &cam.view_proj)
-        // The window's own dark, sRGB like every colour here.
-        copy([0.11, 0.12, 0.14, 1], into: &cam.clear)
+        // Studio mode uses neutral dark gray + full IBL; Scene mode drops to
+        // near-black so only real scene lights and the lamp bulb illuminate.
+        if studioLight {
+            copy([0.11, 0.12, 0.14, 1], into: &cam.clear)
+        } else {
+            copy([0.012, 0.012, 0.016, 1], into: &cam.clear)
+        }
 
         let eye = camera.eye
-        copy([eye.x, eye.y, eye.z, 1], into: &cam.eye)
+        let ambientScale: Float = studioLight ? 1.0 : 0.04
+        copy([eye.x, eye.y, eye.z, ambientScale], into: &cam.eye)
 
         // A selected group shows as everything under it. Parents come first,
         // so one pass knows each node's answer from its parent's.
@@ -879,6 +915,8 @@ final class Engine: @unchecked Sendable {
             instance.selected = lit.contains(node.id) ? 1 : 0
             instance.cube_edges = node.mesh == cubeMesh && node.checker == 0 ? 1 : 0
             instance.emissive = node.emissive
+            instance.metallic = node.metallic
+            instance.roughness = node.roughness
             if let glass = node.glass {
                 instance.glass = 1
                 instance.ior = glass.ior
@@ -892,6 +930,14 @@ final class Engine: @unchecked Sendable {
         for (node, world) in zip(scene.nodes, worlds) {
             if let camCfg = node.camera {
                 for v in Gizmo.buildCameraFrustum(world: world, config: camCfg, selected: node.id == selected) {
+                    overlayLines.append(LFOverlayVertex(
+                        position: (v.position.x, v.position.y, v.position.z),
+                        color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                    ))
+                }
+            }
+            if let lightCfg = node.light {
+                for v in Gizmo.buildLightIndicator(world: world, config: lightCfg, selected: node.id == selected) {
                     overlayLines.append(LFOverlayVertex(
                         position: (v.position.x, v.position.y, v.position.z),
                         color: (v.color.x, v.color.y, v.color.z, v.color.w)
@@ -915,6 +961,10 @@ final class Engine: @unchecked Sendable {
                     color: (v.color.x, v.color.y, v.color.z, v.color.w)
                 )
             }
+        }
+        let lights = collectSceneLights(scene: scene, worlds: worlds, studioLight: studioLight)
+        lights.withUnsafeBufferPointer { buf in
+            lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))
         }
         let fence = blobs.withUnsafeBufferPointer { blobBuffer in
             for (i, range) in blobRanges.enumerated() {
@@ -968,8 +1018,14 @@ final class Engine: @unchecked Sendable {
             let previewVP = camConfig.projection * CameraConfig.viewMatrix(world: camWorld)
             var pCam = LFCamera()
             copy(previewVP.floats, into: &pCam.view_proj)
-            copy([0.11, 0.12, 0.14, camConfig.transparent ? 0.0 : 1.0], into: &pCam.clear)
-            copy([camWorld.c3.x, camWorld.c3.y, camWorld.c3.z, 1], into: &pCam.eye)
+            if camConfig.transparent {
+                copy([0.0, 0.0, 0.0, 0.0], into: &pCam.clear)
+            } else if studioLight {
+                copy([0.11, 0.12, 0.14, 1.0], into: &pCam.clear)
+            } else {
+                copy([0.012, 0.012, 0.016, 1.0], into: &pCam.clear)
+            }
+            copy([camWorld.c3.x, camWorld.c3.y, camWorld.c3.z, ambientScale], into: &pCam.eye)
 
             // Clear selection highlight on the camera preview output.
             var previewInstances = instances
@@ -1041,4 +1097,79 @@ extension LFBlob {
         squash = bone.squash
         temperature = bone.temperature
     }
+}
+
+/// Builds the active `LFLight` list for the PBR & HDR renderer:
+/// - Any explicit `node.light` components in the scene.
+/// - A warm bulb point light at the base of every `volume` (lava lamp) node so
+///   the lamp physically illuminates the wax underside, glass, base, and floor.
+/// - A soft studio directional key light so non-lamp geometry stays legible.
+func collectSceneLights(scene: Scene, worlds: [Mat4], studioLight: Bool) -> [LFLight] {
+    var out: [LFLight] = []
+    var hasLampBulb = false
+    var hasExplicitDirectional = false
+
+    for (node, world) in zip(scene.nodes, worlds) {
+        if let cfg = node.light {
+            var light = LFLight()
+            light.kind = cfg.kind.rawValue
+            let pos = Vec3(world.c3.x, world.c3.y, world.c3.z)
+            let dir = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
+            light.position = (pos.x, pos.y, pos.z)
+            light.direction = (dir.x, dir.y, dir.z)
+            light.range = cfg.range
+            light.color = (cfg.color.x, cfg.color.y, cfg.color.z)
+            light.intensity = cfg.intensity
+            light.inner_cos = cosf(cfg.innerAngleDegrees * .pi / 180)
+            light.outer_cos = cosf(cfg.outerAngleDegrees * .pi / 180)
+            light.radius = cfg.radius
+            out.append(light)
+            if cfg.kind == .directional { hasExplicitDirectional = true }
+        }
+        if let volume = node.volume {
+            hasLampBulb = true
+            let localBulb = Vec3(
+                (volume.box.min.x + volume.box.max.x) * 0.5,
+                volume.box.min.y + 0.08,
+                (volume.box.min.z + volume.box.max.z) * 0.5
+            )
+            let worldBulb = world * Vec4(localBulb.x, localBulb.y, localBulb.z, 1)
+            // Warm incandescent bulb subtly tinted by the wax's own colour.
+            let r = 0.72 * 1.0 + 0.28 * node.color.x
+            let g = 0.72 * 0.72 + 0.28 * node.color.y
+            let b = 0.72 * 0.34 + 0.28 * node.color.z
+            var bulb = LFLight()
+            bulb.kind = LF_LIGHT_POINT
+            bulb.position = (worldBulb.x, worldBulb.y, worldBulb.z)
+            bulb.direction = (0, 1, 0)
+            bulb.range = 7.0
+            bulb.color = (r, g, b)
+            bulb.intensity = 4.8
+            bulb.radius = 0.18
+            out.append(bulb)
+        }
+    }
+
+    if studioLight && !hasExplicitDirectional {
+        var key = LFLight()
+        key.kind = LF_LIGHT_DIRECTIONAL
+        let dir = Vec3(-0.45, -0.85, -0.35).normalized
+        key.direction = (dir.x, dir.y, dir.z)
+        key.color = (1.0, 0.98, 0.95)
+        key.intensity = hasLampBulb ? 1.65 : 2.35
+        key.radius = 0.12
+        out.append(key)
+    }
+
+    // Never pass an empty list in dark Scene mode, or the renderer falls back
+    // to its built-in studio directional light.
+    if out.isEmpty {
+        var zero = LFLight()
+        zero.kind = LF_LIGHT_DIRECTIONAL
+        zero.direction = (0, -1, 0)
+        zero.intensity = 0
+        out.append(zero)
+    }
+
+    return out
 }

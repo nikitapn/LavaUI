@@ -155,6 +155,20 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetCameraConfig") { try await $0.setCameraConfig(node: id, config: fc) }
     }
 
+    func setLightConfig(_ config: LightConfig) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedLight = config
+        let fl = ForgeLightConfig(config)
+        link.send("SetLightConfig") { try await $0.setLightConfig(node: id, config: fl) }
+    }
+
+    func toggleStudioLight() {
+        let next = !scene.studioLight
+        scene.studioLight = next
+        link.send("SetStudioLight") { try await $0.setStudioLight(enabled: next) }
+    }
+
     func openCameraPreview(for nodeID: Int32) {
         let cam = scene.selectedCamera
         link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: nodeID) }

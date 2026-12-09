@@ -148,6 +148,11 @@ private struct Toolbar: View {
                 }
                 .agentId("mode-scale")
             }
+            Button(session.scene.studioLight ? "Studio" : "Scene",
+                   style: session.scene.studioLight ? style : activeStyle) {
+                session.toggleStudioLight()
+            }
+            .agentId("lighting-mode")
             if session.lampSelected {
                 Button("Clips", style: session.showsClips ? activeStyle : style) {
                     session.showsClips.toggle()
@@ -236,6 +241,7 @@ private struct SceneTree: View {
                 Button("+Cube", style: btnStyle) { session.addNode(kind: 1) }
                 Button("+Sph", style: btnStyle) { session.addNode(kind: 2) }
                 Button("+Cam", style: btnStyle) { session.addNode(kind: 5) }
+                Button("+Lgt", style: btnStyle) { session.addNode(kind: 6) }
                 Spacer()
                 if scene.selected >= 0 {
                     Button("Dup", style: btnStyle) { session.duplicateSelected() }
@@ -274,6 +280,7 @@ private struct SceneRow: View {
         case .mesh: "■"
         case .volume: "●"
         case .camera: "◉"
+        case .light: "✦"
         }
     }
 
@@ -541,6 +548,9 @@ private struct PropertiesPanel: View {
                         if entry.shape == .camera {
                             CameraSection(session: session, nodeID: entry.id)
                         }
+                        if entry.shape == .light {
+                            LightSection(session: session)
+                        }
                         if entry.shape == .volume {
                             FluidPhysicsSection(session: session)
                         }
@@ -566,6 +576,7 @@ private struct PropertiesPanel: View {
         case .mesh: kind = "Mesh"
         case .volume: kind = "Fluid Volume"
         case .camera: kind = "Camera"
+        case .light: kind = "Light"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
     }
@@ -615,6 +626,87 @@ private struct CameraSection: View {
                 style: session.scene.previewCamera == nodeID ? activeStyle : style
             ) {
                 session.openCameraPreview(for: nodeID)
+            }
+        }
+    }
+}
+
+private struct LightSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let light = session.scene.selectedLight
+        let style = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 6, padding: 6
+        )
+        let activeStyle = ButtonStyle(
+            background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+            cornerRadius: 6, padding: 6
+        )
+        return VStack(spacing: 8) {
+            Text("LIGHT", color: Theme.current.textDim)
+            HStack(alignment: .center, spacing: 4) {
+                Button("Point", style: light.kind == .point ? activeStyle : style) {
+                    var next = session.scene.selectedLight
+                    next.kind = .point
+                    session.setLightConfig(next)
+                }
+                Button("Spot", style: light.kind == .spot ? activeStyle : style) {
+                    var next = session.scene.selectedLight
+                    next.kind = .spot
+                    session.setLightConfig(next)
+                }
+                Button("Dir", style: light.kind == .directional ? activeStyle : style) {
+                    var next = session.scene.selectedLight
+                    next.kind = .directional
+                    session.setLightConfig(next)
+                }
+            }
+            FluidSlider(label: "Intensity", value: light.intensity, range: 0...40, decimals: 1) {
+                var next = session.scene.selectedLight
+                next.intensity = $0
+                session.setLightConfig(next)
+            }
+            if light.kind != .directional {
+                FluidSlider(label: "Range", value: light.range, range: 0...30, decimals: 1) {
+                    var next = session.scene.selectedLight
+                    next.range = $0
+                    session.setLightConfig(next)
+                }
+                FluidSlider(label: "Radius", value: light.radius, range: 0.02...2.0, decimals: 2) {
+                    var next = session.scene.selectedLight
+                    next.radius = $0
+                    session.setLightConfig(next)
+                }
+            }
+            if light.kind == .spot {
+                FluidSlider(label: "Inner (°)", value: light.innerAngleDegrees, range: 1...85, decimals: 0) {
+                    var next = session.scene.selectedLight
+                    next.innerAngleDegrees = $0
+                    next.outerAngleDegrees = max(next.outerAngleDegrees, $0)
+                    session.setLightConfig(next)
+                }
+                FluidSlider(label: "Outer (°)", value: light.outerAngleDegrees, range: 2...89, decimals: 0) {
+                    var next = session.scene.selectedLight
+                    next.outerAngleDegrees = max($0, next.innerAngleDegrees)
+                    session.setLightConfig(next)
+                }
+            }
+            FluidSlider(label: "Red", value: light.color.x, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedLight
+                next.color.x = $0
+                session.setLightConfig(next)
+            }
+            FluidSlider(label: "Green", value: light.color.y, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedLight
+                next.color.y = $0
+                session.setLightConfig(next)
+            }
+            FluidSlider(label: "Blue", value: light.color.z, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedLight
+                next.color.z = $0
+                session.setLightConfig(next)
             }
         }
     }

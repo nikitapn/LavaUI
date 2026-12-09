@@ -22,6 +22,8 @@ struct Instance {
   // thickness in world units. Wax: y and z the heights, in the mesh's own
   // space, of the bulb and of the coolest point above it.
   vec4 material;
+  // x: metallic (0..1), y: perceptual roughness (0.04..1).
+  vec4 pbr;
 };
 
 layout(std430, set = 0, binding = 0) readonly buffer Instances {
@@ -40,6 +42,7 @@ layout(location = 3) flat out vec4 vColor;
 layout(location = 4) flat out vec4 vParams;
 layout(location = 5) flat out vec4 vMaterial;
 layout(location = 6) out vec2 vUv;
+layout(location = 7) flat out vec4 vPbr;
 
 void main() {
   Instance inst = items[gl_InstanceIndex];
@@ -53,5 +56,6 @@ void main() {
   vParams = inst.params;
   vMaterial = inst.material;
   vUv = inUv;
+  vPbr = inst.pbr;
   gl_Position = pc.viewProj * world;
 }

@@ -38,6 +38,8 @@ public enum Shape: UInt8, Sendable {
     case volume = 2
     /// A scene camera with configurable render dimensions and FOV.
     case camera = 3
+    /// A scene light (directional, point, or spot).
+    case light = 4
 }
 
 /// Configurable camera attached to a `SceneNode`: defines its own render
@@ -81,6 +83,46 @@ public struct CameraConfig: Equatable, Codable, Sendable {
         let forward = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
         let up = Vec3(world.c1.x, world.c1.y, world.c1.z).normalized
         return Mat4.lookAt(eye: eye, target: eye + forward, up: up)
+    }
+}
+
+/// A scene light component attached to a `SceneNode`.
+public struct LightConfig: Equatable, Codable, Sendable {
+    public enum Kind: UInt32, Codable, Sendable {
+        case directional = 0
+        case point = 1
+        case spot = 2
+    }
+
+    public var kind: Kind
+    /// sRGB colour.
+    public var color: Vec3
+    /// Linear HDR intensity multiplier.
+    public var intensity: Float
+    /// Falloff range in world units (0 = infinite inverse-square).
+    public var range: Float
+    /// Emitter radius in world units (softens specular highlights & near-field).
+    public var radius: Float
+    /// Spot cone inner/outer half-angles in degrees.
+    public var innerAngleDegrees: Float
+    public var outerAngleDegrees: Float
+
+    public init(
+        kind: Kind = .point,
+        color: Vec3 = Vec3(1.0, 0.82, 0.55),
+        intensity: Float = 4.0,
+        range: Float = 8.0,
+        radius: Float = 0.15,
+        innerAngleDegrees: Float = 20,
+        outerAngleDegrees: Float = 35
+    ) {
+        self.kind = kind
+        self.color = color
+        self.intensity = intensity
+        self.range = range
+        self.radius = radius
+        self.innerAngleDegrees = innerAngleDegrees
+        self.outerAngleDegrees = outerAngleDegrees
     }
 }
 
@@ -236,15 +278,21 @@ public struct SceneNode: Equatable, Sendable {
     /// 0…1: how much of the colour shows regardless of light — wax with a
     /// lamp under it.
     public var emissive: Float
+    /// PBR metallic (0 = dielectric, 1 = metal) and perceptual roughness (0.04…1).
+    public var metallic: Float
+    public var roughness: Float
     public var script: ScriptBinding?
     public var volume: MetaballVolume?
     /// Drawn as glass rather than lit paint. A mesh's own; a volume ignores it.
     public var glass: Glass?
     /// Camera component: renders the scene from this node's pose at its own resolution.
     public var camera: CameraConfig?
+    /// Optional scene light emitted from this node's world pose.
+    public var light: LightConfig?
 
     public var shape: Shape {
         if camera != nil { return .camera }
+        if light != nil { return .light }
         if volume != nil { return .volume }
         return mesh < 0 ? .group : .mesh
     }
@@ -252,8 +300,9 @@ public struct SceneNode: Equatable, Sendable {
     public init(
         id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
-        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
-        glass: Glass? = nil, camera: CameraConfig? = nil
+        emissive: Float = 0, metallic: Float = 0, roughness: Float = 0.45,
+        script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
+        glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -263,10 +312,13 @@ public struct SceneNode: Equatable, Sendable {
         self.color = color
         self.checker = checker
         self.emissive = emissive
+        self.metallic = metallic
+        self.roughness = roughness
         self.script = script
         self.volume = volume
         self.glass = glass
         self.camera = camera
+        self.light = light
     }
 }
 
@@ -285,16 +337,18 @@ public struct Scene: Sendable {
     public mutating func add(
         _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
-        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
-        glass: Glass? = nil, camera: CameraConfig? = nil
+        emissive: Float = 0, metallic: Float = 0, roughness: Float = 0.45,
+        script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
+        glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
         let id = nextID
         nextID += 1
         nodes.append(SceneNode(
             id: id, name: name, parent: parent, transform: transform,
-            mesh: mesh, color: color, checker: checker, emissive: emissive, script: script,
-            volume: volume, glass: glass, camera: camera
+            mesh: mesh, color: color, checker: checker, emissive: emissive,
+            metallic: metallic, roughness: roughness, script: script,
+            volume: volume, glass: glass, camera: camera, light: light
         ))
         return id
     }

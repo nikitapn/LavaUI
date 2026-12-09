@@ -128,10 +128,13 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var color: [Float]
         public var checker: Float?
         public var emissive: Float?
+        public var metallic: Float?
+        public var roughness: Float?
         public var script: ScriptRecord?
         public var glass: GlassRecord?
         public var volume: VolumeRecord?
         public var camera: CameraConfig?
+        public var light: LightConfig?
     }
 
     /// A public parameter exposed by a scene to host apps embedding it via `BakedScene`.
@@ -200,10 +203,13 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 color: [node.color.x, node.color.y, node.color.z, node.color.w],
                 checker: node.checker != 0 ? node.checker : nil,
                 emissive: node.emissive != 0 ? node.emissive : nil,
+                metallic: node.metallic != 0 ? node.metallic : nil,
+                roughness: abs(node.roughness - 0.45) > 1e-4 ? node.roughness : nil,
                 script: node.script.map(ScriptRecord.init),
                 glass: node.glass.map(GlassRecord.init),
                 volume: node.volume.map(VolumeRecord.init),
-                camera: node.camera
+                camera: node.camera,
+                light: node.light
             )
         }
     }
@@ -248,10 +254,13 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 color: col,
                 checker: record.checker ?? 0,
                 emissive: record.emissive ?? 0,
+                metallic: record.metallic ?? 0,
+                roughness: record.roughness ?? 0.45,
                 script: record.script?.binding,
                 volume: record.volume?.volume,
                 glass: record.glass?.glass,
-                camera: record.camera
+                camera: record.camera,
+                light: record.light
             )
             scene.adopt(node)
         }

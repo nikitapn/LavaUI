@@ -73,6 +73,7 @@ struct LavaForgeApp {
                         MenuItem("Add Group", id: "object.group") { session.addNode(kind: 0) }
                         MenuItem("Add Fluid Volume", id: "object.volume") { session.addNode(kind: 4) }
                         MenuItem("Add Camera", id: "object.camera") { session.addNode(kind: 5) }
+                        MenuItem("Add Light", id: "object.light") { session.addNode(kind: 6) }
                         MenuSeparator()
                         MenuItem(
                             "Duplicate", id: "object.duplicate",

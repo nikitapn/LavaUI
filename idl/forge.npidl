@@ -97,6 +97,20 @@ message ForgeCameraConfig {
   transparent: boolean;
 }
 
+/// Configurable scene light component (directional, point, or spot).
+message ForgeLightConfig {
+  /// 0 directional, 1 point, 2 spot (`LavaForgeCore.LightConfig.Kind`).
+  kind: u32;
+  r: f32;
+  g: f32;
+  b: f32;
+  intensity: f32;
+  range: f32;
+  radius: f32;
+  innerAngleDegrees: f32;
+  outerAngleDegrees: f32;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
@@ -111,6 +125,10 @@ message ForgeScene {
   selectedFluid: ForgeFluidParams;
   /// Selected camera's configuration (meaningful when selected is a camera).
   selectedCamera: ForgeCameraConfig;
+  /// Selected light's configuration (meaningful when selected is a light).
+  selectedLight: ForgeLightConfig;
+  /// Whether the editor's auxiliary studio light and ambient IBL are on.
+  studioLight: boolean;
   /// Node ID currently shown in the Camera Preview window, or -1.
   previewCamera: i32;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
@@ -230,11 +248,17 @@ interface ForgeEngine {
   /// Updates a camera node's dimensions, FOV, and transparency live.
   void SetCameraConfig(node: in i32, config: in ForgeCameraConfig);
 
+  /// Updates a light node's kind, colour, intensity, range, and cone live.
+  void SetLightConfig(node: in i32, config: in ForgeLightConfig);
+
+  /// Toggles the editor's auxiliary studio lighting and ambient IBL.
+  void SetStudioLight(enabled: in boolean);
+
   /// Starts or stops rendering target 1 (the Camera Preview window) from `node`
   /// (-1 stops the preview target and frees its buffers).
   void SetPreviewCamera(node: in i32) raises(EngineFailure);
 
-  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume, 5 camera.
+  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume, 5 camera, 6 light.
   i32 AddNode(kind: in u8, parent: in i32);
   void DeleteNode(node: in i32);
   i32 DuplicateNode(node: in i32);

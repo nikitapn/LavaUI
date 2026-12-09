@@ -65,7 +65,38 @@ typedef struct {
   uint32_t glass;
   float ior;
   float thickness;
+  /// PBR metallic (0 = dielectric, 1 = metal) and perceptual roughness (0…1;
+  /// <= 0 uses the renderer's default 0.45).
+  float metallic;
+  float roughness;
 } LFInstance;
+
+/// Light kinds for `LFLight::kind`.
+#define LF_LIGHT_DIRECTIONAL 0u
+#define LF_LIGHT_POINT       1u
+#define LF_LIGHT_SPOT        2u
+
+/// One scene light, evaluated by the PBR surface and glass shaders.
+typedef struct {
+  /// World position (point / spot).
+  float position[3];
+  /// LF_LIGHT_DIRECTIONAL, LF_LIGHT_POINT, or LF_LIGHT_SPOT.
+  uint32_t kind;
+  /// World-space direction the light shines (directional / spot, normalized).
+  float direction[3];
+  /// Attenuation range in world units (0 = infinite inverse-square).
+  float range;
+  /// sRGB light colour.
+  float color[3];
+  /// Linear HDR intensity multiplier.
+  float intensity;
+  /// Spot inner/outer cone cosines (`cos(angle)`).
+  float inner_cos;
+  float outer_cos;
+  /// Physical bulb/emitter radius in world units (softens specular & near-field).
+  float radius;
+  float _pad;
+} LFLight;
 
 /// One bone of a skeletal surface, in its volume's space: a point
 /// (`end == start`) or a segment whose reach follows an outline. Its field
@@ -181,6 +212,11 @@ uint32_t lf_renderer_create_volume(LFRenderer *renderer, uint32_t x, uint32_t y,
 
 /// Frees a volume, after any frame drawing it. Unknown handles are ignored.
 void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
+
+/// Sets the active scene lights for subsequent draws (up to 64). Passing
+/// `count == 0` restores a default studio directional key light.
+void lf_renderer_set_lights(LFRenderer *renderer, const LFLight *lights,
+                            uint32_t count);
 
 /// Draws into buffer `index` of render target `target` (0 = main, 1 = camera
 /// preview). Set `step_volumes` to 0 on secondary targets so the fluid

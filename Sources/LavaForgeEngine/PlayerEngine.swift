@@ -342,15 +342,15 @@ final class PlayerEngine: @unchecked Sendable {
             if camConfig.transparent {
                 copy([0.0, 0.0, 0.0, 0.0], into: &cam.clear)
             } else {
-                copy([0.11, 0.12, 0.14, 1.0], into: &cam.clear)
+                copy([0.012, 0.012, 0.016, 1.0], into: &cam.clear)
             }
-            copy([camWorld.c3.x, camWorld.c3.y, camWorld.c3.z, 1.0], into: &cam.eye)
+            copy([camWorld.c3.x, camWorld.c3.y, camWorld.c3.z, 0.04], into: &cam.eye)
         } else {
             let vp = fallbackCamera.projection(aspect: aspect) * fallbackCamera.view
             copy(vp.floats, into: &cam.view_proj)
             copy([0.0, 0.0, 0.0, 0.0], into: &cam.clear)
             let eye = fallbackCamera.eye
-            copy([eye.x, eye.y, eye.z, 1.0], into: &cam.eye)
+            copy([eye.x, eye.y, eye.z, 0.04], into: &cam.eye)
         }
 
         let flare = min(1.0, flareTimer / 1.6)
@@ -420,6 +420,8 @@ final class PlayerEngine: @unchecked Sendable {
             instance.selected = 0
             instance.cube_edges = 0
             instance.emissive = node.emissive
+            instance.metallic = node.metallic
+            instance.roughness = node.roughness
             if let glass = node.glass {
                 instance.glass = 1
                 instance.ior = glass.ior
@@ -428,6 +430,10 @@ final class PlayerEngine: @unchecked Sendable {
             instances.append(instance)
         }
 
+        let lights = collectSceneLights(scene: scene, worlds: worlds, studioLight: false)
+        lights.withUnsafeBufferPointer { buf in
+            lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))
+        }
         let fence = blobs.withUnsafeBufferPointer { blobBuffer in
             for (i, range) in blobRanges.enumerated() where !range.isEmpty {
                 volumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }

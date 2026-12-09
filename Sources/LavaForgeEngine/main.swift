@@ -125,6 +125,12 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setCameraConfig(node: Int32, config: ForgeCameraConfig) {
         engine.setCameraConfig(node: node, CameraConfig(config))
     }
+    override func setLightConfig(node: Int32, config: ForgeLightConfig) {
+        engine.setLightConfig(node: node, LightConfig(config))
+    }
+    override func setStudioLight(enabled: Bool) {
+        engine.setStudioLight(enabled)
+    }
     override func setPreviewCamera(node: Int32) throws {
         try engine.setPreviewCamera(node)
     }

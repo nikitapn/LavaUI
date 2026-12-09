@@ -42,6 +42,8 @@
 #pragma clang diagnostic pop
 #endif
 
+#include "bloom_down_frag.h"
+#include "bloom_up_frag.h"
 #include "copy_frag.h"
 #include "fluid_clear.h"
 #include "fluid_forces.h"
@@ -65,6 +67,7 @@
 #include "mesh_vert.h"
 #include "overlay_frag.h"
 #include "overlay_vert.h"
+#include "tonemap_frag.h"
 #include "volume_cells.h"
 #include "volume_field.h"
 #include "volume_quads.h"
@@ -72,6 +75,9 @@
 namespace {
 
 constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr uint32_t kBloomMips = 5;
+constexpr uint32_t kMaxLights = 64;
 // DRM_FORMAT_ABGR8888: the same bytes as R8G8B8A8, RGBA in memory.
 constexpr uint32_t kFourcc = 0x34324241;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
@@ -103,8 +109,32 @@ struct GpuInstance {
   float color[4];
   float params[4];
   float material[4];
+  float pbr[4];
 };
-static_assert(sizeof(GpuInstance) == 160, "the shader's Instance");
+static_assert(sizeof(GpuInstance) == 176, "the shader's Instance");
+
+/// One light in the Lights SSBO, matching `mesh.frag` and `glass.frag`.
+struct GpuLight {
+  float posKind[4];
+  float dirRange[4];
+  float colorInt[4];
+  float spotRadius[4];
+};
+static_assert(sizeof(GpuLight) == 64, "the shader's Light");
+
+struct GpuLightsBuffer {
+  uint32_t count;
+  uint32_t pad[3];
+  GpuLight lights[kMaxLights];
+};
+
+struct PostPush {
+  float params[4];
+};
+
+float srgbToLinear(float c) {
+  return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
 
 /// `GpuInstance::material[0]`, as the shaders branch on it.
 constexpr float kPaint = 0, kGlass = 1, kWax = 2;
@@ -209,6 +239,7 @@ struct Buffer {
   // and a buffer is only drawn into again once its own fence has signalled.
   Allocation instances;
   Allocation commands;
+  Allocation lightsBuffer;
   /// Per-frame 3D overlay geometry (gizmo lines and triangles).
   Allocation overlayLines;
   Allocation overlayTris;
@@ -263,6 +294,9 @@ enum GraphicsShaderIndex : size_t {
   kCopyFrag,
   kOverlayVert,
   kOverlayFrag,
+  kBloomDownFrag,
+  kBloomUpFrag,
+  kTonemapFrag,
   kGraphicsShaderCount,
 };
 
@@ -280,6 +314,9 @@ constexpr EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"copy.frag", copy_frag_spv, sizeof copy_frag_spv},
   {"overlay.vert", overlay_vert_spv, sizeof overlay_vert_spv},
   {"overlay.frag", overlay_frag_spv, sizeof overlay_frag_spv},
+  {"bloom_down.frag", bloom_down_frag_spv, sizeof bloom_down_frag_spv},
+  {"bloom_up.frag", bloom_up_frag_spv, sizeof bloom_up_frag_spv},
+  {"tonemap.frag", tonemap_frag_spv, sizeof tonemap_frag_spv},
 };
 
 std::string defaultShaderDir() {
@@ -402,6 +439,26 @@ struct RenderTarget {
   VmaAllocation msaaColorAlloc = VK_NULL_HANDLE;
   VkImageView msaaColorView = VK_NULL_HANDLE;
 
+  /// Single-sample linear HDR picture after glass + see-through, fed into
+  /// bloom and the final AgX tonemap composite pass.
+  VkImage hdrResolved = VK_NULL_HANDLE;
+  VmaAllocation hdrResolvedAlloc = VK_NULL_HANDLE;
+  VkImageView hdrResolvedView = VK_NULL_HANDLE;
+  VkFramebuffer hdrPresentFramebuffer = VK_NULL_HANDLE;
+  VkDescriptorSet hdrResolvedSet = VK_NULL_HANDLE;
+
+  /// 5-level HDR bloom mip pyramid.
+  VkImage bloom[kBloomMips] = {};
+  VmaAllocation bloomAlloc[kBloomMips] = {};
+  VkImageView bloomView[kBloomMips] = {};
+  VkFramebuffer bloomFb[kBloomMips] = {};
+  VkDescriptorSet bloomSet[kBloomMips] = {};
+  uint32_t bloomWidth[kBloomMips] = {};
+  uint32_t bloomHeight[kBloomMips] = {};
+
+  /// Samples `hdrResolved` (binding 0) and `bloom[0]` (binding 1).
+  VkDescriptorSet tonemapSet = VK_NULL_HANDLE;
+
   std::vector<Buffer> buffers;
   uint32_t width = 0, height = 0;
 };
@@ -425,12 +482,18 @@ struct LFRenderer {
   // (one subpass, the same formats), so every pipeline works in either.
   VkRenderPass pass = VK_NULL_HANDLE;
   VkRenderPass presentPass = VK_NULL_HANDLE;
+  VkRenderPass bloomDownPass = VK_NULL_HANDLE;
+  VkRenderPass bloomUpPass = VK_NULL_HANDLE;
+  VkRenderPass compositePass = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
-  /// Set 1: `scene`, for the second pass.
+  /// Set 1: `scene`, for the second pass (and reused by bloom single-sampler).
   VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
+  VkDescriptorSetLayout tonemapSetLayout = VK_NULL_HANDLE;
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
+  VkPipelineLayout bloomLayout = VK_NULL_HANDLE;
+  VkPipelineLayout tonemapLayout = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
   /// Whether an indirect draw may start past instance 0. Without it each
   /// mesh is drawn directly instead, with the same arguments.
@@ -447,6 +510,12 @@ struct LFRenderer {
   /// with no depth test so they stay visible over the selected object.
   VkPipeline linePipeline = VK_NULL_HANDLE;
   VkPipeline overlayTriPipeline = VK_NULL_HANDLE;
+  VkPipeline bloomDownPipeline = VK_NULL_HANDLE;
+  VkPipeline bloomUpPipeline = VK_NULL_HANDLE;
+  VkPipeline tonemapPipeline = VK_NULL_HANDLE;
+
+  /// Active scene lights (uploaded into each frame's `lightsBuffer`).
+  std::vector<GpuLight> lights;
 
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
@@ -552,11 +621,30 @@ struct LFRenderer {
       if (b.memory) vkFreeMemory(device, b.memory, nullptr);
       release(b.instances);
       release(b.commands);
+      release(b.lightsBuffer);
       release(b.overlayLines);
       release(b.overlayTris);
       if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
     }
     t.buffers.clear();
+    for (uint32_t i = 0; i < kBloomMips; ++i) {
+      if (t.bloomFb[i]) vkDestroyFramebuffer(device, t.bloomFb[i], nullptr);
+      if (t.bloomView[i]) vkDestroyImageView(device, t.bloomView[i], nullptr);
+      if (t.bloom[i]) vmaDestroyImage(allocator, t.bloom[i], t.bloomAlloc[i]);
+      t.bloomFb[i] = VK_NULL_HANDLE;
+      t.bloomView[i] = VK_NULL_HANDLE;
+      t.bloom[i] = VK_NULL_HANDLE;
+      t.bloomAlloc[i] = VK_NULL_HANDLE;
+      t.bloomWidth[i] = 0;
+      t.bloomHeight[i] = 0;
+    }
+    if (t.hdrPresentFramebuffer) vkDestroyFramebuffer(device, t.hdrPresentFramebuffer, nullptr);
+    if (t.hdrResolvedView) vkDestroyImageView(device, t.hdrResolvedView, nullptr);
+    if (t.hdrResolved) vmaDestroyImage(allocator, t.hdrResolved, t.hdrResolvedAlloc);
+    t.hdrPresentFramebuffer = VK_NULL_HANDLE;
+    t.hdrResolvedView = VK_NULL_HANDLE;
+    t.hdrResolved = VK_NULL_HANDLE;
+    t.hdrResolvedAlloc = VK_NULL_HANDLE;
     if (t.sceneFramebuffer) vkDestroyFramebuffer(device, t.sceneFramebuffer, nullptr);
     if (t.sceneView) vkDestroyImageView(device, t.sceneView, nullptr);
     if (t.scene) vmaDestroyImage(allocator, t.scene, t.sceneAlloc);
@@ -603,7 +691,9 @@ struct LFRenderer {
                            fluidBin, fluidPbfLambda, fluidPbfDelta, fluidPbfApply,
                            fluidStNormal, fluidStForce, volumeBlobs,
                            blendPipeline, glassPipeline, copyPipeline,
-                           linePipeline, overlayTriPipeline}) {
+                           linePipeline, overlayTriPipeline,
+                           bloomDownPipeline, bloomUpPipeline,
+                           tonemapPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
       }
       if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
@@ -611,10 +701,16 @@ struct LFRenderer {
       if (volumeSetLayout) vkDestroyDescriptorSetLayout(device, volumeSetLayout, nullptr);
       if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
       if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
+      if (bloomLayout) vkDestroyPipelineLayout(device, bloomLayout, nullptr);
+      if (tonemapLayout) vkDestroyPipelineLayout(device, tonemapLayout, nullptr);
       if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
       if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
+      if (tonemapSetLayout) vkDestroyDescriptorSetLayout(device, tonemapSetLayout, nullptr);
       if (pass) vkDestroyRenderPass(device, pass, nullptr);
       if (presentPass) vkDestroyRenderPass(device, presentPass, nullptr);
+      if (bloomDownPass) vkDestroyRenderPass(device, bloomDownPass, nullptr);
+      if (bloomUpPass) vkDestroyRenderPass(device, bloomUpPass, nullptr);
+      if (compositePass) vkDestroyRenderPass(device, compositePass, nullptr);
       if (sampler) vkDestroySampler(device, sampler, nullptr);
       if (sceneSetLayout) vkDestroyDescriptorSetLayout(device, sceneSetLayout, nullptr);
       if (pool) vkDestroyCommandPool(device, pool, nullptr);
@@ -1039,7 +1135,7 @@ struct LFRenderer {
     // `scene` when MSAA is on, keeping the multisampled colour for pass 2).
     VkAttachmentDescription sceneAttachments[3] = {
       {
-        .format = kColorFormat,
+        .format = kHdrFormat,
         .samples = samples,
         .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -1060,7 +1156,7 @@ struct LFRenderer {
         .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
       },
       {
-        .format = kColorFormat,
+        .format = kHdrFormat,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -1118,13 +1214,12 @@ struct LFRenderer {
       .pDependencies = sceneDependencies,
     };
 
-    // The present pass: with MSAA, loads the multisampled scene, draws glass
-    // and see-through geometry into it, and resolves into the compositor's
-    // single-sample buffer. Without MSAA, draws directly into the buffer
-    // (overwritten by the copy, so nothing of the last frame is kept).
+    // The HDR present pass: draws glass + see-through geometry into linear HDR
+    // and resolves into `hdrResolved` (SHADER_READ_ONLY_OPTIMAL) for bloom +
+    // AgX tonemapping.
     VkAttachmentDescription presentAttachments[3] = {
       {
-        .format = kColorFormat,
+        .format = kHdrFormat,
         .samples = samples,
         .loadOp = msaa ? VK_ATTACHMENT_LOAD_OP_LOAD
                        : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -1134,7 +1229,8 @@ struct LFRenderer {
         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .initialLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
                               : VK_IMAGE_LAYOUT_UNDEFINED,
-        .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .finalLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
+                            : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
       {
         .format = kDepthFormat,
@@ -1147,21 +1243,16 @@ struct LFRenderer {
         .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
       },
       {
-        .format = kColorFormat,
+        .format = kHdrFormat,
         .samples = VK_SAMPLE_COUNT_1_BIT,
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+        .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
       },
     };
-    // The scene pass's dependencies, word for word: render passes that
-    // differ in their dependencies are not compatible, and the pipelines,
-    // made against the scene pass, draw in this one too. What this pass
-    // needs — its colour written after the last write into the buffer — is
-    // within the first of them already.
     VkRenderPassCreateInfo presentInfo{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
       .attachmentCount = attachmentCount,
@@ -1171,8 +1262,82 @@ struct LFRenderer {
       .dependencyCount = 2,
       .pDependencies = sceneDependencies,
     };
+
+    // Single-attachment post-processing render passes (bloom down/up, final
+    // AgX composite + 3D editor overlays).
+    VkAttachmentReference postColorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
+    VkSubpassDescription postSubpass{
+      .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+      .colorAttachmentCount = 1,
+      .pColorAttachments = &postColorRef,
+    };
+    VkSubpassDependency postDeps[2] = {
+      {
+        .srcSubpass = VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_SHADER_READ_BIT,
+      },
+      {
+        .srcSubpass = 0,
+        .dstSubpass = VK_SUBPASS_EXTERNAL,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+      },
+    };
+    VkAttachmentDescription bloomDownAtt{
+      .format = kHdrFormat,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+    };
+    VkAttachmentDescription bloomUpAtt = bloomDownAtt;
+    bloomUpAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    bloomUpAtt.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+    VkAttachmentDescription compositeAtt{
+      .format = kColorFormat,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    };
+    VkRenderPassCreateInfo bloomDownInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+      .attachmentCount = 1,
+      .pAttachments = &bloomDownAtt,
+      .subpassCount = 1,
+      .pSubpasses = &postSubpass,
+      .dependencyCount = 2,
+      .pDependencies = postDeps,
+    };
+    VkRenderPassCreateInfo bloomUpInfo = bloomDownInfo;
+    bloomUpInfo.pAttachments = &bloomUpAtt;
+    VkRenderPassCreateInfo compositeInfo = bloomDownInfo;
+    compositeInfo.pAttachments = &compositeAtt;
+
     if (vkCreateRenderPass(device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
-        vkCreateRenderPass(device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS) {
+        vkCreateRenderPass(device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &bloomDownInfo, nullptr, &bloomDownPass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &bloomUpInfo, nullptr, &bloomUpPass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS) {
       say(error, cap, "vkCreateRenderPass failed");
       return false;
     }
@@ -1195,17 +1360,25 @@ struct LFRenderer {
       .offset = 0,
       .size = sizeof(PushConstants),
     };
-    // The instance table: one storage buffer, read by the vertex shader.
-    VkDescriptorSetLayoutBinding binding{
-      .binding = 0,
-      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      .descriptorCount = 1,
-      .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+    // Binding 0: instance table (vertex). Binding 1: scene lights (fragment).
+    VkDescriptorSetLayoutBinding bindings[2] = {
+      {
+        .binding = 0,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT,
+      },
+      {
+        .binding = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
     };
     VkDescriptorSetLayoutCreateInfo setInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 1,
-      .pBindings = &binding,
+      .bindingCount = 2,
+      .pBindings = bindings,
     };
     VkDescriptorSetLayoutBinding sceneBinding{
       .binding = 0,
@@ -1218,23 +1391,46 @@ struct LFRenderer {
       .bindingCount = 1,
       .pBindings = &sceneBinding,
     };
+    VkDescriptorSetLayoutBinding tonemapBindings[2] = {
+      {
+        .binding = 0,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
+      {
+        .binding = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
+    };
+    VkDescriptorSetLayoutCreateInfo tonemapSetInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      .bindingCount = 2,
+      .pBindings = tonemapBindings,
+    };
     if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout) !=
           VK_SUCCESS ||
         vkCreateDescriptorSetLayout(device, &sceneSetInfo, nullptr, &sceneSetLayout) !=
+          VK_SUCCESS ||
+        vkCreateDescriptorSetLayout(device, &tonemapSetInfo, nullptr, &tonemapSetLayout) !=
           VK_SUCCESS) {
       say(error, cap, "vkCreateDescriptorSetLayout failed");
       return false;
     }
-    // A set per buffer, freed with the buffer set on every resize, and the
-    // one scene set, kept and pointed at each new scene image.
+    // Per buffer: 1 set (2 SSBOs). Per target: sceneSet + hdrResolvedSet +
+    // kBloomMips bloomSets (1 sampler each) + tonemapSet (2 samplers).
+    constexpr uint32_t kSamplersPerTarget = 1 + 1 + kBloomMips + 2;
+    constexpr uint32_t kImageSetsPerTarget = 1 + 1 + kBloomMips + 1;
     VkDescriptorPoolSize poolSizes[2] = {
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTargets},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets * 2},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSamplersPerTarget * kMaxTargets},
     };
     VkDescriptorPoolCreateInfo poolInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-      .maxSets = (kMaxSets + 1) * kMaxTargets,
+      .maxSets = (kMaxSets + kImageSetsPerTarget) * kMaxTargets,
       .poolSizeCount = 2,
       .pPoolSizes = poolSizes,
     };
@@ -1250,8 +1446,25 @@ struct LFRenderer {
         .descriptorSetCount = 1,
         .pSetLayouts = &sceneSetLayout,
       };
-      if (vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS) {
+      if (vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS ||
+          vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].hdrResolvedSet) != VK_SUCCESS) {
         say(error, cap, "scene descriptor set failed");
+        return false;
+      }
+      for (uint32_t m = 0; m < kBloomMips; ++m) {
+        if (vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].bloomSet[m]) != VK_SUCCESS) {
+          say(error, cap, "bloom descriptor set failed");
+          return false;
+        }
+      }
+      VkDescriptorSetAllocateInfo tmAlloc{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = descriptorPool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &tonemapSetLayout,
+      };
+      if (vkAllocateDescriptorSets(device, &tmAlloc, &targets[i].tonemapSet) != VK_SUCCESS) {
+        say(error, cap, "tonemap descriptor set failed");
         return false;
       }
     }
@@ -1265,13 +1478,33 @@ struct LFRenderer {
       .pushConstantRangeCount = 1,
       .pPushConstantRanges = &range,
     };
-    if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) !=
-        VK_SUCCESS) {
+    VkPushConstantRange postRange{
+      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .offset = 0,
+      .size = sizeof(PostPush),
+    };
+    VkPipelineLayoutCreateInfo bloomLayoutInfo{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .setLayoutCount = 1,
+      .pSetLayouts = &sceneSetLayout,
+      .pushConstantRangeCount = 1,
+      .pPushConstantRanges = &postRange,
+    };
+    VkPipelineLayoutCreateInfo tonemapLayoutInfo{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .setLayoutCount = 1,
+      .pSetLayouts = &tonemapSetLayout,
+      .pushConstantRangeCount = 1,
+      .pPushConstantRanges = &postRange,
+    };
+    if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
+        vkCreatePipelineLayout(device, &bloomLayoutInfo, nullptr, &bloomLayout) != VK_SUCCESS ||
+        vkCreatePipelineLayout(device, &tonemapLayoutInfo, nullptr, &tonemapLayout) != VK_SUCCESS) {
       say(error, cap, "vkCreatePipelineLayout failed");
       return false;
     }
 
-    VkPipeline made[6] = {};
+    VkPipeline made[9] = {};
     if (!buildGraphicsPipelines(graphicsSpv, made, error, cap)) return false;
     pipeline = made[0];
     blendPipeline = made[1];
@@ -1279,12 +1512,15 @@ struct LFRenderer {
     copyPipeline = made[3];
     linePipeline = made[4];
     overlayTriPipeline = made[5];
+    bloomDownPipeline = made[6];
+    bloomUpPipeline = made[7];
+    tonemapPipeline = made[8];
     return createVolumePipelines(error, cap);
   }
 
   bool buildGraphicsPipelines(
       const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
-      VkPipeline made[6], char *error, size_t cap) {
+      VkPipeline made[9], char *error, size_t cap) {
     auto module = [this, &spv](GraphicsShaderIndex idx) {
       const uint32_t *code =
         spv[idx].empty() ? kGraphicsShaders[idx].code : spv[idx].data();
@@ -1306,10 +1542,15 @@ struct LFRenderer {
     VkShaderModule copyFrag = module(kCopyFrag);
     VkShaderModule overlayVert = module(kOverlayVert);
     VkShaderModule overlayFrag = module(kOverlayFrag);
+    VkShaderModule bloomDownFrag = module(kBloomDownFrag);
+    VkShaderModule bloomUpFrag = module(kBloomUpFrag);
+    VkShaderModule tonemapFrag = module(kTonemapFrag);
     if (!vert || !frag || !glassFrag || !screenVert || !copyFrag ||
-        !overlayVert || !overlayFrag) {
+        !overlayVert || !overlayFrag || !bloomDownFrag || !bloomUpFrag ||
+        !tonemapFrag) {
       for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
-                               overlayVert, overlayFrag}) {
+                               overlayVert, overlayFrag, bloomDownFrag,
+                               bloomUpFrag, tonemapFrag}) {
         if (m) vkDestroyShaderModule(device, m, nullptr);
       }
       say(error, cap, "vkCreateShaderModule failed");
@@ -1476,7 +1717,38 @@ struct LFRenderer {
     VkPipelineRasterizationStateCreateInfo lineRaster = bothFaces;
     lineRaster.lineWidth = wideLines ? 2.5f : 1.0f;
 
-    VkGraphicsPipelineCreateInfo infos[6] = {info, info, info, info, info, info};
+    VkPipelineMultisampleStateCreateInfo multisample1x{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+      .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    VkPipelineColorBlendAttachmentState additiveAttachment{
+      .blendEnable = VK_TRUE,
+      .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
+      .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
+      .colorBlendOp = VK_BLEND_OP_ADD,
+      .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .alphaBlendOp = VK_BLEND_OP_ADD,
+      .colorWriteMask = blendAttachment.colorWriteMask,
+    };
+    VkPipelineColorBlendStateCreateInfo additive{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+      .attachmentCount = 1,
+      .pAttachments = &additiveAttachment,
+    };
+    VkPipelineShaderStageCreateInfo bloomDownStages[2] = {stages[0], stages[1]};
+    bloomDownStages[0].module = screenVert;
+    bloomDownStages[1].module = bloomDownFrag;
+    VkPipelineShaderStageCreateInfo bloomUpStages[2] = {stages[0], stages[1]};
+    bloomUpStages[0].module = screenVert;
+    bloomUpStages[1].module = bloomUpFrag;
+    VkPipelineShaderStageCreateInfo tonemapStages[2] = {stages[0], stages[1]};
+    tonemapStages[0].module = screenVert;
+    tonemapStages[1].module = tonemapFrag;
+
+    VkGraphicsPipelineCreateInfo infos[9] = {
+      info, info, info, info, info, info, info, info, info,
+    };
     infos[1].pDepthStencilState = &seeThroughDepth;
     infos[1].pColorBlendState = &over;
     infos[2].pStages = glassStages;
@@ -1485,21 +1757,46 @@ struct LFRenderer {
     infos[3].pVertexInputState = &noVertices;
     infos[3].pRasterizationState = &bothFaces;
     infos[3].pDepthStencilState = &noDepth;
+    // Overlays draw in `compositePass` (single-sample sRGB, after tonemapping).
     infos[4].pStages = overlayStages;
     infos[4].pVertexInputState = &overlayVertexInput;
     infos[4].pInputAssemblyState = &lineAssembly;
     infos[4].pRasterizationState = &lineRaster;
+    infos[4].pMultisampleState = &multisample1x;
     infos[4].pDepthStencilState = &noDepth;
     infos[4].pColorBlendState = &over;
+    infos[4].renderPass = compositePass;
     infos[5].pStages = overlayStages;
     infos[5].pVertexInputState = &overlayVertexInput;
     infos[5].pRasterizationState = &bothFaces;
+    infos[5].pMultisampleState = &multisample1x;
     infos[5].pDepthStencilState = &noDepth;
     infos[5].pColorBlendState = &over;
-    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 6,
+    infos[5].renderPass = compositePass;
+    // Bloom downsample (single-sample HDR).
+    infos[6].pStages = bloomDownStages;
+    infos[6].pVertexInputState = &noVertices;
+    infos[6].pRasterizationState = &bothFaces;
+    infos[6].pMultisampleState = &multisample1x;
+    infos[6].pDepthStencilState = &noDepth;
+    infos[6].layout = bloomLayout;
+    infos[6].renderPass = bloomDownPass;
+    // Bloom upsample (single-sample HDR, additive).
+    infos[7] = infos[6];
+    infos[7].pStages = bloomUpStages;
+    infos[7].pColorBlendState = &additive;
+    infos[7].renderPass = bloomUpPass;
+    // Final AgX tonemap + bloom composite (single-sample sRGB).
+    infos[8] = infos[6];
+    infos[8].pStages = tonemapStages;
+    infos[8].layout = tonemapLayout;
+    infos[8].renderPass = compositePass;
+
+    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 9,
                                                       infos, nullptr, made);
     for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
-                             overlayVert, overlayFrag}) {
+                             overlayVert, overlayFrag, bloomDownFrag,
+                             bloomUpFrag, tonemapFrag}) {
       vkDestroyShaderModule(device, m, nullptr);
     }
     if (result != VK_SUCCESS) {
@@ -1665,7 +1962,7 @@ struct LFRenderer {
         }
       }
       if (compiledAll) {
-        VkPipeline made[6] = {};
+        VkPipeline made[9] = {};
         char err[256] = {};
         if (buildGraphicsPipelines(candidate, made, err, sizeof(err))) {
           vkDeviceWaitIdle(device);
@@ -1673,7 +1970,9 @@ struct LFRenderer {
             graphicsSpv[i] = std::move(candidate[i]);
           }
           for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
-                               copyPipeline, linePipeline, overlayTriPipeline}) {
+                               copyPipeline, linePipeline, overlayTriPipeline,
+                               bloomDownPipeline, bloomUpPipeline,
+                               tonemapPipeline}) {
             if (p) vkDestroyPipeline(device, p, nullptr);
           }
           pipeline = made[0];
@@ -1682,7 +1981,10 @@ struct LFRenderer {
           copyPipeline = made[3];
           linePipeline = made[4];
           overlayTriPipeline = made[5];
-          reloaded += 6;
+          bloomDownPipeline = made[6];
+          bloomUpPipeline = made[7];
+          tonemapPipeline = made[8];
+          reloaded += 9;
           fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
         } else {
           fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",
@@ -2075,13 +2377,13 @@ struct LFRenderer {
     return createScene(t, error, cap);
   }
 
-  /// The scene pass's picture: what the present pass copies out and glass
-  /// looks through. One, at the target's size, like depth.
+  /// The scene pass's HDR picture, resolved HDR target, and 5-level bloom mip
+  /// pyramid. Recreated on every target resize.
   bool createScene(RenderTarget &t, char *error, size_t cap) {
     VkImageCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .imageType = VK_IMAGE_TYPE_2D,
-      .format = kColorFormat,
+      .format = kHdrFormat,
       .extent = {t.width, t.height, 1},
       .mipLevels = 1,
       .arrayLayers = 1,
@@ -2102,18 +2404,28 @@ struct LFRenderer {
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
       .image = t.scene,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
-      .format = kColorFormat,
+      .format = kHdrFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
     if (vkCreateImageView(device, &viewInfo, nullptr, &t.sceneView) != VK_SUCCESS) {
       say(error, cap, "scene view failed");
       return false;
     }
+    if (vmaCreateImage(allocator, &info, &allocInfo, &t.hdrResolved,
+                       &t.hdrResolvedAlloc, nullptr) != VK_SUCCESS) {
+      say(error, cap, "HDR resolved image failed");
+      return false;
+    }
+    viewInfo.image = t.hdrResolved;
+    if (vkCreateImageView(device, &viewInfo, nullptr, &t.hdrResolvedView) != VK_SUCCESS) {
+      say(error, cap, "HDR resolved view failed");
+      return false;
+    }
     if (hasMsaa()) {
       VkImageCreateInfo msaaInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
-        .format = kColorFormat,
+        .format = kHdrFormat,
         .extent = {t.width, t.height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
@@ -2131,7 +2443,7 @@ struct LFRenderer {
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
         .image = t.msaaColor,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
-        .format = kColorFormat,
+        .format = kHdrFormat,
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
       };
       if (vkCreateImageView(device, &msaaViewInfo, nullptr, &t.msaaColorView) != VK_SUCCESS) {
@@ -2157,16 +2469,82 @@ struct LFRenderer {
       say(error, cap, "scene framebuffer failed");
       return false;
     }
-    VkDescriptorImageInfo image{sampler, t.sceneView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet write{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = t.sceneSet,
-      .dstBinding = 0,
-      .descriptorCount = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      .pImageInfo = &image,
+    VkImageView hdrViews[3] = {
+      hasMsaa() ? t.msaaColorView : t.hdrResolvedView,
+      t.depthView,
+      t.hdrResolvedView,
     };
-    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    VkFramebufferCreateInfo hdrFbInfo{
+      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+      .renderPass = presentPass,
+      .attachmentCount = hasMsaa() ? 3u : 2u,
+      .pAttachments = hdrViews,
+      .width = t.width,
+      .height = t.height,
+      .layers = 1,
+    };
+    if (vkCreateFramebuffer(device, &hdrFbInfo, nullptr, &t.hdrPresentFramebuffer) != VK_SUCCESS) {
+      say(error, cap, "HDR present framebuffer failed");
+      return false;
+    }
+
+    // 5-level HDR bloom mip chain (half-res down to 1/32).
+    VmaAllocationCreateInfo bloomAllocInfo{};
+    bloomAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    uint32_t bw = t.width, bh = t.height;
+    for (uint32_t i = 0; i < kBloomMips; ++i) {
+      bw = std::max(1u, bw / 2);
+      bh = std::max(1u, bh / 2);
+      t.bloomWidth[i] = bw;
+      t.bloomHeight[i] = bh;
+      VkImageCreateInfo bi = info;
+      bi.extent = {bw, bh, 1};
+      if (vmaCreateImage(allocator, &bi, &bloomAllocInfo, &t.bloom[i],
+                         &t.bloomAlloc[i], nullptr) != VK_SUCCESS) {
+        say(error, cap, "bloom image failed");
+        return false;
+      }
+      VkImageViewCreateInfo bvi = viewInfo;
+      bvi.image = t.bloom[i];
+      if (vkCreateImageView(device, &bvi, nullptr, &t.bloomView[i]) != VK_SUCCESS) {
+        say(error, cap, "bloom view failed");
+        return false;
+      }
+      VkFramebufferCreateInfo bfb{
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = bloomDownPass,
+        .attachmentCount = 1,
+        .pAttachments = &t.bloomView[i],
+        .width = bw,
+        .height = bh,
+        .layers = 1,
+      };
+      if (vkCreateFramebuffer(device, &bfb, nullptr, &t.bloomFb[i]) != VK_SUCCESS) {
+        say(error, cap, "bloom framebuffer failed");
+        return false;
+      }
+    }
+
+    // Update all per-target sampler descriptor sets.
+    auto updateSampler = [this](VkDescriptorSet set, uint32_t binding, VkImageView view) {
+      VkDescriptorImageInfo img{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+      VkWriteDescriptorSet w{
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = set,
+        .dstBinding = binding,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &img,
+      };
+      vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    };
+    updateSampler(t.sceneSet, 0, t.sceneView);
+    updateSampler(t.hdrResolvedSet, 0, t.hdrResolvedView);
+    for (uint32_t i = 0; i < kBloomMips; ++i) {
+      updateSampler(t.bloomSet[i], 0, t.bloomView[i]);
+    }
+    updateSampler(t.tonemapSet, 0, t.hdrResolvedView);
+    updateSampler(t.tonemapSet, 1, t.bloomView[0]);
     return true;
   }
 
@@ -2265,24 +2643,15 @@ struct LFRenderer {
       .format = kColorFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    VkImageView views[3];
     if (vkCreateImageView(device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
       say(error, cap, "image view failed");
       return false;
     }
-    if (hasMsaa()) {
-      views[0] = t.msaaColorView;
-      views[1] = t.depthView;
-      views[2] = b.view;
-    } else {
-      views[0] = b.view;
-      views[1] = t.depthView;
-    }
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = presentPass,
-      .attachmentCount = hasMsaa() ? 3u : 2u,
-      .pAttachments = views,
+      .renderPass = compositePass,
+      .attachmentCount = 1,
+      .pAttachments = &b.view,
       .width = t.width,
       .height = t.height,
       .layers = 1,
@@ -2312,10 +2681,22 @@ struct LFRenderer {
       .pSetLayouts = &setLayout,
     };
     if (vkAllocateDescriptorSets(device, &setAlloc, &b.set) != VK_SUCCESS ||
+        !allocateShared(b.lightsBuffer, sizeof(GpuLightsBuffer),
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
         !reserve(b, 0, 0)) {
       say(error, cap, "instance table failed");
       return false;
     }
+    VkDescriptorBufferInfo lightsInfo{b.lightsBuffer.buffer, 0, sizeof(GpuLightsBuffer)};
+    VkWriteDescriptorSet lightsWrite{
+      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .dstSet = b.set,
+      .dstBinding = 1,
+      .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .pBufferInfo = &lightsInfo,
+    };
+    vkUpdateDescriptorSets(device, 1, &lightsWrite, 0, nullptr);
     if (canExportFence) {
       VkExportSemaphoreCreateInfo exportable{
         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
@@ -2467,6 +2848,35 @@ struct LFRenderer {
     out.material[1] = in.ior;
     out.material[2] = in.thickness * scale;
     out.material[3] = 0;
+    out.pbr[0] = std::clamp(in.metallic, 0.0f, 1.0f);
+    out.pbr[1] = in.roughness > 0.0f ? std::clamp(in.roughness, 0.04f, 1.0f) : 0.45f;
+    out.pbr[2] = 0;
+    out.pbr[3] = 0;
+  }
+
+  void uploadLights(Buffer &b) {
+    if (!b.lightsBuffer.mapped) return;
+    auto *dst = static_cast<GpuLightsBuffer *>(b.lightsBuffer.mapped);
+    if (lights.empty()) {
+      dst->count = 1;
+      GpuLight &key = dst->lights[0];
+      key = GpuLight{};
+      // Default studio directional key light when the caller passes none.
+      const float len = std::sqrt(0.45f * 0.45f + 0.85f * 0.85f + 0.35f * 0.35f);
+      key.posKind[3] = float(LF_LIGHT_DIRECTIONAL);
+      key.dirRange[0] = -0.45f / len;
+      key.dirRange[1] = -0.85f / len;
+      key.dirRange[2] = -0.35f / len;
+      key.colorInt[0] = 1.0f;
+      key.colorInt[1] = 0.98f;
+      key.colorInt[2] = 0.95f;
+      key.colorInt[3] = 2.4f;
+      key.spotRadius[2] = 0.1f;
+    } else {
+      const uint32_t n = uint32_t(std::min<size_t>(lights.size(), kMaxLights));
+      dst->count = n;
+      std::memcpy(dst->lights, lights.data(), n * sizeof(GpuLight));
+    }
   }
 
   void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
@@ -2509,8 +2919,14 @@ struct LFRenderer {
               VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     }
 
+    uploadLights(b);
+
     VkClearValue clears[2];
-    std::memcpy(clears[0].color.float32, camera.clear, sizeof camera.clear);
+    // Convert sRGB clear colour into linear HDR so AgX + sRGB lands accurately.
+    clears[0].color.float32[0] = srgbToLinear(camera.clear[0]);
+    clears[0].color.float32[1] = srgbToLinear(camera.clear[1]);
+    clears[0].color.float32[2] = srgbToLinear(camera.clear[2]);
+    clears[0].color.float32[3] = camera.clear[3];
     clears[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo sceneBegin{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -2575,20 +2991,16 @@ struct LFRenderer {
     vkCmdEndRenderPass(b.cmd);
 
     // ── The compositor's buffer: the scene, then what looks through it ──
+    // ── Pass 2: glass and see-through geometry into linear HDR (`hdrResolved`) ──
     VkRenderPassBeginInfo presentBegin{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
       .renderPass = presentPass,
-      .framebuffer = b.framebuffer,
+      .framebuffer = t.hdrPresentFramebuffer,
       .renderArea = {{0, 0}, {t.width, t.height}},
     };
     vkCmdBeginRenderPass(b.cmd, &presentBegin, VK_SUBPASS_CONTENTS_INLINE);
-    // Set 0, the push constants, viewport and scissor carry over: one
-    // layout, and dynamic state lives in the command buffer, not the pass.
     vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
                             1, &t.sceneSet, 0, nullptr);
-    // With MSAA, the present pass loads the multisampled scene directly and
-    // resolves into the compositor's buffer at the end of the pass; only the
-    // 1x path copies the resolved `scene` image over first.
     if (!hasMsaa()) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
       vkCmdDraw(b.cmd, 3, 1, 0, 0);
@@ -2601,7 +3013,6 @@ struct LFRenderer {
         vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
       }
     }
-    // See-through last, over the glass too.
     if (!frame.seeThrough.empty()) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
       for (const Draw &draw : frame.seeThrough) {
@@ -2610,8 +3021,81 @@ struct LFRenderer {
         vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
       }
     }
-    // Overlays last (transform gizmos): drawn with no depth test so they stay
-    // crisp and clickable over the selected object.
+    vkCmdEndRenderPass(b.cmd);
+
+    // ── Pass 3: 5-level HDR bloom downsample + additive tent upsample ──
+    for (uint32_t i = 0; i < kBloomMips; ++i) {
+      const uint32_t srcW = (i == 0) ? t.width : t.bloomWidth[i - 1];
+      const uint32_t srcH = (i == 0) ? t.height : t.bloomHeight[i - 1];
+      VkDescriptorSet srcSet = (i == 0) ? t.hdrResolvedSet : t.bloomSet[i - 1];
+      VkRenderPassBeginInfo downBegin{
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = bloomDownPass,
+        .framebuffer = t.bloomFb[i],
+        .renderArea = {{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}},
+      };
+      VkViewport bvp{0, 0, float(t.bloomWidth[i]), float(t.bloomHeight[i]), 0, 1};
+      VkRect2D bsc{{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}};
+      PostPush bp{{1.0f / float(srcW), 1.0f / float(srcH), i == 0 ? 1.0f : 0.0f, 0.95f}};
+      vkCmdBeginRenderPass(b.cmd, &downBegin, VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomDownPipeline);
+      vkCmdSetViewport(b.cmd, 0, 1, &bvp);
+      vkCmdSetScissor(b.cmd, 0, 1, &bsc);
+      vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomLayout,
+                              0, 1, &srcSet, 0, nullptr);
+      vkCmdPushConstants(b.cmd, bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof bp, &bp);
+      vkCmdDraw(b.cmd, 3, 1, 0, 0);
+      vkCmdEndRenderPass(b.cmd);
+    }
+    for (int i = int(kBloomMips) - 2; i >= 0; --i) {
+      const uint32_t srcW = t.bloomWidth[i + 1];
+      const uint32_t srcH = t.bloomHeight[i + 1];
+      VkRenderPassBeginInfo upBegin{
+        .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+        .renderPass = bloomUpPass,
+        .framebuffer = t.bloomFb[i],
+        .renderArea = {{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}},
+      };
+      VkViewport bvp{0, 0, float(t.bloomWidth[i]), float(t.bloomHeight[i]), 0, 1};
+      VkRect2D bsc{{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}};
+      PostPush bp{{1.5f / float(srcW), 1.5f / float(srcH), 0.0f, 0.0f}};
+      vkCmdBeginRenderPass(b.cmd, &upBegin, VK_SUBPASS_CONTENTS_INLINE);
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomUpPipeline);
+      vkCmdSetViewport(b.cmd, 0, 1, &bvp);
+      vkCmdSetScissor(b.cmd, 0, 1, &bsc);
+      vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomLayout,
+                              0, 1, &t.bloomSet[i + 1], 0, nullptr);
+      vkCmdPushConstants(b.cmd, bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof bp, &bp);
+      vkCmdDraw(b.cmd, 3, 1, 0, 0);
+      vkCmdEndRenderPass(b.cmd);
+    }
+
+    // ── Pass 4: AgX tonemap + bloom composite + crisp sRGB 3D overlays ──
+    VkRenderPassBeginInfo compBegin{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = compositePass,
+      .framebuffer = b.framebuffer,
+      .renderArea = {{0, 0}, {t.width, t.height}},
+    };
+    PostPush tmPush{{1.0f, 0.22f, 0.0f, 0.0f}};
+    vkCmdBeginRenderPass(b.cmd, &compBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
+    vkCmdSetViewport(b.cmd, 0, 1, &viewport);
+    vkCmdSetScissor(b.cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapLayout,
+                            0, 1, &t.tonemapSet, 0, nullptr);
+    vkCmdPushConstants(b.cmd, tonemapLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof tmPush, &tmPush);
+    vkCmdDraw(b.cmd, 3, 1, 0, 0);
+
+    // Overlays last (transform gizmos): drawn in crisp sRGB after tonemapping.
+    if (overlayTriVertices > 0 || overlayLineVertices > 0) {
+      vkCmdPushConstants(b.cmd, layout,
+                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof push, &push);
+    }
     if (overlayTriVertices > 0) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayTriPipeline);
       vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
@@ -2804,6 +3288,42 @@ int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
                          uint32_t count, LFBufferInfo *out, char *error,
                          size_t error_capacity) {
   return lf_renderer_allocate_target(r, 0, width, height, count, out, error, error_capacity);
+}
+
+void lf_renderer_set_lights(LFRenderer *r, const LFLight *lights,
+                            uint32_t count) {
+  if (!r) return;
+  r->lights.clear();
+  if (!lights || count == 0) return;
+  const uint32_t n = std::min(count, kMaxLights);
+  r->lights.reserve(n);
+  for (uint32_t i = 0; i < n; ++i) {
+    const LFLight &in = lights[i];
+    GpuLight g{};
+    g.posKind[0] = in.position[0];
+    g.posKind[1] = in.position[1];
+    g.posKind[2] = in.position[2];
+    g.posKind[3] = float(in.kind);
+    const float len = std::sqrt(in.direction[0] * in.direction[0] +
+                                in.direction[1] * in.direction[1] +
+                                in.direction[2] * in.direction[2]);
+    if (len > 1e-6f) {
+      g.dirRange[0] = in.direction[0] / len;
+      g.dirRange[1] = in.direction[1] / len;
+      g.dirRange[2] = in.direction[2] / len;
+    } else {
+      g.dirRange[1] = -1.0f;
+    }
+    g.dirRange[3] = in.range;
+    g.colorInt[0] = srgbToLinear(in.color[0]);
+    g.colorInt[1] = srgbToLinear(in.color[1]);
+    g.colorInt[2] = srgbToLinear(in.color[2]);
+    g.colorInt[3] = in.intensity;
+    g.spotRadius[0] = in.inner_cos;
+    g.spotRadius[1] = in.outer_cos;
+    g.spotRadius[2] = in.radius;
+    r->lights.push_back(g);
+  }
 }
 
 int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,

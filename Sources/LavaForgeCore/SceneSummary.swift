@@ -31,6 +31,10 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedFluid: FluidParams
     /// Camera config of `selected` (default when `selected` is not a camera).
     public var selectedCamera: CameraConfig
+    /// Light config of `selected` (default when `selected` is not a light).
+    public var selectedLight: LightConfig
+    /// Whether the editor's auxiliary studio light and ambient IBL are active.
+    public var studioLight: Bool
     /// Node ID currently shown in the separate Camera Preview window, or -1.
     public var previewCamera: Int32
     /// Active 3D viewport gizmo mode.
@@ -47,6 +51,8 @@ public struct SceneSummary: Equatable, Sendable {
         selectedEmissive: Float = 0,
         selectedFluid: FluidParams = FluidParams(),
         selectedCamera: CameraConfig = CameraConfig(),
+        selectedLight: LightConfig = LightConfig(),
+        studioLight: Bool = true,
         previewCamera: Int32 = -1,
         gizmoMode: GizmoMode = .move,
         selectedModel: VolumeModel? = nil,
@@ -60,6 +66,8 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedEmissive = selectedEmissive
         self.selectedFluid = selectedFluid
         self.selectedCamera = selectedCamera
+        self.selectedLight = selectedLight
+        self.studioLight = studioLight
         self.previewCamera = previewCamera
         self.gizmoMode = gizmoMode
         self.selectedModel = selectedModel
@@ -68,7 +76,8 @@ public struct SceneSummary: Equatable, Sendable {
 
     public init(
         _ scene: Scene, selected: Int32, paused: Bool,
-        gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1
+        gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
+        studioLight: Bool = true
     ) {
         let sel = scene[selected]
         self.init(
@@ -81,6 +90,8 @@ public struct SceneSummary: Equatable, Sendable {
             selectedEmissive: sel?.emissive ?? 0,
             selectedFluid: sel?.volume?.fluid ?? FluidParams(),
             selectedCamera: sel?.camera ?? CameraConfig(),
+            selectedLight: sel?.light ?? LightConfig(),
+            studioLight: studioLight,
             previewCamera: previewCamera,
             gizmoMode: gizmoMode,
             selectedModel: sel?.volume?.model,

@@ -509,6 +509,42 @@ public enum Gizmo {
         return lines
     }
 
+    /// Emits wireframe overlay lines for a `LightConfig` node: an octahedron
+    /// bulb marker in the light's colour plus a direction ray for directional
+    /// and spot lights.
+    public static func buildLightIndicator(
+        world: Mat4, config: LightConfig, selected: Bool
+    ) -> [OverlayVertex] {
+        let center = Vec3(world.c3.x, world.c3.y, world.c3.z)
+        let right = Vec3(world.c0.x, world.c0.y, world.c0.z).normalized
+        let up = Vec3(world.c1.x, world.c1.y, world.c1.z).normalized
+        let forward = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
+
+        let r: Float = 0.14
+        let px = center + right * r, nx = center - right * r
+        let py = center + up * r, ny = center - up * r
+        let pz = center + forward * r, nz = center - forward * r
+
+        let col = selected
+            ? colorHot
+            : Vec4(max(config.color.x, 0.35), max(config.color.y, 0.35), max(config.color.z, 0.35), 0.92)
+        var edges: [(Vec3, Vec3)] = [
+            (py, px), (py, nx), (py, pz), (py, nz),
+            (ny, px), (ny, nx), (ny, pz), (ny, nz),
+            (px, pz), (pz, nx), (nx, nz), (nz, px),
+        ]
+        if config.kind != .point {
+            edges.append((center, center + forward * 0.75))
+        }
+        var lines: [OverlayVertex] = []
+        lines.reserveCapacity(edges.count * 2)
+        for (a, b) in edges {
+            lines.append(OverlayVertex(a, col))
+            lines.append(OverlayVertex(b, col))
+        }
+        return lines
+    }
+
     private static func appendCone(
         into tris: inout [OverlayVertex], base: Vec3, tip: Vec3,
         u: Vec3, v: Vec3, radius: Float, color: Vec4

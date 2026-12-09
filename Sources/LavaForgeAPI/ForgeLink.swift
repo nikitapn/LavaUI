@@ -68,6 +68,28 @@ extension CameraConfig {
     }
 }
 
+extension ForgeLightConfig {
+    public init(_ l: LightConfig) {
+        self.init(
+            kind: l.kind.rawValue,
+            r: l.color.x, g: l.color.y, b: l.color.z,
+            intensity: l.intensity, range: l.range, radius: l.radius,
+            innerAngleDegrees: l.innerAngleDegrees, outerAngleDegrees: l.outerAngleDegrees
+        )
+    }
+}
+
+extension LightConfig {
+    public init(_ l: ForgeLightConfig) {
+        self.init(
+            kind: Kind(rawValue: l.kind) ?? .point,
+            color: Vec3(l.r, l.g, l.b),
+            intensity: l.intensity, range: l.range, radius: l.radius,
+            innerAngleDegrees: l.innerAngleDegrees, outerAngleDegrees: l.outerAngleDegrees
+        )
+    }
+}
+
 extension ForgeScene {
     public init(_ summary: SceneSummary) {
         let c = summary.selectedColor
@@ -80,6 +102,8 @@ extension ForgeScene {
             selectedMaterial: ForgeMaterial(r: c.x, g: c.y, b: c.z, a: c.w, emissive: summary.selectedEmissive),
             selectedFluid: ForgeFluidParams(summary.selectedFluid),
             selectedCamera: ForgeCameraConfig(summary.selectedCamera),
+            selectedLight: ForgeLightConfig(summary.selectedLight),
+            studioLight: summary.studioLight,
             previewCamera: summary.previewCamera,
             gizmoMode: summary.gizmoMode.rawValue,
             selectedModel: summary.selectedModel.map { $0 == .lamp ? 2 : 1 } ?? 0,
@@ -102,6 +126,8 @@ extension SceneSummary {
             selectedEmissive: m.emissive,
             selectedFluid: FluidParams(scene.selectedFluid),
             selectedCamera: CameraConfig(scene.selectedCamera),
+            selectedLight: LightConfig(scene.selectedLight),
+            studioLight: scene.studioLight,
             previewCamera: scene.previewCamera,
             gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move,
             selectedModel: scene.selectedModel == 0 ? nil : scene.selectedModel == 2 ? .lamp : .fluid,
