@@ -490,3 +490,73 @@ final class GizmoTests: XCTestCase {
         XCTAssertTrue(rotGeo.triangles.isEmpty)
     }
 }
+
+final class SceneFileTests: XCTestCase {
+    func testPrimitiveMeshesAreValid() {
+        for kind in PrimitiveKind.allCases {
+            let mesh = MeshData.primitive(kind)
+            XCTAssertTrue(mesh.isValid, "\(kind) must be valid")
+            XCTAssertNotNil(mesh.bounds)
+        }
+    }
+
+    func testRemoveAndDuplicateSubtree() {
+        var scene = Scene()
+        let group = scene.add("Rig")
+        let child = scene.add("Cube", parent: group, transform: Transform(position: Vec3(0, 1, 0)), mesh: 0)
+        XCTAssertEqual(scene.nodes.count, 2)
+
+        let clone = scene.duplicate(group, offset: Vec3(2, 0, 0))
+        XCTAssertNotNil(clone)
+        XCTAssertEqual(scene.nodes.count, 4)
+        XCTAssertEqual(scene[clone!]?.name, "Rig Copy")
+        XCTAssertEqual(scene[clone!]?.transform.position.x, 2)
+        // Cloned child should point to cloned parent, not original.
+        let clonedChild = scene.nodes.last!
+        XCTAssertEqual(clonedChild.parent, clone)
+        XCTAssertNotEqual(clonedChild.id, child)
+
+        let removed = scene.remove(group)
+        XCTAssertEqual(removed, [group, child])
+        XCTAssertEqual(scene.nodes.count, 2)
+    }
+
+    func testJSONSceneRoundTrip() throws {
+        var meshes = MeshLibrary()
+        let cube = meshes.add("Cube", bounds: MeshData.cube.bounds!, source: .primitive(.cube))
+        let lampMesh = meshes.add("Bottle", bounds: MeshData.cube.bounds!,
+                                  source: .asset(path: "/proj/Assets/lamp.glb", index: 1))
+
+        var scene = Scene()
+        let root = scene.add("Lamp", transform: Transform(position: Vec3(1, 0, -2)))
+        var fluid = FluidParams()
+        fluid.buoyancy = 4.5
+        fluid.steps = 3
+        let vol = MetaballVolume(box: Box(min: Vec3(-0.5, 0, -0.5), max: Vec3(0.5, 2, 0.5)),
+                                 resolution: SIMD3(40, 72, 40), threshold: 0.25, fluid: fluid)
+        scene.add("Bottle", parent: root, mesh: lampMesh, color: Vec4(0.5, 0.3, 0.8, 1),
+                  glass: Glass(ior: 1.38, thickness: 0.45))
+        scene.add("Wax", parent: root, color: Vec4(1, 0.5, 0.1, 1), emissive: 0.75, volume: vol)
+        scene.add("Box", transform: Transform(rotation: .axisAngle(Vec3(0, 1, 0), 0.8)), mesh: cube)
+
+        let cam = OrbitCamera(target: Vec3(0, 1, 0), yaw: 1.2, pitch: 0.3, distance: 7)
+        let doc = SceneDocument(scene: scene, meshes: meshes, camera: cam, baseDirectory: "/proj")
+        let data = try doc.encodeJSON()
+        let decoded = try SceneDocument.decodeJSON(data)
+        XCTAssertEqual(decoded, doc)
+        // Asset path should be saved relative to baseDirectory.
+        XCTAssertEqual(decoded.nodes[1].mesh, .asset(path: "Assets/lamp.glb", index: 1))
+
+        let rebuilt = try decoded.buildScene { src in
+            switch src {
+            case .primitive(.cube): return cube
+            case .asset("Assets/lamp.glb", 1): return lampMesh
+            default: return nil
+            }
+        }
+        XCTAssertEqual(rebuilt.nodes.count, scene.nodes.count)
+        XCTAssertEqual(rebuilt.nodes[2].volume?.fluid, fluid)
+        XCTAssertEqual(rebuilt.nodes[1].glass, Glass(ior: 1.38, thickness: 0.45))
+        XCTAssertEqual(decoded.camera?.orbitCamera, cam)
+    }
+}

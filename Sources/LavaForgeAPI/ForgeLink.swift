@@ -52,12 +52,14 @@ extension FluidParams {
 
 extension ForgeScene {
     public init(_ summary: SceneSummary) {
+        let c = summary.selectedColor
         self.init(
             nodes: summary.nodes.map {
                 ForgeNode(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape.rawValue, script: $0.script)
             },
             selected: summary.selected, paused: summary.paused,
             selectedTransform: ForgeTransform(summary.selectedTransform),
+            selectedMaterial: ForgeMaterial(r: c.x, g: c.y, b: c.z, a: c.w, emissive: summary.selectedEmissive),
             selectedFluid: ForgeFluidParams(summary.selectedFluid),
             gizmoMode: summary.gizmoMode.rawValue
         )
@@ -66,6 +68,7 @@ extension ForgeScene {
 
 extension SceneSummary {
     public init(_ scene: ForgeScene) {
+        let m = scene.selectedMaterial
         self.init(
             nodes: scene.nodes.map {
                 Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: Shape(rawValue: $0.shape) ?? .group,
@@ -73,6 +76,8 @@ extension SceneSummary {
             },
             selected: scene.selected, paused: scene.paused,
             selectedTransform: Transform(scene.selectedTransform),
+            selectedColor: Vec4(m.r, m.g, m.b, m.a),
+            selectedEmissive: m.emissive,
             selectedFluid: FluidParams(scene.selectedFluid),
             gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move
         )

@@ -51,6 +51,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func select(node: Int32) { engine.select(node) }
     override func pick(x: Float, y: Float) { engine.pick(x: x, y: y) }
     override func orbit(dx: Float, dy: Float) { engine.orbit(dx: dx, dy: dy) }
+    override func pan(dx: Float, dy: Float) { engine.pan(dx: dx, dy: dy) }
+    override func look(dx: Float, dy: Float) { engine.look(dx: dx, dy: dy) }
+    override func setFlyKeys(mask: UInt8) { engine.setFlyKeys(mask) }
+    override func frameSelected() { engine.frameSelected() }
     override func zoom(notches: Float) { engine.zoom(notches) }
     override func setGizmoMode(mode: UInt8) { engine.setGizmoMode(mode) }
     override func setTransform(node: Int32, transform: ForgeTransform) {
@@ -59,6 +63,21 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setFluidParams(node: Int32, params: ForgeFluidParams) {
         engine.setFluidParams(node: node, FluidParams(params))
     }
+    override func addNode(kind: UInt8, parent: Int32) -> Int32 {
+        engine.addNode(kind: kind, parent: parent)
+    }
+    override func deleteNode(node: Int32) { engine.deleteNode(node) }
+    override func duplicateNode(node: Int32) -> Int32 { engine.duplicateNode(node) }
+    override func renameNode(node: Int32, name: String) { engine.renameNode(node, name: name) }
+    override func setMaterial(node: Int32, material: ForgeMaterial) {
+        engine.setMaterial(
+            node, color: Vec4(material.r, material.g, material.b, material.a),
+            emissive: material.emissive
+        )
+    }
+    override func newScene() { engine.newScene() }
+    override func saveScene(path: String) throws { try engine.saveScene(path) }
+    override func loadScene(path: String) throws { try engine.loadScene(path) }
     override func hover(x: Float, y: Float) { engine.hover(x: x, y: y) }
     override func pointerDown(x: Float, y: Float) { engine.pointerDown(x: x, y: y) }
     override func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {

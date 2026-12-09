@@ -2,10 +2,9 @@
 """Writes lamp.glb beside this file: a lava lamp's body, for LavaForge.
 
 Three meshes turned on a lathe from profile curves — the base, the bottle and
-the cap — under one node, "Lava Lamp", and the wax: a metaball volume inside
-the bottle (LavaForge's own `extras.volume`) whose children are blobs, moved
-by the project's `Wax` script. Standard library only; run it again after
-changing anything here.
+the cap — under one node, "Lava Lamp", and the wax: a GPU FLIP/PIC fluid volume
+inside the bottle (LavaForge's own `extras.volume`). Standard library only; run
+it again after changing anything here.
 
 glTF stores colours linear; the picks below are sRGB, as everything else in
 LavaForge is, and converted on the way out.
@@ -54,14 +53,6 @@ WAX = {
     "color": [1.0, 0.55, 0.12, 1.0],
     "emissive": 0.75,
 }
-# (name, x, z, diameter, script parameters or None)
-BLOBS = [
-    ("Pool", 0.0, 0.0, 0.95, None),
-    ("Blob 1", 0.06, 0.02, 0.44, "low = 0.25; high = 1.80; period = 11; phase = 0.00; wobble = 0.05"),
-    ("Blob 2", -0.05, 0.05, 0.36, "low = 0.25; high = 1.70; period = 9; phase = 0.35; wobble = 0.06"),
-    ("Blob 3", 0.02, -0.07, 0.40, "low = 0.30; high = 1.85; period = 13; phase = 0.60; wobble = 0.04"),
-    ("Blob 4", -0.03, -0.02, 0.32, "low = 0.25; high = 1.60; period = 8; phase = 0.80; wobble = 0.07"),
-]
 
 
 def linear(c):
@@ -178,19 +169,12 @@ def main():
         }]})
         nodes.append({"name": name, "mesh": len(meshes) - 1})
 
-    # The wax: a volume node, its blobs its children.
+    # The wax: a GPU fluid volume node inside the bottle.
     wax = len(nodes)
     nodes.append({
         "name": "Wax", "translation": [0.0, WAX_FLOOR, 0.0],
-        "extras": {"volume": WAX}, "children": [],
+        "extras": {"volume": WAX},
     })
-    for name, x, z, diameter, parameters in BLOBS:
-        blob = {"name": name, "translation": [x, 0.05 if parameters is None else 0.3, z],
-                "scale": [diameter] * 3}
-        if parameters:
-            blob["extras"] = {"script": "Wax", "parameters": parameters}
-        nodes[wax]["children"].append(len(nodes) + 1)  # +1: the root goes in front
-        nodes.append(blob)
 
     # The lamp is drawn at 0.6 of the profile's size, which puts it about as
     # tall as the scene's orbit, standing in the middle of it. Indices above

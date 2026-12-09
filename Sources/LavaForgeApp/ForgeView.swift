@@ -13,6 +13,7 @@ struct ForgeView: View {
         FocusManager.setDefault(
             keyTarget,
             onKey: { [session] event in handleKey(event, session: session) },
+            onKeyRelease: { [session] event in handleKeyRelease(event, session: session) },
             onChar: { _ in false }
         )
 
@@ -38,11 +39,31 @@ struct ForgeView: View {
         .background(Theme.current.background)
     }
 
+    private func flyBit(for key: Int32) -> UInt8? {
+        switch key {
+        case KeyCode.w: return 1
+        case KeyCode.s: return 2
+        case KeyCode.a: return 4
+        case KeyCode.d: return 8
+        case KeyCode.e, KeyCode.space: return 16
+        case KeyCode.q, KeyCode.c: return 32
+        case KeyCode.leftShift, KeyCode.rightShift: return 64
+        default: return nil
+        }
+    }
+
     private func handleKey(_ event: KeyEvent, session: ForgeSession) -> Bool {
+        if session.isFlying, let bit = flyBit(for: event.key) {
+            session.setFlyKeyBit(bit, down: true)
+            if event.shift { session.setFlyKeyBit(64, down: true) }
+            return true
+        }
         let plain = !event.control && !event.alt && !event.superKey
         switch event.key {
         case KeyCode.f where plain:
             session.toggleFullscreen()
+        case KeyCode.g where plain:
+            session.frameSelected()
         case KeyCode.escape:
             guard session.fullscreen else { return false }
             session.leaveFullscreen()
@@ -54,10 +75,19 @@ struct ForgeView: View {
             session.setGizmoMode(.scale)
         case KeyCode.space where plain:
             session.togglePaused()
+        case KeyCode.delete where plain, KeyCode.backspace where plain:
+            guard session.scene.selected >= 0 else { return false }
+            session.deleteSelected()
         default:
             return false
         }
         return true
+    }
+
+    private func handleKeyRelease(_ event: KeyEvent, session: ForgeSession) {
+        if let bit = flyBit(for: event.key) {
+            session.setFlyKeyBit(bit, down: false)
+        }
     }
 
     private func noticeBar(_ message: String) -> some View {
@@ -169,6 +199,10 @@ private struct SceneTree: View {
         let depths = scene.depths()
         // A volume's children are its blobs, not groups.
         let volumes = Set(scene.nodes.filter { $0.shape == .volume }.map(\.id))
+        let btnStyle = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 4, padding: 4
+        )
         return VStack(width: .pt(220), spacing: 0) {
             // The window's buttons sit at its top-left, over the sidebar, as
             // LavaDebug's and Settings' do.
@@ -182,6 +216,17 @@ private struct SceneTree: View {
                 Spacer()
             }
             .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 12))
+            HStack(alignment: .center, spacing: 4) {
+                Button("+Cube", style: btnStyle) { session.addNode(kind: 1) }
+                Button("+Sphere", style: btnStyle) { session.addNode(kind: 2) }
+                Button("+Grp", style: btnStyle) { session.addNode(kind: 0) }
+                Spacer()
+                if scene.selected >= 0 {
+                    Button("Dup", style: btnStyle) { session.duplicateSelected() }
+                    Button("Del", style: btnStyle) { session.deleteSelected() }
+                }
+            }
+            .padding(EdgeInsets(top: 0, leading: 8, bottom: 6, trailing: 8))
             ScrollView(.vertical) {
                 VStack(padding: 6, spacing: 1) {
                     ForEach(Array(scene.nodes.enumerated()), id: \.element.id) { pair in
@@ -302,11 +347,14 @@ private final class ViewportSizeBox: @unchecked Sendable {
     var h: Float = 1
 }
 
-/// The engine's frames. A drag on a gizmo handle transforms the selected node;
-/// a drag elsewhere orbits the camera; a click picks; the wheel zooms.
+/// The engine's frames.
+/// - Left-drag: transform gizmo handle, or orbit camera (click picks).
+/// - Right-drag + WASD / Q / E / Shift: free-fly FPS camera.
+/// - Middle-drag (or Shift + Left-drag): pan camera.
+/// - Wheel: zoom.
 private struct Viewport: View {
     let session: ForgeSession
-    @State private var drag: (x: Float, y: Float, moved: Float, button: Int32)?
+    @State private var drag: (x: Float, y: Float, moved: Float, button: Int32, mods: Int32)?
     @State private var viewportSize = ViewportSizeBox()
 
     var body: some View {
@@ -317,24 +365,36 @@ private struct Viewport: View {
             onGesture: { gesture in
                 let w = max(gesture.frame.w, 1), h = max(gesture.frame.h, 1)
                 let nx = gesture.localX / w, ny = gesture.localY / h
+                let isShift = KeyMods.contains(gesture.mods, KeyMods.shift)
                 switch gesture.phase {
                 case .began:
-                    drag = (gesture.localX, gesture.localY, 0, gesture.button)
-                    if gesture.button == 0 {
+                    FocusManager.clear()
+                    drag = (gesture.localX, gesture.localY, 0, gesture.button, gesture.mods)
+                    if gesture.button == 1 {
+                        session.setFlyMode(true)
+                    } else if gesture.button == 0 && !isShift {
                         session.pointerDown(x: nx, y: ny)
                     }
                 case .moved:
                     guard let last = drag else { return }
                     let dx = gesture.localX - last.x, dy = gesture.localY - last.y
-                    drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy), last.button)
-                    if last.button == 0 {
+                    drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy), last.button, last.mods)
+                    let panMod = KeyMods.contains(last.mods, KeyMods.shift)
+                    if last.button == 1 {
+                        session.look(dx: dx, dy: dy)
+                    } else if last.button == 2 || (last.button == 0 && panMod) {
+                        session.pan(dx: dx, dy: dy)
+                    } else if last.button == 0 {
                         session.pointerMove(x: nx, y: ny, dx: dx, dy: dy)
-                    } else {
-                        session.link.sendUnreliable { $0.orbit(dx: dx, dy: dy) }
                     }
                 case .ended:
-                    if let last = drag, last.button == 0 {
-                        session.pointerUp(x: nx, y: ny, moved: last.moved)
+                    if let last = drag {
+                        let panMod = KeyMods.contains(last.mods, KeyMods.shift)
+                        if last.button == 1 {
+                            session.setFlyMode(false)
+                        } else if last.button == 0 && !panMod {
+                            session.pointerUp(x: nx, y: ny, moved: last.moved)
+                        }
                     }
                     drag = nil
                 }
@@ -415,8 +475,10 @@ private struct PropertiesPanel: View {
             if let entry = session.selectedEntry {
                 ScrollView(.vertical) {
                     VStack(padding: 12, spacing: 12) {
-                        VStack(spacing: 2) {
-                            Text(entry.name, color: Theme.current.textPrimary, lineLimit: 1)
+                        VStack(spacing: 4) {
+                            NameField(name: entry.name, nodeID: entry.id) {
+                                session.renameSelected($0)
+                            }
                             Text(shapeLabel(entry), color: Theme.current.textDim, lineLimit: 1)
                         }
                         let t = session.scene.selectedTransform
@@ -456,6 +518,9 @@ private struct PropertiesPanel: View {
                                 session.setTransform(next)
                             }
                         )
+                        if entry.shape != .group {
+                            MaterialSection(session: session)
+                        }
                         if entry.shape == .volume {
                             FluidPhysicsSection(session: session)
                         }
@@ -482,6 +547,72 @@ private struct PropertiesPanel: View {
         case .volume: kind = "Fluid Volume"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
+    }
+}
+
+private struct NameField: View {
+    let name: String
+    let nodeID: Int32
+    let onCommit: (String) -> Void
+
+    @State private var draft: String = ""
+    @State private var editing = false
+    @State private var lastNodeID: Int32 = -1
+
+    var body: some View {
+        let binding = Binding<String>(
+            get: { editing && lastNodeID == nodeID ? draft : name },
+            set: { newText in
+                editing = true
+                lastNodeID = nodeID
+                draft = newText
+            }
+        )
+        return TextField(
+            text: binding,
+            selectionOnFocus: .all,
+            onCancel: { editing = false },
+            onSubmit: {
+                onCommit(draft)
+                editing = false
+            }
+        )
+        .frame(height: .pt(26))
+    }
+}
+
+private struct MaterialSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let c = session.scene.selectedColor
+        let em = session.scene.selectedEmissive
+        return VStack(spacing: 6) {
+            Text("MATERIAL", color: Theme.current.textDim)
+            FluidSlider(label: "Red", value: c.x, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.x = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Green", value: c.y, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.y = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Blue", value: c.z, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.z = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Alpha", value: c.w, range: 0.05...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.w = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Emissive", value: em, range: 0...1, decimals: 2) {
+                session.setMaterial(color: session.scene.selectedColor, emissive: $0)
+            }
+        }
     }
 }
 

@@ -1,0 +1,448 @@
+{
+  "camera" : {
+    "distance" : 6.1332474,
+    "pitch" : 0.4822548,
+    "target" : [
+      0,
+      0,
+      0
+    ],
+    "yaw" : 3.4435613
+  },
+  "nodes" : [
+    {
+      "checker" : 12,
+      "color" : [
+        0.42,
+        0.44,
+        0.47,
+        1
+      ],
+      "id" : 1,
+      "mesh" : {
+        "primitive" : {
+          "_0" : "cube"
+        }
+      },
+      "name" : "Ground",
+      "parent" : -1,
+      "position" : [
+        0,
+        -0.1,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        12,
+        0.2,
+        12
+      ]
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 2,
+      "name" : "Orbit",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "script" : {
+        "name" : "Spin",
+        "parameters" : "axis = 0 1 0; speed = 0.5"
+      }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 7,
+      "name" : "lamp",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 8,
+      "name" : "Lava Lamp",
+      "parent" : 7,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.6,
+        0.6,
+        0.6
+      ]
+    },
+    {
+      "color" : [
+        0.55,
+        0.56,
+        0.59999996,
+        1
+      ],
+      "id" : 9,
+      "mesh" : {
+        "asset" : {
+          "index" : 0,
+          "path" : "Assets\/lamp.glb"
+        }
+      },
+      "name" : "Base",
+      "parent" : 8,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.55,
+        0.29999998,
+        0.84999996,
+        1
+      ],
+      "emissive" : 0.22,
+      "glass" : {
+        "ior" : 1.38,
+        "thickness" : 0.45
+      },
+      "id" : 10,
+      "mesh" : {
+        "asset" : {
+          "index" : 1,
+          "path" : "Assets\/lamp.glb"
+        }
+      },
+      "name" : "Bottle",
+      "parent" : 8,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.55,
+        0.56,
+        0.59999996,
+        1
+      ],
+      "id" : 11,
+      "mesh" : {
+        "asset" : {
+          "index" : 2,
+          "path" : "Assets\/lamp.glb"
+        }
+      },
+      "name" : "Cap",
+      "parent" : 8,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        1,
+        0.55,
+        0.12,
+        1
+      ],
+      "emissive" : 0.75,
+      "id" : 12,
+      "name" : "Wax",
+      "parent" : 8,
+      "position" : [
+        0,
+        1.42,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "volume" : {
+        "boxMax" : [
+          0.58,
+          2.16,
+          0.58
+        ],
+        "boxMin" : [
+          -0.58,
+          0,
+          -0.58
+        ],
+        "fluid" : {
+          "buoyancy" : 3.2,
+          "cohesion" : 0.45,
+          "crossoverTemp" : 0.48,
+          "glassCooling" : 0.95,
+          "heaterPower" : 0.85,
+          "hotWaxDrag" : 0.65,
+          "liquidDrag" : 1.1,
+          "roomTemp" : 0.1,
+          "steps" : 2,
+          "surfaceTension" : 0.55,
+          "viscositySensitivity" : 2,
+          "waxHeatDiffusion" : 0.25
+        },
+        "resolution" : [
+          40,
+          72,
+          40
+        ],
+        "threshold" : 0.25
+      }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 13,
+      "name" : "Pool",
+      "parent" : 12,
+      "position" : [
+        0,
+        0.05,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.95,
+        0.95,
+        0.95
+      ]
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 14,
+      "name" : "Blob 1",
+      "parent" : 12,
+      "position" : [
+        0.06,
+        0.3,
+        0.02
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.44,
+        0.44,
+        0.44
+      ],
+      "script" : {
+        "name" : "Wax",
+        "parameters" : "low = 0.25; high = 1.80; period = 11; phase = 0.00; wobble = 0.05"
+      }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 15,
+      "name" : "Blob 2",
+      "parent" : 12,
+      "position" : [
+        -0.05,
+        0.3,
+        0.05
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.36,
+        0.36,
+        0.36
+      ],
+      "script" : {
+        "name" : "Wax",
+        "parameters" : "low = 0.25; high = 1.70; period = 9; phase = 0.35; wobble = 0.06"
+      }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 16,
+      "name" : "Blob 3",
+      "parent" : 12,
+      "position" : [
+        0.02,
+        0.3,
+        -0.07
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.4,
+        0.4,
+        0.4
+      ],
+      "script" : {
+        "name" : "Wax",
+        "parameters" : "low = 0.30; high = 1.85; period = 13; phase = 0.60; wobble = 0.04"
+      }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 17,
+      "name" : "Blob 4",
+      "parent" : 12,
+      "position" : [
+        -0.03,
+        0.3,
+        -0.02
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.32,
+        0.32,
+        0.32
+      ],
+      "script" : {
+        "name" : "Wax",
+        "parameters" : "low = 0.25; high = 1.60; period = 8; phase = 0.80; wobble = 0.07"
+      }
+    }
+  ],
+  "version" : 1
+}

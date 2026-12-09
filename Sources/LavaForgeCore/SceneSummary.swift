@@ -23,6 +23,10 @@ public struct SceneSummary: Equatable, Sendable {
     public var paused: Bool
     /// Local transform of `selected` (identity when `selected < 0`).
     public var selectedTransform: Transform
+    /// Material colour (sRGB RGBA) of `selected`.
+    public var selectedColor: Vec4
+    /// Emissive share (0…1) of `selected`.
+    public var selectedEmissive: Float
     /// Fluid parameters of `selected` (default when `selected` is not a volume).
     public var selectedFluid: FluidParams
     /// Active 3D viewport gizmo mode.
@@ -31,6 +35,8 @@ public struct SceneSummary: Equatable, Sendable {
     public init(
         nodes: [Entry], selected: Int32, paused: Bool,
         selectedTransform: Transform = Transform(),
+        selectedColor: Vec4 = Vec4(0.8, 0.8, 0.8, 1),
+        selectedEmissive: Float = 0,
         selectedFluid: FluidParams = FluidParams(),
         gizmoMode: GizmoMode = .move
     ) {
@@ -38,18 +44,23 @@ public struct SceneSummary: Equatable, Sendable {
         self.selected = selected
         self.paused = paused
         self.selectedTransform = selectedTransform
+        self.selectedColor = selectedColor
+        self.selectedEmissive = selectedEmissive
         self.selectedFluid = selectedFluid
         self.gizmoMode = gizmoMode
     }
 
     public init(_ scene: Scene, selected: Int32, paused: Bool, gizmoMode: GizmoMode = .move) {
+        let sel = scene[selected]
         self.init(
             nodes: scene.nodes.map {
                 Entry(id: $0.id, parent: $0.parent, name: $0.name, shape: $0.shape, script: $0.script?.name ?? "")
             },
             selected: selected, paused: paused,
-            selectedTransform: scene[selected]?.transform ?? Transform(),
-            selectedFluid: scene[selected]?.volume?.fluid ?? FluidParams(),
+            selectedTransform: sel?.transform ?? Transform(),
+            selectedColor: sel?.color ?? Vec4(0.8, 0.8, 0.8, 1),
+            selectedEmissive: sel?.emissive ?? 0,
+            selectedFluid: sel?.volume?.fluid ?? FluidParams(),
             gizmoMode: gizmoMode
         )
     }

@@ -148,6 +148,7 @@ public final class WindowScope {
     /// Where keys go when nothing is focused. See `FocusManager.setDefault`.
     var defaultFocus: NodeID?
     var defaultKeyHandler: ((KeyEvent) -> Bool)?
+    var defaultKeyReleaseHandler: ((KeyEvent) -> Void)?
     var defaultCharHandler: ((Character) -> Bool)?
 
     // ─── Visibility (see `NodeVisibility`) ───────────────────────────────

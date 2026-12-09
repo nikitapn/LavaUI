@@ -1,3 +1,23 @@
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
+/// Built-in procedural mesh primitives that require no external asset file.
+public enum PrimitiveKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case cube
+    case sphere
+    case plane
+}
+
+/// Where a mesh in `MeshLibrary` came from, so `scene.json` can reference it
+/// without embedding vertex buffers.
+public enum MeshSource: Equatable, Codable, Sendable {
+    case primitive(PrimitiveKind)
+    case asset(path: String, index: Int)
+}
+
 /// Triangles, as the renderer takes them: one vertex per position, normal
 /// and texture coordinate, indexed. Counter-clockwise seen from outside.
 ///
@@ -70,6 +90,63 @@ public struct MeshData: Equatable, Sendable {
         }
         return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
     }()
+
+    /// Unit-diameter UV sphere (radius 0.5) centred on the origin.
+    public static let sphere: MeshData = {
+        let slices = 32, stacks = 20
+        let radius: Float = 0.5
+        var positions: [Vec3] = [], normals: [Vec3] = [], uvs: [SIMD2<Float>] = []
+        var indices: [UInt32] = []
+        for stack in 0...stacks {
+            let v = Float(stack) / Float(stacks)
+            let phi = v * .pi
+            let y = cosf(phi), r = sinf(phi)
+            for slice in 0...slices {
+                let u = Float(slice) / Float(slices)
+                let theta = u * 2 * .pi
+                let n = Vec3(r * cosf(theta), y, r * sinf(theta))
+                positions.append(n * radius)
+                normals.append(n)
+                uvs.append(SIMD2(u, v))
+            }
+        }
+        let stride = UInt32(slices + 1)
+        for stack in 0..<UInt32(stacks) {
+            for slice in 0..<UInt32(slices) {
+                let a = stack * stride + slice
+                let b = a + stride
+                indices += [a, b, a + 1, a + 1, b, b + 1]
+            }
+        }
+        return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
+    }()
+
+    /// Unit 1×1 horizontal plane in XZ at y = 0, facing +Y (plus an underside
+    /// so it stays visible from below).
+    public static let plane: MeshData = {
+        let positions: [Vec3] = [
+            Vec3(-0.5, 0, 0.5), Vec3(0.5, 0, 0.5), Vec3(0.5, 0, -0.5), Vec3(-0.5, 0, -0.5),
+            Vec3(-0.5, 0, -0.5), Vec3(0.5, 0, -0.5), Vec3(0.5, 0, 0.5), Vec3(-0.5, 0, 0.5),
+        ]
+        let normals: [Vec3] = [
+            Vec3(0, 1, 0), Vec3(0, 1, 0), Vec3(0, 1, 0), Vec3(0, 1, 0),
+            Vec3(0, -1, 0), Vec3(0, -1, 0), Vec3(0, -1, 0), Vec3(0, -1, 0),
+        ]
+        let uvs: [SIMD2<Float>] = [
+            SIMD2(0, 1), SIMD2(1, 1), SIMD2(1, 0), SIMD2(0, 0),
+            SIMD2(0, 0), SIMD2(1, 0), SIMD2(1, 1), SIMD2(0, 1),
+        ]
+        let indices: [UInt32] = [0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7]
+        return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)
+    }()
+
+    public static func primitive(_ kind: PrimitiveKind) -> MeshData {
+        switch kind {
+        case .cube: cube
+        case .sphere: sphere
+        case .plane: plane
+        }
+    }
 }
 
 /// The meshes a scene can name, by id: the position in this list. Ids are
@@ -79,6 +156,7 @@ public struct MeshLibrary: Sendable {
     public struct Entry: Sendable {
         public var name: String
         public var bounds: Box
+        public var source: MeshSource?
     }
 
     public private(set) var entries: [Entry] = []
@@ -86,12 +164,16 @@ public struct MeshLibrary: Sendable {
     public init() {}
 
     @discardableResult
-    public mutating func add(_ name: String, bounds: Box) -> Int32 {
-        entries.append(Entry(name: name, bounds: bounds))
+    public mutating func add(_ name: String, bounds: Box, source: MeshSource? = nil) -> Int32 {
+        entries.append(Entry(name: name, bounds: bounds, source: source))
         return Int32(entries.count - 1)
     }
 
     public func bounds(of id: Int32) -> Box? {
         id >= 0 && Int(id) < entries.count ? entries[Int(id)].bounds : nil
+    }
+
+    public func source(of id: Int32) -> MeshSource? {
+        id >= 0 && Int(id) < entries.count ? entries[Int(id)].source : nil
     }
 }

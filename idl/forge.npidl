@@ -78,6 +78,15 @@ message ForgeFluidParams {
   cohesion: f32;
 }
 
+/// Selected node's material colour (sRGB RGBA) and emissive share.
+message ForgeMaterial {
+  r: f32;
+  g: f32;
+  b: f32;
+  a: f32;
+  emissive: f32;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
@@ -86,6 +95,8 @@ message ForgeScene {
   paused: boolean;
   /// Selected node's local transform (meaningful when `selected >= 0`).
   selectedTransform: ForgeTransform;
+  /// Selected node's material colour and emissive share.
+  selectedMaterial: ForgeMaterial;
   /// Selected volume's fluid physics parameters (meaningful when selected is a volume).
   selectedFluid: ForgeFluidParams;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
@@ -171,6 +182,12 @@ interface ForgeEngine {
   /// `[unreliable]`: pointer motion, sent many times a second, and a lost
   /// one is a slightly shorter drag.
   [unreliable] void Orbit(dx: in f32, dy: in f32);
+  [unreliable] void Pan(dx: in f32, dy: in f32);
+  [unreliable] void Look(dx: in f32, dy: in f32);
+  /// Bitmask of held WASD/QE/Shift fly keys:
+  /// bit 0 W, 1 S, 2 A, 3 D, 4 E/Space, 5 Q/C, 6 Shift boost.
+  [unreliable] void SetFlyKeys(mask: in u8);
+  void FrameSelected();
   [unreliable] void Zoom(notches: in f32);
 
   /// Gizmo mode: 0 move, 1 rotate, 2 scale.
@@ -181,6 +198,22 @@ interface ForgeEngine {
 
   /// Updates a volume node's fluid simulation parameters live.
   void SetFluidParams(node: in i32, params: in ForgeFluidParams);
+
+  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume.
+  i32 AddNode(kind: in u8, parent: in i32);
+  void DeleteNode(node: in i32);
+  i32 DuplicateNode(node: in i32);
+  void RenameNode(node: in i32, name: in string);
+  void SetMaterial(node: in i32, material: in ForgeMaterial);
+
+  /// Starts a minimal empty scene (ground plane only).
+  void NewScene();
+
+  /// Saves the authored scene as pretty-printed JSON at `path`.
+  void SaveScene(path: in string) raises(EngineFailure);
+
+  /// Loads a JSON scene from `path`, resolving relative `.glb`/`.gltf` assets.
+  void LoadScene(path: in string) raises(EngineFailure);
 
   /// Pointer hover over the viewport (0...1, y down) for gizmo highlighting.
   [unreliable] void Hover(x: in f32, y: in f32);

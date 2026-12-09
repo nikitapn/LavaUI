@@ -254,6 +254,50 @@ public struct Scene: Sendable {
         change(&nodes[i])
     }
 
+    /// Removes `id` and all of its descendants. Returns the removed node IDs.
+    @discardableResult
+    public mutating func remove(_ id: Int32) -> Set<Int32> {
+        guard index(of: id) != nil else { return [] }
+        var doomed: Set<Int32> = [id]
+        // Parents come before children, so one forward pass finds every descendant.
+        for node in nodes where doomed.contains(node.parent) {
+            doomed.insert(node.id)
+        }
+        nodes.removeAll { doomed.contains($0.id) }
+        return doomed
+    }
+
+    /// Clones `id` and its entire subtree under the same parent, offsetting the
+    /// clone's root by `offset` so it is immediately distinguishable.
+    @discardableResult
+    public mutating func duplicate(_ id: Int32, offset: Vec3 = Vec3(0.6, 0, 0)) -> Int32? {
+        guard let rootNode = self[id] else { return nil }
+        var idMap: [Int32: Int32] = [:]
+        var toClone: [SceneNode] = []
+        var subtree: Set<Int32> = [id]
+        for node in nodes {
+            if node.id == id || subtree.contains(node.parent) {
+                subtree.insert(node.id)
+                toClone.append(node)
+            }
+        }
+        for original in toClone {
+            var copy = original
+            let newID = nextID
+            nextID += 1
+            copy.id = newID
+            if original.id == rootNode.id {
+                copy.name = original.name + " Copy"
+                copy.transform.position += offset
+            } else if let mappedParent = idMap[original.parent] {
+                copy.parent = mappedParent
+            }
+            idMap[original.id] = newID
+            nodes.append(copy)
+        }
+        return idMap[id]
+    }
+
     /// Every node's world matrix, in `nodes` order. One pass, because parents
     /// come first.
     public func worldMatrices() -> [Mat4] {
@@ -321,9 +365,41 @@ public struct OrbitCamera: Equatable, Sendable {
         Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: 200)
     }
 
+    public var forward: Vec3 { (target - eye).normalized }
+    public var right: Vec3 { forward.cross(Vec3(0, 1, 0)).normalized }
+    public var up: Vec3 { right.cross(forward).normalized }
+
     public mutating func orbit(dx: Float, dy: Float) {
         yaw -= dx * 0.008
         pitch = min(max(pitch + dy * 0.008, -1.45), 1.45)
+    }
+
+    /// Slides the camera and its orbit target parallel to the view plane.
+    public mutating func pan(dx: Float, dy: Float) {
+        let scale = distance * 0.0022
+        target += (-right * dx + up * dy) * scale
+    }
+
+    /// Free-look (FPS mouselook): rotates in place around `eye`, swinging
+    /// `target` rather than orbiting around it.
+    public mutating func look(dx: Float, dy: Float) {
+        let anchor = eye
+        yaw -= dx * 0.0055
+        pitch = min(max(pitch - dy * 0.0055, -1.45), 1.45)
+        let offset = Vec3(
+            distance * cosf(pitch) * sinf(yaw),
+            distance * sinf(pitch),
+            distance * cosf(pitch) * cosf(yaw)
+        )
+        target = anchor - offset
+    }
+
+    /// Moves `eye` and `target` together along the camera's local axes.
+    public mutating func fly(forward fwd: Float, right rgt: Float, up vert: Float, speed: Float, delta: Float) {
+        let dir = forward * fwd + right * rgt + Vec3(0, 1, 0) * vert
+        let len = dir.length
+        guard len > 1e-4 else { return }
+        target += (dir / len) * (speed * delta)
     }
 
     public mutating func zoom(_ notches: Float) {

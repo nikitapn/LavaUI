@@ -40,6 +40,23 @@ struct LavaForgeApp {
                 MenuBar {
                     Menu("LavaForge", id: "app") {
                         MenuItem(
+                            "New Scene", id: "app.new",
+                            shortcut: KeyShortcut(KeyCode.n, .primary)
+                        ) { session.newScene() }
+                        MenuItem(
+                            "Open Scene…", id: "app.open",
+                            shortcut: KeyShortcut(KeyCode.o, .primary)
+                        ) { session.openSceneDialog() }
+                        MenuItem(
+                            "Save Scene", id: "app.save",
+                            shortcut: KeyShortcut(KeyCode.s, .primary)
+                        ) { session.saveScene() }
+                        MenuItem(
+                            "Save Scene As…", id: "app.saveAs",
+                            shortcut: KeyShortcut(KeyCode.s, [.primary, .shift])
+                        ) { session.saveSceneAsDialog() }
+                        MenuSeparator()
+                        MenuItem(
                             "Import Model…", id: "app.import",
                             shortcut: KeyShortcut(KeyCode.i, .primary)
                         ) { session.importModel() }
@@ -48,6 +65,19 @@ struct LavaForgeApp {
                             "Quit", id: "app.quit",
                             shortcut: KeyShortcut(KeyCode.q, .primary)
                         ) { editor.requestClose() }
+                    }
+                    Menu("Object", id: "object") {
+                        MenuItem("Add Cube", id: "object.cube") { session.addNode(kind: 1) }
+                        MenuItem("Add Sphere", id: "object.sphere") { session.addNode(kind: 2) }
+                        MenuItem("Add Plane", id: "object.plane") { session.addNode(kind: 3) }
+                        MenuItem("Add Group", id: "object.group") { session.addNode(kind: 0) }
+                        MenuItem("Add Fluid Volume", id: "object.volume") { session.addNode(kind: 4) }
+                        MenuSeparator()
+                        MenuItem(
+                            "Duplicate", id: "object.duplicate",
+                            shortcut: KeyShortcut(KeyCode.d, .primary)
+                        ) { session.duplicateSelected() }
+                        MenuItem("Delete", id: "object.delete") { session.deleteSelected() }
                     }
                     Menu("Engine", id: "engine") {
                         MenuItem(

@@ -21,6 +21,11 @@ final class Engine: @unchecked Sendable {
     var meshHandles: [Int32: UInt32] = [:]
     var unuploaded: [Int32: MeshData] = [:]
     let cubeMesh: Int32
+    let sphereMesh: Int32
+    let planeMesh: Int32
+    /// Cached asset mesh IDs by standardized file path, so loading a scene
+    /// that references the same `.glb` across many nodes parses it once.
+    private var assetMeshes: [String: [Int32?]] = [:]
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
@@ -38,6 +43,8 @@ final class Engine: @unchecked Sendable {
     private var pendingSimDt: Float = 0
     /// Reinitializes fluid volumes on the next draw (after Reset Scene).
     private var pendingVolumeReset = false
+    /// Bitmask of held WASD/QE/Shift fly-camera keys (integrated smoothly in `tick`).
+    private var flyKeys: UInt8 = 0
 
     var generation: UInt32 = 0
     var width: UInt32 = 0
@@ -55,8 +62,12 @@ final class Engine: @unchecked Sendable {
 
     init(loop: EngineLoop) {
         self.loop = loop
-        cubeMesh = meshes.add("Cube", bounds: MeshData.cube.bounds!)
+        cubeMesh = meshes.add("Cube", bounds: MeshData.cube.bounds!, source: .primitive(.cube))
         unuploaded[cubeMesh] = MeshData.cube
+        sphereMesh = meshes.add("Sphere", bounds: MeshData.sphere.bounds!, source: .primitive(.sphere))
+        unuploaded[sphereMesh] = MeshData.sphere
+        planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
+        unuploaded[planeMesh] = MeshData.plane
         authored = DemoScene.make(cube: cubeMesh)
         scene = authored
     }
@@ -107,6 +118,29 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
+    func pan(dx: Float, dy: Float) {
+        camera.pan(dx: dx, dy: dy)
+        dirty = true
+    }
+
+    func look(dx: Float, dy: Float) {
+        camera.look(dx: dx, dy: dy)
+        dirty = true
+    }
+
+    func setFlyKeys(_ mask: UInt8) {
+        flyKeys = mask
+    }
+
+    func frameSelected() {
+        if selected >= 0, let world = worldMatrix(of: selected) {
+            camera.target = Vec3(world.c3.x, world.c3.y, world.c3.z)
+        } else {
+            camera.target = .zero
+        }
+        dirty = true
+    }
+
     func zoom(_ notches: Float) {
         camera.zoom(notches)
         dirty = true
@@ -135,6 +169,202 @@ final class Engine: @unchecked Sendable {
         scene.update(id) { $0.volume?.fluid = params }
         authored.update(id) { $0.volume?.fluid = params }
         dirty = true
+    }
+
+    func addNode(kind: UInt8, parent: Int32) -> Int32 {
+        let validParent = parent >= 0 && authored.index(of: parent) != nil ? parent : -1
+        let id: Int32
+        switch kind {
+        case 1: // Cube
+            id = authored.add(
+                uniqueName("Cube"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.5, 0)),
+                mesh: cubeMesh, color: Vec4(0.75, 0.78, 0.82, 1)
+            )
+        case 2: // Sphere
+            id = authored.add(
+                uniqueName("Sphere"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.5, 0)),
+                mesh: sphereMesh, color: Vec4(0.85, 0.55, 0.35, 1)
+            )
+        case 3: // Plane
+            id = authored.add(
+                uniqueName("Plane"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.01, 0), scale: Vec3(4, 1, 4)),
+                mesh: planeMesh, color: Vec4(0.65, 0.68, 0.72, 1)
+            )
+        case 4: // Fluid Volume
+            let vol = MetaballVolume(
+                box: Box(min: Vec3(-0.58, 0, -0.58), max: Vec3(0.58, 2.16, 0.58)),
+                resolution: SIMD3(40, 72, 40), threshold: 0.25
+            )
+            id = authored.add(
+                uniqueName("Fluid Volume"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.05, 0)),
+                color: Vec4(1.0, 0.55, 0.12, 1.0), emissive: 0.75, volume: vol
+            )
+        default: // Group
+            id = authored.add(uniqueName("Group"), parent: validParent)
+        }
+        if let created = authored[id] {
+            scene.adopt(created)
+        }
+        selected = id
+        hoveredHandle = nil
+        activeDrag = nil
+        dirty = true
+        sendScene()
+        return id
+    }
+
+    func deleteNode(_ id: Int32) {
+        let removed = authored.remove(id)
+        guard !removed.isEmpty else { return }
+        scene.remove(id)
+        if removed.contains(selected) {
+            selected = -1
+            hoveredHandle = nil
+            activeDrag = nil
+        }
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+    }
+
+    func duplicateNode(_ id: Int32) -> Int32 {
+        guard let cloneID = authored.duplicate(id) else { return -1 }
+        // Mirror the newly created nodes into the playing scene with matching IDs.
+        for node in authored.nodes where scene.index(of: node.id) == nil {
+            scene.adopt(node)
+        }
+        selected = cloneID
+        hoveredHandle = nil
+        activeDrag = nil
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+        return cloneID
+    }
+
+    func renameNode(_ id: Int32, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, authored[id] != nil else { return }
+        authored.update(id) { $0.name = trimmed }
+        scene.update(id) { $0.name = trimmed }
+        sendScene()
+    }
+
+    func setMaterial(_ id: Int32, color: Vec4, emissive: Float) {
+        guard scene[id] != nil else { return }
+        let clamped = min(max(emissive, 0), 1)
+        scene.update(id) {
+            $0.color = color
+            $0.emissive = clamped
+        }
+        authored.update(id) {
+            $0.color = color
+            $0.emissive = clamped
+        }
+        dirty = true
+    }
+
+    func newScene() {
+        var fresh = Scene()
+        fresh.add(
+            "Ground",
+            transform: Transform(position: Vec3(0, -0.1, 0), scale: Vec3(12, 0.2, 12)),
+            mesh: cubeMesh, color: Vec4(0.32, 0.34, 0.38, 1), checker: 12
+        )
+        authored = fresh
+        scene = fresh
+        selected = -1
+        hoveredHandle = nil
+        activeDrag = nil
+        time = 0
+        pendingVolumeReset = true
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+    }
+
+    func saveScene(_ path: String) throws {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let baseDir = url.deletingLastPathComponent().path
+        let doc = SceneDocument(scene: authored, meshes: meshes, camera: camera, baseDirectory: baseDir)
+        do {
+            let data = try doc.encodeJSON()
+            try data.write(to: url, options: .atomic)
+            log("saved scene to \(url.path) (\(authored.nodes.count) node(s))")
+        } catch {
+            throw EngineFailure(message: "Could not save \(url.lastPathComponent): \(error)")
+        }
+    }
+
+    func loadScene(_ path: String) throws {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let baseDir = url.deletingLastPathComponent()
+        let doc: SceneDocument
+        do {
+            let data = try Data(contentsOf: url)
+            doc = try SceneDocument.decodeJSON(data)
+        } catch {
+            throw EngineFailure(message: "Could not read \(url.lastPathComponent): \(error)")
+        }
+
+        let loaded = try doc.buildScene { source in
+            switch source {
+            case .primitive(let kind):
+                switch kind {
+                case .cube: return cubeMesh
+                case .sphere: return sphereMesh
+                case .plane: return planeMesh
+                }
+            case .asset(let rawPath, let index):
+                let resolvedURL = rawPath.hasPrefix("/")
+                    ? URL(fileURLWithPath: rawPath).standardizedFileURL
+                    : baseDir.appendingPathComponent(rawPath).standardizedFileURL
+                let key = resolvedURL.path
+                let ids: [Int32?]
+                if let cached = assetMeshes[key] {
+                    ids = cached
+                } else {
+                    let model: GLTFModel
+                    do {
+                        model = try GLTFModel.load(contentsOf: resolvedURL)
+                    } catch {
+                        throw EngineFailure(message: "\(resolvedURL.lastPathComponent): \(error)")
+                    }
+                    var uploaded: [Int32?] = []
+                    for (i, mesh) in model.meshes.enumerated() {
+                        uploaded.append(try addMesh(mesh.name, mesh.data, source: .asset(path: key, index: i)))
+                    }
+                    assetMeshes[key] = uploaded
+                    ids = uploaded
+                }
+                return index >= 0 && index < ids.count ? ids[index] : nil
+            }
+        }
+
+        authored = loaded
+        scene = loaded
+        if let cam = doc.camera { camera = cam.orbitCamera }
+        selected = -1
+        hoveredHandle = nil
+        activeDrag = nil
+        time = 0
+        pendingVolumeReset = true
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+        log("loaded scene from \(url.path) (\(authored.nodes.count) node(s))")
+    }
+
+    private func uniqueName(_ base: String) -> String {
+        let existing = Set(authored.nodes.map(\.name))
+        if !existing.contains(base) { return base }
+        var n = 2
+        while existing.contains("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
     }
 
     func hover(x: Float, y: Float) {
@@ -253,9 +483,9 @@ final class Engine: @unchecked Sendable {
 
     /// Adds `data` to the library — uploaded now if there is a renderer,
     /// when there is one otherwise. Nil for a mesh with nothing in it.
-    func addMesh(_ name: String, _ data: MeshData) throws -> Int32? {
+    func addMesh(_ name: String, _ data: MeshData, source: MeshSource? = nil) throws -> Int32? {
         guard data.isValid, let bounds = data.bounds else { return nil }
-        let id = meshes.add(name, bounds: bounds)
+        let id = meshes.add(name, bounds: bounds, source: source)
         if renderer != nil {
             try upload(data, as: id, name: name)
         } else {
@@ -298,8 +528,12 @@ final class Engine: @unchecked Sendable {
         } catch {
             throw EngineFailure(message: "\((path as NSString).lastPathComponent): \(error)")
         }
+        let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
         var meshIDs: [Int32?] = []
-        for mesh in model.meshes { meshIDs.append(try addMesh(mesh.name, mesh.data)) }
+        for (i, mesh) in model.meshes.enumerated() {
+            meshIDs.append(try addMesh(mesh.name, mesh.data, source: .asset(path: standardizedPath, index: i)))
+        }
+        assetMeshes[standardizedPath] = meshIDs
 
         let root = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
         let rootID = authored.add(root)
@@ -371,6 +605,14 @@ final class Engine: @unchecked Sendable {
     }
 
     func tick(delta: Double) {
+        if flyKeys != 0 {
+            let fwd: Float = (flyKeys & 1 != 0 ? 1 : 0) - (flyKeys & 2 != 0 ? 1 : 0)
+            let rgt: Float = (flyKeys & 8 != 0 ? 1 : 0) - (flyKeys & 4 != 0 ? 1 : 0)
+            let up: Float = (flyKeys & 16 != 0 ? 1 : 0) - (flyKeys & 32 != 0 ? 1 : 0)
+            let speed: Float = (flyKeys & 64 != 0) ? 14.0 : 5.0
+            camera.fly(forward: fwd, right: rgt, up: up, speed: speed, delta: Float(delta))
+            dirty = true
+        }
         if !paused {
             time += delta
             pendingSimDt = min(pendingSimDt + Float(delta), 0.05)

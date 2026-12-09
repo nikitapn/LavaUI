@@ -23,6 +23,8 @@ final class ForgeSession: @unchecked Sendable {
 
     /// The project's folder; nil when LavaForge was started without one.
     let project: String?
+    /// Active scene file path (`<project>/scene.json` when a project is open).
+    var scenePath: String?
     var build = Build.none
     /// What the engine last said it loaded; nil while it has none.
     var scripts: ForgeScripts?
@@ -47,7 +49,9 @@ final class ForgeSession: @unchecked Sendable {
     @ObservationIgnored private let builder: ScriptBuilder?
     /// The newest library built.
     @ObservationIgnored private var library: String?
-    /// The user pressed Crash: that stop is not the scripts' fault.
+    /// Active fly-camera state: true while Right Mouse Button is held in the viewport.
+    @ObservationIgnored var isFlying = false
+    @ObservationIgnored private var flyMask: UInt8 = 0
     @ObservationIgnored private var crashAsked = false
     /// What this engine was asked to load. Set when asking, not when it
     /// answers: a script that traps while being made never lets it answer.
@@ -55,6 +59,7 @@ final class ForgeSession: @unchecked Sendable {
 
     init(host: any GPUResourceHost, project: String?) {
         self.project = project
+        self.scenePath = project.map { ($0 as NSString).appendingPathComponent("scene.json") }
         link = EngineLink(host: host)
         builder = project.map { ScriptBuilder(project: $0) }
         link.onStatus = { [unowned self] in statusChanged($0) }
@@ -113,6 +118,105 @@ final class ForgeSession: @unchecked Sendable {
         let fp = ForgeFluidParams(params)
         link.send("SetFluidParams") { try await $0.setFluidParams(node: id, params: fp) }
     }
+
+    func setMaterial(color: Vec4, emissive: Float) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedColor = color
+        scene.selectedEmissive = emissive
+        let mat = ForgeMaterial(r: color.x, g: color.y, b: color.z, a: color.w, emissive: emissive)
+        link.send("SetMaterial") { try await $0.setMaterial(node: id, material: mat) }
+    }
+
+    /// 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume.
+    func addNode(kind: UInt8) {
+        let parent: Int32 = selectedEntry?.shape == .group ? scene.selected : -1
+        link.send("AddNode") { _ = try await $0.addNode(kind: kind, parent: parent) }
+    }
+
+    func deleteSelected() {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("DeleteNode") { try await $0.deleteNode(node: id) }
+    }
+
+    func duplicateSelected() {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("DuplicateNode") { _ = try await $0.duplicateNode(node: id) }
+    }
+
+    func renameSelected(_ name: String) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("RenameNode") { try await $0.renameNode(node: id, name: name) }
+    }
+
+    func newScene() {
+        link.send("NewScene") { try await $0.newScene() }
+    }
+
+    func saveScene() {
+        if let path = scenePath {
+            saveScene(to: path)
+        } else {
+            saveSceneAsDialog()
+        }
+    }
+
+    func saveSceneAsDialog() {
+        guard let url = FileDialog.saveFile(
+            title: "Save Scene",
+            filters: [FileDialog.Filter(name: "LavaForge scene", extensions: ["json"])],
+            defaultName: "scene.json"
+        ) else { return }
+        scenePath = url.path
+        saveScene(to: url.path)
+    }
+
+    func openSceneDialog() {
+        guard let url = FileDialog.openFile(
+            title: "Open Scene",
+            filters: [FileDialog.Filter(name: "LavaForge scene", extensions: ["json"])]
+        ) else { return }
+        scenePath = url.path
+        loadScene(from: url.path)
+    }
+
+    private func saveScene(to path: String) {
+        link.send("SaveScene") { [self] engine in
+            try await engine.saveScene(path: path)
+            MainQueue.async { [self] in
+                notice = "Saved \((path as NSString).lastPathComponent)"
+            }
+        }
+    }
+
+    private func loadScene(from path: String) {
+        link.send("LoadScene") { [self] engine in
+            try await engine.loadScene(path: path)
+            MainQueue.async { [self] in notice = nil }
+        }
+    }
+
+    func setFlyMode(_ active: Bool) {
+        isFlying = active
+        if !active && flyMask != 0 {
+            flyMask = 0
+            link.sendUnreliable { $0.setFlyKeys(mask: 0) }
+        }
+    }
+
+    func setFlyKeyBit(_ bit: UInt8, down: Bool) {
+        let next = down ? (flyMask | bit) : (flyMask & ~bit)
+        guard next != flyMask else { return }
+        flyMask = next
+        link.sendUnreliable { $0.setFlyKeys(mask: next) }
+    }
+
+    func pan(dx: Float, dy: Float) { link.sendUnreliable { $0.pan(dx: dx, dy: dy) } }
+    func look(dx: Float, dy: Float) { link.sendUnreliable { $0.look(dx: dx, dy: dy) } }
+    func frameSelected() { link.send("FrameSelected") { try await $0.frameSelected() } }
 
     func hover(x: Float, y: Float) {
         link.sendUnreliable { $0.hover(x: x, y: y) }
@@ -205,7 +309,11 @@ final class ForgeSession: @unchecked Sendable {
         case .running:
             crashAsked = false
             loadScripts()
-            importAssets()
+            if let path = scenePath, FileManager.default.fileExists(atPath: path) {
+                loadScene(from: path)
+            } else {
+                importAssets()
+            }
         case .stopped:
             if let loadAsked, !crashAsked {
                 heldBack = loadAsked
