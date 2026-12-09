@@ -589,8 +589,12 @@ Sources/
                    tension, shaders/fluid_*), and `lamp`, `LavaLampModel` in
                    LavaForgeCore — a pool, plumes that pinch off on a thinning
                    stem, and blobs with their own heat, stepped on the CPU and
-                   handed over as metaballs (`LFVolume.blobs`,
-                   shaders/volume_blobs.comp). The fluid cannot pinch a lamp's
+                   handed over as bones — points and tapered rods, each with
+                   a field (`LFVolume.blobs`, shaders/volume_blobs.comp). A
+                   model names where its bones should be, by stable id, and
+                   `BoneRig` (LavaForgeCore/Bones.swift) eases the drawn ones
+                   there, growing new ids from nothing and shrinking dropped
+                   ones: a change of stage cannot make the surface jump. The fluid cannot pinch a lamp's
                    neck off at a grid that runs in real time (40x72x40;
                    80x144x80 is about 1 fps), which is why the demo and the
                    lock screen use `lamp`. A frame is two render passes:

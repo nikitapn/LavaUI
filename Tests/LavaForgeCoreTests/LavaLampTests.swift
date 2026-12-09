@@ -63,30 +63,57 @@ final class LavaLampTests: XCTestCase {
         XCTAssertLessThan(lamp.poolTop - box.min.y, 0.2 * (box.max.y - box.min.y), "the pool stays a thin layer")
     }
 
-    /// The stem a head leaves behind carries on from the plume's stem: the
-    /// same balls, a frame's motion apart, not a stem of another shape.
-    func testTheStemDoesNotJumpWhenTheHeadLetsGo() {
+    /// No bone the lamp draws moves or changes size by more than a little
+    /// between two frames, through every stage — a head letting go, a stem
+    /// drawing to a point, a knob dripping, a blob landing — and a bone
+    /// that appears starts small.
+    func testNoBoneJumps() {
         var lamp = LavaLampModel(box: box)
         let height = box.max.y - box.min.y
-        var snaps = 0
-        var before = lamp.blobs
+        let limit = 0.015 * height
+        for _ in 0..<60 { lamp.step(1.0 / 60, params) }
+        var before: [UInt32: Bone] = [:]
+        for b in lamp.bones { before[b.id] = b }
+        var detached = 0
         var hadPlume = lamp.plume != nil
-        for _ in 0..<(60 * 240) {
+        for frame in 0..<(60 * 240) {
             lamp.step(1.0 / 60, params)
-            let after = lamp.blobs
-            if hadPlume, lamp.plume == nil, lamp.remnant != nil {
-                snaps += 1
-                // Before: pool (2), head, its rim, stem (8). After: pool (2), stem (8).
-                let old = Array(before[4..<12]), new = Array(after[2..<10])
-                for (o, n) in zip(old, new) {
-                    XCTAssertEqual(o.center.y, n.center.y, accuracy: 0.01 * height)
-                    XCTAssertEqual(o.radius, n.radius, accuracy: 0.01 * height)
-                }
-            }
+            if hadPlume, lamp.plume == nil { detached += 1 }
             hadPlume = lamp.plume != nil
-            before = after
+            var now: [UInt32: Bone] = [:]
+            for b in lamp.bones {
+                now[b.id] = b
+                guard let o = before[b.id] else {
+                    XCTAssertLessThan(max(b.radius, b.endRadius), limit, "bone \(b.id) appeared at full size, frame \(frame)")
+                    continue
+                }
+                func length(_ v: Vec3) -> Float { (v * v).sum().squareRoot() }
+                let moved = max(length(b.start - o.start), length(b.end - o.end))
+                let grew = max(abs(b.radius - o.radius), abs(b.endRadius - o.endRadius))
+                XCTAssertLessThan(moved, limit, "bone \(b.id) jumped, frame \(frame)")
+                XCTAssertLessThan(grew, limit, "bone \(b.id) changed size at once, frame \(frame)")
+            }
+            for (id, o) in before where now[id] == nil {
+                XCTAssertLessThan(max(o.radius, o.endRadius), limit, "bone \(id) vanished at size, frame \(frame)")
+            }
+            before = now
         }
-        XCTAssertGreaterThanOrEqual(snaps, 3)
+        XCTAssertGreaterThanOrEqual(detached, 3)
+    }
+
+    func testTheRigGrowsNewBonesAndShrinksDroppedOnes() {
+        var rig = BoneRig()
+        let ball = Bone.ball(id: 7, center: Vec3(0, 1, 0), radius: 0.2, radiusY: 0.2, temperature: 0.5)
+        rig.follow([ball], dt: 1.0 / 60)
+        XCTAssertEqual(rig.bones.count, 1)
+        XCTAssertLessThan(rig.bones[0].radius, 0.05)
+        XCTAssertEqual(rig.bones[0].start, ball.start)
+        for _ in 0..<120 { rig.follow([ball], dt: 1.0 / 60) }
+        XCTAssertEqual(rig.bones[0].radius, 0.2, accuracy: 1e-3)
+        rig.follow([], dt: 1.0 / 60)
+        XCTAssertEqual(rig.bones.count, 1, "a dropped bone fades rather than vanishing")
+        for _ in 0..<240 { rig.follow([], dt: 1.0 / 60) }
+        XCTAssertTrue(rig.bones.isEmpty)
     }
 
     func testTheSameSeedRunsTheSameLamp() {
@@ -96,6 +123,6 @@ final class LavaLampTests: XCTestCase {
             a.step(1.0 / 60, params)
             b.step(1.0 / 60, params)
         }
-        XCTAssertEqual(a.blobs, b.blobs)
+        XCTAssertEqual(a.bones, b.bones)
     }
 }

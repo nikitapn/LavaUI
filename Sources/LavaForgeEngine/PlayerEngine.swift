@@ -401,7 +401,7 @@ final class PlayerEngine: @unchecked Sendable {
                     stepped.heaterPower += flare * 0.6
                     lamp!.step(simDt, stepped)
                     lampModels[node.id] = lamp
-                    blobs += lamp!.blobs.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
+                    blobs += lamp!.bones.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
                 }
                 blobRanges.append(first..<blobs.count)
                 volumes.append(v)

@@ -3,16 +3,17 @@
 layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 #include "volume_common.glsl"
 
-// The lamp model's surface (LavaLampModel): its metaballs' summed field on
-// the grid's points, in place of the fluid simulation, and the wax
-// temperature per cell for the glow. params.z blobs.
+// A skeletal surface (Bones.swift; the lamp model's): its bones' summed
+// field on the grid's points, in place of the fluid simulation, and the wax
+// temperature per cell for the glow. params.z bones.
 
 layout(std430, set = 0, binding = 1) writeonly buffer Field { float field[]; };
 layout(std430, set = 0, binding = 6) writeonly buffer Vel { vec4 vel[]; };
-// As LFBlob: center, reach; reach_y, temperature, two unused.
+// As LFBlob: start, reach; end, reach at the end; squash, temperature.
 struct Blob {
-  vec4 centerReach;
-  vec4 reachYTemp;
+  vec4 startReach;
+  vec4 endReach;
+  vec4 squashTemp;
 };
 layout(std430, set = 0, binding = 17) readonly buffer Blobs { Blob blobs[]; };
 
@@ -24,14 +25,18 @@ void main() {
   float f = 0.0;
   float heat = 0.0;
   for (uint i = 0u; i < pc.params.z; ++i) {
-    vec3 d = p - blobs[i].centerReach.xyz;
-    float r = blobs[i].centerReach.w;
-    float ry = blobs[i].reachYTemp.x;
-    float q2 = dot(d.xz, d.xz) / (r * r) + d.y * d.y / (ry * ry);
+    vec3 a = blobs[i].startReach.xyz;
+    vec3 ab = blobs[i].endReach.xyz - a;
+    float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
+    float r = mix(blobs[i].startReach.w, blobs[i].endReach.w, t);
+    if (r < 1e-6) continue;
+    vec3 d = p - (a + t * ab);
+    d.y /= max(blobs[i].squashTemp.x, 1e-3);
+    float q2 = dot(d, d) / (r * r);
     if (q2 >= 1.0) continue;
     float w = (1.0 - q2) * (1.0 - q2) * (1.0 - q2);
     f += w;
-    heat += w * blobs[i].reachYTemp.y;
+    heat += w * blobs[i].squashTemp.y;
   }
 
   // Wax goes no further than the glass: past it the field is pushed under

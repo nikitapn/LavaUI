@@ -176,7 +176,7 @@ struct VolumePush {
   float fluid2[4];
 };
 static_assert(sizeof(VolumePush) <= 128, "the guaranteed push size");
-static_assert(sizeof(LFBlob) == 32, "volume_blobs.comp reads an LFBlob as two vec4s");
+static_assert(sizeof(LFBlob) == 48, "volume_blobs.comp reads an LFBlob as three vec4s");
 
 struct Buffer {
   VkImage image = VK_NULL_HANDLE;

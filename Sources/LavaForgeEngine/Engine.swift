@@ -816,7 +816,7 @@ final class Engine: @unchecked Sendable {
                     }
                     lamp!.step(simDt, f)
                     lampModels[node.id] = lamp
-                    blobs += lamp!.blobs.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
+                    blobs += lamp!.bones.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
                 }
                 blobRanges.append(first..<blobs.count)
                 volumes.append(v)
@@ -981,13 +981,15 @@ func copy<T>(_ values: [Float], into tuple: inout T) {
 
 
 extension LFBlob {
-    /// A lamp model's blob as the renderer draws it: its surface radii
-    /// turned into its field's reach at `volume`'s threshold.
-    init(_ volume: MetaballVolume, _ blob: LampBlob) {
+    /// A bone as the renderer draws it: its surface radii turned into its
+    /// field's reach at `volume`'s threshold.
+    init(_ volume: MetaballVolume, _ bone: Bone) {
         self.init()
-        center = (blob.center.x, blob.center.y, blob.center.z)
-        reach = volume.reach(ofRadius: blob.radius)
-        reach_y = volume.reach(ofRadius: blob.radiusY)
-        temperature = blob.temperature
+        start = (bone.start.x, bone.start.y, bone.start.z)
+        end = (bone.end.x, bone.end.y, bone.end.z)
+        reach = volume.reach(ofRadius: bone.radius)
+        reach_end = volume.reach(ofRadius: bone.endRadius)
+        squash = bone.squash
+        temperature = bone.temperature
     }
 }

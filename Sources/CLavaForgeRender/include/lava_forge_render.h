@@ -67,15 +67,19 @@ typedef struct {
   float thickness;
 } LFInstance;
 
-/// One metaball, in its volume's space: an ellipsoid, round in x and z.
+/// One bone of a skeletal surface, in its volume's space: a point
+/// (`end == start`) or a tapered segment. Its field is (1 − q²)³ inside,
+/// with d the offset from the nearest point of the segment, reach r the
+/// reach there (interpolated from `reach` at `start` to `reach_end`), and
+/// q² = (dx² + dz² + (dy / squash)²) / r².
 typedef struct {
-  float center[3];
-  /// Where its field falls to nothing across: (1 − q²)³ inside, with
-  /// q² = (dx² + dz²)/reach² + dy²/reach_y².
+  float start[3];
   float reach;
-  /// The same, up and down.
-  float reach_y;
-  /// 0…1, for the wax's glow where this blob dominates.
+  float end[3];
+  float reach_end;
+  /// Up and down over across: below 1 a lens, above an egg.
+  float squash;
+  /// 0…1, for the wax's glow where this bone dominates.
   float temperature;
   float pad[2];
 } LFBlob;
