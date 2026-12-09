@@ -52,6 +52,7 @@ import Observation
 struct DockEntry: Identifiable {
     var id: String { appId }
     var appId: String
+    /// The application's display name, or a window title if it has no catalog entry.
     var title: String
     var windows: [WindowInfo]
     var pinned: Bool
@@ -340,7 +341,8 @@ final class DockModel {
             if grouped[key] == nil {
                 order.append(key)
                 grouped[key] = DockEntry(
-                    appId: key, title: window.title,
+                    appId: key,
+                    title: entryInfo(for: window.appId)?.name ?? window.title,
                     windows: [window],
                     pinned: pins.contains(key, on: lastWorkspace)
                 )
@@ -1611,8 +1613,7 @@ struct DockView: View {
                 progress: model.previewFade.current
             )
         } else if !dragging, model.menu == nil, let hovered {
-            // The names on the shelf are the titles a tooltip would have
-            // said, so the two never show at once.
+            // The shelf already labels its windows, so it replaces the tooltip.
             paintTooltip(
                 list, title: hovered.entry.title,
                 center: hovered.center, iconTop: hovered.top,

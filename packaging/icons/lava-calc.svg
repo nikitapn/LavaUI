@@ -1,41 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
   <title id="title">LavaCalc</title>
-  <desc id="desc">Four calculator operator keys (+, −, ×, =) on a dark rounded tile — the LavaCalc application icon.</desc>
+  <desc id="desc">Four calculator keys with plus, minus, multiply and equals signs.</desc>
   <defs>
-    <linearGradient id="tile" x1="96" y1="64" x2="416" y2="448" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#343866"/>
-      <stop offset="1" stop-color="#171a35"/>
+    <linearGradient id="key" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#BBA8FA"/>
+      <stop offset="1" stop-color="#9D7FE7"/>
     </linearGradient>
-    <linearGradient id="key" x1="120" y1="100" x2="380" y2="400" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#4e568c"/>
-      <stop offset="1" stop-color="#2f355e"/>
-    </linearGradient>
-    <linearGradient id="eq" x1="270" y1="270" x2="414" y2="414" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#9ec5ff"/>
-      <stop offset="1" stop-color="#5b7cfa"/>
+    <linearGradient id="equals" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#8D5CD8"/>
+      <stop offset="1" stop-color="#6735B0"/>
     </linearGradient>
   </defs>
-  <rect x="28" y="28" width="456" height="456" rx="116" fill="url(#tile)"/>
-  <!-- 2×2 key grid -->
-  <rect x="98" y="98" width="144" height="144" rx="38" fill="url(#key)"/>
-  <rect x="270" y="98" width="144" height="144" rx="38" fill="url(#key)"/>
-  <rect x="98" y="270" width="144" height="144" rx="38" fill="url(#key)"/>
-  <rect x="270" y="270" width="144" height="144" rx="38" fill="url(#eq)"/>
-  <!-- + -->
-  <g fill="#eef2ff">
-    <rect x="134" y="160" width="72" height="20" rx="10"/>
-    <rect x="160" y="134" width="20" height="72" rx="10"/>
-    <!-- − -->
-    <rect x="306" y="160" width="72" height="20" rx="10"/>
-    <!-- × -->
-    <g transform="rotate(45 170 342)">
-      <rect x="134" y="332" width="72" height="20" rx="10"/>
-      <rect x="160" y="306" width="20" height="72" rx="10"/>
-    </g>
+  <g fill="url(#key)" stroke="#6548A6" stroke-width="2">
+    <rect x="7" y="7" width="22" height="22" rx="6"/>
+    <rect x="35" y="7" width="22" height="22" rx="6"/>
+    <rect x="7" y="35" width="22" height="22" rx="6"/>
+    <rect x="35" y="35" width="22" height="22" rx="6" fill="url(#equals)"/>
   </g>
-  <!-- = -->
-  <g fill="#171a35">
-    <rect x="306" y="318" width="72" height="20" rx="10"/>
-    <rect x="306" y="348" width="72" height="20" rx="10"/>
-  </g>
+  <path d="M12 18h12m-6-6v12m22-6h12M14 42l8 8m0-8-8 8" fill="none"
+        stroke="#302055" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M41 43h10m-10 6h10" stroke="#FFF6FF" stroke-width="3" stroke-linecap="round"/>
 </svg>

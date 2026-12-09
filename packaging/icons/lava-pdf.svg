@@ -1,21 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
   <title id="title">LavaPDF</title>
-  <desc id="desc">A page of text with a folded corner on a dark rounded tile — the LavaPDF application icon.</desc>
+  <desc id="desc">A red folded document with a highlighted line of text.</desc>
   <defs>
-    <linearGradient id="tile" x1="96" y1="64" x2="416" y2="448" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#5a2f3a"/>
-      <stop offset="1" stop-color="#24131c"/>
+    <linearGradient id="page" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#F58784"/>
+      <stop offset="1" stop-color="#CF4053"/>
     </linearGradient>
   </defs>
-  <rect x="28" y="28" width="456" height="456" rx="116" fill="url(#tile)"/>
-  <!-- The page, with its corner folded the way paper is -->
-  <path d="M148 104 H318 L372 158 V408 H148 Z" fill="#f6f3ee"/>
-  <path d="M318 104 V158 H372 Z" fill="#d8d1c6"/>
-  <!-- Lines of text, one of them selected the way the reader highlights -->
-  <rect x="178" y="190" width="164" height="14" rx="7" fill="#3a3340"/>
-  <rect x="178" y="226" width="164" height="14" rx="7" fill="#3a3340"/>
-  <rect x="170" y="254" width="148" height="30" rx="6" fill="#4d84ff" fill-opacity="0.45"/>
-  <rect x="178" y="262" width="132" height="14" rx="7" fill="#3a3340"/>
-  <rect x="178" y="298" width="164" height="14" rx="7" fill="#3a3340"/>
-  <rect x="178" y="334" width="104" height="14" rx="7" fill="#3a3340"/>
+  <path d="M16 5h22l14 14v34a6 6 0 0 1-6 6H16a6 6 0 0 1-6-6V11a6 6 0 0 1 6-6Z"
+        fill="url(#page)" stroke="#932D45" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M38 5v10a4 4 0 0 0 4 4h10Z" fill="#FFC6B8" stroke="#932D45" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M20 26h22M20 47h16" stroke="#FFF3ED" stroke-width="4" stroke-linecap="round"/>
+  <rect x="16" y="32" width="30" height="9" rx="4" fill="#FFDA9C"/>
+  <path d="M21 36.5h17" stroke="#862C3B" stroke-width="3" stroke-linecap="round"/>
 </svg>

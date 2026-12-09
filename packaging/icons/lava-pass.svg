@@ -1,8 +1,15 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
-<title id="title">LavaPass</title><desc id="desc">A gold keyhole and lock on a dark blue vault.</desc>
-<defs><linearGradient id="tile" x2="1" y2="1"><stop stop-color="#35456b"/><stop offset="1" stop-color="#181e35"/></linearGradient><linearGradient id="lock" x2="0" y2="1"><stop stop-color="#ffe2a0"/><stop offset="1" stop-color="#d99a46"/></linearGradient></defs>
-<rect x="24" y="24" width="464" height="464" rx="100" fill="url(#tile)"/>
-<path d="M170 220v-55a86 86 0 0 1 172 0v55" fill="none" stroke="#e5edff" stroke-width="30"/>
-<rect x="132" y="204" width="248" height="212" rx="36" fill="url(#lock)"/>
-<circle cx="256" cy="288" r="27" fill="#25304e"/><path d="m244 300-7 59h38l-7-59" fill="#25304e"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">LavaPass</title>
+  <desc id="desc">A gold padlock with a steel shackle and a keyhole.</desc>
+  <defs>
+    <linearGradient id="lock" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFE096"/>
+      <stop offset="1" stop-color="#EA9C31"/>
+    </linearGradient>
+  </defs>
+  <path d="M19 29V22a13 13 0 0 1 26 0v7" fill="none" stroke="#69787A" stroke-width="11"/>
+  <path d="M19 29V22a13 13 0 0 1 26 0v7" fill="none" stroke="#DDDCD0" stroke-width="7"/>
+  <rect x="11" y="25" width="42" height="32" rx="8" fill="url(#lock)" stroke="#A46523" stroke-width="2"/>
+  <path d="M17 33a4 4 0 0 1 4-4h22" fill="none" stroke="#FFF0C1" stroke-width="2" stroke-linecap="round"/>
+  <path d="M29 42a5 5 0 1 1 6 0l1.5 7h-9Z" fill="#664121"/>
 </svg>

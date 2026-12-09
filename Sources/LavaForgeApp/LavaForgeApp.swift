@@ -38,7 +38,7 @@ struct LavaForgeApp {
             editor: editor,
             menu: {
                 MenuBar {
-                    Menu("LavaForge", id: "app") {
+                    Menu("Forge", id: "app") {
                         MenuItem(
                             "New Scene", id: "app.new",
                             shortcut: KeyShortcut(KeyCode.n, .primary)
