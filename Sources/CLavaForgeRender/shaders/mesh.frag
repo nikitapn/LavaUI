@@ -286,24 +286,31 @@ void main() {
                         max(vMaterial.z - vMaterial.y, 1e-3), 0.0, 1.0);
     float heightHeat = 1.0 - yNorm;
     float heat = clamp(mix(heightHeat, vUv.x, 0.55), 0.0, 1.0);
+    // True ray-marched optical thickness through the 3D wax field (from volume_cells.comp).
+    float opticalDepth = max(vUv.y, 0.0);
+
+    // Spectral Beer-Lambert transmittance through molten wax:
+    // blue absorbs fastest, green moderately, red penetrates deepest.
+    // Thin pinching necks (low opticalDepth) glow bright yellow-orange;
+    // thick blob cores & blobs shadowed by lower wax deepen to rich ruby-red.
+    vec3 sigma = vec3(1.15, 3.9, 10.5);
+    vec3 beerLambert = exp(-sigma * opticalDepth);
+    float thinness = exp(-opticalDepth * 2.6);
 
     // Subtle organic internal mottling & trapped micro-bubbles.
     float mottle = 0.90 + 0.20 * noise3D(vLocal * 7.5);
     float bubbles = microBubbles(vLocal * 22.0);
 
-    // Real lava lamp colour ramp:
-    //   cool upper blobs -> deep fiery red-orange
-    //   warm mid/stem    -> glowing tangerine
-    //   bottom bulb pool -> intense creamy white-yellow (HDR > 4.0 -> blooms!)
-    vec3 deepRed = albedo * vec3(1.05, 0.32, 0.06);
+    vec3 deepRed = albedo * vec3(1.05, 0.26, 0.05);
     vec3 midOrange = mix(albedo, toLinear(vec3(1.0, 0.42, 0.04)), 0.55);
     vec3 hotYellow = toLinear(vec3(1.0, 0.94, 0.62));
     vec3 bulbWhite = toLinear(vec3(1.0, 0.99, 0.86));
 
-    // Thick blob centres stay deeper red-orange; thinner grazing edges glow brighter.
     float rim = pow(1.0 - NdotV, 2.2);
-    vec3 bodyCol = mix(deepRed, midOrange, clamp(heat * 1.15 + rim * 0.45, 0.0, 1.0));
-    bodyCol = mix(bodyCol, hotYellow, smoothstep(0.55, 0.95, heat) * 0.85);
+    // Combine Beer-Lambert spectral absorption with thermal body colour.
+    vec3 absorbedCol = mix(deepRed, hotYellow * beerLambert * 2.4, clamp(0.35 + 0.65 * thinness, 0.0, 1.0));
+    vec3 bodyCol = mix(absorbedCol, midOrange, clamp(heat * 0.55 + rim * 0.35, 0.0, 1.0));
+    bodyCol = mix(bodyCol, hotYellow, smoothstep(0.60, 0.96, heat) * (0.55 + 0.35 * thinness));
     bodyCol *= mottle;
 
     // Blinding incandescent bulb pool right at the bottom of the bottle.
@@ -311,13 +318,13 @@ void main() {
     vec3 baseGlow = mix(hotYellow, bulbWhite, smoothstep(0.35, 0.85, bulbPool)) *
                     (4.8 * bulbPool);
 
-    // Translucent outer glow + underside refracted caustic + micro-bubble glints.
-    vec3 selfGlow = bodyCol * (0.55 + 1.05 * heat)
-                  + mix(midOrange, hotYellow, heat) * rim * (0.45 + 0.85 * heat)
+    // Translucent outer glow + Beer-Lambert volumetric SSS + underside caustic + micro-bubbles.
+    vec3 selfGlow = bodyCol * (0.42 + 1.15 * heat + 0.65 * thinness)
+                  + mix(midOrange, hotYellow, clamp(heat + 0.35 * thinness, 0.0, 1.0)) * rim * (0.40 + 0.85 * heat)
                   + baseGlow;
-    vec3 sss = bodyCol * waxSubsurface * (0.35 + 0.55 * heat);
+    vec3 sss = mix(bodyCol, hotYellow, 0.45) * beerLambert * waxSubsurface * (0.65 + 0.85 * heat);
     vec3 causticCol = mix(hotYellow, bulbWhite, 0.55) * waxCaustic * (0.55 + 0.75 * heightHeat);
-    vec3 bubbleCol = mix(hotYellow, bulbWhite, bulbPool) * bubbles * (0.35 + 1.4 * heightHeat);
+    vec3 bubbleCol = mix(hotYellow, bulbWhite, bulbPool) * bubbles * (0.30 + 1.3 * heightHeat) * (0.45 + 0.55 * thinness);
 
     lit = mix(lit, selfGlow, vParams.w) + sss + causticCol + bubbleCol;
   }
