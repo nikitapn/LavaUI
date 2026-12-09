@@ -115,7 +115,8 @@ public struct MeshData: Equatable, Sendable {
             for slice in 0..<UInt32(slices) {
                 let a = stack * stride + slice
                 let b = a + stride
-                indices += [a, b, a + 1, a + 1, b, b + 1]
+                // Counter-clockwise seen from outside (e1 = +theta, e2 = +phi -> outward normal).
+                indices += [a, a + 1, b, a + 1, b + 1, b]
             }
         }
         return MeshData(positions: positions, normals: normals, uvs: uvs, indices: indices)

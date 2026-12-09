@@ -16,8 +16,11 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   uint _pad0;
   uint _pad1;
   uint _pad2;
+  vec4 shadowRanges;
   Light lights[];
 };
+
+layout(set = 0, binding = 2) uniform samplerCubeArray shadowCubes;
 
 layout(push_constant) uniform Push {
   mat4 viewProj;
@@ -121,6 +124,35 @@ vec3 F_Schlick(float cosTheta, vec3 F0) {
   return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+// 20-offset 3D PCF kernel for soft omnidirectional point-light shadows.
+const vec3 kShadowOffsets[20] = vec3[](
+  vec3( 1,  1,  1), vec3( 1, -1,  1), vec3(-1, -1,  1), vec3(-1,  1,  1),
+  vec3( 1,  1, -1), vec3( 1, -1, -1), vec3(-1, -1, -1), vec3(-1,  1, -1),
+  vec3( 1,  1,  0), vec3( 1, -1,  0), vec3(-1, -1,  0), vec3(-1,  1,  0),
+  vec3( 1,  0,  1), vec3(-1,  0,  1), vec3( 1,  0, -1), vec3(-1,  0, -1),
+  vec3( 0,  1,  1), vec3( 0, -1,  1), vec3( 0, -1, -1), vec3( 0,  1, -1)
+);
+
+float samplePointShadow(vec3 worldPos, vec3 N, vec3 lightPos, float range,
+                        float lightRadius, float cubeSlot) {
+  if (range <= 0.01) return 1.0;
+  // Normal offset reduces self-shadowing acne on curved wax & metal surfaces.
+  vec3 samplePos = worldPos + N * 0.025;
+  vec3 toFrag = samplePos - lightPos;
+  float dist = length(toFrag);
+  if (dist >= range) return 1.0;
+  float current = dist / range;
+  float bias = 0.0055 + 0.007 * (1.0 - max(dot(N, -toFrag / max(dist, 1e-4)), 0.0));
+  float diskRadius = clamp((0.015 + lightRadius * 0.12) * (dist / max(range, 1.0)) * 3.5,
+                           0.008, 0.09);
+  float litSum = 0.0;
+  for (int s = 0; s < 20; ++s) {
+    float closest = texture(shadowCubes, vec4(toFrag + kShadowOffsets[s] * diskRadius, cubeSlot)).r;
+    litSum += (current - bias <= closest) ? 1.0 : 0.0;
+  }
+  return litSum / 20.0;
+}
+
 vec3 evalEnvironment(vec3 dir, float roughness) {
   vec3 floorCol = vec3(0.02, 0.02, 0.026);
   vec3 horizonCol = vec3(0.06, 0.065, 0.08);
@@ -202,6 +234,14 @@ void main() {
     vec3 radiance = light.colorInt.rgb * light.colorInt.w * attenuation;
     if (dot(radiance, radiance) < 1e-8) continue;
 
+    float shadow = 1.0;
+    int shadowSlot = int(floor(light.spotRadius.w + 0.5));
+    if (kind == 1 && shadowSlot >= 0 && shadowSlot < 4) {
+      shadow = samplePointShadow(vWorld, N, light.posKind.xyz,
+                                 shadowRanges[shadowSlot], light.spotRadius.z,
+                                 float(shadowSlot));
+    }
+
     float specAlpha = clamp(alpha + light.spotRadius.z / max(2.0 * dist, 0.1),
                             0.0016, 1.0);
     vec3 H = normalize(V + L);
@@ -209,35 +249,32 @@ void main() {
     float NdotH = max(dot(N, H), 0.0);
     float HdotV = max(dot(H, V), 0.0);
 
-    if (NdotL > 0.0) {
+    if (NdotL > 0.0 && shadow > 0.0) {
       float D = D_GGX(NdotH, specAlpha);
       float G = G_Smith(NdotV, NdotL, roughness);
       vec3 F = F_Schlick(HdotV, F0);
       vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-5);
       vec3 kD = (1.0 - F) * (1.0 - metallic);
-      lit += (kD * albedo / PI + spec) * radiance * NdotL;
+      lit += (kD * albedo / PI + spec) * radiance * NdotL * shadow;
     }
 
     // Molten wax optical transmission + glossy underside bulb caustic ring:
-    // the bulb underneath refracts through the rounded bottom of each floating
-    // blob, creating a bright golden lens/ring on the underside and a warm
-    // translucent rim around the silhouette.
+    // wax is translucent, so occlusion by lower blobs softens rather than
+    // completely extinguishing the bulb glow.
     if (isWax && kind == 1) {
+      float waxShadow = mix(0.28, 1.0, shadow);
       float facingBulb = clamp(dot(N, L), 0.0, 1.0);
       float wrap = clamp((dot(N, L) + 0.65) / 1.65, 0.0, 1.0);
-      // Internal refraction ray entering the wax ball from the viewer:
       vec3 refr = refract(-V, N, 1.0 / 1.32);
       float refrAlign = max(dot(normalize(refr), L), 0.0);
-      // Focused caustic ring on the underside belly facing the bulb:
       float causticCore = pow(refrAlign, 10.0) * smoothstep(0.15, 0.65, facingBulb);
       float causticRing = smoothstep(0.50, 0.78, facingBulb) *
                           (1.0 - smoothstep(0.82, 0.98, facingBulb)) *
                           pow(1.0 - NdotV, 0.65);
-      waxCaustic += radiance * (causticCore * 0.95 + causticRing * 1.15);
+      waxCaustic += radiance * (causticCore * 0.95 + causticRing * 1.15) * waxShadow;
 
-      // Back-lit subsurface transmission through thinner edges & necks.
       float backLit = pow(clamp(dot(V, -L + N * 0.35), 0.0, 1.0), 2.5);
-      waxSubsurface += radiance * (0.42 * wrap + 0.55 * backLit);
+      waxSubsurface += radiance * (0.42 * wrap + 0.55 * backLit) * waxShadow;
     }
   }
 

@@ -67,6 +67,8 @@
 #include "mesh_vert.h"
 #include "overlay_frag.h"
 #include "overlay_vert.h"
+#include "shadow_frag.h"
+#include "shadow_vert.h"
 #include "tonemap_frag.h"
 #include "volume_cells.h"
 #include "volume_field.h"
@@ -78,6 +80,8 @@ constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr VkFormat kHdrFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr uint32_t kBloomMips = 5;
 constexpr uint32_t kMaxLights = 64;
+constexpr uint32_t kMaxShadowCubes = 4;
+constexpr uint32_t kShadowSize = 512;
 // DRM_FORMAT_ABGR8888: the same bytes as R8G8B8A8, RGBA in memory.
 constexpr uint32_t kFourcc = 0x34324241;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
@@ -125,8 +129,64 @@ static_assert(sizeof(GpuLight) == 64, "the shader's Light");
 struct GpuLightsBuffer {
   uint32_t count;
   uint32_t pad[3];
+  float shadowRanges[kMaxShadowCubes];
   GpuLight lights[kMaxLights];
 };
+
+/// Builds a 90-degree cubemap face view-projection matrix matching Vulkan's
+/// cube face selection (+s right, +t down: no Y flip in projection).
+void shadowFaceViewProj(uint32_t face, const float pos[3], float nearZ,
+                        float farZ, float out[16]) {
+  static const float kTargets[6][3] = {
+    { 1,  0,  0}, {-1,  0,  0},
+    { 0,  1,  0}, { 0, -1,  0},
+    { 0,  0,  1}, { 0,  0, -1},
+  };
+  static const float kUps[6][3] = {
+    { 0, -1,  0}, { 0, -1,  0},
+    { 0,  0,  1}, { 0,  0, -1},
+    { 0, -1,  0}, { 0, -1,  0},
+  };
+  const float fx = kTargets[face][0], fy = kTargets[face][1], fz = kTargets[face][2];
+  const float ux = kUps[face][0], uy = kUps[face][1], uz = kUps[face][2];
+  // Right-handed lookAt basis: z = -forward, x = normalize(up × z), y = z × x.
+  const float zx = -fx, zy = -fy, zz = -fz;
+  float xx = uy * zz - uz * zy;
+  float xy = uz * zx - ux * zz;
+  float xz = ux * zy - uy * zx;
+  const float xlen = std::sqrt(xx * xx + xy * xy + xz * xz);
+  xx /= xlen; xy /= xlen; xz /= xlen;
+  const float yx = zy * xz - zz * xy;
+  const float yy = zz * xx - zx * xz;
+  const float yz = zx * xy - zy * xx;
+
+  // Column-major view matrix V:
+  const float tx = -(xx * pos[0] + xy * pos[1] + xz * pos[2]);
+  const float ty = -(yx * pos[0] + yy * pos[1] + yz * pos[2]);
+  const float tz = -(zx * pos[0] + zy * pos[1] + zz * pos[2]);
+  const float V[16] = {
+    xx, yx, zx, 0.0f,
+    xy, yy, zy, 0.0f,
+    xz, yz, zz, 0.0f,
+    tx, ty, tz, 1.0f,
+  };
+  // Column-major 90-deg Vulkan [0, 1] perspective without Y flip (proj[5] = +1).
+  const float A = farZ / (nearZ - farZ);
+  const float B = (farZ * nearZ) / (nearZ - farZ);
+  const float P[16] = {
+    1.0f, 0.0f, 0.0f,  0.0f,
+    0.0f, 1.0f, 0.0f,  0.0f,
+    0.0f, 0.0f, A,    -1.0f,
+    0.0f, 0.0f, B,     0.0f,
+  };
+  for (int c = 0; c < 4; ++c) {
+    for (int r = 0; r < 4; ++r) {
+      out[c * 4 + r] =
+        P[0 * 4 + r] * V[c * 4 + 0] + P[1 * 4 + r] * V[c * 4 + 1] +
+        P[2 * 4 + r] * V[c * 4 + 2] + P[3 * 4 + r] * V[c * 4 + 3];
+    }
+  }
+}
 
 struct PostPush {
   float params[4];
@@ -297,6 +357,8 @@ enum GraphicsShaderIndex : size_t {
   kBloomDownFrag,
   kBloomUpFrag,
   kTonemapFrag,
+  kShadowVert,
+  kShadowFrag,
   kGraphicsShaderCount,
 };
 
@@ -317,6 +379,8 @@ constexpr EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"bloom_down.frag", bloom_down_frag_spv, sizeof bloom_down_frag_spv},
   {"bloom_up.frag", bloom_up_frag_spv, sizeof bloom_up_frag_spv},
   {"tonemap.frag", tonemap_frag_spv, sizeof tonemap_frag_spv},
+  {"shadow.vert", shadow_vert_spv, sizeof shadow_vert_spv},
+  {"shadow.frag", shadow_frag_spv, sizeof shadow_frag_spv},
 };
 
 std::string defaultShaderDir() {
@@ -485,7 +549,21 @@ struct LFRenderer {
   VkRenderPass bloomDownPass = VK_NULL_HANDLE;
   VkRenderPass bloomUpPass = VK_NULL_HANDLE;
   VkRenderPass compositePass = VK_NULL_HANDLE;
+  VkRenderPass shadowPass = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
+  VkSampler shadowSampler = VK_NULL_HANDLE;
+
+  /// Omnidirectional point-light shadow cubemap array (up to kMaxShadowCubes
+  /// simultaneous shadow-casting point lights, shared across render targets).
+  VkImage shadowCube = VK_NULL_HANDLE;
+  VmaAllocation shadowCubeAlloc = VK_NULL_HANDLE;
+  VkImageView shadowCubeView = VK_NULL_HANDLE;
+  VkImageView shadowFaceViews[kMaxShadowCubes * 6] = {};
+  VkFramebuffer shadowFramebuffers[kMaxShadowCubes * 6] = {};
+  bool shadowCubeInitialized = false;
+  uint32_t activeShadowCount = 0;
+  float activeShadowRange[kMaxShadowCubes] = {};
+  float activeShadowPos[kMaxShadowCubes][3] = {};
   /// Set 1: `scene`, for the second pass (and reused by bloom single-sampler).
   VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
   VkDescriptorSetLayout tonemapSetLayout = VK_NULL_HANDLE;
@@ -513,6 +591,7 @@ struct LFRenderer {
   VkPipeline bloomDownPipeline = VK_NULL_HANDLE;
   VkPipeline bloomUpPipeline = VK_NULL_HANDLE;
   VkPipeline tonemapPipeline = VK_NULL_HANDLE;
+  VkPipeline shadowPipeline = VK_NULL_HANDLE;
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
   std::vector<GpuLight> lights;
@@ -693,9 +772,17 @@ struct LFRenderer {
                            blendPipeline, glassPipeline, copyPipeline,
                            linePipeline, overlayTriPipeline,
                            bloomDownPipeline, bloomUpPipeline,
-                           tonemapPipeline}) {
+                           tonemapPipeline, shadowPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
       }
+      for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
+        if (shadowFramebuffers[f]) vkDestroyFramebuffer(device, shadowFramebuffers[f], nullptr);
+        if (shadowFaceViews[f]) vkDestroyImageView(device, shadowFaceViews[f], nullptr);
+      }
+      if (shadowCubeView) vkDestroyImageView(device, shadowCubeView, nullptr);
+      if (shadowCube) vmaDestroyImage(allocator, shadowCube, shadowCubeAlloc);
+      if (shadowSampler) vkDestroySampler(device, shadowSampler, nullptr);
+      if (shadowPass) vkDestroyRenderPass(device, shadowPass, nullptr);
       if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
       if (volumePool) vkDestroyDescriptorPool(device, volumePool, nullptr);
       if (volumeSetLayout) vkDestroyDescriptorSetLayout(device, volumeSetLayout, nullptr);
@@ -1056,6 +1143,7 @@ struct LFRenderer {
     indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
     enabled.wideLines = supported.wideLines;
     wideLines = supported.wideLines == VK_TRUE;
+    enabled.imageCubeArray = supported.imageCubeArray;
     VkDeviceCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
       .queueCreateInfoCount = 1,
@@ -1333,13 +1421,125 @@ struct LFRenderer {
     VkRenderPassCreateInfo compositeInfo = bloomDownInfo;
     compositeInfo.pAttachments = &compositeAtt;
 
+    // Depth-only render pass for the omnidirectional point-light shadow cubemap.
+    VkAttachmentDescription shadowAtt{
+      .format = kDepthFormat,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+    };
+    VkAttachmentReference shadowDepthRef{
+      0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    };
+    VkSubpassDescription shadowSubpass{
+      .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+      .pDepthStencilAttachment = &shadowDepthRef,
+    };
+    VkSubpassDependency shadowDeps[2] = {
+      {
+        .srcSubpass = VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+      },
+      {
+        .srcSubpass = 0,
+        .dstSubpass = VK_SUBPASS_EXTERNAL,
+        .srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+      },
+    };
+    VkRenderPassCreateInfo shadowPassInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+      .attachmentCount = 1,
+      .pAttachments = &shadowAtt,
+      .subpassCount = 1,
+      .pSubpasses = &shadowSubpass,
+      .dependencyCount = 2,
+      .pDependencies = shadowDeps,
+    };
+
     if (vkCreateRenderPass(device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
         vkCreateRenderPass(device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS ||
         vkCreateRenderPass(device, &bloomDownInfo, nullptr, &bloomDownPass) != VK_SUCCESS ||
         vkCreateRenderPass(device, &bloomUpInfo, nullptr, &bloomUpPass) != VK_SUCCESS ||
-        vkCreateRenderPass(device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS) {
+        vkCreateRenderPass(device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &shadowPassInfo, nullptr, &shadowPass) != VK_SUCCESS) {
       say(error, cap, "vkCreateRenderPass failed");
       return false;
+    }
+
+    // Create the omnidirectional shadow cubemap array (512x512 x 6*4 D32_SFLOAT) via VMA.
+    constexpr uint32_t kShadowLayers = kMaxShadowCubes * 6;
+    VkImageCreateInfo shadowImgInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = kDepthFormat,
+      .extent = {kShadowSize, kShadowSize, 1},
+      .mipLevels = 1,
+      .arrayLayers = kShadowLayers,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VmaAllocationCreateInfo shadowAllocInfo{};
+    shadowAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    shadowAllocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
+    if (vmaCreateImage(allocator, &shadowImgInfo, &shadowAllocInfo, &shadowCube,
+                       &shadowCubeAlloc, nullptr) != VK_SUCCESS) {
+      say(error, cap, "shadow cubemap array image failed");
+      return false;
+    }
+    VkImageViewCreateInfo cubeViewInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = shadowCube,
+      .viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY,
+      .format = kDepthFormat,
+      .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kShadowLayers},
+    };
+    if (vkCreateImageView(device, &cubeViewInfo, nullptr, &shadowCubeView) != VK_SUCCESS) {
+      say(error, cap, "shadow cubemap array view failed");
+      return false;
+    }
+    for (uint32_t layer = 0; layer < kShadowLayers; ++layer) {
+      VkImageViewCreateInfo faceViewInfo{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+        .image = shadowCube,
+        .viewType = VK_IMAGE_VIEW_TYPE_2D,
+        .format = kDepthFormat,
+        .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1},
+      };
+      if (vkCreateImageView(device, &faceViewInfo, nullptr, &shadowFaceViews[layer]) != VK_SUCCESS) {
+        say(error, cap, "shadow face view failed");
+        return false;
+      }
+      VkFramebufferCreateInfo faceFbInfo{
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = shadowPass,
+        .attachmentCount = 1,
+        .pAttachments = &shadowFaceViews[layer],
+        .width = kShadowSize,
+        .height = kShadowSize,
+        .layers = 1,
+      };
+      if (vkCreateFramebuffer(device, &faceFbInfo, nullptr, &shadowFramebuffers[layer]) != VK_SUCCESS) {
+        say(error, cap, "shadow face framebuffer failed");
+        return false;
+      }
     }
 
     VkSamplerCreateInfo samplerInfo{
@@ -1354,6 +1554,14 @@ struct LFRenderer {
       say(error, cap, "vkCreateSampler failed");
       return false;
     }
+    VkSamplerCreateInfo shadowSamplerInfo = samplerInfo;
+    shadowSamplerInfo.magFilter = VK_FILTER_NEAREST;
+    shadowSamplerInfo.minFilter = VK_FILTER_NEAREST;
+    shadowSamplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
+    if (vkCreateSampler(device, &shadowSamplerInfo, nullptr, &shadowSampler) != VK_SUCCESS) {
+      say(error, cap, "shadow sampler failed");
+      return false;
+    }
 
     VkPushConstantRange range{
       .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -1361,7 +1569,8 @@ struct LFRenderer {
       .size = sizeof(PushConstants),
     };
     // Binding 0: instance table (vertex). Binding 1: scene lights (fragment).
-    VkDescriptorSetLayoutBinding bindings[2] = {
+    // Binding 2: omnidirectional point-light shadow cubemap (fragment).
+    VkDescriptorSetLayoutBinding bindings[3] = {
       {
         .binding = 0,
         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1374,10 +1583,16 @@ struct LFRenderer {
         .descriptorCount = 1,
         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
       },
+      {
+        .binding = 2,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
     };
     VkDescriptorSetLayoutCreateInfo setInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 2,
+      .bindingCount = 3,
       .pBindings = bindings,
     };
     VkDescriptorSetLayoutBinding sceneBinding{
@@ -1425,7 +1640,8 @@ struct LFRenderer {
     constexpr uint32_t kImageSetsPerTarget = 1 + 1 + kBloomMips + 1;
     VkDescriptorPoolSize poolSizes[2] = {
       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets * 2},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kSamplersPerTarget * kMaxTargets},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+       (kSamplersPerTarget + kMaxSets) * kMaxTargets},
     };
     VkDescriptorPoolCreateInfo poolInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -1504,7 +1720,7 @@ struct LFRenderer {
       return false;
     }
 
-    VkPipeline made[9] = {};
+    VkPipeline made[10] = {};
     if (!buildGraphicsPipelines(graphicsSpv, made, error, cap)) return false;
     pipeline = made[0];
     blendPipeline = made[1];
@@ -1515,12 +1731,13 @@ struct LFRenderer {
     bloomDownPipeline = made[6];
     bloomUpPipeline = made[7];
     tonemapPipeline = made[8];
+    shadowPipeline = made[9];
     return createVolumePipelines(error, cap);
   }
 
   bool buildGraphicsPipelines(
       const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
-      VkPipeline made[9], char *error, size_t cap) {
+      VkPipeline made[10], char *error, size_t cap) {
     auto module = [this, &spv](GraphicsShaderIndex idx) {
       const uint32_t *code =
         spv[idx].empty() ? kGraphicsShaders[idx].code : spv[idx].data();
@@ -1545,12 +1762,15 @@ struct LFRenderer {
     VkShaderModule bloomDownFrag = module(kBloomDownFrag);
     VkShaderModule bloomUpFrag = module(kBloomUpFrag);
     VkShaderModule tonemapFrag = module(kTonemapFrag);
+    VkShaderModule shadowVert = module(kShadowVert);
+    VkShaderModule shadowFrag = module(kShadowFrag);
     if (!vert || !frag || !glassFrag || !screenVert || !copyFrag ||
         !overlayVert || !overlayFrag || !bloomDownFrag || !bloomUpFrag ||
-        !tonemapFrag) {
+        !tonemapFrag || !shadowVert || !shadowFrag) {
       for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
                                overlayVert, overlayFrag, bloomDownFrag,
-                               bloomUpFrag, tonemapFrag}) {
+                               bloomUpFrag, tonemapFrag, shadowVert,
+                               shadowFrag}) {
         if (m) vkDestroyShaderModule(device, m, nullptr);
       }
       say(error, cap, "vkCreateShaderModule failed");
@@ -1745,9 +1965,20 @@ struct LFRenderer {
     VkPipelineShaderStageCreateInfo tonemapStages[2] = {stages[0], stages[1]};
     tonemapStages[0].module = screenVert;
     tonemapStages[1].module = tonemapFrag;
+    VkPipelineShaderStageCreateInfo shadowStages[2] = {stages[0], stages[1]};
+    shadowStages[0].module = shadowVert;
+    shadowStages[1].module = shadowFrag;
+    VkPipelineRasterizationStateCreateInfo shadowRaster = bothFaces;
+    shadowRaster.depthBiasEnable = VK_TRUE;
+    shadowRaster.depthBiasConstantFactor = 1.5f;
+    shadowRaster.depthBiasSlopeFactor = 2.0f;
+    VkPipelineColorBlendStateCreateInfo noColorBlend{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+      .attachmentCount = 0,
+    };
 
-    VkGraphicsPipelineCreateInfo infos[9] = {
-      info, info, info, info, info, info, info, info, info,
+    VkGraphicsPipelineCreateInfo infos[10] = {
+      info, info, info, info, info, info, info, info, info, info,
     };
     infos[1].pDepthStencilState = &seeThroughDepth;
     infos[1].pColorBlendState = &over;
@@ -1791,12 +2022,19 @@ struct LFRenderer {
     infos[8].pStages = tonemapStages;
     infos[8].layout = tonemapLayout;
     infos[8].renderPass = compositePass;
+    // Omnidirectional point-light shadow cubemap pass (depth-only, 1x).
+    infos[9].pStages = shadowStages;
+    infos[9].pRasterizationState = &shadowRaster;
+    infos[9].pMultisampleState = &multisample1x;
+    infos[9].pColorBlendState = &noColorBlend;
+    infos[9].renderPass = shadowPass;
 
-    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 9,
+    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 10,
                                                       infos, nullptr, made);
     for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, bloomDownFrag,
-                             bloomUpFrag, tonemapFrag}) {
+                             bloomUpFrag, tonemapFrag, shadowVert,
+                             shadowFrag}) {
       vkDestroyShaderModule(device, m, nullptr);
     }
     if (result != VK_SUCCESS) {
@@ -1962,7 +2200,7 @@ struct LFRenderer {
         }
       }
       if (compiledAll) {
-        VkPipeline made[9] = {};
+        VkPipeline made[10] = {};
         char err[256] = {};
         if (buildGraphicsPipelines(candidate, made, err, sizeof(err))) {
           vkDeviceWaitIdle(device);
@@ -1972,7 +2210,7 @@ struct LFRenderer {
           for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
                                copyPipeline, linePipeline, overlayTriPipeline,
                                bloomDownPipeline, bloomUpPipeline,
-                               tonemapPipeline}) {
+                               tonemapPipeline, shadowPipeline}) {
             if (p) vkDestroyPipeline(device, p, nullptr);
           }
           pipeline = made[0];
@@ -1984,7 +2222,8 @@ struct LFRenderer {
           bloomDownPipeline = made[6];
           bloomUpPipeline = made[7];
           tonemapPipeline = made[8];
-          reloaded += 9;
+          shadowPipeline = made[9];
+          reloaded += 10;
           fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
         } else {
           fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",
@@ -2688,15 +2927,28 @@ struct LFRenderer {
       return false;
     }
     VkDescriptorBufferInfo lightsInfo{b.lightsBuffer.buffer, 0, sizeof(GpuLightsBuffer)};
-    VkWriteDescriptorSet lightsWrite{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = b.set,
-      .dstBinding = 1,
-      .descriptorCount = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      .pBufferInfo = &lightsInfo,
+    VkDescriptorImageInfo shadowInfo{
+      shadowSampler, shadowCubeView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
     };
-    vkUpdateDescriptorSets(device, 1, &lightsWrite, 0, nullptr);
+    VkWriteDescriptorSet bufferWrites[2] = {
+      {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = b.set,
+        .dstBinding = 1,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &lightsInfo,
+      },
+      {
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = b.set,
+        .dstBinding = 2,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .pImageInfo = &shadowInfo,
+      },
+    };
+    vkUpdateDescriptorSets(device, 2, bufferWrites, 0, nullptr);
     if (canExportFence) {
       VkExportSemaphoreCreateInfo exportable{
         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
@@ -2857,11 +3109,15 @@ struct LFRenderer {
   void uploadLights(Buffer &b) {
     if (!b.lightsBuffer.mapped) return;
     auto *dst = static_cast<GpuLightsBuffer *>(b.lightsBuffer.mapped);
+    activeShadowCount = 0;
+    for (uint32_t s = 0; s < kMaxShadowCubes; ++s) {
+      dst->shadowRanges[s] = 0.0f;
+      activeShadowRange[s] = 0.0f;
+    }
     if (lights.empty()) {
       dst->count = 1;
       GpuLight &key = dst->lights[0];
       key = GpuLight{};
-      // Default studio directional key light when the caller passes none.
       const float len = std::sqrt(0.45f * 0.45f + 0.85f * 0.85f + 0.35f * 0.35f);
       key.posKind[3] = float(LF_LIGHT_DIRECTIONAL);
       key.dirRange[0] = -0.45f / len;
@@ -2872,10 +3128,35 @@ struct LFRenderer {
       key.colorInt[2] = 0.95f;
       key.colorInt[3] = 2.4f;
       key.spotRadius[2] = 0.1f;
+      key.spotRadius[3] = -1.0f;
     } else {
       const uint32_t n = uint32_t(std::min<size_t>(lights.size(), kMaxLights));
       dst->count = n;
       std::memcpy(dst->lights, lights.data(), n * sizeof(GpuLight));
+      // Pick up to kMaxShadowCubes brightest active point lights as shadow casters.
+      std::vector<uint32_t> pointIndices;
+      for (uint32_t i = 0; i < n; ++i) {
+        dst->lights[i].spotRadius[3] = -1.0f;
+        if (int(dst->lights[i].posKind[3] + 0.5f) == int(LF_LIGHT_POINT) &&
+            dst->lights[i].colorInt[3] > 0.0f) {
+          pointIndices.push_back(i);
+        }
+      }
+      std::sort(pointIndices.begin(), pointIndices.end(), [&](uint32_t a, uint32_t b) {
+        return dst->lights[a].colorInt[3] > dst->lights[b].colorInt[3];
+      });
+      const uint32_t casters = uint32_t(std::min<size_t>(pointIndices.size(), kMaxShadowCubes));
+      activeShadowCount = casters;
+      for (uint32_t slot = 0; slot < casters; ++slot) {
+        GpuLight &l = dst->lights[pointIndices[slot]];
+        const float range = l.dirRange[3] > 0.1f ? l.dirRange[3] : 20.0f;
+        l.spotRadius[3] = float(slot);
+        dst->shadowRanges[slot] = range;
+        activeShadowRange[slot] = range;
+        activeShadowPos[slot][0] = l.posKind[0];
+        activeShadowPos[slot][1] = l.posKind[1];
+        activeShadowPos[slot][2] = l.posKind[2];
+      }
     }
   }
 
@@ -2921,6 +3202,72 @@ struct LFRenderer {
 
     uploadLights(b);
 
+    const VkDeviceSize zero = 0;
+
+    // ── Pass 0: omnidirectional point-light shadow cubemap array (up to 4 lights × 6 faces) ──
+    // On the first frame, clear all 24 layers once so every layer is in READ_ONLY layout.
+    if ((stepVolumes && activeShadowCount > 0) || !shadowCubeInitialized) {
+      VkClearValue shadowClear{};
+      shadowClear.depthStencil = {1.0f, 0};
+      VkViewport svp{0, 0, float(kShadowSize), float(kShadowSize), 0, 1};
+      VkRect2D ssc{{0, 0}, {kShadowSize, kShadowSize}};
+      const uint32_t slotsToVisit = shadowCubeInitialized ? activeShadowCount : kMaxShadowCubes;
+      for (uint32_t slot = 0; slot < slotsToVisit; ++slot) {
+        const bool drawSlot = stepVolumes && (slot < activeShadowCount);
+        for (uint32_t face = 0; face < 6; ++face) {
+          const uint32_t layer = slot * 6 + face;
+          VkRenderPassBeginInfo shadowBegin{
+            .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+            .renderPass = shadowPass,
+            .framebuffer = shadowFramebuffers[layer],
+            .renderArea = {{0, 0}, {kShadowSize, kShadowSize}},
+            .clearValueCount = 1,
+            .pClearValues = &shadowClear,
+          };
+          vkCmdBeginRenderPass(b.cmd, &shadowBegin, VK_SUBPASS_CONTENTS_INLINE);
+          if (drawSlot) {
+            vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
+            vkCmdSetViewport(b.cmd, 0, 1, &svp);
+            vkCmdSetScissor(b.cmd, 0, 1, &ssc);
+            vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout,
+                                    0, 1, &b.set, 0, nullptr);
+            PushConstants sp{};
+            shadowFaceViewProj(face, activeShadowPos[slot], 0.05f,
+                               activeShadowRange[slot], sp.viewProj);
+            sp.eye[0] = activeShadowPos[slot][0];
+            sp.eye[1] = activeShadowPos[slot][1];
+            sp.eye[2] = activeShadowPos[slot][2];
+            sp.eye[3] = activeShadowRange[slot];
+            vkCmdPushConstants(b.cmd, layout,
+                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                               0, sizeof sp, &sp);
+            for (size_t i = 0; i < frame.opaque.size(); ++i) {
+              const Draw &draw = frame.opaque[i];
+              vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+              vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+              if (indirectFirstInstance) {
+                vkCmdDrawIndexedIndirect(
+                  b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
+                  1, sizeof(VkDrawIndexedIndirectCommand));
+              } else {
+                vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+              }
+            }
+            if (volumesDrawn) {
+              for (const auto &v : frame.volumes) {
+                vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
+                vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+                vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
+                                         sizeof(VkDrawIndexedIndirectCommand));
+              }
+            }
+          }
+          vkCmdEndRenderPass(b.cmd);
+        }
+      }
+      shadowCubeInitialized = true;
+    }
+
     VkClearValue clears[2];
     // Convert sRGB clear colour into linear HDR so AgX + sRGB lands accurately.
     clears[0].color.float32[0] = srgbToLinear(camera.clear[0]);
@@ -2941,7 +3288,6 @@ struct LFRenderer {
     PushConstants push{};
     std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
     std::memcpy(push.eye, camera.eye, sizeof push.eye);
-    const VkDeviceSize zero = 0;
 
     // ── The scene: everything opaque ──
     vkCmdBeginRenderPass(b.cmd, &sceneBegin, VK_SUBPASS_CONTENTS_INLINE);
