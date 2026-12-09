@@ -87,6 +87,9 @@ public struct BoneRig: Sendable {
     /// The same for where a bone is. Shorter: a moving blob must not trail
     /// behind its physics, and only shapes change at a stage.
     public var placeSeconds: Float
+    /// Whether it has followed anything yet: the first targets are taken as
+    /// they are, or a lamp would grow out of nothing when it is first shown.
+    var started = false
 
     public init(shapeSeconds: Float = 0.25, placeSeconds: Float = 0.08) {
         self.shapeSeconds = shapeSeconds
@@ -97,6 +100,11 @@ public struct BoneRig: Sendable {
     /// where its target is with no size; an id that is gone shrinks to
     /// nothing where it was and is then dropped.
     public mutating func follow(_ targets: [Bone], dt: Float) {
+        guard started else {
+            started = true
+            bones = targets
+            return
+        }
         let shape = 1 - expf(-dt / max(shapeSeconds, 1e-4))
         let place = 1 - expf(-dt / max(placeSeconds, 1e-4))
         var previous: [UInt32: Bone] = [:]

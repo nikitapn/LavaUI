@@ -594,7 +594,13 @@ Sources/
                    model names where its bones should be, by stable id, and
                    `BoneRig` (LavaForgeCore/Bones.swift) eases the drawn ones
                    there, growing new ids from nothing and shrinking dropped
-                   ones: a change of stage cannot make the surface jump. The fluid cannot pinch a lamp's
+                   ones: a change of stage cannot make the surface jump.
+                   What a plume does on its way out of the pool can be
+                   authored: `"clips"` on the volume (LampClip.swift) are
+                   keyframed bones in the plume's frame, in the bottle's
+                   half-width, with releases that hand a bone to the physics
+                   as a free blob; the lamp picks one by weight when the pool
+                   is ready. No clips, and it plays its built-in plume. The fluid cannot pinch a lamp's
                    neck off at a grid that runs in real time (40x72x40;
                    80x144x80 is about 1 fps), which is why the demo and the
                    lock screen use `lamp`. A frame is two render passes:

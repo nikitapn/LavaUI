@@ -811,8 +811,8 @@ final class Engine: @unchecked Sendable {
                 let first = blobs.count
                 if volume.model == .lamp {
                     var lamp = resetVolumes ? nil : lampModels[node.id]
-                    if lamp == nil || lamp!.box != volume.box {
-                        lamp = LavaLampModel(box: volume.box, crossover: f.crossoverTemp)
+                    if lamp == nil || lamp!.box != volume.box || lamp!.clips != volume.clips {
+                        lamp = LavaLampModel(box: volume.box, crossover: f.crossoverTemp, clips: volume.clips)
                     }
                     lamp!.step(simDt, f)
                     lampModels[node.id] = lamp

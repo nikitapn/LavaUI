@@ -118,6 +118,30 @@ public struct LavaLampModel: Sendable {
     var remnant: Remnant?
     var rng: SplitMix
     public private(set) var time: Float = 0
+    /// The scenarios a plume plays (LampClip.swift); none, and the plume is
+    /// the built-in one, `growPlume` and `updateRemnant`.
+    public let clips: [LampClip]
+    var playing: Playing?
+    /// The crossover the last step ran with, for a clip bone's `heat`.
+    var crossover: Float
+
+    /// A clip being played out of the pool.
+    struct Playing: Sendable {
+        var clip: LampClip
+        /// Seconds into it, at the clip's own pace.
+        var t: Float = 0
+        var base: SIMD2<Float>
+        /// Clip units to the volume's: the half-width times this playing's
+        /// scale.
+        var unit: Float
+        var ids: [String: UInt32]
+        var released: Set<String> = []
+        /// Wax the bones to be released hold, already taken from the pool.
+        var reserved: Float = 0
+        /// Where each bone's middle was last step, for a release's velocity.
+        var last: [String: Vec3] = [:]
+    }
+
     /// The next id to hand out; each owner takes four.
     var nextID: UInt32 = 16
     /// The bones as drawn.
@@ -137,8 +161,10 @@ public struct LavaLampModel: Sendable {
 
     /// A lamp in `box` (a volume's box: the bottle's inside, floor at
     /// min.y). `seed` makes the run reproducible.
-    public init(box: Box, crossover: Float = 0.43, seed: UInt64 = 1) {
+    public init(box: Box, crossover: Float = 0.43, seed: UInt64 = 1, clips: [LampClip] = []) {
         self.box = box
+        self.clips = clips
+        self.crossover = crossover
         rng = SplitMix(seed: seed)
         let blob = Self.typicalVolume(box)
         poolVolume = 3.0 * blob
@@ -195,7 +221,7 @@ public struct LavaLampModel: Sendable {
     /// All the wax there is, which nothing changes.
     public var totalVolume: Float {
         poolVolume + bodies.reduce(0) { $0 + $1.volume } + (plume?.head.volume ?? 0)
-            + (remnant?.knobVolume ?? 0)
+            + (remnant?.knobVolume ?? 0) + (playing?.reserved ?? 0)
     }
 
     // MARK: - Stepping
@@ -224,16 +250,104 @@ public struct LavaLampModel: Sendable {
         coreTemperature += h * (0.03 * heater * (1 - coreTemperature)
             - 0.04 * (coreTemperature - poolTemperature))
 
-        growPlume(h, p)
-        if plume == nil, remnant == nil, bodies.count < Self.maxBodies,
-           coreTemperature > crossover + 0.12, poolVolume > 2.2 * Self.typicalVolume(box) {
-            startPlume(crossover)
+        self.crossover = crossover
+        if clips.isEmpty {
+            growPlume(h, p)
+            if plume == nil, remnant == nil, bodies.count < Self.maxBodies,
+               coreTemperature > crossover + 0.12, poolVolume > 2.2 * Self.typicalVolume(box) {
+                startPlume(crossover)
+            }
+            updateRemnant(h)
+        } else {
+            playClip(h, p)
+            if playing == nil, bodies.count < Self.maxBodies, coreTemperature > crossover + 0.12 {
+                startClip()
+            }
         }
-        updateRemnant(h)
 
         for i in bodies.indices { moveBody(i, h, p) }
         collideBodies(h)
         bodies.removeAll { $0.volume < 1e-6 }
+    }
+
+    // MARK: - Clips
+
+    mutating func startClip() {
+        func weight(_ c: LampClip) -> Float { c.keys.isEmpty ? 0 : max(c.weight ?? 1, 0) }
+        let total = clips.reduce(0) { $0 + weight($1) }
+        guard total > 0 else { return }
+        var pick = rng.uniform(0, total)
+        var clip = clips.last { weight($0) > 0 }!
+        for c in clips where weight(c) > 0 {
+            pick -= weight(c)
+            if pick <= 0 { clip = c; break }
+        }
+        let range = clip.scale ?? [1, 1]
+        let lo = range.first ?? 1, hi = range.count > 1 ? range[1] : lo
+        let unit = halfWidth * rng.uniform(min(lo, hi), max(lo, hi))
+        // Only if the pool has the wax for it, and keeps its floor covered.
+        let needs = clip.releasedVolume * unit * unit * unit
+        let releases = clip.releases?.count ?? 0
+        guard poolVolume - needs > 1.2 * Self.typicalVolume(box),
+              bodies.count + releases <= Self.maxBodies + 1 else { return }
+        let wander = 0.10 * halfWidth
+        let base = center + SIMD2(rng.uniform(-wander, wander), rng.uniform(-wander, wander))
+        var ids: [String: UInt32] = [:]
+        for name in clip.boneNames { ids[name] = newID() }
+        playing = Playing(clip: clip, base: base, unit: unit, ids: ids)
+    }
+
+    /// Where a clip's point is in the volume: from the plume's base on the
+    /// pool's surface as it is now.
+    func place(_ local: Vec3, _ play: Playing) -> Vec3 {
+        Vec3(play.base.x, poolTop, play.base.y) + local * play.unit
+    }
+
+    func clipTemperature(_ pose: LampClip.Pose) -> Float {
+        pose.heat.map { crossover + $0 } ?? coreTemperature
+    }
+
+    mutating func playClip(_ h: Float, _ p: FluidParams) {
+        guard var play = playing else { return }
+        // More heat under it, a quicker plume.
+        play.t += h * min(max(p.heaterPower / 1.5, 0.3), 2)
+        // It carries the core's heat away with it.
+        coreTemperature -= h * 0.03 * (coreTemperature - poolTemperature)
+
+        // What is to be released is taken from the pool as it grows.
+        let cube = play.unit * play.unit * play.unit
+        var reserved: Float = 0
+        for r in play.clip.releases ?? [] where !play.released.contains(r.bone) {
+            reserved += (play.clip.pose(of: r.bone, at: play.t)?.ballVolume ?? 0) * cube
+        }
+        poolVolume -= reserved - play.reserved
+        play.reserved = reserved
+
+        for r in play.clip.releases ?? [] where r.time <= play.t && !play.released.contains(r.bone) {
+            play.released.insert(r.bone)
+            guard let pose = play.clip.pose(of: r.bone, at: play.t), let id = play.ids[r.bone] else { continue }
+            let volume = pose.ballVolume * cube
+            play.reserved -= volume
+            guard volume > 1e-7 else { continue }
+            let position = place(pose.at, play)
+            let velocity = play.last[r.bone].map { (position - $0) / max(h, 1e-4) } ?? .zero
+            bodies.append(Body(
+                id: id, position: position, velocity: velocity, volume: volume,
+                temperature: clipTemperature(pose), stretch: pose.squash,
+                age: r.roll == true ? 0 : Self.rollSeconds))
+        }
+        for name in play.clip.boneNames where !play.released.contains(name) {
+            if let pose = play.clip.pose(of: name, at: play.t) { play.last[name] = place(pose.at, play) }
+        }
+
+        if play.t >= play.clip.length {
+            // What was held for a release that never came goes back.
+            poolVolume += play.reserved
+            coreTemperature = poolTemperature + 0.02
+            playing = nil
+            return
+        }
+        playing = play
     }
 
     mutating func startPlume(_ crossover: Float) {
@@ -567,6 +681,16 @@ public struct LavaLampModel: Sendable {
         out.append(.ball(id: Self.coreID, center: Vec3(center.x, box.min.y, center.y),
                          radius: floorR * 0.45, radiusY: max(depth * 1.45, 0.01),
                          temperature: coreTemperature))
+
+        if let play = playing {
+            for name in play.clip.boneNames where !play.released.contains(name) {
+                guard let pose = play.clip.pose(of: name, at: play.t), let id = play.ids[name] else { continue }
+                out.append(Bone(
+                    id: id, start: place(pose.at, play), end: place(pose.to, play),
+                    radius: pose.radius * play.unit, endRadius: pose.endRadius * play.unit,
+                    squash: pose.squash, temperature: clipTemperature(pose)))
+            }
+        }
 
         if let plume {
             out.append(contentsOf: Self.bones(of: plume.head))

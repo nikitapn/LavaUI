@@ -180,16 +180,21 @@ public struct MetaballVolume: Equatable, Sendable {
     public var threshold: Float
     public var fluid: FluidParams
     public var model: VolumeModel
+    /// The `lamp` model's scenarios (LampClip.swift); none, and it plays
+    /// its built-in plume.
+    public var clips: [LampClip]
 
     public init(
         box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25,
-        fluid: FluidParams = FluidParams(), model: VolumeModel = .fluid
+        fluid: FluidParams = FluidParams(), model: VolumeModel = .fluid,
+        clips: [LampClip] = []
     ) {
         self.box = box
         self.resolution = resolution
         self.threshold = threshold
         self.fluid = fluid
         self.model = model
+        self.clips = clips
     }
 
     /// How far a blob's field reaches, for a blob whose surface on its own

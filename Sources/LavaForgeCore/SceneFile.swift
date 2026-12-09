@@ -91,6 +91,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         /// "fluid" or "lamp" (`VolumeModel`); a file from before has none,
         /// and was the fluid.
         public var model: VolumeModel?
+        public var clips: [LampClip]?
 
         public init(_ v: MetaballVolume) {
             boxMin = [v.box.min.x, v.box.min.y, v.box.min.z]
@@ -99,6 +100,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
             threshold = v.threshold
             fluid = FluidRecord(v.fluid)
             model = v.model
+            clips = v.clips.isEmpty ? nil : v.clips
         }
 
         public var volume: MetaballVolume {
@@ -110,7 +112,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
             return MetaballVolume(
                 box: Box(min: lo, max: hi), resolution: res,
                 threshold: threshold, fluid: fluid?.fluidParams ?? FluidParams(),
-                model: model ?? .fluid
+                model: model ?? .fluid, clips: clips ?? []
             )
         }
     }

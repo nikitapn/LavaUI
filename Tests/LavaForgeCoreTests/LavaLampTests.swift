@@ -103,6 +103,7 @@ final class LavaLampTests: XCTestCase {
 
     func testTheRigGrowsNewBonesAndShrinksDroppedOnes() {
         var rig = BoneRig()
+        rig.follow([], dt: 1.0 / 60)
         let ball = Bone.ball(id: 7, center: Vec3(0, 1, 0), radius: 0.2, radiusY: 0.2, temperature: 0.5)
         rig.follow([ball], dt: 1.0 / 60)
         XCTAssertEqual(rig.bones.count, 1)
