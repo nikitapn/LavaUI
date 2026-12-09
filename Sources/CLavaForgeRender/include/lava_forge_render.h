@@ -1,0 +1,220 @@
+// LavaForge's renderer: a headless Vulkan device on the compositor's GPU,
+// drawing into dma-bufs the compositor imports.
+//
+// C, so the Swift engine above it needs no C++ interop (the reason CLavaPDF
+// and CLavaVideo are C too). Nothing here knows about a window, a socket or
+// the compositor: it is handed a render node and a list of modifiers, makes
+// buffers, draws into one when asked, and says when the drawing is done with
+// a sync_file. Who gets the buffers and the fence is the caller's business.
+#ifndef LAVA_FORGE_RENDER_H
+#define LAVA_FORGE_RENDER_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct LFRenderer LFRenderer;
+
+/// One exported buffer, described the way `AttachVideoBuffer` wants it.
+/// `fd` is a new descriptor the caller owns and must close.
+typedef struct {
+  int32_t fd;
+  uint32_t width;
+  uint32_t height;
+  uint32_t fourcc;
+  uint64_t modifier;
+  uint32_t offset;
+  uint32_t stride;
+} LFBufferInfo;
+
+/// One vertex of a 3D overlay (transform gizmos): world position and sRGB RGBA.
+typedef struct {
+  float position[3];
+  float color[4];
+} LFOverlayVertex;
+
+/// One vertex of a mesh, as the vertex shader reads it.
+typedef struct {
+  float position[3];
+  float normal[3];
+  float uv[2];
+} LFVertex;
+
+/// One mesh to draw, somewhere. Column-major, like everything Vulkan reads.
+typedef struct {
+  float model[16];
+  /// sRGB, alpha last.
+  float color[4];
+  /// What `lf_renderer_create_mesh` returned.
+  uint32_t mesh;
+  /// Squares per side on the top face, for a ground plane; 0 for none.
+  float checker;
+  uint32_t selected;
+  /// Outline the edges of the unit cube: only right for a mesh whose local
+  /// coordinates are that cube's.
+  uint32_t cube_edges;
+  /// 0…1, the share of the colour shown whatever the light. An alpha below
+  /// one in `color` draws it see-through, after everything opaque.
+  float emissive;
+  /// Non-zero: glass, `color` its tint. What is behind it is seen along the
+  /// view ray refracted at `ior` and carried `thickness` (world units) into
+  /// it, with a reflection that grows at grazing angles.
+  uint32_t glass;
+  float ior;
+  float thickness;
+} LFInstance;
+
+/// One bone of a skeletal surface, in its volume's space: a point
+/// (`end == start`) or a segment whose reach follows an outline. Its field
+/// is (1 − q²)³ inside, with d the offset from the nearest point of the
+/// segment, r the reach there — a smooth curve through `reach` at `start`,
+/// `reach_middle` a third and two thirds along, and `reach_end` (Bone.radius
+/// in Bones.swift) — and q² = (dx² + dz² + (dy / squash)²) / r².
+typedef struct {
+  float start[3];
+  float reach;
+  float end[3];
+  float reach_end;
+  /// Up and down over across: below 1 a lens, above an egg.
+  float squash;
+  /// 0…1, for the wax's glow where this bone dominates.
+  float temperature;
+  float reach_middle[2];
+} LFBlob;
+
+/// Live-tunable parameters for the GPU FLIP/PIC fluid simulation.
+typedef struct {
+  uint32_t steps;
+  float heater_power;
+  float glass_cooling;
+  float room_temp;
+  float buoyancy;
+  float crossover_temp;
+  float surface_tension;
+  float hot_wax_drag;
+  float viscosity_sensitivity;
+  float liquid_drag;
+  float wax_heat_diffusion;
+  float cohesion;
+} LFFluidParams;
+
+#define LF_MAX_BLOBS 64
+
+/// A surface the GPU makes this frame from blobs: their summed field's
+/// crossing of `threshold` over the box, closed at its walls. Drawn with
+/// `model`, like an instance, and shaded as wax: hottest, so brightest, at
+/// the bottom of the box, where its lamp would be.
+typedef struct {
+  /// What `lf_renderer_create_volume` returned.
+  uint32_t volume;
+  float model[16];
+  float color[4];
+  float emissive;
+  uint32_t selected;
+  float box_min[3];
+  float box_max[3];
+  float threshold;
+  /// Simulation time step in seconds (0 when paused).
+  float dt;
+  /// Non-zero to reinitialize the fluid particles to the bottom wax pool.
+  uint32_t reset;
+  /// Live physics knobs for the fluid simulation.
+  LFFluidParams fluid;
+  /// When non-empty, the surface is these metaballs' (the lamp model,
+  /// LavaLampModel) and the fluid simulation does not run; at most
+  /// LF_MAX_BLOBS are drawn.
+  const LFBlob *blobs;
+  uint32_t blob_count;
+} LFVolume;
+
+typedef struct {
+  float view_proj[16];
+  /// Where the camera is, for the selection's rim light; `[3]` unused.
+  float eye[4];
+  float clear[4];
+} LFCamera;
+
+/// Opens a device on the GPU `render_node` names (render or primary node) and
+/// keeps the modifiers of `modifiers` this device can also render into.
+/// NULL with a reason in `error` when there is no such device, it cannot
+/// export dma-bufs, or no modifier is common to both sides.
+LFRenderer *lf_renderer_create(const char *render_node,
+                               const uint64_t *modifiers, size_t modifier_count,
+                               char *error, size_t error_capacity);
+
+void lf_renderer_destroy(LFRenderer *renderer);
+
+/// Replaces the buffer set of render target `target` (0 = main viewport,
+/// 1 = camera preview) with `count` new ones at this size.
+int lf_renderer_allocate_target(LFRenderer *renderer, uint32_t target,
+                                uint32_t width, uint32_t height,
+                                uint32_t count, LFBufferInfo *out,
+                                char *error, size_t error_capacity);
+
+/// Frees all GPU buffers owned by render target `target` (e.g. when closing
+/// a camera preview window).
+void lf_renderer_release_target(LFRenderer *renderer, uint32_t target);
+
+/// Convenience wrapper for `lf_renderer_allocate_target` on target 0.
+int lf_renderer_allocate(LFRenderer *renderer, uint32_t width, uint32_t height,
+                         uint32_t count, LFBufferInfo *out,
+                         char *error, size_t error_capacity);
+
+/// Uploads a mesh, once, into memory on the GPU. Returns its handle, never 0,
+/// or 0 with a reason in `error`. Indices are triangles, counter-clockwise
+/// seen from outside; each must name one of `vertex_count` vertices.
+uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
+                                 const LFVertex *vertices, uint32_t vertex_count,
+                                 const uint32_t *indices, uint32_t index_count,
+                                 char *error, size_t error_capacity);
+
+/// Frees a mesh, after any frame drawing it. Unknown handles are ignored.
+void lf_renderer_destroy_mesh(LFRenderer *renderer, uint32_t mesh);
+
+/// Room on the GPU for a metaball volume of this many cells along each axis
+/// (2…256). Returns its handle, never 0, or 0 with a reason in `error`.
+uint32_t lf_renderer_create_volume(LFRenderer *renderer, uint32_t x, uint32_t y,
+                                   uint32_t z, char *error, size_t error_capacity);
+
+/// Frees a volume, after any frame drawing it. Unknown handles are ignored.
+void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
+
+/// Draws into buffer `index` of render target `target` (0 = main, 1 = camera
+/// preview). Set `step_volumes` to 0 on secondary targets so the fluid
+/// simulation does not advance twice per frame.
+int lf_renderer_draw_target(LFRenderer *renderer, uint32_t target, uint32_t index,
+                            const LFCamera *camera,
+                            const LFInstance *instances, uint32_t instance_count,
+                            const LFVolume *volumes, uint32_t volume_count,
+                            uint32_t step_volumes,
+                            const LFOverlayVertex *overlay_lines,
+                            uint32_t overlay_line_vertices,
+                            const LFOverlayVertex *overlay_tris,
+                            uint32_t overlay_tri_vertices);
+
+/// Convenience wrapper for `lf_renderer_draw_target` on target 0 with `step_volumes = 1`.
+int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
+                     const LFCamera *camera,
+                     const LFInstance *instances, uint32_t instance_count,
+                     const LFVolume *volumes, uint32_t volume_count,
+                     const LFOverlayVertex *overlay_lines,
+                     uint32_t overlay_line_vertices,
+                     const LFOverlayVertex *overlay_tris,
+                     uint32_t overlay_tri_vertices);
+
+/// The device's name, for the log.
+const char *lf_renderer_device_name(const LFRenderer *renderer);
+
+/// Has the kernel send `signal` to this process when its parent exits, and
+/// reports whether the parent is still `parent`. Here rather than in Swift
+/// because `prctl` is variadic, and variadic C does not import.
+int lf_die_with_parent(int parent, int signal);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

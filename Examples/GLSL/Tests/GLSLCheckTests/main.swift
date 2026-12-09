@@ -25,6 +25,10 @@ expect(isVulkan("layout(set = 0, binding = 1) uniform sampler2D t;"), "set =")
 expect(isVulkan("layout(push_constant) uniform P { mat4 m; } p;"), "push constant")
 expect(isVulkan("void main() { gl_Position = vec4(gl_VertexIndex); }"), "Vulkan built-in")
 expect(!isVulkan("#version 330\nuniform float t;\nvoid main() {}"), "OpenGL")
+expect(!isVulkan("#version 450\n#include \"common.glsl\"\nvoid main() {}"), "no Vulkan tokens in file alone")
+expect(isVulkan("#version 450\n#include \"common.glsl\"\nvoid main() {}",
+                included: ["layout(push_constant) uniform PC { vec4 v; } pc;"]),
+       "Vulkan tokens from included header")
 
 // MARK: Reading the compiler
 
@@ -208,6 +212,27 @@ if hasCompiler {
            "OpenGL include resolved: \(glProblems) from \(glOutput)")
     let leftovers = (try? FileManager.default.contentsOfDirectory(atPath: scratch.path)) ?? []
     expect(!leftovers.contains { $0.hasSuffix(".spv") }, "no .spv written: \(leftovers)")
+
+    // A Vulkan compute shader whose descriptors and push constants live only in
+    // an included header must still be compiled as Vulkan GLSL.
+    let vkHeader = """
+    layout(push_constant) uniform PC { uvec4 res; } pc;
+    layout(std430, set = 0, binding = 0) buffer Out { float data[]; };
+    """
+    try! vkHeader.write(to: scratch.appendingPathComponent("vk_common.glsl"), atomically: true, encoding: .utf8)
+    let vkComp = """
+    #version 450
+    #extension GL_GOOGLE_include_directive : require
+    layout(local_size_x = 4) in;
+    #include "vk_common.glsl"
+    void main() { data[gl_GlobalInvocationID.x] = float(pc.res.x); }
+    """
+    let vkVulkan = isVulkan(vkComp, included: [vkHeader])
+    expect(vkVulkan, "compute shader detects Vulkan from included header")
+    let vkOutput = run(checkCommand(stage: .comp, vulkan: vkVulkan, includeDirectory: scratch.path, file: nil),
+                       input: vkComp, in: scratch.path)
+    let vkMessages = parseCompilerOutput(vkOutput)
+    expect(vkMessages.isEmpty, "Vulkan compute shader with header-only descriptors compiles cleanly: \(vkMessages)")
 
     // Every shader in this repository is fine as written, checked as the
     // model checks it: stage, Vulkan or not, and from disk.

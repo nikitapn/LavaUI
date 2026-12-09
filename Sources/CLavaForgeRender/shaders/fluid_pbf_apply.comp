@@ -1,0 +1,41 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+// Moves each particle and keeps it in the bottle. params.x 0: by the
+// density constraint's correction; 1: by the surface tension's
+// acceleration, which is velocity first.
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 15) readonly buffer Delta { vec4 delta[]; };
+layout(std430, set = 0, binding = 16) readonly buffer Accel { vec4 accel[]; };
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.res.w) return;
+  float dt = min(pc.boxMax.w, 0.02);
+  if (dt <= 0.0) return;
+
+  vec3 pos = particles[i].posTemp.xyz;
+  vec3 vel = particles[i].velPad.xyz;
+  if (pc.params.x == 1u) {
+    vec3 dv = accel[i].xyz * dt;
+    vel += dv;
+    pos += dv * dt;
+    confine(pos, vel);
+    particles[i].posTemp.xyz = pos;
+    particles[i].velPad.xyz = vel;
+    return;
+  }
+  vec3 dp = delta[i].xyz;
+  pos += dp;
+  // Part of the move becomes velocity, as PBF derives velocity from the
+  // corrected position; all of it made the next grid step ring. The grid
+  // takes the particles' velocities next step, so this is also how the
+  // liquid learns that wax went where the constraint put it.
+  vel += 0.5 * dp / dt;
+  confine(pos, vel);
+  particles[i].posTemp.xyz = pos;
+  particles[i].velPad.xyz = vel;
+}

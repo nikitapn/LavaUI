@@ -61,6 +61,14 @@ public func isVulkan(_ text: String) -> Bool {
         .contains { squeezed.contains($0) }
 }
 
+/// Same as `isVulkan(_:)`, also consulting `#include`d files: a shader whose
+/// descriptors and push constants live in a shared header (like
+/// `volume_field.comp` including `volume_common.glsl`) has no Vulkan tokens of
+/// its own, yet still compiles as Vulkan GLSL.
+public func isVulkan(_ text: String, included: [String]) -> Bool {
+    isVulkan(text) || included.contains(where: isVulkan)
+}
+
 /// The command that checks a shader. `file` nil reads the text from
 /// standard input. Never writes a `.spv`: without `-o`, `-V` puts one in the
 /// working directory, which is the user's folder.

@@ -63,7 +63,7 @@ public struct HTMLLexer: StatefulLexer {
             }
         }
 
-        func starts(_ text: String, at at: Int, caseless: Bool = false) -> Bool {
+        func starts(_ text: String, at: Int, caseless: Bool = false) -> Bool {
             var k = at
             for ch in text {
                 guard k < n else { return false }

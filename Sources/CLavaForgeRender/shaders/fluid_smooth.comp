@@ -1,0 +1,37 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 8) buffer DensityA { float densityA[]; };
+layout(std430, set = 0, binding = 9) buffer DensityB { float densityB[]; };
+
+float readSrc(ivec3 c) {
+  if (isSolidCell(c)) return 0.0;
+  uint idx = cellIndexI(c);
+  return (pc.params.x == 0u) ? densityA[idx] : densityB[idx];
+}
+
+void writeDst(uint idx, float val) {
+  if (pc.params.x == 0u) densityB[idx] = val;
+  else densityA[idx] = val;
+}
+
+void main() {
+  uvec3 cu = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(cu, pc.res.xyz))) return;
+  ivec3 c = ivec3(cu);
+  uint idx = cellIndex(cu);
+
+  if (isSolidCell(c)) {
+    writeDst(idx, 0.0);
+    return;
+  }
+
+  float center = readSrc(c);
+  float sum =
+    readSrc(c + ivec3(1, 0, 0)) + readSrc(c - ivec3(1, 0, 0)) +
+    readSrc(c + ivec3(0, 1, 0)) + readSrc(c - ivec3(0, 1, 0)) +
+    readSrc(c + ivec3(0, 0, 1)) + readSrc(c - ivec3(0, 0, 1));
+  writeDst(idx, 0.45 * center + (0.55 / 6.0) * sum);
+}

@@ -80,5 +80,12 @@ public protocol VideoFrameHost: AnyObject, Sendable {
     /// same buffer, and not always.
     func showVideoBuffer(_ handle: UInt32) -> VideoFrame?
 
+    /// `showVideoBuffer` for a caller that has a fence for its rendering
+    /// instead of having waited for it: `ready` is a sync_file that signals
+    /// when the frame is finished, and the renderer waits for it before it
+    /// copies. Returns, like `showVideoBuffer`, once the copy is done.
+    /// `ready` is borrowed: the caller still closes it.
+    func showVideoBuffer(_ handle: UInt32, ready: Int32) -> VideoFrame?
+
     func detachVideoBuffer(_ handle: UInt32)
 }

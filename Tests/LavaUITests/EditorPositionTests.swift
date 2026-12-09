@@ -178,6 +178,44 @@ final class EditorPositionTests: XCTestCase {
         XCTAssertFalse(controller.isOnScreen(line3, key: 2), "another document")
     }
 
+    /// Jumping between two matches already on screen re-opens the active
+    /// document (queuing a `restore` of its stashed position) and then calls
+    /// `reveal(range:)` directly. The next reconcile must not snap the
+    /// selection back to the stashed position.
+    func testRevealRangeClearsPendingRestore() throws {
+        var text = Self.longText
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let controller = EditorController()
+        settle(text: binding, controller: controller)
+
+        let match1Start = Self.longText.distance(
+            from: Self.longText.startIndex,
+            to: try XCTUnwrap(Self.longText.range(of: "line 3\n")).lowerBound
+        )
+        let match2Start = Self.longText.distance(
+            from: Self.longText.startIndex,
+            to: try XCTUnwrap(Self.longText.range(of: "line 5\n")).lowerBound
+        )
+        let match1 = match1Start..<(match1Start + 6)
+        let match2 = match2Start..<(match2Start + 6)
+
+        XCTAssertTrue(controller.reveal(range: match1))
+        settle(text: binding, controller: controller)
+        let stashed = try XCTUnwrap(controller.position())
+
+        // Mirrors `EditorSession.open` + `EditorSession.select` on the same file:
+        controller.restore(stashed)
+        XCTAssertTrue(controller.reveal(range: match2))
+        XCTAssertEqual(controller.requestedPosition?.anchor, match2.lowerBound)
+        XCTAssertEqual(controller.requestedPosition?.focus, match2.upperBound)
+
+        // The body pass scheduled by `restore` must not overwrite `match2`.
+        settle(text: binding, controller: controller)
+        let after = try XCTUnwrap(controller.position())
+        XCTAssertEqual(after.anchor, match2.lowerBound)
+        XCTAssertEqual(after.focus, match2.upperBound)
+    }
+
     func testWrappedPositionRestoresIntoFreshEditor() throws {
         let oldBudget = LeafNode.wrapBudget
         LeafNode.wrapBudget = 0 // The destination must work before background wrapping finishes.

@@ -1,0 +1,1040 @@
+import CLavaForgeRender
+import Foundation
+import LavaForgeAPI
+import LavaForgeCore
+
+let bufferCount: UInt32 = 3
+
+final class Engine: @unchecked Sendable {
+    let loop: EngineLoop
+
+    var renderer: OpaquePointer?
+    var scene: Scene
+    /// The scene as it was made, imports included: what `ResetScene` returns
+    /// to, and each script's `Node.authored`.
+    var authored: Scene
+    let scripts = ScriptHost()
+
+    /// Every mesh a node can name. The data goes to the renderer once and is
+    /// not kept; until there is a renderer it waits in `unuploaded`.
+    var meshes = MeshLibrary()
+    var meshHandles: [Int32: UInt32] = [:]
+    var unuploaded: [Int32: MeshData] = [:]
+    let cubeMesh: Int32
+    let sphereMesh: Int32
+    let planeMesh: Int32
+    /// Cached asset mesh IDs by standardized file path, so loading a scene
+    /// that references the same `.glb` across many nodes parses it once.
+    private var assetMeshes: [String: [Int32?]] = [:]
+    /// The renderer's volume for each metaball node, made the first time it
+    /// is drawn and again when its resolution changes.
+    var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
+    /// Each `lamp` volume's wax, by node; stepped once a frame.
+    var lampModels: [Int32: LavaLampModel] = [:]
+    /// The lamp whose clip the app is auditioning, and when its playhead
+    /// was last sent.
+    var auditioned: Int32?
+    var playbackSent = ContinuousClock.now
+    var camera = OrbitCamera()
+    var selected: Int32 = -1
+    var paused = false
+    var gizmoMode: GizmoMode = .move
+    var hoveredHandle: GizmoHandle?
+    var activeDrag: GizmoDrag?
+    /// Last transform sent to the app for `selected`, to avoid redundant updates
+    /// when a playing scene has a stationary selected node.
+    private var lastSentTransform: Transform?
+    private var lastTransformSentAt: Double = 0
+    /// Accumulated simulation time step for GPU fluid volumes; 0 while paused.
+    private var pendingSimDt: Float = 0
+    /// Reinitializes fluid volumes on the next draw (after Reset Scene).
+    private var pendingVolumeReset = false
+    /// Bitmask of held WASD/QE/Shift fly-camera keys (integrated smoothly in `tick`).
+    private var flyKeys: UInt8 = 0
+
+    var generation: UInt32 = 0
+    var width: UInt32 = 0
+    var height: UInt32 = 0
+    /// Buffers of the current set the app has given back.
+    var free: Set<UInt32> = []
+    /// Secondary render target (target 1): separate Camera Preview window.
+    var previewCamera: Int32 = -1
+    var previewGeneration: UInt32 = 0
+    var previewWidth: UInt32 = 0
+    var previewHeight: UInt32 = 0
+    var previewFree: Set<UInt32> = []
+    private var previewLastDrawn: UInt32 = bufferCount - 1
+    var frameNumber: UInt64 = 0
+    var time: Double = 0
+    /// Something on screen would change: the scripts are running, or the
+    /// camera or the selection moved. A still scene draws nothing.
+    var dirty = true
+
+    /// Set once `ForgeViewport` answers; nothing is drawn before.
+    var outbox: Outbox?
+
+    init(loop: EngineLoop) {
+        self.loop = loop
+        cubeMesh = meshes.add("Cube", bounds: MeshData.cube.bounds!, source: .primitive(.cube))
+        unuploaded[cubeMesh] = MeshData.cube
+        sphereMesh = meshes.add("Sphere", bounds: MeshData.sphere.bounds!, source: .primitive(.sphere))
+        unuploaded[sphereMesh] = MeshData.sphere
+        planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
+        unuploaded[planeMesh] = MeshData.plane
+        authored = DemoScene.make(cube: cubeMesh)
+        scene = authored
+    }
+
+    // MARK: - What the app asks (ForgeEngine, on the loop thread)
+
+    func start(renderNode node: String, modifiers: [UInt64]) throws -> String {
+        if let renderer { return String(cString: lf_renderer_device_name(renderer)) }
+        var error = [CChar](repeating: 0, count: 512)
+        renderer = modifiers.withUnsafeBufferPointer { mods in
+            lf_renderer_create(node, mods.baseAddress, mods.count, &error, error.count)
+        }
+        guard let renderer else {
+            let reason = cText(error)
+            log("no renderer: \(reason)")
+            throw EngineFailure(message: "The engine could not start its renderer: \(reason)")
+        }
+        let name = String(cString: lf_renderer_device_name(renderer))
+        log("rendering on \(name) (\(node))")
+        for (id, data) in unuploaded.sorted(by: { $0.key < $1.key }) {
+            try upload(data, as: id, name: meshes.entries[Int(id)].name)
+        }
+        unuploaded = [:]
+        sendScene()
+        return name
+    }
+
+    func select(_ node: Int32) {
+        selected = node
+        hoveredHandle = nil
+        activeDrag = nil
+        dirty = true
+        sendScene()
+    }
+
+    func pick(x: Float, y: Float) {
+        let aspect = Float(width) / Float(max(height, 1))
+        guard let ray = camera.ray(x: x, y: y, aspect: aspect) else { return }
+        selected = scene.pick(ray, bounds: meshes.bounds(of:)) ?? -1
+        hoveredHandle = nil
+        activeDrag = nil
+        dirty = true
+        sendScene()
+    }
+
+    func orbit(dx: Float, dy: Float) {
+        camera.orbit(dx: dx, dy: dy)
+        dirty = true
+    }
+
+    func pan(dx: Float, dy: Float) {
+        camera.pan(dx: dx, dy: dy)
+        dirty = true
+    }
+
+    func look(dx: Float, dy: Float) {
+        camera.look(dx: dx, dy: dy)
+        dirty = true
+    }
+
+    func setFlyKeys(_ mask: UInt8) {
+        flyKeys = mask
+    }
+
+    func frameSelected() {
+        if selected >= 0, let world = worldMatrix(of: selected) {
+            camera.target = Vec3(world.c3.x, world.c3.y, world.c3.z)
+        } else {
+            camera.target = .zero
+        }
+        dirty = true
+    }
+
+    func zoom(_ notches: Float) {
+        camera.zoom(notches)
+        dirty = true
+    }
+
+    func setGizmoMode(_ raw: UInt8) {
+        let next = GizmoMode(rawValue: raw) ?? .move
+        guard next != gizmoMode else { return }
+        gizmoMode = next
+        hoveredHandle = nil
+        activeDrag = nil
+        dirty = true
+        sendScene()
+    }
+
+    func setTransform(node id: Int32, _ transform: Transform) {
+        guard scene[id] != nil else { return }
+        scene.update(id) { $0.transform = transform }
+        authored.update(id) { $0.transform = transform }
+        dirty = true
+        if id == selected { sendTransform(id, transform) }
+    }
+
+    func setFluidParams(node id: Int32, _ params: FluidParams) {
+        guard scene[id]?.volume != nil else { return }
+        scene.update(id) { $0.volume?.fluid = params }
+        authored.update(id) { $0.volume?.fluid = params }
+        dirty = true
+    }
+
+    func setLampClips(node id: Int32, _ clips: [LampClip]) {
+        guard scene[id]?.volume != nil else { return }
+        scene.update(id) { $0.volume?.clips = clips }
+        authored.update(id) { $0.volume?.clips = clips }
+        lampModels[id]?.setClips(clips)
+        dirty = true
+    }
+
+    /// `mode`: 0 off, 1 hold, 2 play once, 3 loop (`AuditionClip`).
+    func auditionClip(node id: Int32, clip: String, time: Float, mode: UInt8) {
+        guard var lamp = lampModels[id] else { return }
+        switch mode {
+        case 1: lamp.setAudition(.hold(clip: clip, time: time))
+        case 2, 3: lamp.setAudition(.play(clip: clip, from: time, loop: mode == 3))
+        default: lamp.setAudition(.off)
+        }
+        lampModels[id] = lamp
+        auditioned = lamp.audition == .off ? nil : id
+        dirty = true
+    }
+
+    /// Where an auditioned clip is, to the app, at most fifteen times a
+    /// second; once more when it stops.
+    func reportPlayback() {
+        guard let id = auditioned else { return }
+        let lamp = lampModels[id]
+        let now = ContinuousClock.now
+        if lamp == nil || lamp!.audition == .off {
+            auditioned = nil
+            outbox?.sendUnreliable { $0.clipPlayback(node: id, clip: "", time: -1) }
+            return
+        }
+        guard now - playbackSent > .milliseconds(66), let p = lamp!.playback else { return }
+        playbackSent = now
+        outbox?.sendUnreliable { $0.clipPlayback(node: id, clip: p.clip, time: p.time) }
+    }
+
+    func setCameraConfig(node id: Int32, _ raw: CameraConfig) {
+        guard scene[id]?.camera != nil else { return }
+        var config = raw
+        config.width = min(max(config.width, 64), 3840)
+        config.height = min(max(config.height, 64), 2160)
+        config.fovDegrees = min(max(config.fovDegrees, 10), 140)
+        scene.update(id) { $0.camera = config }
+        authored.update(id) { $0.camera = config }
+        if id == previewCamera,
+           config.width != previewWidth || config.height != previewHeight {
+            try? allocateTarget(1, width: config.width, height: config.height)
+        }
+        dirty = true
+        if id == selected { sendScene() }
+    }
+
+    func setPreviewCamera(_ id: Int32) throws {
+        if id < 0 {
+            previewCamera = -1
+            previewWidth = 0
+            previewHeight = 0
+            previewFree = []
+            if let renderer { lf_renderer_release_target(renderer, 1) }
+            sendScene()
+            return
+        }
+        guard let config = scene[id]?.camera else {
+            throw EngineFailure(message: "Selected node is not a camera")
+        }
+        previewCamera = id
+        if config.width != previewWidth || config.height != previewHeight || previewFree.isEmpty {
+            try allocateTarget(1, width: config.width, height: config.height)
+        }
+        dirty = true
+        sendScene()
+    }
+
+    func addNode(kind: UInt8, parent: Int32) -> Int32 {
+        let validParent = parent >= 0 && authored.index(of: parent) != nil ? parent : -1
+        let id: Int32
+        switch kind {
+        case 1: // Cube
+            id = authored.add(
+                uniqueName("Cube"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.5, 0)),
+                mesh: cubeMesh, color: Vec4(0.75, 0.78, 0.82, 1)
+            )
+        case 2: // Sphere
+            id = authored.add(
+                uniqueName("Sphere"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.5, 0)),
+                mesh: sphereMesh, color: Vec4(0.85, 0.55, 0.35, 1)
+            )
+        case 3: // Plane
+            id = authored.add(
+                uniqueName("Plane"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.01, 0), scale: Vec3(4, 1, 4)),
+                mesh: planeMesh, color: Vec4(0.65, 0.68, 0.72, 1)
+            )
+        case 4: // Fluid Volume
+            let vol = MetaballVolume(
+                box: Box(min: Vec3(-0.58, 0, -0.58), max: Vec3(0.58, 2.16, 0.58)),
+                resolution: SIMD3(40, 72, 40), threshold: 0.25
+            )
+            id = authored.add(
+                uniqueName("Fluid Volume"), parent: validParent,
+                transform: Transform(position: Vec3(0, 0.05, 0)),
+                color: Vec4(1.0, 0.55, 0.12, 1.0), emissive: 0.75, volume: vol
+            )
+        case 5: // Camera
+            id = authored.add(
+                uniqueName("Camera"), parent: validParent,
+                transform: Transform(position: Vec3(0, 1.5, 4.2)),
+                camera: CameraConfig()
+            )
+        default: // Group
+            id = authored.add(uniqueName("Group"), parent: validParent)
+        }
+        if let created = authored[id] {
+            scene.adopt(created)
+        }
+        selected = id
+        hoveredHandle = nil
+        activeDrag = nil
+        dirty = true
+        sendScene()
+        return id
+    }
+
+    func deleteNode(_ id: Int32) {
+        let removed = authored.remove(id)
+        guard !removed.isEmpty else { return }
+        scene.remove(id)
+        if removed.contains(selected) {
+            selected = -1
+            hoveredHandle = nil
+            activeDrag = nil
+        }
+        if removed.contains(previewCamera) {
+            previewCamera = -1
+            previewFree = []
+            if let renderer { lf_renderer_release_target(renderer, 1) }
+        }
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+    }
+
+    func duplicateNode(_ id: Int32) -> Int32 {
+        guard let cloneID = authored.duplicate(id) else { return -1 }
+        // Mirror the newly created nodes into the playing scene with matching IDs.
+        for node in authored.nodes where scene.index(of: node.id) == nil {
+            scene.adopt(node)
+        }
+        selected = cloneID
+        hoveredHandle = nil
+        activeDrag = nil
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+        return cloneID
+    }
+
+    func renameNode(_ id: Int32, name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, authored[id] != nil else { return }
+        authored.update(id) { $0.name = trimmed }
+        scene.update(id) { $0.name = trimmed }
+        sendScene()
+    }
+
+    func setMaterial(_ id: Int32, color: Vec4, emissive: Float) {
+        guard scene[id] != nil else { return }
+        let clamped = min(max(emissive, 0), 1)
+        scene.update(id) {
+            $0.color = color
+            $0.emissive = clamped
+        }
+        authored.update(id) {
+            $0.color = color
+            $0.emissive = clamped
+        }
+        dirty = true
+    }
+
+    func newScene() {
+        var fresh = Scene()
+        fresh.add(
+            "Ground",
+            transform: Transform(position: Vec3(0, -0.1, 0), scale: Vec3(12, 0.2, 12)),
+            mesh: cubeMesh, color: Vec4(0.32, 0.34, 0.38, 1), checker: 12
+        )
+        authored = fresh
+        scene = fresh
+        selected = -1
+        hoveredHandle = nil
+        activeDrag = nil
+        time = 0
+        pendingVolumeReset = true
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+    }
+
+    func saveScene(_ path: String) throws {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let baseDir = url.deletingLastPathComponent().path
+        let doc = SceneDocument(scene: authored, meshes: meshes, camera: camera, baseDirectory: baseDir)
+        do {
+            let data = try doc.encodeJSON()
+            try data.write(to: url, options: .atomic)
+            log("saved scene to \(url.path) (\(authored.nodes.count) node(s))")
+        } catch {
+            throw EngineFailure(message: "Could not save \(url.lastPathComponent): \(error)")
+        }
+    }
+
+    func loadScene(_ path: String) throws {
+        let url = URL(fileURLWithPath: path).standardizedFileURL
+        let baseDir = url.deletingLastPathComponent()
+        let doc: SceneDocument
+        do {
+            let data = try Data(contentsOf: url)
+            doc = try SceneDocument.decodeJSON(data)
+        } catch {
+            throw EngineFailure(message: "Could not read \(url.lastPathComponent): \(error)")
+        }
+
+        let loaded = try doc.buildScene { source in
+            switch source {
+            case .primitive(let kind):
+                switch kind {
+                case .cube: return cubeMesh
+                case .sphere: return sphereMesh
+                case .plane: return planeMesh
+                }
+            case .asset(let rawPath, let index):
+                let resolvedURL = rawPath.hasPrefix("/")
+                    ? URL(fileURLWithPath: rawPath).standardizedFileURL
+                    : baseDir.appendingPathComponent(rawPath).standardizedFileURL
+                let key = resolvedURL.path
+                let ids: [Int32?]
+                if let cached = assetMeshes[key] {
+                    ids = cached
+                } else {
+                    let model: GLTFModel
+                    do {
+                        model = try GLTFModel.load(contentsOf: resolvedURL)
+                    } catch {
+                        throw EngineFailure(message: "\(resolvedURL.lastPathComponent): \(error)")
+                    }
+                    var uploaded: [Int32?] = []
+                    for (i, mesh) in model.meshes.enumerated() {
+                        uploaded.append(try addMesh(mesh.name, mesh.data, source: .asset(path: key, index: i)))
+                    }
+                    assetMeshes[key] = uploaded
+                    ids = uploaded
+                }
+                return index >= 0 && index < ids.count ? ids[index] : nil
+            }
+        }
+
+        authored = loaded
+        scene = loaded
+        if let cam = doc.camera { camera = cam.orbitCamera }
+        selected = -1
+        hoveredHandle = nil
+        activeDrag = nil
+        time = 0
+        pendingVolumeReset = true
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+        log("loaded scene from \(url.path) (\(authored.nodes.count) node(s))")
+    }
+
+    private func uniqueName(_ base: String) -> String {
+        let existing = Set(authored.nodes.map(\.name))
+        if !existing.contains(base) { return base }
+        var n = 2
+        while existing.contains("\(base) \(n)") { n += 1 }
+        return "\(base) \(n)"
+    }
+
+    func hover(x: Float, y: Float) {
+        guard activeDrag == nil else { return }
+        let hit = hitTestGizmo(x: x, y: y)
+        if hit != hoveredHandle {
+            hoveredHandle = hit
+            dirty = true
+        }
+    }
+
+    func pointerDown(x: Float, y: Float) {
+        activeDrag = nil
+        guard selected >= 0, let node = scene[selected],
+              let frame = selectedGizmoFrame(),
+              let ray = viewportRay(x: x, y: y),
+              let handle = Gizmo.hitTest(ray: ray, frame: frame, mode: gizmoMode)
+        else { return }
+        let parentWorld = worldMatrix(of: node.parent) ?? .identity
+        activeDrag = GizmoDrag.begin(
+            nodeID: selected, mode: gizmoMode, handle: handle,
+            frame: frame, startTransform: node.transform,
+            parentWorld: parentWorld, ray: ray
+        )
+        hoveredHandle = handle
+        dirty = true
+    }
+
+    func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        if var drag = activeDrag {
+            guard let ray = viewportRay(x: x, y: y) else { return }
+            let updated = drag.updatedTransform(for: ray)
+            activeDrag = drag
+            scene.update(drag.nodeID) { $0.transform = updated }
+            authored.update(drag.nodeID) { $0.transform = updated }
+            dirty = true
+            sendTransform(drag.nodeID, updated)
+        } else {
+            camera.orbit(dx: dx, dy: dy)
+            dirty = true
+        }
+    }
+
+    func pointerUp(x: Float, y: Float, moved: Float) {
+        if let drag = activeDrag {
+            activeDrag = nil
+            if let transform = scene[drag.nodeID]?.transform {
+                sendTransform(drag.nodeID, transform)
+            }
+            hoveredHandle = hitTestGizmo(x: x, y: y)
+            dirty = true
+            return
+        }
+        if moved < 4 {
+            pick(x: x, y: y)
+        }
+    }
+
+    private func viewportRay(x: Float, y: Float) -> Ray? {
+        let aspect = Float(width) / Float(max(height, 1))
+        return camera.ray(x: x, y: y, aspect: aspect)
+    }
+
+    private func worldMatrix(of id: Int32) -> Mat4? {
+        guard id >= 0, let idx = scene.index(of: id) else { return nil }
+        return scene.worldMatrices()[idx]
+    }
+
+    private func selectedGizmoFrame() -> GizmoFrame? {
+        guard selected >= 0, let world = worldMatrix(of: selected) else { return nil }
+        return GizmoFrame.forNode(world: world, cameraEye: camera.eye, mode: gizmoMode)
+    }
+
+    private func hitTestGizmo(x: Float, y: Float) -> GizmoHandle? {
+        guard let frame = selectedGizmoFrame(), let ray = viewportRay(x: x, y: y) else { return nil }
+        return Gizmo.hitTest(ray: ray, frame: frame, mode: gizmoMode)
+    }
+
+    private func sendTransform(_ id: Int32, _ transform: Transform) {
+        lastSentTransform = transform
+        let ft = ForgeTransform(transform)
+        outbox?.sendUnreliable { $0.transformChanged(node: id, transform: ft) }
+    }
+
+    func setPaused(_ value: Bool) {
+        paused = value
+        dirty = true
+        sendScene()
+    }
+
+    func loadScripts(_ path: String) throws -> ForgeScripts {
+        do {
+            let report = try scripts.load(path, binding: scene)
+            log("scripts v\(report.version): \(report.names.joined(separator: ", "))"
+                + (report.problems.isEmpty ? "" : "; \(report.problems.count) problem(s)"))
+            dirty = true
+            return ForgeScripts(version: report.version, names: report.names, problems: report.problems)
+        } catch {
+            log("scripts not loaded: \(error)")
+            throw EngineFailure(message: "Scripts not loaded: \(error)")
+        }
+    }
+
+    func resetScene() {
+        scene = authored
+        time = 0
+        scripts.bind(scene)
+        activeDrag = nil
+        pendingVolumeReset = true
+        pendingSimDt = 0
+        dirty = true
+        sendScene()
+    }
+
+    // MARK: - Meshes and models
+
+    /// Adds `data` to the library — uploaded now if there is a renderer,
+    /// when there is one otherwise. Nil for a mesh with nothing in it.
+    func addMesh(_ name: String, _ data: MeshData, source: MeshSource? = nil) throws -> Int32? {
+        guard data.isValid, let bounds = data.bounds else { return nil }
+        let id = meshes.add(name, bounds: bounds, source: source)
+        if renderer != nil {
+            try upload(data, as: id, name: name)
+        } else {
+            unuploaded[id] = data
+        }
+        return id
+    }
+
+    private func upload(_ data: MeshData, as id: Int32, name: String) throws {
+        guard let renderer else { return }
+        var vertices = [LFVertex](repeating: LFVertex(), count: data.positions.count)
+        for i in vertices.indices {
+            let p = data.positions[i], n = data.normals[i], uv = data.uvs[i]
+            vertices[i].position = (p.x, p.y, p.z)
+            vertices[i].normal = (n.x, n.y, n.z)
+            vertices[i].uv = (uv.x, uv.y)
+        }
+        var error = [CChar](repeating: 0, count: 256)
+        let handle = vertices.withUnsafeBufferPointer { v in
+            data.indices.withUnsafeBufferPointer { i in
+                lf_renderer_create_mesh(
+                    renderer, v.baseAddress, UInt32(v.count), i.baseAddress, UInt32(i.count),
+                    &error, error.count
+                )
+            }
+        }
+        guard handle != 0 else {
+            throw EngineFailure(message: "Mesh \(name) could not be uploaded: \(cText(error))")
+        }
+        meshHandles[id] = handle
+    }
+
+    /// Reads a glTF model and adds it to the scene under a group named for
+    /// the file, at the root. Part of the authored scene from then on, so
+    /// Reset keeps it.
+    func importModel(_ path: String) throws -> ForgeImport {
+        let model: GLTFModel
+        do {
+            model = try GLTFModel.load(contentsOf: URL(fileURLWithPath: path))
+        } catch {
+            throw EngineFailure(message: "\((path as NSString).lastPathComponent): \(error)")
+        }
+        let standardizedPath = URL(fileURLWithPath: path).standardizedFileURL.path
+        var meshIDs: [Int32?] = []
+        for (i, mesh) in model.meshes.enumerated() {
+            meshIDs.append(try addMesh(mesh.name, mesh.data, source: .asset(path: standardizedPath, index: i)))
+        }
+        assetMeshes[standardizedPath] = meshIDs
+
+        let root = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        let rootID = authored.add(root)
+        var ids: [Int32] = []
+        for node in model.nodes {
+            let parent = node.parent >= 0 ? ids[node.parent] : rootID
+            let mesh = node.mesh.flatMap { meshIDs[$0] } ?? -1
+            let color = node.color ?? node.mesh.map { model.meshes[$0].color } ?? Vec4(0.8, 0.8, 0.8, 1)
+            let emissive = node.volume != nil ? node.emissive : node.mesh.map { model.meshes[$0].emissive } ?? 0
+            ids.append(authored.add(
+                node.name, parent: parent, transform: node.transform, mesh: mesh,
+                color: color, emissive: emissive, script: node.script, volume: node.volume,
+                glass: node.mesh.flatMap { model.meshes[$0].glass }
+            ))
+        }
+        // The playing scene gains the same nodes, as authored: ids agree
+        // because both were made by the same sequence of `add`s.
+        var playing = scene
+        for node in authored.nodes where playing.index(of: node.id) == nil {
+            playing.adopt(node)
+        }
+        scene = playing
+        scripts.bind(scene)
+        dirty = true
+        sendScene()
+        log("imported \(root): \(model.meshes.count) mesh(es), \(model.nodes.count) node(s)"
+            + (model.skipped.isEmpty ? "" : "; skipped \(model.skipped.joined(separator: "; "))"))
+        return ForgeImport(root: rootID, meshes: UInt32(model.meshes.count), skipped: model.skipped)
+    }
+
+    func sendScene() {
+        lastSentTransform = scene[selected]?.transform
+        let scene = ForgeScene(SceneSummary(
+            scene, selected: selected, paused: paused,
+            gizmoMode: gizmoMode, previewCamera: previewCamera
+        ))
+        outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
+    }
+
+    func resize(width w: UInt32, height h: UInt32) throws {
+        try allocateTarget(0, width: w, height: h)
+    }
+
+    private func allocateTarget(_ target: UInt32, width w: UInt32, height h: UInt32) throws {
+        guard let renderer, let outbox else {
+            throw EngineFailure(message: "Resize before Start")
+        }
+        var infos = [LFBufferInfo](repeating: LFBufferInfo(), count: Int(bufferCount))
+        var error = [CChar](repeating: 0, count: 512)
+        guard lf_renderer_allocate_target(renderer, target, w, h, bufferCount, &infos, &error, error.count) == 0 else {
+            throw EngineFailure(message: "Could not make \(w)×\(h) frames: \(cText(error))")
+        }
+        let gen: UInt32
+        if target == 1 {
+            previewGeneration += 1
+            previewWidth = w
+            previewHeight = h
+            previewFree = Set(0..<bufferCount)
+            previewLastDrawn = bufferCount - 1
+            gen = previewGeneration
+        } else {
+            generation += 1
+            width = w
+            height = h
+            free = Set(0..<bufferCount)
+            lastDrawn = bufferCount - 1
+            gen = generation
+        }
+        dirty = true
+        let count = bufferCount
+        defer { for info in infos { close(info.fd) } }
+        for (slot, info) in infos.enumerated() {
+            let layout = ForgeBufferLayout(
+                width: info.width, height: info.height, fourcc: info.fourcc,
+                modifier: info.modifier, planeOffset: info.offset, stride: info.stride
+            )
+            let fd = info.fd
+            try outbox.sendAndWait("AttachBuffer") {
+                try await $0.attachBuffer(
+                    target: target, generation: gen, slot: UInt32(slot),
+                    count: count, dmabuf: fd, layout: layout
+                )
+            }
+        }
+    }
+
+    func tick(delta: Double) {
+        if flyKeys != 0 {
+            let fwd: Float = (flyKeys & 1 != 0 ? 1 : 0) - (flyKeys & 2 != 0 ? 1 : 0)
+            let rgt: Float = (flyKeys & 8 != 0 ? 1 : 0) - (flyKeys & 4 != 0 ? 1 : 0)
+            let up: Float = (flyKeys & 16 != 0 ? 1 : 0) - (flyKeys & 32 != 0 ? 1 : 0)
+            let speed: Float = (flyKeys & 64 != 0) ? 14.0 : 5.0
+            camera.fly(forward: fwd, right: rgt, up: up, speed: speed, delta: Float(delta))
+            dirty = true
+        }
+        if !paused {
+            time += delta
+            pendingSimDt = min(pendingSimDt + Float(delta), 0.05)
+            scripts.run(&scene, authored: authored, time: time, delta: delta)
+            dirty = true
+            // Keep the properties panel live when a script moves the selected node
+            // (~20 Hz so the UI isn't flooded on every frame).
+            if activeDrag == nil, selected >= 0, let transform = scene[selected]?.transform,
+               transform != lastSentTransform, time - lastTransformSentAt >= 0.05 {
+                lastTransformSentAt = time
+                sendTransform(selected, transform)
+            }
+        }
+        guard dirty, let renderer, outbox != nil, let index = nextBuffer() else { return }
+        draw(renderer, into: index)
+        dirty = false
+    }
+
+    /// The renderer's volume for node `id`, made or remade to `volume`'s
+    /// resolution. Nil, said once, when the renderer cannot make it.
+    private func volumeHandle(for id: Int32, _ volume: MetaballVolume, _ renderer: OpaquePointer) -> UInt32? {
+        if let known = volumeHandles[id] {
+            if known.resolution == volume.resolution { return known.handle == 0 ? nil : known.handle }
+            lf_renderer_destroy_volume(renderer, known.handle)
+            volumeHandles[id] = nil
+        }
+        let r = volume.resolution
+        var error = [CChar](repeating: 0, count: 256)
+        let handle = lf_renderer_create_volume(renderer, UInt32(r.x), UInt32(r.y), UInt32(r.z), &error, error.count)
+        guard handle != 0 else {
+            log("volume \(id): \(cText(error))")
+            volumeHandles[id] = (0, volume.resolution)
+            return nil
+        }
+        volumeHandles[id] = (handle, volume.resolution)
+        return handle
+    }
+
+    /// The buffer after the last one drawn, in turn — never simply the
+    /// lowest free one. A buffer comes back as soon as the compositor has
+    /// copied it, so "lowest free" is buffer 0 every frame, and the
+    /// compositor's texture for buffer 0 is then always the one the window
+    /// is still sampling: it replaces it with a new one instead of writing
+    /// into it, and the id changes every frame. (That used to blank the
+    /// viewport for a frame each time; the compositor now keeps the old
+    /// texture while a draw list names it, but a new texture per frame is
+    /// still an allocation per frame.) Taking turns leaves each texture two
+    /// frames to go quiet, which is what LavaPlayer's three buffers do too.
+    private var lastDrawn: UInt32 = bufferCount - 1
+
+    private func nextBuffer() -> UInt32? {
+        for step in 1...bufferCount {
+            let candidate = (lastDrawn + step) % bufferCount
+            if free.contains(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    private func nextPreviewBuffer() -> UInt32? {
+        for step in 1...bufferCount {
+            let candidate = (previewLastDrawn + step) % bufferCount
+            if previewFree.contains(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    private func draw(_ renderer: OpaquePointer, into index: UInt32) {
+        let aspect = Float(width) / Float(max(height, 1))
+        let viewProj = camera.projection(aspect: aspect) * camera.view
+        var cam = LFCamera()
+        copy(viewProj.floats, into: &cam.view_proj)
+        // The window's own dark, sRGB like every colour here.
+        copy([0.11, 0.12, 0.14, 1], into: &cam.clear)
+
+        let eye = camera.eye
+        copy([eye.x, eye.y, eye.z, 1], into: &cam.eye)
+
+        // A selected group shows as everything under it. Parents come first,
+        // so one pass knows each node's answer from its parent's.
+        var lit = Set<Int32>()
+        var instances: [LFInstance] = []
+        var volumes: [LFVolume] = []
+        // Every volume's blobs end to end; each volume points into it once
+        // the array can no longer move.
+        var blobs: [LFBlob] = []
+        var blobRanges: [Range<Int>] = []
+
+        let simDt = paused ? Float(0) : pendingSimDt
+        let resetVolumes = pendingVolumeReset
+        pendingSimDt = 0
+        pendingVolumeReset = false
+
+        for (node, world) in zip(scene.nodes, scene.worldMatrices()) {
+            if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
+            if let volume = node.volume {
+                guard let handle = volumeHandle(for: node.id, volume, renderer) else { continue }
+                var v = LFVolume()
+                v.volume = handle
+                copy(world.floats, into: &v.model)
+                copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &v.color)
+                v.emissive = node.emissive
+                v.selected = lit.contains(node.id) ? 1 : 0
+                copy([volume.box.min.x, volume.box.min.y, volume.box.min.z], into: &v.box_min)
+                copy([volume.box.max.x, volume.box.max.y, volume.box.max.z], into: &v.box_max)
+                v.threshold = volume.threshold
+                v.dt = simDt
+                v.reset = resetVolumes ? 1 : 0
+                let f = volume.fluid
+                v.fluid = LFFluidParams(
+                    steps: f.steps,
+                    heater_power: f.heaterPower,
+                    glass_cooling: f.glassCooling,
+                    room_temp: f.roomTemp,
+                    buoyancy: f.buoyancy,
+                    crossover_temp: f.crossoverTemp,
+                    surface_tension: f.surfaceTension,
+                    hot_wax_drag: f.hotWaxDrag,
+                    viscosity_sensitivity: f.viscositySensitivity,
+                    liquid_drag: f.liquidDrag,
+                    wax_heat_diffusion: f.waxHeatDiffusion,
+                    cohesion: f.cohesion
+                )
+                let first = blobs.count
+                if volume.model == .lamp {
+                    var lamp = resetVolumes ? nil : lampModels[node.id]
+                    if lamp == nil || lamp!.box != volume.box {
+                        lamp = LavaLampModel(box: volume.box, crossover: f.crossoverTemp, clips: volume.clips)
+                    } else if lamp!.clips != volume.clips {
+                        lamp!.setClips(volume.clips)
+                    }
+                    lamp!.step(simDt, f)
+                    lampModels[node.id] = lamp
+                    if auditioned == node.id { reportPlayback() }
+                    blobs += lamp!.bones.prefix(Int(LF_MAX_BLOBS)).map { LFBlob(volume, $0) }
+                }
+                blobRanges.append(first..<blobs.count)
+                volumes.append(v)
+                continue
+            }
+            guard node.mesh >= 0, let handle = meshHandles[node.mesh] else { continue }
+            var instance = LFInstance()
+            copy(world.floats, into: &instance.model)
+            copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
+            instance.mesh = handle
+            instance.checker = node.checker
+            instance.selected = lit.contains(node.id) ? 1 : 0
+            instance.cube_edges = node.mesh == cubeMesh && node.checker == 0 ? 1 : 0
+            instance.emissive = node.emissive
+            if let glass = node.glass {
+                instance.glass = 1
+                instance.ior = glass.ior
+                instance.thickness = glass.thickness
+            }
+            instances.append(instance)
+        }
+        var overlayLines: [LFOverlayVertex] = []
+        var overlayTris: [LFOverlayVertex] = []
+        let worlds = scene.worldMatrices()
+        for (node, world) in zip(scene.nodes, worlds) {
+            if let camCfg = node.camera {
+                for v in Gizmo.buildCameraFrustum(world: world, config: camCfg, selected: node.id == selected) {
+                    overlayLines.append(LFOverlayVertex(
+                        position: (v.position.x, v.position.y, v.position.z),
+                        color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                    ))
+                }
+            }
+        }
+        if let frame = selectedGizmoFrame() {
+            let geo = Gizmo.buildGeometry(
+                frame: frame, mode: gizmoMode, hovered: hoveredHandle, active: activeDrag?.handle
+            )
+            overlayLines.append(contentsOf: geo.lines.map { v in
+                LFOverlayVertex(
+                    position: (v.position.x, v.position.y, v.position.z),
+                    color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                )
+            })
+            overlayTris = geo.triangles.map { v in
+                LFOverlayVertex(
+                    position: (v.position.x, v.position.y, v.position.z),
+                    color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                )
+            }
+        }
+        let fence = blobs.withUnsafeBufferPointer { blobBuffer in
+            for (i, range) in blobRanges.enumerated() {
+                volumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
+                volumes[i].blob_count = UInt32(range.count)
+            }
+            return instances.withUnsafeBufferPointer { inst in
+                volumes.withUnsafeBufferPointer { vols in
+                    overlayLines.withUnsafeBufferPointer { lines in
+                        overlayTris.withUnsafeBufferPointer { tris in
+                            lf_renderer_draw_target(
+                                renderer, 0, index, &cam, inst.baseAddress, UInt32(inst.count),
+                                vols.baseAddress, UInt32(vols.count), 1,
+                                lines.baseAddress, UInt32(lines.count),
+                                tris.baseAddress, UInt32(tris.count)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        guard fence != -2, let outbox else {
+            log("a frame could not be drawn")
+            return
+        }
+        frameNumber += 1
+        lastDrawn = index
+        free.remove(index)
+        let generation = generation
+        let released: @Sendable () -> Void = { [loop] in
+            loop.post { [self] in
+                if generation == self.generation { free.insert(index) }
+            }
+        }
+        if fence >= 0 {
+            outbox.send("Present", { try await $0.present(target: 0, generation: generation, slot: index, done: fence) },
+                        then: { close(fence); released() })
+        } else {
+            outbox.send("PresentFinished", { try await $0.presentFinished(target: 0, generation: generation, slot: index) },
+                        then: released)
+        }
+
+        // Secondary target (target 1): render the Camera Preview window from
+        // `previewCamera`'s pose and dimensions (reusing already-stepped volumes,
+        // no gizmo overlays).
+        if previewCamera >= 0,
+           let camIdx = scene.index(of: previewCamera),
+           let camConfig = scene.nodes[camIdx].camera,
+           let previewSlot = nextPreviewBuffer() {
+            let camWorld = worlds[camIdx]
+            let previewVP = camConfig.projection * CameraConfig.viewMatrix(world: camWorld)
+            var pCam = LFCamera()
+            copy(previewVP.floats, into: &pCam.view_proj)
+            copy([0.11, 0.12, 0.14, camConfig.transparent ? 0.0 : 1.0], into: &pCam.clear)
+            copy([camWorld.c3.x, camWorld.c3.y, camWorld.c3.z, 1], into: &pCam.eye)
+
+            // Clear selection highlight on the camera preview output.
+            var previewInstances = instances
+            for i in previewInstances.indices { previewInstances[i].selected = 0 }
+            var previewVolumes = volumes
+            for i in previewVolumes.indices { previewVolumes[i].selected = 0 }
+
+            let pFence = blobs.withUnsafeBufferPointer { blobBuffer in
+                for (i, range) in blobRanges.enumerated() {
+                    previewVolumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
+                    previewVolumes[i].blob_count = UInt32(range.count)
+                }
+                return previewInstances.withUnsafeBufferPointer { inst in
+                    previewVolumes.withUnsafeBufferPointer { vols in
+                        lf_renderer_draw_target(
+                            renderer, 1, previewSlot, &pCam, inst.baseAddress, UInt32(inst.count),
+                            vols.baseAddress, UInt32(vols.count), 0,
+                            nil, 0, nil, 0
+                        )
+                    }
+                }
+            }
+            if pFence != -2 {
+                previewLastDrawn = previewSlot
+                previewFree.remove(previewSlot)
+                let pGen = previewGeneration
+                let pReleased: @Sendable () -> Void = { [loop] in
+                    loop.post { [self] in
+                        if pGen == self.previewGeneration { previewFree.insert(previewSlot) }
+                    }
+                }
+                if pFence >= 0 {
+                    outbox.send("Present", { try await $0.present(target: 1, generation: pGen, slot: previewSlot, done: pFence) },
+                                then: { close(pFence); pReleased() })
+                } else {
+                    outbox.send("PresentFinished", { try await $0.presentFinished(target: 1, generation: pGen, slot: previewSlot) },
+                                then: pReleased)
+                }
+            }
+        }
+    }
+}
+
+/// A NUL-terminated message a C call wrote into `buffer`.
+func cText(_ buffer: [CChar]) -> String {
+    String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
+}
+
+/// C arrays import as tuples; this fills one from an array of the same length.
+func copy<T>(_ values: [Float], into tuple: inout T) {
+    withUnsafeMutableBytes(of: &tuple) { raw in
+        values.withUnsafeBytes { src in
+            raw.copyMemory(from: UnsafeRawBufferPointer(rebasing: src.prefix(raw.count)))
+        }
+    }
+}
+
+
+extension LFBlob {
+    /// A bone as the renderer draws it: its surface radii turned into its
+    /// field's reach at `volume`'s threshold.
+    init(_ volume: MetaballVolume, _ bone: Bone) {
+        self.init()
+        start = (bone.start.x, bone.start.y, bone.start.z)
+        end = (bone.end.x, bone.end.y, bone.end.z)
+        reach = volume.reach(ofRadius: bone.radius)
+        reach_end = volume.reach(ofRadius: bone.endRadius)
+        reach_middle = (volume.reach(ofRadius: bone.middleRadii.x), volume.reach(ofRadius: bone.middleRadii.y))
+        squash = bone.squash
+        temperature = bone.temperature
+    }
+}

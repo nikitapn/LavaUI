@@ -120,6 +120,11 @@ private:
     std::vector<PendingBlit> pendingBlits_;
     std::unordered_map<const void *, std::unordered_set<uint32_t>> windowTextures_;
     std::unordered_map<uint32_t, uint32_t> windowUsers_;
+    /// Textures a refresh replaced while a window's current draw list still
+    /// named them — see `supersedeLocked`. Out of `textures_`, so no key
+    /// reaches them and no budget weighs them, but still in `textureById_`,
+    /// so a window that redraws the list it already has draws them.
+    std::vector<std::unique_ptr<TextureData>> superseded_;
     std::vector<PendingSlot> pendingSlots_;
     uint64_t useCounter_ = 0;
     /// Standalone images this cache owns. Atlased entries are deliberately not
@@ -521,6 +526,12 @@ private:
     void evictDormantLocked();
     /// Erases every discarded entry nothing is looking at any more.
     void sweepDiscardedLocked();
+    /// Takes `it` out from under its key for a replacement. Erased at once
+    /// unless a window's current draw list names it; then kept, under its id,
+    /// until none does.
+    void supersedeLocked(TextureIter it);
+    /// Frees every superseded texture no window's draw list names any more.
+    void sweepSupersededLocked();
     void evictAtlasSlotsLocked();
     void eraseByPointerLocked(TextureData *data);
     void eraseTextureLocked(TextureIter it);

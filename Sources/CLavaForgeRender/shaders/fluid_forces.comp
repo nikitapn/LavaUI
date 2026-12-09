@@ -1,0 +1,156 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 6) writeonly buffer VelOut { vec4 velOut[]; };
+layout(std430, set = 0, binding = 7) readonly buffer VelIn { vec4 velIn[]; };
+layout(std430, set = 0, binding = 8) readonly buffer Density { float density[]; };
+layout(std430, set = 0, binding = 10) writeonly buffer PressureA { float pressureA[]; };
+layout(std430, set = 0, binding = 11) writeonly buffer PressureB { float pressureB[]; };
+
+float samplePhi(ivec3 c) {
+  if (isSolidCell(c)) return 0.0;
+  return density[cellIndexI(c)];
+}
+
+vec3 gradPhiGrid(ivec3 c) {
+  return 0.5 * vec3(
+    samplePhi(c + ivec3(1, 0, 0)) - samplePhi(c - ivec3(1, 0, 0)),
+    samplePhi(c + ivec3(0, 1, 0)) - samplePhi(c - ivec3(0, 1, 0)),
+    samplePhi(c + ivec3(0, 0, 1)) - samplePhi(c - ivec3(0, 0, 1))
+  );
+}
+
+vec3 unitNormalGrid(ivec3 c) {
+  vec3 g = gradPhiGrid(c);
+  float len = length(g);
+  return len > 0.02 ? (g / len) : vec3(0.0);
+}
+
+void main() {
+  uvec3 cu = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(cu, pc.res.xyz))) return;
+  ivec3 c = ivec3(cu);
+  uint idx = cellIndex(cu);
+
+  pressureA[idx] = 0.0;
+  pressureB[idx] = 0.0;
+
+  if (isSolidCell(c)) {
+    velOut[idx] = vec4(0.0, 0.0, 0.0, 0.5);
+    return;
+  }
+
+  float dt = min(pc.boxMax.w, 0.02);
+  vec4 v0 = velIn[idx];
+  if (dt <= 0.0) {
+    velOut[idx] = v0;
+    return;
+  }
+
+  float heaterPower = pc.fluid0.x;
+  float glassCooling = pc.fluid0.y;
+  float roomTemp = pc.fluid0.z;
+  float buoyancy = pc.fluid0.w;
+  float crossoverTemp = pc.fluid1.x;
+  float surfaceTension = pc.fluid1.y;
+  float hotWaxDrag = pc.fluid1.z;
+  float viscSens = pc.fluid1.w;
+  float liquidDrag = pc.fluid2.x;
+  float waxHeatDiff = pc.fluid2.y;
+
+  float phi = density[idx];
+
+  // Velocity viscosity across all interior cells; thermal conduction ONLY
+  // between wax cells (phi > 0.15) so rising/sinking blobs carry their heat.
+  vec3 vSum = vec3(0.0);
+  float vCount = 0.0;
+  float tSum = 0.0;
+  float tCount = 0.0;
+  const ivec3 offs[6] = ivec3[6](
+    ivec3(1, 0, 0), ivec3(-1, 0, 0),
+    ivec3(0, 1, 0), ivec3(0, -1, 0),
+    ivec3(0, 0, 1), ivec3(0, 0, -1)
+  );
+  for (int k = 0; k < 6; ++k) {
+    ivec3 nb = c + offs[k];
+    if (!isSolidCell(nb)) {
+      uint nIdx = cellIndexI(nb);
+      vec4 vn = velIn[nIdx];
+      vSum += vn.xyz;
+      vCount += 1.0;
+      if (density[nIdx] > 0.15) {
+        tSum += vn.w;
+        tCount += 1.0;
+      }
+    }
+  }
+  vec3 lapV = vCount > 0.0 ? (vSum / vCount - v0.xyz) : vec3(0.0);
+  float lapT = tCount > 0.0 ? (tSum / tCount - v0.w) : 0.0;
+
+  // Temperature: bottom coil heats toward 1.0, top cap & glass walls cool toward roomTemp.
+  vec3 p = cellCenter(cu);
+  vec2 centerXZ = 0.5 * (pc.boxMin.xz + pc.boxMax.xz);
+  float yNorm = (p.y - pc.boxMin.y) / max(boxSize().y, 1e-4);
+  float maxR = max(bottleRadius(yNorm), 1e-4);
+
+  float tSec = float(pc.params.y) * 0.016;
+  vec2 hotSpot = centerXZ + vec2(cos(tSec * 0.42), sin(tSec * 0.31)) * (0.28 * maxR);
+  float rHot = length(p.xz - hotSpot) / maxR;
+  float rWall = length(p.xz - centerXZ) / maxR;
+
+  // The coil is narrower than the floor: heat comes up through part of the
+  // pool, which lifts a plume out of it instead of the whole pool at once.
+  float temp = v0.w + waxHeatDiff * dt * lapT;
+  float bottomFactor = smoothstep(0.18, 0.0, yNorm) * smoothstep(0.55, 0.05, rHot);
+  temp += heaterPower * dt * bottomFactor * (1.0 - temp);
+  float topFactor = smoothstep(0.68, 0.94, yNorm);
+  float wallFactor = 0.12 * smoothstep(0.70, 1.0, rWall);
+  temp -= glassCooling * dt * (topFactor + wallFactor) * (temp - roomTemp);
+  // Wax trades heat with the liquid around it everywhere, and the liquid is
+  // stratified: warm over the coil, near room temperature under the cap.
+  // Without this a lump of wax away from the heater and the cap kept its
+  // heat for ever, settled where it was neutrally buoyant and floated there.
+  // With it, a blob that rises cools until it sinks and one that sinks warms
+  // until it rises, each on its own history — which is what pulls a lamp's
+  // wax apart into separate blobs rather than one mass going up and down.
+  // The liquid is below the crossover at every height: were it above it
+  // anywhere, wax would find the height where the two agree and hover
+  // there as a flat disc (it did). Slow, so a blob overshoots both ways.
+  float ambient = mix(crossoverTemp - 0.06, roomTemp, smoothstep(0.05, 0.85, yNorm));
+  temp -= 0.15 * glassCooling * dt * (temp - ambient);
+  temp = clamp(temp, 0.0, 1.0);
+
+  // Temperature-dependent wax viscosity: cool wax stiffens while hot wax flows.
+  float waxMask = smoothstep(0.04, 0.22, phi);
+  float waxVisc = hotWaxDrag * exp(viscSens * (1.0 - temp));
+  float effDrag = mix(liquidDrag, waxVisc, waxMask);
+
+  vec3 v = v0.xyz + clamp(effDrag * 1.5, 0.2, 6.0) * dt * lapV;
+
+  // Buoyancy: hot wax (T > T*) rises, cool wax (T < T*) sinks.
+  v.y += buoyancy * (temp - crossoverTemp) * waxMask * dt;
+
+  // Continuum Surface Force: rounds blobs off. Holding wax together is the
+  // density constraint's job now (fluid_pbf_*, which `cohesion` drives); the
+  // under-dense pull this used to add here reached across the blurred field
+  // into the liquid and fused anything nearby.
+  vec3 gPhi = gradPhiGrid(c);
+  float gLen = length(gPhi);
+  if (gLen > 0.02) {
+    float divN = 0.5 * (
+      (unitNormalGrid(c + ivec3(1, 0, 0)).x - unitNormalGrid(c - ivec3(1, 0, 0)).x) +
+      (unitNormalGrid(c + ivec3(0, 1, 0)).y - unitNormalGrid(c - ivec3(0, 1, 0)).y) +
+      (unitNormalGrid(c + ivec3(0, 0, 1)).z - unitNormalGrid(c - ivec3(0, 0, 1)).z)
+    );
+    float kappa = clamp(-divN, -1.5, 1.5);
+    v += surfaceTension * kappa * gPhi * dt;
+  }
+
+  v *= exp(-effDrag * dt);
+  float speed = length(v);
+  if (speed > 2.2) v *= (2.2 / speed);
+
+  velOut[idx] = vec4(v, temp);
+}

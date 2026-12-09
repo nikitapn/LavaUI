@@ -1,0 +1,60 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 5) readonly buffer Accum { int accum[]; };
+layout(std430, set = 0, binding = 6) readonly buffer Vel { vec4 vel[]; };
+layout(std430, set = 0, binding = 10) buffer PressureA { float pressureA[]; };
+layout(std430, set = 0, binding = 11) buffer PressureB { float pressureB[]; };
+
+float readP(ivec3 c, float fallback) {
+  if (isSolidCell(c)) return fallback;  // Neumann dp/dn = 0 at bottle wall
+  uint idx = cellIndexI(c);
+  return (pc.params.x == 0u) ? pressureA[idx] : pressureB[idx];
+}
+
+void writeP(uint idx, float val) {
+  if (pc.params.x == 0u) pressureB[idx] = val;
+  else pressureA[idx] = val;
+}
+
+vec3 readV(ivec3 c) {
+  if (isSolidCell(c)) return vec3(0.0);
+  return vel[cellIndexI(c)].xyz;
+}
+
+void main() {
+  uvec3 cu = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(cu, pc.res.xyz))) return;
+  ivec3 c = ivec3(cu);
+  uint idx = cellIndex(cu);
+
+  if (isSolidCell(c)) {
+    writeP(idx, 0.0);
+    return;
+  }
+
+  vec3 dx = cellSize();
+  float h = (dx.x + dx.y + dx.z) / 3.0;
+  float div = 0.5 * (
+    (readV(c + ivec3(1, 0, 0)).x - readV(c - ivec3(1, 0, 0)).x) / dx.x +
+    (readV(c + ivec3(0, 1, 0)).y - readV(c - ivec3(0, 1, 0)).y) / dx.y +
+    (readV(c + ivec3(0, 0, 1)).z - readV(c - ivec3(0, 0, 1)).z) / dx.z
+  );
+
+  // Volume preservation: when a cell holds more than kRestParticles wax
+  // particles, bias divergence negative so pressure pushes excess wax outward
+  // and blobs keep a steady, incompressible volume.
+  float rawDensity = float(accum[idx * 5u + 4u]) * kInvFixedScale / kRestParticles;
+  float excess = max(rawDensity - 1.0, 0.0);
+  div -= min(excess, 2.0) * 2.5;
+
+  float pC = (pc.params.x == 0u) ? pressureA[idx] : pressureB[idx];
+  float pSum =
+    readP(c + ivec3(1, 0, 0), pC) + readP(c - ivec3(1, 0, 0), pC) +
+    readP(c + ivec3(0, 1, 0), pC) + readP(c - ivec3(0, 1, 0), pC) +
+    readP(c + ivec3(0, 0, 1), pC) + readP(c - ivec3(0, 0, 1), pC);
+
+  writeP(idx, (pSum - div * h * h) / 6.0);
+}

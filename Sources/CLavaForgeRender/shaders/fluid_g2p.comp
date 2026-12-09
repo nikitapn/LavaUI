@@ -1,0 +1,64 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 0) buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 6) readonly buffer Vel { vec4 vel[]; };
+layout(std430, set = 0, binding = 7) readonly buffer VelOld { vec4 velOld[]; };
+
+vec4 sampleGrid(vec3 pos, bool old) {
+  vec3 g = (pos - pc.boxMin.xyz) / cellSize() - 0.5;
+  ivec3 base = ivec3(floor(g));
+  vec3 frac = clamp(g - vec3(base), 0.0, 1.0);
+  vec4 acc = vec4(0.0);
+  for (int dz = 0; dz <= 1; ++dz) {
+    float wz = dz == 0 ? (1.0 - frac.z) : frac.z;
+    for (int dy = 0; dy <= 1; ++dy) {
+      float wy = dy == 0 ? (1.0 - frac.y) : frac.y;
+      for (int dx = 0; dx <= 1; ++dx) {
+        float wx = dx == 0 ? (1.0 - frac.x) : frac.x;
+        uint idx = cellIndexI(base + ivec3(dx, dy, dz));
+        acc += (old ? velOld[idx] : vel[idx]) * (wx * wy * wz);
+      }
+    }
+  }
+  return acc;
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.res.w) return;
+
+  float dt = min(pc.boxMax.w, 0.02);
+  if (dt <= 0.0) return;
+
+  vec4 pt = particles[i].posTemp;
+  vec3 pVel = particles[i].velPad.xyz;
+
+  vec4 gridNew = sampleGrid(pt.xyz, false);
+  vec4 gridOld = sampleGrid(pt.xyz, true);
+
+  // FLIP/PIC blend (0.80 FLIP + 0.20 PIC): keeps momentum without jitter.
+  vec3 vPic = gridNew.xyz;
+  vec3 vFlip = pVel + (gridNew.xyz - gridOld.xyz);
+  vec3 newVel = mix(vPic, vFlip, 0.80);
+
+  // Temperature is carried the way FLIP carries velocity: the particle keeps
+  // its own heat and takes only what this step's heating, cooling and
+  // conduction changed on the grid. Pulling it toward the grid's average
+  // (30% a step, as this did) evened out every connected lump of wax within
+  // a fraction of a second, and a lump at one temperature rises or sinks as
+  // one piece — the blobs never pinched off the pool. A sliver of PIC keeps
+  // the scatter's noise from accumulating.
+  float flipTemp = pt.w + (gridNew.w - gridOld.w);
+  float newTemp = clamp(mix(flipTemp, gridNew.w, 0.02), 0.0, 1.0);
+
+  // Advect. Over- and under-packed wax is the density constraint's to
+  // settle (fluid_pbf_*), which runs right after this.
+  vec3 pos = pt.xyz + newVel * dt;
+  confine(pos, newVel);
+
+  particles[i].posTemp = vec4(pos, newTemp);
+  particles[i].velPad = vec4(newVel, 0.0);
+}

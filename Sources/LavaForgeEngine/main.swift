@@ -1,0 +1,265 @@
+import CLavaForgeRender
+import Foundation
+import LavaForgeAPI
+import LavaForgeCore
+import NPRPC
+
+/// LavaForge's engine: the scene, its scripts and the renderer, in a process
+/// of its own with no window.
+///
+/// Started by LavaForge with `--viewport <reference>`: the app's
+/// `ForgeViewport`, which frames and scene changes go to. The engine then
+/// hosts its own `ForgeEngine`, says hello with its reference, and from there
+/// on runs the app's calls between frames on its one thread. See
+/// idl/forge.npidl for the contract, and why the app, not this, talks to the
+/// compositor.
+///
+/// Dies with the app: the kernel is asked to signal it when the parent goes,
+/// because NPRPC has no disconnect callback to say so.
+
+func log(_ message: String) {
+    FileHandle.standardError.write(Data("LavaForgeEngine: \(message)\n".utf8))
+}
+
+let arguments = CommandLine.arguments
+let playMode = arguments.contains("--play")
+guard let at = arguments.firstIndex(of: "--viewport"), at + 1 < arguments.count else {
+    log("started without --viewport; LavaForge or BakedScene starts this, not a shell")
+    exit(2)
+}
+let viewportReference = arguments[at + 1]
+
+let parent = getppid()
+guard lf_die_with_parent(parent, SIGTERM) == 1 else { exit(0) }
+
+/// Headless player calls (`ScenePlayer`), run on the loop thread by the POA's executor.
+final class PlayerServant: ScenePlayerServant, @unchecked Sendable {
+    let player: PlayerEngine
+
+    init(player: PlayerEngine) {
+        self.player = player
+        super.init()
+    }
+
+    override func start(
+        renderNode: String, modifiers: [UInt64], scenePath: String,
+        cameraName: String, width: UInt32, height: UInt32
+    ) throws {
+        try player.start(
+            renderNode: renderNode, modifiers: modifiers, scenePath: scenePath,
+            cameraName: cameraName, width: width, height: height
+        )
+    }
+
+    override func resize(width: UInt32, height: UInt32) throws {
+        try player.resize(width: width, height: height)
+    }
+
+    override func setFloat(name: String, value: Float) {
+        player.setFloat(name: name, value: value)
+    }
+
+    override func setVec4(name: String, x: Float, y: Float, z: Float, w: Float) {
+        player.setVec4(name: name, Vec4(x, y, z, w))
+    }
+
+    override func setBool(name: String, value: Bool) {
+        player.setBool(name: name, value)
+    }
+
+    override func trigger(name: String) {
+        player.trigger(name: name)
+    }
+
+    override func setPaused(paused: Bool) {
+        player.setPaused(paused)
+    }
+
+    override func setMaxFps(fps: UInt32) {
+        player.setMaxFps(fps)
+    }
+
+    override func pointer(x: Float, y: Float, kind: UInt8) {
+        player.pointer(x: x, y: y, kind: kind)
+    }
+}
+
+/// The app's calls, run on the loop thread by the POA's executor.
+final class EngineServant: ForgeEngineServant, @unchecked Sendable {
+    let engine: Engine
+
+    init(engine: Engine) {
+        self.engine = engine
+        super.init()
+    }
+
+    override func start(renderNode: String, modifiers: [UInt64]) throws -> String {
+        try engine.start(renderNode: renderNode, modifiers: modifiers)
+    }
+
+    override func resize(width: UInt32, height: UInt32) throws {
+        try engine.resize(width: width, height: height)
+    }
+
+    override func select(node: Int32) { engine.select(node) }
+    override func pick(x: Float, y: Float) { engine.pick(x: x, y: y) }
+    override func orbit(dx: Float, dy: Float) { engine.orbit(dx: dx, dy: dy) }
+    override func pan(dx: Float, dy: Float) { engine.pan(dx: dx, dy: dy) }
+    override func look(dx: Float, dy: Float) { engine.look(dx: dx, dy: dy) }
+    override func setFlyKeys(mask: UInt8) { engine.setFlyKeys(mask) }
+    override func frameSelected() { engine.frameSelected() }
+    override func zoom(notches: Float) { engine.zoom(notches) }
+    override func setGizmoMode(mode: UInt8) { engine.setGizmoMode(mode) }
+    override func setTransform(node: Int32, transform: ForgeTransform) {
+        engine.setTransform(node: node, Transform(transform))
+    }
+    override func setFluidParams(node: Int32, params: ForgeFluidParams) {
+        engine.setFluidParams(node: node, FluidParams(params))
+    }
+    override func setLampClips(node: Int32, clips: String) throws {
+        engine.setLampClips(node: node, LampClip.decode(clips))
+    }
+    override func auditionClip(node: Int32, clip: String, time: Float, mode: UInt8) {
+        engine.auditionClip(node: node, clip: clip, time: time, mode: mode)
+    }
+    override func setCameraConfig(node: Int32, config: ForgeCameraConfig) {
+        engine.setCameraConfig(node: node, CameraConfig(config))
+    }
+    override func setPreviewCamera(node: Int32) throws {
+        try engine.setPreviewCamera(node)
+    }
+    override func addNode(kind: UInt8, parent: Int32) -> Int32 {
+        engine.addNode(kind: kind, parent: parent)
+    }
+    override func deleteNode(node: Int32) { engine.deleteNode(node) }
+    override func duplicateNode(node: Int32) -> Int32 { engine.duplicateNode(node) }
+    override func renameNode(node: Int32, name: String) { engine.renameNode(node, name: name) }
+    override func setMaterial(node: Int32, material: ForgeMaterial) {
+        engine.setMaterial(
+            node, color: Vec4(material.r, material.g, material.b, material.a),
+            emissive: material.emissive
+        )
+    }
+    override func newScene() { engine.newScene() }
+    override func saveScene(path: String) throws { try engine.saveScene(path) }
+    override func loadScene(path: String) throws { try engine.loadScene(path) }
+    override func hover(x: Float, y: Float) { engine.hover(x: x, y: y) }
+    override func pointerDown(x: Float, y: Float) { engine.pointerDown(x: x, y: y) }
+    override func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        engine.pointerMove(x: x, y: y, dx: dx, dy: dy)
+    }
+    override func pointerUp(x: Float, y: Float, moved: Float) {
+        engine.pointerUp(x: x, y: y, moved: moved)
+    }
+    override func setPaused(paused: Bool) { engine.setPaused(paused) }
+    override func loadScripts(path: String) throws -> ForgeScripts { try engine.loadScripts(path) }
+    override func resetScene() { engine.resetScene() }
+    override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
+
+    override func crash() {
+        log("crashing, as asked")
+        abort()
+    }
+}
+
+let loop = EngineLoop()
+
+if playMode {
+    let player = PlayerEngine(loop: loop)
+    let rpc: Rpc
+    let ownReference: String
+    do {
+        rpc = try RpcBuilder().setLogLevel(.warn).build()
+        try rpc.startThreadPool(2)
+        let poa = try rpc.createPoa(maxObjects: 1, dispatch: .loop(loop))
+        let oid = try poa.activateObject(PlayerServant(player: player), flags: .shm)
+        guard let reference = ForgeReference.string(for: oid) else {
+            log("no reference for the scene player object")
+            exit(1)
+        }
+        ownReference = reference
+    } catch {
+        log("NPRPC would not start: \(error)")
+        exit(1)
+    }
+
+    guard let viewport = ForgeReference.connect(viewportReference, as: ScenePlayerViewport.self, timeoutMs: 5000) else {
+        log("cannot reach the host's ScenePlayerViewport")
+        exit(1)
+    }
+    let outbox = PlayerOutbox(viewport: viewport)
+    player.outbox = outbox
+    outbox.send("Hello") { try await $0.hello(player: ownReference) }
+
+    var last = Date().timeIntervalSince1970
+    var nextFrame = last + (1.0 / Double(max(player.maxFps, 1)))
+    while getppid() == parent {
+        let interval = 1.0 / Double(max(player.maxFps, 1))
+        let now = Date().timeIntervalSince1970
+        let waitMs: Int32 = player.paused
+            ? 100
+            : max(0, Int32(((nextFrame - now) * 1000).rounded(.up)))
+        loop.wait(timeoutMs: waitMs)
+        let after = Date().timeIntervalSince1970
+        if player.paused {
+            last = after
+            nextFrame = after + interval
+            continue
+        }
+        if after >= nextFrame {
+            player.tick(delta: min(after - last, 0.1))
+            last = after
+            nextFrame += interval
+            if nextFrame < after { nextFrame = after + interval }
+        }
+    }
+    _ = rpc
+    exit(0)
+}
+
+let engine = Engine(loop: loop)
+
+let rpc: Rpc
+let ownReference: String
+do {
+    rpc = try RpcBuilder().setLogLevel(.warn).build()
+    try rpc.startThreadPool(2)
+    let poa = try rpc.createPoa(maxObjects: 1, dispatch: .loop(loop))
+    let oid = try poa.activateObject(EngineServant(engine: engine), flags: .shm)
+    guard let reference = ForgeReference.string(for: oid) else {
+        log("no reference for the engine object")
+        exit(1)
+    }
+    ownReference = reference
+} catch {
+    log("NPRPC would not start: \(error)")
+    exit(1)
+}
+
+guard let viewport = ForgeReference.connect(viewportReference, as: ForgeViewport.self, timeoutMs: 5000) else {
+    log("cannot reach the app's viewport")
+    exit(1)
+}
+let outbox = Outbox(viewport: viewport)
+engine.outbox = outbox
+outbox.send("Hello") { try await $0.hello(engine: ownReference) }
+
+let frameInterval = 1.0 / 60
+var last = Date().timeIntervalSince1970
+var nextFrame = last + frameInterval
+
+while getppid() == parent {
+    let now = Date().timeIntervalSince1970
+    // Posted calls run inside `wait`, before the frame: a release that came
+    // with them is a buffer this frame can use.
+    loop.wait(timeoutMs: max(0, Int32(((nextFrame - now) * 1000).rounded(.up))))
+    let after = Date().timeIntervalSince1970
+    if after >= nextFrame {
+        engine.tick(delta: min(after - last, 0.1))
+        last = after
+        nextFrame += frameInterval
+        // Behind by more than a frame (a stall, a debugger): start over
+        // rather than run the missed frames back to back.
+        if nextFrame < after { nextFrame = after + frameInterval }
+    }
+}

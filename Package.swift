@@ -104,6 +104,9 @@ let lavaUISwiftSettings: [SwiftSetting] = [
 
 var packageDependencies: [Package.Dependency] = [
     .package(path: "canvas"),
+    // LavaForge's script SDK: a package of its own so that a project's
+    // scripts build against it alone. The engine takes only its C header.
+    .package(path: "ForgeSDK"),
     .package(url: "https://github.com/shadone/KDBXKit.git", exact: "1.3.0"),
     .package(url: "https://github.com/tree-sitter/tree-sitter", exact: "0.25.10"),
     // Python 0.23.6 explicitly compiles its indentation scanner. The 0.25.0
@@ -440,6 +443,21 @@ var targets: [Target] = [
     // The queue and the clock: what plays next, and how a time is written.
     // No mpv — what a player *decides* is a test, not a screenshot.
     .target(name: "LavaPlayerCore"),
+    // LavaForge: a 3D engine's editor (prototype). The engine is a process of
+    // its own that renders with Vulkan into dma-bufs on the compositor's GPU;
+    // the app attaches them and draws the rest. The two talk over NPRPC
+    // (idl/forge.npidl), so both executables are in the `haveNprpc` block.
+    //
+    // The renderer, C++ behind a C API so the Swift engine needs no interop.
+    // The GLSL is checked in beside its SPIR-V headers (shaders/compile.sh).
+    .target(
+        name: "CLavaForgeRender",
+        exclude: ["shaders"],
+        linkerSettings: [.linkedLibrary("vulkan")]
+    ),
+    // Scene, math, picking and the buffer-set book. No engine, no GPU and no
+    // RPC: what the two processes agree on is a test.
+    .target(name: "LavaForgeCore"),
 
     // A LavaUI app with no window and no GPU, drawn by the wlroots compositor
     // and driven by input it forwards. See Sources/LavaSurface/main.swift.
@@ -505,7 +523,8 @@ var targets: [Target] = [
         name: "LavaLock",
         dependencies: ["LavaUI"]
             + (haveNprpc ? [Target.Dependency("LavaClient"),
-                            Target.Dependency("LavaIDL")] : []),
+                            Target.Dependency("LavaIDL"),
+                            Target.Dependency("LavaBakedScene")] : []),
         swiftSettings: interopCxx
     ),
     // The control plane from a shell script: no window, no GPU, one answer
@@ -889,6 +908,7 @@ var targets: [Target] = [
     .testTarget(name: "LavaFontCoreTests", dependencies: ["LavaFontCore", "CFontconfig"]),
     .testTarget(name: "LavaPDFCoreTests", dependencies: ["LavaPDFCore"]),
     .testTarget(name: "LavaPlayerCoreTests", dependencies: ["LavaPlayerCore"]),
+    .testTarget(name: "LavaForgeCoreTests", dependencies: ["LavaForgeCore"]),
     .testTarget(name: "LavaFindCoreTests", dependencies: ["LavaFindCore"]),
     .testTarget(name: "LavaShotCoreTests", dependencies: ["LavaShotCore"]),
     .testTarget(name: "LavaExplorerCoreTests", dependencies: ["LavaExplorerCore"]),
@@ -900,6 +920,9 @@ if haveNprpc {
     products.append(.library(name: "LavaEditorHostAPI", targets: ["LavaEditorHostAPI"]))
     products.append(.library(name: "LavaEditorRemote", targets: ["LavaEditorRemote"]))
     products.append(.executable(name: "lava-editor-host", targets: ["LavaEditorHost"]))
+    products.append(.executable(name: "LavaForge", targets: ["LavaForgeApp"]))
+    products.append(.executable(name: "LavaForgeEngine", targets: ["LavaForgeEngine"]))
+    products.append(.library(name: "LavaBakedScene", targets: ["LavaBakedScene"]))
     targets.append(contentsOf: [
         // idl/editor_host.npidl: what LavaEditor asks of a folder on another
         // machine, and what the host there answers.
@@ -925,6 +948,29 @@ if haveNprpc {
                                          "LavaModelRuntime", "LavaBinaryCoding",
                                          .product(name: "NPRPC", package: "nprpc_swift")] + wasmKit("WAT"),
                           swiftSettings: interopCxx + wasmKitUnderCxx),
+        // idl/forge.npidl: LavaForge and its engine. Stubs plus the
+        // conversions to LavaForgeCore's types.
+        Target.target(name: "LavaForgeAPI",
+                      dependencies: ["LavaForgeCore", .product(name: "NPRPC", package: "nprpc_swift")],
+                      swiftSettings: interopCxx),
+        // Embeddable live 3D scene view (`BakedScene` + `BakedSceneController`)
+        // backed by a headless `LavaForgeEngine --play` process.
+        Target.target(name: "LavaBakedScene",
+                      dependencies: ["LavaUI", "LavaClient", "LavaForgeCore", "LavaForgeAPI",
+                                     .product(name: "NPRPC", package: "nprpc_swift")],
+                      swiftSettings: interopCxx),
+        Target.executableTarget(name: "LavaForgeEngine",
+                                dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
+                                               .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
+                                               .product(name: "NPRPC", package: "nprpc_swift")],
+                                swiftSettings: interopCxx),
+        // LavaClient for the process's one NPRPC runtime, which the viewport
+        // object is hosted on.
+        Target.executableTarget(name: "LavaForgeApp",
+                                dependencies: ["LavaUI", "LavaHost", "LavaClient", "LavaForgeCore",
+                                               "LavaForgeAPI",
+                                               .product(name: "NPRPC", package: "nprpc_swift")],
+                                swiftSettings: interopCxx),
         Target.target(
             name: "LavaIDL",
             dependencies: [.product(name: "NPRPC", package: "nprpc_swift")],

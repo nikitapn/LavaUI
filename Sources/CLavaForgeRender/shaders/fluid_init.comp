@@ -1,0 +1,82 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 0) writeonly buffer Particles { Particle particles[]; };
+
+uint hash(uint x) {
+  x ^= x >> 16u;
+  x *= 0x7feb352du;
+  x ^= x >> 15u;
+  x *= 0x846ca68bu;
+  x ^= x >> 16u;
+  return x;
+}
+
+float rand01(uint seed) {
+  return float(hash(seed) & 0x00ffffffu) / float(0x01000000u);
+}
+
+vec3 randSphere(uint seed) {
+  float u = rand01(seed);
+  float v = rand01(seed + 17u);
+  float w = rand01(seed + 31u);
+  float theta = u * 6.2831853;
+  float cosPhi = 2.0 * v - 1.0;
+  float sinPhi = sqrt(max(1.0 - cosPhi * cosPhi, 0.0));
+  float r = pow(w, 1.0 / 3.0);
+  return vec3(r * sinPhi * cos(theta), r * cosPhi, r * sinPhi * sin(theta));
+}
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.res.w) return;
+
+  float sel = float(i) / float(pc.res.w);
+  vec2 centerXZ = 0.5 * (pc.boxMin.xz + pc.boxMax.xz);
+  float h = boxSize().y;
+
+  vec3 pos;
+  vec3 vel = vec3(0.0);
+  float temp;
+
+  if (sel < 0.56) {
+    // Compact bottom wax pool resting on the floor (~13% of bottle height).
+    float u0 = rand01(i * 4u + 1u);
+    float u1 = rand01(i * 4u + 2u);
+    float u2 = rand01(i * 4u + 3u);
+    float yNorm = 0.015 + 0.13 * u0;
+    float maxR = bottleRadius(yNorm) * 0.88;
+    float r = sqrt(u1) * maxR;
+    float angle = u2 * 6.2831853;
+    pos = vec3(
+      centerXZ.x + r * cos(angle),
+      pc.boxMin.y + yNorm * h,
+      centerXZ.y + r * sin(angle)
+    );
+    float radial = r / max(maxR, 1e-4);
+    temp = clamp(0.60 - 0.25 * radial + 0.12 * sin(angle), 0.20, 0.85);
+  } else if (sel < 0.72) {
+    // Hot rising blob detaching above the pool.
+    vec3 c = vec3(centerXZ.x + 0.09, pc.boxMin.y + 0.34 * h, centerXZ.y - 0.06);
+    pos = c + randSphere(i * 5u + 7u) * 0.17;
+    vel = vec3(0.0, 0.22, 0.0);
+    temp = 0.88;
+  } else if (sel < 0.87) {
+    // Warm blob floating through the middle.
+    vec3 c = vec3(centerXZ.x - 0.10, pc.boxMin.y + 0.60 * h, centerXZ.y + 0.07);
+    pos = c + randSphere(i * 5u + 13u) * 0.16;
+    vel = vec3(0.0, 0.12, 0.0);
+    temp = 0.72;
+  } else {
+    // Cool blob near the top starting to sink back down.
+    vec3 c = vec3(centerXZ.x + 0.02, pc.boxMin.y + 0.82 * h, centerXZ.y + 0.04);
+    pos = c + randSphere(i * 5u + 23u) * 0.14;
+    vel = vec3(0.0, -0.15, 0.0);
+    temp = 0.15;
+  }
+
+  particles[i].posTemp = vec4(pos, temp);
+  particles[i].velPad = vec4(vel, 0.0);
+}

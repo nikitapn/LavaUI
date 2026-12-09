@@ -2783,9 +2783,11 @@ interface Images {
   /// `Image` command like any other.
   ///
   /// **Finished means finished on the GPU** — the client has waited for its
-  /// own rendering (a `glFinish`, or a fence) before calling. There is no
-  /// acquire fence on the wire because the drivers this runs on do not agree
-  /// about implicit ones, and the client's wait is off everybody's loop.
+  /// own rendering (a `glFinish`, or a fence) before calling. A client that
+  /// has a fence for its rendering rather than having waited for it calls
+  /// `ShowFencedVideoBuffer` instead. Nothing here relies on the implicit
+  /// fence a dma-buf may carry: the drivers this runs on do not agree about
+  /// those.
   ///
   /// **The reply is the release.** The copy is complete before it is sent, so
   /// the client may render into the buffer again as soon as it arrives —
@@ -2795,6 +2797,21 @@ interface Images {
   /// buffer, but not always: a texture a frame in flight is still sampling is
   /// replaced rather than overwritten. Use the id this returns, every time.
   ImageInfo ShowVideoBuffer(handle: in u32) raises(VideoBufferInvalid);
+
+  /// `ShowVideoBuffer` with the acquire fence on the wire: `ready` is a
+  /// sync_file that signals when the client's rendering into the buffer has
+  /// finished, and the client has *not* waited for it. Everything else is
+  /// `ShowVideoBuffer`'s, the reply as the release included.
+  ///
+  /// The compositor waits for `ready` on the thread serving this call, never
+  /// on its event loop, and then copies as `ShowVideoBuffer` does. A fence
+  /// that has not signalled in two seconds is a hung GPU: the frame is copied
+  /// anyway, possibly unfinished, rather than holding the call — what a
+  /// client waiting for itself would have done too.
+  ///
+  /// Shared memory only, like every call that carries a descriptor.
+  ImageInfo ShowFencedVideoBuffer(handle: in u32, ready: in fd)
+      raises(VideoBufferInvalid);
 
   /// Drops the import and its texture. Unknown handles are ignored.
   void DetachVideoBuffer(handle: in u32);

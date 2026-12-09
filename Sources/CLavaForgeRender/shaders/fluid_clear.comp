@@ -1,0 +1,17 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#include "volume_common.glsl"
+
+layout(std430, set = 0, binding = 5) writeonly buffer Accum { int accum[]; };
+
+void main() {
+  uvec3 c = gl_GlobalInvocationID;
+  if (any(greaterThanEqual(c, pc.res.xyz))) return;
+  uint base = cellIndex(c) * 5u;
+  accum[base + 0u] = 0;
+  accum[base + 1u] = 0;
+  accum[base + 2u] = 0;
+  accum[base + 3u] = 0;
+  accum[base + 4u] = 0;
+}

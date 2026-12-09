@@ -1,0 +1,570 @@
+import Foundation
+import LavaClient
+import LavaForgeAPI
+import LavaForgeCore
+import LavaUI
+import Observation
+
+/// What the window shows about the engine. Written on the main thread only,
+/// by `EngineLink`'s and `ScriptBuilder`'s callbacks.
+@Observable
+final class ForgeSession: @unchecked Sendable {
+    enum Build: Equatable {
+        case none
+        case building
+        case built
+        case failed(log: String)
+    }
+
+    var status: EngineLink.Status = .starting
+    var scene = SceneSummary(nodes: [], selected: -1, paused: false)
+    var notice: String?
+    var framesPerSecond = 0
+    var fullscreen = false
+
+    /// The project's folder; nil when LavaForge was started without one.
+    let project: String?
+    /// Active scene file path (`<project>/scene.json` when a project is open).
+    var scenePath: String?
+    var build = Build.none
+    /// What the engine last said it loaded; nil while it has none.
+    var scripts: ForgeScripts?
+    /// The build log is open below the viewport.
+    var showsBuildLog = false
+    /// The library the engine was running when it died. A restarted engine
+    /// comes up without it, rather than loading it and dying again — until
+    /// a build makes a new one.
+    var heldBack: LibraryStamp?
+
+    // MARK: Clip editor (a lamp volume's keyframed scenarios)
+
+    /// The clip editor is open below the viewport.
+    var showsClips = false
+    /// The viewport's share of the height while the clip editor is open.
+    var clipSplit: Float = 0.5
+    /// Which of the selected lamp's clips is being edited.
+    var clipIndex = 0
+    /// The key selected on the timeline, if any.
+    var keyIndex: Int?
+    /// Where the editor is looking in the clip, in its seconds.
+    var playhead: Float = 0
+    /// How the engine is showing the clip: off, held at the playhead,
+    /// playing once, or looping.
+    var clipMode = ClipMode.off
+
+    enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
+
+    struct LibraryStamp: Equatable {
+        var path: String
+        var modified: Date?
+
+        init(_ path: String) {
+            self.path = path
+            modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        }
+    }
+
+    @ObservationIgnored let link: EngineLink
+    @ObservationIgnored private let builder: ScriptBuilder?
+    /// The newest library built.
+    @ObservationIgnored private var library: String?
+    /// Active fly-camera state: true while Right Mouse Button is held in the viewport.
+    @ObservationIgnored var isFlying = false
+    @ObservationIgnored private var flyMask: UInt8 = 0
+    @ObservationIgnored private var previewWindow: WindowID?
+    @ObservationIgnored private var crashAsked = false
+    /// What this engine was asked to load. Set when asking, not when it
+    /// answers: a script that traps while being made never lets it answer.
+    @ObservationIgnored private var loadAsked: LibraryStamp?
+
+    init(host: any GPUResourceHost, project: String?) {
+        self.project = project
+        self.scenePath = project.map { ($0 as NSString).appendingPathComponent("scene.json") }
+        link = EngineLink(host: host)
+        builder = project.map { ScriptBuilder(project: $0) }
+        link.onStatus = { [unowned self] in statusChanged($0) }
+        link.onScene = { [unowned self] in scene = $0 }
+        link.onTransform = { [unowned self] node, transform in
+            if scene.selected == node {
+                scene.selectedTransform = transform
+            }
+        }
+        link.onClipPlayback = { [unowned self] node, _, time in
+            guard node == scene.selected else { return }
+            if time < 0 {
+                if clipMode == .play || clipMode == .loop { clipMode = .off }
+            } else if clipMode != .hold {
+                playhead = time
+            }
+        }
+        link.onNotice = { [unowned self] in notice = $0 }
+        link.onRate = { [unowned self] in framesPerSecond = $0 }
+        builder?.onEvent = { [unowned self] in buildEvent($0) }
+    }
+
+    /// Main thread, from the first frame.
+    func start() {
+        link.start()
+        guard let builder else { return }
+        guard builder.exists else {
+            notice = "No scripts package at \(builder.package) (it needs a Package.swift)."
+            return
+        }
+        builder.start()
+    }
+
+    var isRunning: Bool {
+        if case .running = status { return true }
+        return false
+    }
+
+    var canBuild: Bool { builder?.exists ?? false }
+
+    var selectedEntry: SceneSummary.Entry? {
+        scene.nodes.first { $0.id == scene.selected }
+    }
+
+    func select(_ node: Int32) { link.send("Select") { try await $0.select(node: node) } }
+
+    func setGizmoMode(_ mode: GizmoMode) {
+        scene.gizmoMode = mode
+        link.send("SetGizmoMode") { try await $0.setGizmoMode(mode: mode.rawValue) }
+    }
+
+    func setTransform(_ transform: Transform) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedTransform = transform
+        let ft = ForgeTransform(transform)
+        link.send("SetTransform") { try await $0.setTransform(node: id, transform: ft) }
+    }
+
+    func setFluidParams(_ params: FluidParams) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedFluid = params
+        let fp = ForgeFluidParams(params)
+        link.send("SetFluidParams") { try await $0.setFluidParams(node: id, params: fp) }
+    }
+
+    func setCameraConfig(_ config: CameraConfig) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedCamera = config
+        let fc = ForgeCameraConfig(config)
+        link.send("SetCameraConfig") { try await $0.setCameraConfig(node: id, config: fc) }
+    }
+
+    func openCameraPreview(for nodeID: Int32) {
+        let cam = scene.selectedCamera
+        link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: nodeID) }
+        guard previewWindow == nil else { return }
+        let title = selectedEntry.map { "Camera — \($0.name)" } ?? "Camera Preview"
+        previewWindow = LavaClient.openWindow(
+            title: title,
+            width: Float(max(cam.width, 160)),
+            height: Float(max(cam.height, 160)) + 36,
+            frame: .client,
+            onClose: { [weak self] in self?.closeCameraPreview() },
+            makeRoot: { [self] in CameraPreviewView(session: self, title: title) }
+        )
+    }
+
+    func closeCameraPreview() {
+        previewWindow = nil
+        link.clearPreview()
+        link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: -1) }
+    }
+
+    func setMaterial(color: Vec4, emissive: Float) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedColor = color
+        scene.selectedEmissive = emissive
+        let mat = ForgeMaterial(r: color.x, g: color.y, b: color.z, a: color.w, emissive: emissive)
+        link.send("SetMaterial") { try await $0.setMaterial(node: id, material: mat) }
+    }
+
+    /// 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume.
+    func addNode(kind: UInt8) {
+        let parent: Int32 = selectedEntry?.shape == .group ? scene.selected : -1
+        link.send("AddNode") { _ = try await $0.addNode(kind: kind, parent: parent) }
+    }
+
+    func deleteSelected() {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("DeleteNode") { try await $0.deleteNode(node: id) }
+    }
+
+    func duplicateSelected() {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("DuplicateNode") { _ = try await $0.duplicateNode(node: id) }
+    }
+
+    func renameSelected(_ name: String) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("RenameNode") { try await $0.renameNode(node: id, name: name) }
+    }
+
+    func newScene() {
+        link.send("NewScene") { try await $0.newScene() }
+    }
+
+    func saveScene() {
+        if let path = scenePath {
+            saveScene(to: path)
+        } else {
+            saveSceneAsDialog()
+        }
+    }
+
+    func saveSceneAsDialog() {
+        guard let url = FileDialog.saveFile(
+            title: "Save Scene",
+            filters: [FileDialog.Filter(name: "LavaForge scene", extensions: ["json"])],
+            defaultName: "scene.json"
+        ) else { return }
+        scenePath = url.path
+        saveScene(to: url.path)
+    }
+
+    func openSceneDialog() {
+        guard let url = FileDialog.openFile(
+            title: "Open Scene",
+            filters: [FileDialog.Filter(name: "LavaForge scene", extensions: ["json"])]
+        ) else { return }
+        scenePath = url.path
+        loadScene(from: url.path)
+    }
+
+    private func saveScene(to path: String) {
+        link.send("SaveScene") { [self] engine in
+            try await engine.saveScene(path: path)
+            MainQueue.async { [self] in
+                notice = "Saved \((path as NSString).lastPathComponent)"
+            }
+        }
+    }
+
+    private func loadScene(from path: String) {
+        link.send("LoadScene") { [self] engine in
+            try await engine.loadScene(path: path)
+            MainQueue.async { [self] in notice = nil }
+        }
+    }
+
+    func setFlyMode(_ active: Bool) {
+        isFlying = active
+        if !active && flyMask != 0 {
+            flyMask = 0
+            link.sendUnreliable { $0.setFlyKeys(mask: 0) }
+        }
+    }
+
+    func setFlyKeyBit(_ bit: UInt8, down: Bool) {
+        let next = down ? (flyMask | bit) : (flyMask & ~bit)
+        guard next != flyMask else { return }
+        flyMask = next
+        link.sendUnreliable { $0.setFlyKeys(mask: next) }
+    }
+
+    func pan(dx: Float, dy: Float) { link.sendUnreliable { $0.pan(dx: dx, dy: dy) } }
+    func look(dx: Float, dy: Float) { link.sendUnreliable { $0.look(dx: dx, dy: dy) } }
+    func frameSelected() { link.send("FrameSelected") { try await $0.frameSelected() } }
+
+    func hover(x: Float, y: Float) {
+        link.sendUnreliable { $0.hover(x: x, y: y) }
+    }
+
+    func pointerDown(x: Float, y: Float) {
+        link.send("PointerDown") { try await $0.pointerDown(x: x, y: y) }
+    }
+
+    func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        link.sendUnreliable { $0.pointerMove(x: x, y: y, dx: dx, dy: dy) }
+    }
+
+    func pointerUp(x: Float, y: Float, moved: Float) {
+        link.send("PointerUp") { try await $0.pointerUp(x: x, y: y, moved: moved) }
+    }
+
+    func togglePaused() {
+        let paused = !scene.paused
+        link.send("SetPaused") { try await $0.setPaused(paused: paused) }
+    }
+
+    func toggleFullscreen() {
+        guard let set = WindowBridge.setFullscreen else {
+            WindowBridge.toggleMaximize?()
+            return
+        }
+        fullscreen.toggle()
+        set(fullscreen)
+    }
+
+    func leaveFullscreen() {
+        guard fullscreen else { return }
+        toggleFullscreen()
+    }
+
+    func resetScene() { link.send("ResetScene") { try await $0.resetScene() } }
+
+    func buildScripts() { builder?.buildNow() }
+
+    /// Asks for a glTF file and adds it to the scene, selected.
+    func importModel() {
+        guard let url = FileDialog.openFile(
+            title: "Import Model",
+            filters: [FileDialog.Filter(name: "glTF models", extensions: ["glb", "gltf"])]
+        ) else { return }
+        importModel(url.path, select: true)
+    }
+
+    private func importModel(_ path: String, select: Bool) {
+        link.send("ImportModel") { [self] engine in
+            let report = try await engine.importModel(path: path)
+            MainQueue.async { [self] in
+                if !report.skipped.isEmpty {
+                    let file = (path as NSString).lastPathComponent
+                    notice = "\(file): skipped \(report.skipped.joined(separator: "; "))"
+                }
+                if select { self.select(report.root) }
+            }
+        }
+    }
+
+    /// Until scenes are saved in a project, its models are: every `.glb` and
+    /// `.gltf` in `Assets/` is imported into each engine that starts, in
+    /// name order.
+    private func importAssets() {
+        guard let project else { return }
+        let folder = (project as NSString).appendingPathComponent("Assets")
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: folder)) ?? []
+        for file in files.sorted() where ["glb", "gltf"].contains((file as NSString).pathExtension.lowercased()) {
+            importModel((folder as NSString).appendingPathComponent(file), select: false)
+        }
+    }
+
+    func crashEngine() {
+        crashAsked = true
+        link.sendUnreliable { $0.crash() }
+    }
+
+    func restartEngine() {
+        notice = nil
+        link.restart()
+    }
+
+    // MARK: - Engine and build events
+
+    private func statusChanged(_ new: EngineLink.Status) {
+        status = new
+        switch new {
+        case .running:
+            crashAsked = false
+            loadScripts()
+            if let path = scenePath, FileManager.default.fileExists(atPath: path) {
+                loadScene(from: path)
+            } else {
+                importAssets()
+            }
+        case .stopped:
+            if let loadAsked, !crashAsked {
+                heldBack = loadAsked
+                notice = "The engine stopped while running the scripts. They stay unloaded until they are "
+                    + "rebuilt: fix them and save."
+            }
+            crashAsked = false
+            loadAsked = nil
+            scripts = nil
+        case .starting, .unsupported:
+            loadAsked = nil
+            scripts = nil
+        }
+    }
+
+    private func buildEvent(_ event: ScriptBuilder.Event) {
+        switch event {
+        case .building:
+            build = .building
+        case .built(let path):
+            build = .built
+            showsBuildLog = false
+            library = path
+            // A build with nothing to do leaves the same file, still held.
+            guard heldBack == nil || heldBack != LibraryStamp(path) else { return }
+            let wasHeld = heldBack != nil
+            heldBack = nil
+            // A rebuild after a crash brings the engine back with it.
+            if wasHeld, case .stopped = status {
+                restartEngine()
+            } else {
+                loadScripts()
+            }
+        case .failed(let log):
+            build = .failed(log: log)
+            showsBuildLog = true
+        }
+    }
+
+    private func loadScripts() {
+        guard isRunning, let library, heldBack == nil else { return }
+        loadAsked = LibraryStamp(library)
+        link.send("LoadScripts") { [self] engine in
+            let report = try await engine.loadScripts(path: library)
+            MainQueue.async { [self] in scripts = report }
+        }
+    }
+}
+
+// MARK: - Clip editor
+
+extension ForgeSession {
+    var lampSelected: Bool { scene.selectedModel == .lamp }
+
+    var clips: [LampClip] { scene.selectedClips }
+
+    var currentClip: LampClip? {
+        clips.indices.contains(clipIndex) ? clips[clipIndex] : nil
+    }
+
+    /// Every edit ends here: the engine gets the whole list, and the clip
+    /// held still at the playhead shows the edit at once.
+    func setClips(_ next: [LampClip]) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedClips = next
+        let json = LampClip.json(next)
+        link.send("SetLampClips") { try await $0.setLampClips(node: id, clips: json) }
+    }
+
+    func editClip(_ change: (inout LampClip) -> Void) {
+        guard var clip = currentClip else { return }
+        change(&clip)
+        var all = clips
+        all[clipIndex] = clip
+        setClips(all)
+        if clipMode == .hold || clipMode == .off { hold(at: playhead) }
+    }
+
+    func selectClip(_ index: Int) {
+        clipIndex = index
+        keyIndex = nil
+        playhead = 0
+        if clipMode != .off { hold(at: 0) }
+    }
+
+    func newClip() {
+        var all = clips
+        all.append(.starter(named: LampClip.unusedName("clip", among: all)))
+        setClips(all)
+        selectClip(all.count - 1)
+        hold(at: 0)
+    }
+
+    func duplicateClip() {
+        guard var copy = currentClip else { return }
+        copy.name = LampClip.unusedName(copy.name, among: clips)
+        var all = clips
+        all.insert(copy, at: clipIndex + 1)
+        setClips(all)
+        selectClip(clipIndex + 1)
+    }
+
+    func deleteClip() {
+        guard currentClip != nil else { return }
+        stopAudition()
+        var all = clips
+        all.remove(at: clipIndex)
+        setClips(all)
+        selectClip(max(0, min(clipIndex, all.count - 1)))
+    }
+
+    /// Shows the clip standing still at `t`.
+    func hold(at t: Float) {
+        guard let clip = currentClip else { return }
+        playhead = max(0, min(t, clip.length))
+        clipMode = .hold
+        audition(.hold, at: playhead)
+    }
+
+    func play(loop: Bool) {
+        guard let clip = currentClip else { return }
+        if playhead >= clip.length - 0.05 { playhead = 0 }
+        clipMode = loop ? .loop : .play
+        audition(clipMode, at: playhead)
+    }
+
+    /// Gives the choice of clip back to the lamp.
+    func stopAudition() {
+        clipMode = .off
+        audition(.off, at: 0)
+    }
+
+    private func audition(_ mode: ClipMode, at t: Float) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        let name = currentClip?.name ?? ""
+        link.send("AuditionClip") {
+            try await $0.auditionClip(node: id, clip: name, time: t, mode: mode.rawValue)
+        }
+    }
+
+    func selectKey(_ index: Int?) {
+        keyIndex = index
+        if let index, let clip = currentClip, clip.keys.indices.contains(index) {
+            hold(at: clip.keys[index].time)
+        }
+    }
+
+    func addKeyAtPlayhead() {
+        var index = 0
+        editClip { index = $0.insertKey(at: playhead) }
+        keyIndex = index
+    }
+
+    func deleteKey() {
+        guard let k = keyIndex else { return }
+        editClip { $0.removeKey(k) }
+        keyIndex = nil
+    }
+
+    func setKeyTime(_ t: Float) {
+        guard let k = keyIndex else { return }
+        var index = k
+        playhead = t
+        editClip { index = $0.setKeyTime(k, t) }
+        keyIndex = index
+    }
+
+    /// Changes bone `b` of the selected key.
+    func editBone(_ b: Int, _ change: (inout LampClip.BonePose) -> Void) {
+        guard let k = keyIndex else { return }
+        editClip { clip in
+            guard clip.keys.indices.contains(k), clip.keys[k].bones.indices.contains(b) else { return }
+            change(&clip.keys[k].bones[b])
+        }
+    }
+
+    func addBone(rod: Bool) {
+        guard let k = keyIndex else { return }
+        editClip { clip in
+            guard clip.keys.indices.contains(k) else { return }
+            var bone = LampClip.BonePose(
+                name: clip.unusedBoneName(rod ? "stem" : "ball"), at: [0, 0.5, 0], radius: 0.2)
+            if rod { bone.setRod(true) }
+            clip.keys[k].bones.append(bone)
+        }
+    }
+
+    func removeBone(_ b: Int) {
+        guard let k = keyIndex else { return }
+        editClip { clip in
+            guard clip.keys.indices.contains(k), clip.keys[k].bones.indices.contains(b) else { return }
+            clip.keys[k].bones.remove(at: b)
+        }
+    }
+}

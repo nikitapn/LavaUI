@@ -2,11 +2,13 @@
 
 #include <nprpc/session_context.h>
 
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <cerrno>
 #include <condition_variable>
 #include <deque>
 #include <cstdio>
@@ -2598,11 +2600,55 @@ class ImagesImpl final : public IImages_Servant {
   }
 
   ImageInfo ShowVideoBuffer(uint32_t handle) override {
+    requireOwned(handle);
+    return copyVideoBuffer(handle);
+  }
+
+  /// The wait is here, on the RPC pool thread serving the call, and never on
+  /// the loop: a client's frame can take as long as its GPU likes, and the
+  /// loop draws every window on the desktop. The copy itself is the same
+  /// synchronous one `ShowVideoBuffer` makes, so nothing about when a window
+  /// may sample the result changes.
+  ImageInfo ShowFencedVideoBuffer(uint32_t handle,
+                                  ::nprpc::UniqueFd ready) override {
+    // Refused before waiting: a fence for somebody else's buffer is not
+    // worth holding a thread for.
+    requireOwned(handle);
+    if (ready) {
+      pollfd p{ready.get(), POLLIN, 0};
+      int waited;
+      do {
+        waited = poll(&p, 1, kFenceWaitMs);
+      } while (waited < 0 && errno == EINTR);
+      if (waited == 0) {
+        wlr_log(WLR_ERROR,
+                "video buffer %u: its fence did not signal in %d ms; "
+                "copying it anyway",
+                handle, kFenceWaitMs);
+      }
+    }
+    return copyVideoBuffer(handle);
+  }
+
+  void DetachVideoBuffer(uint32_t handle) override {
+    const void *session = CompositorImpl::sessionOfCall();
+    if (!compositor_.videoLeases().remove(session, handle)) return;
+    loop_.call([&] { compositor_.host().detachVideoBuffer(handle); });
+  }
+
+ private:
+  /// How long a fence may take before it is taken for a hung GPU.
+  static constexpr int kFenceWaitMs = 2000;
+
+  void requireOwned(uint32_t handle) const {
     const void *session = CompositorImpl::sessionOfCall();
     if (!compositor_.videoLeases().owns(session, handle)) {
       throw VideoBufferInvalid("video buffer " + std::to_string(handle) +
                                " is not this connection's");
     }
+  }
+
+  ImageInfo copyVideoBuffer(uint32_t handle) {
     ImageInfo info;
     const int id = loop_.call([&] {
       return compositor_.host().showVideoBuffer(handle, info.width,
@@ -2613,13 +2659,6 @@ class ImagesImpl final : public IImages_Servant {
     return info;
   }
 
-  void DetachVideoBuffer(uint32_t handle) override {
-    const void *session = CompositorImpl::sessionOfCall();
-    if (!compositor_.videoLeases().remove(session, handle)) return;
-    loop_.call([&] { compositor_.host().detachVideoBuffer(handle); });
-  }
-
- private:
   CompositorImpl &compositor_;
   LoopQueue &loop_;
 };

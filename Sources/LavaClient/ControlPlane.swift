@@ -510,6 +510,23 @@ extension CompositorResources: VideoFrameHost {
         }
     }
 
+    public func showVideoBuffer(_ handle: UInt32, ready: Int32) -> VideoFrame? {
+        guard let images = imageHost() else { return nil }
+        do {
+            // The compositor may wait for the fence for up to two seconds
+            // before it copies, so this waits longer than the default.
+            let info = try blockingCall(timeout: 5) {
+                try await images.showFencedVideoBuffer(handle: handle, ready: ready)
+            }
+            return VideoFrame(textureId: info.id, width: info.width, height: info.height)
+        } catch {
+            FileHandle.standardError.write(
+                Data("ShowFencedVideoBuffer(\(handle)) failed: \(error)\n".utf8)
+            )
+            return nil
+        }
+    }
+
     public func detachVideoBuffer(_ handle: UInt32) {
         guard let images = imageHost() else { return }
         _ = try? blockingCall { try await images.detachVideoBuffer(handle: handle) }

@@ -138,11 +138,13 @@ public enum FocusManager {
     public static func setDefault(
         _ id: NodeID,
         onKey: @escaping (KeyEvent) -> Bool,
+        onKeyRelease: ((KeyEvent) -> Void)? = nil,
         onChar: @escaping (Character) -> Bool
     ) {
         let scope = WindowScope.currentOrMain
         scope.defaultFocus = id
         scope.defaultKeyHandler = onKey
+        scope.defaultKeyReleaseHandler = onKeyRelease
         scope.defaultCharHandler = onChar
     }
 
@@ -162,9 +164,15 @@ public enum FocusManager {
         return scope.defaultKeyHandler?(event) ?? false
     }
 
-    /// Routes a key release to the focused node if it opted in via `onKeyRelease`.
+    /// Routes a key release to the focused node if it opted in via `onKeyRelease`,
+    /// or to the default handler when nothing is focused.
     public static func handleKeyRelease(_ event: KeyEvent) {
-        WindowScope.currentOrMain.keyReleaseHandler?(event)
+        let scope = WindowScope.currentOrMain
+        if let handler = scope.keyReleaseHandler {
+            handler(event)
+        } else {
+            scope.defaultKeyReleaseHandler?(event)
+        }
     }
 
     /// Routes a typed character to the focused node, or to the default handler

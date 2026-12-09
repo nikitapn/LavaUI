@@ -1,0 +1,940 @@
+import Foundation
+import LavaForgeCore
+import LavaUI
+
+/// The window: the scene tree on the left, the viewport in the middle, and the
+/// object properties panel on the right. In fullscreen, all chrome hides so the
+/// viewport fills the entire output.
+struct ForgeView: View {
+    @Bindable var session: ForgeSession
+    private let keyTarget = NodeID.generate()
+
+    var body: some View {
+        FocusManager.setDefault(
+            keyTarget,
+            onKey: { [session] event in handleKey(event, session: session) },
+            onKeyRelease: { [session] event in handleKeyRelease(event, session: session) },
+            onChar: { _ in false }
+        )
+
+        return VStack(flexGrow: 1, spacing: 0) {
+            HStack(flexGrow: 1, spacing: 0) {
+                if !session.fullscreen { SceneTree(session: session) }
+                VStack(flexGrow: 1, spacing: 0) {
+                    if !session.fullscreen { Toolbar(session: session) }
+                    if !session.fullscreen, let notice = session.notice { noticeBar(notice) }
+                    if !session.fullscreen, let problems = session.scripts?.problems, !problems.isEmpty {
+                        ProblemsBar(problems: problems)
+                    }
+                    // The clip editor stays mounted under the viewport and only
+                    // collapses, so opening it does not rebuild the viewport.
+                    VSplitView(
+                        fraction: $session.clipSplit, minTop: 160, minBottom: 220,
+                        collapsesBottom: session.fullscreen || !session.showsClips || !session.lampSelected
+                    ) {
+                        HStack(flexGrow: 1, spacing: 0) {
+                            Viewport(session: session)
+                            if !session.fullscreen { PropertiesPanel(session: session) }
+                        }
+                    } bottom: {
+                        ClipEditor(session: session)
+                    }
+                    if !session.fullscreen, session.showsBuildLog, case .failed(let log) = session.build {
+                        BuildLog(log: log, onClose: { session.showsBuildLog = false })
+                    }
+                }
+            }
+        }
+        .background(Theme.current.background)
+    }
+
+    private func flyBit(for key: Int32) -> UInt8? {
+        switch key {
+        case KeyCode.w: return 1
+        case KeyCode.s: return 2
+        case KeyCode.a: return 4
+        case KeyCode.d: return 8
+        case KeyCode.e, KeyCode.space: return 16
+        case KeyCode.q, KeyCode.c: return 32
+        case KeyCode.leftShift, KeyCode.rightShift: return 64
+        default: return nil
+        }
+    }
+
+    private func handleKey(_ event: KeyEvent, session: ForgeSession) -> Bool {
+        if session.isFlying, let bit = flyBit(for: event.key) {
+            session.setFlyKeyBit(bit, down: true)
+            if event.shift { session.setFlyKeyBit(64, down: true) }
+            return true
+        }
+        let plain = !event.control && !event.alt && !event.superKey
+        switch event.key {
+        case KeyCode.f where plain:
+            session.toggleFullscreen()
+        case KeyCode.g where plain:
+            session.frameSelected()
+        case KeyCode.escape:
+            guard session.fullscreen else { return false }
+            session.leaveFullscreen()
+        case KeyCode.w where plain:
+            session.setGizmoMode(.move)
+        case KeyCode.e where plain:
+            session.setGizmoMode(.rotate)
+        case KeyCode.r where plain:
+            session.setGizmoMode(.scale)
+        case KeyCode.space where plain:
+            session.togglePaused()
+        case KeyCode.delete where plain, KeyCode.backspace where plain:
+            guard session.scene.selected >= 0 else { return false }
+            session.deleteSelected()
+        default:
+            return false
+        }
+        return true
+    }
+
+    private func handleKeyRelease(_ event: KeyEvent, session: ForgeSession) {
+        if let bit = flyBit(for: event.key) {
+            session.setFlyKeyBit(bit, down: false)
+        }
+    }
+
+    private func noticeBar(_ message: String) -> some View {
+        HStack(height: .pt(32), padding: 8, alignment: .center, spacing: 8) {
+            Text(message, color: Theme.current.textPrimary, lineLimit: 1)
+                .flexShrink(1)
+                .agentId("notice")
+            Spacer()
+            Text("Dismiss", color: .accent, onClick: { session.notice = nil })
+                .padding(EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8))
+                .cornerRadius(4)
+                .cursor(.pointer)
+        }
+        .background(Theme.current.panel)
+    }
+}
+
+private struct Toolbar: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let style = ButtonStyle(
+            background: Theme.current.panel, hover: Theme.current.hover,
+            cornerRadius: 6, padding: 7
+        )
+        let activeStyle = ButtonStyle(
+            background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+            cornerRadius: 6, padding: 7
+        )
+        let mode = session.scene.gizmoMode
+        return HStack(height: .pt(44), padding: 8, alignment: .center, spacing: 8) {
+            Button(session.scene.paused ? "Play" : "Pause", style: style) {
+                session.togglePaused()
+            }
+            .agentId("play-pause")
+            Button("Reset", style: style) { session.resetScene() }
+                .agentId("reset")
+            HStack(spacing: 4) {
+                Button("Move", style: mode == .move ? activeStyle : style) {
+                    session.setGizmoMode(.move)
+                }
+                .agentId("mode-move")
+                Button("Rotate", style: mode == .rotate ? activeStyle : style) {
+                    session.setGizmoMode(.rotate)
+                }
+                .agentId("mode-rotate")
+                Button("Scale", style: mode == .scale ? activeStyle : style) {
+                    session.setGizmoMode(.scale)
+                }
+                .agentId("mode-scale")
+            }
+            if session.lampSelected {
+                Button("Clips", style: session.showsClips ? activeStyle : style) {
+                    session.showsClips.toggle()
+                    if !session.showsClips { session.stopAudition() }
+                }
+                .agentId("clips")
+            }
+            Button("Restart engine", style: style) { session.restartEngine() }
+                .agentId("restart")
+            Button("Crash engine", style: style) { session.crashEngine() }
+                .agentId("crash")
+            Spacer()
+            if session.project != nil {
+                Text(scriptsLine, color: scriptsColor, lineLimit: 1,
+                     onClick: { session.showsBuildLog.toggle() })
+                    .flexShrink(1)
+                    .agentId("scripts")
+            }
+            Text(statusLine, color: Theme.current.textDim, lineLimit: 1)
+                .flexShrink(1)
+                .agentId("status")
+        }
+        .windowDrag()
+    }
+
+    /// What the scripts are doing: a build, the version loaded, or why not.
+    private var scriptsLine: String {
+        switch session.build {
+        case .building: return "Building scripts…"
+        case .failed: return "Scripts: build failed"
+        case .none where !session.canBuild: return "No scripts package"
+        case .none, .built:
+            if session.heldBack != nil { return "Scripts held back" }
+            guard let scripts = session.scripts else { return "Scripts not loaded" }
+            let count = scripts.names.count
+            return "Scripts v\(scripts.version) · \(count) script\(count == 1 ? "" : "s")"
+        }
+    }
+
+    private var scriptsColor: Color {
+        if case .failed = session.build { return ForgeColors.error }
+        if session.heldBack != nil { return ForgeColors.warning }
+        return Theme.current.textDim
+    }
+
+    private var statusLine: String {
+        switch session.status {
+        case .starting: "Starting engine…"
+        // A paused engine sends no frames, so the last rate would stand
+        // there unchanged; say paused instead.
+        case .running(let device) where session.scene.paused: "\(device) · paused"
+        case .running(let device): "\(device) · \(session.framesPerSecond) fps"
+        case .stopped: "Engine stopped"
+        case .unsupported: "No compositor"
+        }
+    }
+}
+
+/// The engine's scene, a row per node, indented by depth.
+private struct SceneTree: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let scene = session.scene
+        let depths = scene.depths()
+        // A volume's children are its blobs, not groups.
+        let volumes = Set(scene.nodes.filter { $0.shape == .volume }.map(\.id))
+        let btnStyle = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 4, padding: 4
+        )
+        return VStack(width: .pt(220), spacing: 0) {
+            // The window's buttons sit at its top-left, over the sidebar, as
+            // LavaDebug's and Settings' do.
+            HStack(height: .pt(44), padding: 14, alignment: .center, spacing: 0) {
+                if WindowBridge.drawsOwnChrome { WindowControls() }
+                Spacer()
+            }
+            .windowDrag()
+            HStack(alignment: .center, spacing: 0) {
+                Text("SCENE", color: Theme.current.textDim)
+                Spacer()
+            }
+            .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 12))
+            HStack(alignment: .center, spacing: 4) {
+                Button("+Cube", style: btnStyle) { session.addNode(kind: 1) }
+                Button("+Sph", style: btnStyle) { session.addNode(kind: 2) }
+                Button("+Cam", style: btnStyle) { session.addNode(kind: 5) }
+                Spacer()
+                if scene.selected >= 0 {
+                    Button("Dup", style: btnStyle) { session.duplicateSelected() }
+                    Button("Del", style: btnStyle) { session.deleteSelected() }
+                }
+            }
+            .padding(EdgeInsets(top: 0, leading: 8, bottom: 6, trailing: 8))
+            ScrollView(.vertical) {
+                VStack(padding: 6, spacing: 1) {
+                    ForEach(Array(scene.nodes.enumerated()), id: \.element.id) { pair in
+                        SceneRow(
+                            entry: pair.element, depth: depths[pair.offset],
+                            isBlob: volumes.contains(pair.element.parent),
+                            selected: pair.element.id == scene.selected,
+                            onSelect: { session.select(pair.element.id) }
+                        )
+                    }
+                }
+            }
+            .flexGrow(1)
+        }
+        .background(Theme.current.panel)
+    }
+}
+
+private struct SceneRow: View {
+    let entry: SceneSummary.Entry
+    let depth: Int
+    let isBlob: Bool
+    let selected: Bool
+    let onSelect: () -> Void
+
+    private var icon: String {
+        switch entry.shape {
+        case .group: isBlob ? "○" : "▾"
+        case .mesh: "■"
+        case .volume: "●"
+        case .camera: "◉"
+        }
+    }
+
+    var body: some View {
+        HStack(padding: 0, alignment: .center, spacing: 8, onClick: onSelect) {
+            Text(icon, color: entry.shape == .group ? Theme.current.textDim : Theme.current.textSecondary)
+            Text(entry.name,
+                 color: selected ? Theme.current.textPrimary : Theme.current.textSecondary)
+            Spacer()
+            if !entry.script.isEmpty {
+                Text(entry.script, color: Theme.current.textDim, lineLimit: 1)
+            }
+        }
+        .padding(EdgeInsets(top: 6, leading: 10 + Float(depth) * 16, bottom: 6, trailing: 10))
+        .background(selected ? Theme.current.selectionFill : .clear)
+        .hoverBackground(selected ? Theme.current.selectionFill : Theme.current.hover)
+        .cornerRadius(6)
+        .agentId("node-\(entry.name)")
+    }
+}
+
+/// Bindings the loaded library did not take: a script it lacks, or
+/// parameters it refused. Those nodes stand still.
+private struct ProblemsBar: View {
+    let problems: [String]
+
+    var body: some View {
+        VStack(padding: 8, spacing: 2) {
+            ForEach(Array(problems.prefix(4).enumerated()), id: \.offset) { pair in
+                Text(pair.element, color: ForgeColors.warning, lineLimit: 1)
+            }
+            if problems.count > 4 {
+                Text("and \(problems.count - 4) more", color: Theme.current.textDim)
+            }
+        }
+        .background(Theme.current.panel)
+        .agentId("script-problems")
+    }
+}
+
+/// The compiler's output for a build that failed, errors first.
+private struct BuildLog: View {
+    let log: String
+    let onClose: () -> Void
+
+    var body: some View {
+        VStack(height: .pt(220), spacing: 0) {
+            HStack(height: .pt(30), padding: 8, alignment: .center, spacing: 8) {
+                Text("BUILD FAILED", color: ForgeColors.error)
+                Spacer()
+                Text("Close", color: .accent, onClick: onClose)
+                    .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .cornerRadius(4)
+                    .cursor(.pointer)
+            }
+            ScrollView(.vertical) {
+                VStack(padding: 8, spacing: 0) {
+                    ForEach(Array(log.split(separator: "\n", omittingEmptySubsequences: false)
+                        .prefix(400).enumerated()), id: \.offset) { pair in
+                        Text(String(pair.element), color: Theme.current.textSecondary, lineLimit: 1)
+                    }
+                }
+            }
+            .flexGrow(1)
+            .font(BuildLog.mono ?? FontStore.default!)
+        }
+        .background(Theme.current.panel)
+        .agentId("build-log")
+    }
+
+    nonisolated(unsafe) static let mono: UIFont? = {
+        let candidates = [
+            "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+        ]
+        for path in candidates {
+            if let font = UIFont(path: path, pixelSize: 12) { return font }
+        }
+        return nil
+    }()
+}
+
+private final class ViewportSizeBox: @unchecked Sendable {
+    var w: Float = 1
+    var h: Float = 1
+}
+
+/// The engine's frames.
+/// - Left-drag: transform gizmo handle, or orbit camera (click picks).
+/// - Right-drag + WASD / Q / E / Shift: free-fly FPS camera.
+/// - Middle-drag (or Shift + Left-drag): pan camera.
+/// - Wheel: zoom.
+private struct Viewport: View {
+    let session: ForgeSession
+    @State private var drag: (x: Float, y: Float, moved: Float, button: Int32, mods: Int32)?
+    @State private var viewportSize = ViewportSizeBox()
+
+    var body: some View {
+        Canvas(
+            label: "viewport",
+            flexGrow: 1,
+            minHeight: 60,
+            onGesture: { gesture in
+                let w = max(gesture.frame.w, 1), h = max(gesture.frame.h, 1)
+                let nx = gesture.localX / w, ny = gesture.localY / h
+                let isShift = KeyMods.contains(gesture.mods, KeyMods.shift)
+                switch gesture.phase {
+                case .began:
+                    FocusManager.clear()
+                    drag = (gesture.localX, gesture.localY, 0, gesture.button, gesture.mods)
+                    if gesture.button == 1 {
+                        session.setFlyMode(true)
+                    } else if gesture.button == 0 && !isShift {
+                        session.pointerDown(x: nx, y: ny)
+                    }
+                case .moved:
+                    guard let last = drag else { return }
+                    let dx = gesture.localX - last.x, dy = gesture.localY - last.y
+                    drag = (gesture.localX, gesture.localY, last.moved + abs(dx) + abs(dy), last.button, last.mods)
+                    let panMod = KeyMods.contains(last.mods, KeyMods.shift)
+                    if last.button == 1 {
+                        session.look(dx: dx, dy: dy)
+                    } else if last.button == 2 || (last.button == 0 && panMod) {
+                        session.pan(dx: dx, dy: dy)
+                    } else if last.button == 0 {
+                        session.pointerMove(x: nx, y: ny, dx: dx, dy: dy)
+                    }
+                case .ended:
+                    if let last = drag {
+                        let panMod = KeyMods.contains(last.mods, KeyMods.shift)
+                        if last.button == 1 {
+                            session.setFlyMode(false)
+                        } else if last.button == 0 && !panMod {
+                            session.pointerUp(x: nx, y: ny, moved: last.moved)
+                        }
+                    }
+                    drag = nil
+                }
+            },
+            onWheel: { _, dy, _, _ in session.link.sendUnreliable { $0.zoom(notches: dy) } },
+            onPointerMove: { localX, localY in
+                if drag == nil, viewportSize.w > 0, viewportSize.h > 0 {
+                    session.hover(x: localX / viewportSize.w, y: localY / viewportSize.h)
+                }
+                return nil
+            },
+            paint: paint
+        )
+        .flexGrow(1)
+        .agentId("viewport")
+    }
+
+    private func paint(_ list: DrawList, _ frame: CanvasFrame) {
+        viewportSize.w = frame.w
+        viewportSize.h = frame.h
+        session.link.setSize(width: frame.w, height: frame.h)
+        list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: Color(r: 0.11, g: 0.12, b: 0.14))
+
+        if let current = session.link.currentFrame() {
+            // The engine renders at the box's size. Mid-resize the frame on
+            // hand was drawn for the previous box: fit it rather than stretch.
+            let w = Float(current.frame.width), h = Float(current.frame.height)
+            let scale = min(frame.w / max(w, 1), frame.h / max(h, 1))
+            let dw = w * scale, dh = h * scale
+            list.image(
+                textureId: current.frame.textureId,
+                x: frame.x + (frame.w - dw) / 2, y: frame.y + (frame.h - dh) / 2,
+                w: dw, h: dh
+            )
+            session.link.noteDrawn(generation: current.generation)
+            return
+        }
+
+        let lines: [String]
+        switch session.status {
+        case .starting, .running: lines = ["Waiting for the engine…"]
+        case .stopped(let how) where session.heldBack != nil:
+            lines = [how, "Fix the scripts and save: the engine starts again with the new build."]
+        case .stopped(let how): lines = [how, "Restart it from the toolbar."]
+        case .unsupported(let why): lines = [why]
+        }
+        centred(list, frame, lines, Theme.current.textDim)
+    }
+
+    private func centred(_ list: DrawList, _ frame: CanvasFrame, _ lines: [String], _ color: Color) {
+        guard let font = Environment.current.font ?? FontStore.default else { return }
+        let step = font.lineHeight * 1.4
+        var y = frame.y + (frame.h - step * Float(lines.count)) / 2
+        for text in lines {
+            let size = font.measure(text)
+            list.text(
+                text,
+                x: frame.x + max(8, (frame.w - size.width) / 2 - 4), y: y,
+                w: min(size.width + 8, frame.w - 16), h: font.lineHeight,
+                color: color, font: font
+            )
+            y += step
+        }
+    }
+}
+
+/// Right-hand inspector showing the selected node's transform coordinates and,
+/// for a fluid volume, its live physics knobs.
+private struct PropertiesPanel: View {
+    let session: ForgeSession
+
+    var body: some View {
+        VStack(width: .pt(260), spacing: 0) {
+            HStack(padding: 12, alignment: .center, spacing: 0) {
+                Text("PROPERTIES", color: Theme.current.textDim)
+                Spacer()
+            }
+            if let entry = session.selectedEntry {
+                ScrollView(.vertical) {
+                    VStack(padding: 12, spacing: 12) {
+                        VStack(spacing: 4) {
+                            NameField(name: entry.name, nodeID: entry.id) {
+                                session.renameSelected($0)
+                            }
+                            Text(shapeLabel(entry), color: Theme.current.textDim, lineLimit: 1)
+                        }
+                        let t = session.scene.selectedTransform
+                        let radToDeg: Float = 180 / .pi
+                        let degToRad: Float = .pi / 180
+
+                        TransformSection(
+                            title: "Position",
+                            x: t.position.x, y: t.position.y, z: t.position.z,
+                            nodeID: entry.id,
+                            onChange: { x, y, z in
+                                var next = session.scene.selectedTransform
+                                next.position = Vec3(x, y, z)
+                                session.setTransform(next)
+                            }
+                        )
+                        let euler = t.eulerAngles
+                        TransformSection(
+                            title: "Rotation (°)",
+                            x: euler.x * radToDeg,
+                            y: euler.y * radToDeg,
+                            z: euler.z * radToDeg,
+                            nodeID: entry.id,
+                            onChange: { x, y, z in
+                                var next = session.scene.selectedTransform
+                                next.eulerAngles = Vec3(x * degToRad, y * degToRad, z * degToRad)
+                                session.setTransform(next)
+                            }
+                        )
+                        TransformSection(
+                            title: "Scale",
+                            x: t.scale.x, y: t.scale.y, z: t.scale.z,
+                            nodeID: entry.id,
+                            onChange: { x, y, z in
+                                var next = session.scene.selectedTransform
+                                next.scale = Vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01))
+                                session.setTransform(next)
+                            }
+                        )
+                        if entry.shape == .mesh || entry.shape == .volume {
+                            MaterialSection(session: session)
+                        }
+                        if entry.shape == .camera {
+                            CameraSection(session: session, nodeID: entry.id)
+                        }
+                        if entry.shape == .volume {
+                            FluidPhysicsSection(session: session)
+                        }
+                    }
+                }
+                .flexGrow(1)
+            } else {
+                VStack(padding: 12, spacing: 0) {
+                    Text("Select an object to inspect or transform it.", color: Theme.current.textDim)
+                    Spacer()
+                }
+                .flexGrow(1)
+            }
+        }
+        .background(Theme.current.panel)
+        .agentId("properties")
+    }
+
+    private func shapeLabel(_ entry: SceneSummary.Entry) -> String {
+        let kind: String
+        switch entry.shape {
+        case .group: kind = "Group"
+        case .mesh: kind = "Mesh"
+        case .volume: kind = "Fluid Volume"
+        case .camera: kind = "Camera"
+        }
+        return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
+    }
+}
+
+private struct CameraSection: View {
+    let session: ForgeSession
+    let nodeID: Int32
+
+    var body: some View {
+        let cam = session.scene.selectedCamera
+        let style = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 6, padding: 6
+        )
+        let activeStyle = ButtonStyle(
+            background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+            cornerRadius: 6, padding: 6
+        )
+        return VStack(spacing: 8) {
+            Text("CAMERA", color: Theme.current.textDim)
+            AxisField(axis: "W", accent: Theme.current.textSecondary, value: Float(cam.width), nodeID: nodeID) {
+                var next = session.scene.selectedCamera
+                next.width = UInt32(min(max($0.rounded(), 64), 3840))
+                session.setCameraConfig(next)
+            }
+            AxisField(axis: "H", accent: Theme.current.textSecondary, value: Float(cam.height), nodeID: nodeID) {
+                var next = session.scene.selectedCamera
+                next.height = UInt32(min(max($0.rounded(), 64), 2160))
+                session.setCameraConfig(next)
+            }
+            FluidSlider(label: "FOV (°)", value: cam.fovDegrees, range: 15...120, decimals: 0) {
+                var next = session.scene.selectedCamera
+                next.fovDegrees = $0
+                session.setCameraConfig(next)
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Button(cam.transparent ? "Transparent BG: On" : "Transparent BG: Off",
+                       style: cam.transparent ? activeStyle : style) {
+                    var next = session.scene.selectedCamera
+                    next.transparent.toggle()
+                    session.setCameraConfig(next)
+                }
+            }
+            Button(
+                session.scene.previewCamera == nodeID ? "Previewing in Window" : "Open Camera Window",
+                style: session.scene.previewCamera == nodeID ? activeStyle : style
+            ) {
+                session.openCameraPreview(for: nodeID)
+            }
+        }
+    }
+}
+
+/// Separate client-decorated window displaying the live render target (target 1)
+/// of a scene `Camera` node at its configured dimensions.
+struct CameraPreviewView: View {
+    @Bindable var session: ForgeSession
+    let title: String
+
+    var body: some View {
+        let cam = session.scene.selectedCamera
+        return VStack(flexGrow: 1, spacing: 0) {
+            HStack(height: .pt(36), padding: 10, alignment: .center, spacing: 10) {
+                WindowControls([.close, .minimize])
+                Text(title, color: Theme.current.textSecondary, lineLimit: 1)
+                Spacer()
+                Text("\(cam.width)×\(cam.height)", color: Theme.current.textDim, lineLimit: 1)
+            }
+            .background(Theme.current.panel)
+            .windowDrag(doubleClickMaximizes: false)
+            Canvas(label: "camera-preview", flexGrow: 1, paint: paint)
+                .flexGrow(1)
+                .agentId("camera-preview")
+        }
+        .background(Color(r: 0.08, g: 0.09, b: 0.11))
+    }
+
+    private func paint(_ list: DrawList, _ frame: CanvasFrame) {
+        // Subtle checkerboard background so transparent camera outputs read clearly.
+        list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: Color(r: 0.14, g: 0.15, b: 0.17))
+        let cell: Float = 16
+        let cols = Int(ceil(frame.w / cell))
+        let rows = Int(ceil(frame.h / cell))
+        let alt = Color(r: 0.18, g: 0.19, b: 0.22)
+        for r in 0..<min(rows, 160) {
+            for c in 0..<min(cols, 160) where (r + c) & 1 == 0 {
+                list.rect(x: frame.x + Float(c) * cell, y: frame.y + Float(r) * cell, w: cell, h: cell, color: alt)
+            }
+        }
+
+        if let current = session.link.currentFrame(target: 1) {
+            let w = Float(current.frame.width), h = Float(current.frame.height)
+            let scale = min(frame.w / max(w, 1), frame.h / max(h, 1))
+            let dw = w * scale, dh = h * scale
+            list.image(
+                textureId: current.frame.textureId,
+                x: frame.x + (frame.w - dw) / 2, y: frame.y + (frame.h - dh) / 2,
+                w: dw, h: dh
+            )
+            session.link.noteDrawn(target: 1, generation: current.generation)
+        }
+    }
+}
+
+private struct NameField: View {
+    let name: String
+    let nodeID: Int32
+    let onCommit: (String) -> Void
+
+    @State private var draft: String = ""
+    @State private var editing = false
+    @State private var lastNodeID: Int32 = -1
+
+    var body: some View {
+        let binding = Binding<String>(
+            get: { editing && lastNodeID == nodeID ? draft : name },
+            set: { newText in
+                editing = true
+                lastNodeID = nodeID
+                draft = newText
+            }
+        )
+        return TextField(
+            text: binding,
+            selectionOnFocus: .all,
+            onCancel: { editing = false },
+            onSubmit: {
+                onCommit(draft)
+                editing = false
+            }
+        )
+        .frame(height: .pt(26))
+    }
+}
+
+private struct MaterialSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let c = session.scene.selectedColor
+        let em = session.scene.selectedEmissive
+        return VStack(spacing: 6) {
+            Text("MATERIAL", color: Theme.current.textDim)
+            FluidSlider(label: "Red", value: c.x, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.x = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Green", value: c.y, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.y = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Blue", value: c.z, range: 0...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.z = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Alpha", value: c.w, range: 0.05...1, decimals: 2) {
+                var next = session.scene.selectedColor
+                next.w = $0
+                session.setMaterial(color: next, emissive: session.scene.selectedEmissive)
+            }
+            FluidSlider(label: "Emissive", value: em, range: 0...1, decimals: 2) {
+                session.setMaterial(color: session.scene.selectedColor, emissive: $0)
+            }
+        }
+    }
+}
+
+private struct FluidPhysicsSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        let f = session.scene.selectedFluid
+        let style = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 6, padding: 6
+        )
+        return VStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("PHYSICS", color: Theme.current.textDim)
+                Spacer()
+                Button("Defaults", style: style) {
+                    session.setFluidParams(FluidParams())
+                }
+            }
+            FluidSlider(
+                label: "Speed (steps/frame)", value: Float(f.steps),
+                range: 1...8, step: 1, decimals: 0
+            ) {
+                var next = session.scene.selectedFluid
+                next.steps = UInt32(max(1, min(8, $0.rounded())))
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Heater power", value: f.heaterPower, range: 0...2.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.heaterPower = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Glass cooling", value: f.glassCooling, range: 0...2.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.glassCooling = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Room temperature", value: f.roomTemp, range: 0...0.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.roomTemp = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Buoyancy (g·Δβ)", value: f.buoyancy, range: 0...8.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.buoyancy = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Crossover temp T*", value: f.crossoverTemp, range: 0.2...0.8, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.crossoverTemp = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Surface tension σ", value: f.surfaceTension, range: 0...1.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.surfaceTension = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Cohesion", value: f.cohesion, range: 0...1.5, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.cohesion = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Hot wax drag", value: f.hotWaxDrag, range: 0...3.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.hotWaxDrag = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Viscosity vs temp", value: f.viscositySensitivity, range: 0...5.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.viscositySensitivity = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Liquid drag", value: f.liquidDrag, range: 0...3.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.liquidDrag = $0
+                session.setFluidParams(next)
+            }
+            FluidSlider(label: "Wax heat diffusion", value: f.waxHeatDiffusion, range: 0...1.0, decimals: 2) {
+                var next = session.scene.selectedFluid
+                next.waxHeatDiffusion = $0
+                session.setFluidParams(next)
+            }
+        }
+    }
+}
+
+private struct FluidSlider: View {
+    let label: String
+    let value: Float
+    let range: ClosedRange<Float>
+    var step: Float? = nil
+    var decimals: Int = 2
+    let onChange: (Float) -> Void
+
+    var body: some View {
+        let binding = Binding<Float>(
+            get: { value },
+            set: { onChange($0) }
+        )
+        let formatted = decimals == 0
+            ? String(Int(value.rounded()))
+            : String(format: "%.\(decimals)f", value)
+        return VStack(spacing: 2) {
+            HStack(alignment: .center, spacing: 4) {
+                Text(label, color: Theme.current.textSecondary, lineLimit: 1)
+                Spacer()
+                Text(formatted, color: ForgeColors.warning, lineLimit: 1)
+            }
+            Slider(value: binding, in: range, step: step)
+        }
+    }
+}
+
+private struct TransformSection: View {
+    let title: String
+    let x: Float
+    let y: Float
+    let z: Float
+    let nodeID: Int32
+    let onChange: (Float, Float, Float) -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(title, color: Theme.current.textSecondary)
+            AxisField(axis: "X", accent: ForgeColors.axisX, value: x, nodeID: nodeID) {
+                onChange($0, y, z)
+            }
+            AxisField(axis: "Y", accent: ForgeColors.axisY, value: y, nodeID: nodeID) {
+                onChange(x, $0, z)
+            }
+            AxisField(axis: "Z", accent: ForgeColors.axisZ, value: z, nodeID: nodeID) {
+                onChange(x, y, $0)
+            }
+        }
+    }
+}
+
+private struct AxisField: View {
+    let axis: String
+    let accent: Color
+    let value: Float
+    let nodeID: Int32
+    let onCommit: (Float) -> Void
+
+    @State private var draft: String = ""
+    @State private var editing = false
+    @State private var lastValue: Float = .nan
+    @State private var lastNodeID: Int32 = -1
+
+    var body: some View {
+        let binding = Binding<String>(
+            get: {
+                if editing, lastNodeID == nodeID, abs(value - lastValue) < 1e-3 {
+                    return draft
+                }
+                return formatCoordinate(value)
+            },
+            set: { newText in
+                editing = true
+                draft = newText
+                lastNodeID = nodeID
+                if let parsed = Float(newText.trimmingCharacters(in: .whitespaces)), parsed.isFinite {
+                    lastValue = parsed
+                    onCommit(parsed)
+                } else {
+                    lastValue = value
+                }
+            }
+        )
+        return HStack(alignment: .center, spacing: 6) {
+            Text(axis, color: accent)
+                .frame(width: .pt(14))
+            TextField(
+                text: binding,
+                selectionOnFocus: .all,
+                onCancel: { editing = false },
+                onSubmit: {
+                    if let parsed = Float(draft.trimmingCharacters(in: .whitespaces)), parsed.isFinite {
+                        lastValue = parsed
+                        onCommit(parsed)
+                    }
+                    editing = false
+                }
+            )
+            .flexGrow(1)
+            .frame(height: .pt(26))
+        }
+    }
+
+    private func formatCoordinate(_ v: Float) -> String {
+        let cleaned = abs(v) < 0.0005 ? 0 : v
+        return String(format: "%.2f", cleaned)
+    }
+}
+
+/// The theme has no colour for trouble; these read on both of its panels.
+enum ForgeColors {
+    static let error = Color(r: 0.94, g: 0.42, b: 0.40)
+    static let warning = Color(r: 0.92, g: 0.70, b: 0.32)
+    static let axisX = Color(r: 0.95, g: 0.28, b: 0.26)
+    static let axisY = Color(r: 0.28, g: 0.84, b: 0.38)
+    static let axisZ = Color(r: 0.32, g: 0.58, b: 0.98)
+}

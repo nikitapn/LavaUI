@@ -1,0 +1,491 @@
+#if canImport(Glibc)
+import Glibc
+#elseif canImport(Darwin)
+import Darwin
+#endif
+
+/// Position, rotation (unit quaternion) and scale, relative to the parent.
+public struct Transform: Equatable, Sendable {
+    public var position: Vec3
+    public var rotation: Quat
+    public var scale: Vec3
+
+    public init(position: Vec3 = .zero, rotation: Quat = .identity, scale: Vec3 = .one) {
+        self.position = position
+        self.rotation = rotation
+        self.scale = scale
+    }
+
+    /// Convenience view of `rotation` as ZXY Euler angles in radians (for UI
+    /// inspectors and simple scripts).
+    public var eulerAngles: Vec3 {
+        get { rotation.eulerZXY }
+        set { rotation = .eulerZXY(newValue) }
+    }
+
+    public var matrix: Mat4 {
+        Mat4.translation(position) * rotation.matrix * Mat4.scale(scale)
+    }
+}
+
+/// What a node is, as the scene tree shows it.
+public enum Shape: UInt8, Sendable {
+    /// Draws nothing; holds children.
+    case group = 0
+    /// Draws a mesh.
+    case mesh = 1
+    /// Draws the surface its children make together: a `MetaballVolume`.
+    case volume = 2
+    /// A scene camera with configurable render dimensions and FOV.
+    case camera = 3
+}
+
+/// Configurable camera attached to a `SceneNode`: defines its own render
+/// target dimensions, vertical FOV, clip planes, and optional transparent
+/// background (for embedding into overlays or a lock screen).
+public struct CameraConfig: Equatable, Codable, Sendable {
+    public var fovDegrees: Float
+    public var near: Float
+    public var far: Float
+    public var width: UInt32
+    public var height: UInt32
+    public var transparent: Bool
+
+    public init(
+        fovDegrees: Float = 45, near: Float = 0.1, far: Float = 200,
+        width: UInt32 = 420, height: UInt32 = 760, transparent: Bool = false
+    ) {
+        self.fovDegrees = fovDegrees
+        self.near = near
+        self.far = far
+        self.width = width
+        self.height = height
+        self.transparent = transparent
+    }
+
+    public var aspect: Float { Float(max(width, 1)) / Float(max(height, 1)) }
+
+    public var projection: Mat4 {
+        Mat4.perspective(
+            fovY: min(max(fovDegrees, 10), 140) * .pi / 180,
+            aspect: max(aspect, 0.01),
+            near: max(near, 0.01),
+            far: max(far, near + 0.1)
+        )
+    }
+
+    /// View matrix for a camera node at `world`: sits at `world.c3`, looks
+    /// down local `-Z`, with local `+Y` as up.
+    public static func viewMatrix(world: Mat4) -> Mat4 {
+        let eye = Vec3(world.c3.x, world.c3.y, world.c3.z)
+        let forward = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
+        let up = Vec3(world.c1.x, world.c1.y, world.c1.z).normalized
+        return Mat4.lookAt(eye: eye, target: eye + forward, up: up)
+    }
+}
+
+/// A see-through, refracting material: what is behind it is seen bent and
+/// tinted by the node's colour, with a reflection at grazing angles.
+public struct Glass: Equatable, Sendable {
+    /// Index of refraction: 1.33 water, 1.5 glass.
+    public var ior: Float
+    /// How far, in the node's own units, light travels through it before it
+    /// comes out: how strongly it bends what is behind.
+    public var thickness: Float
+
+    public init(ior: Float = 1.5, thickness: Float = 0.5) {
+        self.ior = ior
+        self.thickness = thickness
+    }
+}
+
+/// A surface made on the GPU, every frame, from the node's children.
+///
+/// Each child is a blob: its position is the centre, half its x scale the
+/// radius — the unit-diameter convention the cube has — both in this node's
+/// space. Their fields add, and the surface is where the sum crosses
+/// `threshold`, so blobs that come near each other merge and pull apart
+/// again. It is extracted over `box`, a grid of `resolution` cells, and is
+/// closed at the box's walls.
+/// Tunable physics parameters for the GPU FLIP/PIC lava-lamp fluid simulation.
+public struct FluidParams: Equatable, Sendable {
+    /// Simulation substeps per frame (1…8).
+    public var steps: UInt32
+    /// Bottom heating coil strength.
+    public var heaterPower: Float
+    /// Top cap / glass wall cooling rate.
+    public var glassCooling: Float
+    /// Ambient room temperature (0…0.5) that cooling pulls toward.
+    public var roomTemp: Float
+    /// Thermal buoyancy strength (g · Δβ).
+    public var buoyancy: Float
+    /// Neutral buoyancy crossover temperature T* (0.2…0.8).
+    public var crossoverTemp: Float
+    /// Continuum Surface Force surface tension σ.
+    public var surfaceTension: Float
+    /// Drag/damping on hot wax.
+    public var hotWaxDrag: Float
+    /// How strongly wax thickens as it cools: drag · exp(sensitivity · (1 − T)).
+    public var viscositySensitivity: Float
+    /// Drag/damping on the surrounding clear liquid.
+    public var liquidDrag: Float
+    /// Heat diffusion rate between adjacent wax cells.
+    public var waxHeatDiffusion: Float
+    /// Interface immiscibility cohesion (keeps wisps pulled into round blobs).
+    public var cohesion: Float
+
+    public init(
+        steps: UInt32 = 2,
+        heaterPower: Float = 0.85,
+        glassCooling: Float = 0.95,
+        roomTemp: Float = 0.10,
+        buoyancy: Float = 3.2,
+        crossoverTemp: Float = 0.48,
+        surfaceTension: Float = 0.55,
+        hotWaxDrag: Float = 0.65,
+        viscositySensitivity: Float = 2.0,
+        liquidDrag: Float = 1.1,
+        waxHeatDiffusion: Float = 0.05,
+        cohesion: Float = 0.45
+    ) {
+        self.steps = steps
+        self.heaterPower = heaterPower
+        self.glassCooling = glassCooling
+        self.roomTemp = roomTemp
+        self.buoyancy = buoyancy
+        self.crossoverTemp = crossoverTemp
+        self.surfaceTension = surfaceTension
+        self.hotWaxDrag = hotWaxDrag
+        self.viscositySensitivity = viscositySensitivity
+        self.liquidDrag = liquidDrag
+        self.waxHeatDiffusion = waxHeatDiffusion
+        self.cohesion = cohesion
+    }
+}
+
+/// What makes a volume's wax move.
+public enum VolumeModel: String, Codable, Equatable, Sendable {
+    /// The GPU fluid simulation (shaders/fluid_*): wax as particles in a
+    /// liquid on a grid.
+    case fluid
+    /// `LavaLampModel`: the pool, plumes and blobs a lamp is seen to have,
+    /// stepped on the CPU and drawn as metaballs. Real time at any size.
+    case lamp
+}
+
+public struct MetaballVolume: Equatable, Sendable {
+    public var box: Box
+    public var resolution: SIMD3<Int32>
+    /// 0…1. Lower makes blobs reach further towards each other.
+    public var threshold: Float
+    public var fluid: FluidParams
+    public var model: VolumeModel
+    /// The `lamp` model's scenarios (LampClip.swift); none, and it plays
+    /// its built-in plume.
+    public var clips: [LampClip]
+
+    public init(
+        box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25,
+        fluid: FluidParams = FluidParams(), model: VolumeModel = .fluid,
+        clips: [LampClip] = []
+    ) {
+        self.box = box
+        self.resolution = resolution
+        self.threshold = threshold
+        self.fluid = fluid
+        self.model = model
+        self.clips = clips
+    }
+
+    /// How far a blob's field reaches, for a blob whose surface on its own
+    /// is at `radius`. The kernel is (1 − d²/R²)³ inside R, so alone it
+    /// crosses `threshold` at d = R·√(1 − threshold^⅓).
+    public func reach(ofRadius radius: Float) -> Float {
+        radius / max(sqrtf(1 - powf(min(max(threshold, 0.001), 0.999), 1.0 / 3.0)), 0.01)
+    }
+}
+
+/// Which script runs on a node, and how it is configured.
+///
+/// By name, never by type: the scripts are the project's, built into a
+/// library the engine loads and reloads, and a scene must still open when the
+/// library is missing, stale or broken. `parameters` is the text the script
+/// parses (`axis = 0 1 0; speed = 0.5`, see `LavaForgeScript.Parameters`).
+public struct ScriptBinding: Equatable, Sendable {
+    public var name: String
+    public var parameters: String
+
+    public init(_ name: String, _ parameters: String = "") {
+        self.name = name
+        self.parameters = parameters
+    }
+}
+
+public struct SceneNode: Equatable, Sendable {
+    public var id: Int32
+    public var name: String
+    /// -1 for a node at the root.
+    public var parent: Int32
+    public var transform: Transform
+    /// A `MeshLibrary` id; -1 for a group, which draws nothing.
+    public var mesh: Int32
+    /// sRGB, like every colour in Lava.
+    public var color: Vec4
+    /// Squares per side on the top face; 0 for none.
+    public var checker: Float
+    /// 0…1: how much of the colour shows regardless of light — wax with a
+    /// lamp under it.
+    public var emissive: Float
+    public var script: ScriptBinding?
+    public var volume: MetaballVolume?
+    /// Drawn as glass rather than lit paint. A mesh's own; a volume ignores it.
+    public var glass: Glass?
+    /// Camera component: renders the scene from this node's pose at its own resolution.
+    public var camera: CameraConfig?
+
+    public var shape: Shape {
+        if camera != nil { return .camera }
+        if volume != nil { return .volume }
+        return mesh < 0 ? .group : .mesh
+    }
+
+    public init(
+        id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
+        mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
+        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
+        glass: Glass? = nil, camera: CameraConfig? = nil
+    ) {
+        self.id = id
+        self.name = name
+        self.parent = parent
+        self.transform = transform
+        self.mesh = mesh
+        self.color = color
+        self.checker = checker
+        self.emissive = emissive
+        self.script = script
+        self.volume = volume
+        self.glass = glass
+        self.camera = camera
+    }
+}
+
+/// The engine's scene: a flat list of nodes, each naming its parent.
+///
+/// Flat because that is what crosses the socket and what the tree view walks;
+/// the hierarchy is in `parent`. A parent must come before its children,
+/// which `add` keeps true by construction.
+public struct Scene: Sendable {
+    public private(set) var nodes: [SceneNode] = []
+    private var nextID: Int32 = 1
+
+    public init() {}
+
+    @discardableResult
+    public mutating func add(
+        _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
+        mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
+        emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
+        glass: Glass? = nil, camera: CameraConfig? = nil
+    ) -> Int32 {
+        precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
+        let id = nextID
+        nextID += 1
+        nodes.append(SceneNode(
+            id: id, name: name, parent: parent, transform: transform,
+            mesh: mesh, color: color, checker: checker, emissive: emissive, script: script,
+            volume: volume, glass: glass, camera: camera
+        ))
+        return id
+    }
+
+    /// Takes a node made by another scene, keeping its id — for two scenes
+    /// that grow together, as the engine's authored and playing ones do.
+    /// Its parent must be here already.
+    public mutating func adopt(_ node: SceneNode) {
+        precondition(node.parent == -1 || index(of: node.parent) != nil, "parent first")
+        precondition(index(of: node.id) == nil, "ids are unique")
+        nodes.append(node)
+        nextID = max(nextID, node.id + 1)
+    }
+
+    public func index(of id: Int32) -> Int? { nodes.firstIndex { $0.id == id } }
+
+    public subscript(id: Int32) -> SceneNode? {
+        get { index(of: id).map { nodes[$0] } }
+        set {
+            guard let i = index(of: id), let newValue else { return }
+            nodes[i] = newValue
+        }
+    }
+
+    public mutating func update(_ id: Int32, _ change: (inout SceneNode) -> Void) {
+        guard let i = index(of: id) else { return }
+        change(&nodes[i])
+    }
+
+    /// Removes `id` and all of its descendants. Returns the removed node IDs.
+    @discardableResult
+    public mutating func remove(_ id: Int32) -> Set<Int32> {
+        guard index(of: id) != nil else { return [] }
+        var doomed: Set<Int32> = [id]
+        // Parents come before children, so one forward pass finds every descendant.
+        for node in nodes where doomed.contains(node.parent) {
+            doomed.insert(node.id)
+        }
+        nodes.removeAll { doomed.contains($0.id) }
+        return doomed
+    }
+
+    /// Clones `id` and its entire subtree under the same parent, offsetting the
+    /// clone's root by `offset` so it is immediately distinguishable.
+    @discardableResult
+    public mutating func duplicate(_ id: Int32, offset: Vec3 = Vec3(0.6, 0, 0)) -> Int32? {
+        guard let rootNode = self[id] else { return nil }
+        var idMap: [Int32: Int32] = [:]
+        var toClone: [SceneNode] = []
+        var subtree: Set<Int32> = [id]
+        for node in nodes {
+            if node.id == id || subtree.contains(node.parent) {
+                subtree.insert(node.id)
+                toClone.append(node)
+            }
+        }
+        for original in toClone {
+            var copy = original
+            let newID = nextID
+            nextID += 1
+            copy.id = newID
+            if original.id == rootNode.id {
+                copy.name = original.name + " Copy"
+                copy.transform.position += offset
+            } else if let mappedParent = idMap[original.parent] {
+                copy.parent = mappedParent
+            }
+            idMap[original.id] = newID
+            nodes.append(copy)
+        }
+        return idMap[id]
+    }
+
+    /// Every node's world matrix, in `nodes` order. One pass, because parents
+    /// come first.
+    public func worldMatrices() -> [Mat4] {
+        var byID: [Int32: Mat4] = [:]
+        var result: [Mat4] = []
+        result.reserveCapacity(nodes.count)
+        for node in nodes {
+            let parent = node.parent == -1 ? Mat4.identity : (byID[node.parent] ?? .identity)
+            let world = parent * node.transform.matrix
+            byID[node.id] = world
+            result.append(world)
+        }
+        return result
+    }
+
+    /// The nearest drawn node `ray` hits, in world space, by the bounds of
+    /// its mesh or its volume's box — a box, not the triangles: good enough
+    /// to click on.
+    public func pick(_ ray: Ray, bounds: (Int32) -> Box?) -> Int32? {
+        var best: (id: Int32, t: Float)?
+        let cameraPickBox = Box(min: Vec3(repeating: -0.25), max: Vec3(repeating: 0.25))
+        for (node, world) in zip(nodes, worldMatrices())
+        where node.mesh >= 0 || node.volume != nil || node.camera != nil {
+            let box = node.camera != nil ? cameraPickBox : (node.volume?.box ?? bounds(node.mesh))
+            guard let box, let inverse = world.inverse else { continue }
+            // An affine map keeps the ray's parameter, so `t` in the node's
+            // own space is comparable across nodes.
+            let local = Ray(
+                origin: inverse.transformPoint(ray.origin),
+                direction: inverse.transformDirection(ray.direction)
+            )
+            guard let t = local.hit(box) else { continue }
+            if best == nil || t < best!.t { best = (node.id, t) }
+        }
+        return best?.id
+    }
+}
+
+/// A camera circling a point: what a viewport's drag and wheel move.
+public struct OrbitCamera: Equatable, Sendable {
+    public var target: Vec3
+    /// Around +y, radians.
+    public var yaw: Float
+    /// Above the horizon, radians; kept short of straight up or down.
+    public var pitch: Float
+    public var distance: Float
+    public var fovY: Float = 50 * .pi / 180
+
+    public init(target: Vec3 = .zero, yaw: Float = 0.6, pitch: Float = 0.45, distance: Float = 9) {
+        self.target = target
+        self.yaw = yaw
+        self.pitch = pitch
+        self.distance = distance
+    }
+
+    public var eye: Vec3 {
+        target + Vec3(
+            distance * cosf(pitch) * sinf(yaw),
+            distance * sinf(pitch),
+            distance * cosf(pitch) * cosf(yaw)
+        )
+    }
+
+    public var view: Mat4 { Mat4.lookAt(eye: eye, target: target, up: Vec3(0, 1, 0)) }
+
+    public func projection(aspect: Float) -> Mat4 {
+        Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: 200)
+    }
+
+    public var forward: Vec3 { (target - eye).normalized }
+    public var right: Vec3 { forward.cross(Vec3(0, 1, 0)).normalized }
+    public var up: Vec3 { right.cross(forward).normalized }
+
+    public mutating func orbit(dx: Float, dy: Float) {
+        yaw -= dx * 0.008
+        pitch = min(max(pitch + dy * 0.008, -1.45), 1.45)
+    }
+
+    /// Slides the camera and its orbit target parallel to the view plane.
+    public mutating func pan(dx: Float, dy: Float) {
+        let scale = distance * 0.0022
+        target += (-right * dx + up * dy) * scale
+    }
+
+    /// Free-look (FPS mouselook): rotates in place around `eye`, swinging
+    /// `target` rather than orbiting around it.
+    public mutating func look(dx: Float, dy: Float) {
+        let anchor = eye
+        yaw -= dx * 0.0055
+        pitch = min(max(pitch - dy * 0.0055, -1.45), 1.45)
+        let offset = Vec3(
+            distance * cosf(pitch) * sinf(yaw),
+            distance * sinf(pitch),
+            distance * cosf(pitch) * cosf(yaw)
+        )
+        target = anchor - offset
+    }
+
+    /// Moves `eye` and `target` together along the camera's local axes.
+    public mutating func fly(forward fwd: Float, right rgt: Float, up vert: Float, speed: Float, delta: Float) {
+        let dir = forward * fwd + right * rgt + Vec3(0, 1, 0) * vert
+        let len = dir.length
+        guard len > 1e-4 else { return }
+        target += (dir / len) * (speed * delta)
+    }
+
+    public mutating func zoom(_ notches: Float) {
+        distance = min(max(distance * powf(0.88, notches), 1.5), 80)
+    }
+
+    /// The ray through a point of the viewport, `x` and `y` from 0 to 1 with
+    /// y down — the way a pointer reports it.
+    public func ray(x: Float, y: Float, aspect: Float) -> Ray? {
+        guard let inverse = (projection(aspect: aspect) * view).inverse else { return nil }
+        // The projection already flips y, so NDC y runs down like the pointer.
+        let ndcX = x * 2 - 1, ndcY = y * 2 - 1
+        let near = inverse.transformPoint(Vec3(ndcX, ndcY, 0))
+        let far = inverse.transformPoint(Vec3(ndcX, ndcY, 1))
+        return Ray(origin: near, direction: (far - near).normalized)
+    }
+}

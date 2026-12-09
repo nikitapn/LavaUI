@@ -1,0 +1,77 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+// Each particle's density against the wax's rest density, and the Lagrange
+// multiplier that would bring it there (PBF's lambda).
+
+layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 12) readonly buffer BinCount { uint binCount[]; };
+layout(std430, set = 0, binding = 13) readonly buffer BinItems { uint binItems[]; };
+// x: lambda; y: density, which the surface-tension passes read.
+layout(std430, set = 0, binding = 14) writeonly buffer Lambda { vec2 lambda[]; };
+
+const float kPi = 3.14159265;
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.res.w) return;
+
+  float h = pbfRadius();
+  float h2 = h * h;
+  float rho0 = pbfRestDensity();
+  float poly6 = 315.0 / (64.0 * kPi * pow(h, 9.0));
+  float spiky = -45.0 / (kPi * pow(h, 6.0));
+
+  vec3 pi = particles[i].posTemp.xyz;
+  ivec3 home = cellOf(pi);
+  ivec3 maxC = ivec3(pc.res.xyz) - 1;
+
+  float rho = 0.0;
+  vec3 gradI = vec3(0.0);
+  float sumGrad2 = 0.0;
+  for (int dz = -1; dz <= 1; ++dz) {
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        ivec3 c = home + ivec3(dx, dy, dz);
+        if (any(lessThan(c, ivec3(0))) || any(greaterThan(c, maxC))) continue;
+        uint cell = cellIndex(uvec3(c));
+        uint n = min(binCount[cell], kBinCapacity);
+        for (uint k = 0u; k < n; ++k) {
+          uint j = binItems[cell * kBinCapacity + k];
+          vec3 r = pi - particles[j].posTemp.xyz;
+          float r2 = dot(r, r);
+          if (r2 >= h2) continue;
+          float w = h2 - r2;
+          rho += poly6 * w * w * w;
+          if (j == i || r2 < 1e-12) continue;
+          float rl = sqrt(r2);
+          // This neighbour's share of ∇C with respect to pi; with respect
+          // to pj it is the negative, which squares the same.
+          vec3 g = (spiky * (h - rl) * (h - rl) / rho0) * (r / rl);
+          gradI += g;
+          sumGrad2 += dot(g, g);
+        }
+      }
+    }
+  }
+  sumGrad2 += dot(gradI, gradI);
+
+  float C = rho / rho0 - 1.0;
+  if (C < 0.0) {
+    // Sparse wax closes up too, at half strength: without it the wax
+    // swelled to three times its volume, which surface tension alone does
+    // not prevent. This evens out spacing; it is not surface tension (it
+    // does not minimise area, so it never thins a neck) — that is
+    // fluid_st_force's. Not at the glass, the floor or the cap, where a
+    // particle is missing neighbours only because the wall is there.
+    C *= 0.5 * smoothstep(0.0, h, wallClearance(pi));
+  }
+  // Relaxation (CFM): keeps a particle with few neighbours from taking a
+  // huge step. A well-surrounded particle's sum is about 4.4/h², so this is
+  // a tenth of it; 5/h² (more than the sum) halved every correction and the
+  // stirring outran the constraint.
+  float eps = 0.5 / h2;
+  lambda[i] = vec2(-C / (sumGrad2 + eps), rho);
+}

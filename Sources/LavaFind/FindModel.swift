@@ -164,7 +164,7 @@ final class FindModel {
         }
         let path = hit.path
         Task.detached {
-            await index.noteOpened(path: path, appId: "LavaFind")
+            index.noteOpened(path: path, appId: "LavaFind")
             MainQueue.async { LavaClient.quit() }
         }
     }

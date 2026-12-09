@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-labelledby="title desc">
+  <title id="title">LavaForge</title>
+  <desc id="desc">A glowing copper cube inside 3D viewport corner guides.</desc>
+  <defs>
+    <linearGradient id="top" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#FFE19A"/>
+      <stop offset="1" stop-color="#FFAE55"/>
+    </linearGradient>
+    <linearGradient id="left" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#FFAA60"/>
+      <stop offset="1" stop-color="#EE6943"/>
+    </linearGradient>
+    <linearGradient id="right" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#D95F4B"/>
+      <stop offset="1" stop-color="#A53A45"/>
+    </linearGradient>
+  </defs>
+  <path d="M6 18v-8h8m36 0h8v8M6 46v8h8m36 0h8v-8" fill="none"
+        stroke="#947B72" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 6 53 18v27L32 58 11 45V18Z" fill="url(#left)"/>
+  <path d="m32 30 21-12v27L32 58Z" fill="url(#right)"/>
+  <path d="M32 6 53 18 32 30 11 18Z" fill="url(#top)"/>
+  <path d="m17 17 15-8 15 8" fill="none" stroke="#FFF0C5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M32 6 53 18v27L32 58 11 45V18ZM11 18l21 12 21-12M32 30v28"
+        fill="none" stroke="#893E33" stroke-width="2" stroke-linejoin="round"/>
+</svg>

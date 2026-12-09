@@ -1,0 +1,103 @@
+/// What a LavaForge project's scripts are written against.
+///
+/// A script is a type that acts on one node every frame:
+///
+/// ```swift
+/// import LavaForgeScript
+///
+/// struct Spin: NodeScript {
+///     var axis: SIMD3<Float>
+///     var speed: Float
+///
+///     init(_ parameters: Parameters) throws {
+///         axis = try parameters.vector("axis", default: [0, 1, 0])
+///         speed = try parameters.number("speed", default: 1)
+///     }
+///
+///     mutating func update(_ node: inout Node, _ frame: Frame) {
+///         node.rotation += axis * speed * Float(frame.delta)
+///     }
+/// }
+///
+/// @_cdecl("lava_forge_scripts")
+/// public func scripts() -> UnsafeRawPointer {
+///     ScriptLibrary.export(Spin.self)
+/// }
+/// ```
+///
+/// The project builds them into one shared library, and the engine loads it
+/// again after every build without stopping. **A script's own fields do not
+/// survive that**: each instance is made again from its parameters. Anything
+/// that has to carry over is on the node, which the engine keeps — and
+/// `Node.authored` is the node as the scene was made, so a script that moves
+/// something about where it started need remember nothing.
+///
+/// A script that traps takes the engine down with it, never the editor.
+public protocol NodeScript {
+    /// How the scene names this script. The type's name unless it says
+    /// otherwise.
+    static var name: String { get }
+
+    /// Throw `ParameterError` (or anything) to refuse a binding; the editor
+    /// shows the message.
+    init(_ parameters: Parameters) throws
+
+    mutating func update(_ node: inout Node, _ frame: Frame)
+}
+
+extension NodeScript {
+    public static var name: String { String(describing: Self.self) }
+}
+
+/// A node's transform and colour, as a script may change them.
+public struct Node: Sendable {
+    public var position: SIMD3<Float>
+    /// Euler angles in radians, applied Z, then X, then Y.
+    public var rotation: SIMD3<Float>
+    public var scale: SIMD3<Float>
+    /// sRGB, like every colour in Lava.
+    public var color: SIMD4<Float>
+
+    /// The node as the scene was authored, before any script ran. Its own
+    /// `authored` is itself.
+    public var authored: Authored
+
+    public struct Authored: Sendable {
+        public var position: SIMD3<Float>
+        public var rotation: SIMD3<Float>
+        public var scale: SIMD3<Float>
+        public var color: SIMD4<Float>
+
+        public init(position: SIMD3<Float>, rotation: SIMD3<Float>, scale: SIMD3<Float>, color: SIMD4<Float>) {
+            self.position = position
+            self.rotation = rotation
+            self.scale = scale
+            self.color = color
+        }
+    }
+
+    public init(
+        position: SIMD3<Float> = .zero, rotation: SIMD3<Float> = .zero,
+        scale: SIMD3<Float> = .one, color: SIMD4<Float> = .one, authored: Authored? = nil
+    ) {
+        self.position = position
+        self.rotation = rotation
+        self.scale = scale
+        self.color = color
+        self.authored = authored ?? Authored(position: position, rotation: rotation, scale: scale, color: color)
+    }
+}
+
+/// When this frame is. `time` stops while the scene is paused and carries on
+/// across a reload.
+public struct Frame: Sendable {
+    /// Seconds of play.
+    public var time: Double
+    /// Seconds since the last frame, at most a tenth.
+    public var delta: Double
+
+    public init(time: Double, delta: Double) {
+        self.time = time
+        self.delta = delta
+    }
+}

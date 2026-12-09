@@ -247,16 +247,26 @@ Consequences that surprise people:
   can import. Each is handed over once; per frame the client `glFinish`es and
   names one, and the compositor blits it into a texture it keeps per buffer
   (`TextureManager::refreshFromImported`), overwriting in place unless a frame
-  in flight still samples it. Three things are load-bearing. **There is no
-  acquire fence** — NVIDIA does not honour implicit ones, so the client's own
-  wait is the fence, and it costs only the client's render thread. **The
-  reply is the release**, as with `UploadPixels`. And a client draw list's
+  in flight still samples it. Three things are load-bearing. **The acquire
+  fence is explicit or it is the client's own wait** — NVIDIA does not honour
+  implicit ones. mpv's GL path `glFinish`es and calls `ShowVideoBuffer`; a
+  producer with a sync_file (LavaForge's engine) sends it with
+  `ShowFencedVideoBuffer`, and the compositor waits for it on the RPC pool
+  thread serving the call — never on the loop, which draws every window —
+  then copies on the loop as before. **The reply is the release**, as with
+  `UploadPixels`. And a client draw list's
   textures are stamped with the frame's submission index
   (`TextureManager::noteWindowSampled`): before that, a texture only the
   compositor's own frost ever refreshed was "never sampled" from a client's
   point of view, and would have been overwritten under the frame drawing it.
   Measured headless at 1100×600: 0.77 ms a round trip, the copy included, and
-  in 600 frames not one texture replaced rather than overwritten. A resize
+  in 600 frames not one texture replaced rather than overwritten. When one
+  *is* replaced, the old texture is kept under its id while any window's
+  current draw list still names it (`TextureManager::supersedeLocked`), and
+  freed once none does: erased at once, a redraw of the list the window
+  already had drew the picture blank. A producer that reused the buffer just
+  shown replaced a texture every frame and blanked 14 of 40 captures; it
+  blanks none now. A resize
   is a new set of buffers, and **the old set is kept until the app has
   presented a frame from the new one** (`lava_video_shown`): detaching
   discards the textures the window's last draw list still names, and freed
@@ -546,6 +556,72 @@ Sources/
                    into dma-bufs on the compositor's GPU through CLavaVideo's
                    EGL bridge; software frames when it cannot. Subtitle and
                    audio tracks from CC / language buttons (right click lists)
+  LavaForge*/      3D engine editor, prototype (core headless + app + engine).
+                   The engine is its own process (`LavaForgeEngine`, Vulkan
+                   via `CLavaForgeRender`) rendering into dma-bufs on the
+                   compositor's GPU; it hands them, and a sync_file per frame,
+                   to the app over NPRPC (`idl/forge.npidl`, both sides host an
+                   object). Only the app attaches them, so a crashed engine
+                   leaks nothing. The engine must take its buffers in turn:
+                   reusing the one just shown makes the compositor replace its
+                   texture every frame (it no longer flickers, but each frame
+                   is then a new texture rather than a copy into one).
+                   Scripts are the project's (`LavaForge <project>`, e.g.
+                   Examples/ForgeDemo): its `Scripts/` package is a dynamic
+                   library the app rebuilds on every save and the engine
+                   loads by `LoadScripts`, from a fresh copy each time and
+                   never unloaded (Swift images cannot be). One C table
+                   crosses (`ForgeSDK/.../lava_forge_script.h`); instances are
+                   remade on reload, so script state lives on the node. A
+                   library that crashed the engine is held back until rebuilt.
+                   Meshes are glTF (`GLTFModel` in LavaForgeCore, static
+                   geometry and base colours) uploaded once and named by id;
+                   the renderer draws each mesh's instances with one indexed
+                   indirect draw from a per-frame instance table, the shape
+                   a GPU-generated mesh will need — and wax volumes are one: a
+                   node with `extras.volume`, its surface meshed every frame by
+                   three compute passes (naive surface nets: field, a vertex
+                   per crossed cell, a quad per crossed edge with an atomic
+                   index count) and drawn from the count the GPU wrote. A
+                   volume's wax has one of two models (`"model"` in a scene
+                   file): `fluid`, the GPU simulation (FLIP on a grid, with a
+                   position-based density constraint and particle surface
+                   tension, shaders/fluid_*), and `lamp`, `LavaLampModel` in
+                   LavaForgeCore — a pool, plumes that pinch off on a thinning
+                   stem, and blobs with their own heat, stepped on the CPU and
+                   handed over as bones — points and tapered rods, each with
+                   a field (`LFVolume.blobs`, shaders/volume_blobs.comp). A
+                   model names where its bones should be, by stable id, and
+                   `BoneRig` (LavaForgeCore/Bones.swift) eases the drawn ones
+                   there, growing new ids from nothing and shrinking dropped
+                   ones: a change of stage cannot make the surface jump.
+                   What a plume does on its way out of the pool can be
+                   authored: `"clips"` on the volume (LampClip.swift) are
+                   keyframed bones in the plume's frame, in the bottle's
+                   half-width, with releases that hand a bone to the physics
+                   as a free blob; the lamp picks one by weight when the pool
+                   is ready. No clips, and it plays its built-in plume.
+                   The app edits them (Clips in the toolbar on a lamp
+                   volume, `Sources/LavaForgeApp/ClipEditor.swift`; the
+                   editing itself is `LampClipEditing.swift`, tested): every
+                   change goes to the engine as JSON (`SetLampClips`, which
+                   swaps clips without starting the lamp over) while the clip
+                   is held at the playhead (`AuditionClip`), and Play/Loop
+                   hand it to the physics, the engine sending the playhead
+                   back (`ClipPlayback`). Save Scene writes them. The fluid cannot pinch a lamp's
+                   neck off at a grid that runs in real time (40x72x40;
+                   80x144x80 is about 1 fps), which is why the demo and the
+                   lock screen use `lamp`. A frame is two render passes:
+                   everything opaque into an image of the renderer's own, then that
+                   copied into the compositor's buffer with glass over it
+                   (glTF KHR_materials_transmission/ior/volume; screen-space
+                   refraction from that image, Schlick Fresnel) and blended
+                   surfaces last. The two passes must stay compatible — same
+                   formats and the same dependencies, word for word — since
+                   every pipeline is built against the first. Client mode
+                   only; needs nprpc
+ForgeSDK/          LavaForge's script SDK, a package of its own so a project's
+                   scripts build without the root package's graph
   LavaShot*/       Screenshot tool (core headless + app): freezes the screen
                    with `CaptureScreen`, select and annotate, copy or save.
                    Client mode only

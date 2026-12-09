@@ -1,0 +1,585 @@
+import Foundation
+import LavaClient
+import LavaForgeAPI
+import LavaForgeCore
+import LavaUI
+import NPRPC
+
+/// The engine process, and its frames on their way to the compositor.
+///
+/// The engine draws; this side owns everything the compositor sees. Buffers
+/// the engine hands over are attached here, under this app's connection, so
+/// that when the engine dies — and a broken script will kill it — nothing it
+/// made outlives the app (see idl/forge.npidl).
+///
+/// Three threads meet here:
+///
+///   * **the viewport queue** runs `ForgeViewport`, the engine's calls. A
+///     frame is answered there: name it to the compositor with its
+///     sync_file, which the compositor waits for before it copies, then
+///     reply — and the reply gives the buffer back.
+///   * **the command queue** makes this side's calls to `ForgeEngine`, one
+///     at a time and in order, so the UI loop never waits for the engine.
+///   * **the main thread** paints whichever frame is newest, and asks for a
+///     new buffer size when the viewport's changes.
+///
+/// What they share is behind `lock`.
+final class EngineLink: @unchecked Sendable {
+    enum Status: Equatable {
+        case starting
+        case running(device: String)
+        /// The engine is gone; the string says how.
+        case stopped(String)
+        /// There is nowhere to show frames: no compositor, or one too old.
+        case unsupported(String)
+    }
+
+    private let videoHost: (any VideoFrameHost)?
+    private let lock = NSLock()
+    private var sets = BufferSets()
+    /// A set whose buffers are still arriving, by slot.
+    private var arriving: (generation: UInt32, count: UInt32, handles: [UInt32: UInt32])?
+    private var latest: (frame: VideoFrame, generation: UInt32)?
+    /// Secondary render target (target == 1): separate Camera Preview window.
+    private var previewSets = BufferSets()
+    private var previewArriving: (generation: UInt32, count: UInt32, handles: [UInt32: UInt32])?
+    private var previewLatest: (frame: VideoFrame, generation: UInt32)?
+    private var shownThisSecond = 0
+    private var secondStarted = Date()
+
+    /// The running engine: which instance it is, its process, our object for
+    /// it, and its object once it has said hello.
+    private var epoch = 0
+    private var pid: pid_t = 0
+    private var viewportObject: UInt64?
+    private var engine: ForgeEngine?
+    private var target: VideoTarget?
+
+    private var poa: Poa?
+    private let viewportQueue = DispatchQueue(label: "lava-forge-viewport")
+    private let commandQueue = DispatchQueue(label: "lava-forge-commands")
+
+    /// Main thread, always.
+    var onStatus: ((Status) -> Void)?
+    var onScene: ((SceneSummary) -> Void)?
+    var onTransform: ((Int32, Transform) -> Void)?
+    /// An auditioned clip's playhead: node, clip, seconds (below zero: stopped).
+    var onClipPlayback: ((Int32, String, Float) -> Void)?
+    var onNotice: ((String) -> Void)?
+    var onRate: ((Int) -> Void)?
+
+    init(host: any GPUResourceHost) {
+        videoHost = host as? any VideoFrameHost
+    }
+
+    // MARK: - Process
+
+    /// Starts an engine. Main thread — and it must stay the main thread: the
+    /// engine asks the kernel to signal it when its parent *thread* exits.
+    func start() {
+        guard let videoHost, let target = videoHost.videoTarget() else {
+            post(.unsupported(
+                "The viewport needs the Lava compositor. Run LavaForge with LAVA_CLIENT=1."
+            ))
+            return
+        }
+        let reference: String
+        let oid: UInt64
+        let instance: Int
+        do {
+            // The process's one runtime, the one the compositor connection
+            // already made: NPRPC refuses a second.
+            let rpc = try ClientRpcRuntime.start()
+            if poa == nil {
+                // Executed on a serial queue of our own, not on the transport
+                // thread: a `Present` blocks on a GPU fence and on the
+                // compositor, and the transport must stay free meanwhile.
+                poa = try rpc.createPoa(maxObjects: 16, dispatch: .queue(viewportQueue))
+            }
+            lock.lock()
+            epoch += 1
+            instance = epoch
+            lock.unlock()
+            let id = try poa!.activateObject(ViewportServant(link: self, epoch: instance), flags: .shm)
+            guard let made = ForgeReference.string(for: id) else {
+                throw ForgeCallError.timedOut
+            }
+            reference = made
+            oid = id.object_id
+        } catch {
+            post(.stopped("Could not offer the engine a viewport: \(error)"))
+            return
+        }
+
+        let engine = Self.enginePath()
+        guard let child = spawn(engine, arguments: ["--viewport", reference]) else {
+            poa?.deactivateObject(oid)
+            post(.stopped("Could not start \(engine)."))
+            return
+        }
+        lock.lock()
+        pid = child
+        viewportObject = oid
+        self.target = target
+        lock.unlock()
+        post(.starting)
+
+        // NPRPC says nothing when a peer goes, so a thread waits on the
+        // process itself.
+        let waiter = Thread { [self] in
+            var status: Int32 = 0
+            waitpid(child, &status, 0)
+            engineStopped(instance: instance, status: status)
+        }
+        waiter.name = "lava-forge-waitpid"
+        waiter.start()
+    }
+
+    /// Main thread. Kills the engine; its waiter retires it and starts the
+    /// next, so the two never hold buffers on the compositor at once.
+    func restart() {
+        lock.lock()
+        let running = pid
+        lock.unlock()
+        guard running > 0 else {
+            start()
+            return
+        }
+        restartWhenStopped = true
+        // A kill rather than a call, because a wedged engine answers none.
+        kill(running, SIGKILL)
+    }
+
+    private var restartWhenStopped = false
+
+    private static func enginePath() -> String {
+        if let explicit = ProcessInfo.processInfo.environment["LAVA_FORGE_ENGINE"] {
+            return explicit
+        }
+        let me = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
+            ?? CommandLine.arguments[0]
+        return (me as NSString).deletingLastPathComponent + "/LavaForgeEngine"
+    }
+
+    /// Starts the engine with its stderr on a pipe of ours, so that what a
+    /// dying script said reaches the window (`lastWords`). Everything is
+    /// passed on to our own stderr as well.
+    private func spawn(_ path: String, arguments: [String]) -> pid_t? {
+        let args = [path] + arguments
+        var argv: [UnsafeMutablePointer<CChar>?] = args.map { strdup($0) } + [nil]
+        // A crash backtrace that is quick to write: the crashed thread,
+        // symbolicated without inlined frames. The full one took 11 s in a
+        // debug build, with the viewport frozen on its last frame and the
+        // app none the wiser until it ended. A user's own setting wins.
+        var env = ProcessInfo.processInfo.environment
+        if env["SWIFT_BACKTRACE"] == nil {
+            env["SWIFT_BACKTRACE"] = "enable=yes,interactive=no,color=no,threads=crashed,"
+                + "registers=none,images=none,symbolicate=fast"
+        }
+        var envp: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            for arg in argv { free(arg) }
+            for item in envp { free(item) }
+        }
+
+        var pipe: [Int32] = [-1, -1]
+        guard pipe2(&pipe, O_CLOEXEC) == 0 else { return nil }
+        lock.lock()
+        stderrTail = []
+        lock.unlock()
+        var actions = posix_spawn_file_actions_t()
+        posix_spawn_file_actions_init(&actions)
+        defer { posix_spawn_file_actions_destroy(&actions) }
+        // dup2 clears close-on-exec on the copy, so only fd 2 survives.
+        posix_spawn_file_actions_adddup2(&actions, pipe[1], 2)
+
+        var child: pid_t = 0
+        let spawned = posix_spawn(&child, path, &actions, nil, &argv, &envp) == 0
+        close(pipe[1])
+        guard spawned else {
+            close(pipe[0])
+            return nil
+        }
+        let readEnd = pipe[0]
+        let reader = Thread { [self] in readStderr(readEnd) }
+        reader.name = "lava-forge-engine-stderr"
+        reader.start()
+        return child
+    }
+
+    /// The engine's last lines, newest last.
+    private var stderrTail: [String] = []
+
+    /// Until every writer is gone — the engine, and the backtracer it runs.
+    private func readStderr(_ fd: Int32) {
+        defer { close(fd) }
+        var pending = [UInt8]()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n < 0, errno == EINTR { continue }
+            guard n > 0 else { break }
+            FileHandle.standardError.write(Data(chunk[0..<n]))
+            pending += chunk[0..<n]
+            while let newline = pending.firstIndex(of: 10) {
+                let line = String(decoding: pending[..<newline], as: UTF8.self)
+                pending.removeSubrange(...newline)
+                lock.lock()
+                stderrTail.append(line)
+                if stderrTail.count > 60 { stderrTail.removeFirst(stderrTail.count - 60) }
+                lock.unlock()
+            }
+        }
+    }
+
+    /// What Swift printed when it trapped — `…/Scripts.swift:58: Fatal error:
+    /// Pulse broke` — from the end of the engine's stderr.
+    private func lastWords() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let line = stderrTail.last(where: { $0.contains("Fatal error:") }) else { return nil }
+        // The path as far as the file's name.
+        guard let colon = line.range(of: ": Fatal error:") else { return line }
+        let place = line[..<colon.lowerBound]
+        let file = place.split(separator: "/").last.map(String.init) ?? String(place)
+        return file + line[colon.lowerBound...]
+    }
+
+    private func engineStopped(instance: Int, status: Int32) {
+        let how: String
+        // WIFEXITED / WTERMSIG are macros; this is what they expand to.
+        if status & 0x7f == 0 {
+            how = "The engine exited (status \((status >> 8) & 0xff))."
+        } else {
+            let signal = status & 0x7f
+            let name = strsignal(signal).map { String(cString: $0) } ?? "signal \(signal)"
+            how = "The engine stopped: \(name)."
+                + (lastWords().map { " \($0)." } ?? "")
+        }
+        lock.lock()
+        let oid = viewportObject
+        latest = nil
+        previewLatest = nil
+        engine = nil
+        pid = 0
+        viewportObject = nil
+        lock.unlock()
+        // Calls it made and we have not run yet now fail for it rather than
+        // reaching the next engine's object; `ViewportServant` also checks
+        // the epoch for the ones already queued.
+        if let oid { poa?.deactivateObject(oid) }
+
+        MainQueue.async { [self] in
+            ViewInvalidation.markNeedsRedraw()
+            // Registered from main-queue work, so it runs after the frame
+            // about to be drawn — the first that names none of these textures.
+            FrameTasks.after { [self] in
+                lock.lock()
+                var gone = sets.reset()
+                if let partial = arriving { gone += partial.handles.values }
+                arriving = nil
+                gone += previewSets.reset()
+                if let partial = previewArriving { gone += partial.handles.values }
+                previewArriving = nil
+                lock.unlock()
+                for handle in gone { videoHost?.detachVideoBuffer(handle) }
+                if restartWhenStopped {
+                    restartWhenStopped = false
+                    start()
+                } else {
+                    post(.stopped(how))
+                }
+            }
+        }
+        _ = instance
+    }
+
+    // MARK: - Calls to the engine
+
+    /// Queues a call to the engine, in order with every other.
+    func send(_ what: String, _ call: @escaping @Sendable (ForgeEngine) async throws -> Void) {
+        lock.lock()
+        let engine = engine
+        lock.unlock()
+        guard let engine else { return }
+        commandQueue.async { [self] in
+            do {
+                try blockingCall(timeout: 5) { try await call(engine) }
+            } catch let failure as EngineFailure {
+                notice(failure.message)
+            } catch {
+                // Usually the engine has just gone; its waiter says so.
+                FileHandle.standardError.write(Data("LavaForge: \(what) failed: \(error)\n".utf8))
+            }
+        }
+    }
+
+    /// An `[unreliable]` call, sent from the calling thread at once.
+    ///
+    /// Nothing comes back, so it need not wait its turn on the command queue,
+    /// where a `LoadScripts` or `Resize` in progress would hold a drag's
+    /// motion until it finished. It can overtake a reliable call still queued
+    /// there — a pick on release ahead of the drag's last motion is not
+    /// possible, since motion stops before the release is sent.
+    func sendUnreliable(_ call: (ForgeEngine) -> Void) {
+        lock.lock()
+        let engine = engine
+        lock.unlock()
+        guard let engine else { return }
+        call(engine)
+    }
+
+    // MARK: - The engine's calls (viewport queue)
+
+    fileprivate func isCurrent(_ instance: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return instance == epoch && pid != 0
+    }
+
+    fileprivate func hello(engine reference: String, instance: Int) {
+        guard isCurrent(instance),
+              let proxy = ForgeReference.connect(reference, as: ForgeEngine.self, timeoutMs: 5000)
+        else { return }
+        lock.lock()
+        engine = proxy
+        let target = target
+        lock.unlock()
+        guard let target else { return }
+        commandQueue.async { [self] in
+            do {
+                let device = try blockingCall(timeout: 10) {
+                    try await proxy.start(renderNode: target.renderNode, modifiers: target.modifiers)
+                }
+                post(.running(device: device))
+                // The next paint asks for buffers at the viewport's size.
+                MainQueue.async { ViewInvalidation.markNeedsRedraw() }
+            } catch let failure as EngineFailure {
+                post(.stopped(failure.message))
+            } catch {
+                post(.stopped("The engine did not start: \(error)"))
+            }
+        }
+    }
+
+    fileprivate func attach(target: UInt32, generation: UInt32, slot: UInt32, count: UInt32,
+                            dmabuf: Int32, layout: ForgeBufferLayout, instance: Int) {
+        guard isCurrent(instance), let videoHost else { return }
+        let wanted = VideoBufferLayout(
+            width: layout.width, height: layout.height, fourcc: layout.fourcc,
+            modifier: layout.modifier, offset: layout.planeOffset, stride: layout.stride
+        )
+        let handle = videoHost.attachVideoBuffer(fd: dmabuf, layout: wanted)
+
+        lock.lock()
+        let isPreview = target == 1
+        var curArriving = isPreview ? previewArriving : arriving
+        if curArriving?.generation != generation { curArriving = (generation, count, [:]) }
+        guard let handle else {
+            let partial = Array(curArriving?.handles.values ?? [:].values)
+            if isPreview {
+                previewArriving = nil
+                previewSets.requestFailed()
+            } else {
+                arriving = nil
+                sets.requestFailed()
+            }
+            lock.unlock()
+            for made in partial { videoHost.detachVideoBuffer(made) }
+            notice("The compositor refused a \(layout.width)×\(layout.height) frame buffer.")
+            return
+        }
+        curArriving!.handles[slot] = handle
+        var done: BufferSets.Set?
+        if curArriving!.handles.count == Int(count) {
+            let handles = (0..<count).compactMap { curArriving!.handles[$0] }
+            done = .init(generation: generation, handles: handles, width: layout.width, height: layout.height)
+            curArriving = nil
+        }
+        if isPreview {
+            previewArriving = curArriving
+            if let done { previewSets.arrived(done) }
+        } else {
+            arriving = curArriving
+            if let done { sets.arrived(done) }
+        }
+        lock.unlock()
+    }
+
+    fileprivate func present(target: UInt32, generation: UInt32, slot: UInt32, fence: Int32?, instance: Int) {
+        guard isCurrent(instance) else { return }
+        let isPreview = target == 1
+        lock.lock()
+        let handle = isPreview
+            ? previewSets.handle(generation: generation, index: slot)
+            : sets.handle(generation: generation, index: slot)
+        lock.unlock()
+        guard let handle, let videoHost else { return }
+        let shown = fence.map { videoHost.showVideoBuffer(handle, ready: $0) }
+            ?? videoHost.showVideoBuffer(handle)
+        guard let frame = shown else { return }
+        var rate: Int?
+        lock.lock()
+        if isPreview {
+            previewLatest = (frame, generation)
+        } else {
+            latest = (frame, generation)
+            shownThisSecond += 1
+            let now = Date()
+            if now.timeIntervalSince(secondStarted) >= 1 {
+                rate = shownThisSecond
+                shownThisSecond = 0
+                secondStarted = now
+            }
+        }
+        lock.unlock()
+        MainQueue.async { [self, rate] in
+            ViewInvalidation.markNeedsRedraw()
+            if let rate { onRate?(rate) }
+        }
+    }
+
+    fileprivate func sceneChanged(_ scene: ForgeScene, instance: Int) {
+        guard isCurrent(instance) else { return }
+        let summary = SceneSummary(scene)
+        MainQueue.async { [self] in onScene?(summary) }
+    }
+
+    fileprivate func transformChanged(node: Int32, _ transform: ForgeTransform, instance: Int) {
+        guard isCurrent(instance) else { return }
+        let value = Transform(transform)
+        MainQueue.async { [self] in onTransform?(node, value) }
+    }
+
+    fileprivate func clipPlayback(node: Int32, clip: String, time: Float, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onClipPlayback?(node, clip, time) }
+    }
+
+    fileprivate func notice(_ message: String) {
+        MainQueue.async { [self] in onNotice?(message) }
+    }
+
+    // MARK: - Main thread
+
+    /// The newest frame for `target` (0 = main viewport, 1 = camera preview).
+    func currentFrame(target: UInt32 = 0) -> (frame: VideoFrame, generation: UInt32)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return target == 1 ? previewLatest : latest
+    }
+
+    /// Paint drew a frame of `generation` on `target`. Once presented, older
+    /// buffer sets are named by nothing and can be detached.
+    func noteDrawn(target: UInt32 = 0, generation: UInt32) {
+        FrameTasks.after { [self] in
+            lock.lock()
+            let gone = target == 1
+                ? previewSets.presented(generation: generation)
+                : sets.presented(generation: generation)
+            lock.unlock()
+            for handle in gone { videoHost?.detachVideoBuffer(handle) }
+        }
+    }
+
+    /// Clears the preview target's cached frame and detaches its buffers when
+    /// the Camera Preview window closes.
+    func clearPreview() {
+        lock.lock()
+        previewLatest = nil
+        lock.unlock()
+        FrameTasks.after { [self] in
+            lock.lock()
+            var gone = previewSets.reset()
+            if let partial = previewArriving { gone += partial.handles.values }
+            previewArriving = nil
+            lock.unlock()
+            for handle in gone { videoHost?.detachVideoBuffer(handle) }
+        }
+    }
+
+    /// The viewport's size in pixels; every paint calls it, and only a change
+    /// the buffer book allows reaches the engine.
+    func setSize(width: Float, height: Float) {
+        lock.lock()
+        let hasEngine = engine != nil
+        let wanted = hasEngine
+            ? sets.request(width: UInt32(max(0, width.rounded())), height: UInt32(max(0, height.rounded())))
+            : nil
+        lock.unlock()
+        guard let wanted else { return }
+        send("Resize") { [self] engine in
+            do {
+                try await engine.resize(width: wanted.width, height: wanted.height)
+            } catch {
+                resizeFailed()
+                throw error
+            }
+        }
+    }
+
+    /// The next paint asks again.
+    private func resizeFailed() {
+        lock.lock()
+        sets.requestFailed()
+        lock.unlock()
+    }
+
+    private func post(_ status: Status) {
+        if Thread.isMainThread {
+            onStatus?(status)
+        } else {
+            MainQueue.async { [self] in onStatus?(status) }
+        }
+    }
+}
+
+/// `ForgeViewport`: one per engine started, run on the viewport queue.
+///
+/// The epoch is which engine this object was made for. A call from an engine
+/// that has since been replaced does nothing — above all, it attaches nothing,
+/// since no one would ever detach it.
+private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
+    private weak var link: EngineLink?
+    private let epoch: Int
+
+    init(link: EngineLink, epoch: Int) {
+        self.link = link
+        self.epoch = epoch
+        super.init()
+    }
+
+    override func hello(engine: String) {
+        link?.hello(engine: engine, instance: epoch)
+    }
+
+    override func attachBuffer(target: UInt32, generation: UInt32, slot: UInt32, count: UInt32,
+                               dmabuf: UniqueFD, layout: ForgeBufferLayout) {
+        link?.attach(target: target, generation: generation, slot: slot, count: count,
+                     dmabuf: dmabuf.rawValue, layout: layout, instance: epoch)
+    }
+
+    override func present(target: UInt32, generation: UInt32, slot: UInt32, done: UniqueFD) {
+        link?.present(target: target, generation: generation, slot: slot, fence: done.rawValue, instance: epoch)
+    }
+
+    override func presentFinished(target: UInt32, generation: UInt32, slot: UInt32) {
+        link?.present(target: target, generation: generation, slot: slot, fence: nil, instance: epoch)
+    }
+
+    override func sceneChanged(scene: ForgeScene) {
+        link?.sceneChanged(scene, instance: epoch)
+    }
+
+    override func transformChanged(node: Int32, transform: ForgeTransform) {
+        link?.transformChanged(node: node, transform, instance: epoch)
+    }
+
+    override func failed(message: String) {
+        link?.notice(message)
+    }
+
+    override func clipPlayback(node: Int32, clip: String, time: Float) {
+        link?.clipPlayback(node: node, clip: clip, time: time, instance: epoch)
+    }
+}

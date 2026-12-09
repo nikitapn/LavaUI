@@ -1,4 +1,5 @@
 import Foundation
+import LavaBakedScene
 import LavaClient
 import LavaIDL
 import LavaUI
@@ -56,6 +57,18 @@ final class LockModel {
     private static let keypadEnter: Int32 = 335
     private static let keyU: Int32 = 85
 
+    /// Optional live 3D lava lamp embedded on the right side of the lock screen.
+    @ObservationIgnored var lamp: BakedSceneController?
+    private static let baseHeater: Float = 1.52
+    private static let baseBuoyancy: Float = 1.50
+
+    private func syncLampActivity() {
+        guard let lamp else { return }
+        let activity = min(Float(typed) / 12.0, 1.0)
+        lamp.setFloat("heater", Self.baseHeater + activity * 1.1)
+        lamp.setFloat("buoyancy", Self.baseBuoyancy + activity * 0.3)
+    }
+
     /// Typing is accepted while a check runs. It used to be swallowed, and
     /// the delay PAM puts on a wrong password is exactly when people retype:
     /// the first characters of the next attempt vanished, so it was refused
@@ -73,6 +86,7 @@ final class LockModel {
         // Typing again is answering the last refusal; its message has done
         // its job.
         if status == .rejected { status = .locked }
+        syncLampActivity()
         return true
     }
 
@@ -88,6 +102,7 @@ final class LockModel {
                 for index in keep..<password.count { password[index] = 0 }
                 password.removeSubrange(keep...)
                 typed = boundaries.count
+                syncLampActivity()
             }
             return true
         case KeyCode.escape:
@@ -125,6 +140,7 @@ final class LockModel {
     func apply(_ state: LockState) {
         // The compositor's `checking` for an attempt this screen already shows
         // as checking changes nothing; anything else is news.
+        let wasRejected = status == .rejected
         status = state.status
         failures = state.failures
         user = state.user
@@ -132,6 +148,9 @@ final class LockModel {
         capsLock = state.capsLock
         numLock = state.numLock
         layout = state.layout
+        if status == .rejected, !wasRejected {
+            lamp?.trigger("flare")
+        }
         if status == .rejected, submitWhenAnswered {
             submitWhenAnswered = false
             submit()
@@ -143,6 +162,7 @@ final class LockModel {
         password.removeAll()
         boundaries.removeAll()
         typed = 0
+        syncLampActivity()
     }
 
     func tick() {
@@ -180,6 +200,7 @@ struct Fonts {
 struct LockView: View {
     let model: LockModel
     let fonts: Fonts
+    let lamp: BakedSceneController?
 
     /// The one keyboard target: there is nothing else on this screen to type
     /// into, and a lock screen that waited for a click first would be one
@@ -193,26 +214,32 @@ struct LockView: View {
             onChar: { [model] character in model.type(character) }
         )
 
-        return VStack(flexGrow: 1, alignment: .center, spacing: 14) {
-            Spacer()
-            Text(model.time, color: Palette.text, font: fonts.clock)
-            Text(model.date, color: Palette.dim, font: fonts.date)
-            Spacer().frame(height: .pt(48))
-            Text(model.user, color: Palette.text, font: fonts.body)
-            PasswordField(model: model)
-            Text(statusLine, color: statusColor, font: fonts.body)
-            // PAM's own words — `pam_faillock`'s "the account is locked" is
-            // why a right password is refused, and nothing else would say so.
-            if !model.message.isEmpty {
-                Text(model.message, color: Palette.wrong)
+        return HStack(flexGrow: 1, alignment: .center, spacing: 0) {
+            VStack(flexGrow: 1, alignment: .center, spacing: 14) {
+                Spacer()
+                Text(model.time, color: Palette.text, font: fonts.clock)
+                Text(model.date, color: Palette.dim, font: fonts.date)
+                Spacer().frame(height: .pt(48))
+                Text(model.user, color: Palette.text, font: fonts.body)
+                PasswordField(model: model)
+                Text(statusLine, color: statusColor, font: fonts.body)
+                // PAM's own words — `pam_faillock`'s "the account is locked" is
+                // why a right password is refused, and nothing else would say so.
+                if !model.message.isEmpty {
+                    Text(model.message, color: Palette.wrong)
+                }
+                Text(keyboardLine, color: Palette.warn)
+                Spacer()
+                Text(
+                    "Type your password and press Enter",
+                    color: Palette.dim
+                )
+                .padding(.bottom, 32)
             }
-            Text(keyboardLine, color: Palette.warn)
-            Spacer()
-            Text(
-                "Type your password and press Enter",
-                color: Palette.dim
-            )
-            .padding(.bottom, 32)
+            if let lamp {
+                BakedScene(controller: lamp, width: .pt(420), height: .pt(760))
+                    .padding(.trailing, 64)
+            }
         }
         .background(Gradient(from: Palette.glow, to: Palette.behind))
     }
@@ -317,9 +344,47 @@ func face(_ pixelSize: Float) -> UIFont? {
 }
 
 let fonts = Fonts(clock: face(96), date: face(24), body: face(20))
+
+/// Finds the lock-screen 3D lamp scene if present (`LAVA_LOCK_SCENE`, or
+/// `Examples/ForgeDemo/lock_lamp.json` alongside the repo/resources).
+func findLampScene() -> String? {
+    if let explicit = ProcessInfo.processInfo.environment["LAVA_LOCK_SCENE"], !explicit.isEmpty,
+       FileManager.default.fileExists(atPath: explicit) {
+        return explicit
+    }
+    var candidates: [String] = []
+    let root = LavaResources.root
+    if !root.isEmpty {
+        let base = (root as NSString).deletingLastPathComponent
+        candidates.append(base + "/Examples/ForgeDemo/lock_lamp.json")
+        candidates.append(root + "/Examples/ForgeDemo/lock_lamp.json")
+    }
+    let cwd = FileManager.default.currentDirectoryPath
+    candidates.append(cwd + "/Examples/ForgeDemo/lock_lamp.json")
+    let exe = (try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe"))
+        ?? CommandLine.arguments[0]
+    var dir = (exe as NSString).deletingLastPathComponent
+    for _ in 0..<5 {
+        candidates.append(dir + "/Examples/ForgeDemo/lock_lamp.json")
+        let parent = (dir as NSString).deletingLastPathComponent
+        if parent == dir { break }
+        dir = parent
+    }
+    return candidates.first(where: { FileManager.default.fileExists(atPath: $0) })
+}
+
+let lampController: BakedSceneController? = {
+    guard let scenePath = findLampScene() else { return nil }
+    let controller = BakedSceneController(
+        host: editor.resources, scenePath: scenePath, camera: "LockScreen", width: 420, height: 760
+    )
+    return controller.start() ? controller : nil
+}()
+
 // Touched only from the frame loop; the closures that reach it hop there
 // first. Same arrangement as the panel's clock.
 nonisolated(unsafe) let model = LockModel()
+model.lamp = lampController
 model.tick()
 
 LavaClient.onLockState { state in model.apply(state) }
@@ -331,4 +396,4 @@ Thread.detachNewThread {
     }
 }
 
-LavaClient.run(editor: editor) { LockView(model: model, fonts: fonts) }
+LavaClient.run(editor: editor) { LockView(model: model, fonts: fonts, lamp: lampController) }

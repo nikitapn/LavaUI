@@ -78,6 +78,6 @@ public enum FileIndex {
         let index = shared?.index
         lock.unlock()
         guard let index else { return }
-        Task.detached { await index.noteOpened(path: path, appId: appId) }
+        Task.detached { index.noteOpened(path: path, appId: appId) }
     }
 }

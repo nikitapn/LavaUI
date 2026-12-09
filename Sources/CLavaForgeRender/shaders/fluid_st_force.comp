@@ -1,0 +1,71 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
+#include "volume_common.glsl"
+
+// Surface tension between wax particles: the curvature term of Akinci et
+// al. 2013, from the normals, which pulls a bulge in and makes a neck thin
+// until it snaps. Their cohesion term is left out: it pulls neighbours to
+// half the kernel radius, which assumes a kernel about four particles
+// across, and this one (a cell) is 1.6 — it packed particles closer than
+// rest, into clumps with holes between, and the wax came out spongy and
+// swollen. Holding wax together is the density constraint's pull. This is what rounds a
+// blob into an egg and pinches it off a plume's stem — a neck one or two
+// cells across, which the grid cannot see at all: averaged into cells, the
+// pull from opposite sides of the neck cancels. Here it acts particle on
+// particle, and FLIP keeps a particle's own velocity across the grid step.
+//
+// `cohesion` (fluid2.z) scales it.
+
+layout(std430, set = 0, binding = 0) readonly buffer Particles { Particle particles[]; };
+layout(std430, set = 0, binding = 12) readonly buffer BinCount { uint binCount[]; };
+layout(std430, set = 0, binding = 13) readonly buffer BinItems { uint binItems[]; };
+layout(std430, set = 0, binding = 14) readonly buffer Lambda { vec2 lambda[]; };
+layout(std430, set = 0, binding = 15) readonly buffer Normal { vec4 normal[]; };
+layout(std430, set = 0, binding = 16) writeonly buffer Accel { vec4 accel[]; };
+
+void main() {
+  uint i = gl_GlobalInvocationID.x;
+  if (i >= pc.res.w) return;
+
+  float h = pbfRadius();
+  float h2 = h * h;
+  float rho0 = pbfRestDensity();
+  vec3 pi = particles[i].posTemp.xyz;
+  float rhoI = lambda[i].y;
+  vec3 nI = normal[i].xyz;
+  ivec3 home = cellOf(pi);
+  ivec3 maxC = ivec3(pc.res.xyz) - 1;
+
+  vec3 a = vec3(0.0);
+  for (int dz = -1; dz <= 1; ++dz) {
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        ivec3 c = home + ivec3(dx, dy, dz);
+        if (any(lessThan(c, ivec3(0))) || any(greaterThan(c, maxC))) continue;
+        uint cell = cellIndex(uvec3(c));
+        uint count = min(binCount[cell], kBinCapacity);
+        for (uint k = 0u; k < count; ++k) {
+          uint j = binItems[cell * kBinCapacity + k];
+          if (j == i) continue;
+          vec3 r = pi - particles[j].posTemp.xyz;
+          float r2 = dot(r, r);
+          if (r2 >= h2) continue;
+          // Symmetrised so a sparse surface pulls as hard as a full one.
+          float K = 2.0 * rho0 / max(rhoI + lambda[j].y, 1e-3);
+          a -= K * (nI - normal[j].xyz);
+        }
+      }
+    }
+  }
+  // Not against the glass, the floor or the cap: a particle there is
+  // missing neighbours only because the wall is, and tension would peel
+  // the pool off the floor and the wax off the glass. Wax wets them.
+  float wall = smoothstep(0.0, h, wallClearance(pi));
+  // A surface particle's sum is O(30) in these units, which at full scale
+  // was forty times the buoyancy: the normals are noisy at this resolution,
+  // and a force that size jostled the wax apart like heat and swelled it.
+  // Scaled so that cohesion 0.5 is about as strong as a hot blob's lift.
+  const float kScale = 0.03;
+  accel[i] = vec4(a * (kScale * pc.fluid2.z) * wall, 0.0);
+}
