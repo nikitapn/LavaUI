@@ -1,4 +1,5 @@
 import Foundation
+import LavaClient
 import LavaForgeAPI
 import LavaForgeCore
 import LavaUI
@@ -52,6 +53,7 @@ final class ForgeSession: @unchecked Sendable {
     /// Active fly-camera state: true while Right Mouse Button is held in the viewport.
     @ObservationIgnored var isFlying = false
     @ObservationIgnored private var flyMask: UInt8 = 0
+    @ObservationIgnored private var previewWindow: WindowID?
     @ObservationIgnored private var crashAsked = false
     /// What this engine was asked to load. Set when asking, not when it
     /// answers: a script that traps while being made never lets it answer.
@@ -117,6 +119,35 @@ final class ForgeSession: @unchecked Sendable {
         scene.selectedFluid = params
         let fp = ForgeFluidParams(params)
         link.send("SetFluidParams") { try await $0.setFluidParams(node: id, params: fp) }
+    }
+
+    func setCameraConfig(_ config: CameraConfig) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedCamera = config
+        let fc = ForgeCameraConfig(config)
+        link.send("SetCameraConfig") { try await $0.setCameraConfig(node: id, config: fc) }
+    }
+
+    func openCameraPreview(for nodeID: Int32) {
+        let cam = scene.selectedCamera
+        link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: nodeID) }
+        guard previewWindow == nil else { return }
+        let title = selectedEntry.map { "Camera — \($0.name)" } ?? "Camera Preview"
+        previewWindow = LavaClient.openWindow(
+            title: title,
+            width: Float(max(cam.width, 160)),
+            height: Float(max(cam.height, 160)) + 36,
+            frame: .client,
+            onClose: { [weak self] in self?.closeCameraPreview() },
+            makeRoot: { [self] in CameraPreviewView(session: self, title: title) }
+        )
+    }
+
+    func closeCameraPreview() {
+        previewWindow = nil
+        link.clearPreview()
+        link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: -1) }
     }
 
     func setMaterial(color: Vec4, emissive: Float) {

@@ -36,6 +36,52 @@ public enum Shape: UInt8, Sendable {
     case mesh = 1
     /// Draws the surface its children make together: a `MetaballVolume`.
     case volume = 2
+    /// A scene camera with configurable render dimensions and FOV.
+    case camera = 3
+}
+
+/// Configurable camera attached to a `SceneNode`: defines its own render
+/// target dimensions, vertical FOV, clip planes, and optional transparent
+/// background (for embedding into overlays or a lock screen).
+public struct CameraConfig: Equatable, Codable, Sendable {
+    public var fovDegrees: Float
+    public var near: Float
+    public var far: Float
+    public var width: UInt32
+    public var height: UInt32
+    public var transparent: Bool
+
+    public init(
+        fovDegrees: Float = 45, near: Float = 0.1, far: Float = 200,
+        width: UInt32 = 420, height: UInt32 = 760, transparent: Bool = false
+    ) {
+        self.fovDegrees = fovDegrees
+        self.near = near
+        self.far = far
+        self.width = width
+        self.height = height
+        self.transparent = transparent
+    }
+
+    public var aspect: Float { Float(max(width, 1)) / Float(max(height, 1)) }
+
+    public var projection: Mat4 {
+        Mat4.perspective(
+            fovY: min(max(fovDegrees, 10), 140) * .pi / 180,
+            aspect: max(aspect, 0.01),
+            near: max(near, 0.01),
+            far: max(far, near + 0.1)
+        )
+    }
+
+    /// View matrix for a camera node at `world`: sits at `world.c3`, looks
+    /// down local `-Z`, with local `+Y` as up.
+    public static func viewMatrix(world: Mat4) -> Mat4 {
+        let eye = Vec3(world.c3.x, world.c3.y, world.c3.z)
+        let forward = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
+        let up = Vec3(world.c1.x, world.c1.y, world.c1.z).normalized
+        return Mat4.lookAt(eye: eye, target: eye + forward, up: up)
+    }
 }
 
 /// A see-through, refracting material: what is behind it is seen bent and
@@ -177,14 +223,20 @@ public struct SceneNode: Equatable, Sendable {
     public var volume: MetaballVolume?
     /// Drawn as glass rather than lit paint. A mesh's own; a volume ignores it.
     public var glass: Glass?
+    /// Camera component: renders the scene from this node's pose at its own resolution.
+    public var camera: CameraConfig?
 
-    public var shape: Shape { volume != nil ? .volume : mesh < 0 ? .group : .mesh }
+    public var shape: Shape {
+        if camera != nil { return .camera }
+        if volume != nil { return .volume }
+        return mesh < 0 ? .group : .mesh
+    }
 
     public init(
         id: Int32, name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
         emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
-        glass: Glass? = nil
+        glass: Glass? = nil, camera: CameraConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -197,6 +249,7 @@ public struct SceneNode: Equatable, Sendable {
         self.script = script
         self.volume = volume
         self.glass = glass
+        self.camera = camera
     }
 }
 
@@ -216,7 +269,7 @@ public struct Scene: Sendable {
         _ name: String, parent: Int32 = -1, transform: Transform = Transform(),
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
         emissive: Float = 0, script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
-        glass: Glass? = nil
+        glass: Glass? = nil, camera: CameraConfig? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
         let id = nextID
@@ -224,7 +277,7 @@ public struct Scene: Sendable {
         nodes.append(SceneNode(
             id: id, name: name, parent: parent, transform: transform,
             mesh: mesh, color: color, checker: checker, emissive: emissive, script: script,
-            volume: volume, glass: glass
+            volume: volume, glass: glass, camera: camera
         ))
         return id
     }
@@ -318,9 +371,11 @@ public struct Scene: Sendable {
     /// to click on.
     public func pick(_ ray: Ray, bounds: (Int32) -> Box?) -> Int32? {
         var best: (id: Int32, t: Float)?
-        for (node, world) in zip(nodes, worldMatrices()) where node.mesh >= 0 || node.volume != nil {
-            guard let box = node.volume?.box ?? bounds(node.mesh), let inverse = world.inverse
-            else { continue }
+        let cameraPickBox = Box(min: Vec3(repeating: -0.25), max: Vec3(repeating: 0.25))
+        for (node, world) in zip(nodes, worldMatrices())
+        where node.mesh >= 0 || node.volume != nil || node.camera != nil {
+            let box = node.camera != nil ? cameraPickBox : (node.volume?.box ?? bounds(node.mesh))
+            guard let box, let inverse = world.inverse else { continue }
             // An affine map keeps the ray's parameter, so `t` in the node's
             // own space is comparable across nodes.
             let local = Ray(

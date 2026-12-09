@@ -87,6 +87,16 @@ message ForgeMaterial {
   emissive: f32;
 }
 
+/// Configurable scene camera component (for preview windows and embedded views).
+message ForgeCameraConfig {
+  fovDegrees: f32;
+  near: f32;
+  far: f32;
+  width: u32;
+  height: u32;
+  transparent: boolean;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
@@ -99,6 +109,10 @@ message ForgeScene {
   selectedMaterial: ForgeMaterial;
   /// Selected volume's fluid physics parameters (meaningful when selected is a volume).
   selectedFluid: ForgeFluidParams;
+  /// Selected camera's configuration (meaningful when selected is a camera).
+  selectedCamera: ForgeCameraConfig;
+  /// Node ID currently shown in the Camera Preview window, or -1.
+  previewCamera: i32;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
   gizmoMode: u8;
 }
@@ -133,24 +147,18 @@ interface ForgeViewport {
   /// The engine is up. `engine` is its `ForgeEngine`, as a reference string.
   void Hello(engine: in string);
 
-  /// Buffer `slot` of set `generation`, which has `count` buffers. A set is
-  /// complete — and replaces the one before — when its last buffer arrives.
-  /// One call per buffer because npidl has no `vector<fd>`, which is also how
-  /// the compositor's own `AttachVideoBuffer` takes them.
-  void AttachBuffer(generation: in u32, slot: in u32, count: in u32,
+  /// Buffer `slot` of set `generation` on render `target` (0 = main viewport,
+  /// 1 = camera preview), which has `count` buffers.
+  void AttachBuffer(target: in u32, generation: in u32, slot: in u32, count: in u32,
                     dmabuf: in fd, layout: in ForgeBufferLayout);
 
-  /// Buffer `slot` holds a frame; `done` is a sync_file that signals when the
-  /// engine's GPU work has finished.
-  ///
-  /// **The reply is the release**: the app answers after the compositor has
-  /// copied the frame, so the engine may draw into the buffer again as soon
-  /// as it arrives — the same contract as `lava.ShowVideoBuffer`.
-  void Present(generation: in u32, slot: in u32, done: in fd);
+  /// Buffer `slot` on `target` holds a frame; `done` is a sync_file that
+  /// signals when the engine's GPU work has finished.
+  void Present(target: in u32, generation: in u32, slot: in u32, done: in fd);
 
   /// `Present` for an engine that could not export a sync_file and waited on
   /// the CPU instead. A separate call because an `fd` cannot be optional.
-  void PresentFinished(generation: in u32, slot: in u32);
+  void PresentFinished(target: in u32, generation: in u32, slot: in u32);
 
   void SceneChanged(scene: in ForgeScene);
 
@@ -199,7 +207,14 @@ interface ForgeEngine {
   /// Updates a volume node's fluid simulation parameters live.
   void SetFluidParams(node: in i32, params: in ForgeFluidParams);
 
-  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume.
+  /// Updates a camera node's dimensions, FOV, and transparency live.
+  void SetCameraConfig(node: in i32, config: in ForgeCameraConfig);
+
+  /// Starts or stops rendering target 1 (the Camera Preview window) from `node`
+  /// (-1 stops the preview target and frees its buffers).
+  void SetPreviewCamera(node: in i32) raises(EngineFailure);
+
+  /// Dynamic scene editing: 0 group, 1 cube, 2 sphere, 3 plane, 4 fluid volume, 5 camera.
   i32 AddNode(kind: in u8, parent: in i32);
   void DeleteNode(node: in i32);
   i32 DuplicateNode(node: in i32);

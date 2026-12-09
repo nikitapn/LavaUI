@@ -29,6 +29,10 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedEmissive: Float
     /// Fluid parameters of `selected` (default when `selected` is not a volume).
     public var selectedFluid: FluidParams
+    /// Camera config of `selected` (default when `selected` is not a camera).
+    public var selectedCamera: CameraConfig
+    /// Node ID currently shown in the separate Camera Preview window, or -1.
+    public var previewCamera: Int32
     /// Active 3D viewport gizmo mode.
     public var gizmoMode: GizmoMode
 
@@ -38,6 +42,8 @@ public struct SceneSummary: Equatable, Sendable {
         selectedColor: Vec4 = Vec4(0.8, 0.8, 0.8, 1),
         selectedEmissive: Float = 0,
         selectedFluid: FluidParams = FluidParams(),
+        selectedCamera: CameraConfig = CameraConfig(),
+        previewCamera: Int32 = -1,
         gizmoMode: GizmoMode = .move
     ) {
         self.nodes = nodes
@@ -47,10 +53,15 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedColor = selectedColor
         self.selectedEmissive = selectedEmissive
         self.selectedFluid = selectedFluid
+        self.selectedCamera = selectedCamera
+        self.previewCamera = previewCamera
         self.gizmoMode = gizmoMode
     }
 
-    public init(_ scene: Scene, selected: Int32, paused: Bool, gizmoMode: GizmoMode = .move) {
+    public init(
+        _ scene: Scene, selected: Int32, paused: Bool,
+        gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1
+    ) {
         let sel = scene[selected]
         self.init(
             nodes: scene.nodes.map {
@@ -61,6 +72,8 @@ public struct SceneSummary: Equatable, Sendable {
             selectedColor: sel?.color ?? Vec4(0.8, 0.8, 0.8, 1),
             selectedEmissive: sel?.emissive ?? 0,
             selectedFluid: sel?.volume?.fluid ?? FluidParams(),
+            selectedCamera: sel?.camera ?? CameraConfig(),
+            previewCamera: previewCamera,
             gizmoMode: gizmoMode
         )
     }

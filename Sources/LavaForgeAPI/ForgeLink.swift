@@ -50,6 +50,24 @@ extension FluidParams {
     }
 }
 
+extension ForgeCameraConfig {
+    public init(_ c: CameraConfig) {
+        self.init(
+            fovDegrees: c.fovDegrees, near: c.near, far: c.far,
+            width: c.width, height: c.height, transparent: c.transparent
+        )
+    }
+}
+
+extension CameraConfig {
+    public init(_ c: ForgeCameraConfig) {
+        self.init(
+            fovDegrees: c.fovDegrees, near: c.near, far: c.far,
+            width: c.width, height: c.height, transparent: c.transparent
+        )
+    }
+}
+
 extension ForgeScene {
     public init(_ summary: SceneSummary) {
         let c = summary.selectedColor
@@ -61,6 +79,8 @@ extension ForgeScene {
             selectedTransform: ForgeTransform(summary.selectedTransform),
             selectedMaterial: ForgeMaterial(r: c.x, g: c.y, b: c.z, a: c.w, emissive: summary.selectedEmissive),
             selectedFluid: ForgeFluidParams(summary.selectedFluid),
+            selectedCamera: ForgeCameraConfig(summary.selectedCamera),
+            previewCamera: summary.previewCamera,
             gizmoMode: summary.gizmoMode.rawValue
         )
     }
@@ -79,6 +99,8 @@ extension SceneSummary {
             selectedColor: Vec4(m.r, m.g, m.b, m.a),
             selectedEmissive: m.emissive,
             selectedFluid: FluidParams(scene.selectedFluid),
+            selectedCamera: CameraConfig(scene.selectedCamera),
+            previewCamera: scene.previewCamera,
             gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move
         )
     }

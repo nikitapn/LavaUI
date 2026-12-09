@@ -124,6 +124,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var script: ScriptRecord?
         public var glass: GlassRecord?
         public var volume: VolumeRecord?
+        public var camera: CameraConfig?
     }
 
     public var version: Int = 1
@@ -163,7 +164,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 emissive: node.emissive != 0 ? node.emissive : nil,
                 script: node.script.map(ScriptRecord.init),
                 glass: node.glass.map(GlassRecord.init),
-                volume: node.volume.map(VolumeRecord.init)
+                volume: node.volume.map(VolumeRecord.init),
+                camera: node.camera
             )
         }
     }
@@ -210,7 +212,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 emissive: record.emissive ?? 0,
                 script: record.script?.binding,
                 volume: record.volume?.volume,
-                glass: record.glass?.glass
+                glass: record.glass?.glass,
+                camera: record.camera
             )
             scene.adopt(node)
         }

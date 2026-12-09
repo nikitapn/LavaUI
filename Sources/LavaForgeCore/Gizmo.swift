@@ -469,6 +469,46 @@ public enum Gizmo {
         return geo
     }
 
+    /// Emits wireframe overlay lines for a scene `CameraConfig` node: a lens
+    /// frustum pyramid pointing along local `-Z` plus an "up" indicator triangle
+    /// above the top edge so orientation and aspect ratio are immediately clear.
+    public static func buildCameraFrustum(
+        world: Mat4, config: CameraConfig, selected: Bool
+    ) -> [OverlayVertex] {
+        let eye = Vec3(world.c3.x, world.c3.y, world.c3.z)
+        let right = Vec3(world.c0.x, world.c0.y, world.c0.z).normalized
+        let up = Vec3(world.c1.x, world.c1.y, world.c1.z).normalized
+        let forward = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
+
+        let depth: Float = 0.85
+        let halfH = tanf(min(max(config.fovDegrees, 10), 140) * 0.5 * .pi / 180) * depth
+        let halfW = halfH * max(config.aspect, 0.1)
+        let center = eye + forward * depth
+        let tl = center - right * halfW + up * halfH
+        let tr = center + right * halfW + up * halfH
+        let br = center + right * halfW - up * halfH
+        let bl = center - right * halfW - up * halfH
+
+        // Up-indicator triangle sitting above the top frustum edge.
+        let upBaseL = center - right * (halfW * 0.35) + up * (halfH * 1.10)
+        let upBaseR = center + right * (halfW * 0.35) + up * (halfH * 1.10)
+        let upTip = center + up * (halfH * 1.48)
+
+        let col = selected ? colorHot : Vec4(0.75, 0.80, 0.90, 0.85)
+        let edges: [(Vec3, Vec3)] = [
+            (eye, tl), (eye, tr), (eye, br), (eye, bl),
+            (tl, tr), (tr, br), (br, bl), (bl, tl),
+            (upBaseL, upBaseR), (upBaseR, upTip), (upTip, upBaseL),
+        ]
+        var lines: [OverlayVertex] = []
+        lines.reserveCapacity(edges.count * 2)
+        for (a, b) in edges {
+            lines.append(OverlayVertex(a, col))
+            lines.append(OverlayVertex(b, col))
+        }
+        return lines
+    }
+
     private static func appendCone(
         into tris: inout [OverlayVertex], base: Vec3, tip: Vec3,
         u: Vec3, v: Vec3, radius: Float, color: Vec4

@@ -132,10 +132,18 @@ LFRenderer *lf_renderer_create(const char *render_node,
 
 void lf_renderer_destroy(LFRenderer *renderer);
 
-/// Replaces the buffer set with `count` new ones at this size, waiting for
-/// the GPU to finish with the old ones first. The compositor keeps its own
-/// reference to each import, so freeing ours does not take its texture away.
-/// Fills `out[0..count)`; returns 0, or -1 with a reason in `error`.
+/// Replaces the buffer set of render target `target` (0 = main viewport,
+/// 1 = camera preview) with `count` new ones at this size.
+int lf_renderer_allocate_target(LFRenderer *renderer, uint32_t target,
+                                uint32_t width, uint32_t height,
+                                uint32_t count, LFBufferInfo *out,
+                                char *error, size_t error_capacity);
+
+/// Frees all GPU buffers owned by render target `target` (e.g. when closing
+/// a camera preview window).
+void lf_renderer_release_target(LFRenderer *renderer, uint32_t target);
+
+/// Convenience wrapper for `lf_renderer_allocate_target` on target 0.
 int lf_renderer_allocate(LFRenderer *renderer, uint32_t width, uint32_t height,
                          uint32_t count, LFBufferInfo *out,
                          char *error, size_t error_capacity);
@@ -159,13 +167,20 @@ uint32_t lf_renderer_create_volume(LFRenderer *renderer, uint32_t x, uint32_t y,
 /// Frees a volume, after any frame drawing it. Unknown handles are ignored.
 void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
 
-/// Draws into buffer `index` of the current set. An instance naming a mesh
-/// the renderer does not have is skipped, and so is a volume.
-///
-/// Returns a sync_file descriptor that signals when the GPU has finished —
-/// the caller owns it — or -1 when one could not be exported, in which case
-/// this has already waited on the CPU and the buffer is finished on return.
-/// -2 on failure.
+/// Draws into buffer `index` of render target `target` (0 = main, 1 = camera
+/// preview). Set `step_volumes` to 0 on secondary targets so the fluid
+/// simulation does not advance twice per frame.
+int lf_renderer_draw_target(LFRenderer *renderer, uint32_t target, uint32_t index,
+                            const LFCamera *camera,
+                            const LFInstance *instances, uint32_t instance_count,
+                            const LFVolume *volumes, uint32_t volume_count,
+                            uint32_t step_volumes,
+                            const LFOverlayVertex *overlay_lines,
+                            uint32_t overlay_line_vertices,
+                            const LFOverlayVertex *overlay_tris,
+                            uint32_t overlay_tri_vertices);
+
+/// Convenience wrapper for `lf_renderer_draw_target` on target 0 with `step_volumes = 1`.
 int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
                      const LFCamera *camera,
                      const LFInstance *instances, uint32_t instance_count,

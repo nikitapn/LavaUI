@@ -52,9 +52,10 @@ constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 constexpr uint32_t kFourcc = 0x34324241;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
 constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
-// Descriptor sets: one per buffer, and a resize frees the old set before it
-// makes the new one. Eight is twice the most a set has ever been.
+// Descriptor sets: one per buffer, per render target.
 constexpr uint32_t kMaxSets = 8;
+// Simultaneous render targets: 0 = main editor viewport, 1 = camera preview.
+constexpr uint32_t kMaxTargets = 2;
 // Metaball volumes alive at once, each with a descriptor set of its own.
 constexpr uint32_t kMaxVolumes = 32;
 
@@ -183,6 +184,25 @@ bool hasExtension(const std::vector<VkExtensionProperties> &available,
                      });
 }
 
+struct RenderTarget {
+  VkImage scene = VK_NULL_HANDLE;
+  VkDeviceMemory sceneMemory = VK_NULL_HANDLE;
+  VkImageView sceneView = VK_NULL_HANDLE;
+  VkFramebuffer sceneFramebuffer = VK_NULL_HANDLE;
+  VkDescriptorSet sceneSet = VK_NULL_HANDLE;
+
+  VkImage depth = VK_NULL_HANDLE;
+  VkDeviceMemory depthMemory = VK_NULL_HANDLE;
+  VkImageView depthView = VK_NULL_HANDLE;
+
+  VkImage msaaColor = VK_NULL_HANDLE;
+  VkDeviceMemory msaaColorMemory = VK_NULL_HANDLE;
+  VkImageView msaaColorView = VK_NULL_HANDLE;
+
+  std::vector<Buffer> buffers;
+  uint32_t width = 0, height = 0;
+};
+
 }  // namespace
 
 struct LFRenderer {
@@ -200,14 +220,9 @@ struct LFRenderer {
   // (one subpass, the same formats), so every pipeline works in either.
   VkRenderPass pass = VK_NULL_HANDLE;
   VkRenderPass presentPass = VK_NULL_HANDLE;
-  VkImage scene = VK_NULL_HANDLE;
-  VkDeviceMemory sceneMemory = VK_NULL_HANDLE;
-  VkImageView sceneView = VK_NULL_HANDLE;
-  VkFramebuffer sceneFramebuffer = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
   /// Set 1: `scene`, for the second pass.
   VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
-  VkDescriptorSet sceneSet = VK_NULL_HANDLE;
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
@@ -250,23 +265,11 @@ struct LFRenderer {
   uint32_t nextVolume = 1;
   bool warnedNoVolumes = false;
 
-  VkImage depth = VK_NULL_HANDLE;
-  VkDeviceMemory depthMemory = VK_NULL_HANDLE;
-  VkImageView depthView = VK_NULL_HANDLE;
-  /// Multisampled colour target shared by both passes when `samples > 1`.
-  /// Pass 1 draws opaque geometry into it and resolves into `scene`; pass 2
-  /// loads it, draws glass and see-through geometry into it, and resolves
-  /// into the compositor's single-sample dma-buf.
   VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-  VkImage msaaColor = VK_NULL_HANDLE;
-  VkDeviceMemory msaaColorMemory = VK_NULL_HANDLE;
-  VkImageView msaaColorView = VK_NULL_HANDLE;
-
   bool hasMsaa() const { return samples != VK_SAMPLE_COUNT_1_BIT; }
 
   std::vector<uint64_t> modifiers;
-  std::vector<Buffer> buffers;
-  uint32_t width = 0, height = 0;
+  RenderTarget targets[kMaxTargets];
   bool canExportFence = false;
   std::string name;
 
@@ -286,10 +289,10 @@ struct LFRenderer {
     return UINT32_MAX;
   }
 
-  void destroyBuffers() {
+  void destroyTarget(RenderTarget &t) {
     if (device == VK_NULL_HANDLE) return;
     vkDeviceWaitIdle(device);
-    for (Buffer &b : buffers) {
+    for (Buffer &b : t.buffers) {
       if (b.cmd) vkFreeCommandBuffers(device, pool, 1, &b.cmd);
       if (b.fence) vkDestroyFence(device, b.fence, nullptr);
       if (b.done) vkDestroySemaphore(device, b.done, nullptr);
@@ -303,27 +306,33 @@ struct LFRenderer {
       release(b.overlayTris);
       if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
     }
-    buffers.clear();
-    if (sceneFramebuffer) vkDestroyFramebuffer(device, sceneFramebuffer, nullptr);
-    if (sceneView) vkDestroyImageView(device, sceneView, nullptr);
-    if (scene) vkDestroyImage(device, scene, nullptr);
-    if (sceneMemory) vkFreeMemory(device, sceneMemory, nullptr);
-    sceneFramebuffer = VK_NULL_HANDLE;
-    sceneView = VK_NULL_HANDLE;
-    scene = VK_NULL_HANDLE;
-    sceneMemory = VK_NULL_HANDLE;
-    if (msaaColorView) vkDestroyImageView(device, msaaColorView, nullptr);
-    if (msaaColor) vkDestroyImage(device, msaaColor, nullptr);
-    if (msaaColorMemory) vkFreeMemory(device, msaaColorMemory, nullptr);
-    msaaColorView = VK_NULL_HANDLE;
-    msaaColor = VK_NULL_HANDLE;
-    msaaColorMemory = VK_NULL_HANDLE;
-    if (depthView) vkDestroyImageView(device, depthView, nullptr);
-    if (depth) vkDestroyImage(device, depth, nullptr);
-    if (depthMemory) vkFreeMemory(device, depthMemory, nullptr);
-    depthView = VK_NULL_HANDLE;
-    depth = VK_NULL_HANDLE;
-    depthMemory = VK_NULL_HANDLE;
+    t.buffers.clear();
+    if (t.sceneFramebuffer) vkDestroyFramebuffer(device, t.sceneFramebuffer, nullptr);
+    if (t.sceneView) vkDestroyImageView(device, t.sceneView, nullptr);
+    if (t.scene) vkDestroyImage(device, t.scene, nullptr);
+    if (t.sceneMemory) vkFreeMemory(device, t.sceneMemory, nullptr);
+    t.sceneFramebuffer = VK_NULL_HANDLE;
+    t.sceneView = VK_NULL_HANDLE;
+    t.scene = VK_NULL_HANDLE;
+    t.sceneMemory = VK_NULL_HANDLE;
+    if (t.msaaColorView) vkDestroyImageView(device, t.msaaColorView, nullptr);
+    if (t.msaaColor) vkDestroyImage(device, t.msaaColor, nullptr);
+    if (t.msaaColorMemory) vkFreeMemory(device, t.msaaColorMemory, nullptr);
+    t.msaaColorView = VK_NULL_HANDLE;
+    t.msaaColor = VK_NULL_HANDLE;
+    t.msaaColorMemory = VK_NULL_HANDLE;
+    if (t.depthView) vkDestroyImageView(device, t.depthView, nullptr);
+    if (t.depth) vkDestroyImage(device, t.depth, nullptr);
+    if (t.depthMemory) vkFreeMemory(device, t.depthMemory, nullptr);
+    t.depthView = VK_NULL_HANDLE;
+    t.depth = VK_NULL_HANDLE;
+    t.depthMemory = VK_NULL_HANDLE;
+    t.width = 0;
+    t.height = 0;
+  }
+
+  void destroyBuffers() {
+    for (uint32_t i = 0; i < kMaxTargets; ++i) destroyTarget(targets[i]);
   }
 
   ~LFRenderer() {
@@ -955,13 +964,13 @@ struct LFRenderer {
     // A set per buffer, freed with the buffer set on every resize, and the
     // one scene set, kept and pointed at each new scene image.
     VkDescriptorPoolSize poolSizes[2] = {
-      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets},
-      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets},
+      {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, kMaxTargets},
     };
     VkDescriptorPoolCreateInfo poolInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-      .maxSets = kMaxSets + 1,
+      .maxSets = (kMaxSets + 1) * kMaxTargets,
       .poolSizeCount = 2,
       .pPoolSizes = poolSizes,
     };
@@ -970,15 +979,17 @@ struct LFRenderer {
       say(error, cap, "vkCreateDescriptorPool failed");
       return false;
     }
-    VkDescriptorSetAllocateInfo sceneAlloc{
-      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      .descriptorPool = descriptorPool,
-      .descriptorSetCount = 1,
-      .pSetLayouts = &sceneSetLayout,
-    };
-    if (vkAllocateDescriptorSets(device, &sceneAlloc, &sceneSet) != VK_SUCCESS) {
-      say(error, cap, "scene descriptor set failed");
-      return false;
+    for (uint32_t i = 0; i < kMaxTargets; ++i) {
+      VkDescriptorSetAllocateInfo sceneAlloc{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = descriptorPool,
+        .descriptorSetCount = 1,
+        .pSetLayouts = &sceneSetLayout,
+      };
+      if (vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS) {
+        say(error, cap, "scene descriptor set failed");
+        return false;
+      }
     }
     // Set 1 is bound for the present pass only; the scene pass's pipelines
     // never touch it while `scene` is the attachment being drawn.
@@ -1077,15 +1088,15 @@ struct LFRenderer {
       .colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT,
     };
-    // Over what is there, in sRGB like the compositor; the frame's own alpha
-    // stays one, since the window shows it as an opaque picture.
+    // Over what is there, in sRGB like the compositor; preserves compositable
+    // alpha when the target was cleared transparent (clear.a = 0).
     VkPipelineColorBlendAttachmentState overAttachment{
       .blendEnable = VK_TRUE,
       .srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA,
       .dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       .colorBlendOp = VK_BLEND_OP_ADD,
-      .srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO,
-      .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
+      .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
       .alphaBlendOp = VK_BLEND_OP_ADD,
       .colorWriteMask = blendAttachment.colorWriteMask,
     };
@@ -1512,12 +1523,12 @@ struct LFRenderer {
 
   // ─── Buffers ───────────────────────────────────────────────────────────
 
-  bool createDepth(char *error, size_t cap) {
+  bool createDepth(RenderTarget &t, char *error, size_t cap) {
     VkImageCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .imageType = VK_IMAGE_TYPE_2D,
       .format = kDepthFormat,
-      .extent = {width, height, 1},
+      .extent = {t.width, t.height, 1},
       .mipLevels = 1,
       .arrayLayers = 1,
       .samples = samples,
@@ -1525,46 +1536,46 @@ struct LFRenderer {
       .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (vkCreateImage(device, &info, nullptr, &depth) != VK_SUCCESS) {
+    if (vkCreateImage(device, &info, nullptr, &t.depth) != VK_SUCCESS) {
       say(error, cap, "depth image failed");
       return false;
     }
     VkMemoryRequirements reqs{};
-    vkGetImageMemoryRequirements(device, depth, &reqs);
+    vkGetImageMemoryRequirements(device, t.depth, &reqs);
     VkMemoryAllocateInfo alloc{
       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
       .allocationSize = reqs.size,
       .memoryTypeIndex =
         memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
     };
-    if (vkAllocateMemory(device, &alloc, nullptr, &depthMemory) != VK_SUCCESS ||
-        vkBindImageMemory(device, depth, depthMemory, 0) != VK_SUCCESS) {
+    if (vkAllocateMemory(device, &alloc, nullptr, &t.depthMemory) != VK_SUCCESS ||
+        vkBindImageMemory(device, t.depth, t.depthMemory, 0) != VK_SUCCESS) {
       say(error, cap, "depth memory failed");
       return false;
     }
     VkImageViewCreateInfo viewInfo{
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = depth,
+      .image = t.depth,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = kDepthFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1},
     };
-    if (vkCreateImageView(device, &viewInfo, nullptr, &depthView) !=
+    if (vkCreateImageView(device, &viewInfo, nullptr, &t.depthView) !=
         VK_SUCCESS) {
       say(error, cap, "depth view failed");
       return false;
     }
-    return createScene(error, cap);
+    return createScene(t, error, cap);
   }
 
   /// The scene pass's picture: what the present pass copies out and glass
-  /// looks through. One, at the buffers' size, like depth.
-  bool createScene(char *error, size_t cap) {
+  /// looks through. One, at the target's size, like depth.
+  bool createScene(RenderTarget &t, char *error, size_t cap) {
     VkImageCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .imageType = VK_IMAGE_TYPE_2D,
       .format = kColorFormat,
-      .extent = {width, height, 1},
+      .extent = {t.width, t.height, 1},
       .mipLevels = 1,
       .arrayLayers = 1,
       .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1572,31 +1583,31 @@ struct LFRenderer {
       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (vkCreateImage(device, &info, nullptr, &scene) != VK_SUCCESS) {
+    if (vkCreateImage(device, &info, nullptr, &t.scene) != VK_SUCCESS) {
       say(error, cap, "scene image failed");
       return false;
     }
     VkMemoryRequirements reqs{};
-    vkGetImageMemoryRequirements(device, scene, &reqs);
+    vkGetImageMemoryRequirements(device, t.scene, &reqs);
     VkMemoryAllocateInfo alloc{
       .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
       .allocationSize = reqs.size,
       .memoryTypeIndex =
         memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
     };
-    if (vkAllocateMemory(device, &alloc, nullptr, &sceneMemory) != VK_SUCCESS ||
-        vkBindImageMemory(device, scene, sceneMemory, 0) != VK_SUCCESS) {
+    if (vkAllocateMemory(device, &alloc, nullptr, &t.sceneMemory) != VK_SUCCESS ||
+        vkBindImageMemory(device, t.scene, t.sceneMemory, 0) != VK_SUCCESS) {
       say(error, cap, "scene memory failed");
       return false;
     }
     VkImageViewCreateInfo viewInfo{
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = scene,
+      .image = t.scene,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = kColorFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    if (vkCreateImageView(device, &viewInfo, nullptr, &sceneView) != VK_SUCCESS) {
+    if (vkCreateImageView(device, &viewInfo, nullptr, &t.sceneView) != VK_SUCCESS) {
       say(error, cap, "scene view failed");
       return false;
     }
@@ -1605,7 +1616,7 @@ struct LFRenderer {
         .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
         .imageType = VK_IMAGE_TYPE_2D,
         .format = kColorFormat,
-        .extent = {width, height, 1},
+        .extent = {t.width, t.height, 1},
         .mipLevels = 1,
         .arrayLayers = 1,
         .samples = samples,
@@ -1613,59 +1624,57 @@ struct LFRenderer {
         .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
         .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
       };
-      if (vkCreateImage(device, &msaaInfo, nullptr, &msaaColor) != VK_SUCCESS) {
+      if (vkCreateImage(device, &msaaInfo, nullptr, &t.msaaColor) != VK_SUCCESS) {
         say(error, cap, "MSAA color image failed");
         return false;
       }
       VkMemoryRequirements msaaReqs{};
-      vkGetImageMemoryRequirements(device, msaaColor, &msaaReqs);
+      vkGetImageMemoryRequirements(device, t.msaaColor, &msaaReqs);
       VkMemoryAllocateInfo msaaAlloc{
         .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
         .allocationSize = msaaReqs.size,
         .memoryTypeIndex =
           memoryType(msaaReqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT),
       };
-      if (vkAllocateMemory(device, &msaaAlloc, nullptr, &msaaColorMemory) != VK_SUCCESS ||
-          vkBindImageMemory(device, msaaColor, msaaColorMemory, 0) != VK_SUCCESS) {
+      if (vkAllocateMemory(device, &msaaAlloc, nullptr, &t.msaaColorMemory) != VK_SUCCESS ||
+          vkBindImageMemory(device, t.msaaColor, t.msaaColorMemory, 0) != VK_SUCCESS) {
         say(error, cap, "MSAA color memory failed");
         return false;
       }
       VkImageViewCreateInfo msaaViewInfo{
         .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-        .image = msaaColor,
+        .image = t.msaaColor,
         .viewType = VK_IMAGE_VIEW_TYPE_2D,
         .format = kColorFormat,
         .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
       };
-      if (vkCreateImageView(device, &msaaViewInfo, nullptr, &msaaColorView) != VK_SUCCESS) {
+      if (vkCreateImageView(device, &msaaViewInfo, nullptr, &t.msaaColorView) != VK_SUCCESS) {
         say(error, cap, "MSAA color view failed");
         return false;
       }
     }
     VkImageView views[3] = {
-      hasMsaa() ? msaaColorView : sceneView,
-      depthView,
-      sceneView,
+      hasMsaa() ? t.msaaColorView : t.sceneView,
+      t.depthView,
+      t.sceneView,
     };
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
       .renderPass = pass,
       .attachmentCount = hasMsaa() ? 3u : 2u,
       .pAttachments = views,
-      .width = width,
-      .height = height,
+      .width = t.width,
+      .height = t.height,
       .layers = 1,
     };
-    if (vkCreateFramebuffer(device, &fbInfo, nullptr, &sceneFramebuffer) != VK_SUCCESS) {
+    if (vkCreateFramebuffer(device, &fbInfo, nullptr, &t.sceneFramebuffer) != VK_SUCCESS) {
       say(error, cap, "scene framebuffer failed");
       return false;
     }
-    // Every buffer is drawn into only after its own fence, and a resize
-    // waits for the device to idle first, so nothing is reading the set.
-    VkDescriptorImageInfo image{sampler, sceneView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkDescriptorImageInfo image{sampler, t.sceneView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
     VkWriteDescriptorSet write{
       .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = sceneSet,
+      .dstSet = t.sceneSet,
       .dstBinding = 0,
       .descriptorCount = 1,
       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
@@ -1675,7 +1684,7 @@ struct LFRenderer {
     return true;
   }
 
-  bool createBuffer(Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
+  bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
     VkImageDrmFormatModifierListCreateInfoEXT modifierList{
       .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_LIST_CREATE_INFO_EXT,
       .drmFormatModifierCount = uint32_t(modifiers.size()),
@@ -1691,7 +1700,7 @@ struct LFRenderer {
       .pNext = &external,
       .imageType = VK_IMAGE_TYPE_2D,
       .format = kColorFormat,
-      .extent = {width, height, 1},
+      .extent = {t.width, t.height, 1},
       .mipLevels = 1,
       .arrayLayers = 1,
       .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1755,8 +1764,8 @@ struct LFRenderer {
     }
     out = LFBufferInfo{
       .fd = fd,
-      .width = width,
-      .height = height,
+      .width = t.width,
+      .height = t.height,
       .fourcc = kFourcc,
       .modifier = chosen.drmFormatModifier,
       .offset = uint32_t(planeLayout.offset),
@@ -1776,20 +1785,20 @@ struct LFRenderer {
       return false;
     }
     if (hasMsaa()) {
-      views[0] = msaaColorView;
-      views[1] = depthView;
+      views[0] = t.msaaColorView;
+      views[1] = t.depthView;
       views[2] = b.view;
     } else {
       views[0] = b.view;
-      views[1] = depthView;
+      views[1] = t.depthView;
     }
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
       .renderPass = presentPass,
       .attachmentCount = hasMsaa() ? 3u : 2u,
       .pAttachments = views,
-      .width = width,
-      .height = height,
+      .width = t.width,
+      .height = t.height,
       .layers = 1,
     };
     if (vkCreateFramebuffer(device, &fbInfo, nullptr, &b.framebuffer) !=
@@ -1974,25 +1983,23 @@ struct LFRenderer {
     out.material[3] = 0;
   }
 
-  void record(Buffer &b, const LFCamera &camera, const Frame &frame,
-              uint32_t overlayLineVertices, uint32_t overlayTriVertices) {
+  void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
+              bool stepVolumes, uint32_t overlayLineVertices, uint32_t overlayTriVertices) {
     VkCommandBufferBeginInfo begin{
       .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
       .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
     vkBeginCommandBuffer(b.cmd, &begin);
 
-    // Volumes first, outside the render pass. The first barrier orders this
-    // frame's writes after every earlier frame's reads and writes of the
-    // same buffers — a barrier reaches back over earlier submissions on the
-    // queue, which is why one set of buffers per volume is enough.
+    // Volumes first, outside the render pass. Secondary targets (camera preview)
+    // reuse the mesh already extracted by the main target without re-stepping.
     const bool volumesDrawn = !frame.volumes.empty() && indirectFirstInstance;
     if (!frame.volumes.empty() && !indirectFirstInstance && !warnedNoVolumes) {
       warnedNoVolumes = true;
       fprintf(stderr, "LavaForge renderer: %s cannot start an indirect draw past "
                       "instance 0; metaball volumes are not drawn\n", name.c_str());
     }
-    if (volumesDrawn) {
+    if (volumesDrawn && stepVolumes) {
       barrier(b.cmd,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
                 VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
@@ -2005,6 +2012,15 @@ struct LFRenderer {
               VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
               VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
                 VK_ACCESS_INDEX_READ_BIT);
+    } else if (volumesDrawn) {
+      // Update each volume's firstInstance to match this target's instance table row.
+      for (const auto &v : frame.volumes) {
+        vkCmdUpdateBuffer(b.cmd, v.volume->command.buffer,
+                          offsetof(VkDrawIndexedIndirectCommand, firstInstance),
+                          sizeof(uint32_t), &v.row);
+      }
+      barrier(b.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
     }
 
     VkClearValue clears[2];
@@ -2013,13 +2029,13 @@ struct LFRenderer {
     VkRenderPassBeginInfo sceneBegin{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
       .renderPass = pass,
-      .framebuffer = sceneFramebuffer,
-      .renderArea = {{0, 0}, {width, height}},
+      .framebuffer = t.sceneFramebuffer,
+      .renderArea = {{0, 0}, {t.width, t.height}},
       .clearValueCount = 2,
       .pClearValues = clears,
     };
-    VkViewport viewport{0, 0, float(width), float(height), 0, 1};
-    VkRect2D scissor{{0, 0}, {width, height}};
+    VkViewport viewport{0, 0, float(t.width), float(t.height), 0, 1};
+    VkRect2D scissor{{0, 0}, {t.width, t.height}};
     PushConstants push{};
     std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
     std::memcpy(push.eye, camera.eye, sizeof push.eye);
@@ -2077,13 +2093,13 @@ struct LFRenderer {
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
       .renderPass = presentPass,
       .framebuffer = b.framebuffer,
-      .renderArea = {{0, 0}, {width, height}},
+      .renderArea = {{0, 0}, {t.width, t.height}},
     };
     vkCmdBeginRenderPass(b.cmd, &presentBegin, VK_SUBPASS_CONTENTS_INLINE);
     // Set 0, the push constants, viewport and scissor carry over: one
     // layout, and dynamic state lives in the command buffer, not the pass.
     vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
-                            1, &sceneSet, 0, nullptr);
+                            1, &t.sceneSet, 0, nullptr);
     // With MSAA, the present pass loads the multisampled scene directly and
     // resolves into the compositor's buffer at the end of the pass; only the
     // 1x path copies the resolved `scene` image over first.
@@ -2184,36 +2200,54 @@ LFRenderer *lf_renderer_create(const char *render_node,
 
 void lf_renderer_destroy(LFRenderer *renderer) { delete renderer; }
 
-int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
-                         uint32_t count, LFBufferInfo *out, char *error,
-                         size_t error_capacity) {
-  r->destroyBuffers();
-  r->width = std::max(1u, width);
-  r->height = std::max(1u, height);
-  if (!r->createDepth(error, error_capacity)) return -1;
-  r->buffers.resize(count);
+int lf_renderer_allocate_target(LFRenderer *r, uint32_t target,
+                                uint32_t width, uint32_t height,
+                                uint32_t count, LFBufferInfo *out, char *error,
+                                size_t error_capacity) {
+  if (target >= kMaxTargets) {
+    say(error, error_capacity, "invalid render target %u", target);
+    return -1;
+  }
+  RenderTarget &t = r->targets[target];
+  r->destroyTarget(t);
+  t.width = std::max(1u, width);
+  t.height = std::max(1u, height);
+  if (!r->createDepth(t, error, error_capacity)) return -1;
+  t.buffers.resize(count);
   for (uint32_t i = 0; i < count; ++i) {
-    if (!r->createBuffer(r->buffers[i], out[i], error, error_capacity)) {
+    if (!r->createBuffer(t, t.buffers[i], out[i], error, error_capacity)) {
       for (uint32_t j = 0; j < i; ++j) close(out[j].fd);
-      r->destroyBuffers();
+      r->destroyTarget(t);
       return -1;
     }
   }
   return 0;
 }
 
-int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
-                     const LFInstance *instances, uint32_t count,
-                     const LFVolume *volumes, uint32_t volume_count,
-                     const LFOverlayVertex *overlay_lines,
-                     uint32_t overlay_line_vertices,
-                     const LFOverlayVertex *overlay_tris,
-                     uint32_t overlay_tri_vertices) {
-  if (index >= r->buffers.size()) return -2;
-  Buffer &b = r->buffers[index];
-  // The caller only draws into a buffer the compositor has finished copying,
-  // and that copy waited for this buffer's last frame — so this returns at
-  // once. It is here for the command buffer, which is about to be reset.
+void lf_renderer_release_target(LFRenderer *r, uint32_t target) {
+  if (target >= kMaxTargets) return;
+  r->destroyTarget(r->targets[target]);
+}
+
+int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
+                         uint32_t count, LFBufferInfo *out, char *error,
+                         size_t error_capacity) {
+  return lf_renderer_allocate_target(r, 0, width, height, count, out, error, error_capacity);
+}
+
+int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
+                            const LFCamera *camera,
+                            const LFInstance *instances, uint32_t count,
+                            const LFVolume *volumes, uint32_t volume_count,
+                            uint32_t step_volumes,
+                            const LFOverlayVertex *overlay_lines,
+                            uint32_t overlay_line_vertices,
+                            const LFOverlayVertex *overlay_tris,
+                            uint32_t overlay_tri_vertices) {
+  if (target >= kMaxTargets) return -2;
+  RenderTarget &t = r->targets[target];
+  if (index >= t.buffers.size()) return -2;
+  Buffer &b = t.buffers[index];
   if (b.submitted) {
     vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
     vkResetFences(r->device, 1, &b.fence);
@@ -2222,8 +2256,8 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
   uint32_t lineCount = 0, triCount = 0;
   r->uploadOverlay(b, overlay_lines, overlay_line_vertices, overlay_tris,
                    overlay_tri_vertices, lineCount, triCount);
-  r->record(b, *camera, r->prepare(b, *camera, instances, count, volumes, volume_count),
-            lineCount, triCount);
+  r->record(t, b, *camera, r->prepare(b, *camera, instances, count, volumes, volume_count),
+            step_volumes != 0, lineCount, triCount);
 
   VkSubmitInfo submit{
     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -2242,13 +2276,9 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
       .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
     };
     int fd = -1;
-    // Exporting a sync_file takes the payload, which leaves the semaphore
-    // unsignalled and ready for the next submit.
     if (r->getSemaphoreFd(r->device, &get, &fd) == VK_SUCCESS && fd >= 0) {
       return fd;
     }
-    // A signalled binary semaphore cannot be signalled again, and nothing
-    // would ever wait this one down: stop using it for this buffer.
     vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
     vkQueueWaitIdle(r->queue);
     vkDestroySemaphore(r->device, b.done, nullptr);
@@ -2256,6 +2286,19 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
   }
   vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
   return -1;
+}
+
+int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
+                     const LFInstance *instances, uint32_t count,
+                     const LFVolume *volumes, uint32_t volume_count,
+                     const LFOverlayVertex *overlay_lines,
+                     uint32_t overlay_line_vertices,
+                     const LFOverlayVertex *overlay_tris,
+                     uint32_t overlay_tri_vertices) {
+  return lf_renderer_draw_target(r, 0, index, camera, instances, count, volumes,
+                                 volume_count, 1, overlay_lines,
+                                 overlay_line_vertices, overlay_tris,
+                                 overlay_tri_vertices);
 }
 
 uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,

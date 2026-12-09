@@ -63,6 +63,12 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setFluidParams(node: Int32, params: ForgeFluidParams) {
         engine.setFluidParams(node: node, FluidParams(params))
     }
+    override func setCameraConfig(node: Int32, config: ForgeCameraConfig) {
+        engine.setCameraConfig(node: node, CameraConfig(config))
+    }
+    override func setPreviewCamera(node: Int32) throws {
+        try engine.setPreviewCamera(node)
+    }
     override func addNode(kind: UInt8, parent: Int32) -> Int32 {
         engine.addNode(kind: kind, parent: parent)
     }

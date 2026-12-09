@@ -51,6 +51,13 @@ final class Engine: @unchecked Sendable {
     var height: UInt32 = 0
     /// Buffers of the current set the app has given back.
     var free: Set<UInt32> = []
+    /// Secondary render target (target 1): separate Camera Preview window.
+    var previewCamera: Int32 = -1
+    var previewGeneration: UInt32 = 0
+    var previewWidth: UInt32 = 0
+    var previewHeight: UInt32 = 0
+    var previewFree: Set<UInt32> = []
+    private var previewLastDrawn: UInt32 = bufferCount - 1
     var frameNumber: UInt64 = 0
     var time: Double = 0
     /// Something on screen would change: the scripts are running, or the
@@ -171,6 +178,43 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
+    func setCameraConfig(node id: Int32, _ raw: CameraConfig) {
+        guard scene[id]?.camera != nil else { return }
+        var config = raw
+        config.width = min(max(config.width, 64), 3840)
+        config.height = min(max(config.height, 64), 2160)
+        config.fovDegrees = min(max(config.fovDegrees, 10), 140)
+        scene.update(id) { $0.camera = config }
+        authored.update(id) { $0.camera = config }
+        if id == previewCamera,
+           config.width != previewWidth || config.height != previewHeight {
+            try? allocateTarget(1, width: config.width, height: config.height)
+        }
+        dirty = true
+        if id == selected { sendScene() }
+    }
+
+    func setPreviewCamera(_ id: Int32) throws {
+        if id < 0 {
+            previewCamera = -1
+            previewWidth = 0
+            previewHeight = 0
+            previewFree = []
+            if let renderer { lf_renderer_release_target(renderer, 1) }
+            sendScene()
+            return
+        }
+        guard let config = scene[id]?.camera else {
+            throw EngineFailure(message: "Selected node is not a camera")
+        }
+        previewCamera = id
+        if config.width != previewWidth || config.height != previewHeight || previewFree.isEmpty {
+            try allocateTarget(1, width: config.width, height: config.height)
+        }
+        dirty = true
+        sendScene()
+    }
+
     func addNode(kind: UInt8, parent: Int32) -> Int32 {
         let validParent = parent >= 0 && authored.index(of: parent) != nil ? parent : -1
         let id: Int32
@@ -203,6 +247,12 @@ final class Engine: @unchecked Sendable {
                 transform: Transform(position: Vec3(0, 0.05, 0)),
                 color: Vec4(1.0, 0.55, 0.12, 1.0), emissive: 0.75, volume: vol
             )
+        case 5: // Camera
+            id = authored.add(
+                uniqueName("Camera"), parent: validParent,
+                transform: Transform(position: Vec3(0, 1.5, 4.2)),
+                camera: CameraConfig()
+            )
         default: // Group
             id = authored.add(uniqueName("Group"), parent: validParent)
         }
@@ -225,6 +275,11 @@ final class Engine: @unchecked Sendable {
             selected = -1
             hoveredHandle = nil
             activeDrag = nil
+        }
+        if removed.contains(previewCamera) {
+            previewCamera = -1
+            previewFree = []
+            if let renderer { lf_renderer_release_target(renderer, 1) }
         }
         scripts.bind(scene)
         dirty = true
@@ -566,28 +621,43 @@ final class Engine: @unchecked Sendable {
 
     func sendScene() {
         lastSentTransform = scene[selected]?.transform
-        let scene = ForgeScene(SceneSummary(scene, selected: selected, paused: paused, gizmoMode: gizmoMode))
+        let scene = ForgeScene(SceneSummary(
+            scene, selected: selected, paused: paused,
+            gizmoMode: gizmoMode, previewCamera: previewCamera
+        ))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
     }
 
     func resize(width w: UInt32, height h: UInt32) throws {
+        try allocateTarget(0, width: w, height: h)
+    }
+
+    private func allocateTarget(_ target: UInt32, width w: UInt32, height h: UInt32) throws {
         guard let renderer, let outbox else {
             throw EngineFailure(message: "Resize before Start")
         }
         var infos = [LFBufferInfo](repeating: LFBufferInfo(), count: Int(bufferCount))
         var error = [CChar](repeating: 0, count: 512)
-        guard lf_renderer_allocate(renderer, w, h, bufferCount, &infos, &error, error.count) == 0 else {
+        guard lf_renderer_allocate_target(renderer, target, w, h, bufferCount, &infos, &error, error.count) == 0 else {
             throw EngineFailure(message: "Could not make \(w)×\(h) frames: \(cText(error))")
         }
-        generation += 1
-        width = w
-        height = h
-        free = Set(0..<bufferCount)
-        lastDrawn = bufferCount - 1
+        let gen: UInt32
+        if target == 1 {
+            previewGeneration += 1
+            previewWidth = w
+            previewHeight = h
+            previewFree = Set(0..<bufferCount)
+            previewLastDrawn = bufferCount - 1
+            gen = previewGeneration
+        } else {
+            generation += 1
+            width = w
+            height = h
+            free = Set(0..<bufferCount)
+            lastDrawn = bufferCount - 1
+            gen = generation
+        }
         dirty = true
-        // Attached before this returns, as the contract says — and through
-        // the outbox, so after every frame of the old set already queued.
-        let generation = generation
         let count = bufferCount
         defer { for info in infos { close(info.fd) } }
         for (slot, info) in infos.enumerated() {
@@ -598,7 +668,8 @@ final class Engine: @unchecked Sendable {
             let fd = info.fd
             try outbox.sendAndWait("AttachBuffer") {
                 try await $0.attachBuffer(
-                    generation: generation, slot: UInt32(slot), count: count, dmabuf: fd, layout: layout
+                    target: target, generation: gen, slot: UInt32(slot),
+                    count: count, dmabuf: fd, layout: layout
                 )
             }
         }
@@ -667,6 +738,14 @@ final class Engine: @unchecked Sendable {
         for step in 1...bufferCount {
             let candidate = (lastDrawn + step) % bufferCount
             if free.contains(candidate) { return candidate }
+        }
+        return nil
+    }
+
+    private func nextPreviewBuffer() -> UInt32? {
+        for step in 1...bufferCount {
+            let candidate = (previewLastDrawn + step) % bufferCount
+            if previewFree.contains(candidate) { return candidate }
         }
         return nil
     }
@@ -759,16 +838,27 @@ final class Engine: @unchecked Sendable {
         }
         var overlayLines: [LFOverlayVertex] = []
         var overlayTris: [LFOverlayVertex] = []
+        let worlds = scene.worldMatrices()
+        for (node, world) in zip(scene.nodes, worlds) {
+            if let camCfg = node.camera {
+                for v in Gizmo.buildCameraFrustum(world: world, config: camCfg, selected: node.id == selected) {
+                    overlayLines.append(LFOverlayVertex(
+                        position: (v.position.x, v.position.y, v.position.z),
+                        color: (v.color.x, v.color.y, v.color.z, v.color.w)
+                    ))
+                }
+            }
+        }
         if let frame = selectedGizmoFrame() {
             let geo = Gizmo.buildGeometry(
                 frame: frame, mode: gizmoMode, hovered: hoveredHandle, active: activeDrag?.handle
             )
-            overlayLines = geo.lines.map { v in
+            overlayLines.append(contentsOf: geo.lines.map { v in
                 LFOverlayVertex(
                     position: (v.position.x, v.position.y, v.position.z),
                     color: (v.color.x, v.color.y, v.color.z, v.color.w)
                 )
-            }
+            })
             overlayTris = geo.triangles.map { v in
                 LFOverlayVertex(
                     position: (v.position.x, v.position.y, v.position.z),
@@ -785,9 +875,9 @@ final class Engine: @unchecked Sendable {
                 volumes.withUnsafeBufferPointer { vols in
                     overlayLines.withUnsafeBufferPointer { lines in
                         overlayTris.withUnsafeBufferPointer { tris in
-                            lf_renderer_draw(
-                                renderer, index, &cam, inst.baseAddress, UInt32(inst.count),
-                                vols.baseAddress, UInt32(vols.count),
+                            lf_renderer_draw_target(
+                                renderer, 0, index, &cam, inst.baseAddress, UInt32(inst.count),
+                                vols.baseAddress, UInt32(vols.count), 1,
                                 lines.baseAddress, UInt32(lines.count),
                                 tris.baseAddress, UInt32(tris.count)
                             )
@@ -803,7 +893,6 @@ final class Engine: @unchecked Sendable {
         frameNumber += 1
         lastDrawn = index
         free.remove(index)
-        // The reply is the release: once it arrives, the buffer is ours again.
         let generation = generation
         let released: @Sendable () -> Void = { [loop] in
             loop.post { [self] in
@@ -811,11 +900,65 @@ final class Engine: @unchecked Sendable {
             }
         }
         if fence >= 0 {
-            outbox.send("Present", { try await $0.present(generation: generation, slot: index, done: fence) },
+            outbox.send("Present", { try await $0.present(target: 0, generation: generation, slot: index, done: fence) },
                         then: { close(fence); released() })
         } else {
-            outbox.send("PresentFinished", { try await $0.presentFinished(generation: generation, slot: index) },
+            outbox.send("PresentFinished", { try await $0.presentFinished(target: 0, generation: generation, slot: index) },
                         then: released)
+        }
+
+        // Secondary target (target 1): render the Camera Preview window from
+        // `previewCamera`'s pose and dimensions (reusing already-stepped volumes,
+        // no gizmo overlays).
+        if previewCamera >= 0,
+           let camIdx = scene.index(of: previewCamera),
+           let camConfig = scene.nodes[camIdx].camera,
+           let previewSlot = nextPreviewBuffer() {
+            let camWorld = worlds[camIdx]
+            let previewVP = camConfig.projection * CameraConfig.viewMatrix(world: camWorld)
+            var pCam = LFCamera()
+            copy(previewVP.floats, into: &pCam.view_proj)
+            copy([0.11, 0.12, 0.14, camConfig.transparent ? 0.0 : 1.0], into: &pCam.clear)
+            copy([camWorld.c3.x, camWorld.c3.y, camWorld.c3.z, 1], into: &pCam.eye)
+
+            // Clear selection highlight on the camera preview output.
+            var previewInstances = instances
+            for i in previewInstances.indices { previewInstances[i].selected = 0 }
+            var previewVolumes = volumes
+            for i in previewVolumes.indices { previewVolumes[i].selected = 0 }
+
+            let pFence = blobs.withUnsafeBufferPointer { blobBuffer in
+                for (i, range) in blobRanges.enumerated() {
+                    previewVolumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
+                    previewVolumes[i].blob_count = UInt32(range.count)
+                }
+                return previewInstances.withUnsafeBufferPointer { inst in
+                    previewVolumes.withUnsafeBufferPointer { vols in
+                        lf_renderer_draw_target(
+                            renderer, 1, previewSlot, &pCam, inst.baseAddress, UInt32(inst.count),
+                            vols.baseAddress, UInt32(vols.count), 0,
+                            nil, 0, nil, 0
+                        )
+                    }
+                }
+            }
+            if pFence != -2 {
+                previewLastDrawn = previewSlot
+                previewFree.remove(previewSlot)
+                let pGen = previewGeneration
+                let pReleased: @Sendable () -> Void = { [loop] in
+                    loop.post { [self] in
+                        if pGen == self.previewGeneration { previewFree.insert(previewSlot) }
+                    }
+                }
+                if pFence >= 0 {
+                    outbox.send("Present", { try await $0.present(target: 1, generation: pGen, slot: previewSlot, done: pFence) },
+                                then: { close(pFence); pReleased() })
+                } else {
+                    outbox.send("PresentFinished", { try await $0.presentFinished(target: 1, generation: pGen, slot: previewSlot) },
+                                then: pReleased)
+                }
+            }
         }
     }
 }

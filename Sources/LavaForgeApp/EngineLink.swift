@@ -40,6 +40,10 @@ final class EngineLink: @unchecked Sendable {
     /// A set whose buffers are still arriving, by slot.
     private var arriving: (generation: UInt32, count: UInt32, handles: [UInt32: UInt32])?
     private var latest: (frame: VideoFrame, generation: UInt32)?
+    /// Secondary render target (target == 1): separate Camera Preview window.
+    private var previewSets = BufferSets()
+    private var previewArriving: (generation: UInt32, count: UInt32, handles: [UInt32: UInt32])?
+    private var previewLatest: (frame: VideoFrame, generation: UInt32)?
     private var shownThisSecond = 0
     private var secondStarted = Date()
 
@@ -253,6 +257,7 @@ final class EngineLink: @unchecked Sendable {
         lock.lock()
         let oid = viewportObject
         latest = nil
+        previewLatest = nil
         engine = nil
         pid = 0
         viewportObject = nil
@@ -271,6 +276,9 @@ final class EngineLink: @unchecked Sendable {
                 var gone = sets.reset()
                 if let partial = arriving { gone += partial.handles.values }
                 arriving = nil
+                gone += previewSets.reset()
+                if let partial = previewArriving { gone += partial.handles.values }
+                previewArriving = nil
                 lock.unlock()
                 for handle in gone { videoHost?.detachVideoBuffer(handle) }
                 if restartWhenStopped {
@@ -352,7 +360,7 @@ final class EngineLink: @unchecked Sendable {
         }
     }
 
-    fileprivate func attach(generation: UInt32, slot: UInt32, count: UInt32,
+    fileprivate func attach(target: UInt32, generation: UInt32, slot: UInt32, count: UInt32,
                             dmabuf: Int32, layout: ForgeBufferLayout, instance: Int) {
         guard isCurrent(instance), let videoHost else { return }
         let wanted = VideoBufferLayout(
@@ -362,48 +370,65 @@ final class EngineLink: @unchecked Sendable {
         let handle = videoHost.attachVideoBuffer(fd: dmabuf, layout: wanted)
 
         lock.lock()
-        if arriving?.generation != generation { arriving = (generation, count, [:]) }
+        let isPreview = target == 1
+        var curArriving = isPreview ? previewArriving : arriving
+        if curArriving?.generation != generation { curArriving = (generation, count, [:]) }
         guard let handle else {
-            let partial = Array(arriving?.handles.values ?? [:].values)
-            arriving = nil
-            sets.requestFailed()
+            let partial = Array(curArriving?.handles.values ?? [:].values)
+            if isPreview {
+                previewArriving = nil
+                previewSets.requestFailed()
+            } else {
+                arriving = nil
+                sets.requestFailed()
+            }
             lock.unlock()
             for made in partial { videoHost.detachVideoBuffer(made) }
             notice("The compositor refused a \(layout.width)×\(layout.height) frame buffer.")
             return
         }
-        arriving!.handles[slot] = handle
+        curArriving!.handles[slot] = handle
         var done: BufferSets.Set?
-        if arriving!.handles.count == Int(count) {
-            let handles = (0..<count).compactMap { arriving!.handles[$0] }
+        if curArriving!.handles.count == Int(count) {
+            let handles = (0..<count).compactMap { curArriving!.handles[$0] }
             done = .init(generation: generation, handles: handles, width: layout.width, height: layout.height)
-            arriving = nil
+            curArriving = nil
         }
-        if let done { sets.arrived(done) }
+        if isPreview {
+            previewArriving = curArriving
+            if let done { previewSets.arrived(done) }
+        } else {
+            arriving = curArriving
+            if let done { sets.arrived(done) }
+        }
         lock.unlock()
     }
 
-    fileprivate func present(generation: UInt32, slot: UInt32, fence: Int32?, instance: Int) {
+    fileprivate func present(target: UInt32, generation: UInt32, slot: UInt32, fence: Int32?, instance: Int) {
         guard isCurrent(instance) else { return }
+        let isPreview = target == 1
         lock.lock()
-        let handle = sets.handle(generation: generation, index: slot)
+        let handle = isPreview
+            ? previewSets.handle(generation: generation, index: slot)
+            : sets.handle(generation: generation, index: slot)
         lock.unlock()
         guard let handle, let videoHost else { return }
-        // The engine's sync_file goes on to the compositor, which waits for
-        // it before copying (`ShowFencedVideoBuffer`); nothing here waits for
-        // the GPU. An engine that could not export one waited itself.
         let shown = fence.map { videoHost.showVideoBuffer(handle, ready: $0) }
             ?? videoHost.showVideoBuffer(handle)
         guard let frame = shown else { return }
-        lock.lock()
-        latest = (frame, generation)
-        shownThisSecond += 1
-        let now = Date()
         var rate: Int?
-        if now.timeIntervalSince(secondStarted) >= 1 {
-            rate = shownThisSecond
-            shownThisSecond = 0
-            secondStarted = now
+        lock.lock()
+        if isPreview {
+            previewLatest = (frame, generation)
+        } else {
+            latest = (frame, generation)
+            shownThisSecond += 1
+            let now = Date()
+            if now.timeIntervalSince(secondStarted) >= 1 {
+                rate = shownThisSecond
+                shownThisSecond = 0
+                secondStarted = now
+            }
         }
         lock.unlock()
         MainQueue.async { [self, rate] in
@@ -430,19 +455,37 @@ final class EngineLink: @unchecked Sendable {
 
     // MARK: - Main thread
 
-    /// The newest frame, for the paint closure.
-    func currentFrame() -> (frame: VideoFrame, generation: UInt32)? {
+    /// The newest frame for `target` (0 = main viewport, 1 = camera preview).
+    func currentFrame(target: UInt32 = 0) -> (frame: VideoFrame, generation: UInt32)? {
         lock.lock()
         defer { lock.unlock() }
-        return latest
+        return target == 1 ? previewLatest : latest
     }
 
-    /// Paint drew a frame of `generation`. Once that is presented, older
+    /// Paint drew a frame of `generation` on `target`. Once presented, older
     /// buffer sets are named by nothing and can be detached.
-    func noteDrawn(generation: UInt32) {
+    func noteDrawn(target: UInt32 = 0, generation: UInt32) {
         FrameTasks.after { [self] in
             lock.lock()
-            let gone = sets.presented(generation: generation)
+            let gone = target == 1
+                ? previewSets.presented(generation: generation)
+                : sets.presented(generation: generation)
+            lock.unlock()
+            for handle in gone { videoHost?.detachVideoBuffer(handle) }
+        }
+    }
+
+    /// Clears the preview target's cached frame and detaches its buffers when
+    /// the Camera Preview window closes.
+    func clearPreview() {
+        lock.lock()
+        previewLatest = nil
+        lock.unlock()
+        FrameTasks.after { [self] in
+            lock.lock()
+            var gone = previewSets.reset()
+            if let partial = previewArriving { gone += partial.handles.values }
+            previewArriving = nil
             lock.unlock()
             for handle in gone { videoHost?.detachVideoBuffer(handle) }
         }
@@ -503,20 +546,18 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
         link?.hello(engine: engine, instance: epoch)
     }
 
-    override func attachBuffer(generation: UInt32, slot: UInt32, count: UInt32,
+    override func attachBuffer(target: UInt32, generation: UInt32, slot: UInt32, count: UInt32,
                                dmabuf: UniqueFD, layout: ForgeBufferLayout) {
-        // The host sends the compositor a duplicate; ours closes when
-        // `dmabuf` goes.
-        link?.attach(generation: generation, slot: slot, count: count,
+        link?.attach(target: target, generation: generation, slot: slot, count: count,
                      dmabuf: dmabuf.rawValue, layout: layout, instance: epoch)
     }
 
-    override func present(generation: UInt32, slot: UInt32, done: UniqueFD) {
-        link?.present(generation: generation, slot: slot, fence: done.rawValue, instance: epoch)
+    override func present(target: UInt32, generation: UInt32, slot: UInt32, done: UniqueFD) {
+        link?.present(target: target, generation: generation, slot: slot, fence: done.rawValue, instance: epoch)
     }
 
-    override func presentFinished(generation: UInt32, slot: UInt32) {
-        link?.present(generation: generation, slot: slot, fence: nil, instance: epoch)
+    override func presentFinished(target: UInt32, generation: UInt32, slot: UInt32) {
+        link?.present(target: target, generation: generation, slot: slot, fence: nil, instance: epoch)
     }
 
     override func sceneChanged(scene: ForgeScene) {

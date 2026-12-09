@@ -218,8 +218,8 @@ private struct SceneTree: View {
             .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 12))
             HStack(alignment: .center, spacing: 4) {
                 Button("+Cube", style: btnStyle) { session.addNode(kind: 1) }
-                Button("+Sphere", style: btnStyle) { session.addNode(kind: 2) }
-                Button("+Grp", style: btnStyle) { session.addNode(kind: 0) }
+                Button("+Sph", style: btnStyle) { session.addNode(kind: 2) }
+                Button("+Cam", style: btnStyle) { session.addNode(kind: 5) }
                 Spacer()
                 if scene.selected >= 0 {
                     Button("Dup", style: btnStyle) { session.duplicateSelected() }
@@ -257,6 +257,7 @@ private struct SceneRow: View {
         case .group: isBlob ? "○" : "▾"
         case .mesh: "■"
         case .volume: "●"
+        case .camera: "◉"
         }
     }
 
@@ -518,8 +519,11 @@ private struct PropertiesPanel: View {
                                 session.setTransform(next)
                             }
                         )
-                        if entry.shape != .group {
+                        if entry.shape == .mesh || entry.shape == .volume {
                             MaterialSection(session: session)
+                        }
+                        if entry.shape == .camera {
+                            CameraSection(session: session, nodeID: entry.id)
                         }
                         if entry.shape == .volume {
                             FluidPhysicsSection(session: session)
@@ -545,8 +549,109 @@ private struct PropertiesPanel: View {
         case .group: kind = "Group"
         case .mesh: kind = "Mesh"
         case .volume: kind = "Fluid Volume"
+        case .camera: kind = "Camera"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
+    }
+}
+
+private struct CameraSection: View {
+    let session: ForgeSession
+    let nodeID: Int32
+
+    var body: some View {
+        let cam = session.scene.selectedCamera
+        let style = ButtonStyle(
+            background: Theme.current.background, hover: Theme.current.hover,
+            cornerRadius: 6, padding: 6
+        )
+        let activeStyle = ButtonStyle(
+            background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+            cornerRadius: 6, padding: 6
+        )
+        return VStack(spacing: 8) {
+            Text("CAMERA", color: Theme.current.textDim)
+            AxisField(axis: "W", accent: Theme.current.textSecondary, value: Float(cam.width), nodeID: nodeID) {
+                var next = session.scene.selectedCamera
+                next.width = UInt32(min(max($0.rounded(), 64), 3840))
+                session.setCameraConfig(next)
+            }
+            AxisField(axis: "H", accent: Theme.current.textSecondary, value: Float(cam.height), nodeID: nodeID) {
+                var next = session.scene.selectedCamera
+                next.height = UInt32(min(max($0.rounded(), 64), 2160))
+                session.setCameraConfig(next)
+            }
+            FluidSlider(label: "FOV (°)", value: cam.fovDegrees, range: 15...120, decimals: 0) {
+                var next = session.scene.selectedCamera
+                next.fovDegrees = $0
+                session.setCameraConfig(next)
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Button(cam.transparent ? "Transparent BG: On" : "Transparent BG: Off",
+                       style: cam.transparent ? activeStyle : style) {
+                    var next = session.scene.selectedCamera
+                    next.transparent.toggle()
+                    session.setCameraConfig(next)
+                }
+            }
+            Button(
+                session.scene.previewCamera == nodeID ? "Previewing in Window" : "Open Camera Window",
+                style: session.scene.previewCamera == nodeID ? activeStyle : style
+            ) {
+                session.openCameraPreview(for: nodeID)
+            }
+        }
+    }
+}
+
+/// Separate client-decorated window displaying the live render target (target 1)
+/// of a scene `Camera` node at its configured dimensions.
+struct CameraPreviewView: View {
+    @Bindable var session: ForgeSession
+    let title: String
+
+    var body: some View {
+        let cam = session.scene.selectedCamera
+        return VStack(flexGrow: 1, spacing: 0) {
+            HStack(height: .pt(36), padding: 10, alignment: .center, spacing: 10) {
+                WindowControls([.close, .minimize])
+                Text(title, color: Theme.current.textSecondary, lineLimit: 1)
+                Spacer()
+                Text("\(cam.width)×\(cam.height)", color: Theme.current.textDim, lineLimit: 1)
+            }
+            .background(Theme.current.panel)
+            .windowDrag(doubleClickMaximizes: false)
+            Canvas(label: "camera-preview", flexGrow: 1, paint: paint)
+                .flexGrow(1)
+                .agentId("camera-preview")
+        }
+        .background(Color(r: 0.08, g: 0.09, b: 0.11))
+    }
+
+    private func paint(_ list: DrawList, _ frame: CanvasFrame) {
+        // Subtle checkerboard background so transparent camera outputs read clearly.
+        list.rect(x: frame.x, y: frame.y, w: frame.w, h: frame.h, color: Color(r: 0.14, g: 0.15, b: 0.17))
+        let cell: Float = 16
+        let cols = Int(ceil(frame.w / cell))
+        let rows = Int(ceil(frame.h / cell))
+        let alt = Color(r: 0.18, g: 0.19, b: 0.22)
+        for r in 0..<min(rows, 160) {
+            for c in 0..<min(cols, 160) where (r + c) & 1 == 0 {
+                list.rect(x: frame.x + Float(c) * cell, y: frame.y + Float(r) * cell, w: cell, h: cell, color: alt)
+            }
+        }
+
+        if let current = session.link.currentFrame(target: 1) {
+            let w = Float(current.frame.width), h = Float(current.frame.height)
+            let scale = min(frame.w / max(w, 1), frame.h / max(h, 1))
+            let dw = w * scale, dh = h * scale
+            list.image(
+                textureId: current.frame.textureId,
+                x: frame.x + (frame.w - dw) / 2, y: frame.y + (frame.h - dh) / 2,
+                w: dw, h: dh
+            )
+            session.link.noteDrawn(target: 1, generation: current.generation)
+        }
     }
 }
 
