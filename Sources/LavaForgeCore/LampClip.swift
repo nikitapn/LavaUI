@@ -46,7 +46,8 @@ public struct LampClip: Codable, Equatable, Sendable {
         }
     }
 
-    /// One bone at one key: a ball at `at`, or a rod from `at` to `to`.
+    /// One bone at one key: a ball at `at`, or a rod from `at` to `to` —
+    /// tapering from `radius` to `endRadius`, or following `profile`.
     public struct BonePose: Codable, Equatable, Sendable {
         public var name: String
         public var at: [Float]
@@ -54,6 +55,10 @@ public struct LampClip: Codable, Equatable, Sendable {
         public var radius: Float
         /// The radius at `to`. Default `radius`.
         public var endRadius: Float?
+        /// A rod's outline: four radii, at `at`, a third and two thirds of
+        /// the way, and at `to`, joined by a smooth curve. Overrides
+        /// `radius` and `endRadius`.
+        public var profile: [Float]?
         /// Up and down over across: below 1 a lens, above an egg. Default 1.
         public var squash: Float?
         /// Over the crossover temperature: how it glows, and for a released
@@ -61,12 +66,14 @@ public struct LampClip: Codable, Equatable, Sendable {
         public var heat: Float?
 
         public init(name: String, at: [Float], to: [Float]? = nil, radius: Float,
-                    endRadius: Float? = nil, squash: Float? = nil, heat: Float? = nil) {
+                    endRadius: Float? = nil, profile: [Float]? = nil, squash: Float? = nil,
+                    heat: Float? = nil) {
             self.name = name
             self.at = at
             self.to = to
             self.radius = radius
             self.endRadius = endRadius
+            self.profile = profile
             self.squash = squash
             self.heat = heat
         }
@@ -142,6 +149,7 @@ public struct LampClip: Codable, Equatable, Sendable {
         public var to: Vec3
         public var radius: Float
         public var endRadius: Float
+        public var middleRadii: SIMD2<Float>
         public var squash: Float
         public var heat: Float?
 
@@ -149,8 +157,15 @@ public struct LampClip: Codable, Equatable, Sendable {
             func v(_ a: [Float]) -> Vec3 { a.count >= 3 ? Vec3(a[0], a[1], a[2]) : .zero }
             at = v(p.at)
             to = p.to.map(v) ?? at
-            radius = p.radius
-            endRadius = p.endRadius ?? p.radius
+            if let r = p.profile, r.count == 4 {
+                radius = r[0]
+                middleRadii = SIMD2(r[1], r[2])
+                endRadius = r[3]
+            } else {
+                radius = p.radius
+                endRadius = p.endRadius ?? p.radius
+                middleRadii = SIMD2(radius + (endRadius - radius) / 3, radius + (endRadius - radius) * 2 / 3)
+            }
             squash = p.squash ?? 1
             heat = p.heat
         }
@@ -159,6 +174,7 @@ public struct LampClip: Codable, Equatable, Sendable {
             var p = self
             p.radius = 0
             p.endRadius = 0
+            p.middleRadii = .zero
             return p
         }
 
@@ -169,6 +185,7 @@ public struct LampClip: Codable, Equatable, Sendable {
             p.to = to + (o.to - to) * f
             p.radius = mix(radius, o.radius)
             p.endRadius = mix(endRadius, o.endRadius)
+            p.middleRadii = middleRadii + (o.middleRadii - middleRadii) * f
             p.squash = mix(squash, o.squash)
             switch (heat, o.heat) {
             case let (a?, b?): p.heat = mix(a, b)

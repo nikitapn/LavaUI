@@ -688,7 +688,7 @@ public struct LavaLampModel: Sendable {
                 out.append(Bone(
                     id: id, start: place(pose.at, play), end: place(pose.to, play),
                     radius: pose.radius * play.unit, endRadius: pose.endRadius * play.unit,
-                    squash: pose.squash, temperature: clipTemperature(pose)))
+                    middleRadii: pose.middleRadii * play.unit, squash: pose.squash, temperature: clipTemperature(pose)))
             }
         }
 
@@ -757,12 +757,17 @@ public struct LavaLampModel: Sendable {
               flare: Float, tip: Float, temperature: Float) -> [Bone] {
         let bottom = poolTop - 0.3 * (poolTop - box.min.y)
         let length = max(top - bottom, 0)
+        // A trumpet: the radius falls off as (1 − t)², so the stem flares
+        // into the pool and curves in to its neck, where a straight taper
+        // was a cone.
+        func at(_ t: Float) -> Float { tip + (flare - tip) * (1 - t) * (1 - t) }
         return [
-            .rod(id: id, from: Vec3(base.x, bottom, base.y), radius: flare * 0.7,
-                 to: Vec3(topXZ.x, bottom + length, topXZ.y), endRadius: tip,
-                 temperature: temperature),
+            .curve(id: id, from: Vec3(base.x, bottom, base.y),
+                   to: Vec3(topXZ.x, bottom + length, topXZ.y),
+                   profile: SIMD4(at(0), at(1.0 / 3), at(2.0 / 3), at(1)),
+                   temperature: temperature),
             .ball(id: id + 1, center: Vec3(base.x, poolTop, base.y),
-                  radius: flare * 1.5, radiusY: min(flare * 0.8, 0.25 * length + 1e-3),
+                  radius: flare * 1.4, radiusY: min(flare * 0.6, 0.25 * length + 1e-3),
                   temperature: temperature),
         ]
     }

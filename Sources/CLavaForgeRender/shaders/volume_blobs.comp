@@ -9,13 +9,29 @@ layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
 
 layout(std430, set = 0, binding = 1) writeonly buffer Field { float field[]; };
 layout(std430, set = 0, binding = 6) writeonly buffer Vel { vec4 vel[]; };
-// As LFBlob: start, reach; end, reach at the end; squash, temperature.
+// As LFBlob: start, reach; end, reach at the end; squash, temperature, the
+// reach a third and two thirds along.
 struct Blob {
   vec4 startReach;
   vec4 endReach;
   vec4 squashTemp;
 };
 layout(std430, set = 0, binding = 17) readonly buffer Blobs { Blob blobs[]; };
+
+// The reach a fraction t along: a cubic Hermite curve through the four with
+// Catmull-Rom slopes, as Bone.radius(_:at:) in Bones.swift.
+float outline(vec4 r, float t) {
+  float x = clamp(t, 0.0, 1.0) * 3.0;
+  float i = min(floor(x), 2.0);
+  float u = x - i;
+  float r0 = i < 0.5 ? r.x : (i < 1.5 ? r.y : r.z);
+  float r1 = i < 0.5 ? r.y : (i < 1.5 ? r.z : r.w);
+  float m0 = i < 0.5 ? r.y - r.x : (i < 1.5 ? 0.5 * (r.z - r.x) : 0.5 * (r.w - r.y));
+  float m1 = i < 0.5 ? 0.5 * (r.z - r.x) : (i < 1.5 ? 0.5 * (r.w - r.y) : r.w - r.z);
+  float u2 = u * u, u3 = u2 * u;
+  return max((2.0 * u3 - 3.0 * u2 + 1.0) * r0 + (u3 - 2.0 * u2 + u) * m0
+           + (-2.0 * u3 + 3.0 * u2) * r1 + (u3 - u2) * m1, 0.0);
+}
 
 void main() {
   uvec3 g = gl_GlobalInvocationID;
@@ -28,7 +44,7 @@ void main() {
     vec3 a = blobs[i].startReach.xyz;
     vec3 ab = blobs[i].endReach.xyz - a;
     float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-12), 0.0, 1.0);
-    float r = mix(blobs[i].startReach.w, blobs[i].endReach.w, t);
+    float r = outline(vec4(blobs[i].startReach.w, blobs[i].squashTemp.zw, blobs[i].endReach.w), t);
     if (r < 1e-6) continue;
     vec3 d = p - (a + t * ab);
     d.y /= max(blobs[i].squashTemp.x, 1e-3);

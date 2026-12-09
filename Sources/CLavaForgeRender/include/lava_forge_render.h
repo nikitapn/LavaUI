@@ -68,10 +68,11 @@ typedef struct {
 } LFInstance;
 
 /// One bone of a skeletal surface, in its volume's space: a point
-/// (`end == start`) or a tapered segment. Its field is (1 − q²)³ inside,
-/// with d the offset from the nearest point of the segment, reach r the
-/// reach there (interpolated from `reach` at `start` to `reach_end`), and
-/// q² = (dx² + dz² + (dy / squash)²) / r².
+/// (`end == start`) or a segment whose reach follows an outline. Its field
+/// is (1 − q²)³ inside, with d the offset from the nearest point of the
+/// segment, r the reach there — a smooth curve through `reach` at `start`,
+/// `reach_middle` a third and two thirds along, and `reach_end` (Bone.radius
+/// in Bones.swift) — and q² = (dx² + dz² + (dy / squash)²) / r².
 typedef struct {
   float start[3];
   float reach;
@@ -81,7 +82,7 @@ typedef struct {
   float squash;
   /// 0…1, for the wax's glow where this bone dominates.
   float temperature;
-  float pad[2];
+  float reach_middle[2];
 } LFBlob;
 
 /// Live-tunable parameters for the GPU FLIP/PIC fluid simulation.

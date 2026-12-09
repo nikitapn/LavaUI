@@ -17,8 +17,10 @@ import Darwin
 // headed, eased, a new bone grows out of nothing and a bone the model drops
 // shrinks away. A model can be written stage by stage and still never jump.
 
-/// One bone: a point (`end == start`) or a segment, with a radius at each
-/// end, so a segment is a tapered rod. `squash` scales the field up and down
+/// One bone: a point (`end == start`) or a segment whose radius follows an
+/// outline: four radii, at its start, a third and two thirds of the way and
+/// its end, joined by a smooth curve — a straight taper, or a trumpet that
+/// flares at one end and curves in to a neck. `squash` scales the field up and down
 /// (below 1 a lens, above an egg), `temperature` is the wax's glow where
 /// this bone dominates. Radii are the surface's on the bone's own; the
 /// renderer turns them into the field's reach.
@@ -29,18 +31,58 @@ public struct Bone: Equatable, Sendable {
     public var end: Vec3
     public var radius: Float
     public var endRadius: Float
+    /// The radii a third and two thirds of the way along.
+    public var middleRadii: SIMD2<Float>
     public var squash: Float
     public var temperature: Float
 
+    /// A straight taper from `radius` to `endRadius` unless `middleRadii`
+    /// says otherwise.
     public init(id: UInt32, start: Vec3, end: Vec3, radius: Float, endRadius: Float,
-                squash: Float = 1, temperature: Float) {
+                middleRadii: SIMD2<Float>? = nil, squash: Float = 1, temperature: Float) {
         self.id = id
         self.start = start
         self.end = end
         self.radius = radius
         self.endRadius = endRadius
+        self.middleRadii = middleRadii
+            ?? SIMD2(radius + (endRadius - radius) / 3, radius + (endRadius - radius) * 2 / 3)
         self.squash = squash
         self.temperature = temperature
+    }
+
+    /// A segment whose radius follows `profile`, four radii from start to
+    /// end, evenly along it.
+    public static func curve(id: UInt32, from start: Vec3, to end: Vec3, profile: SIMD4<Float>,
+                             temperature: Float) -> Bone {
+        Bone(id: id, start: start, end: end, radius: profile.x, endRadius: profile.w,
+             middleRadii: SIMD2(profile.y, profile.z), temperature: temperature)
+    }
+
+    /// The four radii, start to end.
+    public var profile: SIMD4<Float> {
+        SIMD4(radius, middleRadii.x, middleRadii.y, endRadius)
+    }
+
+    /// The radius a fraction `t` of the way along: a cubic Hermite curve
+    /// through the four radii with Catmull-Rom slopes, never below zero.
+    /// shaders/volume_blobs.comp has the same.
+    public func radius(at t: Float) -> Float {
+        Self.radius(profile, at: t)
+    }
+
+    public static func radius(_ p: SIMD4<Float>, at t: Float) -> Float {
+        let x = min(max(t, 0), 1) * 3
+        let i = min(Int(x), 2)
+        let u = x - Float(i)
+        let r = [p.x, p.y, p.z, p.w]
+        let slope = { (k: Int) -> Float in
+            k == 0 ? r[1] - r[0] : k == 3 ? r[3] - r[2] : 0.5 * (r[k + 1] - r[k - 1])
+        }
+        let u2 = u * u, u3 = u2 * u
+        let v = (2 * u3 - 3 * u2 + 1) * r[i] + (u3 - 2 * u2 + u) * slope(i)
+            + (-2 * u3 + 3 * u2) * r[i + 1] + (u3 - u2) * slope(i + 1)
+        return max(v, 0)
     }
 
     /// An ellipsoid: horizontal radius `radius`, vertical `radiusY`.
@@ -62,6 +104,7 @@ public struct Bone: Equatable, Sendable {
         var b = self
         b.radius = 0
         b.endRadius = 0
+        b.middleRadii = .zero
         return b
     }
 
@@ -71,6 +114,7 @@ public struct Bone: Equatable, Sendable {
         func mix(_ a: Vec3, _ b: Vec3) -> Vec3 { a + (b - a) * k }
         return Bone(id: id, start: mix(start, target.start), end: mix(end, target.end),
                     radius: mix(radius, target.radius), endRadius: mix(endRadius, target.endRadius),
+                    middleRadii: middleRadii + (target.middleRadii - middleRadii) * k,
                     squash: mix(squash, target.squash), temperature: mix(temperature, target.temperature))
     }
 }
@@ -121,7 +165,7 @@ public struct BoneRig: Sendable {
         // Dropped: shrink where it stands.
         for old in bones where previous[old.id] != nil {
             let b = old.eased(toward: old.collapsed, shape)
-            if max(b.radius, b.endRadius) > 1e-4 { next.append(b) }
+            if max(b.radius, b.endRadius, b.middleRadii.max()) > 1e-4 { next.append(b) }
         }
         bones = next
     }

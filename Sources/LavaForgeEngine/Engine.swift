@@ -989,6 +989,7 @@ extension LFBlob {
         end = (bone.end.x, bone.end.y, bone.end.z)
         reach = volume.reach(ofRadius: bone.radius)
         reach_end = volume.reach(ofRadius: bone.endRadius)
+        reach_middle = (volume.reach(ofRadius: bone.middleRadii.x), volume.reach(ofRadius: bone.middleRadii.y))
         squash = bone.squash
         temperature = bone.temperature
     }

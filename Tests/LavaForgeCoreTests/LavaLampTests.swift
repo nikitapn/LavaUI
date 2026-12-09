@@ -101,6 +101,21 @@ final class LavaLampTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(detached, 3)
     }
 
+    func testAnOutlinePassesThroughItsRadiiAndCurvesBetween() {
+        let profile = SIMD4<Float>(1, 0.4, 0.1, 0.05)
+        let ts: [Float] = [0, 1.0 / 3, 2.0 / 3, 1]
+        for (k, t) in ts.enumerated() {
+            XCTAssertEqual(Bone.radius(profile, at: t), profile[k], accuracy: 1e-5)
+        }
+        // Concave like a trumpet: below the straight line between the samples.
+        XCTAssertLessThan(Bone.radius(profile, at: 1.0 / 6), (1 + 0.4) / 2)
+        let rod = Bone.rod(id: 1, from: .zero, radius: 0.3, to: Vec3(0, 1, 0), endRadius: 0.1, temperature: 0)
+        for t in stride(from: Float(0), through: 1, by: 0.1) {
+            XCTAssertEqual(rod.radius(at: t), 0.3 - 0.2 * t, accuracy: 1e-5, "a plain rod stays a straight taper")
+        }
+        XCTAssertGreaterThanOrEqual(Bone.radius(SIMD4(1, 0, 0, 1), at: 0.5), 0)
+    }
+
     func testTheRigGrowsNewBonesAndShrinksDroppedOnes() {
         var rig = BoneRig()
         rig.follow([], dt: 1.0 / 60)
