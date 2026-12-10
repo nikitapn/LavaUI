@@ -383,8 +383,9 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     }
   }
 
-  if (gpu.hasRayQuery && shadowVisPipeline && t.shadowFiltered.view && b.tlas) {
-    recordShadowDenoise(t, b, camera, frame, volumesDrawn);
+  if (shadows.built() && t.shadow.filtered.view && b.tlas) {
+    shadows.record(b.cmd, t.shadow, camera, shadowSceneHash(b, frame), !frame.volumes.empty(),
+                   b.set, [&] { drawOpaque(b.cmd, b, frame, volumesDrawn); });
   }
 
   const VkDeviceSize zero = 0;
@@ -786,4 +787,31 @@ void LFRenderer::uploadOverlay(Buffer &b, const LFOverlayVertex *lines, uint32_t
   };
   outLines = copyInto(b.overlayLines, lines, lineCount);
   outTris = copyInto(b.overlayTris, tris, triCount);
+}
+
+uint64_t LFRenderer::shadowSceneHash(const Buffer &b, const Frame &frame) const {
+  // A shadow can change with no surface moving — a light or an occluder
+  // moved — and reprojection cannot see that: the denoiser keeps its
+  // history only while this is last frame's.
+  uint64_t hash = 1469598103934665603ull;
+  auto mix = [&hash](const void *data, size_t bytes) {
+    const auto *p = static_cast<const unsigned char *>(data);
+    for (size_t i = 0; i < bytes; ++i) {
+      hash ^= p[i];
+      hash *= 1099511628211ull;
+    }
+  };
+  if (const auto *l = static_cast<const GpuLightsBuffer *>(b.lightsBuffer.mapped)) {
+    mix(&l->count, sizeof l->count);
+    mix(l->lights, std::min<uint32_t>(l->count, kMaxLights) * sizeof(GpuLight));
+  }
+  if (const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped)) {
+    for (const Draw &draw : frame.opaque) {
+      mix(&draw.mesh, sizeof draw.mesh);
+      for (uint32_t j = 0; j < draw.count; ++j) {
+        mix(rows[draw.first + j].model, sizeof rows[draw.first + j].model);
+      }
+    }
+  }
+  return hash;
 }

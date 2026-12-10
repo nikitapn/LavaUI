@@ -76,6 +76,10 @@ struct Gpu {
               VkBufferUsageFlags usage);
   /// For acceleration-structure inputs.
   VkDeviceAddress bufferAddress(VkBuffer buf) const;
+
+  /// Points a combined image sampler at `view`, in SHADER_READ_ONLY.
+  void writeSampler(VkDescriptorSet set, uint32_t binding, VkSampler sampler,
+                    VkImageView view) const;
 };
 
 }  // namespace lf

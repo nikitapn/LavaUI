@@ -236,8 +236,8 @@ int LFRenderer::pollShaders() {
     "shadow_rt.frag", "shadow_temporal.frag", "shadow_filter.frag"};
   bool anyShadow = changed.count("mesh.vert") || changed.count("fullscreen.vert");
   for (const char *file : kShadowFiles) anyShadow = anyShadow || changed.count(file);
-  if (anyShadow && shadowVisPipeline) {
-    std::vector<uint32_t> candidate[3] = {shadowSpv[0], shadowSpv[1], shadowSpv[2]};
+  if (anyShadow && shadows.built()) {
+    std::vector<uint32_t> candidate[3] = {shadows.spv[0], shadows.spv[1], shadows.spv[2]};
     bool compiledAll = true;
     for (size_t i = 0; i < 3; ++i) {
       if (!changed.count(kShadowFiles[i])) continue;
@@ -250,15 +250,16 @@ int LFRenderer::pollShaders() {
     }
     VkPipeline made[3] = {};
     char err[256] = {};
-    if (compiledAll && buildShadowPipelines(graphicsSpv, candidate, made, err, sizeof err)) {
+    if (compiledAll && shadows.buildPipelines(graphicsSpv, candidate, made, err, sizeof err)) {
       vkDeviceWaitIdle(gpu.device);
-      for (size_t i = 0; i < 3; ++i) shadowSpv[i] = std::move(candidate[i]);
-      for (VkPipeline p : {shadowVisPipeline, shadowTemporalPipeline, shadowFilterPipeline}) {
+      for (size_t i = 0; i < 3; ++i) shadows.spv[i] = std::move(candidate[i]);
+      for (VkPipeline p : {shadows.visPipeline, shadows.temporalPipeline,
+                           shadows.filterPipeline}) {
         vkDestroyPipeline(gpu.device, p, nullptr);
       }
-      shadowVisPipeline = made[0];
-      shadowTemporalPipeline = made[1];
-      shadowFilterPipeline = made[2];
+      shadows.visPipeline = made[0];
+      shadows.temporalPipeline = made[1];
+      shadows.filterPipeline = made[2];
       reloaded += 3;
       fprintf(stderr, "LavaForgeRender: hot-reloaded shadow denoise pipelines\n");
     } else if (compiledAll) {

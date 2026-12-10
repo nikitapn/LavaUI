@@ -393,4 +393,18 @@ VkDeviceAddress Gpu::bufferAddress(VkBuffer buf) const {
   return vkGetBufferDeviceAddress(device, &info);
 }
 
+void Gpu::writeSampler(VkDescriptorSet set, uint32_t binding, VkSampler sampler,
+                       VkImageView view) const {
+  VkDescriptorImageInfo img{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+  VkWriteDescriptorSet w{
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .dstSet = set,
+    .dstBinding = binding,
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .pImageInfo = &img,
+  };
+  vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+}
+
 }  // namespace lf

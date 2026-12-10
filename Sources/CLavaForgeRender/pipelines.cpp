@@ -557,7 +557,14 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   tonemapPipeline = made[8];
   shadowPipeline = made[9];
   wirePipeline = made[10];
-  if (gpu.hasRayQuery && !createShadowDenoise(error, cap)) return false;
+  if (gpu.hasRayQuery) {
+    ShadowTarget *shadowTargets[kMaxTargets];
+    for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
+    if (!shadows.create(descriptorPool, layout, sampler, graphicsSpv, shadowTargets,
+                        kMaxTargets, error, cap)) {
+      return false;
+    }
+  }
   return createVolumePipelines(error, cap);
 }
 

@@ -31,7 +31,7 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
     if (b.set) vkFreeDescriptorSets(gpu.device, descriptorPool, 1, &b.set);
   }
   t.buffers.clear();
-  destroyShadowTargets(t);
+  shadows.destroyTarget(t.shadow);
   for (uint32_t i = 0; i < kBloomMips; ++i) {
     if (t.bloomFb[i]) vkDestroyFramebuffer(gpu.device, t.bloomFb[i], nullptr);
     if (t.bloomView[i]) vkDestroyImageView(gpu.device, t.bloomView[i], nullptr);
@@ -284,7 +284,10 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
   }
   updateSampler(t.tonemapSet, 0, t.hdrResolvedView);
   updateSampler(t.tonemapSet, 1, t.bloomView[0]);
-  if (gpu.hasRayQuery && !createShadowTargets(t, error, cap)) return false;
+  if (shadows.built()) {
+    if (!shadows.createTarget(t.shadow, t.width, t.height, error, cap)) return false;
+    for (Buffer &b : t.buffers) shadows.bindScene(t.shadow, b.set);
+  }
 
   if (exportViaCopy) {
     VkImageCreateInfo compImgInfo = info;
@@ -321,16 +324,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
 }
 
 void LFRenderer::writeSampler(VkDescriptorSet set, uint32_t binding, VkImageView view) {
-  VkDescriptorImageInfo img{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-  VkWriteDescriptorSet w{
-    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-    .dstSet = set,
-    .dstBinding = binding,
-    .descriptorCount = 1,
-    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    .pImageInfo = &img,
-  };
-  vkUpdateDescriptorSets(gpu.device, 1, &w, 0, nullptr);
+  gpu.writeSampler(set, binding, sampler, view);
 }
 
 bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
@@ -530,7 +524,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     },
   };
   vkUpdateDescriptorSets(gpu.device, 2, bufferWrites, 0, nullptr);
-  writeShadowBindings(t, b.set);
+  shadows.bindScene(t.shadow, b.set);
   if (gpu.canExportFence) {
     VkExportSemaphoreCreateInfo exportable{
       .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,

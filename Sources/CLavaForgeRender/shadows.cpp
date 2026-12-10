@@ -1,10 +1,28 @@
-// Denoised ray-traced shadows: traced at a frame's budget, accumulated
-// over frames and filtered within surfaces (shadow_rt / shadow_temporal /
-// shadow_filter), and the images they live in.
+// See shadows.hpp.
 
 #include "renderer_internal.hpp"
 
-bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
+namespace lf {
+
+ShadowDenoiser::~ShadowDenoiser() {
+  if (!gpu.device) return;
+  for (VkPipeline p : {visPipeline, temporalPipeline, filterPipeline}) {
+    if (p) vkDestroyPipeline(gpu.device, p, nullptr);
+  }
+  if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
+  if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
+  for (VkRenderPass rp : {visPass, temporalPass, filterPass}) {
+    if (rp) vkDestroyRenderPass(gpu.device, rp, nullptr);
+  }
+}
+
+bool ShadowDenoiser::create(VkDescriptorPool pool, VkPipelineLayout scene,
+                            VkSampler imageSampler,
+                            const std::vector<uint32_t> (&graphics)[kGraphicsShaderCount],
+                            ShadowTarget *const *targets, uint32_t count,
+                            char *error, size_t cap) {
+  sceneLayout = scene;
+  sampler = imageSampler;
   auto colorAtt = [](VkFormat format) {
     return VkAttachmentDescription{
       .format = format,
@@ -111,9 +129,9 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
     .dependencyCount = 2,
     .pDependencies = deps,
   };
-  if (vkCreateRenderPass(gpu.device, &visInfo, nullptr, &shadowVisPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &temporalInfo, nullptr, &shadowTemporalPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &filterInfo, nullptr, &shadowFilterPass) != VK_SUCCESS) {
+  if (vkCreateRenderPass(gpu.device, &visInfo, nullptr, &visPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &temporalInfo, nullptr, &temporalPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &filterInfo, nullptr, &filterPass) != VK_SUCCESS) {
     say(error, cap, "shadow denoise render passes failed");
     return false;
   }
@@ -137,27 +155,27 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
     .offset = 0,
     .size = sizeof(ShadowPush),
   };
-  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
+  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &setLayout) != VK_SUCCESS) {
     say(error, cap, "shadow denoise set layout failed");
     return false;
   }
   VkPipelineLayoutCreateInfo layoutInfo{
     .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
     .setLayoutCount = 1,
-    .pSetLayouts = &shadowSetLayout,
+    .pSetLayouts = &setLayout,
     .pushConstantRangeCount = 1,
     .pPushConstantRanges = &range,
   };
-  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &shadowLayout) != VK_SUCCESS) {
+  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS) {
     say(error, cap, "shadow denoise pipeline layout failed");
     return false;
   }
-  for (uint32_t i = 0; i < kMaxTargets; ++i) {
-    VkDescriptorSetLayout layouts[4] = {shadowSetLayout, shadowSetLayout,
-                                        shadowSetLayout, shadowSetLayout};
+  for (uint32_t i = 0; i < count; ++i) {
+    VkDescriptorSetLayout layouts[4] = {setLayout, setLayout,
+                                        setLayout, setLayout};
     VkDescriptorSetAllocateInfo alloc{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      .descriptorPool = descriptorPool,
+      .descriptorPool = pool,
       .descriptorSetCount = 4,
       .pSetLayouts = layouts,
     };
@@ -166,22 +184,22 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
       say(error, cap, "shadow denoise descriptor sets failed");
       return false;
     }
-    targets[i].shadowTemporalSet[0] = sets[0];
-    targets[i].shadowTemporalSet[1] = sets[1];
-    targets[i].shadowFilterSet[0] = sets[2];
-    targets[i].shadowFilterSet[1] = sets[3];
+    targets[i]->temporalSet[0] = sets[0];
+    targets[i]->temporalSet[1] = sets[1];
+    targets[i]->filterSet[0] = sets[2];
+    targets[i]->filterSet[1] = sets[3];
   }
   VkPipeline made[3] = {};
-  if (!buildShadowPipelines(graphicsSpv, shadowSpv, made, error, cap)) return false;
-  shadowVisPipeline = made[0];
-  shadowTemporalPipeline = made[1];
-  shadowFilterPipeline = made[2];
+  if (!buildPipelines(graphics, spv, made, error, cap)) return false;
+  visPipeline = made[0];
+  temporalPipeline = made[1];
+  filterPipeline = made[2];
   return true;
 }
 
-bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kGraphicsShaderCount],
-                                      const std::vector<uint32_t> (&own)[3], VkPipeline made[3],
-                                      char *error, size_t cap) {
+bool ShadowDenoiser::buildPipelines(const std::vector<uint32_t> (&graphics)[kGraphicsShaderCount],
+                                    const std::vector<uint32_t> (&own)[3], VkPipeline made[3],
+                                    char *error, size_t cap) {
   auto module = [this](const std::vector<uint32_t> &spv, const uint32_t *code,
                        size_t bytes) {
     VkShaderModuleCreateInfo info{
@@ -318,7 +336,7 @@ bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kG
       .pMultisampleState = &multisample,
       .pDepthStencilState = &noDepth,
       .pDynamicState = &dynamic,
-      .layout = shadowLayout,
+      .layout = layout,
     };
   }
   infos[0].pStages = visStages;
@@ -326,14 +344,14 @@ bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kG
   infos[0].pRasterizationState = &meshRaster;
   infos[0].pDepthStencilState = &depthState;
   infos[0].pColorBlendState = &blend3;
-  infos[0].layout = layout;  // the scene's: instances, lights, TLAS
-  infos[0].renderPass = shadowVisPass;
+  infos[0].layout = sceneLayout;  // the scene's: instances, lights, TLAS
+  infos[0].renderPass = visPass;
   infos[1].pStages = temporalStages;
   infos[1].pColorBlendState = &blend2;
-  infos[1].renderPass = shadowTemporalPass;
+  infos[1].renderPass = temporalPass;
   infos[2].pStages = filterStages;
   infos[2].pColorBlendState = &blend1;
-  infos[2].renderPass = shadowFilterPass;
+  infos[2].renderPass = filterPass;
   const VkResult result =
     vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 3, infos, nullptr, made);
   destroyModules();
@@ -344,13 +362,13 @@ bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kG
   return true;
 }
 
-bool LFRenderer::makeShadowImage(RenderTarget::ShadowImage &img, const RenderTarget &t,
-                                 VkFormat format, bool depth) {
+bool ShadowDenoiser::makeImage(ShadowImage &img, const ShadowTarget &s, VkFormat format,
+                               bool depth) {
   VkImageCreateInfo info{
     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
     .imageType = VK_IMAGE_TYPE_2D,
     .format = format,
-    .extent = {t.width, t.height, 1},
+    .extent = {s.width, s.height, 1},
     .mipLevels = 1,
     .arrayLayers = 1,
     .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -378,27 +396,30 @@ bool LFRenderer::makeShadowImage(RenderTarget::ShadowImage &img, const RenderTar
   return vkCreateImageView(gpu.device, &viewInfo, nullptr, &img.view) == VK_SUCCESS;
 }
 
-void LFRenderer::freeShadowImage(RenderTarget::ShadowImage &img) {
+void ShadowDenoiser::freeImage(ShadowImage &img) {
   if (img.view) vkDestroyImageView(gpu.device, img.view, nullptr);
   if (img.image) vmaDestroyImage(gpu.allocator, img.image, img.alloc);
   img = {};
 }
 
-void LFRenderer::writeShadowBindings(const RenderTarget &t, VkDescriptorSet set) {
-  if (!gpu.hasRayQuery || !t.shadowFiltered.view) return;
-  writeSampler(set, 4, t.shadowFiltered.view);
-  writeSampler(set, 5, t.shadowPos[0].view);
+void ShadowDenoiser::bindScene(const ShadowTarget &s, VkDescriptorSet set) {
+  if (!s.filtered.view) return;
+  bind(set, 4, s.filtered.view);
+  bind(set, 5, s.pos[0].view);
 }
 
-bool LFRenderer::createShadowTargets(RenderTarget &t, char *error, size_t cap) {
-  bool ok = makeShadowImage(t.shadowRaw, t, kShadowFormat, false) &&
-            makeShadowImage(t.shadowNormal, t, kShadowFormat, false) &&
-            makeShadowImage(t.shadowFiltered, t, kShadowFormat, false) &&
-            makeShadowImage(t.shadowDepth, t, kDepthFormat, true);
+bool ShadowDenoiser::createTarget(ShadowTarget &s, uint32_t width, uint32_t height,
+                                  char *error, size_t cap) {
+  s.width = width;
+  s.height = height;
+  bool ok = makeImage(s.raw, s, kShadowFormat, false) &&
+            makeImage(s.normal, s, kShadowFormat, false) &&
+            makeImage(s.filtered, s, kShadowFormat, false) &&
+            makeImage(s.depth, s, kDepthFormat, true);
   for (uint32_t c = 0; ok && c < 2; ++c) {
-    ok = makeShadowImage(t.shadowPos[c], t, kShadowFormat, false) &&
-         makeShadowImage(t.shadowAccum[c], t, kShadowFormat, false) &&
-         makeShadowImage(t.shadowLength[c], t, kShadowLengthFormat, false);
+    ok = makeImage(s.pos[c], s, kShadowFormat, false) &&
+         makeImage(s.accum[c], s, kShadowFormat, false) &&
+         makeImage(s.length[c], s, kShadowLengthFormat, false);
   }
   if (!ok) {
     say(error, cap, "shadow denoise images failed");
@@ -411,76 +432,75 @@ bool LFRenderer::createShadowTargets(RenderTarget &t, char *error, size_t cap) {
       .renderPass = pass,
       .attachmentCount = n,
       .pAttachments = views,
-      .width = t.width,
-      .height = t.height,
+      .width = s.width,
+      .height = s.height,
       .layers = 1,
     };
     return vkCreateFramebuffer(gpu.device, &info, nullptr, &out) == VK_SUCCESS;
   };
   for (uint32_t c = 0; c < 2; ++c) {
-    const VkImageView vis[4] = {t.shadowRaw.view, t.shadowPos[c].view,
-                                t.shadowNormal.view, t.shadowDepth.view};
-    const VkImageView temporal[2] = {t.shadowAccum[c].view, t.shadowLength[c].view};
-    if (!framebuffer(shadowVisPass, vis, 4, t.shadowVisFb[c]) ||
-        !framebuffer(shadowTemporalPass, temporal, 2, t.shadowTemporalFb[c])) {
+    const VkImageView vis[4] = {s.raw.view, s.pos[c].view,
+                                s.normal.view, s.depth.view};
+    const VkImageView temporal[2] = {s.accum[c].view, s.length[c].view};
+    if (!framebuffer(visPass, vis, 4, s.visFb[c]) ||
+        !framebuffer(temporalPass, temporal, 2, s.temporalFb[c])) {
       say(error, cap, "shadow denoise framebuffers failed");
       return false;
     }
     const uint32_t p = c ^ 1u;
-    writeSampler(t.shadowTemporalSet[c], 0, t.shadowRaw.view);
-    writeSampler(t.shadowTemporalSet[c], 1, t.shadowPos[c].view);
-    writeSampler(t.shadowTemporalSet[c], 2, t.shadowPos[p].view);
-    writeSampler(t.shadowTemporalSet[c], 3, t.shadowAccum[p].view);
-    writeSampler(t.shadowTemporalSet[c], 4, t.shadowLength[p].view);
-    writeSampler(t.shadowFilterSet[c], 0, t.shadowAccum[c].view);
-    writeSampler(t.shadowFilterSet[c], 1, t.shadowLength[c].view);
-    writeSampler(t.shadowFilterSet[c], 2, t.shadowPos[c].view);
-    writeSampler(t.shadowFilterSet[c], 3, t.shadowNormal.view);
-    writeSampler(t.shadowFilterSet[c], 4, t.shadowNormal.view);
+    bind(s.temporalSet[c], 0, s.raw.view);
+    bind(s.temporalSet[c], 1, s.pos[c].view);
+    bind(s.temporalSet[c], 2, s.pos[p].view);
+    bind(s.temporalSet[c], 3, s.accum[p].view);
+    bind(s.temporalSet[c], 4, s.length[p].view);
+    bind(s.filterSet[c], 0, s.accum[c].view);
+    bind(s.filterSet[c], 1, s.length[c].view);
+    bind(s.filterSet[c], 2, s.pos[c].view);
+    bind(s.filterSet[c], 3, s.normal.view);
+    bind(s.filterSet[c], 4, s.normal.view);
   }
-  if (!framebuffer(shadowFilterPass, &t.shadowFiltered.view, 1, t.shadowFilterFb)) {
+  if (!framebuffer(filterPass, &s.filtered.view, 1, s.filterFb)) {
     say(error, cap, "shadow denoise framebuffers failed");
     return false;
   }
-  for (Buffer &b : t.buffers) writeShadowBindings(t, b.set);
-  t.shadowFrame = 0;
-  t.shadowReady = false;
-  t.shadowHasPrevious = false;
+  s.frame = 0;
+  s.ready = false;
+  s.hasPrevious = false;
   return true;
 }
 
-void LFRenderer::destroyShadowTargets(RenderTarget &t) {
+void ShadowDenoiser::destroyTarget(ShadowTarget &s) {
   for (uint32_t c = 0; c < 2; ++c) {
-    if (t.shadowVisFb[c]) vkDestroyFramebuffer(gpu.device, t.shadowVisFb[c], nullptr);
-    if (t.shadowTemporalFb[c]) vkDestroyFramebuffer(gpu.device, t.shadowTemporalFb[c], nullptr);
-    t.shadowVisFb[c] = VK_NULL_HANDLE;
-    t.shadowTemporalFb[c] = VK_NULL_HANDLE;
-    freeShadowImage(t.shadowPos[c]);
-    freeShadowImage(t.shadowAccum[c]);
-    freeShadowImage(t.shadowLength[c]);
+    if (s.visFb[c]) vkDestroyFramebuffer(gpu.device, s.visFb[c], nullptr);
+    if (s.temporalFb[c]) vkDestroyFramebuffer(gpu.device, s.temporalFb[c], nullptr);
+    s.visFb[c] = VK_NULL_HANDLE;
+    s.temporalFb[c] = VK_NULL_HANDLE;
+    freeImage(s.pos[c]);
+    freeImage(s.accum[c]);
+    freeImage(s.length[c]);
   }
-  if (t.shadowFilterFb) vkDestroyFramebuffer(gpu.device, t.shadowFilterFb, nullptr);
-  t.shadowFilterFb = VK_NULL_HANDLE;
-  freeShadowImage(t.shadowRaw);
-  freeShadowImage(t.shadowNormal);
-  freeShadowImage(t.shadowFiltered);
-  freeShadowImage(t.shadowDepth);
-  t.shadowReady = false;
-  t.shadowHasPrevious = false;
+  if (s.filterFb) vkDestroyFramebuffer(gpu.device, s.filterFb, nullptr);
+  s.filterFb = VK_NULL_HANDLE;
+  freeImage(s.raw);
+  freeImage(s.normal);
+  freeImage(s.filtered);
+  freeImage(s.depth);
+  s.ready = false;
+  s.hasPrevious = false;
 }
 
-void LFRenderer::recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera &camera,
-                                     const Frame &frame, bool volumesDrawn) {
-  VkCommandBuffer cmd = b.cmd;
-  const uint32_t cur = t.shadowFrame & 1u;
+void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera &camera,
+                            uint64_t sceneHash, bool waxMoving, VkDescriptorSet sceneSet,
+                            const std::function<void()> &drawScene) {
+  const uint32_t cur = s.frame & 1u;
 
   // Everything the temporal pass may read as last frame's is in a defined
   // layout before there was a last frame.
-  if (!t.shadowReady) {
+  if (!s.ready) {
     const VkImage images[] = {
-      t.shadowRaw.image, t.shadowNormal.image, t.shadowFiltered.image,
-      t.shadowPos[0].image, t.shadowPos[1].image, t.shadowAccum[0].image,
-      t.shadowAccum[1].image, t.shadowLength[0].image, t.shadowLength[1].image,
+      s.raw.image, s.normal.image, s.filtered.image,
+      s.pos[0].image, s.pos[1].image, s.accum[0].image,
+      s.accum[1].image, s.length[0].image, s.length[1].image,
     };
     VkImageMemoryBarrier barriers[std::size(images)];
     for (size_t i = 0; i < std::size(images); ++i) {
@@ -499,40 +519,21 @@ void LFRenderer::recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera 
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
                          nullptr, uint32_t(std::size(images)), barriers);
-    t.shadowReady = true;
-    t.shadowHasPrevious = false;
+    s.ready = true;
+    s.hasPrevious = false;
   }
 
   // A shadow can change with no surface moving — a light or an occluder
   // moved — and reprojection cannot see that. So the history is only kept
-  // while the lights and every opaque transform are exactly last frame's.
-  uint64_t hash = 1469598103934665603ull;
-  auto mix = [&hash](const void *data, size_t bytes) {
-    const auto *p = static_cast<const unsigned char *>(data);
-    for (size_t i = 0; i < bytes; ++i) {
-      hash ^= p[i];
-      hash *= 1099511628211ull;
-    }
-  };
-  if (const auto *l = static_cast<const GpuLightsBuffer *>(b.lightsBuffer.mapped)) {
-    mix(&l->count, sizeof l->count);
-    mix(l->lights, std::min<uint32_t>(l->count, kMaxLights) * sizeof(GpuLight));
-  }
-  if (const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped)) {
-    for (const Draw &draw : frame.opaque) {
-      mix(&draw.mesh, sizeof draw.mesh);
-      for (uint32_t j = 0; j < draw.count; ++j) {
-        mix(rows[draw.first + j].model, sizeof rows[draw.first + j].model);
-      }
-    }
-  }
-  const bool history = t.shadowHasPrevious && hash == t.shadowHash;
+  // while the scene hash (the lights and every opaque transform) is exactly
+  // last frame's.
+  const bool history = s.hasPrevious && sceneHash == s.hash;
 
   // The scene pass reads this frame's surface buffer.
-  writeSampler(b.set, 5, t.shadowPos[cur].view);
+  bind(sceneSet, 5, s.pos[cur].view);
 
-  VkViewport viewport{0, 0, float(t.width), float(t.height), 0, 1};
-  VkRect2D scissor{{0, 0}, {t.width, t.height}};
+  VkViewport viewport{0, 0, float(s.width), float(s.height), 0, 1};
+  VkRect2D scissor{{0, 0}, {s.width, s.height}};
 
   // 1. Visibility: this frame's rays, and the surface they were traced from.
   VkClearValue visClears[4] = {};
@@ -540,8 +541,8 @@ void LFRenderer::recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera 
   visClears[3].depthStencil = {1.0f, 0};
   VkRenderPassBeginInfo visBegin{
     .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = shadowVisPass,
-    .framebuffer = t.shadowVisFb[cur],
+    .renderPass = visPass,
+    .framebuffer = s.visFb[cur],
     .renderArea = scissor,
     .clearValueCount = 4,
     .pClearValues = visClears,
@@ -550,39 +551,39 @@ void LFRenderer::recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera 
   std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
   std::memcpy(push.eye, camera.eye, sizeof push.eye);
   vkCmdBeginRenderPass(cmd, &visBegin, VK_SUBPASS_CONTENTS_INLINE);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowVisPipeline);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, visPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
-                          &b.set, 0, nullptr);
-  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 0, 1,
+                          &sceneSet, 0, nullptr);
+  vkCmdPushConstants(cmd, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof push, &push);
-  drawOpaque(cmd, b, frame, volumesDrawn);
+  drawScene();
   vkCmdEndRenderPass(cmd);
 
   // 2. Temporal: into accum[cur] from accum[prev] where the surface held.
   ShadowPush shadowPush{};
-  std::memcpy(shadowPush.prevViewProj, t.shadowPrevViewProj,
+  std::memcpy(shadowPush.prevViewProj, s.prevViewProj,
               sizeof shadowPush.prevViewProj);
   shadowPush.params[0] = history ? 1.0f : 0.0f;
-  shadowPush.params[1] = frame.volumes.empty() ? kShadowMaxHistory
+  shadowPush.params[1] = !waxMoving ? kShadowMaxHistory
                                                : kShadowMaxHistoryMoving;
   VkClearValue twoClears[2] = {};
   VkRenderPassBeginInfo temporalBegin{
     .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = shadowTemporalPass,
-    .framebuffer = t.shadowTemporalFb[cur],
+    .renderPass = temporalPass,
+    .framebuffer = s.temporalFb[cur],
     .renderArea = scissor,
     .clearValueCount = 2,
     .pClearValues = twoClears,
   };
   vkCmdBeginRenderPass(cmd, &temporalBegin, VK_SUBPASS_CONTENTS_INLINE);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowTemporalPipeline);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, temporalPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowLayout, 0, 1,
-                          &t.shadowTemporalSet[cur], 0, nullptr);
-  vkCmdPushConstants(cmd, shadowLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                          &s.temporalSet[cur], 0, nullptr);
+  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                      sizeof shadowPush, &shadowPush);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(cmd);
@@ -590,23 +591,29 @@ void LFRenderer::recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera 
   // 3. Spatial: what the scene pass reads.
   VkRenderPassBeginInfo filterBegin{
     .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = shadowFilterPass,
-    .framebuffer = t.shadowFilterFb,
+    .renderPass = filterPass,
+    .framebuffer = s.filterFb,
     .renderArea = scissor,
     .clearValueCount = 1,
     .pClearValues = twoClears,
   };
   vkCmdBeginRenderPass(cmd, &filterBegin, VK_SUBPASS_CONTENTS_INLINE);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowFilterPipeline);
+  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, filterPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowLayout, 0, 1,
-                          &t.shadowFilterSet[cur], 0, nullptr);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                          &s.filterSet[cur], 0, nullptr);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   vkCmdEndRenderPass(cmd);
 
-  std::memcpy(t.shadowPrevViewProj, camera.view_proj, sizeof t.shadowPrevViewProj);
-  t.shadowHasPrevious = true;
-  t.shadowHash = hash;
-  ++t.shadowFrame;
+  std::memcpy(s.prevViewProj, camera.view_proj, sizeof s.prevViewProj);
+  s.hasPrevious = true;
+  s.hash = sceneHash;
+  ++s.frame;
 }
+
+void ShadowDenoiser::bind(VkDescriptorSet set, uint32_t binding, VkImageView view) {
+  gpu.writeSampler(set, binding, sampler, view);
+}
+
+}  // namespace lf

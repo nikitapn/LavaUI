@@ -34,6 +34,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <functional>
 #include <vector>
 
 #include <vulkan/vulkan.h>
@@ -420,6 +421,13 @@ std::string defaultShaderDir();
 bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
                         std::string &outError);
 
+}  // namespace lf
+
+#include "gpu.hpp"
+#include "shadows.hpp"
+
+namespace lf {
+
 struct RenderTarget {
   VkImage scene = VK_NULL_HANDLE;
   VmaAllocation sceneAlloc = VK_NULL_HANDLE;
@@ -463,30 +471,8 @@ struct RenderTarget {
   VkImageView compositeView = VK_NULL_HANDLE;
   VkFramebuffer compositeFramebuffer = VK_NULL_HANDLE;
 
-  /// Denoised ray-traced shadows (RT GPUs only; see `recordShadowDenoise`).
-  /// Two of what the temporal pass reads back a frame later — the surface
-  /// each pixel saw, the accumulated shadows, how many frames are in them —
-  /// written and read on alternate frames (`shadowFrame & 1`).
-  struct ShadowImage {
-    VkImage image = VK_NULL_HANDLE;
-    VmaAllocation alloc = VK_NULL_HANDLE;
-    VkImageView view = VK_NULL_HANDLE;
-  };
-  ShadowImage shadowRaw, shadowPos[2], shadowNormal, shadowAccum[2],
-    shadowLength[2], shadowFiltered, shadowDepth;
-  VkFramebuffer shadowVisFb[2] = {};
-  VkFramebuffer shadowTemporalFb[2] = {};
-  VkFramebuffer shadowFilterFb = VK_NULL_HANDLE;
-  VkDescriptorSet shadowTemporalSet[2] = {};
-  VkDescriptorSet shadowFilterSet[2] = {};
-  uint32_t shadowFrame = 0;
-  /// The images have been moved out of UNDEFINED once.
-  bool shadowReady = false;
-  /// Last frame's camera, lights and transforms: history is only good while
-  /// the lights and the occluders are where they were.
-  bool shadowHasPrevious = false;
-  float shadowPrevViewProj[16] = {};
-  uint64_t shadowHash = 0;
+  /// Denoised ray-traced shadows (RT GPUs only; shadows.hpp).
+  ShadowTarget shadow;
 
   std::vector<Buffer> buffers;
   uint32_t width = 0, height = 0;
@@ -497,14 +483,14 @@ struct RenderTarget {
 // The renderer's own types, unqualified in every file of it, as they were
 // when this was one file. Internal: nothing outside CLavaForgeRender
 // includes this header.
-#include "gpu.hpp"
-
 using namespace lf;
 
 struct LFRenderer {
   /// The device and what it can do, its memory, and the entry points of
   /// its extensions (gpu.hpp).
   Gpu gpu;
+  /// Denoised ray-traced shadows (shadows.hpp), on RT GPUs.
+  ShadowDenoiser shadows{gpu};
 
   // A frame is two passes. The first draws everything opaque into `scene`,
   // an image of our own; the second copies it into the buffer the
@@ -570,20 +556,6 @@ struct LFRenderer {
   uint32_t shadowSize = kShadowSize;
   /// Counts recorded frames, for the shadow rays' per-frame rotation.
   uint32_t frameCounter = 0;
-
-  // Denoised ray-traced shadows: visibility pass (shadow_rt.frag), temporal
-  // accumulation, spatial filter. Built only when `hasRayQuery`.
-  VkRenderPass shadowVisPass = VK_NULL_HANDLE;
-  VkRenderPass shadowTemporalPass = VK_NULL_HANDLE;
-  VkRenderPass shadowFilterPass = VK_NULL_HANDLE;
-  VkDescriptorSetLayout shadowSetLayout = VK_NULL_HANDLE;
-  VkPipelineLayout shadowLayout = VK_NULL_HANDLE;
-  VkPipeline shadowVisPipeline = VK_NULL_HANDLE;
-  VkPipeline shadowTemporalPipeline = VK_NULL_HANDLE;
-  VkPipeline shadowFilterPipeline = VK_NULL_HANDLE;
-  /// Hot-reloaded SPIR-V for the three passes' fragment shaders; empty means
-  /// the embedded copy.
-  std::vector<uint32_t> shadowSpv[3];
 
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
@@ -674,21 +646,6 @@ struct LFRenderer {
 
   bool createPipeline(char *error, size_t cap);
 
-  // ─── Denoised ray-traced shadows ───────────────────────────────────────
-  //
-  // Traced at one frame's budget (shadow_rt.frag), accumulated over frames
-  // (shadow_temporal.frag) and blurred within surfaces (shadow_filter.frag),
-  // into `RenderTarget::shadowFiltered`, which mesh_rt.frag reads. A soft
-  // penumbra is an average over the emitter, and without this the average is
-  // one frame's rays: a light near its occluder (the lamp's bulb over its
-  // base) left a grain over everything it lit.
-
-  bool createShadowDenoise(char *error, size_t cap);
-
-  bool buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kGraphicsShaderCount],
-                            const std::vector<uint32_t> (&own)[3], VkPipeline made[3],
-                            char *error, size_t cap);
-
   bool buildGraphicsPipelines(
       const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
       VkPipeline made[kGraphicsPipelines], char *error, size_t cap);
@@ -739,20 +696,7 @@ struct LFRenderer {
   /// pyramid. Recreated on every target resize.
   bool createScene(RenderTarget &t, char *error, size_t cap);
 
-  bool makeShadowImage(RenderTarget::ShadowImage &img, const RenderTarget &t,
-                       VkFormat format, bool depth);
-
-  void freeShadowImage(RenderTarget::ShadowImage &img);
-
   void writeSampler(VkDescriptorSet set, uint32_t binding, VkImageView view);
-
-  /// Points a buffer's set at its target's denoised shadows. Binding 5 is
-  /// rewritten every frame (`record`): the surface buffer alternates.
-  void writeShadowBindings(const RenderTarget &t, VkDescriptorSet set);
-
-  bool createShadowTargets(RenderTarget &t, char *error, size_t cap);
-
-  void destroyShadowTargets(RenderTarget &t);
 
   bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap);
 
@@ -792,13 +736,12 @@ struct LFRenderer {
   void uploadLights(Buffer &b);
 
   /// The opaque scene as the scene pass draws it, for the shadow pass.
+  /// The lights and every opaque transform, as the shadow denoiser's
+  /// history key (ShadowDenoiser::record).
+  uint64_t shadowSceneHash(const Buffer &b, const Frame &frame) const;
+
   void drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &frame,
                   bool volumesDrawn);
-
-  /// Traces, accumulates and filters the first kDenoisedLights lights'
-  /// shadows into `t.shadowFiltered`, before the scene pass reads them.
-  void recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera &camera,
-                           const Frame &frame, bool volumesDrawn);
 
   void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
               bool stepVolumes, uint32_t overlayLineVertices, uint32_t overlayTriVertices);

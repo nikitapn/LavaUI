@@ -28,14 +28,8 @@ LFRenderer::~LFRenderer() {
                          blendPipeline, glassPipeline, copyPipeline,
                          linePipeline, overlayTriPipeline,
                          bloomDownPipeline, bloomUpPipeline,
-                         tonemapPipeline, shadowPipeline, shadowVisPipeline,
-                         shadowTemporalPipeline, shadowFilterPipeline}) {
+                         tonemapPipeline, shadowPipeline}) {
       if (p) vkDestroyPipeline(gpu.device, p, nullptr);
-    }
-    if (shadowLayout) vkDestroyPipelineLayout(gpu.device, shadowLayout, nullptr);
-    if (shadowSetLayout) vkDestroyDescriptorSetLayout(gpu.device, shadowSetLayout, nullptr);
-    for (VkRenderPass rp : {shadowVisPass, shadowTemporalPass, shadowFilterPass}) {
-      if (rp) vkDestroyRenderPass(gpu.device, rp, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
       if (shadowFramebuffers[f]) vkDestroyFramebuffer(gpu.device, shadowFramebuffers[f], nullptr);
