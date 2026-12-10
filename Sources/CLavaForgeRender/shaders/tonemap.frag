@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "hdr_encode.glsl"
 // Final HDR composite: adds multi-scale bloom, applies AgX tonemapping, and
 // encodes to sRGB for the compositor's R8G8B8A8_UNORM dma-buf.
 
@@ -57,6 +59,7 @@ vec3 agxTonemap(vec3 val) {
 
 void main() {
   vec4 hdr = texture(hdrScene, vUv);
+  hdr.rgb = hdrDecode(hdr.rgb);
   if (pc.params.z > 0.5) {
     outColor = vec4(toSrgb(hdr.rgb), 1.0);
     return;

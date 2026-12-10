@@ -8,6 +8,7 @@
 
 
 #include "rt_shadow.glsl"
+#include "hdr_encode.glsl"
 
 // The first kDenoisedLights lights' shadows, traced by shadow_rt.frag and
 // accumulated over frames, for the surface `shadowPos` says was there.
@@ -158,13 +159,13 @@ void main() {
   // normals are the geometry's own, before the wax's bump noise.
   bool debugNormals = (uint(pc.debug.x) & 1u) != 0u;
   if (pc.debug.y > 0.5) {
-    outColor = debugNormals ? vec4(0.0, 0.0, 0.0, 0.55) : vec4(0.9, 0.95, 1.0, 0.45);
+    outColor = debugNormals ? vec4(0.0, 0.0, 0.0, 0.55) : vec4(hdrEncode(vec3(0.9, 0.95, 1.0)), 0.45);
     return;
   }
   if (debugNormals) {
     vec3 n = normalize(vNormal);
     if (!gl_FrontFacing) n = -n;
-    outColor = vec4(toLinear(n * 0.5 + 0.5), 1.0);
+    outColor = vec4(hdrEncode(toLinear(n * 0.5 + 0.5)), 1.0);
     return;
   }
   vec3 albedo = toLinear(vColor.rgb);
@@ -373,5 +374,5 @@ void main() {
     lit += orange * rim * 1.2 + toLinear(vec3(0.10, 0.06, 0.0));
   }
 
-  outColor = vec4(max(lit, vec3(0.0)), vColor.a);
+  outColor = vec4(hdrEncode(lit), vColor.a);
 }

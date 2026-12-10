@@ -1,4 +1,6 @@
 #version 450
+#extension GL_GOOGLE_include_directive : require
+#include "hdr_encode.glsl"
 // 13-tap Jiminez downsample for HDR bloom.
 // On mip 0 (params.z > 0.5), applies a Karis average + soft-knee threshold so
 // bright emissive wax and specular glints bloom cleanly without firefly shimmer.
@@ -27,25 +29,31 @@ vec3 softThreshold(vec3 c, float threshold) {
   return c * contrib;
 }
 
+// A tap of the source: the scene, decoded (hdr_encode.glsl), on the first
+// mip; the mips below it, which this pass wrote, as they are.
+vec3 tap(vec2 offset) {
+  vec2 uv = vUv + pc.params.xy * offset;
+  return pc.params.z > 0.5 ? hdrSample(srcTex, uv) : texture(srcTex, uv).rgb;
+}
+
 void main() {
-  vec2 d = pc.params.xy;
 
-  vec3 a = texture(srcTex, vUv + d * vec2(-2.0,  2.0)).rgb;
-  vec3 b = texture(srcTex, vUv + d * vec2( 0.0,  2.0)).rgb;
-  vec3 c = texture(srcTex, vUv + d * vec2( 2.0,  2.0)).rgb;
+  vec3 a = tap(vec2(-2.0,  2.0)).rgb;
+  vec3 b = tap(vec2( 0.0,  2.0)).rgb;
+  vec3 c = tap(vec2( 2.0,  2.0)).rgb;
 
-  vec3 d0 = texture(srcTex, vUv + d * vec2(-2.0,  0.0)).rgb;
-  vec3 e  = texture(srcTex, vUv + d * vec2( 0.0,  0.0)).rgb;
-  vec3 f  = texture(srcTex, vUv + d * vec2( 2.0,  0.0)).rgb;
+  vec3 d0 = tap(vec2(-2.0,  0.0)).rgb;
+  vec3 e  = tap(vec2( 0.0,  0.0)).rgb;
+  vec3 f  = tap(vec2( 2.0,  0.0)).rgb;
 
-  vec3 g = texture(srcTex, vUv + d * vec2(-2.0, -2.0)).rgb;
-  vec3 h = texture(srcTex, vUv + d * vec2( 0.0, -2.0)).rgb;
-  vec3 i = texture(srcTex, vUv + d * vec2( 2.0, -2.0)).rgb;
+  vec3 g = tap(vec2(-2.0, -2.0)).rgb;
+  vec3 h = tap(vec2( 0.0, -2.0)).rgb;
+  vec3 i = tap(vec2( 2.0, -2.0)).rgb;
 
-  vec3 j = texture(srcTex, vUv + d * vec2(-1.0,  1.0)).rgb;
-  vec3 k = texture(srcTex, vUv + d * vec2( 1.0,  1.0)).rgb;
-  vec3 l = texture(srcTex, vUv + d * vec2(-1.0, -1.0)).rgb;
-  vec3 m = texture(srcTex, vUv + d * vec2( 1.0, -1.0)).rgb;
+  vec3 j = tap(vec2(-1.0,  1.0)).rgb;
+  vec3 k = tap(vec2( 1.0,  1.0)).rgb;
+  vec3 l = tap(vec2(-1.0, -1.0)).rgb;
+  vec3 m = tap(vec2( 1.0, -1.0)).rgb;
 
   vec3 result;
   if (pc.params.z > 0.5) {

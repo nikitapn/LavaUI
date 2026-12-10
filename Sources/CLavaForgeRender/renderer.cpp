@@ -4867,9 +4867,15 @@ struct LFRenderer {
 
     VkClearValue clears[2];
     // Convert sRGB clear colour into linear HDR so AgX + sRGB lands accurately.
-    clears[0].color.float32[0] = srgbToLinear(camera.clear[0]);
-    clears[0].color.float32[1] = srgbToLinear(camera.clear[1]);
-    clears[0].color.float32[2] = srgbToLinear(camera.clear[2]);
+    // Encoded, as everything in the HDR targets is (hdr_encode.glsl).
+    {
+      float c[3] = {srgbToLinear(camera.clear[0]), srgbToLinear(camera.clear[1]),
+                    srgbToLinear(camera.clear[2])};
+      const float peak = std::max({c[0], c[1], c[2], 0.0f});
+      for (int i = 0; i < 3; ++i) {
+        clears[0].color.float32[i] = std::max(c[i], 0.0f) / (1.0f + peak);
+      }
+    }
     clears[0].color.float32[3] = camera.clear[3];
     clears[1].depthStencil = {1.0f, 0};
     VkRenderPassBeginInfo sceneBegin{
@@ -4939,18 +4945,10 @@ struct LFRenderer {
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                          0, sizeof push, &push);
     }
-    // Overlays last (transform gizmos): drawn with no depth test so they stay
-    // crisp and clickable over the selected object.
-    if (overlayTriVertices > 0) {
-      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayTriPipeline);
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
-      vkCmdDraw(b.cmd, overlayTriVertices, 1, 0, 0);
-    }
-    if (overlayLineVertices > 0) {
-      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
-      vkCmdDraw(b.cmd, overlayLineVertices, 1, 0, 0);
-    }
+    // The gizmos are not drawn here: they go over the finished picture,
+    // after tonemapping (pass 4). Their pipelines are built for that pass,
+    // which this one is not compatible with, and drawn here too they were
+    // light in the HDR image, bloomed and refracted through the glass.
     vkCmdEndRenderPass(b.cmd);
 
     // ── The compositor's buffer: the scene, then what looks through it ──

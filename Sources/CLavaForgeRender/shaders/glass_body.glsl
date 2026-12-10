@@ -9,6 +9,8 @@
 // - Pipes warm bulb light up the grazing glass walls (internal reflection rim)
 // - Adds sparse liquid micro-sparkles and crisp GGX highlights from all lights
 
+#include "hdr_encode.glsl"
+
 #ifdef RAY_TRACED
 #include "rt_shadow.glsl"
 #else
@@ -223,14 +225,14 @@ void main() {
   if (dot(bent, bent) < 1e-6) bent = incoming;
   vec4 clip = pc.viewProj * vec4(vWorld + bent * vMaterial.z, 1.0);
   vec2 uv = clamp(clip.xy / clip.w * 0.5 + 0.5, vec2(0.001), vec2(0.999));
-  vec3 behind = texture(scene, uv).rgb;
+  vec3 behind = hdrSample(scene, uv);
 
   // Soft internal reflection of the glowing wax off the back curved glass wall:
   // sample along a reflected offset inside the bottle for that subtle ghost halo.
   vec3 innerReflDir = normalize(reflect(incoming, -n));
   vec4 ghostClip = pc.viewProj * vec4(vWorld + innerReflDir * (vMaterial.z * 0.85), 1.0);
   vec2 ghostUv = clamp(ghostClip.xy / ghostClip.w * 0.5 + 0.5, vec2(0.001), vec2(0.999));
-  vec3 ghost = texture(scene, ghostUv).rgb;
+  vec3 ghost = hdrSample(scene, ghostUv);
 
   // What is behind, through the liquid, and the light the liquid itself
   // scatters on the way.
@@ -302,5 +304,5 @@ void main() {
     color += toLinear(vec3(1.0, 0.62, 0.18)) * rim * 1.2;
   }
 
-  outColor = vec4(max(color, vec3(0.0)), 1.0);
+  outColor = vec4(hdrEncode(color), 1.0);
 }
