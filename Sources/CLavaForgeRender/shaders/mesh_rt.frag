@@ -170,7 +170,8 @@ void main() {
   float NdotV = max(dot(N, V), 1e-4);
 
   float metallic = isWax ? 0.0 : clamp(vPbr.x, 0.0, 1.0);
-  float roughness = isWax ? 0.13 : clamp(vPbr.y, 0.04, 1.0);
+  // Wax in water barely shines: the liquid around it has nearly its index.
+  float roughness = isWax ? 0.45 : clamp(vPbr.y, 0.04, 1.0);
   float alpha = roughness * roughness;
   vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
@@ -195,7 +196,7 @@ void main() {
   vec3 kD_env = (1.0 - Fenv) * (1.0 - metallic);
   vec3 irradiance = evalEnvironment(N, 1.0) * ambientScale * ao;
   vec3 prefiltered = evalEnvironment(reflect(-V, N), roughness) * ambientScale * mix(0.4, 1.0, ao);
-  vec3 lit = kD_env * albedo * irradiance + Fenv * prefiltered * (isWax ? 0.25 : 0.65);
+  vec3 lit = kD_env * albedo * irradiance + Fenv * prefiltered * (isWax ? 0.04 : 0.65);
 
   // Direct lighting with hardware ray-traced soft shadows for ALL lights.
   vec3 waxSubsurface = vec3(0.0);
@@ -256,7 +257,7 @@ void main() {
       vec3 F = F_Schlick(HdotV, F0);
       vec3 spec = (D * G * F) / max(4.0 * NdotV * NdotL, 1e-5);
       vec3 kD = (1.0 - F) * (1.0 - metallic);
-      lit += (kD * albedo / PI + spec) * radiance * NdotL * shadow;
+      lit += (kD * albedo / PI + spec * (isWax ? 0.15 : 1.0)) * radiance * NdotL * shadow;
     }
 
     if (isWax && kind == 1) {
@@ -298,17 +299,19 @@ void main() {
     vec3 bulbWhite = toLinear(vec3(1.0, 0.99, 0.86));
 
     float rim = pow(1.0 - NdotV, 2.2);
-    vec3 absorbedCol = mix(deepRed, hotYellow * beerLambert * 2.4, clamp(0.35 + 0.65 * thinness, 0.0, 1.0));
+    // Thick wax is deep red; only thin wax lets the bulb's orange through.
+    vec3 absorbedCol = mix(deepRed, midOrange * beerLambert * 1.6, clamp(0.15 + 0.55 * thinness, 0.0, 1.0));
     vec3 bodyCol = mix(absorbedCol, midOrange, clamp(heat * 0.55 + rim * 0.35, 0.0, 1.0));
-    bodyCol = mix(bodyCol, hotYellow, smoothstep(0.60, 0.96, heat) * (0.55 + 0.35 * thinness));
+    bodyCol = mix(bodyCol, hotYellow, smoothstep(0.60, 0.96, heat) * (0.2 + 0.2 * thinness));
     bodyCol *= mottle;
 
     float bulbPool = exp(-yNorm * 6.8);
-    vec3 baseGlow = mix(hotYellow, bulbWhite, smoothstep(0.35, 0.85, bulbPool)) *
-                    (4.8 * bulbPool);
+    vec3 baseGlow = mix(midOrange, hotYellow, smoothstep(0.35, 0.85, bulbPool)) *
+                    (3.2 * bulbPool);
 
-    vec3 selfGlow = bodyCol * (0.42 + 1.15 * heat + 0.65 * thinness)
-                  + mix(midOrange, hotYellow, clamp(heat + 0.35 * thinness, 0.0, 1.0)) * rim * (0.40 + 0.85 * heat)
+    // Saturated, not bright: AgX turns a bright orange into peach.
+    vec3 selfGlow = bodyCol * (0.30 + 0.80 * heat + 0.45 * thinness)
+                  + mix(deepRed, midOrange, heat) * rim * (0.30 + 0.50 * heat)
                   + baseGlow;
     vec3 sss = mix(bodyCol, hotYellow, 0.45) * beerLambert * waxSubsurface * (0.65 + 0.85 * heat);
     vec3 causticCol = mix(hotYellow, bulbWhite, 0.55) * waxCaustic * (0.55 + 0.75 * heightHeat);

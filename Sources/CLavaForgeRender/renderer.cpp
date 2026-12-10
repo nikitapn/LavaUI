@@ -65,6 +65,7 @@
 #include "glass_frag.h"
 #include "mesh_frag.h"
 #include "mesh_rt_frag.h"
+#include "glass_rt_frag.h"
 #include "shadow_rt_frag.h"
 #include "shadow_temporal_frag.h"
 #include "shadow_filter_frag.h"
@@ -405,6 +406,7 @@ enum GraphicsShaderIndex : size_t {
   kMeshFrag,
   kMeshRtFrag,
   kGlassFrag,
+  kGlassRtFrag,
   kFullscreenVert,
   kCopyFrag,
   kOverlayVert,
@@ -428,6 +430,7 @@ constexpr EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"mesh.frag", mesh_frag_spv, sizeof mesh_frag_spv},
   {"mesh_rt.frag", mesh_rt_frag_spv, sizeof mesh_rt_frag_spv},
   {"glass.frag", glass_frag_spv, sizeof glass_frag_spv},
+  {"glass_rt.frag", glass_rt_frag_spv, sizeof glass_rt_frag_spv},
   {"fullscreen.vert", fullscreen_vert_spv, sizeof fullscreen_vert_spv},
   {"copy.frag", copy_frag_spv, sizeof copy_frag_spv},
   {"overlay.vert", overlay_vert_spv, sizeof overlay_vert_spv},
@@ -2607,7 +2610,7 @@ struct LFRenderer {
     };
     VkShaderModule vert = module(kMeshVert);
     VkShaderModule frag = module(hasRayQuery ? kMeshRtFrag : kMeshFrag);
-    VkShaderModule glassFrag = module(kGlassFrag);
+    VkShaderModule glassFrag = module(hasRayQuery ? kGlassRtFrag : kGlassFrag);
     VkShaderModule screenVert = module(kFullscreenVert);
     VkShaderModule copyFrag = module(kCopyFrag);
     VkShaderModule overlayVert = module(kOverlayVert);
@@ -3025,10 +3028,15 @@ struct LFRenderer {
       }
     }
     if (changed.empty()) return 0;
-    // Both ray-traced fragment shaders include it.
+    // Includes: whatever includes a changed file is changed too.
     if (changed.count("rt_shadow.glsl")) {
       changed.emplace("mesh_rt.frag");
       changed.emplace("shadow_rt.frag");
+      changed.emplace("glass_rt.frag");
+    }
+    if (changed.count("glass_body.glsl")) {
+      changed.emplace("glass.frag");
+      changed.emplace("glass_rt.frag");
     }
 
     int reloaded = 0;

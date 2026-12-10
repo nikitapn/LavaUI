@@ -8,7 +8,7 @@ for stage in mesh.vert mesh.frag glass.frag fullscreen.vert copy.frag overlay.ve
   glslangValidator -V --vn ${name}_spv -o ../${name}.h $stage
 done
 glslangValidator --target-env vulkan1.2 -V --vn mesh_rt_frag_spv -o ../mesh_rt_frag.h mesh_rt.frag
-for stage in shadow_rt.frag shadow_temporal.frag shadow_filter.frag; do
+for stage in glass_rt.frag shadow_rt.frag shadow_temporal.frag shadow_filter.frag; do
   name=$(echo "$stage" | tr . _)
   glslangValidator --target-env vulkan1.2 -V --vn ${name}_spv -o ../${name}.h $stage
 done
