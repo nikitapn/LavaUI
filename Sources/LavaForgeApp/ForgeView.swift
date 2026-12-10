@@ -552,6 +552,7 @@ private struct PropertiesPanel: View {
                             LightSection(session: session)
                         }
                         if entry.shape == .volume {
+                            BulbSection(session: session)
                             FluidPhysicsSection(session: session)
                         }
                     }
@@ -853,6 +854,24 @@ private struct MaterialSection: View {
                     color: session.scene.selectedColor, emissive: session.scene.selectedEmissive,
                     metallic: session.scene.selectedMetallic, roughness: $0
                 )
+            }
+        }
+    }
+}
+
+/// The light under a volume's wax: it lights the room through the bottle,
+/// and the wax glows with it.
+private struct BulbSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text("BULB", color: Theme.current.textDim)
+            FluidSlider(
+                label: "Intensity", value: session.scene.selectedBulbIntensity,
+                range: 0...10, decimals: 2
+            ) {
+                session.setBulbIntensity($0)
             }
         }
     }

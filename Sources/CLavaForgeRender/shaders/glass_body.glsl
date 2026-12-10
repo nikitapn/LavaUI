@@ -137,7 +137,7 @@ vec3 liquidGlow(vec3 entry, vec3 dir, vec3 n, vec3 tint, float glow,
   // Stop at the first wax on the way: the glow behind a blob is hidden by it.
   {
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, kMaskAll,
+    rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, kMaskWax,
                           entry, 0.002, dir, max(pathLength, 0.003));
     while (rayQueryProceedEXT(rq)) {
       if (rayQueryGetIntersectionTypeEXT(rq, false) ==
@@ -193,8 +193,8 @@ vec3 liquidGlow(vec3 entry, vec3 dir, vec3 n, vec3 tint, float glow,
       float visible = 1.0;
 #ifdef RAY_TRACED
       if (i == bulb) {
-        visible = traceShadowRay(p, L, max(d - max(lights[i].spotRadius.z, 0.05), 0.003),
-                                 kMaskAll);
+        visible = traceShadowRay(p, L, max(d - 0.01, 0.003),
+                                 kMaskOccluders);
       }
 #endif
       glowSum += viewT * sigmaS * phase * rad * toHere * visible * dt;

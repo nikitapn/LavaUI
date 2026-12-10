@@ -57,7 +57,7 @@ void main() {
     if (dot(N, L) > 0.0) {
       shadow = traceSoftShadow(vWorld, N, L, dist, max(light.spotRadius.z, 0.05),
                                int(light.posKind.w + 0.5) == 0,
-                               fract(base + float(i) * 0.37), kExtraRays, kMaskAll);
+                               fract(base + float(i) * 0.37), kExtraRays, kMaskOccluders);
     }
     outShadow[i] = shadow;
   }

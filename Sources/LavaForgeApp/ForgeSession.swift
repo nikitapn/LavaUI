@@ -166,6 +166,13 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetFluidParams") { try await $0.setFluidParams(node: id, params: fp) }
     }
 
+    func setBulbIntensity(_ intensity: Float) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        scene.selectedBulbIntensity = intensity
+        link.send("SetBulbIntensity") { try await $0.setBulbIntensity(node: id, intensity: intensity) }
+    }
+
     func setCameraConfig(_ config: CameraConfig) {
         let id = scene.selected
         guard id >= 0 else { return }

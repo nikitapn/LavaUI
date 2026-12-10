@@ -144,6 +144,10 @@ typedef struct {
   float model[16];
   float color[4];
   float emissive;
+  /// The intensity of the bulb under this wax (`MetaballVolume.bulbIntensity`):
+  /// the wax's own glow is the bulb's light, so it scales with it, relative
+  /// to 4.8. 0 means 4.8.
+  float bulb;
   uint32_t selected;
   float box_min[3];
   float box_max[3];

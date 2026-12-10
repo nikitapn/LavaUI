@@ -46,6 +46,8 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedModel: VolumeModel?
     /// A lamp volume's clips (`selected`'s).
     public var selectedClips: [LampClip]
+    /// A volume's bulb intensity (`selected`'s; the default when not a volume).
+    public var selectedBulbIntensity: Float
 
     public init(
         nodes: [Entry], selected: Int32, paused: Bool,
@@ -61,7 +63,8 @@ public struct SceneSummary: Equatable, Sendable {
         previewCamera: Int32 = -1,
         gizmoMode: GizmoMode = .move,
         selectedModel: VolumeModel? = nil,
-        selectedClips: [LampClip] = []
+        selectedClips: [LampClip] = [],
+        selectedBulbIntensity: Float = MetaballVolume.defaultBulbIntensity
     ) {
         self.nodes = nodes
         self.selected = selected
@@ -79,6 +82,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.gizmoMode = gizmoMode
         self.selectedModel = selectedModel
         self.selectedClips = selectedClips
+        self.selectedBulbIntensity = selectedBulbIntensity
     }
 
     public init(
@@ -104,7 +108,8 @@ public struct SceneSummary: Equatable, Sendable {
             previewCamera: previewCamera,
             gizmoMode: gizmoMode,
             selectedModel: sel?.volume?.model,
-            selectedClips: sel?.volume?.clips ?? []
+            selectedClips: sel?.volume?.clips ?? [],
+            selectedBulbIntensity: sel?.volume?.bulbIntensity ?? MetaballVolume.defaultBulbIntensity
         )
     }
 

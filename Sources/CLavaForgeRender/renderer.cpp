@@ -99,8 +99,14 @@ constexpr VkFormat kShadowLengthFormat = VK_FORMAT_R16_SFLOAT;
 constexpr uint32_t kShadowSamplers = 5;
 /// TLAS instance masks: rays that must not see the wax (the wax's own
 /// shading) trace with kRayMaskSolid alone.
+/// The bulb intensity the wax's look was tuned under (`LFVolume::bulb`).
+constexpr float kReferenceBulb = 4.8f;
 constexpr uint8_t kRayMaskSolid = 0x01;
 constexpr uint8_t kRayMaskWax = 0x02;
+/// Glass, with its liquid's colour packed in the custom index: no shadow ray
+/// sees it, only `lightFilter` (rt_shadow.glsl), which colours the light that
+/// leaves a bottle.
+constexpr uint8_t kRayMaskGlass = 0x04;
 /// While a volume moves the wax, a shadow changes under surfaces that do
 /// not: history that long would smear the wax's shadows behind it.
 constexpr float kShadowMaxHistoryMoving = 10.0f;
@@ -4298,6 +4304,8 @@ struct LFRenderer {
       rows[row].material[0] = kWax;
       rows[row].material[1] = in.box_min[1];
       rows[row].material[2] = in.box_max[1];
+      // How brightly its bulb lights it, 1 at the bulb the wax was tuned under.
+      rows[row].material[3] = in.bulb > 0.0f ? in.bulb / kReferenceBulb : 1.0f;
       ++row;
     }
     return frame;
@@ -4642,6 +4650,9 @@ struct LFRenderer {
           if (v.volume->blasAddress != 0) ++rtCount;
         }
       }
+      for (const Draw &draw : frame.glass) {
+        if (draw.mesh->blasAddress != 0) ++rtCount;
+      }
       if (ensureTlas(b, rtCount)) {
         auto *dstInst =
           static_cast<VkAccelerationStructureInstanceKHR *>(b.tlasInstances.mapped);
@@ -4684,6 +4695,26 @@ struct LFRenderer {
             inst.accelerationStructureReference = v.volume->blasAddress;
             dstInst[outIdx++] = inst;
           }
+        }
+        // Glass: the instance's colour (sRGB, as the shaders take it) in the
+        // custom index, 8 bits a channel.
+        for (const Draw &draw : frame.glass) {
+          if (draw.mesh->blasAddress == 0) continue;
+          const GpuInstance &row = rows[draw.first];
+          VkAccelerationStructureInstanceKHR inst{};
+          for (int r = 0; r < 3; ++r) {
+            for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = row.model[c * 4 + r];
+          }
+          auto channel = [](float v) {
+            return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+          };
+          inst.instanceCustomIndex = channel(row.color[0]) | (channel(row.color[1]) << 8) |
+                                     (channel(row.color[2]) << 16);
+          inst.mask = kRayMaskGlass;
+          inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                       VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+          inst.accelerationStructureReference = draw.mesh->blasAddress;
+          dstInst[outIdx++] = inst;
         }
         VkAccelerationStructureGeometryInstancesDataKHR instData{
           .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,

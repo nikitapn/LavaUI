@@ -225,11 +225,17 @@ public struct MetaballVolume: Equatable, Sendable {
     /// The `lamp` model's scenarios (LampClip.swift); none, and it plays
     /// its built-in plume.
     public var clips: [LampClip]
+    /// The bulb under the wax: the point light the engine puts at the bottom
+    /// of the box, and what the wax's own glow scales with.
+    public var bulbIntensity: Float
+
+    /// The bulb the wax's look was tuned under.
+    public static let defaultBulbIntensity: Float = 4.8
 
     public init(
         box: Box, resolution: SIMD3<Int32>, threshold: Float = 0.25,
         fluid: FluidParams = FluidParams(), model: VolumeModel = .fluid,
-        clips: [LampClip] = []
+        clips: [LampClip] = [], bulbIntensity: Float = MetaballVolume.defaultBulbIntensity
     ) {
         self.box = box
         self.resolution = resolution
@@ -237,6 +243,7 @@ public struct MetaballVolume: Equatable, Sendable {
         self.fluid = fluid
         self.model = model
         self.clips = clips
+        self.bulbIntensity = bulbIntensity
     }
 
     /// How far a blob's field reaches, for a blob whose surface on its own

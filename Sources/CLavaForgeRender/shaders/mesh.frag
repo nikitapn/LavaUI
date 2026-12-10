@@ -326,7 +326,10 @@ void main() {
     vec3 causticCol = mix(hotYellow, bulbWhite, 0.55) * waxCaustic * (0.55 + 0.75 * heightHeat);
     vec3 bubbleCol = mix(hotYellow, bulbWhite, bulbPool) * bubbles * (0.30 + 1.3 * heightHeat) * (0.45 + 0.55 * thinness);
 
-    lit = mix(lit, selfGlow, vParams.w) + sss + causticCol + bubbleCol;
+    // The wax glows because its bulb lights it: a dimmer bulb, dimmer wax
+    // (vMaterial.w, the bulb relative to the one this was tuned under).
+    float bulbScale = max(vMaterial.w, 0.0);
+    lit = mix(lit, selfGlow * bulbScale, vParams.w) + sss + causticCol + bubbleCol * bulbScale;
   }
 
   bool selected = vParams.y > 0.5;

@@ -27,11 +27,17 @@ layout(set = 0, binding = 3) uniform accelerationStructureEXT topLevelAS;
 // How many lights get a channel of the denoised shadow buffer (RGBA).
 const uint kDenoisedLights = 4u;
 
-// TLAS instance masks (renderer.cpp's kRayMask*): everything solid, and the
-// wax. The wax's own shading traces with kMaskSolid so it does not shadow
-// itself out of its glow.
+// TLAS instance masks (renderer.cpp's kRayMask*): everything solid, the
+// wax, and glass. Shadows are cast by the first two (kMaskOccluders); the
+// wax's own shading traces with kMaskSolid so it does not shadow itself out
+// of its glow; glass only colours light (`lightFilter`).
 const uint kMaskSolid = 0x01u;
-const uint kMaskAll = 0xFFu;
+const uint kMaskWax = 0x02u;
+const uint kMaskGlass = 0x04u;
+const uint kMaskOccluders = kMaskSolid | kMaskWax;
+// How strongly a bottle's liquid colours the light that crosses it: 1 is
+// the full colour, as light out of a lava lamp is.
+const float kLiquidFilter = 0.9;
 // Light let through at each wax surface a ray crosses: a blob, in and out,
 // passes about a fifth — wax is translucent, and its shadow should be soft
 // and partial, not a hole.
@@ -93,6 +99,36 @@ float traceShadowRay(vec3 origin, vec3 dir, float tMax, uint mask) {
   return transmission;
 }
 
+// The colour light picks up on its way from `origin` to a light `tMax` away
+// through any glass — a bottle's liquid, whose colour the instance carries
+// (renderer.cpp, the glass TLAS instances). Crossing a bottle wall once means
+// the light is inside that bottle: its light is all coloured by the liquid
+// (a lava lamp's bulb lights the room only through it). A pair is a bottle
+// passed through, coloured once.
+vec3 lightFilter(vec3 origin, vec3 dir, float tMax) {
+  rayQueryEXT rq;
+  rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, kMaskGlass,
+                        origin, 0.002, dir, max(tMax, 0.003));
+  vec3 filtered = vec3(1.0);
+  int crossings = 0;
+  while (rayQueryProceedEXT(rq)) {
+    if (rayQueryGetIntersectionTypeEXT(rq, false) !=
+        gl_RayQueryCandidateIntersectionTriangleEXT) continue;
+    // Odd crossings colour the light: the first of a pair, or the last.
+    if ((crossings++ & 1) == 0) {
+      uint packed = uint(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false));
+      vec3 srgb = vec3(packed & 0xFFu, (packed >> 8) & 0xFFu, (packed >> 16) & 0xFFu) / 255.0;
+      vec3 tint = mix(srgb / 12.92, pow((srgb + 0.055) / 1.055, vec3(2.4)),
+                      step(0.04045, srgb));
+      // Normalised to its brightest channel: the liquid colours the light,
+      // and how bright the light is stays the light's own setting.
+      tint /= max(max(tint.r, max(tint.g, tint.b)), 1e-3);
+      filtered *= mix(vec3(1.0), tint, kLiquidFilter);
+    }
+  }
+  return filtered;
+}
+
 // 4x4 ordered (Bayer) value in (0, 1): a different rotation of the sample
 // disk for each pixel of a 4x4 block, with no structure longer than that.
 float bayer4(vec2 pixel) {
@@ -119,7 +155,11 @@ float traceSoftShadow(vec3 worldPos, vec3 N, vec3 L, float dist, float radius,
   float angularRadius = isDirectional
     ? clamp(radius * 0.15, 0.005, 0.06)
     : clamp(radius / max(dist, 0.25), 0.004, 0.16);
-  float tMax = isDirectional ? 80.0 : max(dist - max(radius, 0.05), 0.005);
+  // To just short of the light's centre, not of its surface: an emitter has
+  // no geometry, and stopping `radius` short let light out of whatever the
+  // sphere overlapped — the lamp's bulb is 0.06 above its base with a radius
+  // of 0.18, and lit the room from underneath the base.
+  float tMax = isDirectional ? 80.0 : max(dist - 0.01, 0.005);
 
   const float kGoldenAngle = 2.39996323;
   float rot = seed * 6.2831853;

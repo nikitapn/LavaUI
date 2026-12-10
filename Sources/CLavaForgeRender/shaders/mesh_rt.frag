@@ -135,7 +135,7 @@ float traceAO(vec3 worldPos, vec3 N, float seed) {
     float cosTheta = sqrt(1.0 - u * 0.85);
     float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     vec3 dir = normalize(T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta);
-    occ += 1.0 - traceShadowRay(origin, dir, kRadius, kMaskAll);
+    occ += 1.0 - traceShadowRay(origin, dir, kRadius, kMaskOccluders);
   }
   return 1.0 - (occ / float(kSamples)) * 0.45;
 }
@@ -233,6 +233,10 @@ void main() {
 
     vec3 radiance = light.colorInt.rgb * light.colorInt.w * attenuation;
     if (dot(radiance, radiance) < 1e-8) continue;
+    // Through any bottle between here and the light: a lava lamp's bulb
+    // lights the room in its liquid's colour.
+    radiance *= lightFilter(vWorld + N * 0.0025, L,
+                            kind == 0 ? 80.0 : max(dist - 0.01, 0.005));
 
     float NdotL = max(dot(N, L), 0.0);
     float shadow = 1.0;
@@ -242,7 +246,7 @@ void main() {
       // Nothing averages these, so they take more rays in a penumbra.
       shadow = traceSoftShadow(vWorld, N, L, dist, max(light.spotRadius.z, 0.05),
                                kind == 0, fract(shadowSeed + float(i) * 0.37), 28,
-                               isWax ? kMaskSolid : kMaskAll);
+                               isWax ? kMaskSolid : kMaskOccluders);
     }
 
     float specAlpha = clamp(alpha + light.spotRadius.z / max(2.0 * dist, 0.1),
@@ -317,7 +321,10 @@ void main() {
     vec3 causticCol = mix(hotYellow, bulbWhite, 0.55) * waxCaustic * (0.55 + 0.75 * heightHeat);
     vec3 bubbleCol = mix(hotYellow, bulbWhite, bulbPool) * bubbles * (0.30 + 1.3 * heightHeat) * (0.45 + 0.55 * thinness);
 
-    lit = mix(lit, selfGlow, vParams.w) + sss + causticCol + bubbleCol;
+    // The wax glows because its bulb lights it: a dimmer bulb, dimmer wax
+    // (vMaterial.w, the bulb relative to the one this was tuned under).
+    float bulbScale = max(vMaterial.w, 0.0);
+    lit = mix(lit, selfGlow * bulbScale, vParams.w) + sss + causticCol + bubbleCol * bulbScale;
   }
 
   bool selected = vParams.y > 0.5;

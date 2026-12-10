@@ -116,6 +116,9 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setFluidParams(node: Int32, params: ForgeFluidParams) {
         engine.setFluidParams(node: node, FluidParams(params))
     }
+    override func setBulbIntensity(node: Int32, intensity: Float) {
+        engine.setBulbIntensity(node: node, intensity)
+    }
     override func setLampClips(node: Int32, clips: String) throws {
         engine.setLampClips(node: node, LampClip.decode(clips))
     }

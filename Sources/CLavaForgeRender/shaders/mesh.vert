@@ -20,7 +20,8 @@ struct Instance {
   vec4 params;
   // x: 0 paint, 1 glass, 2 wax. Glass: y the index of refraction, z the
   // thickness in world units. Wax: y and z the heights, in the mesh's own
-  // space, of the bulb and of the coolest point above it.
+  // space, of the bulb and of the coolest point above it; w how bright its
+  // bulb is, 1 at the one the wax was tuned under.
   vec4 material;
   // x: metallic (0..1), y: perceptual roughness (0.04..1).
   vec4 pbr;

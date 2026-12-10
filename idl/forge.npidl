@@ -142,6 +142,9 @@ message ForgeScene {
   /// keys and bones the editor and engine both decode with the same
   /// Codable, and it changes only when edited.
   selectedClips: string;
+  /// A volume's bulb (`MetaballVolume.bulbIntensity`): the light under the
+  /// wax, and what the wax's own glow scales with.
+  selectedBulbIntensity: f32;
 }
 
 /// The project's scripts as the engine has them, after `LoadScripts`.
@@ -237,6 +240,9 @@ interface ForgeEngine {
 
   /// Updates a volume node's fluid simulation parameters live.
   void SetFluidParams(node: in i32, params: in ForgeFluidParams);
+
+  /// Sets a volume node's bulb intensity live (`MetaballVolume.bulbIntensity`).
+  void SetBulbIntensity(node: in i32, intensity: in f32);
 
   /// Replaces a lamp volume's clips (JSON, as `ForgeScene.selectedClips`)
   /// without starting the lamp over.

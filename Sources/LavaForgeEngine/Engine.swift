@@ -187,6 +187,14 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
+    func setBulbIntensity(node id: Int32, _ intensity: Float) {
+        guard scene[id]?.volume != nil else { return }
+        let value = max(intensity, 0)
+        scene.update(id) { $0.volume?.bulbIntensity = value }
+        authored.update(id) { $0.volume?.bulbIntensity = value }
+        dirty = true
+    }
+
     func setLampClips(node id: Int32, _ clips: [LampClip]) {
         guard scene[id]?.volume != nil else { return }
         scene.update(id) { $0.volume?.clips = clips }
@@ -877,6 +885,7 @@ final class Engine: @unchecked Sendable {
                 copy(world.floats, into: &v.model)
                 copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &v.color)
                 v.emissive = node.emissive
+                v.bulb = volume.bulbIntensity
                 v.selected = lit.contains(node.id) ? 1 : 0
                 copy([volume.box.min.x, volume.box.min.y, volume.box.min.z], into: &v.box_min)
                 copy([volume.box.max.x, volume.box.max.y, volume.box.max.z], into: &v.box_max)
@@ -1153,7 +1162,7 @@ func collectSceneLights(scene: Scene, worlds: [Mat4], studioLight: Bool) -> [LFL
             bulb.direction = (0, 1, 0)
             bulb.range = 7.0
             bulb.color = (r, g, b)
-            bulb.intensity = 4.8
+            bulb.intensity = volume.bulbIntensity
             bulb.radius = 0.18
             out.append(bulb)
         }
