@@ -30,6 +30,10 @@ layout(location = 1) out float outLength;
 void main() {
   ivec2 p = ivec2(gl_FragCoord.xy);
   vec4 raw = texelFetch(rawShadow, p, 0);
+  // A NaN kept in history never leaves it — mix() with NaN is NaN, and a
+  // still scene keeps its history indefinitely — and the forward pass drops
+  // a light whose shadow is NaN. So nothing non-finite goes in or comes back.
+  if (any(isnan(raw)) || any(isinf(raw))) raw = vec4(1.0);
   vec4 here = texelFetch(posNow, p, 0);
   outAccum = raw;
   outLength = 1.0;
@@ -63,6 +67,7 @@ void main() {
   if (weight < 0.05) return;
 
   vec4 history = sum / weight;
+  if (any(isnan(history)) || any(isinf(history))) return;
   float n = min(sumLength / weight + 1.0, pc.params.y);
   outAccum = mix(history, raw, 1.0 / n);
   outLength = n;

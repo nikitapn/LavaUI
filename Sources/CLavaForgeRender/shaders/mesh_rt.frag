@@ -135,7 +135,7 @@ float traceAO(vec3 worldPos, vec3 N, float seed) {
     float cosTheta = sqrt(1.0 - u * 0.85);
     float sinTheta = sqrt(max(0.0, 1.0 - cosTheta * cosTheta));
     vec3 dir = normalize(T * (cos(phi) * sinTheta) + B * (sin(phi) * sinTheta) + N * cosTheta);
-    if (traceShadowRay(origin, dir, kRadius)) occ += 1.0;
+    occ += 1.0 - traceShadowRay(origin, dir, kRadius, kMaskAll);
   }
   return 1.0 - (occ / float(kSamples)) * 0.45;
 }
@@ -240,7 +240,8 @@ void main() {
     } else if (NdotL > 0.0 || (isWax && kind == 1)) {
       // Nothing averages these, so they take more rays in a penumbra.
       shadow = traceSoftShadow(vWorld, N, L, dist, max(light.spotRadius.z, 0.05),
-                               kind == 0, fract(shadowSeed + float(i) * 0.37), 28);
+                               kind == 0, fract(shadowSeed + float(i) * 0.37), 28,
+                               isWax ? kMaskSolid : kMaskAll);
     }
 
     float specAlpha = clamp(alpha + light.spotRadius.z / max(2.0 * dist, 0.1),

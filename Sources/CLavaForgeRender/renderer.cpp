@@ -96,6 +96,13 @@ constexpr VkFormat kShadowFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
 constexpr VkFormat kShadowLengthFormat = VK_FORMAT_R16_SFLOAT;
 /// Samplers in each of the temporal and filter passes' sets.
 constexpr uint32_t kShadowSamplers = 5;
+/// TLAS instance masks: rays that must not see the wax (the wax's own
+/// shading) trace with kRayMaskSolid alone.
+constexpr uint8_t kRayMaskSolid = 0x01;
+constexpr uint8_t kRayMaskWax = 0x02;
+/// While a volume moves the wax, a shadow changes under surfaces that do
+/// not: history that long would smear the wax's shadows behind it.
+constexpr float kShadowMaxHistoryMoving = 10.0f;
 /// The most frames the temporal pass averages: about half a second at 60 Hz
 /// before an old frame's rays stop counting.
 constexpr float kShadowMaxHistory = 32.0f;
@@ -284,6 +291,23 @@ struct Volume {
   VkDescriptorSet set = VK_NULL_HANDLE;
   bool initialized = false;
   uint32_t frameCounter = 0;
+
+  /// The wax's own BLAS (RT GPUs), rebuilt on every frame that steps it.
+  /// No GPU here can build from an index count the GPU wrote
+  /// (accelerationStructureIndirectBuild is false on NVIDIA), so it is built
+  /// over `blasTriangles` — last frame's count, read back, plus a margin —
+  /// from an index range zeroed before the quad pass: whatever the pass did
+  /// not write this frame is the degenerate (0, 0, 0), which nothing hits.
+  VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
+  Allocation blasBuffer;
+  Allocation blasScratch;
+  VkDeviceAddress blasAddress = 0;
+  /// Triangles `blasBuffer` and `blasScratch` were sized for.
+  uint32_t blasCapacity = 0;
+  /// Triangles the BLAS was last built over.
+  uint32_t blasTriangles = 0;
+  /// Host-visible copy of the quad pass's index count, a frame or so old.
+  Allocation countReadback;
 
   uint32_t cells() const { return res[0] * res[1] * res[2]; }
   /// The wax at 4 particles a cell, a whole number of 128-wide groups.
@@ -3178,14 +3202,25 @@ struct LFRenderer {
                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
     };
     const VkDeviceSize nCells = VkDeviceSize(v.cells());
+    // The surface is also a BLAS's input on RT GPUs.
+    const VkBufferUsageFlags rtInput =
+      hasRayQuery ? VkBufferUsageFlags(
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+                      VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
+                  : 0;
     if (!local(v.particles, VkDeviceSize(v.particleCount()) * 8 * sizeof(float), 0) ||
         !local(v.field, VkDeviceSize(v.points()) * sizeof(float), 0) ||
         !local(v.vertices, nCells * sizeof(LFVertex),
-               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+               VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtInput) ||
         !local(v.indices, VkDeviceSize(v.indexCapacity()) * sizeof(uint32_t),
-               VK_BUFFER_USAGE_INDEX_BUFFER_BIT) ||
+               VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                 rtInput) ||
         !local(v.command, sizeof(VkDrawIndexedIndirectCommand),
-               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT) ||
+               VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
+        (hasRayQuery &&
+         !allocateShared(v.countReadback, sizeof(uint32_t),
+                         VK_BUFFER_USAGE_TRANSFER_DST_BIT)) ||
         !local(v.accum, nCells * 5 * sizeof(int32_t), 0) ||
         !local(v.vel, nCells * 4 * sizeof(float), 0) ||
         !local(v.velOld, nCells * 4 * sizeof(float), 0) ||
@@ -3202,6 +3237,7 @@ struct LFRenderer {
       say(error, cap, "a %ux%ux%u fluid volume's buffers failed", v.res[0], v.res[1], v.res[2]);
       return false;
     }
+    if (v.countReadback.mapped) *static_cast<uint32_t *>(v.countReadback.mapped) = 0;
     VkDescriptorSetAllocateInfo alloc{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
       .descriptorPool = volumePool,
@@ -3236,7 +3272,119 @@ struct LFRenderer {
     return true;
   }
 
+  /// Sizes this frame's wax BLAS from the last index count read back, grows
+  /// its buffers if that needs more, and zeroes the indices it will read.
+  void planVolumeBlas(VkCommandBuffer cmd, Volume &v) {
+    const uint32_t capacity = v.indexCapacity() / 3;
+    const uint32_t counted =
+      v.countReadback.mapped ? *static_cast<const uint32_t *>(v.countReadback.mapped) / 3 : 0;
+    // A margin, so a surface that grew since the count was taken is still
+    // all in; what falls past it is missing from the shadows for a frame.
+    const uint32_t want = std::min(capacity, counted + counted / 4 + 4096);
+    if (want > v.blasCapacity) {
+      vkDeviceWaitIdle(device);  // rare: growth only, and older frames use it
+      if (v.blas && destroyAS) destroyAS(device, v.blas, nullptr);
+      v.blas = VK_NULL_HANDLE;
+      v.blasAddress = 0;
+      release(v.blasBuffer);
+      release(v.blasScratch);
+      const uint32_t grown = std::min(capacity, want + want / 2);
+      VkAccelerationStructureGeometryKHR geom = volumeGeometry(v);
+      VkAccelerationStructureBuildGeometryInfoKHR info = volumeBuildInfo(geom);
+      VkAccelerationStructureBuildSizesInfoKHR sizes{
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+      };
+      getASBuildSizes(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info,
+                      &grown, &sizes);
+      VkAccelerationStructureCreateInfoKHR createInfo{
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+        .size = sizes.accelerationStructureSize,
+        .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+      };
+      const bool ok =
+        allocate(v.blasBuffer, sizes.accelerationStructureSize,
+                 VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        allocate(v.blasScratch, sizes.buildScratchSize + scratchAlign,
+                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                   VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                 VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+        (createInfo.buffer = v.blasBuffer.buffer,
+         createAS(device, &createInfo, nullptr, &v.blas) == VK_SUCCESS);
+      if (!ok) {
+        release(v.blasBuffer);
+        release(v.blasScratch);
+        v.blas = VK_NULL_HANDLE;
+        v.blasCapacity = 0;
+        v.blasTriangles = 0;
+        return;
+      }
+      VkAccelerationStructureDeviceAddressInfoKHR addrInfo{
+        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+        .accelerationStructure = v.blas,
+      };
+      v.blasAddress = getASAddress(device, &addrInfo);
+      v.blasCapacity = grown;
+    }
+    v.blasTriangles = want;
+    vkCmdFillBuffer(cmd, v.indices.buffer, 0, VkDeviceSize(want) * 3 * sizeof(uint32_t), 0);
+  }
+
+  VkAccelerationStructureGeometryKHR volumeGeometry(const Volume &v) const {
+    VkAccelerationStructureGeometryTrianglesDataKHR triangles{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+      .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+      .vertexData = {.deviceAddress = bufferAddress(v.vertices.buffer)},
+      .vertexStride = sizeof(LFVertex),
+      .maxVertex = v.cells() - 1,
+      .indexType = VK_INDEX_TYPE_UINT32,
+      .indexData = {.deviceAddress = bufferAddress(v.indices.buffer)},
+    };
+    return VkAccelerationStructureGeometryKHR{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+      .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+      .geometry = {.triangles = triangles},
+    };
+  }
+
+  static VkAccelerationStructureBuildGeometryInfoKHR volumeBuildInfo(
+      const VkAccelerationStructureGeometryKHR &geom) {
+    return VkAccelerationStructureBuildGeometryInfoKHR{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+      .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+      .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+      .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+      .geometryCount = 1,
+      .pGeometries = &geom,
+    };
+  }
+
+  /// Rebuilds the wax BLAS over this frame's surface, and copies the index
+  /// count the quad pass wrote back for the next frame's sizing.
+  void buildVolumeBlas(VkCommandBuffer cmd, Volume &v) {
+    if (v.countReadback.buffer) {
+      VkBufferCopy copy{offsetof(VkDrawIndexedIndirectCommand, indexCount), 0,
+                        sizeof(uint32_t)};
+      vkCmdCopyBuffer(cmd, v.command.buffer, v.countReadback.buffer, 1, &copy);
+    }
+    if (!v.blas || v.blasTriangles == 0) return;
+    VkAccelerationStructureGeometryKHR geom = volumeGeometry(v);
+    VkAccelerationStructureBuildGeometryInfoKHR info = volumeBuildInfo(geom);
+    info.dstAccelerationStructure = v.blas;
+    info.scratchData.deviceAddress = alignUp(bufferAddress(v.blasScratch.buffer), scratchAlign);
+    VkAccelerationStructureBuildRangeInfoKHR range{.primitiveCount = v.blasTriangles};
+    const VkAccelerationStructureBuildRangeInfoKHR *pRange = &range;
+    cmdBuildAS(cmd, 1, &info, &pRange);
+  }
+
   void releaseVolume(Volume &v) {
+    if (v.blas && destroyAS) destroyAS(device, v.blas, nullptr);
+    v.blas = VK_NULL_HANDLE;
+    v.blasAddress = 0;
+    v.blasCapacity = 0;
+    v.blasTriangles = 0;
+    for (Allocation *a : {&v.blasBuffer, &v.blasScratch, &v.countReadback}) release(*a);
     for (Allocation *a : {&v.particles, &v.field, &v.vertices, &v.indices, &v.command,
                           &v.accum, &v.vel, &v.velOld, &v.density, &v.densityTmp,
                           &v.pressure, &v.pressureTmp, &v.binCount, &v.binItems,
@@ -4364,7 +4512,8 @@ struct LFRenderer {
     std::memcpy(shadowPush.prevViewProj, t.shadowPrevViewProj,
                 sizeof shadowPush.prevViewProj);
     shadowPush.params[0] = history ? 1.0f : 0.0f;
-    shadowPush.params[1] = kShadowMaxHistory;
+    shadowPush.params[1] = frame.volumes.empty() ? kShadowMaxHistory
+                                                 : kShadowMaxHistoryMoving;
     VkClearValue twoClears[2] = {};
     VkRenderPassBeginInfo temporalBegin{
       .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -4426,18 +4575,41 @@ struct LFRenderer {
                       "instance 0; metaball volumes are not drawn\n", name.c_str());
     }
     if (volumesDrawn && stepVolumes) {
+      // Last frame's BLAS build read the surface too.
+      const VkPipelineStageFlags rtStage =
+        hasRayQuery ? VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR : 0;
       barrier(b.cmd,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
-                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+                VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | rtStage,
               VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
               VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT |
                 VK_ACCESS_SHADER_WRITE_BIT);
-      for (const auto &v : frame.volumes) recordVolume(b.cmd, *v.volume, *v.in, v.row);
+      for (const auto &v : frame.volumes) {
+        // Zero the range the BLAS will read; recordVolume's first barrier
+        // (after its own transfer write) orders this before the quad pass.
+        if (hasRayQuery) planVolumeBlas(b.cmd, *v.volume);
+        recordVolume(b.cmd, *v.volume, *v.in, v.row);
+      }
       barrier(b.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-              VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT,
+              VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
+                (hasRayQuery ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0) | rtStage,
               VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
-                VK_ACCESS_INDEX_READ_BIT);
+                VK_ACCESS_INDEX_READ_BIT |
+                (hasRayQuery ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT : 0));
+      if (hasRayQuery) {
+        // The BLAS is about to be rebuilt in place: last frame's ray queries
+        // and build are done with it first.
+        barrier(b.cmd,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | rtStage,
+                VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+                rtStage,
+                VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR |
+                  VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+        for (const auto &v : frame.volumes) buildVolumeBlas(b.cmd, *v.volume);
+        barrier(b.cmd, rtStage, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, rtStage,
+                VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+      }
     } else if (volumesDrawn) {
       // Update each volume's firstInstance to match this target's instance table row.
       for (const auto &v : frame.volumes) {
@@ -4457,6 +4629,11 @@ struct LFRenderer {
       for (const Draw &draw : frame.opaque) {
         if (draw.mesh->blasAddress != 0) rtCount += draw.count;
       }
+      if (volumesDrawn) {
+        for (const auto &v : frame.volumes) {
+          if (v.volume->blasAddress != 0) ++rtCount;
+        }
+      }
       if (ensureTlas(b, rtCount)) {
         auto *dstInst =
           static_cast<VkAccelerationStructureInstanceKHR *>(b.tlasInstances.mapped);
@@ -4474,10 +4651,29 @@ struct LFRenderer {
               }
             }
             inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
-            inst.mask = 0xFF;
+            inst.mask = kRayMaskSolid;
             inst.instanceShaderBindingTableRecordOffset = 0;
             inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
             inst.accelerationStructureReference = draw.mesh->blasAddress;
+            dstInst[outIdx++] = inst;
+          }
+        }
+        // The wax: not opaque, so a shadow ray is told about each of its
+        // surfaces and lets some light through (rt_shadow.glsl), and under a
+        // mask of its own, so the wax's own shading can look past it.
+        if (volumesDrawn) {
+          for (const auto &v : frame.volumes) {
+            if (v.volume->blasAddress == 0) continue;
+            const float *m = rows[v.row].model;
+            VkAccelerationStructureInstanceKHR inst{};
+            for (int r = 0; r < 3; ++r) {
+              for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = m[c * 4 + r];
+            }
+            inst.instanceCustomIndex = v.row & 0xFFFFFFu;
+            inst.mask = kRayMaskWax;
+            inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                         VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+            inst.accelerationStructureReference = v.volume->blasAddress;
             dstInst[outIdx++] = inst;
           }
         }
