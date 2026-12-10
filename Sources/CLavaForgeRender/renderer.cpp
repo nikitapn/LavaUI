@@ -64,6 +64,10 @@
 #include "fullscreen_vert.h"
 #include "glass_frag.h"
 #include "mesh_frag.h"
+#include "mesh_rt_frag.h"
+#include "shadow_rt_frag.h"
+#include "shadow_temporal_frag.h"
+#include "shadow_filter_frag.h"
 #include "mesh_vert.h"
 #include "overlay_frag.h"
 #include "overlay_vert.h"
@@ -85,6 +89,16 @@ constexpr uint32_t kShadowSize = 512;
 // DRM_FORMAT_ABGR8888: the same bytes as R8G8B8A8, RGBA in memory.
 constexpr uint32_t kFourcc = 0x34324241;
 constexpr VkFormat kDepthFormat = VK_FORMAT_D32_SFLOAT;
+/// The denoised shadows' images: one light a channel, the surface seen
+/// (world position, eye distance; 16-bit is a few millimetres at this scale,
+/// and history is matched to 1% of the eye distance), the normal.
+constexpr VkFormat kShadowFormat = VK_FORMAT_R16G16B16A16_SFLOAT;
+constexpr VkFormat kShadowLengthFormat = VK_FORMAT_R16_SFLOAT;
+/// Samplers in each of the temporal and filter passes' sets.
+constexpr uint32_t kShadowSamplers = 5;
+/// The most frames the temporal pass averages: about half a second at 60 Hz
+/// before an old frame's rays stop counting.
+constexpr float kShadowMaxHistory = 32.0f;
 constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
 // Descriptor sets: one per buffer, per render target.
 constexpr uint32_t kMaxSets = 8;
@@ -192,6 +206,12 @@ struct PostPush {
   float params[4];
 };
 
+/// shadow_temporal.frag's push constants.
+struct ShadowPush {
+  float prevViewProj[16];
+  float params[4];
+};
+
 float srgbToLinear(float c) {
   return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
@@ -211,7 +231,11 @@ struct Allocation {
 struct Mesh {
   Allocation vertices;
   Allocation indices;
+  uint32_t vertexCount = 0;
   uint32_t indexCount = 0;
+  VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
+  Allocation blasBuffer;
+  VkDeviceAddress blasAddress = 0;
 };
 
 /// Wax particles simulated on the GPU per fluid volume (FLIP/PIC hybrid) at
@@ -303,6 +327,12 @@ struct Buffer {
   /// Per-frame 3D overlay geometry (gizmo lines and triangles).
   Allocation overlayLines;
   Allocation overlayTris;
+  /// Per-frame TLAS for hardware VK_KHR_ray_query shadows & RTAO.
+  VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
+  Allocation tlasBuffer;
+  Allocation tlasScratch;
+  Allocation tlasInstances;
+  uint32_t tlasCapacity = 0;
   VkDescriptorSet set = VK_NULL_HANDLE;
 };
 
@@ -349,6 +379,7 @@ VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
 enum GraphicsShaderIndex : size_t {
   kMeshVert = 0,
   kMeshFrag,
+  kMeshRtFrag,
   kGlassFrag,
   kFullscreenVert,
   kCopyFrag,
@@ -371,6 +402,7 @@ struct EmbeddedShader {
 constexpr EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"mesh.vert", mesh_vert_spv, sizeof mesh_vert_spv},
   {"mesh.frag", mesh_frag_spv, sizeof mesh_frag_spv},
+  {"mesh_rt.frag", mesh_rt_frag_spv, sizeof mesh_rt_frag_spv},
   {"glass.frag", glass_frag_spv, sizeof glass_frag_spv},
   {"fullscreen.vert", fullscreen_vert_spv, sizeof fullscreen_vert_spv},
   {"copy.frag", copy_frag_spv, sizeof copy_frag_spv},
@@ -426,6 +458,8 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
     close(pipefd[1]);
     char *const argv[] = {
       const_cast<char *>("glslangValidator"),
+      const_cast<char *>("--target-env"),
+      const_cast<char *>("vulkan1.2"),
       const_cast<char *>("-V"),
       const_cast<char *>("-o"),
       tmpTemplate,
@@ -531,6 +565,31 @@ struct RenderTarget {
   VkImageView compositeView = VK_NULL_HANDLE;
   VkFramebuffer compositeFramebuffer = VK_NULL_HANDLE;
 
+  /// Denoised ray-traced shadows (RT GPUs only; see `recordShadowDenoise`).
+  /// Two of what the temporal pass reads back a frame later — the surface
+  /// each pixel saw, the accumulated shadows, how many frames are in them —
+  /// written and read on alternate frames (`shadowFrame & 1`).
+  struct ShadowImage {
+    VkImage image = VK_NULL_HANDLE;
+    VmaAllocation alloc = VK_NULL_HANDLE;
+    VkImageView view = VK_NULL_HANDLE;
+  };
+  ShadowImage shadowRaw, shadowPos[2], shadowNormal, shadowAccum[2],
+    shadowLength[2], shadowFiltered, shadowDepth;
+  VkFramebuffer shadowVisFb[2] = {};
+  VkFramebuffer shadowTemporalFb[2] = {};
+  VkFramebuffer shadowFilterFb = VK_NULL_HANDLE;
+  VkDescriptorSet shadowTemporalSet[2] = {};
+  VkDescriptorSet shadowFilterSet[2] = {};
+  uint32_t shadowFrame = 0;
+  /// The images have been moved out of UNDEFINED once.
+  bool shadowReady = false;
+  /// Last frame's camera, lights and transforms: history is only good while
+  /// the lights and the occluders are where they were.
+  bool shadowHasPrevious = false;
+  float shadowPrevViewProj[16] = {};
+  uint64_t shadowHash = 0;
+
   std::vector<Buffer> buffers;
   uint32_t width = 0, height = 0;
 };
@@ -603,6 +662,26 @@ struct LFRenderer {
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
   std::vector<GpuLight> lights;
+  /// Side of each shadow cubemap face. On an RT GPU the cubemap is never
+  /// drawn or sampled — every shadow is ray-traced — and it exists only so
+  /// descriptor binding 2 names a valid image: 1x1, not 24 MiB at 512.
+  uint32_t shadowSize = kShadowSize;
+  /// Counts recorded frames, for the shadow rays' per-frame rotation.
+  uint32_t frameCounter = 0;
+
+  // Denoised ray-traced shadows: visibility pass (shadow_rt.frag), temporal
+  // accumulation, spatial filter. Built only when `hasRayQuery`.
+  VkRenderPass shadowVisPass = VK_NULL_HANDLE;
+  VkRenderPass shadowTemporalPass = VK_NULL_HANDLE;
+  VkRenderPass shadowFilterPass = VK_NULL_HANDLE;
+  VkDescriptorSetLayout shadowSetLayout = VK_NULL_HANDLE;
+  VkPipelineLayout shadowLayout = VK_NULL_HANDLE;
+  VkPipeline shadowVisPipeline = VK_NULL_HANDLE;
+  VkPipeline shadowTemporalPipeline = VK_NULL_HANDLE;
+  VkPipeline shadowFilterPipeline = VK_NULL_HANDLE;
+  /// Hot-reloaded SPIR-V for the three passes' fragment shaders; empty means
+  /// the embedded copy.
+  std::vector<uint32_t> shadowSpv[3];
 
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
@@ -686,6 +765,247 @@ struct LFRenderer {
   PFN_vkGetSemaphoreFdKHR getSemaphoreFd = nullptr;
   PFN_vkGetImageDrmFormatModifierPropertiesEXT getModifier = nullptr;
 
+  // Hardware ray tracing (VK_KHR_ray_query + VK_KHR_acceleration_structure).
+  bool hasRayQuery = false;
+  VkDeviceSize scratchAlign = 256;
+  PFN_vkCreateAccelerationStructureKHR createAS = nullptr;
+  PFN_vkDestroyAccelerationStructureKHR destroyAS = nullptr;
+  PFN_vkGetAccelerationStructureBuildSizesKHR getASBuildSizes = nullptr;
+  PFN_vkCmdBuildAccelerationStructuresKHR cmdBuildAS = nullptr;
+  PFN_vkGetAccelerationStructureDeviceAddressKHR getASAddress = nullptr;
+
+  VkDeviceAddress bufferAddress(VkBuffer buf) const {
+    VkBufferDeviceAddressInfo info{
+      .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+      .buffer = buf,
+    };
+    return vkGetBufferDeviceAddress(device, &info);
+  }
+
+  static VkDeviceAddress alignUp(VkDeviceAddress addr, VkDeviceSize align) {
+    if (align <= 1) return addr;
+    return (addr + align - 1) & ~(align - 1);
+  }
+
+  void destroyMeshBlas(Mesh &mesh) {
+    if (mesh.blas && destroyAS) {
+      destroyAS(device, mesh.blas, nullptr);
+      mesh.blas = VK_NULL_HANDLE;
+    }
+    release(mesh.blasBuffer);
+    mesh.blasAddress = 0;
+  }
+
+  bool buildBlas(Mesh &mesh) {
+    if (!hasRayQuery) return true;
+    const uint32_t triCount = mesh.indexCount / 3;
+    if (triCount == 0 || mesh.vertexCount == 0) return true;
+
+    VkAccelerationStructureGeometryTrianglesDataKHR triangles{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+      .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+      .vertexData = {.deviceAddress = bufferAddress(mesh.vertices.buffer)},
+      .vertexStride = sizeof(LFVertex),
+      .maxVertex = mesh.vertexCount - 1,
+      .indexType = VK_INDEX_TYPE_UINT32,
+      .indexData = {.deviceAddress = bufferAddress(mesh.indices.buffer)},
+    };
+    VkAccelerationStructureGeometryKHR geom{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+      .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+      .geometry = {.triangles = triangles},
+      .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+    };
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+      .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+      .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+      .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+      .geometryCount = 1,
+      .pGeometries = &geom,
+    };
+    VkAccelerationStructureBuildSizesInfoKHR sizeInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+    };
+    getASBuildSizes(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                    &buildInfo, &triCount, &sizeInfo);
+
+    if (!allocate(mesh.blasBuffer, sizeInfo.accelerationStructureSize,
+                  VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      return false;
+    }
+    VkAccelerationStructureCreateInfoKHR createInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+      .buffer = mesh.blasBuffer.buffer,
+      .offset = 0,
+      .size = sizeInfo.accelerationStructureSize,
+      .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+    };
+    if (createAS(device, &createInfo, nullptr, &mesh.blas) != VK_SUCCESS) {
+      release(mesh.blasBuffer);
+      return false;
+    }
+
+    Allocation scratch;
+    if (!allocate(scratch, sizeInfo.buildScratchSize + scratchAlign,
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      destroyMeshBlas(mesh);
+      return false;
+    }
+
+    buildInfo.dstAccelerationStructure = mesh.blas;
+    buildInfo.scratchData.deviceAddress =
+      alignUp(bufferAddress(scratch.buffer), scratchAlign);
+
+    VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
+      .primitiveCount = triCount,
+      .primitiveOffset = 0,
+      .firstVertex = 0,
+      .transformOffset = 0,
+    };
+    const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
+
+    VkCommandBufferAllocateInfo cmdInfo{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+      .commandPool = pool,
+      .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+      .commandBufferCount = 1,
+    };
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+    VkFence fence = VK_NULL_HANDLE;
+    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    bool ok = vkAllocateCommandBuffers(device, &cmdInfo, &cmd) == VK_SUCCESS &&
+              vkCreateFence(device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
+    if (ok) {
+      VkCommandBufferBeginInfo begin{
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+      };
+      vkBeginCommandBuffer(cmd, &begin);
+      cmdBuildAS(cmd, 1, &buildInfo, &pRange);
+      vkEndCommandBuffer(cmd);
+      VkSubmitInfo submit{
+        .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .commandBufferCount = 1,
+        .pCommandBuffers = &cmd,
+      };
+      ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS &&
+           vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+    }
+    if (cmd) vkFreeCommandBuffers(device, pool, 1, &cmd);
+    if (fence) vkDestroyFence(device, fence, nullptr);
+    release(scratch);
+
+    if (!ok) {
+      destroyMeshBlas(mesh);
+      return false;
+    }
+    VkAccelerationStructureDeviceAddressInfoKHR addrInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+      .accelerationStructure = mesh.blas,
+    };
+    mesh.blasAddress = getASAddress(device, &addrInfo);
+    return mesh.blasAddress != 0;
+  }
+
+  bool ensureTlas(Buffer &b, uint32_t instanceCount) {
+    if (!hasRayQuery) return true;
+    if (b.tlas != VK_NULL_HANDLE && instanceCount <= b.tlasCapacity) return true;
+
+    const uint32_t newCap =
+      std::max<uint32_t>(16u, std::max(instanceCount, b.tlasCapacity * 2u));
+
+    if (b.tlas && destroyAS) {
+      destroyAS(device, b.tlas, nullptr);
+      b.tlas = VK_NULL_HANDLE;
+    }
+    release(b.tlasBuffer);
+    release(b.tlasScratch);
+    release(b.tlasInstances);
+    b.tlasCapacity = 0;
+
+    if (!allocateShared(
+          b.tlasInstances,
+          VkDeviceSize(newCap) * sizeof(VkAccelerationStructureInstanceKHR),
+          VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+            VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)) {
+      return false;
+    }
+
+    VkAccelerationStructureGeometryInstancesDataKHR instData{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+      .arrayOfPointers = VK_FALSE,
+      .data = {.deviceAddress = bufferAddress(b.tlasInstances.buffer)},
+    };
+    VkAccelerationStructureGeometryKHR geom{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+      .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+      .geometry = {.instances = instData},
+    };
+    VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+      .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+      .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+      .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+      .geometryCount = 1,
+      .pGeometries = &geom,
+    };
+    VkAccelerationStructureBuildSizesInfoKHR sizeInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+    };
+    getASBuildSizes(device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                    &buildInfo, &newCap, &sizeInfo);
+
+    if (!allocate(b.tlasBuffer, sizeInfo.accelerationStructureSize,
+                  VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+        !allocate(b.tlasScratch, sizeInfo.buildScratchSize + scratchAlign,
+                  VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                    VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+      release(b.tlasBuffer);
+      release(b.tlasScratch);
+      release(b.tlasInstances);
+      return false;
+    }
+
+    VkAccelerationStructureCreateInfoKHR createInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+      .buffer = b.tlasBuffer.buffer,
+      .offset = 0,
+      .size = sizeInfo.accelerationStructureSize,
+      .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+    };
+    if (createAS(device, &createInfo, nullptr, &b.tlas) != VK_SUCCESS) {
+      release(b.tlasBuffer);
+      release(b.tlasScratch);
+      release(b.tlasInstances);
+      return false;
+    }
+
+    VkWriteDescriptorSetAccelerationStructureKHR asWrite{
+      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+      .accelerationStructureCount = 1,
+      .pAccelerationStructures = &b.tlas,
+    };
+    VkWriteDescriptorSet write{
+      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .pNext = &asWrite,
+      .dstSet = b.set,
+      .dstBinding = 3,
+      .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+    };
+    vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+    b.tlasCapacity = newCap;
+    return true;
+  }
+
   uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags wanted,
                       VkMemoryPropertyFlags forbidden = 0) const {
     VkPhysicalDeviceMemoryProperties props{};
@@ -716,9 +1036,18 @@ struct LFRenderer {
       release(b.lightsBuffer);
       release(b.overlayLines);
       release(b.overlayTris);
+      if (b.tlas && destroyAS) {
+        destroyAS(device, b.tlas, nullptr);
+        b.tlas = VK_NULL_HANDLE;
+      }
+      release(b.tlasBuffer);
+      release(b.tlasScratch);
+      release(b.tlasInstances);
+      b.tlasCapacity = 0;
       if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
     }
     t.buffers.clear();
+    destroyShadowTargets(t);
     for (uint32_t i = 0; i < kBloomMips; ++i) {
       if (t.bloomFb[i]) vkDestroyFramebuffer(device, t.bloomFb[i], nullptr);
       if (t.bloomView[i]) vkDestroyImageView(device, t.bloomView[i], nullptr);
@@ -778,6 +1107,7 @@ struct LFRenderer {
     destroyBuffers();
     if (device) {
       for (auto &[handle, mesh] : meshes) {
+        destroyMeshBlas(mesh);
         release(mesh.vertices);
         release(mesh.indices);
       }
@@ -792,8 +1122,14 @@ struct LFRenderer {
                            blendPipeline, glassPipeline, copyPipeline,
                            linePipeline, overlayTriPipeline,
                            bloomDownPipeline, bloomUpPipeline,
-                           tonemapPipeline, shadowPipeline}) {
+                           tonemapPipeline, shadowPipeline, shadowVisPipeline,
+                           shadowTemporalPipeline, shadowFilterPipeline}) {
         if (p) vkDestroyPipeline(device, p, nullptr);
+      }
+      if (shadowLayout) vkDestroyPipelineLayout(device, shadowLayout, nullptr);
+      if (shadowSetLayout) vkDestroyDescriptorSetLayout(device, shadowSetLayout, nullptr);
+      for (VkRenderPass rp : {shadowVisPass, shadowTemporalPass, shadowFilterPass}) {
+        if (rp) vkDestroyRenderPass(device, rp, nullptr);
       }
       for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
         if (shadowFramebuffers[f]) vkDestroyFramebuffer(device, shadowFramebuffers[f], nullptr);
@@ -1170,13 +1506,72 @@ struct LFRenderer {
     enabled.wideLines = supported.wideLines;
     wideLines = supported.wideLines == VK_TRUE;
     enabled.imageCubeArray = supported.imageCubeArray;
+
+    // Probe optional hardware ray tracing (VK_KHR_ray_query + BLAS/TLAS).
+    std::vector<const char *> enabledExts(
+      kDeviceExtensions,
+      kDeviceExtensions + (sizeof kDeviceExtensions / sizeof kDeviceExtensions[0]));
+    hasRayQuery = false;
+    const bool disableRt =
+      std::getenv("LAVA_FORGE_NO_RT") != nullptr &&
+      std::strcmp(std::getenv("LAVA_FORGE_NO_RT"), "1") == 0;
+    if (!disableRt) {
+      uint32_t extCount = 0;
+      vkEnumerateDeviceExtensionProperties(physical, nullptr, &extCount, nullptr);
+      std::vector<VkExtensionProperties> available(extCount);
+      vkEnumerateDeviceExtensionProperties(physical, nullptr, &extCount,
+                                           available.data());
+      if (hasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+          hasExtension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
+          hasExtension(available, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)) {
+        VkPhysicalDeviceRayQueryFeaturesKHR rqFeat{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+        };
+        VkPhysicalDeviceAccelerationStructureFeaturesKHR asFeat{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+          .pNext = &rqFeat,
+        };
+        VkPhysicalDeviceBufferDeviceAddressFeatures bdaFeat{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+          .pNext = &asFeat,
+        };
+        VkPhysicalDeviceFeatures2 feat2{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+          .pNext = &bdaFeat,
+        };
+        vkGetPhysicalDeviceFeatures2(physical, &feat2);
+        if (bdaFeat.bufferDeviceAddress && asFeat.accelerationStructure &&
+            rqFeat.rayQuery) {
+          hasRayQuery = true;
+          enabledExts.push_back(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME);
+          enabledExts.push_back(VK_KHR_RAY_QUERY_EXTENSION_NAME);
+          enabledExts.push_back(VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+        }
+      }
+    }
+
+    VkPhysicalDeviceRayQueryFeaturesKHR enableRq{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR,
+      .rayQuery = VK_TRUE,
+    };
+    VkPhysicalDeviceAccelerationStructureFeaturesKHR enableAs{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR,
+      .pNext = &enableRq,
+      .accelerationStructure = VK_TRUE,
+    };
+    VkPhysicalDeviceBufferDeviceAddressFeatures enableBda{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
+      .pNext = &enableAs,
+      .bufferDeviceAddress = VK_TRUE,
+    };
+
     VkDeviceCreateInfo info{
       .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
+      .pNext = hasRayQuery ? static_cast<const void *>(&enableBda) : nullptr,
       .queueCreateInfoCount = 1,
       .pQueueCreateInfos = &queueInfo,
-      .enabledExtensionCount =
-        uint32_t(sizeof kDeviceExtensions / sizeof kDeviceExtensions[0]),
-      .ppEnabledExtensionNames = kDeviceExtensions,
+      .enabledExtensionCount = uint32_t(enabledExts.size()),
+      .ppEnabledExtensionNames = enabledExts.data(),
       .pEnabledFeatures = &enabled,
     };
     if (vkCreateDevice(physical, &info, nullptr, &device) != VK_SUCCESS) {
@@ -1188,6 +1583,9 @@ struct LFRenderer {
     vmaInfo.physicalDevice = physical;
     vmaInfo.device = device;
     vmaInfo.instance = instance;
+    if (hasRayQuery) {
+      vmaInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    }
     if (vmaCreateAllocator(&vmaInfo, &allocator) != VK_SUCCESS) {
       say(error, cap, "vmaCreateAllocator failed on %s", name.c_str());
       return false;
@@ -1202,6 +1600,34 @@ struct LFRenderer {
     if (!getMemoryFd || !getModifier) {
       say(error, cap, "%s does not export dma-bufs", name.c_str());
       return false;
+    }
+    if (hasRayQuery) {
+      createAS = reinterpret_cast<PFN_vkCreateAccelerationStructureKHR>(
+        vkGetDeviceProcAddr(device, "vkCreateAccelerationStructureKHR"));
+      destroyAS = reinterpret_cast<PFN_vkDestroyAccelerationStructureKHR>(
+        vkGetDeviceProcAddr(device, "vkDestroyAccelerationStructureKHR"));
+      getASBuildSizes = reinterpret_cast<PFN_vkGetAccelerationStructureBuildSizesKHR>(
+        vkGetDeviceProcAddr(device, "vkGetAccelerationStructureBuildSizesKHR"));
+      cmdBuildAS = reinterpret_cast<PFN_vkCmdBuildAccelerationStructuresKHR>(
+        vkGetDeviceProcAddr(device, "vkCmdBuildAccelerationStructuresKHR"));
+      getASAddress = reinterpret_cast<PFN_vkGetAccelerationStructureDeviceAddressKHR>(
+        vkGetDeviceProcAddr(device, "vkGetAccelerationStructureDeviceAddressKHR"));
+      if (!createAS || !destroyAS || !getASBuildSizes || !cmdBuildAS || !getASAddress) {
+        hasRayQuery = false;
+      } else {
+        VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR,
+        };
+        VkPhysicalDeviceProperties2 props2{
+          .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
+          .pNext = &asProps,
+        };
+        vkGetPhysicalDeviceProperties2(physical, &props2);
+        scratchAlign = std::max<VkDeviceSize>(
+          asProps.minAccelerationStructureScratchOffsetAlignment, 1);
+        fprintf(stderr, "LavaForgeRender: hardware ray tracing enabled (VK_KHR_ray_query) on %s\n",
+                name.c_str());
+      }
     }
 
     // Exporting a sync_file is an extension being present *and* the handle
@@ -1390,7 +1816,8 @@ struct LFRenderer {
         .srcSubpass = VK_SUBPASS_EXTERNAL,
         .dstSubpass = 0,
         .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_TRANSFER_BIT,
         .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
         .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1508,13 +1935,14 @@ struct LFRenderer {
     }
 
     // Create the omnidirectional shadow cubemap array (512x512 x 6*4 D32_SFLOAT) via VMA.
+    shadowSize = hasRayQuery ? 1u : kShadowSize;
     constexpr uint32_t kShadowLayers = kMaxShadowCubes * 6;
     VkImageCreateInfo shadowImgInfo{
       .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
       .flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
       .imageType = VK_IMAGE_TYPE_2D,
       .format = kDepthFormat,
-      .extent = {kShadowSize, kShadowSize, 1},
+      .extent = {shadowSize, shadowSize, 1},
       .mipLevels = 1,
       .arrayLayers = kShadowLayers,
       .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1558,8 +1986,8 @@ struct LFRenderer {
         .renderPass = shadowPass,
         .attachmentCount = 1,
         .pAttachments = &shadowFaceViews[layer],
-        .width = kShadowSize,
-        .height = kShadowSize,
+        .width = shadowSize,
+        .height = shadowSize,
         .layers = 1,
       };
       if (vkCreateFramebuffer(device, &faceFbInfo, nullptr, &shadowFramebuffers[layer]) != VK_SUCCESS) {
@@ -1596,7 +2024,10 @@ struct LFRenderer {
     };
     // Binding 0: instance table (vertex). Binding 1: scene lights (fragment).
     // Binding 2: omnidirectional point-light shadow cubemap (fragment).
-    VkDescriptorSetLayoutBinding bindings[3] = {
+    // Binding 3 (RT GPUs): TLAS for hardware VK_KHR_ray_query shadows & RTAO.
+    // Bindings 4, 5 (RT GPUs): the denoised shadows and the surface they are
+    // for (`RenderTarget::shadowFiltered`, `shadowPos`).
+    VkDescriptorSetLayoutBinding bindings[6] = {
       {
         .binding = 0,
         .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -1615,10 +2046,28 @@ struct LFRenderer {
         .descriptorCount = 1,
         .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
       },
+      {
+        .binding = 3,
+        .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
+      {
+        .binding = 4,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
+      {
+        .binding = 5,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      },
     };
     VkDescriptorSetLayoutCreateInfo setInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-      .bindingCount = 3,
+      .bindingCount = hasRayQuery ? 6u : 3u,
       .pBindings = bindings,
     };
     VkDescriptorSetLayoutBinding sceneBinding{
@@ -1662,18 +2111,22 @@ struct LFRenderer {
     }
     // Per buffer: 1 set (2 SSBOs). Per target: sceneSet + hdrResolvedSet +
     // kBloomMips bloomSets (1 sampler each) + tonemapSet (2 samplers).
-    constexpr uint32_t kSamplersPerTarget = 1 + 1 + kBloomMips + 2;
-    constexpr uint32_t kImageSetsPerTarget = 1 + 1 + kBloomMips + 1;
-    VkDescriptorPoolSize poolSizes[2] = {
+    // Ray tracing adds two samplers to each buffer's set, and per target two
+    // temporal and two filter sets of kShadowSamplers each.
+    constexpr uint32_t kSamplersPerTarget =
+      1 + 1 + kBloomMips + 2 + 4 * kShadowSamplers;
+    constexpr uint32_t kImageSetsPerTarget = 1 + 1 + kBloomMips + 1 + 4;
+    VkDescriptorPoolSize poolSizes[3] = {
       {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets * 2},
       {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-       (kSamplersPerTarget + kMaxSets) * kMaxTargets},
+       (kSamplersPerTarget + kMaxSets * 3) * kMaxTargets},
+      {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kMaxSets * kMaxTargets},
     };
     VkDescriptorPoolCreateInfo poolInfo{
       .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
       .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
       .maxSets = (kMaxSets + kImageSetsPerTarget) * kMaxTargets,
-      .poolSizeCount = 2,
+      .poolSizeCount = hasRayQuery ? 3u : 2u,
       .pPoolSizes = poolSizes,
     };
     if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) !=
@@ -1758,7 +2211,357 @@ struct LFRenderer {
     bloomUpPipeline = made[7];
     tonemapPipeline = made[8];
     shadowPipeline = made[9];
+    if (hasRayQuery && !createShadowDenoise(error, cap)) return false;
     return createVolumePipelines(error, cap);
+  }
+
+  // ─── Denoised ray-traced shadows ───────────────────────────────────────
+  //
+  // Traced at one frame's budget (shadow_rt.frag), accumulated over frames
+  // (shadow_temporal.frag) and blurred within surfaces (shadow_filter.frag),
+  // into `RenderTarget::shadowFiltered`, which mesh_rt.frag reads. A soft
+  // penumbra is an average over the emitter, and without this the average is
+  // one frame's rays: a light near its occluder (the lamp's bulb over its
+  // base) left a grain over everything it lit.
+
+  bool createShadowDenoise(char *error, size_t cap) {
+    auto colorAtt = [](VkFormat format) {
+      return VkAttachmentDescription{
+        .format = format,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      };
+    };
+    // Written as attachments, read by the next pass — or by this pass a
+    // frame later, whose reads the next frame's writes must wait for.
+    VkSubpassDependency deps[2] = {
+      {
+        .srcSubpass = VK_SUBPASS_EXTERNAL,
+        .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
+                        VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                        VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                         VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
+                         VK_ACCESS_SHADER_READ_BIT,
+      },
+      {
+        .srcSubpass = 0,
+        .dstSubpass = VK_SUBPASS_EXTERNAL,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+        .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+      },
+    };
+    VkAttachmentReference colorRefs[3] = {
+      {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+      {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+      {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
+    };
+    VkAttachmentReference visDepthRef{3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
+
+    VkAttachmentDescription visAtts[4] = {
+      colorAtt(kShadowFormat), colorAtt(kShadowFormat), colorAtt(kShadowFormat),
+      {
+        .format = kDepthFormat,
+        .samples = VK_SAMPLE_COUNT_1_BIT,
+        .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+        .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+        .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+        .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      },
+    };
+    VkSubpassDescription visSubpass{
+      .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+      .colorAttachmentCount = 3,
+      .pColorAttachments = colorRefs,
+      .pDepthStencilAttachment = &visDepthRef,
+    };
+    VkRenderPassCreateInfo visInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+      .attachmentCount = 4,
+      .pAttachments = visAtts,
+      .subpassCount = 1,
+      .pSubpasses = &visSubpass,
+      .dependencyCount = 2,
+      .pDependencies = deps,
+    };
+    VkAttachmentDescription temporalAtts[2] = {colorAtt(kShadowFormat),
+                                               colorAtt(kShadowLengthFormat)};
+    VkSubpassDescription temporalSubpass{
+      .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+      .colorAttachmentCount = 2,
+      .pColorAttachments = colorRefs,
+    };
+    VkRenderPassCreateInfo temporalInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+      .attachmentCount = 2,
+      .pAttachments = temporalAtts,
+      .subpassCount = 1,
+      .pSubpasses = &temporalSubpass,
+      .dependencyCount = 2,
+      .pDependencies = deps,
+    };
+    VkAttachmentDescription filterAtt = colorAtt(kShadowFormat);
+    VkSubpassDescription filterSubpass{
+      .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+      .colorAttachmentCount = 1,
+      .pColorAttachments = colorRefs,
+    };
+    VkRenderPassCreateInfo filterInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
+      .attachmentCount = 1,
+      .pAttachments = &filterAtt,
+      .subpassCount = 1,
+      .pSubpasses = &filterSubpass,
+      .dependencyCount = 2,
+      .pDependencies = deps,
+    };
+    if (vkCreateRenderPass(device, &visInfo, nullptr, &shadowVisPass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &temporalInfo, nullptr, &shadowTemporalPass) != VK_SUCCESS ||
+        vkCreateRenderPass(device, &filterInfo, nullptr, &shadowFilterPass) != VK_SUCCESS) {
+      say(error, cap, "shadow denoise render passes failed");
+      return false;
+    }
+
+    VkDescriptorSetLayoutBinding samplers[kShadowSamplers];
+    for (uint32_t i = 0; i < kShadowSamplers; ++i) {
+      samplers[i] = {
+        .binding = i,
+        .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+        .descriptorCount = 1,
+        .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      };
+    }
+    VkDescriptorSetLayoutCreateInfo setInfo{
+      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+      .bindingCount = kShadowSamplers,
+      .pBindings = samplers,
+    };
+    VkPushConstantRange range{
+      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .offset = 0,
+      .size = sizeof(ShadowPush),
+    };
+    if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
+      say(error, cap, "shadow denoise set layout failed");
+      return false;
+    }
+    VkPipelineLayoutCreateInfo layoutInfo{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+      .setLayoutCount = 1,
+      .pSetLayouts = &shadowSetLayout,
+      .pushConstantRangeCount = 1,
+      .pPushConstantRanges = &range,
+    };
+    if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &shadowLayout) != VK_SUCCESS) {
+      say(error, cap, "shadow denoise pipeline layout failed");
+      return false;
+    }
+    for (uint32_t i = 0; i < kMaxTargets; ++i) {
+      VkDescriptorSetLayout layouts[4] = {shadowSetLayout, shadowSetLayout,
+                                          shadowSetLayout, shadowSetLayout};
+      VkDescriptorSetAllocateInfo alloc{
+        .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = descriptorPool,
+        .descriptorSetCount = 4,
+        .pSetLayouts = layouts,
+      };
+      VkDescriptorSet sets[4] = {};
+      if (vkAllocateDescriptorSets(device, &alloc, sets) != VK_SUCCESS) {
+        say(error, cap, "shadow denoise descriptor sets failed");
+        return false;
+      }
+      targets[i].shadowTemporalSet[0] = sets[0];
+      targets[i].shadowTemporalSet[1] = sets[1];
+      targets[i].shadowFilterSet[0] = sets[2];
+      targets[i].shadowFilterSet[1] = sets[3];
+    }
+    VkPipeline made[3] = {};
+    if (!buildShadowPipelines(graphicsSpv, shadowSpv, made, error, cap)) return false;
+    shadowVisPipeline = made[0];
+    shadowTemporalPipeline = made[1];
+    shadowFilterPipeline = made[2];
+    return true;
+  }
+
+  bool buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kGraphicsShaderCount],
+                            const std::vector<uint32_t> (&own)[3], VkPipeline made[3],
+                            char *error, size_t cap) {
+    auto module = [this](const std::vector<uint32_t> &spv, const uint32_t *code,
+                         size_t bytes) {
+      VkShaderModuleCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+        .codeSize = spv.empty() ? bytes : spv.size() * 4,
+        .pCode = spv.empty() ? code : spv.data(),
+      };
+      VkShaderModule created = VK_NULL_HANDLE;
+      vkCreateShaderModule(device, &info, nullptr, &created);
+      return created;
+    };
+    VkShaderModule modules[5] = {
+      module(graphics[kMeshVert], kGraphicsShaders[kMeshVert].code,
+             kGraphicsShaders[kMeshVert].bytes),
+      module(graphics[kFullscreenVert], kGraphicsShaders[kFullscreenVert].code,
+             kGraphicsShaders[kFullscreenVert].bytes),
+      module(own[0], shadow_rt_frag_spv, sizeof shadow_rt_frag_spv),
+      module(own[1], shadow_temporal_frag_spv, sizeof shadow_temporal_frag_spv),
+      module(own[2], shadow_filter_frag_spv, sizeof shadow_filter_frag_spv),
+    };
+    auto destroyModules = [&] {
+      for (VkShaderModule m : modules) {
+        if (m) vkDestroyShaderModule(device, m, nullptr);
+      }
+    };
+    for (VkShaderModule m : modules) {
+      if (!m) {
+        destroyModules();
+        say(error, cap, "shadow denoise shader module failed");
+        return false;
+      }
+    }
+    auto stage = [](VkShaderStageFlagBits s, VkShaderModule m) {
+      return VkPipelineShaderStageCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+        .stage = s,
+        .module = m,
+        .pName = "main",
+      };
+    };
+    VkPipelineShaderStageCreateInfo visStages[2] = {
+      stage(VK_SHADER_STAGE_VERTEX_BIT, modules[0]),
+      stage(VK_SHADER_STAGE_FRAGMENT_BIT, modules[2]),
+    };
+    VkPipelineShaderStageCreateInfo temporalStages[2] = {
+      stage(VK_SHADER_STAGE_VERTEX_BIT, modules[1]),
+      stage(VK_SHADER_STAGE_FRAGMENT_BIT, modules[3]),
+    };
+    VkPipelineShaderStageCreateInfo filterStages[2] = {
+      stage(VK_SHADER_STAGE_VERTEX_BIT, modules[1]),
+      stage(VK_SHADER_STAGE_FRAGMENT_BIT, modules[4]),
+    };
+    // The scene pass's vertex layout, culling and depth test, single-sampled.
+    VkVertexInputBindingDescription vertexBinding{
+      .binding = 0,
+      .stride = sizeof(LFVertex),
+      .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
+    };
+    VkVertexInputAttributeDescription vertexAttributes[3] = {
+      {0, 0, VK_FORMAT_R32G32B32_SFLOAT, uint32_t(offsetof(LFVertex, position))},
+      {1, 0, VK_FORMAT_R32G32B32_SFLOAT, uint32_t(offsetof(LFVertex, normal))},
+      {2, 0, VK_FORMAT_R32G32_SFLOAT, uint32_t(offsetof(LFVertex, uv))},
+    };
+    VkPipelineVertexInputStateCreateInfo meshInput{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+      .vertexBindingDescriptionCount = 1,
+      .pVertexBindingDescriptions = &vertexBinding,
+      .vertexAttributeDescriptionCount = 3,
+      .pVertexAttributeDescriptions = vertexAttributes,
+    };
+    VkPipelineVertexInputStateCreateInfo noVertices{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
+    };
+    VkPipelineInputAssemblyStateCreateInfo assembly{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+      .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+    };
+    VkPipelineViewportStateCreateInfo viewport{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
+      .viewportCount = 1,
+      .scissorCount = 1,
+    };
+    VkPipelineRasterizationStateCreateInfo meshRaster{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+      .polygonMode = VK_POLYGON_MODE_FILL,
+      .cullMode = VK_CULL_MODE_BACK_BIT,
+      .frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE,
+      .lineWidth = 1.0f,
+    };
+    VkPipelineRasterizationStateCreateInfo screenRaster = meshRaster;
+    screenRaster.cullMode = VK_CULL_MODE_NONE;
+    VkPipelineMultisampleStateCreateInfo multisample{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+      .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
+    };
+    VkPipelineDepthStencilStateCreateInfo depthState{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+      .depthTestEnable = VK_TRUE,
+      .depthWriteEnable = VK_TRUE,
+      .depthCompareOp = VK_COMPARE_OP_LESS,
+    };
+    VkPipelineDepthStencilStateCreateInfo noDepth{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
+    };
+    VkPipelineColorBlendAttachmentState writeAll[3] = {};
+    for (auto &a : writeAll) {
+      a.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
+                         VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
+    }
+    VkPipelineColorBlendStateCreateInfo blend3{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+      .attachmentCount = 3,
+      .pAttachments = writeAll,
+    };
+    VkPipelineColorBlendStateCreateInfo blend2 = blend3;
+    blend2.attachmentCount = 2;
+    VkPipelineColorBlendStateCreateInfo blend1 = blend3;
+    blend1.attachmentCount = 1;
+    VkDynamicState dynamics[] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    VkPipelineDynamicStateCreateInfo dynamic{
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
+      .dynamicStateCount = 2,
+      .pDynamicStates = dynamics,
+    };
+    VkGraphicsPipelineCreateInfo infos[3] = {};
+    for (auto &info : infos) {
+      info = {
+        .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .stageCount = 2,
+        .pVertexInputState = &noVertices,
+        .pInputAssemblyState = &assembly,
+        .pViewportState = &viewport,
+        .pRasterizationState = &screenRaster,
+        .pMultisampleState = &multisample,
+        .pDepthStencilState = &noDepth,
+        .pDynamicState = &dynamic,
+        .layout = shadowLayout,
+      };
+    }
+    infos[0].pStages = visStages;
+    infos[0].pVertexInputState = &meshInput;
+    infos[0].pRasterizationState = &meshRaster;
+    infos[0].pDepthStencilState = &depthState;
+    infos[0].pColorBlendState = &blend3;
+    infos[0].layout = layout;  // the scene's: instances, lights, TLAS
+    infos[0].renderPass = shadowVisPass;
+    infos[1].pStages = temporalStages;
+    infos[1].pColorBlendState = &blend2;
+    infos[1].renderPass = shadowTemporalPass;
+    infos[2].pStages = filterStages;
+    infos[2].pColorBlendState = &blend1;
+    infos[2].renderPass = shadowFilterPass;
+    const VkResult result =
+      vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 3, infos, nullptr, made);
+    destroyModules();
+    if (result != VK_SUCCESS) {
+      say(error, cap, "shadow denoise pipelines failed");
+      return false;
+    }
+    return true;
   }
 
   bool buildGraphicsPipelines(
@@ -1779,7 +2582,7 @@ struct LFRenderer {
       return created;
     };
     VkShaderModule vert = module(kMeshVert);
-    VkShaderModule frag = module(kMeshFrag);
+    VkShaderModule frag = module(hasRayQuery ? kMeshRtFrag : kMeshFrag);
     VkShaderModule glassFrag = module(kGlassFrag);
     VkShaderModule screenVert = module(kFullscreenVert);
     VkShaderModule copyFrag = module(kCopyFrag);
@@ -2198,6 +3001,11 @@ struct LFRenderer {
       }
     }
     if (changed.empty()) return 0;
+    // Both ray-traced fragment shaders include it.
+    if (changed.count("rt_shadow.glsl")) {
+      changed.emplace("mesh_rt.frag");
+      changed.emplace("shadow_rt.frag");
+    }
 
     int reloaded = 0;
 
@@ -2255,6 +3063,42 @@ struct LFRenderer {
           fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",
                   err);
         }
+      }
+    }
+
+    // 1b. The shadow denoiser's passes: their own fragment shaders, and the
+    //     vertex shaders they share with the scene (already reloaded above).
+    static constexpr const char *kShadowFiles[3] = {
+      "shadow_rt.frag", "shadow_temporal.frag", "shadow_filter.frag"};
+    bool anyShadow = changed.count("mesh.vert") || changed.count("fullscreen.vert");
+    for (const char *file : kShadowFiles) anyShadow = anyShadow || changed.count(file);
+    if (anyShadow && shadowVisPipeline) {
+      std::vector<uint32_t> candidate[3] = {shadowSpv[0], shadowSpv[1], shadowSpv[2]};
+      bool compiledAll = true;
+      for (size_t i = 0; i < 3; ++i) {
+        if (!changed.count(kShadowFiles[i])) continue;
+        std::string err;
+        if (!compileShaderToSpv(shaderDir + "/" + kShadowFiles[i], candidate[i], err)) {
+          fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
+                  kShadowFiles[i], err.c_str());
+          compiledAll = false;
+        }
+      }
+      VkPipeline made[3] = {};
+      char err[256] = {};
+      if (compiledAll && buildShadowPipelines(graphicsSpv, candidate, made, err, sizeof err)) {
+        vkDeviceWaitIdle(device);
+        for (size_t i = 0; i < 3; ++i) shadowSpv[i] = std::move(candidate[i]);
+        for (VkPipeline p : {shadowVisPipeline, shadowTemporalPipeline, shadowFilterPipeline}) {
+          vkDestroyPipeline(device, p, nullptr);
+        }
+        shadowVisPipeline = made[0];
+        shadowTemporalPipeline = made[1];
+        shadowFilterPipeline = made[2];
+        reloaded += 3;
+        fprintf(stderr, "LavaForgeRender: hot-reloaded shadow denoise pipelines\n");
+      } else if (compiledAll) {
+        fprintf(stderr, "LavaForgeRender: shadow denoise rebuild failed: %s\n", err);
       }
     }
 
@@ -2810,6 +3654,7 @@ struct LFRenderer {
     }
     updateSampler(t.tonemapSet, 0, t.hdrResolvedView);
     updateSampler(t.tonemapSet, 1, t.bloomView[0]);
+    if (hasRayQuery && !createShadowTargets(t, error, cap)) return false;
 
     if (exportViaCopy) {
       VkImageCreateInfo compImgInfo = info;
@@ -2843,6 +3688,146 @@ struct LFRenderer {
       }
     }
     return true;
+  }
+
+  bool makeShadowImage(RenderTarget::ShadowImage &img, const RenderTarget &t,
+                       VkFormat format, bool depth) {
+    VkImageCreateInfo info{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = format,
+      .extent = {t.width, t.height, 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_OPTIMAL,
+      .usage = depth ? VkImageUsageFlags(VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT)
+                     : VkImageUsageFlags(VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                         VK_IMAGE_USAGE_SAMPLED_BIT),
+      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+    };
+    VmaAllocationCreateInfo allocInfo{};
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+    if (vmaCreateImage(allocator, &info, &allocInfo, &img.image, &img.alloc,
+                       nullptr) != VK_SUCCESS) {
+      return false;
+    }
+    VkImageViewCreateInfo viewInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+      .image = img.image,
+      .viewType = VK_IMAGE_VIEW_TYPE_2D,
+      .format = format,
+      .subresourceRange = {depth ? VkImageAspectFlags(VK_IMAGE_ASPECT_DEPTH_BIT)
+                                 : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
+                           0, 1, 0, 1},
+    };
+    return vkCreateImageView(device, &viewInfo, nullptr, &img.view) == VK_SUCCESS;
+  }
+
+  void freeShadowImage(RenderTarget::ShadowImage &img) {
+    if (img.view) vkDestroyImageView(device, img.view, nullptr);
+    if (img.image) vmaDestroyImage(allocator, img.image, img.alloc);
+    img = {};
+  }
+
+  void writeSampler(VkDescriptorSet set, uint32_t binding, VkImageView view) {
+    VkDescriptorImageInfo img{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+    VkWriteDescriptorSet w{
+      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .dstSet = set,
+      .dstBinding = binding,
+      .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .pImageInfo = &img,
+    };
+    vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+  }
+
+  /// Points a buffer's set at its target's denoised shadows. Binding 5 is
+  /// rewritten every frame (`record`): the surface buffer alternates.
+  void writeShadowBindings(const RenderTarget &t, VkDescriptorSet set) {
+    if (!hasRayQuery || !t.shadowFiltered.view) return;
+    writeSampler(set, 4, t.shadowFiltered.view);
+    writeSampler(set, 5, t.shadowPos[0].view);
+  }
+
+  bool createShadowTargets(RenderTarget &t, char *error, size_t cap) {
+    bool ok = makeShadowImage(t.shadowRaw, t, kShadowFormat, false) &&
+              makeShadowImage(t.shadowNormal, t, kShadowFormat, false) &&
+              makeShadowImage(t.shadowFiltered, t, kShadowFormat, false) &&
+              makeShadowImage(t.shadowDepth, t, kDepthFormat, true);
+    for (uint32_t c = 0; ok && c < 2; ++c) {
+      ok = makeShadowImage(t.shadowPos[c], t, kShadowFormat, false) &&
+           makeShadowImage(t.shadowAccum[c], t, kShadowFormat, false) &&
+           makeShadowImage(t.shadowLength[c], t, kShadowLengthFormat, false);
+    }
+    if (!ok) {
+      say(error, cap, "shadow denoise images failed");
+      return false;
+    }
+    auto framebuffer = [&](VkRenderPass pass, const VkImageView *views, uint32_t n,
+                           VkFramebuffer &out) {
+      VkFramebufferCreateInfo info{
+        .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
+        .renderPass = pass,
+        .attachmentCount = n,
+        .pAttachments = views,
+        .width = t.width,
+        .height = t.height,
+        .layers = 1,
+      };
+      return vkCreateFramebuffer(device, &info, nullptr, &out) == VK_SUCCESS;
+    };
+    for (uint32_t c = 0; c < 2; ++c) {
+      const VkImageView vis[4] = {t.shadowRaw.view, t.shadowPos[c].view,
+                                  t.shadowNormal.view, t.shadowDepth.view};
+      const VkImageView temporal[2] = {t.shadowAccum[c].view, t.shadowLength[c].view};
+      if (!framebuffer(shadowVisPass, vis, 4, t.shadowVisFb[c]) ||
+          !framebuffer(shadowTemporalPass, temporal, 2, t.shadowTemporalFb[c])) {
+        say(error, cap, "shadow denoise framebuffers failed");
+        return false;
+      }
+      const uint32_t p = c ^ 1u;
+      writeSampler(t.shadowTemporalSet[c], 0, t.shadowRaw.view);
+      writeSampler(t.shadowTemporalSet[c], 1, t.shadowPos[c].view);
+      writeSampler(t.shadowTemporalSet[c], 2, t.shadowPos[p].view);
+      writeSampler(t.shadowTemporalSet[c], 3, t.shadowAccum[p].view);
+      writeSampler(t.shadowTemporalSet[c], 4, t.shadowLength[p].view);
+      writeSampler(t.shadowFilterSet[c], 0, t.shadowAccum[c].view);
+      writeSampler(t.shadowFilterSet[c], 1, t.shadowLength[c].view);
+      writeSampler(t.shadowFilterSet[c], 2, t.shadowPos[c].view);
+      writeSampler(t.shadowFilterSet[c], 3, t.shadowNormal.view);
+      writeSampler(t.shadowFilterSet[c], 4, t.shadowNormal.view);
+    }
+    if (!framebuffer(shadowFilterPass, &t.shadowFiltered.view, 1, t.shadowFilterFb)) {
+      say(error, cap, "shadow denoise framebuffers failed");
+      return false;
+    }
+    for (Buffer &b : t.buffers) writeShadowBindings(t, b.set);
+    t.shadowFrame = 0;
+    t.shadowReady = false;
+    t.shadowHasPrevious = false;
+    return true;
+  }
+
+  void destroyShadowTargets(RenderTarget &t) {
+    for (uint32_t c = 0; c < 2; ++c) {
+      if (t.shadowVisFb[c]) vkDestroyFramebuffer(device, t.shadowVisFb[c], nullptr);
+      if (t.shadowTemporalFb[c]) vkDestroyFramebuffer(device, t.shadowTemporalFb[c], nullptr);
+      t.shadowVisFb[c] = VK_NULL_HANDLE;
+      t.shadowTemporalFb[c] = VK_NULL_HANDLE;
+      freeShadowImage(t.shadowPos[c]);
+      freeShadowImage(t.shadowAccum[c]);
+      freeShadowImage(t.shadowLength[c]);
+    }
+    if (t.shadowFilterFb) vkDestroyFramebuffer(device, t.shadowFilterFb, nullptr);
+    t.shadowFilterFb = VK_NULL_HANDLE;
+    freeShadowImage(t.shadowRaw);
+    freeShadowImage(t.shadowNormal);
+    freeShadowImage(t.shadowFiltered);
+    freeShadowImage(t.shadowDepth);
+    t.shadowReady = false;
+    t.shadowHasPrevious = false;
   }
 
   bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
@@ -3042,6 +4027,7 @@ struct LFRenderer {
       },
     };
     vkUpdateDescriptorSets(device, 2, bufferWrites, 0, nullptr);
+    writeShadowBindings(t, b.set);
     if (canExportFence) {
       VkExportSemaphoreCreateInfo exportable{
         .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
@@ -3202,6 +4188,7 @@ struct LFRenderer {
   void uploadLights(Buffer &b) {
     if (!b.lightsBuffer.mapped) return;
     auto *dst = static_cast<GpuLightsBuffer *>(b.lightsBuffer.mapped);
+    dst->pad[0] = frameCounter++;
     activeShadowCount = 0;
     for (uint32_t s = 0; s < kMaxShadowCubes; ++s) {
       dst->shadowRanges[s] = 0.0f;
@@ -3253,6 +4240,175 @@ struct LFRenderer {
     }
   }
 
+  /// The opaque scene as the scene pass draws it, for the shadow pass.
+  void drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &frame,
+                  bool volumesDrawn) {
+    const VkDeviceSize zero = 0;
+    for (size_t i = 0; i < frame.opaque.size(); ++i) {
+      const Draw &draw = frame.opaque[i];
+      vkCmdBindVertexBuffers(cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+      if (indirectFirstInstance) {
+        vkCmdDrawIndexedIndirect(cmd, b.commands.buffer,
+                                 i * sizeof(VkDrawIndexedIndirectCommand), 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      } else {
+        vkCmdDrawIndexed(cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+      }
+    }
+    if (volumesDrawn) {
+      for (const auto &v : frame.volumes) {
+        vkCmdBindVertexBuffers(cmd, 0, 1, &v.volume->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(cmd, v.volume->command.buffer, 0, 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      }
+    }
+  }
+
+  /// Traces, accumulates and filters the first kDenoisedLights lights'
+  /// shadows into `t.shadowFiltered`, before the scene pass reads them.
+  void recordShadowDenoise(RenderTarget &t, Buffer &b, const LFCamera &camera,
+                           const Frame &frame, bool volumesDrawn) {
+    VkCommandBuffer cmd = b.cmd;
+    const uint32_t cur = t.shadowFrame & 1u;
+
+    // Everything the temporal pass may read as last frame's is in a defined
+    // layout before there was a last frame.
+    if (!t.shadowReady) {
+      const VkImage images[] = {
+        t.shadowRaw.image, t.shadowNormal.image, t.shadowFiltered.image,
+        t.shadowPos[0].image, t.shadowPos[1].image, t.shadowAccum[0].image,
+        t.shadowAccum[1].image, t.shadowLength[0].image, t.shadowLength[1].image,
+      };
+      VkImageMemoryBarrier barriers[std::size(images)];
+      for (size_t i = 0; i < std::size(images); ++i) {
+        barriers[i] = {
+          .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+          .srcAccessMask = 0,
+          .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+          .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+          .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+          .image = images[i],
+          .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+        };
+      }
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
+                           nullptr, uint32_t(std::size(images)), barriers);
+      t.shadowReady = true;
+      t.shadowHasPrevious = false;
+    }
+
+    // A shadow can change with no surface moving — a light or an occluder
+    // moved — and reprojection cannot see that. So the history is only kept
+    // while the lights and every opaque transform are exactly last frame's.
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&hash](const void *data, size_t bytes) {
+      const auto *p = static_cast<const unsigned char *>(data);
+      for (size_t i = 0; i < bytes; ++i) {
+        hash ^= p[i];
+        hash *= 1099511628211ull;
+      }
+    };
+    if (const auto *l = static_cast<const GpuLightsBuffer *>(b.lightsBuffer.mapped)) {
+      mix(&l->count, sizeof l->count);
+      mix(l->lights, std::min<uint32_t>(l->count, kMaxLights) * sizeof(GpuLight));
+    }
+    if (const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped)) {
+      for (const Draw &draw : frame.opaque) {
+        mix(&draw.mesh, sizeof draw.mesh);
+        for (uint32_t j = 0; j < draw.count; ++j) {
+          mix(rows[draw.first + j].model, sizeof rows[draw.first + j].model);
+        }
+      }
+    }
+    const bool history = t.shadowHasPrevious && hash == t.shadowHash;
+
+    // The scene pass reads this frame's surface buffer.
+    writeSampler(b.set, 5, t.shadowPos[cur].view);
+
+    VkViewport viewport{0, 0, float(t.width), float(t.height), 0, 1};
+    VkRect2D scissor{{0, 0}, {t.width, t.height}};
+
+    // 1. Visibility: this frame's rays, and the surface they were traced from.
+    VkClearValue visClears[4] = {};
+    for (float &c : visClears[0].color.float32) c = 1.0f;
+    visClears[3].depthStencil = {1.0f, 0};
+    VkRenderPassBeginInfo visBegin{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = shadowVisPass,
+      .framebuffer = t.shadowVisFb[cur],
+      .renderArea = scissor,
+      .clearValueCount = 4,
+      .pClearValues = visClears,
+    };
+    PushConstants push{};
+    std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
+    std::memcpy(push.eye, camera.eye, sizeof push.eye);
+    vkCmdBeginRenderPass(cmd, &visBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowVisPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                            &b.set, 0, nullptr);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof push, &push);
+    drawOpaque(cmd, b, frame, volumesDrawn);
+    vkCmdEndRenderPass(cmd);
+
+    // 2. Temporal: into accum[cur] from accum[prev] where the surface held.
+    ShadowPush shadowPush{};
+    std::memcpy(shadowPush.prevViewProj, t.shadowPrevViewProj,
+                sizeof shadowPush.prevViewProj);
+    shadowPush.params[0] = history ? 1.0f : 0.0f;
+    shadowPush.params[1] = kShadowMaxHistory;
+    VkClearValue twoClears[2] = {};
+    VkRenderPassBeginInfo temporalBegin{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = shadowTemporalPass,
+      .framebuffer = t.shadowTemporalFb[cur],
+      .renderArea = scissor,
+      .clearValueCount = 2,
+      .pClearValues = twoClears,
+    };
+    vkCmdBeginRenderPass(cmd, &temporalBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowTemporalPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowLayout, 0, 1,
+                            &t.shadowTemporalSet[cur], 0, nullptr);
+    vkCmdPushConstants(cmd, shadowLayout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof shadowPush, &shadowPush);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    // 3. Spatial: what the scene pass reads.
+    VkRenderPassBeginInfo filterBegin{
+      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
+      .renderPass = shadowFilterPass,
+      .framebuffer = t.shadowFilterFb,
+      .renderArea = scissor,
+      .clearValueCount = 1,
+      .pClearValues = twoClears,
+    };
+    vkCmdBeginRenderPass(cmd, &filterBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowFilterPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowLayout, 0, 1,
+                            &t.shadowFilterSet[cur], 0, nullptr);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRenderPass(cmd);
+
+    std::memcpy(t.shadowPrevViewProj, camera.view_proj, sizeof t.shadowPrevViewProj);
+    t.shadowHasPrevious = true;
+    t.shadowHash = hash;
+    ++t.shadowFrame;
+  }
+
   void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
               bool stepVolumes, uint32_t overlayLineVertices, uint32_t overlayTriVertices) {
     VkCommandBufferBeginInfo begin{
@@ -3295,25 +4451,105 @@ struct LFRenderer {
 
     uploadLights(b);
 
+    // ── Build per-frame TLAS for hardware ray tracing (VK_KHR_ray_query) ──
+    if (hasRayQuery) {
+      uint32_t rtCount = 0;
+      for (const Draw &draw : frame.opaque) {
+        if (draw.mesh->blasAddress != 0) rtCount += draw.count;
+      }
+      if (ensureTlas(b, rtCount)) {
+        auto *dstInst =
+          static_cast<VkAccelerationStructureInstanceKHR *>(b.tlasInstances.mapped);
+        const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped);
+        uint32_t outIdx = 0;
+        for (const Draw &draw : frame.opaque) {
+          if (draw.mesh->blasAddress == 0) continue;
+          for (uint32_t j = 0; j < draw.count; ++j) {
+            const uint32_t rowIdx = draw.first + j;
+            const float *m = rows[rowIdx].model;
+            VkAccelerationStructureInstanceKHR inst{};
+            for (int r = 0; r < 3; ++r) {
+              for (int c = 0; c < 4; ++c) {
+                inst.transform.matrix[r][c] = m[c * 4 + r];
+              }
+            }
+            inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
+            inst.mask = 0xFF;
+            inst.instanceShaderBindingTableRecordOffset = 0;
+            inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+            inst.accelerationStructureReference = draw.mesh->blasAddress;
+            dstInst[outIdx++] = inst;
+          }
+        }
+        VkAccelerationStructureGeometryInstancesDataKHR instData{
+          .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+          .arrayOfPointers = VK_FALSE,
+          .data = {.deviceAddress = bufferAddress(b.tlasInstances.buffer)},
+        };
+        VkAccelerationStructureGeometryKHR geom{
+          .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+          .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+          .geometry = {.instances = instData},
+        };
+        VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+          .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+          .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+          .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+          .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+          .dstAccelerationStructure = b.tlas,
+          .geometryCount = 1,
+          .pGeometries = &geom,
+          .scratchData = {
+            .deviceAddress = alignUp(bufferAddress(b.tlasScratch.buffer), scratchAlign),
+          },
+        };
+        VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
+          .primitiveCount = outIdx,
+          .primitiveOffset = 0,
+          .firstVertex = 0,
+          .transformOffset = 0,
+        };
+        const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
+        cmdBuildAS(b.cmd, 1, &buildInfo, &pRange);
+
+        VkMemoryBarrier tlasBarrier{
+          .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+          .srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+          .dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR,
+        };
+        vkCmdPipelineBarrier(
+          b.cmd,
+          VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+          0, 1, &tlasBarrier, 0, nullptr, 0, nullptr);
+      }
+    }
+
+    if (hasRayQuery && shadowVisPipeline && t.shadowFiltered.view && b.tlas) {
+      recordShadowDenoise(t, b, camera, frame, volumesDrawn);
+    }
+
     const VkDeviceSize zero = 0;
 
     // ── Pass 0: omnidirectional point-light shadow cubemap array (up to 4 lights × 6 faces) ──
-    // On the first frame, clear all 24 layers once so every layer is in READ_ONLY layout.
-    if ((stepVolumes && activeShadowCount > 0) || !shadowCubeInitialized) {
+    // On RT GPUs, hardware ray_query replaces the 24-pass cubemap; we still clear once on
+    // frame 0 so `shadowCube` is in READ_ONLY layout for descriptor binding 2.
+    const bool runShadowPass = !hasRayQuery && stepVolumes && activeShadowCount > 0;
+    if (runShadowPass || !shadowCubeInitialized) {
       VkClearValue shadowClear{};
       shadowClear.depthStencil = {1.0f, 0};
-      VkViewport svp{0, 0, float(kShadowSize), float(kShadowSize), 0, 1};
-      VkRect2D ssc{{0, 0}, {kShadowSize, kShadowSize}};
+      VkViewport svp{0, 0, float(shadowSize), float(shadowSize), 0, 1};
+      VkRect2D ssc{{0, 0}, {shadowSize, shadowSize}};
       const uint32_t slotsToVisit = shadowCubeInitialized ? activeShadowCount : kMaxShadowCubes;
       for (uint32_t slot = 0; slot < slotsToVisit; ++slot) {
-        const bool drawSlot = stepVolumes && (slot < activeShadowCount);
+        const bool drawSlot = runShadowPass && (slot < activeShadowCount);
         for (uint32_t face = 0; face < 6; ++face) {
           const uint32_t layer = slot * 6 + face;
           VkRenderPassBeginInfo shadowBegin{
             .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
             .renderPass = shadowPass,
             .framebuffer = shadowFramebuffers[layer],
-            .renderArea = {{0, 0}, {kShadowSize, kShadowSize}},
+            .renderArea = {{0, 0}, {shadowSize, shadowSize}},
             .clearValueCount = 1,
             .pClearValues = &shadowClear,
           };
@@ -3900,15 +5136,27 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
     }
   }
   Mesh mesh;
+  const VkBufferUsageFlags rtFlags =
+    r->hasRayQuery
+      ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
+      : 0;
   if (!r->upload(mesh.vertices, vertices, VkDeviceSize(vertex_count) * sizeof(LFVertex),
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) ||
+                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
       !r->upload(mesh.indices, indices, VkDeviceSize(index_count) * sizeof(uint32_t),
-                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
+                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
     r->release(mesh.vertices);
     say(error, error_capacity, "could not upload %u vertices", vertex_count);
     return 0;
   }
+  mesh.vertexCount = vertex_count;
   mesh.indexCount = index_count;
+  if (!r->buildBlas(mesh)) {
+    r->release(mesh.vertices);
+    r->release(mesh.indices);
+    say(error, error_capacity, "could not build BLAS for %u vertices", vertex_count);
+    return 0;
+  }
   const uint32_t handle = r->nextMesh++;
   r->meshes[handle] = mesh;
   return handle;
@@ -3920,6 +5168,7 @@ void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
   // Rare — a mesh nothing will name again — so the simple wait, rather than
   // a queue of meshes freed once their frames retire.
   vkDeviceWaitIdle(r->device);
+  r->destroyMeshBlas(it->second);
   r->release(it->second.vertices);
   r->release(it->second.indices);
   r->meshes.erase(it);
