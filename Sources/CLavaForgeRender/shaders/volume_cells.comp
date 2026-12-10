@@ -21,6 +21,33 @@ const uvec2 kEdge[12] = uvec2[](
   uvec2(0, 4), uvec2(1, 5), uvec2(2, 6), uvec2(3, 7)
 );
 
+// The field's gradient at grid point q, in field units per cell: central
+// differences, one-sided against the box's walls.
+vec3 cornerGradient(uvec3 q) {
+  uvec3 lo = uvec3(max(ivec3(q) - 1, ivec3(0)));
+  uvec3 hi = min(q + 1u, pc.res.xyz);
+  vec3 span = vec3(hi - lo);
+  return vec3(
+    field[pointIndex(uvec3(hi.x, q.y, q.z))] - field[pointIndex(uvec3(lo.x, q.y, q.z))],
+    field[pointIndex(uvec3(q.x, hi.y, q.z))] - field[pointIndex(uvec3(q.x, lo.y, q.z))],
+    field[pointIndex(uvec3(q.x, q.y, hi.z))] - field[pointIndex(uvec3(q.x, q.y, lo.z))]
+  ) / max(span, vec3(1.0));
+}
+
+// Trilinear blends of a cell's eight corner values (kCorner order) at o in
+// [0, 1]^3.
+float trilinear1(float v[8], vec3 o) {
+  float x00 = mix(v[0], v[1], o.x), x10 = mix(v[2], v[3], o.x);
+  float x01 = mix(v[4], v[5], o.x), x11 = mix(v[6], v[7], o.x);
+  return mix(mix(x00, x10, o.y), mix(x01, x11, o.y), o.z);
+}
+
+vec3 trilinear3(vec3 v[8], vec3 o) {
+  vec3 x00 = mix(v[0], v[1], o.x), x10 = mix(v[2], v[3], o.x);
+  vec3 x01 = mix(v[4], v[5], o.x), x11 = mix(v[6], v[7], o.x);
+  return mix(mix(x00, x10, o.y), mix(x01, x11, o.y), o.z);
+}
+
 // Trilinear sample of the 3D wax scalar field (`> 0` inside wax).
 float sampleField(vec3 worldLocal) {
   vec3 uvw = (worldLocal - pc.boxMin.xyz) / max(boxSize(), vec3(1e-4));
@@ -112,14 +139,30 @@ void main() {
     sum += mix(vec3(kCorner[kEdge[e].x]), vec3(kCorner[kEdge[e].y]), t);
     crossings += 1.0;
   }
-  vec3 localOffset = sum / crossings;
-  vec3 p = position(vec3(c) + localOffset);
+  vec3 o = sum / crossings;
 
-  // Smooth outward normal from the cell's trilinear field gradient.
-  float gx = ((s[1] - s[0]) + (s[3] - s[2]) + (s[5] - s[4]) + (s[7] - s[6])) * 0.25;
-  float gy = ((s[2] - s[0]) + (s[3] - s[1]) + (s[6] - s[4]) + (s[7] - s[5])) * 0.25;
-  float gz = ((s[4] - s[0]) + (s[5] - s[1]) + (s[6] - s[2]) + (s[7] - s[3])) * 0.25;
-  vec3 g = vec3(gx, gy, gz) / cellSize();
+  // The field's gradient at each corner, by central differences over two
+  // cells, interpolated to wherever the vertex is. One difference across
+  // the cell's own corners is the gradient at the cell's centre, wherever
+  // the vertex sat in it, and a blob's field bends enough within a cell to
+  // make that a per-cell error in the normal: blotches a cell across, and
+  // terraces on the pool, that moved with the grid and not the wax.
+  vec3 gc[8];
+  for (int i = 0; i < 8; ++i) gc[i] = cornerGradient(c + kCorner[i]);
+
+  // The average of the crossings is not on the surface; a Newton step or
+  // two along the gradient puts it there, kept inside the cell so the
+  // quads around it stay where they were.
+  for (int it = 0; it < 2; ++it) {
+    vec3 gg = trilinear3(gc, o);
+    float d2 = dot(gg, gg);
+    if (d2 < 1e-12) break;
+    o = clamp(o - trilinear1(s, o) * gg / d2, vec3(0.0), vec3(1.0));
+  }
+  vec3 p = position(vec3(c) + o);
+
+  // Smooth outward normal: the gradient there, in volume units.
+  vec3 g = trilinear3(gc, o) / cellSize();
   vec3 n = dot(g, g) > 1e-12 ? normalize(-g) : normalize(p - 0.5 * (pc.boxMin.xyz + pc.boxMax.xyz));
 
   float temp = clamp(vel[cellIndex(c)].w, 0.0, 1.0);
