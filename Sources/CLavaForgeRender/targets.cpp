@@ -1,40 +1,41 @@
 // Render targets: the images, framebuffers and descriptor sets of a
-// viewport, and the exported dma-bufs it draws into.
+// viewport, the exported dma-bufs it draws into, and which modifiers those
+// can have.
 
 #include "renderer_internal.hpp"
 
 void LFRenderer::destroyTarget(RenderTarget &t) {
-  if (device == VK_NULL_HANDLE) return;
-  vkDeviceWaitIdle(device);
+  if (gpu.device == VK_NULL_HANDLE) return;
+  vkDeviceWaitIdle(gpu.device);
   for (Buffer &b : t.buffers) {
-    if (b.cmd) vkFreeCommandBuffers(device, pool, 1, &b.cmd);
-    if (b.fence) vkDestroyFence(device, b.fence, nullptr);
-    if (b.done) vkDestroySemaphore(device, b.done, nullptr);
-    if (b.framebuffer) vkDestroyFramebuffer(device, b.framebuffer, nullptr);
-    if (b.view) vkDestroyImageView(device, b.view, nullptr);
-    if (b.image) vkDestroyImage(device, b.image, nullptr);
-    if (b.memory) vkFreeMemory(device, b.memory, nullptr);
-    release(b.instances);
-    release(b.commands);
-    release(b.lightsBuffer);
-    release(b.overlayLines);
-    release(b.overlayTris);
-    if (b.tlas && destroyAS) {
-      destroyAS(device, b.tlas, nullptr);
+    if (b.cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &b.cmd);
+    if (b.fence) vkDestroyFence(gpu.device, b.fence, nullptr);
+    if (b.done) vkDestroySemaphore(gpu.device, b.done, nullptr);
+    if (b.framebuffer) vkDestroyFramebuffer(gpu.device, b.framebuffer, nullptr);
+    if (b.view) vkDestroyImageView(gpu.device, b.view, nullptr);
+    if (b.image) vkDestroyImage(gpu.device, b.image, nullptr);
+    if (b.memory) vkFreeMemory(gpu.device, b.memory, nullptr);
+    gpu.release(b.instances);
+    gpu.release(b.commands);
+    gpu.release(b.lightsBuffer);
+    gpu.release(b.overlayLines);
+    gpu.release(b.overlayTris);
+    if (b.tlas && gpu.destroyAS) {
+      gpu.destroyAS(gpu.device, b.tlas, nullptr);
       b.tlas = VK_NULL_HANDLE;
     }
-    release(b.tlasBuffer);
-    release(b.tlasScratch);
-    release(b.tlasInstances);
+    gpu.release(b.tlasBuffer);
+    gpu.release(b.tlasScratch);
+    gpu.release(b.tlasInstances);
     b.tlasCapacity = 0;
-    if (b.set) vkFreeDescriptorSets(device, descriptorPool, 1, &b.set);
+    if (b.set) vkFreeDescriptorSets(gpu.device, descriptorPool, 1, &b.set);
   }
   t.buffers.clear();
   destroyShadowTargets(t);
   for (uint32_t i = 0; i < kBloomMips; ++i) {
-    if (t.bloomFb[i]) vkDestroyFramebuffer(device, t.bloomFb[i], nullptr);
-    if (t.bloomView[i]) vkDestroyImageView(device, t.bloomView[i], nullptr);
-    if (t.bloom[i]) vmaDestroyImage(allocator, t.bloom[i], t.bloomAlloc[i]);
+    if (t.bloomFb[i]) vkDestroyFramebuffer(gpu.device, t.bloomFb[i], nullptr);
+    if (t.bloomView[i]) vkDestroyImageView(gpu.device, t.bloomView[i], nullptr);
+    if (t.bloom[i]) vmaDestroyImage(gpu.allocator, t.bloom[i], t.bloomAlloc[i]);
     t.bloomFb[i] = VK_NULL_HANDLE;
     t.bloomView[i] = VK_NULL_HANDLE;
     t.bloom[i] = VK_NULL_HANDLE;
@@ -42,34 +43,34 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
     t.bloomWidth[i] = 0;
     t.bloomHeight[i] = 0;
   }
-  if (t.compositeFramebuffer) vkDestroyFramebuffer(device, t.compositeFramebuffer, nullptr);
-  if (t.compositeView) vkDestroyImageView(device, t.compositeView, nullptr);
-  if (t.composite) vmaDestroyImage(allocator, t.composite, t.compositeAlloc);
+  if (t.compositeFramebuffer) vkDestroyFramebuffer(gpu.device, t.compositeFramebuffer, nullptr);
+  if (t.compositeView) vkDestroyImageView(gpu.device, t.compositeView, nullptr);
+  if (t.composite) vmaDestroyImage(gpu.allocator, t.composite, t.compositeAlloc);
   t.compositeFramebuffer = VK_NULL_HANDLE;
   t.compositeView = VK_NULL_HANDLE;
   t.composite = VK_NULL_HANDLE;
   t.compositeAlloc = VK_NULL_HANDLE;
-  if (t.hdrPresentFramebuffer) vkDestroyFramebuffer(device, t.hdrPresentFramebuffer, nullptr);
-  if (t.hdrResolvedView) vkDestroyImageView(device, t.hdrResolvedView, nullptr);
-  if (t.hdrResolved) vmaDestroyImage(allocator, t.hdrResolved, t.hdrResolvedAlloc);
+  if (t.hdrPresentFramebuffer) vkDestroyFramebuffer(gpu.device, t.hdrPresentFramebuffer, nullptr);
+  if (t.hdrResolvedView) vkDestroyImageView(gpu.device, t.hdrResolvedView, nullptr);
+  if (t.hdrResolved) vmaDestroyImage(gpu.allocator, t.hdrResolved, t.hdrResolvedAlloc);
   t.hdrPresentFramebuffer = VK_NULL_HANDLE;
   t.hdrResolvedView = VK_NULL_HANDLE;
   t.hdrResolved = VK_NULL_HANDLE;
   t.hdrResolvedAlloc = VK_NULL_HANDLE;
-  if (t.sceneFramebuffer) vkDestroyFramebuffer(device, t.sceneFramebuffer, nullptr);
-  if (t.sceneView) vkDestroyImageView(device, t.sceneView, nullptr);
-  if (t.scene) vmaDestroyImage(allocator, t.scene, t.sceneAlloc);
+  if (t.sceneFramebuffer) vkDestroyFramebuffer(gpu.device, t.sceneFramebuffer, nullptr);
+  if (t.sceneView) vkDestroyImageView(gpu.device, t.sceneView, nullptr);
+  if (t.scene) vmaDestroyImage(gpu.allocator, t.scene, t.sceneAlloc);
   t.sceneFramebuffer = VK_NULL_HANDLE;
   t.sceneView = VK_NULL_HANDLE;
   t.scene = VK_NULL_HANDLE;
   t.sceneAlloc = VK_NULL_HANDLE;
-  if (t.msaaColorView) vkDestroyImageView(device, t.msaaColorView, nullptr);
-  if (t.msaaColor) vmaDestroyImage(allocator, t.msaaColor, t.msaaColorAlloc);
+  if (t.msaaColorView) vkDestroyImageView(gpu.device, t.msaaColorView, nullptr);
+  if (t.msaaColor) vmaDestroyImage(gpu.allocator, t.msaaColor, t.msaaColorAlloc);
   t.msaaColorView = VK_NULL_HANDLE;
   t.msaaColor = VK_NULL_HANDLE;
   t.msaaColorAlloc = VK_NULL_HANDLE;
-  if (t.depthView) vkDestroyImageView(device, t.depthView, nullptr);
-  if (t.depth) vmaDestroyImage(allocator, t.depth, t.depthAlloc);
+  if (t.depthView) vkDestroyImageView(gpu.device, t.depthView, nullptr);
+  if (t.depth) vmaDestroyImage(gpu.allocator, t.depth, t.depthAlloc);
   t.depthView = VK_NULL_HANDLE;
   t.depth = VK_NULL_HANDLE;
   t.depthAlloc = VK_NULL_HANDLE;
@@ -89,7 +90,7 @@ bool LFRenderer::createDepth(RenderTarget &t, char *error, size_t cap) {
     .extent = {t.width, t.height, 1},
     .mipLevels = 1,
     .arrayLayers = 1,
-    .samples = samples,
+    .samples = gpu.samples,
     .tiling = VK_IMAGE_TILING_OPTIMAL,
     .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
@@ -97,7 +98,7 @@ bool LFRenderer::createDepth(RenderTarget &t, char *error, size_t cap) {
   VmaAllocationCreateInfo allocInfo{};
   allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-  if (vmaCreateImage(allocator, &info, &allocInfo, &t.depth, &t.depthAlloc,
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.depth, &t.depthAlloc,
                      nullptr) != VK_SUCCESS) {
     say(error, cap, "depth image failed");
     return false;
@@ -109,7 +110,7 @@ bool LFRenderer::createDepth(RenderTarget &t, char *error, size_t cap) {
     .format = kDepthFormat,
     .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1},
   };
-  if (vkCreateImageView(device, &viewInfo, nullptr, &t.depthView) !=
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.depthView) !=
       VK_SUCCESS) {
     say(error, cap, "depth view failed");
     return false;
@@ -133,7 +134,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
   VmaAllocationCreateInfo allocInfo{};
   allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-  if (vmaCreateImage(allocator, &info, &allocInfo, &t.scene, &t.sceneAlloc,
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.scene, &t.sceneAlloc,
                      nullptr) != VK_SUCCESS) {
     say(error, cap, "scene image failed");
     return false;
@@ -145,17 +146,17 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     .format = kHdrFormat,
     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
   };
-  if (vkCreateImageView(device, &viewInfo, nullptr, &t.sceneView) != VK_SUCCESS) {
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.sceneView) != VK_SUCCESS) {
     say(error, cap, "scene view failed");
     return false;
   }
-  if (vmaCreateImage(allocator, &info, &allocInfo, &t.hdrResolved,
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.hdrResolved,
                      &t.hdrResolvedAlloc, nullptr) != VK_SUCCESS) {
     say(error, cap, "HDR resolved image failed");
     return false;
   }
   viewInfo.image = t.hdrResolved;
-  if (vkCreateImageView(device, &viewInfo, nullptr, &t.hdrResolvedView) != VK_SUCCESS) {
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.hdrResolvedView) != VK_SUCCESS) {
     say(error, cap, "HDR resolved view failed");
     return false;
   }
@@ -167,12 +168,12 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       .extent = {t.width, t.height, 1},
       .mipLevels = 1,
       .arrayLayers = 1,
-      .samples = samples,
+      .samples = gpu.samples,
       .tiling = VK_IMAGE_TILING_OPTIMAL,
       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (vmaCreateImage(allocator, &msaaInfo, &allocInfo, &t.msaaColor,
+    if (vmaCreateImage(gpu.allocator, &msaaInfo, &allocInfo, &t.msaaColor,
                        &t.msaaColorAlloc, nullptr) != VK_SUCCESS) {
       say(error, cap, "MSAA color image failed");
       return false;
@@ -184,7 +185,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       .format = kHdrFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    if (vkCreateImageView(device, &msaaViewInfo, nullptr, &t.msaaColorView) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &msaaViewInfo, nullptr, &t.msaaColorView) != VK_SUCCESS) {
       say(error, cap, "MSAA color view failed");
       return false;
     }
@@ -203,7 +204,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     .height = t.height,
     .layers = 1,
   };
-  if (vkCreateFramebuffer(device, &fbInfo, nullptr, &t.sceneFramebuffer) != VK_SUCCESS) {
+  if (vkCreateFramebuffer(gpu.device, &fbInfo, nullptr, &t.sceneFramebuffer) != VK_SUCCESS) {
     say(error, cap, "scene framebuffer failed");
     return false;
   }
@@ -221,7 +222,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     .height = t.height,
     .layers = 1,
   };
-  if (vkCreateFramebuffer(device, &hdrFbInfo, nullptr, &t.hdrPresentFramebuffer) != VK_SUCCESS) {
+  if (vkCreateFramebuffer(gpu.device, &hdrFbInfo, nullptr, &t.hdrPresentFramebuffer) != VK_SUCCESS) {
     say(error, cap, "HDR present framebuffer failed");
     return false;
   }
@@ -237,14 +238,14 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     t.bloomHeight[i] = bh;
     VkImageCreateInfo bi = info;
     bi.extent = {bw, bh, 1};
-    if (vmaCreateImage(allocator, &bi, &bloomAllocInfo, &t.bloom[i],
+    if (vmaCreateImage(gpu.allocator, &bi, &bloomAllocInfo, &t.bloom[i],
                        &t.bloomAlloc[i], nullptr) != VK_SUCCESS) {
       say(error, cap, "bloom image failed");
       return false;
     }
     VkImageViewCreateInfo bvi = viewInfo;
     bvi.image = t.bloom[i];
-    if (vkCreateImageView(device, &bvi, nullptr, &t.bloomView[i]) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &bvi, nullptr, &t.bloomView[i]) != VK_SUCCESS) {
       say(error, cap, "bloom view failed");
       return false;
     }
@@ -257,7 +258,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       .height = bh,
       .layers = 1,
     };
-    if (vkCreateFramebuffer(device, &bfb, nullptr, &t.bloomFb[i]) != VK_SUCCESS) {
+    if (vkCreateFramebuffer(gpu.device, &bfb, nullptr, &t.bloomFb[i]) != VK_SUCCESS) {
       say(error, cap, "bloom framebuffer failed");
       return false;
     }
@@ -274,7 +275,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       .pImageInfo = &img,
     };
-    vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+    vkUpdateDescriptorSets(gpu.device, 1, &w, 0, nullptr);
   };
   updateSampler(t.sceneSet, 0, t.sceneView);
   updateSampler(t.hdrResolvedSet, 0, t.hdrResolvedView);
@@ -283,14 +284,14 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
   }
   updateSampler(t.tonemapSet, 0, t.hdrResolvedView);
   updateSampler(t.tonemapSet, 1, t.bloomView[0]);
-  if (hasRayQuery && !createShadowTargets(t, error, cap)) return false;
+  if (gpu.hasRayQuery && !createShadowTargets(t, error, cap)) return false;
 
   if (exportViaCopy) {
     VkImageCreateInfo compImgInfo = info;
     compImgInfo.format = kColorFormat;
     compImgInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (vmaCreateImage(allocator, &compImgInfo, &allocInfo, &t.composite,
+    if (vmaCreateImage(gpu.allocator, &compImgInfo, &allocInfo, &t.composite,
                        &t.compositeAlloc, nullptr) != VK_SUCCESS) {
       say(error, cap, "composite image failed");
       return false;
@@ -298,7 +299,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     VkImageViewCreateInfo compViewInfo = viewInfo;
     compViewInfo.image = t.composite;
     compViewInfo.format = kColorFormat;
-    if (vkCreateImageView(device, &compViewInfo, nullptr, &t.compositeView) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &compViewInfo, nullptr, &t.compositeView) != VK_SUCCESS) {
       say(error, cap, "composite view failed");
       return false;
     }
@@ -311,7 +312,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       .height = t.height,
       .layers = 1,
     };
-    if (vkCreateFramebuffer(device, &compFbInfo, nullptr, &t.compositeFramebuffer) != VK_SUCCESS) {
+    if (vkCreateFramebuffer(gpu.device, &compFbInfo, nullptr, &t.compositeFramebuffer) != VK_SUCCESS) {
       say(error, cap, "composite framebuffer failed");
       return false;
     }
@@ -329,7 +330,7 @@ void LFRenderer::writeSampler(VkDescriptorSet set, uint32_t binding, VkImageView
     .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
     .pImageInfo = &img,
   };
-  vkUpdateDescriptorSets(device, 1, &w, 0, nullptr);
+  vkUpdateDescriptorSets(gpu.device, 1, &w, 0, nullptr);
 }
 
 bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
@@ -377,12 +378,12 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
-  if (vkCreateImage(device, &info, nullptr, &b.image) != VK_SUCCESS) {
+  if (vkCreateImage(gpu.device, &info, nullptr, &b.image) != VK_SUCCESS) {
     say(error, cap, "vkCreateImage (exportable) failed");
     return false;
   }
   VkMemoryRequirements reqs{};
-  vkGetImageMemoryRequirements(device, b.image, &reqs);
+  vkGetImageMemoryRequirements(gpu.device, b.image, &reqs);
   // Dedicated: the memory leaves the process, and a suballocated block
   // would export the whole block.
   VkMemoryDedicatedAllocateInfo dedicated{
@@ -400,13 +401,13 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   // submission with ENOMEM when trying to pin discrete VRAM into GTT.
   uint32_t memType = UINT32_MAX;
   if (exportViaCopy) {
-    memType = memoryType(
+    memType = gpu.memoryType(
       reqs.memoryTypeBits,
       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   }
   if (memType == UINT32_MAX) {
-    memType = memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    memType = gpu.memoryType(reqs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   }
   VkMemoryAllocateInfo alloc{
     .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
@@ -415,8 +416,8 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     .memoryTypeIndex = memType,
   };
   if (alloc.memoryTypeIndex == UINT32_MAX ||
-      vkAllocateMemory(device, &alloc, nullptr, &b.memory) != VK_SUCCESS ||
-      vkBindImageMemory(device, b.image, b.memory, 0) != VK_SUCCESS) {
+      vkAllocateMemory(gpu.device, &alloc, nullptr, &b.memory) != VK_SUCCESS ||
+      vkBindImageMemory(gpu.device, b.image, b.memory, 0) != VK_SUCCESS) {
     say(error, cap, "exportable memory failed");
     return false;
   }
@@ -425,13 +426,13 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   VkImageDrmFormatModifierPropertiesEXT chosen{
     .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
   };
-  if (getModifier(device, b.image, &chosen) != VK_SUCCESS) {
+  if (gpu.getModifier(gpu.device, b.image, &chosen) != VK_SUCCESS) {
     say(error, cap, "could not read back the modifier");
     return false;
   }
   VkImageSubresource plane{.aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT};
   VkSubresourceLayout planeLayout{};
-  vkGetImageSubresourceLayout(device, b.image, &plane, &planeLayout);
+  vkGetImageSubresourceLayout(gpu.device, b.image, &plane, &planeLayout);
 
   VkMemoryGetFdInfoKHR fdInfo{
     .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
@@ -439,7 +440,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
   };
   int fd = -1;
-  if (getMemoryFd(device, &fdInfo, &fd) != VK_SUCCESS || fd < 0) {
+  if (gpu.getMemoryFd(gpu.device, &fdInfo, &fd) != VK_SUCCESS || fd < 0) {
     say(error, cap, "vkGetMemoryFdKHR failed");
     return false;
   }
@@ -461,7 +462,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
       .format = kColorFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    if (vkCreateImageView(device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
       say(error, cap, "image view failed");
       return false;
     }
@@ -474,7 +475,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
       .height = t.height,
       .layers = 1,
     };
-    if (vkCreateFramebuffer(device, &fbInfo, nullptr, &b.framebuffer) !=
+    if (vkCreateFramebuffer(gpu.device, &fbInfo, nullptr, &b.framebuffer) !=
         VK_SUCCESS) {
       say(error, cap, "framebuffer failed");
       return false;
@@ -483,13 +484,13 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
 
   VkCommandBufferAllocateInfo cmdInfo{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    .commandPool = pool,
+    .commandPool = gpu.pool,
     .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
     .commandBufferCount = 1,
   };
   VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-  if (vkAllocateCommandBuffers(device, &cmdInfo, &b.cmd) != VK_SUCCESS ||
-      vkCreateFence(device, &fenceInfo, nullptr, &b.fence) != VK_SUCCESS) {
+  if (vkAllocateCommandBuffers(gpu.device, &cmdInfo, &b.cmd) != VK_SUCCESS ||
+      vkCreateFence(gpu.device, &fenceInfo, nullptr, &b.fence) != VK_SUCCESS) {
     say(error, cap, "command buffer or fence failed");
     return false;
   }
@@ -499,8 +500,8 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     .descriptorSetCount = 1,
     .pSetLayouts = &setLayout,
   };
-  if (vkAllocateDescriptorSets(device, &setAlloc, &b.set) != VK_SUCCESS ||
-      !allocateShared(b.lightsBuffer, sizeof(GpuLightsBuffer),
+  if (vkAllocateDescriptorSets(gpu.device, &setAlloc, &b.set) != VK_SUCCESS ||
+      !gpu.allocateShared(b.lightsBuffer, sizeof(GpuLightsBuffer),
                       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
       !reserve(b, 0, 0)) {
     say(error, cap, "instance table failed");
@@ -528,9 +529,9 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
       .pImageInfo = &shadowInfo,
     },
   };
-  vkUpdateDescriptorSets(device, 2, bufferWrites, 0, nullptr);
+  vkUpdateDescriptorSets(gpu.device, 2, bufferWrites, 0, nullptr);
   writeShadowBindings(t, b.set);
-  if (canExportFence) {
+  if (gpu.canExportFence) {
     VkExportSemaphoreCreateInfo exportable{
       .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
       .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
@@ -541,9 +542,77 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     };
     // Losing this costs the fence, not the buffer: draw falls back to a
     // CPU wait.
-    if (vkCreateSemaphore(device, &semInfo, nullptr, &b.done) != VK_SUCCESS) {
+    if (vkCreateSemaphore(gpu.device, &semInfo, nullptr, &b.done) != VK_SUCCESS) {
       b.done = VK_NULL_HANDLE;
     }
   }
   return true;
+}
+
+void LFRenderer::keepUsableModifiers(const uint64_t *offered, size_t count) {
+  VkDrmFormatModifierPropertiesListEXT list{
+    .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
+  };
+  VkFormatProperties2 props{
+    .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
+    .pNext = &list,
+  };
+  vkGetPhysicalDeviceFormatProperties2(gpu.physical, kColorFormat, &props);
+  std::vector<VkDrmFormatModifierPropertiesEXT> entries(
+    list.drmFormatModifierCount);
+  list.pDrmFormatModifierProperties = entries.data();
+  vkGetPhysicalDeviceFormatProperties2(gpu.physical, kColorFormat, &props);
+
+  auto probe = [&](VkFormatFeatureFlags feature, VkImageUsageFlags usage) {
+    for (const auto &entry : entries) {
+      if (entry.drmFormatModifierPlaneCount != 1) continue;
+      if (!(entry.drmFormatModifierTilingFeatures & feature)) continue;
+      if (std::find(offered, offered + count, entry.drmFormatModifier) ==
+          offered + count) {
+        continue;
+      }
+      VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifierInfo{
+        .sType =
+          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+        .drmFormatModifier = entry.drmFormatModifier,
+        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      };
+      VkPhysicalDeviceExternalImageFormatInfo externalInfo{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+        .pNext = &modifierInfo,
+        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
+      };
+      VkPhysicalDeviceImageFormatInfo2 formatInfo{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+        .pNext = &externalInfo,
+        .format = kColorFormat,
+        .type = VK_IMAGE_TYPE_2D,
+        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+        .usage = usage,
+      };
+      VkExternalImageFormatProperties externalProps{
+        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
+      };
+      VkImageFormatProperties2 imageProps{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+        .pNext = &externalProps,
+      };
+      if (vkGetPhysicalDeviceImageFormatProperties2(gpu.physical, &formatInfo,
+                                                    &imageProps) != VK_SUCCESS) {
+        continue;
+      }
+      if (!(externalProps.externalMemoryProperties.externalMemoryFeatures &
+            VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
+        continue;
+      }
+      modifiers.push_back(entry.drmFormatModifier);
+    }
+  };
+
+  exportViaCopy = false;
+  probe(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, kColorUsage);
+  if (modifiers.empty()) {
+    probe(VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!modifiers.empty()) exportViaCopy = true;
+  }
 }

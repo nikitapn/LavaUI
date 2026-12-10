@@ -1,9 +1,25 @@
-// Bring-up: picking the GPU behind a render node, the modifiers both sides
-// can use, and the device with its optional ray tracing.
+// See gpu.hpp.
 
 #include "renderer_internal.hpp"
 
-bool LFRenderer::pickDevice(const char *node, char *error, size_t cap) {
+namespace lf {
+
+Gpu::~Gpu() {
+  if (device) {
+    if (pool) vkDestroyCommandPool(device, pool, nullptr);
+    if (allocator) vmaDestroyAllocator(allocator);
+    vkDestroyDevice(device, nullptr);
+  }
+  if (debugMessenger && instance) {
+    auto destroyMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
+      vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
+    if (destroyMessenger) destroyMessenger(instance, debugMessenger, nullptr);
+    debugMessenger = VK_NULL_HANDLE;
+  }
+  if (instance) vkDestroyInstance(instance, nullptr);
+}
+
+bool Gpu::pickDevice(const char *node, char *error, size_t cap) {
   struct stat st {};
   if (stat(node, &st) != 0) {
     say(error, cap, "cannot stat %s", node);
@@ -78,75 +94,7 @@ bool LFRenderer::pickDevice(const char *node, char *error, size_t cap) {
   return false;
 }
 
-void LFRenderer::keepUsableModifiers(const uint64_t *offered, size_t count) {
-  VkDrmFormatModifierPropertiesListEXT list{
-    .sType = VK_STRUCTURE_TYPE_DRM_FORMAT_MODIFIER_PROPERTIES_LIST_EXT,
-  };
-  VkFormatProperties2 props{
-    .sType = VK_STRUCTURE_TYPE_FORMAT_PROPERTIES_2,
-    .pNext = &list,
-  };
-  vkGetPhysicalDeviceFormatProperties2(physical, kColorFormat, &props);
-  std::vector<VkDrmFormatModifierPropertiesEXT> entries(
-    list.drmFormatModifierCount);
-  list.pDrmFormatModifierProperties = entries.data();
-  vkGetPhysicalDeviceFormatProperties2(physical, kColorFormat, &props);
-
-  auto probe = [&](VkFormatFeatureFlags feature, VkImageUsageFlags usage) {
-    for (const auto &entry : entries) {
-      if (entry.drmFormatModifierPlaneCount != 1) continue;
-      if (!(entry.drmFormatModifierTilingFeatures & feature)) continue;
-      if (std::find(offered, offered + count, entry.drmFormatModifier) ==
-          offered + count) {
-        continue;
-      }
-      VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifierInfo{
-        .sType =
-          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
-        .drmFormatModifier = entry.drmFormatModifier,
-        .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-      };
-      VkPhysicalDeviceExternalImageFormatInfo externalInfo{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-        .pNext = &modifierInfo,
-        .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT,
-      };
-      VkPhysicalDeviceImageFormatInfo2 formatInfo{
-        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
-        .pNext = &externalInfo,
-        .format = kColorFormat,
-        .type = VK_IMAGE_TYPE_2D,
-        .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
-        .usage = usage,
-      };
-      VkExternalImageFormatProperties externalProps{
-        .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES,
-      };
-      VkImageFormatProperties2 imageProps{
-        .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
-        .pNext = &externalProps,
-      };
-      if (vkGetPhysicalDeviceImageFormatProperties2(physical, &formatInfo,
-                                                    &imageProps) != VK_SUCCESS) {
-        continue;
-      }
-      if (!(externalProps.externalMemoryProperties.externalMemoryFeatures &
-            VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
-        continue;
-      }
-      modifiers.push_back(entry.drmFormatModifier);
-    }
-  };
-
-  exportViaCopy = false;
-  probe(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, kColorUsage);
-  if (modifiers.empty()) {
-    probe(VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-    if (!modifiers.empty()) exportViaCopy = true;
-  }
-}
-
-bool LFRenderer::createDevice(char *error, size_t cap) {
+bool Gpu::createDevice(char *error, size_t cap) {
   uint32_t n = 0;
   vkGetPhysicalDeviceQueueFamilyProperties(physical, &n, nullptr);
   std::vector<VkQueueFamilyProperties> families(n);
@@ -329,3 +277,120 @@ bool LFRenderer::createDevice(char *error, size_t cap) {
   }
   return true;
 }
+
+uint32_t Gpu::memoryType(uint32_t bits, VkMemoryPropertyFlags wanted,
+                                VkMemoryPropertyFlags forbidden) const {
+  VkPhysicalDeviceMemoryProperties props{};
+  vkGetPhysicalDeviceMemoryProperties(physical, &props);
+  for (uint32_t i = 0; i < props.memoryTypeCount; ++i) {
+    if ((bits & (1u << i)) &&
+        (props.memoryTypes[i].propertyFlags & wanted) == wanted &&
+        (props.memoryTypes[i].propertyFlags & forbidden) == 0) {
+      return i;
+    }
+  }
+  return UINT32_MAX;
+}
+
+bool Gpu::allocate(Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage,
+                          VkMemoryPropertyFlags properties) {
+  if (allocator == VK_NULL_HANDLE) return false;
+  VkBufferCreateInfo info{
+    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+    .size = size,
+    .usage = usage,
+    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+  };
+  VmaAllocationCreateInfo allocInfo{};
+  if (properties & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT) {
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO;
+    allocInfo.flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
+                      VMA_ALLOCATION_CREATE_MAPPED_BIT;
+    if (properties & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) {
+      allocInfo.requiredFlags = VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    }
+  } else {
+    allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  }
+  VmaAllocationInfo resultInfo{};
+  if (vmaCreateBuffer(allocator, &info, &allocInfo, &out.buffer,
+                      &out.allocation, &resultInfo) != VK_SUCCESS) {
+    out = Allocation{};
+    return false;
+  }
+  out.mapped = resultInfo.pMappedData;
+  out.size = size;
+  return true;
+}
+
+void Gpu::release(Allocation &a) {
+  if (allocator == VK_NULL_HANDLE) return;
+  if (a.buffer) vmaDestroyBuffer(allocator, a.buffer, a.allocation);
+  a = Allocation{};
+}
+
+bool Gpu::allocateShared(Allocation &out, VkDeviceSize size,
+                                VkBufferUsageFlags usage) {
+  return allocate(out, size, usage,
+                  VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
+                    VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+}
+
+bool Gpu::upload(Allocation &out, const void *bytes, VkDeviceSize size,
+                        VkBufferUsageFlags usage) {
+  Allocation staging;
+  if (!allocateShared(staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+    return false;
+  }
+  std::memcpy(staging.mapped, bytes, size);
+  if (!allocate(out, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+    release(staging);
+    return false;
+  }
+  VkCommandBufferAllocateInfo cmdInfo{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
+  };
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  bool ok = vkAllocateCommandBuffers(device, &cmdInfo, &cmd) == VK_SUCCESS &&
+            vkCreateFence(device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
+  if (ok) {
+    VkCommandBufferBeginInfo begin{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    vkBeginCommandBuffer(cmd, &begin);
+    VkBufferCopy region{.size = size};
+    vkCmdCopyBuffer(cmd, staging.buffer, out.buffer, 1, &region);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo submit{
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cmd,
+    };
+    // Fenced: the next frame's submit on the same queue would order the
+    // copy before its reads anyway, but the staging buffer is freed below.
+    ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS &&
+         vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  }
+  if (cmd) vkFreeCommandBuffers(device, pool, 1, &cmd);
+  if (fence) vkDestroyFence(device, fence, nullptr);
+  release(staging);
+  if (!ok) release(out);
+  return ok;
+}
+
+VkDeviceAddress Gpu::bufferAddress(VkBuffer buf) const {
+  VkBufferDeviceAddressInfo info{
+    .sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO,
+    .buffer = buf,
+  };
+  return vkGetBufferDeviceAddress(device, &info);
+}
+
+}  // namespace lf

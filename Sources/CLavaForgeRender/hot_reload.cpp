@@ -140,7 +140,7 @@ bool LFRenderer::watchShaders(const char *dir) {
 }
 
 int LFRenderer::pollShaders() {
-  if (inotifyFd < 0 || device == VK_NULL_HANDLE) return 0;
+  if (inotifyFd < 0 || gpu.device == VK_NULL_HANDLE) return 0;
   std::set<std::string> changed;
   alignas(inotify_event) char buf[4096];
   for (;;) {
@@ -200,7 +200,7 @@ int LFRenderer::pollShaders() {
       VkPipeline made[kGraphicsPipelines] = {};
       char err[256] = {};
       if (buildGraphicsPipelines(candidate, made, err, sizeof(err))) {
-        vkDeviceWaitIdle(device);
+        vkDeviceWaitIdle(gpu.device);
         for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
           graphicsSpv[i] = std::move(candidate[i]);
         }
@@ -208,7 +208,7 @@ int LFRenderer::pollShaders() {
                              copyPipeline, linePipeline, overlayTriPipeline,
                              bloomDownPipeline, bloomUpPipeline,
                              tonemapPipeline, shadowPipeline, wirePipeline}) {
-          if (p) vkDestroyPipeline(device, p, nullptr);
+          if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
         pipeline = made[0];
         blendPipeline = made[1];
@@ -251,10 +251,10 @@ int LFRenderer::pollShaders() {
     VkPipeline made[3] = {};
     char err[256] = {};
     if (compiledAll && buildShadowPipelines(graphicsSpv, candidate, made, err, sizeof err)) {
-      vkDeviceWaitIdle(device);
+      vkDeviceWaitIdle(gpu.device);
       for (size_t i = 0; i < 3; ++i) shadowSpv[i] = std::move(candidate[i]);
       for (VkPipeline p : {shadowVisPipeline, shadowTemporalPipeline, shadowFilterPipeline}) {
-        vkDestroyPipeline(device, p, nullptr);
+        vkDestroyPipeline(gpu.device, p, nullptr);
       }
       shadowVisPipeline = made[0];
       shadowTemporalPipeline = made[1];
@@ -290,10 +290,10 @@ int LFRenderer::pollShaders() {
       }
     }
     if (allOk) {
-      vkDeviceWaitIdle(device);
+      vkDeviceWaitIdle(gpu.device);
       for (size_t i = 0; i < computes.size(); ++i) {
         VkPipeline &slot = this->*computes[i].pipeline;
-        if (slot) vkDestroyPipeline(device, slot, nullptr);
+        if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
         slot = made[i];
       }
       reloaded += int(computes.size());
@@ -302,7 +302,7 @@ int LFRenderer::pollShaders() {
               computes.size());
     } else {
       for (VkPipeline p : made) {
-        if (p) vkDestroyPipeline(device, p, nullptr);
+        if (p) vkDestroyPipeline(gpu.device, p, nullptr);
       }
     }
   } else {
@@ -322,9 +322,9 @@ int LFRenderer::pollShaders() {
                 desc.file);
         continue;
       }
-      vkDeviceWaitIdle(device);
+      vkDeviceWaitIdle(gpu.device);
       VkPipeline &slot = this->*desc.pipeline;
-      if (slot) vkDestroyPipeline(device, slot, nullptr);
+      if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
       slot = made;
       reloaded += 1;
       fprintf(stderr, "LavaForgeRender: hot-reloaded %s\n", desc.file);

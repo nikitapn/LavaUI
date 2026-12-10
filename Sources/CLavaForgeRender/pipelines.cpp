@@ -21,7 +21,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   VkAttachmentDescription sceneAttachments[3] = {
     {
       .format = kHdrFormat,
-      .samples = samples,
+      .samples = gpu.samples,
       .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
       .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
       .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -32,7 +32,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     },
     {
       .format = kDepthFormat,
-      .samples = samples,
+      .samples = gpu.samples,
       .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
       .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
       .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -105,7 +105,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   VkAttachmentDescription presentAttachments[3] = {
     {
       .format = kHdrFormat,
-      .samples = samples,
+      .samples = gpu.samples,
       .loadOp = msaa ? VK_ATTACHMENT_LOAD_OP_LOAD
                      : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
       .storeOp = msaa ? VK_ATTACHMENT_STORE_OP_DONT_CARE
@@ -119,7 +119,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     },
     {
       .format = kDepthFormat,
-      .samples = samples,
+      .samples = gpu.samples,
       .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
       .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
       .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -269,18 +269,18 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .pDependencies = shadowDeps,
   };
 
-  if (vkCreateRenderPass(device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &bloomDownInfo, nullptr, &bloomDownPass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &bloomUpInfo, nullptr, &bloomUpPass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &shadowPassInfo, nullptr, &shadowPass) != VK_SUCCESS) {
+  if (vkCreateRenderPass(gpu.device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &bloomDownInfo, nullptr, &bloomDownPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &bloomUpInfo, nullptr, &bloomUpPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &shadowPassInfo, nullptr, &shadowPass) != VK_SUCCESS) {
     say(error, cap, "vkCreateRenderPass failed");
     return false;
   }
 
   // Create the omnidirectional shadow cubemap array (512x512 x 6*4 D32_SFLOAT) via VMA.
-  shadowSize = hasRayQuery ? 1u : kShadowSize;
+  shadowSize = gpu.hasRayQuery ? 1u : kShadowSize;
   constexpr uint32_t kShadowLayers = kMaxShadowCubes * 6;
   VkImageCreateInfo shadowImgInfo{
     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -298,7 +298,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   VmaAllocationCreateInfo shadowAllocInfo{};
   shadowAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   shadowAllocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-  if (vmaCreateImage(allocator, &shadowImgInfo, &shadowAllocInfo, &shadowCube,
+  if (vmaCreateImage(gpu.allocator, &shadowImgInfo, &shadowAllocInfo, &shadowCube,
                      &shadowCubeAlloc, nullptr) != VK_SUCCESS) {
     say(error, cap, "shadow cubemap array image failed");
     return false;
@@ -310,7 +310,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .format = kDepthFormat,
     .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kShadowLayers},
   };
-  if (vkCreateImageView(device, &cubeViewInfo, nullptr, &shadowCubeView) != VK_SUCCESS) {
+  if (vkCreateImageView(gpu.device, &cubeViewInfo, nullptr, &shadowCubeView) != VK_SUCCESS) {
     say(error, cap, "shadow cubemap array view failed");
     return false;
   }
@@ -322,7 +322,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .format = kDepthFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1},
     };
-    if (vkCreateImageView(device, &faceViewInfo, nullptr, &shadowFaceViews[layer]) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &faceViewInfo, nullptr, &shadowFaceViews[layer]) != VK_SUCCESS) {
       say(error, cap, "shadow face view failed");
       return false;
     }
@@ -335,7 +335,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .height = shadowSize,
       .layers = 1,
     };
-    if (vkCreateFramebuffer(device, &faceFbInfo, nullptr, &shadowFramebuffers[layer]) != VK_SUCCESS) {
+    if (vkCreateFramebuffer(gpu.device, &faceFbInfo, nullptr, &shadowFramebuffers[layer]) != VK_SUCCESS) {
       say(error, cap, "shadow face framebuffer failed");
       return false;
     }
@@ -349,7 +349,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
     .addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
   };
-  if (vkCreateSampler(device, &samplerInfo, nullptr, &sampler) != VK_SUCCESS) {
+  if (vkCreateSampler(gpu.device, &samplerInfo, nullptr, &sampler) != VK_SUCCESS) {
     say(error, cap, "vkCreateSampler failed");
     return false;
   }
@@ -357,7 +357,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   shadowSamplerInfo.magFilter = VK_FILTER_NEAREST;
   shadowSamplerInfo.minFilter = VK_FILTER_NEAREST;
   shadowSamplerInfo.borderColor = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-  if (vkCreateSampler(device, &shadowSamplerInfo, nullptr, &shadowSampler) != VK_SUCCESS) {
+  if (vkCreateSampler(gpu.device, &shadowSamplerInfo, nullptr, &shadowSampler) != VK_SUCCESS) {
     say(error, cap, "shadow sampler failed");
     return false;
   }
@@ -412,7 +412,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   };
   VkDescriptorSetLayoutCreateInfo setInfo{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .bindingCount = hasRayQuery ? 6u : 3u,
+    .bindingCount = gpu.hasRayQuery ? 6u : 3u,
     .pBindings = bindings,
   };
   VkDescriptorSetLayoutBinding sceneBinding{
@@ -445,11 +445,11 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .bindingCount = 2,
     .pBindings = tonemapBindings,
   };
-  if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &setLayout) !=
+  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &setLayout) !=
         VK_SUCCESS ||
-      vkCreateDescriptorSetLayout(device, &sceneSetInfo, nullptr, &sceneSetLayout) !=
+      vkCreateDescriptorSetLayout(gpu.device, &sceneSetInfo, nullptr, &sceneSetLayout) !=
         VK_SUCCESS ||
-      vkCreateDescriptorSetLayout(device, &tonemapSetInfo, nullptr, &tonemapSetLayout) !=
+      vkCreateDescriptorSetLayout(gpu.device, &tonemapSetInfo, nullptr, &tonemapSetLayout) !=
         VK_SUCCESS) {
     say(error, cap, "vkCreateDescriptorSetLayout failed");
     return false;
@@ -471,10 +471,10 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
     .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
     .maxSets = (kMaxSets + kImageSetsPerTarget) * kMaxTargets,
-    .poolSizeCount = hasRayQuery ? 3u : 2u,
+    .poolSizeCount = gpu.hasRayQuery ? 3u : 2u,
     .pPoolSizes = poolSizes,
   };
-  if (vkCreateDescriptorPool(device, &poolInfo, nullptr, &descriptorPool) !=
+  if (vkCreateDescriptorPool(gpu.device, &poolInfo, nullptr, &descriptorPool) !=
       VK_SUCCESS) {
     say(error, cap, "vkCreateDescriptorPool failed");
     return false;
@@ -486,13 +486,13 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .descriptorSetCount = 1,
       .pSetLayouts = &sceneSetLayout,
     };
-    if (vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS ||
-        vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].hdrResolvedSet) != VK_SUCCESS) {
+    if (vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS ||
+        vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].hdrResolvedSet) != VK_SUCCESS) {
       say(error, cap, "scene descriptor set failed");
       return false;
     }
     for (uint32_t m = 0; m < kBloomMips; ++m) {
-      if (vkAllocateDescriptorSets(device, &sceneAlloc, &targets[i].bloomSet[m]) != VK_SUCCESS) {
+      if (vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].bloomSet[m]) != VK_SUCCESS) {
         say(error, cap, "bloom descriptor set failed");
         return false;
       }
@@ -503,7 +503,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .descriptorSetCount = 1,
       .pSetLayouts = &tonemapSetLayout,
     };
-    if (vkAllocateDescriptorSets(device, &tmAlloc, &targets[i].tonemapSet) != VK_SUCCESS) {
+    if (vkAllocateDescriptorSets(gpu.device, &tmAlloc, &targets[i].tonemapSet) != VK_SUCCESS) {
       say(error, cap, "tonemap descriptor set failed");
       return false;
     }
@@ -537,9 +537,9 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .pushConstantRangeCount = 1,
     .pPushConstantRanges = &postRange,
   };
-  if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
-      vkCreatePipelineLayout(device, &bloomLayoutInfo, nullptr, &bloomLayout) != VK_SUCCESS ||
-      vkCreatePipelineLayout(device, &tonemapLayoutInfo, nullptr, &tonemapLayout) != VK_SUCCESS) {
+  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
+      vkCreatePipelineLayout(gpu.device, &bloomLayoutInfo, nullptr, &bloomLayout) != VK_SUCCESS ||
+      vkCreatePipelineLayout(gpu.device, &tonemapLayoutInfo, nullptr, &tonemapLayout) != VK_SUCCESS) {
     say(error, cap, "vkCreatePipelineLayout failed");
     return false;
   }
@@ -557,7 +557,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   tonemapPipeline = made[8];
   shadowPipeline = made[9];
   wirePipeline = made[10];
-  if (hasRayQuery && !createShadowDenoise(error, cap)) return false;
+  if (gpu.hasRayQuery && !createShadowDenoise(error, cap)) return false;
   return createVolumePipelines(error, cap);
 }
 
@@ -575,12 +575,12 @@ bool LFRenderer::buildGraphicsPipelines(
       .pCode = code,
     };
     VkShaderModule created = VK_NULL_HANDLE;
-    vkCreateShaderModule(device, &info, nullptr, &created);
+    vkCreateShaderModule(gpu.device, &info, nullptr, &created);
     return created;
   };
   VkShaderModule vert = module(kMeshVert);
-  VkShaderModule frag = module(hasRayQuery ? kMeshRtFrag : kMeshFrag);
-  VkShaderModule glassFrag = module(hasRayQuery ? kGlassRtFrag : kGlassFrag);
+  VkShaderModule frag = module(gpu.hasRayQuery ? kMeshRtFrag : kMeshFrag);
+  VkShaderModule glassFrag = module(gpu.hasRayQuery ? kGlassRtFrag : kGlassFrag);
   VkShaderModule screenVert = module(kFullscreenVert);
   VkShaderModule copyFrag = module(kCopyFrag);
   VkShaderModule overlayVert = module(kOverlayVert);
@@ -597,7 +597,7 @@ bool LFRenderer::buildGraphicsPipelines(
                              overlayVert, overlayFrag, bloomDownFrag,
                              bloomUpFrag, tonemapFrag, shadowVert,
                              shadowFrag}) {
-      if (m) vkDestroyShaderModule(device, m, nullptr);
+      if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
     say(error, cap, "vkCreateShaderModule failed");
     return false;
@@ -654,7 +654,7 @@ bool LFRenderer::buildGraphicsPipelines(
   };
   VkPipelineMultisampleStateCreateInfo multisample{
     .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
-    .rasterizationSamples = samples,
+    .rasterizationSamples = gpu.samples,
   };
   VkPipelineDepthStencilStateCreateInfo depthState{
     .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO,
@@ -761,7 +761,7 @@ bool LFRenderer::buildGraphicsPipelines(
     .topology = VK_PRIMITIVE_TOPOLOGY_LINE_LIST,
   };
   VkPipelineRasterizationStateCreateInfo lineRaster = bothFaces;
-  lineRaster.lineWidth = wideLines ? 2.5f : 1.0f;
+  lineRaster.lineWidth = gpu.wideLines ? 2.5f : 1.0f;
 
   VkPipelineMultisampleStateCreateInfo multisample1x{
     .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
@@ -868,15 +868,15 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[10].pRasterizationState = &wireRaster;
   infos[10].pDepthStencilState = &wireDepth;
   infos[10].pColorBlendState = &over;
-  const uint32_t count = lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
+  const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
-  const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, count,
+  const VkResult result = vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, count,
                                                     infos, nullptr, made);
   for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
                            overlayVert, overlayFrag, bloomDownFrag,
                            bloomUpFrag, tonemapFrag, shadowVert,
                            shadowFrag}) {
-    vkDestroyShaderModule(device, m, nullptr);
+    vkDestroyShaderModule(gpu.device, m, nullptr);
   }
   if (result != VK_SUCCESS) {
     say(error, cap, "vkCreateGraphicsPipelines failed");
@@ -892,7 +892,7 @@ bool LFRenderer::createComputePipeline(const uint32_t *code, size_t bytes, VkPip
     .pCode = code,
   };
   VkShaderModule module = VK_NULL_HANDLE;
-  if (vkCreateShaderModule(device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
+  if (vkCreateShaderModule(gpu.device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
     return false;
   }
   VkComputePipelineCreateInfo info{
@@ -905,9 +905,9 @@ bool LFRenderer::createComputePipeline(const uint32_t *code, size_t bytes, VkPip
     },
     .layout = volumeLayout,
   };
-  const bool ok = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &info,
+  const bool ok = vkCreateComputePipelines(gpu.device, VK_NULL_HANDLE, 1, &info,
                                            nullptr, &out) == VK_SUCCESS;
-  vkDestroyShaderModule(device, module, nullptr);
+  vkDestroyShaderModule(gpu.device, module, nullptr);
   return ok;
 }
 
@@ -941,8 +941,8 @@ bool LFRenderer::createVolumePipelines(char *error, size_t cap) {
     .offset = 0,
     .size = sizeof(VolumePush),
   };
-  if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &volumeSetLayout) != VK_SUCCESS ||
-      vkCreateDescriptorPool(device, &poolInfo, nullptr, &volumePool) != VK_SUCCESS) {
+  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &volumeSetLayout) != VK_SUCCESS ||
+      vkCreateDescriptorPool(gpu.device, &poolInfo, nullptr, &volumePool) != VK_SUCCESS) {
     say(error, cap, "volume descriptors failed");
     return false;
   }
@@ -953,7 +953,7 @@ bool LFRenderer::createVolumePipelines(char *error, size_t cap) {
     .pushConstantRangeCount = 1,
     .pPushConstantRanges = &range,
   };
-  if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &volumeLayout) != VK_SUCCESS) {
+  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &volumeLayout) != VK_SUCCESS) {
     say(error, cap, "volume pipeline layout failed");
     return false;
   }

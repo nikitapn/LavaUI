@@ -11,11 +11,11 @@ LFRenderer::~LFRenderer() {
     shaderWatch = -1;
   }
   destroyBuffers();
-  if (device) {
+  if (gpu.device) {
     for (auto &[handle, mesh] : meshes) {
       destroyMeshBlas(mesh);
-      release(mesh.vertices);
-      release(mesh.indices);
+      gpu.release(mesh.vertices);
+      gpu.release(mesh.indices);
     }
     meshes.clear();
     for (auto &[handle, volume] : volumes) releaseVolume(volume);
@@ -30,50 +30,40 @@ LFRenderer::~LFRenderer() {
                          bloomDownPipeline, bloomUpPipeline,
                          tonemapPipeline, shadowPipeline, shadowVisPipeline,
                          shadowTemporalPipeline, shadowFilterPipeline}) {
-      if (p) vkDestroyPipeline(device, p, nullptr);
+      if (p) vkDestroyPipeline(gpu.device, p, nullptr);
     }
-    if (shadowLayout) vkDestroyPipelineLayout(device, shadowLayout, nullptr);
-    if (shadowSetLayout) vkDestroyDescriptorSetLayout(device, shadowSetLayout, nullptr);
+    if (shadowLayout) vkDestroyPipelineLayout(gpu.device, shadowLayout, nullptr);
+    if (shadowSetLayout) vkDestroyDescriptorSetLayout(gpu.device, shadowSetLayout, nullptr);
     for (VkRenderPass rp : {shadowVisPass, shadowTemporalPass, shadowFilterPass}) {
-      if (rp) vkDestroyRenderPass(device, rp, nullptr);
+      if (rp) vkDestroyRenderPass(gpu.device, rp, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
-      if (shadowFramebuffers[f]) vkDestroyFramebuffer(device, shadowFramebuffers[f], nullptr);
-      if (shadowFaceViews[f]) vkDestroyImageView(device, shadowFaceViews[f], nullptr);
+      if (shadowFramebuffers[f]) vkDestroyFramebuffer(gpu.device, shadowFramebuffers[f], nullptr);
+      if (shadowFaceViews[f]) vkDestroyImageView(gpu.device, shadowFaceViews[f], nullptr);
     }
-    if (shadowCubeView) vkDestroyImageView(device, shadowCubeView, nullptr);
-    if (shadowCube) vmaDestroyImage(allocator, shadowCube, shadowCubeAlloc);
-    if (shadowSampler) vkDestroySampler(device, shadowSampler, nullptr);
-    if (shadowPass) vkDestroyRenderPass(device, shadowPass, nullptr);
-    if (volumeLayout) vkDestroyPipelineLayout(device, volumeLayout, nullptr);
-    if (volumePool) vkDestroyDescriptorPool(device, volumePool, nullptr);
-    if (volumeSetLayout) vkDestroyDescriptorSetLayout(device, volumeSetLayout, nullptr);
-    if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
-    if (wirePipeline) vkDestroyPipeline(device, wirePipeline, nullptr);
-    if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
-    if (bloomLayout) vkDestroyPipelineLayout(device, bloomLayout, nullptr);
-    if (tonemapLayout) vkDestroyPipelineLayout(device, tonemapLayout, nullptr);
-    if (descriptorPool) vkDestroyDescriptorPool(device, descriptorPool, nullptr);
-    if (setLayout) vkDestroyDescriptorSetLayout(device, setLayout, nullptr);
-    if (tonemapSetLayout) vkDestroyDescriptorSetLayout(device, tonemapSetLayout, nullptr);
-    if (pass) vkDestroyRenderPass(device, pass, nullptr);
-    if (presentPass) vkDestroyRenderPass(device, presentPass, nullptr);
-    if (bloomDownPass) vkDestroyRenderPass(device, bloomDownPass, nullptr);
-    if (bloomUpPass) vkDestroyRenderPass(device, bloomUpPass, nullptr);
-    if (compositePass) vkDestroyRenderPass(device, compositePass, nullptr);
-    if (sampler) vkDestroySampler(device, sampler, nullptr);
-    if (sceneSetLayout) vkDestroyDescriptorSetLayout(device, sceneSetLayout, nullptr);
-    if (pool) vkDestroyCommandPool(device, pool, nullptr);
-    if (allocator) vmaDestroyAllocator(allocator);
-    vkDestroyDevice(device, nullptr);
+    if (shadowCubeView) vkDestroyImageView(gpu.device, shadowCubeView, nullptr);
+    if (shadowCube) vmaDestroyImage(gpu.allocator, shadowCube, shadowCubeAlloc);
+    if (shadowSampler) vkDestroySampler(gpu.device, shadowSampler, nullptr);
+    if (shadowPass) vkDestroyRenderPass(gpu.device, shadowPass, nullptr);
+    if (volumeLayout) vkDestroyPipelineLayout(gpu.device, volumeLayout, nullptr);
+    if (volumePool) vkDestroyDescriptorPool(gpu.device, volumePool, nullptr);
+    if (volumeSetLayout) vkDestroyDescriptorSetLayout(gpu.device, volumeSetLayout, nullptr);
+    if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
+    if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
+    if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
+    if (bloomLayout) vkDestroyPipelineLayout(gpu.device, bloomLayout, nullptr);
+    if (tonemapLayout) vkDestroyPipelineLayout(gpu.device, tonemapLayout, nullptr);
+    if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
+    if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
+    if (tonemapSetLayout) vkDestroyDescriptorSetLayout(gpu.device, tonemapSetLayout, nullptr);
+    if (pass) vkDestroyRenderPass(gpu.device, pass, nullptr);
+    if (presentPass) vkDestroyRenderPass(gpu.device, presentPass, nullptr);
+    if (bloomDownPass) vkDestroyRenderPass(gpu.device, bloomDownPass, nullptr);
+    if (bloomUpPass) vkDestroyRenderPass(gpu.device, bloomUpPass, nullptr);
+    if (compositePass) vkDestroyRenderPass(gpu.device, compositePass, nullptr);
+    if (sampler) vkDestroySampler(gpu.device, sampler, nullptr);
+    if (sceneSetLayout) vkDestroyDescriptorSetLayout(gpu.device, sceneSetLayout, nullptr);
   }
-  if (debugMessenger && instance) {
-    auto destroyMessenger = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
-      vkGetInstanceProcAddr(instance, "vkDestroyDebugUtilsMessengerEXT"));
-    if (destroyMessenger) destroyMessenger(instance, debugMessenger, nullptr);
-    debugMessenger = VK_NULL_HANDLE;
-  }
-  if (instance) vkDestroyInstance(instance, nullptr);
 }
 
 extern "C" {
@@ -167,19 +157,19 @@ LFRenderer *lf_renderer_create(const char *render_node,
     .ppEnabledExtensionNames =
       instanceExtensions.empty() ? nullptr : instanceExtensions.data(),
   };
-  if (vkCreateInstance(&info, nullptr, &r->instance) != VK_SUCCESS) {
+  if (vkCreateInstance(&info, nullptr, &r->gpu.instance) != VK_SUCCESS) {
     say(error, error_capacity, "vkCreateInstance failed");
     delete r;
     return nullptr;
   }
   if (useDebugUtils) {
     auto createMessenger = reinterpret_cast<PFN_vkCreateDebugUtilsMessengerEXT>(
-      vkGetInstanceProcAddr(r->instance, "vkCreateDebugUtilsMessengerEXT"));
+      vkGetInstanceProcAddr(r->gpu.instance, "vkCreateDebugUtilsMessengerEXT"));
     if (createMessenger) {
-      createMessenger(r->instance, &debugInfo, nullptr, &r->debugMessenger);
+      createMessenger(r->gpu.instance, &debugInfo, nullptr, &r->gpu.debugMessenger);
     }
   }
-  if (!r->pickDevice(render_node, error, error_capacity)) {
+  if (!r->gpu.pickDevice(render_node, error, error_capacity)) {
     delete r;
     return nullptr;
   }
@@ -187,11 +177,11 @@ LFRenderer *lf_renderer_create(const char *render_node,
   if (r->modifiers.empty()) {
     say(error, error_capacity,
         "none of the compositor's %zu modifiers is one %s can render into",
-        modifier_count, r->name.c_str());
+        modifier_count, r->gpu.name.c_str());
     delete r;
     return nullptr;
   }
-  if (!r->createDevice(error, error_capacity) ||
+  if (!r->gpu.createDevice(error, error_capacity) ||
       !r->createPipeline(error, error_capacity)) {
     delete r;
     return nullptr;
@@ -292,8 +282,8 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   if (index >= t.buffers.size()) return -2;
   Buffer &b = t.buffers[index];
   if (b.submitted) {
-    vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
-    vkResetFences(r->device, 1, &b.fence);
+    vkWaitForFences(r->gpu.device, 1, &b.fence, VK_TRUE, UINT64_MAX);
+    vkResetFences(r->gpu.device, 1, &b.fence);
   }
   vkResetCommandBuffer(b.cmd, 0);
   uint32_t lineCount = 0, triCount = 0;
@@ -309,7 +299,7 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
     .signalSemaphoreCount = b.done ? 1u : 0u,
     .pSignalSemaphores = &b.done,
   };
-  if (vkQueueSubmit(r->queue, 1, &submit, b.fence) != VK_SUCCESS) return -2;
+  if (vkQueueSubmit(r->gpu.queue, 1, &submit, b.fence) != VK_SUCCESS) return -2;
   b.submitted = true;
 
   if (b.done) {
@@ -319,15 +309,15 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
       .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
     };
     int fd = -1;
-    if (r->getSemaphoreFd(r->device, &get, &fd) == VK_SUCCESS && fd >= 0) {
+    if (r->gpu.getSemaphoreFd(r->gpu.device, &get, &fd) == VK_SUCCESS && fd >= 0) {
       return fd;
     }
-    vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
-    vkQueueWaitIdle(r->queue);
-    vkDestroySemaphore(r->device, b.done, nullptr);
+    vkWaitForFences(r->gpu.device, 1, &b.fence, VK_TRUE, UINT64_MAX);
+    vkQueueWaitIdle(r->gpu.queue);
+    vkDestroySemaphore(r->gpu.device, b.done, nullptr);
     b.done = VK_NULL_HANDLE;
   }
-  vkWaitForFences(r->device, 1, &b.fence, VK_TRUE, UINT64_MAX);
+  vkWaitForFences(r->gpu.device, 1, &b.fence, VK_TRUE, UINT64_MAX);
   return -1;
 }
 
@@ -363,23 +353,23 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
   }
   Mesh mesh;
   const VkBufferUsageFlags rtFlags =
-    r->hasRayQuery
+    r->gpu.hasRayQuery
       ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
       : 0;
-  if (!r->upload(mesh.vertices, vertices, VkDeviceSize(vertex_count) * sizeof(LFVertex),
+  if (!r->gpu.upload(mesh.vertices, vertices, VkDeviceSize(vertex_count) * sizeof(LFVertex),
                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
-      !r->upload(mesh.indices, indices, VkDeviceSize(index_count) * sizeof(uint32_t),
+      !r->gpu.upload(mesh.indices, indices, VkDeviceSize(index_count) * sizeof(uint32_t),
                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
-    r->release(mesh.vertices);
+    r->gpu.release(mesh.vertices);
     say(error, error_capacity, "could not upload %u vertices", vertex_count);
     return 0;
   }
   mesh.vertexCount = vertex_count;
   mesh.indexCount = index_count;
   if (!r->buildBlas(mesh)) {
-    r->release(mesh.vertices);
-    r->release(mesh.indices);
+    r->gpu.release(mesh.vertices);
+    r->gpu.release(mesh.indices);
     say(error, error_capacity, "could not build BLAS for %u vertices", vertex_count);
     return 0;
   }
@@ -393,10 +383,10 @@ void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
   if (it == r->meshes.end()) return;
   // Rare — a mesh nothing will name again — so the simple wait, rather than
   // a queue of meshes freed once their frames retire.
-  vkDeviceWaitIdle(r->device);
+  vkDeviceWaitIdle(r->gpu.device);
   r->destroyMeshBlas(it->second);
-  r->release(it->second.vertices);
-  r->release(it->second.indices);
+  r->gpu.release(it->second.vertices);
+  r->gpu.release(it->second.indices);
   r->meshes.erase(it);
 }
 
@@ -422,13 +412,13 @@ uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,
 void lf_renderer_destroy_volume(LFRenderer *r, uint32_t handle) {
   auto it = r->volumes.find(handle);
   if (it == r->volumes.end()) return;
-  vkDeviceWaitIdle(r->device);
+  vkDeviceWaitIdle(r->gpu.device);
   r->releaseVolume(it->second);
   r->volumes.erase(it);
 }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {
-  return renderer->name.c_str();
+  return renderer->gpu.name.c_str();
 }
 
 int lf_renderer_watch_shaders(LFRenderer *renderer, const char *dir) {

@@ -111,9 +111,9 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
     .dependencyCount = 2,
     .pDependencies = deps,
   };
-  if (vkCreateRenderPass(device, &visInfo, nullptr, &shadowVisPass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &temporalInfo, nullptr, &shadowTemporalPass) != VK_SUCCESS ||
-      vkCreateRenderPass(device, &filterInfo, nullptr, &shadowFilterPass) != VK_SUCCESS) {
+  if (vkCreateRenderPass(gpu.device, &visInfo, nullptr, &shadowVisPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &temporalInfo, nullptr, &shadowTemporalPass) != VK_SUCCESS ||
+      vkCreateRenderPass(gpu.device, &filterInfo, nullptr, &shadowFilterPass) != VK_SUCCESS) {
     say(error, cap, "shadow denoise render passes failed");
     return false;
   }
@@ -137,7 +137,7 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
     .offset = 0,
     .size = sizeof(ShadowPush),
   };
-  if (vkCreateDescriptorSetLayout(device, &setInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
+  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &shadowSetLayout) != VK_SUCCESS) {
     say(error, cap, "shadow denoise set layout failed");
     return false;
   }
@@ -148,7 +148,7 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
     .pushConstantRangeCount = 1,
     .pPushConstantRanges = &range,
   };
-  if (vkCreatePipelineLayout(device, &layoutInfo, nullptr, &shadowLayout) != VK_SUCCESS) {
+  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &shadowLayout) != VK_SUCCESS) {
     say(error, cap, "shadow denoise pipeline layout failed");
     return false;
   }
@@ -162,7 +162,7 @@ bool LFRenderer::createShadowDenoise(char *error, size_t cap) {
       .pSetLayouts = layouts,
     };
     VkDescriptorSet sets[4] = {};
-    if (vkAllocateDescriptorSets(device, &alloc, sets) != VK_SUCCESS) {
+    if (vkAllocateDescriptorSets(gpu.device, &alloc, sets) != VK_SUCCESS) {
       say(error, cap, "shadow denoise descriptor sets failed");
       return false;
     }
@@ -190,7 +190,7 @@ bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kG
       .pCode = spv.empty() ? code : spv.data(),
     };
     VkShaderModule created = VK_NULL_HANDLE;
-    vkCreateShaderModule(device, &info, nullptr, &created);
+    vkCreateShaderModule(gpu.device, &info, nullptr, &created);
     return created;
   };
   VkShaderModule modules[5] = {
@@ -204,7 +204,7 @@ bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kG
   };
   auto destroyModules = [&] {
     for (VkShaderModule m : modules) {
-      if (m) vkDestroyShaderModule(device, m, nullptr);
+      if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
   };
   for (VkShaderModule m : modules) {
@@ -335,7 +335,7 @@ bool LFRenderer::buildShadowPipelines(const std::vector<uint32_t> (&graphics)[kG
   infos[2].pColorBlendState = &blend1;
   infos[2].renderPass = shadowFilterPass;
   const VkResult result =
-    vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 3, infos, nullptr, made);
+    vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 3, infos, nullptr, made);
   destroyModules();
   if (result != VK_SUCCESS) {
     say(error, cap, "shadow denoise pipelines failed");
@@ -362,7 +362,7 @@ bool LFRenderer::makeShadowImage(RenderTarget::ShadowImage &img, const RenderTar
   };
   VmaAllocationCreateInfo allocInfo{};
   allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-  if (vmaCreateImage(allocator, &info, &allocInfo, &img.image, &img.alloc,
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &img.image, &img.alloc,
                      nullptr) != VK_SUCCESS) {
     return false;
   }
@@ -375,17 +375,17 @@ bool LFRenderer::makeShadowImage(RenderTarget::ShadowImage &img, const RenderTar
                                : VkImageAspectFlags(VK_IMAGE_ASPECT_COLOR_BIT),
                          0, 1, 0, 1},
   };
-  return vkCreateImageView(device, &viewInfo, nullptr, &img.view) == VK_SUCCESS;
+  return vkCreateImageView(gpu.device, &viewInfo, nullptr, &img.view) == VK_SUCCESS;
 }
 
 void LFRenderer::freeShadowImage(RenderTarget::ShadowImage &img) {
-  if (img.view) vkDestroyImageView(device, img.view, nullptr);
-  if (img.image) vmaDestroyImage(allocator, img.image, img.alloc);
+  if (img.view) vkDestroyImageView(gpu.device, img.view, nullptr);
+  if (img.image) vmaDestroyImage(gpu.allocator, img.image, img.alloc);
   img = {};
 }
 
 void LFRenderer::writeShadowBindings(const RenderTarget &t, VkDescriptorSet set) {
-  if (!hasRayQuery || !t.shadowFiltered.view) return;
+  if (!gpu.hasRayQuery || !t.shadowFiltered.view) return;
   writeSampler(set, 4, t.shadowFiltered.view);
   writeSampler(set, 5, t.shadowPos[0].view);
 }
@@ -415,7 +415,7 @@ bool LFRenderer::createShadowTargets(RenderTarget &t, char *error, size_t cap) {
       .height = t.height,
       .layers = 1,
     };
-    return vkCreateFramebuffer(device, &info, nullptr, &out) == VK_SUCCESS;
+    return vkCreateFramebuffer(gpu.device, &info, nullptr, &out) == VK_SUCCESS;
   };
   for (uint32_t c = 0; c < 2; ++c) {
     const VkImageView vis[4] = {t.shadowRaw.view, t.shadowPos[c].view,
@@ -451,15 +451,15 @@ bool LFRenderer::createShadowTargets(RenderTarget &t, char *error, size_t cap) {
 
 void LFRenderer::destroyShadowTargets(RenderTarget &t) {
   for (uint32_t c = 0; c < 2; ++c) {
-    if (t.shadowVisFb[c]) vkDestroyFramebuffer(device, t.shadowVisFb[c], nullptr);
-    if (t.shadowTemporalFb[c]) vkDestroyFramebuffer(device, t.shadowTemporalFb[c], nullptr);
+    if (t.shadowVisFb[c]) vkDestroyFramebuffer(gpu.device, t.shadowVisFb[c], nullptr);
+    if (t.shadowTemporalFb[c]) vkDestroyFramebuffer(gpu.device, t.shadowTemporalFb[c], nullptr);
     t.shadowVisFb[c] = VK_NULL_HANDLE;
     t.shadowTemporalFb[c] = VK_NULL_HANDLE;
     freeShadowImage(t.shadowPos[c]);
     freeShadowImage(t.shadowAccum[c]);
     freeShadowImage(t.shadowLength[c]);
   }
-  if (t.shadowFilterFb) vkDestroyFramebuffer(device, t.shadowFilterFb, nullptr);
+  if (t.shadowFilterFb) vkDestroyFramebuffer(gpu.device, t.shadowFilterFb, nullptr);
   t.shadowFilterFb = VK_NULL_HANDLE;
   freeShadowImage(t.shadowRaw);
   freeShadowImage(t.shadowNormal);

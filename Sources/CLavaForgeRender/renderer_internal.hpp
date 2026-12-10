@@ -497,17 +497,15 @@ struct RenderTarget {
 // The renderer's own types, unqualified in every file of it, as they were
 // when this was one file. Internal: nothing outside CLavaForgeRender
 // includes this header.
+#include "gpu.hpp"
+
 using namespace lf;
 
 struct LFRenderer {
-  VkInstance instance = VK_NULL_HANDLE;
-  VkDebugUtilsMessengerEXT debugMessenger = VK_NULL_HANDLE;
-  VkPhysicalDevice physical = VK_NULL_HANDLE;
-  VkDevice device = VK_NULL_HANDLE;
-  VmaAllocator allocator = VK_NULL_HANDLE;
-  uint32_t queueFamily = 0;
-  VkQueue queue = VK_NULL_HANDLE;
-  VkCommandPool pool = VK_NULL_HANDLE;
+  /// The device and what it can do, its memory, and the entry points of
+  /// its extensions (gpu.hpp).
+  Gpu gpu;
+
   // A frame is two passes. The first draws everything opaque into `scene`,
   // an image of our own; the second copies it into the buffer the
   // compositor gets and draws over it whatever has to see the opaque
@@ -543,12 +541,6 @@ struct LFRenderer {
   VkPipelineLayout bloomLayout = VK_NULL_HANDLE;
   VkPipelineLayout tonemapLayout = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
-  /// Whether an indirect draw may start past instance 0. Without it each
-  /// mesh is drawn directly instead, with the same arguments.
-  bool indirectFirstInstance = false;
-  bool wideLines = false;
-  /// `fillModeNonSolid`: without it there is no wireframe.
-  bool lineFill = false;
   /// LF_DEBUG_* (`lf_renderer_set_debug_view`).
   uint32_t debugView = 0;
   /// The opaque pipeline's twin drawing edges: polygon mode LINE, tested
@@ -622,16 +614,13 @@ struct LFRenderer {
   uint32_t nextVolume = 1;
   bool warnedNoVolumes = false;
 
-  VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
-  bool hasMsaa() const { return samples != VK_SAMPLE_COUNT_1_BIT; }
+  bool hasMsaa() const { return gpu.samples != VK_SAMPLE_COUNT_1_BIT; }
 
   std::vector<uint64_t> modifiers;
   /// True when exported dma-bufs cannot be rendered into directly (e.g. NVIDIA
   /// DRM_FORMAT_MOD_LINEAR) and instead receive a GPU copy from `t.composite`.
   bool exportViaCopy = false;
   RenderTarget targets[kMaxTargets];
-  bool canExportFence = false;
-  std::string name;
 
   // Shader hot-reload state (inotify watch on GLSL directory + active SPIR-V).
   std::string shaderDir;
@@ -648,21 +637,6 @@ struct LFRenderer {
 
   static const std::vector<ComputeShaderDesc> &computeShaders();
 
-  PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;
-  PFN_vkGetSemaphoreFdKHR getSemaphoreFd = nullptr;
-  PFN_vkGetImageDrmFormatModifierPropertiesEXT getModifier = nullptr;
-
-  // Hardware ray tracing (VK_KHR_ray_query + VK_KHR_acceleration_structure).
-  bool hasRayQuery = false;
-  VkDeviceSize scratchAlign = 256;
-  PFN_vkCreateAccelerationStructureKHR createAS = nullptr;
-  PFN_vkDestroyAccelerationStructureKHR destroyAS = nullptr;
-  PFN_vkGetAccelerationStructureBuildSizesKHR getASBuildSizes = nullptr;
-  PFN_vkCmdBuildAccelerationStructuresKHR cmdBuildAS = nullptr;
-  PFN_vkGetAccelerationStructureDeviceAddressKHR getASAddress = nullptr;
-
-  VkDeviceAddress bufferAddress(VkBuffer buf) const;
-
   static VkDeviceAddress alignUp(VkDeviceAddress addr, VkDeviceSize align) {
     if (align <= 1) return addr;
     return (addr + align - 1) & ~(align - 1);
@@ -674,9 +648,6 @@ struct LFRenderer {
 
   bool ensureTlas(Buffer &b, uint32_t instanceCount);
 
-  uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags wanted,
-                      VkMemoryPropertyFlags forbidden = 0) const;
-
   void destroyTarget(RenderTarget &t);
 
   void destroyBuffers();
@@ -684,20 +655,6 @@ struct LFRenderer {
   ~LFRenderer();
 
   // ─── Memory ────────────────────────────────────────────────────────────
-
-  bool allocate(Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage,
-                VkMemoryPropertyFlags properties);
-
-  void release(Allocation &a);
-
-  /// Host memory the CPU writes each frame and the GPU reads once.
-  bool allocateShared(Allocation &out, VkDeviceSize size,
-                      VkBufferUsageFlags usage);
-
-  /// Copies `bytes` into a new device-local buffer through a staging one,
-  /// and waits: a mesh is uploaded once, between frames.
-  bool upload(Allocation &out, const void *bytes, VkDeviceSize size,
-              VkBufferUsageFlags usage);
 
   /// Grows buffer `b`'s instance table and command list to hold this many,
   /// pointing its descriptor at the new table. Only for a buffer whose last
@@ -712,12 +669,8 @@ struct LFRenderer {
 
   // ─── Bring-up ──────────────────────────────────────────────────────────
 
-  bool pickDevice(const char *node, char *error, size_t cap);
-
   /// The compositor's modifiers this device can render into and export.
   void keepUsableModifiers(const uint64_t *offered, size_t count);
-
-  bool createDevice(char *error, size_t cap);
 
   bool createPipeline(char *error, size_t cap);
 

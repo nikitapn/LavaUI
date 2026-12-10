@@ -6,13 +6,13 @@
 
 bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
   const auto local = [&](Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage) {
-    return allocate(out, size, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+    return gpu.allocate(out, size, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
                     VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   };
   const VkDeviceSize nCells = VkDeviceSize(v.cells());
   // The surface is also a BLAS's input on RT GPUs.
   const VkBufferUsageFlags rtInput =
-    hasRayQuery ? VkBufferUsageFlags(
+    gpu.hasRayQuery ? VkBufferUsageFlags(
                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
                 : 0;
@@ -26,8 +26,8 @@ bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
       !local(v.command, sizeof(VkDrawIndexedIndirectCommand),
              VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
-      (hasRayQuery &&
-       !allocateShared(v.countReadback, sizeof(uint32_t),
+      (gpu.hasRayQuery &&
+       !gpu.allocateShared(v.countReadback, sizeof(uint32_t),
                        VK_BUFFER_USAGE_TRANSFER_DST_BIT)) ||
       !local(v.accum, nCells * 5 * sizeof(int32_t), 0) ||
       !local(v.vel, nCells * 4 * sizeof(float), 0) ||
@@ -52,7 +52,7 @@ bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
     .descriptorSetCount = 1,
     .pSetLayouts = &volumeSetLayout,
   };
-  if (vkAllocateDescriptorSets(device, &alloc, &v.set) != VK_SUCCESS) {
+  if (vkAllocateDescriptorSets(gpu.device, &alloc, &v.set) != VK_SUCCESS) {
     v.set = VK_NULL_HANDLE;
     say(error, cap, "no descriptor set left for another volume");
     return false;
@@ -76,24 +76,24 @@ bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
       .pBufferInfo = &infos[i],
     };
   }
-  vkUpdateDescriptorSets(device, kBindings, writes, 0, nullptr);
+  vkUpdateDescriptorSets(gpu.device, kBindings, writes, 0, nullptr);
   return true;
 }
 
 void LFRenderer::releaseVolume(Volume &v) {
-  if (v.blas && destroyAS) destroyAS(device, v.blas, nullptr);
+  if (v.blas && gpu.destroyAS) gpu.destroyAS(gpu.device, v.blas, nullptr);
   v.blas = VK_NULL_HANDLE;
   v.blasAddress = 0;
   v.blasCapacity = 0;
   v.blasTriangles = 0;
-  for (Allocation *a : {&v.blasBuffer, &v.blasScratch, &v.countReadback}) release(*a);
+  for (Allocation *a : {&v.blasBuffer, &v.blasScratch, &v.countReadback}) gpu.release(*a);
   for (Allocation *a : {&v.particles, &v.field, &v.vertices, &v.indices, &v.command,
                         &v.accum, &v.vel, &v.velOld, &v.density, &v.densityTmp,
                         &v.pressure, &v.pressureTmp, &v.binCount, &v.binItems,
                         &v.lambda, &v.delta, &v.accel, &v.blobs}) {
-    release(*a);
+    gpu.release(*a);
   }
-  if (v.set) vkFreeDescriptorSets(device, volumePool, 1, &v.set);
+  if (v.set) vkFreeDescriptorSets(gpu.device, volumePool, 1, &v.set);
   v.set = VK_NULL_HANDLE;
 }
 

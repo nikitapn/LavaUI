@@ -1,5 +1,6 @@
-// A frame: the instance and light tables, and the command buffer that
-// draws the scene, the glass, bloom and the tonemap into an exported buffer.
+// A frame: the instance and light tables (and growing the buffers they
+// live in), and the command buffer that draws the scene, the glass, bloom
+// and the tonemap into an exported buffer.
 
 #include "renderer_internal.hpp"
 
@@ -178,7 +179,7 @@ void LFRenderer::drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &f
     const Draw &draw = frame.opaque[i];
     vkCmdBindVertexBuffers(cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
     vkCmdBindIndexBuffer(cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-    if (indirectFirstInstance) {
+    if (gpu.indirectFirstInstance) {
       vkCmdDrawIndexedIndirect(cmd, b.commands.buffer,
                                i * sizeof(VkDrawIndexedIndirectCommand), 1,
                                sizeof(VkDrawIndexedIndirectCommand));
@@ -206,16 +207,16 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
 
   // Volumes first, outside the render pass. Secondary targets (camera preview)
   // reuse the mesh already extracted by the main target without re-stepping.
-  const bool volumesDrawn = !frame.volumes.empty() && indirectFirstInstance;
-  if (!frame.volumes.empty() && !indirectFirstInstance && !warnedNoVolumes) {
+  const bool volumesDrawn = !frame.volumes.empty() && gpu.indirectFirstInstance;
+  if (!frame.volumes.empty() && !gpu.indirectFirstInstance && !warnedNoVolumes) {
     warnedNoVolumes = true;
     fprintf(stderr, "LavaForge renderer: %s cannot start an indirect draw past "
-                    "instance 0; metaball volumes are not drawn\n", name.c_str());
+                    "instance 0; metaball volumes are not drawn\n", gpu.name.c_str());
   }
   if (volumesDrawn && stepVolumes) {
     // Last frame's BLAS build read the surface too.
     const VkPipelineStageFlags rtStage =
-      hasRayQuery ? VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR : 0;
+      gpu.hasRayQuery ? VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR : 0;
     barrier(b.cmd,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | rtStage,
@@ -226,16 +227,16 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     for (const auto &v : frame.volumes) {
       // Zero the range the BLAS will read; recordVolume's first barrier
       // (after its own transfer write) orders this before the quad pass.
-      if (hasRayQuery) planVolumeBlas(b.cmd, *v.volume);
+      if (gpu.hasRayQuery) planVolumeBlas(b.cmd, *v.volume);
       recordVolume(b.cmd, *v.volume, *v.in, v.row);
     }
     barrier(b.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
-              (hasRayQuery ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0) | rtStage,
+              (gpu.hasRayQuery ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0) | rtStage,
             VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT |
               VK_ACCESS_INDEX_READ_BIT |
-              (hasRayQuery ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT : 0));
-    if (hasRayQuery) {
+              (gpu.hasRayQuery ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT : 0));
+    if (gpu.hasRayQuery) {
       // The BLAS is about to be rebuilt in place: last frame's ray queries
       // and build are done with it first.
       barrier(b.cmd,
@@ -262,7 +263,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   uploadLights(b);
 
   // ── Build per-frame TLAS for hardware ray tracing (VK_KHR_ray_query) ──
-  if (hasRayQuery) {
+  if (gpu.hasRayQuery) {
     uint32_t rtCount = 0;
     for (const Draw &draw : frame.opaque) {
       if (draw.mesh->blasAddress != 0) rtCount += draw.count;
@@ -341,7 +342,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       VkAccelerationStructureGeometryInstancesDataKHR instData{
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
         .arrayOfPointers = VK_FALSE,
-        .data = {.deviceAddress = bufferAddress(b.tlasInstances.buffer)},
+        .data = {.deviceAddress = gpu.bufferAddress(b.tlasInstances.buffer)},
       };
       VkAccelerationStructureGeometryKHR geom{
         .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
@@ -357,7 +358,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
         .geometryCount = 1,
         .pGeometries = &geom,
         .scratchData = {
-          .deviceAddress = alignUp(bufferAddress(b.tlasScratch.buffer), scratchAlign),
+          .deviceAddress = alignUp(gpu.bufferAddress(b.tlasScratch.buffer), gpu.scratchAlign),
         },
       };
       VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
@@ -367,7 +368,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
         .transformOffset = 0,
       };
       const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
-      cmdBuildAS(b.cmd, 1, &buildInfo, &pRange);
+      gpu.cmdBuildAS(b.cmd, 1, &buildInfo, &pRange);
 
       VkMemoryBarrier tlasBarrier{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
@@ -382,7 +383,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     }
   }
 
-  if (hasRayQuery && shadowVisPipeline && t.shadowFiltered.view && b.tlas) {
+  if (gpu.hasRayQuery && shadowVisPipeline && t.shadowFiltered.view && b.tlas) {
     recordShadowDenoise(t, b, camera, frame, volumesDrawn);
   }
 
@@ -391,7 +392,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // ── Pass 0: omnidirectional point-light shadow cubemap array (up to 4 lights × 6 faces) ──
   // On RT GPUs, hardware ray_query replaces the 24-pass cubemap; we still clear once on
   // frame 0 so `shadowCube` is in READ_ONLY layout for descriptor binding 2.
-  const bool runShadowPass = !hasRayQuery && stepVolumes && activeShadowCount > 0;
+  const bool runShadowPass = !gpu.hasRayQuery && stepVolumes && activeShadowCount > 0;
   if (runShadowPass || !shadowCubeInitialized) {
     VkClearValue shadowClear{};
     shadowClear.depthStencil = {1.0f, 0};
@@ -431,7 +432,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
             const Draw &draw = frame.opaque[i];
             vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
             vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-            if (indirectFirstInstance) {
+            if (gpu.indirectFirstInstance) {
               vkCmdDrawIndexedIndirect(
                 b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
                 1, sizeof(VkDrawIndexedIndirectCommand));
@@ -501,7 +502,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       const Draw &draw = frame.opaque[i];
       vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
       vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      if (indirectFirstInstance) {
+      if (gpu.indirectFirstInstance) {
         vkCmdDrawIndexedIndirect(
           b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
           1, sizeof(VkDrawIndexedIndirectCommand));
@@ -703,7 +704,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       .dstAccessMask = 0,
       .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
       .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-      .srcQueueFamilyIndex = queueFamily,
+      .srcQueueFamilyIndex = gpu.queueFamily,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
       .image = b.image,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
@@ -718,7 +719,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       .dstAccessMask = 0,
       .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-      .srcQueueFamilyIndex = queueFamily,
+      .srcQueueFamilyIndex = gpu.queueFamily,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
       .image = b.image,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
@@ -728,4 +729,61 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                          nullptr, 1, &release);
   }
   vkEndCommandBuffer(b.cmd);
+}
+
+bool LFRenderer::reserve(Buffer &b, uint32_t instanceCount, uint32_t commandCount) {
+  const VkDeviceSize wantInstances =
+    std::max<VkDeviceSize>(64, instanceCount) * sizeof(GpuInstance);
+  if (b.instances.size < wantInstances) {
+    gpu.release(b.instances);
+    // Doubled, so a scene that grows one node at a time does not
+    // reallocate every frame.
+    if (!gpu.allocateShared(b.instances, wantInstances * 2,
+                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+      return false;
+    }
+    VkDescriptorBufferInfo bufferInfo{b.instances.buffer, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet write{
+      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+      .dstSet = b.set,
+      .dstBinding = 0,
+      .descriptorCount = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .pBufferInfo = &bufferInfo,
+    };
+    vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+  }
+  const VkDeviceSize wantCommands =
+    std::max<VkDeviceSize>(16, commandCount) *
+    sizeof(VkDrawIndexedIndirectCommand);
+  if (b.commands.size < wantCommands) {
+    gpu.release(b.commands);
+    if (!gpu.allocateShared(b.commands, wantCommands * 2,
+                        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void LFRenderer::uploadOverlay(Buffer &b, const LFOverlayVertex *lines, uint32_t lineCount,
+                               const LFOverlayVertex *tris, uint32_t triCount,
+                               uint32_t &outLines, uint32_t &outTris) {
+  outLines = 0;
+  outTris = 0;
+  auto copyInto = [&](Allocation &alloc, const LFOverlayVertex *src, uint32_t count) -> uint32_t {
+    if (src == nullptr || count == 0) return 0;
+    const VkDeviceSize bytes = VkDeviceSize(count) * sizeof(LFOverlayVertex);
+    if (alloc.size < bytes) {
+      gpu.release(alloc);
+      if (!gpu.allocateShared(alloc, std::max<VkDeviceSize>(bytes * 2, 4096),
+                          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+        return 0;
+      }
+    }
+    std::memcpy(alloc.mapped, src, bytes);
+    return count;
+  };
+  outLines = copyInto(b.overlayLines, lines, lineCount);
+  outTris = copyInto(b.overlayTris, tris, triCount);
 }
