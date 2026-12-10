@@ -37,7 +37,10 @@ final class Engine: @unchecked Sendable {
     var playbackSent = ContinuousClock.now
     var camera = OrbitCamera()
     var selected: Int32 = -1
-    var paused = false
+    /// `LAVA_FORGE_START_PAUSED` starts it paused: the lamp at its seeded
+    /// first state, so two builds render the same frame and can be compared
+    /// pixel for pixel (the renderer's refactors were checked this way).
+    var paused = ProcessInfo.processInfo.environment["LAVA_FORGE_START_PAUSED"] != nil
     /// Whether the editor's auxiliary studio light and ambient IBL are on.
     var studioLight = true
     var gizmoMode: GizmoMode = .move
