@@ -26,6 +26,37 @@ BOTTLE = [
     (0.0, 1.40), (0.48, 1.40), (0.57, 1.60), (0.62, 1.90), (0.61, 2.20),
     (0.56, 2.60), (0.48, 3.00), (0.39, 3.35), (0.33, 3.60), (0.0, 3.60),
 ]
+
+
+def smooth(profile, first, last, steps=8):
+    """`profile` with the run from `first` to `last` (inclusive) as a cubic
+    Hermite curve of radius over height, `steps` segments a span, slopes from
+    the neighbouring points: eight straight pieces made the bottle's outline
+    visibly bend at each point. bottleRadius in volume_common.glsl and
+    LavaLamp.swift is the same curve, so the wax follows the glass."""
+    pts = profile[first:last + 1]
+    rs, hs = [p[0] for p in pts], [p[1] for p in pts]
+    n = len(pts)
+
+    def slope(i):
+        a, b = max(i - 1, 0), min(i + 1, n - 1)
+        return (rs[b] - rs[a]) / (hs[b] - hs[a])
+
+    out = []
+    for i in range(n - 1):
+        h = hs[i + 1] - hs[i]
+        m0, m1 = slope(i), slope(i + 1)
+        for k in range(steps):
+            x = k / steps
+            x2, x3 = x * x, x * x * x
+            r = ((2 * x3 - 3 * x2 + 1) * rs[i] + (x3 - 2 * x2 + x) * h * m0
+                 + (-2 * x3 + 3 * x2) * rs[i + 1] + (x3 - x2) * h * m1)
+            out.append((r, hs[i] + x * h))
+    out.append(pts[-1])
+    return profile[:first] + out + profile[last + 1:]
+
+
+BOTTLE = smooth(BOTTLE, 1, len(BOTTLE) - 2)
 CAP = [(0.0, 3.60), (0.36, 3.60), (0.35, 3.70), (0.15, 4.25), (0.0, 4.25)]
 
 # Name, profile, sRGB colour, glass. The bottle is glass full of liquid, one

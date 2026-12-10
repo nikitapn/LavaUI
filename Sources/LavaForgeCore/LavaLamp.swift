@@ -218,17 +218,25 @@ public struct LavaLampModel: Sendable {
     }
 
     /// The inside radius of the bottle at height `y`, the lathe profile of
-    /// Examples/ForgeDemo/Assets/make_lamp.py — the same table as
-    /// `bottleRadius` in shaders/volume_common.glsl.
+    /// Examples/ForgeDemo/Assets/make_lamp.py — the same curve as
+    /// `bottleRadius` in shaders/volume_common.glsl: a cubic Hermite through
+    /// the table, with slopes from the neighbouring points.
     public func bottleRadius(atY y: Float) -> Float {
         let t = min(max((y - box.min.y) / max(height, 1e-4), 0), 1)
         let ts: [Float] = [0.00, 0.08, 0.22, 0.36, 0.55, 0.73, 0.89, 1.00]
         let rs: [Float] = [0.76, 0.90, 0.96, 0.95, 0.86, 0.72, 0.57, 0.46]
-        for i in 0..<7 where t <= ts[i + 1] {
-            let f = (t - ts[i]) / max(ts[i + 1] - ts[i], 1e-4)
-            return (rs[i] + (rs[i + 1] - rs[i]) * f) * halfWidth
-        }
-        return rs[7] * halfWidth
+        var i = 0
+        while i < 6 && t > ts[i + 1] { i += 1 }
+        let h = ts[i + 1] - ts[i]
+        let m0 = i == 0 ? (rs[1] - rs[0]) / (ts[1] - ts[0])
+                        : (rs[i + 1] - rs[i - 1]) / (ts[i + 1] - ts[i - 1])
+        let m1 = i == 6 ? (rs[7] - rs[6]) / (ts[7] - ts[6])
+                        : (rs[i + 2] - rs[i]) / (ts[i + 2] - ts[i])
+        let x = (t - ts[i]) / h
+        let x2 = x * x, x3 = x2 * x
+        let a = (2 * x3 - 3 * x2 + 1) * rs[i] + (x3 - 2 * x2 + x) * h * m0
+        let b = (-2 * x3 + 3 * x2) * rs[i + 1] + (x3 - x2) * h * m1
+        return (a + b) * halfWidth
     }
 
     /// The pool's surface: its volume spread over the floor.
@@ -725,8 +733,12 @@ public struct LavaLampModel: Sendable {
                 // bottle, where a lamp's big blobs press together and stay two.
                 if bodies[i].contact > 9 && bodies[j].contact > 9,
                    bodies[i].volume + bodies[j].volume <= 2 * Self.typicalVolume(box) {
-                    merge(into: i, from: j)
-                    merged.insert(j)
+                    // Into the bigger: the merged blob stands at their
+                    // middle by volume, so the bigger moves least, and a
+                    // drawn blob that jumped there would visibly slide.
+                    let (keep, gone) = bodies[i].volume >= bodies[j].volume ? (i, j) : (j, i)
+                    merge(into: keep, from: gone)
+                    merged.insert(gone)
                     continue
                 }
                 let n = delta / d

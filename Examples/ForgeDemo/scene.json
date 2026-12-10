@@ -1238,9 +1238,9 @@
         },
         "model" : "lamp",
         "resolution" : [
-          40,
-          72,
-          40
+          64,
+          112,
+          64
         ],
         "threshold" : 0.15
       }

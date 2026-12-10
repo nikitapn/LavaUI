@@ -76,11 +76,31 @@ float sampleField(vec3 worldLocal) {
   return mix(mix(c00, c10, f.y), mix(c01, c11, f.y), f.z);
 }
 
-// Ray-marches through the 3D wax field to measure true optical thickness:
-// 1) 12 steps from the surface toward the lamp bulb (captures self-thickness
-//    AND occlusion by lower wax blobs between this point and the bulb),
-// 2) 6 short steps straight inward along -N (captures thin pinching necks
-//    even when oriented sideways).
+// How much of a straight run through the field is inside the wax. Between
+// two samples on either side of the surface, the part up to where the field
+// crosses zero: counting a sample as all in or all out made the thickness
+// jump by a whole step wherever a sample crossed, and the glow that reads it
+// came out as blotches with a ragged edge.
+float insideLength(vec3 from, vec3 dir, float dist, int steps) {
+  float h = dist / float(steps);
+  float prev = sampleField(from);
+  float len = 0.0;
+  for (int i = 1; i <= steps; ++i) {
+    float v = sampleField(from + dir * (h * float(i)));
+    if (prev > 0.0 && v > 0.0) {
+      len += h;
+    } else if ((prev > 0.0) != (v > 0.0)) {
+      len += h * (prev > 0.0 ? prev / (prev - v) : v / (v - prev));
+    }
+    prev = v;
+  }
+  return len;
+}
+
+// Optical thickness, in volume units:
+// 1) toward the bulb, which counts this blob and any wax below it in the way;
+// 2) a short run straight inwards along -N, which finds thin necks however
+//    they are turned.
 float marchOpticalThickness(vec3 p, vec3 n) {
   vec3 bulbPos = vec3(
     0.5 * (pc.boxMin.x + pc.boxMax.x),
@@ -89,32 +109,26 @@ float marchOpticalThickness(vec3 p, vec3 n) {
   );
   vec3 toBulb = bulbPos - p;
   float bulbDist = length(toBulb);
-  float bulbThickness = 0.0;
-  if (bulbDist > 0.02) {
-    vec3 dir = toBulb / bulbDist;
-    const int kBulbSteps = 12;
-    float marchDist = min(bulbDist, 1.8);
-    float stepLen = marchDist / float(kBulbSteps);
-    for (int i = 0; i < kBulbSteps; ++i) {
-      float t = (float(i) + 0.5) * stepLen;
-      float val = sampleField(p + dir * t);
-      float occ = smoothstep(-0.04, 0.06, val);
-      bulbThickness += occ * stepLen;
-    }
-  }
-
-  float localThickness = 0.0;
-  const int kLocalSteps = 6;
-  const float kLocalSpan = 0.48;
-  float localStep = kLocalSpan / float(kLocalSteps);
-  for (int i = 0; i < kLocalSteps; ++i) {
-    float t = (float(i) + 0.5) * localStep;
-    float val = sampleField(p - n * t);
-    float occ = smoothstep(-0.04, 0.06, val);
-    localThickness += occ * localStep;
-  }
-
+  float bulbThickness = bulbDist > 0.02
+      ? insideLength(p, toBulb / bulbDist, min(bulbDist, 1.8), 24) : 0.0;
+  float localThickness = insideLength(p, -n, 0.48, 8);
   return 0.65 * bulbThickness + 0.70 * localThickness;
+}
+
+// The wax temperature at the vertex, blended between the cell centres
+// around it: a cell's own value is flat across the cell.
+float temperatureAt(vec3 g) {
+  vec3 q = g - 0.5;
+  ivec3 r = ivec3(pc.res.xyz) - 1;
+  ivec3 i0 = clamp(ivec3(floor(q)), ivec3(0), r);
+  ivec3 i1 = min(i0 + 1, r);
+  vec3 f = clamp(q - vec3(i0), vec3(0.0), vec3(1.0));
+  float t000 = vel[cellIndex(uvec3(i0.x, i0.y, i0.z))].w, t100 = vel[cellIndex(uvec3(i1.x, i0.y, i0.z))].w;
+  float t010 = vel[cellIndex(uvec3(i0.x, i1.y, i0.z))].w, t110 = vel[cellIndex(uvec3(i1.x, i1.y, i0.z))].w;
+  float t001 = vel[cellIndex(uvec3(i0.x, i0.y, i1.z))].w, t101 = vel[cellIndex(uvec3(i1.x, i0.y, i1.z))].w;
+  float t011 = vel[cellIndex(uvec3(i0.x, i1.y, i1.z))].w, t111 = vel[cellIndex(uvec3(i1.x, i1.y, i1.z))].w;
+  return mix(mix(mix(t000, t100, f.x), mix(t010, t110, f.x), f.y),
+             mix(mix(t001, t101, f.x), mix(t011, t111, f.x), f.y), f.z);
 }
 
 void main() {
@@ -165,7 +179,7 @@ void main() {
   vec3 g = trilinear3(gc, o) / cellSize();
   vec3 n = dot(g, g) > 1e-12 ? normalize(-g) : normalize(p - 0.5 * (pc.boxMin.xyz + pc.boxMax.xyz));
 
-  float temp = clamp(vel[cellIndex(c)].w, 0.0, 1.0);
+  float temp = clamp(temperatureAt(vec3(c) + o), 0.0, 1.0);
   float opticalThickness = marchOpticalThickness(p, n);
 
   uint at = cellIndex(c) * 8u;

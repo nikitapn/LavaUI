@@ -64,16 +64,22 @@ vec3 cellCenter(uvec3 c) {
 float bottleRadius(float t) {
   float halfW = 0.5 * min(boxSize().x, boxSize().z);
   float u = clamp(t, 0.0, 1.0);
-  // Piecewise-linear profile (t, radius / halfW).
+  // (t, radius / halfW), through which a cubic Hermite curve runs with
+  // slopes from the neighbouring points, as the bottle's own profile does.
   const float ts[8] = float[8](0.00, 0.08, 0.22, 0.36, 0.55, 0.73, 0.89, 1.00);
   const float rs[8] = float[8](0.76, 0.90, 0.96, 0.95, 0.86, 0.72, 0.57, 0.46);
-  for (int i = 0; i < 7; ++i) {
-    if (u <= ts[i + 1]) {
-      float f = (u - ts[i]) / max(ts[i + 1] - ts[i], 1e-4);
-      return mix(rs[i], rs[i + 1], f) * halfW;
-    }
-  }
-  return rs[7] * halfW;
+  int i = 0;
+  while (i < 6 && u > ts[i + 1]) ++i;
+  float h = ts[i + 1] - ts[i];
+  float m0 = i == 0 ? (rs[1] - rs[0]) / (ts[1] - ts[0])
+                    : (rs[i + 1] - rs[i - 1]) / (ts[i + 1] - ts[i - 1]);
+  float m1 = i == 6 ? (rs[7] - rs[6]) / (ts[7] - ts[6])
+                    : (rs[i + 2] - rs[i]) / (ts[i + 2] - ts[i]);
+  float x = (u - ts[i]) / h;
+  float x2 = x * x, x3 = x2 * x;
+  float r = (2.0 * x3 - 3.0 * x2 + 1.0) * rs[i] + (x3 - 2.0 * x2 + x) * h * m0
+          + (-2.0 * x3 + 3.0 * x2) * rs[i + 1] + (x3 - x2) * h * m1;
+  return r * halfW;
 }
 
 bool isSolidCell(ivec3 c) {

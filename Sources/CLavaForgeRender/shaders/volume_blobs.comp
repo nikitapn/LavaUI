@@ -61,7 +61,12 @@ void main() {
   vec2 centerXZ = 0.5 * (pc.boxMin.xz + pc.boxMax.xz);
   float yNorm = (p.y - pc.boxMin.y) / max(boxSize().y, 1e-4);
   float outside = length(p.xz - centerXZ) - bottleRadius(yNorm);
-  float s = min(f - pc.boxMin.w, -outside / cellSize().x);
+  // A smooth minimum rather than min(): the crease min() leaves where wax
+  // meets the glass has no vertex on it, and surface nets cut it into teeth.
+  float a = f - pc.boxMin.w, b = -outside / cellSize().x;
+  const float k = 0.25;
+  float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+  float s = mix(b, a, h) - k * h * (1.0 - h);
   // Outside on every wall, so wax the box cuts through is closed there.
   if (any(equal(g, uvec3(0u))) || any(equal(g, pc.res.xyz))) s = -1.0;
   field[pointIndex(g)] = s;
