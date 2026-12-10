@@ -302,7 +302,11 @@ void main() {
     float yNorm = clamp((vLocal.y - vMaterial.y) /
                         max(vMaterial.z - vMaterial.y, 1e-3), 0.0, 1.0);
     float heightHeat = 1.0 - yNorm;
-    float heat = clamp(mix(heightHeat, vUv.x, 0.55), 0.0, 1.0);
+    // How hot the wax is: its bones' glow (0 cold, 1 just off the plume;
+    // LavaLampModel.glow), so a ball is yellow-orange when it lets go and
+    // goes dark red as it hangs and cools. Height only a little: wax over
+    // the bulb is lit by it, whatever its age.
+    float heat = clamp(mix(heightHeat, vUv.x, 0.85), 0.0, 1.0);
     float opticalDepth = max(vUv.y, 0.0);
 
     vec3 sigma = vec3(1.15, 3.9, 10.5);

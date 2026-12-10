@@ -850,7 +850,19 @@ public struct LavaLampModel: Sendable {
                 out.append(contentsOf: Self.roll(under: b, amount: (1 - f) * (1 - f)))
             }
         }
+        // Drawn by how much they glow, not by temperature.
+        for i in out.indices { out[i].temperature = glow(out[i].temperature) }
         return out
+    }
+
+    /// A temperature as a bone's glow (`Bone.temperature`, 0…1): what the
+    /// wax's colour says about its age. A blob leaves the plume about 0.15
+    /// over the crossover and cools in a minute to a little under it; the
+    /// pool sits 0.08 under. Read raw, all of that is a band of 0.2 the
+    /// colour could not tell apart, and a ball fresh off the plume looked
+    /// as old as one that had hung under the cap for a minute.
+    func glow(_ temperature: Float) -> Float {
+        min(max((temperature - (crossover - 0.07)) / 0.22, 0), 1)
     }
 
     static func bones(of b: Body) -> [Bone] {
