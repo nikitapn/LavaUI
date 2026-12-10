@@ -64,27 +64,27 @@ extern const EmbeddedShader kShadowShaders[3] = {
 
 }  // namespace lf
 
-auto LFRenderer::computeShaders() -> const std::vector<ComputeShaderDesc> & {
+auto WaxVolumes::computeShaders() -> const std::vector<ComputeShaderDesc> & {
   static const std::vector<ComputeShaderDesc> table = {
-    {"volume_field.comp", volume_field_spv, sizeof volume_field_spv, &LFRenderer::volumeField},
-    {"volume_cells.comp", volume_cells_spv, sizeof volume_cells_spv, &LFRenderer::volumeCells},
-    {"volume_quads.comp", volume_quads_spv, sizeof volume_quads_spv, &LFRenderer::volumeQuads},
-    {"fluid_init.comp", fluid_init_spv, sizeof fluid_init_spv, &LFRenderer::fluidInit},
-    {"fluid_clear.comp", fluid_clear_spv, sizeof fluid_clear_spv, &LFRenderer::fluidClear},
-    {"fluid_p2g.comp", fluid_p2g_spv, sizeof fluid_p2g_spv, &LFRenderer::fluidP2G},
-    {"fluid_normalize.comp", fluid_normalize_spv, sizeof fluid_normalize_spv, &LFRenderer::fluidNormalize},
-    {"fluid_smooth.comp", fluid_smooth_spv, sizeof fluid_smooth_spv, &LFRenderer::fluidSmooth},
-    {"fluid_forces.comp", fluid_forces_spv, sizeof fluid_forces_spv, &LFRenderer::fluidForces},
-    {"fluid_pressure.comp", fluid_pressure_spv, sizeof fluid_pressure_spv, &LFRenderer::fluidPressure},
-    {"fluid_project.comp", fluid_project_spv, sizeof fluid_project_spv, &LFRenderer::fluidProject},
-    {"fluid_g2p.comp", fluid_g2p_spv, sizeof fluid_g2p_spv, &LFRenderer::fluidG2P},
-    {"fluid_bin.comp", fluid_bin_spv, sizeof fluid_bin_spv, &LFRenderer::fluidBin},
-    {"fluid_pbf_lambda.comp", fluid_pbf_lambda_spv, sizeof fluid_pbf_lambda_spv, &LFRenderer::fluidPbfLambda},
-    {"fluid_pbf_delta.comp", fluid_pbf_delta_spv, sizeof fluid_pbf_delta_spv, &LFRenderer::fluidPbfDelta},
-    {"fluid_pbf_apply.comp", fluid_pbf_apply_spv, sizeof fluid_pbf_apply_spv, &LFRenderer::fluidPbfApply},
-    {"fluid_st_normal.comp", fluid_st_normal_spv, sizeof fluid_st_normal_spv, &LFRenderer::fluidStNormal},
-    {"fluid_st_force.comp", fluid_st_force_spv, sizeof fluid_st_force_spv, &LFRenderer::fluidStForce},
-    {"volume_blobs.comp", volume_blobs_spv, sizeof volume_blobs_spv, &LFRenderer::volumeBlobs},
+    {"volume_field.comp", volume_field_spv, sizeof volume_field_spv, &WaxVolumes::volumeField},
+    {"volume_cells.comp", volume_cells_spv, sizeof volume_cells_spv, &WaxVolumes::volumeCells},
+    {"volume_quads.comp", volume_quads_spv, sizeof volume_quads_spv, &WaxVolumes::volumeQuads},
+    {"fluid_init.comp", fluid_init_spv, sizeof fluid_init_spv, &WaxVolumes::fluidInit},
+    {"fluid_clear.comp", fluid_clear_spv, sizeof fluid_clear_spv, &WaxVolumes::fluidClear},
+    {"fluid_p2g.comp", fluid_p2g_spv, sizeof fluid_p2g_spv, &WaxVolumes::fluidP2G},
+    {"fluid_normalize.comp", fluid_normalize_spv, sizeof fluid_normalize_spv, &WaxVolumes::fluidNormalize},
+    {"fluid_smooth.comp", fluid_smooth_spv, sizeof fluid_smooth_spv, &WaxVolumes::fluidSmooth},
+    {"fluid_forces.comp", fluid_forces_spv, sizeof fluid_forces_spv, &WaxVolumes::fluidForces},
+    {"fluid_pressure.comp", fluid_pressure_spv, sizeof fluid_pressure_spv, &WaxVolumes::fluidPressure},
+    {"fluid_project.comp", fluid_project_spv, sizeof fluid_project_spv, &WaxVolumes::fluidProject},
+    {"fluid_g2p.comp", fluid_g2p_spv, sizeof fluid_g2p_spv, &WaxVolumes::fluidG2P},
+    {"fluid_bin.comp", fluid_bin_spv, sizeof fluid_bin_spv, &WaxVolumes::fluidBin},
+    {"fluid_pbf_lambda.comp", fluid_pbf_lambda_spv, sizeof fluid_pbf_lambda_spv, &WaxVolumes::fluidPbfLambda},
+    {"fluid_pbf_delta.comp", fluid_pbf_delta_spv, sizeof fluid_pbf_delta_spv, &WaxVolumes::fluidPbfDelta},
+    {"fluid_pbf_apply.comp", fluid_pbf_apply_spv, sizeof fluid_pbf_apply_spv, &WaxVolumes::fluidPbfApply},
+    {"fluid_st_normal.comp", fluid_st_normal_spv, sizeof fluid_st_normal_spv, &WaxVolumes::fluidStNormal},
+    {"fluid_st_force.comp", fluid_st_force_spv, sizeof fluid_st_force_spv, &WaxVolumes::fluidStForce},
+    {"volume_blobs.comp", volume_blobs_spv, sizeof volume_blobs_spv, &WaxVolumes::volumeBlobs},
   };
   return table;
 }

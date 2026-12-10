@@ -565,7 +565,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       return false;
     }
   }
-  return createVolumePipelines(error, cap);
+  return wax.create(error, cap);
 }
 
 bool LFRenderer::buildGraphicsPipelines(
@@ -892,83 +892,5 @@ bool LFRenderer::buildGraphicsPipelines(
   return true;
 }
 
-bool LFRenderer::createComputePipeline(const uint32_t *code, size_t bytes, VkPipeline &out) {
-  VkShaderModuleCreateInfo moduleInfo{
-    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-    .codeSize = bytes,
-    .pCode = code,
-  };
-  VkShaderModule module = VK_NULL_HANDLE;
-  if (vkCreateShaderModule(gpu.device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
-    return false;
-  }
-  VkComputePipelineCreateInfo info{
-    .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
-    .stage = {
-      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
-      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-      .module = module,
-      .pName = "main",
-    },
-    .layout = volumeLayout,
-  };
-  const bool ok = vkCreateComputePipelines(gpu.device, VK_NULL_HANDLE, 1, &info,
-                                           nullptr, &out) == VK_SUCCESS;
-  vkDestroyShaderModule(gpu.device, module, nullptr);
-  return ok;
-}
 
-bool LFRenderer::createVolumePipelines(char *error, size_t cap) {
-  constexpr uint32_t kBindings = 18;
-  VkDescriptorSetLayoutBinding bindings[kBindings];
-  for (uint32_t i = 0; i < kBindings; ++i) {
-    bindings[i] = VkDescriptorSetLayoutBinding{
-      .binding = i,
-      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-      .descriptorCount = 1,
-      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-    };
-  }
-  VkDescriptorSetLayoutCreateInfo setInfo{
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .bindingCount = kBindings,
-    .pBindings = bindings,
-  };
-  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
-                                kBindings * kMaxVolumes};
-  VkDescriptorPoolCreateInfo poolInfo{
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-    .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-    .maxSets = kMaxVolumes,
-    .poolSizeCount = 1,
-    .pPoolSizes = &poolSize,
-  };
-  VkPushConstantRange range{
-    .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
-    .offset = 0,
-    .size = sizeof(VolumePush),
-  };
-  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &volumeSetLayout) != VK_SUCCESS ||
-      vkCreateDescriptorPool(gpu.device, &poolInfo, nullptr, &volumePool) != VK_SUCCESS) {
-    say(error, cap, "volume descriptors failed");
-    return false;
-  }
-  VkPipelineLayoutCreateInfo layoutInfo{
-    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-    .setLayoutCount = 1,
-    .pSetLayouts = &volumeSetLayout,
-    .pushConstantRangeCount = 1,
-    .pPushConstantRanges = &range,
-  };
-  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &volumeLayout) != VK_SUCCESS) {
-    say(error, cap, "volume pipeline layout failed");
-    return false;
-  }
-  for (const ComputeShaderDesc &desc : computeShaders()) {
-    if (!createComputePipeline(desc.code, desc.bytes, this->*desc.pipeline)) {
-      say(error, cap, "volume compute pipeline failed (%s)", desc.file);
-      return false;
-    }
-  }
-  return true;
-}
+

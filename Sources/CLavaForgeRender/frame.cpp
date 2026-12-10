@@ -28,7 +28,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   std::sort(clear.begin(), clear.end(), farthestFirst);
   std::vector<uint32_t> drawable;
   for (uint32_t i = 0; i < volumeCount; ++i) {
-    if (volumes.count(passed[i].volume)) drawable.push_back(i);
+    if (wax.volumes.count(passed[i].volume)) drawable.push_back(i);
   }
 
   Frame frame;
@@ -66,7 +66,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     std::memcpy(as.color, in.color, sizeof as.color);
     as.selected = in.selected;
     as.emissive = in.emissive;
-    frame.volumes.push_back({&volumes.at(in.volume), &in, row});
+    frame.volumes.push_back({&wax.volumes.at(in.volume), &in, row});
     write(rows[row], as);
     // Wax: its heat runs from the bottom of the box to the top.
     rows[row].material[0] = kWax;
@@ -227,8 +227,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     for (const auto &v : frame.volumes) {
       // Zero the range the BLAS will read; recordVolume's first barrier
       // (after its own transfer write) orders this before the quad pass.
-      if (gpu.hasRayQuery) planVolumeBlas(b.cmd, *v.volume);
-      recordVolume(b.cmd, *v.volume, *v.in, v.row);
+      if (gpu.hasRayQuery) wax.planBlas(b.cmd, *v.volume);
+      wax.record(b.cmd, *v.volume, *v.in, v.row);
     }
     barrier(b.cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_VERTEX_INPUT_BIT |
@@ -245,7 +245,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
               rtStage,
               VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR |
                 VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
-      for (const auto &v : frame.volumes) buildVolumeBlas(b.cmd, *v.volume);
+      for (const auto &v : frame.volumes) wax.buildBlas(b.cmd, *v.volume);
       barrier(b.cmd, rtStage, VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR, rtStage,
               VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
     }
@@ -740,7 +740,7 @@ bool LFRenderer::reserve(Buffer &b, uint32_t instanceCount, uint32_t commandCoun
     // Doubled, so a scene that grows one node at a time does not
     // reallocate every frame.
     if (!gpu.allocateShared(b.instances, wantInstances * 2,
-                        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
+                            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) {
       return false;
     }
     VkDescriptorBufferInfo bufferInfo{b.instances.buffer, 0, VK_WHOLE_SIZE};
@@ -760,7 +760,7 @@ bool LFRenderer::reserve(Buffer &b, uint32_t instanceCount, uint32_t commandCoun
   if (b.commands.size < wantCommands) {
     gpu.release(b.commands);
     if (!gpu.allocateShared(b.commands, wantCommands * 2,
-                        VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) {
+                            VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT)) {
       return false;
     }
   }
@@ -778,7 +778,7 @@ void LFRenderer::uploadOverlay(Buffer &b, const LFOverlayVertex *lines, uint32_t
     if (alloc.size < bytes) {
       gpu.release(alloc);
       if (!gpu.allocateShared(alloc, std::max<VkDeviceSize>(bytes * 2, 4096),
-                          VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
+                              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT)) {
         return 0;
       }
     }

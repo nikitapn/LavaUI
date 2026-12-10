@@ -18,14 +18,7 @@ LFRenderer::~LFRenderer() {
       gpu.release(mesh.indices);
     }
     meshes.clear();
-    for (auto &[handle, volume] : volumes) releaseVolume(volume);
-    volumes.clear();
-    for (VkPipeline p : {volumeField, volumeCells, volumeQuads, fluidInit,
-                         fluidClear, fluidP2G, fluidNormalize, fluidSmooth,
-                         fluidForces, fluidPressure, fluidProject, fluidG2P,
-                         fluidBin, fluidPbfLambda, fluidPbfDelta, fluidPbfApply,
-                         fluidStNormal, fluidStForce, volumeBlobs,
-                         blendPipeline, glassPipeline, copyPipeline,
+    for (VkPipeline p : {blendPipeline, glassPipeline, copyPipeline,
                          linePipeline, overlayTriPipeline,
                          bloomDownPipeline, bloomUpPipeline,
                          tonemapPipeline, shadowPipeline}) {
@@ -39,9 +32,6 @@ LFRenderer::~LFRenderer() {
     if (shadowCube) vmaDestroyImage(gpu.allocator, shadowCube, shadowCubeAlloc);
     if (shadowSampler) vkDestroySampler(gpu.device, shadowSampler, nullptr);
     if (shadowPass) vkDestroyRenderPass(gpu.device, shadowPass, nullptr);
-    if (volumeLayout) vkDestroyPipelineLayout(gpu.device, volumeLayout, nullptr);
-    if (volumePool) vkDestroyDescriptorPool(gpu.device, volumePool, nullptr);
-    if (volumeSetLayout) vkDestroyDescriptorSetLayout(gpu.device, volumeSetLayout, nullptr);
     if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
     if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
@@ -352,9 +342,9 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
       : 0;
   if (!r->gpu.upload(mesh.vertices, vertices, VkDeviceSize(vertex_count) * sizeof(LFVertex),
-                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
+                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
       !r->gpu.upload(mesh.indices, indices, VkDeviceSize(index_count) * sizeof(uint32_t),
-                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
     r->gpu.release(mesh.vertices);
     say(error, error_capacity, "could not upload %u vertices", vertex_count);
     return 0;
@@ -386,29 +376,11 @@ void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
 
 uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,
                                    uint32_t z, char *error, size_t error_capacity) {
-  if (x < 2 || y < 2 || z < 2 || x > 256 || y > 256 || z > 256) {
-    say(error, error_capacity, "a volume is 2 to 256 cells along each axis, not %ux%ux%u", x, y, z);
-    return 0;
-  }
-  Volume volume;
-  volume.res[0] = x;
-  volume.res[1] = y;
-  volume.res[2] = z;
-  if (!r->makeVolume(volume, error, error_capacity)) {
-    r->releaseVolume(volume);
-    return 0;
-  }
-  const uint32_t handle = r->nextVolume++;
-  r->volumes[handle] = volume;
-  return handle;
+  return r->wax.add(x, y, z, error, error_capacity);
 }
 
 void lf_renderer_destroy_volume(LFRenderer *r, uint32_t handle) {
-  auto it = r->volumes.find(handle);
-  if (it == r->volumes.end()) return;
-  vkDeviceWaitIdle(r->gpu.device);
-  r->releaseVolume(it->second);
-  r->volumes.erase(it);
+  r->wax.remove(handle);
 }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {

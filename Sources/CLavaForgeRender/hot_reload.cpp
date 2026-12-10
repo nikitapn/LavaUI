@@ -267,70 +267,8 @@ int LFRenderer::pollShaders() {
     }
   }
 
-  // 2. Compute shaders (volume_common.glsl triggers an atomic rebuild of all
-  //    19 compute passes; a single .comp file rebuilds just that pass).
-  const auto &computes = computeShaders();
-  if (changed.count("volume_common.glsl")) {
-    std::vector<VkPipeline> made(computes.size(), VK_NULL_HANDLE);
-    bool allOk = true;
-    for (size_t i = 0; i < computes.size(); ++i) {
-      std::vector<uint32_t> spv;
-      std::string err;
-      const std::string path = shaderDir + "/" + computes[i].file;
-      if (!compileShaderToSpv(path, spv, err)) {
-        fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
-                computes[i].file, err.c_str());
-        allOk = false;
-        break;
-      }
-      if (!createComputePipeline(spv.data(), spv.size() * 4, made[i])) {
-        fprintf(stderr, "LavaForgeRender: compute pipeline rebuild failed (%s)\n",
-                computes[i].file);
-        allOk = false;
-        break;
-      }
-    }
-    if (allOk) {
-      vkDeviceWaitIdle(gpu.device);
-      for (size_t i = 0; i < computes.size(); ++i) {
-        VkPipeline &slot = this->*computes[i].pipeline;
-        if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
-        slot = made[i];
-      }
-      reloaded += int(computes.size());
-      fprintf(stderr,
-              "LavaForgeRender: hot-reloaded volume_common.glsl (%zu compute pipelines)\n",
-              computes.size());
-    } else {
-      for (VkPipeline p : made) {
-        if (p) vkDestroyPipeline(gpu.device, p, nullptr);
-      }
-    }
-  } else {
-    for (const ComputeShaderDesc &desc : computes) {
-      if (!changed.count(desc.file)) continue;
-      std::vector<uint32_t> spv;
-      std::string err;
-      const std::string path = shaderDir + "/" + desc.file;
-      if (!compileShaderToSpv(path, spv, err)) {
-        fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
-                desc.file, err.c_str());
-        continue;
-      }
-      VkPipeline made = VK_NULL_HANDLE;
-      if (!createComputePipeline(spv.data(), spv.size() * 4, made)) {
-        fprintf(stderr, "LavaForgeRender: compute pipeline rebuild failed (%s)\n",
-                desc.file);
-        continue;
-      }
-      vkDeviceWaitIdle(gpu.device);
-      VkPipeline &slot = this->*desc.pipeline;
-      if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
-      slot = made;
-      reloaded += 1;
-      fprintf(stderr, "LavaForgeRender: hot-reloaded %s\n", desc.file);
-    }
-  }
+  // 2. The wax's compute shaders.
+  reloaded += wax.reload(changed, shaderDir);
 
   return reloaded;
 }

@@ -496,7 +496,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   };
   if (vkAllocateDescriptorSets(gpu.device, &setAlloc, &b.set) != VK_SUCCESS ||
       !gpu.allocateShared(b.lightsBuffer, sizeof(GpuLightsBuffer),
-                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
+                          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
       !reserve(b, 0, 0)) {
     say(error, cap, "instance table failed");
     return false;

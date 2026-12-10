@@ -1,13 +1,132 @@
-// Wax volumes: their buffers, and the compute passes that make their
-// surface each frame — the fluid simulation or the lamp's bones, then
-// surface nets.
+// See volumes.hpp.
 
 #include "renderer_internal.hpp"
 
-bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
+namespace lf {
+
+WaxVolumes::~WaxVolumes() {
+  if (!gpu.device) return;
+  for (auto &[handle, volume] : volumes) releaseVolume(volume);
+  volumes.clear();
+  for (const ComputeShaderDesc &desc : computeShaders()) {
+    if (this->*desc.pipeline) vkDestroyPipeline(gpu.device, this->*desc.pipeline, nullptr);
+  }
+  if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
+  if (pool) vkDestroyDescriptorPool(gpu.device, pool, nullptr);
+  if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
+}
+
+bool WaxVolumes::create(char *error, size_t cap) {
+  constexpr uint32_t kBindings = 18;
+  VkDescriptorSetLayoutBinding bindings[kBindings];
+  for (uint32_t i = 0; i < kBindings; ++i) {
+    bindings[i] = VkDescriptorSetLayoutBinding{
+      .binding = i,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .descriptorCount = 1,
+      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    };
+  }
+  VkDescriptorSetLayoutCreateInfo setInfo{
+    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+    .bindingCount = kBindings,
+    .pBindings = bindings,
+  };
+  VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                                kBindings * kMaxVolumes};
+  VkDescriptorPoolCreateInfo poolInfo{
+    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+    .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+    .maxSets = kMaxVolumes,
+    .poolSizeCount = 1,
+    .pPoolSizes = &poolSize,
+  };
+  VkPushConstantRange range{
+    .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT,
+    .offset = 0,
+    .size = sizeof(VolumePush),
+  };
+  if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &setLayout) != VK_SUCCESS ||
+      vkCreateDescriptorPool(gpu.device, &poolInfo, nullptr, &pool) != VK_SUCCESS) {
+    say(error, cap, "volume descriptors failed");
+    return false;
+  }
+  VkPipelineLayoutCreateInfo layoutInfo{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+    .setLayoutCount = 1,
+    .pSetLayouts = &setLayout,
+    .pushConstantRangeCount = 1,
+    .pPushConstantRanges = &range,
+  };
+  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS) {
+    say(error, cap, "volume pipeline layout failed");
+    return false;
+  }
+  for (const ComputeShaderDesc &desc : computeShaders()) {
+    if (!createComputePipeline(desc.code, desc.bytes, this->*desc.pipeline)) {
+      say(error, cap, "volume compute pipeline failed (%s)", desc.file);
+      return false;
+    }
+  }
+  return true;
+}
+
+bool WaxVolumes::createComputePipeline(const uint32_t *code, size_t bytes, VkPipeline &out) {
+  VkShaderModuleCreateInfo moduleInfo{
+    .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
+    .codeSize = bytes,
+    .pCode = code,
+  };
+  VkShaderModule module = VK_NULL_HANDLE;
+  if (vkCreateShaderModule(gpu.device, &moduleInfo, nullptr, &module) != VK_SUCCESS) {
+    return false;
+  }
+  VkComputePipelineCreateInfo info{
+    .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
+    .stage = {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_COMPUTE_BIT,
+      .module = module,
+      .pName = "main",
+    },
+    .layout = layout,
+  };
+  const bool ok = vkCreateComputePipelines(gpu.device, VK_NULL_HANDLE, 1, &info,
+                                           nullptr, &out) == VK_SUCCESS;
+  vkDestroyShaderModule(gpu.device, module, nullptr);
+  return ok;
+}
+
+uint32_t WaxVolumes::add(uint32_t x, uint32_t y, uint32_t z, char *error, size_t cap) {
+  if (x < 2 || y < 2 || z < 2 || x > 256 || y > 256 || z > 256) {
+    say(error, cap, "a volume is 2 to 256 cells along each axis, not %ux%ux%u", x, y, z);
+    return 0;
+  }
+  Volume volume;
+  volume.res[0] = x;
+  volume.res[1] = y;
+  volume.res[2] = z;
+  if (!makeVolume(volume, error, cap)) {
+    releaseVolume(volume);
+    return 0;
+  }
+  const uint32_t handle = next++;
+  volumes[handle] = volume;
+  return handle;
+}
+
+void WaxVolumes::remove(uint32_t handle) {
+  auto it = volumes.find(handle);
+  if (it == volumes.end()) return;
+  vkDeviceWaitIdle(gpu.device);
+  releaseVolume(it->second);
+  volumes.erase(it);
+}
+
+bool WaxVolumes::makeVolume(Volume &v, char *error, size_t cap) {
   const auto local = [&](Allocation &out, VkDeviceSize size, VkBufferUsageFlags usage) {
     return gpu.allocate(out, size, usage | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
   };
   const VkDeviceSize nCells = VkDeviceSize(v.cells());
   // The surface is also a BLAS's input on RT GPUs.
@@ -28,7 +147,7 @@ bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
                VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
       (gpu.hasRayQuery &&
        !gpu.allocateShared(v.countReadback, sizeof(uint32_t),
-                       VK_BUFFER_USAGE_TRANSFER_DST_BIT)) ||
+                           VK_BUFFER_USAGE_TRANSFER_DST_BIT)) ||
       !local(v.accum, nCells * 5 * sizeof(int32_t), 0) ||
       !local(v.vel, nCells * 4 * sizeof(float), 0) ||
       !local(v.velOld, nCells * 4 * sizeof(float), 0) ||
@@ -48,9 +167,9 @@ bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
   if (v.countReadback.mapped) *static_cast<uint32_t *>(v.countReadback.mapped) = 0;
   VkDescriptorSetAllocateInfo alloc{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-    .descriptorPool = volumePool,
+    .descriptorPool = pool,
     .descriptorSetCount = 1,
-    .pSetLayouts = &volumeSetLayout,
+    .pSetLayouts = &setLayout,
   };
   if (vkAllocateDescriptorSets(gpu.device, &alloc, &v.set) != VK_SUCCESS) {
     v.set = VK_NULL_HANDLE;
@@ -80,7 +199,7 @@ bool LFRenderer::makeVolume(Volume &v, char *error, size_t cap) {
   return true;
 }
 
-void LFRenderer::releaseVolume(Volume &v) {
+void WaxVolumes::releaseVolume(Volume &v) {
   if (v.blas && gpu.destroyAS) gpu.destroyAS(gpu.device, v.blas, nullptr);
   v.blas = VK_NULL_HANDLE;
   v.blasAddress = 0;
@@ -93,12 +212,12 @@ void LFRenderer::releaseVolume(Volume &v) {
                         &v.lambda, &v.delta, &v.accel, &v.blobs}) {
     gpu.release(*a);
   }
-  if (v.set) vkFreeDescriptorSets(gpu.device, volumePool, 1, &v.set);
+  if (v.set) vkFreeDescriptorSets(gpu.device, pool, 1, &v.set);
   v.set = VK_NULL_HANDLE;
 }
 
-void LFRenderer::recordVolume(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
-                              uint32_t row) {
+void WaxVolumes::record(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
+                        uint32_t row) {
   const VkDrawIndexedIndirectCommand start{
     .indexCount = 0, .instanceCount = 1, .firstIndex = 0, .vertexOffset = 0,
     .firstInstance = row,
@@ -135,12 +254,12 @@ void LFRenderer::recordVolume(VkCommandBuffer cmd, Volume &v, const LFVolume &in
   push.fluid2[2] = in.fluid.cohesion;
   push.fluid2[3] = 0.0f;
 
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeLayout, 0, 1,
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1,
                           &v.set, 0, nullptr);
   auto pushNow = [&](uint32_t passParam) {
     push.params[0] = passParam;
     push.params[1] = v.frameCounter;
-    vkCmdPushConstants(cmd, volumeLayout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0,
                        sizeof push, &push);
   };
   auto computeBarrier = [&]() {
@@ -285,13 +404,176 @@ void LFRenderer::recordVolume(VkCommandBuffer cmd, Volume &v, const LFVolume &in
   vkCmdDispatch(cmd, px, py, pz);
 }
 
-void LFRenderer::barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage,
-                         VkAccessFlags srcAccess, VkPipelineStageFlags dstStage,
-                         VkAccessFlags dstAccess) {
-  VkMemoryBarrier memory{
-    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-    .srcAccessMask = srcAccess,
-    .dstAccessMask = dstAccess,
-  };
-  vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &memory, 0, nullptr, 0, nullptr);
+void WaxVolumes::planBlas(VkCommandBuffer cmd, Volume &v) {
+  const uint32_t capacity = v.indexCapacity() / 3;
+  const uint32_t counted =
+    v.countReadback.mapped ? *static_cast<const uint32_t *>(v.countReadback.mapped) / 3 : 0;
+  // A margin, so a surface that grew since the count was taken is still
+  // all in; what falls past it is missing from the shadows for a frame.
+  const uint32_t want = std::min(capacity, counted + counted / 4 + 4096);
+  if (want > v.blasCapacity) {
+    vkDeviceWaitIdle(gpu.device);  // rare: growth only, and older frames use it
+    if (v.blas && gpu.destroyAS) gpu.destroyAS(gpu.device, v.blas, nullptr);
+    v.blas = VK_NULL_HANDLE;
+    v.blasAddress = 0;
+    gpu.release(v.blasBuffer);
+    gpu.release(v.blasScratch);
+    const uint32_t grown = std::min(capacity, want + want / 2);
+    VkAccelerationStructureGeometryKHR geom = geometry(v);
+    VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(geom);
+    VkAccelerationStructureBuildSizesInfoKHR sizes{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+    };
+    gpu.getASBuildSizes(gpu.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info,
+                        &grown, &sizes);
+    VkAccelerationStructureCreateInfoKHR createInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+      .size = sizes.accelerationStructureSize,
+      .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+    };
+    const bool ok =
+      gpu.allocate(v.blasBuffer, sizes.accelerationStructureSize,
+                   VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+      gpu.allocate(v.blasScratch, sizes.buildScratchSize + gpu.scratchAlign,
+                   VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                   VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+      (createInfo.buffer = v.blasBuffer.buffer,
+       gpu.createAS(gpu.device, &createInfo, nullptr, &v.blas) == VK_SUCCESS);
+    if (!ok) {
+      gpu.release(v.blasBuffer);
+      gpu.release(v.blasScratch);
+      v.blas = VK_NULL_HANDLE;
+      v.blasCapacity = 0;
+      v.blasTriangles = 0;
+      return;
+    }
+    VkAccelerationStructureDeviceAddressInfoKHR addrInfo{
+      .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+      .accelerationStructure = v.blas,
+    };
+    v.blasAddress = gpu.getASAddress(gpu.device, &addrInfo);
+    v.blasCapacity = grown;
+  }
+  v.blasTriangles = want;
+  vkCmdFillBuffer(cmd, v.indices.buffer, 0, VkDeviceSize(want) * 3 * sizeof(uint32_t), 0);
 }
+
+VkAccelerationStructureGeometryKHR WaxVolumes::geometry(const Volume &v) const {
+  VkAccelerationStructureGeometryTrianglesDataKHR triangles{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+    .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+    .vertexData = {.deviceAddress = gpu.bufferAddress(v.vertices.buffer)},
+    .vertexStride = sizeof(LFVertex),
+    .maxVertex = v.cells() - 1,
+    .indexType = VK_INDEX_TYPE_UINT32,
+    .indexData = {.deviceAddress = gpu.bufferAddress(v.indices.buffer)},
+  };
+  return VkAccelerationStructureGeometryKHR{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+    .geometry = {.triangles = triangles},
+  };
+}
+
+VkAccelerationStructureBuildGeometryInfoKHR WaxVolumes::buildInfo(
+    const VkAccelerationStructureGeometryKHR &geom) {
+  return VkAccelerationStructureBuildGeometryInfoKHR{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+    .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+    .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .geometryCount = 1,
+    .pGeometries = &geom,
+  };
+}
+
+void WaxVolumes::buildBlas(VkCommandBuffer cmd, Volume &v) {
+  if (v.countReadback.buffer) {
+    VkBufferCopy copy{offsetof(VkDrawIndexedIndirectCommand, indexCount), 0,
+                      sizeof(uint32_t)};
+    vkCmdCopyBuffer(cmd, v.command.buffer, v.countReadback.buffer, 1, &copy);
+  }
+  if (!v.blas || v.blasTriangles == 0) return;
+  VkAccelerationStructureGeometryKHR geom = geometry(v);
+  VkAccelerationStructureBuildGeometryInfoKHR info = buildInfo(geom);
+  info.dstAccelerationStructure = v.blas;
+  info.scratchData.deviceAddress = alignUp(gpu.bufferAddress(v.blasScratch.buffer), gpu.scratchAlign);
+  VkAccelerationStructureBuildRangeInfoKHR range{.primitiveCount = v.blasTriangles};
+  const VkAccelerationStructureBuildRangeInfoKHR *pRange = &range;
+  gpu.cmdBuildAS(cmd, 1, &info, &pRange);
+}
+
+int WaxVolumes::reload(const std::set<std::string> &changed, const std::string &shaderDir) {
+  int reloaded = 0;
+  // Compute shaders (volume_common.glsl triggers an atomic rebuild of all
+  //    19 compute passes; a single .comp file rebuilds just that pass).
+  const auto &computes = computeShaders();
+  if (changed.count("volume_common.glsl")) {
+    std::vector<VkPipeline> made(computes.size(), VK_NULL_HANDLE);
+    bool allOk = true;
+    for (size_t i = 0; i < computes.size(); ++i) {
+      std::vector<uint32_t> spv;
+      std::string err;
+      const std::string path = shaderDir + "/" + computes[i].file;
+      if (!compileShaderToSpv(path, spv, err)) {
+        fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
+                computes[i].file, err.c_str());
+        allOk = false;
+        break;
+      }
+      if (!createComputePipeline(spv.data(), spv.size() * 4, made[i])) {
+        fprintf(stderr, "LavaForgeRender: compute pipeline rebuild failed (%s)\n",
+                computes[i].file);
+        allOk = false;
+        break;
+      }
+    }
+    if (allOk) {
+      vkDeviceWaitIdle(gpu.device);
+      for (size_t i = 0; i < computes.size(); ++i) {
+        VkPipeline &slot = this->*computes[i].pipeline;
+        if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
+        slot = made[i];
+      }
+      reloaded += int(computes.size());
+      fprintf(stderr,
+              "LavaForgeRender: hot-reloaded volume_common.glsl (%zu compute pipelines)\n",
+              computes.size());
+    } else {
+      for (VkPipeline p : made) {
+        if (p) vkDestroyPipeline(gpu.device, p, nullptr);
+      }
+    }
+  } else {
+    for (const ComputeShaderDesc &desc : computes) {
+      if (!changed.count(desc.file)) continue;
+      std::vector<uint32_t> spv;
+      std::string err;
+      const std::string path = shaderDir + "/" + desc.file;
+      if (!compileShaderToSpv(path, spv, err)) {
+        fprintf(stderr, "LavaForgeRender: shader compile failed (%s):\n%s\n",
+                desc.file, err.c_str());
+        continue;
+      }
+      VkPipeline made = VK_NULL_HANDLE;
+      if (!createComputePipeline(spv.data(), spv.size() * 4, made)) {
+        fprintf(stderr, "LavaForgeRender: compute pipeline rebuild failed (%s)\n",
+                desc.file);
+        continue;
+      }
+      vkDeviceWaitIdle(gpu.device);
+      VkPipeline &slot = this->*desc.pipeline;
+      if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
+      slot = made;
+      reloaded += 1;
+      fprintf(stderr, "LavaForgeRender: hot-reloaded %s\n", desc.file);
+    }
+  }
+
+  return reloaded;
+}
+
+}  // namespace lf

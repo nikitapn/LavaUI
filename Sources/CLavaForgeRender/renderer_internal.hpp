@@ -238,6 +238,25 @@ constexpr uint32_t kBinCapacity = 16;
 
 /// A GPU FLIP/PIC fluid volume, simulated and meshed (surface nets) on the GPU
 /// every frame — see shaders/volume_common.glsl and shaders/fluid_*.comp.
+/// `addr` rounded up to a multiple of `align` (a power of two).
+inline VkDeviceAddress alignUp(VkDeviceAddress addr, VkDeviceSize align) {
+  if (align <= 1) return addr;
+  return (addr + align - 1) & ~(align - 1);
+}
+
+/// A global memory barrier: everything `srcStage` wrote with `srcAccess` is
+/// visible to `dstStage` reading with `dstAccess`.
+inline void barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage,
+                    VkAccessFlags srcAccess, VkPipelineStageFlags dstStage,
+                    VkAccessFlags dstAccess) {
+  VkMemoryBarrier memory{
+    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    .srcAccessMask = srcAccess,
+    .dstAccessMask = dstAccess,
+  };
+  vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &memory, 0, nullptr, 0, nullptr);
+}
+
 struct Volume {
   uint32_t res[3] = {0, 0, 0};
   Allocation particles;
@@ -425,6 +444,7 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 
 #include "gpu.hpp"
 #include "shadows.hpp"
+#include "volumes.hpp"
 
 namespace lf {
 
@@ -491,6 +511,8 @@ struct LFRenderer {
   Gpu gpu;
   /// Denoised ray-traced shadows (shadows.hpp), on RT GPUs.
   ShadowDenoiser shadows{gpu};
+  /// Wax volumes and the compute passes that mesh them (volumes.hpp).
+  WaxVolumes wax{gpu};
 
   // A frame is two passes. The first draws everything opaque into `scene`,
   // an image of our own; the second copies it into the buffer the
@@ -560,30 +582,6 @@ struct LFRenderer {
   std::map<uint32_t, Mesh> meshes;
   uint32_t nextMesh = 1;
 
-  VkDescriptorSetLayout volumeSetLayout = VK_NULL_HANDLE;
-  VkDescriptorPool volumePool = VK_NULL_HANDLE;
-  VkPipelineLayout volumeLayout = VK_NULL_HANDLE;
-  VkPipeline volumeField = VK_NULL_HANDLE;
-  VkPipeline volumeCells = VK_NULL_HANDLE;
-  VkPipeline volumeQuads = VK_NULL_HANDLE;
-  VkPipeline fluidInit = VK_NULL_HANDLE;
-  VkPipeline fluidClear = VK_NULL_HANDLE;
-  VkPipeline fluidP2G = VK_NULL_HANDLE;
-  VkPipeline fluidNormalize = VK_NULL_HANDLE;
-  VkPipeline fluidSmooth = VK_NULL_HANDLE;
-  VkPipeline fluidForces = VK_NULL_HANDLE;
-  VkPipeline fluidPressure = VK_NULL_HANDLE;
-  VkPipeline fluidProject = VK_NULL_HANDLE;
-  VkPipeline fluidG2P = VK_NULL_HANDLE;
-  VkPipeline fluidBin = VK_NULL_HANDLE;
-  VkPipeline fluidPbfLambda = VK_NULL_HANDLE;
-  VkPipeline fluidPbfDelta = VK_NULL_HANDLE;
-  VkPipeline fluidPbfApply = VK_NULL_HANDLE;
-  VkPipeline fluidStNormal = VK_NULL_HANDLE;
-  VkPipeline fluidStForce = VK_NULL_HANDLE;
-  VkPipeline volumeBlobs = VK_NULL_HANDLE;
-  std::map<uint32_t, Volume> volumes;
-  uint32_t nextVolume = 1;
   bool warnedNoVolumes = false;
 
   bool hasMsaa() const { return gpu.samples != VK_SAMPLE_COUNT_1_BIT; }
@@ -599,20 +597,6 @@ struct LFRenderer {
   int inotifyFd = -1;
   int shaderWatch = -1;
   std::vector<uint32_t> graphicsSpv[kGraphicsShaderCount];
-
-  struct ComputeShaderDesc {
-    const char *file;
-    const uint32_t *code;
-    size_t bytes;
-    VkPipeline LFRenderer::*pipeline;
-  };
-
-  static const std::vector<ComputeShaderDesc> &computeShaders();
-
-  static VkDeviceAddress alignUp(VkDeviceAddress addr, VkDeviceSize align) {
-    if (align <= 1) return addr;
-    return (addr + align - 1) & ~(align - 1);
-  }
 
   void destroyMeshBlas(Mesh &mesh);
 
@@ -650,43 +634,11 @@ struct LFRenderer {
       const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
       VkPipeline made[kGraphicsPipelines], char *error, size_t cap);
 
-  bool createComputePipeline(const uint32_t *code, size_t bytes, VkPipeline &out);
-
-  bool createVolumePipelines(char *error, size_t cap);
-
   // ─── Shader hot reload (inotify) ───────────────────────────────────────
 
   bool watchShaders(const char *dir);
 
   int pollShaders();
-
-  // ─── Volumes ───────────────────────────────────────────────────────────
-
-  bool makeVolume(Volume &v, char *error, size_t cap);
-
-  /// Sizes this frame's wax BLAS from the last index count read back, grows
-  /// its buffers if that needs more, and zeroes the indices it will read.
-  void planVolumeBlas(VkCommandBuffer cmd, Volume &v);
-
-  VkAccelerationStructureGeometryKHR volumeGeometry(const Volume &v) const;
-
-  static VkAccelerationStructureBuildGeometryInfoKHR volumeBuildInfo(
-      const VkAccelerationStructureGeometryKHR &geom);
-
-  /// Rebuilds the wax BLAS over this frame's surface, and copies the index
-  /// count the quad pass wrote back for the next frame's sizing.
-  void buildVolumeBlas(VkCommandBuffer cmd, Volume &v);
-
-  void releaseVolume(Volume &v);
-
-  /// Steps the GPU FLIP/PIC fluid simulation for `v` and extracts its
-  /// surface-nets mesh before the render pass.
-  void recordVolume(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
-                    uint32_t row);
-
-  static void barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage,
-                      VkAccessFlags srcAccess, VkPipelineStageFlags dstStage,
-                      VkAccessFlags dstAccess);
 
   // ─── Buffers ───────────────────────────────────────────────────────────
 
