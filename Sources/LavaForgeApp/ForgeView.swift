@@ -153,6 +153,16 @@ private struct Toolbar: View {
                 session.toggleStudioLight()
             }
             .agentId("lighting-mode")
+            HStack(spacing: 4) {
+                Button("Normals", style: session.debugView & 1 != 0 ? activeStyle : style) {
+                    session.toggleDebugView(1)
+                }
+                .agentId("debug-normals")
+                Button("Wire", style: session.debugView & 2 != 0 ? activeStyle : style) {
+                    session.toggleDebugView(2)
+                }
+                .agentId("debug-wire")
+            }
             if session.lampSelected {
                 Button("Clips", style: session.showsClips ? activeStyle : style) {
                     session.showsClips.toggle()

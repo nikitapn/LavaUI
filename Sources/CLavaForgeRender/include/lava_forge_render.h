@@ -222,6 +222,16 @@ void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
 void lf_renderer_set_lights(LFRenderer *renderer, const LFLight *lights,
                             uint32_t count);
 
+/// Debug views, for `lf_renderer_set_debug_view`: surfaces coloured by their
+/// interpolated normal (world space, xyz → rgb, unlit, no glass), and every
+/// opaque triangle's edges over whatever is drawn.
+#define LF_DEBUG_NORMALS   1u
+#define LF_DEBUG_WIREFRAME 2u
+
+/// LF_DEBUG_* flags for the frames after this; 0 is the scene as lit. A
+/// device without `fillModeNonSolid` draws no wireframe.
+void lf_renderer_set_debug_view(LFRenderer *renderer, uint32_t flags);
+
 /// Draws into buffer `index` of render target `target` (0 = main, 1 = camera
 /// preview). Set `step_volumes` to 0 on secondary targets so the fluid
 /// simulation does not advance twice per frame.

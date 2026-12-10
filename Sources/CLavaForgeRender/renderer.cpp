@@ -131,6 +131,8 @@ const char *const kDeviceExtensions[] = {
 struct PushConstants {
   float viewProj[16];
   float eye[4];
+  /// x: LF_DEBUG_* flags; y: 1 while drawing the wireframe over the scene.
+  float debug[4];
 };
 static_assert(sizeof(PushConstants) <= 128, "the guaranteed push size");
 
@@ -431,6 +433,10 @@ struct EmbeddedShader {
   size_t bytes;
 };
 
+/// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
+/// the device can draw polygons as lines.
+constexpr uint32_t kGraphicsPipelines = 11;
+
 constexpr EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"mesh.vert", mesh_vert_spv, sizeof mesh_vert_spv},
   {"mesh.frag", mesh_frag_spv, sizeof mesh_frag_spv},
@@ -677,6 +683,13 @@ struct LFRenderer {
   /// mesh is drawn directly instead, with the same arguments.
   bool indirectFirstInstance = false;
   bool wideLines = false;
+  /// `fillModeNonSolid`: without it there is no wireframe.
+  bool lineFill = false;
+  /// LF_DEBUG_* (`lf_renderer_set_debug_view`).
+  uint32_t debugView = 0;
+  /// The opaque pipeline's twin drawing edges: polygon mode LINE, tested
+  /// against the scene's depth, pulled towards the eye so it wins there.
+  VkPipeline wirePipeline = VK_NULL_HANDLE;
 
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.
@@ -1176,6 +1189,7 @@ struct LFRenderer {
       if (volumePool) vkDestroyDescriptorPool(device, volumePool, nullptr);
       if (volumeSetLayout) vkDestroyDescriptorSetLayout(device, volumeSetLayout, nullptr);
       if (pipeline) vkDestroyPipeline(device, pipeline, nullptr);
+      if (wirePipeline) vkDestroyPipeline(device, wirePipeline, nullptr);
       if (layout) vkDestroyPipelineLayout(device, layout, nullptr);
       if (bloomLayout) vkDestroyPipelineLayout(device, bloomLayout, nullptr);
       if (tonemapLayout) vkDestroyPipelineLayout(device, tonemapLayout, nullptr);
@@ -1538,6 +1552,8 @@ struct LFRenderer {
     indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
     enabled.wideLines = supported.wideLines;
     wideLines = supported.wideLines == VK_TRUE;
+    enabled.fillModeNonSolid = supported.fillModeNonSolid;
+    lineFill = supported.fillModeNonSolid == VK_TRUE;
     enabled.imageCubeArray = supported.imageCubeArray;
 
     // Probe optional hardware ray tracing (VK_KHR_ray_query + BLAS/TLAS).
@@ -2232,7 +2248,7 @@ struct LFRenderer {
       return false;
     }
 
-    VkPipeline made[10] = {};
+    VkPipeline made[kGraphicsPipelines] = {};
     if (!buildGraphicsPipelines(graphicsSpv, made, error, cap)) return false;
     pipeline = made[0];
     blendPipeline = made[1];
@@ -2244,6 +2260,7 @@ struct LFRenderer {
     bloomUpPipeline = made[7];
     tonemapPipeline = made[8];
     shadowPipeline = made[9];
+    wirePipeline = made[10];
     if (hasRayQuery && !createShadowDenoise(error, cap)) return false;
     return createVolumePipelines(error, cap);
   }
@@ -2599,7 +2616,7 @@ struct LFRenderer {
 
   bool buildGraphicsPipelines(
       const std::vector<uint32_t> (&spv)[kGraphicsShaderCount],
-      VkPipeline made[10], char *error, size_t cap) {
+      VkPipeline made[kGraphicsPipelines], char *error, size_t cap) {
     auto module = [this, &spv](GraphicsShaderIndex idx) {
       const uint32_t *code =
         spv[idx].empty() ? kGraphicsShaders[idx].code : spv[idx].data();
@@ -2839,8 +2856,8 @@ struct LFRenderer {
       .attachmentCount = 0,
     };
 
-    VkGraphicsPipelineCreateInfo infos[10] = {
-      info, info, info, info, info, info, info, info, info, info,
+    VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
+      info, info, info, info, info, info, info, info, info, info, info,
     };
     infos[1].pDepthStencilState = &seeThroughDepth;
     infos[1].pColorBlendState = &over;
@@ -2890,8 +2907,23 @@ struct LFRenderer {
     infos[9].pMultisampleState = &multisample1x;
     infos[9].pColorBlendState = &noColorBlend;
     infos[9].renderPass = shadowPass;
+    // Wireframe (debug view): the mesh's own shaders, which answer with the
+    // line's colour while `debug.y` is set. Both faces, so the far side of
+    // the wax shows through where nothing opaque hides it; the bias pulls
+    // the edges in front of the faces they bound, or half would z-fight.
+    VkPipelineRasterizationStateCreateInfo wireRaster = bothFaces;
+    wireRaster.polygonMode = VK_POLYGON_MODE_LINE;
+    wireRaster.depthBiasEnable = VK_TRUE;
+    wireRaster.depthBiasConstantFactor = -2.0f;
+    wireRaster.depthBiasSlopeFactor = -1.5f;
+    VkPipelineDepthStencilStateCreateInfo wireDepth = seeThroughDepth;
+    wireDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+    infos[10].pRasterizationState = &wireRaster;
+    infos[10].pDepthStencilState = &wireDepth;
+    infos[10].pColorBlendState = &over;
+    const uint32_t count = lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
-    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, 10,
+    const VkResult result = vkCreateGraphicsPipelines(device, VK_NULL_HANDLE, count,
                                                       infos, nullptr, made);
     for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, bloomDownFrag,
@@ -3072,7 +3104,7 @@ struct LFRenderer {
         }
       }
       if (compiledAll) {
-        VkPipeline made[10] = {};
+        VkPipeline made[kGraphicsPipelines] = {};
         char err[256] = {};
         if (buildGraphicsPipelines(candidate, made, err, sizeof(err))) {
           vkDeviceWaitIdle(device);
@@ -3082,7 +3114,7 @@ struct LFRenderer {
           for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
                                copyPipeline, linePipeline, overlayTriPipeline,
                                bloomDownPipeline, bloomUpPipeline,
-                               tonemapPipeline, shadowPipeline}) {
+                               tonemapPipeline, shadowPipeline, wirePipeline}) {
             if (p) vkDestroyPipeline(device, p, nullptr);
           }
           pipeline = made[0];
@@ -3095,6 +3127,7 @@ struct LFRenderer {
           bloomUpPipeline = made[7];
           tonemapPipeline = made[8];
           shadowPipeline = made[9];
+          wirePipeline = made[10];
           reloaded += 10;
           fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
         } else {
@@ -4852,6 +4885,9 @@ struct LFRenderer {
     PushConstants push{};
     std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
     std::memcpy(push.eye, camera.eye, sizeof push.eye);
+    push.debug[0] = float(debugView);
+    const bool showNormals = (debugView & LF_DEBUG_NORMALS) != 0;
+    const bool showWire = (debugView & LF_DEBUG_WIREFRAME) != 0 && wirePipeline;
 
     // ── The scene: everything opaque ──
     vkCmdBeginRenderPass(b.cmd, &sceneBegin, VK_SUBPASS_CONTENTS_INLINE);
@@ -4863,28 +4899,45 @@ struct LFRenderer {
     vkCmdPushConstants(b.cmd, layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof push, &push);
-    // A mesh at a time, its instances as one draw whose arguments are read
-    // from `commands`.
-    for (size_t i = 0; i < frame.opaque.size(); ++i) {
-      const Draw &draw = frame.opaque[i];
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      if (indirectFirstInstance) {
-        vkCmdDrawIndexedIndirect(
-          b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
-          1, sizeof(VkDrawIndexedIndirectCommand));
-      } else {
-        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+    auto drawOpaque = [&] {
+      // A mesh at a time, its instances as one draw whose arguments are read
+      // from `commands`.
+      for (size_t i = 0; i < frame.opaque.size(); ++i) {
+        const Draw &draw = frame.opaque[i];
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        if (indirectFirstInstance) {
+          vkCmdDrawIndexedIndirect(
+            b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
+            1, sizeof(VkDrawIndexedIndirectCommand));
+        } else {
+          vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+        }
       }
-    }
-    // Volumes: the arguments the quad pass wrote, index count and all.
-    if (volumesDrawn) {
-      for (const auto &v : frame.volumes) {
-        vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
-        vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
-                                 sizeof(VkDrawIndexedIndirectCommand));
+      // Volumes: the arguments the quad pass wrote, index count and all.
+      if (volumesDrawn) {
+        for (const auto &v : frame.volumes) {
+          vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
+          vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+          vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
+                                   sizeof(VkDrawIndexedIndirectCommand));
+        }
       }
+    };
+    drawOpaque();
+    // The same triangles again as edges (debug view), then the push put back:
+    // the see-through pass draws with the mesh shaders too.
+    if (showWire) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wirePipeline);
+      push.debug[1] = 1.0f;
+      vkCmdPushConstants(b.cmd, layout,
+                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof push, &push);
+      drawOpaque();
+      push.debug[1] = 0.0f;
+      vkCmdPushConstants(b.cmd, layout,
+                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof push, &push);
     }
     // Overlays last (transform gizmos): drawn with no depth test so they stay
     // crisp and clickable over the selected object.
@@ -4915,7 +4968,8 @@ struct LFRenderer {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
       vkCmdDraw(b.cmd, 3, 1, 0, 0);
     }
-    if (!frame.glass.empty()) {
+    // Normals hide the glass: what is under it is what the view is for.
+    if (!frame.glass.empty() && !showNormals) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
       for (const Draw &draw : frame.glass) {
         vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
@@ -4989,7 +5043,8 @@ struct LFRenderer {
       .framebuffer = exportViaCopy ? t.compositeFramebuffer : b.framebuffer,
       .renderArea = {{0, 0}, {t.width, t.height}},
     };
-    PostPush tmPush{{1.0f, 0.22f, 0.0f, 0.0f}};
+    // Normals are colours to read, not light: no bloom, no tone curve.
+    PostPush tmPush{{1.0f, 0.22f, showNormals ? 1.0f : 0.0f, 0.0f}};
     vkCmdBeginRenderPass(b.cmd, &compBegin, VK_SUBPASS_CONTENTS_INLINE);
     vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
     vkCmdSetViewport(b.cmd, 0, 1, &viewport);
@@ -5249,6 +5304,10 @@ int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
                          uint32_t count, LFBufferInfo *out, char *error,
                          size_t error_capacity) {
   return lf_renderer_allocate_target(r, 0, width, height, count, out, error, error_capacity);
+}
+
+void lf_renderer_set_debug_view(LFRenderer *r, uint32_t flags) {
+  if (r) r->debugView = flags;
 }
 
 void lf_renderer_set_lights(LFRenderer *r, const LFLight *lights,

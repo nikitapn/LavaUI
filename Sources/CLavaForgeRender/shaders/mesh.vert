@@ -34,6 +34,8 @@ layout(std430, set = 0, binding = 0) readonly buffer Instances {
 layout(push_constant) uniform Push {
   mat4 viewProj;
   vec4 eye;
+  // x: LF_DEBUG_* flags (1 normals, 2 wireframe); y: 1 while drawing edges.
+  vec4 debug;
 } pc;
 
 layout(location = 0) out vec3 vNormal;

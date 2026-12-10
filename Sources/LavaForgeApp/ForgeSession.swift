@@ -195,6 +195,16 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetStudioLight") { try await $0.setStudioLight(enabled: next) }
     }
 
+    /// The viewport's debug view (`SetDebugView`): bit 0 normals, bit 1
+    /// wireframe. The app's alone — a restarted engine starts lit.
+    var debugView: UInt8 = 0
+
+    func toggleDebugView(_ bit: UInt8) {
+        let next = debugView ^ bit
+        debugView = next
+        link.send("SetDebugView") { try await $0.setDebugView(flags: next) }
+    }
+
     func openCameraPreview(for nodeID: Int32) {
         let cam = scene.selectedCamera
         link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: nodeID) }
@@ -400,6 +410,7 @@ final class ForgeSession: @unchecked Sendable {
 
     func restartEngine() {
         notice = nil
+        debugView = 0
         link.restart()
     }
 

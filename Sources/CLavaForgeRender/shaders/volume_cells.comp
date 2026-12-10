@@ -9,6 +9,7 @@ layout(std430, set = 0, binding = 1) readonly buffer Field { float field[]; };
 // thickness (in volume-local units) for Beer-Lambert subsurface scattering.
 layout(std430, set = 0, binding = 2) writeonly buffer Vertices { float vertices[]; };
 layout(std430, set = 0, binding = 6) readonly buffer Vel { vec4 vel[]; };
+#include "volume_bones.glsl"
 
 const uvec3 kCorner[8] = uvec3[](
   uvec3(0, 0, 0), uvec3(1, 0, 0), uvec3(0, 1, 0), uvec3(1, 1, 0),
@@ -177,6 +178,33 @@ void main() {
 
   // Smooth outward normal: the gradient there, in volume units.
   vec3 g = trilinear3(gc, o) / cellSize();
+
+  // Bones are a field we can ask anywhere, and then the grid is only where
+  // to look. Between its points the grid's surface is trilinear, which is
+  // continuous but bends at every cell face: on a ball, each layer of cells
+  // is a ring, and the normals turned at each, dents in rows around the
+  // pole of whichever axis faced the eye. So the vertex goes onto the
+  // bones' own surface, and the normal is that surface's. Not in a cell
+  // against the box's walls, where the grid is forced outside and the
+  // bones' surface would carry on past it.
+  if (pc.params.z > 0u && all(greaterThan(c, uvec3(0u))) &&
+      all(lessThan(c, pc.res.xyz - 1u))) {
+    vec3 lo = position(vec3(c)), hi = position(vec3(c) + 1.0);
+    vec3 e = 0.2 * cellSize();
+    vec3 exactGrad = vec3(0.0);
+    for (int it = 0; it < 3; ++it) {
+      float v = waxSurfaceAt(p);
+      exactGrad = vec3(
+        waxSurfaceAt(p + vec3(e.x, 0, 0)) - waxSurfaceAt(p - vec3(e.x, 0, 0)),
+        waxSurfaceAt(p + vec3(0, e.y, 0)) - waxSurfaceAt(p - vec3(0, e.y, 0)),
+        waxSurfaceAt(p + vec3(0, 0, e.z)) - waxSurfaceAt(p - vec3(0, 0, e.z))) / (2.0 * e);
+      float d2 = dot(exactGrad, exactGrad);
+      if (d2 < 1e-12) break;
+      p = clamp(p - v * exactGrad / d2, lo, hi);
+    }
+    if (dot(exactGrad, exactGrad) > 1e-12) g = exactGrad;
+    o = (p - lo) / cellSize();
+  }
   vec3 n = dot(g, g) > 1e-12 ? normalize(-g) : normalize(p - 0.5 * (pc.boxMin.xyz + pc.boxMax.xyz));
 
   float temp = clamp(temperatureAt(vec3(c) + o), 0.0, 1.0);

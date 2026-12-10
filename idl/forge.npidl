@@ -262,6 +262,10 @@ interface ForgeEngine {
   /// Toggles the editor's auxiliary studio lighting and ambient IBL.
   void SetStudioLight(enabled: in boolean);
 
+  /// Debug views of the viewport: bit 0 colours surfaces by their normal
+  /// (no lighting, no glass), bit 1 draws every opaque triangle's edges.
+  void SetDebugView(flags: in u8);
+
   /// Starts or stops rendering target 1 (the Camera Preview window) from `node`
   /// (-1 stops the preview target and frees its buffers).
   void SetPreviewCamera(node: in i32) raises(EngineFailure);

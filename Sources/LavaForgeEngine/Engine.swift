@@ -102,6 +102,7 @@ final class Engine: @unchecked Sendable {
         }
         let name = String(cString: lf_renderer_device_name(renderer))
         log("rendering on \(name) (\(node))")
+        lf_renderer_set_debug_view(renderer, debugView)
         loop.setExtraPollFd(lf_renderer_shader_watch_fd(renderer))
         for (id, data) in unuploaded.sorted(by: { $0.key < $1.key }) {
             try upload(data, as: id, name: meshes.entries[Int(id)].name)
@@ -267,6 +268,17 @@ final class Engine: @unchecked Sendable {
         studioLight = enabled
         dirty = true
         sendScene()
+    }
+
+    /// LF_DEBUG_* flags: normals, wireframe. The renderer's, applied here
+    /// rather than kept, so a renderer made later starts with them too.
+    var debugView: UInt32 = 0
+
+    func setDebugView(_ flags: UInt8) {
+        guard debugView != UInt32(flags) else { return }
+        debugView = UInt32(flags)
+        if let renderer { lf_renderer_set_debug_view(renderer, debugView) }
+        dirty = true
     }
 
     func setPreviewCamera(_ id: Int32) throws {

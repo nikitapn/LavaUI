@@ -6,7 +6,7 @@ layout(set = 0, binding = 0) uniform sampler2D hdrScene;
 layout(set = 0, binding = 1) uniform sampler2D bloomTex;
 
 layout(push_constant) uniform Push {
-  vec4 params; // x = exposure, y = bloomStrength
+  vec4 params; // x = exposure, y = bloomStrength, z = 1: debug colours, as they are
 } pc;
 
 layout(location = 0) in vec2 vUv;
@@ -57,6 +57,10 @@ vec3 agxTonemap(vec3 val) {
 
 void main() {
   vec4 hdr = texture(hdrScene, vUv);
+  if (pc.params.z > 0.5) {
+    outColor = vec4(toSrgb(hdr.rgb), 1.0);
+    return;
+  }
   vec3 bloom = texture(bloomTex, vUv).rgb * pc.params.y;
   vec3 combined = (hdr.rgb + bloom) * pc.params.x;
   // `agxTonemap` already outputs display-referred sRGB-encoded values.

@@ -134,6 +134,9 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setStudioLight(enabled: Bool) {
         engine.setStudioLight(enabled)
     }
+    override func setDebugView(flags: UInt8) {
+        engine.setDebugView(flags)
+    }
     override func setPreviewCamera(node: Int32) throws {
         try engine.setPreviewCamera(node)
     }
