@@ -349,6 +349,18 @@ void main() {
     // (vMaterial.w, the bulb relative to the one this was tuned under).
     float bulbScale = max(vMaterial.w, 0.0);
     lit = mix(lit, selfGlow * bulbScale, vParams.w) + sss + causticCol + bubbleCol * bulbScale;
+
+    // Wax is glossy, and what it mirrors inside the lamp is mostly the
+    // glowing pool under it and the dark liquid everywhere else: a bright
+    // band along a ball's underside, where the surface turns down and its
+    // Fresnel is strongest, as a real lamp's balls show. The room's
+    // environment map is outside the bottle, so it is not what they see.
+    vec3 R = reflect(-V, N);
+    float seesPool = smoothstep(-0.2, -0.8, R.y);
+    vec3 interior = mix(toLinear(vec3(0.22, 0.06, 0.03)) * 0.25,
+                        mix(midOrange, hotYellow, 0.6) * 2.4, seesPool) * bulbScale;
+    float waxFresnel = 0.04 + 0.96 * pow(1.0 - NdotV, 5.0);
+    lit += interior * waxFresnel;
   }
 
   bool selected = vParams.y > 0.5;
@@ -361,7 +373,7 @@ void main() {
     float edge = clamp(near.x * near.y + near.y * near.z + near.x * near.z, 0.0, 1.0);
     lit = mix(lit, selected ? orange : lit * 0.55, edge);
   }
-  if (selected) {
+  if (selected && !isWax) {
     float rim = pow(1.0 - NdotV, 2.5);
     lit += orange * rim * 1.2 + toLinear(vec3(0.10, 0.06, 0.0));
   }
