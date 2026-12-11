@@ -345,6 +345,28 @@ void lf_renderer_destroy_material(LFRenderer *r, uint32_t material) {
   r->materials.remove(material);
 }
 
+int32_t lf_renderer_create_texture_encoded(LFRenderer *r,
+                                           const uint8_t *bytes,
+                                           size_t byte_count,
+                                           uint32_t srgb,
+                                           char *error,
+                                           size_t error_capacity) {
+  return r->textures.addEncoded(bytes, byte_count, srgb != 0, error, error_capacity);
+}
+
+int32_t lf_renderer_create_texture_rgba8(LFRenderer *r,
+                                         const uint8_t *rgba,
+                                         uint32_t width, uint32_t height,
+                                         uint32_t srgb,
+                                         char *error,
+                                         size_t error_capacity) {
+  return r->textures.addRgba8(rgba, width, height, srgb != 0, error, error_capacity);
+}
+
+void lf_renderer_destroy_texture(LFRenderer *r, int32_t texture) {
+  r->textures.remove(texture);
+}
+
 const char *lf_renderer_device_name(const LFRenderer *renderer) {
   return renderer->gpu.name.c_str();
 }

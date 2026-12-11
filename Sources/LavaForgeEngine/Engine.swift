@@ -26,6 +26,7 @@ final class Engine: @unchecked Sendable {
     /// Cached asset mesh IDs by standardized file path, so loading a scene
     /// that references the same `.glb` across many nodes parses it once.
     private var assetMeshes: [String: [Int32?]] = [:]
+    private let textures = TextureCache()
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
@@ -495,6 +496,10 @@ final class Engine: @unchecked Sendable {
                     for (i, mesh) in model.meshes.enumerated() {
                         uploaded.append(try addMesh(mesh.name, mesh.data, source: .asset(path: key, index: i)))
                     }
+                    if let renderer {
+                        textures.register(model: model, assetKey: key, meshIDs: uploaded,
+                                          renderer: renderer, log: { self.log($0) })
+                    }
                     assetMeshes[key] = uploaded
                     ids = uploaded
                 }
@@ -689,6 +694,10 @@ final class Engine: @unchecked Sendable {
         var meshIDs: [Int32?] = []
         for (i, mesh) in model.meshes.enumerated() {
             meshIDs.append(try addMesh(mesh.name, mesh.data, source: .asset(path: standardizedPath, index: i)))
+        }
+        if let renderer {
+            textures.register(model: model, assetKey: standardizedPath, meshIDs: meshIDs,
+                              renderer: renderer, log: { self.log($0) })
         }
         assetMeshes[standardizedPath] = meshIDs
 
@@ -955,6 +964,7 @@ final class Engine: @unchecked Sendable {
                 instance.ior = glass.ior
                 instance.thickness = glass.thickness
             }
+            instance.material = textures.materialHandle(for: node, renderer: renderer)
             instances.append(instance)
         }
         var overlayLines: [LFOverlayVertex] = []

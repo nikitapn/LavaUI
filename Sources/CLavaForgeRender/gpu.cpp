@@ -127,6 +127,16 @@ bool Gpu::createDevice(char *error, size_t cap) {
   enabled.fillModeNonSolid = supported.fillModeNonSolid;
   lineFill = supported.fillModeNonSolid == VK_TRUE;
   enabled.imageCubeArray = supported.imageCubeArray;
+  enabled.samplerAnisotropy = supported.samplerAnisotropy;
+  VkPhysicalDeviceProperties devProps{};
+  vkGetPhysicalDeviceProperties(physical, &devProps);
+  maxAnisotropy = supported.samplerAnisotropy
+                    ? std::min(devProps.limits.maxSamplerAnisotropy, 16.0f)
+                    : 1.0f;
+  maxBindlessTextures = std::min<uint32_t>(
+    kMaxTextures,
+    std::min(devProps.limits.maxPerStageDescriptorSampledImages,
+             devProps.limits.maxDescriptorSetSampledImages));
 
   // Probe optional hardware ray tracing (VK_KHR_ray_query + BLAS/TLAS).
   std::vector<const char *> enabledExts(
@@ -180,15 +190,19 @@ bool Gpu::createDevice(char *error, size_t cap) {
     .pNext = &enableRq,
     .accelerationStructure = VK_TRUE,
   };
-  VkPhysicalDeviceBufferDeviceAddressFeatures enableBda{
-    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES,
-    .pNext = &enableAs,
-    .bufferDeviceAddress = VK_TRUE,
+  VkPhysicalDeviceVulkan12Features enable12{
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+    .pNext = hasRayQuery ? static_cast<void *>(&enableAs) : nullptr,
+    .shaderSampledImageArrayNonUniformIndexing = VK_TRUE,
+    .descriptorBindingSampledImageUpdateAfterBind = VK_TRUE,
+    .descriptorBindingPartiallyBound = VK_TRUE,
+    .runtimeDescriptorArray = VK_TRUE,
+    .bufferDeviceAddress = hasRayQuery ? VK_TRUE : VK_FALSE,
   };
 
   VkPhysicalDeviceVulkan13Features enable13{
     .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
-    .pNext = hasRayQuery ? static_cast<void *>(&enableBda) : nullptr,
+    .pNext = &enable12,
     // SPIR-V 1.6 (vulkan1.4) compiles GLSL `discard` to OpDemoteToHelperInvocation.
     .shaderDemoteToHelperInvocation = VK_TRUE,
     // Allows fragment shaders sharing `mesh.vert` (e.g. shadow_rt.frag) to omit

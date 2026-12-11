@@ -54,6 +54,7 @@ final class PlayerEngine: @unchecked Sendable {
     private var meshes = MeshLibrary()
     private var meshHandles: [Int32: UInt32] = [:]
     private var assetMeshes: [String: [Int32?]] = [:]
+    private let textures = TextureCache()
     private var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
     /// Each `lamp` volume's wax, by node; stepped once a frame.
     private var lampModels: [Int32: LavaLampModel] = [:]
@@ -150,6 +151,10 @@ final class PlayerEngine: @unchecked Sendable {
                         } else {
                             uploaded.append(nil)
                         }
+                    }
+                    if let renderer {
+                        textures.register(model: model, assetKey: key, meshIDs: uploaded,
+                                          renderer: renderer, log: { self.log($0) })
                     }
                     assetMeshes[key] = uploaded
                     ids = uploaded
@@ -427,6 +432,7 @@ final class PlayerEngine: @unchecked Sendable {
                 instance.ior = glass.ior
                 instance.thickness = glass.thickness
             }
+            instance.material = textures.materialHandle(for: node, renderer: renderer)
             instances.append(instance)
         }
 

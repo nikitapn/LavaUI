@@ -91,6 +91,8 @@ constexpr uint32_t kMaxSets = 8;
 constexpr uint32_t kMaxTargets = 2;
 // Metaball volumes alive at once, each with a descriptor set of its own.
 constexpr uint32_t kMaxVolumes = 32;
+// Desired bindless texture table capacity (clamped to device limits).
+constexpr uint32_t kMaxTextures = 1024;
 
 const char *const kDeviceExtensions[] = {
   VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME,
@@ -443,6 +445,7 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 #include "meshes.hpp"
 #include "post.hpp"
 #include "shadows.hpp"
+#include "textures.hpp"
 #include "volumes.hpp"
 
 namespace lf {
@@ -532,6 +535,8 @@ struct LFRenderer {
   MeshStore meshes{gpu};
   /// Materials and the GPU material table (materials.hpp).
   MaterialStore materials{gpu};
+  /// Bindless mipmapped textures at set = 2, binding = 0 (textures.hpp).
+  TextureStore textures{gpu};
 
   // A frame is two passes. The first draws everything opaque into `scene`,
   // an image of our own; the second copies it into the buffer the

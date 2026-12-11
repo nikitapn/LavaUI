@@ -425,6 +425,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   vkCmdSetScissor(b.cmd, 0, 1, &scissor);
   vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0,
                           1, &b.set, 0, nullptr);
+  vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2,
+                          1, &textures.set, 0, nullptr);
   vkCmdPushConstants(b.cmd, layout,
                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof push, &push);

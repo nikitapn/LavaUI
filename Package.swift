@@ -455,6 +455,7 @@ var targets: [Target] = [
         exclude: ["shaders"],
         cxxSettings: [
             .headerSearchPath("../../canvas/third-party/vma/include"),
+            .headerSearchPath("../../canvas/third-party/stb"),
         ],
         linkerSettings: [.linkedLibrary("vulkan")]
     ),

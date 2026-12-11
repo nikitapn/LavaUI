@@ -267,6 +267,29 @@ void lf_renderer_update_material(LFRenderer *renderer, uint32_t material,
 /// Frees a material handle. Unknown handles are ignored.
 void lf_renderer_destroy_material(LFRenderer *renderer, uint32_t material);
 
+/// Decodes encoded image bytes (PNG, JPEG, etc.) and uploads a mipmapped
+/// texture into the bindless texture table. Set `srgb` to non-zero for colour
+/// maps (base colour, emissive) and 0 for linear data maps (normal,
+/// metallic-roughness). Returns its 0-based bindless index (>= 0), or -1 on error.
+int32_t lf_renderer_create_texture_encoded(LFRenderer *renderer,
+                                           const uint8_t *bytes,
+                                           size_t byte_count,
+                                           uint32_t srgb,
+                                           char *error,
+                                           size_t error_capacity);
+
+/// Uploads raw RGBA8 pixels with full mipmaps into the bindless texture table.
+/// Returns its 0-based bindless index (>= 0), or -1 on error.
+int32_t lf_renderer_create_texture_rgba8(LFRenderer *renderer,
+                                         const uint8_t *rgba,
+                                         uint32_t width, uint32_t height,
+                                         uint32_t srgb,
+                                         char *error,
+                                         size_t error_capacity);
+
+/// Frees a bindless texture slot. Negative or unknown indices are ignored.
+void lf_renderer_destroy_texture(LFRenderer *renderer, int32_t texture);
+
 /// Sets the active scene lights for subsequent draws (up to 64). Passing
 /// `count == 0` restores a default studio directional key light.
 void lf_renderer_set_lights(LFRenderer *renderer, const LFLight *lights,

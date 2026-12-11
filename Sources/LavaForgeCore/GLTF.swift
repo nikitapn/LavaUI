@@ -29,6 +29,12 @@ public struct GLTFModel: Sendable {
         /// glass), `KHR_materials_ior` and `KHR_materials_volume`'s
         /// thickness.
         public var glass: Glass?
+        /// Indices into `GLTFModel.images` (nil = none).
+        public var albedoTexture: Int? = nil
+        public var normalTexture: Int? = nil
+        public var normalScale: Float = 1.0
+        public var metallicRoughnessTexture: Int? = nil
+        public var emissiveTexture: Int? = nil
     }
 
     public struct Node: Sendable {
@@ -51,11 +57,14 @@ public struct GLTFModel: Sendable {
     public var meshes: [Mesh] = []
     /// Parents before their children.
     public var nodes: [Node] = []
+    /// Encoded image bytes (PNG, JPEG, etc.) indexed by glTF image index.
+    public var images: [Data] = []
     public var skipped: [String] = []
 
-    public init(meshes: [Mesh], nodes: [Node], skipped: [String] = []) {
+    public init(meshes: [Mesh], nodes: [Node], images: [Data] = [], skipped: [String] = []) {
         self.meshes = meshes
         self.nodes = nodes
+        self.images = images
         self.skipped = skipped
     }
 
@@ -83,7 +92,7 @@ public struct GLTFModel: Sendable {
         let buffers = try (document.buffers ?? []).enumerated().map { index, buffer in
             try load(buffer, index: index, binary: binary, baseURL: baseURL)
         }
-        var reader = Reader(document: document, buffers: buffers)
+        var reader = Reader(document: document, buffers: buffers, baseURL: baseURL)
         return try reader.read()
     }
 
@@ -187,15 +196,37 @@ public struct GLTFModel: Sendable {
             var byteStride: Int?
         }
         struct Buffer: Decodable { var uri: String? }
+        struct Image: Decodable {
+            var uri: String?
+            var mimeType: String?
+            var bufferView: Int?
+        }
+        struct Texture: Decodable {
+            var sampler: Int?
+            var source: Int?
+        }
+        struct TextureInfo: Decodable {
+            var index: Int
+            var texCoord: Int?
+        }
+        struct NormalTextureInfo: Decodable {
+            var index: Int
+            var texCoord: Int?
+            var scale: Float?
+        }
         struct Material: Decodable {
             var name: String?
             var pbrMetallicRoughness: PBR?
+            var normalTexture: NormalTextureInfo?
+            var emissiveTexture: TextureInfo?
             var emissiveFactor: [Float]?
             var extensions: Extensions?
             struct PBR: Decodable {
                 var baseColorFactor: [Float]?
+                var baseColorTexture: TextureInfo?
                 var metallicFactor: Float?
                 var roughnessFactor: Float?
+                var metallicRoughnessTexture: TextureInfo?
             }
             struct Extensions: Decodable {
                 var KHR_materials_transmission: Transmission?
@@ -215,6 +246,8 @@ public struct GLTFModel: Sendable {
         var accessors: [Accessor]?
         var bufferViews: [BufferView]?
         var buffers: [Buffer]?
+        var images: [Image]?
+        var textures: [Texture]?
         var materials: [Material]?
     }
 
@@ -223,16 +256,19 @@ public struct GLTFModel: Sendable {
     private struct Reader {
         let document: Document
         let buffers: [Data]
+        let baseURL: URL?
         var model = GLTFModel(meshes: [], nodes: [])
         /// glTF mesh index → the indices of its primitives in `model.meshes`.
         var primitives: [Int: [Int]] = [:]
 
-        init(document: Document, buffers: [Data]) {
+        init(document: Document, buffers: [Data], baseURL: URL?) {
             self.document = document
             self.buffers = buffers
+            self.baseURL = baseURL
         }
 
         mutating func read() throws -> GLTFModel {
+            loadImages()
             let nodes = document.nodes ?? []
             let roots: [Int]
             if let scenes = document.scenes, !scenes.isEmpty {
@@ -350,12 +386,25 @@ public struct GLTFModel: Sendable {
                     )
                 }
                 let pbr = material?.pbrMetallicRoughness
-                let metallic = min(max(pbr?.metallicFactor ?? 0, 0), 1)
-                let roughness = min(max(pbr?.roughnessFactor ?? 0.45, 0.04), 1)
+                let albedoTex = imageIndex(of: pbr?.baseColorTexture?.index)
+                let normalTex = imageIndex(of: material?.normalTexture?.index)
+                let normalScale = min(max(material?.normalTexture?.scale ?? 1.0, 0), 1)
+                let mrTex = imageIndex(of: pbr?.metallicRoughnessTexture?.index)
+                let emissiveTex = imageIndex(of: material?.emissiveTexture?.index)
+                // Per glTF 2.0, metallicFactor and roughnessFactor default to 1.0
+                // when a metallicRoughnessTexture is bound so it isn't zeroed out.
+                let defaultMetallic: Float = mrTex != nil ? 1.0 : 0.0
+                let defaultRoughness: Float = mrTex != nil ? 1.0 : 0.45
+                let metallic = min(max(pbr?.metallicFactor ?? defaultMetallic, 0), 1)
+                let roughness = min(max(pbr?.roughnessFactor ?? defaultRoughness, 0.04), 1)
+                let baseColor = color(of: primitive.material, hasTexture: albedoTex != nil)
                 model.meshes.append(Mesh(
-                    name: name, data: data, color: color(of: primitive.material),
+                    name: name, data: data, color: baseColor,
                     emissive: min(max(emissive, 0), 1),
-                    metallic: metallic, roughness: roughness, glass: glass
+                    metallic: metallic, roughness: roughness, glass: glass,
+                    albedoTexture: albedoTex, normalTexture: normalTex,
+                    normalScale: normalScale, metallicRoughnessTexture: mrTex,
+                    emissiveTexture: emissiveTex
                 ))
                 made.append(model.meshes.count - 1)
             }
@@ -363,11 +412,65 @@ public struct GLTFModel: Sendable {
             return made
         }
 
-        private func color(of material: Int?) -> Vec4 {
+        private func color(of material: Int?, hasTexture: Bool) -> Vec4 {
             guard let factor = material.flatMap({ document.materials?[safe: $0] })?
                 .pbrMetallicRoughness?.baseColorFactor, factor.count == 4
-            else { return Vec4(0.8, 0.8, 0.8, 1) }
+            else { return hasTexture ? Vec4(1, 1, 1, 1) : Vec4(0.8, 0.8, 0.8, 1) }
             return Vec4(srgb(factor[0]), srgb(factor[1]), srgb(factor[2]), factor[3])
+        }
+
+        private func imageIndex(of textureIndex: Int?) -> Int? {
+            guard let ti = textureIndex,
+                  let src = document.textures?[safe: ti]?.source,
+                  model.images.indices.contains(src),
+                  !model.images[src].isEmpty
+            else { return nil }
+            return src
+        }
+
+        private mutating func loadImages() {
+            guard let images = document.images, !images.isEmpty else { return }
+            model.images.reserveCapacity(images.count)
+            for (index, img) in images.enumerated() {
+                if let bvIndex = img.bufferView {
+                    if let view = document.bufferViews?[safe: bvIndex],
+                       let buffer = buffers[safe: view.buffer] {
+                        let start = view.byteOffset ?? 0
+                        let end = start + view.byteLength
+                        if start >= 0 && end <= buffer.count {
+                            model.images.append(buffer.subdata(in: buffer.startIndex + start..<buffer.startIndex + end))
+                            continue
+                        }
+                    }
+                    model.skipped.append("image \(index): invalid bufferView \(bvIndex)")
+                    model.images.append(Data())
+                } else if let uri = img.uri {
+                    if uri.hasPrefix("data:") {
+                        if let comma = uri.firstIndex(of: ","),
+                           uri[..<comma].hasSuffix(";base64"),
+                           let data = Data(base64Encoded: String(uri[uri.index(after: comma)...])) {
+                            model.images.append(data)
+                            continue
+                        }
+                        model.skipped.append("image \(index): unsupported data URI")
+                        model.images.append(Data())
+                    } else if let baseURL {
+                        let path = uri.removingPercentEncoding ?? uri
+                        if !path.hasPrefix("/"), !path.split(separator: "/").contains(".."),
+                           let data = try? Data(contentsOf: baseURL.appendingPathComponent(path)) {
+                            model.images.append(data)
+                            continue
+                        }
+                        model.skipped.append("image \(index): could not read \(uri)")
+                        model.images.append(Data())
+                    } else {
+                        model.skipped.append("image \(index): external URI \(uri) without base folder")
+                        model.images.append(Data())
+                    }
+                } else {
+                    model.images.append(Data())
+                }
+            }
         }
 
         // MARK: Accessors

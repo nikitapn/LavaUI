@@ -4,8 +4,12 @@
 //
 // Define RAY_TRACED before including on RT GPUs (VK_KHR_ray_query).
 
+#extension GL_EXT_nonuniform_qualifier : require
+
 #include "hdr_encode.glsl"
 #include "material.glsl"
+
+layout(set = 2, binding = 0) uniform sampler2D textures[];
 
 #ifdef RAY_TRACED
 #include "rt_shadow.glsl"
@@ -33,6 +37,26 @@ layout(set = 0, binding = 2) uniform samplerCubeArray shadowCubes;
 
 vec3 toLinear(vec3 c) {
   return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(0.04045, c));
+}
+
+// Tangent-space normal perturbation from screen-space derivatives (Schüler),
+// so any glTF mesh with UVs gets normal mapping even without vertex tangents.
+vec3 applyNormalMap(vec3 N, vec3 worldPos, vec2 uv, int normalTex, float strength) {
+  if (normalTex < 0 || strength <= 0.0) return N;
+  vec3 dp1 = dFdx(worldPos);
+  vec3 dp2 = dFdy(worldPos);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = max(dot(T, T), dot(B, B));
+  if (invmax <= 1e-12) return N;
+  mat3 TBN = mat3(T * inversesqrt(invmax), B * inversesqrt(invmax), N);
+  vec3 mapN = texture(textures[nonuniformEXT(normalTex)], uv).xyz * 2.0 - 1.0;
+  mapN.xy *= strength;
+  return normalize(TBN * mapN);
 }
 
 float D_GGX(float NdotH, float alpha) {

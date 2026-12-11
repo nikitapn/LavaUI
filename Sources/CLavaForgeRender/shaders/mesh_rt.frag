@@ -37,6 +37,12 @@ void main() {
 
   Material mat = materials[vMaterialIndex];
   vec3 albedo = toLinear(mat.color.rgb);
+  float outAlpha = mat.color.a;
+  if (mat.textures.x >= 0) {
+    vec4 tex = texture(textures[nonuniformEXT(mat.textures.x)], vUv);
+    albedo *= tex.rgb;
+    outAlpha *= tex.a;
+  }
 
   float checker = mat.params.w;
   if (checker > 0.0) {
@@ -45,6 +51,7 @@ void main() {
   }
 
   vec3 N = normalize(vNormal);
+  N = applyNormalMap(N, vWorld, vUv, mat.textures.y, mat.pbr.w);
   vec3 V = normalize(pc.eye.xyz - vWorld);
   float NdotV = max(dot(N, V), 1e-4);
 
@@ -55,6 +62,11 @@ void main() {
   } else {
     float metallic = clamp(mat.pbr.x, 0.0, 1.0);
     float roughness = clamp(mat.pbr.y, 0.04, 1.0);
+    if (mat.textures.z >= 0) {
+      vec4 mr = texture(textures[nonuniformEXT(mat.textures.z)], vUv);
+      metallic = clamp(metallic * mr.b, 0.0, 1.0);
+      roughness = clamp(roughness * mr.g, 0.04, 1.0);
+    }
     float alpha = roughness * roughness;
     vec3 F0 = mix(vec3(0.04), albedo, metallic);
 
@@ -104,7 +116,12 @@ void main() {
                            radiance, shadow, 1.0);
     }
 
-    lit = mix(lit, albedo * 1.4, mat.pbr.z);
+    if (mat.textures.w >= 0) {
+      vec3 emTex = texture(textures[nonuniformEXT(mat.textures.w)], vUv).rgb;
+      lit += emTex * mat.pbr.z;
+    } else {
+      lit = mix(lit, albedo * 1.4, mat.pbr.z);
+    }
   }
 
   bool selected = (vFlags & kInstanceSelected) != 0u;
@@ -122,5 +139,5 @@ void main() {
     lit += orange * rim * 1.2 + toLinear(vec3(0.10, 0.06, 0.0));
   }
 
-  outColor = vec4(hdrEncode(lit), mat.color.a);
+  outColor = vec4(hdrEncode(lit), outAlpha);
 }

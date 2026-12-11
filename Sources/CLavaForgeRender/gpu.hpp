@@ -53,6 +53,10 @@ struct Gpu {
   bool lineFill = false;
   /// A sync_file can be exported per frame for the compositor to wait on.
   bool canExportFence = false;
+  /// Max anisotropic filtering level for mipmapped textures (1 if unsupported).
+  float maxAnisotropy = 1.0f;
+  /// Max bindless sampled-image descriptors supported per stage/set.
+  uint32_t maxBindlessTextures = 0;
 
   /// The physical device behind `node` (a render or primary node), and
   /// the sample count it allows.

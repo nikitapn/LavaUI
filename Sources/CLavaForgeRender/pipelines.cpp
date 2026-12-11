@@ -403,12 +403,17 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       return false;
     }
   }
+  if (!textures.create(error, cap)) return false;
+
   // Set 1 is bound for the present pass only; the scene pass's pipelines
   // never touch it while `scene` is the attachment being drawn.
-  const VkDescriptorSetLayout setLayouts[2] = {setLayout, sceneSetLayout};
+  // Set 2 is the bindless texture table (textures.hpp).
+  const VkDescriptorSetLayout setLayouts[3] = {
+    setLayout, sceneSetLayout, textures.setLayout,
+  };
   VkPipelineLayoutCreateInfo layoutInfo{
     .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-    .setLayoutCount = 2,
+    .setLayoutCount = 3,
     .pSetLayouts = setLayouts,
     .pushConstantRangeCount = 1,
     .pPushConstantRanges = &range,
