@@ -60,6 +60,24 @@ final class Engine: @unchecked Sendable {
     /// Bitmask of held WASD/QE/Shift fly-camera keys (integrated smoothly in `tick`).
     private var flyKeys: UInt8 = 0
 
+    /// The authored scene as an undo step. The selection rides along, so
+    /// undoing an edit selects what it changed, but is not itself an edit:
+    /// equality is the scene's alone.
+    struct Authoring: Equatable {
+        var scene: Scene
+        var selected: Int32
+        static func == (a: Self, b: Self) -> Bool { a.scene == b.scene }
+    }
+    var history = EditHistory<Authoring>()
+    /// The authored scene when the gizmo drag in progress began; the drag is
+    /// one step, recorded when it ends.
+    private var dragBefore: Authoring?
+    /// Inside `edit`, scene updates wait for the edit's end, which sends one
+    /// with the new undo label.
+    private var editDepth = 0
+    private var sceneSendPending = false
+    private var sentLabels = ("", "")
+
     var generation: UInt32 = 0
     var width: UInt32 = 0
     var height: UInt32 = 0
@@ -189,31 +207,39 @@ final class Engine: @unchecked Sendable {
 
     func setTransform(node id: Int32, _ transform: Transform) {
         guard scene[id] != nil else { return }
-        scene.update(id) { $0.transform = transform }
-        authored.update(id) { $0.transform = transform }
+        edit("Transform \(name(of: id))", key: "transform \(id)") {
+            scene.update(id) { $0.transform = transform }
+            authored.update(id) { $0.transform = transform }
+        }
         dirty = true
         if id == selected { sendTransform(id, transform) }
     }
 
     func setFluidParams(node id: Int32, _ params: FluidParams) {
         guard scene[id]?.volume != nil else { return }
-        scene.update(id) { $0.volume?.fluid = params }
-        authored.update(id) { $0.volume?.fluid = params }
+        edit("Fluid Settings", key: "fluid \(id)") {
+            scene.update(id) { $0.volume?.fluid = params }
+            authored.update(id) { $0.volume?.fluid = params }
+        }
         dirty = true
     }
 
     func setBulbIntensity(node id: Int32, _ intensity: Float) {
         guard scene[id]?.volume != nil else { return }
         let value = max(intensity, 0)
-        scene.update(id) { $0.volume?.bulbIntensity = value }
-        authored.update(id) { $0.volume?.bulbIntensity = value }
+        edit("Bulb Intensity", key: "bulb \(id)") {
+            scene.update(id) { $0.volume?.bulbIntensity = value }
+            authored.update(id) { $0.volume?.bulbIntensity = value }
+        }
         dirty = true
     }
 
     func setLampClips(node id: Int32, _ clips: [LampClip]) {
         guard scene[id]?.volume != nil else { return }
-        scene.update(id) { $0.volume?.clips = clips }
-        authored.update(id) { $0.volume?.clips = clips }
+        edit("Edit Clips", key: "clips \(id)") {
+            scene.update(id) { $0.volume?.clips = clips }
+            authored.update(id) { $0.volume?.clips = clips }
+        }
         lampModels[id]?.setClips(clips)
         dirty = true
     }
@@ -253,8 +279,10 @@ final class Engine: @unchecked Sendable {
         config.width = min(max(config.width, 64), 3840)
         config.height = min(max(config.height, 64), 2160)
         config.fovDegrees = min(max(config.fovDegrees, 10), 140)
-        scene.update(id) { $0.camera = config }
-        authored.update(id) { $0.camera = config }
+        edit("Camera Settings", key: "camera \(id)") {
+            scene.update(id) { $0.camera = config }
+            authored.update(id) { $0.camera = config }
+        }
         if id == previewCamera,
            config.width != previewWidth || config.height != previewHeight {
             try? allocateTarget(1, width: config.width, height: config.height)
@@ -271,8 +299,10 @@ final class Engine: @unchecked Sendable {
         config.radius = max(0.01, min(config.radius, 10))
         config.innerAngleDegrees = max(1, min(config.innerAngleDegrees, 89))
         config.outerAngleDegrees = max(config.innerAngleDegrees, min(config.outerAngleDegrees, 90))
-        scene.update(id) { $0.light = config }
-        authored.update(id) { $0.light = config }
+        edit("Light Settings", key: "light \(id)") {
+            scene.update(id) { $0.light = config }
+            authored.update(id) { $0.light = config }
+        }
         dirty = true
         if id == selected { sendScene() }
     }
@@ -297,11 +327,7 @@ final class Engine: @unchecked Sendable {
 
     func setPreviewCamera(_ id: Int32) throws {
         if id < 0 {
-            previewCamera = -1
-            previewWidth = 0
-            previewHeight = 0
-            previewFree = []
-            if let renderer { lf_renderer_release_target(renderer, 1) }
+            releasePreview()
             sendScene()
             return
         }
@@ -317,6 +343,22 @@ final class Engine: @unchecked Sendable {
     }
 
     func addNode(kind: UInt8, parent: Int32) -> Int32 {
+        edit("Add \(Self.kindName(kind))") { addNodeUnrecorded(kind: kind, parent: parent) }
+    }
+
+    private static func kindName(_ kind: UInt8) -> String {
+        switch kind {
+        case 1: return "Cube"
+        case 2: return "Sphere"
+        case 3: return "Plane"
+        case 4: return "Fluid Volume"
+        case 5: return "Camera"
+        case 6: return "Light"
+        default: return "Group"
+        }
+    }
+
+    private func addNodeUnrecorded(kind: UInt8, parent: Int32) -> Int32 {
         let validParent = parent >= 0 && authored.index(of: parent) != nil ? parent : -1
         let id: Int32
         switch kind {
@@ -375,25 +417,51 @@ final class Engine: @unchecked Sendable {
     }
 
     func deleteNode(_ id: Int32) {
-        let removed = authored.remove(id)
-        guard !removed.isEmpty else { return }
-        scene.remove(id)
-        if removed.contains(selected) {
-            selected = -1
-            hoveredHandle = nil
-            activeDrag = nil
+        guard authored[id] != nil else { return }
+        let label = "Delete \(name(of: id))"
+        edit(label) {
+            let removed = authored.remove(id)
+            scene.remove(id)
+            if removed.contains(selected) {
+                selected = -1
+                hoveredHandle = nil
+                activeDrag = nil
+            }
+            if removed.contains(previewCamera) { releasePreview() }
+            pruneVolumes()
+            scripts.bind(scene)
+            dirty = true
+            sendScene()
         }
-        if removed.contains(previewCamera) {
-            previewCamera = -1
-            previewFree = []
-            if let renderer { lf_renderer_release_target(renderer, 1) }
+    }
+
+    /// Stops the Camera Preview target, whose camera is gone.
+    private func releasePreview() {
+        previewCamera = -1
+        previewWidth = 0
+        previewHeight = 0
+        previewFree = []
+        if let renderer { lf_renderer_release_target(renderer, 1) }
+    }
+
+    /// Frees the renderer's volumes, and forgets the lamps, of nodes that
+    /// no longer have a volume. Ids come back with undo, so a stale handle
+    /// would otherwise be picked up by an unrelated node.
+    private func pruneVolumes() {
+        for (id, known) in volumeHandles where authored[id]?.volume == nil {
+            if let renderer, known.handle != 0 { lf_renderer_destroy_volume(renderer, known.handle) }
+            volumeHandles[id] = nil
         }
-        scripts.bind(scene)
-        dirty = true
-        sendScene()
+        lampModels = lampModels.filter { authored[$0.key]?.volume != nil }
+        if let id = auditioned, lampModels[id] == nil { auditioned = nil }
     }
 
     func duplicateNode(_ id: Int32) -> Int32 {
+        guard authored[id] != nil else { return -1 }
+        return edit("Duplicate \(name(of: id))") { duplicateNodeUnrecorded(id) }
+    }
+
+    private func duplicateNodeUnrecorded(_ id: Int32) -> Int32 {
         guard let cloneID = authored.duplicate(id) else { return -1 }
         // Mirror the newly created nodes into the playing scene with matching IDs.
         for node in authored.nodes where scene.index(of: node.id) == nil {
@@ -411,9 +479,12 @@ final class Engine: @unchecked Sendable {
     func renameNode(_ id: Int32, name: String) {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, authored[id] != nil else { return }
-        authored.update(id) { $0.name = trimmed }
-        scene.update(id) { $0.name = trimmed }
-        sendScene()
+        let old = self.name(of: id)
+        edit("Rename \(old)") {
+            authored.update(id) { $0.name = trimmed }
+            scene.update(id) { $0.name = trimmed }
+            sendScene()
+        }
     }
 
     func setMaterial(_ id: Int32, color: Vec4, emissive: Float, metallic: Float, roughness: Float) {
@@ -421,17 +492,15 @@ final class Engine: @unchecked Sendable {
         let em = min(max(emissive, 0), 1)
         let met = min(max(metallic, 0), 1)
         let rough = min(max(roughness, 0.04), 1)
-        scene.update(id) {
-            $0.color = color
-            $0.emissive = em
-            $0.metallic = met
-            $0.roughness = rough
-        }
-        authored.update(id) {
-            $0.color = color
-            $0.emissive = em
-            $0.metallic = met
-            $0.roughness = rough
+        edit("Material", key: "material \(id)") {
+            for target in [\Engine.scene, \Engine.authored] {
+                self[keyPath: target].update(id) {
+                    $0.color = color
+                    $0.emissive = em
+                    $0.metallic = met
+                    $0.roughness = rough
+                }
+            }
         }
         dirty = true
     }
@@ -445,6 +514,8 @@ final class Engine: @unchecked Sendable {
         )
         authored = fresh
         scene = fresh
+        history.clear()
+        pruneVolumes()
         selected = -1
         hoveredHandle = nil
         activeDrag = nil
@@ -520,6 +591,8 @@ final class Engine: @unchecked Sendable {
 
         authored = loaded
         scene = loaded
+        history.clear()
+        pruneVolumes()
         environmentPath = doc.environment
         if let renderer {
             textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
@@ -562,6 +635,7 @@ final class Engine: @unchecked Sendable {
               let handle = Gizmo.hitTest(ray: ray, frame: frame, mode: gizmoMode)
         else { return }
         let parentWorld = worldMatrix(of: node.parent) ?? .identity
+        dragBefore = Authoring(scene: authored, selected: selected)
         activeDrag = GizmoDrag.begin(
             nodeID: selected, mode: gizmoMode, handle: handle,
             frame: frame, startTransform: node.transform,
@@ -588,7 +662,7 @@ final class Engine: @unchecked Sendable {
 
     func pointerUp(x: Float, y: Float, moved: Float) {
         if let drag = activeDrag {
-            activeDrag = nil
+            finishDrag()
             if let transform = scene[drag.nodeID]?.transform {
                 sendTransform(drag.nodeID, transform)
             }
@@ -657,6 +731,97 @@ final class Engine: @unchecked Sendable {
         sendScene()
     }
 
+    // MARK: - Undo
+
+    /// Runs `change`, an edit to the authored scene, as one undo step named
+    /// `label` (evaluated after the change). Edits with the same `key` less
+    /// than a second apart join one step: see `EditHistory.record`.
+    @discardableResult
+    func edit<T>(_ label: @autoclosure () -> String, key: String? = nil,
+                 _ change: () throws -> T) rethrows -> T {
+        let before = Authoring(scene: authored, selected: selected)
+        editDepth += 1
+        defer {
+            editDepth -= 1
+            history.record(before: before, after: Authoring(scene: authored, selected: selected),
+                           label: label(), key: key, now: ProcessInfo.processInfo.systemUptime)
+            if editDepth == 0 { announceEdit() }
+        }
+        return try change()
+    }
+
+    /// The scene update an edit held back, or one with the new undo label.
+    private func announceEdit() {
+        let labels = (history.undoLabel ?? "", history.redoLabel ?? "")
+        if sceneSendPending || labels != sentLabels {
+            sceneSendPending = false
+            sendScene()
+        }
+    }
+
+    private func name(of id: Int32) -> String { authored[id]?.name ?? "Node" }
+
+    /// Ends a gizmo drag as one undo step.
+    private func finishDrag() {
+        guard let drag = activeDrag else { return }
+        activeDrag = nil
+        guard let before = dragBefore else { return }
+        dragBefore = nil
+        let verb = switch drag.mode {
+        case .move: "Move"
+        case .rotate: "Rotate"
+        case .scale: "Scale"
+        }
+        history.record(before: before, after: Authoring(scene: authored, selected: selected),
+                       label: "\(verb) \(name(of: drag.nodeID))",
+                       now: ProcessInfo.processInfo.systemUptime)
+        announceEdit()
+    }
+
+    func undo() {
+        finishDrag()
+        if let target = history.undo(from: Authoring(scene: authored, selected: selected)) {
+            restore(target)
+        }
+    }
+
+    func redo() {
+        finishDrag()
+        if let target = history.redo(from: Authoring(scene: authored, selected: selected)) {
+            restore(target)
+        }
+    }
+
+    /// Makes `target` the authored scene. The playing scene keeps what is
+    /// playing on every node the step did not change — a spinning cube
+    /// keeps its angle, a lamp its wax — and takes the authored node where
+    /// it did. Scripts start over only if which nodes have which script
+    /// changed, as they do for any edit that changes that.
+    private func restore(_ target: Authoring) {
+        let wasAuthored = authored
+        let wasPlaying = scene
+        authored = target.scene
+        var playing = Scene()
+        for node in authored.nodes {
+            if wasAuthored[node.id] == node, let live = wasPlaying[node.id] {
+                playing.adopt(live)
+            } else {
+                playing.adopt(node)
+            }
+        }
+        scene = playing
+        func bindings(_ s: Scene) -> [Int32: ScriptBinding] {
+            Dictionary(uniqueKeysWithValues: s.nodes.compactMap { n in n.script.map { (n.id, $0) } })
+        }
+        if bindings(wasPlaying) != bindings(scene) { scripts.bind(scene) }
+        if previewCamera >= 0, authored[previewCamera]?.camera == nil { releasePreview() }
+        pruneVolumes()
+        selected = authored[target.selected] != nil ? target.selected : -1
+        hoveredHandle = nil
+        dirty = true
+        sendScene()
+    }
+
     // MARK: - Meshes and models
 
     /// Adds `data` to the library — uploaded now if there is a renderer,
@@ -700,6 +865,11 @@ final class Engine: @unchecked Sendable {
     /// the file, at the root. Part of the authored scene from then on, so
     /// Reset keeps it.
     func importModel(_ path: String) throws -> ForgeImport {
+        let file = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
+        return try edit("Import \(file)") { try importModelUnrecorded(path) }
+    }
+
+    private func importModelUnrecorded(_ path: String) throws -> ForgeImport {
         let model: GLTFModel
         do {
             model = try GLTFModel.load(contentsOf: URL(fileURLWithPath: path))
@@ -751,11 +921,17 @@ final class Engine: @unchecked Sendable {
     }
 
     func sendScene() {
+        if editDepth > 0 {
+            sceneSendPending = true
+            return
+        }
         lastSentTransform = scene[selected]?.transform
+        sentLabels = (history.undoLabel ?? "", history.redoLabel ?? "")
         let scene = ForgeScene(SceneSummary(
             scene, selected: selected, paused: paused,
             gizmoMode: gizmoMode, previewCamera: previewCamera,
-            studioLight: studioLight
+            studioLight: studioLight,
+            undoLabel: sentLabels.0, redoLabel: sentLabels.1
         ))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
     }

@@ -48,6 +48,10 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedClips: [LampClip]
     /// A volume's bulb intensity (`selected`'s; the default when not a volume).
     public var selectedBulbIntensity: Float
+    /// What Undo and Redo would take back or do again ("Move Cube"); empty
+    /// when there is nothing.
+    public var undoLabel: String
+    public var redoLabel: String
 
     public init(
         nodes: [Entry], selected: Int32, paused: Bool,
@@ -64,7 +68,9 @@ public struct SceneSummary: Equatable, Sendable {
         gizmoMode: GizmoMode = .move,
         selectedModel: VolumeModel? = nil,
         selectedClips: [LampClip] = [],
-        selectedBulbIntensity: Float = MetaballVolume.defaultBulbIntensity
+        selectedBulbIntensity: Float = MetaballVolume.defaultBulbIntensity,
+        undoLabel: String = "",
+        redoLabel: String = ""
     ) {
         self.nodes = nodes
         self.selected = selected
@@ -83,12 +89,14 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedModel = selectedModel
         self.selectedClips = selectedClips
         self.selectedBulbIntensity = selectedBulbIntensity
+        self.undoLabel = undoLabel
+        self.redoLabel = redoLabel
     }
 
     public init(
         _ scene: Scene, selected: Int32, paused: Bool,
         gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
-        studioLight: Bool = true
+        studioLight: Bool = true, undoLabel: String = "", redoLabel: String = ""
     ) {
         let sel = scene[selected]
         self.init(
@@ -109,7 +117,8 @@ public struct SceneSummary: Equatable, Sendable {
             gizmoMode: gizmoMode,
             selectedModel: sel?.volume?.model,
             selectedClips: sel?.volume?.clips ?? [],
-            selectedBulbIntensity: sel?.volume?.bulbIntensity ?? MetaballVolume.defaultBulbIntensity
+            selectedBulbIntensity: sel?.volume?.bulbIntensity ?? MetaballVolume.defaultBulbIntensity,
+            undoLabel: undoLabel, redoLabel: redoLabel
         )
     }
 

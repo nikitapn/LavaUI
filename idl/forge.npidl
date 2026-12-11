@@ -145,6 +145,10 @@ message ForgeScene {
   /// A volume's bulb (`MetaballVolume.bulbIntensity`): the light under the
   /// wax, and what the wax's own glow scales with.
   selectedBulbIntensity: f32;
+  /// What `Undo` and `Redo` would take back or do again, for the Edit
+  /// menu ("Move Cube"); empty when there is nothing to undo or redo.
+  undoLabel: string;
+  redoLabel: string;
 }
 
 /// The project's scripts as the engine has them, after `LoadScripts`.
@@ -306,6 +310,13 @@ interface ForgeEngine {
   /// unloaded: the Swift runtime keeps pointers into every image it has
   /// seen, so closing one would leave them dangling.
   ForgeScripts LoadScripts(path: in string) raises(EngineFailure);
+
+  /// Takes back the last edit to the authored scene, or does the last one
+  /// taken back again. The history is the engine's, because the edits are:
+  /// a gizmo drag never passes through the app. A new or loaded scene
+  /// starts with none; a restarted engine has none.
+  void Undo();
+  void Redo();
 
   /// The scene as it was made: every node back where it was authored, play
   /// time at zero, every script instance new.

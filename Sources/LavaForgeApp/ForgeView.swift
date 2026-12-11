@@ -73,7 +73,14 @@ struct ForgeView: View {
             return true
         }
         let plain = !event.control && !event.alt && !event.superKey
+        // Here rather than as menu shortcuts, so a focused text field keeps
+        // its own undo: this handler only hears keys nothing focused took.
+        let ctrl = event.control && !event.alt && !event.superKey
         switch event.key {
+        case KeyCode.z where ctrl && event.shift, KeyCode.y where ctrl:
+            session.redo()
+        case KeyCode.z where ctrl:
+            session.undo()
         case KeyCode.f where plain:
             session.toggleFullscreen()
         case KeyCode.g where plain:

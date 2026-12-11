@@ -378,6 +378,11 @@ final class ForgeSession: @unchecked Sendable {
 
     func resetScene() { link.send("ResetScene") { try await $0.resetScene() } }
 
+    /// Undo and redo are the engine's: it holds the authored scene and makes
+    /// the edits a gizmo drag does. Its answer comes back as a scene update.
+    func undo() { link.send("Undo") { try await $0.undo() } }
+    func redo() { link.send("Redo") { try await $0.redo() } }
+
     func buildScripts() { builder?.buildNow() }
 
     /// Asks for a glTF file and adds it to the scene, selected.

@@ -113,7 +113,9 @@ extension ForgeScene {
             gizmoMode: summary.gizmoMode.rawValue,
             selectedModel: summary.selectedModel.map { $0 == .lamp ? 2 : 1 } ?? 0,
             selectedClips: LampClip.json(summary.selectedClips),
-            selectedBulbIntensity: summary.selectedBulbIntensity
+            selectedBulbIntensity: summary.selectedBulbIntensity,
+            undoLabel: summary.undoLabel,
+            redoLabel: summary.redoLabel
         )
     }
 }
@@ -140,7 +142,9 @@ extension SceneSummary {
             gizmoMode: GizmoMode(rawValue: scene.gizmoMode) ?? .move,
             selectedModel: scene.selectedModel == 0 ? nil : scene.selectedModel == 2 ? .lamp : .fluid,
             selectedClips: LampClip.decode(scene.selectedClips),
-            selectedBulbIntensity: scene.selectedBulbIntensity
+            selectedBulbIntensity: scene.selectedBulbIntensity,
+            undoLabel: scene.undoLabel,
+            redoLabel: scene.redoLabel
         )
     }
 }

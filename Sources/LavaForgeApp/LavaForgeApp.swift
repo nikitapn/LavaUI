@@ -66,6 +66,20 @@ struct LavaForgeApp {
                             shortcut: KeyShortcut(KeyCode.q, .primary)
                         ) { editor.requestClose() }
                     }
+                    Menu("Edit", id: "edit") {
+                        // Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y are ForgeView's
+                        // keys, not shortcuts here: a menu shortcut runs
+                        // before a focused field, and the rename field
+                        // wants them for its own text.
+                        MenuItem(
+                            session.scene.undoLabel.isEmpty ? "Undo" : "Undo \(session.scene.undoLabel)",
+                            id: "edit.undo", isEnabled: !session.scene.undoLabel.isEmpty
+                        ) { session.undo() }
+                        MenuItem(
+                            session.scene.redoLabel.isEmpty ? "Redo" : "Redo \(session.scene.redoLabel)",
+                            id: "edit.redo", isEnabled: !session.scene.redoLabel.isEmpty
+                        ) { session.redo() }
+                    }
                     Menu("Object", id: "object") {
                         MenuItem("Add Cube", id: "object.cube") { session.addNode(kind: 1) }
                         MenuItem("Add Sphere", id: "object.sphere") { session.addNode(kind: 2) }

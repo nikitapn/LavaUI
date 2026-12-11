@@ -334,7 +334,7 @@ public struct SceneNode: Equatable, Sendable {
 /// Flat because that is what crosses the socket and what the tree view walks;
 /// the hierarchy is in `parent`. A parent must come before its children,
 /// which `add` keeps true by construction.
-public struct Scene: Sendable {
+public struct Scene: Equatable, Sendable {
     public private(set) var nodes: [SceneNode] = []
     private var nextID: Int32 = 1
 
