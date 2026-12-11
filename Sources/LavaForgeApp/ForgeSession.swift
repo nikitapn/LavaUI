@@ -173,6 +173,14 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetBulbIntensity") { try await $0.setBulbIntensity(node: id, intensity: intensity) }
     }
 
+    func setVolumeModel(_ model: VolumeModel) {
+        let id = scene.selected
+        guard id >= 0, scene.selectedModel != model else { return }
+        scene.selectedModel = model
+        let number: UInt8 = model == .lamp ? 2 : 1
+        link.send("SetVolumeModel") { try await $0.setVolumeModel(node: id, model: number) }
+    }
+
     func setCameraConfig(_ config: CameraConfig) {
         let id = scene.selected
         guard id >= 0 else { return }

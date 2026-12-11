@@ -248,6 +248,10 @@ interface ForgeEngine {
   /// Sets a volume node's bulb intensity live (`MetaballVolume.bulbIntensity`).
   void SetBulbIntensity(node: in i32, intensity: in f32);
 
+  /// Sets what makes a volume node's wax move (`VolumeModel`), numbered as
+  /// `ForgeScene.selectedModel`: 1 fluid, 2 lamp.
+  void SetVolumeModel(node: in i32, model: in u8);
+
   /// Replaces a lamp volume's clips (JSON, as `ForgeScene.selectedClips`)
   /// without starting the lamp over.
   void SetLampClips(node: in i32, clips: in string) raises(EngineFailure);

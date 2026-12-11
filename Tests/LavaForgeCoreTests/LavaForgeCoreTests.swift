@@ -400,6 +400,22 @@ final class MetaballTests: XCTestCase {
         broken["nodes"] = [["name": "Wax", "extras": ["volume": ["box": [0, 0, 0], "resolution": [10, 20, 10]]]]]
         XCTAssertThrowsError(try GLTFModel.parse(JSONSerialization.data(withJSONObject: broken)))
     }
+
+    func testGLTFExtrasChooseTheVolumeModel() throws {
+        func parse(_ model: String?) throws -> GLTFModel {
+            var volume: [String: Any] = ["box": [-1, 0, -1, 1, 2, 1], "resolution": [10, 20, 10]]
+            volume["model"] = model
+            let json: [String: Any] = [
+                "asset": ["version": "2.0"],
+                "nodes": [["name": "Wax", "extras": ["volume": volume]]],
+            ]
+            return try GLTFModel.parse(JSONSerialization.data(withJSONObject: json))
+        }
+        XCTAssertEqual(try parse(nil).nodes[0].volume?.model, .fluid)
+        XCTAssertEqual(try parse("fluid").nodes[0].volume?.model, .fluid)
+        XCTAssertEqual(try parse("lamp").nodes[0].volume?.model, .lamp)
+        XCTAssertThrowsError(try parse("plasma"))
+    }
 }
 
 final class GlassTests: XCTestCase {

@@ -234,6 +234,23 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
+    func setVolumeModel(node id: Int32, _ model: VolumeModel) {
+        guard let current = scene[id]?.volume, current.model != model else { return }
+        edit("Wax Simulation") {
+            scene.update(id) { $0.volume?.model = model }
+            authored.update(id) { $0.volume?.model = model }
+        }
+        // Start the chosen one over, not from where it was left last time.
+        lampModels[id] = nil
+        if auditioned == id { auditioned = nil }
+        if let renderer, let known = volumeHandles[id], known.handle != 0 {
+            lf_renderer_destroy_volume(renderer, known.handle)
+            volumeHandles[id] = nil
+        }
+        dirty = true
+        sendScene()
+    }
+
     func setLampClips(node id: Int32, _ clips: [LampClip]) {
         guard scene[id]?.volume != nil else { return }
         edit("Edit Clips", key: "clips \(id)") {

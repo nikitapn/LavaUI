@@ -677,6 +677,9 @@ private struct PropertiesPanel: View {
                             }
                         }
                         if entry.shape == .volume {
+                            CollapsibleSection(title: "Wax") {
+                                WaxSection(session: session)
+                            }
                             CollapsibleSection(title: "Lamp / Bulb") {
                                 BulbSection(session: session)
                             }
@@ -991,6 +994,30 @@ private struct MaterialSection: View {
                     metallic: session.scene.selectedMetallic, roughness: $0
                 )
             }
+        }
+    }
+}
+
+/// What makes a volume's wax move.
+private struct WaxSection: View {
+    let session: ForgeSession
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            Text("Simulation", color: Theme.current.textDim)
+            Spacer()
+            ComboBox(
+                selection: Binding<VolumeModel>(
+                    get: { session.scene.selectedModel ?? .fluid },
+                    set: { session.setVolumeModel($0) }
+                ),
+                items: [
+                    ComboBoxItem("Particles", tag: .fluid),
+                    ComboBoxItem("Metaballs", tag: .lamp),
+                ],
+                width: .pt(136)
+            )
+            .agentId("wax-simulation")
         }
     }
 }

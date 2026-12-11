@@ -202,13 +202,15 @@ public struct GLTFModel: Sendable {
             var volume: Volume?
         }
         /// `{"box": [x0, y0, z0, x1, y1, z1], "resolution": [x, y, z],
-        ///   "threshold": 0.25, "color": [r, g, b, a], "emissive": 0.5}`
+        ///   "threshold": 0.25, "color": [r, g, b, a], "emissive": 0.5,
+        ///   "model": "fluid" or "lamp" (`VolumeModel`; fluid if absent)}`
         struct Volume: Decodable {
             var box: [Float]
             var resolution: [Int32]
             var threshold: Float?
             var color: [Float]?
             var emissive: Float?
+            var model: String?
         }
         struct Mesh: Decodable {
             var name: String?
@@ -349,10 +351,13 @@ public struct GLTFModel: Sendable {
                       v.resolution.allSatisfy({ (2...256).contains($0) }),
                       v.box[0] < v.box[3], v.box[1] < v.box[4], v.box[2] < v.box[5]
                 else { throw GLTFError("\(name): extras.volume needs a box of 6 and a resolution of 3 (2…256)") }
+                guard let model = VolumeModel(rawValue: v.model ?? "fluid") else {
+                    throw GLTFError("\(name): extras.volume.model is \"fluid\" or \"lamp\"")
+                }
                 volume = MetaballVolume(
                     box: Box(min: Vec3(v.box[0], v.box[1], v.box[2]), max: Vec3(v.box[3], v.box[4], v.box[5])),
                     resolution: SIMD3(v.resolution[0], v.resolution[1], v.resolution[2]),
-                    threshold: v.threshold ?? 0.25
+                    threshold: v.threshold ?? 0.25, model: model
                 )
                 if let c = v.color, c.count == 4 { volumeColor = Vec4(c[0], c[1], c[2], c[3]) }
                 volumeEmissive = v.emissive ?? 0
