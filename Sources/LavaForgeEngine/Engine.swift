@@ -26,8 +26,9 @@ final class Engine: @unchecked Sendable {
     /// Cached asset mesh IDs by standardized file path, so loading a scene
     /// that references the same `.glb` across many nodes parses it once.
     private var assetMeshes: [String: [Int32?]] = [:]
-    private let textures = TextureCache()
-    private var environmentPath: String?
+    let textures = TextureCache()
+    var environmentPath: String?
+    private var agentServer: ForgeAgentServer?
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
@@ -70,7 +71,7 @@ final class Engine: @unchecked Sendable {
     var previewWidth: UInt32 = 0
     var previewHeight: UInt32 = 0
     var previewFree: Set<UInt32> = []
-    private var previewLastDrawn: UInt32 = bufferCount - 1
+    var previewLastDrawn: UInt32 = bufferCount - 1
     var frameNumber: UInt64 = 0
     var time: Double = 0
     /// Something on screen would change: the scripts are running, or the
@@ -90,6 +91,14 @@ final class Engine: @unchecked Sendable {
         unuploaded[planeMesh] = MeshData.plane
         authored = DemoScene.make(cube: cubeMesh)
         scene = authored
+        let envPort = ProcessInfo.processInfo.environment["LAVA_FORGE_AGENT_PORT"]
+        if envPort != "0" {
+            let port = envPort.flatMap(UInt16.init) ?? 9877
+            agentServer = ForgeAgentServer(port: port, engine: self, loop: loop)
+            if agentServer != nil {
+                log("agent MCP TCP server listening on 127.0.0.1:\(port)")
+            }
+        }
     }
 
     // MARK: - What the app asks (ForgeEngine, on the loop thread)

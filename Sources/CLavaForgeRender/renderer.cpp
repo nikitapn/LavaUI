@@ -3,6 +3,7 @@
 // renderer_internal.hpp says which.
 
 #include "renderer_internal.hpp"
+#include "stb_image_write.h"
 
 LFRenderer::~LFRenderer() {
   if (inotifyFd >= 0) {
@@ -384,6 +385,50 @@ int lf_renderer_set_environment_hdr(LFRenderer *r,
   r->envMaxLod = maxLod;
   return 0;
 }
+
+uint8_t *lf_renderer_readback_png(LFRenderer *r, uint32_t target,
+                                  uint32_t index, size_t *out_bytes,
+                                  uint32_t *out_width, uint32_t *out_height,
+                                  char *error, size_t error_capacity) {
+  if (!r || target >= kMaxTargets) {
+    say(error, error_capacity, "invalid render target %u", target);
+    return nullptr;
+  }
+  RenderTarget &t = r->targets[target];
+  if (index >= t.buffers.size()) {
+    say(error, error_capacity, "invalid buffer index %u", index);
+    return nullptr;
+  }
+  std::vector<uint8_t> rgba;
+  if (!r->readbackTarget(t, t.buffers[index], rgba, error, error_capacity)) {
+    return nullptr;
+  }
+  std::vector<uint8_t> png;
+  auto writeCb = [](void *ctx, void *data, int size) {
+    if (size <= 0) return;
+    auto *vec = static_cast<std::vector<uint8_t> *>(ctx);
+    const auto *bytes = static_cast<const uint8_t *>(data);
+    vec->insert(vec->end(), bytes, bytes + size);
+  };
+  if (!stbi_write_png_to_func(writeCb, &png, int(t.width), int(t.height), 4,
+                              rgba.data(), int(t.width * 4)) ||
+      png.empty()) {
+    say(error, error_capacity, "PNG encode failed");
+    return nullptr;
+  }
+  auto *buf = static_cast<uint8_t *>(std::malloc(png.size()));
+  if (!buf) {
+    say(error, error_capacity, "out of memory for PNG buffer");
+    return nullptr;
+  }
+  std::memcpy(buf, png.data(), png.size());
+  if (out_bytes) *out_bytes = png.size();
+  if (out_width) *out_width = t.width;
+  if (out_height) *out_height = t.height;
+  return buf;
+}
+
+void lf_free(void *ptr) { std::free(ptr); }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {
   return renderer->gpu.name.c_str();

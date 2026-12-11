@@ -84,7 +84,8 @@ constexpr float kShadowMaxHistoryMoving = 10.0f;
 /// The most frames the temporal pass averages: about half a second at 60 Hz
 /// before an old frame's rays stop counting.
 constexpr float kShadowMaxHistory = 32.0f;
-constexpr VkImageUsageFlags kColorUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+constexpr VkImageUsageFlags kColorUsage =
+  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
 // Descriptor sets: one per buffer, per render target.
 constexpr uint32_t kMaxSets = 8;
 // Simultaneous render targets: 0 = main editor viewport, 1 = camera preview.
@@ -670,6 +671,10 @@ struct LFRenderer {
   bool createScene(RenderTarget &t, char *error, size_t cap);
 
   bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap);
+
+  /// Copies the rendered RGBA8 pixels of `t` (buffer `b`) to `outRgba`.
+  bool readbackTarget(RenderTarget &t, Buffer &b, std::vector<uint8_t> &outRgba,
+                      char *error, size_t cap);
 
   // ─── Drawing ───────────────────────────────────────────────────────────
 

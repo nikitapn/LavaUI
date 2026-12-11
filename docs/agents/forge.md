@@ -11,6 +11,7 @@ separate NPRPC processes with a shared [Forge IDL](../../idl/forge.npidl).
 | Vulkan passes, pipelines and shaders | [frame.cpp](../../Sources/CLavaForgeRender/frame.cpp), [pipelines.cpp](../../Sources/CLavaForgeRender/pipelines.cpp), [shaders](../../Sources/CLavaForgeRender/shaders) |
 | Script rebuilds, hot reload and ABI | [ScriptBuilder.swift](../../Sources/LavaForgeApp/ScriptBuilder.swift), [ScriptHost.swift](../../Sources/LavaForgeEngine/ScriptHost.swift), [C ABI](../../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) |
 | Wax simulation and clips | [Volume renderer](../../Sources/CLavaForgeRender/volumes.cpp), [LavaLamp.swift](../../Sources/LavaForgeCore/LavaLamp.swift), [LampClipEditing.swift](../../Sources/LavaForgeCore/LampClipEditing.swift), [ClipEditor.swift](../../Sources/LavaForgeApp/ClipEditor.swift) |
+| Agent control and MCP | [ForgeAgentServer.swift](../../Sources/LavaForgeEngine/ForgeAgentServer.swift), [lava_forge_mcp.py](../../tools/lava_forge_mcp.py) |
 
 ## Build and verify
 
@@ -35,6 +36,12 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `LAVA_FORGE_START_PAUSED=1`, `LAVA_FORGE_SHADERS=0`, a fresh `XDG_STATE_HOME`
   and `LAVA_FORGE_ENGINE=<binary>` to select the build under test.
   See the [ForgeDemo project](../../Examples/ForgeDemo/README.md).
+- For direct 3D scene manipulation and clean viewport screenshots without
+  driving the editor UI, use [lava_forge_mcp.py](../../tools/lava_forge_mcp.py).
+  `LavaForgeEngine` listens on `127.0.0.1:9877` by default
+  (`LAVA_FORGE_AGENT_PORT` overrides it, `=0` disables it). Commands run on
+  `EngineLoop`, update an attached editor live, and `screenshot` reads back the
+  Vulkan target directly as PNG.
 
 ## Ownership and rendering
 

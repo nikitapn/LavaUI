@@ -300,6 +300,17 @@ int lf_renderer_set_environment_hdr(LFRenderer *renderer,
                                     char *error,
                                     size_t error_capacity);
 
+/// Reads back the last rendered frame of `target` (buffer `index`) from the GPU
+/// and encodes it as PNG. Returns a heap buffer (free with `lf_free`) and sets
+/// `*out_bytes`, `*out_width`, `*out_height`, or NULL with a reason in `error`.
+uint8_t *lf_renderer_readback_png(LFRenderer *renderer, uint32_t target,
+                                  uint32_t index, size_t *out_bytes,
+                                  uint32_t *out_width, uint32_t *out_height,
+                                  char *error, size_t error_capacity);
+
+/// Frees memory returned by `lf_renderer_readback_png`.
+void lf_free(void *ptr);
+
 /// Sets the active scene lights for subsequent draws (up to 64). Passing
 /// `count == 0` restores a default studio directional key light.
 void lf_renderer_set_lights(LFRenderer *renderer, const LFLight *lights,

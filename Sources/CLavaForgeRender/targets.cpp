@@ -461,9 +461,113 @@ void LFRenderer::keepUsableModifiers(const uint64_t *offered, size_t count) {
   };
 
   exportViaCopy = false;
-  probe(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT, kColorUsage);
+  probe(VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT,
+        kColorUsage);
   if (modifiers.empty()) {
     probe(VK_FORMAT_FEATURE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!modifiers.empty()) exportViaCopy = true;
   }
+}
+
+bool LFRenderer::readbackTarget(RenderTarget &t, Buffer &b,
+                                std::vector<uint8_t> &outRgba,
+                                char *error, size_t cap) {
+  if (t.width == 0 || t.height == 0) {
+    say(error, cap, "render target is not allocated");
+    return false;
+  }
+  const VkImage srcImage = exportViaCopy ? t.composite : b.image;
+  if (srcImage == VK_NULL_HANDLE) {
+    say(error, cap, "render target image is null");
+    return false;
+  }
+  vkDeviceWaitIdle(gpu.device);
+
+  const VkDeviceSize byteSize = VkDeviceSize(t.width) * VkDeviceSize(t.height) * 4;
+  Allocation staging;
+  if (!gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+    say(error, cap, "readback staging buffer failed");
+    return false;
+  }
+
+  VkCommandBufferAllocateInfo cmdInfo{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = gpu.pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
+  };
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  bool ok = vkAllocateCommandBuffers(gpu.device, &cmdInfo, &cmd) == VK_SUCCESS &&
+            vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
+  if (ok) {
+    VkCommandBufferBeginInfo begin{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    vkBeginCommandBuffer(cmd, &begin);
+
+    if (!exportViaCopy) {
+      VkImageMemoryBarrier toSrc{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = 0,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+        .dstQueueFamilyIndex = gpu.queueFamily,
+        .image = srcImage,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                           nullptr, 1, &toSrc);
+    }
+
+    VkBufferImageCopy region{
+      .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+      .imageExtent = {t.width, t.height, 1},
+    };
+    vkCmdCopyImageToBuffer(cmd, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                           staging.buffer, 1, &region);
+
+    if (!exportViaCopy) {
+      VkImageMemoryBarrier release{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .dstAccessMask = 0,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = gpu.queueFamily,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+        .image = srcImage,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
+      };
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr,
+                           0, nullptr, 1, &release);
+    }
+
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo submit{
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cmd,
+    };
+    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+         vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  }
+  if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
+  if (fence) vkDestroyFence(gpu.device, fence, nullptr);
+
+  if (ok && staging.mapped) {
+    outRgba.resize(size_t(byteSize));
+    std::memcpy(outRgba.data(), staging.mapped, size_t(byteSize));
+  } else {
+    say(error, cap, "GPU readback failed");
+    ok = false;
+  }
+  gpu.release(staging);
+  return ok;
 }

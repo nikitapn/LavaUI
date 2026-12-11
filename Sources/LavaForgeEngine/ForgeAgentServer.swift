@@ -1,0 +1,365 @@
+import CLavaForgeRender
+import Foundation
+import Glibc
+import LavaForgeCore
+
+/// Newline-delimited JSON TCP server for the `lava-forge` MCP bridge
+/// (`tools/lava_forge_mcp.py`). Runs a small accept thread and dispatches every
+/// request onto `EngineLoop`, so all mutations happen safely on the engine's
+/// own thread and update any attached `LavaForgeApp` editor live.
+final class ForgeAgentServer: @unchecked Sendable {
+    private let port: UInt16
+    private weak var engine: Engine?
+    private let loop: EngineLoop
+    private var listenFd: Int32 = -1
+    private var stopped = false
+
+    init?(port: UInt16, engine: Engine, loop: EngineLoop) {
+        self.port = port
+        self.engine = engine
+        self.loop = loop
+
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue) | Int32(SOCK_CLOEXEC.rawValue), 0)
+        guard fd >= 0 else { return nil }
+        var one: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian  // 127.0.0.1
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0, listen(fd, 8) == 0 else {
+            close(fd)
+            return nil
+        }
+        listenFd = fd
+
+        Thread.detachNewThread { [weak self] in
+            self?.acceptLoop()
+        }
+    }
+
+    deinit {
+        stopped = true
+        if listenFd >= 0 { close(listenFd) }
+    }
+
+    private func acceptLoop() {
+        while !stopped {
+            let client = accept4(listenFd, nil, nil, Int32(SOCK_CLOEXEC.rawValue))
+            if client < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            handleClient(client)
+            close(client)
+        }
+    }
+
+    private func handleClient(_ fd: Int32) {
+        var data = Data()
+        var buf = [UInt8](repeating: 0, count: 65536)
+        while true {
+            let n = read(fd, &buf, buf.count)
+            if n <= 0 { break }
+            data.append(buf, count: n)
+            if data.contains(0x0A) { break }
+        }
+        guard let newline = data.firstIndex(of: 0x0A) else { return }
+        let lineData = data.subdata(in: 0..<newline)
+        let response = dispatch(lineData)
+        var out = response
+        out.append(0x0A)
+        out.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var sent = 0
+            while sent < out.count {
+                let n = write(fd, base.advanced(by: sent), out.count - sent)
+                if n <= 0 { break }
+                sent += n
+            }
+        }
+    }
+
+    private func dispatch(_ lineData: Data) -> Data {
+        guard let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any],
+              let cmd = obj["cmd"] as? String else {
+            return encode(["ok": false, "error": "invalid JSON or missing cmd"])
+        }
+        let sem = DispatchSemaphore(value: 0)
+        var result: [String: Any] = ["ok": false, "error": "engine deallocated"]
+        loop.post { [weak self] in
+            defer { sem.signal() }
+            guard let engine = self?.engine else { return }
+            result = engine.handleAgentCommand(cmd, params: obj)
+        }
+        sem.wait()
+        return encode(result)
+    }
+
+    private func encode(_ dict: [String: Any]) -> Data {
+        (try? JSONSerialization.data(withJSONObject: dict, options: []))
+            ?? Data("{\"ok\":false,\"error\":\"json encode failed\"}".utf8)
+    }
+}
+
+extension Engine {
+    /// Entry point for `ForgeAgentServer` commands (always runs on `EngineLoop`).
+    func handleAgentCommand(_ cmd: String, params: [String: Any]) -> [String: Any] {
+        switch cmd {
+        case "ping":
+            let device = renderer.map { String(cString: lf_renderer_device_name($0)) } ?? "none"
+            return ["ok": true, "device": device, "nodes": authored.nodes.count, "paused": paused]
+
+        case "get_scene":
+            return ["ok": true, "scene": serializeSceneForAgent()]
+
+        case "load_scene":
+            guard let path = params["path"] as? String else {
+                return ["ok": false, "error": "missing path"]
+            }
+            do {
+                try loadScene(path)
+                return ["ok": true, "nodes": authored.nodes.count]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
+            }
+
+        case "save_scene":
+            guard let path = params["path"] as? String else {
+                return ["ok": false, "error": "missing path"]
+            }
+            do {
+                try saveScene(path)
+                return ["ok": true]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
+            }
+
+        case "import_model":
+            guard let path = params["path"] as? String else {
+                return ["ok": false, "error": "missing path"]
+            }
+            do {
+                let imp = try importModel(path)
+                return ["ok": true, "root": imp.root, "meshes": imp.meshes, "skipped": imp.skipped]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
+            }
+
+        case "set_environment":
+            let path = params["path"] as? String
+            environmentPath = (path?.isEmpty == false) ? path : nil
+            if let renderer {
+                let baseURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+                textures.setEnvironment(path: environmentPath, baseURL: baseURL,
+                                        renderer: renderer, log: { self.log($0) })
+            }
+            dirty = true
+            return ["ok": true, "environment": environmentPath ?? ""]
+
+        case "add_node":
+            let kind = UInt8((params["kind"] as? Int) ?? 1)
+            let parent = Int32((params["parent"] as? Int) ?? -1)
+            let newId = addNode(kind: kind, parent: parent)
+            if let name = params["name"] as? String, newId >= 0 {
+                renameNode(newId, name: name)
+            }
+            return ["ok": true, "id": newId]
+
+        case "delete_node":
+            guard let id = params["node"] as? Int else {
+                return ["ok": false, "error": "missing node"]
+            }
+            deleteNode(Int32(id))
+            return ["ok": true]
+
+        case "rename_node":
+            guard let id = params["node"] as? Int, let name = params["name"] as? String else {
+                return ["ok": false, "error": "missing node or name"]
+            }
+            renameNode(Int32(id), name: name)
+            return ["ok": true]
+
+        case "select":
+            let id = Int32((params["node"] as? Int) ?? -1)
+            select(id)
+            return ["ok": true, "selected": selected]
+
+        case "set_transform":
+            guard let id = params["node"] as? Int,
+                  let existing = authored[Int32(id)] else {
+                return ["ok": false, "error": "unknown node"]
+            }
+            var t = existing.transform
+            if let p = floatArray(params["position"], count: 3) {
+                t.position = Vec3(p[0], p[1], p[2])
+            }
+            if let r = floatArray(params["rotation_deg"], count: 3) {
+                let d2r: Float = .pi / 180
+                t.eulerAngles = Vec3(r[0] * d2r, r[1] * d2r, r[2] * d2r)
+            } else if let q = floatArray(params["rotation_quat"], count: 4) {
+                t.rotation = Quat(x: q[0], y: q[1], z: q[2], w: q[3]).normalized
+            }
+            if let s = floatArray(params["scale"], count: 3) {
+                t.scale = Vec3(max(s[0], 0.001), max(s[1], 0.001), max(s[2], 0.001))
+            }
+            setTransform(node: Int32(id), t)
+            return ["ok": true]
+
+        case "set_material":
+            guard let id = params["node"] as? Int,
+                  let existing = authored[Int32(id)] else {
+                return ["ok": false, "error": "unknown node"]
+            }
+            let c = floatArray(params["color"], count: 4)
+                .map { Vec4($0[0], $0[1], $0[2], $0[3]) } ?? existing.color
+            let em = (params["emissive"] as? NSNumber)?.floatValue ?? existing.emissive
+            let met = (params["metallic"] as? NSNumber)?.floatValue ?? existing.metallic
+            let rough = (params["roughness"] as? NSNumber)?.floatValue ?? existing.roughness
+            setMaterial(Int32(id), color: c, emissive: em, metallic: met, roughness: rough)
+            return ["ok": true]
+
+        case "set_light":
+            guard let id = params["node"] as? Int,
+                  var cfg = authored[Int32(id)]?.light else {
+                return ["ok": false, "error": "node has no light component"]
+            }
+            if let kindStr = params["kind"] as? String {
+                switch kindStr {
+                case "directional": cfg.kind = .directional
+                case "spot": cfg.kind = .spot
+                default: cfg.kind = .point
+                }
+            }
+            if let c = floatArray(params["color"], count: 3) {
+                cfg.color = Vec3(c[0], c[1], c[2])
+            }
+            if let v = (params["intensity"] as? NSNumber)?.floatValue { cfg.intensity = v }
+            if let v = (params["range"] as? NSNumber)?.floatValue { cfg.range = v }
+            if let v = (params["radius"] as? NSNumber)?.floatValue { cfg.radius = v }
+            if let v = (params["inner_deg"] as? NSNumber)?.floatValue { cfg.innerAngleDegrees = v }
+            if let v = (params["outer_deg"] as? NSNumber)?.floatValue { cfg.outerAngleDegrees = v }
+            setLightConfig(node: Int32(id), cfg)
+            return ["ok": true]
+
+        case "set_orbit_camera":
+            if let t = floatArray(params["target"], count: 3) {
+                camera.target = Vec3(t[0], t[1], t[2])
+            }
+            if let v = (params["yaw"] as? NSNumber)?.floatValue { camera.yaw = v }
+            if let v = (params["pitch"] as? NSNumber)?.floatValue { camera.pitch = v }
+            if let v = (params["distance"] as? NSNumber)?.floatValue { camera.distance = max(v, 0.2) }
+            dirty = true
+            return [
+                "ok": true,
+                "target": [camera.target.x, camera.target.y, camera.target.z],
+                "yaw": camera.yaw, "pitch": camera.pitch, "distance": camera.distance,
+            ]
+
+        case "set_shading_mode":
+            if let studio = params["studio"] as? Bool { setStudioLight(studio) }
+            if let dbg = params["debug"] as? Int { setDebugView(UInt8(clamping: dbg)) }
+            return ["ok": true, "studio": studioLight, "debug": Int(debugView)]
+
+        case "set_paused":
+            if let p = params["paused"] as? Bool { setPaused(p) }
+            return ["ok": true, "paused": paused]
+
+        case "screenshot":
+            let target = UInt32((params["target"] as? Int) ?? 0)
+            return captureAgentScreenshot(target: target)
+
+        default:
+            return ["ok": false, "error": "unknown command: \(cmd)"]
+        }
+    }
+
+    private func floatArray(_ value: Any?, count: Int) -> [Float]? {
+        guard let arr = value as? [Any], arr.count == count else { return nil }
+        var out: [Float] = []
+        out.reserveCapacity(count)
+        for item in arr {
+            guard let n = item as? NSNumber else { return nil }
+            out.append(n.floatValue)
+        }
+        return out
+    }
+
+    private func serializeSceneForAgent() -> [String: Any] {
+        let nodes: [[String: Any]] = authored.nodes.map { n in
+            let euler = n.transform.eulerAngles
+            let r2d: Float = 180 / .pi
+            var d: [String: Any] = [
+                "id": n.id,
+                "parent": n.parent,
+                "name": n.name,
+                "shape": "\(n.shape)",
+                "position": [n.transform.position.x, n.transform.position.y, n.transform.position.z],
+                "rotation_deg": [euler.x * r2d, euler.y * r2d, euler.z * r2d],
+                "scale": [n.transform.scale.x, n.transform.scale.y, n.transform.scale.z],
+                "color": [n.color.x, n.color.y, n.color.z, n.color.w],
+                "metallic": n.metallic,
+                "roughness": n.roughness,
+                "emissive": n.emissive,
+            ]
+            if let l = n.light {
+                d["light"] = [
+                    "kind": "\(l.kind)",
+                    "color": [l.color.x, l.color.y, l.color.z],
+                    "intensity": l.intensity,
+                    "range": l.range,
+                    "radius": l.radius,
+                ]
+            }
+            if let c = n.camera {
+                d["camera"] = ["fov": c.fovDegrees, "width": c.width, "height": c.height]
+            }
+            return d
+        }
+        return [
+            "selected": selected,
+            "paused": paused,
+            "studio_light": studioLight,
+            "debug_view": Int(debugView),
+            "environment": environmentPath ?? "",
+            "camera": [
+                "target": [camera.target.x, camera.target.y, camera.target.z],
+                "yaw": camera.yaw, "pitch": camera.pitch, "distance": camera.distance,
+            ],
+            "nodes": nodes,
+        ]
+    }
+
+    private func captureAgentScreenshot(target: UInt32) -> [String: Any] {
+        guard let renderer else {
+            return ["ok": false, "error": "renderer not initialized"]
+        }
+        // Force a fresh frame draw so recent edits are reflected immediately.
+        dirty = true
+        tick(delta: 0)
+        let slot: UInt32 = target == 1 ? previewLastDrawn : lastDrawn
+        var bytes: Int = 0
+        var w: UInt32 = 0
+        var h: UInt32 = 0
+        var error = [CChar](repeating: 0, count: 256)
+        guard let ptr = lf_renderer_readback_png(
+            renderer, target, slot, &bytes, &w, &h, &error, error.count
+        ) else {
+            return ["ok": false, "error": String(cString: error)]
+        }
+        defer { lf_free(ptr) }
+        let pngData = Data(bytes: ptr, count: bytes)
+        return [
+            "ok": true,
+            "width": Int(w),
+            "height": Int(h),
+            "png_base64": pngData.base64EncodedString(),
+        ]
+    }
+}
