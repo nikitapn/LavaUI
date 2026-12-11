@@ -49,7 +49,7 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
     char *const argv[] = {
       const_cast<char *>("glslangValidator"),
       const_cast<char *>("--target-env"),
-      const_cast<char *>("vulkan1.2"),
+      const_cast<char *>("vulkan1.4"),
       const_cast<char *>("-V"),
       const_cast<char *>("-o"),
       tmpTemplate,
@@ -169,10 +169,18 @@ int LFRenderer::pollShaders() {
     changed.emplace("glass.frag");
     changed.emplace("glass_rt.frag");
   }
+  if (changed.count("hdr_encode.glsl")) {
+    changed.emplace("mesh.frag");
+    changed.emplace("mesh_rt.frag");
+    changed.emplace("glass.frag");
+    changed.emplace("glass_rt.frag");
+    changed.emplace("bloom_down.frag");
+    changed.emplace("tonemap.frag");
+  }
 
   int reloaded = 0;
 
-  // 1. Graphics shaders (7 stages -> 6 pipelines, swapped atomically).
+  // 1. Graphics shaders (swapped atomically).
   bool anyGraphics = false;
   for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
     if (changed.count(kGraphicsShaders[i].file)) {
@@ -206,8 +214,7 @@ int LFRenderer::pollShaders() {
         }
         for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
                              copyPipeline, linePipeline, overlayTriPipeline,
-                             bloomDownPipeline, bloomUpPipeline,
-                             tonemapPipeline, shadowPipeline, wirePipeline}) {
+                             shadowPipeline, wirePipeline}) {
           if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
         pipeline = made[0];
@@ -216,12 +223,9 @@ int LFRenderer::pollShaders() {
         copyPipeline = made[3];
         linePipeline = made[4];
         overlayTriPipeline = made[5];
-        bloomDownPipeline = made[6];
-        bloomUpPipeline = made[7];
-        tonemapPipeline = made[8];
-        shadowPipeline = made[9];
-        wirePipeline = made[10];
-        reloaded += 10;
+        shadowPipeline = made[6];
+        wirePipeline = made[7];
+        reloaded += 7;
         fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
       } else {
         fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",
@@ -266,6 +270,9 @@ int LFRenderer::pollShaders() {
       fprintf(stderr, "LavaForgeRender: shadow denoise rebuild failed: %s\n", err);
     }
   }
+
+  // 1c. Post-processing (bloom + tonemap, sharing fullscreen.vert).
+  reloaded += post.reload(changed, shaderDir, graphicsSpv);
 
   // 2. The wax's compute shaders.
   reloaded += wax.reload(changed, shaderDir);

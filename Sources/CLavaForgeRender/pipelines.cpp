@@ -148,77 +148,6 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .pDependencies = sceneDependencies,
   };
 
-  // Single-attachment post-processing render passes (bloom down/up, final
-  // AgX composite + 3D editor overlays).
-  VkAttachmentReference postColorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-  VkSubpassDescription postSubpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .colorAttachmentCount = 1,
-    .pColorAttachments = &postColorRef,
-  };
-  VkSubpassDependency postDeps[2] = {
-    {
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_TRANSFER_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_SHADER_READ_BIT,
-    },
-    {
-      .srcSubpass = 0,
-      .dstSubpass = VK_SUBPASS_EXTERNAL,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-    },
-  };
-  VkAttachmentDescription bloomDownAtt{
-    .format = kHdrFormat,
-    .samples = VK_SAMPLE_COUNT_1_BIT,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-  };
-  VkAttachmentDescription bloomUpAtt = bloomDownAtt;
-  bloomUpAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-  bloomUpAtt.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  VkAttachmentDescription compositeAtt{
-    .format = kColorFormat,
-    .samples = VK_SAMPLE_COUNT_1_BIT,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-  };
-  VkRenderPassCreateInfo bloomDownInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = 1,
-    .pAttachments = &bloomDownAtt,
-    .subpassCount = 1,
-    .pSubpasses = &postSubpass,
-    .dependencyCount = 2,
-    .pDependencies = postDeps,
-  };
-  VkRenderPassCreateInfo bloomUpInfo = bloomDownInfo;
-  bloomUpInfo.pAttachments = &bloomUpAtt;
-  VkRenderPassCreateInfo compositeInfo = bloomDownInfo;
-  compositeInfo.pAttachments = &compositeAtt;
-
   // Depth-only render pass for the omnidirectional point-light shadow cubemap.
   VkAttachmentDescription shadowAtt{
     .format = kDepthFormat,
@@ -271,9 +200,6 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
 
   if (vkCreateRenderPass(gpu.device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
       vkCreateRenderPass(gpu.device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &bloomDownInfo, nullptr, &bloomDownPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &bloomUpInfo, nullptr, &bloomUpPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS ||
       vkCreateRenderPass(gpu.device, &shadowPassInfo, nullptr, &shadowPass) != VK_SUCCESS) {
     say(error, cap, "vkCreateRenderPass failed");
     return false;
@@ -426,30 +352,9 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .bindingCount = 1,
     .pBindings = &sceneBinding,
   };
-  VkDescriptorSetLayoutBinding tonemapBindings[2] = {
-    {
-      .binding = 0,
-      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      .descriptorCount = 1,
-      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-    },
-    {
-      .binding = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      .descriptorCount = 1,
-      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-    },
-  };
-  VkDescriptorSetLayoutCreateInfo tonemapSetInfo{
-    .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .bindingCount = 2,
-    .pBindings = tonemapBindings,
-  };
   if (vkCreateDescriptorSetLayout(gpu.device, &setInfo, nullptr, &setLayout) !=
         VK_SUCCESS ||
       vkCreateDescriptorSetLayout(gpu.device, &sceneSetInfo, nullptr, &sceneSetLayout) !=
-        VK_SUCCESS ||
-      vkCreateDescriptorSetLayout(gpu.device, &tonemapSetInfo, nullptr, &tonemapSetLayout) !=
         VK_SUCCESS) {
     say(error, cap, "vkCreateDescriptorSetLayout failed");
     return false;
@@ -486,25 +391,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .descriptorSetCount = 1,
       .pSetLayouts = &sceneSetLayout,
     };
-    if (vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS ||
-        vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].hdrResolvedSet) != VK_SUCCESS) {
+    if (vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].sceneSet) != VK_SUCCESS) {
       say(error, cap, "scene descriptor set failed");
-      return false;
-    }
-    for (uint32_t m = 0; m < kBloomMips; ++m) {
-      if (vkAllocateDescriptorSets(gpu.device, &sceneAlloc, &targets[i].bloomSet[m]) != VK_SUCCESS) {
-        say(error, cap, "bloom descriptor set failed");
-        return false;
-      }
-    }
-    VkDescriptorSetAllocateInfo tmAlloc{
-      .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
-      .descriptorPool = descriptorPool,
-      .descriptorSetCount = 1,
-      .pSetLayouts = &tonemapSetLayout,
-    };
-    if (vkAllocateDescriptorSets(gpu.device, &tmAlloc, &targets[i].tonemapSet) != VK_SUCCESS) {
-      say(error, cap, "tonemap descriptor set failed");
       return false;
     }
   }
@@ -518,29 +406,15 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     .pushConstantRangeCount = 1,
     .pPushConstantRanges = &range,
   };
-  VkPushConstantRange postRange{
-    .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
-    .offset = 0,
-    .size = sizeof(PostPush),
-  };
-  VkPipelineLayoutCreateInfo bloomLayoutInfo{
-    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-    .setLayoutCount = 1,
-    .pSetLayouts = &sceneSetLayout,
-    .pushConstantRangeCount = 1,
-    .pPushConstantRanges = &postRange,
-  };
-  VkPipelineLayoutCreateInfo tonemapLayoutInfo{
-    .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-    .setLayoutCount = 1,
-    .pSetLayouts = &tonemapSetLayout,
-    .pushConstantRangeCount = 1,
-    .pPushConstantRanges = &postRange,
-  };
-  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS ||
-      vkCreatePipelineLayout(gpu.device, &bloomLayoutInfo, nullptr, &bloomLayout) != VK_SUCCESS ||
-      vkCreatePipelineLayout(gpu.device, &tonemapLayoutInfo, nullptr, &tonemapLayout) != VK_SUCCESS) {
+  if (vkCreatePipelineLayout(gpu.device, &layoutInfo, nullptr, &layout) != VK_SUCCESS) {
     say(error, cap, "vkCreatePipelineLayout failed");
+    return false;
+  }
+
+  PostTarget *postTargets[kMaxTargets];
+  for (uint32_t i = 0; i < kMaxTargets; ++i) postTargets[i] = &targets[i].post;
+  if (!post.create(descriptorPool, sceneSetLayout, sampler, graphicsSpv, postTargets,
+                   kMaxTargets, error, cap)) {
     return false;
   }
 
@@ -552,11 +426,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   copyPipeline = made[3];
   linePipeline = made[4];
   overlayTriPipeline = made[5];
-  bloomDownPipeline = made[6];
-  bloomUpPipeline = made[7];
-  tonemapPipeline = made[8];
-  shadowPipeline = made[9];
-  wirePipeline = made[10];
+  shadowPipeline = made[6];
+  wirePipeline = made[7];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -592,17 +463,12 @@ bool LFRenderer::buildGraphicsPipelines(
   VkShaderModule copyFrag = module(kCopyFrag);
   VkShaderModule overlayVert = module(kOverlayVert);
   VkShaderModule overlayFrag = module(kOverlayFrag);
-  VkShaderModule bloomDownFrag = module(kBloomDownFrag);
-  VkShaderModule bloomUpFrag = module(kBloomUpFrag);
-  VkShaderModule tonemapFrag = module(kTonemapFrag);
   VkShaderModule shadowVert = module(kShadowVert);
   VkShaderModule shadowFrag = module(kShadowFrag);
   if (!vert || !frag || !glassFrag || !screenVert || !copyFrag ||
-      !overlayVert || !overlayFrag || !bloomDownFrag || !bloomUpFrag ||
-      !tonemapFrag || !shadowVert || !shadowFrag) {
+      !overlayVert || !overlayFrag || !shadowVert || !shadowFrag) {
     for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
-                             overlayVert, overlayFrag, bloomDownFrag,
-                             bloomUpFrag, tonemapFrag, shadowVert,
+                             overlayVert, overlayFrag, shadowVert,
                              shadowFrag}) {
       if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
@@ -774,30 +640,6 @@ bool LFRenderer::buildGraphicsPipelines(
     .sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
     .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT,
   };
-  VkPipelineColorBlendAttachmentState additiveAttachment{
-    .blendEnable = VK_TRUE,
-    .srcColorBlendFactor = VK_BLEND_FACTOR_ONE,
-    .dstColorBlendFactor = VK_BLEND_FACTOR_ONE,
-    .colorBlendOp = VK_BLEND_OP_ADD,
-    .srcAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-    .dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE,
-    .alphaBlendOp = VK_BLEND_OP_ADD,
-    .colorWriteMask = blendAttachment.colorWriteMask,
-  };
-  VkPipelineColorBlendStateCreateInfo additive{
-    .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
-    .attachmentCount = 1,
-    .pAttachments = &additiveAttachment,
-  };
-  VkPipelineShaderStageCreateInfo bloomDownStages[2] = {stages[0], stages[1]};
-  bloomDownStages[0].module = screenVert;
-  bloomDownStages[1].module = bloomDownFrag;
-  VkPipelineShaderStageCreateInfo bloomUpStages[2] = {stages[0], stages[1]};
-  bloomUpStages[0].module = screenVert;
-  bloomUpStages[1].module = bloomUpFrag;
-  VkPipelineShaderStageCreateInfo tonemapStages[2] = {stages[0], stages[1]};
-  tonemapStages[0].module = screenVert;
-  tonemapStages[1].module = tonemapFrag;
   VkPipelineShaderStageCreateInfo shadowStages[2] = {stages[0], stages[1]};
   shadowStages[0].module = shadowVert;
   shadowStages[1].module = shadowFrag;
@@ -811,7 +653,7 @@ bool LFRenderer::buildGraphicsPipelines(
   };
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -821,7 +663,7 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[3].pVertexInputState = &noVertices;
   infos[3].pRasterizationState = &bothFaces;
   infos[3].pDepthStencilState = &noDepth;
-  // Overlays draw in `compositePass` (single-sample sRGB, after tonemapping).
+  // Overlays draw in `post.compositePass` (single-sample sRGB, after tonemapping).
   infos[4].pStages = overlayStages;
   infos[4].pVertexInputState = &overlayVertexInput;
   infos[4].pInputAssemblyState = &lineAssembly;
@@ -829,38 +671,20 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[4].pMultisampleState = &multisample1x;
   infos[4].pDepthStencilState = &noDepth;
   infos[4].pColorBlendState = &over;
-  infos[4].renderPass = compositePass;
+  infos[4].renderPass = post.compositePass;
   infos[5].pStages = overlayStages;
   infos[5].pVertexInputState = &overlayVertexInput;
   infos[5].pRasterizationState = &bothFaces;
   infos[5].pMultisampleState = &multisample1x;
   infos[5].pDepthStencilState = &noDepth;
   infos[5].pColorBlendState = &over;
-  infos[5].renderPass = compositePass;
-  // Bloom downsample (single-sample HDR).
-  infos[6].pStages = bloomDownStages;
-  infos[6].pVertexInputState = &noVertices;
-  infos[6].pRasterizationState = &bothFaces;
-  infos[6].pMultisampleState = &multisample1x;
-  infos[6].pDepthStencilState = &noDepth;
-  infos[6].layout = bloomLayout;
-  infos[6].renderPass = bloomDownPass;
-  // Bloom upsample (single-sample HDR, additive).
-  infos[7] = infos[6];
-  infos[7].pStages = bloomUpStages;
-  infos[7].pColorBlendState = &additive;
-  infos[7].renderPass = bloomUpPass;
-  // Final AgX tonemap + bloom composite (single-sample sRGB).
-  infos[8] = infos[6];
-  infos[8].pStages = tonemapStages;
-  infos[8].layout = tonemapLayout;
-  infos[8].renderPass = compositePass;
+  infos[5].renderPass = post.compositePass;
   // Omnidirectional point-light shadow cubemap pass (depth-only, 1x).
-  infos[9].pStages = shadowStages;
-  infos[9].pRasterizationState = &shadowRaster;
-  infos[9].pMultisampleState = &multisample1x;
-  infos[9].pColorBlendState = &noColorBlend;
-  infos[9].renderPass = shadowPass;
+  infos[6].pStages = shadowStages;
+  infos[6].pRasterizationState = &shadowRaster;
+  infos[6].pMultisampleState = &multisample1x;
+  infos[6].pColorBlendState = &noColorBlend;
+  infos[6].renderPass = shadowPass;
   // Wireframe (debug view): the mesh's own shaders, which answer with the
   // line's colour while `debug.y` is set. Both faces, so the far side of
   // the wax shows through where nothing opaque hides it; the bias pulls
@@ -872,16 +696,15 @@ bool LFRenderer::buildGraphicsPipelines(
   wireRaster.depthBiasSlopeFactor = -1.5f;
   VkPipelineDepthStencilStateCreateInfo wireDepth = seeThroughDepth;
   wireDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-  infos[10].pRasterizationState = &wireRaster;
-  infos[10].pDepthStencilState = &wireDepth;
-  infos[10].pColorBlendState = &over;
+  infos[7].pRasterizationState = &wireRaster;
+  infos[7].pDepthStencilState = &wireDepth;
+  infos[7].pColorBlendState = &over;
   const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
   const VkResult result = vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, count,
                                                     infos, nullptr, made);
   for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
-                           overlayVert, overlayFrag, bloomDownFrag,
-                           bloomUpFrag, tonemapFrag, shadowVert,
+                           overlayVert, overlayFrag, shadowVert,
                            shadowFrag}) {
     vkDestroyShaderModule(gpu.device, m, nullptr);
   }

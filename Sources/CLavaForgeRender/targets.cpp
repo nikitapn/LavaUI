@@ -20,29 +20,12 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
     gpu.release(b.lightsBuffer);
     gpu.release(b.overlayLines);
     gpu.release(b.overlayTris);
-    if (b.tlas && gpu.destroyAS) {
-      gpu.destroyAS(gpu.device, b.tlas, nullptr);
-      b.tlas = VK_NULL_HANDLE;
-    }
-    gpu.release(b.tlasBuffer);
-    gpu.release(b.tlasScratch);
-    gpu.release(b.tlasInstances);
-    b.tlasCapacity = 0;
+    meshes.destroyTlas(b.tlas);
     if (b.set) vkFreeDescriptorSets(gpu.device, descriptorPool, 1, &b.set);
   }
   t.buffers.clear();
   shadows.destroyTarget(t.shadow);
-  for (uint32_t i = 0; i < kBloomMips; ++i) {
-    if (t.bloomFb[i]) vkDestroyFramebuffer(gpu.device, t.bloomFb[i], nullptr);
-    if (t.bloomView[i]) vkDestroyImageView(gpu.device, t.bloomView[i], nullptr);
-    if (t.bloom[i]) vmaDestroyImage(gpu.allocator, t.bloom[i], t.bloomAlloc[i]);
-    t.bloomFb[i] = VK_NULL_HANDLE;
-    t.bloomView[i] = VK_NULL_HANDLE;
-    t.bloom[i] = VK_NULL_HANDLE;
-    t.bloomAlloc[i] = VK_NULL_HANDLE;
-    t.bloomWidth[i] = 0;
-    t.bloomHeight[i] = 0;
-  }
+  post.destroyTarget(t.post);
   if (t.compositeFramebuffer) vkDestroyFramebuffer(gpu.device, t.compositeFramebuffer, nullptr);
   if (t.compositeView) vkDestroyImageView(gpu.device, t.compositeView, nullptr);
   if (t.composite) vmaDestroyImage(gpu.allocator, t.composite, t.compositeAlloc);
@@ -227,63 +210,10 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     return false;
   }
 
-  // 5-level HDR bloom mip chain (half-res down to 1/32).
-  VmaAllocationCreateInfo bloomAllocInfo{};
-  bloomAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-  uint32_t bw = t.width, bh = t.height;
-  for (uint32_t i = 0; i < kBloomMips; ++i) {
-    bw = std::max(1u, bw / 2);
-    bh = std::max(1u, bh / 2);
-    t.bloomWidth[i] = bw;
-    t.bloomHeight[i] = bh;
-    VkImageCreateInfo bi = info;
-    bi.extent = {bw, bh, 1};
-    if (vmaCreateImage(gpu.allocator, &bi, &bloomAllocInfo, &t.bloom[i],
-                       &t.bloomAlloc[i], nullptr) != VK_SUCCESS) {
-      say(error, cap, "bloom image failed");
-      return false;
-    }
-    VkImageViewCreateInfo bvi = viewInfo;
-    bvi.image = t.bloom[i];
-    if (vkCreateImageView(gpu.device, &bvi, nullptr, &t.bloomView[i]) != VK_SUCCESS) {
-      say(error, cap, "bloom view failed");
-      return false;
-    }
-    VkFramebufferCreateInfo bfb{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = bloomDownPass,
-      .attachmentCount = 1,
-      .pAttachments = &t.bloomView[i],
-      .width = bw,
-      .height = bh,
-      .layers = 1,
-    };
-    if (vkCreateFramebuffer(gpu.device, &bfb, nullptr, &t.bloomFb[i]) != VK_SUCCESS) {
-      say(error, cap, "bloom framebuffer failed");
-      return false;
-    }
+  gpu.writeSampler(t.sceneSet, 0, sampler, t.sceneView);
+  if (!post.createTarget(t.post, t.width, t.height, t.hdrResolvedView, error, cap)) {
+    return false;
   }
-
-  // Update all per-target sampler descriptor sets.
-  auto updateSampler = [this](VkDescriptorSet set, uint32_t binding, VkImageView view) {
-    VkDescriptorImageInfo img{sampler, view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-    VkWriteDescriptorSet w{
-      .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-      .dstSet = set,
-      .dstBinding = binding,
-      .descriptorCount = 1,
-      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-      .pImageInfo = &img,
-    };
-    vkUpdateDescriptorSets(gpu.device, 1, &w, 0, nullptr);
-  };
-  updateSampler(t.sceneSet, 0, t.sceneView);
-  updateSampler(t.hdrResolvedSet, 0, t.hdrResolvedView);
-  for (uint32_t i = 0; i < kBloomMips; ++i) {
-    updateSampler(t.bloomSet[i], 0, t.bloomView[i]);
-  }
-  updateSampler(t.tonemapSet, 0, t.hdrResolvedView);
-  updateSampler(t.tonemapSet, 1, t.bloomView[0]);
   if (shadows.built()) {
     if (!shadows.createTarget(t.shadow, t.width, t.height, error, cap)) return false;
     for (Buffer &b : t.buffers) shadows.bindScene(t.shadow, b.set);
@@ -308,7 +238,7 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     }
     VkFramebufferCreateInfo compFbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = compositePass,
+      .renderPass = post.compositePass,
       .attachmentCount = 1,
       .pAttachments = &t.compositeView,
       .width = t.width,
@@ -321,10 +251,6 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     }
   }
   return true;
-}
-
-void LFRenderer::writeSampler(VkDescriptorSet set, uint32_t binding, VkImageView view) {
-  gpu.writeSampler(set, binding, sampler, view);
 }
 
 bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap) {
@@ -462,7 +388,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     }
     VkFramebufferCreateInfo fbInfo{
       .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = compositePass,
+      .renderPass = post.compositePass,
       .attachmentCount = 1,
       .pAttachments = &b.view,
       .width = t.width,

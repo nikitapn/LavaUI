@@ -10,7 +10,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   std::vector<std::pair<float, uint32_t>> glass, clear;  // distance², instance
   for (uint32_t i = 0; i < count; ++i) {
     const LFInstance &in = instances[i];
-    if (!meshes.count(in.mesh)) continue;
+    if (!meshes.find(in.mesh)) continue;
     if (in.glass || in.color[3] < 0.999f) {
       float d2 = 0;
       for (int k = 0; k < 3; ++k) {
@@ -40,7 +40,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(b.commands.mapped);
   uint32_t row = 0;
   for (auto &[handle, list] : byMesh) {
-    const Mesh &mesh = meshes.at(handle);
+    const Mesh &mesh = *meshes.find(handle);
     commands[frame.opaque.size()] = VkDrawIndexedIndirectCommand{
       .indexCount = mesh.indexCount,
       .instanceCount = uint32_t(list.size()),
@@ -52,11 +52,11 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     for (uint32_t i : list) write(rows[row++], instances[i]);
   }
   for (auto &[distance, i] : glass) {
-    frame.glass.push_back({&meshes.at(instances[i].mesh), row, 1});
+    frame.glass.push_back({meshes.find(instances[i].mesh), row, 1});
     write(rows[row++], instances[i]);
   }
   for (auto &[distance, i] : clear) {
-    frame.seeThrough.push_back({&meshes.at(instances[i].mesh), row, 1});
+    frame.seeThrough.push_back({meshes.find(instances[i].mesh), row, 1});
     write(rows[row++], instances[i]);
   }
   for (uint32_t i : drawable) {
@@ -263,127 +263,11 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   uploadLights(b);
 
   // ── Build per-frame TLAS for hardware ray tracing (VK_KHR_ray_query) ──
-  if (gpu.hasRayQuery) {
-    uint32_t rtCount = 0;
-    for (const Draw &draw : frame.opaque) {
-      if (draw.mesh->blasAddress != 0) rtCount += draw.count;
-    }
-    if (volumesDrawn) {
-      for (const auto &v : frame.volumes) {
-        if (v.volume->blasAddress != 0) ++rtCount;
-      }
-    }
-    for (const Draw &draw : frame.glass) {
-      if (draw.mesh->blasAddress != 0) ++rtCount;
-    }
-    if (ensureTlas(b, rtCount)) {
-      auto *dstInst =
-        static_cast<VkAccelerationStructureInstanceKHR *>(b.tlasInstances.mapped);
-      const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped);
-      uint32_t outIdx = 0;
-      for (const Draw &draw : frame.opaque) {
-        if (draw.mesh->blasAddress == 0) continue;
-        for (uint32_t j = 0; j < draw.count; ++j) {
-          const uint32_t rowIdx = draw.first + j;
-          const float *m = rows[rowIdx].model;
-          VkAccelerationStructureInstanceKHR inst{};
-          for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 4; ++c) {
-              inst.transform.matrix[r][c] = m[c * 4 + r];
-            }
-          }
-          inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
-          inst.mask = kRayMaskSolid;
-          inst.instanceShaderBindingTableRecordOffset = 0;
-          inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-          inst.accelerationStructureReference = draw.mesh->blasAddress;
-          dstInst[outIdx++] = inst;
-        }
-      }
-      // The wax: not opaque, so a shadow ray is told about each of its
-      // surfaces and lets some light through (rt_shadow.glsl), and under a
-      // mask of its own, so the wax's own shading can look past it.
-      if (volumesDrawn) {
-        for (const auto &v : frame.volumes) {
-          if (v.volume->blasAddress == 0) continue;
-          const float *m = rows[v.row].model;
-          VkAccelerationStructureInstanceKHR inst{};
-          for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = m[c * 4 + r];
-          }
-          inst.instanceCustomIndex = v.row & 0xFFFFFFu;
-          inst.mask = kRayMaskWax;
-          inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                       VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
-          inst.accelerationStructureReference = v.volume->blasAddress;
-          dstInst[outIdx++] = inst;
-        }
-      }
-      // Glass: the instance's colour (sRGB, as the shaders take it) in the
-      // custom index, 8 bits a channel.
-      for (const Draw &draw : frame.glass) {
-        if (draw.mesh->blasAddress == 0) continue;
-        const GpuInstance &row = rows[draw.first];
-        VkAccelerationStructureInstanceKHR inst{};
-        for (int r = 0; r < 3; ++r) {
-          for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = row.model[c * 4 + r];
-        }
-        auto channel = [](float v) {
-          return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
-        };
-        inst.instanceCustomIndex = channel(row.color[0]) | (channel(row.color[1]) << 8) |
-                                   (channel(row.color[2]) << 16);
-        inst.mask = kRayMaskGlass;
-        inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                     VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
-        inst.accelerationStructureReference = draw.mesh->blasAddress;
-        dstInst[outIdx++] = inst;
-      }
-      VkAccelerationStructureGeometryInstancesDataKHR instData{
-        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
-        .arrayOfPointers = VK_FALSE,
-        .data = {.deviceAddress = gpu.bufferAddress(b.tlasInstances.buffer)},
-      };
-      VkAccelerationStructureGeometryKHR geom{
-        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
-        .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
-        .geometry = {.instances = instData},
-      };
-      VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
-        .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
-        .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-        .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
-        .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
-        .dstAccelerationStructure = b.tlas,
-        .geometryCount = 1,
-        .pGeometries = &geom,
-        .scratchData = {
-          .deviceAddress = alignUp(gpu.bufferAddress(b.tlasScratch.buffer), gpu.scratchAlign),
-        },
-      };
-      VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
-        .primitiveCount = outIdx,
-        .primitiveOffset = 0,
-        .firstVertex = 0,
-        .transformOffset = 0,
-      };
-      const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
-      gpu.cmdBuildAS(b.cmd, 1, &buildInfo, &pRange);
+  meshes.buildTlas(b.cmd, b.tlas, b.set,
+                   static_cast<const GpuInstance *>(b.instances.mapped),
+                   frame, volumesDrawn);
 
-      VkMemoryBarrier tlasBarrier{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
-        .dstAccessMask = VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR,
-      };
-      vkCmdPipelineBarrier(
-        b.cmd,
-        VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
-        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-        0, 1, &tlasBarrier, 0, nullptr, 0, nullptr);
-    }
-  }
-
-  if (shadows.built() && t.shadow.filtered.view && b.tlas) {
+  if (shadows.built() && t.shadow.filtered.view && b.tlas.handle) {
     shadows.record(b.cmd, t.shadow, camera, shadowSceneHash(b, frame), !frame.volumes.empty(),
                    b.set, [&] { drawOpaque(b.cmd, b, frame, volumesDrawn); });
   }
@@ -429,26 +313,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
           vkCmdPushConstants(b.cmd, layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                              0, sizeof sp, &sp);
-          for (size_t i = 0; i < frame.opaque.size(); ++i) {
-            const Draw &draw = frame.opaque[i];
-            vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-            vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-            if (gpu.indirectFirstInstance) {
-              vkCmdDrawIndexedIndirect(
-                b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
-                1, sizeof(VkDrawIndexedIndirectCommand));
-            } else {
-              vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
-            }
-          }
-          if (volumesDrawn) {
-            for (const auto &v : frame.volumes) {
-              vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
-              vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-              vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
-                                       sizeof(VkDrawIndexedIndirectCommand));
-            }
-          }
+          drawOpaque(b.cmd, b, frame, volumesDrawn);
         }
         vkCmdEndRenderPass(b.cmd);
       }
@@ -496,32 +361,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   vkCmdPushConstants(b.cmd, layout,
                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof push, &push);
-  auto drawOpaque = [&] {
-    // A mesh at a time, its instances as one draw whose arguments are read
-    // from `commands`.
-    for (size_t i = 0; i < frame.opaque.size(); ++i) {
-      const Draw &draw = frame.opaque[i];
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      if (gpu.indirectFirstInstance) {
-        vkCmdDrawIndexedIndirect(
-          b.cmd, b.commands.buffer, i * sizeof(VkDrawIndexedIndirectCommand),
-          1, sizeof(VkDrawIndexedIndirectCommand));
-      } else {
-        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
-      }
-    }
-    // Volumes: the arguments the quad pass wrote, index count and all.
-    if (volumesDrawn) {
-      for (const auto &v : frame.volumes) {
-        vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
-        vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
-                                 sizeof(VkDrawIndexedIndirectCommand));
-      }
-    }
-  };
-  drawOpaque();
+  drawOpaque(b.cmd, b, frame, volumesDrawn);
   // The same triangles again as edges (debug view), then the push put back:
   // the see-through pass draws with the mesh shaders too.
   if (showWire) {
@@ -530,7 +370,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     vkCmdPushConstants(b.cmd, layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof push, &push);
-    drawOpaque();
+    drawOpaque(b.cmd, b, frame, volumesDrawn);
     push.debug[1] = 0.0f;
     vkCmdPushConstants(b.cmd, layout,
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
@@ -576,91 +416,25 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   }
   vkCmdEndRenderPass(b.cmd);
 
-  // ── Pass 3: 5-level HDR bloom downsample + additive tent upsample ──
-  for (uint32_t i = 0; i < kBloomMips; ++i) {
-    const uint32_t srcW = (i == 0) ? t.width : t.bloomWidth[i - 1];
-    const uint32_t srcH = (i == 0) ? t.height : t.bloomHeight[i - 1];
-    VkDescriptorSet srcSet = (i == 0) ? t.hdrResolvedSet : t.bloomSet[i - 1];
-    VkRenderPassBeginInfo downBegin{
-      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-      .renderPass = bloomDownPass,
-      .framebuffer = t.bloomFb[i],
-      .renderArea = {{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}},
-    };
-    VkViewport bvp{0, 0, float(t.bloomWidth[i]), float(t.bloomHeight[i]), 0, 1};
-    VkRect2D bsc{{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}};
-    PostPush bp{{1.0f / float(srcW), 1.0f / float(srcH), i == 0 ? 1.0f : 0.0f, 0.95f}};
-    vkCmdBeginRenderPass(b.cmd, &downBegin, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomDownPipeline);
-    vkCmdSetViewport(b.cmd, 0, 1, &bvp);
-    vkCmdSetScissor(b.cmd, 0, 1, &bsc);
-    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomLayout,
-                            0, 1, &srcSet, 0, nullptr);
-    vkCmdPushConstants(b.cmd, bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof bp, &bp);
-    vkCmdDraw(b.cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(b.cmd);
-  }
-  for (int i = int(kBloomMips) - 2; i >= 0; --i) {
-    const uint32_t srcW = t.bloomWidth[i + 1];
-    const uint32_t srcH = t.bloomHeight[i + 1];
-    VkRenderPassBeginInfo upBegin{
-      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-      .renderPass = bloomUpPass,
-      .framebuffer = t.bloomFb[i],
-      .renderArea = {{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}},
-    };
-    VkViewport bvp{0, 0, float(t.bloomWidth[i]), float(t.bloomHeight[i]), 0, 1};
-    VkRect2D bsc{{0, 0}, {t.bloomWidth[i], t.bloomHeight[i]}};
-    PostPush bp{{1.5f / float(srcW), 1.5f / float(srcH), 0.0f, 0.0f}};
-    vkCmdBeginRenderPass(b.cmd, &upBegin, VK_SUBPASS_CONTENTS_INLINE);
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomUpPipeline);
-    vkCmdSetViewport(b.cmd, 0, 1, &bvp);
-    vkCmdSetScissor(b.cmd, 0, 1, &bsc);
-    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomLayout,
-                            0, 1, &t.bloomSet[i + 1], 0, nullptr);
-    vkCmdPushConstants(b.cmd, bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof bp, &bp);
-    vkCmdDraw(b.cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(b.cmd);
-  }
-
-  // ── Pass 4: AgX tonemap + bloom composite + crisp sRGB 3D overlays ──
-  VkRenderPassBeginInfo compBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = compositePass,
-    .framebuffer = exportViaCopy ? t.compositeFramebuffer : b.framebuffer,
-    .renderArea = {{0, 0}, {t.width, t.height}},
-  };
-  // Normals are colours to read, not light: no bloom, no tone curve.
-  PostPush tmPush{{1.0f, 0.22f, showNormals ? 1.0f : 0.0f, 0.0f}};
-  vkCmdBeginRenderPass(b.cmd, &compBegin, VK_SUBPASS_CONTENTS_INLINE);
-  vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
-  vkCmdSetViewport(b.cmd, 0, 1, &viewport);
-  vkCmdSetScissor(b.cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapLayout,
-                          0, 1, &t.tonemapSet, 0, nullptr);
-  vkCmdPushConstants(b.cmd, tonemapLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
-                     0, sizeof tmPush, &tmPush);
-  vkCmdDraw(b.cmd, 3, 1, 0, 0);
-
-  // Overlays last (transform gizmos): drawn in crisp sRGB after tonemapping.
-  if (overlayTriVertices > 0 || overlayLineVertices > 0) {
-    vkCmdPushConstants(b.cmd, layout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                       0, sizeof push, &push);
-  }
-  if (overlayTriVertices > 0) {
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayTriPipeline);
-    vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
-    vkCmdDraw(b.cmd, overlayTriVertices, 1, 0, 0);
-  }
-  if (overlayLineVertices > 0) {
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
-    vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
-    vkCmdDraw(b.cmd, overlayLineVertices, 1, 0, 0);
-  }
-  vkCmdEndRenderPass(b.cmd);
+  // ── Passes 3 & 4: HDR bloom + AgX tonemap composite + crisp sRGB 3D overlays ──
+  post.record(b.cmd, t.post, exportViaCopy ? t.compositeFramebuffer : b.framebuffer,
+              showNormals, [&] {
+    if (overlayTriVertices > 0 || overlayLineVertices > 0) {
+      vkCmdPushConstants(b.cmd, layout,
+                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                         0, sizeof push, &push);
+    }
+    if (overlayTriVertices > 0) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, overlayTriPipeline);
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
+      vkCmdDraw(b.cmd, overlayTriVertices, 1, 0, 0);
+    }
+    if (overlayLineVertices > 0) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
+      vkCmdDraw(b.cmd, overlayLineVertices, 1, 0, 0);
+    }
+  });
 
   // Handed to the compositor's device: GENERAL, released to EXTERNAL —
   // the pair its importer acquires from.

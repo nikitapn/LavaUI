@@ -50,9 +50,6 @@
 #pragma clang diagnostic pop
 #endif
 
-#include "fluid_g2p.h"
-#include "fluid_p2g.h"
-
 namespace lf {
 
 constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
@@ -335,33 +332,6 @@ struct VolumePush {
 static_assert(sizeof(VolumePush) <= 128, "the guaranteed push size");
 static_assert(sizeof(LFBlob) == 48, "volume_blobs.comp reads an LFBlob as three vec4s");
 
-struct Buffer {
-  VkImage image = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
-  VkImageView view = VK_NULL_HANDLE;
-  VkFramebuffer framebuffer = VK_NULL_HANDLE;
-  VkCommandBuffer cmd = VK_NULL_HANDLE;
-  VkFence fence = VK_NULL_HANDLE;
-  VkSemaphore done = VK_NULL_HANDLE;
-  bool submitted = false;
-  // This frame's instance table and draw commands. Per buffer, not shared:
-  // the GPU may still be reading the last frame's while this one is written,
-  // and a buffer is only drawn into again once its own fence has signalled.
-  Allocation instances;
-  Allocation commands;
-  Allocation lightsBuffer;
-  /// Per-frame 3D overlay geometry (gizmo lines and triangles).
-  Allocation overlayLines;
-  Allocation overlayTris;
-  /// Per-frame TLAS for hardware VK_KHR_ray_query shadows & RTAO.
-  VkAccelerationStructureKHR tlas = VK_NULL_HANDLE;
-  Allocation tlasBuffer;
-  Allocation tlasScratch;
-  Allocation tlasInstances;
-  uint32_t tlasCapacity = 0;
-  VkDescriptorSet set = VK_NULL_HANDLE;
-};
-
 inline void say(char *error, size_t capacity, const char *format, ...) {
   if (error == nullptr || capacity == 0) return;
   va_list args;
@@ -402,6 +372,29 @@ inline VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(
   return VK_FALSE;
 }
 
+/// One mesh's run of rows in the instance table.
+struct Draw {
+  const Mesh *mesh;
+  uint32_t first;
+  uint32_t count;
+};
+
+/// What a frame draws, its rows already written.
+struct Frame {
+  /// Opaque meshes, one indirect draw each.
+  std::vector<Draw> opaque;
+  /// Glass, one row each, farthest first.
+  std::vector<Draw> glass;
+  /// See-through instances, one row each, farthest first.
+  std::vector<Draw> seeThrough;
+  struct VolumeDraw {
+    Volume *volume;
+    const LFVolume *in;
+    uint32_t row;
+  };
+  std::vector<VolumeDraw> volumes;
+};
+
 enum GraphicsShaderIndex : size_t {
   kMeshVert = 0,
   kMeshFrag,
@@ -412,9 +405,6 @@ enum GraphicsShaderIndex : size_t {
   kCopyFrag,
   kOverlayVert,
   kOverlayFrag,
-  kBloomDownFrag,
-  kBloomUpFrag,
-  kTonemapFrag,
   kShadowVert,
   kShadowFrag,
   kGraphicsShaderCount,
@@ -428,12 +418,13 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 11;
+constexpr uint32_t kGraphicsPipelines = 8;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
 extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount];
 extern const EmbeddedShader kShadowShaders[3];
+extern const EmbeddedShader kPostShaders[3];
 
 /// Where shaders are watched from (hot_reload.cpp).
 std::string defaultShaderDir();
@@ -443,10 +434,35 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 }  // namespace lf
 
 #include "gpu.hpp"
+#include "meshes.hpp"
+#include "post.hpp"
 #include "shadows.hpp"
 #include "volumes.hpp"
 
 namespace lf {
+
+struct Buffer {
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkImageView view = VK_NULL_HANDLE;
+  VkFramebuffer framebuffer = VK_NULL_HANDLE;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  VkSemaphore done = VK_NULL_HANDLE;
+  bool submitted = false;
+  // This frame's instance table and draw commands. Per buffer, not shared:
+  // the GPU may still be reading the last frame's while this one is written,
+  // and a buffer is only drawn into again once its own fence has signalled.
+  Allocation instances;
+  Allocation commands;
+  Allocation lightsBuffer;
+  /// Per-frame 3D overlay geometry (gizmo lines and triangles).
+  Allocation overlayLines;
+  Allocation overlayTris;
+  /// Per-frame TLAS for hardware VK_KHR_ray_query shadows & RTAO (meshes.hpp).
+  Tlas tlas;
+  VkDescriptorSet set = VK_NULL_HANDLE;
+};
 
 struct RenderTarget {
   VkImage scene = VK_NULL_HANDLE;
@@ -469,19 +485,9 @@ struct RenderTarget {
   VmaAllocation hdrResolvedAlloc = VK_NULL_HANDLE;
   VkImageView hdrResolvedView = VK_NULL_HANDLE;
   VkFramebuffer hdrPresentFramebuffer = VK_NULL_HANDLE;
-  VkDescriptorSet hdrResolvedSet = VK_NULL_HANDLE;
 
-  /// 5-level HDR bloom mip pyramid.
-  VkImage bloom[kBloomMips] = {};
-  VmaAllocation bloomAlloc[kBloomMips] = {};
-  VkImageView bloomView[kBloomMips] = {};
-  VkFramebuffer bloomFb[kBloomMips] = {};
-  VkDescriptorSet bloomSet[kBloomMips] = {};
-  uint32_t bloomWidth[kBloomMips] = {};
-  uint32_t bloomHeight[kBloomMips] = {};
-
-  /// Samples `hdrResolved` (binding 0) and `bloom[0]` (binding 1).
-  VkDescriptorSet tonemapSet = VK_NULL_HANDLE;
+  /// Bloom pyramid and post-processing descriptor sets (post.hpp).
+  PostTarget post;
 
   /// Only used when the exported dma-buf modifier supports TRANSFER_DST but
   /// not COLOR_ATTACHMENT (e.g. NVIDIA DRM_FORMAT_MOD_LINEAR): compositePass
@@ -511,8 +517,12 @@ struct LFRenderer {
   Gpu gpu;
   /// Denoised ray-traced shadows (shadows.hpp), on RT GPUs.
   ShadowDenoiser shadows{gpu};
+  /// Bloom and AgX tonemap composite passes (post.hpp).
+  PostProcess post{gpu};
   /// Wax volumes and the compute passes that mesh them (volumes.hpp).
   WaxVolumes wax{gpu};
+  /// Uploaded meshes, their BLAS and per-buffer TLAS (meshes.hpp).
+  MeshStore meshes{gpu};
 
   // A frame is two passes. The first draws everything opaque into `scene`,
   // an image of our own; the second copies it into the buffer the
@@ -522,9 +532,6 @@ struct LFRenderer {
   // (one subpass, the same formats), so every pipeline works in either.
   VkRenderPass pass = VK_NULL_HANDLE;
   VkRenderPass presentPass = VK_NULL_HANDLE;
-  VkRenderPass bloomDownPass = VK_NULL_HANDLE;
-  VkRenderPass bloomUpPass = VK_NULL_HANDLE;
-  VkRenderPass compositePass = VK_NULL_HANDLE;
   VkRenderPass shadowPass = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
   VkSampler shadowSampler = VK_NULL_HANDLE;
@@ -542,12 +549,9 @@ struct LFRenderer {
   float activeShadowPos[kMaxShadowCubes][3] = {};
   /// Set 1: `scene`, for the second pass (and reused by bloom single-sampler).
   VkDescriptorSetLayout sceneSetLayout = VK_NULL_HANDLE;
-  VkDescriptorSetLayout tonemapSetLayout = VK_NULL_HANDLE;
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkDescriptorPool descriptorPool = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
-  VkPipelineLayout bloomLayout = VK_NULL_HANDLE;
-  VkPipelineLayout tonemapLayout = VK_NULL_HANDLE;
   VkPipeline pipeline = VK_NULL_HANDLE;
   /// LF_DEBUG_* (`lf_renderer_set_debug_view`).
   uint32_t debugView = 0;
@@ -565,9 +569,6 @@ struct LFRenderer {
   /// with no depth test so they stay visible over the selected object.
   VkPipeline linePipeline = VK_NULL_HANDLE;
   VkPipeline overlayTriPipeline = VK_NULL_HANDLE;
-  VkPipeline bloomDownPipeline = VK_NULL_HANDLE;
-  VkPipeline bloomUpPipeline = VK_NULL_HANDLE;
-  VkPipeline tonemapPipeline = VK_NULL_HANDLE;
   VkPipeline shadowPipeline = VK_NULL_HANDLE;
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
@@ -578,9 +579,6 @@ struct LFRenderer {
   uint32_t shadowSize = kShadowSize;
   /// Counts recorded frames, for the shadow rays' per-frame rotation.
   uint32_t frameCounter = 0;
-
-  std::map<uint32_t, Mesh> meshes;
-  uint32_t nextMesh = 1;
 
   bool warnedNoVolumes = false;
 
@@ -597,12 +595,6 @@ struct LFRenderer {
   int inotifyFd = -1;
   int shaderWatch = -1;
   std::vector<uint32_t> graphicsSpv[kGraphicsShaderCount];
-
-  void destroyMeshBlas(Mesh &mesh);
-
-  bool buildBlas(Mesh &mesh);
-
-  bool ensureTlas(Buffer &b, uint32_t instanceCount);
 
   void destroyTarget(RenderTarget &t);
 
@@ -644,38 +636,13 @@ struct LFRenderer {
 
   bool createDepth(RenderTarget &t, char *error, size_t cap);
 
-  /// The scene pass's HDR picture, resolved HDR target, and 5-level bloom mip
-  /// pyramid. Recreated on every target resize.
+  /// The scene pass's HDR picture, resolved HDR target, and per-target
+  /// post-processing and shadow targets. Recreated on every target resize.
   bool createScene(RenderTarget &t, char *error, size_t cap);
-
-  void writeSampler(VkDescriptorSet set, uint32_t binding, VkImageView view);
 
   bool createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, char *error, size_t cap);
 
   // ─── Drawing ───────────────────────────────────────────────────────────
-
-  /// One mesh's run of rows in the instance table.
-  struct Draw {
-    const Mesh *mesh;
-    uint32_t first;
-    uint32_t count;
-  };
-
-  /// What a frame draws, its rows already written.
-  struct Frame {
-    /// Opaque meshes, one indirect draw each.
-    std::vector<Draw> opaque;
-    /// Glass, one row each, farthest first.
-    std::vector<Draw> glass;
-    /// See-through instances, one row each, farthest first.
-    std::vector<Draw> seeThrough;
-    struct VolumeDraw {
-      Volume *volume;
-      const LFVolume *in;
-      uint32_t row;
-    };
-    std::vector<VolumeDraw> volumes;
-  };
 
   /// Writes buffer `b`'s instance table and draw commands for this frame.
   /// Instances of a mesh the renderer does not have are left out, and so

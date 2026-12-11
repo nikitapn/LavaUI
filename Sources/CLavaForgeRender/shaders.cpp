@@ -2,40 +2,42 @@
 
 #include "renderer_internal.hpp"
 
-#include "bloom_down_frag.h"
-#include "bloom_up_frag.h"
-#include "copy_frag.h"
-#include "fluid_clear.h"
-#include "fluid_forces.h"
-#include "fluid_init.h"
-#include "fluid_normalize.h"
-#include "fluid_pressure.h"
-#include "fluid_project.h"
-#include "fluid_smooth.h"
-#include "fluid_bin.h"
-#include "fluid_pbf_lambda.h"
-#include "fluid_pbf_delta.h"
-#include "fluid_pbf_apply.h"
-#include "fluid_st_normal.h"
-#include "fluid_st_force.h"
-#include "volume_blobs.h"
-#include "fullscreen_vert.h"
-#include "glass_frag.h"
-#include "mesh_frag.h"
-#include "mesh_rt_frag.h"
-#include "glass_rt_frag.h"
-#include "shadow_rt_frag.h"
-#include "shadow_temporal_frag.h"
-#include "shadow_filter_frag.h"
-#include "mesh_vert.h"
-#include "overlay_frag.h"
-#include "overlay_vert.h"
-#include "shadow_frag.h"
-#include "shadow_vert.h"
-#include "tonemap_frag.h"
-#include "volume_cells.h"
-#include "volume_field.h"
-#include "volume_quads.h"
+#include "spv/bloom_down_frag.h"
+#include "spv/bloom_up_frag.h"
+#include "spv/copy_frag.h"
+#include "spv/fluid_clear.h"
+#include "spv/fluid_forces.h"
+#include "spv/fluid_g2p.h"
+#include "spv/fluid_init.h"
+#include "spv/fluid_normalize.h"
+#include "spv/fluid_p2g.h"
+#include "spv/fluid_pressure.h"
+#include "spv/fluid_project.h"
+#include "spv/fluid_smooth.h"
+#include "spv/fluid_bin.h"
+#include "spv/fluid_pbf_lambda.h"
+#include "spv/fluid_pbf_delta.h"
+#include "spv/fluid_pbf_apply.h"
+#include "spv/fluid_st_normal.h"
+#include "spv/fluid_st_force.h"
+#include "spv/volume_blobs.h"
+#include "spv/fullscreen_vert.h"
+#include "spv/glass_frag.h"
+#include "spv/mesh_frag.h"
+#include "spv/mesh_rt_frag.h"
+#include "spv/glass_rt_frag.h"
+#include "spv/shadow_rt_frag.h"
+#include "spv/shadow_temporal_frag.h"
+#include "spv/shadow_filter_frag.h"
+#include "spv/mesh_vert.h"
+#include "spv/overlay_frag.h"
+#include "spv/overlay_vert.h"
+#include "spv/shadow_frag.h"
+#include "spv/shadow_vert.h"
+#include "spv/tonemap_frag.h"
+#include "spv/volume_cells.h"
+#include "spv/volume_field.h"
+#include "spv/volume_quads.h"
 
 namespace lf {
 
@@ -49,9 +51,6 @@ extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"copy.frag", copy_frag_spv, sizeof copy_frag_spv},
   {"overlay.vert", overlay_vert_spv, sizeof overlay_vert_spv},
   {"overlay.frag", overlay_frag_spv, sizeof overlay_frag_spv},
-  {"bloom_down.frag", bloom_down_frag_spv, sizeof bloom_down_frag_spv},
-  {"bloom_up.frag", bloom_up_frag_spv, sizeof bloom_up_frag_spv},
-  {"tonemap.frag", tonemap_frag_spv, sizeof tonemap_frag_spv},
   {"shadow.vert", shadow_vert_spv, sizeof shadow_vert_spv},
   {"shadow.frag", shadow_frag_spv, sizeof shadow_frag_spv},
 };
@@ -60,6 +59,12 @@ extern const EmbeddedShader kShadowShaders[3] = {
   {"shadow_rt.frag", shadow_rt_frag_spv, sizeof shadow_rt_frag_spv},
   {"shadow_temporal.frag", shadow_temporal_frag_spv, sizeof shadow_temporal_frag_spv},
   {"shadow_filter.frag", shadow_filter_frag_spv, sizeof shadow_filter_frag_spv},
+};
+
+extern const EmbeddedShader kPostShaders[3] = {
+  {"bloom_down.frag", bloom_down_frag_spv, sizeof bloom_down_frag_spv},
+  {"bloom_up.frag", bloom_up_frag_spv, sizeof bloom_up_frag_spv},
+  {"tonemap.frag", tonemap_frag_spv, sizeof tonemap_frag_spv},
 };
 
 }  // namespace lf

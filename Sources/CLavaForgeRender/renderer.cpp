@@ -12,16 +12,8 @@ LFRenderer::~LFRenderer() {
   }
   destroyBuffers();
   if (gpu.device) {
-    for (auto &[handle, mesh] : meshes) {
-      destroyMeshBlas(mesh);
-      gpu.release(mesh.vertices);
-      gpu.release(mesh.indices);
-    }
-    meshes.clear();
     for (VkPipeline p : {blendPipeline, glassPipeline, copyPipeline,
-                         linePipeline, overlayTriPipeline,
-                         bloomDownPipeline, bloomUpPipeline,
-                         tonemapPipeline, shadowPipeline}) {
+                         linePipeline, overlayTriPipeline, shadowPipeline}) {
       if (p) vkDestroyPipeline(gpu.device, p, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
@@ -35,16 +27,10 @@ LFRenderer::~LFRenderer() {
     if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
     if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
-    if (bloomLayout) vkDestroyPipelineLayout(gpu.device, bloomLayout, nullptr);
-    if (tonemapLayout) vkDestroyPipelineLayout(gpu.device, tonemapLayout, nullptr);
     if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
-    if (tonemapSetLayout) vkDestroyDescriptorSetLayout(gpu.device, tonemapSetLayout, nullptr);
     if (pass) vkDestroyRenderPass(gpu.device, pass, nullptr);
     if (presentPass) vkDestroyRenderPass(gpu.device, presentPass, nullptr);
-    if (bloomDownPass) vkDestroyRenderPass(gpu.device, bloomDownPass, nullptr);
-    if (bloomUpPass) vkDestroyRenderPass(gpu.device, bloomUpPass, nullptr);
-    if (compositePass) vkDestroyRenderPass(gpu.device, compositePass, nullptr);
     if (sampler) vkDestroySampler(gpu.device, sampler, nullptr);
     if (sceneSetLayout) vkDestroyDescriptorSetLayout(gpu.device, sceneSetLayout, nullptr);
   }
@@ -59,7 +45,7 @@ LFRenderer *lf_renderer_create(const char *render_node,
   VkApplicationInfo app{
     .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
     .pApplicationName = "LavaForgeEngine",
-    .apiVersion = VK_API_VERSION_1_2,
+    .apiVersion = VK_API_VERSION_1_4,
   };
 
   // LAVA_FORGE_VK_VALIDATION=1 enables VK_LAYER_KHRONOS_validation + debug
@@ -322,56 +308,12 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
                                  uint32_t vertex_count, const uint32_t *indices,
                                  uint32_t index_count, char *error,
                                  size_t error_capacity) {
-  if (vertex_count == 0 || index_count == 0 || index_count % 3 != 0) {
-    say(error, error_capacity, "a mesh needs vertices and whole triangles");
-    return 0;
-  }
-  // An index past the end reads memory the mesh does not own, on the GPU,
-  // where nothing reports it.
-  for (uint32_t i = 0; i < index_count; ++i) {
-    if (indices[i] >= vertex_count) {
-      say(error, error_capacity, "index %u names vertex %u of %u", i,
-          indices[i], vertex_count);
-      return 0;
-    }
-  }
-  Mesh mesh;
-  const VkBufferUsageFlags rtFlags =
-    r->gpu.hasRayQuery
-      ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
-         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
-      : 0;
-  if (!r->gpu.upload(mesh.vertices, vertices, VkDeviceSize(vertex_count) * sizeof(LFVertex),
-                     VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
-      !r->gpu.upload(mesh.indices, indices, VkDeviceSize(index_count) * sizeof(uint32_t),
-                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
-    r->gpu.release(mesh.vertices);
-    say(error, error_capacity, "could not upload %u vertices", vertex_count);
-    return 0;
-  }
-  mesh.vertexCount = vertex_count;
-  mesh.indexCount = index_count;
-  if (!r->buildBlas(mesh)) {
-    r->gpu.release(mesh.vertices);
-    r->gpu.release(mesh.indices);
-    say(error, error_capacity, "could not build BLAS for %u vertices", vertex_count);
-    return 0;
-  }
-  const uint32_t handle = r->nextMesh++;
-  r->meshes[handle] = mesh;
-  return handle;
+  return r->meshes.add(vertices, vertex_count, indices, index_count,
+                       error, error_capacity);
 }
 
 void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
-  auto it = r->meshes.find(handle);
-  if (it == r->meshes.end()) return;
-  // Rare — a mesh nothing will name again — so the simple wait, rather than
-  // a queue of meshes freed once their frames retire.
-  vkDeviceWaitIdle(r->gpu.device);
-  r->destroyMeshBlas(it->second);
-  r->gpu.release(it->second.vertices);
-  r->gpu.release(it->second.indices);
-  r->meshes.erase(it);
+  r->meshes.remove(handle);
 }
 
 uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,

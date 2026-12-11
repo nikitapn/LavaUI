@@ -186,9 +186,16 @@ bool Gpu::createDevice(char *error, size_t cap) {
     .bufferDeviceAddress = VK_TRUE,
   };
 
+  VkPhysicalDeviceVulkan13Features enable13{
+    .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES,
+    .pNext = hasRayQuery ? static_cast<void *>(&enableBda) : nullptr,
+    // SPIR-V 1.6 (vulkan1.4) compiles GLSL `discard` to OpDemoteToHelperInvocation.
+    .shaderDemoteToHelperInvocation = VK_TRUE,
+  };
+
   VkDeviceCreateInfo info{
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
-    .pNext = hasRayQuery ? static_cast<const void *>(&enableBda) : nullptr,
+    .pNext = &enable13,
     .queueCreateInfoCount = 1,
     .pQueueCreateInfos = &queueInfo,
     .enabledExtensionCount = uint32_t(enabledExts.size()),
@@ -200,7 +207,7 @@ bool Gpu::createDevice(char *error, size_t cap) {
     return false;
   }
   VmaAllocatorCreateInfo vmaInfo{};
-  vmaInfo.vulkanApiVersion = VK_API_VERSION_1_2;
+  vmaInfo.vulkanApiVersion = VK_API_VERSION_1_4;
   vmaInfo.physicalDevice = physical;
   vmaInfo.device = device;
   vmaInfo.instance = instance;

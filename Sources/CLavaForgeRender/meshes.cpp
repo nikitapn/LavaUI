@@ -1,0 +1,419 @@
+// See meshes.hpp.
+
+#include "renderer_internal.hpp"
+
+namespace lf {
+
+MeshStore::~MeshStore() {
+  if (!gpu.device) return;
+  for (auto &[handle, mesh] : meshes) {
+    destroyBlas(mesh);
+    gpu.release(mesh.vertices);
+    gpu.release(mesh.indices);
+  }
+  meshes.clear();
+}
+
+uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
+                        const uint32_t *indices, uint32_t indexCount,
+                        char *error, size_t cap) {
+  if (vertexCount == 0 || indexCount == 0 || indexCount % 3 != 0) {
+    say(error, cap, "a mesh needs vertices and whole triangles");
+    return 0;
+  }
+  // An index past the end reads memory the mesh does not own, on the GPU,
+  // where nothing reports it.
+  for (uint32_t i = 0; i < indexCount; ++i) {
+    if (indices[i] >= vertexCount) {
+      say(error, cap, "index %u names vertex %u of %u", i,
+          indices[i], vertexCount);
+      return 0;
+    }
+  }
+  Mesh mesh;
+  const VkBufferUsageFlags rtFlags =
+    gpu.hasRayQuery
+      ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+         VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
+      : 0;
+  if (!gpu.upload(mesh.vertices, vertices, VkDeviceSize(vertexCount) * sizeof(LFVertex),
+                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
+      !gpu.upload(mesh.indices, indices, VkDeviceSize(indexCount) * sizeof(uint32_t),
+                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
+    gpu.release(mesh.vertices);
+    say(error, cap, "could not upload %u vertices", vertexCount);
+    return 0;
+  }
+  mesh.vertexCount = vertexCount;
+  mesh.indexCount = indexCount;
+  if (!buildBlas(mesh)) {
+    gpu.release(mesh.vertices);
+    gpu.release(mesh.indices);
+    say(error, cap, "could not build BLAS for %u vertices", vertexCount);
+    return 0;
+  }
+  const uint32_t handle = next++;
+  meshes[handle] = mesh;
+  return handle;
+}
+
+void MeshStore::remove(uint32_t handle) {
+  auto it = meshes.find(handle);
+  if (it == meshes.end()) return;
+  // Rare — a mesh nothing will name again — so the simple wait, rather than
+  // a queue of meshes freed once their frames retire.
+  vkDeviceWaitIdle(gpu.device);
+  destroyBlas(it->second);
+  gpu.release(it->second.vertices);
+  gpu.release(it->second.indices);
+  meshes.erase(it);
+}
+
+const Mesh *MeshStore::find(uint32_t handle) const {
+  auto it = meshes.find(handle);
+  return it == meshes.end() ? nullptr : &it->second;
+}
+
+void MeshStore::destroyBlas(Mesh &mesh) {
+  if (mesh.blas && gpu.destroyAS) {
+    gpu.destroyAS(gpu.device, mesh.blas, nullptr);
+    mesh.blas = VK_NULL_HANDLE;
+  }
+  gpu.release(mesh.blasBuffer);
+  mesh.blasAddress = 0;
+}
+
+bool MeshStore::buildBlas(Mesh &mesh) {
+  if (!gpu.hasRayQuery) return true;
+  const uint32_t triCount = mesh.indexCount / 3;
+  if (triCount == 0 || mesh.vertexCount == 0) return true;
+
+  VkAccelerationStructureGeometryTrianglesDataKHR triangles{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
+    .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
+    .vertexData = {.deviceAddress = gpu.bufferAddress(mesh.vertices.buffer)},
+    .vertexStride = sizeof(LFVertex),
+    .maxVertex = mesh.vertexCount - 1,
+    .indexType = VK_INDEX_TYPE_UINT32,
+    .indexData = {.deviceAddress = gpu.bufferAddress(mesh.indices.buffer)},
+  };
+  VkAccelerationStructureGeometryKHR geom{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
+    .geometry = {.triangles = triangles},
+    .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
+  };
+  VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+    .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
+    .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .geometryCount = 1,
+    .pGeometries = &geom,
+  };
+  VkAccelerationStructureBuildSizesInfoKHR sizeInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+  };
+  gpu.getASBuildSizes(gpu.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                      &buildInfo, &triCount, &sizeInfo);
+
+  if (!gpu.allocate(mesh.blasBuffer, sizeInfo.accelerationStructureSize,
+                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+    return false;
+  }
+  VkAccelerationStructureCreateInfoKHR createInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+    .buffer = mesh.blasBuffer.buffer,
+    .offset = 0,
+    .size = sizeInfo.accelerationStructureSize,
+    .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
+  };
+  if (gpu.createAS(gpu.device, &createInfo, nullptr, &mesh.blas) != VK_SUCCESS) {
+    gpu.release(mesh.blasBuffer);
+    return false;
+  }
+
+  Allocation scratch;
+  if (!gpu.allocate(scratch, sizeInfo.buildScratchSize + gpu.scratchAlign,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+    destroyBlas(mesh);
+    return false;
+  }
+
+  buildInfo.dstAccelerationStructure = mesh.blas;
+  buildInfo.scratchData.deviceAddress =
+    alignUp(gpu.bufferAddress(scratch.buffer), gpu.scratchAlign);
+
+  VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
+    .primitiveCount = triCount,
+    .primitiveOffset = 0,
+    .firstVertex = 0,
+    .transformOffset = 0,
+  };
+  const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
+
+  VkCommandBufferAllocateInfo cmdInfo{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = gpu.pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
+  };
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkFence fence = VK_NULL_HANDLE;
+  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  bool ok = vkAllocateCommandBuffers(gpu.device, &cmdInfo, &cmd) == VK_SUCCESS &&
+            vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
+  if (ok) {
+    VkCommandBufferBeginInfo begin{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    vkBeginCommandBuffer(cmd, &begin);
+    gpu.cmdBuildAS(cmd, 1, &buildInfo, &pRange);
+    vkEndCommandBuffer(cmd);
+    VkSubmitInfo submit{
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cmd,
+    };
+    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+         vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  }
+  if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
+  if (fence) vkDestroyFence(gpu.device, fence, nullptr);
+  gpu.release(scratch);
+
+  if (!ok) {
+    destroyBlas(mesh);
+    return false;
+  }
+  VkAccelerationStructureDeviceAddressInfoKHR addrInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+    .accelerationStructure = mesh.blas,
+  };
+  mesh.blasAddress = gpu.getASAddress(gpu.device, &addrInfo);
+  return mesh.blasAddress != 0;
+}
+
+void MeshStore::destroyTlas(Tlas &tlas) {
+  if (tlas.handle && gpu.destroyAS) {
+    gpu.destroyAS(gpu.device, tlas.handle, nullptr);
+    tlas.handle = VK_NULL_HANDLE;
+  }
+  gpu.release(tlas.buffer);
+  gpu.release(tlas.scratch);
+  gpu.release(tlas.instances);
+  tlas.capacity = 0;
+}
+
+bool MeshStore::ensureTlas(Tlas &tlas, VkDescriptorSet sceneSet,
+                           uint32_t instanceCount) {
+  if (!gpu.hasRayQuery) return true;
+  if (tlas.handle != VK_NULL_HANDLE && instanceCount <= tlas.capacity) return true;
+
+  const uint32_t newCap =
+    std::max<uint32_t>(16u, std::max(instanceCount, tlas.capacity * 2u));
+
+  destroyTlas(tlas);
+
+  if (!gpu.allocateShared(
+        tlas.instances,
+        VkDeviceSize(newCap) * sizeof(VkAccelerationStructureInstanceKHR),
+        VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
+          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)) {
+    return false;
+  }
+
+  VkAccelerationStructureGeometryInstancesDataKHR instData{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+    .arrayOfPointers = VK_FALSE,
+    .data = {.deviceAddress = gpu.bufferAddress(tlas.instances.buffer)},
+  };
+  VkAccelerationStructureGeometryKHR geom{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+    .geometry = {.instances = instData},
+  };
+  VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+    .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+    .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .geometryCount = 1,
+    .pGeometries = &geom,
+  };
+  VkAccelerationStructureBuildSizesInfoKHR sizeInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
+  };
+  gpu.getASBuildSizes(gpu.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
+                      &buildInfo, &newCap, &sizeInfo);
+
+  if (!gpu.allocate(tlas.buffer, sizeInfo.accelerationStructureSize,
+                    VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) ||
+      !gpu.allocate(tlas.scratch, sizeInfo.buildScratchSize + gpu.scratchAlign,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                      VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT,
+                    VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+    gpu.release(tlas.buffer);
+    gpu.release(tlas.scratch);
+    gpu.release(tlas.instances);
+    return false;
+  }
+
+  VkAccelerationStructureCreateInfoKHR createInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_CREATE_INFO_KHR,
+    .buffer = tlas.buffer.buffer,
+    .offset = 0,
+    .size = sizeInfo.accelerationStructureSize,
+    .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+  };
+  if (gpu.createAS(gpu.device, &createInfo, nullptr, &tlas.handle) != VK_SUCCESS) {
+    gpu.release(tlas.buffer);
+    gpu.release(tlas.scratch);
+    gpu.release(tlas.instances);
+    return false;
+  }
+
+  VkWriteDescriptorSetAccelerationStructureKHR asWrite{
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+    .accelerationStructureCount = 1,
+    .pAccelerationStructures = &tlas.handle,
+  };
+  VkWriteDescriptorSet write{
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .pNext = &asWrite,
+    .dstSet = sceneSet,
+    .dstBinding = 3,
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR,
+  };
+  vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+  tlas.capacity = newCap;
+  return true;
+}
+
+void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
+                          VkDescriptorSet sceneSet, const GpuInstance *rows,
+                          const Frame &frame, bool volumesDrawn) {
+  if (!gpu.hasRayQuery) return;
+  uint32_t rtCount = 0;
+  for (const Draw &draw : frame.opaque) {
+    if (draw.mesh->blasAddress != 0) rtCount += draw.count;
+  }
+  if (volumesDrawn) {
+    for (const auto &v : frame.volumes) {
+      if (v.volume->blasAddress != 0) ++rtCount;
+    }
+  }
+  for (const Draw &draw : frame.glass) {
+    if (draw.mesh->blasAddress != 0) ++rtCount;
+  }
+  if (!ensureTlas(tlas, sceneSet, rtCount)) return;
+
+  auto *dstInst =
+    static_cast<VkAccelerationStructureInstanceKHR *>(tlas.instances.mapped);
+  uint32_t outIdx = 0;
+  for (const Draw &draw : frame.opaque) {
+    if (draw.mesh->blasAddress == 0) continue;
+    for (uint32_t j = 0; j < draw.count; ++j) {
+      const uint32_t rowIdx = draw.first + j;
+      const float *m = rows[rowIdx].model;
+      VkAccelerationStructureInstanceKHR inst{};
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) {
+          inst.transform.matrix[r][c] = m[c * 4 + r];
+        }
+      }
+      inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
+      inst.mask = kRayMaskSolid;
+      inst.instanceShaderBindingTableRecordOffset = 0;
+      inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
+      inst.accelerationStructureReference = draw.mesh->blasAddress;
+      dstInst[outIdx++] = inst;
+    }
+  }
+  // The wax: not opaque, so a shadow ray is told about each of its
+  // surfaces and lets some light through (rt_shadow.glsl), and under a
+  // mask of its own, so the wax's own shading can look past it.
+  if (volumesDrawn) {
+    for (const auto &v : frame.volumes) {
+      if (v.volume->blasAddress == 0) continue;
+      const float *m = rows[v.row].model;
+      VkAccelerationStructureInstanceKHR inst{};
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = m[c * 4 + r];
+      }
+      inst.instanceCustomIndex = v.row & 0xFFFFFFu;
+      inst.mask = kRayMaskWax;
+      inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                   VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+      inst.accelerationStructureReference = v.volume->blasAddress;
+      dstInst[outIdx++] = inst;
+    }
+  }
+  // Glass: the instance's colour (sRGB, as the shaders take it) in the
+  // custom index, 8 bits a channel.
+  for (const Draw &draw : frame.glass) {
+    if (draw.mesh->blasAddress == 0) continue;
+    const GpuInstance &row = rows[draw.first];
+    VkAccelerationStructureInstanceKHR inst{};
+    for (int r = 0; r < 3; ++r) {
+      for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = row.model[c * 4 + r];
+    }
+    auto channel = [](float v) {
+      return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
+    };
+    inst.instanceCustomIndex = channel(row.color[0]) | (channel(row.color[1]) << 8) |
+                               (channel(row.color[2]) << 16);
+    inst.mask = kRayMaskGlass;
+    inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                 VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+    inst.accelerationStructureReference = draw.mesh->blasAddress;
+    dstInst[outIdx++] = inst;
+  }
+
+  VkAccelerationStructureGeometryInstancesDataKHR instData{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_INSTANCES_DATA_KHR,
+    .arrayOfPointers = VK_FALSE,
+    .data = {.deviceAddress = gpu.bufferAddress(tlas.instances.buffer)},
+  };
+  VkAccelerationStructureGeometryKHR geom{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
+    .geometryType = VK_GEOMETRY_TYPE_INSTANCES_KHR,
+    .geometry = {.instances = instData},
+  };
+  VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+    .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+    .type = VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+    .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_BUILD_BIT_KHR,
+    .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
+    .dstAccelerationStructure = tlas.handle,
+    .geometryCount = 1,
+    .pGeometries = &geom,
+    .scratchData = {
+      .deviceAddress = alignUp(gpu.bufferAddress(tlas.scratch.buffer), gpu.scratchAlign),
+    },
+  };
+  VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
+    .primitiveCount = outIdx,
+    .primitiveOffset = 0,
+    .firstVertex = 0,
+    .transformOffset = 0,
+  };
+  const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
+  gpu.cmdBuildAS(cmd, 1, &buildInfo, &pRange);
+
+  barrier(cmd,
+          VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+          VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+          VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR);
+}
+
+}  // namespace lf
