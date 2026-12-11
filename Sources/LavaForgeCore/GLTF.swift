@@ -439,9 +439,11 @@ public struct GLTFModel: Sendable {
                 let normalScale = min(max(material?.normalTexture?.scale ?? 1.0, 0), 1)
                 let mrTex = imageIndex(of: pbr?.metallicRoughnessTexture?.index)
                 let emissiveTex = imageIndex(of: material?.emissiveTexture?.index)
-                // Per glTF 2.0, metallicFactor and roughnessFactor default to 1.0
-                // when a metallicRoughnessTexture is bound so it isn't zeroed out.
-                let defaultMetallic: Float = mrTex != nil ? 1.0 : 0.0
+                // A material that omits metallicFactor means 1.0, per glTF 2.0, and
+                // Blender omits it for full metal. A primitive with no material
+                // stays non-metal. Roughness departs from the spec's 1.0 unless a
+                // metallicRoughnessTexture is bound, whose values it would scale.
+                let defaultMetallic: Float = material != nil ? 1.0 : 0.0
                 let defaultRoughness: Float = mrTex != nil ? 1.0 : 0.45
                 let metallic = min(max(pbr?.metallicFactor ?? defaultMetallic, 0), 1)
                 let roughness = min(max(pbr?.roughnessFactor ?? defaultRoughness, 0.04), 1)

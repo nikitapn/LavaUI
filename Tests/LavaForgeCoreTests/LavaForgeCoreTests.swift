@@ -288,6 +288,31 @@ final class GLTFTests: XCTestCase {
         XCTAssertEqual(model.nodes.count, 1)
     }
 
+    func testAnOmittedMetallicFactorIsFullMetal() throws {
+        let positions = bytes([Float(0), 0, 0, 1, 0, 0, 0, 1, 0])
+        let attributes = ["POSITION": 0]
+        let json: [String: Any] = [
+            "asset": ["version": "2.0"],
+            "nodes": [["mesh": 0]],
+            "meshes": [["primitives": [
+                ["attributes": attributes, "material": 0],
+                ["attributes": attributes, "material": 1],
+                ["attributes": attributes, "material": 2],
+                ["attributes": attributes],
+            ]]],
+            "materials": [
+                ["pbrMetallicRoughness": ["roughnessFactor": 0.2]],
+                ["name": "Bare"],
+                ["pbrMetallicRoughness": ["metallicFactor": 0]],
+            ],
+            "accessors": [["bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"]],
+            "bufferViews": [["buffer": 0, "byteLength": 36]],
+            "buffers": [["byteLength": 36]],
+        ]
+        let model = try GLTFModel.parse(glb(json, positions))
+        XCTAssertEqual(model.meshes.map(\.metallic), [1, 1, 0, 0])
+    }
+
     func testAMeshOfTwoMaterialsIsAChildNodeEach() throws {
         let positions = bytes([Float(0), 0, 0, 1, 0, 0, 0, 1, 0])
         let primitive: [String: Any] = ["attributes": ["POSITION": 0]]
