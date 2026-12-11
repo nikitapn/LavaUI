@@ -664,7 +664,7 @@ in the package:
    nothing happens.
 
 A debug build of the editor runs guests as fast as a release build only
-when WasmKit is prebuilt (`./scripts/prebuild-wasmkit.sh`, see AGENTS.md).
+with [prebuilt WasmKit](agents/wasm.md#wasmkit-is-prebuilt-in-release-for-debug-builds-too).
 Without it, WasmKit runs about fifty times slower and a large view can hit
 its deadlines.
 

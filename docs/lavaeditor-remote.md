@@ -257,9 +257,9 @@ interface RemoteProcesses {
 ```
 
 **Files always stream**, whatever their size. A call that returns bytes and
-sometimes fits works in testing and breaks on somebody's large log — the
-lesson of the shared-memory reply cap in AGENTS.md — and one path for every
-file brings cancel, progress and backpressure with it. A QUIC stream is
+sometimes fits can break on a large log, as with the
+[shared-memory reply cap](agents/client.md#image-and-video-transfer). One
+path for every file brings cancel, progress and backpressure with it. A QUIC stream is
 cheap, so a small file costs about what one call would, and NPRPC's
 server streams are pulled, which suits reading. A write checks
 `expectedMTime` when it opens, goes into a temporary file, and is renamed

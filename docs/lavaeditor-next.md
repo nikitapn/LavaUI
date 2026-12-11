@@ -76,7 +76,7 @@ with no chat UI at all. Unknown how documented/stable that protocol is.
 - Undo history is per document now but not saved across restarts, and a reload
   from disk clears it.
 - Extensions: a ring size chosen by the client in NPRPC, so a small extension
-  does not get the 12 MiB-each-way ring (see AGENTS.md, extensions row);
+  does not get the 12 MiB-each-way ring (see [extension transport](agents/editor.md#terminals-extensions-and-agents));
   a reused worker that crashes between calls costs one failed discovery before
   it restarts.
 - Terminal: full-screen programs (vim, htop) in the panel and dragging the

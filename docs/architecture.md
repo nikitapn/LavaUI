@@ -3,7 +3,7 @@
 A longer, illustrated version is on the site:
 **[How LavaUI draws](https://lavaui.nikitapn.com/article/how-lavaui-draws)**.
 Contributors (human or agent) should also read [AGENTS.md](../AGENTS.md),
-which covers the compositor, the control plane and the renderer in depth.
+which links to the compositor, control-plane and renderer guides.
 
 ## The view tree is retained; the draw list is immediate
 

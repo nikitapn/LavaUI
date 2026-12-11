@@ -230,7 +230,7 @@ Needed by most non-trivial UIs once Tier 0 is done.
 | Gap | Status | Notes |
 |---|---|---|
 | **`.sheet` / alert / confirmation** | partial | `overlay(isPresented:)` covers many cases |
-| **`.contextMenu`** | absent | No view modifier; apps build one from a presented overlay (the explorer's `FileContextMenu`). The desktop's own menu is a compositor surface — see AGENTS.md |
+| **`.contextMenu`** | absent | No view modifier; apps build one from a presented overlay (the explorer's `FileContextMenu`). The [desktop menu](agents/desktop.md#the-context-menu-is-the-compositors-drawn-by-a-client) is a compositor surface |
 | **`.searchable`** | absent | |
 
 ---

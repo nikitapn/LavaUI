@@ -105,7 +105,7 @@ See [compositor/README.md](compositor/README.md).
 | [How it works](docs/architecture.md) | The rendering pipeline and the repo layout |
 | [Installing Lava](docs/install.md) | What the install script does, Docker, the test VM |
 | [Performance](docs/performance.md) | Benchmarks and baselines |
-| [AGENTS.md](AGENTS.md) | The in-depth guide for contributors and coding agents |
+| [AGENTS.md](AGENTS.md) | Build, test, and component guides for contributors and coding agents |
 
 The docs site is at [lavaui.nikitapn.com](https://lavaui.nikitapn.com).
 

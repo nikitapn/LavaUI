@@ -30,7 +30,8 @@ draw list then draws that texture like any other image. No pixel touches the
 CPU, and measured headless at 1100×600 a frame costs 0.77 ms round trip,
 the copy included.
 
-Three things are load-bearing, and AGENTS.md has the long form:
+The [video buffer handoff](agents/client.md#image-and-video-transfer) has
+three synchronization and lifetime rules.
 
 - **No acquire fence.** NVIDIA does not honour implicit ones, so the client's
   own `glFinish` is the fence — it costs the render thread and nobody else.
@@ -139,8 +140,9 @@ it is volume.
 
 ## Testing it without a screen
 
-The headless recipe in AGENTS.md works as it is. `LAVA_PLAYER_MPV="ao=null"`
-keeps the run silent; any other mpv option goes in the same variable. The
+Use [the headless recipe](../AGENTS.md#headless-smoke-test) with LavaPlayer.
+`LAVA_PLAYER_MPV="ao=null"` keeps the run silent; any other mpv option goes
+in the same variable. The
 shell exports `LAVA_CLIENT=1`, so a windowed run needs `env -u LAVA_CLIENT`.
 `LAVA_TEST_DROP=a.srt` on the compositor and `kill -USR1` deliver a drop.
 Two things the agent cannot see: the global menu (no panel with
