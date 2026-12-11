@@ -480,9 +480,9 @@ private final class Desk {
         #expect(tab.listing.error == nil)
         #expect(tab.selected == renamed + "/q3/report.txt")
         // Back walks the renamed path too, and lands on the renamed folder.
-        tab.back(scroll: 0, source: source)
+        _ = tab.back(scroll: 0, source: source)
         #expect(tab.listing.path == renamed)
-        tab.back(scroll: 0, source: source)
+        _ = tab.back(scroll: 0, source: source)
         #expect(tab.listing.path == desk.home + "/Work")
     }
 

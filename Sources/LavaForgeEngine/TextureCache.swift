@@ -111,7 +111,7 @@ final class TextureCache {
             )
         }
         if slot < 0 {
-            log("texture \(assetKey)#\(index) failed: \(String(cString: error))")
+            log("texture \(assetKey)#\(index) failed: \(cText(error))")
         }
         uploaded[key] = slot
         return slot
@@ -139,7 +139,7 @@ final class TextureCache {
             return lf_renderer_set_environment_hdr(renderer, ptr, data.count, &error, error.count)
         }
         if rc != 0 {
-            log("environment HDR failed (\(url.lastPathComponent)): \(String(cString: error))")
+            log("environment HDR failed (\(url.lastPathComponent)): \(cText(error))")
         } else {
             log("loaded environment HDR \(url.lastPathComponent)")
         }

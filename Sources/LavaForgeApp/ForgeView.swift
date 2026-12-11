@@ -386,7 +386,7 @@ private struct BuildLog: View {
         .agentId("build-log")
     }
 
-    nonisolated(unsafe) static let mono: UIFont? = {
+    static let mono: UIFont? = {
         let candidates = [
             "/usr/share/fonts/TTF/JetBrainsMonoNerdFontMono-Regular.ttf",
             "/usr/share/fonts/TTF/DejaVuSansMono.ttf",

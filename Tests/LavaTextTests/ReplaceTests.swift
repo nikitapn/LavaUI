@@ -167,7 +167,7 @@ final class OffsetAnchorTests: XCTestCase {
     /// Every offset, in an order that makes the anchor useful and then
     /// useless: forwards, backwards, and jumping about.
     func testOffsetsRoundTripInEveryDirection() {
-        var state = TextEditingState(Self.text)
+        let state = TextEditingState(Self.text)
         let count = Self.text.count
         let probes = Array(0...count) + Array(0...count).reversed()
             + stride(from: 0, through: count, by: 37).map { $0 }
@@ -205,7 +205,7 @@ final class OffsetAnchorTests: XCTestCase {
     /// hint taken from one is valid for the other — and diverging must not
     /// make either of them wrong.
     func testCopiesThatDivergeStayCorrect() {
-        var a = TextEditingState(Self.text)
+        let a = TextEditingState(Self.text)
         var b = a
         _ = a.offset(of: a.index(atOffset: 500))
         b.setCursor(b.index(atOffset: 0))

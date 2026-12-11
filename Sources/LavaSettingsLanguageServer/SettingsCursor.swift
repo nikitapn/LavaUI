@@ -103,9 +103,10 @@ struct SettingsCursor: Equatable {
                 }
             }
             if found == nil { settleAtOffset() }
-            guard var (cursor, frame) = found else {
+            guard let (initialCursor, frame) = found else {
                 return SettingsCursor(path: [], place: .none, siblings: [], inArray: false)
             }
+            var cursor = initialCursor
             if let frame, case .key(_, _, _, let full) = cursor.place {
                 cursor.siblings = (keys[frame] ?? []).subtracting([full])
             }

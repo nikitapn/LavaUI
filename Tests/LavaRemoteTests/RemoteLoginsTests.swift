@@ -20,8 +20,8 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: home) }
         try "Host vps\n  HostName 203.0.113.9\n  User debian\n  Port 2200\n  IdentityFile ~/.ssh/vps_key\n  IdentitiesOnly yes\n"
             .write(toFile: home + "/.ssh/config", atomically: true, encoding: .utf8)
-        FileManager.default.createFile(atPath: home + "/.ssh/vps_key", contents: Data())
-        FileManager.default.createFile(atPath: home + "/.ssh/id_ed25519", contents: Data())
+        try #require(FileManager.default.createFile(atPath: home + "/.ssh/vps_key", contents: Data()))
+        try #require(FileManager.default.createFile(atPath: home + "/.ssh/id_ed25519", contents: Data()))
 
         let vps = RemoteEndpoint.sshConfig(RemoteServer(scheme: .sftp, host: "vps"), home: home)
         #expect(vps == RemoteEndpoint(

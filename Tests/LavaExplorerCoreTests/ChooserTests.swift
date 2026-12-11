@@ -83,7 +83,7 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: root) }
         try FileManager.default.createDirectory(atPath: root + "/sub", withIntermediateDirectories: true)
         for name in ["a.png", "b.txt", "C.PNG"] {
-            FileManager.default.createFile(atPath: root + "/" + name, contents: Data())
+            try #require(FileManager.default.createFile(atPath: root + "/" + name, contents: Data()))
         }
         let filter = FilteredSource.Filter(ChooserRequest.Filter(name: "PNG", extensions: ["png"]))
         let source = FilteredSource(base: LocalFileSource(), filter: filter)

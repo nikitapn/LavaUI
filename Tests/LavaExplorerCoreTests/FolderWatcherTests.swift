@@ -45,7 +45,7 @@ private func scratch() throws -> String {
         defer { watcher.stop() }
         watcher.watch([root + "/a", root + "/b"])
 
-        FileManager.default.createFile(atPath: root + "/a/new.txt", contents: Data("x".utf8))
+        try #require(FileManager.default.createFile(atPath: root + "/a/new.txt", contents: Data("x".utf8)))
         #expect(reports.next() == [root + "/a"])
     }
 
@@ -58,7 +58,7 @@ private func scratch() throws -> String {
         watcher.watch([root + "/a"])
 
         for i in 0..<300 {
-            FileManager.default.createFile(atPath: root + "/a/\(i)", contents: nil)
+            try #require(FileManager.default.createFile(atPath: root + "/a/\(i)", contents: nil))
         }
         #expect(reports.next() == [root + "/a"])
         // Nothing more trickles in once the burst is reported.
@@ -76,9 +76,9 @@ private func scratch() throws -> String {
         watcher.watch([root + "/b"])
         #expect(watcher.watched == [root + "/b"])
 
-        FileManager.default.createFile(atPath: root + "/a/x", contents: nil)
+        try #require(FileManager.default.createFile(atPath: root + "/a/x", contents: nil))
         #expect(reports.next(within: 0.5) == nil)
-        FileManager.default.createFile(atPath: root + "/b/x", contents: nil)
+        try #require(FileManager.default.createFile(atPath: root + "/b/x", contents: nil))
         #expect(reports.next() == [root + "/b"])
     }
 
@@ -97,7 +97,7 @@ private func scratch() throws -> String {
         // Made again, it is watched again by the next `watch` that wants it.
         try FileManager.default.createDirectory(atPath: root + "/a", withIntermediateDirectories: false)
         watcher.watch([root + "/a"])
-        FileManager.default.createFile(atPath: root + "/a/back", contents: nil)
+        try #require(FileManager.default.createFile(atPath: root + "/a/back", contents: nil))
         #expect(reports.next() == [root + "/a"])
     }
 

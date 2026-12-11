@@ -154,7 +154,7 @@ final class PlayerEngine: @unchecked Sendable {
                     }
                     if let renderer {
                         textures.register(model: model, assetKey: key, meshIDs: uploaded,
-                                          renderer: renderer, log: { self.log($0) })
+                                          renderer: renderer, log: log)
                     }
                     assetMeshes[key] = uploaded
                     ids = uploaded
@@ -166,7 +166,7 @@ final class PlayerEngine: @unchecked Sendable {
         binder = SceneParameterBinder(parameters: doc.parameters ?? [])
         if let renderer {
             textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
-                                    renderer: renderer, log: { self.log($0) })
+                                    renderer: renderer, log: log)
         }
         if let cam = doc.camera { fallbackCamera = cam.orbitCamera }
 

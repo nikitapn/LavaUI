@@ -2,6 +2,7 @@ import CLavaForgeRender
 import Foundation
 import Glibc
 import LavaForgeCore
+import Synchronization
 
 /// Newline-delimited JSON TCP server for the `lava-forge` MCP bridge
 /// (`tools/lava_forge_mcp.py`). Runs a small accept thread and dispatches every
@@ -87,19 +88,24 @@ final class ForgeAgentServer: @unchecked Sendable {
     }
 
     private func dispatch(_ lineData: Data) -> Data {
-        guard let obj = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any],
-              let cmd = obj["cmd"] as? String else {
-            return encode(["ok": false, "error": "invalid JSON or missing cmd"])
-        }
         let sem = DispatchSemaphore(value: 0)
-        var result: [String: Any] = ["ok": false, "error": "engine deallocated"]
+        let response = Mutex<Data?>(nil)
+        // Keep the untyped JSON values on the engine thread. Only Data crosses.
         loop.post { [weak self] in
             defer { sem.signal() }
-            guard let engine = self?.engine else { return }
-            result = engine.handleAgentCommand(cmd, params: obj)
+            guard let self, let engine else { return }
+            let reply: [String: Any]
+            if let params = (try? JSONSerialization.jsonObject(with: lineData)) as? [String: Any],
+               let command = params["cmd"] as? String {
+                reply = engine.handleAgentCommand(command, params: params)
+            } else {
+                reply = ["ok": false, "error": "invalid JSON or missing cmd"]
+            }
+            let encoded = encode(reply)
+            response.withLock { $0 = encoded }
         }
         sem.wait()
-        return encode(result)
+        return response.withLock { $0 } ?? encode(["ok": false, "error": "engine deallocated"])
     }
 
     private func encode(_ dict: [String: Any]) -> Data {
@@ -158,7 +164,7 @@ extension Engine {
             if let renderer {
                 let baseURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
                 textures.setEnvironment(path: environmentPath, baseURL: baseURL,
-                                        renderer: renderer, log: { self.log($0) })
+                                        renderer: renderer, log: log)
             }
             dirty = true
             return ["ok": true, "environment": environmentPath ?? ""]
@@ -351,7 +357,7 @@ extension Engine {
         guard let ptr = lf_renderer_readback_png(
             renderer, target, slot, &bytes, &w, &h, &error, error.count
         ) else {
-            return ["ok": false, "error": String(cString: error)]
+            return ["ok": false, "error": cText(error)]
         }
         defer { lf_free(ptr) }
         let pngData = Data(bytes: ptr, count: bytes)

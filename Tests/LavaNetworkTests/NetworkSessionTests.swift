@@ -20,7 +20,7 @@ struct NetworkSessionTests {
     static let bus = mockBus
 
     /// One session for the suite: libnm reads the bus address once.
-    nonisolated(unsafe) static let session: NetworkSession = {
+    static let session: NetworkSession = {
         setenv("DBUS_SYSTEM_BUS_ADDRESS", bus!, 1)
         setenv("DBUS_SESSION_BUS_ADDRESS", bus!, 1)
         setenv("NM_VPN_PLUGIN_DIR", fakePlugin(), 1)
@@ -59,7 +59,7 @@ struct NetworkSessionTests {
             ShouldAsk=false
             FORM
             """
-        FileManager.default.createFile(atPath: dialog, contents: Data(script.utf8))
+        #expect(FileManager.default.createFile(atPath: dialog, contents: Data(script.utf8)))
         chmod(dialog, 0o755)
         let name = """
             [VPN Connection]
@@ -72,7 +72,7 @@ struct NetworkSessionTests {
             supports-external-ui-mode=true
             supports-hints=true
             """
-        FileManager.default.createFile(atPath: dir + "/fakevpn.name", contents: Data(name.utf8))
+        #expect(FileManager.default.createFile(atPath: dir + "/fakevpn.name", contents: Data(name.utf8)))
         // The real OpenVPN plugin beside it, when installed, for the import
         // test: its .name file names its library by absolute path, and the
         // library is all an import loads — nothing it does reaches past the
@@ -301,7 +301,7 @@ struct NetworkSessionTests {
         let dir = pluginRoot + "/files"
         try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let path = dir + "/" + name
-        FileManager.default.createFile(atPath: path, contents: Data(text.utf8))
+        #expect(FileManager.default.createFile(atPath: path, contents: Data(text.utf8)))
         return path
     }
 

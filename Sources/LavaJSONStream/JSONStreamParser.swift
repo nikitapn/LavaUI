@@ -110,8 +110,8 @@ public struct JSONStreamParser {
     public mutating func feed<Bytes: Collection>(
         _ bytes: Bytes, _ handle: (JSONStreamEvent, Int) throws -> Control
     ) throws where Bytes.Element == UInt8 {
-        let done = try bytes.withContiguousStorageIfAvailable { try run($0, handle) }
-        if done == nil { try Array(bytes).withUnsafeBufferPointer { try run($0, handle) } }
+        let parsedInPlace: Void? = try bytes.withContiguousStorageIfAvailable { try run($0, handle) }
+        if parsedInPlace == nil { try Array(bytes).withUnsafeBufferPointer { try run($0, handle) } }
     }
 
     /// The document is complete: reports a number that ended with the last

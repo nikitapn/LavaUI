@@ -69,7 +69,7 @@ final class CursorTests: XCTestCase {
         _ = host.calculateLayout(width: 200, height: 100)
 
         let root = try XCTUnwrap(host.rootNode)
-        XCTAssertNil(CursorBridge.resolve(NodeID.generate(), in: root))
+        XCTAssertEqual(CursorBridge.resolve(NodeID.generate(), in: root), nil)
     }
 
     func testHoverReportForAReplacedRowKeepsTheCursorUntilTheRendererUpdates() throws {

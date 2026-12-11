@@ -65,7 +65,7 @@ import Testing
         defer { try? FileManager.default.removeItem(atPath: root) }
         let picture = root + "/pics/a b.png"
         try FileManager.default.createDirectory(atPath: root + "/pics", withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: picture, contents: Data(minimalPNG()))
+        try #require(FileManager.default.createFile(atPath: picture, contents: Data(minimalPNG())))
         let stamp = try #require(ThumbnailCache.Stamp(ofFileAt: picture))
 
         let thumbnail = ThumbnailCache.path(for: picture, size: .normal, root: root + "/cache")

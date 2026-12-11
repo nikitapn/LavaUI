@@ -25,9 +25,11 @@ struct ExtensionManagerView: View {
             case KeyCode.escape:
                 if manager.confirmingUninstall != nil { manager.confirmingUninstall = nil }
                 else { session.closeExtensionManager() }
-            case KeyCode.up, KeyCode.p where event.control:
+            case KeyCode.up,
+                 KeyCode.p where event.control:
                 manager.move(by: -1, in: shown.count)
-            case KeyCode.down, KeyCode.n where event.control:
+            case KeyCode.down,
+                 KeyCode.n where event.control:
                 manager.move(by: 1, in: shown.count)
             case KeyCode.pageUp:
                 manager.move(by: -5, in: shown.count)

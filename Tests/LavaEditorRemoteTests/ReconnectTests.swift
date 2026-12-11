@@ -70,7 +70,6 @@ final class ReconnectTests: XCTestCase {
         // The host goes, and every object this window holds with it.
         _ = try host("--stop")
 
-        let started = Date()
         XCTAssertEqual(try workspace.files.list(root).map(\.name).sorted(), [".git", "a.txt"])
         XCTAssertEqual(reached.value, 1, "the old host's reference cannot answer")
         XCTAssertEqual(states.all.first, "lost")
@@ -96,7 +95,6 @@ final class ReconnectTests: XCTestCase {
         let port = try XCTUnwrap(current.data.urls.split(separator: ":").last?.split(separator: ";").first)
         _ = try host("--stop")
         _ = try host("--detach", "--port", String(port))
-        let again = Date()
         XCTAssertEqual(try workspace.files.list(root).map(\.name).sorted(), [".git", "a.txt", "b.txt"])
         XCTAssertEqual(reached.value, 1, "the host at the address it had answers")
         XCTAssertEqual(try repository.status().map(\.path).sorted(), ["a.txt", "b.txt"])

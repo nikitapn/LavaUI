@@ -509,7 +509,7 @@ final class Engine: @unchecked Sendable {
                     }
                     if let renderer {
                         textures.register(model: model, assetKey: key, meshIDs: uploaded,
-                                          renderer: renderer, log: { self.log($0) })
+                                          renderer: renderer, log: log)
                     }
                     assetMeshes[key] = uploaded
                     ids = uploaded
@@ -523,7 +523,7 @@ final class Engine: @unchecked Sendable {
         environmentPath = doc.environment
         if let renderer {
             textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
-                                    renderer: renderer, log: { self.log($0) })
+                                    renderer: renderer, log: log)
         }
         if let cam = doc.camera { camera = cam.orbitCamera }
         selected = -1
@@ -713,7 +713,7 @@ final class Engine: @unchecked Sendable {
         }
         if let renderer {
             textures.register(model: model, assetKey: standardizedPath, meshIDs: meshIDs,
-                              renderer: renderer, log: { self.log($0) })
+                              renderer: renderer, log: log)
         }
         assetMeshes[standardizedPath] = meshIDs
 
@@ -867,7 +867,7 @@ final class Engine: @unchecked Sendable {
     /// texture while a draw list names it, but a new texture per frame is
     /// still an allocation per frame.) Taking turns leaves each texture two
     /// frames to go quiet, which is what LavaPlayer's three buffers do too.
-    private var lastDrawn: UInt32 = bufferCount - 1
+    private(set) var lastDrawn: UInt32 = bufferCount - 1
 
     private func nextBuffer() -> UInt32? {
         for step in 1...bufferCount {

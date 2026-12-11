@@ -126,7 +126,7 @@ private struct FakeSource: FileSource {
         tab.selection.select("/home/a")
         tab.selection.extend(to: "/home/c", in: tab.listing.entries.map(\.path))
         tab.open("/home/pics", scroll: 0, source: source)
-        tab.back(scroll: 0, source: source)
+        _ = tab.back(scroll: 0, source: source)
         #expect(tab.selectedEntries.map(\.name) == ["a", "b", "c"])
     }
 
