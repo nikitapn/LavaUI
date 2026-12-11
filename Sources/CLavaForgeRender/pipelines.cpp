@@ -295,10 +295,11 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   };
   // Binding 0: instance table (vertex). Binding 1: scene lights (fragment).
   // Binding 2: omnidirectional point-light shadow cubemap (fragment).
+  // Binding 6: GPU material table (vertex + fragment, present on every GPU).
   // Binding 3 (RT GPUs): TLAS for hardware VK_KHR_ray_query shadows & RTAO.
   // Bindings 4, 5 (RT GPUs): the denoised shadows and the surface they are
-  // for (`RenderTarget::shadowFiltered`, `shadowPos`).
-  VkDescriptorSetLayoutBinding bindings[6] = {
+  // for (`ShadowTarget::filtered`, `pos`).
+  VkDescriptorSetLayoutBinding bindings[7] = {
     {
       .binding = 0,
       .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
@@ -316,6 +317,12 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       .descriptorCount = 1,
       .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    },
+    {
+      .binding = 6,
+      .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+      .descriptorCount = 1,
+      .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
     },
     {
       .binding = 3,
@@ -338,7 +345,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   };
   VkDescriptorSetLayoutCreateInfo setInfo{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
-    .bindingCount = gpu.hasRayQuery ? 6u : 3u,
+    .bindingCount = gpu.hasRayQuery ? 7u : 4u,
     .pBindings = bindings,
   };
   VkDescriptorSetLayoutBinding sceneBinding{
@@ -359,15 +366,15 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     say(error, cap, "vkCreateDescriptorSetLayout failed");
     return false;
   }
-  // Per buffer: 1 set (2 SSBOs). Per target: sceneSet + hdrResolvedSet +
-  // kBloomMips bloomSets (1 sampler each) + tonemapSet (2 samplers).
+  // Per buffer: 1 set (3 SSBOs: instances, lights, materials). Per target:
+  // sceneSet + hdrResolvedSet + kBloomMips bloomSets + tonemapSet.
   // Ray tracing adds two samplers to each buffer's set, and per target two
   // temporal and two filter sets of kShadowSamplers each.
   constexpr uint32_t kSamplersPerTarget =
     1 + 1 + kBloomMips + 2 + 4 * kShadowSamplers;
   constexpr uint32_t kImageSetsPerTarget = 1 + 1 + kBloomMips + 1 + 4;
   VkDescriptorPoolSize poolSizes[3] = {
-    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets * 2},
+    {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMaxSets * kMaxTargets * 3},
     {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
      (kSamplersPerTarget + kMaxSets * 3) * kMaxTargets},
     {VK_DESCRIPTOR_TYPE_ACCELERATION_STRUCTURE_KHR, kMaxSets * kMaxTargets},
@@ -427,7 +434,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   linePipeline = made[4];
   overlayTriPipeline = made[5];
   shadowPipeline = made[6];
-  wirePipeline = made[7];
+  waxPipeline = made[7];
+  wirePipeline = made[8];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -458,6 +466,7 @@ bool LFRenderer::buildGraphicsPipelines(
   };
   VkShaderModule vert = module(kMeshVert);
   VkShaderModule frag = module(gpu.hasRayQuery ? kMeshRtFrag : kMeshFrag);
+  VkShaderModule waxFrag = module(gpu.hasRayQuery ? kWaxRtFrag : kWaxFrag);
   VkShaderModule glassFrag = module(gpu.hasRayQuery ? kGlassRtFrag : kGlassFrag);
   VkShaderModule screenVert = module(kFullscreenVert);
   VkShaderModule copyFrag = module(kCopyFrag);
@@ -465,9 +474,9 @@ bool LFRenderer::buildGraphicsPipelines(
   VkShaderModule overlayFrag = module(kOverlayFrag);
   VkShaderModule shadowVert = module(kShadowVert);
   VkShaderModule shadowFrag = module(kShadowFrag);
-  if (!vert || !frag || !glassFrag || !screenVert || !copyFrag ||
+  if (!vert || !frag || !waxFrag || !glassFrag || !screenVert || !copyFrag ||
       !overlayVert || !overlayFrag || !shadowVert || !shadowFrag) {
-    for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
+    for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, shadowVert,
                              shadowFrag}) {
       if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
@@ -590,6 +599,9 @@ bool LFRenderer::buildGraphicsPipelines(
     .layout = layout,
     .renderPass = pass,
   };
+  // Wax: the mesh's vertices, its own fragment shader sharing lighting.glsl.
+  VkPipelineShaderStageCreateInfo waxStages[2] = {stages[0], stages[1]};
+  waxStages[1].module = waxFrag;
   // Glass: the mesh's vertices, its own fragment shader, which writes the
   // whole colour itself — no blending — over the opaque depth.
   VkPipelineShaderStageCreateInfo glassStages[2] = {stages[0], stages[1]};
@@ -653,7 +665,7 @@ bool LFRenderer::buildGraphicsPipelines(
   };
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -685,6 +697,8 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[6].pMultisampleState = &multisample1x;
   infos[6].pColorBlendState = &noColorBlend;
   infos[6].renderPass = shadowPass;
+  // Molten wax: opaque scene pass with wax.frag / wax_rt.frag.
+  infos[7].pStages = waxStages;
   // Wireframe (debug view): the mesh's own shaders, which answer with the
   // line's colour while `debug.y` is set. Both faces, so the far side of
   // the wax shows through where nothing opaque hides it; the bias pulls
@@ -696,14 +710,14 @@ bool LFRenderer::buildGraphicsPipelines(
   wireRaster.depthBiasSlopeFactor = -1.5f;
   VkPipelineDepthStencilStateCreateInfo wireDepth = seeThroughDepth;
   wireDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-  infos[7].pRasterizationState = &wireRaster;
-  infos[7].pDepthStencilState = &wireDepth;
-  infos[7].pColorBlendState = &over;
+  infos[8].pRasterizationState = &wireRaster;
+  infos[8].pDepthStencilState = &wireDepth;
+  infos[8].pColorBlendState = &over;
   const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
   const VkResult result = vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, count,
                                                     infos, nullptr, made);
-  for (VkShaderModule m : {vert, frag, glassFrag, screenVert, copyFrag,
+  for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                            overlayVert, overlayFrag, shadowVert,
                            shadowFrag}) {
     vkDestroyShaderModule(gpu.device, m, nullptr);

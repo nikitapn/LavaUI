@@ -43,10 +43,41 @@ typedef struct {
   float uv[2];
 } LFVertex;
 
+/// Shading models for `LFMaterial::shading_model`.
+#define LF_SHADING_PBR    0u
+#define LF_SHADING_GLASS  1u
+#define LF_SHADING_WAX    2u
+#define LF_SHADING_UNLIT  3u
+
+/// A material in the renderer's GPU material table.
+typedef struct {
+  /// sRGB base colour, alpha last.
+  float color[4];
+  /// PBR metallic (0…1) and perceptual roughness (0.04…1; <= 0 uses 0.45).
+  float metallic;
+  float roughness;
+  /// 0…1 emissive share (HDR-capable).
+  float emissive;
+  /// Normal-map strength (0…1).
+  float normal_strength;
+  /// LF_SHADING_PBR, LF_SHADING_GLASS, LF_SHADING_WAX, or LF_SHADING_UNLIT.
+  uint32_t shading_model;
+  /// Glass: index of refraction and thickness in mesh-local units.
+  float ior;
+  float thickness;
+  /// Squares per side on the top face, for a ground plane; 0 for none.
+  float checker;
+  /// Texture indices (-1 = none): albedo, normal, metallic-roughness, emissive.
+  int32_t albedo_tex;
+  int32_t normal_tex;
+  int32_t mr_tex;
+  int32_t emissive_tex;
+} LFMaterial;
+
 /// One mesh to draw, somewhere. Column-major, like everything Vulkan reads.
 typedef struct {
   float model[16];
-  /// sRGB, alpha last.
+  /// sRGB, alpha last (used when `material == 0`).
   float color[4];
   /// What `lf_renderer_create_mesh` returned.
   uint32_t mesh;
@@ -69,6 +100,9 @@ typedef struct {
   /// <= 0 uses the renderer's default 0.45).
   float metallic;
   float roughness;
+  /// What `lf_renderer_create_material` returned, or 0 to build a transient
+  /// material row from the inline fields above.
+  uint32_t material;
 } LFInstance;
 
 /// Light kinds for `LFLight::kind`.
@@ -163,6 +197,9 @@ typedef struct {
   /// LF_MAX_BLOBS are drawn.
   const LFBlob *blobs;
   uint32_t blob_count;
+  /// What `lf_renderer_create_material` returned, or 0 to build a transient
+  /// wax material row from `color` and `emissive`.
+  uint32_t material;
 } LFVolume;
 
 typedef struct {
@@ -216,6 +253,19 @@ uint32_t lf_renderer_create_volume(LFRenderer *renderer, uint32_t x, uint32_t y,
 
 /// Frees a volume, after any frame drawing it. Unknown handles are ignored.
 void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
+
+/// Adds a material to the GPU material table. Returns its handle, never 0,
+/// or 0 with a reason in `error`.
+uint32_t lf_renderer_create_material(LFRenderer *renderer,
+                                     const LFMaterial *material,
+                                     char *error, size_t error_capacity);
+
+/// Updates an existing material handle in place. Unknown handles are ignored.
+void lf_renderer_update_material(LFRenderer *renderer, uint32_t material,
+                                 const LFMaterial *data);
+
+/// Frees a material handle. Unknown handles are ignored.
+void lf_renderer_destroy_material(LFRenderer *renderer, uint32_t material);
 
 /// Sets the active scene lights for subsequent draws (up to 64). Passing
 /// `count == 0` restores a default studio directional key light.

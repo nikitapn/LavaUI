@@ -6,42 +6,93 @@
 
 auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *instances,
                          uint32_t count, const LFVolume *passed, uint32_t volumeCount) -> Frame {
-  std::map<uint32_t, std::vector<uint32_t>> byMesh;
-  std::vector<std::pair<float, uint32_t>> glass, clear;  // distance², instance
+  // Build this frame's GPU material table: persistent materials first (once per
+  // handle), followed by any transient rows for instances/volumes with material == 0.
+  std::vector<GpuMaterial> matTable;
+  matTable.reserve(materials.entries.size() + count + volumeCount);
+  std::map<uint32_t, uint32_t> persistentIndex;
+  for (const auto &[handle, mat] : materials.entries) {
+    persistentIndex[handle] = uint32_t(matTable.size());
+    matTable.push_back(mat);
+  }
+
+  auto resolveInstanceMat = [&](const LFInstance &in) -> uint32_t {
+    if (in.material != 0) {
+      auto it = persistentIndex.find(in.material);
+      if (it != persistentIndex.end()) return it->second;
+    }
+    const uint32_t idx = uint32_t(matTable.size());
+    matTable.push_back(MaterialStore::fromInstance(in));
+    return idx;
+  };
+  auto resolveVolumeMat = [&](const LFVolume &in) -> uint32_t {
+    if (in.material != 0) {
+      auto it = persistentIndex.find(in.material);
+      if (it != persistentIndex.end()) return it->second;
+    }
+    const uint32_t idx = uint32_t(matTable.size());
+    matTable.push_back(MaterialStore::fromVolume(in));
+    return idx;
+  };
+
+  struct ResolvedInstance {
+    uint32_t srcIndex;
+    uint32_t matIndex;
+  };
+  std::map<uint32_t, std::vector<ResolvedInstance>> byMesh, byWaxMesh;
+  std::vector<std::pair<float, ResolvedInstance>> glass, clear;  // distance², instance
   for (uint32_t i = 0; i < count; ++i) {
     const LFInstance &in = instances[i];
     if (!meshes.find(in.mesh)) continue;
-    if (in.glass || in.color[3] < 0.999f) {
+    const uint32_t matIdx = resolveInstanceMat(in);
+    const GpuMaterial &mat = matTable[matIdx];
+    const uint32_t model = MaterialStore::shadingModel(mat);
+    const ResolvedInstance ri{i, matIdx};
+    if (model == LF_SHADING_GLASS || (model != LF_SHADING_WAX && mat.color[3] < 0.999f)) {
       float d2 = 0;
       for (int k = 0; k < 3; ++k) {
         const float d = in.model[12 + k] - camera.eye[k];
         d2 += d * d;
       }
-      (in.glass ? glass : clear).emplace_back(d2, i);
+      (model == LF_SHADING_GLASS ? glass : clear).emplace_back(d2, ri);
+    } else if (model == LF_SHADING_WAX) {
+      byWaxMesh[in.mesh].push_back(ri);
     } else {
-      byMesh[in.mesh].push_back(i);
+      byMesh[in.mesh].push_back(ri);
     }
   }
   // Back to front: each goes over what is behind it.
   const auto farthestFirst = [](const auto &a, const auto &b) { return a.first > b.first; };
   std::sort(glass.begin(), glass.end(), farthestFirst);
   std::sort(clear.begin(), clear.end(), farthestFirst);
-  std::vector<uint32_t> drawable;
+
+  std::vector<std::pair<uint32_t, uint32_t>> drawable;  // volume input index, matIndex
   for (uint32_t i = 0; i < volumeCount; ++i) {
-    if (wax.volumes.count(passed[i].volume)) drawable.push_back(i);
+    if (wax.volumes.count(passed[i].volume)) {
+      drawable.emplace_back(i, resolveVolumeMat(passed[i]));
+    }
   }
 
   Frame frame;
   uint32_t total = uint32_t(glass.size() + clear.size() + drawable.size());
   for (auto &[mesh, list] : byMesh) total += uint32_t(list.size());
-  if (!reserve(b, total, uint32_t(byMesh.size()))) return frame;
+  for (auto &[mesh, list] : byWaxMesh) total += uint32_t(list.size());
+  const uint32_t cmdCount = uint32_t(byMesh.size() + byWaxMesh.size());
+  if (!reserve(b, total, cmdCount) ||
+      !materials.upload(b.materials, b.set, matTable)) {
+    return frame;
+  }
 
   auto *rows = static_cast<GpuInstance *>(b.instances.mapped);
   auto *commands = static_cast<VkDrawIndexedIndirectCommand *>(b.commands.mapped);
   uint32_t row = 0;
+  uint32_t cmdIdx = 0;
+  auto instanceFlags = [](const LFInstance &in) {
+    return (in.selected ? 1u : 0u) | (in.cube_edges ? 2u : 0u);
+  };
   for (auto &[handle, list] : byMesh) {
     const Mesh &mesh = *meshes.find(handle);
-    commands[frame.opaque.size()] = VkDrawIndexedIndirectCommand{
+    commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
       .indexCount = mesh.indexCount,
       .instanceCount = uint32_t(list.size()),
       .firstIndex = 0,
@@ -49,41 +100,60 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       .firstInstance = row,
     };
     frame.opaque.push_back({&mesh, row, uint32_t(list.size())});
-    for (uint32_t i : list) write(rows[row++], instances[i]);
+    for (const ResolvedInstance &ri : list) {
+      const LFInstance &in = instances[ri.srcIndex];
+      writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
+    }
   }
-  for (auto &[distance, i] : glass) {
-    frame.glass.push_back({meshes.find(instances[i].mesh), row, 1});
-    write(rows[row++], instances[i]);
+  for (auto &[handle, list] : byWaxMesh) {
+    const Mesh &mesh = *meshes.find(handle);
+    commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
+      .indexCount = mesh.indexCount,
+      .instanceCount = uint32_t(list.size()),
+      .firstIndex = 0,
+      .vertexOffset = 0,
+      .firstInstance = row,
+    };
+    frame.wax.push_back({&mesh, row, uint32_t(list.size())});
+    for (const ResolvedInstance &ri : list) {
+      const LFInstance &in = instances[ri.srcIndex];
+      writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in));
+      rows[row].waxParams[0] = -0.5f;
+      rows[row].waxParams[1] = 0.5f;
+      rows[row].waxParams[2] = 1.0f;
+      ++row;
+    }
   }
-  for (auto &[distance, i] : clear) {
-    frame.seeThrough.push_back({meshes.find(instances[i].mesh), row, 1});
-    write(rows[row++], instances[i]);
+  for (auto &[distance, ri] : glass) {
+    const LFInstance &in = instances[ri.srcIndex];
+    frame.glass.push_back({meshes.find(in.mesh), row, 1});
+    writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
   }
-  for (uint32_t i : drawable) {
+  for (auto &[distance, ri] : clear) {
+    const LFInstance &in = instances[ri.srcIndex];
+    frame.seeThrough.push_back({meshes.find(in.mesh), row, 1});
+    writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
+  }
+  for (auto &[i, matIdx] : drawable) {
     const LFVolume &in = passed[i];
-    LFInstance as{};
-    std::memcpy(as.model, in.model, sizeof as.model);
-    std::memcpy(as.color, in.color, sizeof as.color);
-    as.selected = in.selected;
-    as.emissive = in.emissive;
     frame.volumes.push_back({&wax.volumes.at(in.volume), &in, row});
-    write(rows[row], as);
-    // Wax: its heat runs from the bottom of the box to the top.
-    rows[row].material[0] = kWax;
-    rows[row].material[1] = in.box_min[1];
-    rows[row].material[2] = in.box_max[1];
-    // How brightly its bulb lights it, 1 at the bulb the wax was tuned under.
-    rows[row].material[3] = in.bulb > 0.0f ? in.bulb / kReferenceBulb : 1.0f;
+    writeInstance(rows[row], in.model, matIdx, in.selected ? 1u : 0u);
+    // Wax: its heat runs from the bottom of the box to the top, and its glow
+    // scales with the bulb relative to kReferenceBulb.
+    rows[row].waxParams[0] = in.box_min[1];
+    rows[row].waxParams[1] = in.box_max[1];
+    rows[row].waxParams[2] = in.bulb > 0.0f ? in.bulb / kReferenceBulb : 1.0f;
     ++row;
   }
   return frame;
 }
 
-void LFRenderer::write(GpuInstance &out, const LFInstance &in) {
-  std::memcpy(out.model, in.model, sizeof out.model);
+void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
+                               uint32_t materialIndex, uint32_t flags) {
+  std::memcpy(out.model, model, sizeof out.model);
   // The normal matrix: the upper 3x3's inverse transpose, which is its
   // cofactor matrix over its determinant. M(r, c) reads column-major.
-  const auto M = [&](int r, int c) { return in.model[c * 4 + r]; };
+  const auto M = [&](int r, int c) { return model[c * 4 + r]; };
   float C[3][3];
   for (int r = 0; r < 3; ++r) {
     for (int c = 0; c < 3; ++c) {
@@ -99,22 +169,14 @@ void LFRenderer::write(GpuInstance &out, const LFInstance &in) {
     for (int r = 0; r < 3; ++r) out.normalColumns[c * 4 + r] = C[r][c] * inv;
     out.normalColumns[c * 4 + 3] = 0;
   }
-  std::memcpy(out.color, in.color, sizeof out.color);
-  out.params[0] = in.checker;
-  out.params[1] = in.selected ? 1.0f : 0.0f;
-  out.params[2] = in.cube_edges ? 1.0f : 0.0f;
-  out.params[3] = std::clamp(in.emissive, 0.0f, 1.0f);
-  out.material[0] = in.glass ? kGlass : kPaint;
-  // Thickness is in the mesh's own units; the shader walks it in world
-  // units, so it grows with the model's scale.
-  const float scale = std::sqrt(M(0, 0) * M(0, 0) + M(1, 0) * M(1, 0) + M(2, 0) * M(2, 0));
-  out.material[1] = in.ior;
-  out.material[2] = in.thickness * scale;
-  out.material[3] = 0;
-  out.pbr[0] = std::clamp(in.metallic, 0.0f, 1.0f);
-  out.pbr[1] = in.roughness > 0.0f ? std::clamp(in.roughness, 0.04f, 1.0f) : 0.45f;
-  out.pbr[2] = 0;
-  out.pbr[3] = 0;
+  out.materialIndex = materialIndex;
+  out.flags = flags;
+  out.scale = std::sqrt(M(0, 0) * M(0, 0) + M(1, 0) * M(1, 0) + M(2, 0) * M(2, 0));
+  out._pad = 0;
+  out.waxParams[0] = 0;
+  out.waxParams[1] = 0;
+  out.waxParams[2] = 0;
+  out.waxParams[3] = 0;
 }
 
 void LFRenderer::uploadLights(Buffer &b) {
@@ -175,18 +237,22 @@ void LFRenderer::uploadLights(Buffer &b) {
 void LFRenderer::drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &frame,
                             bool volumesDrawn) {
   const VkDeviceSize zero = 0;
-  for (size_t i = 0; i < frame.opaque.size(); ++i) {
-    const Draw &draw = frame.opaque[i];
-    vkCmdBindVertexBuffers(cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-    vkCmdBindIndexBuffer(cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-    if (gpu.indirectFirstInstance) {
-      vkCmdDrawIndexedIndirect(cmd, b.commands.buffer,
-                               i * sizeof(VkDrawIndexedIndirectCommand), 1,
-                               sizeof(VkDrawIndexedIndirectCommand));
-    } else {
-      vkCmdDrawIndexed(cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+  auto drawList = [&](const std::vector<Draw> &list, size_t cmdBase) {
+    for (size_t i = 0; i < list.size(); ++i) {
+      const Draw &draw = list[i];
+      vkCmdBindVertexBuffers(cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+      vkCmdBindIndexBuffer(cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+      if (gpu.indirectFirstInstance) {
+        vkCmdDrawIndexedIndirect(cmd, b.commands.buffer,
+                                 (cmdBase + i) * sizeof(VkDrawIndexedIndirectCommand), 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      } else {
+        vkCmdDrawIndexed(cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+      }
     }
-  }
+  };
+  drawList(frame.opaque, 0);
+  drawList(frame.wax, frame.opaque.size());
   if (volumesDrawn) {
     for (const auto &v : frame.volumes) {
       vkCmdBindVertexBuffers(cmd, 0, 1, &v.volume->vertices.buffer, &zero);
@@ -265,6 +331,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // ── Build per-frame TLAS for hardware ray tracing (VK_KHR_ray_query) ──
   meshes.buildTlas(b.cmd, b.tlas, b.set,
                    static_cast<const GpuInstance *>(b.instances.mapped),
+                   static_cast<const GpuMaterial *>(b.materials.mapped),
                    frame, volumesDrawn);
 
   if (shadows.built() && t.shadow.filtered.view && b.tlas.handle) {
@@ -351,7 +418,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   const bool showNormals = (debugView & LF_DEBUG_NORMALS) != 0;
   const bool showWire = (debugView & LF_DEBUG_WIREFRAME) != 0 && wirePipeline;
 
-  // ── The scene: everything opaque ──
+  // ── The scene: everything opaque (standard PBR/unlit, then wax) ──
   vkCmdBeginRenderPass(b.cmd, &sceneBegin, VK_SUBPASS_CONTENTS_INLINE);
   vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
   vkCmdSetViewport(b.cmd, 0, 1, &viewport);
@@ -361,7 +428,33 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   vkCmdPushConstants(b.cmd, layout,
                      VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof push, &push);
-  drawOpaque(b.cmd, b, frame, volumesDrawn);
+  auto drawMeshes = [&](const std::vector<Draw> &list, size_t cmdBase) {
+    for (size_t i = 0; i < list.size(); ++i) {
+      const Draw &draw = list[i];
+      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+      if (gpu.indirectFirstInstance) {
+        vkCmdDrawIndexedIndirect(b.cmd, b.commands.buffer,
+                                 (cmdBase + i) * sizeof(VkDrawIndexedIndirectCommand), 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      } else {
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, draw.count, 0, 0, draw.first);
+      }
+    }
+  };
+  drawMeshes(frame.opaque, 0);
+  if (!frame.wax.empty() || volumesDrawn) {
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waxPipeline);
+    drawMeshes(frame.wax, frame.opaque.size());
+    if (volumesDrawn) {
+      for (const auto &v : frame.volumes) {
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &v.volume->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, v.volume->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexedIndirect(b.cmd, v.volume->command.buffer, 0, 1,
+                                 sizeof(VkDrawIndexedIndirectCommand));
+      }
+    }
+  }
   // The same triangles again as edges (debug view), then the push put back:
   // the see-through pass draws with the mesh shaders too.
   if (showWire) {
@@ -580,10 +673,12 @@ uint64_t LFRenderer::shadowSceneHash(const Buffer &b, const Frame &frame) const 
     mix(l->lights, std::min<uint32_t>(l->count, kMaxLights) * sizeof(GpuLight));
   }
   if (const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped)) {
-    for (const Draw &draw : frame.opaque) {
-      mix(&draw.mesh, sizeof draw.mesh);
-      for (uint32_t j = 0; j < draw.count; ++j) {
-        mix(rows[draw.first + j].model, sizeof rows[draw.first + j].model);
+    for (const auto *list : {&frame.opaque, &frame.wax}) {
+      for (const Draw &draw : *list) {
+        mix(&draw.mesh, sizeof draw.mesh);
+        for (uint32_t j = 0; j < draw.count; ++j) {
+          mix(rows[draw.first + j].model, sizeof rows[draw.first + j].model);
+        }
       }
     }
   }

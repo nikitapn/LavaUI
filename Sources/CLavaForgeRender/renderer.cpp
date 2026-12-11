@@ -13,7 +13,8 @@ LFRenderer::~LFRenderer() {
   destroyBuffers();
   if (gpu.device) {
     for (VkPipeline p : {blendPipeline, glassPipeline, copyPipeline,
-                         linePipeline, overlayTriPipeline, shadowPipeline}) {
+                         linePipeline, overlayTriPipeline, shadowPipeline,
+                         waxPipeline}) {
       if (p) vkDestroyPipeline(gpu.device, p, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
@@ -323,6 +324,25 @@ uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,
 
 void lf_renderer_destroy_volume(LFRenderer *r, uint32_t handle) {
   r->wax.remove(handle);
+}
+
+uint32_t lf_renderer_create_material(LFRenderer *r, const LFMaterial *material,
+                                     char *error, size_t error_capacity) {
+  if (!material) {
+    say(error, error_capacity, "null material");
+    return 0;
+  }
+  return r->materials.add(*material, error, error_capacity);
+}
+
+void lf_renderer_update_material(LFRenderer *r, uint32_t material,
+                                 const LFMaterial *data) {
+  if (!data) return;
+  r->materials.update(material, *data);
+}
+
+void lf_renderer_destroy_material(LFRenderer *r, uint32_t material) {
+  r->materials.remove(material);
 }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {

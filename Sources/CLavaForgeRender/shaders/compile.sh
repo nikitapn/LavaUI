@@ -4,7 +4,8 @@
 set -e
 cd "$(dirname "$0")"
 mkdir -p ../spv
-for stage in mesh.vert mesh.frag mesh_rt.frag glass.frag glass_rt.frag \
+for stage in mesh.vert mesh.frag mesh_rt.frag wax.frag wax_rt.frag \
+             glass.frag glass_rt.frag \
              fullscreen.vert copy.frag overlay.vert overlay.frag \
              bloom_down.frag bloom_up.frag tonemap.frag \
              shadow.vert shadow.frag shadow_rt.frag shadow_temporal.frag shadow_filter.frag; do

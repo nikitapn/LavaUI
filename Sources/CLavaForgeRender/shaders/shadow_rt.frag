@@ -8,6 +8,7 @@
 // mesh_rt.frag reads the result back where it draws the same surface.
 
 #include "rt_shadow.glsl"
+#include "material.glsl"
 
 layout(push_constant) uniform Push {
   mat4 viewProj;
@@ -16,7 +17,7 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec3 vNormal;
 layout(location = 2) in vec3 vWorld;
-layout(location = 5) flat in vec4 vMaterial;
+layout(location = 4) flat in uint vMaterialIndex;
 
 // One light per channel: the fraction of its emitter this point sees.
 layout(location = 0) out vec4 outShadow;
@@ -36,7 +37,8 @@ void main() {
 
   // Wax is remeshed every frame, so no history would survive on it; the
   // forward pass traces its shadows itself, as it always did.
-  if (vMaterial.x > 1.5) {
+  uint shadingModel = uint(materials[vMaterialIndex].params.x + 0.5);
+  if (shadingModel == kShadingWax) {
     outPos = vec4(vWorld, 0.0);
     return;
   }

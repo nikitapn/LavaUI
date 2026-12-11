@@ -16,6 +16,7 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
     if (b.image) vkDestroyImage(gpu.device, b.image, nullptr);
     if (b.memory) vkFreeMemory(gpu.device, b.memory, nullptr);
     gpu.release(b.instances);
+    gpu.release(b.materials);
     gpu.release(b.commands);
     gpu.release(b.lightsBuffer);
     gpu.release(b.overlayLines);
@@ -423,7 +424,8 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   if (vkAllocateDescriptorSets(gpu.device, &setAlloc, &b.set) != VK_SUCCESS ||
       !gpu.allocateShared(b.lightsBuffer, sizeof(GpuLightsBuffer),
                           VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) ||
-      !reserve(b, 0, 0)) {
+      !reserve(b, 0, 0) ||
+      !materials.upload(b.materials, b.set, {})) {
     say(error, cap, "instance table failed");
     return false;
   }

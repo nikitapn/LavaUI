@@ -42,8 +42,8 @@ struct MeshStore {
   /// grows and rebinds `sceneSet` binding 3 if needed, builds the TLAS into
   /// `cmd`, and emits the barrier before fragment shaders trace against it.
   void buildTlas(VkCommandBuffer cmd, Tlas &tlas, VkDescriptorSet sceneSet,
-                 const GpuInstance *rows, const Frame &frame,
-                 bool volumesDrawn);
+                 const GpuInstance *rows, const GpuMaterial *mats,
+                 const Frame &frame, bool volumesDrawn);
   void destroyTlas(Tlas &tlas);
 
 private:

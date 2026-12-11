@@ -35,6 +35,8 @@
 #include "spv/shadow_frag.h"
 #include "spv/shadow_vert.h"
 #include "spv/tonemap_frag.h"
+#include "spv/wax_frag.h"
+#include "spv/wax_rt_frag.h"
 #include "spv/volume_cells.h"
 #include "spv/volume_field.h"
 #include "spv/volume_quads.h"
@@ -45,6 +47,8 @@ extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"mesh.vert", mesh_vert_spv, sizeof mesh_vert_spv},
   {"mesh.frag", mesh_frag_spv, sizeof mesh_frag_spv},
   {"mesh_rt.frag", mesh_rt_frag_spv, sizeof mesh_rt_frag_spv},
+  {"wax.frag", wax_frag_spv, sizeof wax_frag_spv},
+  {"wax_rt.frag", wax_rt_frag_spv, sizeof wax_rt_frag_spv},
   {"glass.frag", glass_frag_spv, sizeof glass_frag_spv},
   {"glass_rt.frag", glass_rt_frag_spv, sizeof glass_rt_frag_spv},
   {"fullscreen.vert", fullscreen_vert_spv, sizeof fullscreen_vert_spv},

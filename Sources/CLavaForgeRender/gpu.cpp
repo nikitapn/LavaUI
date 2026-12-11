@@ -191,6 +191,9 @@ bool Gpu::createDevice(char *error, size_t cap) {
     .pNext = hasRayQuery ? static_cast<void *>(&enableBda) : nullptr,
     // SPIR-V 1.6 (vulkan1.4) compiles GLSL `discard` to OpDemoteToHelperInvocation.
     .shaderDemoteToHelperInvocation = VK_TRUE,
+    // Allows fragment shaders sharing `mesh.vert` (e.g. shadow_rt.frag) to omit
+    // unused vertex outputs without validation warnings.
+    .maintenance4 = VK_TRUE,
   };
 
   VkDeviceCreateInfo info{

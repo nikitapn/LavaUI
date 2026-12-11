@@ -10,6 +10,7 @@
 // - Adds sparse liquid micro-sparkles and crisp GGX highlights from all lights
 
 #include "hdr_encode.glsl"
+#include "material.glsl"
 
 #ifdef RAY_TRACED
 #include "rt_shadow.glsl"
@@ -45,9 +46,11 @@ layout(set = 1, binding = 0) uniform sampler2D scene;
 layout(location = 0) in vec3 vNormal;
 layout(location = 1) in vec3 vLocal;
 layout(location = 2) in vec3 vWorld;
-layout(location = 3) flat in vec4 vColor;
-layout(location = 4) flat in vec4 vParams;
-layout(location = 5) flat in vec4 vMaterial;
+layout(location = 3) in vec2 vUv;
+layout(location = 4) flat in uint vMaterialIndex;
+layout(location = 5) flat in uint vFlags;
+layout(location = 6) flat in float vScale;
+layout(location = 7) flat in vec4 vWaxParams;
 layout(location = 0) out vec4 outColor;
 
 vec3 toLinear(vec3 c) {
@@ -214,31 +217,33 @@ vec3 environment(vec3 r) {
 }
 
 void main() {
+  Material mat = materials[vMaterialIndex];
   vec3 n = normalize(vNormal);
   vec3 toEye = normalize(pc.eye.xyz - vWorld);
   vec3 incoming = -toEye;
   float cosine = max(dot(n, toEye), 0.0);
 
   // Screen-space refraction of the linear HDR opaque scene (wax blobs inside).
-  float ior = max(vMaterial.y, 1.0);
+  float ior = max(mat.params.y, 1.0);
+  float thicknessWorld = mat.params.z * vScale;
   vec3 bent = refract(incoming, n, 1.0 / ior);
   if (dot(bent, bent) < 1e-6) bent = incoming;
-  vec4 clip = pc.viewProj * vec4(vWorld + bent * vMaterial.z, 1.0);
+  vec4 clip = pc.viewProj * vec4(vWorld + bent * thicknessWorld, 1.0);
   vec2 uv = clamp(clip.xy / clip.w * 0.5 + 0.5, vec2(0.001), vec2(0.999));
   vec3 behind = hdrSample(scene, uv);
 
   // Soft internal reflection of the glowing wax off the back curved glass wall:
   // sample along a reflected offset inside the bottle for that subtle ghost halo.
   vec3 innerReflDir = normalize(reflect(incoming, -n));
-  vec4 ghostClip = pc.viewProj * vec4(vWorld + innerReflDir * (vMaterial.z * 0.85), 1.0);
+  vec4 ghostClip = pc.viewProj * vec4(vWorld + innerReflDir * (thicknessWorld * 0.85), 1.0);
   vec2 ghostUv = clamp(ghostClip.xy / ghostClip.w * 0.5 + 0.5, vec2(0.001), vec2(0.999));
   vec3 ghost = hdrSample(scene, ghostUv);
 
   // What is behind, through the liquid, and the light the liquid itself
   // scatters on the way.
-  vec3 tint = toLinear(vColor.rgb);
+  vec3 tint = toLinear(mat.color.rgb);
   vec3 throughLiquid;
-  vec3 glowing = liquidGlow(vWorld, bent, n, tint, vParams.w, throughLiquid);
+  vec3 glowing = liquidGlow(vWorld, bent, n, tint, mat.pbr.z, throughLiquid);
   vec3 transmitted = behind * throughLiquid + glowing + ghost * tint * 0.14;
 
   // Schlick Fresnel (glass F0 ~= 0.04). Scale room reflection by pc.eye.w
@@ -299,7 +304,7 @@ void main() {
     }
   }
 
-  if (vParams.y > 0.5) {
+  if ((vFlags & kInstanceSelected) != 0u) {
     float rim = pow(1.0 - cosine, 2.5);
     color += toLinear(vec3(1.0, 0.62, 0.18)) * rim * 1.2;
   }

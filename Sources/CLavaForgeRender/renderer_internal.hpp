@@ -107,16 +107,20 @@ struct PushConstants {
 };
 static_assert(sizeof(PushConstants) <= 128, "the guaranteed push size");
 
-/// A row of the instance table, as `mesh.vert` reads it (std430).
+/// A row of the instance table, as `mesh.vert` and `shadow.vert` read it (std430).
 struct GpuInstance {
   float model[16];
   float normalColumns[12];
-  float color[4];
-  float params[4];
-  float material[4];
-  float pbr[4];
+  uint32_t materialIndex;
+  /// Bit 0: selected, bit 1: cube edges.
+  uint32_t flags;
+  /// Model uniform scale (for glass thickness in world units).
+  float scale;
+  float _pad;
+  /// Wax per-instance params: x = box_min.y, y = box_max.y, z = bulb scale.
+  float waxParams[4];
 };
-static_assert(sizeof(GpuInstance) == 176, "the shader's Instance");
+static_assert(sizeof(GpuInstance) == 144, "the shader's Instance");
 
 /// One light in the Lights SSBO, matching `mesh.frag` and `glass.frag`.
 struct GpuLight {
@@ -202,9 +206,6 @@ struct ShadowPush {
 inline float srgbToLinear(float c) {
   return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
 }
-
-/// `GpuInstance::material[0]`, as the shaders branch on it.
-constexpr float kPaint = 0, kGlass = 1, kWax = 2;
 
 /// A buffer object and the VMA allocation under it.
 struct Allocation {
@@ -381,8 +382,10 @@ struct Draw {
 
 /// What a frame draws, its rows already written.
 struct Frame {
-  /// Opaque meshes, one indirect draw each.
+  /// Opaque meshes (PBR / unlit), one indirect draw each.
   std::vector<Draw> opaque;
+  /// Meshes using the wax shading model, drawn with `waxPipeline`.
+  std::vector<Draw> wax;
   /// Glass, one row each, farthest first.
   std::vector<Draw> glass;
   /// See-through instances, one row each, farthest first.
@@ -399,6 +402,8 @@ enum GraphicsShaderIndex : size_t {
   kMeshVert = 0,
   kMeshFrag,
   kMeshRtFrag,
+  kWaxFrag,
+  kWaxRtFrag,
   kGlassFrag,
   kGlassRtFrag,
   kFullscreenVert,
@@ -418,7 +423,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 8;
+constexpr uint32_t kGraphicsPipelines = 9;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -434,6 +439,7 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 }  // namespace lf
 
 #include "gpu.hpp"
+#include "materials.hpp"
 #include "meshes.hpp"
 #include "post.hpp"
 #include "shadows.hpp"
@@ -450,10 +456,11 @@ struct Buffer {
   VkFence fence = VK_NULL_HANDLE;
   VkSemaphore done = VK_NULL_HANDLE;
   bool submitted = false;
-  // This frame's instance table and draw commands. Per buffer, not shared:
-  // the GPU may still be reading the last frame's while this one is written,
-  // and a buffer is only drawn into again once its own fence has signalled.
+  // This frame's instance table, material table and draw commands. Per buffer,
+  // not shared: the GPU may still be reading the last frame's while this one is
+  // written, and a buffer is only drawn into again once its own fence signals.
   Allocation instances;
+  Allocation materials;
   Allocation commands;
   Allocation lightsBuffer;
   /// Per-frame 3D overlay geometry (gizmo lines and triangles).
@@ -523,6 +530,8 @@ struct LFRenderer {
   WaxVolumes wax{gpu};
   /// Uploaded meshes, their BLAS and per-buffer TLAS (meshes.hpp).
   MeshStore meshes{gpu};
+  /// Materials and the GPU material table (materials.hpp).
+  MaterialStore materials{gpu};
 
   // A frame is two passes. The first draws everything opaque into `scene`,
   // an image of our own; the second copies it into the buffer the
@@ -570,6 +579,9 @@ struct LFRenderer {
   VkPipeline linePipeline = VK_NULL_HANDLE;
   VkPipeline overlayTriPipeline = VK_NULL_HANDLE;
   VkPipeline shadowPipeline = VK_NULL_HANDLE;
+  /// Molten wax shading pipeline (wax.frag / wax_rt.frag), separate from the
+  /// standard PBR/unlit mesh pipeline.
+  VkPipeline waxPipeline = VK_NULL_HANDLE;
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
   std::vector<GpuLight> lights;
@@ -650,7 +662,8 @@ struct LFRenderer {
   Frame prepare(Buffer &b, const LFCamera &camera, const LFInstance *instances,
                 uint32_t count, const LFVolume *passed, uint32_t volumeCount);
 
-  static void write(GpuInstance &out, const LFInstance &in);
+  static void writeInstance(GpuInstance &out, const float model[16],
+                            uint32_t materialIndex, uint32_t flags);
 
   void uploadLights(Buffer &b);
 

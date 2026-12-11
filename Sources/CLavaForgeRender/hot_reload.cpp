@@ -162,6 +162,7 @@ int LFRenderer::pollShaders() {
   // Includes: whatever includes a changed file is changed too.
   if (changed.count("rt_shadow.glsl")) {
     changed.emplace("mesh_rt.frag");
+    changed.emplace("wax_rt.frag");
     changed.emplace("shadow_rt.frag");
     changed.emplace("glass_rt.frag");
   }
@@ -169,9 +170,32 @@ int LFRenderer::pollShaders() {
     changed.emplace("glass.frag");
     changed.emplace("glass_rt.frag");
   }
+  if (changed.count("wax_body.glsl")) {
+    changed.emplace("wax.frag");
+    changed.emplace("wax_rt.frag");
+  }
+  if (changed.count("lighting.glsl")) {
+    changed.emplace("mesh.frag");
+    changed.emplace("mesh_rt.frag");
+    changed.emplace("wax.frag");
+    changed.emplace("wax_rt.frag");
+  }
+  if (changed.count("material.glsl")) {
+    changed.emplace("mesh.vert");
+    changed.emplace("shadow.vert");
+    changed.emplace("mesh.frag");
+    changed.emplace("mesh_rt.frag");
+    changed.emplace("wax.frag");
+    changed.emplace("wax_rt.frag");
+    changed.emplace("glass.frag");
+    changed.emplace("glass_rt.frag");
+    changed.emplace("shadow_rt.frag");
+  }
   if (changed.count("hdr_encode.glsl")) {
     changed.emplace("mesh.frag");
     changed.emplace("mesh_rt.frag");
+    changed.emplace("wax.frag");
+    changed.emplace("wax_rt.frag");
     changed.emplace("glass.frag");
     changed.emplace("glass_rt.frag");
     changed.emplace("bloom_down.frag");
@@ -214,7 +238,7 @@ int LFRenderer::pollShaders() {
         }
         for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
                              copyPipeline, linePipeline, overlayTriPipeline,
-                             shadowPipeline, wirePipeline}) {
+                             shadowPipeline, waxPipeline, wirePipeline}) {
           if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
         pipeline = made[0];
@@ -224,8 +248,9 @@ int LFRenderer::pollShaders() {
         linePipeline = made[4];
         overlayTriPipeline = made[5];
         shadowPipeline = made[6];
-        wirePipeline = made[7];
-        reloaded += 7;
+        waxPipeline = made[7];
+        wirePipeline = made[8];
+        reloaded += 8;
         fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
       } else {
         fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",

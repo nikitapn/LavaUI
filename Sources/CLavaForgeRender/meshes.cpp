@@ -300,10 +300,14 @@ bool MeshStore::ensureTlas(Tlas &tlas, VkDescriptorSet sceneSet,
 
 void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
                           VkDescriptorSet sceneSet, const GpuInstance *rows,
-                          const Frame &frame, bool volumesDrawn) {
+                          const GpuMaterial *mats, const Frame &frame,
+                          bool volumesDrawn) {
   if (!gpu.hasRayQuery) return;
   uint32_t rtCount = 0;
   for (const Draw &draw : frame.opaque) {
+    if (draw.mesh->blasAddress != 0) rtCount += draw.count;
+  }
+  for (const Draw &draw : frame.wax) {
     if (draw.mesh->blasAddress != 0) rtCount += draw.count;
   }
   if (volumesDrawn) {
@@ -341,6 +345,23 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
   // The wax: not opaque, so a shadow ray is told about each of its
   // surfaces and lets some light through (rt_shadow.glsl), and under a
   // mask of its own, so the wax's own shading can look past it.
+  for (const Draw &draw : frame.wax) {
+    if (draw.mesh->blasAddress == 0) continue;
+    for (uint32_t j = 0; j < draw.count; ++j) {
+      const uint32_t rowIdx = draw.first + j;
+      const float *m = rows[rowIdx].model;
+      VkAccelerationStructureInstanceKHR inst{};
+      for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = m[c * 4 + r];
+      }
+      inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
+      inst.mask = kRayMaskWax;
+      inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
+                   VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
+      inst.accelerationStructureReference = draw.mesh->blasAddress;
+      dstInst[outIdx++] = inst;
+    }
+  }
   if (volumesDrawn) {
     for (const auto &v : frame.volumes) {
       if (v.volume->blasAddress == 0) continue;
@@ -357,11 +378,12 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
       dstInst[outIdx++] = inst;
     }
   }
-  // Glass: the instance's colour (sRGB, as the shaders take it) in the
+  // Glass: the material's colour (sRGB, as the shaders take it) in the
   // custom index, 8 bits a channel.
   for (const Draw &draw : frame.glass) {
     if (draw.mesh->blasAddress == 0) continue;
     const GpuInstance &row = rows[draw.first];
+    const GpuMaterial &mat = mats[row.materialIndex];
     VkAccelerationStructureInstanceKHR inst{};
     for (int r = 0; r < 3; ++r) {
       for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = row.model[c * 4 + r];
@@ -369,8 +391,8 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
     auto channel = [](float v) {
       return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * 255.0f));
     };
-    inst.instanceCustomIndex = channel(row.color[0]) | (channel(row.color[1]) << 8) |
-                               (channel(row.color[2]) << 16);
+    inst.instanceCustomIndex = channel(mat.color[0]) | (channel(mat.color[1]) << 8) |
+                               (channel(mat.color[2]) << 16);
     inst.mask = kRayMaskGlass;
     inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
                  VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
