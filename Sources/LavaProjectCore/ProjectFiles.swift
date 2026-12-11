@@ -11,7 +11,7 @@ public enum ProjectFiles {
         let process = Process()
         let output = Pipe()
         process.executableURL = executable
-        process.arguments = ["--files", "--null"]
+        process.arguments = ["--files", "--null", "--no-require-git"]
         process.currentDirectoryURL = root
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
