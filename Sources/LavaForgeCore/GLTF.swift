@@ -29,6 +29,8 @@ public struct GLTFModel: Sendable {
         /// glass), `KHR_materials_ior` and `KHR_materials_volume`'s
         /// thickness.
         public var glass: Glass?
+        /// From `KHR_materials_unlit`.
+        public var isUnlit: Bool = false
         /// Indices into `GLTFModel.images` (nil = none).
         public var albedoTexture: Int? = nil
         public var normalTexture: Int? = nil
@@ -52,6 +54,10 @@ public struct GLTFModel: Sendable {
         public var volume: MetaballVolume?
         public var color: Vec4?
         public var emissive: Float = 0
+        /// From glTF `cameras`.
+        public var camera: CameraConfig? = nil
+        /// From `KHR_lights_punctual`.
+        public var light: LightConfig? = nil
     }
 
     public var meshes: [Mesh] = []
@@ -149,11 +155,46 @@ public struct GLTFModel: Sendable {
             var name: String?
             var children: [Int]?
             var mesh: Int?
+            var camera: Int?
             var translation: [Float]?
             var rotation: [Float]?
             var scale: [Float]?
             var matrix: [Float]?
             var extras: Extras?
+            var extensions: NodeExtensions?
+            struct NodeExtensions: Decodable {
+                var KHR_lights_punctual: LightRef?
+                struct LightRef: Decodable { var light: Int }
+            }
+        }
+        struct Camera: Decodable {
+            var name: String?
+            var type: String
+            var perspective: Perspective?
+            struct Perspective: Decodable {
+                var aspectRatio: Float?
+                var yfov: Float
+                var znear: Float
+                var zfar: Float?
+            }
+        }
+        struct DocExtensions: Decodable {
+            var KHR_lights_punctual: LightsPunctual?
+            struct LightsPunctual: Decodable {
+                var lights: [PunctualLight]
+            }
+            struct PunctualLight: Decodable {
+                var name: String?
+                var type: String
+                var color: [Float]?
+                var intensity: Float?
+                var range: Float?
+                var spot: Spot?
+                struct Spot: Decodable {
+                    var innerConeAngle: Float?
+                    var outerConeAngle: Float?
+                }
+            }
         }
         struct Extras: Decodable {
             var script: String?
@@ -232,9 +273,11 @@ public struct GLTFModel: Sendable {
                 var KHR_materials_transmission: Transmission?
                 var KHR_materials_ior: IOR?
                 var KHR_materials_volume: Volume?
+                var KHR_materials_unlit: Unlit?
                 struct Transmission: Decodable { var transmissionFactor: Float? }
                 struct IOR: Decodable { var ior: Float? }
                 struct Volume: Decodable { var thicknessFactor: Float? }
+                struct Unlit: Decodable {}
             }
         }
 
@@ -243,12 +286,14 @@ public struct GLTFModel: Sendable {
         var scenes: [Scene]?
         var nodes: [Node]?
         var meshes: [Mesh]?
+        var cameras: [Camera]?
         var accessors: [Accessor]?
         var bufferViews: [BufferView]?
         var buffers: [Buffer]?
         var images: [Image]?
         var textures: [Texture]?
         var materials: [Material]?
+        var extensions: DocExtensions?
     }
 
     // MARK: - Reading
@@ -313,10 +358,13 @@ public struct GLTFModel: Sendable {
                 volumeEmissive = v.emissive ?? 0
             }
             let me = model.nodes.count
+            let camConfig = node.camera.flatMap { cameraConfig(of: $0) }
+            let lightConfig = node.extensions?.KHR_lights_punctual.flatMap { punctualLight(of: $0.light) }
             model.nodes.append(Node(
                 name: name, parent: parent, transform: transform(of: node),
                 mesh: meshIndices.count == 1 ? meshIndices[0] : nil, script: script,
-                volume: volume, color: volumeColor, emissive: volumeEmissive
+                volume: volume, color: volumeColor, emissive: volumeEmissive,
+                camera: camConfig, light: lightConfig
             ))
             // A mesh of several primitives — several materials — is a child
             // node per primitive, since a node draws one mesh in one colour.
@@ -398,10 +446,12 @@ public struct GLTFModel: Sendable {
                 let metallic = min(max(pbr?.metallicFactor ?? defaultMetallic, 0), 1)
                 let roughness = min(max(pbr?.roughnessFactor ?? defaultRoughness, 0.04), 1)
                 let baseColor = color(of: primitive.material, hasTexture: albedoTex != nil)
+                let isUnlit = material?.extensions?.KHR_materials_unlit != nil
                 model.meshes.append(Mesh(
                     name: name, data: data, color: baseColor,
                     emissive: min(max(emissive, 0), 1),
                     metallic: metallic, roughness: roughness, glass: glass,
+                    isUnlit: isUnlit,
                     albedoTexture: albedoTex, normalTexture: normalTex,
                     normalScale: normalScale, metallicRoughnessTexture: mrTex,
                     emissiveTexture: emissiveTex
@@ -410,6 +460,46 @@ public struct GLTFModel: Sendable {
             }
             primitives[index] = made
             return made
+        }
+
+        private mutating func cameraConfig(of index: Int) -> CameraConfig? {
+            guard let cam = document.cameras?[safe: index] else { return nil }
+            guard cam.type == "perspective", let p = cam.perspective else {
+                model.skipped.append("camera \(cam.name ?? "#\(index)"): orthographic cameras are not supported")
+                return nil
+            }
+            let fovDeg = p.yfov * 180 / .pi
+            let width: UInt32 = 1280
+            let height: UInt32 = p.aspectRatio.map { ar in
+                UInt32(max(64, Int((Float(width) / max(ar, 0.1)).rounded())))
+            } ?? 720
+            return CameraConfig(
+                fovDegrees: fovDeg, near: p.znear, far: p.zfar ?? 200,
+                width: width, height: height
+            )
+        }
+
+        private func punctualLight(of index: Int) -> LightConfig? {
+            guard let l = document.extensions?.KHR_lights_punctual?.lights[safe: index] else { return nil }
+            let kind: LightConfig.Kind
+            switch l.type {
+            case "directional": kind = .directional
+            case "spot": kind = .spot
+            default: kind = .point
+            }
+            let c = l.color.flatMap { $0.count == 3 ? Vec3(srgb($0[0]), srgb($0[1]), srgb($0[2])) : nil }
+                ?? Vec3(1, 1, 1)
+            // glTF KHR_lights_punctual intensities are in candela (point/spot)
+            // or lux (directional); Blender exports watts/(4*pi) ~ candela.
+            let intensity = max(l.intensity ?? 1.0, 0)
+            let range = max(l.range ?? 0, 0)
+            let innerDeg = (l.spot?.innerConeAngle ?? 0) * 180 / .pi
+            let outerDeg = (l.spot?.outerConeAngle ?? (.pi / 4)) * 180 / .pi
+            return LightConfig(
+                kind: kind, color: c, intensity: intensity, range: range,
+                radius: kind == .directional ? 0.05 : 0.15,
+                innerAngleDegrees: innerDeg, outerAngleDegrees: max(outerDeg, innerDeg + 1)
+            )
         }
 
         private func color(of material: Int?, hasTexture: Bool) -> Vec4 {

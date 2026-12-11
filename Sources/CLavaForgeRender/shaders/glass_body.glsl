@@ -9,8 +9,11 @@
 // - Pipes warm bulb light up the grazing glass walls (internal reflection rim)
 // - Adds sparse liquid micro-sparkles and crisp GGX highlights from all lights
 
+#extension GL_EXT_nonuniform_qualifier : require
 #include "hdr_encode.glsl"
 #include "material.glsl"
+
+layout(set = 2, binding = 0) uniform sampler2D textures[];
 
 #ifdef RAY_TRACED
 #include "rt_shadow.glsl"
@@ -29,8 +32,8 @@ struct Light {
 layout(std430, set = 0, binding = 1) readonly buffer Lights {
   uint lightCount;
   uint frameIndex;
-  uint _pad1;
-  uint _pad2;
+  int envTexIndex;
+  float envMaxLod;
   vec4 shadowRanges;
   Light lights[];
 };
@@ -210,6 +213,12 @@ vec3 liquidGlow(vec3 entry, vec3 dir, vec3 n, vec3 tint, float glow,
 }
 
 vec3 environment(vec3 r) {
+  if (envTexIndex >= 0) {
+    vec3 n = normalize(r);
+    vec2 uv = vec2(atan(n.z, n.x) / (2.0 * PI) + 0.5,
+                   acos(clamp(n.y, -1.0, 1.0)) / PI);
+    return textureLod(textures[nonuniformEXT(envTexIndex)], uv, 0.0).rgb;
+  }
   vec3 room = mix(vec3(0.012, 0.012, 0.016), vec3(0.10, 0.11, 0.14), 0.5 + 0.5 * r.y);
   // Subtle vertical studio specular reflection along the curved glass bottle.
   float strip = pow(max(r.y, 0.0), 28.0);

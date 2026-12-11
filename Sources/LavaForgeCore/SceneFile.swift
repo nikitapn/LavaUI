@@ -160,17 +160,22 @@ public struct SceneDocument: Codable, Equatable, Sendable {
 
     public var version: Int = 1
     public var camera: CameraRecord?
+    /// Optional equirectangular Radiance `.hdr` environment map path (relative
+    /// to the scene file, or absolute).
+    public var environment: String?
     public var parameters: [ParameterRecord]?
     public var nodes: [NodeRecord]
 
     public init(
         version: Int = 1,
         camera: CameraRecord? = nil,
+        environment: String? = nil,
         parameters: [ParameterRecord]? = nil,
         nodes: [NodeRecord]
     ) {
         self.version = version
         self.camera = camera
+        self.environment = environment
         self.parameters = parameters
         self.nodes = nodes
     }
@@ -179,11 +184,13 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         scene: Scene,
         meshes: MeshLibrary,
         camera: OrbitCamera? = nil,
+        environment: String? = nil,
         parameters: [ParameterRecord]? = nil,
         baseDirectory: String? = nil
     ) {
         self.version = 1
         self.camera = camera.map(CameraRecord.init)
+        self.environment = environment
         self.parameters = parameters
         let prefix: String? = baseDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         self.nodes = scene.nodes.map { node in

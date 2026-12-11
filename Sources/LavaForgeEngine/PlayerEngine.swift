@@ -164,6 +164,10 @@ final class PlayerEngine: @unchecked Sendable {
         }
 
         binder = SceneParameterBinder(parameters: doc.parameters ?? [])
+        if let renderer {
+            textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
+                                    renderer: renderer, log: { self.log($0) })
+        }
         if let cam = doc.camera { fallbackCamera = cam.orbitCamera }
 
         if !cameraName.isEmpty,

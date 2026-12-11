@@ -182,7 +182,9 @@ void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
 void LFRenderer::uploadLights(Buffer &b) {
   if (!b.lightsBuffer.mapped) return;
   auto *dst = static_cast<GpuLightsBuffer *>(b.lightsBuffer.mapped);
-  dst->pad[0] = frameCounter++;
+  dst->frameIndex = frameCounter++;
+  dst->envTexIndex = envTexIndex;
+  dst->envMaxLod = envMaxLod;
   activeShadowCount = 0;
   for (uint32_t s = 0; s < kMaxShadowCubes; ++s) {
     dst->shadowRanges[s] = 0.0f;

@@ -290,6 +290,16 @@ int32_t lf_renderer_create_texture_rgba8(LFRenderer *renderer,
 /// Frees a bindless texture slot. Negative or unknown indices are ignored.
 void lf_renderer_destroy_texture(LFRenderer *renderer, int32_t texture);
 
+/// Loads an equirectangular Radiance `.hdr` environment map with full mipmaps
+/// for roughness-based IBL and sets it as the active environment. Pass NULL or
+/// 0 bytes to revert to the built-in procedural studio gradient.
+/// Returns 0 on success, -1 with a reason in `error`.
+int lf_renderer_set_environment_hdr(LFRenderer *renderer,
+                                    const uint8_t *bytes,
+                                    size_t byte_count,
+                                    char *error,
+                                    size_t error_capacity);
+
 /// Sets the active scene lights for subsequent draws (up to 64). Passing
 /// `count == 0` restores a default studio directional key light.
 void lf_renderer_set_lights(LFRenderer *renderer, const LFLight *lights,

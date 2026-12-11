@@ -116,6 +116,58 @@ int32_t TextureStore::addEncoded(const uint8_t *bytes, size_t byteCount,
   return slot;
 }
 
+namespace {
+
+uint16_t floatToHalf(float f) {
+  if (!std::isfinite(f) || f <= 0.0f) return 0;
+  f = std::min(f, 65504.0f);
+  uint32_t x = 0;
+  std::memcpy(&x, &f, sizeof x);
+  const uint32_t exp = (x >> 23) & 0xFFu;
+  const uint32_t mant = x & 0x7FFFFFu;
+  if (exp <= 112) {
+    // Subnormal or underflow to zero.
+    const int shift = 113 - int(exp);
+    if (shift > 24) return 0;
+    const uint32_t m = (0x800000u | mant) >> (shift + 13);
+    return uint16_t(m);
+  }
+  return uint16_t(((exp - 112) << 10) | (mant >> 13));
+}
+
+}  // namespace
+
+int32_t TextureStore::addHdr(const uint8_t *bytes, size_t byteCount,
+                             float &outMaxLod, char *error, size_t cap) {
+  outMaxLod = 0.0f;
+  if (!bytes || byteCount == 0 || byteCount > size_t(INT32_MAX)) {
+    say(error, cap, "empty or oversized HDR environment");
+    return -1;
+  }
+  int w = 0, h = 0, comp = 0;
+  float *pixels = stbi_loadf_from_memory(bytes, int(byteCount), &w, &h, &comp, 4);
+  if (!pixels || w <= 0 || h <= 0) {
+    say(error, cap, "HDR decode failed: %s",
+        stbi_failure_reason() ? stbi_failure_reason() : "unknown");
+    if (pixels) stbi_image_free(pixels);
+    return -1;
+  }
+  const size_t count = size_t(w) * size_t(h) * 4;
+  std::vector<uint16_t> half(count);
+  for (size_t i = 0; i < count; ++i) {
+    half[i] = floatToHalf(pixels[i]);
+  }
+  stbi_image_free(pixels);
+
+  uint32_t mipLevels = 1;
+  const int32_t slot = uploadPixels(
+    half.data(), VkDeviceSize(count) * sizeof(uint16_t),
+    uint32_t(w), uint32_t(h), VK_FORMAT_R16G16B16A16_SFLOAT,
+    &mipLevels, error, cap);
+  if (slot >= 0) outMaxLod = float(mipLevels > 0 ? mipLevels - 1 : 0);
+  return slot;
+}
+
 int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
                                uint32_t height, bool srgb,
                                char *error, size_t cap) {
@@ -123,6 +175,15 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
     say(error, cap, "texture needs non-zero dimensions and pixels");
     return -1;
   }
+  const VkFormat format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
+  return uploadPixels(rgba, VkDeviceSize(width) * VkDeviceSize(height) * 4,
+                      width, height, format, nullptr, error, cap);
+}
+
+int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
+                                   uint32_t width, uint32_t height,
+                                   VkFormat format, uint32_t *outMipLevels,
+                                   char *error, size_t cap) {
   uint32_t slot = UINT32_MAX;
   if (!freeSlots.empty()) {
     slot = freeSlots.back();
@@ -135,7 +196,6 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
     return -1;
   }
 
-  const VkFormat format = srgb ? VK_FORMAT_R8G8B8A8_SRGB : VK_FORMAT_R8G8B8A8_UNORM;
   uint32_t mipLevels = 1;
   for (uint32_t d = std::max(width, height); d > 1; d >>= 1) ++mipLevels;
 
@@ -153,14 +213,13 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
   tex.height = height;
   tex.mipLevels = mipLevels;
 
-  const VkDeviceSize byteSize = VkDeviceSize(width) * VkDeviceSize(height) * 4;
   Allocation staging;
   if (!gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
     freeSlots.push_back(slot);
     say(error, cap, "texture staging buffer failed");
     return -1;
   }
-  std::memcpy(staging.mapped, rgba, size_t(byteSize));
+  std::memcpy(staging.mapped, pixels, size_t(byteSize));
 
   VkImageCreateInfo imgInfo{
     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -340,6 +399,7 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
   };
   vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
   slots[slot] = tex;
+  if (outMipLevels) *outMipLevels = mipLevels;
   return int32_t(slot);
 }
 

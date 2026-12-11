@@ -25,9 +25,9 @@ struct Light {
 
 layout(std430, set = 0, binding = 1) readonly buffer Lights {
   uint lightCount;
-  uint _pad0;
-  uint _pad1;
-  uint _pad2;
+  uint frameIndex;
+  int envTexIndex;
+  float envMaxLod;
   vec4 shadowRanges;
   Light lights[];
 };
@@ -79,7 +79,18 @@ vec3 F_Schlick(float cosTheta, vec3 F0) {
   return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
 }
 
+vec2 dirToEquirectUV(vec3 d) {
+  vec3 n = normalize(d);
+  return vec2(atan(n.z, n.x) / (2.0 * PI) + 0.5,
+              acos(clamp(n.y, -1.0, 1.0)) / PI);
+}
+
 vec3 evalEnvironment(vec3 dir, float roughness) {
+  if (envTexIndex >= 0) {
+    float lod = clamp(roughness, 0.0, 1.0) * envMaxLod;
+    return textureLod(textures[nonuniformEXT(envTexIndex)],
+                      dirToEquirectUV(dir), lod).rgb;
+  }
   vec3 floorCol = vec3(0.02, 0.02, 0.026);
   vec3 horizonCol = vec3(0.06, 0.065, 0.08);
   vec3 skyCol = vec3(0.15, 0.17, 0.21);

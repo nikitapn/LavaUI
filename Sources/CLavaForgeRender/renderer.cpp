@@ -363,6 +363,28 @@ void lf_renderer_destroy_texture(LFRenderer *r, int32_t texture) {
   r->textures.remove(texture);
 }
 
+int lf_renderer_set_environment_hdr(LFRenderer *r,
+                                    const uint8_t *bytes,
+                                    size_t byte_count,
+                                    char *error,
+                                    size_t error_capacity) {
+  if (!bytes || byte_count == 0) {
+    if (r->envTexIndex >= 0) {
+      r->textures.remove(r->envTexIndex);
+      r->envTexIndex = -1;
+      r->envMaxLod = 0.0f;
+    }
+    return 0;
+  }
+  float maxLod = 0.0f;
+  const int32_t slot = r->textures.addHdr(bytes, byte_count, maxLod, error, error_capacity);
+  if (slot < 0) return -1;
+  if (r->envTexIndex >= 0) r->textures.remove(r->envTexIndex);
+  r->envTexIndex = slot;
+  r->envMaxLod = maxLod;
+  return 0;
+}
+
 const char *lf_renderer_device_name(const LFRenderer *renderer) {
   return renderer->gpu.name.c_str();
 }

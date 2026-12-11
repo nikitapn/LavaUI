@@ -16,8 +16,8 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   // Counts frames, for rotating the shadow rays between them: what the
   // temporal pass accumulates has to differ from one frame to the next.
   uint frameIndex;
-  uint _pad1;
-  uint _pad2;
+  int envTexIndex;
+  float envMaxLod;
   vec4 shadowRanges;
   Light lights[];
 };

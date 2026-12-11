@@ -9,9 +9,10 @@ struct MeshTextureSet {
     var normalScale: Float = 1.0
     var metallicRoughness: Int32 = -1
     var emissive: Int32 = -1
+    var isUnlit: Bool = false
 
     var hasAny: Bool {
-        albedo >= 0 || normal >= 0 || metallicRoughness >= 0 || emissive >= 0
+        albedo >= 0 || normal >= 0 || metallicRoughness >= 0 || emissive >= 0 || isUnlit
     }
 }
 
@@ -33,20 +34,22 @@ final class TextureCache {
         model: GLTFModel, assetKey: String, meshIDs: [Int32?],
         renderer: OpaquePointer, log: (String) -> Void
     ) {
-        guard !model.images.isEmpty else { return }
         for (i, mesh) in model.meshes.enumerated() {
             guard i < meshIDs.count, let id = meshIDs[i] else { continue }
             var set = MeshTextureSet()
-            set.albedo = upload(model: model, assetKey: assetKey, index: mesh.albedoTexture,
-                                srgb: true, renderer: renderer, log: log)
-            set.normal = upload(model: model, assetKey: assetKey, index: mesh.normalTexture,
-                                srgb: false, renderer: renderer, log: log)
-            set.normalScale = mesh.normalScale
-            set.metallicRoughness = upload(model: model, assetKey: assetKey,
-                                           index: mesh.metallicRoughnessTexture,
-                                           srgb: false, renderer: renderer, log: log)
-            set.emissive = upload(model: model, assetKey: assetKey, index: mesh.emissiveTexture,
-                                  srgb: true, renderer: renderer, log: log)
+            set.isUnlit = mesh.isUnlit
+            if !model.images.isEmpty {
+                set.albedo = upload(model: model, assetKey: assetKey, index: mesh.albedoTexture,
+                                    srgb: true, renderer: renderer, log: log)
+                set.normal = upload(model: model, assetKey: assetKey, index: mesh.normalTexture,
+                                    srgb: false, renderer: renderer, log: log)
+                set.normalScale = mesh.normalScale
+                set.metallicRoughness = upload(model: model, assetKey: assetKey,
+                                               index: mesh.metallicRoughnessTexture,
+                                               srgb: false, renderer: renderer, log: log)
+                set.emissive = upload(model: model, assetKey: assetKey, index: mesh.emissiveTexture,
+                                      srgb: true, renderer: renderer, log: log)
+            }
             if set.hasAny {
                 byMesh[id] = set
             }
@@ -68,6 +71,8 @@ final class TextureCache {
             mat.shading_model = LF_SHADING_GLASS
             mat.ior = glass.ior
             mat.thickness = glass.thickness
+        } else if tex.isUnlit {
+            mat.shading_model = LF_SHADING_UNLIT
         } else {
             mat.shading_model = LF_SHADING_PBR
         }
@@ -110,5 +115,33 @@ final class TextureCache {
         }
         uploaded[key] = slot
         return slot
+    }
+
+    /// Loads an optional equirectangular `.hdr` environment map into the
+    /// renderer (or reverts to the built-in studio gradient when `path` is nil).
+    func setEnvironment(
+        path: String?, baseURL: URL, renderer: OpaquePointer, log: (String) -> Void
+    ) {
+        var error = [CChar](repeating: 0, count: 256)
+        guard let path, !path.isEmpty else {
+            _ = lf_renderer_set_environment_hdr(renderer, nil, 0, &error, error.count)
+            return
+        }
+        let url = path.hasPrefix("/")
+            ? URL(fileURLWithPath: path)
+            : baseURL.appendingPathComponent(path)
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            log("environment HDR not found: \(url.path)")
+            return
+        }
+        let rc: Int32 = data.withUnsafeBytes { raw in
+            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
+            return lf_renderer_set_environment_hdr(renderer, ptr, data.count, &error, error.count)
+        }
+        if rc != 0 {
+            log("environment HDR failed (\(url.lastPathComponent)): \(String(cString: error))")
+        } else {
+            log("loaded environment HDR \(url.lastPathComponent)")
+        }
     }
 }

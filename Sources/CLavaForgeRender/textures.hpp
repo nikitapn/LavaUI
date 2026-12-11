@@ -48,10 +48,20 @@ struct TextureStore {
   int32_t addRgba8(const uint8_t *rgba, uint32_t width, uint32_t height,
                    bool srgb, char *error, size_t cap);
 
+  /// Decodes a Radiance `.hdr` equirectangular environment map with stb_image
+  /// and uploads it as RGBA16F with full GPU-generated mipmaps for roughness
+  /// IBL. Returns the 0-based bindless slot index (and writes `outMaxLod`), or
+  /// -1 on error.
+  int32_t addHdr(const uint8_t *bytes, size_t byteCount, float &outMaxLod,
+                 char *error, size_t cap);
+
   /// Frees a bindless texture slot after the GPU finishes using it.
   void remove(int32_t index);
 
 private:
+  int32_t uploadPixels(const void *pixels, VkDeviceSize byteSize,
+                       uint32_t width, uint32_t height, VkFormat format,
+                       uint32_t *outMipLevels, char *error, size_t cap);
   void destroyTexture(Texture &tex);
 };
 

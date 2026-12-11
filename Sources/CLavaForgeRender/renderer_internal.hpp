@@ -135,7 +135,9 @@ static_assert(sizeof(GpuLight) == 64, "the shader's Light");
 
 struct GpuLightsBuffer {
   uint32_t count;
-  uint32_t pad[3];
+  uint32_t frameIndex;
+  int32_t envTexIndex;
+  float envMaxLod;
   float shadowRanges[kMaxShadowCubes];
   GpuLight lights[kMaxLights];
 };
@@ -603,6 +605,9 @@ struct LFRenderer {
   uint32_t shadowSize = kShadowSize;
   /// Counts recorded frames, for the shadow rays' per-frame rotation.
   uint32_t frameCounter = 0;
+  /// Active equirectangular HDRI bindless texture slot (-1 = procedural studio).
+  int32_t envTexIndex = -1;
+  float envMaxLod = 0.0f;
 
   bool warnedNoVolumes = false;
 

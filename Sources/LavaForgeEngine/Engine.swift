@@ -27,6 +27,7 @@ final class Engine: @unchecked Sendable {
     /// that references the same `.glb` across many nodes parses it once.
     private var assetMeshes: [String: [Int32?]] = [:]
     private let textures = TextureCache()
+    private var environmentPath: String?
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
@@ -448,7 +449,8 @@ final class Engine: @unchecked Sendable {
     func saveScene(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent().path
-        let doc = SceneDocument(scene: authored, meshes: meshes, camera: camera, baseDirectory: baseDir)
+        let doc = SceneDocument(scene: authored, meshes: meshes, camera: camera,
+                                environment: environmentPath, baseDirectory: baseDir)
         do {
             let data = try doc.encodeJSON()
             try data.write(to: url, options: .atomic)
@@ -509,6 +511,11 @@ final class Engine: @unchecked Sendable {
 
         authored = loaded
         scene = loaded
+        environmentPath = doc.environment
+        if let renderer {
+            textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
+                                    renderer: renderer, log: { self.log($0) })
+        }
         if let cam = doc.camera { camera = cam.orbitCamera }
         selected = -1
         hoveredHandle = nil
@@ -715,7 +722,8 @@ final class Engine: @unchecked Sendable {
                 node.name, parent: parent, transform: node.transform, mesh: mesh,
                 color: color, emissive: emissive, metallic: metallic, roughness: roughness,
                 script: node.script, volume: node.volume,
-                glass: node.mesh.flatMap { model.meshes[$0].glass }
+                glass: node.mesh.flatMap { model.meshes[$0].glass },
+                camera: node.camera, light: node.light
             ))
         }
         // The playing scene gains the same nodes, as authored: ids agree
