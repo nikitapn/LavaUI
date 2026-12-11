@@ -1,13 +1,13 @@
 {
   "camera" : {
-    "distance" : 6.9695873,
-    "pitch" : 0.3106713,
+    "distance" : 11.621876,
+    "pitch" : 0.4021785,
     "target" : [
-      2.7095208,
-      -0.106024265,
-      2.617378
+      5.7461815,
+      -0.5747243,
+      0.46785533
     ],
-    "yaw" : 4.036896
+    "yaw" : 4.292248
   },
   "nodes" : [
     {
@@ -1282,102 +1282,6 @@
     },
     {
       "color" : [
-        0.75,
-        0.78,
-        0.82,
-        1
-      ],
-      "id" : 14,
-      "mesh" : {
-        "primitive" : {
-          "_0" : "cube"
-        }
-      },
-      "name" : "Cube",
-      "parent" : -1,
-      "position" : [
-        0.429816,
-        1.4051888,
-        1.1645112
-      ],
-      "rotation" : [
-        0,
-        0,
-        0,
-        1
-      ],
-      "scale" : [
-        3.192428,
-        2.5886772,
-        0.5086236
-      ]
-    },
-    {
-      "color" : [
-        0.85,
-        0.55,
-        0.35,
-        1
-      ],
-      "id" : 15,
-      "mesh" : {
-        "primitive" : {
-          "_0" : "sphere"
-        }
-      },
-      "name" : "Sphere",
-      "parent" : -1,
-      "position" : [
-        0.81222415,
-        0.5223876,
-        2.87221
-      ],
-      "rotation" : [
-        0,
-        0,
-        0,
-        1
-      ],
-      "scale" : [
-        1,
-        1,
-        1
-      ]
-    },
-    {
-      "color" : [
-        0.75,
-        0.78,
-        0.82,
-        1
-      ],
-      "id" : 16,
-      "mesh" : {
-        "primitive" : {
-          "_0" : "cube"
-        }
-      },
-      "name" : "Cube 2",
-      "parent" : -1,
-      "position" : [
-        0,
-        3.4266658,
-        -4.75033
-      ],
-      "rotation" : [
-        0,
-        0,
-        0,
-        1
-      ],
-      "scale" : [
-        11.500827,
-        1,
-        11.500827
-      ]
-    },
-    {
-      "color" : [
         0.8,
         0.8,
         0.8,
@@ -1391,7 +1295,7 @@
           0.55
         ],
         "innerAngleDegrees" : 20,
-        "intensity" : 4,
+        "intensity" : 6.113653,
         "kind" : 1,
         "outerAngleDegrees" : 35,
         "radius" : 0.15,
@@ -1401,8 +1305,8 @@
       "parent" : -1,
       "position" : [
         0.58135605,
-        2.9326897,
-        4.55415
+        3.5387013,
+        -4.878023
       ],
       "rotation" : [
         0,
@@ -1410,6 +1314,360 @@
         0,
         1
       ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 30,
+      "name" : "lava_lamp",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        -2.7696939
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        2,
+        2,
+        2
+      ]
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 31,
+      "name" : "LavaLamp",
+      "parent" : 30,
+      "position" : [
+        0,
+        0.75,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1.5,
+        1.5,
+        1.5
+      ]
+    },
+    {
+      "color" : [
+        0.8962438,
+        0.90130645,
+        0.9162735,
+        1
+      ],
+      "id" : 32,
+      "mesh" : {
+        "asset" : {
+          "index" : 0,
+          "path" : "Assets\/lava_lamp.glb"
+        }
+      },
+      "metallic" : 1,
+      "name" : "LampBase",
+      "parent" : 31,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.12,
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.8962438,
+        0.90130645,
+        0.9162735,
+        1
+      ],
+      "id" : 33,
+      "mesh" : {
+        "asset" : {
+          "index" : 1,
+          "path" : "Assets\/lava_lamp.glb"
+        }
+      },
+      "metallic" : 1,
+      "name" : "LampCap",
+      "parent" : 31,
+      "position" : [
+        0,
+        0.37335896,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.12,
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        0.8543058,
+        0.7353569,
+        0.93092453,
+        1
+      ],
+      "emissive" : 1,
+      "glass" : {
+        "ior" : 1.38,
+        "thickness" : 0.04
+      },
+      "id" : 34,
+      "mesh" : {
+        "asset" : {
+          "index" : 2,
+          "path" : "Assets\/lava_lamp.glb"
+        }
+      },
+      "name" : "LampGlass",
+      "parent" : 31,
+      "position" : [
+        0,
+        0.14499998,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.05,
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        1,
+        0.55,
+        0.12,
+        1
+      ],
+      "emissive" : 0.75,
+      "id" : 35,
+      "name" : "Wax",
+      "parent" : 31,
+      "position" : [
+        0,
+        0.14999998,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.082,
+        0.10386989,
+        0.082
+      ],
+      "volume" : {
+        "boxMax" : [
+          0.58,
+          2.16,
+          0.58
+        ],
+        "boxMin" : [
+          -0.58,
+          0,
+          -0.58
+        ],
+        "bulbIntensity" : 4.8,
+        "fluid" : {
+          "buoyancy" : 3.2,
+          "cohesion" : 0.45,
+          "crossoverTemp" : 0.48,
+          "glassCooling" : 0.95,
+          "heaterPower" : 0.85,
+          "hotWaxDrag" : 0.65,
+          "liquidDrag" : 1.1,
+          "roomTemp" : 0.1,
+          "steps" : 2,
+          "surfaceTension" : 0.55,
+          "viscositySensitivity" : 2,
+          "waxHeatDiffusion" : 0.05
+        },
+        "model" : "fluid",
+        "resolution" : [
+          40,
+          72,
+          40
+        ],
+        "threshold" : 0.25
+      }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 36,
+      "name" : "Table",
+      "parent" : 30,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id" : 37,
+      "mesh" : {
+        "asset" : {
+          "index" : 3,
+          "path" : "Assets\/lava_lamp.glb"
+        }
+      },
+      "name" : "TablePedestal",
+      "parent" : 36,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.15,
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id" : 38,
+      "mesh" : {
+        "asset" : {
+          "index" : 4,
+          "path" : "Assets\/lava_lamp.glb"
+        }
+      },
+      "name" : "TablePlinth",
+      "parent" : 36,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.15,
+      "scale" : [
+        1,
+        1,
+        1
+      ]
+    },
+    {
+      "color" : [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id" : 39,
+      "mesh" : {
+        "asset" : {
+          "index" : 5,
+          "path" : "Assets\/lava_lamp.glb"
+        }
+      },
+      "name" : "TableTop",
+      "parent" : 36,
+      "position" : [
+        0,
+        0.71,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.15,
       "scale" : [
         1,
         1,
