@@ -30,9 +30,6 @@ struct ShadowImage {
 /// frames (`frame & 1`).
 struct ShadowTarget {
   ShadowImage raw, pos[2], normal, accum[2], length[2], filtered, depth;
-  VkFramebuffer visFb[2] = {};
-  VkFramebuffer temporalFb[2] = {};
-  VkFramebuffer filterFb = VK_NULL_HANDLE;
   VkDescriptorSet temporalSet[2] = {};
   VkDescriptorSet filterSet[2] = {};
   uint32_t width = 0, height = 0;
@@ -53,9 +50,6 @@ struct ShadowDenoiser {
   ~ShadowDenoiser();
 
   Gpu &gpu;
-  VkRenderPass visPass = VK_NULL_HANDLE;
-  VkRenderPass temporalPass = VK_NULL_HANDLE;
-  VkRenderPass filterPass = VK_NULL_HANDLE;
   VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
   VkPipelineLayout layout = VK_NULL_HANDLE;
   VkPipeline visPipeline = VK_NULL_HANDLE;

@@ -11,9 +11,6 @@ ShadowDenoiser::~ShadowDenoiser() {
   }
   if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
   if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
-  for (VkRenderPass rp : {visPass, temporalPass, filterPass}) {
-    if (rp) vkDestroyRenderPass(gpu.device, rp, nullptr);
-  }
 }
 
 bool ShadowDenoiser::create(VkDescriptorPool pool, VkPipelineLayout scene,
@@ -23,118 +20,6 @@ bool ShadowDenoiser::create(VkDescriptorPool pool, VkPipelineLayout scene,
                             char *error, size_t cap) {
   sceneLayout = scene;
   sampler = imageSampler;
-  auto colorAtt = [](VkFormat format) {
-    return VkAttachmentDescription{
-      .format = format,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    };
-  };
-  // Written as attachments, read by the next pass — or by this pass a
-  // frame later, whose reads the next frame's writes must wait for.
-  VkSubpassDependency deps[2] = {
-    {
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_SHADER_READ_BIT,
-    },
-    {
-      .srcSubpass = 0,
-      .dstSubpass = VK_SUBPASS_EXTERNAL,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-    },
-  };
-  VkAttachmentReference colorRefs[3] = {
-    {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-    {1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-    {2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL},
-  };
-  VkAttachmentReference visDepthRef{3, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
-
-  VkAttachmentDescription visAtts[4] = {
-    colorAtt(kShadowFormat), colorAtt(kShadowFormat), colorAtt(kShadowFormat),
-    {
-      .format = kDepthFormat,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-      .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    },
-  };
-  VkSubpassDescription visSubpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .colorAttachmentCount = 3,
-    .pColorAttachments = colorRefs,
-    .pDepthStencilAttachment = &visDepthRef,
-  };
-  VkRenderPassCreateInfo visInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = 4,
-    .pAttachments = visAtts,
-    .subpassCount = 1,
-    .pSubpasses = &visSubpass,
-    .dependencyCount = 2,
-    .pDependencies = deps,
-  };
-  VkAttachmentDescription temporalAtts[2] = {colorAtt(kShadowFormat),
-                                             colorAtt(kShadowLengthFormat)};
-  VkSubpassDescription temporalSubpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .colorAttachmentCount = 2,
-    .pColorAttachments = colorRefs,
-  };
-  VkRenderPassCreateInfo temporalInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = 2,
-    .pAttachments = temporalAtts,
-    .subpassCount = 1,
-    .pSubpasses = &temporalSubpass,
-    .dependencyCount = 2,
-    .pDependencies = deps,
-  };
-  VkAttachmentDescription filterAtt = colorAtt(kShadowFormat);
-  VkSubpassDescription filterSubpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .colorAttachmentCount = 1,
-    .pColorAttachments = colorRefs,
-  };
-  VkRenderPassCreateInfo filterInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = 1,
-    .pAttachments = &filterAtt,
-    .subpassCount = 1,
-    .pSubpasses = &filterSubpass,
-    .dependencyCount = 2,
-    .pDependencies = deps,
-  };
-  if (vkCreateRenderPass(gpu.device, &visInfo, nullptr, &visPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &temporalInfo, nullptr, &temporalPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &filterInfo, nullptr, &filterPass) != VK_SUCCESS) {
-    say(error, cap, "shadow denoise render passes failed");
-    return false;
-  }
 
   VkDescriptorSetLayoutBinding samplers[kShadowSamplers];
   for (uint32_t i = 0; i < kShadowSamplers; ++i) {
@@ -339,19 +224,39 @@ bool ShadowDenoiser::buildPipelines(const std::vector<uint32_t> (&graphics)[kGra
       .layout = layout,
     };
   }
+  const VkFormat visFormats[3] = {kShadowFormat, kShadowFormat, kShadowFormat};
+  const VkFormat temporalFormats[2] = {kShadowFormat, kShadowLengthFormat};
+  const VkFormat filterFormat = kShadowFormat;
+  VkPipelineRenderingCreateInfo visRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 3,
+    .pColorAttachmentFormats = visFormats,
+    .depthAttachmentFormat = kDepthFormat,
+  };
+  VkPipelineRenderingCreateInfo temporalRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 2,
+    .pColorAttachmentFormats = temporalFormats,
+  };
+  VkPipelineRenderingCreateInfo filterRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &filterFormat,
+  };
+
+  infos[0].pNext = &visRendering;
   infos[0].pStages = visStages;
   infos[0].pVertexInputState = &meshInput;
   infos[0].pRasterizationState = &meshRaster;
   infos[0].pDepthStencilState = &depthState;
   infos[0].pColorBlendState = &blend3;
   infos[0].layout = sceneLayout;  // the scene's: instances, lights, TLAS
-  infos[0].renderPass = visPass;
+  infos[1].pNext = &temporalRendering;
   infos[1].pStages = temporalStages;
   infos[1].pColorBlendState = &blend2;
-  infos[1].renderPass = temporalPass;
+  infos[2].pNext = &filterRendering;
   infos[2].pStages = filterStages;
   infos[2].pColorBlendState = &blend1;
-  infos[2].renderPass = filterPass;
   const VkResult result =
     vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 3, infos, nullptr, made);
   destroyModules();
@@ -425,28 +330,7 @@ bool ShadowDenoiser::createTarget(ShadowTarget &s, uint32_t width, uint32_t heig
     say(error, cap, "shadow denoise images failed");
     return false;
   }
-  auto framebuffer = [&](VkRenderPass pass, const VkImageView *views, uint32_t n,
-                         VkFramebuffer &out) {
-    VkFramebufferCreateInfo info{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = pass,
-      .attachmentCount = n,
-      .pAttachments = views,
-      .width = s.width,
-      .height = s.height,
-      .layers = 1,
-    };
-    return vkCreateFramebuffer(gpu.device, &info, nullptr, &out) == VK_SUCCESS;
-  };
   for (uint32_t c = 0; c < 2; ++c) {
-    const VkImageView vis[4] = {s.raw.view, s.pos[c].view,
-                                s.normal.view, s.depth.view};
-    const VkImageView temporal[2] = {s.accum[c].view, s.length[c].view};
-    if (!framebuffer(visPass, vis, 4, s.visFb[c]) ||
-        !framebuffer(temporalPass, temporal, 2, s.temporalFb[c])) {
-      say(error, cap, "shadow denoise framebuffers failed");
-      return false;
-    }
     const uint32_t p = c ^ 1u;
     bind(s.temporalSet[c], 0, s.raw.view);
     bind(s.temporalSet[c], 1, s.pos[c].view);
@@ -459,10 +343,6 @@ bool ShadowDenoiser::createTarget(ShadowTarget &s, uint32_t width, uint32_t heig
     bind(s.filterSet[c], 3, s.normal.view);
     bind(s.filterSet[c], 4, s.normal.view);
   }
-  if (!framebuffer(filterPass, &s.filtered.view, 1, s.filterFb)) {
-    say(error, cap, "shadow denoise framebuffers failed");
-    return false;
-  }
   s.frame = 0;
   s.ready = false;
   s.hasPrevious = false;
@@ -471,16 +351,10 @@ bool ShadowDenoiser::createTarget(ShadowTarget &s, uint32_t width, uint32_t heig
 
 void ShadowDenoiser::destroyTarget(ShadowTarget &s) {
   for (uint32_t c = 0; c < 2; ++c) {
-    if (s.visFb[c]) vkDestroyFramebuffer(gpu.device, s.visFb[c], nullptr);
-    if (s.temporalFb[c]) vkDestroyFramebuffer(gpu.device, s.temporalFb[c], nullptr);
-    s.visFb[c] = VK_NULL_HANDLE;
-    s.temporalFb[c] = VK_NULL_HANDLE;
     freeImage(s.pos[c]);
     freeImage(s.accum[c]);
     freeImage(s.length[c]);
   }
-  if (s.filterFb) vkDestroyFramebuffer(gpu.device, s.filterFb, nullptr);
-  s.filterFb = VK_NULL_HANDLE;
   freeImage(s.raw);
   freeImage(s.normal);
   freeImage(s.filtered);
@@ -535,22 +409,73 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   VkViewport viewport{0, 0, float(s.width), float(s.height), 0, 1};
   VkRect2D scissor{{0, 0}, {s.width, s.height}};
 
+  auto toColorAtt = [&](VkImage img) {
+    imageBarrier(cmd, img, VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  };
+  auto toShaderRead = [&](VkImage img) {
+    imageBarrier(cmd, img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_SHADER_READ_BIT);
+  };
+  auto clearAtt = [](VkImageView view, VkClearValue clear) {
+    return VkRenderingAttachmentInfo{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = view,
+      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+      .clearValue = clear,
+    };
+  };
+
   // 1. Visibility: this frame's rays, and the surface they were traced from.
-  VkClearValue visClears[4] = {};
-  for (float &c : visClears[0].color.float32) c = 1.0f;
-  visClears[3].depthStencil = {1.0f, 0};
-  VkRenderPassBeginInfo visBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = visPass,
-    .framebuffer = s.visFb[cur],
+  toColorAtt(s.raw.image);
+  toColorAtt(s.pos[cur].image);
+  toColorAtt(s.normal.image);
+  imageBarrier(cmd, s.depth.image, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+               VK_IMAGE_ASPECT_DEPTH_BIT);
+
+  VkClearValue whiteClear{};
+  for (float &c : whiteClear.color.float32) c = 1.0f;
+  VkClearValue zeroClear{};
+  VkRenderingAttachmentInfo visColors[3] = {
+    clearAtt(s.raw.view, whiteClear),
+    clearAtt(s.pos[cur].view, zeroClear),
+    clearAtt(s.normal.view, zeroClear),
+  };
+  VkRenderingAttachmentInfo visDepth{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = s.depth.view,
+    .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+    .clearValue = {.depthStencil = {1.0f, 0}},
+  };
+  VkRenderingInfo visRendering{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
     .renderArea = scissor,
-    .clearValueCount = 4,
-    .pClearValues = visClears,
+    .layerCount = 1,
+    .colorAttachmentCount = 3,
+    .pColorAttachments = visColors,
+    .pDepthAttachment = &visDepth,
   };
   PushConstants push{};
   std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
   std::memcpy(push.eye, camera.eye, sizeof push.eye);
-  vkCmdBeginRenderPass(cmd, &visBegin, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBeginRendering(cmd, &visRendering);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, visPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
@@ -559,25 +484,32 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   vkCmdPushConstants(cmd, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                      0, sizeof push, &push);
   drawScene();
-  vkCmdEndRenderPass(cmd);
+  vkCmdEndRendering(cmd);
+  toShaderRead(s.raw.image);
+  toShaderRead(s.pos[cur].image);
+  toShaderRead(s.normal.image);
 
   // 2. Temporal: into accum[cur] from accum[prev] where the surface held.
+  toColorAtt(s.accum[cur].image);
+  toColorAtt(s.length[cur].image);
   ShadowPush shadowPush{};
   std::memcpy(shadowPush.prevViewProj, s.prevViewProj,
               sizeof shadowPush.prevViewProj);
   shadowPush.params[0] = history ? 1.0f : 0.0f;
   shadowPush.params[1] = !waxMoving ? kShadowMaxHistory
                                                : kShadowMaxHistoryMoving;
-  VkClearValue twoClears[2] = {};
-  VkRenderPassBeginInfo temporalBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = temporalPass,
-    .framebuffer = s.temporalFb[cur],
-    .renderArea = scissor,
-    .clearValueCount = 2,
-    .pClearValues = twoClears,
+  VkRenderingAttachmentInfo temporalColors[2] = {
+    clearAtt(s.accum[cur].view, zeroClear),
+    clearAtt(s.length[cur].view, zeroClear),
   };
-  vkCmdBeginRenderPass(cmd, &temporalBegin, VK_SUBPASS_CONTENTS_INLINE);
+  VkRenderingInfo temporalRendering{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+    .renderArea = scissor,
+    .layerCount = 1,
+    .colorAttachmentCount = 2,
+    .pColorAttachments = temporalColors,
+  };
+  vkCmdBeginRendering(cmd, &temporalRendering);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, temporalPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
@@ -586,25 +518,29 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
                      sizeof shadowPush, &shadowPush);
   vkCmdDraw(cmd, 3, 1, 0, 0);
-  vkCmdEndRenderPass(cmd);
+  vkCmdEndRendering(cmd);
+  toShaderRead(s.accum[cur].image);
+  toShaderRead(s.length[cur].image);
 
   // 3. Spatial: what the scene pass reads.
-  VkRenderPassBeginInfo filterBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = filterPass,
-    .framebuffer = s.filterFb,
+  toColorAtt(s.filtered.image);
+  VkRenderingAttachmentInfo filterColor = clearAtt(s.filtered.view, zeroClear);
+  VkRenderingInfo filterRendering{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
     .renderArea = scissor,
-    .clearValueCount = 1,
-    .pClearValues = twoClears,
+    .layerCount = 1,
+    .colorAttachmentCount = 1,
+    .pColorAttachments = &filterColor,
   };
-  vkCmdBeginRenderPass(cmd, &filterBegin, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBeginRendering(cmd, &filterRendering);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, filterPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
   vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
                           &s.filterSet[cur], 0, nullptr);
   vkCmdDraw(cmd, 3, 1, 0, 0);
-  vkCmdEndRenderPass(cmd);
+  vkCmdEndRendering(cmd);
+  toShaderRead(s.filtered.image);
 
   std::memcpy(s.prevViewProj, camera.view_proj, sizeof s.prevViewProj);
   s.hasPrevious = true;

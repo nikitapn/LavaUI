@@ -3,208 +3,6 @@
 #include "renderer_internal.hpp"
 
 bool LFRenderer::createPipeline(char *error, size_t cap) {
-  const bool msaa = hasMsaa();
-  VkAttachmentReference colorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-  VkAttachmentReference depthRef{
-    1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL};
-  VkAttachmentReference resolveRef{2, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-  VkSubpassDescription subpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .colorAttachmentCount = 1,
-    .pColorAttachments = &colorRef,
-    .pResolveAttachments = msaa ? &resolveRef : nullptr,
-    .pDepthStencilAttachment = &depthRef,
-  };
-
-  // The scene pass: cleared, kept, and left for sampling (or resolved into
-  // `scene` when MSAA is on, keeping the multisampled colour for pass 2).
-  VkAttachmentDescription sceneAttachments[3] = {
-    {
-      .format = kHdrFormat,
-      .samples = gpu.samples,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    },
-    {
-      .format = kDepthFormat,
-      .samples = gpu.samples,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    },
-    {
-      .format = kHdrFormat,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    },
-  };
-  // One scene image, one MSAA colour image, and one depth image serve every
-  // buffer. In: after the last frame's present pass has finished reading/
-  // writing them. Out: before this frame's present pass loads/samples them.
-  VkSubpassDependency sceneDependencies[2] = {
-    {
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
-    },
-    {
-      .srcSubpass = 0,
-      .dstSubpass = VK_SUBPASS_EXTERNAL,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_SHADER_READ_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
-    },
-  };
-  const uint32_t attachmentCount = msaa ? 3u : 2u;
-  VkRenderPassCreateInfo sceneInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = attachmentCount,
-    .pAttachments = sceneAttachments,
-    .subpassCount = 1,
-    .pSubpasses = &subpass,
-    .dependencyCount = 2,
-    .pDependencies = sceneDependencies,
-  };
-
-  // The HDR present pass: draws glass + see-through geometry into linear HDR
-  // and resolves into `hdrResolved` (SHADER_READ_ONLY_OPTIMAL) for bloom +
-  // AgX tonemapping.
-  VkAttachmentDescription presentAttachments[3] = {
-    {
-      .format = kHdrFormat,
-      .samples = gpu.samples,
-      .loadOp = msaa ? VK_ATTACHMENT_LOAD_OP_LOAD
-                     : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .storeOp = msaa ? VK_ATTACHMENT_STORE_OP_DONT_CARE
-                      : VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                            : VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = msaa ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
-                          : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    },
-    {
-      .format = kDepthFormat,
-      .samples = gpu.samples,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-      .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-      .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    },
-    {
-      .format = kHdrFormat,
-      .samples = VK_SAMPLE_COUNT_1_BIT,
-      .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-      .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-      .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-      .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-      .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-    },
-  };
-  VkRenderPassCreateInfo presentInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = attachmentCount,
-    .pAttachments = presentAttachments,
-    .subpassCount = 1,
-    .pSubpasses = &subpass,
-    .dependencyCount = 2,
-    .pDependencies = sceneDependencies,
-  };
-
-  // Depth-only render pass for the omnidirectional point-light shadow cubemap.
-  VkAttachmentDescription shadowAtt{
-    .format = kDepthFormat,
-    .samples = VK_SAMPLE_COUNT_1_BIT,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
-    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-  };
-  VkAttachmentReference shadowDepthRef{
-    0, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-  };
-  VkSubpassDescription shadowSubpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .pDepthStencilAttachment = &shadowDepthRef,
-  };
-  VkSubpassDependency shadowDeps[2] = {
-    {
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                      VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .srcAccessMask = VK_ACCESS_SHADER_READ_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-    },
-    {
-      .srcSubpass = 0,
-      .dstSubpass = VK_SUBPASS_EXTERNAL,
-      .srcStageMask = VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-      .srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-    },
-  };
-  VkRenderPassCreateInfo shadowPassInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = 1,
-    .pAttachments = &shadowAtt,
-    .subpassCount = 1,
-    .pSubpasses = &shadowSubpass,
-    .dependencyCount = 2,
-    .pDependencies = shadowDeps,
-  };
-
-  if (vkCreateRenderPass(gpu.device, &sceneInfo, nullptr, &pass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &presentInfo, nullptr, &presentPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &shadowPassInfo, nullptr, &shadowPass) != VK_SUCCESS) {
-    say(error, cap, "vkCreateRenderPass failed");
-    return false;
-  }
-
   // Create the omnidirectional shadow cubemap array (512x512 x 6*4 D32_SFLOAT) via VMA.
   shadowSize = gpu.hasRayQuery ? 1u : kShadowSize;
   constexpr uint32_t kShadowLayers = kMaxShadowCubes * 6;
@@ -250,19 +48,6 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     };
     if (vkCreateImageView(gpu.device, &faceViewInfo, nullptr, &shadowFaceViews[layer]) != VK_SUCCESS) {
       say(error, cap, "shadow face view failed");
-      return false;
-    }
-    VkFramebufferCreateInfo faceFbInfo{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = shadowPass,
-      .attachmentCount = 1,
-      .pAttachments = &shadowFaceViews[layer],
-      .width = shadowSize,
-      .height = shadowSize,
-      .layers = 1,
-    };
-    if (vkCreateFramebuffer(gpu.device, &faceFbInfo, nullptr, &shadowFramebuffers[layer]) != VK_SUCCESS) {
-      say(error, cap, "shadow face framebuffer failed");
       return false;
     }
   }
@@ -589,8 +374,27 @@ bool LFRenderer::buildGraphicsPipelines(
     .dynamicStateCount = 2,
     .pDynamicStates = dynamics,
   };
+  const VkFormat hdrFmt = kHdrFormat;
+  const VkFormat colorFmt = kColorFormat;
+  VkPipelineRenderingCreateInfo sceneRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &hdrFmt,
+    .depthAttachmentFormat = kDepthFormat,
+  };
+  VkPipelineRenderingCreateInfo compRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &colorFmt,
+  };
+  VkPipelineRenderingCreateInfo shadowRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .depthAttachmentFormat = kDepthFormat,
+  };
+
   VkGraphicsPipelineCreateInfo info{
     .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+    .pNext = &sceneRendering,
     .stageCount = 2,
     .pStages = stages,
     .pVertexInputState = &vertexInput,
@@ -602,7 +406,6 @@ bool LFRenderer::buildGraphicsPipelines(
     .pColorBlendState = &blend,
     .pDynamicState = &dynamic,
     .layout = layout,
-    .renderPass = pass,
   };
   // Wax: the mesh's vertices, its own fragment shader sharing lighting.glsl.
   VkPipelineShaderStageCreateInfo waxStages[2] = {stages[0], stages[1]};
@@ -680,7 +483,8 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[3].pVertexInputState = &noVertices;
   infos[3].pRasterizationState = &bothFaces;
   infos[3].pDepthStencilState = &noDepth;
-  // Overlays draw in `post.compositePass` (single-sample sRGB, after tonemapping).
+  // Overlays draw in the composite pass (single-sample sRGB, after tonemapping).
+  infos[4].pNext = &compRendering;
   infos[4].pStages = overlayStages;
   infos[4].pVertexInputState = &overlayVertexInput;
   infos[4].pInputAssemblyState = &lineAssembly;
@@ -688,20 +492,19 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[4].pMultisampleState = &multisample1x;
   infos[4].pDepthStencilState = &noDepth;
   infos[4].pColorBlendState = &over;
-  infos[4].renderPass = post.compositePass;
+  infos[5].pNext = &compRendering;
   infos[5].pStages = overlayStages;
   infos[5].pVertexInputState = &overlayVertexInput;
   infos[5].pRasterizationState = &bothFaces;
   infos[5].pMultisampleState = &multisample1x;
   infos[5].pDepthStencilState = &noDepth;
   infos[5].pColorBlendState = &over;
-  infos[5].renderPass = post.compositePass;
   // Omnidirectional point-light shadow cubemap pass (depth-only, 1x).
+  infos[6].pNext = &shadowRendering;
   infos[6].pStages = shadowStages;
   infos[6].pRasterizationState = &shadowRaster;
   infos[6].pMultisampleState = &multisample1x;
   infos[6].pColorBlendState = &noColorBlend;
-  infos[6].renderPass = shadowPass;
   // Molten wax: opaque scene pass with wax.frag / wax_rt.frag.
   infos[7].pStages = waxStages;
   // Wireframe (debug view): the mesh's own shaders, which answer with the

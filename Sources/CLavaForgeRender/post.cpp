@@ -12,9 +12,6 @@ PostProcess::~PostProcess() {
   if (bloomLayout) vkDestroyPipelineLayout(gpu.device, bloomLayout, nullptr);
   if (tonemapLayout) vkDestroyPipelineLayout(gpu.device, tonemapLayout, nullptr);
   if (tonemapSetLayout) vkDestroyDescriptorSetLayout(gpu.device, tonemapSetLayout, nullptr);
-  for (VkRenderPass rp : {bloomDownPass, bloomUpPass, compositePass}) {
-    if (rp) vkDestroyRenderPass(gpu.device, rp, nullptr);
-  }
 }
 
 bool PostProcess::create(VkDescriptorPool pool,
@@ -24,83 +21,6 @@ bool PostProcess::create(VkDescriptorPool pool,
                          PostTarget *const *targets, uint32_t count,
                          char *error, size_t cap) {
   sampler = imageSampler;
-
-  // Single-attachment post-processing render passes (bloom down/up, final
-  // AgX composite + 3D editor overlays).
-  VkAttachmentReference postColorRef{0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
-  VkSubpassDescription postSubpass{
-    .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
-    .colorAttachmentCount = 1,
-    .pColorAttachments = &postColorRef,
-  };
-  VkSubpassDependency postDeps[2] = {
-    {
-      .srcSubpass = VK_SUBPASS_EXTERNAL,
-      .dstSubpass = 0,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_TRANSFER_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
-                      VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT |
-                       VK_ACCESS_SHADER_READ_BIT,
-    },
-    {
-      .srcSubpass = 0,
-      .dstSubpass = VK_SUBPASS_EXTERNAL,
-      .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
-                      VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-    },
-  };
-  VkAttachmentDescription bloomDownAtt{
-    .format = kHdrFormat,
-    .samples = VK_SAMPLE_COUNT_1_BIT,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    .finalLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-  };
-  VkAttachmentDescription bloomUpAtt = bloomDownAtt;
-  bloomUpAtt.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
-  bloomUpAtt.initialLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-  VkAttachmentDescription compositeAtt{
-    .format = kColorFormat,
-    .samples = VK_SAMPLE_COUNT_1_BIT,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
-    .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-    .finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-  };
-  VkRenderPassCreateInfo bloomDownInfo{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
-    .attachmentCount = 1,
-    .pAttachments = &bloomDownAtt,
-    .subpassCount = 1,
-    .pSubpasses = &postSubpass,
-    .dependencyCount = 2,
-    .pDependencies = postDeps,
-  };
-  VkRenderPassCreateInfo bloomUpInfo = bloomDownInfo;
-  bloomUpInfo.pAttachments = &bloomUpAtt;
-  VkRenderPassCreateInfo compositeInfo = bloomDownInfo;
-  compositeInfo.pAttachments = &compositeAtt;
-  if (vkCreateRenderPass(gpu.device, &bloomDownInfo, nullptr, &bloomDownPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &bloomUpInfo, nullptr, &bloomUpPass) != VK_SUCCESS ||
-      vkCreateRenderPass(gpu.device, &compositeInfo, nullptr, &compositePass) != VK_SUCCESS) {
-    say(error, cap, "post-processing render passes failed");
-    return false;
-  }
 
   VkDescriptorSetLayoutBinding tonemapBindings[2] = {
     {
@@ -303,8 +223,22 @@ bool PostProcess::buildPipelines(const std::vector<uint32_t> (&graphics)[kGraphi
     .pDynamicStates = dynamics,
   };
 
+  const VkFormat hdrFmt = kHdrFormat;
+  const VkFormat colorFmt = kColorFormat;
+  VkPipelineRenderingCreateInfo bloomRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &hdrFmt,
+  };
+  VkPipelineRenderingCreateInfo compRendering{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
+    .colorAttachmentCount = 1,
+    .pColorAttachmentFormats = &colorFmt,
+  };
+
   VkGraphicsPipelineCreateInfo base{
     .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+    .pNext = &bloomRendering,
     .stageCount = 2,
     .pStages = bloomDownStages,
     .pVertexInputState = &noVertices,
@@ -316,17 +250,15 @@ bool PostProcess::buildPipelines(const std::vector<uint32_t> (&graphics)[kGraphi
     .pColorBlendState = &replace,
     .pDynamicState = &dynamic,
     .layout = bloomLayout,
-    .renderPass = bloomDownPass,
   };
   VkGraphicsPipelineCreateInfo infos[3] = {base, base, base};
   // Bloom upsample (single-sample HDR, additive).
   infos[1].pStages = bloomUpStages;
   infos[1].pColorBlendState = &additive;
-  infos[1].renderPass = bloomUpPass;
   // Final AgX tonemap + bloom composite (single-sample sRGB).
+  infos[2].pNext = &compRendering;
   infos[2].pStages = tonemapStages;
   infos[2].layout = tonemapLayout;
-  infos[2].renderPass = compositePass;
 
   const VkResult result = vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, 3,
                                                     infos, nullptr, made);
@@ -422,19 +354,6 @@ bool PostProcess::createTarget(PostTarget &p, uint32_t width, uint32_t height,
       say(error, cap, "bloom view failed");
       return false;
     }
-    VkFramebufferCreateInfo bfb{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = bloomDownPass,
-      .attachmentCount = 1,
-      .pAttachments = &p.bloomView[i],
-      .width = bw,
-      .height = bh,
-      .layers = 1,
-    };
-    if (vkCreateFramebuffer(gpu.device, &bfb, nullptr, &p.bloomFb[i]) != VK_SUCCESS) {
-      say(error, cap, "bloom framebuffer failed");
-      return false;
-    }
   }
 
   gpu.writeSampler(p.hdrSet, 0, sampler, hdrView);
@@ -449,10 +368,8 @@ bool PostProcess::createTarget(PostTarget &p, uint32_t width, uint32_t height,
 void PostProcess::destroyTarget(PostTarget &p) {
   if (!gpu.device) return;
   for (uint32_t i = 0; i < kBloomMips; ++i) {
-    if (p.bloomFb[i]) vkDestroyFramebuffer(gpu.device, p.bloomFb[i], nullptr);
     if (p.bloomView[i]) vkDestroyImageView(gpu.device, p.bloomView[i], nullptr);
     if (p.bloom[i]) vmaDestroyImage(gpu.allocator, p.bloom[i], p.bloomAlloc[i]);
-    p.bloomFb[i] = VK_NULL_HANDLE;
     p.bloomView[i] = VK_NULL_HANDLE;
     p.bloom[i] = VK_NULL_HANDLE;
     p.bloomAlloc[i] = VK_NULL_HANDLE;
@@ -464,23 +381,37 @@ void PostProcess::destroyTarget(PostTarget &p) {
 }
 
 void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
-                         VkFramebuffer targetFb, bool showNormals,
+                         VkImage targetImage, VkImageView targetView,
+                         bool showNormals,
                          const std::function<void()> &drawOverlays) {
   // 5-level HDR bloom downsample + additive tent upsample.
   for (uint32_t i = 0; i < kBloomMips; ++i) {
     const uint32_t srcW = (i == 0) ? p.width : p.bloomWidth[i - 1];
     const uint32_t srcH = (i == 0) ? p.height : p.bloomHeight[i - 1];
     VkDescriptorSet srcSet = (i == 0) ? p.hdrSet : p.bloomSet[i - 1];
-    VkRenderPassBeginInfo downBegin{
-      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-      .renderPass = bloomDownPass,
-      .framebuffer = p.bloomFb[i],
+    imageBarrier(cmd, p.bloom[i], VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo colorAtt{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = p.bloomView[i],
+      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingInfo rendering{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
       .renderArea = {{0, 0}, {p.bloomWidth[i], p.bloomHeight[i]}},
+      .layerCount = 1,
+      .colorAttachmentCount = 1,
+      .pColorAttachments = &colorAtt,
     };
     VkViewport bvp{0, 0, float(p.bloomWidth[i]), float(p.bloomHeight[i]), 0, 1};
     VkRect2D bsc{{0, 0}, {p.bloomWidth[i], p.bloomHeight[i]}};
     PostPush bp{{1.0f / float(srcW), 1.0f / float(srcH), i == 0 ? 1.0f : 0.0f, 0.95f}};
-    vkCmdBeginRenderPass(cmd, &downBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBeginRendering(cmd, &rendering);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomDownPipeline);
     vkCmdSetViewport(cmd, 0, 1, &bvp);
     vkCmdSetScissor(cmd, 0, 1, &bsc);
@@ -489,21 +420,42 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
     vkCmdPushConstants(cmd, bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof bp, &bp);
     vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
+    vkCmdEndRendering(cmd);
+    imageBarrier(cmd, p.bloom[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_SHADER_READ_BIT);
   }
   for (int i = int(kBloomMips) - 2; i >= 0; --i) {
     const uint32_t srcW = p.bloomWidth[i + 1];
     const uint32_t srcH = p.bloomHeight[i + 1];
-    VkRenderPassBeginInfo upBegin{
-      .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-      .renderPass = bloomUpPass,
-      .framebuffer = p.bloomFb[i],
+    imageBarrier(cmd, p.bloom[i], VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_SHADER_READ_BIT,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+    VkRenderingAttachmentInfo colorAtt{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = p.bloomView[i],
+      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+      .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingInfo rendering{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
       .renderArea = {{0, 0}, {p.bloomWidth[i], p.bloomHeight[i]}},
+      .layerCount = 1,
+      .colorAttachmentCount = 1,
+      .pColorAttachments = &colorAtt,
     };
     VkViewport bvp{0, 0, float(p.bloomWidth[i]), float(p.bloomHeight[i]), 0, 1};
     VkRect2D bsc{{0, 0}, {p.bloomWidth[i], p.bloomHeight[i]}};
     PostPush bp{{1.5f / float(srcW), 1.5f / float(srcH), 0.0f, 0.0f}};
-    vkCmdBeginRenderPass(cmd, &upBegin, VK_SUBPASS_CONTENTS_INLINE);
+    vkCmdBeginRendering(cmd, &rendering);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomUpPipeline);
     vkCmdSetViewport(cmd, 0, 1, &bvp);
     vkCmdSetScissor(cmd, 0, 1, &bsc);
@@ -512,21 +464,42 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
     vkCmdPushConstants(cmd, bloomLayout, VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof bp, &bp);
     vkCmdDraw(cmd, 3, 1, 0, 0);
-    vkCmdEndRenderPass(cmd);
+    vkCmdEndRendering(cmd);
+    imageBarrier(cmd, p.bloom[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_SHADER_READ_BIT);
   }
 
   // AgX tonemap + bloom composite + crisp sRGB 3D overlays.
-  VkRenderPassBeginInfo compBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = compositePass,
-    .framebuffer = targetFb,
+  imageBarrier(cmd, targetImage, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |
+                 VK_PIPELINE_STAGE_TRANSFER_BIT,
+               0,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  VkRenderingAttachmentInfo compColor{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = targetView,
+    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+  };
+  VkRenderingInfo compRendering{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
     .renderArea = {{0, 0}, {p.width, p.height}},
+    .layerCount = 1,
+    .colorAttachmentCount = 1,
+    .pColorAttachments = &compColor,
   };
   VkViewport viewport{0, 0, float(p.width), float(p.height), 0, 1};
   VkRect2D scissor{{0, 0}, {p.width, p.height}};
   // Normals are colours to read, not light: no bloom, no tone curve.
   PostPush tmPush{{1.0f, 0.22f, showNormals ? 1.0f : 0.0f, 0.0f}};
-  vkCmdBeginRenderPass(cmd, &compBegin, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBeginRendering(cmd, &compRendering);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
   vkCmdSetScissor(cmd, 0, 1, &scissor);
@@ -536,7 +509,7 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
                      0, sizeof tmPush, &tmPush);
   vkCmdDraw(cmd, 3, 1, 0, 0);
   if (drawOverlays) drawOverlays();
-  vkCmdEndRenderPass(cmd);
+  vkCmdEndRendering(cmd);
 }
 
 }  // namespace lf

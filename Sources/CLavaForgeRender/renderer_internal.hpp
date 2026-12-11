@@ -257,6 +257,27 @@ inline void barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage,
   vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &memory, 0, nullptr, 0, nullptr);
 }
 
+/// Transitions an image subresource range between layouts with a pipeline barrier.
+inline void imageBarrier(VkCommandBuffer cmd, VkImage image,
+                         VkImageLayout oldLayout, VkImageLayout newLayout,
+                         VkPipelineStageFlags srcStage, VkAccessFlags srcAccess,
+                         VkPipelineStageFlags dstStage, VkAccessFlags dstAccess,
+                         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT,
+                         uint32_t baseLayer = 0, uint32_t layerCount = 1) {
+  VkImageMemoryBarrier b{
+    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+    .srcAccessMask = srcAccess,
+    .dstAccessMask = dstAccess,
+    .oldLayout = oldLayout,
+    .newLayout = newLayout,
+    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+    .image = image,
+    .subresourceRange = {aspect, 0, 1, baseLayer, layerCount},
+  };
+  vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
+}
+
 struct Volume {
   uint32_t res[3] = {0, 0, 0};
   Allocation particles;
@@ -454,7 +475,6 @@ struct Buffer {
   VkImage image = VK_NULL_HANDLE;
   VkDeviceMemory memory = VK_NULL_HANDLE;
   VkImageView view = VK_NULL_HANDLE;
-  VkFramebuffer framebuffer = VK_NULL_HANDLE;
   VkCommandBuffer cmd = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
   VkSemaphore done = VK_NULL_HANDLE;
@@ -478,7 +498,6 @@ struct RenderTarget {
   VkImage scene = VK_NULL_HANDLE;
   VmaAllocation sceneAlloc = VK_NULL_HANDLE;
   VkImageView sceneView = VK_NULL_HANDLE;
-  VkFramebuffer sceneFramebuffer = VK_NULL_HANDLE;
   VkDescriptorSet sceneSet = VK_NULL_HANDLE;
 
   VkImage depth = VK_NULL_HANDLE;
@@ -494,18 +513,16 @@ struct RenderTarget {
   VkImage hdrResolved = VK_NULL_HANDLE;
   VmaAllocation hdrResolvedAlloc = VK_NULL_HANDLE;
   VkImageView hdrResolvedView = VK_NULL_HANDLE;
-  VkFramebuffer hdrPresentFramebuffer = VK_NULL_HANDLE;
 
   /// Bloom pyramid and post-processing descriptor sets (post.hpp).
   PostTarget post;
 
   /// Only used when the exported dma-buf modifier supports TRANSFER_DST but
-  /// not COLOR_ATTACHMENT (e.g. NVIDIA DRM_FORMAT_MOD_LINEAR): compositePass
-  /// renders here and copies into the exported buffer.
+  /// not COLOR_ATTACHMENT (e.g. NVIDIA DRM_FORMAT_MOD_LINEAR): the composite
+  /// pass renders here and copies into the exported buffer.
   VkImage composite = VK_NULL_HANDLE;
   VmaAllocation compositeAlloc = VK_NULL_HANDLE;
   VkImageView compositeView = VK_NULL_HANDLE;
-  VkFramebuffer compositeFramebuffer = VK_NULL_HANDLE;
 
   /// Denoised ray-traced shadows (RT GPUs only; shadows.hpp).
   ShadowTarget shadow;
@@ -538,15 +555,6 @@ struct LFRenderer {
   /// Bindless mipmapped textures at set = 2, binding = 0 (textures.hpp).
   TextureStore textures{gpu};
 
-  // A frame is two passes. The first draws everything opaque into `scene`,
-  // an image of our own; the second copies it into the buffer the
-  // compositor gets and draws over it whatever has to see the opaque
-  // picture behind it — glass, which samples `scene` where its refracted
-  // ray lands, and then blended surfaces. The two passes are compatible
-  // (one subpass, the same formats), so every pipeline works in either.
-  VkRenderPass pass = VK_NULL_HANDLE;
-  VkRenderPass presentPass = VK_NULL_HANDLE;
-  VkRenderPass shadowPass = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
   VkSampler shadowSampler = VK_NULL_HANDLE;
 
@@ -556,7 +564,6 @@ struct LFRenderer {
   VmaAllocation shadowCubeAlloc = VK_NULL_HANDLE;
   VkImageView shadowCubeView = VK_NULL_HANDLE;
   VkImageView shadowFaceViews[kMaxShadowCubes * 6] = {};
-  VkFramebuffer shadowFramebuffers[kMaxShadowCubes * 6] = {};
   bool shadowCubeInitialized = false;
   uint32_t activeShadowCount = 0;
   float activeShadowRange[kMaxShadowCubes] = {};

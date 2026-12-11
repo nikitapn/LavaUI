@@ -13,7 +13,6 @@ struct PostTarget {
   VkImage bloom[kBloomMips] = {};
   VmaAllocation bloomAlloc[kBloomMips] = {};
   VkImageView bloomView[kBloomMips] = {};
-  VkFramebuffer bloomFb[kBloomMips] = {};
   /// Samples `hdrResolved` for bloom mip 0.
   VkDescriptorSet hdrSet = VK_NULL_HANDLE;
   VkDescriptorSet bloomSet[kBloomMips] = {};
@@ -31,12 +30,6 @@ struct PostProcess {
   ~PostProcess();
 
   Gpu &gpu;
-  VkRenderPass bloomDownPass = VK_NULL_HANDLE;
-  VkRenderPass bloomUpPass = VK_NULL_HANDLE;
-  /// Single-sample sRGB composite pass: tonemaps HDR + bloom, then hosts 3D
-  /// overlays (the renderer builds its overlay pipelines and output
-  /// framebuffers against this pass).
-  VkRenderPass compositePass = VK_NULL_HANDLE;
   VkDescriptorSetLayout tonemapSetLayout = VK_NULL_HANDLE;
   VkPipelineLayout bloomLayout = VK_NULL_HANDLE;
   VkPipelineLayout tonemapLayout = VK_NULL_HANDLE;
@@ -77,9 +70,11 @@ struct PostProcess {
   void destroyTarget(PostTarget &p);
 
   /// Bloom downsample + additive tent upsample, then the composite pass
-  /// (AgX tonemap into `targetFb`, followed by `drawOverlays` if provided).
-  void record(VkCommandBuffer cmd, const PostTarget &p, VkFramebuffer targetFb,
-              bool showNormals, const std::function<void()> &drawOverlays);
+  /// (AgX tonemap into `targetImage`/`targetView`, followed by `drawOverlays`
+  /// if provided). Leaves `targetImage` in COLOR_ATTACHMENT_OPTIMAL.
+  void record(VkCommandBuffer cmd, const PostTarget &p, VkImage targetImage,
+              VkImageView targetView, bool showNormals,
+              const std::function<void()> &drawOverlays);
 };
 
 }  // namespace lf

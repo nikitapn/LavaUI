@@ -18,20 +18,16 @@ LFRenderer::~LFRenderer() {
       if (p) vkDestroyPipeline(gpu.device, p, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
-      if (shadowFramebuffers[f]) vkDestroyFramebuffer(gpu.device, shadowFramebuffers[f], nullptr);
       if (shadowFaceViews[f]) vkDestroyImageView(gpu.device, shadowFaceViews[f], nullptr);
     }
     if (shadowCubeView) vkDestroyImageView(gpu.device, shadowCubeView, nullptr);
     if (shadowCube) vmaDestroyImage(gpu.allocator, shadowCube, shadowCubeAlloc);
     if (shadowSampler) vkDestroySampler(gpu.device, shadowSampler, nullptr);
-    if (shadowPass) vkDestroyRenderPass(gpu.device, shadowPass, nullptr);
     if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
     if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
     if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
-    if (pass) vkDestroyRenderPass(gpu.device, pass, nullptr);
-    if (presentPass) vkDestroyRenderPass(gpu.device, presentPass, nullptr);
     if (sampler) vkDestroySampler(gpu.device, sampler, nullptr);
     if (sceneSetLayout) vkDestroyDescriptorSetLayout(gpu.device, sceneSetLayout, nullptr);
   }

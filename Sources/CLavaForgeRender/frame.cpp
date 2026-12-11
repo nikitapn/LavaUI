@@ -346,24 +346,34 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // frame 0 so `shadowCube` is in READ_ONLY layout for descriptor binding 2.
   const bool runShadowPass = !gpu.hasRayQuery && stepVolumes && activeShadowCount > 0;
   if (runShadowPass || !shadowCubeInitialized) {
-    VkClearValue shadowClear{};
-    shadowClear.depthStencil = {1.0f, 0};
     VkViewport svp{0, 0, float(shadowSize), float(shadowSize), 0, 1};
     VkRect2D ssc{{0, 0}, {shadowSize, shadowSize}};
     const uint32_t slotsToVisit = shadowCubeInitialized ? activeShadowCount : kMaxShadowCubes;
+    imageBarrier(b.cmd, shadowCube, VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_IMAGE_ASPECT_DEPTH_BIT, 0, slotsToVisit * 6);
     for (uint32_t slot = 0; slot < slotsToVisit; ++slot) {
       const bool drawSlot = runShadowPass && (slot < activeShadowCount);
       for (uint32_t face = 0; face < 6; ++face) {
         const uint32_t layer = slot * 6 + face;
-        VkRenderPassBeginInfo shadowBegin{
-          .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-          .renderPass = shadowPass,
-          .framebuffer = shadowFramebuffers[layer],
-          .renderArea = {{0, 0}, {shadowSize, shadowSize}},
-          .clearValueCount = 1,
-          .pClearValues = &shadowClear,
+        VkRenderingAttachmentInfo depthAtt{
+          .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+          .imageView = shadowFaceViews[layer],
+          .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+          .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+          .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+          .clearValue = {.depthStencil = {1.0f, 0}},
         };
-        vkCmdBeginRenderPass(b.cmd, &shadowBegin, VK_SUBPASS_CONTENTS_INLINE);
+        VkRenderingInfo shadowRendering{
+          .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+          .renderArea = ssc,
+          .layerCount = 1,
+          .pDepthAttachment = &depthAtt,
+        };
+        vkCmdBeginRendering(b.cmd, &shadowRendering);
         if (drawSlot) {
           vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, shadowPipeline);
           vkCmdSetViewport(b.cmd, 0, 1, &svp);
@@ -382,13 +392,21 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                              0, sizeof sp, &sp);
           drawOpaque(b.cmd, b, frame, volumesDrawn);
         }
-        vkCmdEndRenderPass(b.cmd);
+        vkCmdEndRendering(b.cmd);
       }
     }
+    imageBarrier(b.cmd, shadowCube,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                 VK_ACCESS_SHADER_READ_BIT,
+                 VK_IMAGE_ASPECT_DEPTH_BIT, 0, slotsToVisit * 6);
     shadowCubeInitialized = true;
   }
 
-  VkClearValue clears[2];
+  VkClearValue colorClear{};
   // Convert sRGB clear colour into linear HDR so AgX + sRGB lands accurately.
   // Encoded, as everything in the HDR targets is (hdr_encode.glsl).
   {
@@ -396,21 +414,63 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                   srgbToLinear(camera.clear[2])};
     const float peak = std::max({c[0], c[1], c[2], 0.0f});
     for (int i = 0; i < 3; ++i) {
-      clears[0].color.float32[i] = std::max(c[i], 0.0f) / (1.0f + peak);
+      colorClear.color.float32[i] = std::max(c[i], 0.0f) / (1.0f + peak);
     }
   }
-  clears[0].color.float32[3] = camera.clear[3];
-  clears[1].depthStencil = {1.0f, 0};
-  VkRenderPassBeginInfo sceneBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = pass,
-    .framebuffer = t.sceneFramebuffer,
-    .renderArea = {{0, 0}, {t.width, t.height}},
-    .clearValueCount = 2,
-    .pClearValues = clears,
+  colorClear.color.float32[3] = camera.clear[3];
+
+  if (hasMsaa()) {
+    imageBarrier(b.cmd, t.msaaColor, VK_IMAGE_LAYOUT_UNDEFINED,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  }
+  imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  imageBarrier(b.cmd, t.depth, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+               VK_IMAGE_ASPECT_DEPTH_BIT);
+
+  VkRenderingAttachmentInfo sceneColor{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = hasMsaa() ? t.msaaColorView : t.sceneView,
+    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    .resolveMode = hasMsaa() ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
+    .resolveImageView = hasMsaa() ? t.sceneView : VK_NULL_HANDLE,
+    .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    .clearValue = colorClear,
+  };
+  VkRenderingAttachmentInfo sceneDepth{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = t.depthView,
+    .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
+    .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+    .clearValue = {.depthStencil = {1.0f, 0}},
   };
   VkViewport viewport{0, 0, float(t.width), float(t.height), 0, 1};
   VkRect2D scissor{{0, 0}, {t.width, t.height}};
+  VkRenderingInfo sceneRendering{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+    .renderArea = scissor,
+    .layerCount = 1,
+    .colorAttachmentCount = 1,
+    .pColorAttachments = &sceneColor,
+    .pDepthAttachment = &sceneDepth,
+  };
   PushConstants push{};
   std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
   std::memcpy(push.eye, camera.eye, sizeof push.eye);
@@ -419,7 +479,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   const bool showWire = (debugView & LF_DEBUG_WIREFRAME) != 0 && wirePipeline;
 
   // ── The scene: everything opaque (standard PBR/unlit, then wax) ──
-  vkCmdBeginRenderPass(b.cmd, &sceneBegin, VK_SUBPASS_CONTENTS_INLINE);
+  vkCmdBeginRendering(b.cmd, &sceneRendering);
   vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
   vkCmdSetViewport(b.cmd, 0, 1, &viewport);
   vkCmdSetScissor(b.cmd, 0, 1, &scissor);
@@ -475,17 +535,63 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // after tonemapping (pass 4). Their pipelines are built for that pass,
   // which this one is not compatible with, and drawn here too they were
   // light in the HDR image, bloomed and refracted through the glass.
-  vkCmdEndRenderPass(b.cmd);
+  vkCmdEndRendering(b.cmd);
 
-  // ── The compositor's buffer: the scene, then what looks through it ──
+  imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_SHADER_READ_BIT);
+  if (hasMsaa()) {
+    imageBarrier(b.cmd, t.msaaColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  }
+  imageBarrier(b.cmd, t.depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
+               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
+               VK_IMAGE_ASPECT_DEPTH_BIT);
+  imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_UNDEFINED,
+               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+
   // ── Pass 2: glass and see-through geometry into linear HDR (`hdrResolved`) ──
-  VkRenderPassBeginInfo presentBegin{
-    .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
-    .renderPass = presentPass,
-    .framebuffer = t.hdrPresentFramebuffer,
-    .renderArea = {{0, 0}, {t.width, t.height}},
+  VkRenderingAttachmentInfo presentColor{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = hasMsaa() ? t.msaaColorView : t.hdrResolvedView,
+    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    .resolveMode = hasMsaa() ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
+    .resolveImageView = hasMsaa() ? t.hdrResolvedView : VK_NULL_HANDLE,
+    .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+    .loadOp = hasMsaa() ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+    .storeOp = hasMsaa() ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
   };
-  vkCmdBeginRenderPass(b.cmd, &presentBegin, VK_SUBPASS_CONTENTS_INLINE);
+  VkRenderingAttachmentInfo presentDepth{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+    .imageView = t.depthView,
+    .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+    .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+  };
+  VkRenderingInfo presentRendering{
+    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+    .renderArea = scissor,
+    .layerCount = 1,
+    .colorAttachmentCount = 1,
+    .pColorAttachments = &presentColor,
+    .pDepthAttachment = &presentDepth,
+  };
+  vkCmdBeginRendering(b.cmd, &presentRendering);
   vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
                           1, &t.sceneSet, 0, nullptr);
   if (!hasMsaa()) {
@@ -509,10 +615,18 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
     }
   }
-  vkCmdEndRenderPass(b.cmd);
+  vkCmdEndRendering(b.cmd);
+  imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+               VK_ACCESS_SHADER_READ_BIT);
 
   // ── Passes 3 & 4: HDR bloom + AgX tonemap composite + crisp sRGB 3D overlays ──
-  post.record(b.cmd, t.post, exportViaCopy ? t.compositeFramebuffer : b.framebuffer,
+  post.record(b.cmd, t.post,
+              exportViaCopy ? t.composite : b.image,
+              exportViaCopy ? t.compositeView : b.view,
               showNormals, [&] {
     if (overlayTriVertices > 0 || overlayLineVertices > 0) {
       vkCmdPushConstants(b.cmd, layout,

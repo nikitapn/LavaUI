@@ -11,7 +11,6 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
     if (b.cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &b.cmd);
     if (b.fence) vkDestroyFence(gpu.device, b.fence, nullptr);
     if (b.done) vkDestroySemaphore(gpu.device, b.done, nullptr);
-    if (b.framebuffer) vkDestroyFramebuffer(gpu.device, b.framebuffer, nullptr);
     if (b.view) vkDestroyImageView(gpu.device, b.view, nullptr);
     if (b.image) vkDestroyImage(gpu.device, b.image, nullptr);
     if (b.memory) vkFreeMemory(gpu.device, b.memory, nullptr);
@@ -27,24 +26,18 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
   t.buffers.clear();
   shadows.destroyTarget(t.shadow);
   post.destroyTarget(t.post);
-  if (t.compositeFramebuffer) vkDestroyFramebuffer(gpu.device, t.compositeFramebuffer, nullptr);
   if (t.compositeView) vkDestroyImageView(gpu.device, t.compositeView, nullptr);
   if (t.composite) vmaDestroyImage(gpu.allocator, t.composite, t.compositeAlloc);
-  t.compositeFramebuffer = VK_NULL_HANDLE;
   t.compositeView = VK_NULL_HANDLE;
   t.composite = VK_NULL_HANDLE;
   t.compositeAlloc = VK_NULL_HANDLE;
-  if (t.hdrPresentFramebuffer) vkDestroyFramebuffer(gpu.device, t.hdrPresentFramebuffer, nullptr);
   if (t.hdrResolvedView) vkDestroyImageView(gpu.device, t.hdrResolvedView, nullptr);
   if (t.hdrResolved) vmaDestroyImage(gpu.allocator, t.hdrResolved, t.hdrResolvedAlloc);
-  t.hdrPresentFramebuffer = VK_NULL_HANDLE;
   t.hdrResolvedView = VK_NULL_HANDLE;
   t.hdrResolved = VK_NULL_HANDLE;
   t.hdrResolvedAlloc = VK_NULL_HANDLE;
-  if (t.sceneFramebuffer) vkDestroyFramebuffer(gpu.device, t.sceneFramebuffer, nullptr);
   if (t.sceneView) vkDestroyImageView(gpu.device, t.sceneView, nullptr);
   if (t.scene) vmaDestroyImage(gpu.allocator, t.scene, t.sceneAlloc);
-  t.sceneFramebuffer = VK_NULL_HANDLE;
   t.sceneView = VK_NULL_HANDLE;
   t.scene = VK_NULL_HANDLE;
   t.sceneAlloc = VK_NULL_HANDLE;
@@ -174,43 +167,6 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       return false;
     }
   }
-  VkImageView views[3] = {
-    hasMsaa() ? t.msaaColorView : t.sceneView,
-    t.depthView,
-    t.sceneView,
-  };
-  VkFramebufferCreateInfo fbInfo{
-    .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-    .renderPass = pass,
-    .attachmentCount = hasMsaa() ? 3u : 2u,
-    .pAttachments = views,
-    .width = t.width,
-    .height = t.height,
-    .layers = 1,
-  };
-  if (vkCreateFramebuffer(gpu.device, &fbInfo, nullptr, &t.sceneFramebuffer) != VK_SUCCESS) {
-    say(error, cap, "scene framebuffer failed");
-    return false;
-  }
-  VkImageView hdrViews[3] = {
-    hasMsaa() ? t.msaaColorView : t.hdrResolvedView,
-    t.depthView,
-    t.hdrResolvedView,
-  };
-  VkFramebufferCreateInfo hdrFbInfo{
-    .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-    .renderPass = presentPass,
-    .attachmentCount = hasMsaa() ? 3u : 2u,
-    .pAttachments = hdrViews,
-    .width = t.width,
-    .height = t.height,
-    .layers = 1,
-  };
-  if (vkCreateFramebuffer(gpu.device, &hdrFbInfo, nullptr, &t.hdrPresentFramebuffer) != VK_SUCCESS) {
-    say(error, cap, "HDR present framebuffer failed");
-    return false;
-  }
-
   gpu.writeSampler(t.sceneSet, 0, sampler, t.sceneView);
   if (!post.createTarget(t.post, t.width, t.height, t.hdrResolvedView, error, cap)) {
     return false;
@@ -235,19 +191,6 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     compViewInfo.format = kColorFormat;
     if (vkCreateImageView(gpu.device, &compViewInfo, nullptr, &t.compositeView) != VK_SUCCESS) {
       say(error, cap, "composite view failed");
-      return false;
-    }
-    VkFramebufferCreateInfo compFbInfo{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = post.compositePass,
-      .attachmentCount = 1,
-      .pAttachments = &t.compositeView,
-      .width = t.width,
-      .height = t.height,
-      .layers = 1,
-    };
-    if (vkCreateFramebuffer(gpu.device, &compFbInfo, nullptr, &t.compositeFramebuffer) != VK_SUCCESS) {
-      say(error, cap, "composite framebuffer failed");
       return false;
     }
   }
@@ -385,20 +328,6 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     };
     if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
       say(error, cap, "image view failed");
-      return false;
-    }
-    VkFramebufferCreateInfo fbInfo{
-      .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-      .renderPass = post.compositePass,
-      .attachmentCount = 1,
-      .pAttachments = &b.view,
-      .width = t.width,
-      .height = t.height,
-      .layers = 1,
-    };
-    if (vkCreateFramebuffer(gpu.device, &fbInfo, nullptr, &b.framebuffer) !=
-        VK_SUCCESS) {
-      say(error, cap, "framebuffer failed");
       return false;
     }
   }
