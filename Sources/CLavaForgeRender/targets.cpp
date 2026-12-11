@@ -417,7 +417,10 @@ void LFRenderer::keepUsableModifiers(const uint64_t *offered, size_t count) {
   auto probe = [&](VkFormatFeatureFlags feature, VkImageUsageFlags usage) {
     for (const auto &entry : entries) {
       if (entry.drmFormatModifierPlaneCount != 1) continue;
-      if (!(entry.drmFormatModifierTilingFeatures & feature)) continue;
+      // Every bit asked for, not any: NVIDIA's LINEAR has TRANSFER_SRC but
+      // not COLOR_ATTACHMENT, and passing it here renders straight into a
+      // VRAM dma-buf the AMD compositor cannot map (amdgpu CS -ENOMEM).
+      if ((entry.drmFormatModifierTilingFeatures & feature) != feature) continue;
       if (std::find(offered, offered + count, entry.drmFormatModifier) ==
           offered + count) {
         continue;
