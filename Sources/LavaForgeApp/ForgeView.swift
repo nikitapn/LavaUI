@@ -43,7 +43,12 @@ struct ForgeView: View {
                         BuildLog(log: log, onClose: { session.showsBuildLog = false })
                     }
                 }
+                .flexShrink(1)
+                .frame(minHeight: 0)
             }
+            .flexShrink(1)
+            .frame(minHeight: 0)
+            if !session.fullscreen { StatusBar(session: session) }
         }
         .background(Theme.current.background)
     }
@@ -114,6 +119,8 @@ struct ForgeView: View {
     }
 }
 
+/// Top transport bar: Play/Pause, Reset, and Clips when a lamp is selected.
+/// Debugging actions (Restart/Crash Engine) live in the Engine menu.
 private struct Toolbar: View {
     let session: ForgeSession
 
@@ -126,43 +133,14 @@ private struct Toolbar: View {
             background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
             cornerRadius: 6, padding: 7
         )
-        let mode = session.scene.gizmoMode
-        return HStack(height: .pt(44), padding: 8, alignment: .center, spacing: 8) {
+        return HStack(height: .pt(40), padding: 6, alignment: .center, spacing: 8) {
+            Spacer()
             Button(session.scene.paused ? "Play" : "Pause", style: style) {
                 session.togglePaused()
             }
             .agentId("play-pause")
             Button("Reset", style: style) { session.resetScene() }
                 .agentId("reset")
-            HStack(spacing: 4) {
-                Button("Move", style: mode == .move ? activeStyle : style) {
-                    session.setGizmoMode(.move)
-                }
-                .agentId("mode-move")
-                Button("Rotate", style: mode == .rotate ? activeStyle : style) {
-                    session.setGizmoMode(.rotate)
-                }
-                .agentId("mode-rotate")
-                Button("Scale", style: mode == .scale ? activeStyle : style) {
-                    session.setGizmoMode(.scale)
-                }
-                .agentId("mode-scale")
-            }
-            Button(session.scene.studioLight ? "Studio" : "Scene",
-                   style: session.scene.studioLight ? style : activeStyle) {
-                session.toggleStudioLight()
-            }
-            .agentId("lighting-mode")
-            HStack(spacing: 4) {
-                Button("Normals", style: session.debugView & 1 != 0 ? activeStyle : style) {
-                    session.toggleDebugView(1)
-                }
-                .agentId("debug-normals")
-                Button("Wire", style: session.debugView & 2 != 0 ? activeStyle : style) {
-                    session.toggleDebugView(2)
-                }
-                .agentId("debug-wire")
-            }
             if session.lampSelected {
                 Button("Clips", style: session.showsClips ? activeStyle : style) {
                     session.showsClips.toggle()
@@ -170,29 +148,39 @@ private struct Toolbar: View {
                 }
                 .agentId("clips")
             }
-            Button("Restart engine", style: style) { session.restartEngine() }
-                .agentId("restart")
-            Button("Crash engine", style: style) { session.crashEngine() }
-                .agentId("crash")
             Spacer()
+        }
+        .windowDrag()
+    }
+}
+
+/// Bottom status bar: scripts build/load status on the left, GPU and frame
+/// rate / frame time on the right.
+private struct StatusBar: View {
+    let session: ForgeSession
+
+    var body: some View {
+        HStack(height: .pt(26), padding: 0, alignment: .center, spacing: 12) {
             if session.project != nil {
                 Text(scriptsLine, color: scriptsColor, lineLimit: 1,
                      onClick: { session.showsBuildLog.toggle() })
-                    .flexShrink(1)
+                    .cursor(.pointer)
                     .agentId("scripts")
             }
+            Spacer()
             Text(statusLine, color: Theme.current.textDim, lineLimit: 1)
-                .flexShrink(1)
                 .agentId("status")
         }
-        .windowDrag()
+        .padding(EdgeInsets(top: 0, leading: 12, bottom: 0, trailing: 12))
+        .background(Theme.current.panel)
+        .agentId("status-bar")
     }
 
     /// What the scripts are doing: a build, the version loaded, or why not.
     private var scriptsLine: String {
         switch session.build {
         case .building: return "Building scripts…"
-        case .failed: return "Scripts: build failed"
+        case .failed: return "Scripts: build failed (click for log)"
         case .none where !session.canBuild: return "No scripts package"
         case .none, .built:
             if session.heldBack != nil { return "Scripts held back" }
@@ -210,13 +198,17 @@ private struct Toolbar: View {
 
     private var statusLine: String {
         switch session.status {
-        case .starting: "Starting engine…"
-        // A paused engine sends no frames, so the last rate would stand
-        // there unchanged; say paused instead.
-        case .running(let device) where session.scene.paused: "\(device) · paused"
-        case .running(let device): "\(device) · \(session.framesPerSecond) fps"
-        case .stopped: "Engine stopped"
-        case .unsupported: "No compositor"
+        case .starting: return "Starting engine…"
+        case .running(let device) where session.scene.paused: return "\(device) · paused"
+        case .running(let device):
+            let fps = session.framesPerSecond
+            if fps > 0 {
+                let ms = 1000.0 / Float(fps)
+                return String(format: "%@ · %d fps (%.1f ms)", device, fps, ms)
+            }
+            return "\(device) · 0 fps"
+        case .stopped: return "Engine stopped"
+        case .unsupported: return "No compositor"
         }
     }
 }
@@ -224,6 +216,7 @@ private struct Toolbar: View {
 /// The engine's scene, a row per node, indented by depth.
 private struct SceneTree: View {
     let session: ForgeSession
+    @State private var addMenuOpen = false
 
     var body: some View {
         let scene = session.scene
@@ -232,12 +225,12 @@ private struct SceneTree: View {
         let volumes = Set(scene.nodes.filter { $0.shape == .volume }.map(\.id))
         let btnStyle = ButtonStyle(
             background: Theme.current.background, hover: Theme.current.hover,
-            cornerRadius: 4, padding: 4
+            cornerRadius: 5, padding: 5
         )
         return VStack(width: .pt(220), spacing: 0) {
             // The window's buttons sit at its top-left, over the sidebar, as
             // LavaDebug's and Settings' do.
-            HStack(height: .pt(44), padding: 14, alignment: .center, spacing: 0) {
+            HStack(height: .pt(40), padding: 14, alignment: .center, spacing: 0) {
                 if WindowBridge.drawsOwnChrome { WindowControls() }
                 Spacer()
             }
@@ -246,19 +239,37 @@ private struct SceneTree: View {
                 Text("SCENE", color: Theme.current.textDim)
                 Spacer()
             }
-            .padding(EdgeInsets(top: 0, leading: 16, bottom: 6, trailing: 12))
+            .padding(EdgeInsets(top: 0, leading: 14, bottom: 6, trailing: 12))
             HStack(alignment: .center, spacing: 4) {
-                Button("+Cube", style: btnStyle) { session.addNode(kind: 1) }
-                Button("+Sph", style: btnStyle) { session.addNode(kind: 2) }
-                Button("+Cam", style: btnStyle) { session.addNode(kind: 5) }
-                Button("+Lgt", style: btnStyle) { session.addNode(kind: 6) }
+                Button("+ Add ▾", style: btnStyle) {
+                    addMenuOpen.toggle()
+                }
+                .agentId("add-node")
+                .overlay(isPresented: $addMenuOpen, alignment: .below) {
+                    VStack(width: .pt(164), padding: 4, spacing: 2) {
+                        addMenuItem("Cube") { session.addNode(kind: 1) }
+                        addMenuItem("Sphere") { session.addNode(kind: 2) }
+                        addMenuItem("Plane") { session.addNode(kind: 3) }
+                        addMenuItem("Group") { session.addNode(kind: 0) }
+                        Divider()
+                        addMenuItem("Fluid Volume") { session.addNode(kind: 4) }
+                        addMenuItem("Camera") { session.addNode(kind: 5) }
+                        addMenuItem("Light") { session.addNode(kind: 6) }
+                        Divider()
+                        addMenuItem("Import Model…") { session.importModel() }
+                    }
+                    .background(Theme.current.panel)
+                    .cornerRadius(6)
+                }
                 Spacer()
                 if scene.selected >= 0 {
                     Button("Dup", style: btnStyle) { session.duplicateSelected() }
+                        .agentId("duplicate-node")
                     Button("Del", style: btnStyle) { session.deleteSelected() }
+                        .agentId("delete-node")
                 }
             }
-            .padding(EdgeInsets(top: 0, leading: 8, bottom: 6, trailing: 8))
+            .padding(EdgeInsets(top: 0, leading: 10, bottom: 6, trailing: 10))
             ScrollView(.vertical) {
                 VStack(padding: 6, spacing: 1) {
                     ForEach(Array(scene.nodes.enumerated()), id: \.element.id) { pair in
@@ -274,6 +285,20 @@ private struct SceneTree: View {
             .flexGrow(1)
         }
         .background(Theme.current.panel)
+    }
+
+    private func addMenuItem(_ title: String, action: @escaping () -> Void) -> some View {
+        HStack(padding: 0, alignment: .center, spacing: 6, onClick: {
+            addMenuOpen = false
+            action()
+        }) {
+            Text(title, color: Theme.current.textPrimary, lineLimit: 1)
+            Spacer()
+        }
+        .padding(EdgeInsets(top: 6, leading: 10, bottom: 6, trailing: 10))
+        .hoverBackground(Theme.current.hover)
+        .cornerRadius(4)
+        .cursor(.pointer)
     }
 }
 
@@ -391,8 +416,47 @@ private struct Viewport: View {
     @State private var drag: (x: Float, y: Float, moved: Float, button: Int32, mods: Int32)?
     @State private var viewportSize = ViewportSizeBox()
 
+    private enum ShadingMode: Hashable {
+        case studio
+        case lit
+        case normals
+        case wireframe
+        case normalsWire
+    }
+
+    private var shadingSelection: Binding<ShadingMode> {
+        Binding<ShadingMode>(
+            get: {
+                switch session.debugView {
+                case 1: return .normals
+                case 2: return .wireframe
+                case 3: return .normalsWire
+                default: return session.scene.studioLight ? .studio : .lit
+                }
+            },
+            set: { mode in
+                switch mode {
+                case .studio: session.setShadingMode(studio: true, debug: 0)
+                case .lit: session.setShadingMode(studio: false, debug: 0)
+                case .normals: session.setShadingMode(studio: session.scene.studioLight, debug: 1)
+                case .wireframe: session.setShadingMode(studio: session.scene.studioLight, debug: 2)
+                case .normalsWire: session.setShadingMode(studio: session.scene.studioLight, debug: 3)
+                }
+            }
+        )
+    }
+
     var body: some View {
-        Canvas(
+        let gizmoBtn = ButtonStyle(
+            background: .clear, hover: Theme.current.hover,
+            cornerRadius: 5, padding: 6
+        )
+        let gizmoActive = ButtonStyle(
+            background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
+            cornerRadius: 5, padding: 6
+        )
+        let mode = session.scene.gizmoMode
+        return Canvas(
             label: "viewport",
             flexGrow: 1,
             minHeight: 60,
@@ -444,6 +508,42 @@ private struct Viewport: View {
         )
         .flexGrow(1)
         .agentId("viewport")
+        .overlay(alignment: .topLeading, inset: 10) {
+            if !session.fullscreen {
+                HStack(padding: 3, alignment: .center, spacing: 2) {
+                    Button("Move", style: mode == .move ? gizmoActive : gizmoBtn) {
+                        session.setGizmoMode(.move)
+                    }
+                    .agentId("mode-move")
+                    Button("Rotate", style: mode == .rotate ? gizmoActive : gizmoBtn) {
+                        session.setGizmoMode(.rotate)
+                    }
+                    .agentId("mode-rotate")
+                    Button("Scale", style: mode == .scale ? gizmoActive : gizmoBtn) {
+                        session.setGizmoMode(.scale)
+                    }
+                    .agentId("mode-scale")
+                }
+                .background(Theme.current.panel.opacity(0.88))
+                .cornerRadius(7)
+            }
+        }
+        .overlay(alignment: .topTrailing, inset: 10) {
+            if !session.fullscreen {
+                ComboBox(
+                    selection: shadingSelection,
+                    items: [
+                        ComboBoxItem("Studio", tag: .studio),
+                        ComboBoxItem("Lit", tag: .lit),
+                        ComboBoxItem("Normals", tag: .normals),
+                        ComboBoxItem("Wireframe", tag: .wireframe),
+                        ComboBoxItem("Normals + Wire", tag: .normalsWire),
+                    ],
+                    width: .pt(136)
+                )
+                .agentId("shading-mode")
+            }
+        }
     }
 
     private func paint(_ list: DrawList, _ frame: CanvasFrame) {
@@ -518,52 +618,64 @@ private struct PropertiesPanel: View {
                         let t = session.scene.selectedTransform
                         let radToDeg: Float = 180 / .pi
                         let degToRad: Float = .pi / 180
-
-                        TransformSection(
-                            title: "Position",
-                            x: t.position.x, y: t.position.y, z: t.position.z,
-                            nodeID: entry.id,
-                            onChange: { x, y, z in
-                                var next = session.scene.selectedTransform
-                                next.position = Vec3(x, y, z)
-                                session.setTransform(next)
-                            }
-                        )
                         let euler = t.eulerAngles
-                        TransformSection(
-                            title: "Rotation (°)",
-                            x: euler.x * radToDeg,
-                            y: euler.y * radToDeg,
-                            z: euler.z * radToDeg,
-                            nodeID: entry.id,
-                            onChange: { x, y, z in
-                                var next = session.scene.selectedTransform
-                                next.eulerAngles = Vec3(x * degToRad, y * degToRad, z * degToRad)
-                                session.setTransform(next)
-                            }
-                        )
-                        TransformSection(
-                            title: "Scale",
-                            x: t.scale.x, y: t.scale.y, z: t.scale.z,
-                            nodeID: entry.id,
-                            onChange: { x, y, z in
-                                var next = session.scene.selectedTransform
-                                next.scale = Vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01))
-                                session.setTransform(next)
-                            }
-                        )
+
+                        CollapsibleSection(title: "Transform") {
+                            TransformSection(
+                                title: "Position",
+                                x: t.position.x, y: t.position.y, z: t.position.z,
+                                nodeID: entry.id,
+                                onChange: { x, y, z in
+                                    var next = session.scene.selectedTransform
+                                    next.position = Vec3(x, y, z)
+                                    session.setTransform(next)
+                                }
+                            )
+                            TransformSection(
+                                title: "Rotation (°)",
+                                x: euler.x * radToDeg,
+                                y: euler.y * radToDeg,
+                                z: euler.z * radToDeg,
+                                nodeID: entry.id,
+                                onChange: { x, y, z in
+                                    var next = session.scene.selectedTransform
+                                    next.eulerAngles = Vec3(x * degToRad, y * degToRad, z * degToRad)
+                                    session.setTransform(next)
+                                }
+                            )
+                            TransformSection(
+                                title: "Scale",
+                                x: t.scale.x, y: t.scale.y, z: t.scale.z,
+                                nodeID: entry.id,
+                                onChange: { x, y, z in
+                                    var next = session.scene.selectedTransform
+                                    next.scale = Vec3(max(x, 0.01), max(y, 0.01), max(z, 0.01))
+                                    session.setTransform(next)
+                                }
+                            )
+                        }
                         if entry.shape == .mesh || entry.shape == .volume {
-                            MaterialSection(session: session)
+                            CollapsibleSection(title: "Material") {
+                                MaterialSection(session: session)
+                            }
                         }
                         if entry.shape == .camera {
-                            CameraSection(session: session, nodeID: entry.id)
+                            CollapsibleSection(title: "Camera") {
+                                CameraSection(session: session, nodeID: entry.id)
+                            }
                         }
                         if entry.shape == .light {
-                            LightSection(session: session)
+                            CollapsibleSection(title: "Light") {
+                                LightSection(session: session)
+                            }
                         }
                         if entry.shape == .volume {
-                            BulbSection(session: session)
-                            FluidPhysicsSection(session: session)
+                            CollapsibleSection(title: "Lamp / Bulb") {
+                                BulbSection(session: session)
+                            }
+                            CollapsibleSection(title: "Physics", initiallyExpanded: false) {
+                                FluidPhysicsSection(session: session)
+                            }
                         }
                     }
                 }
@@ -608,7 +720,6 @@ private struct CameraSection: View {
             cornerRadius: 6, padding: 6
         )
         return VStack(spacing: 8) {
-            Text("CAMERA", color: Theme.current.textDim)
             AxisField(axis: "W", accent: Theme.current.textSecondary, value: Float(cam.width), nodeID: nodeID) {
                 var next = session.scene.selectedCamera
                 next.width = UInt32(min(max($0.rounded(), 64), 3840))
@@ -655,8 +766,18 @@ private struct LightSection: View {
             background: Theme.current.selectionFill, hover: Theme.current.selectionFill,
             cornerRadius: 6, padding: 6
         )
+        let lightColor = Binding<Color>(
+            get: {
+                let c = session.scene.selectedLight.color
+                return Color(r: c.x, g: c.y, b: c.z, a: 1)
+            },
+            set: { nextColor in
+                var next = session.scene.selectedLight
+                next.color = Vec3(nextColor.r, nextColor.g, nextColor.b)
+                session.setLightConfig(next)
+            }
+        )
         return VStack(spacing: 8) {
-            Text("LIGHT", color: Theme.current.textDim)
             HStack(alignment: .center, spacing: 4) {
                 Button("Point", style: light.kind == .point ? activeStyle : style) {
                     var next = session.scene.selectedLight
@@ -704,21 +825,7 @@ private struct LightSection: View {
                     session.setLightConfig(next)
                 }
             }
-            FluidSlider(label: "Red", value: light.color.x, range: 0...1, decimals: 2) {
-                var next = session.scene.selectedLight
-                next.color.x = $0
-                session.setLightConfig(next)
-            }
-            FluidSlider(label: "Green", value: light.color.y, range: 0...1, decimals: 2) {
-                var next = session.scene.selectedLight
-                next.color.y = $0
-                session.setLightConfig(next)
-            }
-            FluidSlider(label: "Blue", value: light.color.z, range: 0...1, decimals: 2) {
-                var next = session.scene.selectedLight
-                next.color.z = $0
-                session.setLightConfig(next)
-            }
+            ColorPicker(color: lightColor, showsAlpha: false, showsHex: true)
         }
     }
 }
@@ -805,48 +912,60 @@ private struct NameField: View {
     }
 }
 
+private struct CollapsibleSection<Content: View>: View {
+    let title: String
+    let content: Content
+    @State private var expanded: Bool
+
+    init(title: String, initiallyExpanded: Bool = true, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+        self._expanded = State(wrappedValue: initiallyExpanded)
+    }
+
+    var body: some View {
+        VStack(spacing: 6) {
+            HStack(padding: 0, alignment: .center, spacing: 6, onClick: { expanded.toggle() }) {
+                Text(expanded ? "▾" : "▸", color: Theme.current.textDim)
+                Text(title.uppercased(), color: Theme.current.textDim)
+                Spacer()
+            }
+            .padding(EdgeInsets(top: 4, leading: 2, bottom: 4, trailing: 2))
+            .hoverBackground(Theme.current.hover)
+            .cornerRadius(4)
+            .cursor(.pointer)
+            if expanded {
+                VStack(spacing: 8) {
+                    content
+                }
+                .padding(EdgeInsets(top: 2, leading: 2, bottom: 4, trailing: 2))
+            }
+        }
+    }
+}
+
 private struct MaterialSection: View {
     let session: ForgeSession
 
     var body: some View {
-        let c = session.scene.selectedColor
         let em = session.scene.selectedEmissive
         let met = session.scene.selectedMetallic
         let rough = session.scene.selectedRoughness
-        return VStack(spacing: 6) {
-            Text("MATERIAL", color: Theme.current.textDim)
-            FluidSlider(label: "Red", value: c.x, range: 0...1, decimals: 2) {
-                var next = session.scene.selectedColor
-                next.x = $0
+        let colorBinding = Binding<Color>(
+            get: {
+                let c = session.scene.selectedColor
+                return Color(r: c.x, g: c.y, b: c.z, a: c.w)
+            },
+            set: { nextColor in
+                let next = Vec4(nextColor.r, nextColor.g, nextColor.b, max(nextColor.a, 0.05))
                 session.setMaterial(
                     color: next, emissive: session.scene.selectedEmissive,
                     metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
                 )
             }
-            FluidSlider(label: "Green", value: c.y, range: 0...1, decimals: 2) {
-                var next = session.scene.selectedColor
-                next.y = $0
-                session.setMaterial(
-                    color: next, emissive: session.scene.selectedEmissive,
-                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
-                )
-            }
-            FluidSlider(label: "Blue", value: c.z, range: 0...1, decimals: 2) {
-                var next = session.scene.selectedColor
-                next.z = $0
-                session.setMaterial(
-                    color: next, emissive: session.scene.selectedEmissive,
-                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
-                )
-            }
-            FluidSlider(label: "Alpha", value: c.w, range: 0.05...1, decimals: 2) {
-                var next = session.scene.selectedColor
-                next.w = $0
-                session.setMaterial(
-                    color: next, emissive: session.scene.selectedEmissive,
-                    metallic: session.scene.selectedMetallic, roughness: session.scene.selectedRoughness
-                )
-            }
+        )
+        return VStack(spacing: 8) {
+            ColorPicker(color: colorBinding, showsAlpha: true, showsHex: true)
             FluidSlider(label: "Emissive", value: em, range: 0...1, decimals: 2) {
                 session.setMaterial(
                     color: session.scene.selectedColor, emissive: $0,
@@ -876,7 +995,6 @@ private struct BulbSection: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            Text("BULB", color: Theme.current.textDim)
             FluidSlider(
                 label: "Intensity", value: session.scene.selectedBulbIntensity,
                 range: 0...10, decimals: 2
@@ -898,7 +1016,6 @@ private struct FluidPhysicsSection: View {
         )
         return VStack(spacing: 8) {
             HStack(alignment: .center, spacing: 6) {
-                Text("PHYSICS", color: Theme.current.textDim)
                 Spacer()
                 Button("Defaults", style: style) {
                     session.setFluidParams(FluidParams())

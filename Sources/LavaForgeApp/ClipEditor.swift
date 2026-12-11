@@ -19,7 +19,10 @@ struct ClipEditor: View {
                 transport(clip)
                 ClipTimeline(session: session, clip: clip)
                 ReleaseEditor(session: session, clip: clip)
-                KeyEditor(session: session, clip: clip).flexGrow(1)
+                KeyEditor(session: session, clip: clip)
+                    .flexGrow(1)
+                    .flexShrink(1)
+                    .frame(minHeight: 0)
             } else {
                 VStack(padding: 12, spacing: 0) {
                     Text("This lamp has no clips: it plays its built-in plume. New makes one to start from.",
@@ -29,6 +32,8 @@ struct ClipEditor: View {
                 .flexGrow(1)
             }
         }
+        .flexShrink(1)
+        .frame(minHeight: 0)
         .background(Theme.current.panel)
         .agentId("clip-editor")
     }
@@ -234,7 +239,7 @@ private struct KeyEditor: View {
             get: { key.ease == "linear" },
             set: { on in session.editClip { $0.keys[k].ease = on ? "linear" : nil } }
         )
-        return AnyView(VStack(padding: 8, spacing: 4) {
+        return AnyView(VStack(flexGrow: 1, padding: 8, spacing: 4) {
             HStack(alignment: .center, spacing: 6) {
                 Text("KEY \(k + 1) of \(clip.keys.count)", color: Theme.current.textDim)
                 ClipLabel("at")
@@ -253,9 +258,14 @@ private struct KeyEditor: View {
                         BoneRow(session: session, clip: clip, bone: bone, index: b, identity: "\(id)/\(bone.name)")
                     }
                 }
+                .padding(EdgeInsets(top: 0, leading: 0, bottom: 8, trailing: 0))
             }
             .flexGrow(1)
-        })
+            .flexShrink(1)
+            .frame(minHeight: 0)
+        }
+        .flexShrink(1)
+        .frame(minHeight: 0))
     }
 }
 

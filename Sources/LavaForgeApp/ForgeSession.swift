@@ -205,6 +205,17 @@ final class ForgeSession: @unchecked Sendable {
         link.send("SetDebugView") { try await $0.setDebugView(flags: next) }
     }
 
+    func setShadingMode(studio: Bool, debug: UInt8) {
+        if scene.studioLight != studio {
+            scene.studioLight = studio
+            link.send("SetStudioLight") { try await $0.setStudioLight(enabled: studio) }
+        }
+        if debugView != debug {
+            debugView = debug
+            link.send("SetDebugView") { try await $0.setDebugView(flags: debug) }
+        }
+    }
+
     func openCameraPreview(for nodeID: Int32) {
         let cam = scene.selectedCamera
         link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: nodeID) }
