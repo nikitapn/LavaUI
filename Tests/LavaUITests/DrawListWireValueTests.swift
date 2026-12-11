@@ -220,8 +220,9 @@ extension DrawListWireValueTests {
         let editor = try XCTUnwrap(Editor.openClient())
         let viewport = try XCTUnwrap(UIFont(path: LavaResources.root + "/fonts/Figtree-Regular.ttf", pixelSize: 14))
         let other = try XCTUnwrap(UIFont(path: LavaResources.root + "/fonts/Figtree-Bold.ttf", pixelSize: 14))
-        viewport.engineId = 7
-        other.engineId = 9
+        // Register the alternate face first so it occupies the valid host slot 0.
+        XCTAssertTrue(other.registerWithEngine(editor))
+        XCTAssertEqual(other.engineId, 0)
         let replayed = DrawList.captureEmbedded(editor: editor, scale: 1) {
             $0.drawEmbedded(frame, in: CanvasFrame(x: 10, y: 20, w: 100, h: 50), font: viewport, fonts: [3: other],
                             images: [:])
@@ -231,6 +232,7 @@ extension DrawListWireValueTests {
                 buffer.loadUnaligned(fromByteOffset: $0, as: CxxCanvas.canvas.GlyphInstance.self).fontId
             }
         }
-        XCTAssertEqual(fonts, [7, 9])
+        XCTAssertNotEqual(viewport.engineId, other.engineId, "Replay registers the viewport face")
+        XCTAssertEqual(fonts, [viewport.engineId, other.engineId])
     }
 }
