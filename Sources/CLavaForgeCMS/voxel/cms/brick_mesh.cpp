@@ -4,9 +4,6 @@
 #include <cmath>
 #include <format>
 
-#include <glm/common.hpp>
-#include <glm/vector_relational.hpp>
-
 #include "voxel/cms/qef.hpp"
 
 #include "tracy/Tracy.hpp"
@@ -20,7 +17,7 @@ float msSince(Clock::time_point t) {
   return std::chrono::duration<float, std::milli>(Clock::now() - t).count();
 }
 
-constexpr vec4 kContourColour{0.0f, 1.0f, 0.53f, 1.0f};
+const vec4 kContourColour{0.0f, 1.0f, 0.53f, 1.0f};
 
 struct Seg {
   Hermite a, b;
@@ -115,7 +112,7 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
   if (stride < 1) return;
   if (stride == 1 && !n.hasBrick()) return;
 
-  const float cosLo = std::cos(glm::radians(kFeatureMinAngleDeg));
+  const float cosLo = std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg))));
   const int shift = field.cellDepth() - int(n.depth);
   const ivec3 base = n.index * (1 << shift);
 
@@ -190,7 +187,7 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
               // The feature point sits on the face's own crease, so its normal
               // is the one the two crossings agree on rather than a gradient
               // resampled from a trilinear reconstruction.
-              fs.featN = glm::normalize(s.a.n + s.b.n);
+              fs.featN = hlslpp::normalize(s.a.n + s.b.n);
               if (!std::isfinite(fs.featN.x)) fs.featN = s.a.n;
               fs.isMiddle = !s.hasFeat;
               fs.isAmbiguous = s.ambiguous;
@@ -266,16 +263,16 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
             for (int dy = -1; dy <= 1; ++dy)
               for (int dx = -1; dx <= 1; ++dx) {
                 const ivec3 q(x + dx, y + dy, z + dz);
-                if (glm::any(glm::lessThan(q, ivec3(0)))
-                 || glm::any(glm::greaterThanEqual(q, ivec3(grid)))) continue;
+                if (hlslpp::any(q < ivec3(0))
+                 || hlslpp::any(q >= ivec3(grid))) continue;
                 stale[size_t((q.z * grid + q.y) * grid + q.x)] = 1;
               }
         }
   }
   const auto blockStale = [&](ivec3 origin, int span) {
-    for (int z = origin.z; z < origin.z + span; ++z)
-      for (int y = origin.y; y < origin.y + span; ++y)
-        for (int x = origin.x; x < origin.x + span; ++x)
+    for (int z = origin.z; z < int(origin.z) + span; ++z)
+      for (int y = origin.y; y < int(origin.y) + span; ++y)
+        for (int x = origin.x; x < int(origin.x) + span; ++x)
           if (stale[size_t((z * grid + y) * grid + x)]) return true;
     return false;
   };
@@ -305,7 +302,7 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
         if (!dirty && lo && hi) {
           vec3 nlo, nhi;
           field.nodeBounds(node, nlo, nhi);
-          dirty = !(glm::any(glm::lessThan(nhi, *lo)) || glm::any(glm::greaterThan(nlo, *hi)));
+          dirty = !(hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi));
         }
         if (!dirty) {
           const auto it = cache_.find(node);

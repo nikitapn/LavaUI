@@ -47,13 +47,13 @@ Fan fanTriangles(const vec3& fp, const std::vector<FaceSample>& loop, float crea
   const int n = static_cast<int>(loop.size());
   if (n == 0) return out;
 
-  const float cosCrease = std::cos(glm::radians(creaseDeg));
+  const float cosCrease = std::cos(float(hlslpp::radians(hlslpp::float1(creaseDeg))));
   std::vector<int> sharp;
   std::vector<int> rankOf(static_cast<size_t>(n), -1);
   for (int k = 0; k < n; ++k) {
     if (loop[static_cast<size_t>(k)].isMiddle) continue;
-    if (glm::dot(loop[static_cast<size_t>(k)].p1.n,
-                 loop[static_cast<size_t>(k)].p2.n) < cosCrease) {
+    if (float(hlslpp::dot(loop[static_cast<size_t>(k)].p1.n,
+                          loop[static_cast<size_t>(k)].p2.n)) < cosCrease) {
       rankOf[static_cast<size_t>(k)] = static_cast<int>(sharp.size());
       sharp.push_back(k);
     }
@@ -79,7 +79,7 @@ Fan fanTriangles(const vec3& fp, const std::vector<FaceSample>& loop, float crea
 
   std::vector<vec3> secN(static_cast<size_t>(nsec));
   for (int i = 0; i < nsec; ++i) {
-    const float m = glm::length(acc[static_cast<size_t>(i)]);
+    const float m = hlslpp::length(acc[static_cast<size_t>(i)]);
     secN[static_cast<size_t>(i)] = m > 1e-12f
       ? acc[static_cast<size_t>(i)] / m
       : acc[static_cast<size_t>(i)];
@@ -122,15 +122,15 @@ ShadedMesh buildShadedMesh(const std::vector<Triangle>& triangles,
   ShadedMesh mesh;
   if (triangles.empty()) return mesh;
 
-  const float cosCrease = std::cos(glm::radians(creaseDeg));
+  const float cosCrease = std::cos(float(hlslpp::radians(hlslpp::float1(creaseDeg))));
   const int nTri = static_cast<int>(triangles.size());
 
   std::vector<vec3> raw(static_cast<size_t>(nTri));
   std::vector<vec3> unit(static_cast<size_t>(nTri));
   for (int i = 0; i < nTri; ++i) {
     const Triangle& t = triangles[static_cast<size_t>(i)];
-    raw[static_cast<size_t>(i)] = glm::cross(t.v1 - t.v0, t.v2 - t.v0);
-    const float m = glm::length(raw[static_cast<size_t>(i)]);
+    raw[static_cast<size_t>(i)] = hlslpp::cross(t.v1 - t.v0, t.v2 - t.v0);
+    const float m = hlslpp::length(raw[static_cast<size_t>(i)]);
     unit[static_cast<size_t>(i)] = m > 1e-12f ? raw[static_cast<size_t>(i)] / m
                                               : raw[static_cast<size_t>(i)];
   }
@@ -168,7 +168,7 @@ ShadedMesh buildShadedMesh(const std::vector<Triangle>& triangles,
       const u32 base = static_cast<u32>(mesh.positions.size());
       for (int k = 0; k < 3; ++k) {
         vec3 n = shadingNormals[static_cast<size_t>(i * 3 + k)];
-        const float m = glm::length(n);
+        const float m = hlslpp::length(n);
         n = m > 1e-12f ? n / m : fn;
         mesh.positions.push_back(vs[k]);
         mesh.normals.push_back(n);
@@ -227,7 +227,7 @@ ShadedMesh buildShadedMesh(const std::vector<Triangle>& triangles,
 
   std::vector<vec3> vn(acc.size());
   for (size_t i = 0; i < acc.size(); ++i) {
-    const float m = glm::length(acc[i]);
+    const float m = hlslpp::length(acc[i]);
     vn[i] = m > 1e-12f ? acc[i] / m : acc[i];
   }
 
@@ -241,7 +241,7 @@ ShadedMesh buildShadedMesh(const std::vector<Triangle>& triangles,
     const u32 base = static_cast<u32>(mesh.positions.size());
     for (int k = 0; k < 3; ++k) {
       const vec3 averaged = vn[static_cast<size_t>(inv[static_cast<size_t>(i * 3 + k)])];
-      const vec3 n = (glm::dot(averaged, fn) >= cosCrease) ? averaged : fn;
+      const vec3 n = (float(hlslpp::dot(averaged, fn)) >= cosCrease) ? averaged : fn;
       mesh.positions.push_back(vs[k]);
       mesh.normals.push_back(n);
     }

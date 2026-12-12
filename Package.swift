@@ -497,8 +497,8 @@ var targets: [Target] = [
         cxxSettings: [
             .headerSearchPath("."),
             .headerSearchPath("third-party"),
+            .headerSearchPath("../../canvas/third-party/hlslpp/include"),
             .headerSearchPath("../../canvas/third-party/tracy/public"),
-            .define("GLM_FORCE_DEPTH_ZERO_TO_ONE"),
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan")]
     ),

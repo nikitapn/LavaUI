@@ -40,12 +40,12 @@ inline float perlin(vec2 p) {
   const float tx = p.x - fx, ty = p.y - fy;
   const float u = fade(tx), v = fade(ty);
 
-  const float n00 = glm::dot(gradient(ix,     iy),     vec2(tx,        ty));
-  const float n10 = glm::dot(gradient(ix + 1, iy),     vec2(tx - 1.0f, ty));
-  const float n01 = glm::dot(gradient(ix,     iy + 1), vec2(tx,        ty - 1.0f));
-  const float n11 = glm::dot(gradient(ix + 1, iy + 1), vec2(tx - 1.0f, ty - 1.0f));
+  const float n00 = hlslpp::dot(gradient(ix,     iy),     vec2(tx,        ty));
+  const float n10 = hlslpp::dot(gradient(ix + 1, iy),     vec2(tx - 1.0f, ty));
+  const float n01 = hlslpp::dot(gradient(ix,     iy + 1), vec2(tx,        ty - 1.0f));
+  const float n11 = hlslpp::dot(gradient(ix + 1, iy + 1), vec2(tx - 1.0f, ty - 1.0f));
 
-  return glm::mix(glm::mix(n00, n10, u), glm::mix(n01, n11, u), v);
+  return std::lerp(std::lerp(n00, n10, u), std::lerp(n01, n11, u), v);
 }
 
 constexpr int   kTerrainOctaves   = 4;

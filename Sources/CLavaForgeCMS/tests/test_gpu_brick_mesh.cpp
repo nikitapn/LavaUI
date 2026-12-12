@@ -142,7 +142,7 @@ Headless& headless() {
 int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps) {
   const float cell = eps * 8.0f;
   const auto key = [&](const vec3& p) {
-    const ivec3 q(glm::floor(p / cell));
+    const ivec3 q(hlslpp::floor(p / cell));
     return (i64(q.x) * 73856093) ^ (i64(q.y) * 19349663) ^ (i64(q.z) * 83492791);
   };
   const size_t nb = b.positions.size() / 3;
@@ -155,7 +155,7 @@ int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps) {
   int missing = 0;
   for (size_t t = 0; t < a.positions.size() / 3; ++t) {
     const vec3 c = (a.positions[t * 3] + a.positions[t * 3 + 1] + a.positions[t * 3 + 2]) / 3.0f;
-    const ivec3 q(glm::floor(c / cell));
+    const ivec3 q(hlslpp::floor(c / cell));
     bool found = false;
     for (int dz = -1; dz <= 1 && !found; ++dz)
       for (int dy = -1; dy <= 1 && !found; ++dy)
@@ -168,8 +168,8 @@ int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps) {
             if (used[u]) continue;
             bool same = true;
             for (int v = 0; v < 3 && same; ++v) {
-              same = glm::length(a.positions[t * 3 + size_t(v)] - b.positions[u * 3 + size_t(v)]) <= eps
-                  && glm::dot(a.normals[t * 3 + size_t(v)], b.normals[u * 3 + size_t(v)]) > 0.999f;
+              same = float(hlslpp::length(a.positions[t * 3 + size_t(v)] - b.positions[u * 3 + size_t(v)])) <= eps
+                  && float(hlslpp::dot(a.normals[t * 3 + size_t(v)], b.normals[u * 3 + size_t(v)])) > 0.999f;
             }
             if (same) {
               used[u] = 1;

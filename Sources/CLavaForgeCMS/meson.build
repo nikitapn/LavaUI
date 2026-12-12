@@ -7,6 +7,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     '.',
     'include',
     'third-party',
+    '../../canvas/third-party/hlslpp/include',
     '../../canvas/third-party/tracy/public',
   )
 
@@ -26,7 +27,6 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     ],
     include_directories: cms_inc,
     dependencies: [vulkan_dep, gtest_dep, gmock_dep],
-    cpp_args: ['-DGLM_FORCE_DEPTH_ZERO_TO_ONE'],
     override_options: ['optimization=2'],
   )
 

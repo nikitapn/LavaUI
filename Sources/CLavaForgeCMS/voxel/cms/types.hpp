@@ -15,11 +15,9 @@
 #include "voxel/noise.hpp"
 #include "voxel/sdf.hpp"
 
-#include <glm/vec3.hpp>
-
 namespace cms {
 
-using glm::ivec3;
+using ::ivec3;
 
 // Open addressing with the values in a flat vector: fewer cache misses per
 // probe than std::unordered_map's node-per-entry. Values move on insert, so
@@ -49,7 +47,7 @@ enum class Scene : u32 {
 using DensityFn = std::function<float(const vec3&)>;
 
 // Corner order matches cms_uniform_grid._CORNER_OFFSETS / Morton 3-bit.
-constexpr std::array<ivec3, 8> kCornerOffsets = {{
+inline const std::array<ivec3, 8> kCornerOffsets = {{
   {0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {1, 1, 0},
   {0, 0, 1}, {1, 0, 1}, {0, 1, 1}, {1, 1, 1},
 }};
@@ -144,7 +142,7 @@ inline vec3 sdfGradient(const vec3& p, const DensityFn& sdf) {
     (sdf(p + vec3(0, h, 0)) - sdf(p - vec3(0, h, 0))) / (2.0f * h),
     (sdf(p + vec3(0, 0, h)) - sdf(p - vec3(0, 0, h))) / (2.0f * h),
   };
-  const float m = glm::length(g);
+  const float m = hlslpp::length(g);
   return m > 1e-12f ? g / m : g;
 }
 

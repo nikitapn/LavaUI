@@ -35,13 +35,6 @@
 #include <GLFW/glfw3native.h>
 #endif
 
-#define GLM_ENABLE_EXPERIMENTAL
-#include <glm/gtx/string_cast.hpp>
-
-std::ostream& operator<<(std::ostream& out, const vec2& v2) { return out << glm::to_string(v2); }
-std::ostream& operator<<(std::ostream& out, const vec3& v3) { return out << glm::to_string(v3); }
-std::ostream& operator<<(std::ostream& out, const vec4& v4) { return out << glm::to_string(v4); }
-
 class Timer {
   float currentTime = 0.0f;
 public:

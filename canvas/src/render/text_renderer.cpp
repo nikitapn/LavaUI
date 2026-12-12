@@ -7,8 +7,6 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#include <glm/gtc/matrix_transform.hpp>
-
 #include "render/font.hpp"
 #include "render/render_device.hpp"
 #include "render/shaders.hpp"

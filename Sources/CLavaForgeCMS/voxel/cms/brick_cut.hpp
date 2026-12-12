@@ -94,7 +94,10 @@ public:
   u8  levelOfBrick(ivec3 b) const;
   CutReason reasonOfBrick(ivec3 b) const;
   u8  levelOfCell(ivec3 fineCell) const {
-    return levelOfBrick(fineCell >> static_cast<int>(kBrickLogCells));
+    // Avoid hlslpp's `int3 >> uint` overload which shifts left in upstream hlslpp.
+    return levelOfBrick(ivec3(int(fineCell.x) >> int(kBrickLogCells),
+                              int(fineCell.y) >> int(kBrickLogCells),
+                              int(fineCell.z) >> int(kBrickLogCells)));
   }
 
   // The node meshing each block of the cut, with the brick-grid origin of its

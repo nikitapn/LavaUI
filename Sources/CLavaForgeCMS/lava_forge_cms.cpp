@@ -23,7 +23,7 @@ static float smoothstepF(float e0, float e1, float x) {
 // painted materials blend smoothly into automatic slope/height terrain.
 static void autoMaterialWeights(const vec3 &p, const vec3 &n,
                                 float &wRock, float &wDirt, float &wSnow) {
-  const float up = std::clamp(n.y, 0.0f, 1.0f);
+  const float up = std::clamp(float(n.y), 0.0f, 1.0f);
   const float macro = noise::perlin(vec2(p.x * 0.045f, p.z * 0.045f));
   const float snowLine = -1.5f + macro * 5.0f;
   const float snowElev = smoothstepF(snowLine - 3.5f, snowLine + 3.5f, p.y);
@@ -77,7 +77,7 @@ struct LFCmsVolume {
   uint32_t chunkOfPoint(const vec3 &p) const {
     const float lo = field.domainLo();
     const float span = std::max(2.0f * field.extent(), 1e-4f);
-    const vec3 t = glm::clamp((p - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
+    const vec3 t = hlslpp::clamp((p - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
     const uint32_t cx = static_cast<uint32_t>(t.x * float(kChunkSide));
     const uint32_t cy = static_cast<uint32_t>(t.y * float(kChunkSide));
     const uint32_t cz = static_cast<uint32_t>(t.z * float(kChunkSide));
@@ -87,8 +87,8 @@ struct LFCmsVolume {
   uint64_t chunksInBounds(const vec3 &loPt, const vec3 &hiPt) const {
     const float lo = field.domainLo();
     const float span = std::max(2.0f * field.extent(), 1e-4f);
-    const vec3 t0 = glm::clamp((loPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
-    const vec3 t1 = glm::clamp((hiPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
+    const vec3 t0 = hlslpp::clamp((loPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
+    const vec3 t1 = hlslpp::clamp((hiPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
     const int x0 = int(t0.x * float(kChunkSide)), x1 = int(t1.x * float(kChunkSide));
     const int y0 = int(t0.y * float(kChunkSide)), y1 = int(t1.y * float(kChunkSide));
     const int z0 = int(t0.z * float(kChunkSide)), z1 = int(t1.z * float(kChunkSide));
@@ -107,8 +107,8 @@ struct LFCmsVolume {
     v.normal[0] = nm.x;  v.normal[1] = nm.y;  v.normal[2] = nm.z;
 
     const vec3 g = (p - vec3(lo)) * invCell;
-    const cms::ivec3 c0 = glm::clamp(cms::ivec3(glm::floor(g)), cms::ivec3(0), cms::ivec3(maxIdx));
-    const vec3 f = glm::clamp(g - vec3(c0), vec3(0.0f), vec3(1.0f));
+    const cms::ivec3 c0 = hlslpp::clamp(cms::ivec3(hlslpp::floor(g)), cms::ivec3(0), cms::ivec3(maxIdx));
+    const vec3 f = hlslpp::clamp(g - vec3(c0), vec3(0.0f), vec3(1.0f));
     float aRock = 0.0f, aDirt = 0.0f, aSnow = 0.0f;
     bool computedAuto = false;
     float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f;
@@ -275,9 +275,14 @@ void lf_cms_apply_box(LFCmsVolume *vol,
   s.box.center = vec3(cx, cy, cz);
   s.box.half = vec3(hx, hy, hz);
   if (rot3x3) {
-    std::memcpy(glm::value_ptr(s.box.rot), rot3x3, 9 * sizeof(float));
+    // Column-major 3x3 from the C API: each column is a local->world basis
+    // vector, stored as a row of BoxBrush::rot.
+    s.box.rot = mat3(
+      vec3(rot3x3[0], rot3x3[1], rot3x3[2]),
+      vec3(rot3x3[3], rot3x3[4], rot3x3[5]),
+      vec3(rot3x3[6], rot3x3[7], rot3x3[8]));
   } else {
-    s.box.rot = mat3(1.0f);
+    s.box.rot = mat3::identity();
   }
   vol->field.applyStroke(s);
   vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
@@ -384,7 +389,7 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
   const cms::LodView v{vec3(eye_x, eye_y, eye_z), focal_px,
                        std::clamp(pixel_error, 0.5f, 64.0f)};
   const float step = 0.5f * vol->field.cellSize() * float(cms::kBrickCells);
-  if (glm::length(v.eye - vol->lastCutView.eye) < step &&
+  if (float(hlslpp::length(v.eye - vol->lastCutView.eye)) < step &&
       std::fabs(v.focalPx - vol->lastCutView.focalPx) < 1.0f &&
       std::fabs(v.pixelError - vol->lastCutView.pixelError) < 1e-3f) {
     return 0;

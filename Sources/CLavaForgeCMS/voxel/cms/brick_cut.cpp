@@ -3,9 +3,6 @@
 #include <algorithm>
 #include <cmath>
 
-#include <glm/common.hpp>
-#include <glm/vector_relational.hpp>
-
 namespace cms {
 
 void BrickCut::rebuild(const BrickField& field) {
@@ -177,9 +174,9 @@ bool BrickCut::stitchCut(const BrickField& field) {
   for (const auto& [origin, span] : refine) {
     const u8 lv = levelOfBrick(origin);
     fillBlock(origin, span, u8(lv + 1));
-    for (int z = origin.z; z < origin.z + span; ++z)
-      for (int y = origin.y; y < origin.y + span; ++y)
-        for (int x = origin.x; x < origin.x + span; ++x)
+    for (int z = origin.z; z < int(origin.z) + span; ++z)
+      for (int y = origin.y; y < int(origin.y) + span; ++y)
+        for (int x = origin.x; x < int(origin.x) + span; ++x)
           stitched_[size_t((z * grid_ + y) * grid_ + x)] = 1;
     changed = true;
   }
@@ -187,15 +184,15 @@ bool BrickCut::stitchCut(const BrickField& field) {
 }
 
 void BrickCut::fillReason(ivec3 origin, int span, CutReason why) {
-  for (int z = origin.z; z < origin.z + span; ++z)
-    for (int y = origin.y; y < origin.y + span; ++y)
-      for (int x = origin.x; x < origin.x + span; ++x)
+  for (int z = origin.z; z < int(origin.z) + span; ++z)
+    for (int y = origin.y; y < int(origin.y) + span; ++y)
+      for (int x = origin.x; x < int(origin.x) + span; ++x)
         wantReason_[size_t((z * grid_ + y) * grid_ + x)] = u8(why);
 }
 
 CutReason BrickCut::reasonOfBrick(ivec3 b) const {
   if (reason_.size() != level_.size()) return CutReason::Fixed;
-  b = glm::clamp(b, ivec3(0), ivec3(grid_ - 1));
+  b = hlslpp::clamp(b, ivec3(0), ivec3(grid_ - 1));
   return CutReason(reason_[size_t((b.z * grid_ + b.y) * grid_ + b.x)]);
 }
 
@@ -208,7 +205,7 @@ void BrickCut::forget(const BrickField& field, const vec3& lo, const vec3& hi) {
     if (shape_[i] < 0 && error_[i] < 0.0f && !faceHiddenKnown_[i]) continue;
     vec3 nlo, nhi;
     field.nodeBounds(i, nlo, nhi);
-    if (glm::any(glm::lessThan(nhi, lo)) || glm::any(glm::greaterThan(nlo, hi))) continue;
+    if (hlslpp::any(nhi < lo) || hlslpp::any(nlo > hi)) continue;
     shape_[i] = -1;
     error_[i] = -1.0f;
     faceHiddenKnown_[i] = 0;
@@ -228,7 +225,7 @@ bool BrickCut::coarseEnough(const BrickField& field, u32 node, CutReason& why) {
     if (error_[node] < 0.0f) error_[node] = geometricError(field, node);
     vec3 lo, hi;
     field.nodeBounds(node, lo, hi);
-    const float dist = glm::length(glm::max(glm::max(lo - view_->eye, view_->eye - hi), vec3(0.0f)));
+    const float dist = hlslpp::length(hlslpp::max(hlslpp::max(lo - view_->eye, view_->eye - hi), vec3(0.0f)));
     if (error_[node] * view_->focalPx <= view_->pixelError * dist) return true;
     why = CutReason::ViewError;
   }
@@ -279,7 +276,7 @@ float BrickCut::geometricError(const BrickField& field, u32 node) const {
         float minDot = 1.0f;
         for (int i = 0; i < count; ++i)
           for (int j = i + 1; j < count; ++j)
-            minDot = std::min(minDot, glm::dot(normals[i], normals[j]));
+            minDot = std::min(minDot, float(hlslpp::dot(normals[i], normals[j])));
         worst = std::max(worst, h * std::acos(std::clamp(minDot, -1.0f, 1.0f)) / 8.0f);
       }
     }
@@ -301,14 +298,14 @@ void BrickCut::chooseUniform(const BrickField& field, u32 node, int want) {
 }
 
 u8 BrickCut::levelOfBrick(ivec3 b) const {
-  b = glm::clamp(b, ivec3(0), ivec3(grid_ - 1));
+  b = hlslpp::clamp(b, ivec3(0), ivec3(grid_ - 1));
   return level_[size_t((b.z * grid_ + b.y) * grid_ + b.x)];
 }
 
 void BrickCut::fillBlock(ivec3 origin, int span, u8 value) {
-  for (int z = origin.z; z < origin.z + span; ++z)
-    for (int y = origin.y; y < origin.y + span; ++y)
-      for (int x = origin.x; x < origin.x + span; ++x)
+  for (int z = origin.z; z < int(origin.z) + span; ++z)
+    for (int y = origin.y; y < int(origin.y) + span; ++y)
+      for (int x = origin.x; x < int(origin.x) + span; ++x)
         level_[size_t((z * grid_ + y) * grid_ + x)] = value;
 }
 
@@ -322,7 +319,7 @@ CutReason BrickCut::representable(const BrickField& field, u32 node) const {
   if (stride <= 1) return CutReason::Coarsest;
   const int shift = field.cellDepth() - int(n.depth);
   const ivec3 base = n.index * (1 << shift);
-  const float cosLo = std::cos(glm::radians(lodAngleDeg_));
+  const float cosLo = std::cos(float(hlslpp::radians(hlslpp::float1(lodAngleDeg_))));
   const float tol = kHiddenDetailCells * field.cellSize();
 
   for (u32 cz = 0; cz < kBrickCells; ++cz) {
@@ -352,7 +349,7 @@ CutReason BrickCut::representable(const BrickField& field, u32 node) const {
         }
         for (int i = 0; i < count; ++i)
           for (int j = i + 1; j < count; ++j)
-            if (glm::dot(normals[i], normals[j]) < cosLo) return CutReason::NormalAngle;
+            if (float(hlslpp::dot(normals[i], normals[j])) < cosLo) return CutReason::NormalAngle;
       }
     }
   }
@@ -365,7 +362,7 @@ void BrickCut::chooseCut(const BrickField& field, u32 node, const vec3* lo, cons
   if (lo && hi) { // region-limited refresh: leave the rest of the cut alone
     vec3 nlo, nhi;
     field.nodeBounds(node, nlo, nhi);
-    if (glm::any(glm::lessThan(nhi, *lo)) || glm::any(glm::greaterThan(nlo, *hi))) return;
+    if (hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi)) return;
   }
   // The root has no coarser level; below it, the parent's refusal (written
   // over this block when it recursed) is the reason this block is not coarser.
@@ -401,8 +398,8 @@ void BrickCut::balanceCut() {
               for (int dx = -1; dx <= 1; ++dx) {
                 if (std::abs(dx) + std::abs(dy) + std::abs(dz) > 2) continue; // faces + edges
                 const ivec3 nb = b + ivec3(dx, dy, dz);
-                if (glm::any(glm::lessThan(nb, ivec3(0)))
-                 || glm::any(glm::greaterThanEqual(nb, ivec3(grid_)))) continue;
+                if (hlslpp::any(nb < ivec3(0))
+                 || hlslpp::any(nb >= ivec3(grid_))) continue;
                 worst = std::max(worst, levelOfBrick(nb));
               }
           if (worst <= lv + 1) continue;
@@ -422,8 +419,8 @@ u32 BrickCut::nodeOfBrick(const BrickField& field, ivec3 b, u8 depth) const {
     const FieldNode& n = field.nodes()[idx];
     if (n.isLeaf()) return idx;
     const int shift = field.brickDepth() - d - 1;
-    idx = n.child0 + u32(((b.x >> shift) & 1) + 2 * ((b.y >> shift) & 1)
-                       + 4 * ((b.z >> shift) & 1));
+    idx = n.child0 + u32(((int(b.x) >> shift) & 1) + 2 * ((int(b.y) >> shift) & 1)
+                       + 4 * ((int(b.z) >> shift) & 1));
   }
   return idx;
 }

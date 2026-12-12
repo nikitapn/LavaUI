@@ -52,7 +52,7 @@ Canonical lists are `packaging/deps/debian.txt` and `packaging/deps/arch.txt`. `
 
 They cover four groups, not just the engine:
 
-- **canvas / LavaUI** — Vulkan, GLFW, FreeType, HarfBuzz, GLM, GLib, libdbusmenu-glib, librsvg, cairo, X11, libdrm, Boost.Stacktrace
+- **canvas / LavaUI** — Vulkan, GLFW, FreeType, HarfBuzz, GLib, libdbusmenu-glib, librsvg, cairo, X11, libdrm, Boost.Stacktrace
 - **compositor** — wlroots 0.19, wayland, xkbcommon, pixman, libseat, libinput, libdisplay-info, libliftoff, libsystemd, seatd, Xwayland
 - **NPRPC** — Boost headers + program_options
 - **apps** — libpulse (panel volume), libarchive (LavaExplorer's archives)

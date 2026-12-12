@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <ostream>
 
 using i8  = std::int8_t;
 using u8  = std::uint8_t;
@@ -13,27 +14,44 @@ using u64 = std::uint64_t;
 using f32 = float;
 using f64 = double;
 
-#include <glm/vec2.hpp>
-#include <glm/vec3.hpp>
-#include <glm/vec4.hpp>
-#include <glm/mat3x3.hpp>
-#include <glm/mat4x4.hpp>
-#include <glm/ext/quaternion_float.hpp>
+#ifndef HLSLPP_FEATURE_TRANSFORM
+#define HLSLPP_FEATURE_TRANSFORM
+#endif
+#ifndef HLSLPP_LOGICAL_LAYOUT
+#define HLSLPP_LOGICAL_LAYOUT 0  // HLSLPP_LOGICAL_LAYOUT_ROW_MAJOR
+#endif
+#ifndef HLSLPP_COORDINATES
+#define HLSLPP_COORDINATES 1     // HLSLPP_COORDINATES_RIGHT_HANDED
+#endif
 
-using glm::vec2;
-using glm::vec3;
-using glm::vec4;
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#endif
+#include <hlsl++.h>
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
-using glm::mat3;
-using glm::mat4;
+using vec2  = hlslpp::float2;
+using vec3  = hlslpp::float3;
+using vec4  = hlslpp::float4;
+using ivec3 = hlslpp::int3;
+using ivec4 = hlslpp::int4;
+using uvec4 = hlslpp::uint4;
 
-using glm::quat;
+using mat3 = hlslpp::float3x3;
+using mat4 = hlslpp::float4x4;
 
-#define GLM_ENABLE_EXPERIMENTAL
-#include <glm/gtx/string_cast.hpp>
+using quat = hlslpp::quaternion;
 
-inline std::ostream& operator<<(std::ostream& out, const vec2& v2) { return out << glm::to_string(v2); }
-inline std::ostream& operator<<(std::ostream& out, const vec3& v3) { return out << glm::to_string(v3); }
-inline std::ostream& operator<<(std::ostream& out, const vec4& v4) { return out << glm::to_string(v4); }
-
-#include <glm/gtc/type_ptr.hpp>
+inline std::ostream& operator<<(std::ostream& out, const vec2& v) {
+  return out << '(' << float(v.x) << ", " << float(v.y) << ')';
+}
+inline std::ostream& operator<<(std::ostream& out, const vec3& v) {
+  return out << '(' << float(v.x) << ", " << float(v.y) << ", " << float(v.z) << ')';
+}
+inline std::ostream& operator<<(std::ostream& out, const vec4& v) {
+  return out << '(' << float(v.x) << ", " << float(v.y) << ", " << float(v.z) << ", " << float(v.w) << ')';
+}

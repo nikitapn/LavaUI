@@ -14,9 +14,9 @@ namespace cms {
 // along the crease instead of being clamped to a cell wall.
 
 struct SvdNx3 {
-  mat3 V{1.0f};   // eigenvectors of AᵀA as columns; also right singular vectors of A
-  vec3 S{0.0f};   // singular values of A, descending
-  vec3 x{0.0f};   // minimizer of ||Ax - b|| in the shifted frame
+  mat3 V = mat3::identity();  // eigenvectors of AᵀA as rows; also right singular vectors of A
+  vec3 S{0.0f};               // singular values of A, descending
+  vec3 x{0.0f};               // minimizer of ||Ax - b|| in the shifted frame
 };
 
 inline void jacobiEigen3(float a[3][3], float d[3], float v[3][3]) {
@@ -104,10 +104,10 @@ inline SvdNx3 solveQefNx3(const vec3* nrm, const float* rhs, int n, float rcond 
   for (int c = 0; c < 3; ++c) {
     if (out.S[c] > cutoff && out.S[c] > 1e-12f) {
       const float s2 = out.S[c] * out.S[c];
-      tmp[c] = glm::dot(out.V[c], ATb) / s2;
+      tmp[c] = float(hlslpp::dot(out.V[c], ATb)) / s2;
     }
   }
-  out.x = out.V * tmp;
+  out.x = hlslpp::mul(tmp, out.V);
   return out;
 }
 
@@ -155,8 +155,8 @@ inline bool nearestInSpan(const vec3& pt, const mat3& null, int nnull,
     float t0, t1;
     if (!clipLine(o, v, lo, hi, eps, t0, t1)) return;
     // o is the line's point nearest pt, so the answer is t = 0 clamped.
-    const vec3 q = glm::clamp(o + v * std::clamp(0.0f, t0, t1), lo, hi);
-    const float d = glm::length(q - pt);
+    const vec3 q = hlslpp::clamp(o + v * std::clamp(0.0f, t0, t1), lo, hi);
+    const float d = hlslpp::length(q - pt);
     if (d < best) {
       best = d;
       out = q;
@@ -185,11 +185,11 @@ inline std::pair<vec3, vec3> loopSpan(const std::vector<FaceSample>& loop,
   vec3 mn( 1e30f), mx(-1e30f);
   for (const auto& s : loop) {
     for (const vec3& p : {s.p1.p, s.p2.p, s.featP}) {
-      mn = glm::min(mn, p);
-      mx = glm::max(mx, p);
+      mn = hlslpp::min(mn, p);
+      mx = hlslpp::max(mx, p);
     }
   }
-  return {glm::max(mn, cellLo), glm::min(mx, cellHi)};
+  return {hlslpp::max(mn, cellLo), hlslpp::min(mx, cellHi)};
 }
 
 // Folds in the fan around `fp`, counted two ways:
@@ -207,14 +207,14 @@ inline int fanFolds(const vec3& fp, const std::vector<FaceSample>& loop, float e
   vec3 first(0.0f), prev(0.0f);
   bool any = false;
   const auto tri = [&](const vec3& a, const vec3& b, const vec3& ref) {
-    const vec3 g = glm::cross(a - fp, b - fp);
-    const float gg = glm::dot(g, g);
+    const vec3 g = hlslpp::cross(a - fp, b - fp);
+    const float gg = hlslpp::dot(g, g);
     if (gg <= eps2) return;
-    const float d = glm::dot(g, ref);
-    if (d < 0.0f && d * d > 0.01f * gg * glm::dot(ref, ref)) ++folds;
+    const float d = hlslpp::dot(g, ref);
+    if (d < 0.0f && d * d > 0.01f * gg * float(hlslpp::dot(ref, ref))) ++folds;
     if (any) {
-      const float t = glm::dot(g, prev);
-      if (t < 0.0f && t * t > 0.25f * gg * glm::dot(prev, prev)) ++folds;
+      const float t = hlslpp::dot(g, prev);
+      if (t < 0.0f && t * t > 0.25f * gg * float(hlslpp::dot(prev, prev))) ++folds;
     } else {
       first = g;
       any = true;
@@ -231,8 +231,8 @@ inline int fanFolds(const vec3& fp, const std::vector<FaceSample>& loop, float e
     }
   }
   if (any) {
-    const float t = glm::dot(first, prev);
-    if (t < 0.0f && t * t > 0.25f * glm::dot(first, first) * glm::dot(prev, prev)) ++folds;
+    const float t = hlslpp::dot(first, prev);
+    if (t < 0.0f && t * t > 0.25f * float(hlslpp::dot(first, first)) * float(hlslpp::dot(prev, prev))) ++folds;
   }
   return folds;
 }
@@ -251,7 +251,8 @@ inline vec3 produceFeaturePoint(const std::vector<FaceSample>& loop,
   vec3 centroid;
   const vec3 fp = solveFeaturePoint(loop, cellLo, cellHi, centroid);
   const vec3 ext = cellHi - cellLo;
-  const float eps2 = 1e-12f * glm::dot(ext, ext) * glm::dot(ext, ext);
+  const float ext2 = hlslpp::dot(ext, ext);
+  const float eps2 = 1e-12f * ext2 * ext2;
   int folds = fanFolds(fp, loop, eps2);
   if (folds == 0) return fp;
   vec3 best = fp;
@@ -280,7 +281,7 @@ inline vec3 solveFeaturePoint(const std::vector<FaceSample>& loop,
     const vec3 ps[3] = {s.p1.p, s.p2.p, s.featP};
     for (int k = 0; k < 3; ++k) {
       rows.push_back(ns[k]);
-      rhs.push_back(glm::dot(ns[k], ps[k] - centroid));
+      rhs.push_back(hlslpp::dot(ns[k], ps[k] - centroid));
     }
   }
 
@@ -292,13 +293,13 @@ inline vec3 solveFeaturePoint(const std::vector<FaceSample>& loop,
   // along the null space, and a null line a hair off a span face -- crossings
   // that all sit on one box face -- slides a long way to undo a 1e-5 excursion,
   // differently on the GPU, whose rounding differs.
-  const float slack = 1e-3f * glm::length(cellHi - cellLo);
-  if (glm::all(glm::greaterThanEqual(pt, lo - vec3(slack)))
-   && glm::all(glm::lessThanEqual(pt, hi + vec3(slack))))
-    return glm::clamp(pt, lo, hi);
+  const float slack = 1e-3f * float(hlslpp::length(cellHi - cellLo));
+  if (hlslpp::all(pt >= lo - vec3(slack))
+   && hlslpp::all(pt <= hi + vec3(slack)))
+    return hlslpp::clamp(pt, lo, hi);
 
   const float cutoff = kQefRcond * svd.S[0];
-  mat3 null(0.0f);
+  mat3 null(vec3(0.0f), vec3(0.0f), vec3(0.0f));
   int nnull = 0;
   for (int c = 0; c < 3; ++c) {
     if (!(svd.S[c] > cutoff && svd.S[c] > 1e-12f)) {
@@ -306,7 +307,7 @@ inline vec3 solveFeaturePoint(const std::vector<FaceSample>& loop,
     }
   }
   vec3 q;
-  if (nearestInSpan(pt, null, nnull, lo, hi, 1e-5f * glm::length(cellHi - cellLo), q)) return q;
+  if (nearestInSpan(pt, null, nnull, lo, hi, 1e-5f * float(hlslpp::length(cellHi - cellLo)), q)) return q;
   return pullOntoSpan(pt, centroid, lo, hi);
 }
 
@@ -337,17 +338,17 @@ inline bool faceFeature(int axis, const vec3& p1, const vec3& n1,
   const auto [b, c] = otherAxes(axis);
   vec2 u1{n1[b], n1[c]};
   vec2 u2{n2[b], n2[c]};
-  const float m1 = glm::length(u1);
-  const float m2 = glm::length(u2);
+  const float m1 = hlslpp::length(u1);
+  const float m2 = hlslpp::length(u2);
   if (m1 < 1e-9f || m2 < 1e-9f || std::max(m1, m2) < kFaceFeatureMinInPlane) return false;
   u1 /= m1;
   u2 /= m2;
-  const float d = std::clamp(glm::dot(u1, u2), -1.0f, 1.0f);
+  const float d = std::clamp(float(hlslpp::dot(u1, u2)), -1.0f, 1.0f);
   if (std::abs(d) >= cosLo) return false;
 
   const vec2 q1{p1[b], p1[c]};
   const vec2 q2{p2[b], p2[c]};
-  const vec2 rhs{glm::dot(u1, q1), glm::dot(u2, q2)};
+  const vec2 rhs{float(hlslpp::dot(u1, q1)), float(hlslpp::dot(u2, q2))};
   const float det = u1.x * u2.y - u1.y * u2.x;
   if (std::abs(det) < 1e-12f) return false;
   const vec2 x{
@@ -358,11 +359,11 @@ inline bool faceFeature(int axis, const vec3& p1, const vec3& n1,
   const float sc = kFaceFeatureSlack * (hi[c] - lo[c]);
   if (x.x < lo[b] - sb || x.y < lo[c] - sc || x.x > hi[b] + sb || x.y > hi[c] + sc) return false;
   const float s = std::max(sb, sc);
-  if (glm::length(x - q1) <= s || glm::length(x - q2) <= s) return false;
+  if (float(hlslpp::length(x - q1)) <= s || float(hlslpp::length(x - q2)) <= s) return false;
 
   out[axis] = lo[axis];
-  out[b] = std::clamp(x.x, lo[b], hi[b]);
-  out[c] = std::clamp(x.y, lo[c], hi[c]);
+  out[b] = std::clamp(float(x.x), lo[b], hi[b]);
+  out[c] = std::clamp(float(x.y), lo[c], hi[c]);
   return true;
 }
 
@@ -370,10 +371,10 @@ inline bool sharpInPlane(int axis, const vec3& n1, const vec3& n2, float cosLo) 
   const auto [b, c] = otherAxes(axis);
   vec2 u1{n1[b], n1[c]};
   vec2 u2{n2[b], n2[c]};
-  const float m1 = glm::length(u1);
-  const float m2 = glm::length(u2);
+  const float m1 = hlslpp::length(u1);
+  const float m2 = hlslpp::length(u2);
   if (m1 < 1e-9f || m2 < 1e-9f || std::max(m1, m2) < kFaceFeatureMinInPlane) return false;
-  return std::abs(glm::dot(u1 / m1, u2 / m2)) < cosLo;
+  return std::abs(float(hlslpp::dot(u1 / m1, u2 / m2))) < cosLo;
 }
 
 } // namespace cms

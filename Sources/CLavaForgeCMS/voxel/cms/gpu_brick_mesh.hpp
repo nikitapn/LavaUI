@@ -50,9 +50,9 @@ struct ComputeContext {
 
 // One output vertex: the same 32 bytes as Mesh3D::Vertex.
 struct GpuMeshVertex {
-  vec3 position;
-  vec3 normal;
-  vec2 texCoord;
+  float position[3];
+  float normal[3];
+  float texCoord[2];
 };
 static_assert(sizeof(GpuMeshVertex) == 32);
 
@@ -132,7 +132,7 @@ private:
   std::vector<Copy> copies_; // staged this call, recorded ahead of pass 1
 
   BrickCut cut_;
-  std::vector<glm::ivec4> jobList_; // base fine cell, stride
+  std::vector<ivec4> jobList_; // base fine cell, stride
 
   MeshStats  stats_;
   float lastUploadMs_ = 0.0f;

@@ -7,10 +7,6 @@
 #include <optional>
 #include <vector>
 
-#include <glm/common.hpp>
-#include <glm/mat3x3.hpp>
-#include <glm/matrix.hpp>
-
 #include "voxel/cms/types.hpp"
 #include "voxel/sdf.hpp"
 
@@ -20,7 +16,7 @@ struct SphereBrush {
   vec3  center{0.0f};
   float radius = 0.5f;
 
-  float distance(const vec3& p) const { return glm::length(p - center) - radius; }
+  float distance(const vec3& p) const { return float(hlslpp::length(p - center)) - radius; }
   vec3  aabbLo() const { return center - vec3(radius); }
   vec3  aabbHi() const { return center + vec3(radius); }
 };
@@ -28,15 +24,17 @@ struct SphereBrush {
 struct BoxBrush {
   vec3 center{0.0f};
   vec3 half{0.5f};
-  mat3 rot{1.0f}; // local -> world
+  // Local -> world basis vectors stored as rows (`rot[0..2]` = local X, Y, Z
+  // in world space), so `mul(rot, p - center)` projects into local space.
+  mat3 rot = mat3::identity();
 
   float distance(const vec3& p) const {
-    const vec3 local = glm::transpose(rot) * (p - center);
+    const vec3 local = hlslpp::mul(rot, p - center);
     return sdf::box(local, vec3(0.0f), half);
   }
   vec3 aabbExtent() const {
     vec3 ext(0.0f);
-    for (int j = 0; j < 3; ++j) ext += glm::abs(rot[j]) * half[j];
+    for (int j = 0; j < 3; ++j) ext += hlslpp::abs(rot[j]) * half[j];
     return ext;
   }
   vec3 aabbLo() const { return center - aabbExtent(); }
@@ -67,7 +65,7 @@ struct Stroke {
 
 // Exterior distance from p to an AABB; 0 anywhere inside it.
 inline float aabbDistance(const vec3& p, const vec3& lo, const vec3& hi) {
-  return glm::length(glm::max(glm::max(lo - p, p - hi), vec3(0.0f)));
+  return hlslpp::length(hlslpp::max(hlslpp::max(lo - p, p - hi), vec3(0.0f)));
 }
 
 // Bounding hierarchy over the stroke list, so one sample does not have to
@@ -153,7 +151,7 @@ private:
   };
 
   static float halfArea(const vec3& lo, const vec3& hi) {
-    const vec3 e = glm::max(hi - lo, vec3(0.0f));
+    const vec3 e = hlslpp::max(hi - lo, vec3(0.0f));
     return e.x * e.y + e.y * e.z + e.z * e.x;
   }
 
@@ -167,8 +165,8 @@ private:
     n.lo = vec3(std::numeric_limits<float>::max());
     n.hi = vec3(std::numeric_limits<float>::lowest());
     for (u32 i = begin; i < end; ++i) {
-      n.lo = glm::min(n.lo, strokes_[i].aabbLo());
-      n.hi = glm::max(n.hi, strokes_[i].aabbHi());
+      n.lo = hlslpp::min(n.lo, strokes_[i].aabbLo());
+      n.hi = hlslpp::max(n.hi, strokes_[i].aabbHi());
       n.kinds |= strokes_[i].add ? kHasAdd : kHasSub;
     }
 
@@ -180,8 +178,8 @@ private:
       vec3 lo(std::numeric_limits<float>::max());
       vec3 hi(std::numeric_limits<float>::lowest());
       for (u32 k = count; k-- > 1;) {
-        lo = glm::min(lo, strokes_[begin + k].aabbLo());
-        hi = glm::max(hi, strokes_[begin + k].aabbHi());
+        lo = hlslpp::min(lo, strokes_[begin + k].aabbLo());
+        hi = hlslpp::max(hi, strokes_[begin + k].aabbHi());
         sufLo_[k] = lo;
         sufHi_[k] = hi;
       }
@@ -193,8 +191,8 @@ private:
       lo = vec3(std::numeric_limits<float>::max());
       hi = vec3(std::numeric_limits<float>::lowest());
       for (u32 k = 1; k < count; ++k) {
-        lo = glm::min(lo, strokes_[begin + k - 1].aabbLo());
-        hi = glm::max(hi, strokes_[begin + k - 1].aabbHi());
+        lo = hlslpp::min(lo, strokes_[begin + k - 1].aabbLo());
+        hi = hlslpp::max(hi, strokes_[begin + k - 1].aabbHi());
         const float cost = halfArea(lo, hi) * static_cast<float>(k)
                          + halfArea(sufLo_[k], sufHi_[k]) * static_cast<float>(count - k);
         if (cost < best) {
@@ -263,7 +261,7 @@ private:
 
 inline std::optional<vec3> raycast(const DensityFn& sdf, vec3 origin, vec3 dir,
                                    float tmax = 60.0f, float eps = 2e-3f, int steps = 256) {
-  const float len = glm::length(dir);
+  const float len = hlslpp::length(dir);
   if (len < 1e-12f) return std::nullopt;
   dir /= len;
   float t = 0.0f;

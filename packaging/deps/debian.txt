@@ -33,7 +33,6 @@ libgit2-dev
 libfreetype-dev
 libglfw3-dev
 libglib2.0-dev
-libglm-dev
 libharfbuzz-dev
 librsvg2-dev
 libvulkan-dev

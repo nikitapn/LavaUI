@@ -25,7 +25,6 @@ libgit2
 freetype2
 glfw
 glib2
-glm
 harfbuzz
 libdbusmenu-glib
 libdrm

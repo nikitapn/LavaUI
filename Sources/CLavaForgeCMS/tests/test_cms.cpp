@@ -72,9 +72,9 @@ TEST(CmsField, PackNormalRoundTrip) {
   float worst = 0.0f;
   for (int i = 0; i < 2000; ++i) {
     const float a = float(i) * 0.7213f, b = float(i) * 1.3171f;
-    const vec3 n = glm::normalize(vec3(std::sin(a) * std::cos(b),
-                                       std::sin(a) * std::sin(b), std::cos(a)));
-    worst = std::max(worst, glm::length(unpackNormal(packNormal(n)) - n));
+    const vec3 n = hlslpp::normalize(vec3(std::sin(a) * std::cos(b),
+                                          std::sin(a) * std::sin(b), std::cos(a)));
+    worst = std::max(worst, float(hlslpp::length(unpackNormal(packNormal(n)) - n)));
   }
   EXPECT_LT(worst, 0.02f); // octahedral snorm8
 }
@@ -116,7 +116,7 @@ TEST(CmsField, BakedCrossingsLieOnTheSurface) {
           ++found;
           worst = std::max(worst, std::abs(evalScene(Scene::Torus, p)));
           const vec3 want = sdfGradient(p, sceneFunction(Scene::Torus));
-          worstNormal = std::max(worstNormal, glm::length(n - want));
+          worstNormal = std::max(worstNormal, float(hlslpp::length(n - want)));
         }
   EXPECT_GT(found, 1000);
   EXPECT_LT(worst, cell * 0.01f); // stored point, not a lerp of quantised ends
@@ -170,8 +170,8 @@ TEST(CmsField, UntouchedEdgesSurviveByteForByte) {
           ASSERT_EQ(ca, cb);
           if (!ca) continue;
           ++compared;
-          EXPECT_EQ(pa, pb);
-          EXPECT_EQ(na, nb);
+          EXPECT_TRUE(hlslpp::all(pa == pb));
+          EXPECT_TRUE(hlslpp::all(na == nb));
         }
   EXPECT_GT(compared, 500);
 }
@@ -392,7 +392,7 @@ TEST(CmsField, TerrainSeedIsLipschitzBounded) {
   for (int i = 0; i < 200000; ++i) {
     const vec3 a(P(rng), P(rng), P(rng));
     const vec3 b = a + vec3(D(rng), D(rng), D(rng));
-    const float d = glm::length(b - a);
+    const float d = hlslpp::length(b - a);
     if (d < 1e-4f) continue;
     worst = std::max(worst, std::abs(evalScene(Scene::Terrain, b)
                                    - evalScene(Scene::Terrain, a)) / d);
@@ -432,7 +432,7 @@ TEST(CmsField, RaycastEntersFromOutsideTheDomain) {
   // the domain wall.
   const auto hit = f.raycast(vec3(0.0f, 0.0f, 40.0f), vec3(0.0f, 0.0f, -1.0f));
   ASSERT_TRUE(hit.has_value());
-  EXPECT_NEAR(glm::length(*hit), 2.0f, f.cellSize() * 0.5f);
+  EXPECT_NEAR(float(hlslpp::length(*hit)), 2.0f, f.cellSize() * 0.5f);
 
   // A ray that misses the sphere but crosses the domain must report nothing
   // rather than stopping at the wall.
@@ -623,8 +623,8 @@ TEST(CmsLod, AdaptiveCutStaysBalanced) {
             for (int dx = -1; dx <= 1; ++dx) {
               if (std::abs(dx) + std::abs(dy) + std::abs(dz) > 2) continue;
               const ivec3 q(x + dx * step, y + dy * step, z + dz * step);
-              if (glm::any(glm::lessThan(q, ivec3(0)))
-               || glm::any(glm::greaterThanEqual(q, ivec3(n)))) continue;
+              if (hlslpp::any(q < ivec3(0))
+               || hlslpp::any(q >= ivec3(n))) continue;
               worst = std::max(worst, std::abs(lv - int(m.levelOfCell(f, q))));
             }
       }
@@ -769,7 +769,7 @@ int interiorOpenEdges(const ShadedMesh& m, float wall, float margin) {
     }
   int open = 0;
   for (const auto& [edge, net] : dir)
-    if (net != 0 && !glm::any(glm::greaterThan(glm::abs(mid[edge]), vec3(wall - margin)))) ++open;
+    if (net != 0 && !hlslpp::any(hlslpp::abs(mid[edge]) > vec3(wall - margin))) ++open;
   return open;
 }
 } // namespace
@@ -849,7 +849,7 @@ TEST(CmsBrickMesh, StrokeIntoAShallowHomogeneousNodeSplitsItFirst) {
     if (!n.isLeaf() || n.hasBrick() || int(n.depth) >= f.brickDepth()) continue;
     vec3 lo, hi;
     f.nodeBounds(i, lo, hi);
-    shallow |= glm::all(glm::lessThanEqual(lo, c)) && glm::all(glm::lessThanEqual(c, hi));
+    shallow |= hlslpp::all(lo <= c) && hlslpp::all(c <= hi);
   }
   ASSERT_TRUE(shallow) << "stroke does not land in a shallow homogeneous leaf, proves nothing";
 
@@ -913,14 +913,14 @@ int foldedEdges(const ShadedMesh& m, const vec3& lo, const vec3& hi, float minAr
   };
   const auto& pos = m.positions;
   const auto unitNormal = [&](u32 t) {
-    const vec3 n = glm::cross(pos[t + 1] - pos[t], pos[t + 2] - pos[t]);
-    const float l = glm::length(n);
+    const vec3 n = hlslpp::cross(pos[t + 1] - pos[t], pos[t + 2] - pos[t]);
+    const float l = hlslpp::length(n);
     return l > 2.0f * minArea ? n / l : vec3(0.0f);
   };
   ankerl::unordered_dense::map<std::pair<i64, i64>, std::vector<u32>> byEdge;
   for (u32 t = 0; t + 2 < pos.size(); t += 3) {
     const vec3 c = (pos[t] + pos[t + 1] + pos[t + 2]) / 3.0f;
-    if (glm::any(glm::lessThan(c, lo)) || glm::any(glm::greaterThan(c, hi))) continue;
+    if (hlslpp::any(c < lo) || hlslpp::any(c > hi)) continue;
     for (int e = 0; e < 3; ++e) {
       const i64 a = key(pos[t + e]), b = key(pos[t + (e + 1) % 3]);
       if (a != b) byEdge[{std::min(a, b), std::max(a, b)}].push_back(t);
@@ -930,7 +930,7 @@ int foldedEdges(const ShadedMesh& m, const vec3& lo, const vec3& hi, float minAr
   for (const auto& [edge, tris] : byEdge) {
     if (tris.size() != 2) continue;
     const vec3 na = unitNormal(tris[0]), nb = unitNormal(tris[1]);
-    if (na != vec3(0.0f) && nb != vec3(0.0f) && glm::dot(na, nb) < -0.9f) ++folds;
+    if (hlslpp::any(na != vec3(0.0f)) && hlslpp::any(nb != vec3(0.0f)) && float(hlslpp::dot(na, nb)) < -0.9f) ++folds;
   }
   return folds;
 }
@@ -1009,8 +1009,8 @@ TEST(CmsField, StrokeNormalsPointOutOfTheSolid) {
     f.bake(Scene::Combo, 3.0f, 3);
     const Stroke s = sphereStroke(add, vec3(0.2f, 2.5f, -0.6f), 1.0f);
     f.applyStroke(s);
-    const ivec3 lo = ivec3(glm::floor((s.aabbLo() - vec3(f.domainLo())) / f.cellSize()));
-    const ivec3 hi = ivec3(glm::ceil((s.aabbHi() - vec3(f.domainLo())) / f.cellSize()));
+    const ivec3 lo = ivec3(hlslpp::floor((s.aabbLo() - vec3(f.domainLo())) / f.cellSize()));
+    const ivec3 hi = ivec3(hlslpp::ceil((s.aabbHi() - vec3(f.domainLo())) / f.cellSize()));
     int checked = 0, inward = 0;
     for (int a = 0; a < 3; ++a)
       for (int z = lo.z; z <= hi.z; ++z)
@@ -1104,7 +1104,7 @@ TEST(CmsFieldIo, RoundTripIsExact) {
           for (int a = 0; a < 3; ++a) {
             vec3 p0, n0, p1, n1;
             const bool h0 = f.crossing(a, c, p0, n0), h1 = g.crossing(a, c, p1, n1);
-            crossings += h0 != h1 || (h0 && (p0 != p1 || n0 != n1));
+            crossings += h0 != h1 || (h0 && (hlslpp::any(p0 != p1) || hlslpp::any(n0 != n1)));
           }
         }
     EXPECT_EQ(corners, 0) << sceneName(sc);

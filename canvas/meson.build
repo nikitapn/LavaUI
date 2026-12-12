@@ -87,7 +87,6 @@ canvas_deps = [
 ]
 
 canvas_defines = [
-  '-DGLM_FORCE_DEPTH_ZERO_TO_ONE',
   '-DCANVAS_HAVE_X11',
   '-DCANVAS_HAVE_DBUSMENU',
   '-DCANVAS_HAVE_RSVG',

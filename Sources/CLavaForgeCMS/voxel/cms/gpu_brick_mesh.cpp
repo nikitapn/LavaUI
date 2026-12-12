@@ -44,9 +44,9 @@ struct GpuPage {
 };
 
 struct GpuParams {
-  vec4       domain; // lo, hi, cosFeatureLo, cosCrease
-  glm::ivec4 grid;   // cellDepth, cellsPerSide, bricksPerSide, 0
-  glm::uvec4 counts; // jobCount, cellCapacity, triCapacity, mixed cut
+  vec4  domain; // lo, hi, cosFeatureLo, cosCrease
+  ivec4 grid;   // cellDepth, cellsPerSide, bricksPerSide, 0
+  uvec4 counts; // jobCount, cellCapacity, triCapacity, mixed cut
 };
 static_assert(sizeof(GpuParams) == 48);
 
@@ -268,9 +268,9 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
     GpuPage pg{~0u, 0.0f};
     if (n.hasBrick()) pg.slot = n.brick;
     else pg.value = field.cornerValue(n.index * (1 << (field.cellDepth() - int(n.depth))));
-    for (int z = o.z; z < o.z + span; ++z)
-      for (int y = o.y; y < o.y + span; ++y)
-        for (int x = o.x; x < o.x + span; ++x)
+    for (int z = o.z; z < int(o.z) + span; ++z)
+      for (int y = o.y; y < int(o.y) + span; ++y)
+        for (int x = o.x; x < int(o.x) + span; ++x)
           pages[size_t((z * bps + y) * bps + x)] = pg;
   }
 
@@ -289,14 +289,14 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
       if (!nodes[i].hasBrick()) continue;
       vec3 nlo, nhi;
       field.nodeBounds(i, nlo, nhi);
-      if (glm::any(glm::lessThan(nhi, *lo)) || glm::any(glm::greaterThan(nlo, *hi))) continue;
+      if (hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi)) continue;
       slots.push_back(nodes[i].brick);
     }
   }
 
   const VkDeviceSize pageBytes = pageCount * sizeof(GpuPage);
   const VkDeviceSize brickBytes = slots.size() * sizeof(Brick);
-  const VkDeviceSize jobBytes = jobList_.size() * sizeof(glm::ivec4);
+  const VkDeviceSize jobBytes = jobList_.size() * sizeof(ivec4);
   // One byte per brick, padded to whole words; only a mixed cut reads them.
   const VkDeviceSize levelBytes = cut_.mixed() ? (pageCount + 3) / 4 * 4 : 0;
   ensure(staging_, std::max<VkDeviceSize>(pageBytes + brickBytes + jobBytes + levelBytes, 1),
@@ -401,10 +401,10 @@ void GpuBrickMesher::run(const BrickField& field) {
   const auto writeParams = [&](u32 triCap) {
     *params = GpuParams{
       vec4(field.domainLo(), field.domainHi(),
-           std::cos(glm::radians(kFeatureMinAngleDeg)),
-           std::cos(glm::radians(kMeshCreaseAngleDeg))),
-      glm::ivec4(field.cellDepth(), field.cellsPerSide(), 1 << field.brickDepth(), 0),
-      glm::uvec4(jobs, cellCap, triCap, cut_.mixed() ? 1u : 0u),
+           std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg)))),
+           std::cos(float(hlslpp::radians(hlslpp::float1(kMeshCreaseAngleDeg))))),
+      ivec4(field.cellDepth(), field.cellsPerSide(), 1 << field.brickDepth(), 0),
+      uvec4(jobs, cellCap, triCap, cut_.mixed() ? 1u : 0u),
     };
   };
   // A 1D dispatch is capped at 65535 groups; the shaders fold y back in.
@@ -473,8 +473,8 @@ void GpuBrickMesher::readMesh(ShadedMesh& out) {
   });
   const auto* v = static_cast<const GpuMeshVertex*>(readback_.mapped);
   for (size_t i = 0; i < nv; ++i) {
-    out.positions[i] = v[i].position;
-    out.normals[i] = v[i].normal;
+    out.positions[i] = vec3(v[i].position[0], v[i].position[1], v[i].position[2]);
+    out.normals[i] = vec3(v[i].normal[0], v[i].normal[1], v[i].normal[2]);
     out.indices[i] = static_cast<u32>(i);
   }
 }

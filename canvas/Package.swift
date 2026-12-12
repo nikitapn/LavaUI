@@ -279,7 +279,6 @@ let package = Package(
                 // Tracy.hpp / TracyVulkan.hpp, whose macros are empty
                 // without TRACY_ENABLE — see `tracyDefines`.
                 .headerSearchPath("../third-party/tracy/public"),
-                .define("GLM_FORCE_DEPTH_ZERO_TO_ONE"),
                 .define("CANVAS_HAVE_X11", .when(platforms: [.linux])),
                 .define("CANVAS_HAVE_DBUSMENU", .when(platforms: [.linux])),
             ] + tracyDefines,

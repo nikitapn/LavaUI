@@ -13,18 +13,21 @@ using u64 = std::uint64_t;
 using f32 = float;
 using f64 = double;
 
-#include <glm/vec2.hpp>
-#include <glm/vec3.hpp>
-#include <glm/vec4.hpp>
-#include <glm/mat3x3.hpp>
-#include <glm/mat4x4.hpp>
-#include <glm/ext/quaternion_float.hpp>
+// Tightly packed 2D float vector (8 bytes) matching Vulkan vertex/instance
+// layouts (`QuadRenderer::Vertex` and `QuadRenderer::Instance`).
+struct vec2 {
+  float x = 0.0f;
+  float y = 0.0f;
 
-using glm::vec2;
-using glm::vec3;
-using glm::vec4;
+  constexpr vec2() = default;
+  constexpr explicit vec2(float s) : x(s), y(s) {}
+  constexpr vec2(float x_, float y_) : x(x_), y(y_) {}
 
-using glm::mat3;
-using glm::mat4;
-
-using glm::quat;
+  constexpr vec2 operator+(vec2 o) const { return {x + o.x, y + o.y}; }
+  constexpr vec2 operator-(vec2 o) const { return {x - o.x, y - o.y}; }
+  constexpr vec2 operator*(float s) const { return {x * s, y * s}; }
+  constexpr vec2 operator/(float s) const { return {x / s, y / s}; }
+  constexpr bool operator==(vec2 o) const { return x == o.x && y == o.y; }
+  constexpr bool operator!=(vec2 o) const { return !(*this == o); }
+};
+static_assert(sizeof(vec2) == 8, "vec2 must stay tightly packed for GPU vertex ABIs");
