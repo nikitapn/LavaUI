@@ -51,6 +51,8 @@ struct Gpu {
   bool wideLines = false;
   /// `fillModeNonSolid`: without it there is no wireframe.
   bool lineFill = false;
+  /// `sampleRateShading`: per-sample shading on MSAA glass silhouettes.
+  bool sampleRateShading = false;
   /// A sync_file can be exported per frame for the compositor to wait on.
   bool canExportFence = false;
   /// Max anisotropic filtering level for mipmapped textures (1 if unsupported).

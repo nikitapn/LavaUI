@@ -122,10 +122,9 @@ bool bottleChord(vec3 entry, vec3 dir, vec3 n, out float radius, out float pathL
   vec3 radial = vec3(n.x, 0.0, n.z);
   if (dot(radial, radial) < 0.04) return false;
   radial = normalize(radial);
-  // World units per local unit, for a lamp scaled as a whole.
-  float scale = (length(dFdx(vWorld)) + length(dFdy(vWorld))) /
-                max(length(dFdx(vLocal)) + length(dFdy(vLocal)), 1e-6);
-  radius = length(vLocal.xz) * scale;
+  // Use the instance's exact uniform scale instead of dFdx/dFdy ratios, which
+  // become noisy on 2x2 helper quads straddling the bottle silhouette.
+  radius = length(vLocal.xz) * max(vScale, 1e-4);
   vec3 axis = entry - radial * radius;
   vec2 o = (entry - axis).xz;
   vec2 dh = dir.xz;
@@ -311,9 +310,14 @@ void main() {
   vec3 reflected = environment(reflect(incoming, n)) * max(pc.eye.w, envFloor);
   vec3 color = mix(transmitted, reflected, fresnel);
 
+  // Geometric normal curvature across this pixel for specular / rim AA.
+  float normalCurv = clamp(length(fwidth(n)), 0.0, 1.0);
+
   // Thin, sharp glass-wall total-internal-reflection edge tinted by the liquid,
-  // replacing the old wide untinted milky rim band.
-  float glassEdge = pow(1.0 - cosine, 9.0);
+  // slightly softened where normal curvature per pixel is high so the grazing
+  // rim stays smooth instead of breaking into stair-stepped dots.
+  float edgeExp = mix(9.0, 5.5, clamp(normalCurv * 2.5, 0.0, 1.0));
+  float glassEdge = pow(1.0 - cosine, edgeExp) * smoothstep(0.0, 0.035, cosine);
   vec3 edgeTint = mix(tint, vec3(1.0), 0.30);
   // Sparse pinpoint micro-specks suspended in the liquid.
   float speck = liquidSpeck(vLocal * 46.0);
@@ -350,8 +354,10 @@ void main() {
     float NdotH = max(dot(n, H), 0.0);
     float NdotL = max(dot(n, L), 0.0);
     if (NdotL > 0.0) {
-      float alpha = clamp(0.025 * 0.025 + light.spotRadius.z / max(2.8 * dist, 0.12),
-                          0.0006, 0.25);
+      float geomAlpha = normalCurv * 0.35;
+      float alpha = clamp(0.025 * 0.025 + geomAlpha * geomAlpha +
+                            light.spotRadius.z / max(2.8 * dist, 0.12),
+                          0.0006, 0.30);
       float spec = D_GGX(NdotH, alpha) * (0.04 + 0.96 * pow(1.0 - max(dot(H, toEye), 0.0), 5.0));
       color += radiance * spec * 0.45 * NdotL;
     }

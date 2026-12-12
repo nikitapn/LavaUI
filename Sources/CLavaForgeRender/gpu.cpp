@@ -126,6 +126,8 @@ bool Gpu::createDevice(char *error, size_t cap) {
   wideLines = supported.wideLines == VK_TRUE;
   enabled.fillModeNonSolid = supported.fillModeNonSolid;
   lineFill = supported.fillModeNonSolid == VK_TRUE;
+  enabled.sampleRateShading = supported.sampleRateShading;
+  sampleRateShading = supported.sampleRateShading == VK_TRUE;
   enabled.imageCubeArray = supported.imageCubeArray;
   enabled.samplerAnisotropy = supported.samplerAnisotropy;
   VkPhysicalDeviceProperties devProps{};
