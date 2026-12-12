@@ -83,6 +83,18 @@ struct LFCmsVolume {
   std::vector<uint32_t> dirtyList;
 
   std::vector<LFCmsDebugLine> debugLines;
+
+  // Per brick, its triangles already split by chunk and turned into chunk
+  // vertices. makeVertex blends eight corner materials per vertex, which was
+  // most of a chunk sync, and a LOD refresh re-splits whole chunks for the
+  // few bricks that changed in them. Valid while the brick's mesh version
+  // matches and no edit touched the materials around it (forgetBrickChunks).
+  // CPU mesher only: the GPU mesher's readback is one mesh with no bricks.
+  struct BrickChunks {
+    uint64_t version = 0;
+    std::vector<std::pair<uint32_t, std::vector<LFCmsVertex>>> parts; // chunk, vertices
+  };
+  cms::HashMap<u32, BrickChunks> brickChunks;
   bool adaptiveLod = true;
   float normalAngleDeg = 70.0f;
   bool viewLodEnabled = false;
@@ -190,6 +202,47 @@ struct LFCmsVolume {
     }
   }
 
+  void splitBrick(const cms::ShadedMesh &m, BrickChunks &bc,
+                  float lo, float invCell, int maxIdx) const {
+    bc.parts.clear();
+    const size_t ic = m.indices.size();
+    for (size_t i = 0; i + 2 < ic; i += 3) {
+      const u32 i0 = m.indices[i], i1 = m.indices[i + 1], i2 = m.indices[i + 2];
+      const vec3 c = (m.positions[i0] + m.positions[i1] + m.positions[i2]) * (1.0f / 3.0f);
+      const uint32_t cid = chunkOfPoint(c);
+      std::vector<LFCmsVertex> *part = nullptr;
+      for (auto &[pc, verts] : bc.parts)
+        if (pc == cid) { part = &verts; break; }
+      if (!part) part = &bc.parts.emplace_back(cid, std::vector<LFCmsVertex>{}).second;
+      part->push_back(makeVertex(m.positions[i0], m.normals[i0], lo, invCell, maxIdx));
+      part->push_back(makeVertex(m.positions[i1], m.normals[i1], lo, invCell, maxIdx));
+      part->push_back(makeVertex(m.positions[i2], m.normals[i2], lo, invCell, maxIdx));
+    }
+  }
+
+  void pruneBrickChunks() {
+    cms::HashMap<u32, BrickChunks> live;
+    live.reserve(mesher.cachedBricks());
+    mesher.forEachCachedBrick([&](u32 node, const cms::ShadedMesh &, uint64_t) {
+      auto it = brickChunks.find(node);
+      if (it != brickChunks.end()) live.emplace(node, std::move(it->second));
+    });
+    brickChunks = std::move(live);
+  }
+
+  /// An edit changed geometry or materials in [lo, hi]: vertices of bricks
+  /// near it sample those corners, remeshed or not.
+  void forgetBrickChunks(const vec3 &lo, const vec3 &hi) {
+    std::vector<u32> stale;
+    for (const auto &[node, bc] : brickChunks) {
+      vec3 nlo, nhi;
+      field.nodeBounds(node, nlo, nhi);
+      if (hlslpp::any(nhi < lo) || hlslpp::any(nlo > hi)) continue;
+      stale.push_back(node);
+    }
+    for (u32 node : stale) brickChunks.erase(node);
+  }
+
   /// Rebuilds chunk meshes for all chunks in `mask` (default: all 64).
   void syncChunks(uint64_t mask = ~uint64_t(0)) {
     ZoneScopedN("CMS sync chunks");
@@ -210,13 +263,30 @@ struct LFCmsVolume {
       gpuMesher->readMesh(gpuReadback);
       appendShadedIntoChunks(gpuReadback, mask, lo, invCell, maxIdx);
     } else {
-      mesher.forEachCachedBrick([&](u32 node, const cms::ShadedMesh &bm) {
+      uint32_t split = 0;
+      mesher.forEachCachedBrick([&](u32 node, const cms::ShadedMesh &bm, uint64_t version) {
         if (bm.indices.empty()) return;
         vec3 blo, bhi;
         field.nodeBounds(node, blo, bhi);
         if ((chunksInBounds(blo, bhi) & mask) == 0) return;
-        appendShadedIntoChunks(bm, mask, lo, invCell, maxIdx);
+        BrickChunks &bc = brickChunks[node];
+        if (bc.version != version) {
+          bc.version = version;
+          splitBrick(bm, bc, lo, invCell, maxIdx);
+          ++split;
+        }
+        for (const auto &[cid, verts] : bc.parts) {
+          if (!(mask & (uint64_t(1) << cid))) continue;
+          LFCmsChunkMesh &ch = chunks[cid];
+          const uint32_t base = static_cast<uint32_t>(ch.vertices.size());
+          ch.vertices.insert(ch.vertices.end(), verts.begin(), verts.end());
+          for (uint32_t i = 0; i < verts.size(); ++i) ch.indices.push_back(base + i);
+        }
       });
+      // Bricks the mesher stopped meshing leave entries behind; sweep them
+      // once they outnumber the live ones noticeably.
+      if (brickChunks.size() > mesher.cachedBricks() + 256) pruneBrickChunks();
+      ZoneTextF("bricks split: %u", split);
     }
     uint64_t changed = 0;
     for (uint32_t c = 0; c < kChunkCount; ++c) {
@@ -247,6 +317,7 @@ struct LFCmsVolume {
 
   void rebuildAll() {
     ZoneScopedN("CMS rebuild all");
+    brickChunks.clear(); // a bake or load replaces every material
     if (field.empty()) return;
     if (gpuActive()) gpuMesher->rebuild(field);
     else mesher.rebuild(field);
@@ -261,6 +332,7 @@ struct LFCmsVolume {
       else mesher.update(field, lo, hi);
     }
     const float margin = field.cellSize() * 2.0f;
+    forgetBrickChunks(lo - vec3(margin), hi + vec3(margin));
     const uint64_t mask = chunksInBounds(lo - vec3(margin), hi + vec3(margin));
     syncChunks(mask);
   }

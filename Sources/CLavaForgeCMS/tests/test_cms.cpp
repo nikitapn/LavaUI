@@ -829,6 +829,53 @@ TEST(CmsLod, ViewRefreshRedoesOnlyChangedChunks) {
   lf_cms_destroy(vol);
 }
 
+namespace {
+// Every chunk vertex of a volume, as sorted tuples: position, normal and the
+// material weights in uv, which is what a stale per-brick cache would get
+// wrong after a paint stroke.
+std::vector<std::array<float, 8>> chunkVertices(LFCmsVolume* vol) {
+  std::vector<std::array<float, 8>> out;
+  for (uint32_t c = 0; c < LF_CMS_MAX_CHUNKS; ++c) {
+    const LFCmsVertex* v = nullptr;
+    const uint32_t* ix = nullptr;
+    uint32_t nv = 0, ni = 0;
+    lf_cms_chunk_mesh_data(vol, c, &v, &nv, &ix, &ni);
+    for (uint32_t i = 0; i < ni; ++i) {
+      const LFCmsVertex& x = v[ix[i]];
+      out.push_back({x.position[0], x.position[1], x.position[2],
+                     x.normal[0], x.normal[1], x.normal[2], x.uv[0], x.uv[1]});
+    }
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+} // namespace
+
+// The chunk sync keeps each brick's chunk vertices between syncs. A paint
+// stroke changes materials without remeshing, and vertices sample the corner
+// materials around them, across brick borders too: the cache must drop every
+// brick near an edit, or chunks keep the old colours. Checked against the
+// same volume rebuilt from scratch (set_lod clears the cache).
+TEST(CmsLod, ChunkVertexCacheFollowsPaintAndStrokes) {
+  LFCmsVolume* vol = lf_cms_create();
+  lf_cms_bake(vol, LF_CMS_SCENE_TERRAIN, 128.0f, 3);
+  const auto fresh = [&] {
+    lf_cms_set_lod(vol, -1, 0, 70.0f, 0, 2.0f);
+    return chunkVertices(vol);
+  };
+  const auto expectFresh = [&](const char* what) {
+    const auto cached = chunkVertices(vol);
+    EXPECT_EQ(cached, fresh()) << what;
+  };
+  lf_cms_apply_sphere(vol, 10.0f, 0.0f, -6.0f, 9.0f, 0, 3, 1); // paint snow
+  expectFresh("paint");
+  lf_cms_apply_sphere(vol, -20.0f, 2.0f, 15.0f, 6.0f, 0, 0, 0); // carve
+  expectFresh("carve");
+  ASSERT_EQ(lf_cms_undo(vol), 1);
+  expectFresh("undo");
+  lf_cms_destroy(vol);
+}
+
 TEST(CmsLod, AdaptiveTerrainHasNoHoles) {
   {
     BrickField f;

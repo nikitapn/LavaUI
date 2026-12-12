@@ -95,15 +95,19 @@ public:
   template <class Fn>
   void forEachCachedBrick(Fn&& fn) const {
     for (const auto& [node, c] : cache_) {
-      fn(node, c.shaded);
+      fn(node, c.shaded, c.version);
     }
   }
+  size_t cachedBricks() const { return cache_.size(); }
 
 private:
   // Shaded per brick, not at assemble time: buildShadedMesh is per-triangle
   // once explicit normals are supplied, so doing it here keeps that cost on
   // the remeshed bricks and leaves assemble() a concatenation.
   struct Cached {
+    // New for every meshBrick, never reused: a caller keeping something
+    // derived from `shaded` knows it is stale when this differs.
+    u64 version = 0;
     ShadedMesh shaded;
     std::vector<LineSeg> contours;
     u32 cells = 0, faces = 0, segs = 0, loops = 0;
@@ -121,6 +125,7 @@ private:
 
   HashMap<u32, Cached> cache_;
   std::vector<u32> changed_;
+  u64 nextVersion_ = 1;
   ShadedMesh mesh_;
   std::vector<LineSeg> contours_;
   bool collectContours_ = false;

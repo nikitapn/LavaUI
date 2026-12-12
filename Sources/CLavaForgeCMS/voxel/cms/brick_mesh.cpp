@@ -318,6 +318,7 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
         // otherwise miss the cache and be re-meshed on every single update.
         Cached c;
         meshBrick(field, node, c);
+        c.version = nextVersion_++;
         ++remeshed;
         changed_.push_back(node);
         next.emplace(node, std::move(c));
