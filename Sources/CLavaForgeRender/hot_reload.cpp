@@ -201,6 +201,17 @@ int LFRenderer::pollShaders() {
     changed.emplace("bloom_down.frag");
     changed.emplace("tonemap.frag");
   }
+  // The voxel shaders include their body, which includes lighting.glsl and
+  // through it the three above; without this, editing any of them left the
+  // voxel terrain on the old SPIR-V until a restart.
+  for (const char *dep : {"voxel_body.glsl", "lighting.glsl", "material.glsl",
+                          "hdr_encode.glsl", "rt_shadow.glsl"}) {
+    if (changed.count(dep)) {
+      changed.emplace("voxel.frag");
+      changed.emplace("voxel_rt.frag");
+      break;
+    }
+  }
 
   int reloaded = 0;
 

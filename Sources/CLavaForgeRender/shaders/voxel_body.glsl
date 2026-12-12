@@ -73,11 +73,32 @@ float triNoise(vec3 p, vec3 w) {
   return noise2(p.yz) * w.x + noise2(p.xz) * w.y + noise2(p.xy) * w.z;
 }
 
+float hash11(float n) {
+  return fract(sin(n * 12.9898) * 43758.5453);
+}
+
+// Rock strata in [0, 1]: horizontal layers, each with its own random tone,
+// thickness that wanders, and a slow dip across the terrain. This used to be
+// one sine of height, which on a mountain hundreds of units tall repeated
+// the same light/dark pair every 4.7 units, top to bottom, on every cliff.
+// Neighbouring layers meet through a smoothstep, so the value stays C1 and
+// the bump normals built from it show no seams at layer edges. `warp` is the
+// caller's local noise, which roughens the layer lines.
+float strataAt(vec3 p, float warp) {
+  float dip = (fbm2(p.xz * 0.011 + vec2(3.7, 9.1)) - 0.5) * 26.0;
+  float y = (p.y + dip) * 0.30 + warp;
+  y += 0.45 * sin(y * 0.31) + 0.25 * sin(y * 0.137 + 1.7);
+  float id = floor(y);
+  float t = smoothstep(0.82, 1.0, fract(y));
+  // Pushed toward the ends, so layers read as light and dark beds rather
+  // than averaging into one grey from any distance.
+  return smoothstep(0.1, 0.9, mix(hash11(id), hash11(id + 1.0), t));
+}
+
 // Micro-height function for triplanar bump mapping (different character per layer).
 // Uses smooth sqrt(x^2 + k) instead of abs(x) so bump normals have no C0 kinks.
 float terrainHeightDetail(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, float wIce) {
-  float s = sin(p.y * 1.35 + triFbm(p * 0.22, w) * 3.2);
-  float rockH = triFbm(p * 0.45, w) * 0.70 + sqrt(s * s + 0.04) * 0.30;
+  float rockH = triFbm(p * 0.45, w) * 0.70 + strataAt(p, (triFbm(p * 0.22, w) - 0.5) * 0.7) * 0.30;
   float dirtH = triFbm(p * 0.85, w) * 0.65 + triNoise(p * 3.4, w) * 0.35;
   float snowH = triFbm(p * 0.35, w) * 0.80 + triNoise(p * 1.8, w) * 0.20;
   float ic = triNoise(p * 2.2, w) - 0.5;
@@ -100,13 +121,19 @@ void main() {
   float macroN = fbm2(p.xz * 0.045);
   float midN = triFbm(p * 0.28, triW);
   float fineN = triNoise(p * 2.6, triW);
-  float strata = 0.5 + 0.5 * sin(p.y * 1.35 + midN * 3.4);
+  // A third of a layer: more and the beds break up into blotches.
+  float strata = strataAt(p, (midN - 0.5) * 0.7);
+  // Whole-slope tone drift, tens of units across, so a cliff does not repeat
+  // the next one's brightness either.
+  float macroTone = fbm2(p.xz * 0.017 + vec2(5.3, 1.9));
 
   // Per-material linear albedos and micro-heights (for crevice-aware blending).
-  vec3 rockDark = vec3(0.065, 0.068, 0.074);
-  vec3 rockLight = vec3(0.165, 0.160, 0.155);
-  vec3 rockCol = mix(rockDark, rockLight, clamp(strata * 0.55 + midN * 0.45, 0.0, 1.0));
-  rockCol *= mix(0.84, 1.12, fineN);
+  // Wide enough apart that random beds still read as beds; the old regular
+  // sine was visible at half this spread only because it repeated.
+  vec3 rockDark = vec3(0.045, 0.048, 0.054);
+  vec3 rockLight = vec3(0.205, 0.198, 0.190);
+  vec3 rockCol = mix(rockDark, rockLight, clamp(strata * 0.70 + midN * 0.30, 0.0, 1.0));
+  rockCol *= mix(0.84, 1.12, fineN) * mix(0.80, 1.15, macroTone);
   float rockH = clamp(strata * 0.45 + midN * 0.55, 0.0, 1.0);
 
   vec3 dirtDark = vec3(0.075, 0.052, 0.034);
