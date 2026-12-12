@@ -51,6 +51,8 @@ final class ForgeSession: @unchecked Sendable {
     /// How the engine is showing the clip: off, held at the playhead,
     /// playing once, or looping.
     var clipMode = ClipMode.off
+    /// True while an OS file drag is hovering over the window.
+    var dropTargeted = false
 
     enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
 
@@ -400,6 +402,20 @@ final class ForgeSession: @unchecked Sendable {
             filters: [FileDialog.Filter(name: "glTF models", extensions: ["glb", "gltf"])]
         ) else { return }
         importModel(url.path, select: true)
+    }
+
+    /// Imports `.glb` / `.gltf` files dropped onto the window.
+    func acceptDrop(_ urls: [URL]) {
+        dropTargeted = false
+        let models = urls.filter { ["glb", "gltf"].contains($0.pathExtension.lowercased()) }
+        let ignored = urls.filter { !["glb", "gltf"].contains($0.pathExtension.lowercased()) }
+        for url in models {
+            importModel(url.path, select: true)
+        }
+        if models.isEmpty, !ignored.isEmpty {
+            let names = ignored.map(\.lastPathComponent).joined(separator: ", ")
+            notice = "Unsupported file: \(names) (drop .glb or .gltf)"
+        }
     }
 
     private func importModel(_ path: String, select: Bool) {

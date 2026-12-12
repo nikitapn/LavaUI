@@ -51,6 +51,23 @@ struct ForgeView: View {
             if !session.fullscreen { StatusBar(session: session) }
         }
         .background(Theme.current.background)
+        .onDrop(targeted: { session.dropTargeted = $0 }) { urls in
+            session.acceptDrop(urls)
+        }
+        .overlayLayer {
+            if session.dropTargeted {
+                VStack(flexGrow: 1, alignment: .center) {
+                    Spacer()
+                    Text("Drop .glb / .gltf to import", color: Theme.current.textPrimary)
+                        .padding(EdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 18))
+                        .background(Theme.current.panel)
+                        .cornerRadius(8)
+                        .border(.accent, width: 1.5)
+                    Spacer()
+                }
+                .border(.accent, width: 2)
+            }
+        }
     }
 
     private func flyBit(for key: Int32) -> UInt8? {
