@@ -6,6 +6,11 @@ namespace lf {
 
 MeshStore::~MeshStore() {
   if (!gpu.device) return;
+  // Teardown: whatever retired meshes are still waiting on goes with it.
+  vkDeviceWaitIdle(gpu.device);
+  for (auto &r : retired) freeRetired(r);
+  retired.clear();
+  freeRetired(unfenced);
   for (auto &[handle, mesh] : meshes) {
     destroyBlas(mesh);
     gpu.release(mesh.vertices);
@@ -14,9 +19,98 @@ MeshStore::~MeshStore() {
   meshes.clear();
 }
 
+void MeshStore::beginBatch() {
+  if (batch.active) return;
+  LF_CPU_ZONE("Mesh batch begin");
+  VkCommandBufferAllocateInfo cmdInfo{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = gpu.pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
+  };
+  if (vkAllocateCommandBuffers(gpu.device, &cmdInfo, &batch.cmd) != VK_SUCCESS) {
+    batch.cmd = VK_NULL_HANDLE;
+    return;
+  }
+  VkCommandBufferBeginInfo begin{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+    .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+  };
+  vkBeginCommandBuffer(batch.cmd, &begin);
+  batch.active = true;
+}
+
+bool MeshStore::endBatch() {
+  if (!batch.active) return true;
+  LF_CPU_ZONE("Mesh batch submit + wait");
+  batch.active = false;
+  bool ok = true;
+  if (!batch.builds.empty()) {
+    // Every copy before any build: the builds read the vertex and index
+    // buffers the copies just wrote.
+    VkMemoryBarrier toBuild{
+      .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT |
+                       VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR,
+    };
+    vkCmdPipelineBarrier(batch.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR, 0,
+                         1, &toBuild, 0, nullptr, 0, nullptr);
+    // Each build has its own scratch, so one call builds them all at once.
+    std::vector<VkAccelerationStructureBuildGeometryInfoKHR> infos;
+    std::vector<const VkAccelerationStructureBuildRangeInfoKHR *> ranges;
+    infos.reserve(batch.builds.size());
+    ranges.reserve(batch.builds.size());
+    for (PendingBuild &pb : batch.builds) {
+      pb.info.pGeometries = &pb.geometry; // the vector no longer moves
+      infos.push_back(pb.info);
+      ranges.push_back(&pb.range);
+    }
+    gpu.cmdBuildAS(batch.cmd, uint32_t(infos.size()), infos.data(), ranges.data());
+  }
+  vkEndCommandBuffer(batch.cmd);
+
+  VkFence fence = VK_NULL_HANDLE;
+  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  VkSubmitInfo submit{
+    .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+    .commandBufferCount = 1,
+    .pCommandBuffers = &batch.cmd,
+  };
+  // One wait for the whole batch, as `upload` and the BLAS build each did for
+  // themselves: the meshes are drawn by the next frame, and the staging and
+  // scratch buffers are freed just below.
+  ok = vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS &&
+       vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+       vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  if (fence) vkDestroyFence(gpu.device, fence, nullptr);
+  vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &batch.cmd);
+  batch.cmd = VK_NULL_HANDLE;
+  for (Allocation &a : batch.transient) gpu.release(a);
+  batch.transient.clear();
+  batch.builds.clear();
+
+  if (!ok) {
+    // Nothing of the batch can be trusted: drop its meshes.
+    vkDeviceWaitIdle(gpu.device);
+    for (uint32_t handle : batch.added) {
+      auto it = meshes.find(handle);
+      if (it == meshes.end()) continue;
+      destroyBlas(it->second);
+      gpu.release(it->second.vertices);
+      gpu.release(it->second.indices);
+      meshes.erase(it);
+    }
+  }
+  batch.added.clear();
+  return ok;
+}
+
 uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
                         const uint32_t *indices, uint32_t indexCount,
                         char *error, size_t cap) {
+  LF_CPU_ZONE("Mesh add");
   if (vertexCount == 0 || indexCount == 0 || indexCount % 3 != 0) {
     say(error, cap, "a mesh needs vertices and whole triangles");
     return 0;
@@ -30,47 +124,111 @@ uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
       return 0;
     }
   }
+  // Outside a batch, a batch of one: the same path either way.
+  const bool own = !batch.active;
+  if (own) beginBatch();
+  if (!batch.active) {
+    say(error, cap, "no command buffer for the upload");
+    return 0;
+  }
+
   Mesh mesh;
   const VkBufferUsageFlags rtFlags =
     gpu.hasRayQuery
       ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
       : 0;
-  if (!gpu.upload(mesh.vertices, vertices, VkDeviceSize(vertexCount) * sizeof(LFVertex),
-                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags) ||
-      !gpu.upload(mesh.indices, indices, VkDeviceSize(indexCount) * sizeof(uint32_t),
-                  VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags)) {
-    gpu.release(mesh.vertices);
+  Allocation vStage, iStage;
+  if (!gpu.stage(mesh.vertices, vStage, vertices,
+                 VkDeviceSize(vertexCount) * sizeof(LFVertex),
+                 VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtFlags, batch.cmd) ||
+      !gpu.stage(mesh.indices, iStage, indices,
+                 VkDeviceSize(indexCount) * sizeof(uint32_t),
+                 VK_BUFFER_USAGE_INDEX_BUFFER_BIT | rtFlags, batch.cmd)) {
+    // A recorded copy may still name these; free them with the batch.
+    batch.transient.push_back(vStage);
+    batch.transient.push_back(iStage);
+    batch.transient.push_back(mesh.vertices);
+    batch.transient.push_back(mesh.indices);
+    if (own) endBatch();
     say(error, cap, "could not upload %u vertices", vertexCount);
     return 0;
   }
+  batch.transient.push_back(vStage);
+  batch.transient.push_back(iStage);
   mesh.vertexCount = vertexCount;
   mesh.indexCount = indexCount;
   for (uint32_t i = 0; i < vertexCount; ++i) {
     const float *p = vertices[i].position;
     mesh.bounds.expand(float3(p[0], p[1], p[2]));
   }
-  if (!buildBlas(mesh)) {
-    gpu.release(mesh.vertices);
-    gpu.release(mesh.indices);
+  const uint32_t handle = next++;
+  if (!prepareBlas(handle, mesh)) {
+    batch.transient.push_back(mesh.vertices);
+    batch.transient.push_back(mesh.indices);
+    if (own) endBatch();
     say(error, cap, "could not build BLAS for %u vertices", vertexCount);
     return 0;
   }
-  const uint32_t handle = next++;
   meshes[handle] = mesh;
+  batch.added.push_back(handle);
+  if (own && !endBatch()) {
+    say(error, cap, "the upload of %u vertices failed on the GPU", vertexCount);
+    return 0;
+  }
   return handle;
+}
+
+void MeshStore::retire(Mesh &mesh) {
+  unfenced.buffers.push_back(mesh.vertices);
+  unfenced.buffers.push_back(mesh.indices);
+  unfenced.buffers.push_back(mesh.blasBuffer);
+  if (mesh.blas) unfenced.structures.push_back(mesh.blas);
+  mesh = Mesh{};
+}
+
+void MeshStore::freeRetired(Retired &r) {
+  for (VkAccelerationStructureKHR as : r.structures)
+    if (gpu.destroyAS) gpu.destroyAS(gpu.device, as, nullptr);
+  for (Allocation &a : r.buffers) gpu.release(a);
+  if (r.fence) vkDestroyFence(gpu.device, r.fence, nullptr);
+  r = Retired{};
 }
 
 void MeshStore::remove(uint32_t handle) {
   auto it = meshes.find(handle);
   if (it == meshes.end()) return;
-  // Rare — a mesh nothing will name again — so the simple wait, rather than
-  // a queue of meshes freed once their frames retire.
-  vkDeviceWaitIdle(gpu.device);
-  destroyBlas(it->second);
-  gpu.release(it->second.vertices);
-  gpu.release(it->second.indices);
+  // Frames already submitted may still read it, so it waits for a fence
+  // behind them (collectRetired) rather than for the whole device. This used
+  // to be vkDeviceWaitIdle, on the theory that meshes were rarely freed;
+  // voxel LOD replaces dozens a refresh, and each wait was a stall.
+  LF_CPU_ZONE("Mesh remove");
+  retire(it->second);
   meshes.erase(it);
+}
+
+void MeshStore::collectRetired() {
+  if (!unfenced.buffers.empty() || !unfenced.structures.empty()) {
+    // A submit of no work still signals its fence only once everything
+    // submitted before it has finished: every frame that drew these meshes.
+    VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (vkCreateFence(gpu.device, &fenceInfo, nullptr, &unfenced.fence) == VK_SUCCESS &&
+        vkQueueSubmit(gpu.queue, 0, nullptr, unfenced.fence) == VK_SUCCESS) {
+      retired.push_back(std::move(unfenced));
+    } else {
+      LF_CPU_ZONE("Mesh retire (device idle)");
+      vkDeviceWaitIdle(gpu.device); // no fence to wait on: the old way
+      freeRetired(unfenced);
+    }
+    unfenced = Retired{};
+  }
+  size_t done = 0;
+  while (done < retired.size() &&
+         vkGetFenceStatus(gpu.device, retired[done].fence) == VK_SUCCESS) {
+    freeRetired(retired[done]);
+    ++done;
+  }
+  retired.erase(retired.begin(), retired.begin() + ptrdiff_t(done));
 }
 
 const Mesh *MeshStore::find(uint32_t handle) const {
@@ -87,11 +245,13 @@ void MeshStore::destroyBlas(Mesh &mesh) {
   mesh.blasAddress = 0;
 }
 
-bool MeshStore::buildBlas(Mesh &mesh) {
+bool MeshStore::prepareBlas(uint32_t handle, Mesh &mesh) {
   if (!gpu.hasRayQuery) return true;
   const uint32_t triCount = mesh.indexCount / 3;
   if (triCount == 0 || mesh.vertexCount == 0) return true;
 
+  PendingBuild pb;
+  pb.handle = handle;
   VkAccelerationStructureGeometryTrianglesDataKHR triangles{
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_TRIANGLES_DATA_KHR,
     .vertexFormat = VK_FORMAT_R32G32B32_SFLOAT,
@@ -101,25 +261,25 @@ bool MeshStore::buildBlas(Mesh &mesh) {
     .indexType = VK_INDEX_TYPE_UINT32,
     .indexData = {.deviceAddress = gpu.bufferAddress(mesh.indices.buffer)},
   };
-  VkAccelerationStructureGeometryKHR geom{
+  pb.geometry = VkAccelerationStructureGeometryKHR{
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_GEOMETRY_KHR,
     .geometryType = VK_GEOMETRY_TYPE_TRIANGLES_KHR,
     .geometry = {.triangles = triangles},
     .flags = VK_GEOMETRY_OPAQUE_BIT_KHR,
   };
-  VkAccelerationStructureBuildGeometryInfoKHR buildInfo{
+  pb.info = VkAccelerationStructureBuildGeometryInfoKHR{
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
     .type = VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
     .flags = VK_BUILD_ACCELERATION_STRUCTURE_PREFER_FAST_TRACE_BIT_KHR,
     .mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_BUILD_KHR,
     .geometryCount = 1,
-    .pGeometries = &geom,
+    .pGeometries = &pb.geometry,
   };
   VkAccelerationStructureBuildSizesInfoKHR sizeInfo{
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR,
   };
   gpu.getASBuildSizes(gpu.device, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR,
-                      &buildInfo, &triCount, &sizeInfo);
+                      &pb.info, &triCount, &sizeInfo);
 
   if (!gpu.allocate(mesh.blasBuffer, sizeInfo.accelerationStructureSize,
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_STORAGE_BIT_KHR |
@@ -147,60 +307,28 @@ bool MeshStore::buildBlas(Mesh &mesh) {
     destroyBlas(mesh);
     return false;
   }
-
-  buildInfo.dstAccelerationStructure = mesh.blas;
-  buildInfo.scratchData.deviceAddress =
+  batch.transient.push_back(scratch);
+  pb.info.dstAccelerationStructure = mesh.blas;
+  pb.info.scratchData.deviceAddress =
     alignUp(gpu.bufferAddress(scratch.buffer), gpu.scratchAlign);
-
-  VkAccelerationStructureBuildRangeInfoKHR rangeInfo{
+  pb.range = VkAccelerationStructureBuildRangeInfoKHR{
     .primitiveCount = triCount,
     .primitiveOffset = 0,
     .firstVertex = 0,
     .transformOffset = 0,
   };
-  const VkAccelerationStructureBuildRangeInfoKHR *pRange = &rangeInfo;
-
-  VkCommandBufferAllocateInfo cmdInfo{
-    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
-    .commandPool = gpu.pool,
-    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
-    .commandBufferCount = 1,
-  };
-  VkCommandBuffer cmd = VK_NULL_HANDLE;
-  VkFence fence = VK_NULL_HANDLE;
-  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-  bool ok = vkAllocateCommandBuffers(gpu.device, &cmdInfo, &cmd) == VK_SUCCESS &&
-            vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
-  if (ok) {
-    VkCommandBufferBeginInfo begin{
-      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    };
-    vkBeginCommandBuffer(cmd, &begin);
-    gpu.cmdBuildAS(cmd, 1, &buildInfo, &pRange);
-    vkEndCommandBuffer(cmd);
-    VkSubmitInfo submit{
-      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-      .commandBufferCount = 1,
-      .pCommandBuffers = &cmd,
-    };
-    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
-         vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-  }
-  if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
-  if (fence) vkDestroyFence(gpu.device, fence, nullptr);
-  gpu.release(scratch);
-
-  if (!ok) {
-    destroyBlas(mesh);
-    return false;
-  }
+  // Valid from creation; the build fills it in by the time anything traces.
   VkAccelerationStructureDeviceAddressInfoKHR addrInfo{
     .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
     .accelerationStructure = mesh.blas,
   };
   mesh.blasAddress = gpu.getASAddress(gpu.device, &addrInfo);
-  return mesh.blasAddress != 0;
+  if (mesh.blasAddress == 0) {
+    destroyBlas(mesh);
+    return false;
+  }
+  batch.builds.push_back(pb);
+  return true;
 }
 
 void MeshStore::destroyTlas(Tlas &tlas) {

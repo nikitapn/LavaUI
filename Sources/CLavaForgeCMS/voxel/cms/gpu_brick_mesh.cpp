@@ -258,6 +258,7 @@ void GpuBrickMesher::writeDescriptors() {
 // stroke appended belong to nodes it reached, so they are in that set too.
 // Slot indices are the field's own.
 void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const vec3* hi) {
+  ZoneScopedN("GPU brick mesh stage");
   const int bps = 1 << field.brickDepth();
   const size_t pageCount = size_t(bps) * size_t(bps) * size_t(bps);
   std::vector<GpuPage> pages(pageCount);
@@ -336,6 +337,7 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
 // The cut's blocks, keeping only nodes that hold any brick: one without
 // cannot contain surface at any stride.
 void GpuBrickMesher::selectJobs(const BrickField& field) {
+  ZoneScopedN("GPU brick mesh select");
   jobList_.clear();
   stats_.minLevel = 255;
   stats_.maxLevel = 0;
@@ -389,6 +391,7 @@ void GpuBrickMesher::submit(const std::function<void(VkCommandBuffer)>& record) 
 }
 
 void GpuBrickMesher::run(const BrickField& field) {
+  ZoneScopedN("GPU brick mesh run");
   const u32 jobs = static_cast<u32>(jobList_.size());
   stats_.bricks = stats_.remeshed = jobs;
   stats_.cells = stats_.faces = stats_.segs = stats_.loops = stats_.openLoops = stats_.tris = 0;
@@ -460,6 +463,7 @@ void GpuBrickMesher::run(const BrickField& field) {
 }
 
 void GpuBrickMesher::readMesh(ShadedMesh& out) {
+  ZoneScopedN("GPU brick mesh readback");
   const size_t nv = vertexCount();
   out.positions.resize(nv);
   out.normals.resize(nv);

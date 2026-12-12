@@ -5,6 +5,7 @@
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
 #include "voxel/cms/stamp.hpp"
+#include "tracy/Tracy.hpp"
 
 #include <algorithm>
 #include <array>
@@ -41,7 +42,29 @@ static void autoMaterialWeights(const vec3 &p, const vec3 &n,
 struct LFCmsChunkMesh {
   std::vector<LFCmsVertex> vertices;
   std::vector<uint32_t> indices;
+  // Of the triangles as a set (see triangleSetHash): a chunk re-split to the
+  // same triangles is not dirty, whichever order they came back in. 0 empty.
+  uint64_t hash = 0;
 };
+
+// Order-independent hash of a chunk's triangles: a sum of per-triangle
+// mixes, since the GPU mesher's output order varies run to run. Lets a LOD
+// refresh skip re-uploading chunks whose content did not change.
+static uint64_t triangleSetHash(const LFCmsChunkMesh &ch) {
+  uint64_t sum = 0;
+  const auto *words = reinterpret_cast<const uint32_t *>(ch.vertices.data());
+  constexpr size_t kTriWords = 3 * sizeof(LFCmsVertex) / sizeof(uint32_t);
+  for (size_t t = 0, n = ch.vertices.size() / 3; t < n; ++t) {
+    uint64_t h = 0x9E3779B97F4A7C15ull;
+    for (size_t w = 0; w < kTriWords; ++w) {
+      h ^= words[t * kTriWords + w];
+      h *= 0xFF51AFD7ED558CCDull;
+      h ^= h >> 32;
+    }
+    sum += h;
+  }
+  return sum;
+}
 
 struct LFCmsVolume {
   static constexpr int kChunkSide = 4;
@@ -169,6 +192,8 @@ struct LFCmsVolume {
 
   /// Rebuilds chunk meshes for all chunks in `mask` (default: all 64).
   void syncChunks(uint64_t mask = ~uint64_t(0)) {
+    ZoneScopedN("CMS sync chunks");
+    ZoneValue(uint64_t(__builtin_popcountll(mask)));
     const float lo = field.domainLo();
     const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
     const int maxIdx = std::max(field.cellsPerSide() - 1, 0);
@@ -181,6 +206,7 @@ struct LFCmsVolume {
     }
 
     if (gpuActive()) {
+      ZoneScopedN("CMS GPU readback");
       gpuMesher->readMesh(gpuReadback);
       appendShadedIntoChunks(gpuReadback, mask, lo, invCell, maxIdx);
     } else {
@@ -192,7 +218,15 @@ struct LFCmsVolume {
         appendShadedIntoChunks(bm, mask, lo, invCell, maxIdx);
       });
     }
-    markDirtyMask(mask);
+    uint64_t changed = 0;
+    for (uint32_t c = 0; c < kChunkCount; ++c) {
+      if (!(mask & (uint64_t(1) << c))) continue;
+      const uint64_t h = triangleSetHash(chunks[c]);
+      if (h != chunks[c].hash) changed |= uint64_t(1) << c;
+      chunks[c].hash = h;
+    }
+    ZoneValue(uint64_t(__builtin_popcountll(changed)));
+    markDirtyMask(changed);
     flatDirty = true;
   }
 
@@ -212,6 +246,7 @@ struct LFCmsVolume {
   }
 
   void rebuildAll() {
+    ZoneScopedN("CMS rebuild all");
     if (field.empty()) return;
     if (gpuActive()) gpuMesher->rebuild(field);
     else mesher.rebuild(field);
@@ -219,6 +254,7 @@ struct LFCmsVolume {
   }
 
   void updateRegion(const vec3 &lo, const vec3 &hi, bool remesh) {
+    ZoneScopedN("CMS update region");
     if (field.empty()) return;
     if (remesh) {
       if (gpuActive()) gpuMesher->update(field, lo, hi);
@@ -457,16 +493,30 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
       std::fabs(v.pixelError - vol->lastCutView.pixelError) < 1e-3f) {
     return 0;
   }
+  // Only past the move threshold: an early-out every frame would bury the
+  // refreshes that matter under thousands of empty zones.
+  ZoneScopedN("CMS refresh view");
   vol->lastCutView = v;
   vol->mesher.setView(v);
   if (vol->gpuMesher) vol->gpuMesher->setView(v);
+  uint64_t mask = ~uint64_t(0); // the GPU mesher remeshes every block
   if (vol->gpuActive()) {
     vol->gpuMesher->refreshView(vol->field);
   } else {
     vol->mesher.refreshView(vol->field);
+    // Only the chunks the remeshed or dropped blocks reach; the margin is
+    // updateRegion's, for crossings a cell past a block's walls.
+    mask = 0;
+    const float margin = vol->field.cellSize() * 2.0f;
+    for (u32 node : vol->mesher.changedNodes()) {
+      vec3 lo, hi;
+      vol->field.nodeBounds(node, lo, hi);
+      mask |= vol->chunksInBounds(lo - vec3(margin), hi + vec3(margin));
+    }
   }
-  vol->syncChunks(~uint64_t(0));
-  return 1;
+  if (mask) vol->syncChunks(mask);
+  // Only when a chunk really differs: the caller re-uploads what is dirty.
+  return vol->dirtyMask != 0 ? 1 : 0;
 }
 
 void lf_cms_set_collect_contours(LFCmsVolume *vol, int32_t on) {

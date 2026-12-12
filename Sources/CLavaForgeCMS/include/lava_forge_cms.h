@@ -139,7 +139,8 @@ void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
                     int32_t view_lod, float pixel_error);
 
 /// Updates view-dependent LOD for the current camera eye (in local field space)
-/// and focal length in pixels. Returns 1 if the mesh changed, 0 otherwise.
+/// and focal length in pixels. Returns 1 if any chunk's triangles changed (see
+/// lf_cms_dirty_chunks: only those are marked), 0 otherwise.
 int32_t lf_cms_refresh_view(LFCmsVolume *vol,
                             float eye_x, float eye_y, float eye_z,
                             float focal_px, float pixel_error);

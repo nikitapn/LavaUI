@@ -3,9 +3,12 @@
 #include <algorithm>
 #include <cmath>
 
+#include "tracy/Tracy.hpp"
+
 namespace cms {
 
 void BrickCut::rebuild(const BrickField& field) {
+  ZoneScopedN("BrickCut rebuild");
   shape_.assign(field.nodes().size(), -1);
   error_.assign(field.nodes().size(), -1.0f);
   faceHidden_.assign(field.nodes().size(), {});
@@ -54,6 +57,7 @@ void BrickCut::update(const BrickField& field, const vec3& lo, const vec3& hi) {
 }
 
 void BrickCut::recut(const BrickField& field) {
+  ZoneScopedN("BrickCut recut");
   if (!matches(field) || uniformLevel_ >= 0) {
     rebuild(field);
     return;
@@ -72,6 +76,7 @@ void BrickCut::markBalanced() {
 }
 
 void BrickCut::finishCut(const BrickField& field) {
+  ZoneScopedN("BrickCut balance + stitch");
   stitched_.assign(level_.size(), 0);
   for (int pass = 0; pass < 64; ++pass) {
     balanceCut();

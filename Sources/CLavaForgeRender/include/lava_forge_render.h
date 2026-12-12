@@ -257,7 +257,16 @@ uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
                                  char *error, size_t error_capacity);
 
 /// Frees a mesh, after any frame drawing it. Unknown handles are ignored.
+/// Never waits: the mesh is freed once the frames already submitted finish.
 void lf_renderer_destroy_mesh(LFRenderer *renderer, uint32_t mesh);
+
+/// Groups mesh creation: between these, lf_renderer_create_mesh records its
+/// uploads and BLAS build, and the end submits them together and waits once,
+/// instead of three submit-and-waits a mesh. Meshes made in a batch must not
+/// be drawn before it ends. Returns 0 if the batch failed on the GPU, in
+/// which case its meshes are gone and their handles name nothing.
+void lf_renderer_begin_mesh_batch(LFRenderer *renderer);
+int32_t lf_renderer_end_mesh_batch(LFRenderer *renderer);
 
 /// Room on the GPU for a metaball volume of this many cells along each axis
 /// (2…256). Returns its handle, never 0, or 0 with a reason in `error`.

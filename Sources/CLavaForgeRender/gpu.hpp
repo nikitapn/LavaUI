@@ -84,6 +84,10 @@ struct Gpu {
   /// and waits: a mesh is uploaded once, between frames.
   bool upload(Allocation &out, const void *bytes, VkDeviceSize size,
               VkBufferUsageFlags usage);
+  /// `upload` without the submit: records the copy into `cmd` and hands back
+  /// the staging buffer, which the caller frees once `cmd` has run.
+  bool stage(Allocation &out, Allocation &staging, const void *bytes,
+             VkDeviceSize size, VkBufferUsageFlags usage, VkCommandBuffer cmd);
   /// For acceleration-structure inputs.
   VkDeviceAddress bufferAddress(VkBuffer buf) const;
 

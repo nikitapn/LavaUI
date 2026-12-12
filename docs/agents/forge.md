@@ -71,6 +71,17 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `LAVA_TRACY=1 ./build-debug.sh --product LavaForgeEngine`). `CLavaForgeRender`
   emits calibrated Vulkan timestamp zones (`TracyVulkan`) for wax compute,
   TLAS build, RT shadows, opaque/wax, glass batches, bloom, and tonemap.
+  CPU zones cover the voxel LOD path end to end: `Engine: CMS view LOD` and
+  `Engine: sync CMS chunks` (Swift, through `traceZone` in EngineTrace.swift),
+  `CMS refresh view`, `BrickCut recut`, `Brick CMS remesh`, `CMS sync chunks`
+  (value: chunks changed), and mesh add/remove/batch in the renderer. Profile
+  in release (`LAVA_TRACY=1 ./build-release.sh --scratch-path .build/tracy-release
+  --product LavaForgeEngine`, run with `LAVA_FORGE_ENGINE=`), and read a capture
+  with `tracy-capture` + `tracy-csvexport`.
+- Creating meshes in a loop: wrap it in `lf_renderer_begin_mesh_batch` /
+  `lf_renderer_end_mesh_batch` (one submit and one wait for every upload and
+  BLAS build). `lf_renderer_destroy_mesh` never waits: meshes are freed behind
+  a fence once the frames already submitted finish.
 - The project's `Scripts/` package builds as a dynamic library. Each reload
   loads a fresh copy and remakes script instances. Keep persistent values
   on the node. A library that crashed the engine is held back until rebuilt.

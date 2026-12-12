@@ -380,6 +380,7 @@ bool Gpu::allocateShared(Allocation &out, VkDeviceSize size,
 
 bool Gpu::upload(Allocation &out, const void *bytes, VkDeviceSize size,
                         VkBufferUsageFlags usage) {
+  LF_CPU_ZONE("GPU upload (sync)");
   Allocation staging;
   if (!allocateShared(staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
     return false;
@@ -425,6 +426,20 @@ bool Gpu::upload(Allocation &out, const void *bytes, VkDeviceSize size,
   release(staging);
   if (!ok) release(out);
   return ok;
+}
+
+bool Gpu::stage(Allocation &out, Allocation &staging, const void *bytes,
+                VkDeviceSize size, VkBufferUsageFlags usage, VkCommandBuffer cmd) {
+  if (!allocateShared(staging, size, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) return false;
+  std::memcpy(staging.mapped, bytes, size);
+  if (!allocate(out, size, usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+    release(staging);
+    return false;
+  }
+  VkBufferCopy region{.size = size};
+  vkCmdCopyBuffer(cmd, staging.buffer, out.buffer, 1, &region);
+  return true;
 }
 
 VkDeviceAddress Gpu::bufferAddress(VkBuffer buf) const {

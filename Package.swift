@@ -1006,12 +1006,17 @@ if haveNprpc {
                       dependencies: ["LavaUI", "LavaClient", "LavaForgeCore", "LavaForgeAPI",
                                      .product(name: "NPRPC", package: "nprpc_swift")],
                       swiftSettings: interopCxx),
+        // CTracy directly, not through LavaUI's `Trace`: the engine keeps no
+        // UI dependency, and the C shim is all a zone needs (see EngineTrace).
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
                                                "CLavaForgeCMS",
+                                               .product(name: "CTracy", package: "canvas",
+                                                        condition: .when(platforms: [.linux])),
                                                .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
                                                .product(name: "NPRPC", package: "nprpc_swift")],
-                                swiftSettings: interopCxx),
+                                swiftSettings: interopCxx
+                                    + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])),
         // LavaClient for the process's one NPRPC runtime, which the viewport
         // object is hosted on.
         Target.executableTarget(name: "LavaForgeApp",

@@ -239,7 +239,9 @@ void BrickMesher::setLod(bool on, float normalAngleDeg) {
 
 void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& before,
                                const vec3* lo, const vec3* hi) {
+  ZoneScopedN("Brick CMS remesh");
   HashMap<u32, Cached> next;
+  changed_.clear();
   next.reserve(cache_.size());
   u32 remeshed = 0;
   stats_.minLevel = 255;
@@ -317,13 +319,18 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
         Cached c;
         meshBrick(field, node, c);
         ++remeshed;
+        changed_.push_back(node);
         next.emplace(node, std::move(c));
       }
     }
   }
+  // Blocks the new cut no longer meshes: their triangles are gone.
+  for (const auto& [node, c] : cache_)
+    if (next.find(node) == next.end()) changed_.push_back(node);
   cache_ = std::move(next);
   assemble();
   stats_.remeshed = remeshed;
+  ZoneValue(remeshed);
   if (stats_.minLevel == 255) stats_.minLevel = 0;
 }
 

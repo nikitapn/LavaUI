@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "lava_forge_cms.h"
 #include "voxel/cms/edit.hpp"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
@@ -786,6 +787,48 @@ int interiorOpenEdges(const ShadedMesh& m, float wall, float margin) {
 // on an edge its other face saw once, and its loop stayed open -- 22 holes on
 // a depth-5 terrain, and 124 when ripples on block boundaries were allowed
 // before stitchCut existed.
+// A camera move remeshes only the blocks whose level changed, re-splits only
+// the chunks they reach, and marks dirty only the chunks whose triangles
+// differ: each refresh used to rebuild and re-upload all 64, which froze the
+// frame. Whatever it skips, the chunks together must still be exactly the
+// mesh a fresh mesher makes from the new eye.
+TEST(CmsLod, ViewRefreshRedoesOnlyChangedChunks) {
+  LFCmsVolume* vol = lf_cms_create();
+  lf_cms_bake(vol, LF_CMS_SCENE_TERRAIN, 256.0f, 4);
+  lf_cms_set_lod(vol, -1, 0, 70.0f, 1, 4.0f);
+  const float focal = 1303.0f;
+  ASSERT_EQ(lf_cms_refresh_view(vol, -200.0f, 20.0f, -180.0f, focal, 4.0f), 1);
+  lf_cms_clear_dirty_chunks(vol);
+
+  const vec3 eye(-160.0f, 20.0f, -150.0f);
+  ASSERT_EQ(lf_cms_refresh_view(vol, eye.x, eye.y, eye.z, focal, 4.0f), 1);
+  const uint32_t* ids = nullptr;
+  uint32_t dirty = 0;
+  lf_cms_dirty_chunks(vol, &ids, &dirty);
+  EXPECT_GT(dirty, 0u);
+  EXPECT_LT(dirty, LF_CMS_MAX_CHUNKS / 2) << "a short move redid most of the terrain";
+
+  ShadedMesh got;
+  for (uint32_t c = 0; c < LF_CMS_MAX_CHUNKS; ++c) {
+    const LFCmsVertex* v = nullptr;
+    const uint32_t* ix = nullptr;
+    uint32_t nv = 0, ni = 0;
+    lf_cms_chunk_mesh_data(vol, c, &v, &nv, &ix, &ni);
+    for (uint32_t i = 0; i < ni; ++i) {
+      got.positions.push_back(vec3(v[ix[i]].position[0], v[ix[i]].position[1], v[ix[i]].position[2]));
+      got.normals.push_back(vec3(v[ix[i]].normal[0], v[ix[i]].normal[1], v[ix[i]].normal[2]));
+    }
+  }
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4);
+  BrickMesher ref;
+  ref.setLod(false, 70.0f);
+  ref.setView(LodView{eye, focal, 4.0f});
+  ref.rebuild(f);
+  EXPECT_EQ(canonical(got), canonical(ref.mesh()));
+  lf_cms_destroy(vol);
+}
+
 TEST(CmsLod, AdaptiveTerrainHasNoHoles) {
   {
     BrickField f;

@@ -257,6 +257,9 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
                             uint32_t overlay_tri_vertices) {
   LF_CPU_ZONE("lf_renderer_draw_target");
   if (target >= kMaxTargets) return -2;
+  // Before this frame's submit: the fence it queues covers every frame that
+  // could still draw a removed mesh, and none after.
+  r->meshes.collectRetired();
   RenderTarget &t = r->targets[target];
   if (index >= t.buffers.size()) return -2;
   Buffer &b = t.buffers[index];
@@ -336,6 +339,10 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
 void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
   r->meshes.remove(handle);
 }
+
+void lf_renderer_begin_mesh_batch(LFRenderer *r) { r->meshes.beginBatch(); }
+
+int32_t lf_renderer_end_mesh_batch(LFRenderer *r) { return r->meshes.endBatch() ? 1 : 0; }
 
 uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,
                                    uint32_t z, char *error, size_t error_capacity) {

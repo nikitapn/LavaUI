@@ -69,6 +69,10 @@ public:
 
   const ShadedMesh& mesh() const { return mesh_; }
   const MeshStats&  stats() const { return stats_; }
+  // Nodes the last rebuild / update / refreshView remeshed or stopped
+  // meshing: everything whose triangles may differ from before, so a caller
+  // splitting the mesh into regions knows which regions to redo.
+  const std::vector<u32>& changedNodes() const { return changed_; }
 
   // Loop contours for the debug view. Off by default because they roughly
   // double what the cache holds; turning them on invalidates it.
@@ -116,6 +120,7 @@ private:
   BrickCut cut_;
 
   HashMap<u32, Cached> cache_;
+  std::vector<u32> changed_;
   ShadedMesh mesh_;
   std::vector<LineSeg> contours_;
   bool collectContours_ = false;

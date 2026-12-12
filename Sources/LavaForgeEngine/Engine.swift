@@ -1200,25 +1200,36 @@ final class Engine: @unchecked Sendable {
         var count: UInt32 = 0
         lf_cms_dirty_chunks(entry.vol, &idsPtr, &count)
         if let idsPtr, count > 0 {
-            var err = [CChar](repeating: 0, count: 256)
-            for i in 0..<Int(count) {
-                let cid = idsPtr[i]
-                if let oldHandle = entry.chunkMeshes.removeValue(forKey: cid), oldHandle != 0 {
-                    lf_renderer_destroy_mesh(renderer, oldHandle)
+            // Each chunk is a mesh destroy and re-create on the renderer. The
+            // batch sends every upload and BLAS build of the refresh in one
+            // submit, with one wait, and destroying never waits at all.
+            traceZone("Engine: sync CMS chunks", value: UInt64(count)) {
+                lf_renderer_begin_mesh_batch(renderer)
+                defer {
+                    if lf_renderer_end_mesh_batch(renderer) == 0 {
+                        log("CMS chunk uploads failed on the GPU")
+                    }
                 }
-                var vPtr: UnsafePointer<LFCmsVertex>?
-                var vCount: UInt32 = 0
-                var iPtr: UnsafePointer<UInt32>?
-                var iCount: UInt32 = 0
-                lf_cms_chunk_mesh_data(entry.vol, cid, &vPtr, &vCount, &iPtr, &iCount)
-                guard let vPtr, let iPtr, vCount > 0, iCount > 0 else { continue }
-                let handle = vPtr.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) { lfVerts in
-                    lf_renderer_create_mesh(renderer, lfVerts, vCount, iPtr, iCount, &err, err.count)
-                }
-                if handle != 0 {
-                    entry.chunkMeshes[cid] = handle
-                } else {
-                    log("CMS chunk \(cid) upload failed: \(cText(err))")
+                var err = [CChar](repeating: 0, count: 256)
+                for i in 0..<Int(count) {
+                    let cid = idsPtr[i]
+                    if let oldHandle = entry.chunkMeshes.removeValue(forKey: cid), oldHandle != 0 {
+                        lf_renderer_destroy_mesh(renderer, oldHandle)
+                    }
+                    var vPtr: UnsafePointer<LFCmsVertex>?
+                    var vCount: UInt32 = 0
+                    var iPtr: UnsafePointer<UInt32>?
+                    var iCount: UInt32 = 0
+                    lf_cms_chunk_mesh_data(entry.vol, cid, &vPtr, &vCount, &iPtr, &iCount)
+                    guard let vPtr, let iPtr, vCount > 0, iCount > 0 else { continue }
+                    let handle = vPtr.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) { lfVerts in
+                        lf_renderer_create_mesh(renderer, lfVerts, vCount, iPtr, iCount, &err, err.count)
+                    }
+                    if handle != 0 {
+                        entry.chunkMeshes[cid] = handle
+                    } else {
+                        log("CMS chunk \(cid) upload failed: \(cText(err))")
+                    }
                 }
             }
             lf_cms_clear_dirty_chunks(entry.vol)
@@ -1690,8 +1701,11 @@ final class Engine: @unchecked Sendable {
                    let inv = world.inverse {
                     let localEye = inv.transformPoint(camera.eye)
                     let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
-                    if lf_cms_refresh_view(entry.vol, localEye.x, localEye.y, localEye.z,
-                                           focalPx, entry.pixelError) != 0 {
+                    let changed = traceZone("Engine: CMS view LOD") {
+                        lf_cms_refresh_view(entry.vol, localEye.x, localEye.y, localEye.z,
+                                            focalPx, entry.pixelError) != 0
+                    }
+                    if changed {
                         syncDirtyCmsChunks(nodeID: node.id, renderer: renderer)
                         chunkHandles = Array(cmsVolumes[node.id]?.chunkMeshes.values ?? [:].values)
                     }
