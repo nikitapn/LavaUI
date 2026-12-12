@@ -73,6 +73,68 @@ float triNoise(vec3 p, vec3 w) {
   return noise2(p.yz) * w.x + noise2(p.xz) * w.y + noise2(p.xy) * w.z;
 }
 
+// noise2 with its gradient: (value, d/du, d/dv), from the same quintic
+// interpolation (Inigo Quilez's form). The bump detail needs the height's
+// gradient; taking it by central differences meant six full evaluations of
+// the whole layered height per pixel, ~88% of the opaque pass on terrain.
+vec3 noise2d(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
+  vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
+  vec2 ga = hash22(i + vec2(0.0, 0.0));
+  vec2 gb = hash22(i + vec2(1.0, 0.0));
+  vec2 gc = hash22(i + vec2(0.0, 1.0));
+  vec2 gd = hash22(i + vec2(1.0, 1.0));
+  float va = dot(ga, f - vec2(0.0, 0.0));
+  float vb = dot(gb, f - vec2(1.0, 0.0));
+  float vc = dot(gc, f - vec2(0.0, 1.0));
+  float vd = dot(gd, f - vec2(1.0, 1.0));
+  float k = va - vb - vc + vd;
+  float v = va + u.x * (vb - va) + u.y * (vc - va) + u.x * u.y * k;
+  vec2 g = ga + u.x * (gb - ga) + u.y * (gc - ga) + u.x * u.y * (ga - gb - gc + gd)
+         + du * (u.yx * k + vec2(vb, vc) - va);
+  // noise2's remap and clamp: flat where it saturates.
+  float r = v * 0.72 + 0.5;
+  if (r <= 0.0 || r >= 1.0) return vec3(clamp(r, 0.0, 1.0), 0.0, 0.0);
+  return vec3(r, g * 0.72);
+}
+
+// fbm2 with its gradient with respect to the original p: each octave's
+// noise gradient goes back through that octave's rotation and scale.
+vec3 fbm2d(vec2 p) {
+  float v = 0.0;
+  vec2 g = vec2(0.0);
+  float a = 0.5;
+  mat2 rot = mat2(0.80, -0.60, 0.60, 0.80);
+  mat2 J = mat2(1.0);
+  for (int i = 0; i < 4; ++i) {
+    vec3 n = noise2d(p);
+    v += a * n.x;
+    g += a * (transpose(J) * n.yz);
+    p = rot * p * 2.03 + vec2(17.1, 31.7);
+    J = rot * J * 2.03;
+    a *= 0.5;
+  }
+  return vec3(v, g);
+}
+
+// triFbm(p * s, w) and triNoise(p * s, w) with gradients with respect to p:
+// each plane's 2D gradient lands on the two axes it projects.
+vec4 triFbmD(vec3 p, vec3 w, float s) {
+  vec3 q = p * s;
+  vec3 a = fbm2d(q.yz), b = fbm2d(q.xz), c = fbm2d(q.xy);
+  vec3 g = vec3(0.0, a.y, a.z) * w.x + vec3(b.y, 0.0, b.z) * w.y + vec3(c.y, c.z, 0.0) * w.z;
+  return vec4(a.x * w.x + b.x * w.y + c.x * w.z, g * s);
+}
+
+vec4 triNoiseD(vec3 p, vec3 w, float s) {
+  vec3 q = p * s;
+  vec3 a = noise2d(q.yz), b = noise2d(q.xz), c = noise2d(q.xy);
+  vec3 g = vec3(0.0, a.y, a.z) * w.x + vec3(b.y, 0.0, b.z) * w.y + vec3(c.y, c.z, 0.0) * w.z;
+  return vec4(a.x * w.x + b.x * w.y + c.x * w.z, g * s);
+}
+
 float hash11(float n) {
   return fract(sin(n * 12.9898) * 43758.5453);
 }
@@ -84,26 +146,57 @@ float hash11(float n) {
 // Neighbouring layers meet through a smoothstep, so the value stays C1 and
 // the bump normals built from it show no seams at layer edges. `warp` is the
 // caller's local noise, which roughens the layer lines.
-float strataAt(vec3 p, float warp) {
-  float dip = (fbm2(p.xz * 0.011 + vec2(3.7, 9.1)) - 0.5) * 26.0;
+vec4 strataAtD(vec3 p, float warp, vec3 warpGrad) {
+  vec3 dipN = fbm2d(p.xz * 0.011 + vec2(3.7, 9.1));
+  float dip = (dipN.x - 0.5) * 26.0;
+  vec3 dipGrad = vec3(dipN.y, 0.0, dipN.z) * (0.011 * 26.0);
   float y = (p.y + dip) * 0.30 + warp;
+  vec3 gy = (vec3(0.0, 1.0, 0.0) + dipGrad) * 0.30 + warpGrad;
+  float dy = 1.0 + 0.45 * 0.31 * cos(y * 0.31) + 0.25 * 0.137 * cos(y * 0.137 + 1.7);
   y += 0.45 * sin(y * 0.31) + 0.25 * sin(y * 0.137 + 1.7);
   float id = floor(y);
-  float t = smoothstep(0.82, 1.0, fract(y));
+  float f = fract(y);
+  float ft = clamp((f - 0.82) / 0.18, 0.0, 1.0);
+  float t = ft * ft * (3.0 - 2.0 * ft);
+  float dt = 6.0 * ft * (1.0 - ft) / 0.18;
+  float h0 = hash11(id), h1 = hash11(id + 1.0);
   // Pushed toward the ends, so layers read as light and dark beds rather
   // than averaging into one grey from any distance.
-  return smoothstep(0.1, 0.9, mix(hash11(id), hash11(id + 1.0), t));
+  float m = mix(h0, h1, t);
+  float sm = clamp((m - 0.1) / 0.8, 0.0, 1.0);
+  float v = sm * sm * (3.0 - 2.0 * sm);
+  float dv = 6.0 * sm * (1.0 - sm) / 0.8;
+  return vec4(v, gy * (dv * (h1 - h0) * dt * dy));
 }
 
-// Micro-height function for triplanar bump mapping (different character per layer).
-// Uses smooth sqrt(x^2 + k) instead of abs(x) so bump normals have no C0 kinks.
-float terrainHeightDetail(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, float wIce) {
-  float rockH = triFbm(p * 0.45, w) * 0.70 + strataAt(p, (triFbm(p * 0.22, w) - 0.5) * 0.7) * 0.30;
-  float dirtH = triFbm(p * 0.85, w) * 0.65 + triNoise(p * 3.4, w) * 0.35;
-  float snowH = triFbm(p * 0.35, w) * 0.80 + triNoise(p * 1.8, w) * 0.20;
-  float ic = triNoise(p * 2.2, w) - 0.5;
-  float iceH  = triFbm(p * 0.60, w) * 0.55 + sqrt(ic * ic + 0.02) * 0.45;
-  return rockH * wRock + dirtH * wDirt + snowH * wSnow + iceH * wIce;
+float strataAt(vec3 p, float warp) {
+  return strataAtD(p, warp, vec3(0.0)).x;
+}
+
+// Gradient of the micro-height for triplanar bump mapping (a different
+// character per layer), weighted by the layers' blend. Layers with no weight
+// here are not evaluated: most pixels are mostly one material. Ice's
+// sqrt(x^2 + k) keeps its ridges smooth (no C0 kink) for the normals.
+vec3 terrainHeightGrad(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, float wIce) {
+  vec3 g = vec3(0.0);
+  if (wRock > 1e-3) {
+    vec4 body = triFbmD(p, w, 0.45);
+    vec4 warp = triFbmD(p, w, 0.22);
+    vec4 beds = strataAtD(p, (warp.x - 0.5) * 0.7, warp.yzw * 0.7);
+    g += wRock * (body.yzw * 0.70 + beds.yzw * 0.30);
+  }
+  if (wDirt > 1e-3) {
+    g += wDirt * (triFbmD(p, w, 0.85).yzw * 0.65 + triNoiseD(p, w, 3.4).yzw * 0.35);
+  }
+  if (wSnow > 1e-3) {
+    g += wSnow * (triFbmD(p, w, 0.35).yzw * 0.80 + triNoiseD(p, w, 1.8).yzw * 0.20);
+  }
+  if (wIce > 1e-3) {
+    vec4 crack = triNoiseD(p, w, 2.2);
+    float ic = crack.x - 0.5;
+    g += wIce * (triFbmD(p, w, 0.60).yzw * 0.55 + crack.yzw * (0.45 * ic * inversesqrt(ic * ic + 0.02)));
+  }
+  return g;
 }
 
 void main() {
@@ -194,15 +287,8 @@ void main() {
     albedo *= (tx * triW.x + ty * triW.y + tz * triW.z);
   }
 
-  // Triplanar central-difference bump perturbation in local space.
-  const float eps = 0.06;
-  float hx = terrainHeightDetail(p + vec3(eps, 0.0, 0.0), triW, wRock, wDirt, wSnow, wIce) -
-             terrainHeightDetail(p - vec3(eps, 0.0, 0.0), triW, wRock, wDirt, wSnow, wIce);
-  float hy = terrainHeightDetail(p + vec3(0.0, eps, 0.0), triW, wRock, wDirt, wSnow, wIce) -
-             terrainHeightDetail(p - vec3(0.0, eps, 0.0), triW, wRock, wDirt, wSnow, wIce);
-  float hz = terrainHeightDetail(p + vec3(0.0, 0.0, eps), triW, wRock, wDirt, wSnow, wIce) -
-             terrainHeightDetail(p - vec3(0.0, 0.0, eps), triW, wRock, wDirt, wSnow, wIce);
-  vec3 grad = vec3(hx, hy, hz) / (2.0 * eps);
+  // Triplanar bump perturbation in local space, from the analytic gradient.
+  vec3 grad = terrainHeightGrad(p, triW, wRock, wDirt, wSnow, wIce);
   // Project gradient onto the surface tangent plane so it only tilts N.
   vec3 surfGrad = grad - Ngeom * dot(grad, Ngeom);
   float bumpStrength = 0.28 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce;
