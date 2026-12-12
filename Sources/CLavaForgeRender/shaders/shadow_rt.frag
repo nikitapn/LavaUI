@@ -26,9 +26,9 @@ layout(location = 1) out vec4 outPos;
 // The shading normal, for the spatial filter's edge test.
 layout(location = 2) out vec4 outNormal;
 
-// Rays a frame in a penumbra, after the 4 that find it: few, because the
-// temporal pass adds up to 32 frames of them, each rotated differently.
-const int kExtraRays = 12;
+// Fixed rays per light per frame: temporal accumulation (up to 32 frames) +
+// 5x5 bilateral filtering converge soft penumbras without warp divergence.
+const int kDenoisedRays = 2;
 
 void main() {
   vec3 N = normalize(vNormal);
@@ -50,16 +50,26 @@ void main() {
   uint count = min(lightCount, kDenoisedLights);
   for (uint i = 0u; i < count; ++i) {
     Light light = lights[i];
+    if (light.colorInt.w <= 1e-6) {
+      outShadow[i] = 1.0;
+      continue;
+    }
     vec3 L;
     float dist;
     lightDirection(light, vWorld, L, dist);
+    int kind = int(light.posKind.w + 0.5);
+    float range = light.dirRange.w;
+    if (kind != 0 && range > 0.0 && dist >= range) {
+      outShadow[i] = 0.0;
+      continue;
+    }
     // Facing away: no light reaches it, and the forward pass multiplies by
     // N.L anyway, so a dark value here only keeps the filter honest.
     float shadow = 0.0;
     if (dot(N, L) > 0.0) {
-      shadow = traceSoftShadow(vWorld, N, L, dist, max(light.spotRadius.z, 0.05),
-                               int(light.posKind.w + 0.5) == 0,
-                               fract(base + float(i) * 0.37), kExtraRays, kMaskOccluders);
+      shadow = traceDenoisedShadow(vWorld, N, L, dist, max(light.spotRadius.z, 0.05),
+                                   kind == 0, fract(base + float(i) * 0.37),
+                                   kDenoisedRays, kMaskOccluders);
     }
     outShadow[i] = shadow;
   }

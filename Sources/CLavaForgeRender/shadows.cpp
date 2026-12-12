@@ -475,16 +475,19 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   PushConstants push{};
   std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
   std::memcpy(push.eye, camera.eye, sizeof push.eye);
-  vkCmdBeginRendering(cmd, &visRendering);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, visPipeline);
-  vkCmdSetViewport(cmd, 0, 1, &viewport);
-  vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 0, 1,
-                          &sceneSet, 0, nullptr);
-  vkCmdPushConstants(cmd, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                     0, sizeof push, &push);
-  drawScene();
-  vkCmdEndRendering(cmd);
+  {
+    LF_GPU_ZONE(gpu.trace, cmd, "Shadow: Trace");
+    vkCmdBeginRendering(cmd, &visRendering);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, visPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 0, 1,
+                            &sceneSet, 0, nullptr);
+    vkCmdPushConstants(cmd, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                       0, sizeof push, &push);
+    drawScene();
+    vkCmdEndRendering(cmd);
+  }
   toShaderRead(s.raw.image);
   toShaderRead(s.pos[cur].image);
   toShaderRead(s.normal.image);
@@ -509,16 +512,19 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
     .colorAttachmentCount = 2,
     .pColorAttachments = temporalColors,
   };
-  vkCmdBeginRendering(cmd, &temporalRendering);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, temporalPipeline);
-  vkCmdSetViewport(cmd, 0, 1, &viewport);
-  vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
-                          &s.temporalSet[cur], 0, nullptr);
-  vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
-                     sizeof shadowPush, &shadowPush);
-  vkCmdDraw(cmd, 3, 1, 0, 0);
-  vkCmdEndRendering(cmd);
+  {
+    LF_GPU_ZONE(gpu.trace, cmd, "Shadow: Temporal");
+    vkCmdBeginRendering(cmd, &temporalRendering);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, temporalPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                            &s.temporalSet[cur], 0, nullptr);
+    vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0,
+                       sizeof shadowPush, &shadowPush);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+  }
   toShaderRead(s.accum[cur].image);
   toShaderRead(s.length[cur].image);
 
@@ -532,14 +538,17 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
     .colorAttachmentCount = 1,
     .pColorAttachments = &filterColor,
   };
-  vkCmdBeginRendering(cmd, &filterRendering);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, filterPipeline);
-  vkCmdSetViewport(cmd, 0, 1, &viewport);
-  vkCmdSetScissor(cmd, 0, 1, &scissor);
-  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
-                          &s.filterSet[cur], 0, nullptr);
-  vkCmdDraw(cmd, 3, 1, 0, 0);
-  vkCmdEndRendering(cmd);
+  {
+    LF_GPU_ZONE(gpu.trace, cmd, "Shadow: Filter");
+    vkCmdBeginRendering(cmd, &filterRendering);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, filterPipeline);
+    vkCmdSetViewport(cmd, 0, 1, &viewport);
+    vkCmdSetScissor(cmd, 0, 1, &scissor);
+    vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1,
+                            &s.filterSet[cur], 0, nullptr);
+    vkCmdDraw(cmd, 3, 1, 0, 0);
+    vkCmdEndRendering(cmd);
+  }
   toShaderRead(s.filtered.image);
 
   std::memcpy(s.prevViewProj, camera.view_proj, sizeof s.prevViewProj);

@@ -183,3 +183,28 @@ float traceSoftShadow(vec3 worldPos, vec3 N, vec3 L, float dist, float radius,
   }
   return litSum / float(4 + extra);
 }
+
+// Fixed-sample-count Vogel-disk shadow for the temporally denoised shadow pass:
+// avoids warp divergence from adaptive branching and lets temporal accumulation
+// + bilateral filtering converge soft penumbras from 2 rays/light/frame.
+float traceDenoisedShadow(vec3 worldPos, vec3 N, vec3 L, float dist, float radius,
+                          bool isDirectional, float seed, int rays, uint mask) {
+  vec3 origin = worldPos + N * 0.0025;
+  vec3 T, B;
+  makeBasis(L, T, B);
+  float angularRadius = isDirectional
+    ? clamp(radius * 0.15, 0.005, 0.06)
+    : clamp(radius / max(dist, 0.25), 0.004, 0.16);
+  float tMax = isDirectional ? 80.0 : max(dist - 0.01, 0.005);
+
+  const float kGoldenAngle = 2.39996323;
+  float rot = seed * 6.2831853;
+  float litSum = 0.0;
+  for (int s = 0; s < rays; ++s) {
+    float angle = float(s) * kGoldenAngle + rot;
+    float r = sqrt((float(s) + 0.5) / float(rays)) * angularRadius;
+    vec3 rayDir = normalize(L + (T * cos(angle) + B * sin(angle)) * r);
+    litSum += traceShadowRay(origin, rayDir, tMax, mask);
+  }
+  return litSum / float(rays);
+}
