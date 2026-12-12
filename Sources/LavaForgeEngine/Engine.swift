@@ -33,11 +33,11 @@ final class Engine: @unchecked Sendable {
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
-    /// Live CMS voxel terrain volumes & their uploaded GPU mesh handles, by node id.
+    /// Live CMS voxel objects & their uploaded GPU mesh handles, by node id.
     struct CmsEntry {
         var vol: OpaquePointer
         var meshHandle: UInt32
-        var config: TerrainConfig
+        var config: VoxelConfig
         var uniformLevel: Int32 = -1
         var adaptiveLod: Bool = false
         var viewLod: Bool = false
@@ -48,7 +48,7 @@ final class Engine: @unchecked Sendable {
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
     var sceneBaseDir: URL?
-    /// Interactive CSG sculpt brush state for the selected Terrain node.
+    /// Interactive CSG sculpt brush state for the selected Voxel node.
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
@@ -446,12 +446,12 @@ final class Engine: @unchecked Sendable {
                 transform: Transform(position: Vec3(0, 2.2, 1.5)),
                 light: LightConfig()
             )
-        case 7: // Terrain (CMS voxel terrain + CSG)
+        case 7: // Voxel Object (CMS voxel + CSG)
             id = authored.add(
-                uniqueName("Terrain"), parent: validParent,
+                uniqueName("Voxel"), parent: validParent,
                 transform: Transform(position: Vec3(0, -4.0, 0)),
                 color: Vec4(1.0, 1.0, 1.0, 1.0), roughness: 0.88,
-                terrain: TerrainConfig(seed: 7, extent: 32.0, brickDepth: 3)
+                voxel: VoxelConfig(seed: 7, extent: 32.0, brickDepth: 3)
             )
         default: // Group
             id = authored.add(uniqueName("Group"), parent: validParent)
@@ -583,24 +583,24 @@ final class Engine: @unchecked Sendable {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent()
         sceneBaseDir = baseDir
-        // Persist any sculpted CMS terrain snapshots beside `scene.json`.
+        // Persist any sculpted CMS voxel snapshots beside `scene.json`.
         for i in authored.nodes.indices {
             let id = authored.nodes[i].id
-            guard var terrain = authored.nodes[i].terrain, let entry = cmsVolumes[id] else { continue }
+            guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id] else { continue }
             var st = LFCmsStats()
             lf_cms_stats(entry.vol, &st)
             if st.edit_count > 0 {
                 let safeName = authored.nodes[i].name.replacingOccurrences(of: "/", with: "_")
-                let relFile = terrain.file ?? "\(safeName)_\(id).cms"
+                let relFile = voxel.file ?? "\(safeName)_\(id).cms"
                 let fullPath = relFile.hasPrefix("/")
                     ? relFile
                     : baseDir.appendingPathComponent(relFile).path
                 var err = [CChar](repeating: 0, count: 256)
                 if lf_cms_save(entry.vol, fullPath, &err, err.count) == 0 {
-                    terrain.file = relFile
-                    let updated = terrain
-                    authored.update(id) { $0.terrain = updated }
-                    scene.update(id) { $0.terrain = updated }
+                    voxel.file = relFile
+                    let updated = voxel
+                    authored.update(id) { $0.voxel = updated }
+                    scene.update(id) { $0.voxel = updated }
                     cmsVolumes[id]?.config.file = relFile
                 } else {
                     log("CMS save failed for \(safeName): \(cText(err))")
@@ -700,8 +700,8 @@ final class Engine: @unchecked Sendable {
 
     func hover(x: Float, y: Float) {
         guard activeDrag == nil else { return }
-        if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
-            let hit = raycastTerrain(nodeID: selected, x: x, y: y)?.world
+        if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
+            let hit = raycastVoxel(nodeID: selected, x: x, y: y)?.world
             if hit != sculptHitWorld {
                 sculptHitWorld = hit
                 dirty = true
@@ -719,8 +719,8 @@ final class Engine: @unchecked Sendable {
         activeDrag = nil
         sculptDragging = false
         lastSculptLocal = nil
-        if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
-            if let hit = raycastTerrain(nodeID: selected, x: x, y: y) {
+        if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
+            if let hit = raycastVoxel(nodeID: selected, x: x, y: y) {
                 sculptDragging = true
                 sculptHitWorld = hit.world
                 applySculptStroke(nodeID: selected, localPoint: hit.local)
@@ -746,8 +746,8 @@ final class Engine: @unchecked Sendable {
     }
 
     func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
-        if sculptDragging, selected >= 0, scene[selected]?.terrain != nil {
-            if let hit = raycastTerrain(nodeID: selected, x: x, y: y) {
+        if sculptDragging, selected >= 0, scene[selected]?.voxel != nil {
+            if let hit = raycastVoxel(nodeID: selected, x: x, y: y) {
                 sculptHitWorld = hit.world
                 let step = max(sculptRadius * 0.45, 0.25)
                 if let prev = lastSculptLocal {
@@ -1003,7 +1003,7 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    // MARK: - CMS Terrain & CSG Sculpting
+    // MARK: - CMS Voxel Objects & CSG Sculpting
 
     func setSculptBrush(active: Bool, op: UInt8, isBox: Bool, radius: Float, material: UInt8) {
         sculptActive = active
@@ -1027,12 +1027,12 @@ final class Engine: @unchecked Sendable {
         }
     }
 
-    func setTerrainConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
+    func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
         let clampedDepth = max(1, min(brickDepth, 4))
         let clampedExtent = max(2.0, min(extent, 256.0))
-        let cfg = TerrainConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
-        authored.update(nodeID) { $0.terrain = cfg }
-        scene.update(nodeID) { $0.terrain = cfg }
+        let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
+        authored.update(nodeID) { $0.voxel = cfg }
+        scene.update(nodeID) { $0.voxel = cfg }
         if let old = cmsVolumes.removeValue(forKey: nodeID) {
             if let renderer, old.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, old.meshHandle) }
             lf_cms_destroy(old.vol)
@@ -1040,8 +1040,8 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    func setTerrainLod(nodeID: Int32, uniformLevel: Int32, adaptive: Bool,
-                       viewLod: Bool, pixelError: Float) {
+    func setVoxelLod(nodeID: Int32, uniformLevel: Int32, adaptive: Bool,
+                     viewLod: Bool, pixelError: Float) {
         guard let renderer, var entry = cmsVolumes[nodeID] else { return }
         entry.uniformLevel = uniformLevel
         entry.adaptiveLod = adaptive
@@ -1054,7 +1054,7 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    func setTerrainDebug(nodeID: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool) {
+    func setVoxelDebug(nodeID: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool) {
         guard let renderer, var entry = cmsVolumes[nodeID] else { return }
         let contoursChanged = entry.showContours != showContours
         entry.showBricks = showBricks
@@ -1069,7 +1069,7 @@ final class Engine: @unchecked Sendable {
     }
 
     private func pruneCmsVolumes() {
-        for (id, entry) in cmsVolumes where scene[id]?.terrain == nil {
+        for (id, entry) in cmsVolumes where scene[id]?.voxel == nil {
             if let renderer, entry.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, entry.meshHandle) }
             lf_cms_destroy(entry.vol)
             cmsVolumes.removeValue(forKey: id)
@@ -1091,6 +1091,30 @@ final class Engine: @unchecked Sendable {
         return handle
     }
 
+    func reportVoxelStats(nodeID: Int32) {
+        guard let entry = cmsVolumes[nodeID] else { return }
+        var st = LFCmsStats()
+        lf_cms_stats(entry.vol, &st)
+        let reasons: [UInt32] = [
+            st.reason_counts.0, st.reason_counts.1, st.reason_counts.2,
+            st.reason_counts.3, st.reason_counts.4, st.reason_counts.5,
+        ]
+        let msg = ForgeVoxelStats(
+            cellsPerSide: st.cells_per_side,
+            cellSize: st.cell_size,
+            liveBricks: st.live_bricks,
+            cachedBricks: st.cached_bricks,
+            remeshedBricks: st.remeshed_bricks,
+            triangles: st.triangles,
+            openLoops: st.open_loops,
+            edits: st.edit_count,
+            remeshMs: st.last_remesh_ms,
+            assembleMs: st.last_assemble_ms,
+            reasonCounts: reasons
+        )
+        outbox?.sendUnreliable { $0.voxelStats(node: nodeID, stats: msg) }
+    }
+
     private func reuploadCmsMesh(nodeID: Int32, renderer: OpaquePointer) {
         guard var entry = cmsVolumes[nodeID] else { return }
         if entry.meshHandle != 0 {
@@ -1098,10 +1122,11 @@ final class Engine: @unchecked Sendable {
         }
         entry.meshHandle = uploadCmsMesh(entry.vol, renderer: renderer)
         cmsVolumes[nodeID] = entry
+        reportVoxelStats(nodeID: nodeID)
     }
 
     private func ensureCmsMesh(for node: SceneNode, renderer: OpaquePointer) -> UInt32? {
-        guard let cfg = node.terrain else { return nil }
+        guard let cfg = node.voxel else { return nil }
         if let existing = cmsVolumes[node.id], existing.config == cfg {
             return existing.meshHandle != 0 ? existing.meshHandle : nil
         }
@@ -1119,7 +1144,7 @@ final class Engine: @unchecked Sendable {
             var err = [CChar](repeating: 0, count: 256)
             if lf_cms_load(vol, full, &err, err.count) == 0 {
                 loaded = true
-                log("loaded CMS terrain \(rel)")
+                log("loaded CMS voxel \(rel)")
             } else {
                 log("CMS load \(rel) failed (\(cText(err))); re-baking")
             }
@@ -1129,10 +1154,11 @@ final class Engine: @unchecked Sendable {
         }
         let handle = uploadCmsMesh(vol, renderer: renderer)
         cmsVolumes[node.id] = CmsEntry(vol: vol, meshHandle: handle, config: cfg)
+        reportVoxelStats(nodeID: node.id)
         return handle != 0 ? handle : nil
     }
 
-    private func raycastTerrain(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
+    private func raycastVoxel(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
         guard let entry = cmsVolumes[nodeID],
               let world = worldMatrix(of: nodeID),
               let inv = world.inverse,
@@ -1474,7 +1500,7 @@ final class Engine: @unchecked Sendable {
                 continue
             }
             let handle: UInt32
-            if node.terrain != nil {
+            if node.voxel != nil {
                 guard var cmsHandle = ensureCmsMesh(for: node, renderer: renderer) else { continue }
                 if let entry = cmsVolumes[node.id], entry.viewLod, entry.uniformLevel < 0,
                    let inv = world.inverse {
@@ -1552,7 +1578,7 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
-        if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
+        if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
             if let hit = sculptHitWorld {
                 let worldScale = scene[selected]?.transform.scale.x ?? 1.0
                 appendSculptBrushOverlay(

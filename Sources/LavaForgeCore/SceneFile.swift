@@ -139,7 +139,9 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var volume: VolumeRecord?
         public var camera: CameraConfig?
         public var light: LightConfig?
-        public var terrain: TerrainConfig?
+        public var voxel: VoxelConfig?
+        /// Backwards-compatible alias for scenes saved before `voxel` rename.
+        public var terrain: VoxelConfig?
     }
 
     /// A public parameter exposed by a scene to host apps embedding it via `BakedScene`.
@@ -222,7 +224,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 volume: node.volume.map(VolumeRecord.init),
                 camera: node.camera,
                 light: node.light,
-                terrain: node.terrain
+                voxel: node.voxel
             )
         }
     }
@@ -274,7 +276,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 glass: record.glass?.glass,
                 camera: record.camera,
                 light: record.light,
-                terrain: record.terrain
+                voxel: record.voxel ?? record.terrain
             )
             scene.adopt(node)
         }

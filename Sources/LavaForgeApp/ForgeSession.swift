@@ -53,7 +53,7 @@ final class ForgeSession: @unchecked Sendable {
     var clipMode = ClipMode.off
     /// True while an OS file drag is hovering over the window.
     var dropTargeted = false
-    /// Interactive CSG sculpt brush state for a selected Terrain node.
+    /// Interactive CSG sculpt brush state for a selected Voxel node.
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
@@ -61,17 +61,19 @@ final class ForgeSession: @unchecked Sendable {
     var sculptRadius: Float = 3.0
     /// 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
     var sculptMaterial: UInt8 = 0
-    var terrainSeed: UInt32 = 7
-    var terrainExtent: Float = 32.0
-    var terrainDepth: Int32 = 3
-    /// CMS LOD & debug overlay toggles for the selected Terrain node.
-    var terrainLodLevel: Int32 = -1
-    var terrainAdaptiveLod = false
-    var terrainViewLod = false
-    var terrainPixelError: Float = 2.0
-    var terrainShowBricks = false
-    var terrainShowOctree = false
-    var terrainShowContours = false
+    var voxelSeed: UInt32 = 7
+    var voxelExtent: Float = 32.0
+    var voxelDepth: Int32 = 3
+    /// CMS LOD & debug overlay toggles for the selected Voxel node.
+    var voxelLodLevel: Int32 = -1
+    var voxelAdaptiveLod = false
+    var voxelViewLod = false
+    var voxelPixelError: Float = 2.0
+    var voxelShowBricks = false
+    var voxelShowOctree = false
+    var voxelShowContours = false
+    /// Live CMS mesher diagnostics per Voxel node ID.
+    var voxelStats: [Int32: ForgeVoxelStats] = [:]
 
     enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
 
@@ -136,6 +138,9 @@ final class ForgeSession: @unchecked Sendable {
             } else if clipMode != .hold {
                 playhead = time
             }
+        }
+        link.onVoxelStats = { [unowned self] node, stats in
+            voxelStats[node] = stats
         }
         link.onNotice = { [unowned self] in notice = $0 }
         link.onRate = { [unowned self] in framesPerSecond = $0 }
@@ -455,8 +460,8 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
-    var terrainSelected: Bool {
-        scene.nodes.first(where: { $0.id == scene.selected })?.shape == .terrain
+    var voxelSelected: Bool {
+        scene.nodes.first(where: { $0.id == scene.selected })?.shape == .voxel
     }
 
     func setSculpt(
@@ -485,19 +490,19 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
-    func applyTerrainConfig(seed: UInt32? = nil, extent: Float? = nil, brickDepth: Int32? = nil) {
+    func applyVoxelConfig(seed: UInt32? = nil, extent: Float? = nil, brickDepth: Int32? = nil) {
         let id = scene.selected
         guard id >= 0 else { return }
-        if let seed { terrainSeed = seed }
-        if let extent { terrainExtent = max(2.0, min(extent, 256.0)) }
-        if let brickDepth { terrainDepth = max(1, min(brickDepth, 4)) }
-        let s = terrainSeed, e = terrainExtent, d = terrainDepth
-        link.send("SetTerrainConfig") { engine in
-            try await engine.setTerrainConfig(nodeId: id, seed: s, extent: e, brickDepth: d)
+        if let seed { voxelSeed = seed }
+        if let extent { voxelExtent = max(2.0, min(extent, 256.0)) }
+        if let brickDepth { voxelDepth = max(1, min(brickDepth, 4)) }
+        let s = voxelSeed, e = voxelExtent, d = voxelDepth
+        link.send("SetVoxelConfig") { engine in
+            try await engine.setVoxelConfig(nodeId: id, seed: s, extent: e, brickDepth: d)
         }
     }
 
-    func applyTerrainLod(
+    func applyVoxelLod(
         uniformLevel: Int32? = nil,
         adaptive: Bool? = nil,
         viewLod: Bool? = nil,
@@ -505,31 +510,31 @@ final class ForgeSession: @unchecked Sendable {
     ) {
         let id = scene.selected
         guard id >= 0 else { return }
-        if let uniformLevel { terrainLodLevel = uniformLevel }
-        if let adaptive { terrainAdaptiveLod = adaptive }
-        if let viewLod { terrainViewLod = viewLod }
-        if let pixelError { terrainPixelError = max(0.5, min(pixelError, 64.0)) }
-        let lvl = terrainLodLevel, ad = terrainAdaptiveLod, vw = terrainViewLod, px = terrainPixelError
-        link.send("SetTerrainLod") { engine in
-            try await engine.setTerrainLod(
+        if let uniformLevel { voxelLodLevel = uniformLevel }
+        if let adaptive { voxelAdaptiveLod = adaptive }
+        if let viewLod { voxelViewLod = viewLod }
+        if let pixelError { voxelPixelError = max(0.5, min(pixelError, 64.0)) }
+        let lvl = voxelLodLevel, ad = voxelAdaptiveLod, vw = voxelViewLod, px = voxelPixelError
+        link.send("SetVoxelLod") { engine in
+            try await engine.setVoxelLod(
                 nodeId: id, uniformLevel: lvl, adaptive: ad, viewLod: vw, pixelError: px
             )
         }
     }
 
-    func applyTerrainDebug(
+    func applyVoxelDebug(
         showBricks: Bool? = nil,
         showOctree: Bool? = nil,
         showContours: Bool? = nil
     ) {
         let id = scene.selected
         guard id >= 0 else { return }
-        if let showBricks { terrainShowBricks = showBricks }
-        if let showOctree { terrainShowOctree = showOctree }
-        if let showContours { terrainShowContours = showContours }
-        let b = terrainShowBricks, o = terrainShowOctree, c = terrainShowContours
-        link.send("SetTerrainDebug") { engine in
-            try await engine.setTerrainDebug(
+        if let showBricks { voxelShowBricks = showBricks }
+        if let showOctree { voxelShowOctree = showOctree }
+        if let showContours { voxelShowContours = showContours }
+        let b = voxelShowBricks, o = voxelShowOctree, c = voxelShowContours
+        link.send("SetVoxelDebug") { engine in
+            try await engine.setVoxelDebug(
                 nodeId: id, showBricks: b, showOctree: o, showContours: c
             )
         }

@@ -65,6 +65,8 @@ final class EngineLink: @unchecked Sendable {
     var onTransform: ((Int32, Transform) -> Void)?
     /// An auditioned clip's playhead: node, clip, seconds (below zero: stopped).
     var onClipPlayback: ((Int32, String, Float) -> Void)?
+    /// Live CMS mesher stats for a Voxel node.
+    var onVoxelStats: ((Int32, ForgeVoxelStats) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -471,6 +473,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onClipPlayback?(node, clip, time) }
     }
 
+    fileprivate func voxelStats(node: Int32, _ stats: ForgeVoxelStats, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onVoxelStats?(node, stats) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -596,5 +603,9 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func clipPlayback(node: Int32, clip: String, time: Float) {
         link?.clipPlayback(node: node, clip: clip, time: time, instance: epoch)
+    }
+
+    override func voxelStats(node: Int32, stats: ForgeVoxelStats) {
+        link?.voxelStats(node: node, stats, instance: epoch)
     }
 }

@@ -45,6 +45,8 @@ typedef struct LFCmsVertex {
 
 /// Summary stats for the current field and mesh.
 typedef struct LFCmsStats {
+  uint32_t cells_per_side;
+  float cell_size;
   uint32_t live_bricks;
   uint32_t cached_bricks;
   uint32_t remeshed_bricks;
@@ -52,6 +54,10 @@ typedef struct LFCmsStats {
   uint32_t open_loops;
   uint32_t edit_count;
   float last_remesh_ms;
+  float last_assemble_ms;
+  /// Block counts per CutReason: [Coarsest, SecondCrossing, NormalAngle,
+  /// ViewError, Balance, Fixed].
+  uint32_t reason_counts[6];
 } LFCmsStats;
 
 LFCmsVolume *lf_cms_create(void);

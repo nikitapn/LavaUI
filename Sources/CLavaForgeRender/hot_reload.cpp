@@ -239,7 +239,7 @@ int LFRenderer::pollShaders() {
         for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
                              copyPipeline, linePipeline, overlayTriPipeline,
                              shadowPipeline, waxPipeline, skyboxPipeline,
-                             terrainPipeline, wirePipeline}) {
+                             voxelPipeline, wirePipeline}) {
           if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
         pipeline = made[0];
@@ -251,7 +251,7 @@ int LFRenderer::pollShaders() {
         shadowPipeline = made[6];
         waxPipeline = made[7];
         skyboxPipeline = made[8];
-        terrainPipeline = made[9];
+        voxelPipeline = made[9];
         wirePipeline = made[10];
         reloaded += 10;
         fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");

@@ -11,7 +11,7 @@ separate NPRPC processes with a shared [Forge IDL](../../idl/forge.npidl).
 | Vulkan passes, pipelines and shaders | [frame.cpp](../../Sources/CLavaForgeRender/frame.cpp), [pipelines.cpp](../../Sources/CLavaForgeRender/pipelines.cpp), [shaders](../../Sources/CLavaForgeRender/shaders) |
 | Script rebuilds, hot reload and ABI | [ScriptBuilder.swift](../../Sources/LavaForgeApp/ScriptBuilder.swift), [ScriptHost.swift](../../Sources/LavaForgeEngine/ScriptHost.swift), [C ABI](../../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) |
 | Wax simulation and clips | [Volume renderer](../../Sources/CLavaForgeRender/volumes.cpp), [LavaLamp.swift](../../Sources/LavaForgeCore/LavaLamp.swift), [LampClipEditing.swift](../../Sources/LavaForgeCore/LampClipEditing.swift), [ClipEditor.swift](../../Sources/LavaForgeApp/ClipEditor.swift) |
-| CMS terrain and CSG | [C API](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h), [CMS core](../../Sources/CLavaForgeCMS/voxel/cms), [CMS shaders](../../Sources/CLavaForgeCMS/shaders), [CMS tests](../../Sources/CLavaForgeCMS/tests) |
+| CMS voxels and CSG | [C API](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h), [CMS core](../../Sources/CLavaForgeCMS/voxel/cms), [CMS shaders](../../Sources/CLavaForgeCMS/shaders), [CMS tests](../../Sources/CLavaForgeCMS/tests) |
 | Agent control and MCP | [ForgeAgentServer.swift](../../Sources/LavaForgeEngine/ForgeAgentServer.swift), [lava_forge_mcp.py](../../tools/lava_forge_mcp.py) |
 
 ## Build and verify
@@ -90,7 +90,7 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   the playhead via `AuditionClip`, and gets playback position via
   `ClipPlayback`. Save Scene persists the clips.
 
-## CMS terrain and CSG
+## CMS voxels and CSG
 
 - [CLavaForgeCMS](../../Sources/CLavaForgeCMS) implements Cubical Marching
   Squares over an octree of dense `8³` Hermite voxel bricks (`BrickField`),
@@ -104,9 +104,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - Run the 45 C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
   (configured in [Sources/CLavaForgeCMS/meson.build](../../Sources/CLavaForgeCMS/meson.build)
   with `optimization=2` so the 128³/256³ LOD cases stay fast in debug builds).
-- In `LavaForge`, Terrain nodes (`Shape.terrain`, `TerrainConfig`) bake or load
-  `.cms` snapshots in `Engine.swift` and render as standard PBR/RT-shadowed
-  meshes. Sculpt mode (`SetSculptBrush`, `SculptUndo`, `SetTerrainConfig`)
-  raycasts the brick field in node-local space, draws a 3D wireframe brush
-  preview, applies incremental sphere/box CSG strokes, and writes `.cms` files
-  beside `scene.json` on Save Scene.
+- In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) bake or load
+  `.cms` snapshots in `Engine.swift` and render via `LF_SHADING_VOXEL`
+  (`voxel.frag` / `voxel_rt.frag`). Sculpt mode (`SetSculptBrush`, `SculptUndo`,
+  `SetVoxelConfig`, `SetVoxelLod`, `SetVoxelDebug`) raycasts the brick field in
+  node-local space, draws a 3D wireframe brush preview, applies incremental
+  sphere/box CSG & material-paint strokes, reports `VoxelStats`, and writes
+  `.cms` files beside `scene.json` on Save Scene.

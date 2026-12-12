@@ -176,6 +176,23 @@ exception EngineFailure {
   message: string;
 }
 
+/// Live CMS mesher diagnostics for a Voxel node.
+message ForgeVoxelStats {
+  cellsPerSide: u32;
+  cellSize: f32;
+  liveBricks: u32;
+  cachedBricks: u32;
+  remeshedBricks: u32;
+  triangles: u32;
+  openLoops: u32;
+  edits: u32;
+  remeshMs: f32;
+  assembleMs: f32;
+  /// Block counts per CutReason: [Coarsest, SecondCrossing, NormalAngle,
+  /// ViewError, Balance, Fixed].
+  reasonCounts: vector<u32>;
+}
+
 /// Hosted by the app. Every call comes from the engine.
 interface ForgeViewport {
   /// The engine is up. `engine` is its `ForgeEngine`, as a reference string.
@@ -206,6 +223,9 @@ interface ForgeViewport {
   /// While a clip is auditioned on `node`, where it is: `time` seconds into
   /// `clip`, a few times a second; `time` below zero when it has stopped.
   [unreliable] void ClipPlayback(node: in i32, clip: in string, time: in f32);
+
+  /// Live CMS mesher stats for a Voxel node after bake, sculpt, undo, or LOD update.
+  [unreliable] void VoxelStats(node: in i32, stats: in ForgeVoxelStats);
 }
 
 /// Hosted by the engine. Every call comes from the app, and runs on the
@@ -335,28 +355,28 @@ interface ForgeEngine {
   /// (empty string clears back to the built-in procedural studio environment).
   void SetEnvironment(path: in string) raises(EngineFailure);
 
-  /// Configures the interactive CSG sculpt brush for a selected Terrain node.
+  /// Configures the interactive CSG sculpt brush for a selected Voxel node.
   /// `op`: 0 = Carve, 1 = Add, 2 = Paint (material only).
   /// `material`: 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
   void SetSculptBrush(active: in boolean, op: in u8, isBox: in boolean,
                       radius: in f32, material: in u8);
 
-  /// Undoes the last CSG stroke on a Terrain node.
+  /// Undoes the last CSG stroke on a Voxel node.
   void SculptUndo(nodeId: in i32);
 
-  /// Re-bakes a Terrain node with new seed shape, domain extent, or brick depth.
-  void SetTerrainConfig(nodeId: in i32, seed: in u32, extent: in f32,
-                        brickDepth: in i32);
+  /// Re-bakes a Voxel node with new seed shape, domain extent, or brick depth.
+  void SetVoxelConfig(nodeId: in i32, seed: in u32, extent: in f32,
+                      brickDepth: in i32);
 
   /// Configures uniform LOD (-1 = full detail), adaptive 2:1 cut, and
-  /// view-dependent LOD for a Terrain node.
-  void SetTerrainLod(nodeId: in i32, uniformLevel: in i32, adaptive: in boolean,
-                     viewLod: in boolean, pixelError: in f32);
+  /// view-dependent LOD for a Voxel node.
+  void SetVoxelLod(nodeId: in i32, uniformLevel: in i32, adaptive: in boolean,
+                   viewLod: in boolean, pixelError: in f32);
 
   /// Toggles CMS debug wireframes (cut bricks coloured by CutReason / 2:1
-  /// balance, octree leaves, and CMS loop contours) for a Terrain node.
-  void SetTerrainDebug(nodeId: in i32, showBricks: in boolean,
-                       showOctree: in boolean, showContours: in boolean);
+  /// balance, octree leaves, and CMS loop contours) for a Voxel node.
+  void SetVoxelDebug(nodeId: in i32, showBricks: in boolean,
+                     showOctree: in boolean, showContours: in boolean);
 
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.

@@ -393,8 +393,10 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
 void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   if (!out_stats) return;
   std::memset(out_stats, 0, sizeof *out_stats);
-  if (!vol) return;
+  if (!vol || vol->field.empty()) return;
   const cms::MeshStats &ms = vol->mesher.stats();
+  out_stats->cells_per_side = static_cast<uint32_t>(vol->field.cellsPerSide());
+  out_stats->cell_size = vol->field.cellSize();
   out_stats->live_bricks = vol->field.liveBricks();
   out_stats->cached_bricks = ms.bricks;
   out_stats->remeshed_bricks = ms.remeshed;
@@ -402,6 +404,16 @@ void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   out_stats->open_loops = ms.openLoops;
   out_stats->edit_count = vol->field.editCount();
   out_stats->last_remesh_ms = vol->mesher.lastRemeshMs();
+  out_stats->last_assemble_ms = vol->mesher.lastAssembleMs();
+  const cms::BrickCut &cut = vol->mesher.cut();
+  if (cut.matches(vol->field)) {
+    const auto &nodes = vol->field.nodes();
+    cut.forEachBlock(vol->field, [&](u32 node, cms::ivec3 origin) {
+      if (nodes[node].bricksBelow == 0) return;
+      const int idx = static_cast<int>(cut.reasonOfBrick(origin));
+      if (idx >= 0 && idx < 6) ++out_stats->reason_counts[idx];
+    });
+  }
 }
 
 }  // extern "C"

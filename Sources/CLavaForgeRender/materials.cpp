@@ -11,7 +11,7 @@ GpuMaterial MaterialStore::pack(const LFMaterial &in) {
   out.pbr[1] = in.roughness > 0.0f ? std::clamp(in.roughness, 0.04f, 1.0f) : 0.45f;
   out.pbr[2] = std::clamp(in.emissive, 0.0f, 1.0f);
   out.pbr[3] = std::clamp(in.normal_strength, 0.0f, 1.0f);
-  const uint32_t model = in.shading_model <= LF_SHADING_TERRAIN ? in.shading_model : LF_SHADING_PBR;
+  const uint32_t model = in.shading_model <= LF_SHADING_VOXEL ? in.shading_model : LF_SHADING_PBR;
   out.params[0] = float(model);
   out.params[1] = in.ior > 0.0f ? in.ior : 1.5f;
   out.params[2] = std::max(in.thickness, 0.0f);

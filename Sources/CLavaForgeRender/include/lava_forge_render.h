@@ -48,7 +48,7 @@ typedef struct {
 #define LF_SHADING_GLASS   1u
 #define LF_SHADING_WAX     2u
 #define LF_SHADING_UNLIT   3u
-#define LF_SHADING_TERRAIN 4u
+#define LF_SHADING_VOXEL   4u
 
 /// A material in the renderer's GPU material table.
 typedef struct {

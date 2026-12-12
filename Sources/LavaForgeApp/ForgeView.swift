@@ -277,7 +277,7 @@ private struct SceneTree: View {
                         addMenuItem("Group") { session.addNode(kind: 0) }
                         Divider()
                         addMenuItem("Fluid Volume") { session.addNode(kind: 4) }
-                        addMenuItem("Terrain") { session.addNode(kind: 7) }
+                        addMenuItem("Voxel Object") { session.addNode(kind: 7) }
                         addMenuItem("Camera") { session.addNode(kind: 5) }
                         addMenuItem("Light") { session.addNode(kind: 6) }
                         Divider()
@@ -341,7 +341,7 @@ private struct SceneRow: View {
         case .volume: "●"
         case .camera: "◉"
         case .light: "✦"
-        case .terrain: "▲"
+        case .voxel: "▲"
         }
     }
 
@@ -552,13 +552,13 @@ private struct Viewport: View {
                         session.setGizmoMode(.scale)
                     }
                     .agentId("mode-scale")
-                    if session.terrainSelected {
+                    if session.voxelSelected {
                         Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
                             session.setSculpt(active: !session.sculptActive)
                         }
                         .agentId("mode-sculpt")
                     }
-                    if session.terrainSelected && session.sculptActive {
+                    if session.voxelSelected && session.sculptActive {
                         let opLabel = session.sculptOp == 1 ? "Add"
                             : session.sculptOp == 2 ? "Paint" : "Carve"
                         let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
@@ -715,14 +715,14 @@ private struct PropertiesPanel: View {
                                 }
                             )
                         }
-                        if entry.shape == .mesh || entry.shape == .volume || entry.shape == .terrain {
+                        if entry.shape == .mesh || entry.shape == .volume || entry.shape == .voxel {
                             CollapsibleSection(title: "Material") {
                                 MaterialSection(session: session)
                             }
                         }
-                        if entry.shape == .terrain {
-                            CollapsibleSection(title: "Terrain & CSG") {
-                                TerrainSection(session: session)
+                        if entry.shape == .voxel {
+                            CollapsibleSection(title: "Voxel & CSG") {
+                                VoxelSection(session: session)
                             }
                         }
                         if entry.shape == .camera {
@@ -769,7 +769,7 @@ private struct PropertiesPanel: View {
         case .volume: kind = "Fluid Volume"
         case .camera: kind = "Camera"
         case .light: kind = "Light"
-        case .terrain: kind = "Terrain"
+        case .voxel: kind = "Voxel"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
     }
@@ -1291,21 +1291,21 @@ private struct AxisField: View {
     }
 }
 
-/// CMS Terrain & CSG sculpt inspector controls.
-private struct TerrainSection: View {
+/// CMS Voxel & CSG sculpt inspector controls.
+private struct VoxelSection: View {
     @Bindable var session: ForgeSession
 
     private var seedBinding: Binding<UInt32> {
         Binding(
-            get: { session.terrainSeed },
-            set: { session.applyTerrainConfig(seed: $0) }
+            get: { session.voxelSeed },
+            set: { session.applyVoxelConfig(seed: $0) }
         )
     }
 
     private var depthBinding: Binding<Int32> {
         Binding(
-            get: { session.terrainDepth },
-            set: { session.applyTerrainConfig(brickDepth: $0) }
+            get: { session.voxelDepth },
+            set: { session.applyVoxelConfig(brickDepth: $0) }
         )
     }
 
@@ -1318,8 +1318,8 @@ private struct TerrainSection: View {
 
     private var lodLevelBinding: Binding<Int32> {
         Binding(
-            get: { session.terrainLodLevel },
-            set: { session.applyTerrainLod(uniformLevel: $0) }
+            get: { session.voxelLodLevel },
+            set: { session.applyVoxelLod(uniformLevel: $0) }
         )
     }
 
@@ -1372,10 +1372,10 @@ private struct TerrainSection: View {
             }
             FluidSlider(
                 label: "Extent",
-                value: session.terrainExtent,
+                value: session.voxelExtent,
                 range: 8.0...128.0,
                 decimals: 0
-            ) { session.applyTerrainConfig(extent: $0) }
+            ) { session.applyVoxelConfig(extent: $0) }
             Divider()
             HStack(alignment: .center, spacing: 6) {
                 Button(session.sculptActive ? "Sculpting" : "Sculpt",
@@ -1434,46 +1434,63 @@ private struct TerrainSection: View {
             }
             HStack(alignment: .center, spacing: 6) {
                 Button("Adaptive 2:1",
-                       style: session.terrainAdaptiveLod ? activeBtn : btn) {
-                    session.applyTerrainLod(adaptive: !session.terrainAdaptiveLod)
+                       style: session.voxelAdaptiveLod ? activeBtn : btn) {
+                    session.applyVoxelLod(adaptive: !session.voxelAdaptiveLod)
                 }
                 Button("View LOD",
-                       style: session.terrainViewLod ? activeBtn : btn) {
-                    session.applyTerrainLod(viewLod: !session.terrainViewLod)
+                       style: session.voxelViewLod ? activeBtn : btn) {
+                    session.applyVoxelLod(viewLod: !session.voxelViewLod)
                 }
             }
-            if session.terrainViewLod {
+            if session.voxelViewLod {
                 FluidSlider(
                     label: "Pixel Error",
-                    value: session.terrainPixelError,
+                    value: session.voxelPixelError,
                     range: 0.5...32.0,
                     decimals: 1
-                ) { session.applyTerrainLod(pixelError: $0) }
+                ) { session.applyVoxelLod(pixelError: $0) }
             }
             Divider()
             Text("DEBUG OVERLAY", color: Theme.current.textDim)
             HStack(alignment: .center, spacing: 6) {
                 Button("Bricks",
-                       style: session.terrainShowBricks ? activeBtn : btn) {
-                    session.applyTerrainDebug(showBricks: !session.terrainShowBricks)
+                       style: session.voxelShowBricks ? activeBtn : btn) {
+                    session.applyVoxelDebug(showBricks: !session.voxelShowBricks)
                 }
                 Button("Octree",
-                       style: session.terrainShowOctree ? activeBtn : btn) {
-                    session.applyTerrainDebug(showOctree: !session.terrainShowOctree)
+                       style: session.voxelShowOctree ? activeBtn : btn) {
+                    session.applyVoxelDebug(showOctree: !session.voxelShowOctree)
                 }
                 Button("Contours",
-                       style: session.terrainShowContours ? activeBtn : btn) {
-                    session.applyTerrainDebug(showContours: !session.terrainShowContours)
+                       style: session.voxelShowContours ? activeBtn : btn) {
+                    session.applyVoxelDebug(showContours: !session.voxelShowContours)
                 }
             }
-            if session.terrainShowBricks {
+            if session.voxelShowBricks {
+                let counts = session.voxelStats[session.scene.selected]?.reasonCounts ?? []
+                let cnt: (Int) -> UInt32 = { $0 < counts.count ? counts[$0] : 0 }
                 VStack(spacing: 2) {
-                    Text("■ Coarsest", color: Color(r: 0.30, g: 0.90, b: 0.40))
-                    Text("■ 2nd Crossing", color: Color(r: 0.95, g: 0.25, b: 0.25))
-                    Text("■ Normal Angle", color: Color(r: 1.00, g: 0.60, b: 0.15))
-                    Text("■ View Error", color: Color(r: 0.95, g: 0.90, b: 0.25))
-                    Text("■ 2:1 Balance", color: Color(r: 0.80, g: 0.35, b: 0.95))
-                    Text("■ Fixed", color: Color(r: 0.35, g: 0.72, b: 0.95))
+                    Text("■ Coarsest: \(cnt(0))", color: Color(r: 0.30, g: 0.90, b: 0.40))
+                    Text("■ 2nd Crossing: \(cnt(1))", color: Color(r: 0.95, g: 0.25, b: 0.25))
+                    Text("■ Normal Angle: \(cnt(2))", color: Color(r: 1.00, g: 0.60, b: 0.15))
+                    Text("■ View Error: \(cnt(3))", color: Color(r: 0.95, g: 0.90, b: 0.25))
+                    Text("■ 2:1 Balance: \(cnt(4))", color: Color(r: 0.80, g: 0.35, b: 0.95))
+                    Text("■ Fixed: \(cnt(5))", color: Color(r: 0.35, g: 0.72, b: 0.95))
+                }
+            }
+            if let st = session.voxelStats[session.scene.selected] {
+                Divider()
+                VStack(spacing: 2) {
+                    Text("\(st.cellsPerSide)³ cells · cell \(String(format: "%.2f", st.cellSize))",
+                         color: Theme.current.textDim)
+                    Text("\(st.triangles) tris · \(st.cachedBricks) bricks (\(st.remeshedBricks) remeshed)",
+                         color: Theme.current.textDim)
+                    Text(String(format: "remesh %.2f ms · asm %.2f ms · edits %u",
+                                st.remeshMs, st.assembleMs, st.edits),
+                         color: Theme.current.textDim)
+                    if st.openLoops > 0 {
+                        Text("open loops: \(st.openLoops)", color: ForgeColors.warning)
+                    }
                 }
             }
         }

@@ -15,7 +15,7 @@ LFRenderer::~LFRenderer() {
   if (gpu.device) {
     for (VkPipeline p : {blendPipeline, glassPipeline, copyPipeline,
                          linePipeline, overlayTriPipeline, shadowPipeline,
-                         waxPipeline, skyboxPipeline, terrainPipeline}) {
+                         waxPipeline, skyboxPipeline, voxelPipeline}) {
       if (p) vkDestroyPipeline(gpu.device, p, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
