@@ -255,6 +255,7 @@ final class PlayerEngine: @unchecked Sendable {
 
     func setPaused(_ paused: Bool) {
         self.paused = paused
+        if !paused { dirty = true }
     }
 
     func setMaxFps(_ fps: UInt32) {

@@ -13814,6 +13814,7 @@ void Server::setScreensPowered(bool on) {
   // Nothing is being drawn while they are off, so a cache betting that
   // something will be is betting on nothing.
   syncImageSpeculation();
+  if (locked) postLockState(lockChecking ? kLockChecking : kLockLocked);
   armIdleTimer();
 }
 
@@ -14005,6 +14006,7 @@ void Server::postLockState(uint32_t status) {
   info.failures = lockFailures;
   info.user = lockUser;
   info.message = lockMessage;
+  info.screensOff = screensOff;
   // No keyboard, nothing to warn about: a missing Num Lock is not an off one.
   info.numLock = true;
   if (wlr_keyboard *keyboard = wlr_seat_get_keyboard(seat);

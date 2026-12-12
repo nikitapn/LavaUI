@@ -212,18 +212,27 @@ if playMode {
 
     var last = Date().timeIntervalSince1970
     var nextFrame = last + (1.0 / Double(max(player.maxFps, 1)))
+    var wasPaused = false
     while getppid() == parent {
         let interval = 1.0 / Double(max(player.maxFps, 1))
         let now = Date().timeIntervalSince1970
         let waitMs: Int32 = player.paused
-            ? 100
+            ? 1000
             : max(0, Int32(((nextFrame - now) * 1000).rounded(.up)))
         loop.wait(timeoutMs: waitMs)
         let after = Date().timeIntervalSince1970
         if player.paused {
+            wasPaused = true
             last = after
             nextFrame = after + interval
             continue
+        }
+        if wasPaused {
+            wasPaused = false
+            // Resume immediately from the paused state with a normal frame step
+            // instead of a jump from however long poll() waited.
+            last = after - interval
+            nextFrame = after
         }
         if after >= nextFrame {
             player.tick(delta: min(after - last, 0.1))

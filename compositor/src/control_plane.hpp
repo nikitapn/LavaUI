@@ -692,6 +692,7 @@ struct LockInfo {
   bool capsLock = false;
   bool numLock = false;
   std::string layout;
+  bool screensOff = false;
 };
 
 class ControlPlane {

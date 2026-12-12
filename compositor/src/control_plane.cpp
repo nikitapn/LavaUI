@@ -2840,6 +2840,7 @@ class ControlPlaneImpl final : public ControlPlane {
     state.capsLock = info.capsLock;
     state.numLock = info.numLock;
     state.layout = info.layout;
+    state.screensOff = info.screensOff;
     return lock_.send(state);
   }
 

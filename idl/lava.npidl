@@ -1138,6 +1138,10 @@ message LockState {
   numLock: boolean;
   /// The active xkb layout's name, "English (US)". Empty with only one.
   layout: string;
+  /// True while the compositor has turned outputs off for idling, so the lock
+  /// screen can pause any animation or 3D scene instead of burning GPU with
+  /// nothing lit.
+  screensOff: boolean;
 }
 
 /// Lock screen → compositor: "is this the password?"

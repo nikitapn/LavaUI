@@ -59,6 +59,9 @@ final class LockModel {
 
     /// Optional live 3D lava lamp embedded on the right side of the lock screen.
     @ObservationIgnored var lamp: BakedSceneController?
+    /// True while the compositor has turned outputs off; kept unobserved so
+    /// toggling it does not trigger a UI redraw.
+    @ObservationIgnored private var screensOff = false
     private static let baseHeater: Float = 1.52
     private static let baseBuoyancy: Float = 1.50
 
@@ -141,13 +144,18 @@ final class LockModel {
         // The compositor's `checking` for an attempt this screen already shows
         // as checking changes nothing; anything else is news.
         let wasRejected = status == .rejected
-        status = state.status
-        failures = state.failures
-        user = state.user
-        message = state.message
-        capsLock = state.capsLock
-        numLock = state.numLock
-        layout = state.layout
+        if status != state.status { status = state.status }
+        if failures != state.failures { failures = state.failures }
+        if user != state.user { user = state.user }
+        if message != state.message { message = state.message }
+        if capsLock != state.capsLock { capsLock = state.capsLock }
+        if numLock != state.numLock { numLock = state.numLock }
+        if layout != state.layout { layout = state.layout }
+        if state.screensOff != screensOff {
+            screensOff = state.screensOff
+            lamp?.setPaused(screensOff)
+            if !screensOff { tick() }
+        }
         if status == .rejected, !wasRejected {
             lamp?.trigger("flare")
         }
@@ -166,6 +174,9 @@ final class LockModel {
     }
 
     func tick() {
+        // Skip clock updates while outputs are off so the lock screen does not
+        // present frames to a dark display; `apply(_:)` calls `tick()` on wake.
+        if screensOff { return }
         let now = Date()
         let clock = DateFormatter()
         clock.dateFormat = "HH:mm"
