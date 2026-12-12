@@ -1,13 +1,13 @@
 {
   "camera" : {
-    "distance" : 11.621876,
-    "pitch" : 0.4021785,
+    "distance" : 8.99998,
+    "pitch" : 0.068961084,
     "target" : [
-      5.7461815,
-      -0.5747243,
-      0.46785533
+      4.817079,
+      1.7105258,
+      1.4103727
     ],
-    "yaw" : 4.292248
+    "yaw" : 4.116938
   },
   "nodes" : [
     {
@@ -1287,46 +1287,6 @@
         0.8,
         1
       ],
-      "id" : 17,
-      "light" : {
-        "color" : [
-          1,
-          0.82,
-          0.55
-        ],
-        "innerAngleDegrees" : 20,
-        "intensity" : 6.113653,
-        "kind" : 1,
-        "outerAngleDegrees" : 35,
-        "radius" : 0.15,
-        "range" : 8
-      },
-      "name" : "Light",
-      "parent" : -1,
-      "position" : [
-        0.58135605,
-        3.5387013,
-        -4.878023
-      ],
-      "rotation" : [
-        0,
-        0,
-        0,
-        1
-      ],
-      "scale" : [
-        1,
-        1,
-        1
-      ]
-    },
-    {
-      "color" : [
-        0.8,
-        0.8,
-        0.8,
-        1
-      ],
       "id" : 30,
       "name" : "lava_lamp",
       "parent" : -1,
@@ -1446,9 +1406,9 @@
     },
     {
       "color" : [
-        0.8543058,
-        0.7353569,
-        0.93092453,
+        0.46841624,
+        0.8630371,
+        0.5276128,
         1
       ],
       "emissive" : 1,
@@ -1485,13 +1445,14 @@
     },
     {
       "color" : [
-        1,
-        0.55,
-        0.12,
+        0.09292984,
+        0.15028356,
+        0.8080087,
         1
       ],
-      "emissive" : 0.75,
+      "emissive" : 0.6755063,
       "id" : 35,
+      "metallic" : 0.01702997,
       "name" : "Wax",
       "parent" : 31,
       "position" : [
@@ -1505,6 +1466,7 @@
         0,
         1
       ],
+      "roughness" : 0.5025642,
       "scale" : [
         0.082,
         0.10386989,
@@ -1521,7 +1483,7 @@
           0,
           -0.58
         ],
-        "bulbIntensity" : 4.8,
+        "bulbIntensity" : 2.2329683,
         "fluid" : {
           "buoyancy" : 3.2,
           "cohesion" : 0.45,
@@ -1536,7 +1498,7 @@
           "viscositySensitivity" : 2,
           "waxHeatDiffusion" : 0.05
         },
-        "model" : "fluid",
+        "model" : "lamp",
         "resolution" : [
           40,
           72,

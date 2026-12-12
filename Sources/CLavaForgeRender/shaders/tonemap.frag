@@ -54,6 +54,13 @@ vec3 agxTonemap(vec3 val) {
   val = (val - minEv) / (maxEv - minEv);
   val = agxDefaultContrastApprox(val);
   val = agxMatInv * val;
+  val = clamp(val, 0.0, 1.0);
+
+  // AgX "Punchy" look: slight contrast and chroma lift so glowing wax and
+  // dyed liquid stay jewel-toned instead of washing out to pastel peach/sage.
+  val = pow(val, vec3(1.12));
+  float luma = dot(val, vec3(0.2126, 0.7152, 0.0722));
+  val = mix(vec3(luma), val, 1.18);
   return clamp(val, 0.0, 1.0);
 }
 

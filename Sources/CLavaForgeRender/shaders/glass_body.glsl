@@ -1,13 +1,14 @@
-// Glass bottle full of liquid, operating in linear HDR — the body of
-// glass.frag and, with RAY_TRACED, of glass_rt.frag:
-// - Refracts the HDR opaque scene (wax blobs), seen through the liquid
-// - Lights the liquid itself: the bulb's light scattered toward the eye
-//   along the refracted ray (`liquidGlow`), which is most of what a lava
-//   lamp looks like — a column glowing from the bottom up. With RAY_TRACED
-//   the wax shadows that glow and the march stops at the first wax it meets.
-// - Adds soft internal back-wall reflection of the glowing blobs
-// - Pipes warm bulb light up the grazing glass walls (internal reflection rim)
-// - Adds sparse liquid micro-sparkles and crisp GGX highlights from all lights
+// Glass bottle full of clear dyed liquid, operating in linear HDR — the body
+// of glass.frag and, with RAY_TRACED, of glass_rt.frag:
+// - Computes the refracted ray's chord through the curved bottle (and exact
+//   wax-hit depth on RAY_TRACED) so cylindrical lens magnification stays inside
+//   the bottle with subtle chromatic dispersion at grazing edges.
+// - Applies spectrally rich Beer-Lambert absorption and restrained forward-
+//   scattered bulb glow (`liquidGlow`) so the liquid reads as clear dyed fluid
+//   rather than milky fog.
+// - Adds crisp outer Fresnel reflections (HDRI or vertical studio strips),
+//   sharp GGX light highlights, a thin liquid-tinted TIR glass rim, and sparse
+//   pinpoint liquid sparkles.
 
 #extension GL_EXT_nonuniform_qualifier : require
 #include "hdr_encode.glsl"
@@ -112,58 +113,51 @@ vec3 pointRadiance(Light light, vec3 p, out vec3 L, out float dist) {
 
 const int kGlowSteps = 14;
 
-// The liquid between this point of the glass and whatever is behind it:
-// returns the light it scatters toward the eye, and in `transmittance` how
-// much of what is behind still gets through.
-//
-// The bottle is a lathe about its local Y, so at this height it is a circle
-// of the radius this point is at; the path is that circle's chord along the
-// refracted ray. `glow` (the bottle's emissive) is how cloudy the liquid is,
-// and `tint` its colour — what it scatters, and the light it lets through.
-vec3 liquidGlow(vec3 entry, vec3 dir, vec3 n, vec3 tint, float glow,
-                out vec3 transmittance) {
-  transmittance = vec3(1.0);
+// Chord length of ray `dir` starting at bottle wall `entry` (normal `n`)
+// through the horizontal cross-section circle of this lathe at `entry.y`.
+// Returns false on flat top/bottom caps where there is no curved wall to cross.
+bool bottleChord(vec3 entry, vec3 dir, vec3 n, out float radius, out float pathLength) {
+  radius = 0.0;
+  pathLength = 0.0;
   vec3 radial = vec3(n.x, 0.0, n.z);
-  // The flat top and bottom of the bottle: no wall to cross from here.
-  if (dot(radial, radial) < 0.04 || glow <= 0.0) return vec3(0.0);
+  if (dot(radial, radial) < 0.04) return false;
   radial = normalize(radial);
   // World units per local unit, for a lamp scaled as a whole.
   float scale = (length(dFdx(vWorld)) + length(dFdy(vWorld))) /
                 max(length(dFdx(vLocal)) + length(dFdy(vLocal)), 1e-6);
-  float r = length(vLocal.xz) * scale;
-  vec3 axis = entry - radial * r;
+  radius = length(vLocal.xz) * scale;
+  vec3 axis = entry - radial * radius;
   vec2 o = (entry - axis).xz;
   vec2 dh = dir.xz;
   float a = dot(dh, dh);
   float b = 2.0 * dot(o, dh);
-  float c = dot(o, o) - r * r;
+  float c = dot(o, o) - radius * radius;
   float disc = b * b - 4.0 * a * c;
-  float pathLength = a > 1e-5 && disc > 0.0 ? (-b + sqrt(disc)) / (2.0 * a) : r;
-  pathLength = clamp(pathLength, 0.0, 2.2 * r);
+  pathLength = a > 1e-5 && disc > 0.0 ? (-b + sqrt(disc)) / (2.0 * a) : radius;
+  pathLength = clamp(pathLength, 0.0, 2.2 * radius);
+  return true;
+}
 
-#ifdef RAY_TRACED
-  // Stop at the first wax on the way: the glow behind a blob is hidden by it.
-  {
-    rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, kMaskWax,
-                          entry, 0.002, dir, max(pathLength, 0.003));
-    while (rayQueryProceedEXT(rq)) {
-      if (rayQueryGetIntersectionTypeEXT(rq, false) ==
-          gl_RayQueryCandidateIntersectionTriangleEXT) {
-        rayQueryConfirmIntersectionEXT(rq);
-      }
-    }
-    if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
-      pathLength = min(pathLength, rayQueryGetIntersectionTEXT(rq, true));
-    }
-  }
-#endif
+// The liquid between this point of the glass and whatever is behind it:
+// returns the light it scatters toward the eye, and in `transmittance` how
+// much of what is behind still gets through.
+vec3 liquidGlow(vec3 entry, vec3 dir, float r, float marchDist, bool hasWall,
+                vec3 tint, float glow, out vec3 transmittance) {
+  transmittance = vec3(1.0);
+  if (!hasWall) return vec3(0.0);
 
-  // Per world unit: scattering follows the cloudiness, and what is not the
-  // liquid's colour is absorbed a little faster than its colour is.
-  vec3 sigmaS = tint * (1.2 * glow);
-  vec3 sigmaT = sigmaS + (vec3(1.0) - tint) * (6.0 * glow) + 0.05;
-  float dt = pathLength / float(kGlowSteps);
+  // Clear dyed liquid: strong spectral Beer-Lambert absorption of the
+  // complementary channels gives deep jewel-toned glass/fluid colour even when
+  // `glow` (cloudiness) is low, while keeping scattering restrained so the
+  // liquid stays crystal-clear rather than milky.
+  float absorptionScale = max(glow, 0.35);
+  vec3 sigmaS = tint * (0.42 * max(glow, 0.0));
+  vec3 sigmaA = (vec3(1.0) - tint) * (4.8 * absorptionScale) + vec3(0.05);
+  vec3 sigmaT = sigmaS + sigmaA;
+  transmittance = exp(-sigmaT * marchDist);
+  if (glow <= 0.0 || marchDist <= 1e-4) return vec3(0.0);
+
+  float dt = marchDist / float(kGlowSteps);
   // A per-pixel offset along the ray, so the steps do not band.
   ivec2 q = ivec2(gl_FragCoord.xy) & 3;
   const float kOrder[16] = float[16](0., 8., 2., 10., 12., 4., 14., 6., 3., 11., 1., 9., 15., 7., 13., 5.);
@@ -195,8 +189,9 @@ vec3 liquidGlow(vec3 entry, vec3 dir, vec3 n, vec3 tint, float glow,
       vec3 L;
       float d;
       vec3 rad = pointRadiance(lights[i], p, L, d);
-      // Light travels from the bulb along -L; the eye looks back along -dir.
-      float phase = phaseHG(dot(-L, -dir), 0.35);
+      // Forward-peaked scattering (g = 0.55) concentrates the glow near the
+      // bulb at the base while keeping the upper liquid clear and high-contrast.
+      float phase = phaseHG(dot(-L, -dir), 0.55);
       vec3 toHere = exp(-sigmaT * min(d, 2.0 * r));
       float visible = 1.0;
 #ifdef RAY_TRACED
@@ -208,7 +203,6 @@ vec3 liquidGlow(vec3 entry, vec3 dir, vec3 n, vec3 tint, float glow,
       glowSum += viewT * sigmaS * phase * rad * toHere * visible * dt;
     }
   }
-  transmittance = exp(-sigmaT * pathLength);
   return glowSum;
 }
 
@@ -219,10 +213,23 @@ vec3 environment(vec3 r) {
                    acos(clamp(n.y, -1.0, 1.0)) / PI);
     return textureLod(textures[nonuniformEXT(envTexIndex)], uv, 0.0).rgb;
   }
-  vec3 room = mix(vec3(0.012, 0.012, 0.016), vec3(0.10, 0.11, 0.14), 0.5 + 0.5 * r.y);
-  // Subtle vertical studio specular reflection along the curved glass bottle.
-  float strip = pow(max(r.y, 0.0), 28.0);
-  return room + vec3(0.45, 0.48, 0.54) * strip;
+  // Procedural dark-room reflection with two crisp vertical softbox strips so
+  // curved glass bottles show sharp specular streaks even without an HDRI.
+  vec3 room = mix(vec3(0.010, 0.012, 0.018), vec3(0.07, 0.08, 0.11), 0.5 + 0.5 * r.y);
+  float az = atan(r.z, r.x);
+  // Narrow vertical reflection streaks along the curved bottle wall.
+  float strip1 = exp(-pow((az - 0.85) * 8.5, 2.0)) * smoothstep(-0.55, 0.25, r.y);
+  float strip2 = exp(-pow((az + 2.15) * 6.5, 2.0)) * smoothstep(-0.45, 0.35, r.y);
+  float overhead = pow(max(r.y, 0.0), 36.0);
+  return room
+       + vec3(0.85, 0.90, 0.98) * strip1 * 0.85
+       + vec3(0.55, 0.60, 0.72) * strip2 * 0.40
+       + vec3(0.50, 0.54, 0.62) * overhead * 0.45;
+}
+
+vec2 projectUv(vec3 worldPos) {
+  vec4 clip = pc.viewProj * vec4(worldPos, 1.0);
+  return clamp(clip.xy / max(clip.w, 1e-4) * 0.5 + 0.5, vec2(0.001), vec2(0.999));
 }
 
 void main() {
@@ -232,40 +239,84 @@ void main() {
   vec3 incoming = -toEye;
   float cosine = max(dot(n, toEye), 0.0);
 
-  // Screen-space refraction of the linear HDR opaque scene (wax blobs inside).
+  // Refract the view ray into the liquid-filled glass bottle.
   float ior = max(mat.params.y, 1.0);
   float thicknessWorld = mat.params.z * vScale;
   vec3 bent = refract(incoming, n, 1.0 / ior);
   if (dot(bent, bent) < 1e-6) bent = incoming;
-  vec4 clip = pc.viewProj * vec4(vWorld + bent * thicknessWorld, 1.0);
-  vec2 uv = clamp(clip.xy / clip.w * 0.5 + 0.5, vec2(0.001), vec2(0.999));
-  vec3 behind = hdrSample(scene, uv);
 
-  // Soft internal reflection of the glowing wax off the back curved glass wall:
-  // sample along a reflected offset inside the bottle for that subtle ghost halo.
-  vec3 innerReflDir = normalize(reflect(incoming, -n));
-  vec4 ghostClip = pc.viewProj * vec4(vWorld + innerReflDir * (thicknessWorld * 0.85), 1.0);
-  vec2 ghostUv = clamp(ghostClip.xy / ghostClip.w * 0.5 + 0.5, vec2(0.001), vec2(0.999));
-  vec3 ghost = hdrSample(scene, ghostUv);
+  // Bottle chord along the refracted ray; on RAY_TRACED we also find the exact
+  // distance to the first wax surface so refraction magnifies blobs cleanly
+  // without overshooting the far bottle wall into the background.
+  float bottleR = 0.0;
+  float chordLen = 0.0;
+  bool hasWall = bottleChord(vWorld, bent, n, bottleR, chordLen);
+  float marchDist = chordLen;
+  bool hitWax = false;
+#ifdef RAY_TRACED
+  if (hasWall && chordLen > 0.003) {
+    rayQueryEXT rq;
+    rayQueryInitializeEXT(rq, topLevelAS, gl_RayFlagsNoneEXT, kMaskWax,
+                          vWorld, 0.002, bent, chordLen);
+    while (rayQueryProceedEXT(rq)) {
+      if (rayQueryGetIntersectionTypeEXT(rq, false) ==
+          gl_RayQueryCandidateIntersectionTriangleEXT) {
+        rayQueryConfirmIntersectionEXT(rq);
+      }
+    }
+    if (rayQueryGetIntersectionTypeEXT(rq, true) != gl_RayQueryCommittedIntersectionNoneEXT) {
+      marchDist = min(marchDist, rayQueryGetIntersectionTEXT(rq, true));
+      hitWax = true;
+    }
+  }
+#endif
 
-  // What is behind, through the liquid, and the light the liquid itself
-  // scatters on the way.
+  // Cylindrical lens refraction distance: stop at the wax surface when hit, or
+  // stay safely inside the bottle chord so grazing rays never pull background
+  // pixels across the silhouette.
+  float refractDist = hasWall
+    ? (hitWax ? min(marchDist, chordLen * 0.85)
+              : min(thicknessWorld, chordLen * 0.65))
+    : thicknessWorld;
+
+  // Subtle chromatic dispersion near grazing glass curvature (glass Abbe ~55).
+  float disp = 0.018 * (1.0 - cosine);
+  vec3 bentR = refract(incoming, n, 1.0 / max(ior - disp, 1.01));
+  vec3 bentB = refract(incoming, n, 1.0 / (ior + disp));
+  if (dot(bentR, bentR) < 1e-6) bentR = bent;
+  if (dot(bentB, bentB) < 1e-6) bentB = bent;
+
+  vec2 uvR = projectUv(vWorld + bentR * refractDist);
+  vec2 uvG = projectUv(vWorld + bent  * refractDist);
+  vec2 uvB = projectUv(vWorld + bentB * refractDist);
+  vec3 behind = vec3(
+    hdrSample(scene, uvR).r,
+    hdrSample(scene, uvG).g,
+    hdrSample(scene, uvB).b
+  );
+
+  // What is behind, through the clear dyed liquid, and the light the liquid
+  // itself scatters near the bulb.
   vec3 tint = toLinear(mat.color.rgb);
   vec3 throughLiquid;
-  vec3 glowing = liquidGlow(vWorld, bent, n, tint, mat.pbr.z, throughLiquid);
-  vec3 transmitted = behind * throughLiquid + glowing + ghost * tint * 0.14;
+  vec3 glowing = liquidGlow(vWorld, bent, bottleR, marchDist, hasWall,
+                            tint, mat.pbr.z, throughLiquid);
+  vec3 transmitted = behind * throughLiquid + glowing;
 
-  // Schlick Fresnel (glass F0 ~= 0.04). Scale room reflection by pc.eye.w
-  // (1.0 in Studio mode, ~0.04 in dark Scene mode).
+  // Schlick Fresnel (glass F0 ~= 0.04). Keep a minimum reflection floor even in
+  // dark Scene mode so smooth outer glass always catches crisp room/strip
+  // reflections, which is what makes the eye read the surface as glass.
   float fresnel = 0.04 + 0.96 * pow(1.0 - cosine, 5.0);
-  vec3 reflected = environment(reflect(incoming, n)) * max(pc.eye.w, 0.0);
+  float envFloor = envTexIndex >= 0 ? 0.22 : 0.30;
+  vec3 reflected = environment(reflect(incoming, n)) * max(pc.eye.w, envFloor);
   vec3 color = mix(transmitted, reflected, fresnel);
 
-  // Crisp glowing rim where bulb light pipes up the glass wall by total
-  // internal reflection (the bright orange-gold left/right glass edges).
-  float wallRim = pow(1.0 - cosine, 3.6);
-  // Sparse round micro-specks suspended in the liquid.
-  float speck = liquidSpeck(vLocal * 42.0);
+  // Thin, sharp glass-wall total-internal-reflection edge tinted by the liquid,
+  // replacing the old wide untinted milky rim band.
+  float glassEdge = pow(1.0 - cosine, 9.0);
+  vec3 edgeTint = mix(tint, vec3(1.0), 0.30);
+  // Sparse pinpoint micro-specks suspended in the liquid.
+  float speck = liquidSpeck(vLocal * 46.0);
 
   uint count = min(lightCount, 64u);
   for (uint i = 0u; i < count; ++i) {
@@ -293,23 +344,22 @@ void main() {
     vec3 radiance = light.colorInt.rgb * light.colorInt.w * attenuation;
     if (dot(radiance, radiance) < 1e-8) continue;
 
-    // Crisp GGX specular reflection on the glass surface.
+    // Sharp GGX specular highlight on the smooth outer glass surface (picks up
+    // room lights and neighboring lava lamps cleanly).
     vec3 H = normalize(toEye + L);
     float NdotH = max(dot(n, H), 0.0);
     float NdotL = max(dot(n, L), 0.0);
     if (NdotL > 0.0) {
-      float alpha = clamp(0.045 * 0.045 + light.spotRadius.z / max(2.0 * dist, 0.1),
-                          0.0016, 0.4);
+      float alpha = clamp(0.025 * 0.025 + light.spotRadius.z / max(2.8 * dist, 0.12),
+                          0.0006, 0.25);
       float spec = D_GGX(NdotH, alpha) * (0.04 + 0.96 * pow(1.0 - max(dot(H, toEye), 0.0), 5.0));
-      color += radiance * spec * 0.22 * NdotL;
+      color += radiance * spec * 0.45 * NdotL;
     }
 
     if (kind == 1) {
-      // Warm glass-wall light piping and lit specks; the liquid's own
-      // scatter is `liquidGlow`.
-      vec3 warmWall = mix(radiance, radiance * vec3(1.15, 0.48, 0.16), 0.55);
-      color += warmWall * wallRim * 0.42;
-      color += radiance * speck * 0.16;
+      // Crisp thin TIR light-piping along the glass wall edge + pinpoint specks.
+      color += radiance * edgeTint * glassEdge * 0.15;
+      color += radiance * speck * 0.14;
     }
   }
 

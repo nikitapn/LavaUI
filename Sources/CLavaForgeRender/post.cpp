@@ -410,7 +410,9 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
     };
     VkViewport bvp{0, 0, float(p.bloomWidth[i]), float(p.bloomHeight[i]), 0, 1};
     VkRect2D bsc{{0, 0}, {p.bloomWidth[i], p.bloomHeight[i]}};
-    PostPush bp{{1.0f / float(srcW), 1.0f / float(srcH), i == 0 ? 1.0f : 0.0f, 0.95f}};
+    // Only genuinely bright HDR highlights (bulb core, specular glints) should
+    // bloom; a low threshold wraps the whole bottle silhouette in a hazy halo.
+    PostPush bp{{1.0f / float(srcW), 1.0f / float(srcH), i == 0 ? 1.0f : 0.0f, 1.85f}};
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomDownPipeline);
     vkCmdSetViewport(cmd, 0, 1, &bvp);
@@ -454,7 +456,7 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
     };
     VkViewport bvp{0, 0, float(p.bloomWidth[i]), float(p.bloomHeight[i]), 0, 1};
     VkRect2D bsc{{0, 0}, {p.bloomWidth[i], p.bloomHeight[i]}};
-    PostPush bp{{1.5f / float(srcW), 1.5f / float(srcH), 0.0f, 0.0f}};
+    PostPush bp{{1.0f / float(srcW), 1.0f / float(srcH), 0.0f, 0.0f}};
     vkCmdBeginRendering(cmd, &rendering);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bloomUpPipeline);
     vkCmdSetViewport(cmd, 0, 1, &bvp);
@@ -498,7 +500,9 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
   VkViewport viewport{0, 0, float(p.width), float(p.height), 0, 1};
   VkRect2D scissor{{0, 0}, {p.width, p.height}};
   // Normals are colours to read, not light: no bloom, no tone curve.
-  PostPush tmPush{{1.0f, 0.22f, showNormals ? 1.0f : 0.0f, 0.0f}};
+  // Restrained bloom strength keeps glass silhouettes razor-sharp while letting
+  // the overexposed bulb core glow softly.
+  PostPush tmPush{{1.0f, 0.055f, showNormals ? 1.0f : 0.0f, 0.0f}};
   vkCmdBeginRendering(cmd, &compRendering);
   vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, tonemapPipeline);
   vkCmdSetViewport(cmd, 0, 1, &viewport);
