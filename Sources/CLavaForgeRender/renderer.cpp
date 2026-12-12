@@ -245,11 +245,13 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
                             uint32_t overlay_line_vertices,
                             const LFOverlayVertex *overlay_tris,
                             uint32_t overlay_tri_vertices) {
+  LF_CPU_ZONE("lf_renderer_draw_target");
   if (target >= kMaxTargets) return -2;
   RenderTarget &t = r->targets[target];
   if (index >= t.buffers.size()) return -2;
   Buffer &b = t.buffers[index];
   if (b.submitted) {
+    LF_CPU_ZONE("wait_fence");
     vkWaitForFences(r->gpu.device, 1, &b.fence, VK_TRUE, UINT64_MAX);
     vkResetFences(r->gpu.device, 1, &b.fence);
   }
@@ -257,8 +259,15 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   uint32_t lineCount = 0, triCount = 0;
   r->uploadOverlay(b, overlay_lines, overlay_line_vertices, overlay_tris,
                    overlay_tri_vertices, lineCount, triCount);
-  r->record(t, b, *camera, r->prepare(b, *camera, instances, count, volumes, volume_count),
-            step_volumes != 0, lineCount, triCount);
+  Frame frame;
+  {
+    LF_CPU_ZONE("prepare");
+    frame = r->prepare(b, *camera, instances, count, volumes, volume_count);
+  }
+  {
+    LF_CPU_ZONE("record");
+    r->record(t, b, *camera, frame, step_volumes != 0, lineCount, triCount);
+  }
 
   VkSubmitInfo submit{
     .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -267,8 +276,12 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
     .signalSemaphoreCount = b.done ? 1u : 0u,
     .pSignalSemaphores = &b.done,
   };
-  if (vkQueueSubmit(r->gpu.queue, 1, &submit, b.fence) != VK_SUCCESS) return -2;
+  {
+    LF_CPU_ZONE("vkQueueSubmit");
+    if (vkQueueSubmit(r->gpu.queue, 1, &submit, b.fence) != VK_SUCCESS) return -2;
+  }
   b.submitted = true;
+  if (target == 0) LF_FRAME_MARK;
 
   if (b.done) {
     VkSemaphoreGetFdInfoKHR get{

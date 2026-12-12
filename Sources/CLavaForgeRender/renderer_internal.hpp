@@ -40,6 +40,7 @@
 #include <vulkan/vulkan.h>
 
 #include "math.hpp"
+#include "trace.hpp"
 
 #if defined(__clang__)
 #pragma clang diagnostic push

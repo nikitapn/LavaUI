@@ -277,6 +277,7 @@ void WaxVolumes::record(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
   // The lamp model (LavaLampModel): its metaballs make the surface, and
   // there is nothing to simulate here.
   if (in.blob_count > 0 && in.blobs != nullptr) {
+    LF_GPU_ZONE(gpu.trace, cmd, "Wax: Metaball Mesh");
     const uint32_t count = std::min<uint32_t>(in.blob_count, LF_MAX_BLOBS);
     vkCmdUpdateBuffer(cmd, v.blobs.buffer, 0, count * sizeof(LFBlob), in.blobs);
     barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -302,6 +303,7 @@ void WaxVolumes::record(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
   }
 
   auto scatterAndSmooth = [&]() {
+    LF_GPU_ZONE(gpu.trace, cmd, "Fluid: P2G + Smooth");
     pushNow(0);
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidClear);
     vkCmdDispatch(cmd, cx, cy, cz);
@@ -331,14 +333,17 @@ void WaxVolumes::record(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
       vkCmdDispatch(cmd, cx, cy, cz);
       computeBarrier();
 
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPressure);
-      // Jacobi carries pressure about a cell an iteration, so a finer grid
-      // needs more of them to settle the same distance: 16 at 72 cells tall.
-      const uint32_t pressureIterations = std::clamp(v.res[1] * 16 / 72, 16u, 64u);
-      for (uint32_t k = 0; k < pressureIterations; ++k) {
-        pushNow(k & 1u);
-        vkCmdDispatch(cmd, cx, cy, cz);
-        computeBarrier();
+      {
+        LF_GPU_ZONE(gpu.trace, cmd, "Fluid: Pressure Jacobi");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPressure);
+        // Jacobi carries pressure about a cell an iteration, so a finer grid
+        // needs more of them to settle the same distance: 16 at 72 cells tall.
+        const uint32_t pressureIterations = std::clamp(v.res[1] * 16 / 72, 16u, 64u);
+        for (uint32_t k = 0; k < pressureIterations; ++k) {
+          pushNow(k & 1u);
+          vkCmdDispatch(cmd, cx, cy, cz);
+          computeBarrier();
+        }
       }
 
       pushNow(0);
@@ -354,54 +359,63 @@ void WaxVolumes::record(VkCommandBuffer cmd, Volume &v, const LFVolume &in,
       // rest density (shaders/fluid_pbf_*). Binned once per step; within
       // the iterations particles move a fraction of a cell, which the
       // 3x3x3 search absorbs.
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidBin);
-      pushNow(0);
-      vkCmdDispatch(cmd, cellGroups, 1, 1);
-      computeBarrier();
-      pushNow(1);
-      vkCmdDispatch(cmd, pGroups, 1, 1);
-      computeBarrier();
-      pushNow(0);
-      constexpr uint32_t kDensityIterations = 3;
-      for (uint32_t k = 0; k < kDensityIterations; ++k) {
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfLambda);
+      {
+        LF_GPU_ZONE(gpu.trace, cmd, "Fluid: PBF Density");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidBin);
+        pushNow(0);
+        vkCmdDispatch(cmd, cellGroups, 1, 1);
+        computeBarrier();
+        pushNow(1);
         vkCmdDispatch(cmd, pGroups, 1, 1);
         computeBarrier();
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfDelta);
-        vkCmdDispatch(cmd, pGroups, 1, 1);
-        computeBarrier();
-        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfApply);
-        vkCmdDispatch(cmd, pGroups, 1, 1);
-        computeBarrier();
+        pushNow(0);
+        constexpr uint32_t kDensityIterations = 3;
+        for (uint32_t k = 0; k < kDensityIterations; ++k) {
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfLambda);
+          vkCmdDispatch(cmd, pGroups, 1, 1);
+          computeBarrier();
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfDelta);
+          vkCmdDispatch(cmd, pGroups, 1, 1);
+          computeBarrier();
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfApply);
+          vkCmdDispatch(cmd, pGroups, 1, 1);
+          computeBarrier();
+        }
       }
 
       // Surface tension between the particles (shaders/fluid_st_*), from
       // the densities the last lambda pass measured.
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidStNormal);
-      vkCmdDispatch(cmd, pGroups, 1, 1);
-      computeBarrier();
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidStForce);
-      vkCmdDispatch(cmd, pGroups, 1, 1);
-      computeBarrier();
-      pushNow(1);
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfApply);
-      vkCmdDispatch(cmd, pGroups, 1, 1);
-      computeBarrier();
-      pushNow(0);
+      {
+        LF_GPU_ZONE(gpu.trace, cmd, "Fluid: Surface Tension");
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidStNormal);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidStForce);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        pushNow(1);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, fluidPbfApply);
+        vkCmdDispatch(cmd, pGroups, 1, 1);
+        computeBarrier();
+        pushNow(0);
+      }
     }
   } else {
     scatterAndSmooth();
   }
 
   // 4. Extract smooth surface-nets mesh from the smoothed density field.
-  pushNow(0);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeField);
-  vkCmdDispatch(cmd, px, py, pz);
-  computeBarrier();
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeCells);
-  vkCmdDispatch(cmd, cx, cy, cz);
-  vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeQuads);
-  vkCmdDispatch(cmd, px, py, pz);
+  {
+    LF_GPU_ZONE(gpu.trace, cmd, "Wax: Surface Nets");
+    pushNow(0);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeField);
+    vkCmdDispatch(cmd, px, py, pz);
+    computeBarrier();
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeCells);
+    vkCmdDispatch(cmd, cx, cy, cz);
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, volumeQuads);
+    vkCmdDispatch(cmd, px, py, pz);
+  }
 }
 
 void WaxVolumes::planBlas(VkCommandBuffer cmd, Volume &v) {

@@ -303,6 +303,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
   vkBeginCommandBuffer(b.cmd, &begin);
+  gpu.trace.collect(b.cmd);
 
   // Volumes first, outside the render pass. Secondary targets (camera preview)
   // reuse the mesh already extracted by the main target without re-stepping.
@@ -313,6 +314,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                     "instance 0; metaball volumes are not drawn\n", gpu.name.c_str());
   }
   if (volumesDrawn && stepVolumes) {
+    LF_GPU_ZONE(gpu.trace, b.cmd, "Wax: Compute + BLAS");
     // Last frame's BLAS build read the surface too.
     const VkPipelineStageFlags rtStage =
       gpu.hasRayQuery ? VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR : 0;
@@ -336,6 +338,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
               VK_ACCESS_INDEX_READ_BIT |
               (gpu.hasRayQuery ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT : 0));
     if (gpu.hasRayQuery) {
+      LF_GPU_ZONE(gpu.trace, b.cmd, "Wax: BLAS Build");
       // The BLAS is about to be rebuilt in place: last frame's ray queries
       // and build are done with it first.
       barrier(b.cmd,
@@ -362,12 +365,16 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   uploadLights(b);
 
   // ── Build per-frame TLAS for hardware ray tracing (VK_KHR_ray_query) ──
-  meshes.buildTlas(b.cmd, b.tlas, b.set,
-                   static_cast<const GpuInstance *>(b.instances.mapped),
-                   static_cast<const GpuMaterial *>(b.materials.mapped),
-                   frame, volumesDrawn);
+  {
+    LF_GPU_ZONE(gpu.trace, b.cmd, "TLAS: Build");
+    meshes.buildTlas(b.cmd, b.tlas, b.set,
+                     static_cast<const GpuInstance *>(b.instances.mapped),
+                     static_cast<const GpuMaterial *>(b.materials.mapped),
+                     frame, volumesDrawn);
+  }
 
   if (shadows.built() && t.shadow.filtered.view && b.tlas.handle) {
+    LF_GPU_ZONE(gpu.trace, b.cmd, "Shadow: RT + Denoise");
     shadows.record(b.cmd, t.shadow, camera, shadowSceneHash(b, frame), !frame.volumes.empty(),
                    b.set, [&] { drawOpaque(b.cmd, b, frame, volumesDrawn); });
   }
@@ -379,6 +386,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // frame 0 so `shadowCube` is in READ_ONLY layout for descriptor binding 2.
   const bool runShadowPass = !gpu.hasRayQuery && stepVolumes && activeShadowCount > 0;
   if (runShadowPass || !shadowCubeInitialized) {
+    LF_GPU_ZONE(gpu.trace, b.cmd, "Shadow: Cubemaps");
     VkViewport svp{0, 0, float(shadowSize), float(shadowSize), 0, 1};
     VkRect2D ssc{{0, 0}, {shadowSize, shadowSize}};
     const uint32_t slotsToVisit = shadowCubeInitialized ? activeShadowCount : kMaxShadowCubes;
@@ -512,7 +520,9 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   const bool showWire = (debugView & LF_DEBUG_WIREFRAME) != 0 && wirePipeline;
 
   // ── The scene: everything opaque (standard PBR/unlit, then wax) ──
-  vkCmdBeginRendering(b.cmd, &sceneRendering);
+  {
+    LF_GPU_ZONE(gpu.trace, b.cmd, "Pass 1: Opaque & Wax");
+    vkCmdBeginRendering(b.cmd, &sceneRendering);
   vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
   vkCmdSetViewport(b.cmd, 0, 1, &viewport);
   vkCmdSetScissor(b.cmd, 0, 1, &scissor);
@@ -564,11 +574,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof push, &push);
   }
-  // The gizmos are not drawn here: they go over the finished picture,
-  // after tonemapping (pass 4). Their pipelines are built for that pass,
-  // which this one is not compatible with, and drawn here too they were
-  // light in the HDR image, bloomed and refracted through the glass.
   vkCmdEndRendering(b.cmd);
+  }
 
   imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
@@ -636,35 +643,39 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       .pColorAttachments = &presentColor,
       .pDepthAttachment = &presentDepth,
     };
-    vkCmdBeginRendering(b.cmd, &presentRendering);
-    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
-                            1, &t.sceneSet, 0, nullptr);
-    if (!hasMsaa() && isFirst) {
-      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
-      vkCmdDraw(b.cmd, 3, 1, 0, 0);
-    }
-    // Normals hide the glass: what is under it is what the view is for.
-    if (!showNormals && pass < frame.glassBatches.size()) {
-      const Frame::GlassBatch &batch = frame.glassBatches[pass];
-      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
-      for (uint32_t idx : batch.indices) {
-        const Draw &draw = frame.glass[idx];
-        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+    {
+      LF_GPU_ZONE(gpu.trace, b.cmd, "Pass 2: Glass");
+      vkCmdBeginRendering(b.cmd, &presentRendering);
+      vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                              1, &t.sceneSet, 0, nullptr);
+      if (!hasMsaa() && isFirst) {
+        vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
+        vkCmdDraw(b.cmd, 3, 1, 0, 0);
       }
-    }
-    if (isLast && !frame.seeThrough.empty()) {
-      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
-      for (const Draw &draw : frame.seeThrough) {
-        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+      // Normals hide the glass: what is under it is what the view is for.
+      if (!showNormals && pass < frame.glassBatches.size()) {
+        const Frame::GlassBatch &batch = frame.glassBatches[pass];
+        vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
+        for (uint32_t idx : batch.indices) {
+          const Draw &draw = frame.glass[idx];
+          vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+          vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+          vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+        }
       }
+      if (isLast && !frame.seeThrough.empty()) {
+        vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
+        for (const Draw &draw : frame.seeThrough) {
+          vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+          vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+          vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+        }
+      }
+      vkCmdEndRendering(b.cmd);
     }
-    vkCmdEndRendering(b.cmd);
 
     if (!isLast) {
+      LF_GPU_ZONE(gpu.trace, b.cmd, "Pass 2: Glass Snapshot");
       // Snapshot the resolved HDR image (now including this glass batch) into
       // `t.scene` so the next overlapping closer glass refracts it.
       imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,

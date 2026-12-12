@@ -98,6 +98,20 @@ let syntaxLinker: [LinkerSetting] = haveSwiftParser
 // `Trace` in LavaUI call it. Without it `Trace.zone` is just its closure.
 let tracyMode = ProcessInfo.processInfo.environment["LAVA_TRACY"] ?? ""
 let tracyEnabled = tracyMode == "1" || tracyMode == "on" || tracyMode == "full"
+let tracyTimer: String = {
+    if let forced = ProcessInfo.processInfo.environment["LAVA_TRACY_TIMER"], !forced.isEmpty {
+        return forced
+    }
+    let path = "/sys/devices/system/clocksource/clocksource0/current_clocksource"
+    guard let source = try? String(contentsOfFile: path, encoding: .utf8) else { return "tsc" }
+    return source.trimmingCharacters(in: .whitespacesAndNewlines) == "tsc" ? "tsc" : "fallback"
+}()
+let tracyCxxSettings: [CXXSetting] = !tracyEnabled ? [] : [
+    .headerSearchPath("../../canvas/third-party/tracy/public"),
+    .define("TRACY_ENABLE"),
+    .define("TRACY_ONLY_LOCALHOST"),
+] + (tracyMode == "full" ? [] : [.define("TRACY_ON_DEMAND")])
+  + (tracyTimer == "fallback" ? [.define("TRACY_DISALLOW_HW_TIMER")] : [])
 let lavaUISwiftSettings: [SwiftSetting] = [
     .interoperabilityMode(.Cxx, .when(platforms: [.linux])),
 ] + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])
@@ -452,12 +466,19 @@ var targets: [Target] = [
     // The GLSL is checked in beside its SPIR-V headers (shaders/compile.sh).
     .target(
         name: "CLavaForgeRender",
+        dependencies: [
+            .product(
+                name: "CTracy",
+                package: "canvas",
+                condition: .when(platforms: [.linux])
+            ),
+        ],
         exclude: ["shaders"],
         cxxSettings: [
             .headerSearchPath("../../canvas/third-party/vma/include"),
             .headerSearchPath("../../canvas/third-party/stb"),
             .headerSearchPath("../../canvas/third-party/hlslpp/include"),
-        ],
+        ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
     // Scene, math, picking and the buffer-set book. No engine, no GPU and no

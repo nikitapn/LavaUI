@@ -58,6 +58,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   screen-space refraction. The frame also includes HDR bloom, tonemapping,
   and overlays. Check render-pass compatibility with pipeline creation
   when changing attachment formats or dependencies.
+- For GPU and CPU pass profiling, build with `LAVA_TRACY=1` (e.g.
+  `LAVA_TRACY=1 ./build-debug.sh --product LavaForgeEngine`). `CLavaForgeRender`
+  emits calibrated Vulkan timestamp zones (`TracyVulkan`) for wax compute,
+  TLAS build, RT shadows, opaque/wax, glass batches, bloom, and tonemap.
 - The project's `Scripts/` package builds as a dynamic library. Each reload
   loads a fresh copy and remakes script instances. Keep persistent values
   on the node. A library that crashed the engine is held back until rebuilt.

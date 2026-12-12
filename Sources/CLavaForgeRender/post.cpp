@@ -385,7 +385,9 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
                          bool showNormals,
                          const std::function<void()> &drawOverlays) {
   // 5-level HDR bloom downsample + additive tent upsample.
-  for (uint32_t i = 0; i < kBloomMips; ++i) {
+  {
+    LF_GPU_ZONE(gpu.trace, cmd, "Post: Bloom");
+    for (uint32_t i = 0; i < kBloomMips; ++i) {
     const uint32_t srcW = (i == 0) ? p.width : p.bloomWidth[i - 1];
     const uint32_t srcH = (i == 0) ? p.height : p.bloomHeight[i - 1];
     VkDescriptorSet srcSet = (i == 0) ? p.hdrSet : p.bloomSet[i - 1];
@@ -474,8 +476,10 @@ void PostProcess::record(VkCommandBuffer cmd, const PostTarget &p,
                  VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                  VK_ACCESS_SHADER_READ_BIT);
   }
+  }
 
   // AgX tonemap + bloom composite + crisp sRGB 3D overlays.
+  LF_GPU_ZONE(gpu.trace, cmd, "Post: Tonemap");
   imageBarrier(cmd, targetImage, VK_IMAGE_LAYOUT_UNDEFINED,
                VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT |

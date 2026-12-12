@@ -59,6 +59,10 @@ struct Gpu {
   float maxAnisotropy = 1.0f;
   /// Max bindless sampled-image descriptors supported per stage/set.
   uint32_t maxBindlessTextures = 0;
+  /// Extension suffix ("KHR" or "EXT") for calibrated GPU timestamps, or null.
+  const char *calibratedTimestampsSuffix = nullptr;
+  /// Tracy Vulkan GPU trace context (inert unless TRACY_ENABLE is defined).
+  GpuTrace trace;
 
   /// The physical device behind `node` (a render or primary node), and
   /// the sample count it allows.

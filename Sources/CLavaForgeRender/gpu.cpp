@@ -6,6 +6,7 @@ namespace lf {
 
 Gpu::~Gpu() {
   if (device) {
+    trace.destroy();
     if (pool) vkDestroyCommandPool(device, pool, nullptr);
     if (allocator) vmaDestroyAllocator(allocator);
     vkDestroyDevice(device, nullptr);
@@ -140,21 +141,33 @@ bool Gpu::createDevice(char *error, size_t cap) {
     std::min(devProps.limits.maxPerStageDescriptorSampledImages,
              devProps.limits.maxDescriptorSetSampledImages));
 
-  // Probe optional hardware ray tracing (VK_KHR_ray_query + BLAS/TLAS).
+  // Probe optional hardware ray tracing (VK_KHR_ray_query + BLAS/TLAS)
+  // and calibrated GPU timestamps for Tracy.
   std::vector<const char *> enabledExts(
     kDeviceExtensions,
     kDeviceExtensions + (sizeof kDeviceExtensions / sizeof kDeviceExtensions[0]));
   hasRayQuery = false;
-  const bool disableRt =
-    std::getenv("LAVA_FORGE_NO_RT") != nullptr &&
-    std::strcmp(std::getenv("LAVA_FORGE_NO_RT"), "1") == 0;
-  if (!disableRt) {
+  calibratedTimestampsSuffix = nullptr;
+  {
     uint32_t extCount = 0;
     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extCount, nullptr);
     std::vector<VkExtensionProperties> available(extCount);
     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extCount,
                                          available.data());
-    if (hasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
+#ifdef TRACY_ENABLE
+    if (hasExtension(available, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
+      calibratedTimestampsSuffix = "KHR";
+      enabledExts.push_back(VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    } else if (hasExtension(available, VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
+      calibratedTimestampsSuffix = "EXT";
+      enabledExts.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+    }
+#endif
+    const bool disableRt =
+      std::getenv("LAVA_FORGE_NO_RT") != nullptr &&
+      std::strcmp(std::getenv("LAVA_FORGE_NO_RT"), "1") == 0;
+    if (!disableRt &&
+        hasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
         hasExtension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
         hasExtension(available, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)) {
       VkPhysicalDeviceRayQueryFeaturesKHR rqFeat{
@@ -302,6 +315,8 @@ bool Gpu::createDevice(char *error, size_t cap) {
     say(error, cap, "vkCreateCommandPool failed");
     return false;
   }
+  trace.create(instance, physical, device, queue, pool,
+               calibratedTimestampsSuffix, "LavaForge: " + name);
   return true;
 }
 
