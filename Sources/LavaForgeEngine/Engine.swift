@@ -38,14 +38,24 @@ final class Engine: @unchecked Sendable {
         var vol: OpaquePointer
         var meshHandle: UInt32
         var config: TerrainConfig
+        var uniformLevel: Int32 = -1
+        var adaptiveLod: Bool = false
+        var viewLod: Bool = false
+        var pixelError: Float = 2.0
+        var showBricks: Bool = false
+        var showOctree: Bool = false
+        var showContours: Bool = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
     var sceneBaseDir: URL?
     /// Interactive CSG sculpt brush state for the selected Terrain node.
     var sculptActive = false
-    var sculptAdd = false
+    /// 0 = Carve, 1 = Add, 2 = Paint (material only).
+    var sculptOp: UInt8 = 0
     var sculptBox = false
     var sculptRadius: Float = 3.0
+    /// 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
+    var sculptMaterial: UInt8 = 0
     var sculptDragging = false
     var sculptHitWorld: Vec3?
     var lastSculptLocal: Vec3?
@@ -440,7 +450,7 @@ final class Engine: @unchecked Sendable {
             id = authored.add(
                 uniqueName("Terrain"), parent: validParent,
                 transform: Transform(position: Vec3(0, -4.0, 0)),
-                color: Vec4(0.42, 0.46, 0.38, 1), roughness: 0.88,
+                color: Vec4(1.0, 1.0, 1.0, 1.0), roughness: 0.88,
                 terrain: TerrainConfig(seed: 7, extent: 32.0, brickDepth: 3)
             )
         default: // Group
@@ -995,11 +1005,12 @@ final class Engine: @unchecked Sendable {
 
     // MARK: - CMS Terrain & CSG Sculpting
 
-    func setSculptBrush(active: Bool, add: Bool, isBox: Bool, radius: Float) {
+    func setSculptBrush(active: Bool, op: UInt8, isBox: Bool, radius: Float, material: UInt8) {
         sculptActive = active
-        sculptAdd = add
+        sculptOp = op
         sculptBox = isBox
         sculptRadius = max(0.25, min(radius, 32.0))
+        sculptMaterial = material
         if !active {
             sculptDragging = false
             sculptHitWorld = nil
@@ -1025,6 +1036,34 @@ final class Engine: @unchecked Sendable {
         if let old = cmsVolumes.removeValue(forKey: nodeID) {
             if let renderer, old.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, old.meshHandle) }
             lf_cms_destroy(old.vol)
+        }
+        dirty = true
+    }
+
+    func setTerrainLod(nodeID: Int32, uniformLevel: Int32, adaptive: Bool,
+                       viewLod: Bool, pixelError: Float) {
+        guard let renderer, var entry = cmsVolumes[nodeID] else { return }
+        entry.uniformLevel = uniformLevel
+        entry.adaptiveLod = adaptive
+        entry.viewLod = viewLod
+        entry.pixelError = max(0.5, min(pixelError, 64.0))
+        cmsVolumes[nodeID] = entry
+        lf_cms_set_lod(entry.vol, uniformLevel, adaptive ? 1 : 0, 70.0,
+                       viewLod ? 1 : 0, entry.pixelError)
+        reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+        dirty = true
+    }
+
+    func setTerrainDebug(nodeID: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool) {
+        guard let renderer, var entry = cmsVolumes[nodeID] else { return }
+        let contoursChanged = entry.showContours != showContours
+        entry.showBricks = showBricks
+        entry.showOctree = showOctree
+        entry.showContours = showContours
+        cmsVolumes[nodeID] = entry
+        if contoursChanged {
+            lf_cms_set_collect_contours(entry.vol, showContours ? 1 : 0)
+            reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
         }
         dirty = true
     }
@@ -1113,23 +1152,27 @@ final class Engine: @unchecked Sendable {
     private func applySculptStroke(nodeID: Int32, localPoint: Vec3) {
         guard let renderer, let entry = cmsVolumes[nodeID] else { return }
         let r = sculptRadius
-        let addFlag: Int32 = sculptAdd ? 1 : 0
+        let addFlag: Int32 = sculptOp == 1 ? 1 : 0
+        let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
         if sculptBox {
             lf_cms_apply_box(entry.vol, localPoint.x, localPoint.y, localPoint.z,
-                             r, r, r, nil, addFlag)
+                             r, r, r, nil, addFlag, sculptMaterial, paintOnly)
         } else {
             lf_cms_apply_sphere(entry.vol, localPoint.x, localPoint.y, localPoint.z,
-                                r, addFlag)
+                                r, addFlag, sculptMaterial, paintOnly)
         }
         reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
         dirty = true
     }
 
-    private func appendSculptBrushOverlay(center: Vec3, radius: Float, isBox: Bool, add: Bool,
+    private func appendSculptBrushOverlay(center: Vec3, radius: Float, isBox: Bool, op: UInt8,
                                           into lines: inout [LFOverlayVertex]) {
-        let col: (Float, Float, Float, Float) = add
-            ? (0.25, 0.95, 0.45, 0.95)
-            : (1.0, 0.40, 0.25, 0.95)
+        let col: (Float, Float, Float, Float)
+        switch op {
+        case 1: col = (0.25, 0.95, 0.45, 0.95) // Add: green
+        case 2: col = (0.30, 0.80, 1.00, 0.95) // Paint: cyan
+        default: col = (1.0, 0.40, 0.25, 0.95) // Carve: orange-red
+        }
         func seg(_ a: Vec3, _ b: Vec3) {
             lines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
             lines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
@@ -1432,7 +1475,17 @@ final class Engine: @unchecked Sendable {
             }
             let handle: UInt32
             if node.terrain != nil {
-                guard let cmsHandle = ensureCmsMesh(for: node, renderer: renderer) else { continue }
+                guard var cmsHandle = ensureCmsMesh(for: node, renderer: renderer) else { continue }
+                if let entry = cmsVolumes[node.id], entry.viewLod, entry.uniformLevel < 0,
+                   let inv = world.inverse {
+                    let localEye = inv.transformPoint(camera.eye)
+                    let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
+                    if lf_cms_refresh_view(entry.vol, localEye.x, localEye.y, localEye.z,
+                                           focalPx, entry.pixelError) != 0 {
+                        reuploadCmsMesh(nodeID: node.id, renderer: renderer)
+                        cmsHandle = cmsVolumes[node.id]?.meshHandle ?? cmsHandle
+                    }
+                }
                 handle = cmsHandle
             } else {
                 guard node.mesh >= 0, let meshHandle = meshHandles[node.mesh] else { continue }
@@ -1476,13 +1529,35 @@ final class Engine: @unchecked Sendable {
                     ))
                 }
             }
+            if let entry = cmsVolumes[node.id],
+               entry.showBricks || entry.showOctree || entry.showContours {
+                var linesPtr: UnsafePointer<LFCmsDebugLine>?
+                var lineCount: UInt32 = 0
+                lf_cms_debug_lines(
+                    entry.vol,
+                    entry.showBricks ? 1 : 0,
+                    entry.showOctree ? 1 : 0,
+                    entry.showContours ? 1 : 0,
+                    &linesPtr, &lineCount
+                )
+                if let linesPtr, lineCount > 0 {
+                    for i in 0..<Int(lineCount) {
+                        let seg = linesPtr[i]
+                        let a = world.transformPoint(Vec3(seg.a.0, seg.a.1, seg.a.2))
+                        let b = world.transformPoint(Vec3(seg.b.0, seg.b.1, seg.b.2))
+                        let col = (seg.color.0, seg.color.1, seg.color.2, seg.color.3)
+                        overlayLines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
+                        overlayLines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
+                    }
+                }
+            }
         }
         if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
             if let hit = sculptHitWorld {
                 let worldScale = scene[selected]?.transform.scale.x ?? 1.0
                 appendSculptBrushOverlay(
                     center: hit, radius: sculptRadius * abs(worldScale),
-                    isBox: sculptBox, add: sculptAdd, into: &overlayLines
+                    isBox: sculptBox, op: sculptOp, into: &overlayLines
                 )
             }
         } else if let frame = selectedGizmoFrame() {

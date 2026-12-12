@@ -36,6 +36,8 @@
 #include "spv/shadow_vert.h"
 #include "spv/skybox_frag.h"
 #include "spv/skybox_vert.h"
+#include "spv/terrain_frag.h"
+#include "spv/terrain_rt_frag.h"
 #include "spv/tonemap_frag.h"
 #include "spv/wax_frag.h"
 #include "spv/wax_rt_frag.h"
@@ -61,6 +63,8 @@ extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"shadow.frag", shadow_frag_spv, sizeof shadow_frag_spv},
   {"skybox.vert", skybox_vert_spv, sizeof skybox_vert_spv},
   {"skybox.frag", skybox_frag_spv, sizeof skybox_frag_spv},
+  {"terrain.frag", terrain_frag_spv, sizeof terrain_frag_spv},
+  {"terrain_rt.frag", terrain_rt_frag_spv, sizeof terrain_rt_frag_spv},
 };
 
 extern const EmbeddedShader kShadowShaders[3] = {

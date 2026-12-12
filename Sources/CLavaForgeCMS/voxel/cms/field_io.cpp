@@ -39,7 +39,7 @@ static_assert(std::endian::native == std::endian::little,
               "the snapshot is written as the in-memory bytes of little-endian scalars");
 
 constexpr char kMagic[4] = {'C', 'M', 'S', 'F'};
-constexpr u32  kVersion = 1;
+constexpr u32  kVersion = 2;
 
 enum : u8 { kTagInternal = 0, kTagUniform = 1, kTagBrick = 2 };
 
@@ -160,6 +160,24 @@ size_t BrickField::save(std::ostream& out) const {
     }
   }
 
+  for (const u32 idx : order) {
+    const auto& mats = brickMaterials_[nodes_[idx].brick];
+    const u8 first = mats[0];
+    bool uniform = true;
+    for (u8 m : mats) {
+      if (m != first) { uniform = false; break; }
+    }
+    if (uniform && first == 0) {
+      w.put(u8(0));
+    } else if (uniform) {
+      w.put(u8(1));
+      w.put(first);
+    } else {
+      w.put(u8(2));
+      w.put(mats.data(), mats.size());
+    }
+  }
+
   w.put(fnv1a(w.bytes.data(), w.bytes.size()));
   out.write(reinterpret_cast<const char*>(w.bytes.data()), std::streamsize(w.bytes.size()));
   if (!out) throw std::runtime_error("BrickField::save: write failed");
@@ -180,7 +198,8 @@ void BrickField::load(std::istream& in) {
   r.get(magic, sizeof(magic));
   if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
     throw std::runtime_error("BrickField::load: not a BrickField snapshot");
-  if (r.get<u32>() != kVersion) throw std::runtime_error("BrickField::load: unsupported version");
+  const u32 ver = r.get<u32>();
+  if (ver != 1 && ver != kVersion) throw std::runtime_error("BrickField::load: unsupported version");
   const float extent = r.get<float>();
   const i32 brickDepth = r.get<i32>();
   const u32 nodeCount = r.get<u32>();
@@ -194,6 +213,8 @@ void BrickField::load(std::istream& in) {
   f.brickDepth_ = brickDepth;
   f.nodes_.reserve(nodeCount);
   f.bricks_.resize(brickCount);
+  f.brickMaterials_.resize(brickCount);
+  for (auto& m : f.brickMaterials_) m.fill(0);
   std::vector<u32> order;
   order.reserve(brickCount);
 
@@ -249,6 +270,21 @@ void BrickField::load(std::istream& in) {
       b.edge[e].n.y = r.get<i8>();
     });
     if (read != count) throw std::runtime_error("BrickField::load: edge count mismatch");
+  }
+  if (ver >= 2) {
+    for (const u32 idx : order) {
+      auto& mats = f.brickMaterials_[f.nodes_[idx].brick];
+      const u8 mode = r.get<u8>();
+      if (mode == 0) {
+        mats.fill(0);
+      } else if (mode == 1) {
+        mats.fill(r.get<u8>());
+      } else if (mode == 2) {
+        r.get(mats.data(), mats.size());
+      } else {
+        throw std::runtime_error("BrickField::load: bad material mode");
+      }
+    }
   }
   if (r.p != r.end) throw std::runtime_error("BrickField::load: trailing bytes");
 

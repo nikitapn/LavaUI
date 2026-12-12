@@ -46,6 +46,8 @@ struct BoxBrush {
 struct Stroke {
   bool        add = false; // true = union, false = subtract
   bool        isBox = false;
+  bool        paintOnly = false; // true = paint material without changing SDF
+  u8          material = 0;      // 0=Auto, 1=Rock, 2=Dirt, 3=Snow, 4=Ice
   SphereBrush sphere;
   BoxBrush    box;
 

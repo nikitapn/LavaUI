@@ -175,12 +175,20 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func resetScene() { engine.resetScene() }
     override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
     override func setEnvironment(path: String) throws { engine.setEnvironment(path) }
-    override func setSculptBrush(active: Bool, add: Bool, isBox: Bool, radius: Float) {
-        engine.setSculptBrush(active: active, add: add, isBox: isBox, radius: radius)
+    override func setSculptBrush(active: Bool, op: UInt8, isBox: Bool, radius: Float, material: UInt8) {
+        engine.setSculptBrush(active: active, op: op, isBox: isBox, radius: radius, material: material)
     }
     override func sculptUndo(nodeId: Int32) { engine.sculptUndo(nodeID: nodeId) }
     override func setTerrainConfig(nodeId: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
         engine.setTerrainConfig(nodeID: nodeId, seed: seed, extent: extent, brickDepth: brickDepth)
+    }
+    override func setTerrainLod(nodeId: Int32, uniformLevel: Int32, adaptive: Bool, viewLod: Bool, pixelError: Float) {
+        engine.setTerrainLod(nodeID: nodeId, uniformLevel: uniformLevel, adaptive: adaptive,
+                             viewLod: viewLod, pixelError: pixelError)
+    }
+    override func setTerrainDebug(nodeId: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool) {
+        engine.setTerrainDebug(nodeID: nodeId, showBricks: showBricks, showOctree: showOctree,
+                               showContours: showContours)
     }
 
     override func crash() {

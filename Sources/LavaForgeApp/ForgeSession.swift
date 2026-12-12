@@ -55,12 +55,23 @@ final class ForgeSession: @unchecked Sendable {
     var dropTargeted = false
     /// Interactive CSG sculpt brush state for a selected Terrain node.
     var sculptActive = false
-    var sculptAdd = false
+    /// 0 = Carve, 1 = Add, 2 = Paint (material only).
+    var sculptOp: UInt8 = 0
     var sculptBox = false
     var sculptRadius: Float = 3.0
+    /// 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
+    var sculptMaterial: UInt8 = 0
     var terrainSeed: UInt32 = 7
     var terrainExtent: Float = 32.0
     var terrainDepth: Int32 = 3
+    /// CMS LOD & debug overlay toggles for the selected Terrain node.
+    var terrainLodLevel: Int32 = -1
+    var terrainAdaptiveLod = false
+    var terrainViewLod = false
+    var terrainPixelError: Float = 2.0
+    var terrainShowBricks = false
+    var terrainShowOctree = false
+    var terrainShowContours = false
 
     enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
 
@@ -450,17 +461,19 @@ final class ForgeSession: @unchecked Sendable {
 
     func setSculpt(
         active: Bool? = nil,
-        add: Bool? = nil,
+        op: UInt8? = nil,
         isBox: Bool? = nil,
-        radius: Float? = nil
+        radius: Float? = nil,
+        material: UInt8? = nil
     ) {
         if let active { sculptActive = active }
-        if let add { sculptAdd = add }
+        if let op { sculptOp = op % 3 }
         if let isBox { sculptBox = isBox }
         if let radius { sculptRadius = max(0.25, min(radius, 32.0)) }
-        let a = sculptActive, ad = sculptAdd, bx = sculptBox, r = sculptRadius
+        if let material { sculptMaterial = material % 5 }
+        let a = sculptActive, o = sculptOp, bx = sculptBox, r = sculptRadius, m = sculptMaterial
         link.send("SetSculptBrush") { engine in
-            try await engine.setSculptBrush(active: a, add: ad, isBox: bx, radius: r)
+            try await engine.setSculptBrush(active: a, op: o, isBox: bx, radius: r, material: m)
         }
     }
 
@@ -481,6 +494,44 @@ final class ForgeSession: @unchecked Sendable {
         let s = terrainSeed, e = terrainExtent, d = terrainDepth
         link.send("SetTerrainConfig") { engine in
             try await engine.setTerrainConfig(nodeId: id, seed: s, extent: e, brickDepth: d)
+        }
+    }
+
+    func applyTerrainLod(
+        uniformLevel: Int32? = nil,
+        adaptive: Bool? = nil,
+        viewLod: Bool? = nil,
+        pixelError: Float? = nil
+    ) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        if let uniformLevel { terrainLodLevel = uniformLevel }
+        if let adaptive { terrainAdaptiveLod = adaptive }
+        if let viewLod { terrainViewLod = viewLod }
+        if let pixelError { terrainPixelError = max(0.5, min(pixelError, 64.0)) }
+        let lvl = terrainLodLevel, ad = terrainAdaptiveLod, vw = terrainViewLod, px = terrainPixelError
+        link.send("SetTerrainLod") { engine in
+            try await engine.setTerrainLod(
+                nodeId: id, uniformLevel: lvl, adaptive: ad, viewLod: vw, pixelError: px
+            )
+        }
+    }
+
+    func applyTerrainDebug(
+        showBricks: Bool? = nil,
+        showOctree: Bool? = nil,
+        showContours: Bool? = nil
+    ) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        if let showBricks { terrainShowBricks = showBricks }
+        if let showOctree { terrainShowOctree = showOctree }
+        if let showContours { terrainShowContours = showContours }
+        let b = terrainShowBricks, o = terrainShowOctree, c = terrainShowContours
+        link.send("SetTerrainDebug") { engine in
+            try await engine.setTerrainDebug(
+                nodeId: id, showBricks: b, showOctree: o, showContours: c
+            )
         }
     }
 

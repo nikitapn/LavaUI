@@ -44,10 +44,11 @@ typedef struct {
 } LFVertex;
 
 /// Shading models for `LFMaterial::shading_model`.
-#define LF_SHADING_PBR    0u
-#define LF_SHADING_GLASS  1u
-#define LF_SHADING_WAX    2u
-#define LF_SHADING_UNLIT  3u
+#define LF_SHADING_PBR     0u
+#define LF_SHADING_GLASS   1u
+#define LF_SHADING_WAX     2u
+#define LF_SHADING_UNLIT   3u
+#define LF_SHADING_TERRAIN 4u
 
 /// A material in the renderer's GPU material table.
 typedef struct {

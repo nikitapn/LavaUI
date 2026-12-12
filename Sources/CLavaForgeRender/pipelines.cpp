@@ -226,7 +226,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   shadowPipeline = made[6];
   waxPipeline = made[7];
   skyboxPipeline = made[8];
-  wirePipeline = made[9];
+  terrainPipeline = made[9];
+  wirePipeline = made[10];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -267,12 +268,13 @@ bool LFRenderer::buildGraphicsPipelines(
   VkShaderModule shadowFrag = module(kShadowFrag);
   VkShaderModule skyboxVert = module(kSkyboxVert);
   VkShaderModule skyboxFrag = module(kSkyboxFrag);
+  VkShaderModule terrainFrag = module(gpu.hasRayQuery ? kTerrainRtFrag : kTerrainFrag);
   if (!vert || !frag || !waxFrag || !glassFrag || !screenVert || !copyFrag ||
       !overlayVert || !overlayFrag || !shadowVert || !shadowFrag ||
-      !skyboxVert || !skyboxFrag) {
+      !skyboxVert || !skyboxFrag || !terrainFrag) {
     for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, shadowVert, shadowFrag,
-                             skyboxVert, skyboxFrag}) {
+                             skyboxVert, skyboxFrag, terrainFrag}) {
       if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
     say(error, cap, "vkCreateShaderModule failed");
@@ -479,11 +481,13 @@ bool LFRenderer::buildGraphicsPipelines(
   VkPipelineShaderStageCreateInfo skyboxStages[2] = {stages[0], stages[1]};
   skyboxStages[0].module = skyboxVert;
   skyboxStages[1].module = skyboxFrag;
+  VkPipelineShaderStageCreateInfo terrainStages[2] = {stages[0], stages[1]};
+  terrainStages[1].module = terrainFrag;
   VkPipelineDepthStencilStateCreateInfo skyboxDepth = seeThroughDepth;
   skyboxDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -524,6 +528,8 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[8].pVertexInputState = &noVertices;
   infos[8].pRasterizationState = &bothFaces;
   infos[8].pDepthStencilState = &skyboxDepth;
+  // Terrain: triplanar snow/rock/dirt shading with terrain.frag / terrain_rt.frag.
+  infos[9].pStages = terrainStages;
   // Wireframe (debug view): the mesh's own shaders, which answer with the
   // line's colour while `debug.y` is set. Both faces, so the far side of
   // the wax shows through where nothing opaque hides it; the bias pulls
@@ -535,16 +541,16 @@ bool LFRenderer::buildGraphicsPipelines(
   wireRaster.depthBiasSlopeFactor = -1.5f;
   VkPipelineDepthStencilStateCreateInfo wireDepth = seeThroughDepth;
   wireDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-  infos[9].pRasterizationState = &wireRaster;
-  infos[9].pDepthStencilState = &wireDepth;
-  infos[9].pColorBlendState = &over;
+  infos[10].pRasterizationState = &wireRaster;
+  infos[10].pDepthStencilState = &wireDepth;
+  infos[10].pColorBlendState = &over;
   const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
   const VkResult result = vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, count,
                                                     infos, nullptr, made);
   for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                            overlayVert, overlayFrag, shadowVert, shadowFrag,
-                           skyboxVert, skyboxFrag}) {
+                           skyboxVert, skyboxFrag, terrainFrag}) {
     vkDestroyShaderModule(gpu.device, m, nullptr);
   }
   if (result != VK_SUCCESS) {

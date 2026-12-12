@@ -73,4 +73,34 @@ inline float terrainField(const vec3& p) {
   return (p.y - terrainHeight(p.x, p.z)) / kTerrainLipschitz;
 }
 
+// Sharp ridged multifractal alpine peaks (`1 - |perlin|`)^2 for testing CMS
+// sharp-feature QEF reconstruction along knife-edge ridges and spires.
+constexpr int   kPeakOctaves   = 4;
+constexpr float kPeakFeature   = 36.0f;
+constexpr float kPeakAmplitude = 26.0f;
+// Each octave has |d(r^2)/dn| <= 2 and |grad(perlin)| <= 2.2, so max slope
+// is (amp / feature) * octaves * 4.4 ~= 12.7; 14.0 keeps the field 1-Lipschitz.
+constexpr float kPeakLipschitz = 14.0f;
+
+inline float ridgedMountainHeight(float x, float z) {
+  float h = 0.0f, amp = 1.0f, freq = 1.0f / kPeakFeature;
+  // Slightly warp each octave so ridges fork and intersect like real arêtes.
+  float ox = 0.0f, oz = 0.0f;
+  for (int i = 0; i < kPeakOctaves; ++i) {
+    const float n = perlin(vec2(x * freq + ox, z * freq + oz));
+    const float r = 1.0f - std::abs(n);
+    h += amp * (r * r);
+    amp *= 0.5f;
+    freq *= 2.0f;
+    ox += 13.7f;
+    oz += 29.3f;
+  }
+  // Centre valleys below 0 and peaks high above so snow caps the sharp crests.
+  return kPeakAmplitude * (h - 0.85f);
+}
+
+inline float ridgedMountainField(const vec3& p) {
+  return (p.y - ridgedMountainHeight(p.x, p.z)) / kPeakLipschitz;
+}
+
 } // namespace noise

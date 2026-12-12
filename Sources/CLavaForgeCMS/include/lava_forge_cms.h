@@ -24,7 +24,17 @@ typedef enum LFCmsScene {
   LF_CMS_SCENE_SADDLE = 5,
   LF_CMS_SCENE_HYPERBOLA = 6,
   LF_CMS_SCENE_TERRAIN = 7,
+  LF_CMS_SCENE_RIDGED_MOUNTAINS = 8,
 } LFCmsScene;
+
+/// Per-voxel terrain material IDs stored per corner in `BrickField`.
+typedef enum LFCmsMaterial {
+  LF_CMS_MAT_AUTO = 0, // procedural slope + elevation splatting
+  LF_CMS_MAT_ROCK = 1,
+  LF_CMS_MAT_DIRT = 2,
+  LF_CMS_MAT_SNOW = 3,
+  LF_CMS_MAT_ICE  = 4,
+} LFCmsMaterial;
 
 /// Interleaved mesh vertex matching `LFVertex` (32 bytes) byte-for-byte.
 typedef struct LFCmsVertex {
@@ -54,18 +64,20 @@ void lf_cms_destroy(LFCmsVolume *vol);
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth);
 
-/// Applies a spherical CSG stroke (`add != 0` = union, `0` = subtract) and
-/// incrementally remeshes only the touched bricks.
+/// Applies a spherical CSG or paint stroke (`add != 0` = union, `0` = subtract;
+/// `paint_only != 0` paints `material` without changing geometry) and updates
+/// the mesh incrementally.
 void lf_cms_apply_sphere(LFCmsVolume *vol,
                          float cx, float cy, float cz, float radius,
-                         int32_t add);
+                         int32_t add, uint8_t material, int32_t paint_only);
 
-/// Applies an oriented box CSG stroke (`rot3x3` column-major local->world, or
-/// NULL for identity) and incrementally remeshes touched bricks.
+/// Applies an oriented box CSG or paint stroke (`rot3x3` column-major
+/// local->world, or NULL for identity) and updates the mesh incrementally.
 void lf_cms_apply_box(LFCmsVolume *vol,
                       float cx, float cy, float cz,
                       float hx, float hy, float hz,
-                      const float *rot3x3, int32_t add);
+                      const float *rot3x3, int32_t add,
+                      uint8_t material, int32_t paint_only);
 
 /// Undoes the last CSG stroke and incrementally remeshes the restored region.
 /// Returns 1 if an edit was undone, 0 if the undo journal was empty.
@@ -80,6 +92,38 @@ int32_t lf_cms_raycast(const LFCmsVolume *vol,
 
 /// Sets uniform LOD level (-1 = full detail, 0..brick_depth = coarser).
 void lf_cms_set_uniform_level(LFCmsVolume *vol, int32_t level);
+
+/// Configures uniform level (-1 = full detail), adaptive 2:1 cut (`adaptive`),
+/// normal-angle threshold, and view-dependent LOD (`view_lod` / `pixel_error`).
+void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
+                    int32_t adaptive, float normal_angle_deg,
+                    int32_t view_lod, float pixel_error);
+
+/// Updates view-dependent LOD for the current camera eye (in local field space)
+/// and focal length in pixels. Returns 1 if the mesh changed, 0 otherwise.
+int32_t lf_cms_refresh_view(LFCmsVolume *vol,
+                            float eye_x, float eye_y, float eye_z,
+                            float focal_px, float pixel_error);
+
+/// Enables/disables CMS loop contour collection for debug rendering.
+void lf_cms_set_collect_contours(LFCmsVolume *vol, int32_t on);
+
+/// One debug wireframe segment in local field space with sRGB RGBA colour.
+typedef struct LFCmsDebugLine {
+  float a[3];
+  float b[3];
+  float color[4];
+} LFCmsDebugLine;
+
+/// Builds debug wireframe lines (cut bricks coloured by CutReason / 2:1 balance,
+/// octree leaves, and/or CMS loop contours) and borrows the internal buffer
+/// until the next call on `vol`.
+void lf_cms_debug_lines(LFCmsVolume *vol,
+                        int32_t show_bricks,
+                        int32_t show_octree,
+                        int32_t show_contours,
+                        const LFCmsDebugLine **out_lines,
+                        uint32_t *out_count);
 
 /// Saves / loads a binary `.cms` snapshot of the field. Returns 0 on success,
 /// -1 with a message in `error`.

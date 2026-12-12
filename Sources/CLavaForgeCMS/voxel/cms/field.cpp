@@ -110,9 +110,12 @@ u32 BrickField::allocBrick() {
     const u32 idx = freeBricks_.back();
     freeBricks_.pop_back();
     bricks_[idx] = Brick{};
+    brickMaterials_[idx].fill(0);
     return idx;
   }
   bricks_.emplace_back();
+  brickMaterials_.emplace_back();
+  brickMaterials_.back().fill(0);
   return static_cast<u32>(bricks_.size() - 1);
 }
 
@@ -557,6 +560,7 @@ void BrickField::bake(Scene scene, float extent, int brickDepth) {
   ZoneScopedN("BrickField bake");
   nodes_.clear();
   bricks_.clear();
+  brickMaterials_.clear();
   freeBricks_.clear();
   journal_.clear();
   extent_ = extent;
@@ -722,6 +726,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
       for (int k = 0; k < 8; ++k) self(self, n.child0 + u32(k));
       return;
     }
+    if (s.paintOnly && !n.hasBrick()) return;
     if (!n.hasBrick() && int(n.depth) < brickDepth_) {
       // A brick is 8^3 cells at full detail, so it can only be hung on a node
       // at brickDepth. A homogeneous leaf higher up spans more cells than that;
@@ -754,11 +759,34 @@ EditStats BrickField::applyStroke(const Stroke& s) {
       ++st.bricksMaterialised;
     }
     rec.at.emplace(idx, static_cast<u32>(rec.saved.size()));
-    rec.saved.push_back(Saved{idx, bricks_[n.brick], wasHomogeneous, uniform});
+    rec.saved.push_back(Saved{idx, bricks_[n.brick], brickMaterials_[n.brick], wasHomogeneous, uniform});
     touched.push_back(idx);
     ++st.bricksVisited;
   };
   visit(visit, 0);
+
+  if (s.paintOnly) {
+    for (u32 idx : touched) {
+      FieldNode& n = nodes_[idx];
+      auto& mats = brickMaterials_[n.brick];
+      const ivec3 base = n.index * int(kBrickCells);
+      for (u32 z = 0; z < kBrickCells; ++z) {
+        for (u32 y = 0; y < kBrickCells; ++y) {
+          for (u32 x = 0; x < kBrickCells; ++x) {
+            const u32 ci = Brick::cornerAt(x, y, z);
+            const vec3 p = cornerPoint(base + ivec3(int(x), int(y), int(z)));
+            if (s.distance(p) <= cell) {
+              if (mats[ci] != s.material) {
+                mats[ci] = s.material;
+                ++st.cornersChanged;
+              }
+            }
+          }
+        }
+      }
+    }
+    return st;
+  }
 
   // --- phase A: corners ----------------------------------------------------
   // Every touched brick updates its corners before any edge is looked at, so
@@ -767,6 +795,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
   for (u32 idx : touched) {
     FieldNode& n = nodes_[idx];
     Brick& b = bricks_[n.brick];
+    auto& mats = brickMaterials_[n.brick];
     const ivec3 base = n.index * int(kBrickCells);
     for (u32 z = 0; z < kBrickCells; ++z) {
       for (u32 y = 0; y < kBrickCells; ++y) {
@@ -780,6 +809,9 @@ EditStats BrickField::applyStroke(const Stroke& s) {
           if (q != b.corner[ci]) {
             b.corner[ci] = q;
             ++st.cornersChanged;
+          }
+          if (s.material != 0 && d <= cell) {
+            mats[ci] = s.material;
           }
         }
       }
@@ -818,9 +850,21 @@ std::optional<BrickField::Bounds> BrickField::undo() {
     }
     if (!n.hasBrick()) attachBrick(s.node); // it was collapsed after the edit
     bricks_[n.brick] = s.data;
+    brickMaterials_[n.brick] = s.materials;
   }
   journal_.pop_back();
   return bounds;
+}
+
+u8 BrickField::cornerMaterial(ivec3 g) const {
+  if (nodes_.empty()) return 0;
+  const int n = cellsPerSide();
+  g = glm::clamp(g, ivec3(0), ivec3(n - 1));
+  const u32 leaf = findLeaf(g);
+  const FieldNode& fn = nodes_[leaf];
+  if (!fn.hasBrick()) return 0;
+  const ivec3 local = g - fn.index * int(kBrickCells);
+  return brickMaterials_[fn.brick][Brick::cornerAt(u32(local.x), u32(local.y), u32(local.z))];
 }
 
 void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {

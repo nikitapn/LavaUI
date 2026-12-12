@@ -559,8 +559,15 @@ private struct Viewport: View {
                         .agentId("mode-sculpt")
                     }
                     if session.terrainSelected && session.sculptActive {
-                        Button(session.sculptAdd ? "Add" : "Carve", style: gizmoActive) {
-                            session.setSculpt(add: !session.sculptAdd)
+                        let opLabel = session.sculptOp == 1 ? "Add"
+                            : session.sculptOp == 2 ? "Paint" : "Carve"
+                        let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
+                        let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
+                        Button(opLabel, style: gizmoActive) {
+                            session.setSculpt(op: (session.sculptOp + 1) % 3)
+                        }
+                        Button(matLabel, style: gizmoBtn) {
+                            session.setSculpt(material: (session.sculptMaterial + 1) % 5)
                         }
                         Button(session.sculptBox ? "Box" : "Sphere", style: gizmoBtn) {
                             session.setSculpt(isBox: !session.sculptBox)
@@ -1302,6 +1309,20 @@ private struct TerrainSection: View {
         )
     }
 
+    private var materialBinding: Binding<UInt8> {
+        Binding(
+            get: { session.sculptMaterial },
+            set: { session.setSculpt(material: $0) }
+        )
+    }
+
+    private var lodLevelBinding: Binding<Int32> {
+        Binding(
+            get: { session.terrainLodLevel },
+            set: { session.applyTerrainLod(uniformLevel: $0) }
+        )
+    }
+
     var body: some View {
         let btn = ButtonStyle(
             background: Theme.current.background,
@@ -1325,6 +1346,7 @@ private struct TerrainSection: View {
                     selection: seedBinding,
                     items: [
                         ComboBoxItem("Terrain", tag: UInt32(7)),
+                        ComboBoxItem("Spiky Mountains", tag: UInt32(8)),
                         ComboBoxItem("Box", tag: UInt32(0)),
                         ComboBoxItem("Sphere", tag: UInt32(1)),
                         ComboBoxItem("Torus", tag: UInt32(2)),
@@ -1360,12 +1382,28 @@ private struct TerrainSection: View {
                        style: session.sculptActive ? activeBtn : btn) {
                     session.setSculpt(active: !session.sculptActive)
                 }
-                Button(session.sculptAdd ? "Add" : "Carve", style: btn) {
-                    session.setSculpt(add: !session.sculptAdd)
+                Button(session.sculptOp == 1 ? "Add" : session.sculptOp == 2 ? "Paint" : "Carve",
+                       style: btn) {
+                    session.setSculpt(op: (session.sculptOp + 1) % 3)
                 }
                 Button(session.sculptBox ? "Box" : "Sphere", style: btn) {
                     session.setSculpt(isBox: !session.sculptBox)
                 }
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Text("Material", color: Theme.current.textSecondary)
+                Spacer()
+                ComboBox(
+                    selection: materialBinding,
+                    items: [
+                        ComboBoxItem("Auto", tag: UInt8(0)),
+                        ComboBoxItem("Rock", tag: UInt8(1)),
+                        ComboBoxItem("Dirt", tag: UInt8(2)),
+                        ComboBoxItem("Snow", tag: UInt8(3)),
+                        ComboBoxItem("Ice", tag: UInt8(4)),
+                    ],
+                    width: .pt(130)
+                )
             }
             FluidSlider(
                 label: "Brush Radius",
@@ -1376,6 +1414,67 @@ private struct TerrainSection: View {
             HStack(alignment: .center, spacing: 6) {
                 Button("Undo Stroke", style: btn) { session.sculptUndo() }
                 Spacer()
+            }
+            Divider()
+            HStack(alignment: .center, spacing: 6) {
+                Text("LOD Level", color: Theme.current.textSecondary)
+                Spacer()
+                ComboBox(
+                    selection: lodLevelBinding,
+                    items: [
+                        ComboBoxItem("Full detail", tag: Int32(-1)),
+                        ComboBoxItem("Level 0", tag: Int32(0)),
+                        ComboBoxItem("Level 1", tag: Int32(1)),
+                        ComboBoxItem("Level 2", tag: Int32(2)),
+                        ComboBoxItem("Level 3", tag: Int32(3)),
+                        ComboBoxItem("Level 4", tag: Int32(4)),
+                    ],
+                    width: .pt(130)
+                )
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Button("Adaptive 2:1",
+                       style: session.terrainAdaptiveLod ? activeBtn : btn) {
+                    session.applyTerrainLod(adaptive: !session.terrainAdaptiveLod)
+                }
+                Button("View LOD",
+                       style: session.terrainViewLod ? activeBtn : btn) {
+                    session.applyTerrainLod(viewLod: !session.terrainViewLod)
+                }
+            }
+            if session.terrainViewLod {
+                FluidSlider(
+                    label: "Pixel Error",
+                    value: session.terrainPixelError,
+                    range: 0.5...32.0,
+                    decimals: 1
+                ) { session.applyTerrainLod(pixelError: $0) }
+            }
+            Divider()
+            Text("DEBUG OVERLAY", color: Theme.current.textDim)
+            HStack(alignment: .center, spacing: 6) {
+                Button("Bricks",
+                       style: session.terrainShowBricks ? activeBtn : btn) {
+                    session.applyTerrainDebug(showBricks: !session.terrainShowBricks)
+                }
+                Button("Octree",
+                       style: session.terrainShowOctree ? activeBtn : btn) {
+                    session.applyTerrainDebug(showOctree: !session.terrainShowOctree)
+                }
+                Button("Contours",
+                       style: session.terrainShowContours ? activeBtn : btn) {
+                    session.applyTerrainDebug(showContours: !session.terrainShowContours)
+                }
+            }
+            if session.terrainShowBricks {
+                VStack(spacing: 2) {
+                    Text("■ Coarsest", color: Color(r: 0.30, g: 0.90, b: 0.40))
+                    Text("■ 2nd Crossing", color: Color(r: 0.95, g: 0.25, b: 0.25))
+                    Text("■ Normal Angle", color: Color(r: 1.00, g: 0.60, b: 0.15))
+                    Text("■ View Error", color: Color(r: 0.95, g: 0.90, b: 0.25))
+                    Text("■ 2:1 Balance", color: Color(r: 0.80, g: 0.35, b: 0.95))
+                    Text("■ Fixed", color: Color(r: 0.35, g: 0.72, b: 0.95))
+                }
             }
         }
     }

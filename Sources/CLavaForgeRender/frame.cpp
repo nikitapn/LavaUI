@@ -43,7 +43,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   const float4x4 viewProj = loadMat4(camera.view_proj);
   const Frustum frustum = Frustum::fromViewProj(viewProj);
 
-  std::map<uint32_t, std::vector<ResolvedInstance>> byMesh, byWaxMesh;
+  std::map<uint32_t, std::vector<ResolvedInstance>> byMesh, byWaxMesh, byTerrainMesh;
   std::vector<std::pair<float, ResolvedInstance>> glass, clear;  // distance², instance
   for (uint32_t i = 0; i < count; ++i) {
     const LFInstance &in = instances[i];
@@ -53,7 +53,8 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     const GpuMaterial &mat = matTable[matIdx];
     const uint32_t model = MaterialStore::shadingModel(mat);
     const ResolvedInstance ri{i, matIdx};
-    if (model == LF_SHADING_GLASS || (model != LF_SHADING_WAX && mat.color[3] < 0.999f)) {
+    if (model == LF_SHADING_GLASS ||
+        (model != LF_SHADING_WAX && model != LF_SHADING_TERRAIN && mat.color[3] < 0.999f)) {
       const AABB wb = mesh->bounds.transformed(loadMat4(in.model));
       const float3 center = wb.valid() ? wb.center()
                                        : float3(in.model[12], in.model[13], in.model[14]);
@@ -62,6 +63,8 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       (model == LF_SHADING_GLASS ? glass : clear).emplace_back(d2, ri);
     } else if (model == LF_SHADING_WAX) {
       byWaxMesh[in.mesh].push_back(ri);
+    } else if (model == LF_SHADING_TERRAIN) {
+      byTerrainMesh[in.mesh].push_back(ri);
     } else {
       byMesh[in.mesh].push_back(ri);
     }
@@ -82,7 +85,8 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
   uint32_t total = uint32_t(glass.size() + clear.size() + drawable.size());
   for (auto &[mesh, list] : byMesh) total += uint32_t(list.size());
   for (auto &[mesh, list] : byWaxMesh) total += uint32_t(list.size());
-  const uint32_t cmdCount = uint32_t(byMesh.size() + byWaxMesh.size());
+  for (auto &[mesh, list] : byTerrainMesh) total += uint32_t(list.size());
+  const uint32_t cmdCount = uint32_t(byMesh.size() + byWaxMesh.size() + byTerrainMesh.size());
   if (!reserve(b, total, cmdCount) ||
       !materials.upload(b.materials, b.set, matTable)) {
     return frame;
@@ -134,6 +138,24 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       ++row;
     }
     frame.wax.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
+  }
+  for (auto &[handle, list] : byTerrainMesh) {
+    const Mesh &mesh = *meshes.find(handle);
+    commands[cmdIdx++] = VkDrawIndexedIndirectCommand{
+      .indexCount = mesh.indexCount,
+      .instanceCount = uint32_t(list.size()),
+      .firstIndex = 0,
+      .vertexOffset = 0,
+      .firstInstance = row,
+    };
+    AABB batchBounds;
+    const uint32_t firstRow = row;
+    for (const ResolvedInstance &ri : list) {
+      const LFInstance &in = instances[ri.srcIndex];
+      batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
+      writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
+    }
+    frame.terrain.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
   }
 
   std::vector<ScreenRect> batchRects;
@@ -286,6 +308,7 @@ void LFRenderer::drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &f
   };
   drawList(frame.opaque, 0);
   drawList(frame.wax, frame.opaque.size());
+  drawList(frame.terrain, frame.opaque.size() + frame.wax.size());
   if (volumesDrawn) {
     for (const auto &v : frame.volumes) {
       vkCmdBindVertexBuffers(cmd, 0, 1, &v.volume->vertices.buffer, &zero);
@@ -548,6 +571,10 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     }
   };
   drawMeshes(frame.opaque, 0);
+  if (!frame.terrain.empty()) {
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, terrainPipeline);
+    drawMeshes(frame.terrain, frame.opaque.size() + frame.wax.size());
+  }
   if (!frame.wax.empty() || volumesDrawn) {
     vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, waxPipeline);
     drawMeshes(frame.wax, frame.opaque.size());

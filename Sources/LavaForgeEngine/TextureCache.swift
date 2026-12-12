@@ -56,10 +56,31 @@ final class TextureCache {
         }
     }
 
-    /// Returns a GPU material handle for `node` if its mesh has textures
-    /// (updating it in place with the node's live colour/PBR/emissive factors),
-    /// or 0 when untextured.
+    /// Returns a GPU material handle for `node` if its mesh has textures or uses
+    /// a dedicated shading model like `LF_SHADING_TERRAIN` (updating it in place
+    /// with the node's live colour/PBR/emissive factors), or 0 for plain PBR.
     func materialHandle(for node: SceneNode, renderer: OpaquePointer) -> UInt32 {
+        if node.terrain != nil {
+            var mat = LFMaterial()
+            mat.color = (node.color.x, node.color.y, node.color.z, node.color.w)
+            mat.metallic = node.metallic
+            mat.roughness = node.roughness
+            mat.emissive = node.emissive
+            mat.normal_strength = 1.0
+            mat.shading_model = LF_SHADING_TERRAIN
+            mat.albedo_tex = -1
+            mat.normal_tex = -1
+            mat.mr_tex = -1
+            mat.emissive_tex = -1
+            if let existing = nodeMaterials[node.id] {
+                lf_renderer_update_material(renderer, existing, &mat)
+                return existing
+            }
+            var error = [CChar](repeating: 0, count: 256)
+            let handle = lf_renderer_create_material(renderer, &mat, &error, error.count)
+            if handle != 0 { nodeMaterials[node.id] = handle }
+            return handle
+        }
         guard let tex = byMesh[node.mesh] else { return 0 }
         var mat = LFMaterial()
         mat.color = (node.color.x, node.color.y, node.color.z, node.color.w)

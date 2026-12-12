@@ -42,6 +42,7 @@ enum class Scene : u32 {
   Saddle,
   Hyperbola,
   Terrain,
+  RidgedMountains,
   Count
 };
 
@@ -110,6 +111,8 @@ inline float evalScene(Scene scene, const vec3& p) {
       return p.x * p.z - 0.3f;
     case Scene::Terrain:
       return noise::terrainField(p);
+    case Scene::RidgedMountains:
+      return noise::ridgedMountainField(p);
     default:
       return sdf::box(p, vec3(0.0f), vec3(2.5f));
   }
@@ -128,7 +131,8 @@ inline const char* sceneName(Scene scene) {
     case Scene::SmoothUnion: return "smooth_union";
     case Scene::Saddle:      return "saddle";
     case Scene::Hyperbola:   return "hyperbola";
-    case Scene::Terrain:     return "terrain";
+    case Scene::Terrain:         return "terrain";
+    case Scene::RidgedMountains: return "ridged_mountains";
     default:                 return "box";
   }
 }

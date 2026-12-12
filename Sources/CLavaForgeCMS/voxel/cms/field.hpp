@@ -145,6 +145,8 @@ public:
   // Corner value at a global lattice index, in world units.
   float cornerValue(ivec3 g) const;
   vec3  cornerPoint(ivec3 g) const;
+  /// Per-corner material ID (0=Auto, 1=Rock, 2=Dirt, 3=Snow, 4=Ice).
+  u8    cornerMaterial(ivec3 g) const;
 
   // The stored crossing on the edge from g to g + axis, if the corners
   // straddle zero. This is the accessor the mesher will read instead of
@@ -238,6 +240,7 @@ private:
   struct Saved {
     u32   node = ~0u;
     Brick data{};
+    std::array<u8, kBrickVol> materials{};
     bool  wasHomogeneous = false;
     i8    uniform = 0;
   };
@@ -271,6 +274,10 @@ private:
 
   std::vector<FieldNode>  nodes_;
   std::vector<Brick>      bricks_;
+  /// Parallel per-brick corner material IDs (same slot index as `bricks_`),
+  /// kept separate from `Brick` so the GPU std430 layout of `Brick` stays
+  /// byte-for-byte unchanged.
+  std::vector<std::array<u8, kBrickVol>> brickMaterials_;
   std::vector<u32>        freeBricks_;
   std::vector<EditRecord> journal_;
   float extent_     = 3.0f;
