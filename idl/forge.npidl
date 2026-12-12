@@ -335,6 +335,17 @@ interface ForgeEngine {
   /// (empty string clears back to the built-in procedural studio environment).
   void SetEnvironment(path: in string) raises(EngineFailure);
 
+  /// Configures the interactive CSG sculpt brush for a selected Terrain node.
+  void SetSculptBrush(active: in boolean, add: in boolean, isBox: in boolean,
+                      radius: in f32);
+
+  /// Undoes the last CSG stroke on a Terrain node.
+  void SculptUndo(nodeId: in i32);
+
+  /// Re-bakes a Terrain node with new seed shape, domain extent, or brick depth.
+  void SetTerrainConfig(nodeId: in i32, seed: in u32, extent: in f32,
+                        brickDepth: in i32);
+
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.
   [unreliable] void Crash();

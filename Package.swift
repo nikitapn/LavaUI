@@ -481,6 +481,27 @@ var targets: [Target] = [
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
+    // Cubical Marching Squares (CMS) voxel terrain & CSG library (ported from
+    // ../2d), behind a C API for LavaForgeEngine. Includes both CPU BrickMesher
+    // and GPU compute BrickMesher (embedded SPIR-V via shaders/compile.sh).
+    .target(
+        name: "CLavaForgeCMS",
+        dependencies: [
+            .product(
+                name: "CTracy",
+                package: "canvas",
+                condition: .when(platforms: [.linux])
+            ),
+        ],
+        exclude: ["shaders", "tests", "meson.build"],
+        cxxSettings: [
+            .headerSearchPath("."),
+            .headerSearchPath("third-party"),
+            .headerSearchPath("../../canvas/third-party/tracy/public"),
+            .define("GLM_FORCE_DEPTH_ZERO_TO_ONE"),
+        ] + tracyCxxSettings,
+        linkerSettings: [.linkedLibrary("vulkan")]
+    ),
     // Scene, math, picking and the buffer-set book. No engine, no GPU and no
     // RPC: what the two processes agree on is a test.
     .target(name: "LavaForgeCore"),
@@ -987,6 +1008,7 @@ if haveNprpc {
                       swiftSettings: interopCxx),
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
+                                               "CLavaForgeCMS",
                                                .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
                                                .product(name: "NPRPC", package: "nprpc_swift")],
                                 swiftSettings: interopCxx),

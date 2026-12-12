@@ -11,6 +11,7 @@ separate NPRPC processes with a shared [Forge IDL](../../idl/forge.npidl).
 | Vulkan passes, pipelines and shaders | [frame.cpp](../../Sources/CLavaForgeRender/frame.cpp), [pipelines.cpp](../../Sources/CLavaForgeRender/pipelines.cpp), [shaders](../../Sources/CLavaForgeRender/shaders) |
 | Script rebuilds, hot reload and ABI | [ScriptBuilder.swift](../../Sources/LavaForgeApp/ScriptBuilder.swift), [ScriptHost.swift](../../Sources/LavaForgeEngine/ScriptHost.swift), [C ABI](../../ForgeSDK/Sources/CLavaForgeScriptABI/include/lava_forge_script.h) |
 | Wax simulation and clips | [Volume renderer](../../Sources/CLavaForgeRender/volumes.cpp), [LavaLamp.swift](../../Sources/LavaForgeCore/LavaLamp.swift), [LampClipEditing.swift](../../Sources/LavaForgeCore/LampClipEditing.swift), [ClipEditor.swift](../../Sources/LavaForgeApp/ClipEditor.swift) |
+| CMS terrain and CSG | [C API](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h), [CMS core](../../Sources/CLavaForgeCMS/voxel/cms), [CMS shaders](../../Sources/CLavaForgeCMS/shaders), [CMS tests](../../Sources/CLavaForgeCMS/tests) |
 | Agent control and MCP | [ForgeAgentServer.swift](../../Sources/LavaForgeEngine/ForgeAgentServer.swift), [lava_forge_mcp.py](../../tools/lava_forge_mcp.py) |
 
 ## Build and verify
@@ -20,6 +21,7 @@ Run from the repo root. Start a compositor with NPRPC for the demo. See
 
 ```bash
 ./test-debug.sh --filter LavaForgeCoreTests
+meson test -C build cms_tests
 ./build-debug.sh --product LavaForgeEngine
 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 ```
@@ -55,9 +57,16 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   by mesh for indexed indirect draws. Wax volume compute passes write the
   vertex and index data and the indirect index count on the GPU.
 - The opaque scene supplies the image that the glass pass samples for
-  screen-space refraction. The frame also includes HDR bloom, tonemapping,
-  and overlays. Check render-pass compatibility with pipeline creation
-  when changing attachment formats or dependencies.
+  screen-space refraction. When a 6-face cubemap skybox is loaded
+  (`lf_renderer_set_skybox_cubemap`, Vulkan order `[+X, -X, +Y, -Y, +Z, -Z]`,
+  bound at set 2 binding 1 `skyboxCube`), it draws at `z = 1.0` at the end of
+  Pass 1 so glass refracts and reflects it naturally; transparent targets
+  (`clear.a <= 0.5`, e.g. `LavaLock`) skip the skybox. `TextureCache.setEnvironment`
+  accepts either a 6-face cubemap directory or an equirectangular `.hdr`, and
+  `LavaForgeApp` supports drag-and-drop for `.glb`/`.gltf`, `.hdr`, and cubemap
+  folders.
+- The frame also includes HDR bloom, tonemapping, and overlays. Check
+  dynamic-rendering attachment formats and barriers when changing passes.
 - For GPU and CPU pass profiling, build with `LAVA_TRACY=1` (e.g.
   `LAVA_TRACY=1 ./build-debug.sh --product LavaForgeEngine`). `CLavaForgeRender`
   emits calibrated Vulkan timestamp zones (`TracyVulkan`) for wax compute,
@@ -80,3 +89,24 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   can release them to physics. The app sends edits via `SetLampClips`, holds
   the playhead via `AuditionClip`, and gets playback position via
   `ClipPlayback`. Save Scene persists the clips.
+
+## CMS terrain and CSG
+
+- [CLavaForgeCMS](../../Sources/CLavaForgeCMS) implements Cubical Marching
+  Squares over an octree of dense `8³` Hermite voxel bricks (`BrickField`),
+  with both an incremental CPU mesher (`BrickMesher`) and a Vulkan 1.4 GPU
+  compute mesher (`GpuBrickMesher`). Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
+  emits 32-byte `LFCmsVertex` buffers matching `LFVertex` byte-for-byte.
+- After editing CMS compute shaders under
+  [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run
+  [compile.sh](../../Sources/CLavaForgeCMS/shaders/compile.sh) to refresh the
+  embedded SPIR-V headers in `Sources/CLavaForgeCMS/spv/`.
+- Run the 45 C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
+  (configured in [Sources/CLavaForgeCMS/meson.build](../../Sources/CLavaForgeCMS/meson.build)
+  with `optimization=2` so the 128³/256³ LOD cases stay fast in debug builds).
+- In `LavaForge`, Terrain nodes (`Shape.terrain`, `TerrainConfig`) bake or load
+  `.cms` snapshots in `Engine.swift` and render as standard PBR/RT-shadowed
+  meshes. Sculpt mode (`SetSculptBrush`, `SculptUndo`, `SetTerrainConfig`)
+  raycasts the brick field in node-local space, draws a 3D wireframe brush
+  preview, applies incremental sphere/box CSG strokes, and writes `.cms` files
+  beside `scene.json` on Save Scene.

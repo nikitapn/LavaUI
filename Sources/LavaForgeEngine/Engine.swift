@@ -1,3 +1,4 @@
+import CLavaForgeCMS
 import CLavaForgeRender
 import Foundation
 import LavaForgeAPI
@@ -32,6 +33,22 @@ final class Engine: @unchecked Sendable {
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
+    /// Live CMS voxel terrain volumes & their uploaded GPU mesh handles, by node id.
+    struct CmsEntry {
+        var vol: OpaquePointer
+        var meshHandle: UInt32
+        var config: TerrainConfig
+    }
+    var cmsVolumes: [Int32: CmsEntry] = [:]
+    var sceneBaseDir: URL?
+    /// Interactive CSG sculpt brush state for the selected Terrain node.
+    var sculptActive = false
+    var sculptAdd = false
+    var sculptBox = false
+    var sculptRadius: Float = 3.0
+    var sculptDragging = false
+    var sculptHitWorld: Vec3?
+    var lastSculptLocal: Vec3?
     /// Each `lamp` volume's wax, by node; stepped once a frame.
     var lampModels: [Int32: LavaLampModel] = [:]
     /// The lamp whose clip the app is auditioning, and when its playhead
@@ -419,6 +436,13 @@ final class Engine: @unchecked Sendable {
                 transform: Transform(position: Vec3(0, 2.2, 1.5)),
                 light: LightConfig()
             )
+        case 7: // Terrain (CMS voxel terrain + CSG)
+            id = authored.add(
+                uniqueName("Terrain"), parent: validParent,
+                transform: Transform(position: Vec3(0, -4.0, 0)),
+                color: Vec4(0.42, 0.46, 0.38, 1), roughness: 0.88,
+                terrain: TerrainConfig(seed: 7, extent: 32.0, brickDepth: 3)
+            )
         default: // Group
             id = authored.add(uniqueName("Group"), parent: validParent)
         }
@@ -533,6 +557,8 @@ final class Engine: @unchecked Sendable {
         scene = fresh
         history.clear()
         pruneVolumes()
+        pruneCmsVolumes()
+        sceneBaseDir = nil
         selected = -1
         hoveredHandle = nil
         activeDrag = nil
@@ -545,9 +571,34 @@ final class Engine: @unchecked Sendable {
 
     func saveScene(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
-        let baseDir = url.deletingLastPathComponent().path
+        let baseDir = url.deletingLastPathComponent()
+        sceneBaseDir = baseDir
+        // Persist any sculpted CMS terrain snapshots beside `scene.json`.
+        for i in authored.nodes.indices {
+            let id = authored.nodes[i].id
+            guard var terrain = authored.nodes[i].terrain, let entry = cmsVolumes[id] else { continue }
+            var st = LFCmsStats()
+            lf_cms_stats(entry.vol, &st)
+            if st.edit_count > 0 {
+                let safeName = authored.nodes[i].name.replacingOccurrences(of: "/", with: "_")
+                let relFile = terrain.file ?? "\(safeName)_\(id).cms"
+                let fullPath = relFile.hasPrefix("/")
+                    ? relFile
+                    : baseDir.appendingPathComponent(relFile).path
+                var err = [CChar](repeating: 0, count: 256)
+                if lf_cms_save(entry.vol, fullPath, &err, err.count) == 0 {
+                    terrain.file = relFile
+                    let updated = terrain
+                    authored.update(id) { $0.terrain = updated }
+                    scene.update(id) { $0.terrain = updated }
+                    cmsVolumes[id]?.config.file = relFile
+                } else {
+                    log("CMS save failed for \(safeName): \(cText(err))")
+                }
+            }
+        }
         let doc = SceneDocument(scene: authored, meshes: meshes, camera: camera,
-                                environment: environmentPath, baseDirectory: baseDir)
+                                environment: environmentPath, baseDirectory: baseDir.path)
         do {
             let data = try doc.encodeJSON()
             try data.write(to: url, options: .atomic)
@@ -610,6 +661,8 @@ final class Engine: @unchecked Sendable {
         scene = loaded
         history.clear()
         pruneVolumes()
+        pruneCmsVolumes()
+        sceneBaseDir = baseDir
         environmentPath = doc.environment
         if let renderer {
             textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
@@ -637,6 +690,14 @@ final class Engine: @unchecked Sendable {
 
     func hover(x: Float, y: Float) {
         guard activeDrag == nil else { return }
+        if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
+            let hit = raycastTerrain(nodeID: selected, x: x, y: y)?.world
+            if hit != sculptHitWorld {
+                sculptHitWorld = hit
+                dirty = true
+            }
+            return
+        }
         let hit = hitTestGizmo(x: x, y: y)
         if hit != hoveredHandle {
             hoveredHandle = hit
@@ -646,6 +707,18 @@ final class Engine: @unchecked Sendable {
 
     func pointerDown(x: Float, y: Float) {
         activeDrag = nil
+        sculptDragging = false
+        lastSculptLocal = nil
+        if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
+            if let hit = raycastTerrain(nodeID: selected, x: x, y: y) {
+                sculptDragging = true
+                sculptHitWorld = hit.world
+                applySculptStroke(nodeID: selected, localPoint: hit.local)
+                lastSculptLocal = hit.local
+                return
+            }
+            return
+        }
         guard selected >= 0, let node = scene[selected],
               let frame = selectedGizmoFrame(),
               let ray = viewportRay(x: x, y: y),
@@ -663,6 +736,24 @@ final class Engine: @unchecked Sendable {
     }
 
     func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
+        if sculptDragging, selected >= 0, scene[selected]?.terrain != nil {
+            if let hit = raycastTerrain(nodeID: selected, x: x, y: y) {
+                sculptHitWorld = hit.world
+                let step = max(sculptRadius * 0.45, 0.25)
+                if let prev = lastSculptLocal {
+                    if (hit.local - prev).length >= step {
+                        applySculptStroke(nodeID: selected, localPoint: hit.local)
+                        lastSculptLocal = hit.local
+                    } else {
+                        dirty = true
+                    }
+                } else {
+                    applySculptStroke(nodeID: selected, localPoint: hit.local)
+                    lastSculptLocal = hit.local
+                }
+            }
+            return
+        }
         if var drag = activeDrag {
             guard let ray = viewportRay(x: x, y: y) else { return }
             let updated = drag.updatedTransform(for: ray)
@@ -678,6 +769,12 @@ final class Engine: @unchecked Sendable {
     }
 
     func pointerUp(x: Float, y: Float, moved: Float) {
+        if sculptDragging {
+            sculptDragging = false
+            lastSculptLocal = nil
+            dirty = true
+            return
+        }
         if let drag = activeDrag {
             finishDrag()
             if let transform = scene[drag.nodeID]?.transform {
@@ -894,6 +991,171 @@ final class Engine: @unchecked Sendable {
                                     renderer: renderer, log: log)
         }
         dirty = true
+    }
+
+    // MARK: - CMS Terrain & CSG Sculpting
+
+    func setSculptBrush(active: Bool, add: Bool, isBox: Bool, radius: Float) {
+        sculptActive = active
+        sculptAdd = add
+        sculptBox = isBox
+        sculptRadius = max(0.25, min(radius, 32.0))
+        if !active {
+            sculptDragging = false
+            sculptHitWorld = nil
+            lastSculptLocal = nil
+        }
+        dirty = true
+    }
+
+    func sculptUndo(nodeID: Int32) {
+        guard let renderer, let entry = cmsVolumes[nodeID] else { return }
+        if lf_cms_undo(entry.vol) != 0 {
+            reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+            dirty = true
+        }
+    }
+
+    func setTerrainConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
+        let clampedDepth = max(1, min(brickDepth, 4))
+        let clampedExtent = max(2.0, min(extent, 256.0))
+        let cfg = TerrainConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
+        authored.update(nodeID) { $0.terrain = cfg }
+        scene.update(nodeID) { $0.terrain = cfg }
+        if let old = cmsVolumes.removeValue(forKey: nodeID) {
+            if let renderer, old.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, old.meshHandle) }
+            lf_cms_destroy(old.vol)
+        }
+        dirty = true
+    }
+
+    private func pruneCmsVolumes() {
+        for (id, entry) in cmsVolumes where scene[id]?.terrain == nil {
+            if let renderer, entry.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, entry.meshHandle) }
+            lf_cms_destroy(entry.vol)
+            cmsVolumes.removeValue(forKey: id)
+        }
+    }
+
+    private func uploadCmsMesh(_ vol: OpaquePointer, renderer: OpaquePointer) -> UInt32 {
+        var vPtr: UnsafePointer<LFCmsVertex>?
+        var vCount: UInt32 = 0
+        var iPtr: UnsafePointer<UInt32>?
+        var iCount: UInt32 = 0
+        lf_cms_mesh_data(vol, &vPtr, &vCount, &iPtr, &iCount)
+        guard let vPtr, let iPtr, vCount > 0, iCount > 0 else { return 0 }
+        var err = [CChar](repeating: 0, count: 256)
+        let handle = vPtr.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) { lfVerts in
+            lf_renderer_create_mesh(renderer, lfVerts, vCount, iPtr, iCount, &err, err.count)
+        }
+        if handle == 0 { log("CMS mesh upload failed: \(cText(err))") }
+        return handle
+    }
+
+    private func reuploadCmsMesh(nodeID: Int32, renderer: OpaquePointer) {
+        guard var entry = cmsVolumes[nodeID] else { return }
+        if entry.meshHandle != 0 {
+            lf_renderer_destroy_mesh(renderer, entry.meshHandle)
+        }
+        entry.meshHandle = uploadCmsMesh(entry.vol, renderer: renderer)
+        cmsVolumes[nodeID] = entry
+    }
+
+    private func ensureCmsMesh(for node: SceneNode, renderer: OpaquePointer) -> UInt32? {
+        guard let cfg = node.terrain else { return nil }
+        if let existing = cmsVolumes[node.id], existing.config == cfg {
+            return existing.meshHandle != 0 ? existing.meshHandle : nil
+        }
+        if let old = cmsVolumes.removeValue(forKey: node.id) {
+            if old.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, old.meshHandle) }
+            lf_cms_destroy(old.vol)
+        }
+        guard let vol = lf_cms_create() else { return nil }
+        var loaded = false
+        if let rel = cfg.file, !rel.isEmpty {
+            let full = rel.hasPrefix("/")
+                ? rel
+                : (sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+                    .appendingPathComponent(rel).path
+            var err = [CChar](repeating: 0, count: 256)
+            if lf_cms_load(vol, full, &err, err.count) == 0 {
+                loaded = true
+                log("loaded CMS terrain \(rel)")
+            } else {
+                log("CMS load \(rel) failed (\(cText(err))); re-baking")
+            }
+        }
+        if !loaded {
+            lf_cms_bake(vol, LFCmsScene(rawValue: cfg.seed), cfg.extent, cfg.brickDepth)
+        }
+        let handle = uploadCmsMesh(vol, renderer: renderer)
+        cmsVolumes[node.id] = CmsEntry(vol: vol, meshHandle: handle, config: cfg)
+        return handle != 0 ? handle : nil
+    }
+
+    private func raycastTerrain(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
+        guard let entry = cmsVolumes[nodeID],
+              let world = worldMatrix(of: nodeID),
+              let inv = world.inverse,
+              let ray = viewportRay(x: x, y: y)
+        else { return nil }
+        let lo = inv.transformPoint(ray.origin)
+        let ld = inv.transformDirection(ray.direction).normalized
+        var hit = [Float](repeating: 0, count: 3)
+        guard lf_cms_raycast(entry.vol, lo.x, lo.y, lo.z, ld.x, ld.y, ld.z, 2048.0, &hit) != 0 else {
+            return nil
+        }
+        let localPt = Vec3(hit[0], hit[1], hit[2])
+        let worldPt = world.transformPoint(localPt)
+        return (localPt, worldPt)
+    }
+
+    private func applySculptStroke(nodeID: Int32, localPoint: Vec3) {
+        guard let renderer, let entry = cmsVolumes[nodeID] else { return }
+        let r = sculptRadius
+        let addFlag: Int32 = sculptAdd ? 1 : 0
+        if sculptBox {
+            lf_cms_apply_box(entry.vol, localPoint.x, localPoint.y, localPoint.z,
+                             r, r, r, nil, addFlag)
+        } else {
+            lf_cms_apply_sphere(entry.vol, localPoint.x, localPoint.y, localPoint.z,
+                                r, addFlag)
+        }
+        reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+        dirty = true
+    }
+
+    private func appendSculptBrushOverlay(center: Vec3, radius: Float, isBox: Bool, add: Bool,
+                                          into lines: inout [LFOverlayVertex]) {
+        let col: (Float, Float, Float, Float) = add
+            ? (0.25, 0.95, 0.45, 0.95)
+            : (1.0, 0.40, 0.25, 0.95)
+        func seg(_ a: Vec3, _ b: Vec3) {
+            lines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
+            lines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
+        }
+        if isBox {
+            let r = radius
+            let c = [
+                center + Vec3(-r, -r, -r), center + Vec3( r, -r, -r),
+                center + Vec3( r,  r, -r), center + Vec3(-r,  r, -r),
+                center + Vec3(-r, -r,  r), center + Vec3( r, -r,  r),
+                center + Vec3( r,  r,  r), center + Vec3(-r,  r,  r),
+            ]
+            let edges = [(0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7)]
+            for (i, j) in edges { seg(c[i], c[j]) }
+        } else {
+            let steps = 28
+            for i in 0..<steps {
+                let a0 = Float(i) * (2.0 * .pi / Float(steps))
+                let a1 = Float(i + 1) * (2.0 * .pi / Float(steps))
+                let c0 = cos(a0) * radius, s0 = sin(a0) * radius
+                let c1 = cos(a1) * radius, s1 = sin(a1) * radius
+                seg(center + Vec3(c0, 0, s0), center + Vec3(c1, 0, s1))
+                seg(center + Vec3(c0, s0, 0), center + Vec3(c1, s1, 0))
+                seg(center + Vec3(0, c0, s0), center + Vec3(0, c1, s1))
+            }
+        }
     }
 
     private func importModelUnrecorded(_ path: String) throws -> ForgeImport {
@@ -1168,7 +1430,14 @@ final class Engine: @unchecked Sendable {
                 volumes.append(v)
                 continue
             }
-            guard node.mesh >= 0, let handle = meshHandles[node.mesh] else { continue }
+            let handle: UInt32
+            if node.terrain != nil {
+                guard let cmsHandle = ensureCmsMesh(for: node, renderer: renderer) else { continue }
+                handle = cmsHandle
+            } else {
+                guard node.mesh >= 0, let meshHandle = meshHandles[node.mesh] else { continue }
+                handle = meshHandle
+            }
             var instance = LFInstance()
             copy(world.floats, into: &instance.model)
             copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
@@ -1208,7 +1477,15 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
-        if let frame = selectedGizmoFrame() {
+        if sculptActive, selected >= 0, scene[selected]?.terrain != nil {
+            if let hit = sculptHitWorld {
+                let worldScale = scene[selected]?.transform.scale.x ?? 1.0
+                appendSculptBrushOverlay(
+                    center: hit, radius: sculptRadius * abs(worldScale),
+                    isBox: sculptBox, add: sculptAdd, into: &overlayLines
+                )
+            }
+        } else if let frame = selectedGizmoFrame() {
             let geo = Gizmo.buildGeometry(
                 frame: frame, mode: gizmoMode, hovered: hoveredHandle, active: activeDrag?.handle
             )

@@ -27,3 +27,5 @@ subdir('canvas')
 subdir('compositor')
 # The file index daemon. After the compositor, whose nprpc detection it reuses.
 subdir('indexer')
+# Cubical Marching Squares (CMS) voxel terrain & CSG unit tests.
+subdir('Sources/CLavaForgeCMS')

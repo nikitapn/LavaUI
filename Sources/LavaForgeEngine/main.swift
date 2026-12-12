@@ -175,6 +175,13 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func resetScene() { engine.resetScene() }
     override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
     override func setEnvironment(path: String) throws { engine.setEnvironment(path) }
+    override func setSculptBrush(active: Bool, add: Bool, isBox: Bool, radius: Float) {
+        engine.setSculptBrush(active: active, add: add, isBox: isBox, radius: radius)
+    }
+    override func sculptUndo(nodeId: Int32) { engine.sculptUndo(nodeID: nodeId) }
+    override func setTerrainConfig(nodeId: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
+        engine.setTerrainConfig(nodeID: nodeId, seed: seed, extent: extent, brickDepth: brickDepth)
+    }
 
     override func crash() {
         log("crashing, as asked")

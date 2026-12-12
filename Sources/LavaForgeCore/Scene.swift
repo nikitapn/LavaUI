@@ -40,6 +40,34 @@ public enum Shape: UInt8, Sendable {
     case camera = 3
     /// A scene light (directional, point, or spot).
     case light = 4
+    /// A Cubical Marching Squares (CMS) voxel terrain / CSG volume.
+    case terrain = 5
+}
+
+/// Configurable CMS voxel terrain / CSG shape attached to a `SceneNode`.
+public struct TerrainConfig: Equatable, Codable, Sendable {
+    /// Seed shape (`LFCmsScene`: 7 = Terrain, 0 = Box, 1 = Sphere, 2 = Torus,
+    /// 3 = Combo, 4 = SmoothUnion, 5 = Saddle).
+    public var seed: UInt32
+    /// Half-size of the cubic voxel domain in local units.
+    public var extent: Float
+    /// Octree brick depth (`8 << brickDepth` cells/side: 2 = 32³, 3 = 64³, 4 = 128³).
+    public var brickDepth: Int32
+    /// Optional binary `.cms` snapshot path (relative to `scene.json`) preserving
+    /// sculpted CSG edits across saves.
+    public var file: String?
+
+    public init(
+        seed: UInt32 = 7,
+        extent: Float = 32.0,
+        brickDepth: Int32 = 3,
+        file: String? = nil
+    ) {
+        self.seed = seed
+        self.extent = extent
+        self.brickDepth = brickDepth
+        self.file = file
+    }
 }
 
 /// Configurable camera attached to a `SceneNode`: defines its own render
@@ -296,10 +324,13 @@ public struct SceneNode: Equatable, Sendable {
     public var camera: CameraConfig?
     /// Optional scene light emitted from this node's world pose.
     public var light: LightConfig?
+    /// Optional CMS voxel terrain / CSG sculptable volume.
+    public var terrain: TerrainConfig?
 
     public var shape: Shape {
         if camera != nil { return .camera }
         if light != nil { return .light }
+        if terrain != nil { return .terrain }
         if volume != nil { return .volume }
         return mesh < 0 ? .group : .mesh
     }
@@ -309,7 +340,8 @@ public struct SceneNode: Equatable, Sendable {
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
         emissive: Float = 0, metallic: Float = 0, roughness: Float = 0.45,
         script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
-        glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil
+        glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil,
+        terrain: TerrainConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -326,6 +358,7 @@ public struct SceneNode: Equatable, Sendable {
         self.glass = glass
         self.camera = camera
         self.light = light
+        self.terrain = terrain
     }
 }
 
@@ -346,7 +379,8 @@ public struct Scene: Equatable, Sendable {
         mesh: Int32 = -1, color: Vec4 = Vec4(0.8, 0.8, 0.8, 1), checker: Float = 0,
         emissive: Float = 0, metallic: Float = 0, roughness: Float = 0.45,
         script: ScriptBinding? = nil, volume: MetaballVolume? = nil,
-        glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil
+        glass: Glass? = nil, camera: CameraConfig? = nil, light: LightConfig? = nil,
+        terrain: TerrainConfig? = nil
     ) -> Int32 {
         precondition(parent == -1 || nodes.contains { $0.id == parent }, "parent first")
         let id = nextID
@@ -355,7 +389,8 @@ public struct Scene: Equatable, Sendable {
             id: id, name: name, parent: parent, transform: transform,
             mesh: mesh, color: color, checker: checker, emissive: emissive,
             metallic: metallic, roughness: roughness, script: script,
-            volume: volume, glass: glass, camera: camera, light: light
+            volume: volume, glass: glass, camera: camera, light: light,
+            terrain: terrain
         ))
         return id
     }

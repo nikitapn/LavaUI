@@ -1,0 +1,387 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Brick mesher, pass 2: one thread per surface cell from pass 1. Contours the
+// cell's six faces, links the segments into loops, places a feature point per
+// loop and fans it -- the body of BrickMesher::meshBrick, with contourFace,
+// linkLoops, produceFeaturePoint, fanTriangles and buildShadedMesh's normal
+// step folded in. Every cell contours its own faces; the neighbour derives the
+// same segments from the same stored crossings, so no face table is needed.
+//
+// Each job carries its own stride. In a mixed cut (counts.w) a face shared
+// with a finer neighbour is contoured at that neighbour's stride, as up to
+// 2x2 sub-faces, exactly as meshBrick does; otherwise at the cell's own.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "cms_common.glsl"
+#include "brick_store.glsl"
+
+struct Counters {
+    uint cells;
+    uint tris;
+    uint faces;
+    uint segs;
+    uint loops;
+    uint openLoops;
+    uint pad0;
+    uint pad1;
+};
+
+layout(std430, binding = 3) readonly buffer Jobs { ivec4 jobs[]; };
+layout(std430, binding = 4) readonly buffer Cells { uint cells[]; };
+layout(std430, binding = 5) buffer CounterBuf { Counters counters; };
+// Mesh3D::Vertex, eight floats: position, normal, texCoord. The renderer binds
+// this buffer as its vertex buffer, so the layout is the renderer's.
+layout(std430, binding = 6) writeonly buffer Verts { float verts[]; };
+// BrickCut levels, one byte per brick of the finest grid, four to a word.
+layout(std430, binding = 7) readonly buffer Levels { uint levels[]; };
+
+// Six faces, at most two segments each (four crossings pair into two arcs),
+// and a face shared with a finer neighbour is up to four sub-faces. 32 keeps
+// the linking mask in one uint; a 2:1 cut does not come close.
+const int kMaxSamples = 32;
+
+struct Sample {
+    vec3  p1, n1;
+    uvec2 k1;
+    vec3  p2, n2;
+    uvec2 k2;
+    vec3  featP, featN;
+    bool  middle;
+};
+
+// Per-invocation globals: arrays passed as function arguments are copied.
+Sample samp[kMaxSamples];
+int    ns = 0;
+Sample ring[kMaxSamples];
+int    rn = 0;
+
+struct Hit {
+    vec3  p, n;
+    uvec2 key;
+    bool  intoOutside;
+};
+
+// contourFace() + the FaceSample conversion in meshBrick, for one (sub-)face.
+// Returns the segments it added.
+int contourFace(uint axis, int side, ivec3 fi, int stride, float cosLo) {
+    uint b, c;
+    otherAxes(axis, b, c);
+    ivec3 ib = fi; ib[c] += stride;
+    ivec3 ic = fi; ic[b] += stride;
+    uint  sAxis[4] = uint[](b, c, b, c);
+    ivec3 sIdx[4]  = ivec3[](fi, ic, ib, fi);
+    bool  sFwd[4]  = bool[](true, true, false, false);
+
+    Hit found[4];
+    int n = 0;
+    for (int s = 0; s < 4; ++s) {
+        vec3 p, nrm;
+        int sub;
+        if (!crossingAtStride(sAxis[s], sIdx[s], stride, p, nrm, sub)) continue;
+        ivec3 enter = sIdx[s];
+        if (!sFwd[s]) enter[sAxis[s]] += stride;
+        ivec3 keyIdx = sIdx[s];
+        keyIdx[sAxis[s]] += sub;
+        found[n].p = p;
+        found[n].n = nrm;
+        found[n].key = packEdge(sAxis[s], 0u, uint(keyIdx.x), uint(keyIdx.y), uint(keyIdx.z));
+        found[n].intoOutside = cornerValue(enter) < 0.0;
+        ++n;
+    }
+    if (n < 2) return 0;
+
+    ivec3 hiIdx = fi + ivec3(stride);
+    hiIdx[axis] -= stride;
+    vec3 lo = cornerPoint(fi);
+    vec3 hi = cornerPoint(hiIdx);
+
+    bool useNext = true;
+    if (n != 2) useNext = sampleField((lo + hi) * 0.5) < 0.0;
+
+    bool rev = reverses(axis, uint(side));
+    int segs = 0;
+    for (int i = 0; i < n; ++i) {
+        if (!found[i].intoOutside) continue;
+        int j = useNext ? (i + 1) % n : (i - 1 + n) % n;
+        if (found[j].intoOutside) continue;
+        Hit a = found[i];
+        Hit bb = found[j];
+        vec3 feat;
+        bool hasFeat = faceFeature(axis, a.p, a.n, bb.p, bb.n, lo, hi, cosLo, feat);
+        if (ns >= kMaxSamples) break;
+        Sample fs;
+        if (rev) {
+            fs.p1 = bb.p; fs.n1 = bb.n; fs.k1 = bb.key;
+            fs.p2 = a.p;  fs.n2 = a.n;  fs.k2 = a.key;
+        } else {
+            fs.p1 = a.p;  fs.n1 = a.n;  fs.k1 = a.key;
+            fs.p2 = bb.p; fs.n2 = bb.n; fs.k2 = bb.key;
+        }
+        fs.featP = hasFeat ? feat : 0.5 * (a.p + bb.p);
+        vec3 sum = a.n + bb.n;
+        float m = length(sum);
+        fs.featN = m > 0.0 ? sum / m : a.n;
+        fs.middle = !hasFeat;
+        samp[ns++] = fs;
+        ++segs;
+    }
+    return segs;
+}
+
+int brickLevel(ivec3 fineCell) {
+    ivec3 b = fineCell >> 3;
+    uint i = pageIndex(b);
+    return int((levels[i >> 2] >> (8u * (i & 3u))) & 255u);
+}
+
+// fanFolds() over the current ring.
+int fanFolds(vec3 fp, float eps2) {
+    int folds = 0;
+    vec3 first = vec3(0.0);
+    vec3 prev = vec3(0.0);
+    bool any = false;
+    for (int i = 0; i < rn; ++i) {
+        vec3 ref = ring[i].n1 + ring[i].n2;
+        vec3 a = ring[i].p1;
+        vec3 m = ring[i].middle ? ring[i].p2 : ring[i].featP;
+        for (int h = 0; h < 2; ++h) {
+            vec3 g = cross(a - fp, m - fp);
+            float gg = dot(g, g);
+            if (gg > eps2) {
+                float d = dot(g, ref);
+                if (d < 0.0 && d * d > 0.01 * gg * dot(ref, ref)) ++folds;
+                if (any) {
+                    float t = dot(g, prev);
+                    if (t < 0.0 && t * t > 0.25 * gg * dot(prev, prev)) ++folds;
+                } else {
+                    first = g;
+                    any = true;
+                }
+                prev = g;
+            }
+            if (ring[i].middle) break;
+            a = ring[i].featP;
+            m = ring[i].p2;
+        }
+    }
+    if (any) {
+        float t = dot(first, prev);
+        if (t < 0.0 && t * t > 0.25 * dot(first, first) * dot(prev, prev)) ++folds;
+    }
+    return folds;
+}
+
+vec3 solveFeaturePoint(vec3 cellLo, vec3 cellHi, out vec3 centre);
+
+// produceFeaturePoint() over the current ring.
+vec3 featurePoint(vec3 cellLo, vec3 cellHi) {
+    if (rn == 0) return 0.5 * (cellLo + cellHi);
+    vec3 centre;
+    vec3 fp = solveFeaturePoint(cellLo, cellHi, centre);
+    vec3 ext = cellHi - cellLo;
+    float eps2 = 1e-12 * dot(ext, ext) * dot(ext, ext);
+    int folds = fanFolds(fp, eps2);
+    if (folds == 0) return fp;
+    vec3 best = fp;
+    int f = fanFolds(centre, eps2);
+    if (f < folds) { folds = f; best = centre; }
+    for (int i = 0; i < rn; ++i) {
+        if (ring[i].middle) continue;
+        f = fanFolds(ring[i].featP, eps2);
+        if (f < folds) { folds = f; best = ring[i].featP; }
+    }
+    return best;
+}
+
+vec3 solveFeaturePoint(vec3 cellLo, vec3 cellHi, out vec3 centre) {
+    centre = vec3(0.0);
+    for (int i = 0; i < rn; ++i) centre += ring[i].featP;
+    centre /= float(rn);
+
+    mat3 ATA = mat3(0.0);
+    vec3 ATb = vec3(0.0);
+    vec3 mn = vec3(1e30);
+    vec3 mx = vec3(-1e30);
+    for (int i = 0; i < rn; ++i) {
+        vec3 nsv[3] = vec3[](ring[i].n1, ring[i].n2, ring[i].featN);
+        vec3 psv[3] = vec3[](ring[i].p1, ring[i].p2, ring[i].featP);
+        for (int k = 0; k < 3; ++k) {
+            vec3 a = nsv[k];
+            float rhs = dot(a, psv[k] - centre);
+            ATA[0][0] += a.x * a.x; ATA[1][0] += a.x * a.y; ATA[2][0] += a.x * a.z;
+            ATA[0][1] += a.y * a.x; ATA[1][1] += a.y * a.y; ATA[2][1] += a.y * a.z;
+            ATA[0][2] += a.z * a.x; ATA[1][2] += a.z * a.y; ATA[2][2] += a.z * a.z;
+            ATb += a * rhs;
+            mn = min(mn, psv[k]);
+            mx = max(mx, psv[k]);
+        }
+    }
+    vec3 x, S;
+    mat3 V;
+    solveQefAta(ATA, ATb, x, S, V);
+    vec3 pt = x + centre;
+    vec3 lo = max(mn, cellLo);
+    vec3 hi = min(mx, cellHi);
+    // Out by rounding: clamp, as in produceFeaturePoint.
+    float slack = 1e-3 * length(cellHi - cellLo);
+    if (all(greaterThanEqual(pt, lo - vec3(slack))) && all(lessThanEqual(pt, hi + vec3(slack))))
+        return clamp(pt, lo, hi);
+
+    float cutoff = kQefRcond * S[0];
+    vec3 nullv[3];
+    int nnull = 0;
+    for (int c = 0; c < 3; ++c)
+        if (!(S[c] > cutoff && S[c] > 1e-12)) nullv[nnull++] = V[c];
+    vec3 q;
+    if (nearestInSpan(pt, nullv, nnull, lo, hi, 1e-5 * length(cellHi - cellLo), q)) return q;
+    return pullOntoSpan(pt, centre, lo, hi);
+}
+
+// One triangle with buildShadedMesh's per-vertex normals: the topological
+// shading normal, or the face normal where that is degenerate.
+void emitTri(vec3 a, vec3 na, vec3 b, vec3 nb, vec3 c, vec3 nc) {
+    uint dst = atomicAdd(counters.tris, 1u);
+    if (dst >= counts.z) return;
+    vec3 raw = cross(b - a, c - a);
+    float rm = length(raw);
+    vec3 fn = rm > 1e-12 ? raw / rm : raw;
+    vec3 vs[3] = vec3[](a, b, c);
+    vec3 nv[3] = vec3[](na, nb, nc);
+    for (int k = 0; k < 3; ++k) {
+        float m = length(nv[k]);
+        vec3 n = m > 1e-12 ? nv[k] / m : fn;
+        uint o = (dst * 3u + uint(k)) * 8u;
+        verts[o + 0u] = vs[k].x; verts[o + 1u] = vs[k].y; verts[o + 2u] = vs[k].z;
+        verts[o + 3u] = n.x;     verts[o + 4u] = n.y;     verts[o + 5u] = n.z;
+        verts[o + 6u] = 0.0;     verts[o + 7u] = 0.0;
+    }
+}
+
+// fanTriangles() over the current ring.
+void fanRing(vec3 fp, float cosCrease) {
+    int n = rn;
+    int sharp[kMaxSamples];
+    int nsharp = 0;
+    int rankOf[kMaxSamples];
+    for (int k = 0; k < n; ++k) rankOf[k] = -1;
+    for (int k = 0; k < n; ++k) {
+        if (ring[k].middle) continue;
+        if (dot(ring[k].n1, ring[k].n2) < cosCrease) {
+            rankOf[k] = nsharp;
+            sharp[nsharp++] = k;
+        }
+    }
+    int secOfGap[kMaxSamples];
+    for (int k = 0; k < n; ++k) secOfGap[k] = 0;
+    if (nsharp > 0) {
+        int cur = 0;
+        int first = sharp[0];
+        for (int t = 0; t < n; ++t) {
+            int k = (first + t) % n;
+            if (rankOf[k] >= 0) cur = rankOf[k];
+            secOfGap[k] = cur;
+        }
+    }
+    int nsec = nsharp == 0 ? 1 : nsharp;
+    vec3 acc[kMaxSamples];
+    for (int i = 0; i < nsec; ++i) acc[i] = vec3(0.0);
+    for (int k = 0; k < n; ++k) acc[secOfGap[k]] += ring[k].n2;
+    vec3 secN[kMaxSamples];
+    for (int i = 0; i < nsec; ++i) {
+        float m = length(acc[i]);
+        secN[i] = m > 1e-12 ? acc[i] / m : acc[i];
+    }
+    for (int k = 0; k < n; ++k) {
+        vec3 after  = secN[secOfGap[k]];
+        vec3 before = secN[secOfGap[(k - 1 + n) % n]];
+        if (ring[k].middle) {
+            emitTri(fp, after, ring[k].p1, ring[k].n1, ring[k].p2, ring[k].n2);
+        } else {
+            vec3 fnA = ring[k].featN;
+            vec3 fnB = ring[k].featN;
+            if (rankOf[k] >= 0) {
+                fnA = before;
+                fnB = after;
+            }
+            emitTri(fp, before, ring[k].p1, ring[k].n1, ring[k].featP, fnA);
+            emitTri(fp, after,  ring[k].featP, fnB, ring[k].p2, ring[k].n2);
+        }
+    }
+}
+
+void main() {
+    // 2D grid: one dimension tops out at 65535 groups.
+    uint i = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x;
+    if (i >= min(counters.cells, counts.y)) return;
+    uint packed = cells[i];
+    uint local = packed & 511u;
+    ivec4 job = jobs[packed >> 9];
+    int stride = job.w;
+    ivec3 l = ivec3(int(local & 7u), int((local >> 3) & 7u), int(local >> 6));
+    ivec3 g = job.xyz + l * stride;
+    float cosLo = domain.z;
+    int brickDepth = grid.x - 3;
+
+    ns = 0;
+    for (uint axis = 0u; axis < 3u; ++axis) {
+        for (int side = 0; side < 2; ++side) {
+            ivec3 fi = g;
+            if (side == 0) fi[axis] += stride;
+            // The finer side's stride on a shared face, as in meshBrick.
+            int faceStride = stride;
+            if (counts.w != 0u) {
+                ivec3 nb = g;
+                nb[axis] += side == 0 ? stride : -1;
+                if (nb[axis] >= 0 && nb[axis] < grid.y)
+                    faceStride = min(stride, 1 << (brickDepth - brickLevel(nb)));
+            }
+            int sub = max(1, stride / max(faceStride, 1));
+            uint b, c;
+            otherAxes(axis, b, c);
+            int segs = 0;
+            for (int u = 0; u < sub; ++u) {
+                for (int v = 0; v < sub; ++v) {
+                    ivec3 sfi = fi;
+                    sfi[b] += u * faceStride;
+                    sfi[c] += v * faceStride;
+                    segs += contourFace(axis, side, sfi, faceStride, cosLo);
+                }
+            }
+            if (segs > 0) {
+                atomicAdd(counters.faces, 1u);
+                atomicAdd(counters.segs, uint(segs));
+            }
+        }
+    }
+    if (ns == 0) return;
+
+    vec3 lo = cornerPoint(g);
+    vec3 hi = cornerPoint(g + ivec3(stride));
+
+    // linkLoops(): seeds in order, each step takes the first unused sample
+    // that starts on the edge the last one ended on.
+    uint unused = (1u << uint(ns)) - 1u;
+    for (int seed = 0; seed < ns; ++seed) {
+        if ((unused & (1u << uint(seed))) == 0u) continue;
+        unused &= ~(1u << uint(seed));
+        rn = 0;
+        ring[rn++] = samp[seed];
+        for (;;) {
+            int nxt = -1;
+            for (int s = 0; s < ns; ++s) {
+                if ((unused & (1u << uint(s))) != 0u && samp[s].k1 == ring[rn - 1].k2) {
+                    nxt = s;
+                    break;
+                }
+            }
+            if (nxt < 0) break;
+            unused &= ~(1u << uint(nxt));
+            ring[rn++] = samp[nxt];
+        }
+        atomicAdd(counters.loops, 1u);
+        if (ring[0].k1 != ring[rn - 1].k2) atomicAdd(counters.openLoops, 1u);
+        fanRing(featurePoint(lo, hi), domain.w);
+    }
+}

@@ -1,0 +1,853 @@
+#include "voxel/cms/field.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <format>
+
+#include <glm/common.hpp>
+#include <glm/vector_relational.hpp>
+
+#include "tracy/Tracy.hpp"
+
+namespace cms {
+namespace {
+
+// Root of f along [p0, p1] by bisection, given the two end values. The brushes
+// and the seed scenes are true distance fields, so this converges fast; a
+// straight lerp of the end values is only first order and this is meant to be
+// the "exact" intersection.
+template <class Fn>
+float refineRoot(const Fn& f, const vec3& p0, const vec3& p1,
+                 float v0, float v1, int steps = 12) {
+  float lo = 0.0f, hi = 1.0f;
+  if ((v0 < 0.0f) == (v1 < 0.0f)) return 0.5f;
+  const bool negAtLo = v0 < 0.0f;
+  for (int i = 0; i < steps; ++i) {
+    const float mid = 0.5f * (lo + hi);
+    const bool neg = f(glm::mix(p0, p1, mid)) < 0.0f;
+    if (neg == negAtLo) lo = mid;
+    else                hi = mid;
+  }
+  return 0.5f * (lo + hi);
+}
+
+template <class Fn>
+vec3 gradientOf(const Fn& f, const vec3& p, float h) {
+  vec3 g{
+    f(p + vec3(h, 0, 0)) - f(p - vec3(h, 0, 0)),
+    f(p + vec3(0, h, 0)) - f(p - vec3(0, h, 0)),
+    f(p + vec3(0, 0, h)) - f(p - vec3(0, 0, h)),
+  };
+  const float m = glm::length(g);
+  return m > 1e-20f ? g / m : vec3(0.0f, 1.0f, 0.0f);
+}
+
+u16 packT(float t) {
+  return static_cast<u16>(std::lround(std::clamp(t, 0.0f, 1.0f) * 65535.0f));
+}
+
+float unpackT(u16 t) { return static_cast<float>(t) / 65535.0f; }
+
+} // namespace
+
+PackedNormal packNormal(const vec3& n) {
+  const float m = std::abs(n.x) + std::abs(n.y) + std::abs(n.z);
+  vec3 v = m > 1e-20f ? n / m : vec3(0.0f, 1.0f, 0.0f);
+  float ox = v.x, oy = v.y;
+  if (v.z < 0.0f) {
+    const float ax = (1.0f - std::abs(v.y)) * (v.x >= 0.0f ? 1.0f : -1.0f);
+    const float ay = (1.0f - std::abs(v.x)) * (v.y >= 0.0f ? 1.0f : -1.0f);
+    ox = ax;
+    oy = ay;
+  }
+  PackedNormal q;
+  q.x = static_cast<i8>(std::lround(std::clamp(ox, -1.0f, 1.0f) * 127.0f));
+  q.y = static_cast<i8>(std::lround(std::clamp(oy, -1.0f, 1.0f) * 127.0f));
+  return q;
+}
+
+vec3 unpackNormal(PackedNormal q) {
+  vec3 v(static_cast<float>(q.x) / 127.0f, static_cast<float>(q.y) / 127.0f, 0.0f);
+  v.z = 1.0f - std::abs(v.x) - std::abs(v.y);
+  if (v.z < 0.0f) {
+    const float ax = (1.0f - std::abs(v.y)) * (v.x >= 0.0f ? 1.0f : -1.0f);
+    const float ay = (1.0f - std::abs(v.x)) * (v.y >= 0.0f ? 1.0f : -1.0f);
+    v.x = ax;
+    v.y = ay;
+  }
+  const float m = glm::length(v);
+  return m > 1e-20f ? v / m : vec3(0.0f, 1.0f, 0.0f);
+}
+
+i8 packValue(float v, float scale) {
+  const float n = std::clamp(v / scale, -1.0f, 1.0f);
+  int q = static_cast<int>(std::lround(n * 127.0f));
+  q = std::clamp(q, -127, 127);
+  // 0 reads as outside, so a negative value must never round into it.
+  if (q == 0 && v < 0.0f) q = -1;
+  return static_cast<i8>(q);
+}
+
+float unpackValue(i8 q, float scale) {
+  return static_cast<float>(q) / 127.0f * scale;
+}
+
+std::string EditStats::str() const {
+  return std::format("{} bricks ({} new, {} collapsed), {} corners, edges: {} kept {} brush {} lerp {} ambiguous",
+                         bricksVisited, bricksMaterialised, bricksCollapsed,
+                         cornersChanged, edgesKept, edgesFromBrush,
+                         edgesInterpolated, edgesAmbiguous);
+}
+
+float BrickField::nodeScale(u8 depth) const {
+  // Cell size at this node's level times the range we care to resolve.
+  const float cell = 2.0f * extent_ / static_cast<float>(1 << (int(depth) + int(kBrickLogCells)));
+  return kValueCells * cell;
+}
+
+u32 BrickField::allocBrick() {
+  if (!freeBricks_.empty()) {
+    const u32 idx = freeBricks_.back();
+    freeBricks_.pop_back();
+    bricks_[idx] = Brick{};
+    return idx;
+  }
+  bricks_.emplace_back();
+  return static_cast<u32>(bricks_.size() - 1);
+}
+
+void BrickField::freeBrick(u32 idx) {
+  if (idx == ~0u) return;
+  freeBricks_.push_back(idx);
+}
+
+u32 BrickField::attachBrick(u32 node) {
+  const u32 brick = allocBrick();
+  nodes_[node].brick = brick;
+  for (u32 i = node; i != ~0u; i = nodes_[i].parent) ++nodes_[i].bricksBelow;
+  return brick;
+}
+
+void BrickField::detachBrick(u32 node) {
+  if (!nodes_[node].hasBrick()) return;
+  freeBrick(nodes_[node].brick);
+  nodes_[node].brick = ~0u;
+  for (u32 i = node; i != ~0u; i = nodes_[i].parent) --nodes_[i].bricksBelow;
+}
+
+void BrickField::fillUniform(Brick& b, i8 value, float scale) const {
+  b.scale = scale;
+  b.flags = 0;
+  b.occupied = 0;
+  b.corner.fill(value);
+  b.edge.fill(HermiteEdge{});
+}
+
+// A brick can go back to a saturated byte once nothing in it carries surface.
+// The test is over every corner ANY cell of the brick touches, which is the
+// closed range [0, B] -- not the half-open [0, B) the brick owns.
+//
+// That distinction is the whole point. A cell at the far corner of the brick
+// reaches corners owned by the neighbour along each axis AND by the diagonal
+// neighbour, and those are not constrained by anything inside this brick. Test
+// only the owned corners plus the outgoing axis edges, and a cell sitting on
+// two boundaries at once can still straddle: the neighbouring brick contours
+// their shared face, this one is collapsed and contours nothing, and the face
+// ends up claimed by a single side. That is a pinhole, and it is what this
+// used to produce -- 0 to 29 unmatched edges after ten strokes.
+//
+// Magnitudes below saturation only mean anything within kValueCells of a
+// surface, and the stored Hermite of neighbouring bricks is untouched, so
+// re-saturating is invisible. Without collapsing at all, every subtract would
+// leave a permanent scar of near-zero values holding a brick open in empty
+// space.
+void BrickField::refreshOccupancy(u32 node) {
+  const FieldNode& n = nodes_[node];
+  Brick& b = bricks_[n.brick];
+  const ivec3 base = n.index * int(kBrickCells);
+  constexpr int side = int(kBrickCells) + 1;
+  // Signs of the closed range read once: owned corners straight from the
+  // brick, the far layer from the neighbours.
+  std::array<bool, size_t(side * side * side)> neg{};
+  for (int z = 0; z < side; ++z)
+    for (int y = 0; y < side; ++y)
+      for (int x = 0; x < side; ++x) {
+        const bool owned = x < int(kBrickCells) && y < int(kBrickCells) && z < int(kBrickCells);
+        neg[size_t((z * side + y) * side + x)] = owned
+          ? b.corner[Brick::cornerAt(u32(x), u32(y), u32(z))] < 0
+          : cornerValue(base + ivec3(x, y, z)) < 0.0f;
+      }
+  u64 mask = 0;
+  for (u32 bz = 0; bz < kOccSide; ++bz)
+    for (u32 by = 0; by < kOccSide; ++by)
+      for (u32 bx = 0; bx < kOccSide; ++bx) {
+        const ivec3 o = ivec3(int(bx), int(by), int(bz)) * int(kOccCells);
+        const bool first = neg[size_t((o.z * side + o.y) * side + o.x)];
+        bool mixed = false;
+        for (int z = 0; z <= int(kOccCells) && !mixed; ++z)
+          for (int y = 0; y <= int(kOccCells) && !mixed; ++y)
+            for (int x = 0; x <= int(kOccCells) && !mixed; ++x)
+              mixed = neg[size_t(((o.z + z) * side + o.y + y) * side + o.x + x)] != first;
+        if (mixed) mask |= u64(1) << ((bz * kOccSide + by) * kOccSide + bx);
+      }
+  b.occupied = mask;
+}
+
+// The blocks overlap at their shared corners, so an empty mask means the whole
+// closed range agrees. Requires refreshOccupancy() after the corners settled.
+bool BrickField::canCollapse(u32 node, bool& solid) const {
+  const Brick& b = bricks_[nodes_[node].brick];
+  if (b.occupied != 0) return false;
+  solid = b.corner[0] < 0;
+  return true;
+}
+
+vec3 BrickField::cornerPoint(ivec3 g) const {
+  return latticePoint(domainLo(), domainHi(), cellDepth(), g);
+}
+
+u32 BrickField::findLeaf(ivec3 cell) const {
+  if (nodes_.empty()) return ~0u;
+  const int total = cellsPerSide();
+  cell = glm::clamp(cell, ivec3(0), ivec3(total - 1));
+  u32 idx = 0;
+  for (int d = 0; d < brickDepth_; ++d) {
+    const FieldNode& n = nodes_[idx];
+    if (n.isLeaf()) return idx;
+    const int shift = cellDepth() - d - 1;
+    const int cx = (cell.x >> shift) & 1;
+    const int cy = (cell.y >> shift) & 1;
+    const int cz = (cell.z >> shift) & 1;
+    idx = n.child0 + static_cast<u32>(cx + 2 * cy + 4 * cz);
+  }
+  return idx;
+}
+
+float BrickField::cornerValue(ivec3 g) const {
+  if (nodes_.empty()) return 1.0f;
+  // The far wall of the domain has no owning brick; clamp onto the last owned
+  // plane. Prototype boundary condition -- the surface must stay off the wall.
+  const int total = cellsPerSide();
+  const ivec3 c = glm::clamp(g, ivec3(0), ivec3(total - 1));
+  const u32 leaf = findLeaf(c);
+  if (leaf == ~0u) return 1.0f;
+  const FieldNode& n = nodes_[leaf];
+  if (!n.hasBrick()) return unpackValue(n.uniform, nodeScale(n.depth));
+  const Brick& b = bricks_[n.brick];
+  const int shift = cellDepth() - int(n.depth);
+  const ivec3 base = n.index * (1 << shift);
+  const ivec3 l = c - base;
+  return unpackValue(b.corner[Brick::cornerAt(u32(l.x), u32(l.y), u32(l.z))], b.scale);
+}
+
+bool BrickField::crossing(int axis, ivec3 g, vec3& p, vec3& n) const {
+  // No brick owns an edge starting on the far wall of the domain, and a coarse
+  // walk reaches it. cornerValue() clamps there by design; an edge record
+  // cannot, so report no crossing and leave the mesh open at the wall.
+  const int total = cellsPerSide();
+  if (glm::any(glm::lessThan(g, ivec3(0)))
+   || glm::any(glm::greaterThanEqual(g, ivec3(total)))) return false;
+  ivec3 g1 = g;
+  g1[axis] += 1;
+  const float v0 = cornerValue(g);
+  const float v1 = cornerValue(g1);
+  if ((v0 < 0.0f) == (v1 < 0.0f)) return false;
+  const u32 leaf = findLeaf(g);
+  if (leaf == ~0u) return false;
+  const FieldNode& nd = nodes_[leaf];
+  if (!nd.hasBrick()) return false;
+  const Brick& b = bricks_[nd.brick];
+  const int shift = cellDepth() - int(nd.depth);
+  const ivec3 base = nd.index * (1 << shift);
+  const ivec3 l = g - base;
+  const HermiteEdge& e = b.edge[Brick::edgeAt(u32(axis), u32(l.x), u32(l.y), u32(l.z))];
+  p = glm::mix(cornerPoint(g), cornerPoint(g1), unpackT(e.t));
+  n = unpackNormal(e.n);
+  return true;
+}
+
+bool BrickField::crossingAtStride(int axis, ivec3 g, int stride, vec3& p, vec3& n,
+                                  int* extra, int* sub) const {
+  if (extra) *extra = 0;
+  if (sub) *sub = 0;
+  if (stride <= 1) {
+    const bool hit = crossing(axis, g, p, n);
+    if (extra) *extra = hit ? 1 : 0;
+    return hit;
+  }
+  ivec3 far = g;
+  far[axis] += stride;
+  const bool straddles = (cornerValue(g) < 0.0f) != (cornerValue(far) < 0.0f);
+
+  // Walk the fine sub-edges. An odd count means the span really does change
+  // sign; the first sub-crossing is the one the coarse edge stands for.
+  bool found = false;
+  int count = 0;
+  for (int k = 0; k < stride; ++k) {
+    ivec3 fine = g;
+    fine[axis] += k;
+    vec3 sp, sn;
+    if (!crossing(axis, fine, sp, sn)) continue;
+    ++count;
+    if (!found) {
+      p = sp;
+      n = sn;
+      if (sub) *sub = k;
+      found = true;
+    }
+  }
+  if (extra) *extra = count;
+  return straddles && found;
+}
+
+float BrickField::hiddenDetail(int axis, ivec3 g, int stride) const {
+  float v[65];
+  stride = std::min(stride, 64);
+  int changes = 0;
+  for (int k = 0; k <= stride; ++k) {
+    ivec3 c = g;
+    c[axis] += k;
+    v[k] = cornerValue(c);
+    if (k > 0 && (v[k] < 0.0f) != (v[k - 1] < 0.0f)) ++changes;
+  }
+  if (changes <= 1) return 0.0f;
+  // Split j: corners before it read as v[0]'s side, from it on as v[stride]'s.
+  const bool first = v[0] < 0.0f, last = v[stride] < 0.0f;
+  float best = 1e30f;
+  for (int j = 0; j <= stride + 1; ++j) {
+    float lost = 0.0f;
+    for (int k = 0; k <= stride; ++k)
+      if ((v[k] < 0.0f) != (k < j ? first : last)) lost = std::max(lost, std::abs(v[k]));
+    best = std::min(best, lost);
+  }
+  return best;
+}
+
+float BrickField::sample(const vec3& p) const {
+  if (nodes_.empty()) return 1.0f;
+  // There is no data outside the stored domain. Report the distance to the
+  // domain box instead, which under-estimates the distance to the surface and
+  // so still lets a sphere-tracing brush ray converge onto it.
+  const float outside = sdf::box(p, vec3(0.0f), vec3(extent_));
+  if (outside > 0.0f) return outside;
+  const int total = cellsPerSide();
+  const float span = domainHi() - domainLo();
+  const vec3 u = (p - vec3(domainLo())) / span * static_cast<float>(total);
+  const vec3 f = glm::floor(u);
+  const ivec3 c = glm::clamp(ivec3(f), ivec3(0), ivec3(total - 1));
+  const vec3 w = glm::clamp(u - vec3(c), vec3(0.0f), vec3(1.0f));
+  float v[8];
+  // Fast path: one descent, then eight local reads. Only a cell on the brick's
+  // far face has to fall back to the per-corner lookup.
+  const u32 leaf = findLeaf(c);
+  const FieldNode& nd = nodes_[leaf];
+  const int shift = cellDepth() - int(nd.depth);
+  const ivec3 l = c - nd.index * (1 << shift);
+  const int brickSpan = 1 << shift;
+  if (nd.hasBrick() && l.x + 1 < brickSpan && l.y + 1 < brickSpan && l.z + 1 < brickSpan) {
+    const Brick& b = bricks_[nd.brick];
+    for (int k = 0; k < 8; ++k) {
+      const ivec3 o = l + cornerOffset(k);
+      v[k] = unpackValue(b.corner[Brick::cornerAt(u32(o.x), u32(o.y), u32(o.z))], b.scale);
+    }
+  } else if (!nd.hasBrick()) {
+    return unpackValue(nd.uniform, nodeScale(nd.depth));
+  } else {
+    for (int k = 0; k < 8; ++k) v[k] = cornerValue(c + cornerOffset(k));
+  }
+  const float x00 = glm::mix(v[0], v[1], w.x);
+  const float x10 = glm::mix(v[2], v[3], w.x);
+  const float x01 = glm::mix(v[4], v[5], w.x);
+  const float x11 = glm::mix(v[6], v[7], w.x);
+  return glm::mix(glm::mix(x00, x10, w.y), glm::mix(x01, x11, w.y), w.z);
+}
+
+ivec3 BrickField::cellIndexOf(const vec3& p) const {
+  const int total = cellsPerSide();
+  const float span = domainHi() - domainLo();
+  const vec3 u = (p - vec3(domainLo())) / span * static_cast<float>(total);
+  return glm::clamp(ivec3(glm::floor(u)), ivec3(0), ivec3(total - 1));
+}
+
+bool BrickField::regionHasSurface(ivec3 g, int stride) const {
+  if (nodes_.empty()) return false;
+  const ivec3 end = g + ivec3(stride);
+  // Over the nodes whose cells overlap [g, end). A span aligned to its own
+  // stride -- every caller's -- is one node, so this is a single descent.
+  const auto visit = [&](auto&& self, u32 idx) -> bool {
+    const FieldNode& n = nodes_[idx];
+    if (n.bricksBelow == 0) return false;
+    const int span = 1 << (cellDepth() - int(n.depth));
+    const ivec3 base = n.index * span;
+    if (glm::any(glm::lessThanEqual(end, base))
+     || glm::any(glm::greaterThanEqual(g, base + ivec3(span)))) return false;
+    if (n.isLeaf()) {
+      // Only a leaf at brickDepth can carry a brick, so span == kBrickCells.
+      const u64 occ = bricks_[n.brick].occupied;
+      const ivec3 lo = (glm::max(g, base) - base) >> int(kOccLog);
+      const ivec3 hi = (glm::min(end, base + ivec3(span)) - base - 1) >> int(kOccLog);
+      for (int z = lo.z; z <= hi.z; ++z)
+        for (int y = lo.y; y <= hi.y; ++y)
+          for (int x = lo.x; x <= hi.x; ++x)
+            if (occ >> ((z * int(kOccSide) + y) * int(kOccSide) + x) & 1u) return true;
+      return false;
+    }
+    for (int k = 0; k < 8; ++k)
+      if (self(self, n.child0 + u32(k))) return true;
+    return false;
+  };
+  return visit(visit, 0);
+}
+
+std::optional<vec3> BrickField::raycast(vec3 o, vec3 d, float tmax, int steps) const {
+  const float len = glm::length(d);
+  if (nodes_.empty() || len < 1e-12f) return std::nullopt;
+  d /= len;
+
+  // Slab clip against the domain: the field only exists in here.
+  float t0 = 0.0f, t1 = tmax;
+  for (int a = 0; a < 3; ++a) {
+    if (std::abs(d[a]) < 1e-12f) {
+      if (o[a] < domainLo() || o[a] > domainHi()) return std::nullopt;
+      continue;
+    }
+    float ta = (domainLo() - o[a]) / d[a];
+    float tb = (domainHi() - o[a]) / d[a];
+    if (ta > tb) std::swap(ta, tb);
+    t0 = std::max(t0, ta);
+    t1 = std::min(t1, tb);
+  }
+  if (t0 > t1) return std::nullopt;
+
+  const float cell = cellSize();
+  const float eps = 0.01f * cell;
+  float t = t0 + eps;
+
+  // Started buried in the model: walk out before looking for a surface, or the
+  // very first sample reports a hit at the camera.
+  if (t <= t1 && sample(o + d * t) < 0.0f) {
+    while (t <= t1 && sample(o + d * t) < 0.0f) t += cell * 0.5f;
+  }
+
+  const auto exitT = [&](const vec3& lo, const vec3& hi) {
+    float e = t1;
+    for (int a = 0; a < 3; ++a) {
+      if (std::abs(d[a]) < 1e-12f) continue;
+      const float f = ((d[a] > 0.0f ? hi[a] : lo[a]) - o[a]) / d[a];
+      if (f > t) e = std::min(e, f);
+    }
+    return e;
+  };
+
+  for (int i = 0; i < steps && t <= t1; ++i) {
+    const vec3 p = o + d * t;
+    const u32 leaf = findLeaf(cellIndexOf(p));
+    const FieldNode& n = nodes_[leaf];
+    if (!n.hasBrick()) {
+      // Empty or solid all the way through: skip the node in one step. This is
+      // what makes a large domain traceable at all -- the stored value
+      // saturates a couple of cells from the surface and cannot say "nothing
+      // for the next hundred cells".
+      vec3 nlo, nhi;
+      nodeBounds(leaf, nlo, nhi);
+      if (n.uniform < 0) return p; // entered solid across the node wall
+      t = exitT(nlo, nhi) + eps;
+      continue;
+    }
+    const float v = sample(p);
+    if (v < eps) return p;
+    t += std::max(v * 0.8f, eps);
+  }
+  return std::nullopt;
+}
+
+DensityFn BrickField::function() const {
+  return [this](const vec3& p) { return sample(p); };
+}
+
+// nodes_[self] already carries index and depth; children are allocated as a
+// contiguous run of 8 before recursing, so a child's own subtree can append
+// freely without breaking the run.
+void BrickField::buildNode(const DensityFn& sdf, u32 self) {
+  const ivec3 index = nodes_[self].index;
+  const u8 depth = nodes_[self].depth;
+
+  const int shift = cellDepth() - int(depth);
+  const vec3 lo = cornerPoint(index * (1 << shift));
+  const vec3 hi = cornerPoint((index + ivec3(1)) * (1 << shift));
+  const float halfDiag = 0.5f * glm::length(hi - lo);
+
+  // A 1-Lipschitz field cannot reach the surface inside this node if its
+  // centre is farther out than the half diagonal, so the whole subtree is
+  // homogeneous and costs nothing but a saturated byte. min/max of Lipschitz
+  // fields stay Lipschitz, so edits preserve this. The corners are checked too
+  // because a seed that is merely an implicit function rather than a distance
+  // field (Scene::Hyperbola) breaks the distance bound on its own.
+  const float d = sdf(0.5f * (lo + hi));
+  if (std::abs(d) > halfDiag * 1.05f) {
+    bool uniform = true;
+    for (int k = 0; k < 8 && uniform; ++k) {
+      const vec3 c = glm::mix(lo, hi, vec3(cornerOffset(k)));
+      uniform = (sdf(c) < 0.0f) == (d < 0.0f);
+    }
+    if (uniform) {
+      nodes_[self].uniform = d < 0.0f ? i8(-127) : i8(127);
+      return;
+    }
+  }
+
+  if (int(depth) < brickDepth_) {
+    const u32 child0 = static_cast<u32>(nodes_.size());
+    nodes_.resize(child0 + 8);
+    nodes_[self].child0 = child0;
+    for (int k = 0; k < 8; ++k) {
+      nodes_[child0 + u32(k)].index = index * 2 + cornerOffset(k);
+      nodes_[child0 + u32(k)].depth = u8(depth + 1);
+      nodes_[child0 + u32(k)].parent = self;
+    }
+    for (int k = 0; k < 8; ++k) buildNode(sdf, child0 + u32(k));
+    return;
+  }
+
+  const u32 brick = attachBrick(self);
+  Brick& b = bricks_[brick];
+  b.scale = nodeScale(depth);
+  const ivec3 base = index * int(kBrickCells);
+  for (u32 z = 0; z < kBrickCells; ++z) {
+    for (u32 y = 0; y < kBrickCells; ++y) {
+      for (u32 x = 0; x < kBrickCells; ++x) {
+        const ivec3 g = base + ivec3(int(x), int(y), int(z));
+        b.corner[Brick::cornerAt(x, y, z)] = packValue(sdf(cornerPoint(g)), b.scale);
+      }
+    }
+  }
+}
+
+void BrickField::bakeEdges(const DensityFn& sdf) {
+  for (FieldNode& n : nodes_) {
+    if (!n.hasBrick()) continue;
+    Brick& b = bricks_[n.brick];
+    const ivec3 base = n.index * int(kBrickCells);
+    for (u32 axis = 0; axis < 3; ++axis) {
+      for (u32 z = 0; z < kBrickCells; ++z) {
+        for (u32 y = 0; y < kBrickCells; ++y) {
+          for (u32 x = 0; x < kBrickCells; ++x) {
+            const ivec3 g = base + ivec3(int(x), int(y), int(z));
+            ivec3 g1 = g;
+            g1[axis] += 1;
+            const float v0 = cornerValue(g);
+            const float v1 = cornerValue(g1);
+            if ((v0 < 0.0f) == (v1 < 0.0f)) continue;
+            const vec3 p0 = cornerPoint(g);
+            const vec3 p1 = cornerPoint(g1);
+            const float t = refineRoot(sdf, p0, p1, sdf(p0), sdf(p1));
+            const vec3 hit = glm::mix(p0, p1, t);
+            HermiteEdge e;
+            e.t = packT(t);
+            e.n = packNormal(gradientOf(sdf, hit, kNormalEps));
+            b.edge[Brick::edgeAt(axis, x, y, z)] = e;
+          }
+        }
+      }
+    }
+  }
+}
+
+void BrickField::bake(Scene scene, float extent, int brickDepth) {
+  ZoneScopedN("BrickField bake");
+  nodes_.clear();
+  bricks_.clear();
+  freeBricks_.clear();
+  journal_.clear();
+  extent_ = extent;
+  brickDepth_ = std::max(0, brickDepth);
+
+  const DensityFn sdf = sceneFunction(scene);
+  nodes_.emplace_back();
+  buildNode(sdf, 0);
+  for (u32 i = 0; i < static_cast<u32>(nodes_.size()); ++i)
+    if (nodes_[i].hasBrick()) refreshOccupancy(i);
+  // Corners for every brick land first; edges then read across brick
+  // boundaries with every neighbour already populated.
+  bakeEdges(sdf);
+}
+
+float BrickField::oldCornerValue(const EditRecord& rec, ivec3 g) const {
+  const int total = cellsPerSide();
+  const ivec3 c = glm::clamp(g, ivec3(0), ivec3(total - 1));
+  const u32 leaf = findLeaf(c);
+  if (leaf == ~0u) return 1.0f;
+  const auto it = rec.at.find(leaf);
+  if (it == rec.at.end()) return cornerValue(c); // untouched by this stroke
+  const Saved& s = rec.saved[it->second];
+  if (s.wasHomogeneous) return unpackValue(s.uniform, nodeScale(nodes_[leaf].depth));
+  const FieldNode& n = nodes_[leaf];
+  const int shift = cellDepth() - int(n.depth);
+  const ivec3 base = n.index * (1 << shift);
+  const ivec3 l = c - base;
+  return unpackValue(s.data.corner[Brick::cornerAt(u32(l.x), u32(l.y), u32(l.z))],
+                     s.data.scale);
+}
+
+void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
+                              EditStats& st) {
+  FieldNode& n = nodes_[node];
+  Brick& b = bricks_[n.brick];
+  const ivec3 base = n.index * int(kBrickCells);
+  const auto brush = [&s](const vec3& p) { return s.distance(p); };
+  // The field's normal on the brush's surface. A subtract leaves
+  // max(d, -brush), whose gradient there is -grad(brush): the brush's own
+  // gradient points into the solid that is left. Storing it unflipped gave
+  // every carved surface inward normals -- invisible to the QEF, which only
+  // sees planes, but not to shading, crease detection or the fold guard,
+  // which put fins on cavity rims.
+  const float sign = s.add ? 1.0f : -1.0f;
+  const auto brushNormal = [&](const vec3& p) {
+    return packNormal(sign * gradientOf(brush, p, kNormalEps));
+  };
+
+  for (u32 axis = 0; axis < 3; ++axis) {
+    for (u32 z = 0; z < kBrickCells; ++z) {
+      for (u32 y = 0; y < kBrickCells; ++y) {
+        for (u32 x = 0; x < kBrickCells; ++x) {
+          const ivec3 g = base + ivec3(int(x), int(y), int(z));
+          ivec3 g1 = g;
+          g1[axis] += 1;
+
+          const float v0 = cornerValue(g);
+          const float v1 = cornerValue(g1);
+          // No sign change: the record is never read, so there is nothing to
+          // clear and nothing to compute.
+          if ((v0 < 0.0f) == (v1 < 0.0f)) continue;
+
+          const vec3 p0 = cornerPoint(g);
+          const vec3 p1 = cornerPoint(g1);
+          const float o0 = oldCornerValue(rec, g);
+          const float o1 = oldCornerValue(rec, g1);
+          const bool hadCrossing = (o0 < 0.0f) != (o1 < 0.0f);
+
+          const float b0 = s.distance(p0);
+          const float b1 = s.distance(p1);
+          const bool brushCuts = (b0 < 0.0f) != (b1 < 0.0f);
+
+          HermiteEdge& rec_e = b.edge[Brick::edgeAt(axis, x, y, z)];
+
+          if (hadCrossing && !brushCuts) {
+            // The brush never reached this edge: the stored crossing is still
+            // the truth, down to the byte. This is the case that keeps sculpted
+            // detail from decaying every time you touch the model.
+            ++st.edgesKept;
+            continue;
+          }
+
+          float tBrush = -1.0f;
+          if (brushCuts) tBrush = refineRoot(brush, p0, p1, b0, b1);
+
+          if (!hadCrossing) {
+            // The only surface that can be new here is the brush's own.
+            if (brushCuts) {
+              rec_e.t = packT(tBrush);
+              rec_e.n = brushNormal(glm::mix(p0, p1, tBrush));
+              ++st.edgesFromBrush;
+              continue;
+            }
+          } else {
+            // Both the old surface and the brush cut this edge. The old
+            // crossing survives only outside the brush; the brush's crossing
+            // survives only where the old field was on the side CSG keeps.
+            const float tOld = unpackT(rec_e.t);
+            const bool oldSurvives = s.distance(glm::mix(p0, p1, tOld)) > 0.0f;
+            const bool solidLow = o0 < 0.0f;
+            const bool oldSolidAtBrush = (tBrush < tOld) ? solidLow : !solidLow;
+            const bool brushSurvives = s.add ? !oldSolidAtBrush : oldSolidAtBrush;
+
+            if (oldSurvives && brushSurvives) {
+              // Two crossings, and one record per edge cannot hold both. Flag
+              // it: this is SplitReason::EdgeAmbiguity, and the fix is to
+              // refine the brick, not to pick better here.
+              b.flags |= kBrickEdgeAmbiguity;
+              ++st.edgesAmbiguous;
+            }
+            if (brushSurvives) {
+              rec_e.t = packT(tBrush);
+              rec_e.n = brushNormal(glm::mix(p0, p1, tBrush));
+              ++st.edgesFromBrush;
+              continue;
+            }
+            if (oldSurvives) {
+              ++st.edgesKept;
+              continue;
+            }
+          }
+
+          // Neither candidate localised it. Fall back to the corner values,
+          // which at least lands between the right pair of samples.
+          const float t = std::abs(v0 - v1) < 1e-20f
+            ? 0.5f
+            : std::clamp(v0 / (v0 - v1), 0.0f, 1.0f);
+          rec_e.t = packT(t);
+          if (brushCuts) rec_e.n = brushNormal(glm::mix(p0, p1, t));
+          ++st.edgesInterpolated;
+        }
+      }
+    }
+  }
+}
+
+EditStats BrickField::applyStroke(const Stroke& s) {
+  ZoneScopedN("BrickField stroke");
+  EditStats st;
+  if (nodes_.empty()) return st;
+
+  // One cell of margin on each side: an edge's upper corner can live in the
+  // next brick, so a brick just outside the brush can still change state.
+  const float cell = cellSize();
+  const vec3 lo = s.aabbLo() - vec3(cell);
+  const vec3 hi = s.aabbHi() + vec3(cell);
+
+  if (journal_.size() >= kUndoDepth) journal_.erase(journal_.begin());
+  journal_.emplace_back();
+  EditRecord& rec = journal_.back();
+  rec.bounds = Bounds{lo, hi};
+
+  // --- select and snapshot -------------------------------------------------
+  std::vector<u32> touched;
+  const auto visit = [&](auto&& self, u32 idx) -> void {
+    FieldNode& n = nodes_[idx];
+    const int shift = cellDepth() - int(n.depth);
+    const vec3 a = cornerPoint(n.index * (1 << shift));
+    const vec3 c = cornerPoint((n.index + ivec3(1)) * (1 << shift));
+    if (glm::any(glm::lessThan(c, lo)) || glm::any(glm::greaterThan(a, hi))) return;
+    if (!n.isLeaf()) {
+      for (int k = 0; k < 8; ++k) self(self, n.child0 + u32(k));
+      return;
+    }
+    if (!n.hasBrick() && int(n.depth) < brickDepth_) {
+      // A brick is 8^3 cells at full detail, so it can only be hung on a node
+      // at brickDepth. A homogeneous leaf higher up spans more cells than that;
+      // split it into homogeneous children first and let the walk materialise
+      // only the ones the brush reaches. Uniform bytes are saturated, so the
+      // children hold the same field, and undo can leave the split in place.
+      const u32 child0 = static_cast<u32>(nodes_.size());
+      const ivec3 index = n.index;
+      const u8 depth = n.depth;
+      const i8 uniform = n.uniform;
+      nodes_.resize(child0 + 8); // invalidates n
+      nodes_[idx].child0 = child0;
+      for (int k = 0; k < 8; ++k) {
+        FieldNode& c = nodes_[child0 + u32(k)];
+        c.index = index * 2 + cornerOffset(k);
+        c.depth = u8(depth + 1);
+        c.parent = idx;
+        c.uniform = uniform;
+      }
+      for (int k = 0; k < 8; ++k) self(self, child0 + u32(k));
+      return;
+    }
+    const bool wasHomogeneous = !n.hasBrick();
+    const i8 uniform = n.uniform;
+    if (wasHomogeneous) {
+      // Materialise: a homogeneous subtree the brush reaches into needs real
+      // storage before it can hold the new surface.
+      attachBrick(idx);
+      fillUniform(bricks_[n.brick], uniform, nodeScale(n.depth));
+      ++st.bricksMaterialised;
+    }
+    rec.at.emplace(idx, static_cast<u32>(rec.saved.size()));
+    rec.saved.push_back(Saved{idx, bricks_[n.brick], wasHomogeneous, uniform});
+    touched.push_back(idx);
+    ++st.bricksVisited;
+  };
+  visit(visit, 0);
+
+  // --- phase A: corners ----------------------------------------------------
+  // Every touched brick updates its corners before any edge is looked at, so
+  // edge resolution sees a settled sign field and does not depend on the order
+  // bricks happen to be visited in.
+  for (u32 idx : touched) {
+    FieldNode& n = nodes_[idx];
+    Brick& b = bricks_[n.brick];
+    const ivec3 base = n.index * int(kBrickCells);
+    for (u32 z = 0; z < kBrickCells; ++z) {
+      for (u32 y = 0; y < kBrickCells; ++y) {
+        for (u32 x = 0; x < kBrickCells; ++x) {
+          const u32 ci = Brick::cornerAt(x, y, z);
+          const vec3 p = cornerPoint(base + ivec3(int(x), int(y), int(z)));
+          const float v = unpackValue(b.corner[ci], b.scale);
+          const float d = s.distance(p);
+          const float nv = s.add ? std::min(v, d) : std::max(v, -d);
+          const i8 q = packValue(nv, b.scale);
+          if (q != b.corner[ci]) {
+            b.corner[ci] = q;
+            ++st.cornersChanged;
+          }
+        }
+      }
+    }
+  }
+
+  // --- phase B: edges ------------------------------------------------------
+  for (u32 idx : touched) resolveEdges(s, rec, idx, st);
+
+  // --- collapse ------------------------------------------------------------
+  // Every corner of every touched brick has settled, and an untouched brick's
+  // closed range cannot have changed: a corner the brush moved lies on the
+  // closed box of each brick whose cells read it, so all of those were visited.
+  for (u32 idx : touched) refreshOccupancy(idx);
+  for (u32 idx : touched) {
+    FieldNode& n = nodes_[idx];
+    bool solid = false;
+    if (!canCollapse(idx, solid)) continue;
+    detachBrick(idx);
+    n.uniform = solid ? i8(-127) : i8(127);
+    ++st.bricksCollapsed;
+  }
+  return st;
+}
+
+std::optional<BrickField::Bounds> BrickField::undo() {
+  if (journal_.empty()) return std::nullopt;
+  EditRecord& rec = journal_.back();
+  const Bounds bounds = rec.bounds;
+  for (const Saved& s : rec.saved) {
+    FieldNode& n = nodes_[s.node];
+    if (s.wasHomogeneous) {
+      detachBrick(s.node);
+      n.uniform = s.uniform;
+      continue;
+    }
+    if (!n.hasBrick()) attachBrick(s.node); // it was collapsed after the edit
+    bricks_[n.brick] = s.data;
+  }
+  journal_.pop_back();
+  return bounds;
+}
+
+void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {
+  const FieldNode& n = nodes_[node];
+  const int shift = cellDepth() - int(n.depth);
+  lo = cornerPoint(n.index * (1 << shift));
+  hi = cornerPoint((n.index + ivec3(1)) * (1 << shift));
+}
+
+size_t BrickField::bytes() const {
+  return nodes_.size() * sizeof(FieldNode) + bricks_.size() * sizeof(Brick);
+}
+
+std::string BrickField::stats() const {
+  u32 homogeneous = 0, leaves = 0, ambiguous = 0;
+  for (const FieldNode& n : nodes_) {
+    if (!n.isLeaf()) continue;
+    ++leaves;
+    if (!n.hasBrick()) ++homogeneous;
+    else if (bricks_[n.brick].flags & kBrickEdgeAmbiguity) ++ambiguous;
+  }
+  std::string result = std::format("BrickField: {} nodes, {} leaves ({} homogeneous), {} bricks of {}^3, {}^3 cells, {} KiB",
+                                   nodes_.size(), leaves, homogeneous, liveBricks(), kBrickCells,
+                                   cellsPerSide(), (bytes() / 1024));
+  if (ambiguous) result += std::format(", {} bricks want refining", ambiguous);
+  result += "\n";
+  return result;
+}
+
+} // namespace cms

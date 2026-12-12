@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+// Brick mesher, pass 1: one thread per cell of every job (a job is one node of
+// the cut, meshed as 8^3 cells at its stride). Appends the cells that can hold
+// surface. Same test as BrickMesher::meshBrick: corner signs at full detail,
+// the occupancy mask at a coarse stride, where eight agreeing corners prove
+// nothing.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "cms_common.glsl"
+#include "brick_store.glsl"
+
+struct Counters {
+    uint cells;
+    uint tris;
+    uint faces;
+    uint segs;
+    uint loops;
+    uint openLoops;
+    uint pad0;
+    uint pad1;
+};
+
+layout(std430, binding = 3) readonly buffer Jobs { ivec4 jobs[]; }; // base fine cell, stride
+layout(std430, binding = 4) writeonly buffer Cells { uint cells[]; }; // job << 9 | local
+layout(std430, binding = 5) buffer CounterBuf { Counters counters; };
+
+void main() {
+    // 2D grid: one dimension tops out at 65535 groups.
+    uint gid = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x;
+    uint job = gid >> 9;
+    if (job >= counts.x) return;
+    uint local = gid & 511u;
+    int stride = jobs[job].w;
+    ivec3 l = ivec3(int(local & 7u), int((local >> 3) & 7u), int(local >> 6));
+    ivec3 g = jobs[job].xyz + l * stride;
+
+    bool surface;
+    if (stride > 1) {
+        surface = regionHasSurface(g, stride);
+    } else {
+        bool neg = cornerValue(g) < 0.0;
+        surface = false;
+        for (int k = 1; k < 8 && !surface; ++k)
+            surface = (cornerValue(g + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1)) < 0.0) != neg;
+    }
+    if (!surface) return;
+    uint dst = atomicAdd(counters.cells, 1u);
+    if (dst < counts.y) cells[dst] = (job << 9) | local;
+}

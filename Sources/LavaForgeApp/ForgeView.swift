@@ -277,6 +277,7 @@ private struct SceneTree: View {
                         addMenuItem("Group") { session.addNode(kind: 0) }
                         Divider()
                         addMenuItem("Fluid Volume") { session.addNode(kind: 4) }
+                        addMenuItem("Terrain") { session.addNode(kind: 7) }
                         addMenuItem("Camera") { session.addNode(kind: 5) }
                         addMenuItem("Light") { session.addNode(kind: 6) }
                         Divider()
@@ -340,6 +341,7 @@ private struct SceneRow: View {
         case .volume: "●"
         case .camera: "◉"
         case .light: "✦"
+        case .terrain: "▲"
         }
     }
 
@@ -535,18 +537,46 @@ private struct Viewport: View {
         .overlay(alignment: .topLeading, inset: 10) {
             if !session.fullscreen {
                 HStack(padding: 3, alignment: .center, spacing: 2) {
-                    Button("Move", style: mode == .move ? gizmoActive : gizmoBtn) {
+                    Button("Move", style: (!session.sculptActive && mode == .move) ? gizmoActive : gizmoBtn) {
+                        if session.sculptActive { session.setSculpt(active: false) }
                         session.setGizmoMode(.move)
                     }
                     .agentId("mode-move")
-                    Button("Rotate", style: mode == .rotate ? gizmoActive : gizmoBtn) {
+                    Button("Rotate", style: (!session.sculptActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
+                        if session.sculptActive { session.setSculpt(active: false) }
                         session.setGizmoMode(.rotate)
                     }
                     .agentId("mode-rotate")
-                    Button("Scale", style: mode == .scale ? gizmoActive : gizmoBtn) {
+                    Button("Scale", style: (!session.sculptActive && mode == .scale) ? gizmoActive : gizmoBtn) {
+                        if session.sculptActive { session.setSculpt(active: false) }
                         session.setGizmoMode(.scale)
                     }
                     .agentId("mode-scale")
+                    if session.terrainSelected {
+                        Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
+                            session.setSculpt(active: !session.sculptActive)
+                        }
+                        .agentId("mode-sculpt")
+                    }
+                    if session.terrainSelected && session.sculptActive {
+                        Button(session.sculptAdd ? "Add" : "Carve", style: gizmoActive) {
+                            session.setSculpt(add: !session.sculptAdd)
+                        }
+                        Button(session.sculptBox ? "Box" : "Sphere", style: gizmoBtn) {
+                            session.setSculpt(isBox: !session.sculptBox)
+                        }
+                        Button("−", style: gizmoBtn) {
+                            session.setSculpt(radius: session.sculptRadius * 0.8)
+                        }
+                        Text(String(format: "%.1f", session.sculptRadius), color: Theme.current.textSecondary)
+                            .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                        Button("+", style: gizmoBtn) {
+                            session.setSculpt(radius: session.sculptRadius * 1.25)
+                        }
+                        Button("Undo", style: gizmoBtn) {
+                            session.sculptUndo()
+                        }
+                    }
                 }
                 .background(Theme.current.panel.opacity(0.88))
                 .cornerRadius(7)
@@ -678,9 +708,14 @@ private struct PropertiesPanel: View {
                                 }
                             )
                         }
-                        if entry.shape == .mesh || entry.shape == .volume {
+                        if entry.shape == .mesh || entry.shape == .volume || entry.shape == .terrain {
                             CollapsibleSection(title: "Material") {
                                 MaterialSection(session: session)
+                            }
+                        }
+                        if entry.shape == .terrain {
+                            CollapsibleSection(title: "Terrain & CSG") {
+                                TerrainSection(session: session)
                             }
                         }
                         if entry.shape == .camera {
@@ -727,6 +762,7 @@ private struct PropertiesPanel: View {
         case .volume: kind = "Fluid Volume"
         case .camera: kind = "Camera"
         case .light: kind = "Light"
+        case .terrain: kind = "Terrain"
         }
         return entry.script.isEmpty ? kind : "\(kind) · \(entry.script)"
     }
@@ -1245,6 +1281,103 @@ private struct AxisField: View {
     private func formatCoordinate(_ v: Float) -> String {
         let cleaned = abs(v) < 0.0005 ? 0 : v
         return String(format: "%.2f", cleaned)
+    }
+}
+
+/// CMS Terrain & CSG sculpt inspector controls.
+private struct TerrainSection: View {
+    @Bindable var session: ForgeSession
+
+    private var seedBinding: Binding<UInt32> {
+        Binding(
+            get: { session.terrainSeed },
+            set: { session.applyTerrainConfig(seed: $0) }
+        )
+    }
+
+    private var depthBinding: Binding<Int32> {
+        Binding(
+            get: { session.terrainDepth },
+            set: { session.applyTerrainConfig(brickDepth: $0) }
+        )
+    }
+
+    var body: some View {
+        let btn = ButtonStyle(
+            background: Theme.current.background,
+            hover: Theme.current.hover,
+            foreground: Theme.current.textPrimary,
+            cornerRadius: 5,
+            padding: 6
+        )
+        let activeBtn = ButtonStyle(
+            background: Theme.current.accent,
+            hover: Theme.current.accent,
+            foreground: Theme.current.textPrimary,
+            cornerRadius: 5,
+            padding: 6
+        )
+        VStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("Seed", color: Theme.current.textSecondary)
+                Spacer()
+                ComboBox(
+                    selection: seedBinding,
+                    items: [
+                        ComboBoxItem("Terrain", tag: UInt32(7)),
+                        ComboBoxItem("Box", tag: UInt32(0)),
+                        ComboBoxItem("Sphere", tag: UInt32(1)),
+                        ComboBoxItem("Torus", tag: UInt32(2)),
+                        ComboBoxItem("Combo", tag: UInt32(3)),
+                        ComboBoxItem("Smooth Union", tag: UInt32(4)),
+                        ComboBoxItem("Saddle", tag: UInt32(5)),
+                    ],
+                    width: .pt(130)
+                )
+            }
+            HStack(alignment: .center, spacing: 6) {
+                Text("Resolution", color: Theme.current.textSecondary)
+                Spacer()
+                ComboBox(
+                    selection: depthBinding,
+                    items: [
+                        ComboBoxItem("32³ (Fast)", tag: Int32(2)),
+                        ComboBoxItem("64³ (Medium)", tag: Int32(3)),
+                        ComboBoxItem("128³ (High)", tag: Int32(4)),
+                    ],
+                    width: .pt(130)
+                )
+            }
+            FluidSlider(
+                label: "Extent",
+                value: session.terrainExtent,
+                range: 8.0...128.0,
+                decimals: 0
+            ) { session.applyTerrainConfig(extent: $0) }
+            Divider()
+            HStack(alignment: .center, spacing: 6) {
+                Button(session.sculptActive ? "Sculpting" : "Sculpt",
+                       style: session.sculptActive ? activeBtn : btn) {
+                    session.setSculpt(active: !session.sculptActive)
+                }
+                Button(session.sculptAdd ? "Add" : "Carve", style: btn) {
+                    session.setSculpt(add: !session.sculptAdd)
+                }
+                Button(session.sculptBox ? "Box" : "Sphere", style: btn) {
+                    session.setSculpt(isBox: !session.sculptBox)
+                }
+            }
+            FluidSlider(
+                label: "Brush Radius",
+                value: session.sculptRadius,
+                range: 0.5...16.0,
+                decimals: 1
+            ) { session.setSculpt(radius: $0) }
+            HStack(alignment: .center, spacing: 6) {
+                Button("Undo Stroke", style: btn) { session.sculptUndo() }
+                Spacer()
+            }
+        }
     }
 }
 

@@ -1,0 +1,35 @@
+gtest_dep = dependency('gtest', required: false)
+gmock_dep = dependency('gmock', required: false)
+vulkan_dep = dependency('vulkan', required: false)
+
+if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
+  cms_inc = include_directories(
+    '.',
+    'include',
+    'third-party',
+    '../../canvas/third-party/tracy/public',
+  )
+
+  cms_test_exe = executable(
+    'cms_tests',
+    [
+      'tests/test_main.cpp',
+      'tests/test_cms.cpp',
+      'tests/test_gpu_brick_mesh.cpp',
+      'lava_forge_cms.cpp',
+      'voxel/cms/brick_cut.cpp',
+      'voxel/cms/brick_mesh.cpp',
+      'voxel/cms/loops.cpp',
+      'voxel/cms/field.cpp',
+      'voxel/cms/field_io.cpp',
+      'voxel/cms/gpu_brick_mesh.cpp',
+    ],
+    include_directories: cms_inc,
+    dependencies: [vulkan_dep, gtest_dep, gmock_dep],
+    cpp_args: ['-DGLM_FORCE_DEPTH_ZERO_TO_ONE'],
+    override_options: ['optimization=2'],
+  )
+
+  # The LOD and terrain cases bake 128^3 and 256^3 fields; allow extra time.
+  test('cms_tests', cms_test_exe, timeout: 300)
+endif

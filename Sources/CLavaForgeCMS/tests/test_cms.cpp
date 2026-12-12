@@ -1,0 +1,1158 @@
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <array>
+#include <map>
+#include <random>
+#include <sstream>
+#include <stdexcept>
+
+#include <gtest/gtest.h>
+
+#include "voxel/cms/edit.hpp"
+#include "voxel/cms/brick_mesh.hpp"
+#include "voxel/cms/field.hpp"
+#include "voxel/cms/qef.hpp"
+#include "voxel/noise.hpp"
+
+using namespace cms;
+
+TEST(CmsQef, Rank1Plane) {
+  // Plane z = 0 through the origin: all normals +Z, points on the plane.
+  vec3 nrm[3] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+  float rhs[3] = {0, 0, 0};
+  const SvdNx3 svd = solveQefNx3(nrm, rhs, 3);
+  EXPECT_NEAR(svd.S[0], std::sqrt(3.0f), 1e-4f);
+  EXPECT_LT(svd.S[1], 1e-4f);
+  EXPECT_NEAR(svd.x.z, 0.0f, 1e-4f);
+}
+
+// ---------------------------------------------------------------------------
+// Stored Hermite voxel field
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The reference the store is supposed to reproduce: the analytic seed with the
+// same strokes folded in, in order.
+float refField(Scene scene, const std::vector<Stroke>& strokes, const vec3& p) {
+  float d = evalScene(scene, p);
+  for (const Stroke& s : strokes) {
+    const float b = s.distance(p);
+    d = s.add ? std::min(d, b) : std::max(d, -b);
+  }
+  return d;
+}
+
+Stroke sphereStroke(bool add, vec3 c, float r) {
+  Stroke s;
+  s.add = add;
+  s.isBox = false;
+  s.sphere.center = c;
+  s.sphere.radius = r;
+  return s;
+}
+
+} // namespace
+
+TEST(CmsField, PackValueNeverFlipsSign) {
+  // A negative value rounding into 0 would read as outside and drag the
+  // surface a whole cell.
+  EXPECT_LT(packValue(-1e-9f, 1.0f), 0);
+  EXPECT_EQ(packValue(0.0f, 1.0f), 0);
+  EXPECT_EQ(packValue(-5.0f, 1.0f), -127);
+  EXPECT_EQ(packValue(5.0f, 1.0f), 127);
+  for (int q = -127; q <= 127; ++q) { // round-trip is stable
+    const float v = unpackValue(static_cast<i8>(q), 0.75f);
+    EXPECT_EQ(static_cast<int>(packValue(v, 0.75f)), q);
+  }
+}
+
+TEST(CmsField, PackNormalRoundTrip) {
+  float worst = 0.0f;
+  for (int i = 0; i < 2000; ++i) {
+    const float a = float(i) * 0.7213f, b = float(i) * 1.3171f;
+    const vec3 n = glm::normalize(vec3(std::sin(a) * std::cos(b),
+                                       std::sin(a) * std::sin(b), std::cos(a)));
+    worst = std::max(worst, glm::length(unpackNormal(packNormal(n)) - n));
+  }
+  EXPECT_LT(worst, 0.02f); // octahedral snorm8
+}
+
+TEST(CmsField, BakeMatchesSceneSigns) {
+  for (int si = 0; si < int(Scene::Count); ++si) {
+    const auto scene = static_cast<Scene>(si);
+    BrickField f;
+    f.bake(scene, 3.0f, 2); // 2 -> 4^3 bricks of 8^3 = 32^3 cells
+    EXPECT_EQ(f.cellsPerSide(), 32);
+
+    int mismatched = 0, total = 0;
+    for (int z = 0; z <= 32; z += 1)
+      for (int y = 0; y <= 32; y += 1)
+        for (int x = 0; x <= 32; x += 1) {
+          if (x == 32 || y == 32 || z == 32) continue; // unowned far wall
+          const ivec3 g(x, y, z);
+          const float got = f.cornerValue(g);
+          const float want = evalScene(scene, f.cornerPoint(g));
+          ++total;
+          if ((got < 0.0f) != (want < 0.0f)) ++mismatched;
+        }
+    EXPECT_EQ(mismatched, 0) << sceneName(scene) << " of " << total;
+  }
+}
+
+TEST(CmsField, BakedCrossingsLieOnTheSurface) {
+  BrickField f;
+  f.bake(Scene::Torus, 3.0f, 2);
+  const float cell = f.cellSize();
+  int found = 0;
+  float worst = 0.0f, worstNormal = 0.0f;
+  for (int z = 0; z < 32; ++z)
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        for (int axis = 0; axis < 3; ++axis) {
+          vec3 p, n;
+          if (!f.crossing(axis, ivec3(x, y, z), p, n)) continue;
+          ++found;
+          worst = std::max(worst, std::abs(evalScene(Scene::Torus, p)));
+          const vec3 want = sdfGradient(p, sceneFunction(Scene::Torus));
+          worstNormal = std::max(worstNormal, glm::length(n - want));
+        }
+  EXPECT_GT(found, 1000);
+  EXPECT_LT(worst, cell * 0.01f); // stored point, not a lerp of quantised ends
+  EXPECT_LT(worstNormal, 0.05f);
+}
+
+TEST(CmsField, StrokesTrackTheAnalyticReference) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 2);
+  std::vector<Stroke> strokes;
+  std::mt19937 rng(4);
+  std::uniform_real_distribution<float> U(-1.6f, 1.6f);
+
+  for (int k = 0; k < 24; ++k) {
+    const Stroke s = sphereStroke(k % 3 == 0, vec3(U(rng), U(rng), U(rng)), 0.55f);
+    strokes.push_back(s);
+    f.applyStroke(s);
+  }
+
+  // Quantisation moves a corner by at most half a step, so only corners within
+  // half a step of zero may legitimately disagree in sign.
+  int wrongSign = 0, total = 0;
+  for (int z = 0; z < 32; ++z)
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x) {
+        const ivec3 g(x, y, z);
+        const float want = refField(Scene::Combo, strokes, f.cornerPoint(g));
+        const float got = f.cornerValue(g);
+        ++total;
+        if ((got < 0.0f) != (want < 0.0f) && std::abs(want) > 0.02f) ++wrongSign;
+      }
+  EXPECT_EQ(wrongSign, 0) << " of " << total;
+}
+
+TEST(CmsField, UntouchedEdgesSurviveByteForByte) {
+  BrickField a, b;
+  a.bake(Scene::Sphere, 3.0f, 2);
+  b.bake(Scene::Sphere, 3.0f, 2);
+  // A stroke on one side must not perturb a single stored crossing on the far
+  // side: that is the whole point of editing data instead of re-deriving it.
+  b.applyStroke(sphereStroke(false, vec3(2.0f, 0.0f, 0.0f), 0.5f));
+
+  int compared = 0;
+  for (int z = 0; z < 32; ++z)
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 16; ++x) // far half only
+        for (int axis = 0; axis < 3; ++axis) {
+          vec3 pa, na, pb, nb;
+          const bool ca = a.crossing(axis, ivec3(x, y, z), pa, na);
+          const bool cb = b.crossing(axis, ivec3(x, y, z), pb, nb);
+          ASSERT_EQ(ca, cb);
+          if (!ca) continue;
+          ++compared;
+          EXPECT_EQ(pa, pb);
+          EXPECT_EQ(na, nb);
+        }
+  EXPECT_GT(compared, 500);
+}
+
+TEST(CmsField, UndoRestoresExactly) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 2);
+
+  std::vector<float> before;
+  before.reserve(32 * 32 * 32);
+  for (int z = 0; z < 32; ++z)
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x) before.push_back(f.cornerValue(ivec3(x, y, z)));
+  const u32 bricksBefore = f.liveBricks();
+
+  f.applyStroke(sphereStroke(true, vec3(0.4f, 0.2f, 0.1f), 0.9f));
+  f.applyStroke(sphereStroke(false, vec3(-0.7f, 0.3f, 0.5f), 0.8f));
+  EXPECT_TRUE(f.undo());
+  EXPECT_TRUE(f.undo());
+  EXPECT_FALSE(f.undo());
+
+  size_t i = 0;
+  for (int z = 0; z < 32; ++z)
+    for (int y = 0; y < 32; ++y)
+      for (int x = 0; x < 32; ++x)
+        ASSERT_EQ(before[i++], f.cornerValue(ivec3(x, y, z)));
+  EXPECT_EQ(f.liveBricks(), bricksBefore);
+}
+
+TEST(CmsField, HomogeneousNodesMaterialiseAndCollapse) {
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 2);
+  const u32 baseline = f.liveBricks();
+
+  // Empty space far from the sphere: adding there must allocate storage.
+  const Stroke add = sphereStroke(true, vec3(2.55f, 2.55f, 2.55f), 0.35f);
+  const EditStats grew = f.applyStroke(add);
+  EXPECT_GT(grew.bricksMaterialised, 0u);
+  EXPECT_GT(f.liveBricks(), baseline);
+  EXPECT_LT(f.cornerValue(ivec3(0, 0, 0) + ivec3(29, 29, 29)), 1e9f);
+
+  // Taking it away again must hand the storage back.
+  f.applyStroke(sphereStroke(false, vec3(2.55f, 2.55f, 2.55f), 0.6f));
+  EXPECT_EQ(f.liveBricks(), baseline);
+}
+
+TEST(CmsField, StrokeCostFollowsTheBrushNotTheModel) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 3); // 64^3 cells, 512 bricks max
+  const size_t leaves = f.nodes().size();
+  const EditStats st = f.applyStroke(sphereStroke(false, vec3(0.3f, 0.1f, 0.2f), 0.4f));
+  // A brush a fraction of a cell-block wide must not visit the whole tree.
+  EXPECT_LT(st.bricksVisited, 24u);
+  EXPECT_GT(leaves, 100u);
+}
+
+// ---------------------------------------------------------------------------
+// Meshing straight off the stored field
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Canonical form so two meshes can be compared without depending on the order
+// the brick cache happens to iterate in.
+std::vector<std::array<float, 9>> canonical(const ShadedMesh& m) {
+  std::vector<std::array<float, 9>> out;
+  out.reserve(m.positions.size() / 3);
+  for (size_t i = 0; i + 2 < m.positions.size(); i += 3) {
+    out.push_back({m.positions[i].x,     m.positions[i].y,     m.positions[i].z,
+                   m.positions[i + 1].x, m.positions[i + 1].y, m.positions[i + 1].z,
+                   m.positions[i + 2].x, m.positions[i + 2].y, m.positions[i + 2].z});
+  }
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+} // namespace
+
+TEST(CmsBrickMesh, VerticesSitOnTheBakedSurface) {
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 2);
+  BrickMesher m;
+  m.rebuild(f);
+  ASSERT_GT(m.stats().tris, 1000u);
+
+  // Crossings come from the store, so surface vertices should be far more
+  // accurate than a lerp of quantised corner values would give.
+  float worst = 0.0f;
+  double mean = 0.0;
+  for (const vec3& p : m.mesh().positions) {
+    const float e = std::abs(evalScene(Scene::Sphere, p));
+    worst = std::max(worst, e);
+    mean += e;
+  }
+  mean /= double(m.mesh().positions.size());
+  EXPECT_LT(mean, f.cellSize() * 0.05f);
+  EXPECT_LT(worst, f.cellSize() * 0.75f); // cell feature points, not crossings
+}
+
+TEST(CmsBrickMesh, EveryLoopCloses) {
+  for (Scene s : {Scene::Box, Scene::Sphere, Scene::Torus, Scene::Combo}) {
+    BrickField f;
+    f.bake(s, 3.0f, 2);
+    BrickMesher m;
+    m.rebuild(f);
+    // Welded triangle soup: a closed surface traverses every shared edge once
+    // in each direction.
+    ankerl::unordered_dense::map<std::pair<i64, i64>, int> dir;
+    const auto key = [](const vec3& p) {
+      return (i64(std::llround(p.x * 4096.0f)) * 40961ll
+            + i64(std::llround(p.y * 4096.0f))) * 40963ll
+            + i64(std::llround(p.z * 4096.0f));
+    };
+    const auto& pos = m.mesh().positions;
+    for (size_t i = 0; i + 2 < pos.size(); i += 3) {
+      const i64 k[3] = {key(pos[i]), key(pos[i + 1]), key(pos[i + 2])};
+      for (int e = 0; e < 3; ++e) {
+        const i64 a = k[e], b = k[(e + 1) % 3];
+        if (a == b) continue; // collapsed by the weld, see unbalancedEdges
+        dir[{std::min(a, b), std::max(a, b)}] += (a < b) ? 1 : -1;
+      }
+    }
+    int unbalanced = 0;
+    for (const auto& [edge, net] : dir) if (net != 0) ++unbalanced;
+    EXPECT_EQ(unbalanced, 0) << sceneName(s) << " of " << dir.size() << " edges";
+  }
+}
+
+TEST(CmsBrickMesh, IncrementalUpdateMatchesFullRebuild) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 2);
+  BrickMesher inc;
+  inc.rebuild(f);
+
+  std::mt19937 rng(21);
+  std::uniform_real_distribution<float> U(-1.5f, 1.5f);
+  for (int k = 0; k < 8; ++k) {
+    const Stroke s = sphereStroke(k % 3 == 0, vec3(U(rng), U(rng), U(rng)), 0.5f);
+    f.applyStroke(s);
+    inc.update(f, s.aabbLo(), s.aabbHi());
+
+    BrickMesher full;
+    full.rebuild(f);
+    ASSERT_EQ(canonical(inc.mesh()), canonical(full.mesh()))
+      << "stroke " << k << ": incremental cache diverged from a full rebuild";
+  }
+}
+
+TEST(CmsBrickMesh, UpdateTouchesOnlyTheBricksTheStrokeReached) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 3); // 8^3 brick nodes
+  BrickMesher m;
+  m.rebuild(f);
+  const u32 all = m.stats().remeshed;
+  EXPECT_GT(all, 100u);
+
+  const Stroke s = sphereStroke(false, vec3(0.3f, 0.1f, 0.2f), 0.4f);
+  f.applyStroke(s);
+  m.update(f, s.aabbLo(), s.aabbHi());
+  EXPECT_LT(m.stats().remeshed, all / 8);
+}
+
+TEST(CmsBrickMesh, UndoRemeshesTheRegionItRestored) {
+  // The app path: stroke -> update, then undo -> update over the region the
+  // journal reports. Both must land on what a full rebuild would produce.
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 2);
+  BrickMesher m;
+  m.rebuild(f);
+  const auto before = canonical(m.mesh());
+
+  std::mt19937 rng(33);
+  std::uniform_real_distribution<float> U(-1.5f, 1.5f);
+  for (int k = 0; k < 6; ++k) {
+    const Stroke s = sphereStroke(k % 2 == 0, vec3(U(rng), U(rng), U(rng)), 0.6f);
+    f.applyStroke(s);
+    m.update(f, s.aabbLo(), s.aabbHi());
+  }
+  for (int k = 0; k < 6; ++k) {
+    const auto region = f.undo();
+    ASSERT_TRUE(region.has_value());
+    m.update(f, region->lo, region->hi);
+  }
+  EXPECT_EQ(f.editCount(), 0u);
+  EXPECT_EQ(canonical(m.mesh()), before);
+}
+
+TEST(CmsBrickMesh, UndoOfAStrokeInEmptySpaceDropsTheBricks) {
+  // Materialise-then-undo has to hand the storage back, and the mesher has to
+  // drop the cache entries for bricks that went homogeneous again.
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 2);
+  BrickMesher m;
+  m.rebuild(f);
+  const u32 bricks = f.liveBricks();
+  const auto before = canonical(m.mesh());
+
+  const Stroke s = sphereStroke(true, vec3(2.5f, 2.5f, 2.5f), 0.4f);
+  f.applyStroke(s);
+  m.update(f, s.aabbLo(), s.aabbHi());
+  EXPECT_GT(f.liveBricks(), bricks);
+  EXPECT_NE(canonical(m.mesh()), before);
+
+  const auto region = f.undo();
+  ASSERT_TRUE(region.has_value());
+  m.update(f, region->lo, region->hi);
+  EXPECT_EQ(f.liveBricks(), bricks);
+  EXPECT_EQ(canonical(m.mesh()), before);
+}
+
+TEST(CmsField, TerrainSeedIsLipschitzBounded) {
+  // buildNode collapses a subtree using the distance bound, so a seed whose
+  // gradient exceeds 1 silently loses geometry (this is what Hyperbola does).
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> P(-300.0f, 300.0f);
+  std::uniform_real_distribution<float> D(-8.0f, 8.0f);
+  float worst = 0.0f;
+  for (int i = 0; i < 200000; ++i) {
+    const vec3 a(P(rng), P(rng), P(rng));
+    const vec3 b = a + vec3(D(rng), D(rng), D(rng));
+    const float d = glm::length(b - a);
+    if (d < 1e-4f) continue;
+    worst = std::max(worst, std::abs(evalScene(Scene::Terrain, b)
+                                   - evalScene(Scene::Terrain, a)) / d);
+  }
+  EXPECT_LE(worst, 1.0f) << "terrain gradient bound too optimistic";
+}
+
+TEST(CmsField, TerrainBakesAtDomain256) {
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4); // 128^3 cells
+  EXPECT_EQ(f.cellsPerSide(), 128);
+  // A heightfield only occupies a shell of the volume, so most of the tree
+  // should be homogeneous and carry no storage at all.
+  u32 leaves = 0, homogeneous = 0;
+  for (const FieldNode& n : f.nodes()) {
+    if (!n.isLeaf()) continue;
+    ++leaves;
+    if (!n.hasBrick()) ++homogeneous;
+  }
+  EXPECT_GT(double(homogeneous) / double(leaves), 0.5);
+
+  int wrong = 0;
+  std::mt19937 rng(6);
+  std::uniform_int_distribution<int> I(0, 127);
+  for (int i = 0; i < 40000; ++i) {
+    const ivec3 g(I(rng), I(rng), I(rng));
+    const float want = evalScene(Scene::Terrain, f.cornerPoint(g));
+    if ((f.cornerValue(g) < 0.0f) != (want < 0.0f) && std::abs(want) > 0.05f) ++wrong;
+  }
+  EXPECT_EQ(wrong, 0);
+}
+
+TEST(CmsField, RaycastEntersFromOutsideTheDomain) {
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 2);
+  // Straight at the origin from well outside: must land on the sphere, not on
+  // the domain wall.
+  const auto hit = f.raycast(vec3(0.0f, 0.0f, 40.0f), vec3(0.0f, 0.0f, -1.0f));
+  ASSERT_TRUE(hit.has_value());
+  EXPECT_NEAR(glm::length(*hit), 2.0f, f.cellSize() * 0.5f);
+
+  // A ray that misses the sphere but crosses the domain must report nothing
+  // rather than stopping at the wall.
+  EXPECT_FALSE(f.raycast(vec3(2.9f, 2.9f, 40.0f), vec3(0.0f, 0.0f, -1.0f)).has_value());
+  // A ray that never meets the domain at all.
+  EXPECT_FALSE(f.raycast(vec3(0.0f, 100.0f, 40.0f), vec3(0.0f, 0.0f, -1.0f)).has_value());
+}
+
+// ---------------------------------------------------------------------------
+// LOD
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// A closed surface traverses every shared edge once in each direction. A crack
+// between two LOD levels shows up here as an unmatched edge, which makes this
+// the crack detector.
+int unbalancedEdges(const ShadedMesh& m) {
+  // Weld at 1/65536. At 1/4096 two genuinely distinct crossings either side of
+  // a lattice corner can merge and report a phantom unmatched edge -- sculpted
+  // geometry puts crossings that close together.
+  const auto key = [](const vec3& p) {
+    return (i64(std::llround(p.x * 65536.0f)) * 40961ll
+          + i64(std::llround(p.y * 65536.0f))) * 40963ll
+          + i64(std::llround(p.z * 65536.0f));
+  };
+  ankerl::unordered_dense::map<std::pair<i64, i64>, int> dir;
+  const auto& pos = m.positions;
+  for (size_t i = 0; i + 2 < pos.size(); i += 3) {
+    const i64 k[3] = {key(pos[i]), key(pos[i + 1]), key(pos[i + 2])};
+    for (int e = 0; e < 3; ++e) {
+      const i64 a = k[e], b = k[(e + 1) % 3];
+      // An edge shorter than the weld collapses to a point; it has no
+      // direction to cancel, and no gap either.
+      if (a == b) continue;
+      dir[{std::min(a, b), std::max(a, b)}] += (a < b) ? 1 : -1;
+    }
+  }
+  int bad = 0;
+  for (const auto& [edge, net] : dir) if (net != 0) ++bad;
+  return bad;
+}
+
+} // namespace
+
+TEST(CmsLod, UniformLevelsStayWatertight) {
+  // Closed scenes only: the terrain genuinely runs off the domain wall, so its
+  // mesh is open there and the count would not mean anything.
+  for (Scene sc : {Scene::Sphere, Scene::Torus, Scene::Combo}) {
+    BrickField f;
+    f.bake(sc, 3.0f, 3);
+    for (int lv = 3; lv >= 1; --lv) {
+      BrickMesher m;
+      m.setUniformLevel(lv);
+      m.rebuild(f);
+      if (m.stats().tris == 0) continue;
+      EXPECT_EQ(unbalancedEdges(m.mesh()), 0)
+        << sceneName(sc) << " at level " << lv;
+    }
+  }
+}
+
+TEST(CmsLod, UniformLevelsCutTriangleCountAndStayOnTheSurface) {
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4);
+  u32 prev = ~0u;
+  for (int lv = 4; lv >= 2; --lv) {
+    BrickMesher m;
+    m.setUniformLevel(lv);
+    m.rebuild(f);
+    EXPECT_LT(m.stats().tris, prev) << "level " << lv << " did not coarsen";
+    prev = m.stats().tris;
+    // A coarse cell still reads the one stored copy of the crossings, so its
+    // vertices stay on the surface -- they are just further apart.
+    double mean = 0.0;
+    for (const vec3& p : m.mesh().positions) mean += std::abs(evalScene(Scene::Terrain, p));
+    mean /= double(m.mesh().positions.size());
+    EXPECT_LT(mean, f.cellSize() * float(1 << (4 - lv))) << "level " << lv;
+  }
+}
+
+TEST(CmsLod, CoarseCellsAreSkippedOnlyWhereTheOctreeProvesThemEmpty) {
+  // The corner signs cannot carry this: the stored value saturates a couple of
+  // fine cells out, so eight agreeing coarse corners say nothing about the
+  // middle of a wide cell.
+  // regionHasSurface is exact (SurfaceQueryIsExactAndSound), so every span
+  // counted here really does change sign somewhere inside.
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 3);
+  const int stride = 4;
+  int surfaceSpansMissedByCorners = 0;
+  for (int z = 0; z + stride <= f.cellsPerSide(); z += stride)
+    for (int y = 0; y + stride <= f.cellsPerSide(); y += stride)
+      for (int x = 0; x + stride <= f.cellsPerSide(); x += stride) {
+        const ivec3 g(x, y, z);
+        const bool neg = f.cornerValue(g) < 0.0f;
+        bool mixed = false;
+        for (int k = 1; k < 8 && !mixed; ++k)
+          mixed = (f.cornerValue(g + cornerOffset(k) * stride) < 0.0f) != neg;
+        if (!mixed && f.regionHasSurface(g, stride)) ++surfaceSpansMissedByCorners;
+      }
+  EXPECT_GT(surfaceSpansMissedByCorners, 0);
+}
+
+// The per-subtree brick count is maintained incrementally through bake,
+// materialise, collapse and undo. Recount it from scratch and compare.
+int miscountedSubtrees(const BrickField& f) {
+  const auto& nodes = f.nodes();
+  std::vector<u32> count(nodes.size(), 0);
+  // Children are always appended after their parent.
+  for (size_t i = nodes.size(); i-- > 0;) {
+    if (nodes[i].hasBrick()) ++count[i];
+    if (nodes[i].parent != ~0u) count[nodes[i].parent] += count[i];
+  }
+  int bad = 0;
+  for (size_t i = 0; i < nodes.size(); ++i) bad += count[i] != nodes[i].bricksBelow;
+  return bad;
+}
+
+TEST(CmsLod, SubtreeBrickCountsSurviveSculptingAndUndo) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 4);
+  ASSERT_EQ(miscountedSubtrees(f), 0) << "after bake";
+  std::mt19937 rng(77);
+  std::uniform_real_distribution<float> U(-2.5f, 2.5f);
+  for (int k = 0; k < 8; ++k) {
+    f.applyStroke(sphereStroke(k % 3 == 0, vec3(U(rng), U(rng), U(rng)), 0.5f));
+    ASSERT_EQ(miscountedSubtrees(f), 0) << "after stroke " << k;
+    ASSERT_EQ(f.nodes()[0].bricksBelow, f.liveBricks());
+  }
+  while (f.undo()) {
+    ASSERT_EQ(miscountedSubtrees(f), 0) << "after undo";
+  }
+}
+
+TEST(CmsLod, SurfaceQueryIsExactAndSound) {
+  // For a span aligned to its stride, true iff some corner of the CLOSED span
+  // disagrees in sign with the rest. False is what lets the mesher skip the
+  // cell, and a sign change is the only way any edge in or on it can cross --
+  // so this is both "never skips surface" and "skips everything else".
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 3);
+  std::mt19937 rng(5);
+  std::uniform_real_distribution<float> U(-2.5f, 2.5f);
+  for (int k = 0; k < 6; ++k)
+    f.applyStroke(sphereStroke(k % 2 == 0, vec3(U(rng), U(rng), U(rng)), 0.6f));
+
+  const int n = f.cellsPerSide();
+  int skipped = 0, kept = 0;
+  for (int stride : {2, 4, 8, 16, 32}) {
+    for (int z = 0; z + stride <= n; z += stride)
+      for (int y = 0; y + stride <= n; y += stride)
+        for (int x = 0; x + stride <= n; x += stride) {
+          const ivec3 g(x, y, z);
+          const bool neg = f.cornerValue(g) < 0.0f;
+          bool mixed = false;
+          for (int cz = 0; cz <= stride && !mixed; ++cz)
+            for (int cy = 0; cy <= stride && !mixed; ++cy)
+              for (int cx = 0; cx <= stride && !mixed; ++cx)
+                mixed = (f.cornerValue(g + ivec3(cx, cy, cz)) < 0.0f) != neg;
+          ASSERT_EQ(f.regionHasSurface(g, stride), mixed)
+            << "stride " << stride << " at " << x << "," << y << "," << z;
+          ++(mixed ? kept : skipped);
+        }
+  }
+  EXPECT_GT(skipped, 0);
+  EXPECT_GT(kept, 0);
+}
+
+TEST(CmsLod, AdaptiveCutStaysBalanced) {
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4);
+  BrickMesher m;
+  m.setLod(true, 70.0f);
+  m.rebuild(f);
+  ASSERT_LT(m.stats().minLevel, m.stats().maxLevel) << "cut is uniform, proves nothing";
+
+  // The face stitch assumes a 2:1 ratio, across edges as well as faces.
+  const int n = f.cellsPerSide();
+  const int step = static_cast<int>(kBrickCells);
+  int worst = 0;
+  for (int z = 0; z < n; z += step)
+    for (int y = 0; y < n; y += step)
+      for (int x = 0; x < n; x += step) {
+        const int lv = m.levelOfCell(f, ivec3(x, y, z));
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+              if (std::abs(dx) + std::abs(dy) + std::abs(dz) > 2) continue;
+              const ivec3 q(x + dx * step, y + dy * step, z + dz * step);
+              if (glm::any(glm::lessThan(q, ivec3(0)))
+               || glm::any(glm::greaterThanEqual(q, ivec3(n)))) continue;
+              worst = std::max(worst, std::abs(lv - int(m.levelOfCell(f, q))));
+            }
+      }
+  EXPECT_LE(worst, 1);
+}
+
+// The 2:1 stitch has to close the mesh, not just keep the ratio. This used to
+// report 8 open edges on combo at brickDepth 4; they were crossings a few
+// float steps either side of a lattice corner, welded into one point by the
+// edge count, which then could not cancel the edge's two directions.
+TEST(CmsLod, AdaptiveCutIsWatertightWhenBaked) {
+  for (Scene sc : {Scene::Sphere, Scene::Torus, Scene::Combo, Scene::Box}) {
+    for (int depth : {3, 4}) {
+      BrickField f;
+      f.bake(sc, 3.0f, depth);
+      BrickMesher m;
+      m.setLod(true, 70.0f);
+      m.rebuild(f);
+      EXPECT_EQ(unbalancedEdges(m.mesh()), 0) << sceneName(sc) << " depth " << depth;
+      EXPECT_EQ(m.stats().openLoops, 0u) << sceneName(sc) << " depth " << depth;
+    }
+  }
+}
+
+// update() has to land on the mesh rebuild() makes. It used to drift and open
+// holes three ways: balancing refined on top of the last balanced cut and never
+// let go; a node that stopped being representable left its children outside
+// the edit at its old coarse level; and a brick whose neighbour changed level
+// kept fans built against the old stride on their shared face.
+TEST(CmsLod, AdaptiveUpdateMatchesRebuild) {
+  for (Scene sc : {Scene::Combo, Scene::Terrain}) {
+    const float extent = sc == Scene::Terrain ? 256.0f : 3.0f;
+    for (int seed : {1, 2}) {
+      BrickField f;
+      f.bake(sc, extent, 4);
+      BrickMesher m;
+      m.setLod(true, 70.0f);
+      m.rebuild(f);
+      const auto expectRebuilt = [&](const std::string& what) {
+        BrickMesher fresh;
+        fresh.setLod(true, 70.0f);
+        fresh.rebuild(f);
+        EXPECT_EQ(canonical(m.mesh()), canonical(fresh.mesh()))
+          << sceneName(sc) << " seed " << seed << ", " << what;
+      };
+      std::mt19937 rng(static_cast<unsigned>(seed));
+      std::uniform_real_distribution<float> U(-0.5f * extent, 0.5f * extent);
+      for (int k = 0; k < 8; ++k) {
+        vec3 c(U(rng), U(rng), U(rng));
+        if (sc == Scene::Terrain) c.y = U(rng) * 0.05f; // near the ground
+        const Stroke s = sphereStroke(k % 3 == 0, c, 0.12f * extent);
+        f.applyStroke(s);
+        m.update(f, s.aabbLo(), s.aabbHi());
+        expectRebuilt("stroke " + std::to_string(k));
+      }
+      for (int k = 0; k < 3; ++k) {
+        const auto region = f.undo();
+        ASSERT_TRUE(region.has_value());
+        m.update(f, region->lo, region->hi);
+        expectRebuilt("undo " + std::to_string(k));
+      }
+      if (sc != Scene::Terrain) EXPECT_EQ(unbalancedEdges(m.mesh()), 0); // terrain is open at the walls
+    }
+  }
+}
+
+// The view cut: bricks near the eye stay fine, far ones coarsen, the 2:1
+// stitch still closes the mesh, and moving the eye or sculpting lands on the
+// mesh a fresh rebuild from that eye makes. On a sphere of radius r a cell of
+// size h sags about h^2 / (8 r), so with a 0.25-pixel budget at focal 500 the
+// side next to the eye needs full detail and the far side does not.
+TEST(CmsLod, ViewCutCoarsensWithDistanceAndStaysClosed) {
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 4);
+  for (bool shape : {false, true}) {
+    const auto viewFrom = [](vec3 eye) { return LodView{eye, 500.0f, 0.25f}; };
+    const auto fresh = [&](const LodView& v) {
+      BrickMesher m;
+      m.setLod(shape, 70.0f);
+      m.setView(v);
+      m.rebuild(f);
+      return m;
+    };
+    LodView view = viewFrom(vec3(-2.9f, 0.3f, 0.2f));
+    BrickMesher m;
+    m.setLod(shape, 70.0f);
+    m.setView(view);
+    m.rebuild(f);
+    // The sphere at x = -2 (near the eye) and +2. With the shape test on too,
+    // a smooth sphere coarsens near the eye as well, so only order is certain.
+    const int n = f.cellsPerSide();
+    const int nearLevel = m.levelOfCell(f, ivec3(n / 6, n / 2, n / 2));
+    const int farLevel = m.levelOfCell(f, ivec3(n - 1 - n / 6, n / 2, n / 2));
+    if (shape) {
+      EXPECT_LE(farLevel, nearLevel);
+    } else {
+      EXPECT_EQ(nearLevel, f.brickDepth());
+      EXPECT_LT(farLevel, nearLevel);
+    }
+    EXPECT_EQ(unbalancedEdges(m.mesh()), 0) << "shape " << shape;
+    EXPECT_EQ(m.stats().openLoops, 0u) << "shape " << shape;
+
+    // Walk the eye across the scene: only blocks whose level or neighbour's
+    // level changed are remeshed, and that has to be enough.
+    for (int k = 1; k <= 4; ++k) {
+      view = viewFrom(vec3(-2.9f + 1.4f * float(k), 0.3f, 0.2f));
+      m.setView(view);
+      m.refreshView(f);
+      EXPECT_EQ(canonical(m.mesh()), canonical(fresh(view).mesh())) << "shape " << shape << " step " << k;
+    }
+    const Stroke s = sphereStroke(false, vec3(1.0f, 0.5f, 1.5f), 0.7f);
+    f.applyStroke(s);
+    m.update(f, s.aabbLo(), s.aabbHi());
+    EXPECT_EQ(canonical(m.mesh()), canonical(fresh(view).mesh())) << "shape " << shape << " stroke";
+    EXPECT_EQ(unbalancedEdges(m.mesh()), 0) << "shape " << shape << " stroke";
+    const auto region = f.undo();
+    ASSERT_TRUE(region.has_value());
+    m.update(f, region->lo, region->hi);
+    EXPECT_EQ(canonical(m.mesh()), canonical(fresh(view).mesh())) << "shape " << shape << " undo";
+  }
+}
+
+namespace {
+// unbalancedEdges for terrain: it runs off the domain walls, so the mesh is
+// open there. Only edges more than `margin` inside the walls count.
+int interiorOpenEdges(const ShadedMesh& m, float wall, float margin) {
+  const auto key = [](const vec3& p) {
+    return (i64(std::llround(p.x * 65536.0f)) * 40961ll
+          + i64(std::llround(p.y * 65536.0f))) * 40963ll
+          + i64(std::llround(p.z * 65536.0f));
+  };
+  ankerl::unordered_dense::map<std::pair<i64, i64>, int> dir;
+  ankerl::unordered_dense::map<std::pair<i64, i64>, vec3> mid;
+  const auto& pos = m.positions;
+  for (size_t i = 0; i + 2 < pos.size(); i += 3)
+    for (int e = 0; e < 3; ++e) {
+      const vec3 pa = pos[i + size_t(e)], pb = pos[i + size_t((e + 1) % 3)];
+      const i64 a = key(pa), b = key(pb);
+      if (a == b) continue; // collapsed by the weld, see unbalancedEdges
+      dir[{std::min(a, b), std::max(a, b)}] += (a < b) ? 1 : -1;
+      mid[{std::min(a, b), std::max(a, b)}] = 0.5f * (pa + pb);
+    }
+  int open = 0;
+  for (const auto& [edge, net] : dir)
+    if (net != 0 && !glm::any(glm::greaterThan(glm::abs(mid[edge]), vec3(wall - margin)))) ++open;
+  return open;
+}
+} // namespace
+
+// Gentle terrain is where the stitch is tested hardest: the ground lies almost
+// in the horizontal lattice planes, so coarse edges along it hide ripples, and
+// some blocks reach their level by balancing without ever being tested at it.
+// A coarse cell whose face is stitched to a finer block then saw two crossings
+// on an edge its other face saw once, and its loop stayed open -- 22 holes on
+// a depth-5 terrain, and 124 when ripples on block boundaries were allowed
+// before stitchCut existed.
+TEST(CmsLod, AdaptiveTerrainHasNoHoles) {
+  {
+    BrickField f;
+    f.bake(Scene::Terrain, 256.0f, 5);
+    BrickMesher m;
+    m.setLod(true, 70.0f);
+    m.rebuild(f);
+    const float margin = 2.0f * f.cellSize() * float(1 << (f.brickDepth() - int(m.stats().minLevel)));
+    EXPECT_EQ(interiorOpenEdges(m.mesh(), -f.domainLo(), margin), 0) << "shape cut";
+    m.setLod(false, 70.0f);
+    m.setView(LodView{vec3(-200.0f, 20.0f, -180.0f), 1303.0f, 4.0f});
+    m.rebuild(f);
+    EXPECT_EQ(interiorOpenEdges(m.mesh(), -f.domainLo(), margin), 0) << "view cut";
+  }
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4);
+  BrickMesher m;
+  m.setLod(true, 70.0f);
+  m.rebuild(f);
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<float> U(-150.0f, 150.0f);
+  for (int k = 0; k < 6; ++k) {
+    const Stroke s = sphereStroke(k % 2 == 0, vec3(U(rng), 0.0f, U(rng)), 20.0f);
+    f.applyStroke(s);
+    m.update(f, s.aabbLo(), s.aabbHi());
+    const float margin = 2.0f * f.cellSize() * float(1 << (f.brickDepth() - int(m.stats().minLevel)));
+    EXPECT_EQ(interiorOpenEdges(m.mesh(), -f.domainLo(), margin), 0) << "stroke " << k;
+  }
+}
+
+// This is the regression test for the collapse bug: a brick whose corner cell
+// straddles only via the DIAGONAL neighbour's corner used to collapse anyway,
+// leaving its share of a boundary face uncontoured -- a pinhole. Several seeds,
+// because a single stroke sequence happens to miss the case entirely.
+TEST(CmsLod, SculptingStaysWatertight) {
+  for (int seed : {77, 1, 2, 3, 4, 5}) {
+    BrickField f;
+    f.bake(Scene::Combo, 3.0f, 3);
+    BrickMesher m;
+    m.rebuild(f);
+    ASSERT_EQ(unbalancedEdges(m.mesh()), 0) << "baked field, seed " << seed;
+
+    std::mt19937 rng(static_cast<unsigned>(seed));
+    std::uniform_real_distribution<float> U(-1.5f, 1.5f);
+    for (int k = 0; k < 10; ++k) {
+      const Stroke s = sphereStroke(k % 3 == 0, vec3(U(rng), U(rng), U(rng)), 0.5f);
+      f.applyStroke(s);
+      m.update(f, s.aabbLo(), s.aabbHi());
+      ASSERT_EQ(unbalancedEdges(m.mesh()), 0)
+        << "pinhole after stroke " << k << ", seed " << seed;
+      ASSERT_EQ(m.stats().openLoops, 0u) << "open loop, seed " << seed;
+    }
+  }
+}
+
+TEST(CmsBrickMesh, StrokeIntoAShallowHomogeneousNodeSplitsItFirst) {
+  // A brick is 8^3 full-detail cells, so it may only hang on a node at
+  // brickDepth. Materialising one on a homogeneous leaf higher up indexed the
+  // brick with that node's larger span and read past its 512 corners.
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 4);
+  const vec3 c(2.5f, 2.5f, 2.5f);
+  bool shallow = false;
+  for (u32 i = 0; i < static_cast<u32>(f.nodes().size()); ++i) {
+    const FieldNode& n = f.nodes()[i];
+    if (!n.isLeaf() || n.hasBrick() || int(n.depth) >= f.brickDepth()) continue;
+    vec3 lo, hi;
+    f.nodeBounds(i, lo, hi);
+    shallow |= glm::all(glm::lessThanEqual(lo, c)) && glm::all(glm::lessThanEqual(c, hi));
+  }
+  ASSERT_TRUE(shallow) << "stroke does not land in a shallow homogeneous leaf, proves nothing";
+
+  BrickMesher m;
+  m.rebuild(f);
+  const u32 bricks = f.liveBricks();
+  const auto before = canonical(m.mesh());
+
+  const Stroke s = sphereStroke(true, c, 0.4f);
+  f.applyStroke(s);
+  m.update(f, s.aabbLo(), s.aabbHi());
+  for (const FieldNode& n : f.nodes()) {
+    if (n.hasBrick()) EXPECT_EQ(int(n.depth), f.brickDepth());
+  }
+  EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  EXPECT_EQ(m.stats().openLoops, 0u);
+  EXPECT_NE(canonical(m.mesh()), before);
+
+  const auto region = f.undo();
+  ASSERT_TRUE(region.has_value());
+  m.update(f, region->lo, region->hi);
+  EXPECT_EQ(f.liveBricks(), bricks);
+  EXPECT_EQ(canonical(m.mesh()), before);
+}
+
+// This used to record a limitation -- a brush finer than the LOD cell opening
+// holes -- and it turned out to be the same collapse bug, not anything about
+// LOD. Coarse levels lose detail, as they must, but they stay closed.
+TEST(CmsLod, CoarseLevelsStayWatertightUnderSculpting) {
+  BrickField f;
+  f.bake(Scene::Combo, 3.0f, 3);
+  BrickMesher coarse;
+  coarse.setUniformLevel(2); // cells two fine cells wide
+  coarse.rebuild(f);
+  ASSERT_EQ(unbalancedEdges(coarse.mesh()), 0);
+
+  std::mt19937 rng(77);
+  std::uniform_real_distribution<float> U(-1.5f, 1.5f);
+  for (int k = 0; k < 10; ++k) {
+    const Stroke s = sphereStroke(k % 3 == 0, vec3(U(rng), U(rng), U(rng)), 0.5f);
+    f.applyStroke(s);
+    coarse.update(f, s.aabbLo(), s.aabbHi());
+    ASSERT_EQ(unbalancedEdges(coarse.mesh()), 0) << "hole after stroke " << k;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Adaptive octree read from the store
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Interior edges whose two triangles face (nearly) opposite ways: a fin. The
+// mesh stays closed through a fold, so unbalancedEdges cannot see one. Slivers
+// are left out; their facing is rounding.
+int foldedEdges(const ShadedMesh& m, const vec3& lo, const vec3& hi, float minArea) {
+  const auto key = [](const vec3& p) {
+    return (i64(std::llround(p.x * 65536.0f)) * 40961ll
+          + i64(std::llround(p.y * 65536.0f))) * 40963ll
+          + i64(std::llround(p.z * 65536.0f));
+  };
+  const auto& pos = m.positions;
+  const auto unitNormal = [&](u32 t) {
+    const vec3 n = glm::cross(pos[t + 1] - pos[t], pos[t + 2] - pos[t]);
+    const float l = glm::length(n);
+    return l > 2.0f * minArea ? n / l : vec3(0.0f);
+  };
+  ankerl::unordered_dense::map<std::pair<i64, i64>, std::vector<u32>> byEdge;
+  for (u32 t = 0; t + 2 < pos.size(); t += 3) {
+    const vec3 c = (pos[t] + pos[t + 1] + pos[t + 2]) / 3.0f;
+    if (glm::any(glm::lessThan(c, lo)) || glm::any(glm::greaterThan(c, hi))) continue;
+    for (int e = 0; e < 3; ++e) {
+      const i64 a = key(pos[t + e]), b = key(pos[t + (e + 1) % 3]);
+      if (a != b) byEdge[{std::min(a, b), std::max(a, b)}].push_back(t);
+    }
+  }
+  int folds = 0;
+  for (const auto& [edge, tris] : byEdge) {
+    if (tris.size() != 2) continue;
+    const vec3 na = unitNormal(tris[0]), nb = unitNormal(tris[1]);
+    if (na != vec3(0.0f) && nb != vec3(0.0f) && glm::dot(na, nb) < -0.9f) ++folds;
+  }
+  return folds;
+}
+
+Stroke boxStroke(bool add, vec3 c, float half) {
+  Stroke s;
+  s.add = add;
+  s.isBox = true;
+  s.box.center = c;
+  s.box.half = vec3(half);
+  return s;
+}
+
+// First height above the ground at (x, z).
+float groundHeight(const BrickField& f, float x, float z) {
+  float y = f.domainLo();
+  while (y < -f.domainLo() && f.sample(vec3(x, y, z)) < 0.0f) y += 0.25f;
+  return y;
+}
+
+} // namespace
+
+// Gently sloped ground lies almost in the horizontal lattice faces. The in-plane
+// part of a crossing normal there is short and noisy, and two of them used to
+// meet in a face "feature" well off the contour -- thousands of folded fans on
+// an untouched terrain.
+TEST(CmsBrickMesh, FlatGroundDoesNotFold) {
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4);
+  BrickMesher m;
+  m.rebuild(f);
+  const float cell = f.cellSize();
+  const vec3 inner(-f.domainLo() - 2.0f * cell); // the domain walls cut the terrain open
+  const int folds = foldedEdges(m.mesh(), -inner, inner, 0.01f * cell * cell);
+  EXPECT_LT(folds, int(m.stats().tris / 2000)) << "of " << m.stats().tris << " triangles";
+}
+
+// The fins reported along the base of a box sunk into terrain: an axis-aligned
+// wall meets gentle ground in a crease a few degrees off a lattice plane, which
+// the clamp-and-project feature point never converged on, and a box corner
+// meeting the ground just below a cell's floor, which no point in that cell can
+// hold without folding.
+TEST(CmsBrickMesh, BoxSunkIntoTerrainGrowsNoFins) {
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 5);
+  BrickMesher m;
+  m.rebuild(f);
+  const float cell = f.cellSize();
+  std::mt19937 rng(7);
+  std::uniform_real_distribution<float> U(-150.0f, 150.0f);
+  std::uniform_real_distribution<float> H(3.0f, 14.0f);
+  std::uniform_real_distribution<float> D(-0.7f, 0.7f);
+  int folds = 0;
+  for (int k = 0; k < 16; ++k) {
+    const float x = U(rng), z = U(rng), half = H(rng);
+    const vec3 c(x, groundHeight(f, x, z) + D(rng) * half, z);
+    // Nudged off the lattice as the app does.
+    const Stroke s = boxStroke(k % 4 != 3, c + cell * 1e-3f * vec3(1.0f, 0.618034f, 0.381966f), half);
+    const vec3 lo = s.aabbLo() - vec3(2.0f * cell), hi = s.aabbHi() + vec3(2.0f * cell);
+    f.applyStroke(s);
+    m.update(f, s.aabbLo(), s.aabbHi());
+    folds += foldedEdges(m.mesh(), lo, hi, 0.01f * cell * cell);
+  }
+  EXPECT_LE(folds, 4);
+  EXPECT_EQ(m.stats().openLoops, 674u) << "only the domain walls are open";
+}
+
+// A crossing's normal is the field's gradient: it points out of the solid. A
+// subtract leaves max(d, -brush), so on the brush's surface that is minus the
+// brush's gradient; the brush's own gradient was stored, and every carved
+// surface came out with inward normals. Checked against the corner values:
+// along an edge with a crossing the field rises toward the outside.
+TEST(CmsField, StrokeNormalsPointOutOfTheSolid) {
+  for (bool add : {false, true}) {
+    BrickField f;
+    f.bake(Scene::Combo, 3.0f, 3);
+    const Stroke s = sphereStroke(add, vec3(0.2f, 2.5f, -0.6f), 1.0f);
+    f.applyStroke(s);
+    const ivec3 lo = ivec3(glm::floor((s.aabbLo() - vec3(f.domainLo())) / f.cellSize()));
+    const ivec3 hi = ivec3(glm::ceil((s.aabbHi() - vec3(f.domainLo())) / f.cellSize()));
+    int checked = 0, inward = 0;
+    for (int a = 0; a < 3; ++a)
+      for (int z = lo.z; z <= hi.z; ++z)
+        for (int y = lo.y; y <= hi.y; ++y)
+          for (int x = lo.x; x <= hi.x; ++x) {
+            const ivec3 g(x, y, z);
+            ivec3 g1 = g;
+            g1[a] += 1;
+            vec3 p, n;
+            if (!f.crossing(a, g, p, n)) continue;
+            ++checked;
+            inward += (n[a] > 0.0f) != (f.cornerValue(g1) > f.cornerValue(g));
+          }
+    EXPECT_GT(checked, 100) << (add ? "add" : "subtract");
+    EXPECT_EQ(inward, 0) << (add ? "add" : "subtract") << ", of " << checked;
+  }
+}
+
+// The cavity a sphere carves into a flat face, at random spots and sizes. Its
+// rim had fins from two causes: the inward normals above, which confused the
+// fold guard, and cells where the cavity bites a small pocket off a corner,
+// so the ring is not star-shaped around either the QEF point or the mass
+// point. A crease corner of the ring itself sits in the pocket and fans
+// cleanly; the guard now tries those too.
+TEST(CmsBrickMesh, CavityRimsDoNotFold) {
+  std::mt19937 rng(3);
+  std::uniform_real_distribution<float> U(-1.2f, 1.2f);
+  std::uniform_real_distribution<float> R(0.4f, 1.1f);
+  for (int k = 0; k < 24; ++k) {
+    BrickField f;
+    f.bake(Scene::Combo, 3.0f, 3);
+    BrickMesher m;
+    m.rebuild(f);
+    const float cell = f.cellSize();
+    const vec3 c = vec3(U(rng), 2.5f + 0.3f * U(rng), U(rng) - 1.0f)
+                 + cell * 1e-3f * vec3(1.0f, 0.618034f, 0.381966f); // off the lattice, as the app does
+    const Stroke s = sphereStroke(false, c, R(rng));
+    f.applyStroke(s);
+    m.update(f, s.aabbLo(), s.aabbHi());
+    EXPECT_EQ(foldedEdges(m.mesh(), s.aabbLo() - vec3(cell), s.aabbHi() + vec3(cell), 0.01f * cell * cell), 0)
+      << "cavity " << k;
+    EXPECT_EQ(unbalancedEdges(m.mesh()), 0) << "cavity " << k;
+  }
+}
+
+
+namespace {
+std::string snapshot(const BrickField& f) {
+  std::ostringstream out(std::ios::binary);
+  f.save(out);
+  return out.str();
+}
+BrickField restored(const std::string& bytes) {
+  std::istringstream in(bytes, std::ios::binary);
+  BrickField f;
+  f.load(in);
+  return f;
+}
+} // namespace
+
+// A loaded field is the saved one: every corner, every crossing the mesher can
+// read, the same mesh at full detail and under the adaptive cut, and the same
+// response to the next stroke.
+TEST(CmsFieldIo, RoundTripIsExact) {
+  for (Scene sc : {Scene::Combo, Scene::Terrain}) {
+    const float extent = sc == Scene::Terrain ? 256.0f : 3.0f;
+    BrickField f;
+    f.bake(sc, extent, 3);
+    std::mt19937 rng(5);
+    std::uniform_real_distribution<float> U(-0.5f * extent, 0.5f * extent);
+    for (int k = 0; k < 6; ++k) {
+      vec3 c(U(rng), U(rng), U(rng));
+      if (sc == Scene::Terrain) c.y = U(rng) * 0.05f;
+      f.applyStroke(sphereStroke(k % 2 == 0, c, 0.15f * extent));
+    }
+    const std::string bytes = snapshot(f);
+    BrickField g = restored(bytes);
+    std::printf("%s: %zu bytes on disk, %zu in memory, %u bricks\n", sceneName(sc), bytes.size(), f.bytes(), f.liveBricks());
+
+    EXPECT_EQ(g.extent(), f.extent());
+    EXPECT_EQ(g.brickDepth(), f.brickDepth());
+    EXPECT_EQ(g.liveBricks(), f.liveBricks());
+    EXPECT_EQ(g.editCount(), 0u);
+    const int n = f.cellsPerSide();
+    int corners = 0, crossings = 0;
+    for (int z = 0; z <= n; ++z)
+      for (int y = 0; y <= n; ++y)
+        for (int x = 0; x <= n; ++x) {
+          const ivec3 c(x, y, z);
+          corners += f.cornerValue(c) != g.cornerValue(c);
+          for (int a = 0; a < 3; ++a) {
+            vec3 p0, n0, p1, n1;
+            const bool h0 = f.crossing(a, c, p0, n0), h1 = g.crossing(a, c, p1, n1);
+            crossings += h0 != h1 || (h0 && (p0 != p1 || n0 != n1));
+          }
+        }
+    EXPECT_EQ(corners, 0) << sceneName(sc);
+    EXPECT_EQ(crossings, 0) << sceneName(sc);
+
+    for (bool lod : {false, true}) {
+      BrickMesher a, b;
+      a.setLod(lod, 70.0f);
+      b.setLod(lod, 70.0f);
+      a.rebuild(f);
+      b.rebuild(g);
+      EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh())) << sceneName(sc) << " lod " << lod;
+    }
+
+    // Sculpting carries on as if nothing happened. (The occupancy masks and
+    // subtree counts are rebuilt on load; a wrong one would show here.)
+    const Stroke s = sphereStroke(false, vec3(0.1f, 0.0f, 0.2f) * extent, 0.2f * extent);
+    f.applyStroke(s);
+    g.applyStroke(s);
+    BrickMesher a, b;
+    a.setLod(true, 70.0f);
+    b.setLod(true, 70.0f);
+    a.rebuild(f);
+    b.rebuild(g);
+    EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh())) << sceneName(sc) << " after a stroke";
+    EXPECT_EQ(snapshot(f), snapshot(g)) << sceneName(sc) << " after a stroke";
+  }
+}
+
+TEST(CmsFieldIo, BadInputThrowsAndLeavesTheFieldAlone) {
+  BrickField f;
+  f.bake(Scene::Sphere, 3.0f, 2);
+  const std::string good = snapshot(f);
+
+  BrickField g;
+  g.bake(Scene::Torus, 3.0f, 2);
+  const std::string before = snapshot(g);
+  const auto rejects = [&](std::string bytes, const char* what) {
+    std::istringstream in(bytes, std::ios::binary);
+    EXPECT_THROW(g.load(in), std::runtime_error) << what;
+    EXPECT_EQ(snapshot(g), before) << what;
+  };
+  rejects(good.substr(0, good.size() / 2), "truncated");
+  rejects("", "empty");
+  std::string flipped = good;
+  flipped[flipped.size() / 2] ^= 0x10;
+  rejects(flipped, "a flipped bit");
+  std::string magic = good;
+  magic[0] = 'X';
+  rejects(magic, "wrong magic");
+}

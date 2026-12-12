@@ -53,6 +53,14 @@ final class ForgeSession: @unchecked Sendable {
     var clipMode = ClipMode.off
     /// True while an OS file drag is hovering over the window.
     var dropTargeted = false
+    /// Interactive CSG sculpt brush state for a selected Terrain node.
+    var sculptActive = false
+    var sculptAdd = false
+    var sculptBox = false
+    var sculptRadius: Float = 3.0
+    var terrainSeed: UInt32 = 7
+    var terrainExtent: Float = 32.0
+    var terrainDepth: Int32 = 3
 
     enum ClipMode: UInt8 { case off = 0, hold = 1, play = 2, loop = 3 }
 
@@ -433,6 +441,46 @@ final class ForgeSession: @unchecked Sendable {
     func setEnvironment(_ path: String) {
         link.send("SetEnvironment") { engine in
             try await engine.setEnvironment(path: path)
+        }
+    }
+
+    var terrainSelected: Bool {
+        scene.nodes.first(where: { $0.id == scene.selected })?.shape == .terrain
+    }
+
+    func setSculpt(
+        active: Bool? = nil,
+        add: Bool? = nil,
+        isBox: Bool? = nil,
+        radius: Float? = nil
+    ) {
+        if let active { sculptActive = active }
+        if let add { sculptAdd = add }
+        if let isBox { sculptBox = isBox }
+        if let radius { sculptRadius = max(0.25, min(radius, 32.0)) }
+        let a = sculptActive, ad = sculptAdd, bx = sculptBox, r = sculptRadius
+        link.send("SetSculptBrush") { engine in
+            try await engine.setSculptBrush(active: a, add: ad, isBox: bx, radius: r)
+        }
+    }
+
+    func sculptUndo() {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("SculptUndo") { engine in
+            try await engine.sculptUndo(nodeId: id)
+        }
+    }
+
+    func applyTerrainConfig(seed: UInt32? = nil, extent: Float? = nil, brickDepth: Int32? = nil) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        if let seed { terrainSeed = seed }
+        if let extent { terrainExtent = max(2.0, min(extent, 256.0)) }
+        if let brickDepth { terrainDepth = max(1, min(brickDepth, 4)) }
+        let s = terrainSeed, e = terrainExtent, d = terrainDepth
+        link.send("SetTerrainConfig") { engine in
+            try await engine.setTerrainConfig(nodeId: id, seed: s, extent: e, brickDepth: d)
         }
     }
 

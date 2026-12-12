@@ -139,6 +139,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var volume: VolumeRecord?
         public var camera: CameraConfig?
         public var light: LightConfig?
+        public var terrain: TerrainConfig?
     }
 
     /// A public parameter exposed by a scene to host apps embedding it via `BakedScene`.
@@ -220,7 +221,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 glass: node.glass.map(GlassRecord.init),
                 volume: node.volume.map(VolumeRecord.init),
                 camera: node.camera,
-                light: node.light
+                light: node.light,
+                terrain: node.terrain
             )
         }
     }
@@ -271,7 +273,8 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 volume: record.volume?.volume,
                 glass: record.glass?.glass,
                 camera: record.camera,
-                light: record.light
+                light: record.light,
+                terrain: record.terrain
             )
             scene.adopt(node)
         }
