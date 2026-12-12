@@ -4,6 +4,7 @@
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
+#include "voxel/cms/parallel.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -263,30 +264,47 @@ struct LFCmsVolume {
       gpuMesher->readMesh(gpuReadback);
       appendShadedIntoChunks(gpuReadback, mask, lo, invCell, maxIdx);
     } else {
-      uint32_t split = 0;
+      // The bricks this sync reads, in the mesher's order. Their entries are
+      // all made before any is split: an insert can move the others.
+      struct Visit {
+        u32 node;
+        const cms::ShadedMesh *mesh;
+        uint64_t version;
+        BrickChunks *chunks = nullptr;
+      };
+      std::vector<Visit> visits;
       mesher.forEachCachedBrick([&](u32 node, const cms::ShadedMesh &bm, uint64_t version) {
         if (bm.indices.empty()) return;
         vec3 blo, bhi;
         field.nodeBounds(node, blo, bhi);
         if ((chunksInBounds(blo, bhi) & mask) == 0) return;
-        BrickChunks &bc = brickChunks[node];
-        if (bc.version != version) {
-          bc.version = version;
-          splitBrick(bm, bc, lo, invCell, maxIdx);
-          ++split;
-        }
-        for (const auto &[cid, verts] : bc.parts) {
+        brickChunks[node];
+        visits.push_back({node, &bm, version});
+      });
+      std::vector<Visit *> stale;
+      for (Visit &v : visits) {
+        v.chunks = &brickChunks.find(v.node)->second;
+        if (v.chunks->version != v.version) stale.push_back(&v);
+      }
+      // Each brick's split writes only its own entry and reads the field.
+      cms::parallelFor(stale.size(), [&](size_t i) {
+        Visit &v = *stale[i];
+        v.chunks->version = v.version;
+        splitBrick(*v.mesh, *v.chunks, lo, invCell, maxIdx);
+      });
+      for (const Visit &v : visits) {
+        for (const auto &[cid, verts] : v.chunks->parts) {
           if (!(mask & (uint64_t(1) << cid))) continue;
           LFCmsChunkMesh &ch = chunks[cid];
           const uint32_t base = static_cast<uint32_t>(ch.vertices.size());
           ch.vertices.insert(ch.vertices.end(), verts.begin(), verts.end());
           for (uint32_t i = 0; i < verts.size(); ++i) ch.indices.push_back(base + i);
         }
-      });
+      }
       // Bricks the mesher stopped meshing leave entries behind; sweep them
       // once they outnumber the live ones noticeably.
       if (brickChunks.size() > mesher.cachedBricks() + 256) pruneBrickChunks();
-      ZoneTextF("bricks split: %u", split);
+      ZoneTextF("bricks split: %zu", stale.size());
     }
     uint64_t changed = 0;
     for (uint32_t c = 0; c < kChunkCount; ++c) {

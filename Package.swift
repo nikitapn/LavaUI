@@ -499,6 +499,9 @@ var targets: [Target] = [
             .headerSearchPath("third-party"),
             .headerSearchPath("../../canvas/third-party/hlslpp/include"),
             .headerSearchPath("../../canvas/third-party/tracy/public"),
+            // Taskflow (header-only, submodule): the worker pool behind
+            // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
+            .headerSearchPath("../../canvas/third-party/taskflow"),
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan")]
     ),

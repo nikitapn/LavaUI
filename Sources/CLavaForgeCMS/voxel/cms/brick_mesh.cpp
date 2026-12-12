@@ -1,4 +1,5 @@
 #include "voxel/cms/brick_mesh.hpp"
+#include "voxel/cms/parallel.hpp"
 
 #include <chrono>
 #include <cmath>
@@ -290,40 +291,55 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
     cut_.forEachBlock(field, [&](u32 node, ivec3) { selected.push_back(node); });
   }
 
-  for (const u32 node : selected) {
-    {
-      {
-        const u8 lv = field.nodes()[node].depth;
-        stats_.minLevel = std::min(stats_.minLevel, u32(lv));
-        stats_.maxLevel = std::max(stats_.maxLevel, u32(lv));
+  // Which blocks need meshing, decided in order; the meshing itself runs on
+  // the worker pool (meshBrick reads the field and the cut and writes only
+  // its own Cached); the results go in in the same order as before, so the
+  // cache's order and every version number are what a serial loop gave.
+  std::vector<u8> reuse(selected.size(), 0);
+  std::vector<size_t> toMesh;
+  for (size_t k = 0; k < selected.size(); ++k) {
+    const u32 node = selected[k];
+    const u8 lv = field.nodes()[node].depth;
+    stats_.minLevel = std::min(stats_.minLevel, u32(lv));
+    stats_.maxLevel = std::max(stats_.maxLevel, u32(lv));
 
-        const ivec3 b = field.nodes()[node].index
-                      * (1 << (field.brickDepth() - int(lv)));
-        bool dirty = before.empty()
-                  || blockStale(b, 1 << (field.brickDepth() - int(lv)));
-        if (!dirty && lo && hi) {
-          vec3 nlo, nhi;
-          field.nodeBounds(node, nlo, nhi);
-          dirty = !(hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi));
-        }
-        if (!dirty) {
-          const auto it = cache_.find(node);
-          if (it != cache_.end()) {
-            next.emplace(node, std::move(it->second));
-            continue;
-          }
-          dirty = true;
-        }
-        // Cached even when it comes out empty: a node with no surface would
-        // otherwise miss the cache and be re-meshed on every single update.
-        Cached c;
-        meshBrick(field, node, c);
-        c.version = nextVersion_++;
-        ++remeshed;
-        changed_.push_back(node);
-        next.emplace(node, std::move(c));
-      }
+    const ivec3 b = field.nodes()[node].index
+                  * (1 << (field.brickDepth() - int(lv)));
+    bool dirty = before.empty()
+              || blockStale(b, 1 << (field.brickDepth() - int(lv)));
+    if (!dirty && lo && hi) {
+      vec3 nlo, nhi;
+      field.nodeBounds(node, nlo, nhi);
+      dirty = !(hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi));
     }
+    if (!dirty && cache_.find(node) != cache_.end()) {
+      reuse[k] = 1;
+      continue;
+    }
+    toMesh.push_back(k);
+  }
+  std::vector<Cached> meshed(toMesh.size());
+  {
+    ZoneScopedN("Brick CMS mesh bricks");
+    ZoneValue(uint64_t(toMesh.size()));
+    parallelFor(toMesh.size(), [&](size_t i) {
+      meshBrick(field, selected[toMesh[i]], meshed[i]);
+    });
+  }
+  size_t m = 0;
+  for (size_t k = 0; k < selected.size(); ++k) {
+    const u32 node = selected[k];
+    if (reuse[k]) {
+      next.emplace(node, std::move(cache_.find(node)->second));
+      continue;
+    }
+    // Cached even when it comes out empty: a node with no surface would
+    // otherwise miss the cache and be re-meshed on every single update.
+    Cached& c = meshed[m++];
+    c.version = nextVersion_++;
+    ++remeshed;
+    changed_.push_back(node);
+    next.emplace(node, std::move(c));
   }
   // Blocks the new cut no longer meshes: their triangles are gone.
   for (const auto& [node, c] : cache_)

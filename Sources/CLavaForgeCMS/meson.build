@@ -9,6 +9,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'third-party',
     '../../canvas/third-party/hlslpp/include',
     '../../canvas/third-party/tracy/public',
+    '../../canvas/third-party/taskflow',
   )
 
   cms_test_exe = executable(
@@ -26,9 +27,10 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'voxel/cms/field_io.cpp',
       'voxel/cms/gpu_brick_mesh.cpp',
       'voxel/cms/stamp.cpp',
+      'voxel/cms/parallel.cpp',
     ],
     include_directories: cms_inc,
-    dependencies: [vulkan_dep, gtest_dep, gmock_dep],
+    dependencies: [vulkan_dep, gtest_dep, gmock_dep, dependency('threads')],
     override_options: ['optimization=2'],
   )
 

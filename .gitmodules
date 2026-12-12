@@ -18,3 +18,7 @@
 	path = canvas/third-party/hlslpp
 	url = https://github.com/redorav/hlslpp.git
 	shallow = true
+[submodule "canvas/third-party/taskflow"]
+	path = canvas/third-party/taskflow
+	url = https://github.com/taskflow/taskflow.git
+	shallow = true
