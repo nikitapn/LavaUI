@@ -117,8 +117,12 @@ final class TextureCache {
         return slot
     }
 
-    /// Loads an optional equirectangular `.hdr` environment map into the
-    /// renderer (or reverts to the built-in studio gradient when `path` is nil).
+    /// Loads an optional environment map into the renderer:
+    /// - `nil` or empty: reverts to the built-in procedural studio gradient.
+    /// - A directory containing 6 cubemap faces (`posx/negx/posy/negy/posz/negz`,
+    ///   `px/nx/py/ny/pz/nz`, or `right/left/top/bottom/front/back`): loads as a
+    ///   skybox + IBL cubemap.
+    /// - A Radiance `.hdr` file: loads as an equirectangular IBL environment.
     func setEnvironment(
         path: String?, baseURL: URL, renderer: OpaquePointer, log: (String) -> Void
     ) {
@@ -130,8 +134,18 @@ final class TextureCache {
         let url = path.hasPrefix("/")
             ? URL(fileURLWithPath: path)
             : baseURL.appendingPathComponent(path)
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            log("environment not found: \(url.path)")
+            return
+        }
+        if isDir.boolValue {
+            loadCubemapDirectory(url: url, renderer: renderer, log: log)
+            return
+        }
         guard let data = try? Data(contentsOf: url), !data.isEmpty else {
-            log("environment HDR not found: \(url.path)")
+            log("environment HDR unreadable: \(url.path)")
             return
         }
         let rc: Int32 = data.withUnsafeBytes { raw in
@@ -142,6 +156,86 @@ final class TextureCache {
             log("environment HDR failed (\(url.lastPathComponent)): \(cText(error))")
         } else {
             log("loaded environment HDR \(url.lastPathComponent)")
+        }
+    }
+
+    private func loadCubemapDirectory(
+        url: URL, renderer: OpaquePointer, log: (String) -> Void
+    ) {
+        let entries = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "hdr"]
+        let files = entries.filter {
+            imageExts.contains(($0 as NSString).pathExtension.lowercased())
+        }
+        // Vulkan cubemap layer order: [+X, -X, +Y, -Y, +Z, -Z].
+        let faceTokens: [[String]] = [
+            ["posx", "px", "right", "+x"],
+            ["negx", "nx", "left", "-x"],
+            ["posy", "py", "top", "up", "+y"],
+            ["negy", "ny", "bottom", "down", "-y"],
+            ["posz", "pz", "front", "+z"],
+            ["negz", "nz", "back", "-z"],
+        ]
+        var faceData: [Data] = []
+        faceData.reserveCapacity(6)
+        for (idx, tokens) in faceTokens.enumerated() {
+            guard let match = files.first(where: { name in
+                let stem = (name as NSString).deletingPathExtension.lowercased()
+                return tokens.contains(where: { tok in
+                    stem == tok || stem.hasSuffix("_\(tok)") || stem.hasSuffix("-\(tok)")
+                })
+            }) else {
+                log("cubemap \(url.lastPathComponent): missing face \(idx) (\(tokens[0]))")
+                return
+            }
+            let faceURL = url.appendingPathComponent(match)
+            guard let data = try? Data(contentsOf: faceURL), !data.isEmpty else {
+                log("cubemap \(url.lastPathComponent): could not read \(match)")
+                return
+            }
+            faceData.append(data)
+        }
+
+        var error = [CChar](repeating: 0, count: 256)
+        let rc: Int32 = withFacePointers(faceData) { ptrs, sizes in
+            lf_renderer_set_skybox_cubemap(renderer, ptrs, sizes, &error, error.count)
+        }
+        if rc != 0 {
+            log("cubemap failed (\(url.lastPathComponent)): \(cText(error))")
+        } else {
+            log("loaded skybox cubemap \(url.lastPathComponent)")
+        }
+    }
+
+    private func withFacePointers(
+        _ faces: [Data],
+        _ body: (UnsafePointer<UnsafePointer<UInt8>?>, UnsafePointer<Int>) -> Int32
+    ) -> Int32 {
+        let sizes = faces.map(\.count)
+        return faces[0].withUnsafeBytes { b0 in
+            faces[1].withUnsafeBytes { b1 in
+                faces[2].withUnsafeBytes { b2 in
+                    faces[3].withUnsafeBytes { b3 in
+                        faces[4].withUnsafeBytes { b4 in
+                            faces[5].withUnsafeBytes { b5 in
+                                let ptrs: [UnsafePointer<UInt8>?] = [
+                                    b0.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    b1.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    b2.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    b3.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    b4.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                    b5.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                                ]
+                                return ptrs.withUnsafeBufferPointer { pBuf in
+                                    sizes.withUnsafeBufferPointer { sBuf in
+                                        body(pBuf.baseAddress!, sBuf.baseAddress!)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

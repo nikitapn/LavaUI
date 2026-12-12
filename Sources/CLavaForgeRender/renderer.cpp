@@ -15,7 +15,7 @@ LFRenderer::~LFRenderer() {
   if (gpu.device) {
     for (VkPipeline p : {blendPipeline, glassPipeline, copyPipeline,
                          linePipeline, overlayTriPipeline, shadowPipeline,
-                         waxPipeline}) {
+                         waxPipeline, skyboxPipeline}) {
       if (p) vkDestroyPipeline(gpu.device, p, nullptr);
     }
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
@@ -383,18 +383,42 @@ int lf_renderer_set_environment_hdr(LFRenderer *r,
                                     char *error,
                                     size_t error_capacity) {
   if (!bytes || byte_count == 0) {
-    if (r->envTexIndex >= 0) {
-      r->textures.remove(r->envTexIndex);
-      r->envTexIndex = -1;
-      r->envMaxLod = 0.0f;
-    }
+    if (r->envTexIndex >= 0) r->textures.remove(r->envTexIndex);
+    r->textures.clearSkybox();
+    r->envTexIndex = -1;
+    r->envMaxLod = 0.0f;
     return 0;
   }
   float maxLod = 0.0f;
   const int32_t slot = r->textures.addHdr(bytes, byte_count, maxLod, error, error_capacity);
   if (slot < 0) return -1;
   if (r->envTexIndex >= 0) r->textures.remove(r->envTexIndex);
+  r->textures.clearSkybox();
   r->envTexIndex = slot;
+  r->envMaxLod = maxLod;
+  return 0;
+}
+
+int lf_renderer_set_skybox_cubemap(LFRenderer *r,
+                                   const uint8_t *const face_bytes[6],
+                                   const size_t face_sizes[6],
+                                   char *error,
+                                   size_t error_capacity) {
+  if (!face_bytes || !face_sizes) {
+    r->textures.clearSkybox();
+    if (r->envTexIndex == -2) {
+      r->envTexIndex = -1;
+      r->envMaxLod = 0.0f;
+    }
+    return 0;
+  }
+  float maxLod = 0.0f;
+  if (!r->textures.setSkyboxCubemap(face_bytes, face_sizes, maxLod, error,
+                                    error_capacity)) {
+    return -1;
+  }
+  if (r->envTexIndex >= 0) r->textures.remove(r->envTexIndex);
+  r->envTexIndex = -2;
   r->envMaxLod = maxLod;
   return 0;
 }

@@ -404,17 +404,35 @@ final class ForgeSession: @unchecked Sendable {
         importModel(url.path, select: true)
     }
 
-    /// Imports `.glb` / `.gltf` files dropped onto the window.
+    /// Imports `.glb` / `.gltf` files, or sets a skybox cubemap folder / `.hdr`
+    /// environment dropped onto the window.
     func acceptDrop(_ urls: [URL]) {
         dropTargeted = false
-        let models = urls.filter { ["glb", "gltf"].contains($0.pathExtension.lowercased()) }
-        let ignored = urls.filter { !["glb", "gltf"].contains($0.pathExtension.lowercased()) }
-        for url in models {
-            importModel(url.path, select: true)
+        var handled = false
+        var ignored: [URL] = []
+        for url in urls {
+            let ext = url.pathExtension.lowercased()
+            var isDir: ObjCBool = false
+            let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if ["glb", "gltf"].contains(ext) {
+                importModel(url.path, select: true)
+                handled = true
+            } else if ext == "hdr" || (exists && isDir.boolValue) {
+                setEnvironment(url.path)
+                handled = true
+            } else {
+                ignored.append(url)
+            }
         }
-        if models.isEmpty, !ignored.isEmpty {
+        if !handled, !ignored.isEmpty {
             let names = ignored.map(\.lastPathComponent).joined(separator: ", ")
-            notice = "Unsupported file: \(names) (drop .glb or .gltf)"
+            notice = "Unsupported file: \(names) (drop .glb, .gltf, .hdr, or a cubemap folder)"
+        }
+    }
+
+    func setEnvironment(_ path: String) {
+        link.send("SetEnvironment") { engine in
+            try await engine.setEnvironment(path: path)
         }
     }
 

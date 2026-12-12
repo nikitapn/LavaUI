@@ -300,6 +300,17 @@ int lf_renderer_set_environment_hdr(LFRenderer *renderer,
                                     char *error,
                                     size_t error_capacity);
 
+/// Loads a 6-face cubemap (PNG, JPEG, HDR, etc.) in Vulkan layer order:
+/// [+X, -X, +Y, -Y, +Z, -Z], generates full mipmaps, and sets it as the active
+/// skybox and environment cubemap. Pass NULL for `face_bytes` to clear the
+/// skybox. All 6 faces must decode to the same square dimensions.
+/// Returns 0 on success, -1 with a reason in `error`.
+int lf_renderer_set_skybox_cubemap(LFRenderer *renderer,
+                                   const uint8_t *const face_bytes[6],
+                                   const size_t face_sizes[6],
+                                   char *error,
+                                   size_t error_capacity);
+
 /// Reads back the last rendered frame of `target` (buffer `index`) from the GPU
 /// and encodes it as PNG. Returns a heap buffer (free with `lf_free`) and sets
 /// `*out_bytes`, `*out_width`, `*out_height`, or NULL with a reason in `error`.

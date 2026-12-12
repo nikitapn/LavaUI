@@ -886,6 +886,16 @@ final class Engine: @unchecked Sendable {
         return try edit("Import \(file)") { try importModelUnrecorded(path) }
     }
 
+    func setEnvironment(_ path: String) {
+        environmentPath = path.isEmpty ? nil : path
+        if let renderer {
+            let baseURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            textures.setEnvironment(path: environmentPath, baseURL: baseURL,
+                                    renderer: renderer, log: log)
+        }
+        dirty = true
+    }
+
     private func importModelUnrecorded(_ path: String) throws -> ForgeImport {
         let model: GLTFModel
         do {

@@ -560,6 +560,15 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       }
     }
   }
+  // Skybox: drawn inside Pass 1 at z = 1.0 (depth test LESS_OR_EQUAL, no write)
+  // so opaque/wax early-Z rejects covered pixels and Pass 2 glass refracts the
+  // resolved background naturally. Skipped for transparent targets (LavaLock)
+  // and non-wireframe debug views (normals, etc.).
+  if (textures.hasSkybox && skyboxPipeline && camera.clear[3] > 0.5f &&
+      (debugView & ~LF_DEBUG_WIREFRAME) == 0) {
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, skyboxPipeline);
+    vkCmdDraw(b.cmd, 3, 1, 0, 0);
+  }
   // The same triangles again as edges (debug view), then the push put back:
   // the see-through pass draws with the mesh shaders too.
   if (showWire) {

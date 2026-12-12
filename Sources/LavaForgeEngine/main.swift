@@ -174,6 +174,7 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func redo() { engine.redo() }
     override func resetScene() { engine.resetScene() }
     override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
+    override func setEnvironment(path: String) throws { engine.setEnvironment(path) }
 
     override func crash() {
         log("crashing, as asked")

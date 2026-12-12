@@ -30,9 +30,13 @@ struct TextureStore {
   VkDescriptorPool pool = VK_NULL_HANDLE;
   VkDescriptorSet set = VK_NULL_HANDLE;
   VkSampler sampler = VK_NULL_HANDLE;
+  VkSampler cubeSampler = VK_NULL_HANDLE;
   uint32_t capacity = 0;
   std::vector<Texture> slots;
   std::vector<uint32_t> freeSlots;
+  Texture dummyCube;
+  Texture skyboxCube;
+  bool hasSkybox = false;
 
   /// Creates the bindless descriptor set layout, pool, set, and mipmapped
   /// anisotropic sampler.
@@ -55,6 +59,15 @@ struct TextureStore {
   int32_t addHdr(const uint8_t *bytes, size_t byteCount, float &outMaxLod,
                  char *error, size_t cap);
 
+  /// Decodes 6 encoded face images ([+X, -X, +Y, -Y, +Z, -Z]) and uploads a
+  /// mipmapped cubemap bound at set 2, binding 1 (`skyboxCube`).
+  bool setSkyboxCubemap(const uint8_t *const faceBytes[6],
+                        const size_t faceSizes[6], float &outMaxLod,
+                        char *error, size_t cap);
+
+  /// Clears the active skybox cubemap and rebinds the 1x1 black dummy cubemap.
+  void clearSkybox();
+
   /// Frees a bindless texture slot after the GPU finishes using it.
   void remove(int32_t index);
 
@@ -62,6 +75,10 @@ private:
   int32_t uploadPixels(const void *pixels, VkDeviceSize byteSize,
                        uint32_t width, uint32_t height, VkFormat format,
                        uint32_t *outMipLevels, char *error, size_t cap);
+  bool uploadCubemap(const void *facePixels[6], VkDeviceSize faceByteSize,
+                     uint32_t size, VkFormat format, Texture &outTex,
+                     char *error, size_t cap);
+  void bindSkyboxView(VkImageView view);
   void destroyTexture(Texture &tex);
 };
 

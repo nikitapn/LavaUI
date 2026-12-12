@@ -10,6 +10,7 @@
 #include "material.glsl"
 
 layout(set = 2, binding = 0) uniform sampler2D textures[];
+layout(set = 2, binding = 1) uniform samplerCube skyboxCube;
 
 #ifdef RAY_TRACED
 #include "rt_shadow.glsl"
@@ -86,6 +87,10 @@ vec2 dirToEquirectUV(vec3 d) {
 }
 
 vec3 evalEnvironment(vec3 dir, float roughness) {
+  if (envTexIndex == -2) {
+    float lod = clamp(roughness, 0.0, 1.0) * envMaxLod;
+    return textureLod(skyboxCube, normalize(dir), lod).rgb;
+  }
   if (envTexIndex >= 0) {
     float lod = clamp(roughness, 0.0, 1.0) * envMaxLod;
     return textureLod(textures[nonuniformEXT(envTexIndex)],

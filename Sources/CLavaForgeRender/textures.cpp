@@ -7,9 +7,12 @@ namespace lf {
 
 TextureStore::~TextureStore() {
   if (!gpu.device) return;
+  destroyTexture(skyboxCube);
+  destroyTexture(dummyCube);
   for (Texture &tex : slots) destroyTexture(tex);
   slots.clear();
   freeSlots.clear();
+  if (cubeSampler) vkDestroySampler(gpu.device, cubeSampler, nullptr);
   if (sampler) vkDestroySampler(gpu.device, sampler, nullptr);
   if (pool) vkDestroyDescriptorPool(gpu.device, pool, nullptr);
   if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
@@ -24,26 +27,36 @@ void TextureStore::destroyTexture(Texture &tex) {
 bool TextureStore::create(char *error, size_t cap) {
   capacity = std::max<uint32_t>(gpu.maxBindlessTextures, 16u);
 
-  VkDescriptorSetLayoutBinding binding{
-    .binding = 0,
-    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    .descriptorCount = capacity,
-    .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+  VkDescriptorSetLayoutBinding bindings[2] = {
+    {
+      .binding = 0,
+      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .descriptorCount = capacity,
+      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    },
+    {
+      .binding = 1,
+      .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+      .descriptorCount = 1,
+      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+    },
   };
-  VkDescriptorBindingFlags bindingFlags =
+  VkDescriptorBindingFlags bindingFlags[2] = {
     VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT |
-    VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT;
+      VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+    VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT,
+  };
   VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
-    .bindingCount = 1,
-    .pBindingFlags = &bindingFlags,
+    .bindingCount = 2,
+    .pBindingFlags = bindingFlags,
   };
   VkDescriptorSetLayoutCreateInfo layoutInfo{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
     .pNext = &flagsInfo,
     .flags = VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT,
-    .bindingCount = 1,
-    .pBindings = &binding,
+    .bindingCount = 2,
+    .pBindings = bindings,
   };
   if (vkCreateDescriptorSetLayout(gpu.device, &layoutInfo, nullptr, &setLayout) != VK_SUCCESS) {
     say(error, cap, "bindless texture set layout failed");
@@ -52,7 +65,7 @@ bool TextureStore::create(char *error, size_t cap) {
 
   VkDescriptorPoolSize poolSize{
     .type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-    .descriptorCount = capacity,
+    .descriptorCount = capacity + 1,
   };
   VkDescriptorPoolCreateInfo poolInfo{
     .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
@@ -94,6 +107,24 @@ bool TextureStore::create(char *error, size_t cap) {
     say(error, cap, "bindless texture sampler failed");
     return false;
   }
+  VkSamplerCreateInfo cubeSamplerInfo = samplerInfo;
+  cubeSamplerInfo.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  cubeSamplerInfo.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  cubeSamplerInfo.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
+  if (vkCreateSampler(gpu.device, &cubeSamplerInfo, nullptr, &cubeSampler) != VK_SUCCESS) {
+    say(error, cap, "cubemap sampler failed");
+    return false;
+  }
+
+  // Bind a 1x1 black cubemap at binding 1 so shaders always see a valid
+  // `samplerCube` even when no skybox is loaded.
+  static const uint8_t kBlack[4] = {0, 0, 0, 255};
+  const void *dummyFaces[6] = {kBlack, kBlack, kBlack, kBlack, kBlack, kBlack};
+  if (!uploadCubemap(dummyFaces, 4, 1, VK_FORMAT_R8G8B8A8_SRGB, dummyCube,
+                     error, cap)) {
+    return false;
+  }
+  bindSkyboxView(dummyCube.view);
   return true;
 }
 
@@ -409,6 +440,306 @@ void TextureStore::remove(int32_t index) {
   vkDeviceWaitIdle(gpu.device);
   destroyTexture(slots[size_t(index)]);
   freeSlots.push_back(uint32_t(index));
+}
+
+void TextureStore::bindSkyboxView(VkImageView view) {
+  VkDescriptorImageInfo imgDesc{
+    .sampler = cubeSampler,
+    .imageView = view,
+    .imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+  };
+  VkWriteDescriptorSet write{
+    .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+    .dstSet = set,
+    .dstBinding = 1,
+    .dstArrayElement = 0,
+    .descriptorCount = 1,
+    .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+    .pImageInfo = &imgDesc,
+  };
+  vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+}
+
+bool TextureStore::uploadCubemap(const void *facePixels[6],
+                                 VkDeviceSize faceByteSize, uint32_t size,
+                                 VkFormat format, Texture &outTex,
+                                 char *error, size_t cap) {
+  uint32_t mipLevels = 1;
+  for (uint32_t d = size; d > 1; d >>= 1) ++mipLevels;
+
+  VkFormatProperties fmtProps{};
+  vkGetPhysicalDeviceFormatProperties(gpu.physical, format, &fmtProps);
+  const bool canBlit =
+    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 &&
+    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0 &&
+    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
+  if (!canBlit) mipLevels = 1;
+
+  Texture tex;
+  tex.width = size;
+  tex.height = size;
+  tex.mipLevels = mipLevels;
+
+  Allocation staging;
+  const VkDeviceSize totalSize = faceByteSize * 6;
+  if (!gpu.allocateShared(staging, totalSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+    say(error, cap, "cubemap staging buffer failed");
+    return false;
+  }
+  auto *dst = static_cast<uint8_t *>(staging.mapped);
+  for (uint32_t f = 0; f < 6; ++f) {
+    std::memcpy(dst + f * faceByteSize, facePixels[f], size_t(faceByteSize));
+  }
+
+  VkImageCreateInfo imgInfo{
+    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    .flags = VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT,
+    .imageType = VK_IMAGE_TYPE_2D,
+    .format = format,
+    .extent = {size, size, 1},
+    .mipLevels = mipLevels,
+    .arrayLayers = 6,
+    .samples = VK_SAMPLE_COUNT_1_BIT,
+    .tiling = VK_IMAGE_TILING_OPTIMAL,
+    .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+             VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+             VK_IMAGE_USAGE_SAMPLED_BIT,
+    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+  };
+  VmaAllocationCreateInfo allocInfo{};
+  allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  if (vmaCreateImage(gpu.allocator, &imgInfo, &allocInfo, &tex.image,
+                     &tex.alloc, nullptr) != VK_SUCCESS) {
+    gpu.release(staging);
+    say(error, cap, "cubemap image allocation failed (%ux%u)", size, size);
+    return false;
+  }
+
+  VkCommandBufferAllocateInfo cmdInfo{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = gpu.pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
+  };
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  VkFence fence = VK_NULL_HANDLE;
+  bool ok =
+    vkAllocateCommandBuffers(gpu.device, &cmdInfo, &cmd) == VK_SUCCESS &&
+    vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS;
+  if (ok) {
+    VkCommandBufferBeginInfo begin{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    ok = vkBeginCommandBuffer(cmd, &begin) == VK_SUCCESS;
+  }
+  if (ok) {
+    VkImageMemoryBarrier toDst{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .srcAccessMask = 0,
+      .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+      .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = tex.image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 6},
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &toDst);
+
+    VkBufferImageCopy regions[6]{};
+    for (uint32_t f = 0; f < 6; ++f) {
+      regions[f] = VkBufferImageCopy{
+        .bufferOffset = f * faceByteSize,
+        .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, f, 1},
+        .imageExtent = {size, size, 1},
+      };
+    }
+    vkCmdCopyBufferToImage(cmd, staging.buffer, tex.image,
+                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 6, regions);
+
+    int32_t mipSize = int32_t(size);
+    for (uint32_t level = 1; level < mipLevels; ++level) {
+      VkImageMemoryBarrier prevToSrc{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = tex.image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 1, 0, 6},
+      };
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
+                           0, nullptr, 0, nullptr, 1, &prevToSrc);
+
+      const int32_t nextSize = std::max(mipSize / 2, 1);
+      VkImageBlit blit{
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 0, 6},
+        .srcOffsets = {{0, 0, 0}, {mipSize, mipSize, 1}},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, level, 0, 6},
+        .dstOffsets = {{0, 0, 0}, {nextSize, nextSize, 1}},
+      };
+      vkCmdBlitImage(cmd,
+                     tex.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     tex.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     1, &blit, VK_FILTER_LINEAR);
+
+      VkImageMemoryBarrier prevToRead{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+        .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = tex.image,
+        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, level - 1, 1, 0, 6},
+      };
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                           0, nullptr, 0, nullptr, 1, &prevToRead);
+      mipSize = nextSize;
+    }
+
+    VkImageMemoryBarrier lastToRead{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+      .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
+      .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+      .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+      .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+      .image = tex.image,
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mipLevels - 1, 1, 0, 6},
+    };
+    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
+                         0, nullptr, 0, nullptr, 1, &lastToRead);
+
+    ok = vkEndCommandBuffer(cmd) == VK_SUCCESS;
+  }
+  if (ok) {
+    VkSubmitInfo submit{
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cmd,
+    };
+    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+         vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+  }
+  if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
+  if (fence) vkDestroyFence(gpu.device, fence, nullptr);
+  gpu.release(staging);
+
+  if (!ok) {
+    destroyTexture(tex);
+    say(error, cap, "cubemap upload / mipmap generation failed");
+    return false;
+  }
+
+  VkImageViewCreateInfo viewInfo{
+    .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+    .image = tex.image,
+    .viewType = VK_IMAGE_VIEW_TYPE_CUBE,
+    .format = format,
+    .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 6},
+  };
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &tex.view) != VK_SUCCESS) {
+    destroyTexture(tex);
+    say(error, cap, "cubemap image view failed");
+    return false;
+  }
+  outTex = tex;
+  return true;
+}
+
+bool TextureStore::setSkyboxCubemap(const uint8_t *const faceBytes[6],
+                                    const size_t faceSizes[6],
+                                    float &outMaxLod, char *error, size_t cap) {
+  outMaxLod = 0.0f;
+  if (!faceBytes || !faceSizes) {
+    say(error, cap, "null cubemap face array");
+    return false;
+  }
+  for (int f = 0; f < 6; ++f) {
+    if (!faceBytes[f] || faceSizes[f] == 0 || faceSizes[f] > size_t(INT32_MAX)) {
+      say(error, cap, "empty or oversized cubemap face %d", f);
+      return false;
+    }
+  }
+  const bool isHdr =
+    stbi_is_hdr_from_memory(faceBytes[0], int(faceSizes[0])) != 0;
+
+  uint32_t side = 0;
+  Texture made;
+  bool ok = false;
+  if (isHdr) {
+    std::vector<uint16_t> halfFaces[6];
+    const void *ptrs[6]{};
+    for (int f = 0; f < 6; ++f) {
+      int w = 0, h = 0, comp = 0;
+      float *px = stbi_loadf_from_memory(faceBytes[f], int(faceSizes[f]),
+                                         &w, &h, &comp, 4);
+      if (!px || w <= 0 || h <= 0 || w != h ||
+          (f > 0 && uint32_t(w) != side)) {
+        if (px) stbi_image_free(px);
+        say(error, cap, "cubemap face %d invalid or mismatched (%dx%d)", f, w, h);
+        return false;
+      }
+      side = uint32_t(w);
+      const size_t count = size_t(side) * size_t(side) * 4;
+      halfFaces[f].resize(count);
+      for (size_t i = 0; i < count; ++i) halfFaces[f][i] = floatToHalf(px[i]);
+      stbi_image_free(px);
+      ptrs[f] = halfFaces[f].data();
+    }
+    ok = uploadCubemap(ptrs, VkDeviceSize(side) * side * 4 * sizeof(uint16_t),
+                       side, VK_FORMAT_R16G16B16A16_SFLOAT, made, error, cap);
+  } else {
+    stbi_uc *decoded[6]{};
+    const void *ptrs[6]{};
+    for (int f = 0; f < 6; ++f) {
+      int w = 0, h = 0, comp = 0;
+      decoded[f] = stbi_load_from_memory(faceBytes[f], int(faceSizes[f]),
+                                         &w, &h, &comp, 4);
+      if (!decoded[f] || w <= 0 || h <= 0 || w != h ||
+          (f > 0 && uint32_t(w) != side)) {
+        for (int j = 0; j <= f; ++j) {
+          if (decoded[j]) stbi_image_free(decoded[j]);
+        }
+        say(error, cap, "cubemap face %d invalid or mismatched (%dx%d)", f, w, h);
+        return false;
+      }
+      side = uint32_t(w);
+      ptrs[f] = decoded[f];
+    }
+    ok = uploadCubemap(ptrs, VkDeviceSize(side) * side * 4,
+                       side, VK_FORMAT_R8G8B8A8_SRGB, made, error, cap);
+    for (int f = 0; f < 6; ++f) stbi_image_free(decoded[f]);
+  }
+  if (!ok) return false;
+
+  vkDeviceWaitIdle(gpu.device);
+  destroyTexture(skyboxCube);
+  skyboxCube = made;
+  hasSkybox = true;
+  bindSkyboxView(skyboxCube.view);
+  outMaxLod = float(skyboxCube.mipLevels > 0 ? skyboxCube.mipLevels - 1 : 0);
+  return true;
+}
+
+void TextureStore::clearSkybox() {
+  if (!hasSkybox) return;
+  vkDeviceWaitIdle(gpu.device);
+  bindSkyboxView(dummyCube.view);
+  destroyTexture(skyboxCube);
+  hasSkybox = false;
 }
 
 }  // namespace lf

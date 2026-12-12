@@ -398,6 +398,8 @@ enum GraphicsShaderIndex : size_t {
   kOverlayFrag,
   kShadowVert,
   kShadowFrag,
+  kSkyboxVert,
+  kSkyboxFrag,
   kGraphicsShaderCount,
 };
 
@@ -409,7 +411,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 9;
+constexpr uint32_t kGraphicsPipelines = 10;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -557,6 +559,9 @@ struct LFRenderer {
   /// Molten wax shading pipeline (wax.frag / wax_rt.frag), separate from the
   /// standard PBR/unlit mesh pipeline.
   VkPipeline waxPipeline = VK_NULL_HANDLE;
+  /// Fullscreen cubemap skybox drawn at z = 1.0 at the end of Pass 1 so glass
+  /// refracts the background naturally.
+  VkPipeline skyboxPipeline = VK_NULL_HANDLE;
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
   std::vector<GpuLight> lights;

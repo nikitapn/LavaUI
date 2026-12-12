@@ -15,6 +15,7 @@
 #include "material.glsl"
 
 layout(set = 2, binding = 0) uniform sampler2D textures[];
+layout(set = 2, binding = 1) uniform samplerCube skyboxCube;
 
 #ifdef RAY_TRACED
 #include "rt_shadow.glsl"
@@ -208,6 +209,9 @@ vec3 liquidGlow(vec3 entry, vec3 dir, float r, float marchDist, bool hasWall,
 }
 
 vec3 environment(vec3 r) {
+  if (envTexIndex == -2) {
+    return textureLod(skyboxCube, normalize(r), 0.0).rgb;
+  }
   if (envTexIndex >= 0) {
     vec3 n = normalize(r);
     vec2 uv = vec2(atan(n.z, n.x) / (2.0 * PI) + 0.5,

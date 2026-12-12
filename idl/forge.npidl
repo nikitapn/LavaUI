@@ -331,6 +331,10 @@ interface ForgeEngine {
   /// Reset keeps it. Its meshes go to the GPU once, here.
   ForgeImport ImportModel(path: in string) raises(EngineFailure);
 
+  /// Sets the active skybox cubemap directory or equirectangular `.hdr` path
+  /// (empty string clears back to the built-in procedural studio environment).
+  void SetEnvironment(path: in string) raises(EngineFailure);
+
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.
   [unreliable] void Crash();

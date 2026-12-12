@@ -238,7 +238,8 @@ int LFRenderer::pollShaders() {
         }
         for (VkPipeline p : {pipeline, blendPipeline, glassPipeline,
                              copyPipeline, linePipeline, overlayTriPipeline,
-                             shadowPipeline, waxPipeline, wirePipeline}) {
+                             shadowPipeline, waxPipeline, skyboxPipeline,
+                             wirePipeline}) {
           if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
         pipeline = made[0];
@@ -249,8 +250,9 @@ int LFRenderer::pollShaders() {
         overlayTriPipeline = made[5];
         shadowPipeline = made[6];
         waxPipeline = made[7];
-        wirePipeline = made[8];
-        reloaded += 8;
+        skyboxPipeline = made[8];
+        wirePipeline = made[9];
+        reloaded += 9;
         fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
       } else {
         fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",

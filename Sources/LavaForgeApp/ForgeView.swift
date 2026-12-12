@@ -58,7 +58,7 @@ struct ForgeView: View {
             if session.dropTargeted {
                 VStack(flexGrow: 1, alignment: .center) {
                     Spacer()
-                    Text("Drop .glb / .gltf to import", color: Theme.current.textPrimary)
+                    Text("Drop .glb, .gltf, .hdr, or cubemap folder", color: Theme.current.textPrimary)
                         .padding(EdgeInsets(top: 10, leading: 18, bottom: 10, trailing: 18))
                         .background(Theme.current.panel)
                         .cornerRadius(8)

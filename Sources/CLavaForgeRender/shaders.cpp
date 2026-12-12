@@ -34,6 +34,8 @@
 #include "spv/overlay_vert.h"
 #include "spv/shadow_frag.h"
 #include "spv/shadow_vert.h"
+#include "spv/skybox_frag.h"
+#include "spv/skybox_vert.h"
 #include "spv/tonemap_frag.h"
 #include "spv/wax_frag.h"
 #include "spv/wax_rt_frag.h"
@@ -57,6 +59,8 @@ extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"overlay.frag", overlay_frag_spv, sizeof overlay_frag_spv},
   {"shadow.vert", shadow_vert_spv, sizeof shadow_vert_spv},
   {"shadow.frag", shadow_frag_spv, sizeof shadow_frag_spv},
+  {"skybox.vert", skybox_vert_spv, sizeof skybox_vert_spv},
+  {"skybox.frag", skybox_frag_spv, sizeof skybox_frag_spv},
 };
 
 extern const EmbeddedShader kShadowShaders[3] = {
