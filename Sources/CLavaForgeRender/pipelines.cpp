@@ -472,21 +472,12 @@ bool LFRenderer::buildGraphicsPipelines(
     .attachmentCount = 0,
   };
 
-  // Per-sample shading on glass only: eliminates silhouette normal extrapolation
-  // and sub-pixel Fresnel/TIR rim aliasing at minimal cost (small screen area).
-  VkPipelineMultisampleStateCreateInfo glassMultisample = multisample;
-  if (gpu.samples != VK_SAMPLE_COUNT_1_BIT && gpu.sampleRateShading) {
-    glassMultisample.sampleShadingEnable = VK_TRUE;
-    glassMultisample.minSampleShading = 1.0f;
-  }
-
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
     info, info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
   infos[2].pStages = glassStages;
-  infos[2].pMultisampleState = &glassMultisample;
   infos[2].pDepthStencilState = &seeThroughDepth;
   infos[3].pStages = copyStages;
   infos[3].pVertexInputState = &noVertices;

@@ -47,9 +47,11 @@ layout(push_constant) uniform Push {
 
 layout(set = 1, binding = 0) uniform sampler2D scene;
 
-layout(location = 0) in vec3 vNormal;
-layout(location = 1) in vec3 vLocal;
-layout(location = 2) in vec3 vWorld;
+// Centroid interpolation prevents MSAA silhouette normal/position extrapolation
+// without paying for 4x per-sample ray marching.
+layout(location = 0) centroid in vec3 vNormal;
+layout(location = 1) centroid in vec3 vLocal;
+layout(location = 2) centroid in vec3 vWorld;
 layout(location = 3) in vec2 vUv;
 layout(location = 4) flat in uint vMaterialIndex;
 layout(location = 5) flat in uint vFlags;
@@ -111,7 +113,7 @@ vec3 pointRadiance(Light light, vec3 p, out vec3 L, out float dist) {
   return light.colorInt.rgb * light.colorInt.w * attenuation;
 }
 
-const int kGlowSteps = 14;
+const int kGlowSteps = 7;
 
 // Chord length of ray `dir` starting at bottle wall `entry` (normal `n`)
 // through the horizontal cross-section circle of this lathe at `entry.y`.
