@@ -456,6 +456,7 @@ var targets: [Target] = [
         cxxSettings: [
             .headerSearchPath("../../canvas/third-party/vma/include"),
             .headerSearchPath("../../canvas/third-party/stb"),
+            .headerSearchPath("../../canvas/third-party/hlslpp/include"),
         ],
         linkerSettings: [.linkedLibrary("vulkan")]
     ),

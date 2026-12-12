@@ -14,3 +14,7 @@
 	path = canvas/third-party/tracy
 	url = https://github.com/wolfpld/tracy.git
 	shallow = true
+[submodule "canvas/third-party/hlslpp"]
+	path = canvas/third-party/hlslpp
+	url = https://github.com/redorav/hlslpp.git
+	shallow = true

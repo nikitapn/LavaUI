@@ -46,6 +46,10 @@ uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
   }
   mesh.vertexCount = vertexCount;
   mesh.indexCount = indexCount;
+  for (uint32_t i = 0; i < vertexCount; ++i) {
+    const float *p = vertices[i].position;
+    mesh.bounds.expand(float3(p[0], p[1], p[2]));
+  }
   if (!buildBlas(mesh)) {
     gpu.release(mesh.vertices);
     gpu.release(mesh.indices);

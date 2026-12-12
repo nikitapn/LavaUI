@@ -39,21 +39,26 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     uint32_t srcIndex;
     uint32_t matIndex;
   };
+  const float3 eye(camera.eye[0], camera.eye[1], camera.eye[2]);
+  const float4x4 viewProj = loadMat4(camera.view_proj);
+  const Frustum frustum = Frustum::fromViewProj(viewProj);
+
   std::map<uint32_t, std::vector<ResolvedInstance>> byMesh, byWaxMesh;
   std::vector<std::pair<float, ResolvedInstance>> glass, clear;  // distance², instance
   for (uint32_t i = 0; i < count; ++i) {
     const LFInstance &in = instances[i];
-    if (!meshes.find(in.mesh)) continue;
+    const Mesh *mesh = meshes.find(in.mesh);
+    if (!mesh) continue;
     const uint32_t matIdx = resolveInstanceMat(in);
     const GpuMaterial &mat = matTable[matIdx];
     const uint32_t model = MaterialStore::shadingModel(mat);
     const ResolvedInstance ri{i, matIdx};
     if (model == LF_SHADING_GLASS || (model != LF_SHADING_WAX && mat.color[3] < 0.999f)) {
-      float d2 = 0;
-      for (int k = 0; k < 3; ++k) {
-        const float d = in.model[12 + k] - camera.eye[k];
-        d2 += d * d;
-      }
+      const AABB wb = mesh->bounds.transformed(loadMat4(in.model));
+      const float3 center = wb.valid() ? wb.center()
+                                       : float3(in.model[12], in.model[13], in.model[14]);
+      const float3 delta = center - eye;
+      const float d2 = hlslpp::dot(delta, delta);
       (model == LF_SHADING_GLASS ? glass : clear).emplace_back(d2, ri);
     } else if (model == LF_SHADING_WAX) {
       byWaxMesh[in.mesh].push_back(ri);
@@ -99,11 +104,14 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       .vertexOffset = 0,
       .firstInstance = row,
     };
-    frame.opaque.push_back({&mesh, row, uint32_t(list.size())});
+    AABB batchBounds;
+    const uint32_t firstRow = row;
     for (const ResolvedInstance &ri : list) {
       const LFInstance &in = instances[ri.srcIndex];
+      batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
       writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
     }
+    frame.opaque.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
   }
   for (auto &[handle, list] : byWaxMesh) {
     const Mesh &mesh = *meshes.find(handle);
@@ -114,24 +122,53 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       .vertexOffset = 0,
       .firstInstance = row,
     };
-    frame.wax.push_back({&mesh, row, uint32_t(list.size())});
+    AABB batchBounds;
+    const uint32_t firstRow = row;
     for (const ResolvedInstance &ri : list) {
       const LFInstance &in = instances[ri.srcIndex];
+      batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
       writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in));
       rows[row].waxParams[0] = -0.5f;
       rows[row].waxParams[1] = 0.5f;
       rows[row].waxParams[2] = 1.0f;
       ++row;
     }
+    frame.wax.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
   }
+
+  std::vector<ScreenRect> batchRects;
   for (auto &[distance, ri] : glass) {
     const LFInstance &in = instances[ri.srcIndex];
-    frame.glass.push_back({meshes.find(in.mesh), row, 1});
+    const Mesh *mesh = meshes.find(in.mesh);
+    const float4x4 modelMat = loadMat4(in.model);
+    const AABB wb = mesh->bounds.transformed(modelMat);
+    const uint32_t glassIdx = uint32_t(frame.glass.size());
+    frame.glass.push_back({mesh, row, 1, wb});
     writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
+
+    // Skip frustum-culled glass from overlap batching; TLAS still includes it.
+    if (!frustum.intersects(wb)) continue;
+    const ScreenRect rect = projectAabbToNdc(mesh->bounds, modelMat, viewProj);
+    bool overlapsBatch = false;
+    for (const ScreenRect &prev : batchRects) {
+      if (rect.overlaps(prev)) {
+        overlapsBatch = true;
+        break;
+      }
+    }
+    if (frame.glassBatches.empty() || overlapsBatch) {
+      frame.glassBatches.push_back({{glassIdx}});
+      batchRects.clear();
+    } else {
+      frame.glassBatches.back().indices.push_back(glassIdx);
+    }
+    batchRects.push_back(rect);
   }
   for (auto &[distance, ri] : clear) {
     const LFInstance &in = instances[ri.srcIndex];
-    frame.seeThrough.push_back({meshes.find(in.mesh), row, 1});
+    const Mesh *mesh = meshes.find(in.mesh);
+    const AABB wb = mesh->bounds.transformed(loadMat4(in.model));
+    frame.seeThrough.push_back({mesh, row, 1, wb});
     writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
   }
   for (auto &[i, matIdx] : drawable) {
@@ -151,27 +188,21 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
 void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
                                uint32_t materialIndex, uint32_t flags) {
   std::memcpy(out.model, model, sizeof out.model);
-  // The normal matrix: the upper 3x3's inverse transpose, which is its
-  // cofactor matrix over its determinant. M(r, c) reads column-major.
-  const auto M = [&](int r, int c) { return model[c * 4 + r]; };
-  float C[3][3];
-  for (int r = 0; r < 3; ++r) {
-    for (int c = 0; c < 3; ++c) {
-      const int r1 = (r + 1) % 3, r2 = (r + 2) % 3;
-      const int c1 = (c + 1) % 3, c2 = (c + 2) % 3;
-      // Cyclic indices carry the cofactor's sign with them.
-      C[r][c] = M(r1, c1) * M(r2, c2) - M(r1, c2) * M(r2, c1);
-    }
-  }
-  const float det = M(0, 0) * C[0][0] + M(0, 1) * C[0][1] + M(0, 2) * C[0][2];
-  const float inv = std::abs(det) > 1e-20f ? 1.0f / det : 0.0f;
+  // The normal matrix: the upper 3x3's inverse transpose. Because `model` is
+  // loaded directly into row-major `hlslpp::float4x4` without transposing,
+  // `transpose(inverse(upper))` produces the exact column-major normal matrix
+  // layout GLSL expects in `normalColumns`.
+  const float4x4 m = loadMat4(model);
+  const float3x3 upper(m[0].xyz, m[1].xyz, m[2].xyz);
+  const float det = hlslpp::determinant(upper);
+  const float3x3 normalMat =
+    std::abs(det) > 1e-20f ? hlslpp::transpose(hlslpp::inverse(upper)) : float3x3(0.0f);
   for (int c = 0; c < 3; ++c) {
-    for (int r = 0; r < 3; ++r) out.normalColumns[c * 4 + r] = C[r][c] * inv;
-    out.normalColumns[c * 4 + 3] = 0;
+    hlslpp::store(&out.normalColumns[c * 4], float4(normalMat[c], 0.0f));
   }
   out.materialIndex = materialIndex;
   out.flags = flags;
-  out.scale = std::sqrt(M(0, 0) * M(0, 0) + M(1, 0) * M(1, 0) + M(2, 0) * M(2, 0));
+  out.scale = hlslpp::length(m[0].xyz);
   out._pad = 0;
   out.waxParams[0] = 0;
   out.waxParams[1] = 0;
@@ -568,56 +599,117 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
   // ── Pass 2: glass and see-through geometry into linear HDR (`hdrResolved`) ──
-  VkRenderingAttachmentInfo presentColor{
-    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-    .imageView = hasMsaa() ? t.msaaColorView : t.hdrResolvedView,
-    .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    .resolveMode = hasMsaa() ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
-    .resolveImageView = hasMsaa() ? t.hdrResolvedView : VK_NULL_HANDLE,
-    .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-    .loadOp = hasMsaa() ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
-    .storeOp = hasMsaa() ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
-  };
-  VkRenderingAttachmentInfo presentDepth{
-    .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-    .imageView = t.depthView,
-    .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-    .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-  };
-  VkRenderingInfo presentRendering{
-    .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
-    .renderArea = scissor,
-    .layerCount = 1,
-    .colorAttachmentCount = 1,
-    .pColorAttachments = &presentColor,
-    .pDepthAttachment = &presentDepth,
-  };
-  vkCmdBeginRendering(b.cmd, &presentRendering);
-  vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
-                          1, &t.sceneSet, 0, nullptr);
-  if (!hasMsaa()) {
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
-    vkCmdDraw(b.cmd, 3, 1, 0, 0);
-  }
-  // Normals hide the glass: what is under it is what the view is for.
-  if (!frame.glass.empty() && !showNormals) {
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
-    for (const Draw &draw : frame.glass) {
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+  // Glass is partitioned on the CPU into non-overlapping screen-space batches
+  // (farthest first). When a closer glass overlaps a farther one from the
+  // current viewpoint, we resolve into `hdrResolved`, copy it back to `t.scene`,
+  // and run another glass pass so the front glass refracts the back glass.
+  const size_t glassPassCount =
+    (!showNormals && !frame.glassBatches.empty()) ? frame.glassBatches.size() : 1;
+  for (size_t pass = 0; pass < glassPassCount; ++pass) {
+    const bool isFirst = (pass == 0);
+    const bool isLast = (pass + 1 == glassPassCount);
+    VkRenderingAttachmentInfo presentColor{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = hasMsaa() ? t.msaaColorView : t.hdrResolvedView,
+      .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      .resolveMode = hasMsaa() ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
+      .resolveImageView = hasMsaa() ? t.hdrResolvedView : VK_NULL_HANDLE,
+      .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+      .loadOp = (hasMsaa() || !isFirst) ? VK_ATTACHMENT_LOAD_OP_LOAD
+                                        : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+      .storeOp = (hasMsaa() && isLast) ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                                       : VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingAttachmentInfo presentDepth{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
+      .imageView = t.depthView,
+      .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+      .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
+      .storeOp = isLast ? VK_ATTACHMENT_STORE_OP_DONT_CARE
+                        : VK_ATTACHMENT_STORE_OP_STORE,
+    };
+    VkRenderingInfo presentRendering{
+      .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
+      .renderArea = scissor,
+      .layerCount = 1,
+      .colorAttachmentCount = 1,
+      .pColorAttachments = &presentColor,
+      .pDepthAttachment = &presentDepth,
+    };
+    vkCmdBeginRendering(b.cmd, &presentRendering);
+    vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1,
+                            1, &t.sceneSet, 0, nullptr);
+    if (!hasMsaa() && isFirst) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
+      vkCmdDraw(b.cmd, 3, 1, 0, 0);
+    }
+    // Normals hide the glass: what is under it is what the view is for.
+    if (!showNormals && pass < frame.glassBatches.size()) {
+      const Frame::GlassBatch &batch = frame.glassBatches[pass];
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, glassPipeline);
+      for (uint32_t idx : batch.indices) {
+        const Draw &draw = frame.glass[idx];
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+      }
+    }
+    if (isLast && !frame.seeThrough.empty()) {
+      vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
+      for (const Draw &draw : frame.seeThrough) {
+        vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
+        vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+        vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
+      }
+    }
+    vkCmdEndRendering(b.cmd);
+
+    if (!isLast) {
+      // Snapshot the resolved HDR image (now including this glass batch) into
+      // `t.scene` so the next overlapping closer glass refracts it.
+      imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_READ_BIT);
+      imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_SHADER_READ_BIT,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_WRITE_BIT);
+      VkImageCopy region{
+        .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+        .extent = {t.width, t.height, 1},
+      };
+      vkCmdCopyImage(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     t.scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_WRITE_BIT,
+                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                   VK_ACCESS_SHADER_READ_BIT);
+      imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                   VK_PIPELINE_STAGE_TRANSFER_BIT,
+                   VK_ACCESS_TRANSFER_READ_BIT,
+                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                   VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      if (hasMsaa()) {
+        imageBarrier(b.cmd, t.msaaColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
+                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      }
     }
   }
-  if (!frame.seeThrough.empty()) {
-    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, blendPipeline);
-    for (const Draw &draw : frame.seeThrough) {
-      vkCmdBindVertexBuffers(b.cmd, 0, 1, &draw.mesh->vertices.buffer, &zero);
-      vkCmdBindIndexBuffer(b.cmd, draw.mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-      vkCmdDrawIndexed(b.cmd, draw.mesh->indexCount, 1, 0, 0, draw.first);
-    }
-  }
-  vkCmdEndRendering(b.cmd);
   imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,

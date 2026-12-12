@@ -39,6 +39,8 @@
 
 #include <vulkan/vulkan.h>
 
+#include "math.hpp"
+
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wnullability-completeness"
@@ -143,61 +145,6 @@ struct GpuLightsBuffer {
   GpuLight lights[kMaxLights];
 };
 
-/// Builds a 90-degree cubemap face view-projection matrix matching Vulkan's
-/// cube face selection (+s right, +t down: no Y flip in projection).
-inline void shadowFaceViewProj(uint32_t face, const float pos[3], float nearZ,
-                        float farZ, float out[16]) {
-  static const float kTargets[6][3] = {
-    { 1,  0,  0}, {-1,  0,  0},
-    { 0,  1,  0}, { 0, -1,  0},
-    { 0,  0,  1}, { 0,  0, -1},
-  };
-  static const float kUps[6][3] = {
-    { 0, -1,  0}, { 0, -1,  0},
-    { 0,  0,  1}, { 0,  0, -1},
-    { 0, -1,  0}, { 0, -1,  0},
-  };
-  const float fx = kTargets[face][0], fy = kTargets[face][1], fz = kTargets[face][2];
-  const float ux = kUps[face][0], uy = kUps[face][1], uz = kUps[face][2];
-  // Right-handed lookAt basis: z = -forward, x = normalize(up × z), y = z × x.
-  const float zx = -fx, zy = -fy, zz = -fz;
-  float xx = uy * zz - uz * zy;
-  float xy = uz * zx - ux * zz;
-  float xz = ux * zy - uy * zx;
-  const float xlen = std::sqrt(xx * xx + xy * xy + xz * xz);
-  xx /= xlen; xy /= xlen; xz /= xlen;
-  const float yx = zy * xz - zz * xy;
-  const float yy = zz * xx - zx * xz;
-  const float yz = zx * xy - zy * xx;
-
-  // Column-major view matrix V:
-  const float tx = -(xx * pos[0] + xy * pos[1] + xz * pos[2]);
-  const float ty = -(yx * pos[0] + yy * pos[1] + yz * pos[2]);
-  const float tz = -(zx * pos[0] + zy * pos[1] + zz * pos[2]);
-  const float V[16] = {
-    xx, yx, zx, 0.0f,
-    xy, yy, zy, 0.0f,
-    xz, yz, zz, 0.0f,
-    tx, ty, tz, 1.0f,
-  };
-  // Column-major 90-deg Vulkan [0, 1] perspective without Y flip (proj[5] = +1).
-  const float A = farZ / (nearZ - farZ);
-  const float B = (farZ * nearZ) / (nearZ - farZ);
-  const float P[16] = {
-    1.0f, 0.0f, 0.0f,  0.0f,
-    0.0f, 1.0f, 0.0f,  0.0f,
-    0.0f, 0.0f, A,    -1.0f,
-    0.0f, 0.0f, B,     0.0f,
-  };
-  for (int c = 0; c < 4; ++c) {
-    for (int r = 0; r < 4; ++r) {
-      out[c * 4 + r] =
-        P[0 * 4 + r] * V[c * 4 + 0] + P[1 * 4 + r] * V[c * 4 + 1] +
-        P[2 * 4 + r] * V[c * 4 + 2] + P[3 * 4 + r] * V[c * 4 + 3];
-    }
-  }
-}
-
 struct PostPush {
   float params[4];
 };
@@ -226,6 +173,7 @@ struct Mesh {
   Allocation indices;
   uint32_t vertexCount = 0;
   uint32_t indexCount = 0;
+  AABB bounds;
   VkAccelerationStructureKHR blas = VK_NULL_HANDLE;
   Allocation blasBuffer;
   VkDeviceAddress blasAddress = 0;
@@ -404,6 +352,9 @@ struct Draw {
   const Mesh *mesh;
   uint32_t first;
   uint32_t count;
+  /// Tight world-space AABB enclosing this draw (single-instance or union of
+  /// all instances in the batch).
+  AABB worldBounds;
 };
 
 /// What a frame draws, its rows already written.
@@ -414,6 +365,14 @@ struct Frame {
   std::vector<Draw> wax;
   /// Glass, one row each, farthest first.
   std::vector<Draw> glass;
+  /// Non-overlapping screen-space batches of visible `glass` indices
+  /// (farthest to nearest). Draws within one batch never overlap in screen
+  /// space from the current camera, so a scene snapshot copy is only emitted
+  /// between batches.
+  struct GlassBatch {
+    std::vector<uint32_t> indices;
+  };
+  std::vector<GlassBatch> glassBatches;
   /// See-through instances, one row each, farthest first.
   std::vector<Draw> seeThrough;
   struct VolumeDraw {
