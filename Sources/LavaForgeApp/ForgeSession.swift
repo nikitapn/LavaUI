@@ -72,6 +72,7 @@ final class ForgeSession: @unchecked Sendable {
     var voxelShowBricks = false
     var voxelShowOctree = false
     var voxelShowContours = false
+    var voxelUseGpu = false
     /// Live CMS mesher diagnostics per Voxel node ID.
     var voxelStats: [Int32: ForgeVoxelStats] = [:]
 
@@ -537,6 +538,15 @@ final class ForgeSession: @unchecked Sendable {
             try await engine.setVoxelDebug(
                 nodeId: id, showBricks: b, showOctree: o, showContours: c
             )
+        }
+    }
+
+    func applyVoxelMesher(useGpu: Bool) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        voxelUseGpu = useGpu
+        link.send("SetVoxelMesher") { engine in
+            try await engine.setVoxelMesher(nodeId: id, useGpu: useGpu)
         }
     }
 

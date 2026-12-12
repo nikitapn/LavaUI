@@ -33,11 +33,12 @@ final class Engine: @unchecked Sendable {
     /// The renderer's volume for each metaball node, made the first time it
     /// is drawn and again when its resolution changes.
     var volumeHandles: [Int32: (handle: UInt32, resolution: SIMD3<Int32>)] = [:]
-    /// Live CMS voxel objects & their uploaded GPU mesh handles, by node id.
+    /// Live CMS voxel objects & their uploaded per-chunk GPU mesh/BLAS handles, by node id.
     struct CmsEntry {
         var vol: OpaquePointer
-        var meshHandle: UInt32
+        var chunkMeshes: [UInt32: UInt32] = [:]
         var config: VoxelConfig
+        var useGpu: Bool = false
         var uniformLevel: Int32 = -1
         var adaptiveLod: Bool = false
         var viewLod: Bool = false
@@ -1022,7 +1023,7 @@ final class Engine: @unchecked Sendable {
     func sculptUndo(nodeID: Int32) {
         guard let renderer, let entry = cmsVolumes[nodeID] else { return }
         if lf_cms_undo(entry.vol) != 0 {
-            reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+            syncDirtyCmsChunks(nodeID: nodeID, renderer: renderer)
             dirty = true
         }
     }
@@ -1034,7 +1035,11 @@ final class Engine: @unchecked Sendable {
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
         if let old = cmsVolumes.removeValue(forKey: nodeID) {
-            if let renderer, old.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, old.meshHandle) }
+            if let renderer {
+                for handle in old.chunkMeshes.values where handle != 0 {
+                    lf_renderer_destroy_mesh(renderer, handle)
+                }
+            }
             lf_cms_destroy(old.vol)
         }
         dirty = true
@@ -1050,7 +1055,7 @@ final class Engine: @unchecked Sendable {
         cmsVolumes[nodeID] = entry
         lf_cms_set_lod(entry.vol, uniformLevel, adaptive ? 1 : 0, 70.0,
                        viewLod ? 1 : 0, entry.pixelError)
-        reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+        syncDirtyCmsChunks(nodeID: nodeID, renderer: renderer)
         dirty = true
     }
 
@@ -1063,32 +1068,30 @@ final class Engine: @unchecked Sendable {
         cmsVolumes[nodeID] = entry
         if contoursChanged {
             lf_cms_set_collect_contours(entry.vol, showContours ? 1 : 0)
-            reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+            syncDirtyCmsChunks(nodeID: nodeID, renderer: renderer)
         }
+        dirty = true
+    }
+
+    func setVoxelMesher(nodeID: Int32, useGpu: Bool) {
+        guard let renderer, var entry = cmsVolumes[nodeID] else { return }
+        entry.useGpu = useGpu
+        cmsVolumes[nodeID] = entry
+        lf_cms_set_use_gpu(entry.vol, useGpu ? 1 : 0)
+        syncDirtyCmsChunks(nodeID: nodeID, renderer: renderer)
         dirty = true
     }
 
     private func pruneCmsVolumes() {
         for (id, entry) in cmsVolumes where scene[id]?.voxel == nil {
-            if let renderer, entry.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, entry.meshHandle) }
+            if let renderer {
+                for handle in entry.chunkMeshes.values where handle != 0 {
+                    lf_renderer_destroy_mesh(renderer, handle)
+                }
+            }
             lf_cms_destroy(entry.vol)
             cmsVolumes.removeValue(forKey: id)
         }
-    }
-
-    private func uploadCmsMesh(_ vol: OpaquePointer, renderer: OpaquePointer) -> UInt32 {
-        var vPtr: UnsafePointer<LFCmsVertex>?
-        var vCount: UInt32 = 0
-        var iPtr: UnsafePointer<UInt32>?
-        var iCount: UInt32 = 0
-        lf_cms_mesh_data(vol, &vPtr, &vCount, &iPtr, &iCount)
-        guard let vPtr, let iPtr, vCount > 0, iCount > 0 else { return 0 }
-        var err = [CChar](repeating: 0, count: 256)
-        let handle = vPtr.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) { lfVerts in
-            lf_renderer_create_mesh(renderer, lfVerts, vCount, iPtr, iCount, &err, err.count)
-        }
-        if handle == 0 { log("CMS mesh upload failed: \(cText(err))") }
-        return handle
     }
 
     func reportVoxelStats(nodeID: Int32) {
@@ -1110,31 +1113,66 @@ final class Engine: @unchecked Sendable {
             edits: st.edit_count,
             remeshMs: st.last_remesh_ms,
             assembleMs: st.last_assemble_ms,
+            gpuMs: st.last_gpu_ms,
+            usingGpu: st.using_gpu != 0,
             reasonCounts: reasons
         )
         outbox?.sendUnreliable { $0.voxelStats(node: nodeID, stats: msg) }
     }
 
-    private func reuploadCmsMesh(nodeID: Int32, renderer: OpaquePointer) {
+    /// Re-uploads only the 4×4×4 chunks touched by the last edit or rebuild,
+    /// so Vulkan RT only rebuilds BLASes for dirty chunks.
+    private func syncDirtyCmsChunks(nodeID: Int32, renderer: OpaquePointer) {
         guard var entry = cmsVolumes[nodeID] else { return }
-        if entry.meshHandle != 0 {
-            lf_renderer_destroy_mesh(renderer, entry.meshHandle)
+        var idsPtr: UnsafePointer<UInt32>?
+        var count: UInt32 = 0
+        lf_cms_dirty_chunks(entry.vol, &idsPtr, &count)
+        if let idsPtr, count > 0 {
+            var err = [CChar](repeating: 0, count: 256)
+            for i in 0..<Int(count) {
+                let cid = idsPtr[i]
+                if let oldHandle = entry.chunkMeshes.removeValue(forKey: cid), oldHandle != 0 {
+                    lf_renderer_destroy_mesh(renderer, oldHandle)
+                }
+                var vPtr: UnsafePointer<LFCmsVertex>?
+                var vCount: UInt32 = 0
+                var iPtr: UnsafePointer<UInt32>?
+                var iCount: UInt32 = 0
+                lf_cms_chunk_mesh_data(entry.vol, cid, &vPtr, &vCount, &iPtr, &iCount)
+                guard let vPtr, let iPtr, vCount > 0, iCount > 0 else { continue }
+                let handle = vPtr.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) { lfVerts in
+                    lf_renderer_create_mesh(renderer, lfVerts, vCount, iPtr, iCount, &err, err.count)
+                }
+                if handle != 0 {
+                    entry.chunkMeshes[cid] = handle
+                } else {
+                    log("CMS chunk \(cid) upload failed: \(cText(err))")
+                }
+            }
+            lf_cms_clear_dirty_chunks(entry.vol)
+            cmsVolumes[nodeID] = entry
         }
-        entry.meshHandle = uploadCmsMesh(entry.vol, renderer: renderer)
-        cmsVolumes[nodeID] = entry
         reportVoxelStats(nodeID: nodeID)
     }
 
-    private func ensureCmsMesh(for node: SceneNode, renderer: OpaquePointer) -> UInt32? {
-        guard let cfg = node.voxel else { return nil }
+    private func ensureCmsChunks(for node: SceneNode, renderer: OpaquePointer) -> [UInt32] {
+        guard let cfg = node.voxel else { return [] }
         if let existing = cmsVolumes[node.id], existing.config == cfg {
-            return existing.meshHandle != 0 ? existing.meshHandle : nil
+            return Array(existing.chunkMeshes.values)
         }
         if let old = cmsVolumes.removeValue(forKey: node.id) {
-            if old.meshHandle != 0 { lf_renderer_destroy_mesh(renderer, old.meshHandle) }
+            for handle in old.chunkMeshes.values where handle != 0 {
+                lf_renderer_destroy_mesh(renderer, handle)
+            }
             lf_cms_destroy(old.vol)
         }
-        guard let vol = lf_cms_create() else { return nil }
+        guard let vol = lf_cms_create() else { return [] }
+        var vkCtx = LFRenderVulkanContext()
+        lf_renderer_get_vulkan_context(renderer, &vkCtx)
+        if vkCtx.device != nil {
+            _ = lf_cms_set_gpu_context(vol, vkCtx.physical_device, vkCtx.device,
+                                       vkCtx.queue, vkCtx.queue_family)
+        }
         var loaded = false
         if let rel = cfg.file, !rel.isEmpty {
             let full = rel.hasPrefix("/")
@@ -1152,10 +1190,9 @@ final class Engine: @unchecked Sendable {
         if !loaded {
             lf_cms_bake(vol, LFCmsScene(rawValue: cfg.seed), cfg.extent, cfg.brickDepth)
         }
-        let handle = uploadCmsMesh(vol, renderer: renderer)
-        cmsVolumes[node.id] = CmsEntry(vol: vol, meshHandle: handle, config: cfg)
-        reportVoxelStats(nodeID: node.id)
-        return handle != 0 ? handle : nil
+        cmsVolumes[node.id] = CmsEntry(vol: vol, config: cfg)
+        syncDirtyCmsChunks(nodeID: node.id, renderer: renderer)
+        return Array(cmsVolumes[node.id]?.chunkMeshes.values ?? [:].values)
     }
 
     private func raycastVoxel(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
@@ -1187,7 +1224,7 @@ final class Engine: @unchecked Sendable {
             lf_cms_apply_sphere(entry.vol, localPoint.x, localPoint.y, localPoint.z,
                                 r, addFlag, sculptMaterial, paintOnly)
         }
-        reuploadCmsMesh(nodeID: nodeID, renderer: renderer)
+        syncDirtyCmsChunks(nodeID: nodeID, renderer: renderer)
         dirty = true
     }
 
@@ -1499,24 +1536,36 @@ final class Engine: @unchecked Sendable {
                 volumes.append(v)
                 continue
             }
-            let handle: UInt32
             if node.voxel != nil {
-                guard var cmsHandle = ensureCmsMesh(for: node, renderer: renderer) else { continue }
+                var chunkHandles = ensureCmsChunks(for: node, renderer: renderer)
                 if let entry = cmsVolumes[node.id], entry.viewLod, entry.uniformLevel < 0,
                    let inv = world.inverse {
                     let localEye = inv.transformPoint(camera.eye)
                     let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
                     if lf_cms_refresh_view(entry.vol, localEye.x, localEye.y, localEye.z,
                                            focalPx, entry.pixelError) != 0 {
-                        reuploadCmsMesh(nodeID: node.id, renderer: renderer)
-                        cmsHandle = cmsVolumes[node.id]?.meshHandle ?? cmsHandle
+                        syncDirtyCmsChunks(nodeID: node.id, renderer: renderer)
+                        chunkHandles = Array(cmsVolumes[node.id]?.chunkMeshes.values ?? [:].values)
                     }
                 }
-                handle = cmsHandle
-            } else {
-                guard node.mesh >= 0, let meshHandle = meshHandles[node.mesh] else { continue }
-                handle = meshHandle
+                guard !chunkHandles.isEmpty else { continue }
+                let matHandle = textures.materialHandle(for: node, renderer: renderer)
+                for chunkHandle in chunkHandles {
+                    var instance = LFInstance()
+                    copy(world.floats, into: &instance.model)
+                    copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
+                    instance.mesh = chunkHandle
+                    instance.checker = node.checker
+                    instance.selected = lit.contains(node.id) ? 1 : 0
+                    instance.emissive = node.emissive
+                    instance.metallic = node.metallic
+                    instance.roughness = node.roughness
+                    instance.material = matHandle
+                    instances.append(instance)
+                }
+                continue
             }
+            guard node.mesh >= 0, let handle = meshHandles[node.mesh] else { continue }
             var instance = LFInstance()
             copy(world.floats, into: &instance.model)
             copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)

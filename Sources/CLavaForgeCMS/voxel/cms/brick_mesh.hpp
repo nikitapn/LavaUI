@@ -86,6 +86,14 @@ public:
   float lastRemeshMs() const { return lastRemeshMs_; }
   float lastAssembleMs() const { return lastAssembleMs_; }
 
+  /// Visits every cached brick's `(nodeIndex, ShadedMesh)` for chunked upload.
+  template <class Fn>
+  void forEachCachedBrick(Fn&& fn) const {
+    for (const auto& [node, c] : cache_) {
+      fn(node, c.shaded);
+    }
+  }
+
 private:
   // Shaded per brick, not at assemble time: buildShadedMesh is per-triangle
   // once explicit normals are supplied, so doing it here keeps that cost on

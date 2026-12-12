@@ -1376,6 +1376,16 @@ private struct VoxelSection: View {
                 range: 8.0...128.0,
                 decimals: 0
             ) { session.applyVoxelConfig(extent: $0) }
+            HStack(alignment: .center, spacing: 6) {
+                Text("Mesher", color: Theme.current.textSecondary)
+                Spacer()
+                Button("CPU", style: !session.voxelUseGpu ? activeBtn : btn) {
+                    session.applyVoxelMesher(useGpu: false)
+                }
+                Button("GPU", style: session.voxelUseGpu ? activeBtn : btn) {
+                    session.applyVoxelMesher(useGpu: true)
+                }
+            }
             Divider()
             HStack(alignment: .center, spacing: 6) {
                 Button(session.sculptActive ? "Sculpting" : "Sculpt",
@@ -1485,9 +1495,15 @@ private struct VoxelSection: View {
                          color: Theme.current.textDim)
                     Text("\(st.triangles) tris · \(st.cachedBricks) bricks (\(st.remeshedBricks) remeshed)",
                          color: Theme.current.textDim)
-                    Text(String(format: "remesh %.2f ms · asm %.2f ms · edits %u",
-                                st.remeshMs, st.assembleMs, st.edits),
-                         color: Theme.current.textDim)
+                    if st.usingGpu {
+                        Text(String(format: "[GPU] stage %.2f ms · gpu %.2f ms · edits %u",
+                                    st.remeshMs, st.gpuMs, st.edits),
+                             color: Theme.current.textDim)
+                    } else {
+                        Text(String(format: "[CPU] remesh %.2f ms · asm %.2f ms · edits %u",
+                                    st.remeshMs, st.assembleMs, st.edits),
+                             color: Theme.current.textDim)
+                    }
                     if st.openLoops > 0 {
                         Text("open loops: \(st.openLoops)", color: ForgeColors.warning)
                     }

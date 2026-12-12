@@ -55,10 +55,16 @@ typedef struct LFCmsStats {
   uint32_t edit_count;
   float last_remesh_ms;
   float last_assemble_ms;
+  float last_gpu_ms;
+  uint32_t using_gpu;
   /// Block counts per CutReason: [Coarsest, SecondCrossing, NormalAngle,
   /// ViewError, Balance, Fixed].
   uint32_t reason_counts[6];
 } LFCmsStats;
+
+/// Spatial chunk grid (`4x4x4 = 64` chunks per voxel object) so sculpt edits
+/// only re-upload and rebuild Vulkan RT BLAS for the 1–4 chunks touched.
+#define LF_CMS_MAX_CHUNKS 64u
 
 LFCmsVolume *lf_cms_create(void);
 void lf_cms_destroy(LFCmsVolume *vol);
@@ -145,6 +151,36 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
                       uint32_t *out_vertex_count,
                       const uint32_t **out_indices,
                       uint32_t *out_index_count);
+
+/// Provides borrowed Vulkan handles so `vol` can run `GpuBrickMesher`.
+/// Returns 1 on success, 0 on failure (keeps CPU fallback).
+int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
+                               void *physical_device,
+                               void *device,
+                               void *queue,
+                               uint32_t queue_family);
+
+/// Switches between CPU `BrickMesher` (`0`) and Vulkan compute `GpuBrickMesher`
+/// (`1`). Falls back to CPU if no Vulkan context has been provided.
+void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu);
+
+/// Returns the list of chunk IDs (`0..LF_CMS_MAX_CHUNKS-1`) whose geometry or
+/// materials changed since the last `lf_cms_clear_dirty_chunks`.
+void lf_cms_dirty_chunks(const LFCmsVolume *vol,
+                         const uint32_t **out_chunk_ids,
+                         uint32_t *out_count);
+
+/// Borrows the interleaved vertices & indices for one spatial chunk.
+/// Empty chunks return `vertex_count == 0` (destroy any old GPU mesh).
+void lf_cms_chunk_mesh_data(const LFCmsVolume *vol,
+                            uint32_t chunk_id,
+                            const LFCmsVertex **out_vertices,
+                            uint32_t *out_vertex_count,
+                            const uint32_t **out_indices,
+                            uint32_t *out_index_count);
+
+/// Clears the dirty-chunk list after the caller has uploaded all dirty chunks.
+void lf_cms_clear_dirty_chunks(LFCmsVolume *vol);
 
 void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats);
 

@@ -220,6 +220,18 @@ LFRenderer *lf_renderer_create(const char *render_node,
 
 void lf_renderer_destroy(LFRenderer *renderer);
 
+/// Borrowed Vulkan handles owned by `renderer`, for external compute passes
+/// (e.g. `CLavaForgeCMS`'s `GpuBrickMesher`) sharing the same device and queue.
+typedef struct LFRenderVulkanContext {
+  void *physical_device;
+  void *device;
+  void *queue;
+  uint32_t queue_family;
+} LFRenderVulkanContext;
+
+void lf_renderer_get_vulkan_context(LFRenderer *renderer,
+                                    LFRenderVulkanContext *out);
+
 /// Replaces the buffer set of render target `target` (0 = main viewport,
 /// 1 = camera preview) with `count` new ones at this size.
 int lf_renderer_allocate_target(LFRenderer *renderer, uint32_t target,

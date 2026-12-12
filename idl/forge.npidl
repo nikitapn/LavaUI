@@ -188,6 +188,8 @@ message ForgeVoxelStats {
   edits: u32;
   remeshMs: f32;
   assembleMs: f32;
+  gpuMs: f32;
+  usingGpu: boolean;
   /// Block counts per CutReason: [Coarsest, SecondCrossing, NormalAngle,
   /// ViewError, Balance, Fixed].
   reasonCounts: vector<u32>;
@@ -377,6 +379,10 @@ interface ForgeEngine {
   /// balance, octree leaves, and CMS loop contours) for a Voxel node.
   void SetVoxelDebug(nodeId: in i32, showBricks: in boolean,
                      showOctree: in boolean, showContours: in boolean);
+
+  /// Switches a Voxel node between the CPU BrickMesher and the Vulkan compute
+  /// GpuBrickMesher.
+  void SetVoxelMesher(nodeId: in i32, useGpu: in boolean);
 
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.

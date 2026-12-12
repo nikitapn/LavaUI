@@ -3,12 +3,15 @@
 #include "lava_forge_cms.h"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
+#include "voxel/cms/gpu_brick_mesh.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <vector>
 
 static float smoothstepF(float e0, float e1, float x) {
@@ -33,74 +36,195 @@ static void autoMaterialWeights(const vec3 &p, const vec3 &n,
   wSnow = rawSnow / sum;
 }
 
+struct LFCmsChunkMesh {
+  std::vector<LFCmsVertex> vertices;
+  std::vector<uint32_t> indices;
+};
+
 struct LFCmsVolume {
+  static constexpr int kChunkSide = 4;
+  static constexpr uint32_t kChunkCount = LF_CMS_MAX_CHUNKS;
+
   cms::BrickField field;
   cms::BrickMesher mesher;
-  std::vector<LFCmsVertex> vertices;
+  std::unique_ptr<cms::GpuBrickMesher> gpuMesher;
+  cms::ShadedMesh gpuReadback;
+  bool useGpu = false;
+
+  mutable std::vector<LFCmsVertex> vertices;
+  mutable bool flatDirty = true;
+  std::array<LFCmsChunkMesh, kChunkCount> chunks;
+  uint64_t dirtyMask = 0;
+  std::vector<uint32_t> dirtyList;
+
   std::vector<LFCmsDebugLine> debugLines;
+  bool adaptiveLod = true;
+  float normalAngleDeg = 70.0f;
   bool viewLodEnabled = false;
   float pixelError = 2.0f;
   cms::LodView lastCutView{vec3(1e30f), 0.0f, 0.0f};
 
-  void syncVertices() {
-    const cms::ShadedMesh &m = mesher.mesh();
+  bool gpuActive() const { return useGpu && gpuMesher != nullptr; }
+
+  void markDirtyMask(uint64_t mask) {
+    dirtyMask |= mask;
+    dirtyList.clear();
+    for (uint32_t c = 0; c < kChunkCount; ++c) {
+      if (dirtyMask & (uint64_t(1) << c)) dirtyList.push_back(c);
+    }
+  }
+
+  uint32_t chunkOfPoint(const vec3 &p) const {
+    const float lo = field.domainLo();
+    const float span = std::max(2.0f * field.extent(), 1e-4f);
+    const vec3 t = glm::clamp((p - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
+    const uint32_t cx = static_cast<uint32_t>(t.x * float(kChunkSide));
+    const uint32_t cy = static_cast<uint32_t>(t.y * float(kChunkSide));
+    const uint32_t cz = static_cast<uint32_t>(t.z * float(kChunkSide));
+    return cx + cy * kChunkSide + cz * (kChunkSide * kChunkSide);
+  }
+
+  uint64_t chunksInBounds(const vec3 &loPt, const vec3 &hiPt) const {
+    const float lo = field.domainLo();
+    const float span = std::max(2.0f * field.extent(), 1e-4f);
+    const vec3 t0 = glm::clamp((loPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
+    const vec3 t1 = glm::clamp((hiPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
+    const int x0 = int(t0.x * float(kChunkSide)), x1 = int(t1.x * float(kChunkSide));
+    const int y0 = int(t0.y * float(kChunkSide)), y1 = int(t1.y * float(kChunkSide));
+    const int z0 = int(t0.z * float(kChunkSide)), z1 = int(t1.z * float(kChunkSide));
+    uint64_t mask = 0;
+    for (int z = z0; z <= z1; ++z)
+      for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x)
+          mask |= (uint64_t(1) << uint32_t(x + y * kChunkSide + z * kChunkSide * kChunkSide));
+    return mask;
+  }
+
+  LFCmsVertex makeVertex(const vec3 &p, const vec3 &nm,
+                         float lo, float invCell, int maxIdx) const {
+    LFCmsVertex v{};
+    v.position[0] = p.x; v.position[1] = p.y; v.position[2] = p.z;
+    v.normal[0] = nm.x;  v.normal[1] = nm.y;  v.normal[2] = nm.z;
+
+    const vec3 g = (p - vec3(lo)) * invCell;
+    const cms::ivec3 c0 = glm::clamp(cms::ivec3(glm::floor(g)), cms::ivec3(0), cms::ivec3(maxIdx));
+    const vec3 f = glm::clamp(g - vec3(c0), vec3(0.0f), vec3(1.0f));
+    float aRock = 0.0f, aDirt = 0.0f, aSnow = 0.0f;
+    bool computedAuto = false;
+    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f;
+    for (int k = 0; k < 8; ++k) {
+      const cms::ivec3 off = cms::cornerOffset(k);
+      const float wt = (off.x ? f.x : 1.0f - f.x) *
+                       (off.y ? f.y : 1.0f - f.y) *
+                       (off.z ? f.z : 1.0f - f.z);
+      if (wt <= 0.0f) continue;
+      const u8 mat = field.cornerMaterial(c0 + off);
+      switch (mat) {
+        case LF_CMS_MAT_ROCK:
+          break;
+        case LF_CMS_MAT_DIRT:
+          wDirt += wt;
+          break;
+        case LF_CMS_MAT_SNOW:
+          wSnow += wt;
+          break;
+        case LF_CMS_MAT_ICE:
+          wIce += wt;
+          break;
+        default:
+          if (!computedAuto) {
+            autoMaterialWeights(p, nm, aRock, aDirt, aSnow);
+            computedAuto = true;
+          }
+          wDirt += wt * aDirt;
+          wSnow += wt * aSnow;
+          break;
+      }
+    }
+    v.uv[0] = wDirt - wIce;
+    v.uv[1] = wSnow;
+    return v;
+  }
+
+  void appendShadedIntoChunks(const cms::ShadedMesh &m, uint64_t mask,
+                              float lo, float invCell, int maxIdx) {
+    const size_t ic = m.indices.size();
+    for (size_t i = 0; i + 2 < ic; i += 3) {
+      const u32 i0 = m.indices[i], i1 = m.indices[i + 1], i2 = m.indices[i + 2];
+      const vec3 c = (m.positions[i0] + m.positions[i1] + m.positions[i2]) * (1.0f / 3.0f);
+      const uint32_t cid = chunkOfPoint(c);
+      if ((mask & (uint64_t(1) << cid)) == 0) continue;
+      LFCmsChunkMesh &ch = chunks[cid];
+      const uint32_t base = static_cast<uint32_t>(ch.vertices.size());
+      ch.vertices.push_back(makeVertex(m.positions[i0], m.normals[i0], lo, invCell, maxIdx));
+      ch.vertices.push_back(makeVertex(m.positions[i1], m.normals[i1], lo, invCell, maxIdx));
+      ch.vertices.push_back(makeVertex(m.positions[i2], m.normals[i2], lo, invCell, maxIdx));
+      ch.indices.push_back(base);
+      ch.indices.push_back(base + 1);
+      ch.indices.push_back(base + 2);
+    }
+  }
+
+  /// Rebuilds chunk meshes for all chunks in `mask` (default: all 64).
+  void syncChunks(uint64_t mask = ~uint64_t(0)) {
+    const float lo = field.domainLo();
+    const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
+    const int maxIdx = std::max(field.cellsPerSide() - 1, 0);
+
+    for (uint32_t c = 0; c < kChunkCount; ++c) {
+      if (mask & (uint64_t(1) << c)) {
+        chunks[c].vertices.clear();
+        chunks[c].indices.clear();
+      }
+    }
+
+    if (gpuActive()) {
+      gpuMesher->readMesh(gpuReadback);
+      appendShadedIntoChunks(gpuReadback, mask, lo, invCell, maxIdx);
+    } else {
+      mesher.forEachCachedBrick([&](u32 node, const cms::ShadedMesh &bm) {
+        if (bm.indices.empty()) return;
+        vec3 blo, bhi;
+        field.nodeBounds(node, blo, bhi);
+        if ((chunksInBounds(blo, bhi) & mask) == 0) return;
+        appendShadedIntoChunks(bm, mask, lo, invCell, maxIdx);
+      });
+    }
+    markDirtyMask(mask);
+    flatDirty = true;
+  }
+
+  /// Legacy flat vertex buffer for `lf_cms_mesh_data` (populated lazily).
+  void syncFlatVertices() const {
+    if (!flatDirty) return;
+    const cms::ShadedMesh &m = gpuActive() ? gpuReadback : mesher.mesh();
     const size_t n = m.positions.size();
     vertices.resize(n);
     const float lo = field.domainLo();
     const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
     const int maxIdx = std::max(field.cellsPerSide() - 1, 0);
     for (size_t i = 0; i < n; ++i) {
-      const vec3 &p = m.positions[i];
-      const vec3 &nm = m.normals[i];
-      vertices[i].position[0] = p.x;
-      vertices[i].position[1] = p.y;
-      vertices[i].position[2] = p.z;
-      vertices[i].normal[0] = nm.x;
-      vertices[i].normal[1] = nm.y;
-      vertices[i].normal[2] = nm.z;
-
-      // Trilinear sample of the 8 surrounding voxel corners' material IDs.
-      const vec3 g = (p - vec3(lo)) * invCell;
-      const cms::ivec3 c0 = glm::clamp(cms::ivec3(glm::floor(g)), cms::ivec3(0), cms::ivec3(maxIdx));
-      const vec3 f = glm::clamp(g - vec3(c0), vec3(0.0f), vec3(1.0f));
-      float aRock = 0.0f, aDirt = 0.0f, aSnow = 0.0f;
-      bool computedAuto = false;
-      float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f;
-      for (int k = 0; k < 8; ++k) {
-        const cms::ivec3 off = cms::cornerOffset(k);
-        const float wt = (off.x ? f.x : 1.0f - f.x) *
-                         (off.y ? f.y : 1.0f - f.y) *
-                         (off.z ? f.z : 1.0f - f.z);
-        if (wt <= 0.0f) continue;
-        const u8 mat = field.cornerMaterial(c0 + off);
-        switch (mat) {
-          case LF_CMS_MAT_ROCK:
-            break;
-          case LF_CMS_MAT_DIRT:
-            wDirt += wt;
-            break;
-          case LF_CMS_MAT_SNOW:
-            wSnow += wt;
-            break;
-          case LF_CMS_MAT_ICE:
-            wIce += wt;
-            break;
-          default: // LF_CMS_MAT_AUTO
-            if (!computedAuto) {
-              autoMaterialWeights(p, nm, aRock, aDirt, aSnow);
-              computedAuto = true;
-            }
-            wDirt += wt * aDirt;
-            wSnow += wt * aSnow;
-            break;
-        }
-      }
-      // Encoded into uv so LFVertex stays 32 bytes:
-      // uv.x = wDirt - wIce ([-1, +1]), uv.y = wSnow ([0, 1]),
-      // wRock = max(0, 1 - wDirt - wIce - wSnow).
-      vertices[i].uv[0] = wDirt - wIce;
-      vertices[i].uv[1] = wSnow;
+      vertices[i] = makeVertex(m.positions[i], m.normals[i], lo, invCell, maxIdx);
     }
+    flatDirty = false;
+  }
+
+  void rebuildAll() {
+    if (field.empty()) return;
+    if (gpuActive()) gpuMesher->rebuild(field);
+    else mesher.rebuild(field);
+    syncChunks(~uint64_t(0));
+  }
+
+  void updateRegion(const vec3 &lo, const vec3 &hi, bool remesh) {
+    if (field.empty()) return;
+    if (remesh) {
+      if (gpuActive()) gpuMesher->update(field, lo, hi);
+      else mesher.update(field, lo, hi);
+    }
+    const float margin = field.cellSize() * 2.0f;
+    const uint64_t mask = chunksInBounds(lo - vec3(margin), hi + vec3(margin));
+    syncChunks(mask);
   }
 };
 
@@ -119,8 +243,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth) {
   if (!vol) return;
   vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
-  vol->mesher.rebuild(vol->field);
-  vol->syncVertices();
+  vol->rebuildAll();
 }
 
 void lf_cms_apply_sphere(LFCmsVolume *vol,
@@ -135,10 +258,7 @@ void lf_cms_apply_sphere(LFCmsVolume *vol,
   s.sphere.center = vec3(cx, cy, cz);
   s.sphere.radius = radius;
   vol->field.applyStroke(s);
-  if (!s.paintOnly) {
-    vol->mesher.update(vol->field, s.aabbLo(), s.aabbHi());
-  }
-  vol->syncVertices();
+  vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
 }
 
 void lf_cms_apply_box(LFCmsVolume *vol,
@@ -160,18 +280,14 @@ void lf_cms_apply_box(LFCmsVolume *vol,
     s.box.rot = mat3(1.0f);
   }
   vol->field.applyStroke(s);
-  if (!s.paintOnly) {
-    vol->mesher.update(vol->field, s.aabbLo(), s.aabbHi());
-  }
-  vol->syncVertices();
+  vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
 }
 
 int32_t lf_cms_undo(LFCmsVolume *vol) {
   if (!vol || vol->field.empty()) return 0;
   auto bounds = vol->field.undo();
   if (!bounds) return 0;
-  vol->mesher.update(vol->field, bounds->lo, bounds->hi);
-  vol->syncVertices();
+  vol->updateRegion(bounds->lo, bounds->hi, true);
   return 1;
 }
 
@@ -190,31 +306,72 @@ int32_t lf_cms_raycast(const LFCmsVolume *vol,
   return 1;
 }
 
+int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
+                               void *physical_device,
+                               void *device,
+                               void *queue,
+                               uint32_t queue_family) {
+  if (!vol || !physical_device || !device || !queue) return 0;
+  try {
+    cms::ComputeContext ctx{};
+    ctx.physical = static_cast<VkPhysicalDevice>(physical_device);
+    ctx.device = static_cast<VkDevice>(device);
+    ctx.queue = static_cast<VkQueue>(queue);
+    ctx.queueFamily = queue_family;
+    vol->gpuMesher = std::make_unique<cms::GpuBrickMesher>(ctx);
+    vol->gpuMesher->setUniformLevel(vol->mesher.uniformLevel());
+    vol->gpuMesher->setLod(vol->adaptiveLod, vol->normalAngleDeg);
+    if (!vol->viewLodEnabled) {
+      vol->gpuMesher->setView(std::nullopt);
+    } else if (vol->lastCutView.eye.x < 1e20f) {
+      vol->gpuMesher->setView(vol->lastCutView);
+    }
+    return 1;
+  } catch (const std::exception &e) {
+    std::fprintf(stderr, "[cms] GPU mesher init failed (falling back to CPU): %s\n", e.what());
+    vol->gpuMesher.reset();
+    vol->useGpu = false;
+    return 0;
+  }
+}
+
+void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu) {
+  if (!vol) return;
+  const bool want = (use_gpu != 0);
+  if (vol->useGpu == want) return;
+  vol->useGpu = want;
+  if (!vol->field.empty()) {
+    vol->rebuildAll();
+  }
+}
+
 void lf_cms_set_uniform_level(LFCmsVolume *vol, int32_t level) {
   if (!vol) return;
   vol->mesher.setUniformLevel(level);
-  if (!vol->field.empty()) {
-    vol->mesher.rebuild(vol->field);
-    vol->syncVertices();
-  }
+  if (vol->gpuMesher) vol->gpuMesher->setUniformLevel(level);
+  vol->rebuildAll();
 }
 
 void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
                     int32_t adaptive, float normal_angle_deg,
                     int32_t view_lod, float pixel_error) {
   if (!vol) return;
+  vol->adaptiveLod = (adaptive != 0);
+  vol->normalAngleDeg = normal_angle_deg > 0.0f ? normal_angle_deg : 70.0f;
   vol->mesher.setUniformLevel(uniform_level);
-  vol->mesher.setLod(adaptive != 0, normal_angle_deg > 0.0f ? normal_angle_deg : 70.0f);
+  vol->mesher.setLod(vol->adaptiveLod, vol->normalAngleDeg);
+  if (vol->gpuMesher) {
+    vol->gpuMesher->setUniformLevel(uniform_level);
+    vol->gpuMesher->setLod(vol->adaptiveLod, vol->normalAngleDeg);
+  }
   vol->viewLodEnabled = (view_lod != 0);
   vol->pixelError = std::clamp(pixel_error, 0.5f, 64.0f);
   vol->lastCutView.eye = vec3(1e30f);
   if (!vol->viewLodEnabled) {
     vol->mesher.setView(std::nullopt);
+    if (vol->gpuMesher) vol->gpuMesher->setView(std::nullopt);
   }
-  if (!vol->field.empty()) {
-    vol->mesher.rebuild(vol->field);
-    vol->syncVertices();
-  }
+  vol->rebuildAll();
 }
 
 int32_t lf_cms_refresh_view(LFCmsVolume *vol,
@@ -234,8 +391,13 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
   }
   vol->lastCutView = v;
   vol->mesher.setView(v);
-  vol->mesher.refreshView(vol->field);
-  vol->syncVertices();
+  if (vol->gpuMesher) vol->gpuMesher->setView(v);
+  if (vol->gpuActive()) {
+    vol->gpuMesher->refreshView(vol->field);
+  } else {
+    vol->mesher.refreshView(vol->field);
+  }
+  vol->syncChunks(~uint64_t(0));
   return 1;
 }
 
@@ -244,9 +406,8 @@ void lf_cms_set_collect_contours(LFCmsVolume *vol, int32_t on) {
   const bool want = (on != 0);
   if (vol->mesher.collectContours() == want) return;
   vol->mesher.setCollectContours(want);
-  if (!vol->field.empty()) {
-    vol->mesher.rebuild(vol->field);
-    vol->syncVertices();
+  if (!vol->field.empty() && !vol->gpuActive()) {
+    vol->rebuildAll();
   }
 }
 
@@ -292,7 +453,7 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
   }
   vol->debugLines.clear();
   if (show_bricks) {
-    const cms::BrickCut &cut = vol->mesher.cut();
+    const cms::BrickCut &cut = vol->gpuActive() ? vol->gpuMesher->cut() : vol->mesher.cut();
     if (cut.matches(vol->field)) {
       const auto &nodes = vol->field.nodes();
       cut.forEachBlock(vol->field, [&](u32 node, cms::ivec3 origin) {
@@ -362,8 +523,7 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
       return -1;
     }
     vol->field.load(in);
-    vol->mesher.rebuild(vol->field);
-    vol->syncVertices();
+    vol->rebuildAll();
     return 0;
   } catch (const std::exception &e) {
     writeError(error, error_capacity, e.what());
@@ -383,18 +543,58 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
     if (out_index_count) *out_index_count = 0;
     return;
   }
-  const cms::ShadedMesh &m = vol->mesher.mesh();
+  vol->syncFlatVertices();
+  const cms::ShadedMesh &m = vol->gpuActive() ? vol->gpuReadback : vol->mesher.mesh();
   if (out_vertices) *out_vertices = vol->vertices.data();
   if (out_vertex_count) *out_vertex_count = static_cast<uint32_t>(vol->vertices.size());
   if (out_indices) *out_indices = m.indices.data();
   if (out_index_count) *out_index_count = static_cast<uint32_t>(m.indices.size());
 }
 
+void lf_cms_dirty_chunks(const LFCmsVolume *vol,
+                         const uint32_t **out_chunk_ids,
+                         uint32_t *out_count) {
+  if (!vol) {
+    if (out_chunk_ids) *out_chunk_ids = nullptr;
+    if (out_count) *out_count = 0;
+    return;
+  }
+  if (out_chunk_ids) *out_chunk_ids = vol->dirtyList.data();
+  if (out_count) *out_count = static_cast<uint32_t>(vol->dirtyList.size());
+}
+
+void lf_cms_chunk_mesh_data(const LFCmsVolume *vol,
+                            uint32_t chunk_id,
+                            const LFCmsVertex **out_vertices,
+                            uint32_t *out_vertex_count,
+                            const uint32_t **out_indices,
+                            uint32_t *out_index_count) {
+  if (!vol || chunk_id >= LFCmsVolume::kChunkCount) {
+    if (out_vertices) *out_vertices = nullptr;
+    if (out_vertex_count) *out_vertex_count = 0;
+    if (out_indices) *out_indices = nullptr;
+    if (out_index_count) *out_index_count = 0;
+    return;
+  }
+  const LFCmsChunkMesh &ch = vol->chunks[chunk_id];
+  if (out_vertices) *out_vertices = ch.vertices.data();
+  if (out_vertex_count) *out_vertex_count = static_cast<uint32_t>(ch.vertices.size());
+  if (out_indices) *out_indices = ch.indices.data();
+  if (out_index_count) *out_index_count = static_cast<uint32_t>(ch.indices.size());
+}
+
+void lf_cms_clear_dirty_chunks(LFCmsVolume *vol) {
+  if (!vol) return;
+  vol->dirtyMask = 0;
+  vol->dirtyList.clear();
+}
+
 void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   if (!out_stats) return;
   std::memset(out_stats, 0, sizeof *out_stats);
   if (!vol || vol->field.empty()) return;
-  const cms::MeshStats &ms = vol->mesher.stats();
+  const bool gpu = vol->gpuActive();
+  const cms::MeshStats &ms = gpu ? vol->gpuMesher->stats() : vol->mesher.stats();
   out_stats->cells_per_side = static_cast<uint32_t>(vol->field.cellsPerSide());
   out_stats->cell_size = vol->field.cellSize();
   out_stats->live_bricks = vol->field.liveBricks();
@@ -403,9 +603,11 @@ void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   out_stats->triangles = ms.tris;
   out_stats->open_loops = ms.openLoops;
   out_stats->edit_count = vol->field.editCount();
-  out_stats->last_remesh_ms = vol->mesher.lastRemeshMs();
-  out_stats->last_assemble_ms = vol->mesher.lastAssembleMs();
-  const cms::BrickCut &cut = vol->mesher.cut();
+  out_stats->last_remesh_ms = gpu ? vol->gpuMesher->lastUploadMs() : vol->mesher.lastRemeshMs();
+  out_stats->last_assemble_ms = gpu ? 0.0f : vol->mesher.lastAssembleMs();
+  out_stats->last_gpu_ms = gpu ? vol->gpuMesher->lastGpuMs() : 0.0f;
+  out_stats->using_gpu = gpu ? 1u : 0u;
+  const cms::BrickCut &cut = gpu ? vol->gpuMesher->cut() : vol->mesher.cut();
   if (cut.matches(vol->field)) {
     const auto &nodes = vol->field.nodes();
     cut.forEachBlock(vol->field, [&](u32 node, cms::ivec3 origin) {

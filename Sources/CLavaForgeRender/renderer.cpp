@@ -161,6 +161,16 @@ LFRenderer *lf_renderer_create(const char *render_node,
 
 void lf_renderer_destroy(LFRenderer *renderer) { delete renderer; }
 
+void lf_renderer_get_vulkan_context(LFRenderer *r, LFRenderVulkanContext *out) {
+  if (!out) return;
+  std::memset(out, 0, sizeof *out);
+  if (!r) return;
+  out->physical_device = reinterpret_cast<void *>(r->gpu.physical);
+  out->device = reinterpret_cast<void *>(r->gpu.device);
+  out->queue = reinterpret_cast<void *>(r->gpu.queue);
+  out->queue_family = r->gpu.queueFamily;
+}
+
 int lf_renderer_allocate_target(LFRenderer *r, uint32_t target,
                                 uint32_t width, uint32_t height,
                                 uint32_t count, LFBufferInfo *out, char *error,

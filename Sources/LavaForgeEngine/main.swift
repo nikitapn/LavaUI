@@ -190,6 +190,9 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
         engine.setVoxelDebug(nodeID: nodeId, showBricks: showBricks, showOctree: showOctree,
                              showContours: showContours)
     }
+    override func setVoxelMesher(nodeId: Int32, useGpu: Bool) {
+        engine.setVoxelMesher(nodeID: nodeId, useGpu: useGpu)
+    }
 
     override func crash() {
         log("crashing, as asked")
