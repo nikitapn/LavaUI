@@ -713,16 +713,21 @@ TEST(CmsLod, ViewCutCoarsensWithDistanceAndStaysClosed) {
     m.setLod(shape, 70.0f);
     m.setView(view);
     m.rebuild(f);
-    // The sphere at x = -2 (near the eye) and +2. With the shape test on too,
-    // a smooth sphere coarsens near the eye as well, so only order is certain.
+    // The sphere at x = -2 (near the eye) and +2. The view alone decides, so
+    // the shape test must not keep the near side coarse: a smooth sphere is
+    // representable at coarse levels, which used to win right at the eye.
     const int n = f.cellsPerSide();
     const int nearLevel = m.levelOfCell(f, ivec3(n / 6, n / 2, n / 2));
     const int farLevel = m.levelOfCell(f, ivec3(n - 1 - n / 6, n / 2, n / 2));
-    if (shape) {
-      EXPECT_LE(farLevel, nearLevel);
-    } else {
-      EXPECT_EQ(nearLevel, f.brickDepth());
-      EXPECT_LT(farLevel, nearLevel);
+    EXPECT_EQ(nearLevel, f.brickDepth()) << "shape " << shape;
+    EXPECT_LT(farLevel, nearLevel) << "shape " << shape;
+    // Same cut whatever the shape flag says.
+    {
+      BrickMesher other;
+      other.setLod(!shape, 70.0f);
+      other.setView(view);
+      other.rebuild(f);
+      EXPECT_EQ(canonical(other.mesh()), canonical(m.mesh())) << "shape " << shape;
     }
     EXPECT_EQ(unbalancedEdges(m.mesh()), 0) << "shape " << shape;
     EXPECT_EQ(m.stats().openLoops, 0u) << "shape " << shape;

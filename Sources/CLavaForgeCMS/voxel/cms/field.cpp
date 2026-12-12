@@ -606,7 +606,9 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
   // which put fins on cavity rims.
   const float sign = s.add ? 1.0f : -1.0f;
   const auto brushNormal = [&](const vec3& p) {
-    return packNormal(sign * gradientOf(brush, p, kNormalEps));
+    vec3 n = s.exactNormal(p);
+    if (float(hlslpp::dot(n, n)) < 0.5f) n = gradientOf(brush, p, kNormalEps);
+    return packNormal(sign * n);
   };
 
   for (u32 axis = 0; axis < 3; ++axis) {

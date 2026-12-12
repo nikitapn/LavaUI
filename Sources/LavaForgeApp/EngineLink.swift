@@ -67,6 +67,8 @@ final class EngineLink: @unchecked Sendable {
     var onClipPlayback: ((Int32, String, Float) -> Void)?
     /// Live CMS mesher stats for a Voxel node.
     var onVoxelStats: ((Int32, ForgeVoxelStats) -> Void)?
+    /// A stamp bake finished: path, error (empty on success), half-size.
+    var onSculptStamp: ((String, String, Float) -> Void)?
     var onNotice: ((String) -> Void)?
     var onRate: ((Int) -> Void)?
 
@@ -478,6 +480,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onVoxelStats?(node, stats) }
     }
 
+    fileprivate func sculptStampLoaded(path: String, error: String, size: Float, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onSculptStamp?(path, error, size) }
+    }
+
     fileprivate func notice(_ message: String) {
         MainQueue.async { [self] in onNotice?(message) }
     }
@@ -607,5 +614,9 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func voxelStats(node: Int32, stats: ForgeVoxelStats) {
         link?.voxelStats(node: node, stats, instance: epoch)
+    }
+
+    override func sculptStampLoaded(path: String, error: String, size: Float) {
+        link?.sculptStampLoaded(path: path, error: error, size: size, instance: epoch)
     }
 }

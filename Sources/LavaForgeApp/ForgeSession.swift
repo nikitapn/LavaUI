@@ -57,8 +57,23 @@ final class ForgeSession: @unchecked Sendable {
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
-    var sculptBox = false
+    /// 0 = Sphere, 1 = Box, 2 = Stamp.
+    var sculptShape: UInt8 = 0
+    /// For a stamp, half its longest side once placed.
     var sculptRadius: Float = 3.0
+    /// A stamp's turn about the node's up axis, degrees.
+    var sculptYaw: Float = 0
+    /// The model the stamp was baked from; re-sent if the engine restarts.
+    var stampPath: String?
+    /// True from asking for a stamp until the engine says it is baked.
+    var stampLoading = false
+    @ObservationIgnored private var stampResetsSize = false
+    /// Samples along the model's longest side. 128 keeps a crater rim crisp
+    /// at a few seconds' bake; the engine clamps it to 16...256.
+    static let stampResolution: Int32 = 128
+    var stampName: String? {
+        stampPath.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
+    }
     /// 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
     var sculptMaterial: UInt8 = 0
     var voxelSeed: UInt32 = 7
@@ -105,7 +120,18 @@ final class ForgeSession: @unchecked Sendable {
     /// The newest library built.
     @ObservationIgnored private var library: String?
     /// Active fly-camera state: true while Right Mouse Button is held in the viewport.
-    @ObservationIgnored var isFlying = false
+    /// Observed (unlike the key mask) so the viewport can show the fly speed
+    /// while the right button is held; it changes once per press and release.
+    var isFlying = false
+    /// Fly speeds in world units per second, a step per wheel notch or +/-.
+    /// Roughly x2 per step, from inching around a lamp to crossing a
+    /// 2048-unit terrain in a few seconds. Shift still multiplies by 2.8.
+    static let flySpeeds: [Float] = [0.5, 1, 2, 5, 10, 25, 50, 100, 250, 500, 1000, 2500]
+    /// Starts at 5, the speed fly mode always had.
+    var flySpeedIndex = 3
+    var flySpeed: Float { Self.flySpeeds[flySpeedIndex] }
+    /// Wheel motion not yet worth a whole step: touchpads send fractions.
+    @ObservationIgnored private var flyWheelCarry: Float = 0
     @ObservationIgnored private var flyMask: UInt8 = 0
     @ObservationIgnored private var previewWindow: WindowID?
     @ObservationIgnored private var crashAsked = false
@@ -142,6 +168,9 @@ final class ForgeSession: @unchecked Sendable {
         }
         link.onVoxelStats = { [unowned self] node, stats in
             voxelStats[node] = stats
+        }
+        link.onSculptStamp = { [unowned self] path, error, size in
+            stampLoaded(path: path, error: error, size: size)
         }
         link.onNotice = { [unowned self] in notice = $0 }
         link.onRate = { [unowned self] in framesPerSecond = $0 }
@@ -359,10 +388,35 @@ final class ForgeSession: @unchecked Sendable {
 
     func setFlyMode(_ active: Bool) {
         isFlying = active
+        if active {
+            // Sent on every fly start rather than once: a relaunched engine
+            // starts back at its default and would disagree with the label.
+            flyWheelCarry = 0
+            let speed = flySpeed
+            link.send("SetFlySpeed") { try await $0.setFlySpeed(speed: speed) }
+        }
         if !active && flyMask != 0 {
             flyMask = 0
             link.sendUnreliable { $0.setFlyKeys(mask: 0) }
         }
+    }
+
+    /// Moves `steps` along the fly-speed ladder, clamped at its ends.
+    func stepFlySpeed(_ steps: Int) {
+        let next = max(0, min(flySpeedIndex + steps, Self.flySpeeds.count - 1))
+        guard next != flySpeedIndex else { return }
+        flySpeedIndex = next
+        let speed = flySpeed
+        link.send("SetFlySpeed") { try await $0.setFlySpeed(speed: speed) }
+    }
+
+    /// Wheel while flying: up is faster. Whole notches only, carrying the rest.
+    func flyWheel(_ dy: Float) {
+        flyWheelCarry += dy
+        let steps = Int(flyWheelCarry.rounded(.towardZero))
+        guard steps != 0 else { return }
+        flyWheelCarry -= Float(steps)
+        stepFlySpeed(steps)
     }
 
     func setFlyKeyBit(_ bit: UInt8, down: Bool) {
@@ -468,19 +522,58 @@ final class ForgeSession: @unchecked Sendable {
     func setSculpt(
         active: Bool? = nil,
         op: UInt8? = nil,
-        isBox: Bool? = nil,
+        shape: UInt8? = nil,
         radius: Float? = nil,
-        material: UInt8? = nil
+        material: UInt8? = nil,
+        yaw: Float? = nil
     ) {
         if let active { sculptActive = active }
         if let op { sculptOp = op % 3 }
-        if let isBox { sculptBox = isBox }
-        if let radius { sculptRadius = max(0.25, min(radius, 32.0)) }
+        if let shape { sculptShape = shape % 3 }
+        if let radius { sculptRadius = max(0.25, min(radius, 1024.0)) }
         if let material { sculptMaterial = material % 5 }
-        let a = sculptActive, o = sculptOp, bx = sculptBox, r = sculptRadius, m = sculptMaterial
-        link.send("SetSculptBrush") { engine in
-            try await engine.setSculptBrush(active: a, op: o, isBox: bx, radius: r, material: m)
+        if let yaw {
+            let wrapped = yaw.truncatingRemainder(dividingBy: 360)
+            sculptYaw = wrapped < 0 ? wrapped + 360 : wrapped
         }
+        let a = sculptActive, o = sculptOp, sh = sculptShape, r = sculptRadius
+        let m = sculptMaterial, y = sculptYaw
+        link.send("SetSculptBrush") { engine in
+            try await engine.setSculptBrush(active: a, op: o, shape: sh, radius: r, material: m, yaw: y)
+        }
+    }
+
+    /// Asks for a glTF model and bakes it into the stamp brush.
+    func loadStampDialog() {
+        guard let url = FileDialog.openFile(
+            title: "Load Sculpt Stamp",
+            filters: [FileDialog.Filter(name: "glTF models", extensions: ["glb", "gltf"])]
+        ) else { return }
+        loadStamp(url.path, resetsSize: true)
+    }
+
+    /// `resetsSize`: a newly picked model starts at its modelled size; one
+    /// re-sent to a restarted engine keeps the size the user chose.
+    func loadStamp(_ path: String, resetsSize: Bool) {
+        stampPath = path
+        stampLoading = true
+        stampResetsSize = resetsSize
+        if sculptShape != 2 { setSculpt(shape: 2) }
+        let res = Self.stampResolution
+        link.send("LoadSculptStamp") { try await $0.loadSculptStamp(path: path, resolution: res) }
+    }
+
+    private func stampLoaded(path: String, error: String, size: Float) {
+        // An older load finishing after a newer one was asked for.
+        guard path == stampPath else { return }
+        stampLoading = false
+        if !error.isEmpty {
+            stampPath = nil
+            notice = "Stamp: \(error)"
+            return
+        }
+        // Start at the size it was modelled at, the one thing the file says.
+        if stampResetsSize { setSculpt(radius: size) }
     }
 
     func sculptUndo() {
@@ -495,8 +588,8 @@ final class ForgeSession: @unchecked Sendable {
         let id = scene.selected
         guard id >= 0 else { return }
         if let seed { voxelSeed = seed }
-        if let extent { voxelExtent = max(2.0, min(extent, 256.0)) }
-        if let brickDepth { voxelDepth = max(1, min(brickDepth, 4)) }
+        if let extent { voxelExtent = max(2.0, min(extent, 1024.0)) }
+        if let brickDepth { voxelDepth = max(1, min(brickDepth, 5)) }
         let s = voxelSeed, e = voxelExtent, d = voxelDepth
         link.send("SetVoxelConfig") { engine in
             try await engine.setVoxelConfig(nodeId: id, seed: s, extent: e, brickDepth: d)
@@ -640,6 +733,10 @@ final class ForgeSession: @unchecked Sendable {
         case .running:
             crashAsked = false
             loadScripts()
+            // A new engine starts with no brush and no stamp; give it the
+            // ones the toolbar shows.
+            setSculpt()
+            if let stampPath { loadStamp(stampPath, resetsSize: false) }
             if let path = scenePath, FileManager.default.fileExists(atPath: path) {
                 loadScene(from: path)
             } else {

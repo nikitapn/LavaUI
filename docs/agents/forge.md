@@ -101,7 +101,26 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run
   [compile.sh](../../Sources/CLavaForgeCMS/shaders/compile.sh) to refresh the
   embedded SPIR-V headers in `Sources/CLavaForgeCMS/spv/`.
-- Run the 45 C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
+- Stamp brushes ([stamp.hpp](../../Sources/CLavaForgeCMS/voxel/cms/stamp.hpp)) bake a
+  triangle mesh into a signed distance grid (`lf_cms_stamp_bake`) and apply it
+  as a CSG or paint stroke (`lf_cms_apply_stamp`). Inside/outside is a vote of
+  six axis rays, so meshes with small holes still bake; keep stamp scaling
+  uniform, or the grid stops being a true distance. Crossing normals come
+  from the mesh's faces, not the grid's gradient, which blends faces at
+  sharp edges.
+- In the editor, the sculpt toolbar's shape button cycles Sphere, Box and
+  Stamp. Stamp's Load… bakes a `.glb`/`.gltf` (`LoadSculptStamp`) off the
+  render loop and reports back with `SculptStampLoaded`. The model's origin
+  is the pivot that lands on the clicked surface, and the size control sets
+  half its longest side. A stamp applies once per click. Features thinner
+  than a field cell, such as a floating base lip or a knife-edge rim, come
+  out toothed, so bury a model's base below its origin.
+- The engine agent drives sculpting with `set_sculpt_brush`,
+  `load_sculpt_stamp` (poll `sculpt_status` until it reports a stamp), and
+  `sculpt_at` (one click at a 0…1 viewport point on the selected Voxel node).
+  `LAVA_FILE_CHOOSER=<script>` can answer the Load… dialog headlessly by
+  writing a path to the file named by `--output=`.
+- Run the 51 C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
   (configured in [Sources/CLavaForgeCMS/meson.build](../../Sources/CLavaForgeCMS/meson.build)
   with `optimization=2` so the 128³/256³ LOD cases stay fast in debug builds).
 - In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) bake or load

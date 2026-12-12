@@ -107,6 +107,7 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func pan(dx: Float, dy: Float) { engine.pan(dx: dx, dy: dy) }
     override func look(dx: Float, dy: Float) { engine.look(dx: dx, dy: dy) }
     override func setFlyKeys(mask: UInt8) { engine.setFlyKeys(mask) }
+    override func setFlySpeed(speed: Float) { engine.setFlySpeed(speed) }
     override func frameSelected() { engine.frameSelected() }
     override func zoom(notches: Float) { engine.zoom(notches) }
     override func setGizmoMode(mode: UInt8) { engine.setGizmoMode(mode) }
@@ -175,8 +176,11 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func resetScene() { engine.resetScene() }
     override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
     override func setEnvironment(path: String) throws { engine.setEnvironment(path) }
-    override func setSculptBrush(active: Bool, op: UInt8, isBox: Bool, radius: Float, material: UInt8) {
-        engine.setSculptBrush(active: active, op: op, isBox: isBox, radius: radius, material: material)
+    override func setSculptBrush(active: Bool, op: UInt8, shape: UInt8, radius: Float, material: UInt8, yaw: Float) {
+        engine.setSculptBrush(active: active, op: op, shape: shape, radius: radius, material: material, yaw: yaw)
+    }
+    override func loadSculptStamp(path: String, resolution: Int32) {
+        engine.loadSculptStamp(path: path, resolution: resolution)
     }
     override func sculptUndo(nodeId: Int32) { engine.sculptUndo(nodeID: nodeId) }
     override func setVoxelConfig(nodeId: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {

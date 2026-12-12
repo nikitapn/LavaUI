@@ -13,6 +13,8 @@ extern "C" {
 #endif
 
 typedef struct LFCmsVolume LFCmsVolume;
+/// A signed distance field baked from a triangle mesh, used as a sculpt brush.
+typedef struct LFCmsStamp LFCmsStamp;
 
 /// Analytic seed scenes matching `cms::Scene`.
 typedef enum LFCmsScene {
@@ -95,6 +97,29 @@ void lf_cms_apply_box(LFCmsVolume *vol,
 /// Returns 1 if an edit was undone, 0 if the undo journal was empty.
 int32_t lf_cms_undo(LFCmsVolume *vol);
 
+/// Bakes a triangle mesh (`positions` xyz per vertex, three `indices` per
+/// triangle) into a stamp brush, in the mesh's own units: its origin is the
+/// brush's pivot and scale 1 its modelled size. `resolution` is samples along
+/// the mesh's longest side (clamped to 8..512); 64-128 suits most models. The
+/// mesh may have small holes: the inside is a majority vote of six rays.
+/// Returns NULL and writes `err` when the mesh has no usable triangle.
+LFCmsStamp *lf_cms_stamp_bake(const float *positions, uint32_t vertex_count,
+                              const uint32_t *indices, uint32_t index_count,
+                              int32_t resolution, char *err, size_t err_cap);
+void lf_cms_stamp_destroy(LFCmsStamp *stamp);
+/// The box the stamp's grid spans, in the mesh's units (mesh bounds plus a
+/// few cells of padding).
+void lf_cms_stamp_bounds(const LFCmsStamp *stamp, float out_lo[3], float out_hi[3]);
+
+/// Applies a stamp as a CSG or paint stroke, like lf_cms_apply_box: placed at
+/// (cx, cy, cz), rotated by `rot3x3` (column-major local->world, or NULL), and
+/// scaled uniformly by `scale`. The stamp may be destroyed afterwards; undo
+/// does not need it.
+void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
+                        float cx, float cy, float cz,
+                        const float *rot3x3, float scale, int32_t add,
+                        uint8_t material, int32_t paint_only);
+
 /// Sphere-traces the stored brick field. Returns 1 and writes `out_hit[3]` on
 /// hit, 0 on miss.
 int32_t lf_cms_raycast(const LFCmsVolume *vol,
@@ -107,6 +132,8 @@ void lf_cms_set_uniform_level(LFCmsVolume *vol, int32_t level);
 
 /// Configures uniform level (-1 = full detail), adaptive 2:1 cut (`adaptive`),
 /// normal-angle threshold, and view-dependent LOD (`view_lod` / `pixel_error`).
+/// While view LOD is on, its projected-error test alone picks the cut and
+/// `adaptive` has no effect.
 void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
                     int32_t adaptive, float normal_angle_deg,
                     int32_t view_lod, float pixel_error);

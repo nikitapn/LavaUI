@@ -7,6 +7,7 @@
 #include <optional>
 #include <vector>
 
+#include "voxel/cms/stamp.hpp"
 #include "voxel/cms/types.hpp"
 #include "voxel/sdf.hpp"
 
@@ -44,21 +45,36 @@ struct BoxBrush {
 struct Stroke {
   bool        add = false; // true = union, false = subtract
   bool        isBox = false;
+  // Wins over isBox. The grid is shared, not copied: a stroke is copied into
+  // the stroke tree, and a stamp can be megabytes.
+  bool        isStamp = false;
   bool        paintOnly = false; // true = paint material without changing SDF
   u8          material = 0;      // 0=Auto, 1=Rock, 2=Dirt, 3=Snow, 4=Ice
   SphereBrush sphere;
   BoxBrush    box;
+  StampBrush  stamp;
 
   float distance(const vec3& p) const {
+    if (isStamp) return stamp.distance(p);
     return isBox ? box.distance(p) : sphere.distance(p);
   }
-  vec3 aabbLo() const { return isBox ? box.aabbLo() : sphere.aabbLo(); }
-  vec3 aabbHi() const { return isBox ? box.aabbHi() : sphere.aabbHi(); }
+  // The brush's outward normal at a point on its surface, when it knows one
+  // better than its distance's gradient: a stamp's mesh faces. Zero otherwise.
+  vec3 exactNormal(const vec3& p) const { return isStamp ? stamp.normal(p) : vec3(0.0f); }
+  vec3 aabbLo() const {
+    if (isStamp) return stamp.aabbLo();
+    return isBox ? box.aabbLo() : sphere.aabbLo();
+  }
+  vec3 aabbHi() const {
+    if (isStamp) return stamp.aabbHi();
+    return isBox ? box.aabbHi() : sphere.aabbHi();
+  }
 
   Stroke moved(const vec3& delta) const {
     Stroke s = *this;
     s.sphere.center += delta;
     s.box.center += delta;
+    s.stamp.center += delta;
     return s;
   }
 };

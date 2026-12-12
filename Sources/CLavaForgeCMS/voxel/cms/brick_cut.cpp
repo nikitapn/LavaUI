@@ -212,9 +212,14 @@ void BrickCut::forget(const BrickField& field, const vec3& lo, const vec3& hi) {
   }
 }
 
-// May this node be meshed at its own level? Yes if its shape survives that
-// (lod_), or if its error is small on screen from here (view_). If not, `why`
-// says what stopped it: the shape test's reason when it ran, else the view.
+// May this node be meshed at its own level? With a view, only if its error is
+// small on screen from here; otherwise only if its shape survives that (lod_).
+// The view alone decides because the shape test is blind to distance: it lets
+// a cell sag by up to ~0.15 of its size (a 70-degree normal turn) however
+// close the camera is, so OR-ing it in kept coarse blocks right in front of
+// the eye and left the view able only to coarsen further. geometricError reads
+// the same normal-angle and hidden-ripple signals, so a node the shape test
+// would accept with no visible error still passes here.
 bool BrickCut::coarseEnough(const BrickField& field, u32 node, CutReason& why) {
   if (node >= shape_.size()) {
     shape_.resize(field.nodes().size(), -1);
@@ -228,6 +233,7 @@ bool BrickCut::coarseEnough(const BrickField& field, u32 node, CutReason& why) {
     const float dist = hlslpp::length(hlslpp::max(hlslpp::max(lo - view_->eye, view_->eye - hi), vec3(0.0f)));
     if (error_[node] * view_->focalPx <= view_->pixelError * dist) return true;
     why = CutReason::ViewError;
+    return false;
   }
   if (!lod_) return false;
   if (shape_[node] < 0) shape_[node] = i8(representable(field, node));

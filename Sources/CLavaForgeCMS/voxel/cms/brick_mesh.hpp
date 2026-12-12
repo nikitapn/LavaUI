@@ -53,7 +53,8 @@ public:
   // chooseCut -- it is off by default and it is not yet worth its cost.
   void setLod(bool on, float normalAngleDeg = kNormalAngleThresholdDeg);
   bool lod() const { return cut_.lod(); }
-  // View-dependent coarsening on top (see LodView). Applied by the next
+  // View-dependent cut (see LodView); while set it replaces the shape test, so
+  // detail follows the camera. Applied by the next
   // rebuild / update, or right away by refreshView.
   void setView(const std::optional<LodView>& view) { cut_.setView(view); }
   // The camera moved: re-choose the cut and remesh only the blocks whose

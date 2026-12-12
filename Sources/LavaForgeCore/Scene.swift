@@ -531,7 +531,11 @@ public struct OrbitCamera: Equatable, Sendable {
     public var view: Mat4 { Mat4.lookAt(eye: eye, target: target, up: Vec3(0, 1, 0)) }
 
     public func projection(aspect: Float) -> Mat4 {
-        Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: 200)
+        // Far enough to see across the largest voxel terrain (extent 1024 is a
+        // 2048-unit domain, ~3500 corner to corner). Depth is standard-Z D32F,
+        // so precision at the far end is coarse; fine for a single terrain
+        // surface, but coplanar overlays there may flicker.
+        Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: 5000)
     }
 
     public var forward: Vec3 { (target - eye).normalized }
@@ -572,7 +576,7 @@ public struct OrbitCamera: Equatable, Sendable {
     }
 
     public mutating func zoom(_ notches: Float) {
-        distance = min(max(distance * powf(0.88, notches), 1.5), 80)
+        distance = min(max(distance * powf(0.88, notches), 1.5), 2500)
     }
 
     /// The ray through a point of the viewport, `x` and `y` from 0 to 1 with

@@ -48,18 +48,34 @@ final class Engine: @unchecked Sendable {
         var showContours: Bool = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
+    /// Volumes a scene load made out of date: same node and config as before,
+    /// but their sculpting belongs to the scene that was replaced. The next
+    /// draw rebuilds them from the new scene's `.cms` file or seed.
+    private var staleCmsVolumes: Set<Int32> = []
     var sceneBaseDir: URL?
     /// Interactive CSG sculpt brush state for the selected Voxel node.
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
-    var sculptBox = false
+    /// 0 = Sphere, 1 = Box, 2 = Stamp.
+    var sculptShape: UInt8 = 0
     var sculptRadius: Float = 3.0
     /// 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
     var sculptMaterial: UInt8 = 0
+    /// A stamp's turn about the node's up axis, degrees.
+    var sculptYaw: Float = 0
     var sculptDragging = false
     var sculptHitWorld: Vec3?
+    /// The same hit in the node's own space, where strokes are applied; the
+    /// stamp preview is drawn from it so it shows the node's rotation too.
+    var sculptHitLocal: Vec3?
     var lastSculptLocal: Vec3?
+    /// The baked stamp brush, its source, and the model's bounds in its own
+    /// units (what the preview outlines).
+    var sculptStamp: SculptStamp?
+    /// Bumped by every LoadSculptStamp, so a bake that finishes after a newer
+    /// one was asked for is dropped instead of replacing it.
+    var stampGeneration = 0
     /// Each `lamp` volume's wax, by node; stepped once a frame.
     var lampModels: [Int32: LavaLampModel] = [:]
     /// The lamp whose clip the app is auditioning, and when its playhead
@@ -87,6 +103,8 @@ final class Engine: @unchecked Sendable {
     private var pendingVolumeReset = false
     /// Bitmask of held WASD/QE/Shift fly-camera keys (integrated smoothly in `tick`).
     private var flyKeys: UInt8 = 0
+    /// Base fly speed, world units per second; the app picks it from a ladder.
+    private var flySpeed: Float = 5.0
 
     /// The authored scene as an undo step. The selection rides along, so
     /// undoing an edit selects what it changed, but is not itself an edit:
@@ -207,6 +225,10 @@ final class Engine: @unchecked Sendable {
 
     func setFlyKeys(_ mask: UInt8) {
         flyKeys = mask
+    }
+
+    func setFlySpeed(_ speed: Float) {
+        flySpeed = max(0.01, min(speed, 10_000))
     }
 
     func frameSelected() {
@@ -587,7 +609,10 @@ final class Engine: @unchecked Sendable {
         // Persist any sculpted CMS voxel snapshots beside `scene.json`.
         for i in authored.nodes.indices {
             let id = authored.nodes[i].id
-            guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id] else { continue }
+            // A stale volume still holds the replaced scene's strokes; the
+            // loaded scene's own file is already what it should save as.
+            guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id],
+                  !staleCmsVolumes.contains(id) else { continue }
             var st = LFCmsStats()
             lf_cms_stats(entry.vol, &st)
             if st.edit_count > 0 {
@@ -673,6 +698,10 @@ final class Engine: @unchecked Sendable {
         history.clear()
         pruneVolumes()
         pruneCmsVolumes()
+        // Matching ids and configs are no reason to keep a volume: it holds
+        // the old scene's strokes, and Load Scene is how unsaved sculpting is
+        // thrown away.
+        staleCmsVolumes = Set(cmsVolumes.keys)
         sceneBaseDir = baseDir
         environmentPath = doc.environment
         if let renderer {
@@ -702,9 +731,10 @@ final class Engine: @unchecked Sendable {
     func hover(x: Float, y: Float) {
         guard activeDrag == nil else { return }
         if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
-            let hit = raycastVoxel(nodeID: selected, x: x, y: y)?.world
-            if hit != sculptHitWorld {
-                sculptHitWorld = hit
+            let hit = raycastVoxel(nodeID: selected, x: x, y: y)
+            if hit?.world != sculptHitWorld {
+                sculptHitWorld = hit?.world
+                sculptHitLocal = hit?.local
                 dirty = true
             }
             return
@@ -724,6 +754,7 @@ final class Engine: @unchecked Sendable {
             if let hit = raycastVoxel(nodeID: selected, x: x, y: y) {
                 sculptDragging = true
                 sculptHitWorld = hit.world
+                sculptHitLocal = hit.local
                 applySculptStroke(nodeID: selected, localPoint: hit.local)
                 lastSculptLocal = hit.local
                 return
@@ -750,6 +781,13 @@ final class Engine: @unchecked Sendable {
         if sculptDragging, selected >= 0, scene[selected]?.voxel != nil {
             if let hit = raycastVoxel(nodeID: selected, x: x, y: y) {
                 sculptHitWorld = hit.world
+                sculptHitLocal = hit.local
+                // A stamp is a whole model: dragging one would smear copies of
+                // it along the path, so it lands once per click.
+                if sculptShape == 2 {
+                    dirty = true
+                    return
+                }
                 let step = max(sculptRadius * 0.45, 0.25)
                 if let prev = lastSculptLocal {
                     if (hit.local - prev).length >= step {
@@ -1006,18 +1044,57 @@ final class Engine: @unchecked Sendable {
 
     // MARK: - CMS Voxel Objects & CSG Sculpting
 
-    func setSculptBrush(active: Bool, op: UInt8, isBox: Bool, radius: Float, material: UInt8) {
+    func setSculptBrush(active: Bool, op: UInt8, shape: UInt8, radius: Float, material: UInt8, yaw: Float) {
         sculptActive = active
         sculptOp = op
-        sculptBox = isBox
-        sculptRadius = max(0.25, min(radius, 32.0))
+        sculptShape = min(shape, 2)
+        // Up to the largest terrain's half-size (extent 1024), so a stamp can
+        // be a mountain range.
+        sculptRadius = max(0.25, min(radius, 1024.0))
         sculptMaterial = material
+        sculptYaw = yaw
         if !active {
             sculptDragging = false
             sculptHitWorld = nil
+            sculptHitLocal = nil
             lastSculptLocal = nil
         }
         dirty = true
+    }
+
+    /// Loads a glTF model, flattens it (every mesh under its node's world
+    /// transform, in the model's units) and bakes it into the stamp brush.
+    /// The load and the bake run off the render loop: a detailed model at
+    /// high resolution takes seconds. The result is installed on the loop
+    /// thread, where every other brush read happens.
+    func loadSculptStamp(path: String, resolution: Int32) {
+        stampGeneration += 1
+        let generation = stampGeneration
+        let res = max(16, min(resolution, 256))
+        DispatchQueue.global(qos: .userInitiated).async { [self] in
+            let result = Result { try SculptStamp.bake(path: path, resolution: res) }
+            loop.post { [self] in
+                let name = (path as NSString).lastPathComponent
+                // A newer load was asked for meanwhile; this one's stamp is
+                // freed when `result` goes.
+                guard generation == stampGeneration else { return }
+                switch result {
+                case .success(let stamp):
+                    sculptStamp = stamp
+                    dirty = true
+                    log("stamp \(name): \(stamp.triangles) triangles at resolution \(res)")
+                    outbox?.send("SculptStampLoaded") {
+                        try await $0.sculptStampLoaded(path: path, error: "", size: stamp.halfSize)
+                    }
+                case .failure(let error):
+                    let message = "\(name): \(error)"
+                    log("stamp failed: \(message)")
+                    outbox?.send("SculptStampLoaded") {
+                        try await $0.sculptStampLoaded(path: path, error: message, size: 0)
+                    }
+                }
+            }
+        }
     }
 
     func sculptUndo(nodeID: Int32) {
@@ -1029,19 +1106,14 @@ final class Engine: @unchecked Sendable {
     }
 
     func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
-        let clampedDepth = max(1, min(brickDepth, 4))
-        let clampedExtent = max(2.0, min(extent, 256.0))
+        let clampedDepth = max(1, min(brickDepth, 5))
+        let clampedExtent = max(2.0, min(extent, 1024.0))
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
-        if let old = cmsVolumes.removeValue(forKey: nodeID) {
-            if let renderer {
-                for handle in old.chunkMeshes.values where handle != 0 {
-                    lf_renderer_destroy_mesh(renderer, handle)
-                }
-            }
-            lf_cms_destroy(old.vol)
-        }
+        // The old volume stays until the next draw: ensureCmsChunks sees the
+        // config differ, replaces it, and carries its LOD and mesher settings
+        // over. Destroying it here would leave nothing to carry them from.
         dirty = true
     }
 
@@ -1157,10 +1229,17 @@ final class Engine: @unchecked Sendable {
 
     private func ensureCmsChunks(for node: SceneNode, renderer: OpaquePointer) -> [UInt32] {
         guard let cfg = node.voxel else { return [] }
-        if let existing = cmsVolumes[node.id], existing.config == cfg {
+        if let existing = cmsVolumes[node.id], existing.config == cfg,
+           !staleCmsVolumes.contains(node.id) {
             return Array(existing.chunkMeshes.values)
         }
-        if let old = cmsVolumes.removeValue(forKey: node.id) {
+        staleCmsVolumes.remove(node.id)
+        // A config change (seed, extent, depth) re-creates the volume. The LOD,
+        // mesher and debug choices belong to the node, not to one bake: carry
+        // them over, or the app's toggles keep showing settings the new volume
+        // silently dropped.
+        let previous = cmsVolumes.removeValue(forKey: node.id)
+        if let old = previous {
             for handle in old.chunkMeshes.values where handle != 0 {
                 lf_renderer_destroy_mesh(renderer, handle)
             }
@@ -1173,6 +1252,25 @@ final class Engine: @unchecked Sendable {
             _ = lf_cms_set_gpu_context(vol, vkCtx.physical_device, vkCtx.device,
                                        vkCtx.queue, vkCtx.queue_family)
         }
+        var entry = CmsEntry(vol: vol, config: cfg)
+        if let old = previous {
+            entry.useGpu = old.useGpu
+            entry.uniformLevel = old.uniformLevel
+            entry.adaptiveLod = old.adaptiveLod
+            entry.viewLod = old.viewLod
+            entry.pixelError = old.pixelError
+            entry.showBricks = old.showBricks
+            entry.showOctree = old.showOctree
+            entry.showContours = old.showContours
+        }
+        // Applied while the field is still empty, so none of these meshes
+        // anything. The C volume's own defaults (adaptive on) differ from
+        // CmsEntry's, and the entry is what the app reflects and what the
+        // per-frame view refresh reads.
+        lf_cms_set_lod(vol, entry.uniformLevel, entry.adaptiveLod ? 1 : 0, 70.0,
+                       entry.viewLod ? 1 : 0, entry.pixelError)
+        lf_cms_set_use_gpu(vol, entry.useGpu ? 1 : 0)
+        lf_cms_set_collect_contours(vol, entry.showContours ? 1 : 0)
         var loaded = false
         if let rel = cfg.file, !rel.isEmpty {
             let full = rel.hasPrefix("/")
@@ -1190,7 +1288,7 @@ final class Engine: @unchecked Sendable {
         if !loaded {
             lf_cms_bake(vol, LFCmsScene(rawValue: cfg.seed), cfg.extent, cfg.brickDepth)
         }
-        cmsVolumes[node.id] = CmsEntry(vol: vol, config: cfg)
+        cmsVolumes[node.id] = entry
         syncDirtyCmsChunks(nodeID: node.id, renderer: renderer)
         return Array(cmsVolumes[node.id]?.chunkMeshes.values ?? [:].values)
     }
@@ -1217,7 +1315,12 @@ final class Engine: @unchecked Sendable {
         let r = sculptRadius
         let addFlag: Int32 = sculptOp == 1 ? 1 : 0
         let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
-        if sculptBox {
+        if sculptShape == 2 {
+            guard let stamp = sculptStamp else { return }
+            var rot = stampRotation()
+            lf_cms_apply_stamp(entry.vol, stamp.handle, localPoint.x, localPoint.y, localPoint.z,
+                               &rot, r / stamp.halfSize, addFlag, sculptMaterial, paintOnly)
+        } else if sculptShape == 1 {
             lf_cms_apply_box(entry.vol, localPoint.x, localPoint.y, localPoint.z,
                              r, r, r, nil, addFlag, sculptMaterial, paintOnly)
         } else {
@@ -1226,6 +1329,50 @@ final class Engine: @unchecked Sendable {
         }
         syncDirtyCmsChunks(nodeID: nodeID, renderer: renderer)
         dirty = true
+    }
+
+    /// The stamp's yaw about the node's up axis, column-major local->node as
+    /// lf_cms_apply_stamp takes it: columns are the stamp's x, y and z.
+    private func stampRotation() -> [Float] {
+        let a = sculptYaw * .pi / 180
+        let c = cos(a), s = sin(a)
+        return [c, 0, -s, 0, 1, 0, s, 0, c]
+    }
+
+    /// The stamp's model bounds as placed by a click at `hitLocal`, drawn
+    /// through the node's world matrix, and a cross at the pivot: the model's
+    /// origin, which is where the click lands.
+    private func appendStampOverlay(nodeWorld: Mat4, hitLocal: Vec3, stamp: SculptStamp, op: UInt8,
+                                    into lines: inout [LFOverlayVertex]) {
+        let col: (Float, Float, Float, Float)
+        switch op {
+        case 1: col = (0.25, 0.95, 0.45, 0.95)
+        case 2: col = (0.30, 0.80, 1.00, 0.95)
+        default: col = (1.0, 0.40, 0.25, 0.95)
+        }
+        let scale = sculptRadius / stamp.halfSize
+        let rot = stampRotation()
+        func place(_ p: Vec3) -> Vec3 {
+            let q = p * scale
+            let local = hitLocal + Vec3(rot[0], rot[1], rot[2]) * q.x
+                + Vec3(rot[3], rot[4], rot[5]) * q.y + Vec3(rot[6], rot[7], rot[8]) * q.z
+            return nodeWorld.transformPoint(local)
+        }
+        func seg(_ a: Vec3, _ b: Vec3) {
+            lines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
+            lines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
+        }
+        let lo = stamp.lo, hi = stamp.hi
+        let c = (0..<8).map { k in
+            place(Vec3(k & 1 != 0 ? hi.x : lo.x, k & 2 != 0 ? hi.y : lo.y, k & 4 != 0 ? hi.z : lo.z))
+        }
+        for (i, j) in [(0,1),(2,3),(4,5),(6,7),(0,2),(1,3),(4,6),(5,7),(0,4),(1,5),(2,6),(3,7)] {
+            seg(c[i], c[j])
+        }
+        let arm = max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z) * 0.08
+        seg(place(Vec3(-arm, 0, 0)), place(Vec3(arm, 0, 0)))
+        seg(place(Vec3(0, -arm, 0)), place(Vec3(0, arm, 0)))
+        seg(place(Vec3(0, 0, -arm)), place(Vec3(0, 0, arm)))
     }
 
     private func appendSculptBrushOverlay(center: Vec3, radius: Float, isBox: Bool, op: UInt8,
@@ -1386,7 +1533,8 @@ final class Engine: @unchecked Sendable {
             let fwd: Float = (flyKeys & 1 != 0 ? 1 : 0) - (flyKeys & 2 != 0 ? 1 : 0)
             let rgt: Float = (flyKeys & 8 != 0 ? 1 : 0) - (flyKeys & 4 != 0 ? 1 : 0)
             let up: Float = (flyKeys & 16 != 0 ? 1 : 0) - (flyKeys & 32 != 0 ? 1 : 0)
-            let speed: Float = (flyKeys & 64 != 0) ? 14.0 : 5.0
+            // Shift keeps its old ratio (14 / 5) over whatever base is chosen.
+            let speed: Float = flySpeed * ((flyKeys & 64 != 0) ? 2.8 : 1.0)
             camera.fly(forward: fwd, right: rgt, up: up, speed: speed, delta: Float(delta))
             dirty = true
         }
@@ -1628,11 +1776,17 @@ final class Engine: @unchecked Sendable {
             }
         }
         if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
-            if let hit = sculptHitWorld {
+            if sculptShape == 2 {
+                if let local = sculptHitLocal, let stamp = sculptStamp,
+                   let world = worldMatrix(of: selected) {
+                    appendStampOverlay(nodeWorld: world, hitLocal: local, stamp: stamp,
+                                       op: sculptOp, into: &overlayLines)
+                }
+            } else if let hit = sculptHitWorld {
                 let worldScale = scene[selected]?.transform.scale.x ?? 1.0
                 appendSculptBrushOverlay(
                     center: hit, radius: sculptRadius * abs(worldScale),
-                    isBox: sculptBox, op: sculptOp, into: &overlayLines
+                    isBox: sculptShape == 1, op: sculptOp, into: &overlayLines
                 )
             }
         } else if let frame = selectedGizmoFrame() {

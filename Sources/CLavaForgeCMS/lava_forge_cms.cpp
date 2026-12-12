@@ -4,6 +4,7 @@
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
+#include "voxel/cms/stamp.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,6 +13,7 @@
 #include <cstring>
 #include <fstream>
 #include <memory>
+#include <string>
 #include <vector>
 
 static float smoothstepF(float e0, float e1, float x) {
@@ -284,6 +286,67 @@ void lf_cms_apply_box(LFCmsVolume *vol,
   } else {
     s.box.rot = mat3::identity();
   }
+  vol->field.applyStroke(s);
+  vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
+}
+
+struct LFCmsStamp {
+  std::shared_ptr<const cms::SdfGrid> grid;
+};
+
+// Column-major 3x3 from the C API: each column is a local->world basis vector,
+// stored as a row of the brush's `rot` (see BoxBrush::rot).
+static mat3 rotationFromColumns(const float *rot3x3) {
+  if (!rot3x3) return mat3::identity();
+  return mat3(
+    vec3(rot3x3[0], rot3x3[1], rot3x3[2]),
+    vec3(rot3x3[3], rot3x3[4], rot3x3[5]),
+    vec3(rot3x3[6], rot3x3[7], rot3x3[8]));
+}
+
+LFCmsStamp *lf_cms_stamp_bake(const float *positions, uint32_t vertex_count,
+                              const uint32_t *indices, uint32_t index_count,
+                              int32_t resolution, char *err, size_t err_cap) {
+  try {
+    std::string why;
+    cms::SdfGrid grid = cms::bakeStamp(positions, vertex_count, indices, index_count,
+                                       resolution, &why);
+    if (grid.empty()) {
+      writeError(err, err_cap, why.c_str());
+      return nullptr;
+    }
+    auto *stamp = new LFCmsStamp();
+    stamp->grid = std::make_shared<const cms::SdfGrid>(std::move(grid));
+    return stamp;
+  } catch (const std::exception &e) {
+    writeError(err, err_cap, e.what());
+    return nullptr;
+  }
+}
+
+void lf_cms_stamp_destroy(LFCmsStamp *stamp) { delete stamp; }
+
+void lf_cms_stamp_bounds(const LFCmsStamp *stamp, float out_lo[3], float out_hi[3]) {
+  if (!stamp || !stamp->grid) return;
+  const vec3 lo = stamp->grid->lo(), hi = stamp->grid->hi();
+  if (out_lo) { out_lo[0] = lo.x; out_lo[1] = lo.y; out_lo[2] = lo.z; }
+  if (out_hi) { out_hi[0] = hi.x; out_hi[1] = hi.y; out_hi[2] = hi.z; }
+}
+
+void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
+                        float cx, float cy, float cz,
+                        const float *rot3x3, float scale, int32_t add,
+                        uint8_t material, int32_t paint_only) {
+  if (!vol || vol->field.empty() || !stamp || !stamp->grid || !(scale > 0.0f)) return;
+  cms::Stroke s{};
+  s.add = (add != 0);
+  s.isStamp = true;
+  s.paintOnly = (paint_only != 0);
+  s.material = material;
+  s.stamp.grid = stamp->grid;
+  s.stamp.center = vec3(cx, cy, cz);
+  s.stamp.rot = rotationFromColumns(rot3x3);
+  s.stamp.scale = scale;
   vol->field.applyStroke(s);
   vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
 }

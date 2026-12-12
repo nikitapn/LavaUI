@@ -228,6 +228,9 @@ interface ForgeViewport {
 
   /// Live CMS mesher stats for a Voxel node after bake, sculpt, undo, or LOD update.
   [unreliable] void VoxelStats(node: in i32, stats: in ForgeVoxelStats);
+  /// A LoadSculptStamp finished: `error` is empty on success, and `size` is
+  /// half the model's longest side in its own units (what radius 1 scales).
+  void SculptStampLoaded(path: in string, error: in string, size: in f32);
 }
 
 /// Hosted by the engine. Every call comes from the app, and runs on the
@@ -255,6 +258,9 @@ interface ForgeEngine {
   /// Bitmask of held WASD/QE/Shift fly keys:
   /// bit 0 W, 1 S, 2 A, 3 D, 4 E/Space, 5 Q/C, 6 Shift boost.
   [unreliable] void SetFlyKeys(mask: in u8);
+  /// Base fly speed in world units per second (Shift multiplies it). Reliable:
+  /// a lost one would leave the engine at a speed the app no longer shows.
+  void SetFlySpeed(speed: in f32);
   void FrameSelected();
   [unreliable] void Zoom(notches: in f32);
 
@@ -359,9 +365,18 @@ interface ForgeEngine {
 
   /// Configures the interactive CSG sculpt brush for a selected Voxel node.
   /// `op`: 0 = Carve, 1 = Add, 2 = Paint (material only).
+  /// `shape`: 0 = Sphere, 1 = Box, 2 = Stamp (the last LoadSculptStamp).
+  /// `radius`: a stamp's half-size, its longest side scaled to 2 * radius.
   /// `material`: 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
-  void SetSculptBrush(active: in boolean, op: in u8, isBox: in boolean,
-                      radius: in f32, material: in u8);
+  /// `yaw`: a stamp's turn about the node's up axis, in degrees.
+  void SetSculptBrush(active: in boolean, op: in u8, shape: in u8,
+                      radius: in f32, material: in u8, yaw: in f32);
+
+  /// Bakes a glTF model into the stamp brush, `resolution` samples along its
+  /// longest side. Returns at once: the bake runs off the render loop, and
+  /// SculptStampLoaded reports the result. A newer load supersedes one still
+  /// baking.
+  void LoadSculptStamp(path: in string, resolution: in i32);
 
   /// Undoes the last CSG stroke on a Voxel node.
   void SculptUndo(nodeId: in i32);

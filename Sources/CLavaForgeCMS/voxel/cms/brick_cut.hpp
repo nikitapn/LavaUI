@@ -65,12 +65,13 @@ public:
 
   // Adaptive: coarsen wherever no coarse edge hides a second crossing and the
   // crossing normals in every cell agree to within `normalAngleDeg`, then
-  // balance to 2:1 across faces and edges. Ignored while a uniform level is set.
+  // balance to 2:1 across faces and edges. Ignored while a uniform level is set,
+  // and while a view is set (the view's error test then decides alone).
   void  setLod(bool on, float normalAngleDeg) { lod_ = on; lodAngleDeg_ = normalAngleDeg; }
   bool  lod() const { return lod_; }
   float lodAngleDeg() const { return lodAngleDeg_; }
-  // Coarsen by distance as well (see LodView); nullopt turns it off. Takes
-  // effect on the next rebuild / update / recut.
+  // Cut by projected error from this view (see LodView), in place of the shape
+  // test; nullopt turns it off. Takes effect on the next rebuild / update / recut.
   void setView(const std::optional<LodView>& view) { view_ = view; }
   const std::optional<LodView>& view() const { return view_; }
 

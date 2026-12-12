@@ -70,6 +70,9 @@ struct ForgeView: View {
         }
     }
 
+    /// Sculpt brush shapes by `sculptShape`, for the toolbar and the panel.
+    static let shapeLabels = ["Sphere", "Box", "Stamp"]
+
     private func flyBit(for key: Int32) -> UInt8? {
         switch key {
         case KeyCode.w: return 1
@@ -88,6 +91,18 @@ struct ForgeView: View {
             session.setFlyKeyBit(bit, down: true)
             if event.shift { session.setFlyKeyBit(64, down: true) }
             return true
+        }
+        if session.isFlying {
+            switch event.key {
+            case KeyCode.equal, KeyCode.kpAdd:
+                session.stepFlySpeed(1)
+                return true
+            case KeyCode.minus, KeyCode.kpSub:
+                session.stepFlySpeed(-1)
+                return true
+            default:
+                break
+            }
         }
         let plain = !event.control && !event.alt && !event.superKey
         // Here rather than as menu shortcuts, so a focused text field keeps
@@ -442,6 +457,12 @@ private struct Viewport: View {
     @State private var drag: (x: Float, y: Float, moved: Float, button: Int32, mods: Int32)?
     @State private var viewportSize = ViewportSizeBox()
 
+    /// A stamp's name for the toolbar: model files are often named at length.
+    static func short(_ name: String?) -> String? {
+        guard let name else { return nil }
+        return name.count <= 12 ? name : String(name.prefix(11)) + "…"
+    }
+
     private enum ShadingMode: Hashable {
         case studio
         case lit
@@ -523,7 +544,15 @@ private struct Viewport: View {
                     drag = nil
                 }
             },
-            onWheel: { _, dy, _, _ in session.link.sendUnreliable { $0.zoom(notches: dy) } },
+            onWheel: { _, dy, _, _ in
+                // While flying the orbit distance means nothing, so the wheel
+                // picks the fly speed instead, as in most 3D editors.
+                if session.isFlying {
+                    session.flyWheel(dy)
+                } else {
+                    session.link.sendUnreliable { $0.zoom(notches: dy) }
+                }
+            },
             onPointerMove: { localX, localY in
                 if drag == nil, viewportSize.w > 0, viewportSize.h > 0 {
                     session.hover(x: localX / viewportSize.w, y: localY / viewportSize.h)
@@ -536,57 +565,94 @@ private struct Viewport: View {
         .agentId("viewport")
         .overlay(alignment: .topLeading, inset: 10) {
             if !session.fullscreen {
-                HStack(padding: 3, alignment: .center, spacing: 2) {
-                    Button("Move", style: (!session.sculptActive && mode == .move) ? gizmoActive : gizmoBtn) {
-                        if session.sculptActive { session.setSculpt(active: false) }
-                        session.setGizmoMode(.move)
-                    }
-                    .agentId("mode-move")
-                    Button("Rotate", style: (!session.sculptActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
-                        if session.sculptActive { session.setSculpt(active: false) }
-                        session.setGizmoMode(.rotate)
-                    }
-                    .agentId("mode-rotate")
-                    Button("Scale", style: (!session.sculptActive && mode == .scale) ? gizmoActive : gizmoBtn) {
-                        if session.sculptActive { session.setSculpt(active: false) }
-                        session.setGizmoMode(.scale)
-                    }
-                    .agentId("mode-scale")
-                    if session.voxelSelected {
-                        Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
-                            session.setSculpt(active: !session.sculptActive)
+                // Sculpt controls get a row of their own: on one row with the
+                // modes they ran under the shading menu at the viewport's
+                // other corner, hiding Undo even before stamps added theirs.
+                VStack(alignment: .start, spacing: 4) {
+                    HStack(padding: 3, alignment: .center, spacing: 2) {
+                        Button("Move", style: (!session.sculptActive && mode == .move) ? gizmoActive : gizmoBtn) {
+                            if session.sculptActive { session.setSculpt(active: false) }
+                            session.setGizmoMode(.move)
                         }
-                        .agentId("mode-sculpt")
+                        .agentId("mode-move")
+                        Button("Rotate", style: (!session.sculptActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
+                            if session.sculptActive { session.setSculpt(active: false) }
+                            session.setGizmoMode(.rotate)
+                        }
+                        .agentId("mode-rotate")
+                        Button("Scale", style: (!session.sculptActive && mode == .scale) ? gizmoActive : gizmoBtn) {
+                            if session.sculptActive { session.setSculpt(active: false) }
+                            session.setGizmoMode(.scale)
+                        }
+                        .agentId("mode-scale")
+                        if session.voxelSelected {
+                            Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
+                                session.setSculpt(active: !session.sculptActive)
+                            }
+                            .agentId("mode-sculpt")
+                        }
                     }
+                    .background(Theme.current.panel.opacity(0.88))
+                    .cornerRadius(7)
                     if session.voxelSelected && session.sculptActive {
-                        let opLabel = session.sculptOp == 1 ? "Add"
-                            : session.sculptOp == 2 ? "Paint" : "Carve"
-                        let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
-                        let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
-                        Button(opLabel, style: gizmoActive) {
-                            session.setSculpt(op: (session.sculptOp + 1) % 3)
+                        HStack(padding: 3, alignment: .center, spacing: 2) {
+                            let opLabel = session.sculptOp == 1 ? "Add"
+                                : session.sculptOp == 2 ? "Paint" : "Carve"
+                            let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
+                            let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
+                            Button(opLabel, style: gizmoActive) {
+                                session.setSculpt(op: (session.sculptOp + 1) % 3)
+                            }
+                            Button(matLabel, style: gizmoBtn) {
+                                session.setSculpt(material: (session.sculptMaterial + 1) % 5)
+                            }
+                            Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: gizmoBtn) {
+                                session.setSculpt(shape: (session.sculptShape + 1) % 3)
+                            }
+                            .agentId("sculpt-shape")
+                            if session.sculptShape == 2 {
+                                // Kept to two buttons: the toolbar shares the
+                                // viewport's top edge with the shading menu. The
+                                // panel has the yaw slider for anything finer.
+                                Button(session.stampLoading ? "Baking…" : Self.short(session.stampName) ?? "Load…",
+                                       style: session.stampPath == nil ? gizmoActive : gizmoBtn,
+                                       isEnabled: !session.stampLoading) {
+                                    session.loadStampDialog()
+                                }
+                                .agentId("stamp-load")
+                                Button("↻ \(Int(session.sculptYaw.rounded()))°", style: gizmoBtn) {
+                                    session.setSculpt(yaw: session.sculptYaw + 15)
+                                }
+                                .agentId("stamp-yaw")
+                            }
+                            Button("−", style: gizmoBtn) {
+                                session.setSculpt(radius: session.sculptRadius * 0.8)
+                            }
+                            Text(String(format: session.sculptRadius >= 100 ? "%.0f" : "%.1f", session.sculptRadius),
+                                 color: Theme.current.textSecondary)
+                                .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                            Button("+", style: gizmoBtn) {
+                                session.setSculpt(radius: session.sculptRadius * 1.25)
+                            }
+                            Button("Undo", style: gizmoBtn) {
+                                session.sculptUndo()
+                            }
                         }
-                        Button(matLabel, style: gizmoBtn) {
-                            session.setSculpt(material: (session.sculptMaterial + 1) % 5)
-                        }
-                        Button(session.sculptBox ? "Box" : "Sphere", style: gizmoBtn) {
-                            session.setSculpt(isBox: !session.sculptBox)
-                        }
-                        Button("−", style: gizmoBtn) {
-                            session.setSculpt(radius: session.sculptRadius * 0.8)
-                        }
-                        Text(String(format: "%.1f", session.sculptRadius), color: Theme.current.textSecondary)
-                            .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-                        Button("+", style: gizmoBtn) {
-                            session.setSculpt(radius: session.sculptRadius * 1.25)
-                        }
-                        Button("Undo", style: gizmoBtn) {
-                            session.sculptUndo()
-                        }
+                        .background(Theme.current.panel.opacity(0.88))
+                        .cornerRadius(7)
                     }
                 }
-                .background(Theme.current.panel.opacity(0.88))
-                .cornerRadius(7)
+            }
+        }
+        .overlay(alignment: .bottomLeading, inset: 10) {
+            if session.isFlying {
+                let speed = session.flySpeed
+                Text("Fly \(speed < 1 ? String(format: "%.1f", speed) : String(Int(speed))) u/s   wheel or +/− to change",
+                     color: Theme.current.textSecondary, lineLimit: 1)
+                    .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
+                    .background(Theme.current.panel.opacity(0.88))
+                    .cornerRadius(6)
+                    .agentId("fly-speed")
             }
         }
         .overlay(alignment: .topTrailing, inset: 10) {
@@ -1366,6 +1432,7 @@ private struct VoxelSection: View {
                         ComboBoxItem("32³ (Fast)", tag: Int32(2)),
                         ComboBoxItem("64³ (Medium)", tag: Int32(3)),
                         ComboBoxItem("128³ (High)", tag: Int32(4)),
+                        ComboBoxItem("256³ (Ultra)", tag: Int32(5)),
                     ],
                     width: .pt(130)
                 )
@@ -1373,7 +1440,7 @@ private struct VoxelSection: View {
             FluidSlider(
                 label: "Extent",
                 value: session.voxelExtent,
-                range: 8.0...128.0,
+                range: 8.0...1024.0,
                 decimals: 0
             ) { session.applyVoxelConfig(extent: $0) }
             HStack(alignment: .center, spacing: 6) {
@@ -1396,9 +1463,26 @@ private struct VoxelSection: View {
                        style: btn) {
                     session.setSculpt(op: (session.sculptOp + 1) % 3)
                 }
-                Button(session.sculptBox ? "Box" : "Sphere", style: btn) {
-                    session.setSculpt(isBox: !session.sculptBox)
+                Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: btn) {
+                    session.setSculpt(shape: (session.sculptShape + 1) % 3)
                 }
+            }
+            if session.sculptShape == 2 {
+                HStack(alignment: .center, spacing: 6) {
+                    Text("Stamp", color: Theme.current.textSecondary)
+                    Spacer()
+                    Button(session.stampLoading ? "Baking…" : (session.stampName ?? "Load…"),
+                           style: btn, isEnabled: !session.stampLoading) {
+                        session.loadStampDialog()
+                    }
+                }
+                FluidSlider(
+                    label: "Stamp Yaw",
+                    value: session.sculptYaw,
+                    range: 0...360,
+                    step: 15,
+                    decimals: 0
+                ) { session.setSculpt(yaw: $0) }
             }
             HStack(alignment: .center, spacing: 6) {
                 Text("Material", color: Theme.current.textSecondary)
@@ -1416,10 +1500,12 @@ private struct VoxelSection: View {
                 )
             }
             FluidSlider(
-                label: "Brush Radius",
+                label: session.sculptShape == 2 ? "Stamp Size" : "Brush Radius",
                 value: session.sculptRadius,
-                range: 0.5...16.0,
-                decimals: 1
+                // A stamp is a whole model (a volcano on a big terrain), a
+                // sphere or box a tool tip.
+                range: session.sculptShape == 2 ? 1.0...1024.0 : 0.5...16.0,
+                decimals: session.sculptShape == 2 ? 0 : 1
             ) { session.setSculpt(radius: $0) }
             HStack(alignment: .center, spacing: 6) {
                 Button("Undo Stroke", style: btn) { session.sculptUndo() }
@@ -1443,8 +1529,12 @@ private struct VoxelSection: View {
                 )
             }
             HStack(alignment: .center, spacing: 6) {
+                // View LOD replaces the shape test in the cut (see
+                // BrickCut::coarseEnough), so Adaptive does nothing while it is
+                // on. Its setting is kept and applies again once View LOD is off.
                 Button("Adaptive 2:1",
-                       style: session.voxelAdaptiveLod ? activeBtn : btn) {
+                       style: session.voxelAdaptiveLod ? activeBtn : btn,
+                       isEnabled: !session.voxelViewLod) {
                     session.applyVoxelLod(adaptive: !session.voxelAdaptiveLod)
                 }
                 Button("View LOD",

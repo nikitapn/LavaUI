@@ -281,6 +281,55 @@ extension Engine {
             let target = UInt32((params["target"] as? Int) ?? 0)
             return captureAgentScreenshot(target: target)
 
+        // Sculpting, as the toolbar drives it. Values left out keep the
+        // brush's current ones. Shape 0 sphere, 1 box, 2 stamp; op 0 carve,
+        // 1 add, 2 paint.
+        case "set_sculpt_brush":
+            let num = { (key: String) in (params[key] as? NSNumber)?.floatValue }
+            setSculptBrush(
+                active: (params["active"] as? Bool) ?? sculptActive,
+                op: num("op").map { UInt8(clamping: Int($0)) } ?? sculptOp,
+                shape: num("shape").map { UInt8(clamping: Int($0)) } ?? sculptShape,
+                radius: num("radius") ?? sculptRadius,
+                material: num("material").map { UInt8(clamping: Int($0)) } ?? sculptMaterial,
+                yaw: num("yaw") ?? sculptYaw
+            )
+            return ["ok": true]
+
+        // Starts a bake and returns; poll sculpt_status for the result.
+        case "load_sculpt_stamp":
+            guard let path = params["path"] as? String else {
+                return ["ok": false, "error": "missing path"]
+            }
+            loadSculptStamp(path: path, resolution: Int32((params["resolution"] as? Int) ?? 128))
+            return ["ok": true, "generation": stampGeneration]
+
+        case "sculpt_status":
+            var out: [String: Any] = [
+                "ok": true, "active": sculptActive, "shape": Int(sculptShape),
+                "radius": sculptRadius, "yaw": sculptYaw, "generation": stampGeneration,
+            ]
+            if let stamp = sculptStamp {
+                out["stamp"] = ["triangles": stamp.triangles, "halfSize": stamp.halfSize,
+                                "lo": [stamp.lo.x, stamp.lo.y, stamp.lo.z],
+                                "hi": [stamp.hi.x, stamp.hi.y, stamp.hi.z]]
+            }
+            return out
+
+        // One click of the brush at a viewport point (0...1 from the top
+        // left) on the selected Voxel node. Reports where it landed, if it
+        // hit the surface at all.
+        case "sculpt_at":
+            guard let x = (params["x"] as? NSNumber)?.floatValue,
+                  let y = (params["y"] as? NSNumber)?.floatValue else {
+                return ["ok": false, "error": "missing x or y"]
+            }
+            pointerDown(x: x, y: y)
+            let landed = sculptDragging ? sculptHitLocal : nil
+            pointerUp(x: x, y: y, moved: 0)
+            guard let landed else { return ["ok": false, "error": "no voxel surface under the point"] }
+            return ["ok": true, "local": [landed.x, landed.y, landed.z]]
+
         default:
             return ["ok": false, "error": "unknown command: \(cmd)"]
         }
