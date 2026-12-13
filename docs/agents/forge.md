@@ -111,6 +111,9 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   changed (`BrickCut::staleAround`); the GPU tags each triangle with its job
   and reads back only the new ones. Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
   emits 32-byte `LFCmsVertex` buffers matching `LFVertex` byte-for-byte.
+- Planned: adaptive storage depth and generator-backed fields for very large
+  voxel objects such as planets. See the design draft
+  [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).
 - After editing CMS compute shaders under
   [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run
   [compile.sh](../../Sources/CLavaForgeCMS/shaders/compile.sh) to refresh the
