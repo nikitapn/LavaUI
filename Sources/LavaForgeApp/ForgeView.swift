@@ -73,23 +73,26 @@ struct ForgeView: View {
     /// Sculpt brush shapes by `sculptShape`, for the toolbar and the panel.
     static let shapeLabels = ["Sphere", "Box", "Stamp"]
 
-    private func flyBit(for key: Int32) -> UInt8? {
+    private func flyBit(for key: Int32) -> FlyKeys? {
         switch key {
-        case KeyCode.w: return 1
-        case KeyCode.s: return 2
-        case KeyCode.a: return 4
-        case KeyCode.d: return 8
-        case KeyCode.e, KeyCode.space: return 16
-        case KeyCode.q, KeyCode.c: return 32
-        case KeyCode.leftShift, KeyCode.rightShift: return 64
+        case KeyCode.w: return .forward
+        case KeyCode.s: return .backward
+        case KeyCode.a: return .left
+        case KeyCode.d: return .right
+        case KeyCode.x, KeyCode.space: return .up
+        case KeyCode.z, KeyCode.c: return .down
+        case KeyCode.leftShift, KeyCode.rightShift: return .boost
+        case KeyCode.q: return .rollLeft
+        case KeyCode.e: return .rollRight
         default: return nil
         }
     }
 
     private func handleKey(_ event: KeyEvent, session: ForgeSession) -> Bool {
-        if session.isFlying, let bit = flyBit(for: event.key) {
+        let plain = !event.control && !event.alt && !event.superKey
+        if session.isFlying, plain, let bit = flyBit(for: event.key) {
             session.setFlyKeyBit(bit, down: true)
-            if event.shift { session.setFlyKeyBit(64, down: true) }
+            if event.shift { session.setFlyKeyBit(.boost, down: true) }
             return true
         }
         if session.isFlying {
@@ -104,7 +107,6 @@ struct ForgeView: View {
                 break
             }
         }
-        let plain = !event.control && !event.alt && !event.superKey
         // Here rather than as menu shortcuts, so a focused text field keeps
         // its own undo: this handler only hears keys nothing focused took.
         let ctrl = event.control && !event.alt && !event.superKey
@@ -449,7 +451,7 @@ private final class ViewportSizeBox: @unchecked Sendable {
 
 /// The engine's frames.
 /// - Left-drag: transform gizmo handle, or orbit camera (click picks).
-/// - Right-drag + WASD / Q / E / Shift: free-fly FPS camera.
+/// - Right-drag to look, WASD and Z/X to move, Q/E to roll, Shift to boost.
 /// - Middle-drag (or Shift + Left-drag): pan camera.
 /// - Wheel: zoom.
 private struct Viewport: View {
@@ -647,7 +649,7 @@ private struct Viewport: View {
         .overlay(alignment: .bottomLeading, inset: 10) {
             if session.isFlying {
                 let speed = session.flySpeed
-                Text("Fly \(speed < 1 ? String(format: "%.1f", speed) : String(Int(speed))) u/s   wheel or +/− to change",
+                Text("Fly \(speed < 1 ? String(format: "%.1f", speed) : String(Int(speed))) u/s   Wheel or +/− speed   Z/X down/up   Q/E roll",
                      color: Theme.current.textSecondary, lineLimit: 1)
                     .padding(EdgeInsets(top: 4, leading: 8, bottom: 4, trailing: 8))
                     .background(Theme.current.panel.opacity(0.88))

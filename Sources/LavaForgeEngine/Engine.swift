@@ -130,8 +130,7 @@ final class Engine: @unchecked Sendable {
     private var pendingSimDt: Float = 0
     /// Reinitializes fluid volumes on the next draw (after Reset Scene).
     private var pendingVolumeReset = false
-    /// Bitmask of held WASD/QE/Shift fly-camera keys (integrated smoothly in `tick`).
-    private var flyKeys: UInt8 = 0
+    private var flyKeys: FlyKeys = []
     /// Base fly speed, world units per second; the app picks it from a ladder.
     private var flySpeed: Float = 5.0
 
@@ -359,8 +358,8 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    func setFlyKeys(_ mask: UInt8) {
-        flyKeys = mask
+    func setFlyKeys(_ mask: UInt16) {
+        flyKeys = FlyKeys(rawValue: mask)
     }
 
     func setFlySpeed(_ speed: Float) {
@@ -1801,13 +1800,8 @@ final class Engine: @unchecked Sendable {
         if let renderer, lf_renderer_poll_shaders(renderer) > 0 {
             dirty = true
         }
-        if flyKeys != 0 {
-            let fwd: Float = (flyKeys & 1 != 0 ? 1 : 0) - (flyKeys & 2 != 0 ? 1 : 0)
-            let rgt: Float = (flyKeys & 8 != 0 ? 1 : 0) - (flyKeys & 4 != 0 ? 1 : 0)
-            let up: Float = (flyKeys & 16 != 0 ? 1 : 0) - (flyKeys & 32 != 0 ? 1 : 0)
-            // Shift keeps its old ratio (14 / 5) over whatever base is chosen.
-            let speed: Float = flySpeed * ((flyKeys & 64 != 0) ? 2.8 : 1.0)
-            camera.fly(forward: fwd, right: rgt, up: up, speed: speed, delta: Float(delta))
+        if !flyKeys.isEmpty {
+            camera.fly(keys: flyKeys, speed: flySpeed, delta: Float(delta))
             dirty = true
         }
         if !paused {

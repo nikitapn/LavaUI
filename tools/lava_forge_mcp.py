@@ -126,7 +126,7 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             p = {}
             if "target" in arguments:
                 p["target"] = [float(v) for v in arguments["target"]]
-            for k in ("yaw", "pitch", "distance"):
+            for k in ("yaw", "pitch", "roll", "distance"):
                 if k in arguments:
                     p[k] = float(arguments[k])
             r = engine_call("set_orbit_camera", p)
@@ -302,13 +302,14 @@ TOOLS = [
     },
     {
         "name": "set_orbit_camera",
-        "description": "Position the viewport orbit camera (target [x,y,z], yaw radians, pitch radians, distance).",
+        "description": "Position the viewport orbit camera (target [x,y,z], yaw, pitch and roll in radians, distance).",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "target": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3},
                 "yaw": {"type": "number"},
                 "pitch": {"type": "number"},
+                "roll": {"type": "number"},
                 "distance": {"type": "number"},
             },
         },

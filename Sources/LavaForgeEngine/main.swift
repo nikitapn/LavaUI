@@ -110,7 +110,7 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func orbit(dx: Float, dy: Float) { engine.orbit(dx: dx, dy: dy) }
     override func pan(dx: Float, dy: Float) { engine.pan(dx: dx, dy: dy) }
     override func look(dx: Float, dy: Float) { engine.look(dx: dx, dy: dy) }
-    override func setFlyKeys(mask: UInt8) { engine.setFlyKeys(mask) }
+    override func setFlyKeys(mask: UInt16) { engine.setFlyKeys(mask) }
     override func setFlySpeed(speed: Float) { engine.setFlySpeed(speed) }
     override func frameSelected() { engine.frameSelected() }
     override func zoom(notches: Float) { engine.zoom(notches) }

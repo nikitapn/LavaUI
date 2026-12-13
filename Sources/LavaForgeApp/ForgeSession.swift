@@ -135,7 +135,7 @@ final class ForgeSession: @unchecked Sendable {
     var flySpeed: Float { Self.flySpeeds[flySpeedIndex] }
     /// Wheel motion not yet worth a whole step: touchpads send fractions.
     @ObservationIgnored private var flyWheelCarry: Float = 0
-    @ObservationIgnored private var flyMask: UInt8 = 0
+    @ObservationIgnored private var flyMask: FlyKeys = []
     @ObservationIgnored private var previewWindow: WindowID?
     @ObservationIgnored private var crashAsked = false
     /// What this engine was asked to load. Set when asking, not when it
@@ -407,10 +407,7 @@ final class ForgeSession: @unchecked Sendable {
             let speed = flySpeed
             link.send("SetFlySpeed") { try await $0.setFlySpeed(speed: speed) }
         }
-        if !active && flyMask != 0 {
-            flyMask = 0
-            link.sendUnreliable { $0.setFlyKeys(mask: 0) }
-        }
+        if !active { setFlyKeyBit(flyMask, down: false) }
     }
 
     /// Moves `steps` along the fly-speed ladder, clamped at its ends.
@@ -431,11 +428,11 @@ final class ForgeSession: @unchecked Sendable {
         stepFlySpeed(steps)
     }
 
-    func setFlyKeyBit(_ bit: UInt8, down: Bool) {
-        let next = down ? (flyMask | bit) : (flyMask & ~bit)
+    func setFlyKeyBit(_ bit: FlyKeys, down: Bool) {
+        let next = down ? flyMask.union(bit) : flyMask.subtracting(bit)
         guard next != flyMask else { return }
         flyMask = next
-        link.sendUnreliable { $0.setFlyKeys(mask: next) }
+        link.sendUnreliable { $0.setFlyKeys(mask: next.rawValue) }
     }
 
     func pan(dx: Float, dy: Float) { link.sendUnreliable { $0.pan(dx: dx, dy: dy) } }

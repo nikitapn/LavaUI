@@ -263,9 +263,8 @@ interface ForgeEngine {
   [unreliable] void Orbit(dx: in f32, dy: in f32);
   [unreliable] void Pan(dx: in f32, dy: in f32);
   [unreliable] void Look(dx: in f32, dy: in f32);
-  /// Bitmask of held WASD/QE/Shift fly keys:
-  /// bit 0 W, 1 S, 2 A, 3 D, 4 E/Space, 5 Q/C, 6 Shift boost.
-  [unreliable] void SetFlyKeys(mask: in u8);
+  /// Held controls (LavaForgeCore.FlyKeys). Shared memory needs no reply.
+  [unreliable] void SetFlyKeys(mask: in u16);
   /// Base fly speed in world units per second (Shift multiplies it). Reliable:
   /// a lost one would leave the engine at a speed the app no longer shows.
   void SetFlySpeed(speed: in f32);

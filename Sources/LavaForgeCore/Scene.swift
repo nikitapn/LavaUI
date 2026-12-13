@@ -507,7 +507,27 @@ public struct Scene: Equatable, Sendable {
     }
 }
 
-/// A camera circling a point: what a viewport's drag and wheel move.
+/// Held controls shared by the viewport and engine across SetFlyKeys.
+public struct FlyKeys: OptionSet, Sendable {
+    public let rawValue: UInt16
+    public init(rawValue: UInt16) { self.rawValue = rawValue }
+
+    public static let forward = FlyKeys(rawValue: 1 << 0)
+    public static let backward = FlyKeys(rawValue: 1 << 1)
+    public static let left = FlyKeys(rawValue: 1 << 2)
+    public static let right = FlyKeys(rawValue: 1 << 3)
+    public static let up = FlyKeys(rawValue: 1 << 4)
+    public static let down = FlyKeys(rawValue: 1 << 5)
+    public static let boost = FlyKeys(rawValue: 1 << 6)
+    public static let rollLeft = FlyKeys(rawValue: 1 << 7)
+    public static let rollRight = FlyKeys(rawValue: 1 << 8)
+
+    fileprivate func axis(_ positive: FlyKeys, _ negative: FlyKeys) -> Float {
+        (contains(positive) ? 1 : 0) - (contains(negative) ? 1 : 0)
+    }
+}
+
+/// Viewport camera. Orbit keeps the target fixed and flight turns around the eye.
 public struct OrbitCamera: Equatable, Sendable {
     // Keep small flight steps even when the target is far from the origin.
     // The float property remains the scene editing API.
@@ -516,41 +536,60 @@ public struct OrbitCamera: Equatable, Sendable {
         get { Vec3(preciseTarget) }
         set { preciseTarget = SIMD3<Double>(newValue) }
     }
-    /// Around +y, radians.
-    public var yaw: Float
-    /// Above the horizon, radians; kept short of straight up or down.
-    public var pitch: Float
+    /// Camera to world. Local axes stay continuous through poles and inverted flight.
+    public internal(set) var orientation: Quat
     public var distance: Float
     public var fovY: Float = 50 * .pi / 180
 
-    public init(target: Vec3 = .zero, yaw: Float = 0.6, pitch: Float = 0.45, distance: Float = 9) {
+    public init(target: Vec3 = .zero, yaw: Float = 0.6, pitch: Float = 0.45, roll: Float = 0, distance: Float = 9) {
         self.preciseTarget = SIMD3<Double>(target)
-        self.yaw = yaw
-        self.pitch = pitch
+        orientation = .eulerZXY(Vec3(-pitch, yaw, roll))
         self.distance = distance
     }
 
-    private var offset: SIMD3<Double> {
-        let r = Double(distance), y = Double(yaw), p = Double(pitch)
-        return SIMD3(r * cos(p) * sin(y), r * sin(p), r * cos(p) * cos(y))
+    // Absolute angles for scene files and scripting. Positive pitch places
+    // the eye above the target, matching the original spherical coordinates.
+    public var yaw: Float {
+        get { orientation.eulerZXY.y }
+        set { setAngles(yaw: newValue) }
+    }
+    public var pitch: Float {
+        get { -orientation.eulerZXY.x }
+        set { setAngles(pitch: newValue) }
+    }
+    public var roll: Float {
+        get { orientation.eulerZXY.z }
+        set { setAngles(roll: newValue) }
     }
 
+    public mutating func setAngles(yaw: Float? = nil, pitch: Float? = nil, roll: Float? = nil) {
+        guard yaw != nil || pitch != nil || roll != nil else { return }
+        var angles = orientation.eulerZXY
+        if let yaw { angles.y = yaw }
+        if let pitch { angles.x = -pitch }
+        if let roll { angles.z = roll }
+        orientation = .eulerZXY(angles)
+    }
+
+    private var offset: SIMD3<Double> { SIMD3<Double>(-forward) * Double(distance) }
     public var preciseEye: SIMD3<Double> { preciseTarget + offset }
     public var eye: Vec3 { Vec3(preciseEye) }
-    public var forward: Vec3 { Vec3(-offset).normalized }
-    public var relativeView: Mat4 { Mat4.lookAt(eye: .zero, target: forward, up: Vec3(0, 1, 0)) }
+    public var forward: Vec3 { orientation.matrix.transformDirection(Vec3(0, 0, -1)) }
+    public var right: Vec3 { orientation.matrix.transformDirection(Vec3(1, 0, 0)) }
+    public var up: Vec3 { orientation.matrix.transformDirection(Vec3(0, 1, 0)) }
+    public var relativeView: Mat4 { orientation.conjugate.matrix }
     public var view: Mat4 { relativeView * Mat4.translation(-eye) }
 
     public func projection(aspect: Float, far: Float = 5000) -> Mat4 {
         Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: far)
     }
 
-    public var right: Vec3 { forward.cross(Vec3(0, 1, 0)).normalized }
-    public var up: Vec3 { right.cross(forward).normalized }
-
     public mutating func orbit(dx: Float, dy: Float) {
-        yaw -= dx * 0.008
-        pitch = min(max(pitch + dy * 0.008, -1.45), 1.45)
+        rotateLocal(Vec3(-dy * 0.008, -dx * 0.008, 0))
+    }
+
+    private mutating func rotateLocal(_ angles: Vec3) {
+        orientation = (orientation * .eulerZXY(angles)).normalized
     }
 
     /// Slides the camera and its orbit target parallel to the view plane.
@@ -559,18 +598,27 @@ public struct OrbitCamera: Equatable, Sendable {
         preciseTarget += SIMD3<Double>((-right * dx + up * dy) * scale)
     }
 
-    /// Free-look (FPS mouselook): rotates in place around `eye`, swinging
-    /// `target` rather than orbiting around it.
-    public mutating func look(dx: Float, dy: Float) {
+    /// Mouse look and banking share the same pivot, even far from the origin.
+    private mutating func turnInPlace(_ angles: Vec3) {
         let anchor = preciseEye
-        yaw -= dx * 0.0055
-        pitch = min(max(pitch - dy * 0.0055, -1.45), 1.45)
+        rotateLocal(angles)
         preciseTarget = anchor - offset
+    }
+
+    public mutating func look(dx: Float, dy: Float) {
+        turnInPlace(Vec3(dy * 0.0055, -dx * 0.0055, 0))
+    }
+
+    public mutating func fly(keys: FlyKeys, speed: Float, delta: Float) {
+        let bank = keys.axis(.rollLeft, .rollRight)
+        if bank != 0 { turnInPlace(Vec3(0, 0, bank * delta * (.pi / 2))) }
+        fly(forward: keys.axis(.forward, .backward), right: keys.axis(.right, .left),
+            up: keys.axis(.up, .down), speed: speed * (keys.contains(.boost) ? 2.8 : 1), delta: delta)
     }
 
     /// Moves `eye` and `target` together along the camera's local axes.
     public mutating func fly(forward fwd: Float, right rgt: Float, up vert: Float, speed: Float, delta: Float) {
-        let dir = forward * fwd + right * rgt + Vec3(0, 1, 0) * vert
+        let dir = orientation.matrix.transformDirection(Vec3(rgt, vert, -fwd))
         let len = dir.length
         guard len > 1e-4 else { return }
         preciseTarget += SIMD3<Double>((dir / len) * (speed * delta))

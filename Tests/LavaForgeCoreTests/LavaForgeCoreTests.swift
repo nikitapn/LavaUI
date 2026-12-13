@@ -32,6 +32,8 @@ final class ForgeMathTests: XCTestCase {
         var scene = Scene()
         let node = scene.add("Planet", voxel: .planet)
         var camera = OrbitCamera(distance: 30_000)
+        camera.look(dx: 25, dy: 500)
+        camera.fly(keys: .rollRight, speed: 1, delta: 0.6)
         camera.preciseTarget = SIMD3(10_001.0000123, -0.1, 0)
         let doc = SceneDocument(scene: scene, meshes: MeshLibrary(), camera: camera, baseDirectory: "/proj")
         let decoded = try SceneDocument.decodeJSON(doc.encodeJSON())
@@ -42,6 +44,70 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertTrue(summary.selectedVoxel.isPlanet)
         XCTAssertEqual(summary.selectedVoxel.brickDepth, 13)
         XCTAssertEqual(summary.selectedVoxel.extent, 16_384)
+    }
+
+    func testLegacyCameraKeepsItsView() throws {
+        let json = #"{"target":[2,3,4],"yaw":0.56,"pitch":0.26,"distance":30}"#
+        let camera = try JSONDecoder().decode(SceneDocument.CameraRecord.self, from: Data(json.utf8)).orbitCamera
+        let back = Vec3(sinf(0.56) * cosf(0.26), sinf(0.26), cosf(0.56) * cosf(0.26))
+        assertClose(camera.eye, Vec3(2, 3, 4) + 30 * back)
+        assertClose(camera.right, Vec3(cosf(0.56), 0, -sinf(0.56)))
+        assertClose(camera.view.transformPoint(camera.target), Vec3(0, 0, -30))
+    }
+
+    func testLookAndOrbitThroughPolesKeepTheirPivots() {
+        var camera = OrbitCamera(yaw: 0, pitch: 0)
+        let eye = camera.eye
+        camera.look(dx: 0, dy: .pi / 2 / 0.0055)
+        assertClose(camera.forward, Vec3(0, 1, 0))
+        assertClose(camera.up, Vec3(0, 0, 1))
+        camera.look(dx: 0, dy: .pi / 2 / 0.0055)
+        assertClose(camera.forward, Vec3(0, 0, 1))
+        assertClose(camera.up, Vec3(0, -1, 0))
+        assertClose(camera.eye, eye)
+
+        let target = camera.preciseTarget
+        camera.orbit(dx: 0, dy: -.pi / 2 / 0.008)
+        assertClose(camera.forward, Vec3(0, -1, 0))
+        camera.orbit(dx: 0, dy: -.pi / 2 / 0.008)
+        assertClose(camera.forward, Vec3(0, 0, -1))
+        assertClose(camera.up, Vec3(0, 1, 0))
+        XCTAssertEqual(camera.preciseTarget, target)
+    }
+
+    func testCameraAngleEditsPreserveUnspecifiedAxes() {
+        var camera = OrbitCamera(yaw: 0.3, pitch: 0.2)
+        camera.roll = .pi / 2
+        camera.setAngles(yaw: -0.5, pitch: 0.8)
+        XCTAssertEqual(camera.roll, .pi / 2, accuracy: 1e-5)
+        XCTAssertEqual(camera.yaw, -0.5, accuracy: 1e-5)
+        XCTAssertEqual(camera.pitch, 0.8, accuracy: 1e-5)
+        let before = camera
+        camera.setAngles()
+        XCTAssertEqual(camera, before)
+    }
+
+    func testBankedFlightUsesLocalAxesAndKeepsPickingAligned() throws {
+        var camera = OrbitCamera(yaw: 0, pitch: 0)
+        let eye = camera.eye
+        camera.fly(keys: [.rollLeft, .boost], speed: 500, delta: 1)
+        assertClose(camera.eye, eye)
+        assertClose(camera.forward, Vec3(0, 0, -1))
+        assertClose(camera.right, Vec3(0, 1, 0))
+        assertClose(camera.up, Vec3(-1, 0, 0))
+        camera.fly(keys: [.up, .forward, .boost], speed: 5, delta: 0.5)
+        assertClose(camera.eye - eye, Vec3(-1, 0, -1).normalized * 7)
+        let after = camera
+        camera.fly(keys: [.up, .down, .rollLeft, .rollRight], speed: 5, delta: 1)
+        XCTAssertEqual(camera, after)
+
+        camera.look(dx: .pi / 2 / 0.0055, dy: 0)
+        assertClose(camera.forward, Vec3(0, 1, 0))
+        let ray = try XCTUnwrap(camera.ray(x: 0.8, y: 0.15, aspect: 1.6))
+        let clip = camera.projection(aspect: 1.6) * camera.view
+        let point = clip.transformPoint(ray.origin + ray.direction * 5)
+        XCTAssertEqual(point.x, 0.6, accuracy: 1e-4)
+        XCTAssertEqual(point.y, -0.7, accuracy: 1e-4)
     }
 
     func testInverseUndoesATransform() throws {

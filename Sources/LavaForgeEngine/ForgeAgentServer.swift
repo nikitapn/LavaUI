@@ -258,14 +258,17 @@ extension Engine {
             if let t = floatArray(params["target"], count: 3) {
                 camera.target = Vec3(t[0], t[1], t[2])
             }
-            if let v = (params["yaw"] as? NSNumber)?.floatValue { camera.yaw = v }
-            if let v = (params["pitch"] as? NSNumber)?.floatValue { camera.pitch = v }
+            camera.setAngles(
+                yaw: (params["yaw"] as? NSNumber)?.floatValue,
+                pitch: (params["pitch"] as? NSNumber)?.floatValue,
+                roll: (params["roll"] as? NSNumber)?.floatValue
+            )
             if let v = (params["distance"] as? NSNumber)?.floatValue { camera.distance = max(v, 0.2) }
             dirty = true
             return [
                 "ok": true,
                 "target": [camera.target.x, camera.target.y, camera.target.z],
-                "yaw": camera.yaw, "pitch": camera.pitch, "distance": camera.distance,
+                "yaw": camera.yaw, "pitch": camera.pitch, "roll": camera.roll, "distance": camera.distance,
             ]
 
         case "set_shading_mode":
@@ -385,7 +388,7 @@ extension Engine {
             "environment": environmentPath ?? "",
             "camera": [
                 "target": [camera.target.x, camera.target.y, camera.target.z],
-                "yaw": camera.yaw, "pitch": camera.pitch, "distance": camera.distance,
+                "yaw": camera.yaw, "pitch": camera.pitch, "roll": camera.roll, "distance": camera.distance,
             ],
             "nodes": nodes,
         ]

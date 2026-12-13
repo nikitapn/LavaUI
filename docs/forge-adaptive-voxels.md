@@ -7,9 +7,15 @@ the frame budget.
 
 Open [ForgePlanet](../Examples/ForgePlanet/scene.json) in Forge, or add a
 Voxel object and choose **Planet** in the **Seed** menu. Press **G** with
-the planet selected to return to orbit. Hold the right mouse button and use
-**WASD** to fly. While flying, scroll to change speed. Slow down near the
-surface. **E** and **Q** move along the scene's vertical axis.
+the planet selected to return to orbit. Hold the right mouse button to fly.
+Move the mouse to look around, use **WASD** to move, **Z/X** to descend
+or climb and **Q/E** to roll left or right. All six axes follow the camera.
+Scroll or press **+/−** to change speed and hold **Shift** to boost.
+Slow down near the surface.
+
+Left-drag orbits around the target, including over either pole. Middle-drag
+pans in the view plane. Both preserve the camera’s bank. Saving the scene
+stores the full orientation. Existing scenes open with zero roll.
 
 The preset uses metres. A half-extent of 16,384 m and maximum brick depth
 13 give 65,536 cells per side and a finest spacing of 0.5 m. The mean
@@ -349,8 +355,8 @@ The viewport far plane extends to 262,144 m.
 The target is a 10 km radius. Field inputs, crossing positions and the
 stored scene transforms still use floats. A float step near 10,000 m is
 about 1 mm. Camera-relative drawing cannot recover features already lost
-at much larger coordinates. Orbit controls still use a fixed scene up axis
-and the camera can fly through the surface.
+at much larger coordinates. Flight is unconstrained. The camera can fly
+through the surface and does not automatically align to the local horizon.
 
 ### 10. Work off the main thread
 

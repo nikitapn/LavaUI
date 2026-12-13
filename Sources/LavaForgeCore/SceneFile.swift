@@ -11,17 +11,29 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         public var target: [Double]
         public var yaw: Float
         public var pitch: Float
+        /// Older scenes contain only yaw and pitch. Keep those readable by
+        /// older editors, but restore the full quaternion when present.
+        public var rotation: [Float]?
         public var distance: Float
 
         public init(_ camera: OrbitCamera) {
             target = [camera.preciseTarget.x, camera.preciseTarget.y, camera.preciseTarget.z]
             yaw = camera.yaw
             pitch = camera.pitch
+            let q = camera.orientation
+            rotation = [q.x, q.y, q.z, q.w]
             distance = camera.distance
         }
 
         public var orbitCamera: OrbitCamera {
             var camera = OrbitCamera(yaw: yaw, pitch: pitch, distance: distance)
+            if let r = rotation, r.count == 4 {
+                let q = Quat(x: r[0], y: r[1], z: r[2], w: r[3])
+                let norm = r.reduce(Float(0)) { $0 + $1 * $1 }
+                if norm.isFinite && norm > 0 {
+                    camera.orientation = abs(norm - 1) < 1e-6 ? q : q.normalized
+                }
+            }
             if target.count == 3 { camera.preciseTarget = SIMD3(target[0], target[1], target[2]) }
             return camera
         }
