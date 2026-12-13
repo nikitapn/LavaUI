@@ -9,6 +9,41 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertEqual(a.z, b.z, accuracy: accuracy, file: file, line: line)
     }
 
+    func testPlanetCameraKeepsSmallStepsAndRebasesScaledChunk() throws {
+        var camera = OrbitCamera(target: Vec3(6_000_000, 0, 0), yaw: 0, pitch: 0, distance: 30_000)
+        for _ in 0..<10 {
+            camera.fly(forward: 0, right: 1, up: 0, speed: 1, delta: 0.01)
+        }
+        XCTAssertEqual(camera.preciseEye.x, 6_000_000.1, accuracy: 1e-7)
+        let world = Mat4.translation(Vec3(6_000_000, 0, 0)) * Mat4.scale(Vec3(2, 1, 3))
+        let model = world.relative(to: camera.preciseEye, localOrigin: Vec3(0.0625, 0, 9999))
+        assertClose(model.transformPoint(.zero), Vec3(0.025, 0, -3))
+        let clip = camera.projection(aspect: 1, far: 262_144) * camera.relativeView
+        let z = clip.transformPoint(Vec3(0, 0, -30_000)).z
+        XCTAssertTrue(z > 0 && z < 1)
+        let eye = camera.preciseEye
+        camera.look(dx: 160, dy: 40)
+        for axis in 0..<3 { XCTAssertEqual(camera.preciseEye[axis], eye[axis], accuracy: 1e-8) }
+        let ray = try XCTUnwrap(camera.ray(x: 0.5, y: 0.5, aspect: 1))
+        assertClose(ray.direction, camera.forward)
+    }
+
+    func testPlanetPresetAndCameraRoundTrip() throws {
+        var scene = Scene()
+        let node = scene.add("Planet", voxel: .planet)
+        var camera = OrbitCamera(distance: 30_000)
+        camera.preciseTarget = SIMD3(10_001.0000123, -0.1, 0)
+        let doc = SceneDocument(scene: scene, meshes: MeshLibrary(), camera: camera, baseDirectory: "/proj")
+        let decoded = try SceneDocument.decodeJSON(doc.encodeJSON())
+        let loaded = try decoded.buildScene { _ in nil }
+        XCTAssertEqual(decoded.camera?.orbitCamera, camera)
+        XCTAssertEqual(loaded[node]?.voxel, .planet)
+        let summary = SceneSummary(loaded, selected: node, paused: false)
+        XCTAssertTrue(summary.selectedVoxel.isPlanet)
+        XCTAssertEqual(summary.selectedVoxel.brickDepth, 13)
+        XCTAssertEqual(summary.selectedVoxel.extent, 16_384)
+    }
+
     func testInverseUndoesATransform() throws {
         let m = Transform(position: Vec3(1, 2, 3), rotation: .eulerZXY(Vec3(0.3, 1.1, -0.4)), scale: Vec3(2, 2, 2)).matrix
         let inverse = try XCTUnwrap(m.inverse)

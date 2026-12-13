@@ -46,9 +46,13 @@ public enum Shape: UInt8, Sendable {
 
 /// Configurable CMS voxel / CSG shape attached to a `SceneNode`.
 public struct VoxelConfig: Equatable, Codable, Sendable {
-    /// Seed shape (`LFCmsScene`: 7 = Terrain, 8 = Spiky Mountains, 0 = Box,
-    /// 1 = Sphere, 2 = Torus, 3 = Combo, 4 = SmoothUnion, 5 = Saddle).
-    /// 3 = Combo, 4 = SmoothUnion, 5 = Saddle).
+    /// Seed 9 is LF_CMS_SCENE_PLANET. Its mean radius is 10 km at this extent.
+    public static let planet = VoxelConfig(seed: 9, extent: 16_384, brickDepth: 13)
+    public var isPlanet: Bool { seed == Self.planet.seed }
+
+    public static let planetPixelError: Float = 32
+
+    /// Seed shape (LFCmsScene).
     public var seed: UInt32
     /// Half-size of the cubic voxel domain in local units.
     public var extent: Float
@@ -111,7 +115,7 @@ public struct CameraConfig: Equatable, Codable, Sendable {
         let eye = Vec3(world.c3.x, world.c3.y, world.c3.z)
         let forward = (-Vec3(world.c2.x, world.c2.y, world.c2.z)).normalized
         let up = Vec3(world.c1.x, world.c1.y, world.c1.z).normalized
-        return Mat4.lookAt(eye: eye, target: eye + forward, up: up)
+        return Mat4.lookAt(eye: .zero, target: forward, up: up) * Mat4.translation(-eye)
     }
 }
 
@@ -505,7 +509,13 @@ public struct Scene: Equatable, Sendable {
 
 /// A camera circling a point: what a viewport's drag and wheel move.
 public struct OrbitCamera: Equatable, Sendable {
-    public var target: Vec3
+    // Keep small flight steps even when the target is far from the origin.
+    // The float property remains the scene editing API.
+    public var preciseTarget: SIMD3<Double>
+    public var target: Vec3 {
+        get { Vec3(preciseTarget) }
+        set { preciseTarget = SIMD3<Double>(newValue) }
+    }
     /// Around +y, radians.
     public var yaw: Float
     /// Above the horizon, radians; kept short of straight up or down.
@@ -514,31 +524,27 @@ public struct OrbitCamera: Equatable, Sendable {
     public var fovY: Float = 50 * .pi / 180
 
     public init(target: Vec3 = .zero, yaw: Float = 0.6, pitch: Float = 0.45, distance: Float = 9) {
-        self.target = target
+        self.preciseTarget = SIMD3<Double>(target)
         self.yaw = yaw
         self.pitch = pitch
         self.distance = distance
     }
 
-    public var eye: Vec3 {
-        target + Vec3(
-            distance * cosf(pitch) * sinf(yaw),
-            distance * sinf(pitch),
-            distance * cosf(pitch) * cosf(yaw)
-        )
+    private var offset: SIMD3<Double> {
+        let r = Double(distance), y = Double(yaw), p = Double(pitch)
+        return SIMD3(r * cos(p) * sin(y), r * sin(p), r * cos(p) * cos(y))
     }
 
-    public var view: Mat4 { Mat4.lookAt(eye: eye, target: target, up: Vec3(0, 1, 0)) }
+    public var preciseEye: SIMD3<Double> { preciseTarget + offset }
+    public var eye: Vec3 { Vec3(preciseEye) }
+    public var forward: Vec3 { Vec3(-offset).normalized }
+    public var relativeView: Mat4 { Mat4.lookAt(eye: .zero, target: forward, up: Vec3(0, 1, 0)) }
+    public var view: Mat4 { relativeView * Mat4.translation(-eye) }
 
-    public func projection(aspect: Float) -> Mat4 {
-        // Far enough to see across the largest voxel terrain (extent 1024 is a
-        // 2048-unit domain, ~3500 corner to corner). Depth is standard-Z D32F,
-        // so precision at the far end is coarse; fine for a single terrain
-        // surface, but coplanar overlays there may flicker.
-        Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: 5000)
+    public func projection(aspect: Float, far: Float = 5000) -> Mat4 {
+        Mat4.perspective(fovY: fovY, aspect: max(aspect, 0.01), near: 0.1, far: far)
     }
 
-    public var forward: Vec3 { (target - eye).normalized }
     public var right: Vec3 { forward.cross(Vec3(0, 1, 0)).normalized }
     public var up: Vec3 { right.cross(forward).normalized }
 
@@ -550,21 +556,16 @@ public struct OrbitCamera: Equatable, Sendable {
     /// Slides the camera and its orbit target parallel to the view plane.
     public mutating func pan(dx: Float, dy: Float) {
         let scale = distance * 0.0022
-        target += (-right * dx + up * dy) * scale
+        preciseTarget += SIMD3<Double>((-right * dx + up * dy) * scale)
     }
 
     /// Free-look (FPS mouselook): rotates in place around `eye`, swinging
     /// `target` rather than orbiting around it.
     public mutating func look(dx: Float, dy: Float) {
-        let anchor = eye
+        let anchor = preciseEye
         yaw -= dx * 0.0055
         pitch = min(max(pitch - dy * 0.0055, -1.45), 1.45)
-        let offset = Vec3(
-            distance * cosf(pitch) * sinf(yaw),
-            distance * sinf(pitch),
-            distance * cosf(pitch) * cosf(yaw)
-        )
-        target = anchor - offset
+        preciseTarget = anchor - offset
     }
 
     /// Moves `eye` and `target` together along the camera's local axes.
@@ -572,21 +573,23 @@ public struct OrbitCamera: Equatable, Sendable {
         let dir = forward * fwd + right * rgt + Vec3(0, 1, 0) * vert
         let len = dir.length
         guard len > 1e-4 else { return }
-        target += (dir / len) * (speed * delta)
+        preciseTarget += SIMD3<Double>((dir / len) * (speed * delta))
     }
 
-    public mutating func zoom(_ notches: Float) {
-        distance = min(max(distance * powf(0.88, notches), 1.5), 2500)
+    public mutating func zoom(_ notches: Float, maximum: Float = 2500) {
+        distance = min(max(distance * powf(0.88, notches), 1.5), maximum)
     }
 
     /// The ray through a point of the viewport, `x` and `y` from 0 to 1 with
     /// y down — the way a pointer reports it.
     public func ray(x: Float, y: Float, aspect: Float) -> Ray? {
-        guard let inverse = (projection(aspect: aspect) * view).inverse else { return nil }
-        // The projection already flips y, so NDC y runs down like the pointer.
-        let ndcX = x * 2 - 1, ndcY = y * 2 - 1
-        let near = inverse.transformPoint(Vec3(ndcX, ndcY, 0))
-        let far = inverse.transformPoint(Vec3(ndcX, ndcY, 1))
-        return Ray(origin: near, direction: (far - near).normalized)
+        // Construct the direction before translating the near point. Far
+        // plane unprojection loses the difference at orbital distances.
+        let half = tanf(fovY * 0.5)
+        let direction = forward + right * ((2 * x - 1) * half * max(aspect, 0.01))
+            + up * ((1 - 2 * y) * half)
+        guard direction.length > 0 else { return nil }
+        return Ray(origin: Vec3(preciseEye + SIMD3<Double>(direction) * 0.1),
+                   direction: direction.normalized)
     }
 }

@@ -35,6 +35,10 @@ float refineRoot(const Fn& f, const vec3& p0, const vec3& p1,
 
 template <class Fn>
 vec3 gradientOf(const Fn& f, const vec3& p, float h) {
+  // At kilometre scales a fixed epsilon can round both probes to p.
+  // Choose an exactly representable step covering multiple float ULPs.
+  const float magnitude = std::max({std::abs(float(p.x)), std::abs(float(p.y)), std::abs(float(p.z))});
+  if (magnitude >= 1024.0f) h = std::max(h, std::ldexp(1.0f, std::ilogb(magnitude) - 19));
   vec3 g{
     f(p + vec3(h, 0, 0)) - f(p - vec3(h, 0, 0)),
     f(p + vec3(0, h, 0)) - f(p - vec3(0, h, 0)),
@@ -855,7 +859,7 @@ void BrickField::bake(Scene scene, float extent, int brickDepth) {
   extent_ = extent;
   brickDepth_ = std::clamp(brickDepth, 0, kMaxBrickDepth);
 
-  const DensityFn sdf = sceneFunction(scene);
+  const DensityFn sdf = sceneFunction(scene, extent);
   nodes_.emplace_back();
   buildNode(sdf, 0);
   for (u32 i = 0; i < static_cast<u32>(nodes_.size()); ++i)

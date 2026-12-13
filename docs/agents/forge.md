@@ -125,6 +125,11 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `lf_cms_set_cache_budget` and `lf_cms_cache_stats` for generated CPU brick
   residency. Each volume defaults to 64 MiB plus any excess pins. See
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).
+- Use [ForgePlanet](../../Examples/ForgePlanet/scene.json) for orbit and
+  ground tests. Seed 9 always needs a view cut in the editor. Its default
+  depth 13 is too large for a full bake. Keep instance translations,
+  lights and overlays in the same camera-relative frame, and preserve
+  volume-local shading coordinates.
 - After editing CMS compute shaders under
   [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run
   [compile.sh](../../Sources/CLavaForgeCMS/shaders/compile.sh) to refresh the

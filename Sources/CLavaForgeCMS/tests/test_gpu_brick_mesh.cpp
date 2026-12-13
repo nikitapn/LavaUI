@@ -145,7 +145,8 @@ Headless& headless() {
 // Triangles of `a` with no partner in `b`: every vertex within `eps` and every
 // normal within ~2.5 degrees. Partners are used once, so this is a multiset
 // comparison; the order the GPU appends triangles in is arbitrary.
-int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps) {
+int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps,
+                       const BrickField& field, const BrickCut& cut) {
   const float cell = eps * 8.0f;
   const auto key = [&](const vec3& p) {
     const ivec3 q(hlslpp::floor(p / cell));
@@ -161,6 +162,15 @@ int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps) {
   int missing = 0;
   for (size_t t = 0; t < a.positions.size() / 3; ++t) {
     const vec3 c = (a.positions[t * 3] + a.positions[t * 3 + 1] + a.positions[t * 3 + 2]) / 3.0f;
+    // A sub-millimetre threshold is below one ULP at 10 km. Allow
+    // roundoff in the QEF on large, distant triangles, keeping a tighter
+    // bound near the eye. The grid must still cover the largest tolerance.
+    float tolerance = eps;
+    if (field.isPlanet()) {
+      const auto depth = cut.levelOfCell(field.cellIndexOf(c));
+      const float width = field.cellSize() * float(field.brickStride(depth));
+      tolerance = std::clamp(width / 256, eps, cell);
+    }
     const ivec3 q(hlslpp::floor(c / cell));
     bool found = false;
     for (int dz = -1; dz <= 1 && !found; ++dz)
@@ -174,7 +184,7 @@ int unmatchedTriangles(const ShadedMesh& a, const ShadedMesh& b, float eps) {
             if (used[u]) continue;
             bool same = true;
             for (int v = 0; v < 3 && same; ++v) {
-              same = float(hlslpp::length(a.positions[t * 3 + size_t(v)] - b.positions[u * 3 + size_t(v)])) <= eps
+              same = float(hlslpp::length(a.positions[t * 3 + size_t(v)] - b.positions[u * 3 + size_t(v)])) <= tolerance
                   && float(hlslpp::dot(a.normals[t * 3 + size_t(v)], b.normals[u * 3 + size_t(v)])) > 0.999f;
             }
             if (same) {
@@ -204,9 +214,9 @@ void expectSameMesh(const BrickMesher& cpu, GpuBrickMesher& gpu, const BrickFiel
   gpu.readMesh(g3);
   ASSERT_EQ(g3.positions.size(), cpu.mesh().positions.size()) << what;
   // Float noise in the QEF solve is a small fraction of a cell.
-  const float eps = 1e-3f * f.cellSize();
-  EXPECT_LE(unmatchedTriangles(g3, cpu.mesh(), eps), slack) << what << ": GPU not in CPU";
-  EXPECT_LE(unmatchedTriangles(cpu.mesh(), g3, eps), slack) << what << ": CPU not in GPU";
+  const float eps = f.isPlanet() ? std::ldexp(f.extent(), -21) : 1e-3f * f.cellSize();
+  EXPECT_LE(unmatchedTriangles(g3, cpu.mesh(), eps, f, cpu.cut()), slack) << what << ": GPU not in CPU";
+  EXPECT_LE(unmatchedTriangles(cpu.mesh(), g3, eps, f, cpu.cut()), slack) << what << ": CPU not in GPU";
 }
 
 Stroke ball(bool add, vec3 c, float r) {
@@ -501,8 +511,8 @@ TEST(CmsGpuBrickMesh, ViewRefreshThroughTheCApiRedoesOnlyChangedChunks) {
   ref.rebuild(f);
   ASSERT_EQ(got.positions.size(), ref.mesh().positions.size());
   const float eps = 1e-4f * f.cellSize();
-  EXPECT_EQ(unmatchedTriangles(got, ref.mesh(), eps), 0);
-  EXPECT_EQ(unmatchedTriangles(ref.mesh(), got, eps), 0);
+  EXPECT_EQ(unmatchedTriangles(got, ref.mesh(), eps, f, ref.cut()), 0);
+  EXPECT_EQ(unmatchedTriangles(ref.mesh(), got, eps, f, ref.cut()), 0);
   lf_cms_destroy(vol);
   EXPECT_EQ(gValidationErrors, 0);
 }
@@ -558,6 +568,25 @@ TEST(CmsGpuBrickMesh, GeneratedLevelsFollowViewAndUploadNewSlots) {
     }
     EXPECT_GT(f.cacheStats().evictions, 0u);
   }
+  EXPECT_EQ(gValidationErrors, 0);
+}
+
+TEST(CmsGpuBrickMesh, PlanetSurfaceMatchesCpu) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  BrickField f;
+  f.generate(Scene::Planet, 16384, 13);
+  BrickMesher cpu;
+  GpuBrickMesher gpu(headless().ctx);
+  for (const auto& eye : {vec3(0, 0, 30000), vec3(0, 10075, 0)}) {
+    const LodView view{eye, 240, 30};
+    cpu.setView(view);
+    gpu.setView(view);
+    cpu.refreshView(f);
+    gpu.refreshView(f);
+    expectSameMesh(cpu, gpu, f, "planet");
+  }
+  EXPECT_EQ(cpu.stats().maxLevel, 13u);
   EXPECT_EQ(gValidationErrors, 0);
 }
 

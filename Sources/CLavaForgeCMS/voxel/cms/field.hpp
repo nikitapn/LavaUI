@@ -194,9 +194,10 @@ public:
   // detail. An explicit uniform level or view limits the work of a rebuild.
   void generate(Generator generator, float extent, int maxDepth);
   void generate(Scene scene, float extent, int maxDepth) {
-    generate(Generator{sceneFunction(scene)}, extent, maxDepth);
+    generate(Generator{sceneFunction(scene, extent)}, extent, maxDepth);
     scene_ = scene;
   }
+  bool isPlanet() const { return scene_ == Scene::Planet; }
   bool generated() const { return bool(generator_.density); }
 
   bool hasEdits() const { return !nodes_.empty() && nodes_[0].editsBelow != 0; }

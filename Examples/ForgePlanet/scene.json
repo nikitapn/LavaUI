@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "camera": {
+    "distance": 30000,
+    "pitch": 0.26,
+    "target": [0, 0, 0],
+    "yaw": 0.56
+  },
+  "nodes": [
+    {
+      "id": 1,
+      "parent": -1,
+      "name": "Planet",
+      "position": [0, 0, 0],
+      "rotation": [0, 0, 0, 1],
+      "scale": [1, 1, 1],
+      "color": [1, 1, 1, 1],
+      "roughness": 0.88,
+      "voxel": { "seed": 9, "extent": 16384, "brickDepth": 13 }
+    }
+  ]
+}

@@ -1025,6 +1025,56 @@ TEST(CmsGenerated, LargeFieldOnlyMaterialisesRequestedLevels) {
   EXPECT_EQ(f.liveBricks(), resident);
 }
 
+TEST(CmsPlanet, OrbitToSurfaceAndBack) {
+  BrickField f;
+  f.generate(Scene::Planet, 16384, 13);
+  EXPECT_FLOAT_EQ(f.cellSize(), 0.5f);
+  const auto hit = f.raycast(vec3(0, 30000, 0), vec3(0, -1, 0), 60000);
+  ASSERT_TRUE(hit);
+  EXPECT_NEAR(float(hit->y), 10000, 600);
+  BrickMesher m;
+  const LodView orbit{vec3(0, 0, 30000), 480, 24};
+  m.setView(orbit);
+  m.refreshView(f);
+  const auto original = m.mesh();
+  ASSERT_FALSE(original.positions.empty());
+  EXPECT_LT(f.liveBricks(), 1000u);
+  m.setView(LodView{*hit + vec3(0, 4, 0), 480, 24});
+  m.refreshView(f);
+  EXPECT_EQ(m.stats().maxLevel, 13u);
+  EXPECT_LT(m.stats().minLevel, 5u);
+  EXPECT_LT(f.liveBricks(), 20000u);
+  EXPECT_EQ(m.stats().openLoops, 0u);
+  EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  m.setView(orbit);
+  m.refreshView(f);
+  ASSERT_EQ(m.mesh().positions.size(), original.positions.size());
+  ASSERT_EQ(m.mesh().indices, original.indices);
+  for (size_t i = 0; i < original.positions.size(); ++i)
+    ASSERT_TRUE(hlslpp::all(m.mesh().positions[i] == original.positions[i]));
+}
+
+TEST(CmsPlanet, CaveAndSculptSurviveReload) {
+  BrickField f;
+  f.generate(Scene::Planet, 16384, 13);
+  EXPECT_LT(f.sample(vec3(0, 0, 9600)), 0);
+  EXPECT_GT(f.sample(vec3(0, 0, 9870)), 0);
+  const auto hit = f.raycast(vec3(0, 30000, 0), vec3(0, -1, 0), 60000);
+  ASSERT_TRUE(hit);
+  const auto p = *hit - vec3(0, 1, 0);
+  EXPECT_LT(f.sample(p), 0);
+  EXPECT_GT(f.applyStroke(sphereStroke(false, *hit, 3)).edgesFromBrush, 0u);
+  std::stringstream bytes;
+  f.save(bytes);
+  BrickField loaded;
+  loaded.load(bytes);
+  EXPECT_TRUE(loaded.isPlanet());
+  EXPECT_GT(loaded.sample(p), 0);
+  EXPECT_FLOAT_EQ(loaded.sample(vec3(0, 0, 9870)), f.sample(vec3(0, 0, 9870)));
+  ASSERT_TRUE(f.undo());
+  EXPECT_LT(f.sample(p), 0);
+}
+
 TEST(CmsGenerated, CApiStartsAtTheRequestedView) {
   LFCmsVolume* vol = lf_cms_create();
   lf_cms_set_cache_budget(vol, 0);

@@ -33,7 +33,7 @@ bool reverses(uint axis, uint side) {
 }
 
 bool faceFeature(uint axis, vec3 p1, vec3 n1, vec3 p2, vec3 n2,
-                 vec3 lo, vec3 hi, float cosLo, out vec3 outp) {
+                 vec3 lo, vec3 hi, float cosLo, int slope, out vec3 outp) {
     uint b, c;
     otherAxes(axis, b, c);
     vec2 u1 = vec2(n1[b], n1[c]);
@@ -45,7 +45,13 @@ bool faceFeature(uint axis, vec3 p1, vec3 n1, vec3 p2, vec3 n2,
     u1 /= m1;
     u2 /= m2;
     float d = clamp(dot(u1, u2), -1.0, 1.0);
-    if (abs(d) >= cosLo) return false;
+    if (slope != 0) {
+        // Match sharpProjected in qef.hpp using the integer octahedral normals.
+        ivec2 a = ivec2(round(127.0 * vec2(n1[b], n1[c]) / dot(abs(n1), vec3(1.0))));
+        ivec2 e = ivec2(round(127.0 * vec2(n2[b], n2[c]) / dot(abs(n2), vec3(1.0))));
+        if (int64_t(abs(a.x*e.y - a.y*e.x)) * 10000000L <=
+            int64_t(abs(a.x*e.x + a.y*e.y)) * slope) return false;
+    } else if (abs(d) >= cosLo) return false;
     vec2 q1 = vec2(p1[b], p1[c]);
     vec2 q2 = vec2(p2[b], p2[c]);
     vec2 rhs = vec2(dot(u1, q1), dot(u2, q2));

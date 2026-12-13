@@ -101,9 +101,15 @@ void contourFace(const BrickField& f, u32 axis, LatticeIndex fi, i64 stride, con
     Seg s;
     s.a = found[i].h;
     s.b = found[j].h;
-    s.hasFeat = faceFeature(static_cast<int>(axis), s.a.p, s.a.n, s.b.p, s.b.n,
-                            lo, hi, cosLo, s.feat);
-    const bool escaped = !s.hasFeat && sharpInPlane(static_cast<int>(axis), s.a.n, s.b.n, cosLo);
+    // At planetary distances cancellation in the tangent intersection
+    // can change whether a face gets an extra vertex. Both incident cells
+    // must use the same face origin, even across a level transition.
+    const int slope = featureSlope(f.extent());
+    const vec3 origin = slope ? lo : vec3(0.0f);
+    s.hasFeat = faceFeature(static_cast<int>(axis), s.a.p - origin, s.a.n, s.b.p - origin, s.b.n,
+                            lo - origin, hi - origin, cosLo, slope, s.feat);
+    if (s.hasFeat) s.feat += origin;
+    const bool escaped = !s.hasFeat && sharpInPlane(static_cast<int>(axis), s.a.n, s.b.n, cosLo, slope);
     s.ambiguous = n > 2 || escaped;
     out.push_back(s);
   }

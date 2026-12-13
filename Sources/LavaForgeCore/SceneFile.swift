@@ -8,21 +8,22 @@ import Foundation
 /// stays binary and scene diffs stay clean.
 public struct SceneDocument: Codable, Equatable, Sendable {
     public struct CameraRecord: Codable, Equatable, Sendable {
-        public var target: [Float]
+        public var target: [Double]
         public var yaw: Float
         public var pitch: Float
         public var distance: Float
 
         public init(_ camera: OrbitCamera) {
-            target = [camera.target.x, camera.target.y, camera.target.z]
+            target = [camera.preciseTarget.x, camera.preciseTarget.y, camera.preciseTarget.z]
             yaw = camera.yaw
             pitch = camera.pitch
             distance = camera.distance
         }
 
         public var orbitCamera: OrbitCamera {
-            let t = target.count == 3 ? Vec3(target[0], target[1], target[2]) : .zero
-            return OrbitCamera(target: t, yaw: yaw, pitch: pitch, distance: distance)
+            var camera = OrbitCamera(yaw: yaw, pitch: pitch, distance: distance)
+            if target.count == 3 { camera.preciseTarget = SIMD3(target[0], target[1], target[2]) }
+            return camera
         }
     }
 

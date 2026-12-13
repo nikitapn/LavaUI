@@ -60,6 +60,14 @@ final class Engine: @unchecked Sendable {
         var adaptiveLod: Bool = false
         var viewLod: Bool = false
         var pixelError: Float = 2.0
+        // A projected-cell cut grows roughly quadratically with focal
+        // length / error. Spend more of that budget on the silhouette
+        // from orbit, where there are no fine surface patches to stream.
+        func lodFocal(_ focal: Float, eye: Vec3) -> Float {
+            guard config.isPlanet else { return focal }
+            let orbit = min(1, max(0, eye.length / config.extent - 1))
+            return min(focal, pixelError * 28) * (1 + 2 * orbit)
+        }
         var showBricks: Bool = false
         var showOctree: Bool = false
         var showContours: Bool = false
@@ -355,9 +363,21 @@ final class Engine: @unchecked Sendable {
         flySpeed = max(0.01, min(speed, 10_000))
     }
 
+    private var hasPlanet: Bool { scene.nodes.contains { $0.voxel?.isPlanet == true } }
+
+    private func framePlanet(_ id: Int32) {
+        guard let cfg = scene[id]?.voxel, cfg.isPlanet, let world = worldMatrix(of: id) else { return }
+        camera.target = world.transformPoint(.zero)
+        let scale = max(world.transformDirection(Vec3(1, 0, 0)).length,
+                        world.transformDirection(Vec3(0, 1, 0)).length,
+                        world.transformDirection(Vec3(0, 0, 1)).length)
+        camera.distance = max(1.5, 2.1 * cfg.extent * scale)
+    }
+
     func frameSelected() {
         if selected >= 0, let world = worldMatrix(of: selected) {
-            camera.target = Vec3(world.c3.x, world.c3.y, world.c3.z)
+            camera.target = world.transformPoint(.zero)
+            framePlanet(selected)
         } else {
             camera.target = .zero
         }
@@ -365,7 +385,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func zoom(_ notches: Float) {
-        camera.zoom(notches)
+        camera.zoom(notches, maximum: hasPlanet ? 131_072 : 2500)
         dirty = true
     }
 
@@ -833,7 +853,11 @@ final class Engine: @unchecked Sendable {
             textures.setEnvironment(path: doc.environment, baseURL: url.deletingLastPathComponent(),
                                     renderer: renderer, log: log)
         }
-        if let cam = doc.camera { camera = cam.orbitCamera }
+        if let cam = doc.camera {
+            camera = cam.orbitCamera
+        } else if let planet = scene.nodes.first(where: { $0.voxel?.isPlanet == true }) {
+            framePlanet(planet.id)
+        }
         selected = -1
         hoveredHandle = nil
         activeDrag = nil
@@ -1229,11 +1253,19 @@ final class Engine: @unchecked Sendable {
     }
 
     func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
-        let clampedDepth = max(1, min(brickDepth, 6))
-        let clampedExtent = max(2.0, min(extent, 1024.0))
+        let planet = seed == VoxelConfig.planet.seed
+        let wasPlanet = scene[nodeID]?.voxel?.isPlanet == true
+        let clampedDepth = max(1, min(brickDepth, planet ? 14 : 6))
+        let clampedExtent = max(2.0, min(extent, planet ? 32_768 : 1024))
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
+        if planet && !wasPlanet { framePlanet(nodeID) }
+        if wasPlanet && !planet {
+            camera.distance = 2.5 * cfg.extent
+            if let world = worldMatrix(of: nodeID) { camera.target = world.transformPoint(.zero) }
+        }
+        if nodeID == selected { sendScene() }
         // The old volume stays until the next draw: ensureCmsChunks sees the
         // config differ, replaces it, and carries its LOD and mesher settings
         // over. Destroying it here would leave nothing to carry them from.
@@ -1243,6 +1275,14 @@ final class Engine: @unchecked Sendable {
     func setVoxelLod(nodeID: Int32, uniformLevel: Int32, adaptive: Bool,
                      viewLod: Bool, pixelError: Float) {
         guard let renderer, var entry = cmsVolumes[nodeID] else { return }
+        if entry.config.isPlanet {
+            // A full-depth cut would materialise the entire planet. The
+            // per-frame refresh can apply error changes asynchronously.
+            entry.pixelError = max(16, min(pixelError, 64))
+            cmsVolumes[nodeID] = entry
+            dirty = true
+            return
+        }
         entry.uniformLevel = uniformLevel
         entry.adaptiveLod = adaptive
         entry.viewLod = viewLod
@@ -1445,13 +1485,20 @@ final class Engine: @unchecked Sendable {
         if let old = previous {
             entry.chunkMeshes = old.chunkMeshes
             entry.useGpu = old.useGpu
-            entry.uniformLevel = old.uniformLevel
-            entry.adaptiveLod = old.adaptiveLod
-            entry.viewLod = old.viewLod
-            entry.pixelError = old.pixelError
+            if old.config.isPlanet == cfg.isPlanet {
+                entry.uniformLevel = old.uniformLevel
+                entry.adaptiveLod = old.adaptiveLod
+                entry.viewLod = old.viewLod
+                entry.pixelError = old.pixelError
+            }
             entry.showBricks = old.showBricks
             entry.showOctree = old.showOctree
             entry.showContours = old.showContours
+        }
+        if cfg.isPlanet {
+            entry.uniformLevel = -1
+            entry.viewLod = true
+            if previous?.config.isPlanet != true { entry.pixelError = VoxelConfig.planetPixelError }
         }
         // Applied while the field is still empty, so none of these meshes
         // anything. The C volume's own defaults (adaptive on) differ from
@@ -1481,12 +1528,13 @@ final class Engine: @unchecked Sendable {
         }
         if !loaded {
             let seed = LFCmsScene(rawValue: cfg.seed)
-            if entry.viewLod, entry.uniformLevel < 0, let inv = worldMatrix(of: node.id)?.inverse {
-                // Supply the first cut before any bricks are requested.
-                let eye = inv.transformPoint(camera.eye)
+            if entry.viewLod, entry.uniformLevel < 0 {
+                // Even a temporarily singular transform must stay sparse.
+                let eye = worldMatrix(of: node.id)?.relative(to: camera.preciseEye).inverse?.transformPoint(.zero)
+                    ?? Vec3(0, 0, 2 * cfg.extent)
                 let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
                 lf_cms_generate(vol, seed, cfg.extent, cfg.brickDepth,
-                                eye.x, eye.y, eye.z, focalPx, entry.pixelError)
+                                eye.x, eye.y, eye.z, entry.lodFocal(focalPx, eye: eye), entry.pixelError)
             } else {
                 lf_cms_bake(vol, seed, cfg.extent, cfg.brickDepth)
             }
@@ -1504,7 +1552,8 @@ final class Engine: @unchecked Sendable {
         let lo = inv.transformPoint(ray.origin)
         let ld = inv.transformDirection(ray.direction).normalized
         var hit = [Float](repeating: 0, count: 3)
-        guard lf_cms_raycast(entry.vol, lo.x, lo.y, lo.z, ld.x, ld.y, ld.z, 2048.0, &hit) != 0 else {
+        let reach = max(2048, lo.length + 2 * entry.config.extent)
+        guard lf_cms_raycast(entry.vol, lo.x, lo.y, lo.z, ld.x, ld.y, ld.z, reach, &hit) != 0 else {
             return nil
         }
         let localPt = Vec3(hit[0], hit[1], hit[2])
@@ -1822,7 +1871,12 @@ final class Engine: @unchecked Sendable {
 
     private func draw(_ renderer: OpaquePointer, into index: UInt32) {
         let aspect = Float(width) / Float(max(height, 1))
-        let viewProj = camera.projection(aspect: aspect) * camera.view
+        let relative = hasPlanet
+        let origin = relative ? camera.preciseEye : .zero
+        let worlds = scene.worldMatrices()
+        let renderWorlds = relative ? worlds.map { $0.relative(to: origin) } : worlds
+        let viewProj = camera.projection(aspect: aspect, far: relative ? 262_144 : 5000)
+            * (relative ? camera.relativeView : camera.view)
         var cam = LFCamera()
         copy(viewProj.floats, into: &cam.view_proj)
         // Studio mode uses neutral dark gray + full IBL; Scene mode drops to
@@ -1833,7 +1887,7 @@ final class Engine: @unchecked Sendable {
             copy([0.012, 0.012, 0.016, 1], into: &cam.clear)
         }
 
-        let eye = camera.eye
+        let eye = relative ? Vec3.zero : camera.eye
         let ambientScale: Float = studioLight ? 1.0 : 0.04
         copy([eye.x, eye.y, eye.z, ambientScale], into: &cam.eye)
 
@@ -1852,7 +1906,8 @@ final class Engine: @unchecked Sendable {
         pendingSimDt = 0
         pendingVolumeReset = false
 
-        for (node, world) in zip(scene.nodes, scene.worldMatrices()) {
+        for (i, node) in scene.nodes.enumerated() {
+            let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
             if let volume = node.volume {
                 guard let handle = volumeHandle(for: node.id, volume, renderer) else { continue }
@@ -1904,20 +1959,23 @@ final class Engine: @unchecked Sendable {
                 let chunkHandles = ensureCmsChunks(for: node, renderer: renderer)
                 if let entry = cmsVolumes[node.id], entry.upload == nil, entry.viewLod, entry.uniformLevel < 0,
                    let inv = world.inverse {
-                    let localEye = inv.transformPoint(camera.eye)
+                    let localEye = inv.transformPoint(eye)
                     let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
                     // A busy volume ignores this request. Publication makes
                     // the next draw submit the latest eye, even after a stop.
                     traceZone("Engine: CMS view LOD") {
                         _ = lf_cms_refresh_view(entry.vol, localEye.x, localEye.y, localEye.z,
-                                                focalPx, entry.pixelError)
+                                                entry.lodFocal(focalPx, eye: localEye), entry.pixelError)
                     }
                 }
                 guard !chunkHandles.isEmpty else { continue }
                 let matHandle = textures.materialHandle(for: node, renderer: renderer)
                 for chunk in chunkHandles {
                     var instance = LFInstance()
-                    let model = world * Mat4.translation(chunk.origin)
+                    // Combine the absolute node and chunk translations in
+                    // double before rounding the final, eye-relative model.
+                    let model = relative ? worlds[i].relative(to: origin, localOrigin: chunk.origin)
+                                         : world * Mat4.translation(chunk.origin)
                     copy(model.floats, into: &instance.model)
                     copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
                     copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
@@ -1953,7 +2011,6 @@ final class Engine: @unchecked Sendable {
         }
         var overlayLines: [LFOverlayVertex] = []
         var overlayTris: [LFOverlayVertex] = []
-        let worlds = scene.worldMatrices()
         for (node, world) in zip(scene.nodes, worlds) {
             if let camCfg = node.camera {
                 for v in Gizmo.buildCameraFrustum(world: world, config: camCfg, selected: node.id == selected) {
@@ -2025,7 +2082,19 @@ final class Engine: @unchecked Sendable {
                 )
             }
         }
-        let lights = collectSceneLights(scene: scene, worlds: worlds, studioLight: studioLight)
+        if relative {
+            // Gizmo picking and sculpt commands use absolute scene coordinates.
+            func rebase(_ vertices: inout [LFOverlayVertex]) {
+                for i in vertices.indices {
+                    let p = vertices[i].position
+                    let q = Vec3(SIMD3<Double>(Vec3(p.0, p.1, p.2)) - origin)
+                    vertices[i].position = (q.x, q.y, q.z)
+                }
+            }
+            rebase(&overlayLines)
+            rebase(&overlayTris)
+        }
+        let lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
         lights.withUnsafeBufferPointer { buf in
             lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))
         }
@@ -2077,7 +2146,7 @@ final class Engine: @unchecked Sendable {
            let camIdx = scene.index(of: previewCamera),
            let camConfig = scene.nodes[camIdx].camera,
            let previewSlot = nextPreviewBuffer() {
-            let camWorld = worlds[camIdx]
+            let camWorld = renderWorlds[camIdx]
             let previewVP = camConfig.projection * CameraConfig.viewMatrix(world: camWorld)
             var pCam = LFCamera()
             copy(previewVP.floats, into: &pCam.view_proj)

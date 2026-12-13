@@ -36,6 +36,7 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedCamera: CameraConfig
     /// Light config of `selected` (default when `selected` is not a light).
     public var selectedLight: LightConfig
+    public var selectedVoxel: VoxelConfig
     /// Whether the editor's auxiliary studio light and ambient IBL are active.
     public var studioLight: Bool
     /// Node ID currently shown in the separate Camera Preview window, or -1.
@@ -63,6 +64,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedFluid: FluidParams = FluidParams(),
         selectedCamera: CameraConfig = CameraConfig(),
         selectedLight: LightConfig = LightConfig(),
+        selectedVoxel: VoxelConfig = VoxelConfig(),
         studioLight: Bool = true,
         previewCamera: Int32 = -1,
         gizmoMode: GizmoMode = .move,
@@ -83,6 +85,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedFluid = selectedFluid
         self.selectedCamera = selectedCamera
         self.selectedLight = selectedLight
+        self.selectedVoxel = selectedVoxel
         self.studioLight = studioLight
         self.previewCamera = previewCamera
         self.gizmoMode = gizmoMode
@@ -112,6 +115,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedFluid: sel?.volume?.fluid ?? FluidParams(),
             selectedCamera: sel?.camera ?? CameraConfig(),
             selectedLight: sel?.light ?? LightConfig(),
+            selectedVoxel: sel?.voxel ?? VoxelConfig(),
             studioLight: studioLight,
             previewCamera: previewCamera,
             gizmoMode: gizmoMode,

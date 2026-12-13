@@ -87,6 +87,21 @@ public struct Mat4: Equatable, Sendable {
         return Vec3(r.x, r.y, r.z)
     }
 
+    /// Compose a chunk offset with the node's linear transform and subtract
+    /// the eye before rounding the translation for the GPU. Multiplying two
+    /// float matrices first loses the fractional offset at large origins.
+    public func relative(to eye: SIMD3<Double>, localOrigin: Vec3 = .zero) -> Mat4 {
+        var result = self
+        for axis in 0..<3 {
+            var t = Double(c3[axis]) - eye[axis]
+            t += Double(c0[axis]) * Double(localOrigin.x)
+            t += Double(c1[axis]) * Double(localOrigin.y)
+            t += Double(c2[axis]) * Double(localOrigin.z)
+            result.c3[axis] = Float(t)
+        }
+        return result
+    }
+
     // MARK: Builders
 
     public static func translation(_ t: Vec3) -> Mat4 {

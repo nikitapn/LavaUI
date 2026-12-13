@@ -331,10 +331,23 @@ constexpr float kFaceFeatureSlack = 1e-4f; // fraction of the face's extent
 // the ground made visible as fins along its base. The face segment stays
 // straight instead; the cell's own QEF still finds a 3D crease through it.
 constexpr float kFaceFeatureMinInPlane = 0.5f; // sin(30 deg)
+// Octahedral i8 normals have integer components with L1 norm 127
+// before normalisation. Recover them to compare |cross| / |dot| exactly
+// against the fixed-point slope, including almost parallel tangents.
+inline bool sharpProjected(const vec3& n1, const vec3& n2, int b, int c, int slope) {
+  const auto component = [](const vec3& n, int axis) -> i64 {
+    const vec3 a = hlslpp::abs(n);
+    return std::lround(127.f * n[axis] / float(a.x + a.y + a.z));
+  };
+  const i64 x = component(n1, b), y = component(n1, c);
+  const i64 u = component(n2, b), v = component(n2, c);
+  return std::abs(x*v - y*u) * 10000000 > std::abs(x*u + y*v) * slope;
+}
+
 inline bool faceFeature(int axis, const vec3& p1, const vec3& n1,
                         const vec3& p2, const vec3& n2,
                         const vec3& lo, const vec3& hi,
-                        float cosLo, vec3& out) {
+                        float cosLo, int slope, vec3& out) {
   const auto [b, c] = otherAxes(axis);
   vec2 u1{n1[b], n1[c]};
   vec2 u2{n2[b], n2[c]};
@@ -344,7 +357,7 @@ inline bool faceFeature(int axis, const vec3& p1, const vec3& n1,
   u1 /= m1;
   u2 /= m2;
   const float d = std::clamp(float(hlslpp::dot(u1, u2)), -1.0f, 1.0f);
-  if (std::abs(d) >= cosLo) return false;
+  if (slope ? !sharpProjected(n1, n2, b, c, slope) : std::abs(d) >= cosLo) return false;
 
   const vec2 q1{p1[b], p1[c]};
   const vec2 q2{p2[b], p2[c]};
@@ -367,13 +380,14 @@ inline bool faceFeature(int axis, const vec3& p1, const vec3& n1,
   return true;
 }
 
-inline bool sharpInPlane(int axis, const vec3& n1, const vec3& n2, float cosLo) {
+inline bool sharpInPlane(int axis, const vec3& n1, const vec3& n2, float cosLo, int slope) {
   const auto [b, c] = otherAxes(axis);
   vec2 u1{n1[b], n1[c]};
   vec2 u2{n2[b], n2[c]};
   const float m1 = hlslpp::length(u1);
   const float m2 = hlslpp::length(u2);
   if (m1 < 1e-9f || m2 < 1e-9f || std::max(m1, m2) < kFaceFeatureMinInPlane) return false;
+  if (slope) return sharpProjected(n1, n2, b, c, slope);
   return std::abs(float(hlslpp::dot(u1 / m1, u2 / m2))) < cosLo;
 }
 

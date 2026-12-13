@@ -159,7 +159,11 @@ final class ForgeSession: @unchecked Sendable {
         link.rayTracingEnabled = rayTracingEnabled
         builder = project.map { ScriptBuilder(project: $0) }
         link.onStatus = { [unowned self] in statusChanged($0) }
-        link.onScene = { [unowned self] in scene = $0 }
+        link.onScene = { [unowned self] next in
+            let changed = scene.selected != next.selected || scene.selectedVoxel != next.selectedVoxel
+            scene = next
+            if changed && voxelSelected { reflectVoxel(next.selectedVoxel) }
+        }
         link.onTransform = { [unowned self] node, transform in
             if scene.selected == node {
                 scene.selectedTransform = transform
@@ -592,12 +596,30 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
+    var planetSelected: Bool { voxelSeed == VoxelConfig.planet.seed }
+
+    private func reflectVoxel(_ config: VoxelConfig) {
+        if config.isPlanet != planetSelected {
+            voxelLodLevel = -1
+            voxelAdaptiveLod = false
+            voxelViewLod = config.isPlanet
+            voxelPixelError = config.isPlanet ? VoxelConfig.planetPixelError : 2
+        }
+        voxelSeed = config.seed
+        voxelExtent = config.extent
+        voxelDepth = config.brickDepth
+    }
+
     func applyVoxelConfig(seed: UInt32? = nil, extent: Float? = nil, brickDepth: Int32? = nil) {
         let id = scene.selected
         guard id >= 0 else { return }
-        if let seed { voxelSeed = seed }
-        if let extent { voxelExtent = max(2.0, min(extent, 1024.0)) }
-        if let brickDepth { voxelDepth = max(1, min(brickDepth, 6)) }
+        if let seed {
+            if seed == VoxelConfig.planet.seed { reflectVoxel(.planet) }
+            else if planetSelected { reflectVoxel(VoxelConfig(seed: seed)) }
+            else { voxelSeed = seed }
+        }
+        if let extent { voxelExtent = max(2, min(extent, planetSelected ? 32_768 : 1024)) }
+        if let brickDepth { voxelDepth = max(1, min(brickDepth, planetSelected ? 14 : 6)) }
         let s = voxelSeed, e = voxelExtent, d = voxelDepth
         link.send("SetVoxelConfig") { engine in
             try await engine.setVoxelConfig(nodeId: id, seed: s, extent: e, brickDepth: d)

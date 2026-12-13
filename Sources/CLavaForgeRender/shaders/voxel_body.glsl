@@ -210,15 +210,20 @@ void main() {
   vec3 triW = pow(max(abs(Ngeom), vec3(1e-4)), vec3(6.0));
   triW /= (triW.x + triW.y + triW.z);
 
-  // Macro & micro noise for organic splatting and surface detail.
-  float macroN = fbm2(p.xz * 0.045);
-  float midN = triFbm(p * 0.28, triW);
-  float fineN = triNoise(p * 2.6, triW);
+  // Fade procedural bands to their mean as the projected pixel covers
+  // their wavelength. At orbital distances a pixel spans tens of metres.
+  float footprint = max(length(dFdx(p)), length(dFdy(p)));
+  float macroDetail = 1.0 - smoothstep(3.0, 12.0, footprint);
+  float midDetail = 1.0 - smoothstep(0.4, 1.8, footprint);
+  float fineDetail = 1.0 - smoothstep(0.05, 0.2, footprint);
+  float macroN = mix(0.5, fbm2(p.xz * 0.045), macroDetail);
+  float midN = mix(0.5, triFbm(p * 0.28, triW), midDetail);
+  float fineN = mix(0.5, triNoise(p * 2.6, triW), fineDetail);
   // A third of a layer: more and the beds break up into blotches.
-  float strata = strataAt(p, (midN - 0.5) * 0.7);
+  float strata = mix(0.5, strataAt(p, (midN - 0.5) * 0.7), midDetail);
   // Whole-slope tone drift, tens of units across, so a cliff does not repeat
   // the next one's brightness either.
-  float macroTone = fbm2(p.xz * 0.017 + vec2(5.3, 1.9));
+  float macroTone = mix(0.5, fbm2(p.xz * 0.017 + vec2(5.3, 1.9)), macroDetail);
 
   // Per-material linear albedos and micro-heights (for crevice-aware blending).
   // Wide enough apart that random beds still read as beds; the old regular
@@ -292,10 +297,10 @@ void main() {
   // Project gradient onto the surface tangent plane so it only tilts N.
   vec3 surfGrad = grad - Ngeom * dot(grad, Ngeom);
   float bumpStrength = 0.28 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce;
-  vec3 N = normalize(Ngeom - surfGrad * bumpStrength);
+  vec3 N = normalize(Ngeom - surfGrad * (bumpStrength * fineDetail));
 
   // Per-layer PBR roughness (ice is glossy, snow has subtle micro-glint).
-  float glint = pow(triNoise(p * 14.0, triW), 6.0) * wSnow;
+  float glint = pow(triNoise(p * 14.0, triW), 6.0) * wSnow * fineDetail;
   float baseRough = 0.88 * wRock + 0.92 * wDirt +
                     mix(0.44, 0.20, glint) * wSnow + 0.14 * wIce;
   float roughness = clamp(baseRough * clamp(mat.pbr.y / 0.88, 0.35, 1.4), 0.08, 0.98);

@@ -1,6 +1,29 @@
 # Forge voxels: adaptive storage depth
 
-Phases 1–5 are implemented. Section 10 covers the frame budget. Phase 6 remains a proposal.
+Phases 1–6 are implemented. Section 9 covers precision and section 10 covers
+the frame budget.
+
+## Try the planet
+
+Open [ForgePlanet](../Examples/ForgePlanet/scene.json) in Forge, or add a
+Voxel object and choose **Planet** in the **Seed** menu. Press **G** with
+the planet selected to return to orbit. Hold the right mouse button and use
+**WASD** to fly. While flying, scroll to change speed. Slow down near the
+surface. **E** and **Q** move along the scene's vertical axis.
+
+The preset uses metres. A half-extent of 16,384 m and maximum brick depth
+13 give 65,536 cells per side and a finest spacing of 0.5 m. The mean
+radius is 10,000 m. Changing the extent scales the whole body, including
+its caves. As with other seeds, changing the generator configuration
+replaces the field. Save sculpting before doing so.
+
+Planet always uses view LOD in Forge. The inspector offers depths 10–14
+and a pixel error of 16–64, defaulting to 32. Near the surface the editor
+caps focal length divided by pixel error at 28 to limit the working set on
+large viewports. Beyond one half-extent from the centre, the editor
+gradually increases that ratio up to threefold to sharpen the silhouette
+from orbit. These are editor choices. The CMS API uses the supplied view
+directly.
 
 `BrickCut` now stores a sparse tree and visits leaves in the original z/y/x
 order. Each GPU job has 27 neighbour entries. Baked blocks can refer to
@@ -109,8 +132,13 @@ bytes and frame latency, before committing to a switch.
 
 ### 1. The field is a generator plus a sparse edit overlay
 
-A voxel object has a **generator**, a deterministic SDF plus materials
-(today's `Scene` functions, later a planet: sphere + layered noise + caves).
+A voxel object has a **generator** that supplies a deterministic signed
+field and materials. [Planet](../Sources/CLavaForgeCMS/voxel/planet.hpp)
+uses a sphere with six octaves of smooth Cartesian value noise and two
+winding galleries subtracted from the crust. Cartesian sampling avoids
+seams at the poles. Each term is scaled by a bound on its gradient so
+uniform-region rejection and ray marching remain conservative. Unpainted
+surfaces use radial slope, elevation and latitude for rock, dirt and snow.
 Unedited space is never stored as authoritative data. Bricks are produced from
 the generator on demand at the requested depth. Section 8 describes the
 cache budget.
@@ -303,9 +331,26 @@ float positions. Forge applies the translation in the instance transform
 and restores the offset for procedural shading, so the triplanar pattern
 continues across chunks. The flat mesh API still returns volume coordinates.
 
-Lattice coordinates are 64-bit. Crossings and mesh positions are still
-computed in float before rebasing. Phase 6 needs higher precision upstream
-and camera-relative transforms to preserve fine features at planet scale.
+The planet evaluates radius, noise and cave distances in double precision.
+Normal probes span multiple float steps at kilometre distances. Above
+1,024 units of half-extent both meshers intersect tangents in face-local
+coordinates. They recover the integer components of the stored octahedral
+normals for the crease test. A slope comparison in fixed point keeps CPU
+and Vulkan rounding from choosing different sides of the 10° threshold.
+
+The editor keeps its orbit target and eye in double precision. In a scene
+with a planet, it subtracts the eye from the node translation and adds the
+rotated and scaled chunk offset in double before rounding the result for
+Vulkan. The view matrix then contains only rotation. Other geometry, lights,
+overlays and the preview camera use that same origin. Procedural materials
+retain their volume coordinates and fade out bands finer than a pixel.
+The viewport far plane extends to 262,144 m.
+
+The target is a 10 km radius. Field inputs, crossing positions and the
+stored scene transforms still use floats. A float step near 10,000 m is
+about 1 mm. Camera-relative drawing cannot recover features already lost
+at much larger coordinates. Orbit controls still use a fixed scene up axis
+and the camera can fly through the surface.
 
 ### 10. Work off the main thread
 
@@ -372,6 +417,24 @@ loop can still show older detail for several frames. The number of new
 cuts depends on worker speed and elapsed flight time. Profile that
 latency as well as frame duration when tuning LOD.
 
+#### Planet checks
+
+The CPU round-trip test uses a 480 px focal length and 24 px cell target
+directly, without the editor's orbital adjustment. At 30 km from the centre
+it produced 10,312 triangles with 132 resident bricks. Four metres above
+the northern surface it reached depth 13 with 390,902 triangles and 6,238
+resident bricks. No edges were unmatched. Returning to orbit reproduced
+the original positions and indices exactly.
+
+A separate offscreen run used the optimized renderer on the RTX 3060
+Laptop at 960 × 540, with ray tracing off. From 30 km the cut used
+a focal length of 1,440 px for meshing. At 21.6 m above the north pole
+it used 480 px. Both used a 24 px target and a 480 px camera focal length.
+After 18 warmup frames, 60 draws including a final device wait averaged
+1.97 ms in orbit (8 chunks, 83,292 triangles) and 4.09 ms near the
+surface (114 chunks, 375,326 triangles). These timings hold the cut
+fixed and exclude generation, uploads, editor UI and presentation.
+
 ### 11. Persistence
 
 Baked snapshots already use v2 for corner materials. Both v1 and v2 load
@@ -419,7 +482,10 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
    past 64 chunks and merge to one, exact reassembly including materials,
    edits and undo in flight, and Vulkan device rebinding. The target is
    a 16.67 ms frame budget during flight. See section 10 for timings.
-6. **Planet generator and camera-relative rendering.**
+6. **Planet generator and camera-relative rendering (implemented).**
+   Tests cover an orbit-to-surface round trip, closed edges at mixed
+   depths, cave sampling, sculpt persistence, CPU/Vulkan meshes, precise
+   camera motion and JSON round trips.
 
 ## Open questions
 

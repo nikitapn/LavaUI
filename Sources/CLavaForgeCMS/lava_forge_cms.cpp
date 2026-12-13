@@ -27,8 +27,21 @@ static float smoothstepF(float e0, float e1, float x) {
 
 // Fast procedural fallback weights for unpainted (`LF_CMS_MAT_AUTO`) corners so
 // painted materials blend smoothly into automatic slope/height terrain.
-static void autoMaterialWeights(const vec3 &p, const vec3 &n,
+static void autoMaterialWeights(const vec3 &p, const vec3 &n, const cms::BrickField& field,
                                 float &wRock, float &wDirt, float &wSnow) {
+  if (field.isPlanet()) {
+    // Elevation and slope follow radial gravity on both hemispheres.
+    const float r = float(planet::radius(field.extent()));
+    const float d = hlslpp::length(p);
+    const vec3 radial = p / std::max(d, 1e-6f);
+    const float slope = smoothstepF(0.45f, 0.88f, hlslpp::dot(n, radial));
+    const float latitude = std::abs(float(radial.y));
+    const float snow = smoothstepF(0.012f, 0.028f, (d - r) / r + 0.05f * latitude * latitude);
+    wSnow = snow * slope;
+    wDirt = (1 - snow) * slope * smoothstepF(-0.035f, -0.005f, (d - r) / r);
+    wRock = 1 - wSnow - wDirt;
+    return;
+  }
   const float up = std::clamp(float(n.y), 0.0f, 1.0f);
   const float macro = noise::perlin(vec2(p.x * 0.045f, p.z * 0.045f));
   const float snowLine = -1.5f + macro * 5.0f;
@@ -139,7 +152,7 @@ struct LFCmsVolume {
           break;
         default:
           if (!computedAuto) {
-            autoMaterialWeights(p, nm, aRock, aDirt, aSnow);
+            autoMaterialWeights(p, nm, field, aRock, aDirt, aSnow);
             computedAuto = true;
           }
           wDirt += wt * aDirt;
@@ -823,7 +836,8 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
     if (vol->field.generated() && !vol->mesher.cut().view() && vol->mesher.uniformLevel() < 0) {
       // A fresh handle has no camera yet. Avoid a full-depth build on load.
       vol->viewLodEnabled = true;
-      vol->lastCutView = {vec3(0, 0, 4 * vol->field.extent()), 480, vol->pixelError};
+      const float overviewError = vol->field.isPlanet() ? std::max(vol->pixelError, 24.f) : vol->pixelError;
+      vol->lastCutView = {vec3(0, 0, 4 * vol->field.extent()), 480, overviewError};
       vol->mesher.setView(vol->lastCutView);
       if (vol->gpuMesher) vol->gpuMesher->setView(vol->lastCutView);
     }

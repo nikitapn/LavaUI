@@ -1432,6 +1432,7 @@ private struct VoxelSection: View {
                 ComboBox(
                     selection: seedBinding,
                     items: [
+                        ComboBoxItem("Planet", tag: VoxelConfig.planet.seed),
                         ComboBoxItem("Terrain", tag: UInt32(7)),
                         ComboBoxItem("Spiky Mountains", tag: UInt32(8)),
                         ComboBoxItem("Box", tag: UInt32(0)),
@@ -1449,7 +1450,13 @@ private struct VoxelSection: View {
                 Spacer()
                 ComboBox(
                     selection: depthBinding,
-                    items: [
+                    items: session.planetSelected ? [
+                        ComboBoxItem("8,192³", tag: Int32(10)),
+                        ComboBoxItem("16,384³", tag: Int32(11)),
+                        ComboBoxItem("32,768³", tag: Int32(12)),
+                        ComboBoxItem("65,536³", tag: Int32(13)),
+                        ComboBoxItem("131,072³", tag: Int32(14)),
+                    ] : [
                         ComboBoxItem("32³ (Fast)", tag: Int32(2)),
                         ComboBoxItem("64³ (Medium)", tag: Int32(3)),
                         ComboBoxItem("128³ (High)", tag: Int32(4)),
@@ -1462,7 +1469,7 @@ private struct VoxelSection: View {
             FluidSlider(
                 label: "Extent",
                 value: session.voxelExtent,
-                range: 8.0...1024.0,
+                range: session.planetSelected ? 1024.0...32_768.0 : 8.0...1024.0,
                 decimals: 0
             ) { session.applyVoxelConfig(extent: $0) }
             HStack(alignment: .center, spacing: 6) {
@@ -1534,41 +1541,45 @@ private struct VoxelSection: View {
                 Spacer()
             }
             Divider()
-            HStack(alignment: .center, spacing: 6) {
-                Text("LOD Level", color: Theme.current.textSecondary)
-                Spacer()
-                ComboBox(
-                    selection: lodLevelBinding,
-                    items: [
-                        ComboBoxItem("Full detail", tag: Int32(-1)),
-                        ComboBoxItem("Level 0", tag: Int32(0)),
-                        ComboBoxItem("Level 1", tag: Int32(1)),
-                        ComboBoxItem("Level 2", tag: Int32(2)),
-                        ComboBoxItem("Level 3", tag: Int32(3)),
-                        ComboBoxItem("Level 4", tag: Int32(4)),
-                    ],
-                    width: .pt(130)
-                )
-            }
-            HStack(alignment: .center, spacing: 6) {
-                // View LOD replaces the shape test in the cut (see
-                // BrickCut::coarseEnough), so Adaptive does nothing while it is
-                // on. Its setting is kept and applies again once View LOD is off.
-                Button("Adaptive 2:1",
-                       style: session.voxelAdaptiveLod ? activeBtn : btn,
-                       isEnabled: !session.voxelViewLod) {
-                    session.applyVoxelLod(adaptive: !session.voxelAdaptiveLod)
+            if session.planetSelected {
+                Text("View LOD", color: Theme.current.textSecondary)
+            } else {
+                HStack(alignment: .center, spacing: 6) {
+                    Text("LOD Level", color: Theme.current.textSecondary)
+                    Spacer()
+                    ComboBox(
+                        selection: lodLevelBinding,
+                        items: [
+                            ComboBoxItem("Full detail", tag: Int32(-1)),
+                            ComboBoxItem("Level 0", tag: Int32(0)),
+                            ComboBoxItem("Level 1", tag: Int32(1)),
+                            ComboBoxItem("Level 2", tag: Int32(2)),
+                            ComboBoxItem("Level 3", tag: Int32(3)),
+                            ComboBoxItem("Level 4", tag: Int32(4)),
+                        ],
+                        width: .pt(130)
+                    )
                 }
-                Button("View LOD",
-                       style: session.voxelViewLod ? activeBtn : btn) {
-                    session.applyVoxelLod(viewLod: !session.voxelViewLod)
+                HStack(alignment: .center, spacing: 6) {
+                    // View LOD replaces the shape test in the cut (see
+                    // BrickCut::coarseEnough), so Adaptive does nothing while it is
+                    // on. Its setting is kept and applies again once View LOD is off.
+                    Button("Adaptive 2:1",
+                           style: session.voxelAdaptiveLod ? activeBtn : btn,
+                           isEnabled: !session.voxelViewLod) {
+                        session.applyVoxelLod(adaptive: !session.voxelAdaptiveLod)
+                    }
+                    Button("View LOD",
+                           style: session.voxelViewLod ? activeBtn : btn) {
+                        session.applyVoxelLod(viewLod: !session.voxelViewLod)
+                    }
                 }
             }
             if session.voxelViewLod {
                 FluidSlider(
                     label: "Pixel Error",
                     value: session.voxelPixelError,
-                    range: 0.5...32.0,
+                    range: session.planetSelected ? 16.0...64.0 : 0.5...32.0,
                     decimals: 1
                 ) { session.applyVoxelLod(pixelError: $0) }
             }

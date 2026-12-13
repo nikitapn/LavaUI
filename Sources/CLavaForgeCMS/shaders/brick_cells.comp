@@ -125,7 +125,12 @@ int contourFace(uint axis, int side, i64vec3 fi, int64_t stride, i64vec4 es, flo
         Hit a = found[i];
         Hit bb = found[j];
         vec3 feat;
-        bool hasFeat = faceFeature(axis, a.p, a.n, bb.p, bb.n, lo, hi, cosLo, feat);
+        // Match contourFace on the CPU. Use the shared face's origin to
+        // keep tangent intersections accurate on large domains.
+        vec3 origin = grid.z != 0 ? lo : vec3(0.0);
+        bool hasFeat = faceFeature(axis, a.p - origin, a.n, bb.p - origin, bb.n,
+                                   lo - origin, hi - origin, cosLo, grid.z, feat);
+        feat += origin;
         if (ns >= kMaxSamples) break;
         Sample fs;
         if (rev) {

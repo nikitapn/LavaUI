@@ -27,6 +27,7 @@ typedef enum LFCmsScene {
   LF_CMS_SCENE_HYPERBOLA = 6,
   LF_CMS_SCENE_TERRAIN = 7,
   LF_CMS_SCENE_RIDGED_MOUNTAINS = 8,
+  LF_CMS_SCENE_PLANET = 9,
 } LFCmsScene;
 
 /// Per-voxel terrain material IDs stored per corner in `BrickField`.

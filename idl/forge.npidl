@@ -129,6 +129,11 @@ message ForgeScene {
   selectedCamera: ForgeCameraConfig;
   /// Selected light's configuration (meaningful when selected is a light).
   selectedLight: ForgeLightConfig;
+  /// The inspector must recover the selected seed and scale after loading
+  /// a planet or switching between a planet and a baked volume.
+  voxelSeed: u32;
+  voxelExtent: f32;
+  voxelDepth: i32;
   /// Whether the editor's auxiliary studio light and ambient IBL are on.
   studioLight: boolean;
   /// Node ID currently shown in the Camera Preview window, or -1.

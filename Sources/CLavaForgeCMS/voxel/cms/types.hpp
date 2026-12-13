@@ -14,6 +14,7 @@
 
 #include "util/types.hpp"
 #include "voxel/noise.hpp"
+#include "voxel/planet.hpp"
 #include "voxel/sdf.hpp"
 
 namespace cms {
@@ -28,6 +29,13 @@ using HashMap = ankerl::unordered_dense::map<K, V, H>;
 
 constexpr float kNormalEps = 1e-4f;
 constexpr float kFeatureMinAngleDeg = 10.0f;
+// At large scales use an integer slope test for the quantised normals.
+// Send the same threshold to the shader so trigonometric rounding cannot
+// change whether both cells sharing a face emit an extra triangle.
+inline int featureSlope(float extent) {
+  if (extent <= 1024) return 0;  // preserve the original small-volume meshes
+  return int(std::lround(1e7 * std::tan(kFeatureMinAngleDeg * (3.141592653589793 / 180))));
+}
 constexpr float kQefRcond = 0.1f;
 constexpr float kNormalAngleThresholdDeg = 25.0f;
 constexpr float kMeshCreaseAngleDeg = 30.0f;
@@ -42,6 +50,7 @@ enum class Scene : u32 {
   Hyperbola,
   Terrain,
   RidgedMountains,
+  Planet,
   Count
 };
 
@@ -115,7 +124,7 @@ inline vec3 latticePoint(float lo, float hi, int depth, LatticeIndex idx) {
     lattice(lo, hi, depth, idx.z));
 }
 
-inline float evalScene(Scene scene, const vec3& p) {
+inline float evalScene(Scene scene, const vec3& p, float extent = 3.0f) {
   switch (scene) {
     case Scene::Box:
       return sdf::box(p, vec3(0.0f), vec3(2.5f));
@@ -142,13 +151,15 @@ inline float evalScene(Scene scene, const vec3& p) {
       return noise::terrainField(p);
     case Scene::RidgedMountains:
       return noise::ridgedMountainField(p);
+    case Scene::Planet:
+      return planet::density(p, extent);
     default:
       return sdf::box(p, vec3(0.0f), vec3(2.5f));
   }
 }
 
-inline DensityFn sceneFunction(Scene scene) {
-  return [scene](const vec3& p) { return evalScene(scene, p); };
+inline DensityFn sceneFunction(Scene scene, float extent = 3.0f) {
+  return [scene, extent](const vec3& p) { return evalScene(scene, p, extent); };
 }
 
 inline const char* sceneName(Scene scene) {
@@ -162,6 +173,7 @@ inline const char* sceneName(Scene scene) {
     case Scene::Hyperbola:   return "hyperbola";
     case Scene::Terrain:         return "terrain";
     case Scene::RidgedMountains: return "ridged_mountains";
+    case Scene::Planet:          return "planet";
     default:                 return "box";
   }
 }

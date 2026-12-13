@@ -27,7 +27,7 @@ struct Brick {
 
 layout(std140, binding = 0) uniform Params {
     vec4  domain;  // lo, hi, cosFeatureLo, cosCrease
-    ivec4 grid;    // cellDepth, generated, unused x2
+    ivec4 grid;    // cellDepth, generated, fixed-point feature slope, unused
     uvec4 counts;  // jobCount, cellCapacity, triCapacity, mixed cut
 };
 

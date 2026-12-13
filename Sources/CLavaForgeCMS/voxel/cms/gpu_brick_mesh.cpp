@@ -58,7 +58,7 @@ static_assert(sizeof(Entry) == 16);
 
 struct GpuParams {
   vec4  domain; // lo, hi, cosFeatureLo, cosCrease
-  ivec4 grid;   // cellDepth, generated, unused x2
+  ivec4 grid;   // cellDepth, generated, fixed-point feature slope, unused
   uvec4 counts; // jobCount, cellCapacity, triCapacity, mixed cut
 };
 static_assert(sizeof(GpuParams) == 48);
@@ -510,7 +510,7 @@ void GpuBrickMesher::run(const BrickField& field) {
       vec4(field.domainLo(), field.domainHi(),
            std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg)))),
            std::cos(float(hlslpp::radians(hlslpp::float1(kMeshCreaseAngleDeg))))),
-      ivec4(field.cellDepth(), field.generated() ? 1 : 0, 0, 0),
+      ivec4(field.cellDepth(), field.generated() ? 1 : 0, featureSlope(field.extent()), 0),
       uvec4(jobs, cellCap, triCap, cut_.mixed() ? 1u : 0u),
     };
   };
