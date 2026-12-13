@@ -17,6 +17,7 @@
 #include "voxel/cms/edit.hpp"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
+#include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/qef.hpp"
 #include "voxel/noise.hpp"
 
@@ -1666,6 +1667,134 @@ BrickField restored(const std::string& bytes) {
   return f;
 }
 } // namespace
+
+TEST(CmsFieldIo, GeneratedPagesAreIndependentlyAddressable) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, kMaxBrickDepth);
+  std::istringstream empty(snapshot(f));
+  const SnapshotIndex bare(empty);
+  EXPECT_TRUE(bare.pages().empty());
+  EXPECT_FALSE(bare.pageFor(LatticeIndex(0)));
+
+  auto brush = sphereStroke(false, vec3(0, 0, 2), 0.85f);
+  brush.material = 3;
+  brush.targetDepth = 4;
+  f.applyStroke(brush);
+  brush.targetDepth = 5;
+  brush.sphere.radius = 0.25f;
+  brush.add = true;
+  f.applyStroke(brush);
+
+  // Opening a snapshot must not fetch even a single payload byte.
+  struct CountingBuffer : std::stringbuf {
+    using std::stringbuf::stringbuf;
+    std::streamsize bytes = 0;
+    std::streamsize xsgetn(char* dst, std::streamsize n) override {
+      bytes += n;
+      return std::stringbuf::xsgetn(dst, n);
+    }
+  } buf(snapshot(f));
+  std::istream in(&buf);
+  const SnapshotIndex index(in);
+  ASSERT_GE(index.pages().size(), 2u);
+  EXPECT_LE(buf.bytes, std::streamsize(40 + 72 * index.pages().size()));
+  EXPECT_EQ(index.depth(), kMaxBrickDepth);
+  EXPECT_FALSE(index.pageFor(LatticeIndex(-1)));
+  EXPECT_FALSE(index.pageFor(LatticeIndex(i64(1) << kMaxBrickDepth)));
+  size_t visited = 0;
+  for (size_t i = index.pages().size(); i-- > 0;) {
+    const auto& p = index.pages()[i];
+    EXPECT_LE(p.decodedBytes, 65536u);
+    EXPECT_LT(p.storedBytes, p.decodedBytes);
+    buf.bytes = 0;
+    auto bricks = index.readPage(in, i);
+    EXPECT_EQ(buf.bytes, p.storedBytes);
+    for (const auto& b : bricks) {
+      const i64 span = i64(1) << (index.depth() - b.depth);
+      EXPECT_EQ(index.pageFor(b.index * span), i);
+      EXPECT_EQ(index.pageFor(b.index * span + LatticeIndex(span - 1)), i);
+      u32 node = 0;
+      for (int bit = b.depth - 1; bit >= 0; --bit) {
+        ASSERT_FALSE(f.nodes()[node].isLeaf());
+        node = f.nodes()[node].child0 + b.index.octant(bit);
+      }
+      ASSERT_TRUE(f.nodes()[node].edited);
+      const auto& original = f.bricks()[f.nodes()[node].brick];
+      EXPECT_EQ(original.corner, b.data.corner);
+      EXPECT_EQ(original.edge.mask(), b.data.edge.mask());
+      ASSERT_EQ(original.edge.size(), b.data.edge.size());
+      if (original.edge.size()) {
+        EXPECT_EQ(0, std::memcmp(original.edge.records().data(), b.data.edge.records().data(),
+                                 original.edge.size() * sizeof(HermiteEdge)));
+      }
+      for (u32 k = 0; k < kBrickVol; ++k) ASSERT_EQ(original.material(k), b.data.material(k));
+      ++visited;
+    }
+  }
+  EXPECT_EQ(visited, f.nodes()[0].editsBelow);
+}
+
+TEST(CmsFieldIo, CorruptPageIsIsolatedAndFullLoadIsTransactional) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 8);
+  auto brush = sphereStroke(false, vec3(0, 0, 2), 0.9f);
+  brush.targetDepth = 4;
+  f.applyStroke(brush);
+  const auto good = snapshot(f);
+  std::istringstream in(good);
+  const SnapshotIndex index(in);
+  ASSERT_GE(index.pages().size(), 2u);
+  auto damaged = good;
+  damaged[index.pages().back().offset] ^= 1;
+  std::istringstream partial(damaged);
+  SnapshotIndex opened(partial);
+  EXPECT_NO_THROW(opened.readPage(partial, 0));
+  EXPECT_THROW(opened.readPage(partial, opened.pages().size() - 1), std::runtime_error);
+
+  BrickField other;
+  other.generate(Scene::Planet, 16384, 13);
+  const auto before = snapshot(other);
+  auto rejects = [&](std::string bytes) {
+    std::istringstream broken(bytes);
+    EXPECT_THROW(other.load(broken), std::runtime_error);
+    EXPECT_EQ(snapshot(other), before);
+  };
+  rejects(damaged);
+  rejects(good.substr(0, good.size() - 1));
+  rejects(good + "junk");
+  for (size_t pos : {size_t(8), good.size() - 9, good.size() - 1}) {
+    damaged = good;
+    damaged[pos] ^= 1;
+    rejects(damaged);
+  }
+}
+
+TEST(CmsFieldIo, VersionThreeEditUpgradesToPagedSnapshot) {
+  // At depth zero a v2 surface brick has exactly the v3 payload. Insert
+  // the generator ID to describe the same data as a single authored root.
+  BrickField baked;
+  baked.bake(Scene::Sphere, 3, 0);
+  auto v3 = snapshot(baked);
+  ASSERT_EQ(baked.liveBricks(), 1u);
+  const u32 seed = u32(Scene::Box);
+  v3[4] = 3;
+  v3.insert(16, reinterpret_cast<const char*>(&seed), sizeof(seed));
+  u32 checksum = 2166136261u;
+  for (size_t i = 0; i < v3.size() - sizeof(u32); ++i)
+    checksum = (checksum ^ u8(v3[i])) * 16777619u;
+  std::memcpy(v3.data() + v3.size() - sizeof(u32), &checksum, sizeof checksum);
+  auto legacy = restored(v3);
+  ASSERT_TRUE(legacy.hasEdits());
+  const auto v4 = snapshot(legacy);
+  ASSERT_EQ(v4.at(4), 4);
+  auto copy = restored(v4);
+  EXPECT_EQ(v4, snapshot(copy));
+  BrickMesher a, b;
+  a.rebuild(legacy);
+  b.rebuild(copy);
+  EXPECT_GT(a.stats().tris, 0u);
+  EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh()));
+}
 
 // A loaded field is the saved one: every corner, every crossing the mesher can
 // read, the same mesh at full detail and under the adaptive cut, and the same

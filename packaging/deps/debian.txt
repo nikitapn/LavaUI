@@ -79,6 +79,8 @@ tmux
 # LavaExplorer: volume discovery, mounting and unmounting through the system bus.
 udisks2
 libarchive-dev
+# Forge voxel snapshot pages.
+libzstd-dev
 # LavaExplorer's servers: FTP/FTPS/SFTP, host keys, saved passwords.
 libcurl4-openssl-dev
 libssh2-1-dev

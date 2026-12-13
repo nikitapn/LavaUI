@@ -123,7 +123,8 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   The next worker can already be running during upload. Poll again only
   after acknowledgement, and read field stats before starting that worker.
 - Generated volumes store sparse edits at brush-selected depths. Built-in
-  scenes save as v3 and baked v1/v2 files remain readable. Use
+  scenes save [indexed v4 pages](../forge-voxel-paging.md) with libzstd.
+  Baked v1/v2 and generated v3 files remain readable. Use
   `lf_cms_set_cache_budget` and `lf_cms_cache_stats` for generated CPU brick
   residency. Each volume defaults to 64 MiB plus any excess pins. See
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).

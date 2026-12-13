@@ -98,6 +98,9 @@ public:
     return records_.emplace_back(edge);
   }
 
+  const auto& mask() const { return mask_; }
+  const auto& records() const { return records_; }
+
   void expand(std::array<HermiteEdge, 3 * kBrickVol>& out) const {
     size_t i = 0;
     for (u32 word = 0; word < mask_.size(); ++word)
@@ -315,7 +318,7 @@ public:
   std::optional<Bounds> undo();
   u32       editCount() const { return static_cast<u32>(journal_.size()); }
 
-  // Binary snapshot of the field (format in field_io.cpp). save() returns the
+  // Binary snapshot (v4 requires a seekable input stream). save() returns the
   // bytes written; load() replaces this field, or throws std::runtime_error
   // and leaves it untouched. The undo history is not saved, and load() drops
   // it.

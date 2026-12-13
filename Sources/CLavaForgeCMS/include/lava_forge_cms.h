@@ -107,7 +107,7 @@ void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
                      int32_t max_depth, float eye_x, float eye_y, float eye_z,
                      float focal_px, float pixel_error);
 
-/// True for an analytic field with sparse edits, including a loaded v3 file.
+/// True for an analytic field with sparse edits, including loaded v3 and v4 files.
 int32_t lf_cms_is_generated(const LFCmsVolume *vol);
 
 /// Applies a spherical CSG or paint stroke (`add != 0` = union, `0` = subtract;

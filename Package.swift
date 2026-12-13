@@ -503,7 +503,7 @@ var targets: [Target] = [
             // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
             .headerSearchPath("../../canvas/third-party/taskflow"),
         ] + tracyCxxSettings,
-        linkerSettings: [.linkedLibrary("vulkan")]
+        linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd")]
     ),
     // Scene, math, picking and the buffer-set book. No engine, no GPU and no
     // RPC: what the two processes agree on is a test.

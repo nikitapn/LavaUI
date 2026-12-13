@@ -1,4 +1,4 @@
-// BrickField snapshot: the binary format behind save() / load().
+// Legacy v1–v3 layout. Generated saves now use v4 (snapshot.cpp).
 //
 //   "CMSF"  u32 version  f32 extent  i32 brickDepth
 //   v3 only: u32 built-in scene. The tree stops at authored bricks and
@@ -25,7 +25,8 @@
 //
 // The undo journal is not part of the field's state and is not saved.
 
-#include "voxel/cms/field.hpp"
+#include "voxel/cms/snapshot.hpp"
+#include "snapshot_io.hpp"
 
 #include <array>
 #include <bit>
@@ -38,47 +39,10 @@
 namespace cms {
 namespace {
 
-static_assert(std::endian::native == std::endian::little,
-              "the snapshot is written as the in-memory bytes of little-endian scalars");
-
-constexpr char kMagic[4] = {'C', 'M', 'S', 'F'};
+using namespace snapshot;
 constexpr u32 kBakedVersion = 2;
 constexpr u32 kGeneratedVersion = 3;
-
 enum : u8 { kTagInternal = 0, kTagUniform = 1, kTagBrick = 2 };
-
-u32 fnv1a(const u8* p, size_t n) {
-  u32 h = 2166136261u;
-  for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 16777619u;
-  return h;
-}
-
-struct Writer {
-  std::vector<u8> bytes;
-  template <class T> void put(const T& v) {
-    const auto* p = reinterpret_cast<const u8*>(&v);
-    bytes.insert(bytes.end(), p, p + sizeof(T));
-  }
-  void put(const void* data, size_t n) {
-    const auto* p = static_cast<const u8*>(data);
-    bytes.insert(bytes.end(), p, p + n);
-  }
-};
-
-struct Reader {
-  const u8* p;
-  const u8* end;
-  template <class T> T get() {
-    T v;
-    get(&v, sizeof(T));
-    return v;
-  }
-  void get(void* out, size_t n) {
-    if (size_t(end - p) < n) throw std::runtime_error("BrickField::load: truncated");
-    std::memcpy(out, p, n);
-    p += n;
-  }
-};
 
 // Which edges of a brick carry a record: exactly the ones whose corners
 // straddle zero. Shared by the writer and the reader so they cannot disagree.
@@ -117,25 +81,22 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
 
 size_t BrickField::save(std::ostream& out) const {
   if (generated() && !scene_) throw std::logic_error("custom generators have no snapshot ID");
+  if (generated()) return savePaged(out, *this, *scene_);
   Writer w;
   w.put(kMagic, sizeof(kMagic));
-  w.put(generated() ? kGeneratedVersion : kBakedVersion);
+  w.put(kBakedVersion);
   w.put(extent_);
   w.put(i32(brickDepth_));
-  if (generated()) w.put(u32(*scene_));
 
   // Tree first, collecting brick leaves in the order the reader will see them.
   std::vector<u32> order; // brick leaves, pre-order
   std::vector<u8> tree;
-  if (!generated()) tree.reserve(nodes_.size() * 2);
+  tree.reserve(nodes_.size() * 2);
   u32 nodeCount = 0;
   const auto walk = [&](auto&& self, u32 idx) -> void {
     const FieldNode& n = nodes_[idx];
     ++nodeCount;
-    if (generated() && !n.editsBelow) {
-      tree.push_back(kTagUniform);
-      tree.push_back(0);
-    } else if (!n.isLeaf() && !n.edited) {
+    if (!n.isLeaf()) {
       tree.push_back(kTagInternal);
       for (u32 k = 0; k < 8; ++k) self(self, n.child0 + k);
     } else if (n.hasBrick()) {
@@ -169,21 +130,7 @@ size_t BrickField::save(std::ostream& out) const {
   }
 
   for (const u32 idx : order) {
-    const auto& mats = bricks_[nodes_[idx].brick].materials;
-    const u8 first = mats.empty() ? 0 : mats[0];
-    bool uniform = true;
-    for (u8 m : mats) {
-      if (m != first) { uniform = false; break; }
-    }
-    if (uniform && first == 0) {
-      w.put(u8(0));
-    } else if (uniform) {
-      w.put(u8(1));
-      w.put(first);
-    } else {
-      w.put(u8(2));
-      w.put(mats.data(), mats.size());
-    }
+    writeMaterials(w, bricks_[nodes_[idx].brick].materials);
   }
 
   w.put(fnv1a(w.bytes.data(), w.bytes.size()));
@@ -193,7 +140,37 @@ size_t BrickField::save(std::ostream& out) const {
 }
 
 void BrickField::load(std::istream& in) {
-  const std::vector<u8> bytes{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  std::vector<u8> bytes(8);
+  if (!in.read(reinterpret_cast<char*>(bytes.data()), 8))
+    throw std::runtime_error("BrickField::load: truncated");
+  Reader prefix{bytes.data() + 4, bytes.data() + 8};
+  if (prefix.get<u32>() == kPagedVersion) {
+    const SnapshotIndex index(in);
+    BrickField f;
+    f.budgetBytes_ = budgetBytes_;
+    f.generate(index.scene(), index.extent(), index.depth());
+    for (size_t page = 0; page < index.pages().size(); ++page) {
+      for (auto& edit : index.readPage(in, page)) {
+        u32 node = 0;
+        for (int bit = edit.depth - 1; bit >= 0; --bit) {
+          f.nodes_[node].uniform = 0;
+          if (f.nodes_[node].isLeaf()) f.expandGenerated(node);
+          node = f.nodes_[node].child0 + edit.index.octant(bit);
+        }
+        f.nodes_[node].uniform = 0;
+        const u32 slot = f.attachBrick(node);
+        f.bricks_[slot] = std::move(edit.data);
+        f.bricks_[slot].owner = node;
+        f.setEdited(node, true);
+        f.markChanged(node);
+      }
+    }
+    // The positive shell can belong to a later page.
+    for (const Brick& b : f.bricks_) f.refreshOccupancy(b.owner);
+    *this = std::move(f);
+    return;
+  }
+  bytes.insert(bytes.end(), std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
   if (bytes.size() < sizeof(kMagic) + 5 * sizeof(u32))
     throw std::runtime_error("BrickField::load: truncated");
   u32 stored;
@@ -296,19 +273,7 @@ void BrickField::load(std::istream& in) {
     if (read != count) throw std::runtime_error("BrickField::load: edge count mismatch");
   }
   if (ver >= 2) {
-    for (const u32 idx : order) {
-      auto& mats = f.bricks_[f.nodes_[idx].brick].materials;
-      const u8 mode = r.get<u8>();
-      if (mode == 0) continue;
-      if (mode == 1) {
-        mats.assign(kBrickVol, r.get<u8>());
-      } else if (mode == 2) {
-        mats.resize(kBrickVol);
-        r.get(mats.data(), mats.size());
-      } else {
-        throw std::runtime_error("BrickField::load: bad material mode");
-      }
-    }
+    for (Brick& b : f.bricks_) readMaterials(r, b.materials);
   }
   if (r.p != r.end) throw std::runtime_error("BrickField::load: trailing bytes");
 

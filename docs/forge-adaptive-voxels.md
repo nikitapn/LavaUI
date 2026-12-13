@@ -1,7 +1,7 @@
 # Forge voxels: adaptive storage depth
 
 Phases 1–6 are implemented. Section 9 covers precision and section 10 covers
-the frame budget.
+the frame budget. [Phase 7](forge-voxel-paging.md) covers disk paging.
 
 ## Try the planet
 
@@ -280,8 +280,8 @@ Device buffers retain capacity across cuts. Generation still runs on the CPU.
 Baked, generated and edited bricks, including undo copies, store one bit
 per possible edge and one four-byte Hermite record per live crossing.
 A prefix count per 64-bit word plus a popcount locates the record. Material
-storage is allocated on the first non-default value. The snapshot format
-is unchanged.
+storage is allocated on the first non-default value. See section 11 for
+the snapshot formats.
 
 The default generated CPU brick budget is **64 MiB per volume**. Set it
 in bytes with `BrickField::setCacheBudget` or `lf_cms_set_cache_budget`.
@@ -506,11 +506,10 @@ validation enabled reported no errors.
 Baked snapshots already use v2 for corner materials. Both v1 and v2 load
 as baked fields. Baked saves continue to write v2.
 
-Generated snapshots use v3. They store the built-in scene ID, extent,
-maximum depth and a pruned tree whose paths encode each edited brick's
-depth and index. Leaves carry either a generator marker or an authored
-brick with corners, live Hermite edges and materials. The checksum covers
-the header and payload. Loading rebuilds the edit counts and occupancy.
+Generated snapshots now use [indexed v4 pages](forge-voxel-paging.md).
+The field stores the built-in scene, generator revision, extent, maximum
+depth and authored bricks. The v3 reader still accepts the original pruned
+tree with a single checksum. Both readers rebuild edit counts and occupancy.
 The camera cache, derived ancestors and undo history stay out of the file.
 Custom C++ generator callbacks have no persistent ID and cannot be saved.
 
@@ -561,5 +560,3 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
   generation?
 - How coarse an edit may be over finer existing edits: always the finest, as
   proposed, or let a coarse "smooth" brush deliberately erase detail?
-- Paging edited bricks to disk for very large edited worlds, and its file
-  layout.
