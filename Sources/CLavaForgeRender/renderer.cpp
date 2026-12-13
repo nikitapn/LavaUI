@@ -178,6 +178,7 @@ void lf_renderer_get_vulkan_context(LFRenderer *r, LFRenderVulkanContext *out) {
   out->device = reinterpret_cast<void *>(r->gpu.device);
   out->queue = reinterpret_cast<void *>(r->gpu.queue);
   out->queue_family = r->gpu.queueFamily;
+  out->queue_mutex = &r->gpu.queueMutex;
 }
 
 int lf_renderer_allocate_target(LFRenderer *r, uint32_t target,
@@ -300,7 +301,7 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   };
   {
     LF_CPU_ZONE("vkQueueSubmit");
-    if (vkQueueSubmit(r->gpu.queue, 1, &submit, b.fence) != VK_SUCCESS) return -2;
+    if (r->gpu.submitQueue(1, &submit, b.fence) != VK_SUCCESS) return -2;
   }
   b.submitted = true;
   if (target == 0) LF_FRAME_MARK;
@@ -316,7 +317,7 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
       return fd;
     }
     vkWaitForFences(r->gpu.device, 1, &b.fence, VK_TRUE, UINT64_MAX);
-    vkQueueWaitIdle(r->gpu.queue);
+    r->gpu.waitForQueue();
     vkDestroySemaphore(r->gpu.device, b.done, nullptr);
     b.done = VK_NULL_HANDLE;
   }
@@ -350,6 +351,14 @@ void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {
 }
 
 void lf_renderer_begin_mesh_batch(LFRenderer *r) { r->meshes.beginBatch(); }
+
+int32_t lf_renderer_try_begin_mesh_upload(LFRenderer *r) {
+  return r->meshes.tryBeginUpload() ? 1 : 0;
+}
+
+int32_t lf_renderer_submit_mesh_batch(LFRenderer *r) {
+  return r->meshes.endBatch(false) ? 1 : 0;
+}
 
 int32_t lf_renderer_end_mesh_batch(LFRenderer *r) { return r->meshes.endBatch() ? 1 : 0; }
 

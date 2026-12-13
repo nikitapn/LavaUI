@@ -292,7 +292,7 @@ int PostProcess::reload(const std::set<std::string> &changed,
   VkPipeline made[3] = {};
   char err[256] = {};
   if (compiledAll && buildPipelines(graphics, candidate, made, err, sizeof err)) {
-    vkDeviceWaitIdle(gpu.device);
+    gpu.waitForDevice();
     for (size_t i = 0; i < 3; ++i) spv[i] = std::move(candidate[i]);
     for (VkPipeline p : {bloomDownPipeline, bloomUpPipeline, tonemapPipeline}) {
       vkDestroyPipeline(gpu.device, p, nullptr);

@@ -14,6 +14,8 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <future>
+#include <numeric>
 #include <memory>
 #include <string>
 #include <vector>
@@ -41,6 +43,7 @@ static void autoMaterialWeights(const vec3 &p, const vec3 &n,
 }
 
 struct LFCmsChunkMesh {
+  vec3 origin{0};
   std::vector<LFCmsVertex> vertices;
   std::vector<uint32_t> indices;
   // Of the triangles as a set (see triangleSetHash): a chunk re-split to the
@@ -51,14 +54,15 @@ struct LFCmsChunkMesh {
 // Order-independent hash of a chunk's triangles: a sum of per-triangle
 // mixes, since the GPU mesher's output order varies run to run. Lets a LOD
 // refresh skip re-uploading chunks whose content did not change.
-static uint64_t triangleSetHash(const LFCmsChunkMesh &ch) {
+static uint64_t triangleSetHash(const std::vector<LFCmsVertex>& vertices) {
   uint64_t sum = 0;
-  const auto *words = reinterpret_cast<const uint32_t *>(ch.vertices.data());
   constexpr size_t kTriWords = 3 * sizeof(LFCmsVertex) / sizeof(uint32_t);
-  for (size_t t = 0, n = ch.vertices.size() / 3; t < n; ++t) {
+  for (size_t t = 0, n = vertices.size() / 3; t < n; ++t) {
+    uint32_t words[kTriWords];
+    std::memcpy(words, &vertices[3 * t], sizeof words);
     uint64_t h = 0x9E3779B97F4A7C15ull;
     for (size_t w = 0; w < kTriWords; ++w) {
-      h ^= words[t * kTriWords + w];
+      h ^= words[w];
       h *= 0xFF51AFD7ED558CCDull;
       h ^= h >> 32;
     }
@@ -68,9 +72,6 @@ static uint64_t triangleSetHash(const LFCmsChunkMesh &ch) {
 }
 
 struct LFCmsVolume {
-  static constexpr int kChunkSide = 4;
-  static constexpr uint32_t kChunkCount = LF_CMS_MAX_CHUNKS;
-
   cms::BrickField field;
   cms::BrickMesher mesher;
   std::unique_ptr<cms::GpuBrickMesher> gpuMesher;
@@ -78,23 +79,18 @@ struct LFCmsVolume {
 
   mutable std::vector<LFCmsVertex> vertices;
   mutable bool flatDirty = true;
-  std::array<LFCmsChunkMesh, kChunkCount> chunks;
-  uint64_t dirtyMask = 0;
-  std::vector<uint32_t> dirtyList;
-
+  using Chunks = cms::HashMap<u32, std::shared_ptr<const LFCmsChunkMesh>>;
+  Chunks chunks, nextChunks;
+  std::vector<u32> chunkIds, dirtyList, nextIds, nextDirty;
   std::vector<LFCmsDebugLine> debugLines;
 
-  // Per brick, its triangles already split by chunk and turned into chunk
-  // vertices. makeVertex blends eight corner materials per vertex, which was
-  // most of a chunk sync, and a LOD refresh re-splits whole chunks for the
-  // few bricks that changed in them. Valid while the brick's mesh version
-  // matches and no edit touched the materials around it (forgetBrickChunks).
-  // Both meshers keep one mesh per block, with versions that never collide.
-  struct BrickChunks {
-    uint64_t version = 0;
-    std::vector<std::pair<uint32_t, std::vector<LFCmsVertex>>> parts; // chunk, vertices
+  // Keep shaded vertices in volume space so a split or merge can change
+  // their chunk origin without resampling per-corner materials.
+  struct BrickVertices {
+    uint64_t version = 0, hash = 0;
+    std::vector<LFCmsVertex> vertices;
   };
-  cms::HashMap<u32, BrickChunks> brickChunks;
+  cms::HashMap<u32, BrickVertices> brickChunks;
   bool adaptiveLod = true;
   float normalAngleDeg = 70.0f;
   bool viewLodEnabled = false;
@@ -108,45 +104,7 @@ struct LFCmsVolume {
     if (gpuActive()) gpuMesher->forEachCachedBrick(fn);
     else mesher.forEachCachedBrick(fn);
   }
-  size_t cachedBricks() const { return gpuActive() ? gpuMesher->cachedBricks() : mesher.cachedBricks(); }
-  const std::vector<u32> &changedNodes() const {
-    return gpuActive() ? gpuMesher->changedNodes() : mesher.changedNodes();
-  }
   const cms::ShadedMesh &mesh() const { return gpuActive() ? gpuMesher->mesh() : mesher.mesh(); }
-
-  void markDirtyMask(uint64_t mask) {
-    dirtyMask |= mask;
-    dirtyList.clear();
-    for (uint32_t c = 0; c < kChunkCount; ++c) {
-      if (dirtyMask & (uint64_t(1) << c)) dirtyList.push_back(c);
-    }
-  }
-
-  uint32_t chunkOfPoint(const vec3 &p) const {
-    const float lo = field.domainLo();
-    const float span = std::max(2.0f * field.extent(), 1e-4f);
-    const vec3 t = hlslpp::clamp((p - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
-    const uint32_t cx = static_cast<uint32_t>(t.x * float(kChunkSide));
-    const uint32_t cy = static_cast<uint32_t>(t.y * float(kChunkSide));
-    const uint32_t cz = static_cast<uint32_t>(t.z * float(kChunkSide));
-    return cx + cy * kChunkSide + cz * (kChunkSide * kChunkSide);
-  }
-
-  uint64_t chunksInBounds(const vec3 &loPt, const vec3 &hiPt) const {
-    const float lo = field.domainLo();
-    const float span = std::max(2.0f * field.extent(), 1e-4f);
-    const vec3 t0 = hlslpp::clamp((loPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
-    const vec3 t1 = hlslpp::clamp((hiPt - vec3(lo)) / span, vec3(0.0f), vec3(0.9999f));
-    const int x0 = int(t0.x * float(kChunkSide)), x1 = int(t1.x * float(kChunkSide));
-    const int y0 = int(t0.y * float(kChunkSide)), y1 = int(t1.y * float(kChunkSide));
-    const int z0 = int(t0.z * float(kChunkSide)), z1 = int(t1.z * float(kChunkSide));
-    uint64_t mask = 0;
-    for (int z = z0; z <= z1; ++z)
-      for (int y = y0; y <= y1; ++y)
-        for (int x = x0; x <= x1; ++x)
-          mask |= (uint64_t(1) << uint32_t(x + y * kChunkSide + z * kChunkSide * kChunkSide));
-    return mask;
-  }
 
   LFCmsVertex makeVertex(const vec3 &p, const vec3 &nm,
                          float lo, float invCell, i64 maxIdx) const {
@@ -194,34 +152,6 @@ struct LFCmsVolume {
     return v;
   }
 
-  void splitBrick(const cms::ShadedMesh &m, BrickChunks &bc,
-                  float lo, float invCell, i64 maxIdx) const {
-    bc.parts.clear();
-    const size_t ic = m.indices.size();
-    for (size_t i = 0; i + 2 < ic; i += 3) {
-      const u32 i0 = m.indices[i], i1 = m.indices[i + 1], i2 = m.indices[i + 2];
-      const vec3 c = (m.positions[i0] + m.positions[i1] + m.positions[i2]) * (1.0f / 3.0f);
-      const uint32_t cid = chunkOfPoint(c);
-      std::vector<LFCmsVertex> *part = nullptr;
-      for (auto &[pc, verts] : bc.parts)
-        if (pc == cid) { part = &verts; break; }
-      if (!part) part = &bc.parts.emplace_back(cid, std::vector<LFCmsVertex>{}).second;
-      part->push_back(makeVertex(m.positions[i0], m.normals[i0], lo, invCell, maxIdx));
-      part->push_back(makeVertex(m.positions[i1], m.normals[i1], lo, invCell, maxIdx));
-      part->push_back(makeVertex(m.positions[i2], m.normals[i2], lo, invCell, maxIdx));
-    }
-  }
-
-  void pruneBrickChunks() {
-    cms::HashMap<u32, BrickChunks> live;
-    live.reserve(cachedBricks());
-    forEachCachedBrick([&](u32 node, const cms::ShadedMesh &, uint64_t) {
-      auto it = brickChunks.find(node);
-      if (it != brickChunks.end()) live.emplace(node, std::move(it->second));
-    });
-    brickChunks = std::move(live);
-  }
-
   /// An edit changed geometry or materials in [lo, hi]: vertices of bricks
   /// near it sample those corners, remeshed or not.
   void forgetBrickChunks(const vec3 &lo, const vec3 &hi) {
@@ -235,74 +165,128 @@ struct LFCmsVolume {
     for (u32 node : stale) brickChunks.erase(node);
   }
 
-  /// Rebuilds chunk meshes for all chunks in `mask` (default: all 64).
-  void syncChunks(uint64_t mask = ~uint64_t(0)) {
+  // Each nonempty mesh block belongs to exactly one chunk. Walk up only
+  // paths with geometry, so empty siblings and cached levels cost no draws.
+  // A node index stays stable while selected. After recycling it, comparing
+  // both the origin and triangle hash makes reuse a replacement.
+  void syncChunks() {
     ZoneScopedN("CMS sync chunks");
-    ZoneValue(uint64_t(__builtin_popcountll(mask)));
-    const float lo = field.domainLo();
-    const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
-    const i64 maxIdx = field.cellsPerSide() - 1;
+    constexpr u32 maxBlocks = 64;
+    struct Visit {
+      u32 node;
+      const cms::ShadedMesh* mesh;
+      uint64_t version;
+      BrickVertices* cached = nullptr;
+    };
+    const auto& nodes = field.nodes();
+    std::vector<Visit> visits;
+    cms::HashMap<u32, u32> counts;
+    forEachCachedBrick([&](u32 node, const cms::ShadedMesh& bm, uint64_t version) {
+      if (bm.indices.empty()) return;
+      visits.push_back({node, &bm, version});
+      for (u32 i = node; i != ~0u; i = nodes[i].parent) ++counts[i];
+    });
 
-    for (uint32_t c = 0; c < kChunkCount; ++c) {
-      if (mask & (uint64_t(1) << c)) {
-        chunks[c].vertices.clear();
-        chunks[c].indices.clear();
-      }
+    struct Group {
+      u32 id;
+      vec3 origin{0};
+      std::vector<BrickVertices*> parts;
+      size_t size = 0;
+      uint64_t hash = 0;
+      std::shared_ptr<const LFCmsChunkMesh> mesh;
+    };
+    cms::HashMap<u32, Group> groups;
+    cms::HashMap<u32, BrickVertices> live;
+    live.reserve(visits.size());
+    // Populate first so dense storage cannot move once groups borrow pointers.
+    for (const auto& v : visits) live.try_emplace(v.node);
+    std::vector<Visit*> stale;
+    for (auto& v : visits) {
+      auto& part = live.at(v.node);
+      const auto old = brickChunks.find(v.node);
+      if (old != brickChunks.end() && old->second.version == v.version)
+        part = std::move(old->second);
+      else
+        stale.push_back(&v);
+      v.cached = &part;
+      u32 id = v.node;
+      while (nodes[id].parent != ~0u && counts.at(nodes[id].parent) <= maxBlocks)
+        id = nodes[id].parent;
+      auto& group = groups[id];
+      group.id = id;
+      group.parts.push_back(&part);
     }
 
-    {
-      // The bricks this sync reads, in the mesher's order. Their entries are
-      // all made before any is split: an insert can move the others.
-      struct Visit {
-        u32 node;
-        const cms::ShadedMesh *mesh;
-        uint64_t version;
-        BrickChunks *chunks = nullptr;
-      };
-      std::vector<Visit> visits;
-      forEachCachedBrick([&](u32 node, const cms::ShadedMesh &bm, uint64_t version) {
-        if (bm.indices.empty()) return;
-        vec3 blo, bhi;
-        field.nodeBounds(node, blo, bhi);
-        if ((chunksInBounds(blo, bhi) & mask) == 0) return;
-        brickChunks[node];
-        visits.push_back({node, &bm, version});
-      });
-      std::vector<Visit *> stale;
-      for (Visit &v : visits) {
-        v.chunks = &brickChunks.find(v.node)->second;
-        if (v.chunks->version != v.version) stale.push_back(&v);
+    const float lo = field.domainLo();
+    const float invCell = 1.0f / field.cellSize();
+    const i64 maxIdx = field.cellsPerSide() - 1;
+    cms::parallelFor(stale.size(), [&](size_t i) {
+      const auto& v = *stale[i];
+      auto& part = *v.cached;
+      part.version = v.version;
+      part.vertices.reserve(v.mesh->indices.size());
+      for (u32 k : v.mesh->indices)
+        part.vertices.push_back(makeVertex(v.mesh->positions[k], v.mesh->normals[k], lo, invCell, maxIdx));
+      part.hash = triangleSetHash(part.vertices);
+    });
+
+    // Hash in volume space, before translating to the local vertex buffer.
+    // Pick the box point closest to zero, so subtracting the origin keeps
+    // low bits for chunks on either side of the coordinate planes.
+    std::vector<Group*> changed;
+    for (auto& [id, g] : groups) {
+      for (const auto* part : g.parts) {
+        g.size += part->vertices.size();
+        g.hash += part->hash;
       }
-      // Each brick's split writes only its own entry and reads the field.
-      cms::parallelFor(stale.size(), [&](size_t i) {
-        Visit &v = *stale[i];
-        v.chunks->version = v.version;
-        splitBrick(*v.mesh, *v.chunks, lo, invCell, maxIdx);
-      });
-      for (const Visit &v : visits) {
-        for (const auto &[cid, verts] : v.chunks->parts) {
-          if (!(mask & (uint64_t(1) << cid))) continue;
-          LFCmsChunkMesh &ch = chunks[cid];
-          const uint32_t base = static_cast<uint32_t>(ch.vertices.size());
-          ch.vertices.insert(ch.vertices.end(), verts.begin(), verts.end());
-          for (uint32_t i = 0; i < verts.size(); ++i) ch.indices.push_back(base + i);
+      vec3 a, b;
+      field.nodeBounds(id, a, b);
+      g.origin = hlslpp::clamp(vec3(0), a, b);
+      auto old = chunks.find(id);
+      if (old != chunks.end() && old->second->hash == g.hash &&
+          old->second->vertices.size() == g.size && hlslpp::all(old->second->origin == g.origin))
+        g.mesh = old->second;
+      else
+        changed.push_back(&g);
+    }
+    cms::parallelFor(changed.size(), [&](size_t i) {
+      auto& g = *changed[i];
+      auto ch = std::make_shared<LFCmsChunkMesh>();
+      ch->origin = g.origin;
+      ch->hash = g.hash;
+      ch->vertices.reserve(g.size);
+      ch->indices.resize(g.size);
+      for (const auto* part : g.parts) {
+        for (auto v : part->vertices) {
+          for (int axis = 0; axis < 3; ++axis) v.position[axis] -= g.origin[axis];
+          ch->vertices.push_back(v);
         }
       }
-      // Bricks the mesher stopped meshing leave entries behind; sweep them
-      // once they outnumber the live ones noticeably.
-      if (brickChunks.size() > cachedBricks() + 256) pruneBrickChunks();
-      ZoneTextF("bricks split: %zu", stale.size());
+      std::iota(ch->indices.begin(), ch->indices.end(), 0u);
+      g.mesh = std::move(ch);
+    });
+    brickChunks = std::move(live);
+    nextIds.clear();
+    nextDirty.clear();
+    for (auto& [id, g] : groups) {
+      nextChunks.emplace(id, std::move(g.mesh));
+      nextIds.push_back(id);
     }
-    uint64_t changed = 0;
-    for (uint32_t c = 0; c < kChunkCount; ++c) {
-      if (!(mask & (uint64_t(1) << c))) continue;
-      const uint64_t h = triangleSetHash(chunks[c]);
-      if (h != chunks[c].hash) changed |= uint64_t(1) << c;
-      chunks[c].hash = h;
-    }
-    ZoneValue(uint64_t(__builtin_popcountll(changed)));
-    markDirtyMask(changed);
+    for (const auto* g : changed) nextDirty.push_back(g->id);
+    for (const auto& [id, ch] : chunks)
+      if (!nextChunks.contains(id)) nextDirty.push_back(id);
+    ZoneValue(nextDirty.size());
     flatDirty = true;
+  }
+
+  // Publication is the only handoff to the renderer. The old snapshot stays
+  // readable while a worker builds the next one. Free it on the next worker.
+  void publish() {
+    chunks.swap(nextChunks);
+    chunkIds.swap(nextIds);
+    dirtyList.insert(dirtyList.end(), nextDirty.begin(), nextDirty.end());
+    std::sort(dirtyList.begin(), dirtyList.end());
+    dirtyList.erase(std::unique(dirtyList.begin(), dirtyList.end()), dirtyList.end());
   }
 
   /// Legacy flat vertex buffer for `lf_cms_mesh_data` (populated lazily).
@@ -320,35 +304,69 @@ struct LFCmsVolume {
     flatDirty = false;
   }
 
-  void rebuildAll() {
-    ZoneScopedN("CMS rebuild all");
-    brickChunks.clear(); // a bake or load replaces every material
-    if (field.empty()) return;
-    if (gpuActive()) gpuMesher->rebuild(field);
-    else mesher.rebuild(field);
-    syncChunks(~uint64_t(0));
-  }
+  bool generated = false;
+  bool asynchronous = false;
+  std::future<void> pending;
 
-  void updateRegion(const vec3 &lo, const vec3 &hi, bool remesh) {
-    ZoneScopedN("CMS update region");
-    if (field.empty()) return;
-    if (remesh || field.generated()) {
-      if (gpuActive()) gpuMesher->update(field, lo, hi);
-      else mesher.update(field, lo, hi);
-    }
-    const float margin = field.cellSize() * 2.0f;
-    const auto [a, b] = field.updateBounds(lo - vec3(margin), hi + vec3(margin));
-    forgetBrickChunks(a, b);
-    uint64_t mask = chunksInBounds(a, b);
-    // A storage limit can move the balanced cut beyond the brush.
-    if (field.generated()) {
-      for (u32 i : changedNodes()) {
-        vec3 p, q;
-        field.nodeBounds(i, p, q);
-        mask |= chunksInBounds(p - vec3(margin), q + vec3(margin));
+  // The engine owns the published snapshot. One worker at a time owns the
+  // mutable field, mesher and per-brick cache. Explicit edits/configuration
+  // synchronise with that owner. A camera refresh never waits.
+  template<class Fn> void schedule(Fn fn) {
+    auto work = [this, fn = std::move(fn)] {
+      ZoneScopedN("CMS prepare chunks");
+      nextChunks.clear();
+      fn();
+      syncChunks();
+    };
+    if (asynchronous) {
+      try {
+        pending = std::async(std::launch::async, work);
+        return;
+      } catch (const std::system_error& e) {
+        // Thread creation failed. Keep the field and published mesh in sync.
+        std::fprintf(stderr, "[cms] running mesh inline: %s\n", e.what());
       }
     }
-    syncChunks(mask);
+    work();
+    publish();
+  }
+
+  int finish(bool wait = true) {
+    if (!pending.valid()) return 0;
+    if (!wait && pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return -1;
+    try {
+      pending.get();
+      publish();
+      return 1;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[cms] background mesh failed: %s\n", e.what());
+      brickChunks.clear();
+      lastCutView.eye = vec3(1e30f);
+      return -2;
+    }
+  }
+
+  void rebuild() {
+    ZoneScopedN("CMS rebuild all");
+    brickChunks.clear();
+    if (gpuActive()) gpuMesher->rebuild(field);
+    else mesher.rebuild(field);
+  }
+  void rebuildAll() {
+    if (!field.empty()) schedule([this] { rebuild(); });
+  }
+
+  void updateRegion(vec3 lo, vec3 hi, bool remesh) {
+    schedule([this, lo, hi, remesh] {
+      ZoneScopedN("CMS update region");
+      if (remesh || field.generated()) {
+        if (gpuActive()) gpuMesher->update(field, lo, hi);
+        else mesher.update(field, lo, hi);
+      }
+      const vec3 margin(field.cellSize() * 2.0f);
+      const auto [a, b] = field.updateBounds(lo - margin, hi + margin);
+      forgetBrickChunks(a, b);
+    });
   }
 };
 
@@ -361,13 +379,29 @@ extern "C" {
 
 LFCmsVolume *lf_cms_create(void) { return new LFCmsVolume(); }
 
-void lf_cms_destroy(LFCmsVolume *vol) { delete vol; }
+void lf_cms_destroy(LFCmsVolume *vol) {
+  if (vol) vol->finish();
+  delete vol;
+}
+
+void lf_cms_set_async(LFCmsVolume *vol, int32_t enabled) {
+  if (!vol) return;
+  vol->finish();
+  vol->asynchronous = enabled != 0;
+}
+
+int32_t lf_cms_poll(LFCmsVolume *vol) {
+  return vol ? vol->finish(false) : 0;
+}
 
 void lf_cms_set_cache_budget(LFCmsVolume *vol, size_t bytes) {
-  if (vol) vol->field.setCacheBudget(bytes);
+  if (!vol) return;
+  vol->finish();
+  vol->field.setCacheBudget(bytes);
 }
 
 void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
+  if (vol && vol->pending.valid()) vol->pending.wait();
   if (!out) return;
   if (!vol) {
     *out = {};
@@ -381,15 +415,20 @@ void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth) {
   if (!vol) return;
-  vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
-  vol->rebuildAll();
+  vol->finish();
+  vol->generated = false;
+  vol->schedule([=] {
+    vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
+    vol->rebuild();
+  });
 }
 
 void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
                      int32_t max_depth, float eye_x, float eye_y, float eye_z,
                      float focal_px, float pixel_error) {
   if (!vol) return;
-  vol->field.generate(static_cast<cms::Scene>(scene), extent, max_depth);
+  vol->finish();
+  vol->generated = true;
   vol->viewLodEnabled = true;
   vol->pixelError = std::clamp(pixel_error, 0.5f, 64.0f);
   vol->lastCutView = {vec3(eye_x, eye_y, eye_z), focal_px, vol->pixelError};
@@ -399,16 +438,20 @@ void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     vol->gpuMesher->setUniformLevel(-1);
     vol->gpuMesher->setView(vol->lastCutView);
   }
-  vol->rebuildAll();
+  vol->schedule([=] {
+    vol->field.generate(static_cast<cms::Scene>(scene), extent, max_depth);
+    vol->rebuild();
+  });
 }
 
 int32_t lf_cms_is_generated(const LFCmsVolume *vol) {
-  return vol && vol->field.generated();
+  return vol && vol->generated;
 }
 
 void lf_cms_apply_sphere(LFCmsVolume *vol,
                          float cx, float cy, float cz, float radius,
                          int32_t add, uint8_t material, int32_t paint_only) {
+  if (vol) vol->finish();
   if (!vol || vol->field.empty()) return;
   cms::Stroke s{};
   s.add = (add != 0);
@@ -426,6 +469,7 @@ void lf_cms_apply_box(LFCmsVolume *vol,
                       float hx, float hy, float hz,
                       const float *rot3x3, int32_t add,
                       uint8_t material, int32_t paint_only) {
+  if (vol) vol->finish();
   if (!vol || vol->field.empty()) return;
   cms::Stroke s{};
   s.add = (add != 0);
@@ -495,6 +539,7 @@ void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
                         float cx, float cy, float cz,
                         const float *rot3x3, float scale, int32_t add,
                         uint8_t material, int32_t paint_only) {
+  if (vol) vol->finish();
   if (!vol || vol->field.empty() || !stamp || !stamp->grid || !(scale > 0.0f)) return;
   cms::Stroke s{};
   s.add = (add != 0);
@@ -510,6 +555,7 @@ void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
 }
 
 int32_t lf_cms_undo(LFCmsVolume *vol) {
+  if (vol) vol->finish();
   if (!vol || vol->field.empty()) return 0;
   auto bounds = vol->field.undo();
   if (!bounds) return 0;
@@ -521,6 +567,7 @@ int32_t lf_cms_raycast(const LFCmsVolume *vol,
                        float ox, float oy, float oz,
                        float dx, float dy, float dz,
                        float tmax, float out_hit[3]) {
+  if (vol && vol->pending.valid()) vol->pending.wait();
   if (!vol || vol->field.empty()) return 0;
   auto hit = vol->field.raycast(vec3(ox, oy, oz), vec3(dx, dy, dz), tmax);
   if (!hit) return 0;
@@ -537,6 +584,13 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *device,
                                void *queue,
                                uint32_t queue_family) {
+  return lf_cms_set_shared_gpu_context(vol, physical_device, device, queue, queue_family, nullptr);
+}
+
+int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
+                                       void *device, void *queue, uint32_t queue_family,
+                                       void *queue_mutex) {
+  if (vol) vol->finish();
   if (!vol || !physical_device || !device || !queue) return 0;
   // A replacement Vulkan device has no cached brick meshes. Rebuild from
   // the live field while the old device still exists to destroy its mesher.
@@ -547,14 +601,13 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
     ctx.device = static_cast<VkDevice>(device);
     ctx.queue = static_cast<VkQueue>(queue);
     ctx.queueFamily = queue_family;
+    ctx.queueMutex = static_cast<std::mutex*>(queue_mutex);
     vol->gpuMesher = std::make_unique<cms::GpuBrickMesher>(ctx);
     vol->gpuMesher->setUniformLevel(vol->mesher.uniformLevel());
     vol->gpuMesher->setLod(vol->adaptiveLod, vol->normalAngleDeg);
-    if (!vol->viewLodEnabled) {
-      vol->gpuMesher->setView(std::nullopt);
-    } else if (vol->lastCutView.eye.x < 1e20f) {
-      vol->gpuMesher->setView(vol->lastCutView);
-    }
+    // A settings change can invalidate the movement threshold while the
+    // cut still has a camera. Preserve it to avoid a full-depth rebuild.
+    vol->gpuMesher->setView(vol->mesher.cut().view());
     if (rebuild) vol->rebuildAll();
     return 1;
   } catch (const std::exception &e) {
@@ -568,6 +621,7 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
 
 void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu) {
   if (!vol) return;
+  vol->finish();
   const bool want = (use_gpu != 0);
   if (vol->useGpu == want) return;
   vol->useGpu = want;
@@ -578,6 +632,7 @@ void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu) {
 
 void lf_cms_set_uniform_level(LFCmsVolume *vol, int32_t level) {
   if (!vol) return;
+  vol->finish();
   vol->mesher.setUniformLevel(level);
   if (vol->gpuMesher) vol->gpuMesher->setUniformLevel(level);
   vol->rebuildAll();
@@ -587,6 +642,7 @@ void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
                     int32_t adaptive, float normal_angle_deg,
                     int32_t view_lod, float pixel_error) {
   if (!vol) return;
+  vol->finish();
   vol->adaptiveLod = (adaptive != 0);
   vol->normalAngleDeg = normal_angle_deg > 0.0f ? normal_angle_deg : 70.0f;
   vol->mesher.setUniformLevel(uniform_level);
@@ -608,7 +664,7 @@ void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
 int32_t lf_cms_refresh_view(LFCmsVolume *vol,
                             float eye_x, float eye_y, float eye_z,
                             float focal_px, float pixel_error) {
-  if (!vol || vol->field.empty() || !vol->viewLodEnabled ||
+  if (!vol || vol->pending.valid() || vol->field.empty() || !vol->viewLodEnabled ||
       vol->mesher.uniformLevel() >= 0) {
     return 0;
   }
@@ -626,24 +682,16 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
   vol->lastCutView = v;
   vol->mesher.setView(v);
   if (vol->gpuMesher) vol->gpuMesher->setView(v);
-  if (vol->gpuActive()) vol->gpuMesher->refreshView(vol->field);
-  else vol->mesher.refreshView(vol->field);
-  // Only the chunks the remeshed or dropped blocks reach; the margin is
-  // updateRegion's, for crossings a cell past a block's walls.
-  uint64_t mask = 0;
-  const float margin = vol->field.cellSize() * 2.0f;
-  for (u32 node : vol->changedNodes()) {
-    vec3 lo, hi;
-    vol->field.nodeBounds(node, lo, hi);
-    mask |= vol->chunksInBounds(lo - vec3(margin), hi + vec3(margin));
-  }
-  if (mask) vol->syncChunks(mask);
-  // Only when a chunk really differs: the caller re-uploads what is dirty.
-  return vol->dirtyMask != 0 ? 1 : 0;
+  vol->schedule([vol] {
+    if (vol->gpuActive()) vol->gpuMesher->refreshView(vol->field);
+    else vol->mesher.refreshView(vol->field);
+  });
+  return !vol->asynchronous && !vol->nextDirty.empty();
 }
 
 void lf_cms_set_collect_contours(LFCmsVolume *vol, int32_t on) {
   if (!vol) return;
+  vol->finish();
   const bool want = (on != 0);
   if (vol->mesher.collectContours() == want) return;
   vol->mesher.setCollectContours(want);
@@ -687,9 +735,14 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
                         int32_t show_contours,
                         const LFCmsDebugLine **out_lines,
                         uint32_t *out_count) {
-  if (!vol || vol->field.empty()) {
+  if (!vol || (!vol->pending.valid() && vol->field.empty())) {
     if (out_lines) *out_lines = nullptr;
     if (out_count) *out_count = 0;
+    return;
+  }
+  if (vol->pending.valid()) {
+    if (out_lines) *out_lines = vol->debugLines.data();
+    if (out_count) *out_count = u32(vol->debugLines.size());
     return;
   }
   vol->debugLines.clear();
@@ -733,6 +786,7 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
 
 int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity) {
+  if (vol && vol->pending.valid()) vol->pending.wait();
   if (!vol || !path) {
     writeError(error, error_capacity, "invalid volume or path");
     return -1;
@@ -753,6 +807,7 @@ int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
 
 int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity) {
+  if (vol) vol->finish();
   if (!vol || !path) {
     writeError(error, error_capacity, "invalid volume or path");
     return -1;
@@ -764,6 +819,7 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
       return -1;
     }
     vol->field.load(in);
+    vol->generated = vol->field.generated();
     if (vol->field.generated() && !vol->mesher.cut().view() && vol->mesher.uniformLevel() < 0) {
       // A fresh handle has no camera yet. Avoid a full-depth build on load.
       vol->viewLodEnabled = true;
@@ -784,6 +840,7 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
                       uint32_t *out_vertex_count,
                       const uint32_t **out_indices,
                       uint32_t *out_index_count) {
+  if (vol && vol->pending.valid()) vol->pending.wait();
   if (!vol) {
     if (out_vertices) *out_vertices = nullptr;
     if (out_vertex_count) *out_vertex_count = 0;
@@ -797,6 +854,17 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
   if (out_vertex_count) *out_vertex_count = static_cast<uint32_t>(vol->vertices.size());
   if (out_indices) *out_indices = m.indices.data();
   if (out_index_count) *out_index_count = static_cast<uint32_t>(m.indices.size());
+}
+
+void lf_cms_chunk_ids(const LFCmsVolume *vol, const u32 **ids, u32 *count) {
+  if (ids) *ids = vol ? vol->chunkIds.data() : nullptr;
+  if (count) *count = vol ? u32(vol->chunkIds.size()) : 0;
+}
+
+void lf_cms_chunk_origin(const LFCmsVolume *vol, u32 id, float out[3]) {
+  if (!out) return;
+  const vec3 origin = vol && vol->chunks.contains(id) ? vol->chunks.at(id)->origin : vec3(0);
+  for (int a = 0; a < 3; ++a) out[a] = origin[a];
 }
 
 void lf_cms_dirty_chunks(const LFCmsVolume *vol,
@@ -817,14 +885,14 @@ void lf_cms_chunk_mesh_data(const LFCmsVolume *vol,
                             uint32_t *out_vertex_count,
                             const uint32_t **out_indices,
                             uint32_t *out_index_count) {
-  if (!vol || chunk_id >= LFCmsVolume::kChunkCount) {
+  if (!vol || !vol->chunks.contains(chunk_id)) {
     if (out_vertices) *out_vertices = nullptr;
     if (out_vertex_count) *out_vertex_count = 0;
     if (out_indices) *out_indices = nullptr;
     if (out_index_count) *out_index_count = 0;
     return;
   }
-  const LFCmsChunkMesh &ch = vol->chunks[chunk_id];
+  const LFCmsChunkMesh &ch = *vol->chunks.at(chunk_id);
   if (out_vertices) *out_vertices = ch.vertices.data();
   if (out_vertex_count) *out_vertex_count = static_cast<uint32_t>(ch.vertices.size());
   if (out_indices) *out_indices = ch.indices.data();
@@ -833,11 +901,11 @@ void lf_cms_chunk_mesh_data(const LFCmsVolume *vol,
 
 void lf_cms_clear_dirty_chunks(LFCmsVolume *vol) {
   if (!vol) return;
-  vol->dirtyMask = 0;
   vol->dirtyList.clear();
 }
 
 void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
+  if (vol && vol->pending.valid()) vol->pending.wait();
   if (!out_stats) return;
   std::memset(out_stats, 0, sizeof *out_stats);
   if (!vol || vol->field.empty()) return;

@@ -9,11 +9,10 @@
 namespace cms {
 namespace {
 
-// One pool for the process, made on first use. One core is left to the
-// calling thread, which in the engine is the render loop and only waits
-// here, but has a frame to get back to.
+// All volumes share this pool. Leave one core for the engine loop while
+// background jobs wait for their parallel stages to complete.
 tf::Executor& executor() {
-  static tf::Executor pool(std::max(1u, std::thread::hardware_concurrency() - 1u));
+  static tf::Executor pool(std::max(2u, std::thread::hardware_concurrency()) - 1u);
   return pool;
 }
 

@@ -104,6 +104,9 @@ typedef struct {
   /// What `lf_renderer_create_material` returned, or 0 to build a transient
   /// material row from the inline fields above.
   uint32_t material;
+  /// Offset from chunk-local to volume-local material coordinates. The
+  /// voxel model matrix already includes this translation for geometry.
+  float voxel_origin[3];
 } LFInstance;
 
 /// Light kinds for `LFLight::kind`.
@@ -233,6 +236,7 @@ typedef struct LFRenderVulkanContext {
   void *device;
   void *queue;
   uint32_t queue_family;
+  void *queue_mutex; // borrowed by lf_cms_set_shared_gpu_context
 } LFRenderVulkanContext;
 
 void lf_renderer_get_vulkan_context(LFRenderer *renderer,
@@ -273,6 +277,12 @@ void lf_renderer_destroy_mesh(LFRenderer *renderer, uint32_t mesh);
 /// which case its meshes are gone and their handles name nothing.
 void lf_renderer_begin_mesh_batch(LFRenderer *renderer);
 int32_t lf_renderer_end_mesh_batch(LFRenderer *renderer);
+/// Start a streaming batch if fewer than three uploads are in flight.
+/// On zero, retry on the next tick. Pair with lf_renderer_submit_mesh_batch.
+int32_t lf_renderer_try_begin_mesh_upload(LFRenderer *renderer);
+/// Submit without waiting. Later draws on this renderer can use the handles.
+/// Staging and BLAS scratch storage retire behind the submission fence.
+int32_t lf_renderer_submit_mesh_batch(LFRenderer *renderer);
 
 /// Room on the GPU for a metaball volume of this many cells along each axis
 /// (2…256). Returns its handle, never 0, or 0 with a reason in `error`.

@@ -386,7 +386,7 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
       .commandBufferCount = 1,
       .pCommandBuffers = &cmd,
     };
-    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+    ok = gpu.submitQueue(1, &submit, fence) == VK_SUCCESS &&
          vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
   }
   if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
@@ -437,7 +437,7 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
 void TextureStore::remove(int32_t index) {
   if (index < 0 || size_t(index) >= slots.size()) return;
   if (slots[size_t(index)].image == VK_NULL_HANDLE) return;
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
   destroyTexture(slots[size_t(index)]);
   freeSlots.push_back(uint32_t(index));
 }
@@ -630,7 +630,7 @@ bool TextureStore::uploadCubemap(const void *facePixels[6],
       .commandBufferCount = 1,
       .pCommandBuffers = &cmd,
     };
-    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+    ok = gpu.submitQueue(1, &submit, fence) == VK_SUCCESS &&
          vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
   }
   if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
@@ -725,7 +725,7 @@ bool TextureStore::setSkyboxCubemap(const uint8_t *const faceBytes[6],
   }
   if (!ok) return false;
 
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
   destroyTexture(skyboxCube);
   skyboxCube = made;
   hasSkybox = true;
@@ -736,7 +736,7 @@ bool TextureStore::setSkyboxCubemap(const uint8_t *const faceBytes[6],
 
 void TextureStore::clearSkybox() {
   if (!hasSkybox) return;
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
   bindSkyboxView(dummyCube.view);
   destroyTexture(skyboxCube);
   hasSkybox = false;

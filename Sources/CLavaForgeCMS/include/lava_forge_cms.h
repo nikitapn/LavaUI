@@ -64,12 +64,17 @@ typedef struct LFCmsStats {
   uint32_t reason_counts[6];
 } LFCmsStats;
 
-/// Spatial chunk grid (`4x4x4 = 64` chunks per voxel object) so sculpt edits
-/// only re-upload and rebuild Vulkan RT BLAS for the 1–4 chunks touched.
-#define LF_CMS_MAX_CHUNKS 64u
-
 LFCmsVolume *lf_cms_create(void);
 void lf_cms_destroy(LFCmsVolume *vol);
+
+/// Synchronous by default. With async enabled one worker owns meshing.
+/// Poll on the owning thread to publish completed chunks. A busy volume
+/// skips camera requests, so resubmit the current camera after publication.
+/// Other field operations (including edits and saves) can wait for the worker.
+/// A shared GPU queue must use the renderer's queue mutex or be exclusive.
+void lf_cms_set_async(LFCmsVolume *vol, int32_t enabled);
+/// 1 published, 0 idle, -1 in progress, -2 worker failed.
+int32_t lf_cms_poll(LFCmsVolume *vol);
 
 /// Generated CPU bricks only. The cut and its resident ring stay pinned even
 /// if larger than the budget. Edited bricks are tracked separately.
@@ -166,7 +171,7 @@ void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
 
 /// Updates view-dependent LOD for the current camera eye (in local field space)
 /// and focal length in pixels. Returns 1 if any chunk's triangles changed (see
-/// lf_cms_dirty_chunks: only those are marked), 0 otherwise.
+/// lf_cms_dirty_chunks), 0 otherwise. In async mode use lf_cms_poll instead.
 int32_t lf_cms_refresh_view(LFCmsVolume *vol,
                             float eye_x, float eye_y, float eye_z,
                             float focal_px, float pixel_error);
@@ -216,17 +221,29 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *queue,
                                uint32_t queue_family);
 
+/// As above, with the borrowed queue mutex from LFRenderVulkanContext.
+/// The renderer must outlive the binding and any work in flight.
+int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
+                                       void *device, void *queue, uint32_t queue_family,
+                                       void *queue_mutex);
+
 /// Switches between CPU `BrickMesher` (`0`) and Vulkan compute `GpuBrickMesher`
 /// (`1`). Falls back to CPU if no Vulkan context has been provided.
 void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu);
 
-/// Returns the list of chunk IDs (`0..LF_CMS_MAX_CHUNKS-1`) whose geometry or
-/// materials changed since the last `lf_cms_clear_dirty_chunks`.
+/// Borrowed live octree chunk IDs. IDs are sparse and can be recycled.
+/// All chunk accessors read the last publication even while meshing.
+/// Borrowed pointers expire on publication or a synchronous mutation.
+void lf_cms_chunk_ids(const LFCmsVolume *vol, const uint32_t **ids, uint32_t *count);
+/// Translate chunk-local positions by this offset before the volume transform.
+void lf_cms_chunk_origin(const LFCmsVolume *vol, uint32_t id, float out[3]);
+
+/// IDs changed or removed since the last lf_cms_clear_dirty_chunks.
 void lf_cms_dirty_chunks(const LFCmsVolume *vol,
                          const uint32_t **out_chunk_ids,
                          uint32_t *out_count);
 
-/// Borrows the interleaved vertices & indices for one spatial chunk.
+/// Borrows chunk-local vertices and indices for one spatial chunk.
 /// Empty chunks return `vertex_count == 0` (destroy any old GPU mesh).
 void lf_cms_chunk_mesh_data(const LFCmsVolume *vol,
                             uint32_t chunk_id,

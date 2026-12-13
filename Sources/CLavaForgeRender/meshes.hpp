@@ -40,13 +40,13 @@ struct MeshStore {
   void remove(uint32_t handle);
   const Mesh *find(uint32_t handle) const;
 
-  /// Between these, `add` records its copies and BLAS build into one command
-  /// buffer, and endBatch submits that once and waits once. A voxel LOD
-  /// refresh replaces dozens of chunk meshes at a time; one submit-and-wait
-  /// each (three per mesh) froze the frame. Meshes added in a batch must not
-  /// be drawn before endBatch. On failure endBatch drops them and says false.
+  /// Record all copies and BLAS builds in one submission. Handles can be
+  /// drawn on this queue after a successful endBatch. A failed submit
+  /// drops every mesh in this batch.
   void beginBatch();
-  bool endBatch();
+  /// Leave staging space bounded when the renderer falls behind.
+  bool tryBeginUpload();
+  bool endBatch(bool wait = true);
   /// Frees removed meshes whose frames have retired. Call before each frame.
   void collectRetired();
 
@@ -59,11 +59,12 @@ struct MeshStore {
   void destroyTlas(Tlas &tlas);
 
 private:
-  /// Removed meshes' resources, with the fence that says the GPU is past them.
+  /// Removed meshes or upload resources, held until their fence signals.
   struct Retired {
     std::vector<Allocation> buffers;
     std::vector<VkAccelerationStructureKHR> structures;
     VkFence fence = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
   };
   /// A BLAS build recorded at endBatch, after every copy it reads.
   struct PendingBuild {
@@ -75,7 +76,7 @@ private:
   struct Batch {
     bool active = false;
     VkCommandBuffer cmd = VK_NULL_HANDLE;
-    std::vector<Allocation> transient; // staging and scratch, freed at the end
+    std::vector<Allocation> transient; // staging and scratch until the fence
     std::vector<PendingBuild> builds;
     std::vector<uint32_t> added;
   };

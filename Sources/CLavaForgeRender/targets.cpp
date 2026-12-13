@@ -6,7 +6,7 @@
 
 void LFRenderer::destroyTarget(RenderTarget &t) {
   if (gpu.device == VK_NULL_HANDLE) return;
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
   for (Buffer &b : t.buffers) {
     if (b.cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &b.cmd);
     if (b.fence) vkDestroyFence(gpu.device, b.fence, nullptr);
@@ -485,7 +485,7 @@ bool LFRenderer::readbackTarget(RenderTarget &t, Buffer &b,
     say(error, cap, "render target image is null");
     return false;
   }
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
 
   const VkDeviceSize byteSize = VkDeviceSize(t.width) * VkDeviceSize(t.height) * 4;
   Allocation staging;
@@ -559,7 +559,7 @@ bool LFRenderer::readbackTarget(RenderTarget &t, Buffer &b,
       .commandBufferCount = 1,
       .pCommandBuffers = &cmd,
     };
-    ok = vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
+    ok = gpu.submitQueue(1, &submit, fence) == VK_SUCCESS &&
          vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
   }
   if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);

@@ -656,7 +656,8 @@ struct LFRenderer {
                 uint32_t count, const LFVolume *passed, uint32_t volumeCount);
 
   static void writeInstance(GpuInstance &out, const float model[16],
-                            uint32_t materialIndex, uint32_t flags);
+                            uint32_t materialIndex, uint32_t flags,
+                            const float *voxelOrigin = nullptr);
 
   void uploadLights(Buffer &b);
 

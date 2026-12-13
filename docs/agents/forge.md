@@ -73,15 +73,19 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   TLAS build, RT shadows, opaque/wax, glass batches, bloom, and tonemap.
   CPU zones cover the voxel LOD path end to end: `Engine: CMS view LOD` and
   `Engine: sync CMS chunks` (Swift, through `traceZone` in EngineTrace.swift),
-  `CMS refresh view`, `BrickCut recut`, `Brick CMS remesh`, `CMS sync chunks`
+  `CMS refresh view`, `CMS prepare chunks` (worker),
+  `BrickCut recut`, `Brick CMS remesh`, `CMS sync chunks`
   (value: chunks changed), and mesh add/remove/batch in the renderer. Profile
   in release (`LAVA_TRACY=1 ./build-release.sh --scratch-path .build/tracy-release
   --product LavaForgeEngine`, run with `LAVA_FORGE_ENGINE=`), and read a capture
   with `tracy-capture` + `tracy-csvexport`.
 - Creating meshes in a loop: wrap it in `lf_renderer_begin_mesh_batch` /
   `lf_renderer_end_mesh_batch` (one submit and one wait for every upload and
-  BLAS build). `lf_renderer_destroy_mesh` never waits: meshes are freed behind
-  a fence once the frames already submitted finish.
+  BLAS build). Streaming voxel uploads pair `lf_renderer_try_begin_mesh_upload`
+  with `lf_renderer_submit_mesh_batch` and retry on a later tick when all
+  three batches are busy. Fences protect staging and removed meshes.
+  Use the queue helpers on `Gpu` for submissions and idle waits because
+  the CMS compute worker shares this queue.
 - The project's `Scripts/` package builds as a dynamic library. Each reload
   loads a fresh copy and remakes script instances. Keep persistent values
   on the node. A library that crashed the engine is held back until rebuilt.
@@ -111,6 +115,11 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   changed (`BrickCut::staleAround`); the GPU tags each triangle with its job
   and reads back only the new ones. Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
   emits 32-byte `LFCmsVertex` buffers matching `LFVertex` byte-for-byte.
+- Forge polls async CMS jobs every tick. Read the published snapshot with
+  `lf_cms_chunk_ids` and `lf_cms_chunk_origin`. IDs are sparse and recyclable.
+  Apply the origin to both the instance transform and `voxel_origin` for
+  continuous triplanar shading. A dirty ID with no vertices removes a chunk.
+  Acknowledge dirty IDs only after the entire new cut has been submitted.
 - Generated volumes store sparse edits at brush-selected depths. Built-in
   scenes save as v3 and baked v1/v2 files remain readable. Use
   `lf_cms_set_cache_budget` and `lf_cms_cache_stats` for generated CPU brick

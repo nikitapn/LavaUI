@@ -21,17 +21,15 @@
 // layout BrickMesher::mesh() has; forEachCachedBrick / changedNodes mirror
 // BrickMesher so a caller can split the mesh per block either way.
 //
-// Synchronisation: every submit is queued behind earlier vertex reads of the
-// output and ends visible to vertex input, and the call returns once the GPU is
-// done. Drawing the buffer in a later submit on the same queue needs nothing
-// more. A buffer that has to grow waits for the queue to go idle first, so a
-// frame still in flight never reads a freed buffer.
+// All buffers are private to this mesher. Each submit finishes at its own
+// fence before buffers can be replaced. The renderer uses the CPU readback.
 //
 // Depends on a bare compute context rather than Vulkan, so it also runs
 // headless in the tests.
 
 #include <array>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -50,6 +48,7 @@ struct ComputeContext {
   VkQueue          queue = VK_NULL_HANDLE;
   u32              queueFamily = 0;
   std::string      shaderDir = "shaders";
+  std::mutex* queueMutex = nullptr;
 };
 
 // One output vertex: the same 32 bytes as Mesh3D::Vertex.

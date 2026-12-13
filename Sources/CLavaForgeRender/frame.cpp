@@ -153,7 +153,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     for (const ResolvedInstance &ri : list) {
       const LFInstance &in = instances[ri.srcIndex];
       batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
-      writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in));
+      writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in), in.voxel_origin);
     }
     frame.voxel.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
   }
@@ -208,23 +208,29 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
 }
 
 void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
-                               uint32_t materialIndex, uint32_t flags) {
+                               uint32_t materialIndex, uint32_t flags, const float *voxelOrigin) {
   std::memcpy(out.model, model, sizeof out.model);
   // The normal matrix: the upper 3x3's inverse transpose. Because `model` is
   // loaded directly into row-major `hlslpp::float4x4` without transposing,
   // `transpose(inverse(upper))` produces the exact column-major normal matrix
   // layout GLSL expects in `normalColumns`.
   const float4x4 m = loadMat4(model);
-  const float3x3 upper(m[0].xyz, m[1].xyz, m[2].xyz);
+  const float3x3 upper(m);
   const float det = hlslpp::determinant(upper);
   const float3x3 normalMat =
     std::abs(det) > 1e-20f ? hlslpp::transpose(hlslpp::inverse(upper)) : float3x3(0.0f);
+  // Store the matrix as a whole. Indexing rows through hlsl++ vector
+  // references can alias the SIMD registers incorrectly in optimized GCC.
+  // Use the std430 padding for the terrain's volume-space texture offset.
+  float normal[9];
+  hlslpp::store(normal, normalMat);
   for (int c = 0; c < 3; ++c) {
-    hlslpp::store(&out.normalColumns[c * 4], float4(normalMat[c], 0.0f));
+    std::memcpy(&out.normalColumns[4 * c], &normal[3 * c], 3 * sizeof(float));
+    out.normalColumns[4 * c + 3] = voxelOrigin ? voxelOrigin[c] : 0.0f;
   }
   out.materialIndex = materialIndex;
   out.flags = flags;
-  out.scale = hlslpp::length(m[0].xyz);
+  out.scale = hlslpp::length(float3(model[0], model[1], model[2]));
   out._pad = 0;
   out.waxParams[0] = 0;
   out.waxParams[1] = 0;
@@ -933,7 +939,7 @@ uint64_t LFRenderer::shadowSceneHash(const Buffer &b, const Frame &frame) const 
     mix(l->lights, std::min<uint32_t>(l->count, kMaxLights) * sizeof(GpuLight));
   }
   if (const auto *rows = static_cast<const GpuInstance *>(b.instances.mapped)) {
-    for (const auto *list : {&frame.opaque, &frame.wax}) {
+    for (const auto *list : {&frame.opaque, &frame.voxel, &frame.wax}) {
       for (const Draw &draw : *list) {
         mix(&draw.mesh, sizeof draw.mesh);
         for (uint32_t j = 0; j < draw.count; ++j) {

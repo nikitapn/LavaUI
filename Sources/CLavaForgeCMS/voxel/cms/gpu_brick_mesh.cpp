@@ -173,7 +173,6 @@ GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
 
 GpuBrickMesher::~GpuBrickMesher() {
   if (!ctx_.device) return;
-  vkQueueWaitIdle(ctx_.queue);
   for (Buffer* b : {&params_, &neighbours_, &bricks_, &jobs_, &cells_, &counters_, &verts_,
                     &children_, &tags_, &jobStats_, &staging_, &readback_})
     destroy(*b);
@@ -193,12 +192,11 @@ GpuBrickMesher::~GpuBrickMesher() {
 // rebuild at 339k triangles).
 //
 // Grows by half again so a slowly growing pool does not reallocate on every
-// stroke. Contents do not survive a grow, and the old buffer may still be read
-// by a frame in flight, so a grow waits for the queue first.
+// stroke. The previous compute fence has already signalled. The renderer
+// uploads its own copies and never references these private buffers.
 void GpuBrickMesher::ensure(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage,
                             Memory memory) {
   if (b.size >= bytes) return;
-  if (b.buffer) vkQueueWaitIdle(ctx_.queue);
   destroy(b);
   const VkDeviceSize size = b.size == 0 && bytes <= 256 ? bytes : bytes + bytes / 2;
 
@@ -486,7 +484,11 @@ void GpuBrickMesher::submit(const std::function<void(VkCommandBuffer)>& record) 
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd_;
-  check(vkQueueSubmit(ctx_.queue, 1, &si, fence_), "submit");
+  {
+    std::unique_lock<std::mutex> lock;
+    if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
+    check(vkQueueSubmit(ctx_.queue, 1, &si, fence_), "submit");
+  }
   check(vkWaitForFences(ctx_.device, 1, &fence_, VK_TRUE, ~0ull), "wait");
 }
 
@@ -595,7 +597,7 @@ void GpuBrickMesher::run(const BrickField& field) {
   lastGpuMs_ = msSince(t0);
 
   // Bucket the triangles by job: count, size, fill.
-  ZoneScopedN("GPU brick mesh bucket");
+  ZoneNamedN(bucketZone, "GPU brick mesh bucket", true);
   const auto* base = static_cast<const u8*>(readback_.mapped);
   const auto* v = reinterpret_cast<const GpuMeshVertex*>(base);
   const auto* tags = reinterpret_cast<const u32*>(base + vertBytes);

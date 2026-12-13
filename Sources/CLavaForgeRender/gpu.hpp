@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <mutex>
+
 // Included by renderer_internal.hpp after the shared types.
 
 namespace lf {
@@ -23,6 +25,22 @@ struct Gpu {
   VmaAllocator allocator = VK_NULL_HANDLE;
   uint32_t queueFamily = 0;
   VkQueue queue = VK_NULL_HANDLE;
+  // The CMS worker owns its command pool and fences but borrows our queue.
+  // Serialise host access to the queue, including whole-device idle waits.
+  // Individual fence waits can run concurrently with the next submission.
+  mutable std::mutex queueMutex;
+  VkResult submitQueue(uint32_t count, const VkSubmitInfo* info, VkFence fence) const {
+    std::lock_guard lock(queueMutex);
+    return vkQueueSubmit(queue, count, info, fence);
+  }
+  VkResult waitForQueue() const {
+    std::lock_guard lock(queueMutex);
+    return vkQueueWaitIdle(queue);
+  }
+  VkResult waitForDevice() const {
+    std::lock_guard lock(queueMutex);
+    return vkDeviceWaitIdle(device);
+  }
   VkCommandPool pool = VK_NULL_HANDLE;
   /// The device's name, for the log.
   std::string name;

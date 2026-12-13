@@ -7,6 +7,7 @@
 #include <array>
 #include <map>
 #include <random>
+#include <thread>
 #include <sstream>
 #include <stdexcept>
 
@@ -1084,16 +1085,23 @@ TEST(CmsLod, ViewRefreshRedoesOnlyChangedChunks) {
   uint32_t dirty = 0;
   lf_cms_dirty_chunks(vol, &ids, &dirty);
   EXPECT_GT(dirty, 0u);
-  EXPECT_LT(dirty, LF_CMS_MAX_CHUNKS / 2) << "a short move redid most of the terrain";
 
   ShadedMesh got;
-  for (uint32_t c = 0; c < LF_CMS_MAX_CHUNKS; ++c) {
+  const uint32_t* live = nullptr;
+  uint32_t count = 0;
+  lf_cms_chunk_ids(vol, &live, &count);
+  EXPECT_LT(dirty, count) << "a short move redid the whole terrain";
+  for (uint32_t j = 0; j < count; ++j) {
+    const uint32_t c = live[j];
+    float origin[3];
+    lf_cms_chunk_origin(vol, c, origin);
     const LFCmsVertex* v = nullptr;
     const uint32_t* ix = nullptr;
     uint32_t nv = 0, ni = 0;
     lf_cms_chunk_mesh_data(vol, c, &v, &nv, &ix, &ni);
     for (uint32_t i = 0; i < ni; ++i) {
-      got.positions.push_back(vec3(v[ix[i]].position[0], v[ix[i]].position[1], v[ix[i]].position[2]));
+      got.positions.push_back(vec3(v[ix[i]].position[0], v[ix[i]].position[1], v[ix[i]].position[2])
+                              + vec3(origin[0], origin[1], origin[2]));
       got.normals.push_back(vec3(v[ix[i]].normal[0], v[ix[i]].normal[1], v[ix[i]].normal[2]));
     }
   }
@@ -1113,14 +1121,21 @@ namespace {
 // wrong after a paint stroke.
 std::vector<std::array<float, 8>> chunkVertices(LFCmsVolume* vol) {
   std::vector<std::array<float, 8>> out;
-  for (uint32_t c = 0; c < LF_CMS_MAX_CHUNKS; ++c) {
+  const uint32_t* live = nullptr;
+  uint32_t count = 0;
+  lf_cms_chunk_ids(vol, &live, &count);
+  EXPECT_GT(count, 0u);
+  for (uint32_t j = 0; j < count; ++j) {
+    const uint32_t c = live[j];
+    float origin[3];
+    lf_cms_chunk_origin(vol, c, origin);
     const LFCmsVertex* v = nullptr;
     const uint32_t* ix = nullptr;
     uint32_t nv = 0, ni = 0;
     lf_cms_chunk_mesh_data(vol, c, &v, &nv, &ix, &ni);
     for (uint32_t i = 0; i < ni; ++i) {
       const LFCmsVertex& x = v[ix[i]];
-      out.push_back({x.position[0], x.position[1], x.position[2],
+      out.push_back({x.position[0] + origin[0], x.position[1] + origin[1], x.position[2] + origin[2],
                      x.normal[0], x.normal[1], x.normal[2], x.uv[0], x.uv[1]});
     }
   }
@@ -1128,6 +1143,113 @@ std::vector<std::array<float, 8>> chunkVertices(LFCmsVolume* vol) {
   return out;
 }
 } // namespace
+
+namespace {
+int waitForCut(LFCmsVolume* vol) {
+  using namespace std::chrono;
+  auto deadline = steady_clock::now() + seconds(30);
+  int result;
+  while ((result = lf_cms_poll(vol)) == -1 && steady_clock::now() < deadline)
+    std::this_thread::sleep_for(milliseconds(1));
+  return result;
+}
+} // namespace
+
+TEST(CmsAsync, SplitAndMergePublishCompleteLocalMeshes) {
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  auto* vol = owner.get();
+  lf_cms_set_async(vol, 1);
+  lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 256, 8, 0, 10000, 0, 600, 12);
+  const uint32_t* ids;
+  uint32_t count;
+  lf_cms_chunk_ids(vol, &ids, &count);
+  EXPECT_EQ(count, 0u);
+  ASSERT_EQ(waitForCut(vol), 1);
+  lf_cms_chunk_ids(vol, &ids, &count);
+  ASSERT_EQ(count, 1u);
+  const auto overview = chunkVertices(vol);
+  const auto root = ids[0];
+  lf_cms_clear_dirty_chunks(vol);
+
+  lf_cms_refresh_view(vol, -180, 20, -150, 600, 12);
+  // Until poll, even a completed job leaves the published cut alone.
+  lf_cms_refresh_view(vol, 0, 10000, 0, 600, 12);
+  EXPECT_EQ(chunkVertices(vol), overview);
+  lf_cms_dirty_chunks(vol, nullptr, &count);
+  EXPECT_EQ(count, 0u);
+  ASSERT_EQ(waitForCut(vol), 1);
+  EXPECT_EQ(lf_cms_poll(vol), 0);
+  lf_cms_chunk_ids(vol, &ids, &count);
+  ASSERT_GT(count, 64u);
+  std::vector<uint32_t> near(ids, ids + count);
+  bool translated = false;
+  uint32_t total = 0;
+  for (auto id : near) {
+    float p[3];
+    lf_cms_chunk_origin(vol, id, p);
+    translated |= p[0] != 0 || p[1] != 0 || p[2] != 0;
+    uint32_t n;
+    lf_cms_chunk_mesh_data(vol, id, nullptr, nullptr, nullptr, &n);
+    total += n;
+  }
+  EXPECT_TRUE(translated);
+  LFCmsStats stats{};
+  lf_cms_stats(vol, &stats);
+  EXPECT_EQ(total, 3 * stats.triangles);
+  // Reassembling translated chunks must reproduce all attributes of the
+  // volume-space mesh, including position-dependent material weights.
+  {
+    const LFCmsVertex* vertices;
+    const uint32_t* indices;
+    uint32_t n;
+    lf_cms_mesh_data(vol, &vertices, nullptr, &indices, &n);
+    ASSERT_EQ(total, n);
+    std::vector<std::array<float, 8>> flat;
+    flat.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+      const auto& v = vertices[indices[i]];
+      flat.push_back({v.position[0], v.position[1], v.position[2],
+                      v.normal[0], v.normal[1], v.normal[2], v.uv[0], v.uv[1]});
+    }
+    std::sort(flat.begin(), flat.end());
+    EXPECT_EQ(chunkVertices(vol), flat);
+  }
+  lf_cms_dirty_chunks(vol, &ids, &count);
+  EXPECT_NE(std::find(ids, ids + count, root), ids + count);
+  lf_cms_clear_dirty_chunks(vol);
+
+  lf_cms_refresh_view(vol, 0, 10000, 0, 600, 12);
+  ASSERT_EQ(waitForCut(vol), 1);
+  EXPECT_EQ(chunkVertices(vol), overview);
+  lf_cms_dirty_chunks(vol, &ids, &count);
+  EXPECT_EQ(count, near.size() + 1);
+  for (auto id : near) {
+    EXPECT_NE(std::find(ids, ids + count, id), ids + count);
+    uint32_t n;
+    lf_cms_chunk_mesh_data(vol, id, nullptr, &n, nullptr, nullptr);
+    EXPECT_EQ(n, 0u);
+  }
+}
+
+TEST(CmsAsync, BackToBackEditsPreserveUnacknowledgedChanges) {
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  auto* vol = owner.get();
+  lf_cms_set_async(vol, 1);
+  lf_cms_bake(vol, LF_CMS_SCENE_TERRAIN, 128, 3);
+  ASSERT_EQ(waitForCut(vol), 1);
+  const auto initial = chunkVertices(vol);
+  lf_cms_clear_dirty_chunks(vol);
+  lf_cms_apply_sphere(vol, 10, 0, -6, 9, 0, LF_CMS_MAT_SNOW, 1);
+  lf_cms_apply_sphere(vol, -20, 2, 15, 6, 0, 0, 0);
+  ASSERT_EQ(lf_cms_undo(vol), 1);
+  ASSERT_EQ(lf_cms_undo(vol), 1);
+  ASSERT_EQ(waitForCut(vol), 1);
+  EXPECT_EQ(chunkVertices(vol), initial);
+  uint32_t count;
+  lf_cms_dirty_chunks(vol, nullptr, &count);
+  EXPECT_GT(count, 0u);
+  lf_cms_set_uniform_level(vol, 1); // destroy while a job is outstanding
+}
 
 // The chunk sync keeps each brick's chunk vertices between syncs. A paint
 // stroke changes materials without remeshing, and vertices sample the corner

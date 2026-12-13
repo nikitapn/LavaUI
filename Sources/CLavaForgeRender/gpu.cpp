@@ -421,7 +421,7 @@ bool Gpu::upload(Allocation &out, const void *bytes, VkDeviceSize size,
     };
     // Fenced: the next frame's submit on the same queue would order the
     // copy before its reads anyway, but the staging buffer is freed below.
-    ok = vkQueueSubmit(queue, 1, &submit, fence) == VK_SUCCESS &&
+    ok = submitQueue(1, &submit, fence) == VK_SUCCESS &&
          vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
   }
   if (cmd) vkFreeCommandBuffers(device, pool, 1, &cmd);

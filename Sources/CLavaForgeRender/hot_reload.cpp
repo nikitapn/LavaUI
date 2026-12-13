@@ -243,7 +243,7 @@ int LFRenderer::pollShaders() {
       VkPipeline made[kGraphicsPipelines] = {};
       char err[256] = {};
       if (buildGraphicsPipelines(candidate, made, err, sizeof(err))) {
-        vkDeviceWaitIdle(gpu.device);
+        gpu.waitForDevice();
         for (size_t i = 0; i < kGraphicsShaderCount; ++i) {
           graphicsSpv[i] = std::move(candidate[i]);
         }
@@ -294,7 +294,7 @@ int LFRenderer::pollShaders() {
     VkPipeline made[3] = {};
     char err[256] = {};
     if (compiledAll && shadows.buildPipelines(graphicsSpv, candidate, made, err, sizeof err)) {
-      vkDeviceWaitIdle(gpu.device);
+      gpu.waitForDevice();
       for (size_t i = 0; i < 3; ++i) shadows.spv[i] = std::move(candidate[i]);
       for (VkPipeline p : {shadows.visPipeline, shadows.temporalPipeline,
                            shadows.filterPipeline}) {

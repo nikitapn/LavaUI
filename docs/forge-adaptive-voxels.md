@@ -1,6 +1,6 @@
 # Forge voxels: adaptive storage depth
 
-Phases 1–4 are implemented. Phases 5–6 remain design proposals.
+Phases 1–5 are implemented. Section 10 covers the frame budget. Phase 6 remains a proposal.
 
 `BrickCut` now stores a sparse tree and visits leaves in the original z/y/x
 order. Each GPU job has 27 neighbour entries. Baked blocks can refer to
@@ -289,25 +289,88 @@ when no bricks are evicted.
 
 ### 9. Precision and rendering
 
-- Lattice indices become `i64` (or `(level, i32)` pairs). World positions on
-  the CPU are double, or integer lattice plus a float fraction.
-- **Render chunks** replace the 64 fixed chunks: octree nodes at a chunk
-  level (each about 16–64 blocks), created and destroyed as the cut moves.
-  Vertices are in **chunk-local float coordinates**, with one transform per
-  chunk, BLAS per chunk as now, and the per-brick chunk vertex cache keyed the
-  same way.
-- At planet scale the engine needs camera-relative rendering (the per-chunk
-  origin minus a double-precision eye). That is an engine-wide change, flagged
-  here and not designed here.
+Each nonempty mesh block joins the highest ancestor with at most 64
+nonempty blocks below it. The resulting octree nodes form a disjoint set
+of render chunks. Sparse branches can have fewer than 16 blocks. The
+number of chunks follows the cut. A chunk ID is a node slot, which the
+tree can recycle after eviction.
+
+The per-brick cache holds volume-local vertices, including material weights.
+A chunk keeps its buffers across a refresh if its origin, vertex count and
+order-independent triangle hash match. The origin is the point in the
+chunk box closest to zero. Subtracting it before upload gives chunk-local
+float positions. Forge applies the translation in the instance transform
+and restores the offset for procedural shading, so the triplanar pattern
+continues across chunks. The flat mesh API still returns volume coordinates.
+
+Lattice coordinates are 64-bit. Crossings and mesh positions are still
+computed in float before rebasing. Phase 6 needs higher precision upstream
+and camera-relative transforms to preserve fine features at planet scale.
 
 ### 10. Work off the main thread
 
-A planet's cut changes every frame while flying. Generation and meshing run
-on the Taskflow pool (`cms::parallelFor` today, a proper task graph then).
-The cut can show the previous mesh for a block until its replacement is ready.
-Pop-in is acceptable; frame hitches are not. Uploads stay batched
-(`lf_renderer_begin/end_mesh_batch`). This is the "async remesh" step that was
-deferred earlier, and it becomes required here.
+The C API defaults to synchronous operation. Forge opts in with
+`lf_cms_set_async`. One job per volume owns the field, mesher and brick
+cache until completion. It handles initial baking or generation, view
+changes, remeshing and chunk assembly. Parallel stages use the shared
+Taskflow pool. A GPU job uses its own command pool and fence. It holds
+the renderer's queue mutex only while submitting.
+
+`lf_cms_poll` publishes a complete set of immutable chunk buffers on the
+engine thread. The previous publication remains readable while the job runs.
+`lf_cms_chunk_ids` enumerates live IDs. `lf_cms_dirty_chunks` accumulates
+changes until acknowledged, including removals with zero vertices.
+A busy volume skips camera requests. After publication the engine draws
+again with the current eye, so stopping mid-job still selects the final view.
+
+Each tick, including while paused, the engine stages up to 4 MiB of vertex
+and index data across volumes, finishing the last whole chunk. At most
+three upload batches can be in flight. The graphics queue orders copies
+and BLAS builds before draws. Fences protect staging buffers, scratch
+memory, command buffers and retired meshes. Forge switches all handles
+for a cut together after the last successful submission. A failed upload
+or intervening edit discards staged handles and preserves the old display.
+
+Snapshot I/O, sculpting, raycasts, configuration changes and teardown can
+still wait for an outstanding job. The brick cache budget excludes meshes,
+including the overlap of displayed and staged cuts.
+
+**Flight measurements.** A headless C++ harness (`-O2`, Tracy, monotonic
+timer) ran the CPU mesher and Forge Vulkan renderer with raster shadows,
+three output buffers and no compositor. It used depth-eight terrain at
+extent 256 and a 12 px target. After warming up, the camera moved from
+(-180, 20, -150) along X for 90 one-unit steps and back, paced at 60 Hz.
+The 960 × 540 view used 480 px focal length and started with 429,053
+triangles in 60 chunks. The smaller view used 240 px and started with
+149,868 triangles in 26 chunks.
+
+| GPU and viewport | Frozen cut ms | New cuts / batches | Upload MiB | Tick p99 ms | Ticks over 16.67 ms |
+|---|---:|---:|---:|---:|---:|
+| RTX 3060 Laptop, 960 × 540 | 4.45 | 4 / 37 | 159.3 | 6.27 | 0 / 180 |
+| Radeon Renoir, 960 × 540 | 35.68 | 8 / 87 | 369.1 | 107.56 | 176 / 180 |
+| Radeon Renoir, 480 × 270 | 11.00 | 9 / 38 | 145.8 | 30.35 | 65 / 180 |
+
+The frozen cut baseline is the mean of 30 draws with no remeshing,
+including a final device wait. The harness timed each flight tick from
+polling through staging, stats, buffer reuse waits and draw submission,
+excluding sleep. GPU work can overlap ticks. These measurements exclude
+Swift, editor UI and presentation.
+
+The RTX 3060 peaked at 6.31 ms per tick. Tracy measured polling, camera
+requests and uploads at 1.89 ms p95 and 4.38 ms maximum. GPU time from
+opaque drawing through tonemapping peaked at 6.72 ms across 179 captured
+draws. In a separate 480 × 270 run with GPU meshing and ray tracing,
+Vulkan synchronization validation reported no errors. The flat and
+chunked renders of the initial terrain differed by 0.015 of one 8-bit
+colour step RMS. The CPU test checks the reassembled vertices exactly.
+
+**The 60 Hz goal depends on GPU headroom.** Renoir already exceeded the
+budget at 960 × 540 with the initial cut frozen. At 480 × 270 the longest
+frame fence wait took 29 ms. A single mesh creation took 12 ms, so a byte
+allowance cannot guarantee a wall-clock deadline. A responsive render
+loop can still show older detail for several frames. The number of new
+cuts depends on worker speed and elapsed flight time. Profile that
+latency as well as frame duration when tuning LOD.
 
 ### 11. Persistence
 
@@ -352,9 +415,10 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
 4. **Compact bricks and the cache budget (complete).** Tests cover live
    crossings, LRU order, a scripted terrain flight, authored data and undo
    under eviction, and CPU/Vulkan agreement with only the pinned set.
-5. **Render chunks and async work.** Dynamic chunks with chunk-local
-   coordinates, and generation and meshing off the main thread. Measure with
-   Tracy: no frame over budget while flying.
+5. **Render chunks and async work (implemented).** Tests cover a split
+   past 64 chunks and merge to one, exact reassembly including materials,
+   edits and undo in flight, and Vulkan device rebinding. The target is
+   a 16.67 ms frame budget during flight. See section 10 for timings.
 6. **Planet generator and camera-relative rendering.**
 
 ## Open questions

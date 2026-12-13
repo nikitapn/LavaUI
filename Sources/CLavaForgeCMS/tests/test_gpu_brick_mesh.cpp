@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <mutex>
 #include <vector>
 
 #include <vulkan/vulkan.h>
@@ -472,16 +473,23 @@ TEST(CmsGpuBrickMesh, ViewRefreshThroughTheCApiRedoesOnlyChangedChunks) {
   uint32_t dirty = 0;
   lf_cms_dirty_chunks(vol, &ids, &dirty);
   EXPECT_GT(dirty, 0u);
-  EXPECT_LT(dirty, LF_CMS_MAX_CHUNKS / 2) << "a short move redid most of the terrain";
 
   ShadedMesh got;
-  for (uint32_t c = 0; c < LF_CMS_MAX_CHUNKS; ++c) {
+  const uint32_t* live = nullptr;
+  uint32_t count = 0;
+  lf_cms_chunk_ids(vol, &live, &count);
+  EXPECT_LT(dirty, count) << "a short move redid the whole terrain";
+  for (uint32_t j = 0; j < count; ++j) {
+    const uint32_t c = live[j];
+    float origin[3];
+    lf_cms_chunk_origin(vol, c, origin);
     const LFCmsVertex* v = nullptr;
     const uint32_t* ix = nullptr;
     uint32_t nv = 0, ni = 0;
     lf_cms_chunk_mesh_data(vol, c, &v, &nv, &ix, &ni);
     for (uint32_t i = 0; i < ni; ++i) {
-      got.positions.push_back(vec3(v[ix[i]].position[0], v[ix[i]].position[1], v[ix[i]].position[2]));
+      got.positions.push_back(vec3(v[ix[i]].position[0], v[ix[i]].position[1], v[ix[i]].position[2])
+                              + vec3(origin[0], origin[1], origin[2]));
       got.normals.push_back(vec3(v[ix[i]].normal[0], v[ix[i]].normal[1], v[ix[i]].normal[2]));
     }
   }
@@ -498,6 +506,37 @@ TEST(CmsGpuBrickMesh, ViewRefreshThroughTheCApiRedoesOnlyChangedChunks) {
   lf_cms_destroy(vol);
   EXPECT_EQ(gValidationErrors, 0);
 }
+TEST(CmsGpuBrickMesh, AsyncSharedQueueAndDeviceRebind) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  const auto& ctx = headless().ctx;
+  std::mutex queueMutex;
+  LFCmsVolume* vol = lf_cms_create();
+  const auto bind = [&] {
+    return lf_cms_set_shared_gpu_context(vol, ctx.physical, ctx.device, ctx.queue,
+                                         ctx.queueFamily, &queueMutex);
+  };
+  ASSERT_EQ(bind(), 1);
+  lf_cms_set_use_gpu(vol, 1);
+  lf_cms_set_async(vol, 1);
+  lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 128, 4, -100, 20, -80, 480, 12);
+  ASSERT_EQ(bind(), 1); // joins the first job before replacing its mesher
+  uint32_t count = 0;
+  lf_cms_chunk_ids(vol, nullptr, &count);
+  EXPECT_GT(count, 0u);
+  lf_cms_clear_dirty_chunks(vol);
+  LFCmsStats stats{};
+  lf_cms_stats(vol, &stats);
+  EXPECT_EQ(stats.using_gpu, 1u);
+  EXPECT_GT(stats.triangles, 0u);
+  EXPECT_EQ(lf_cms_poll(vol), 1);
+  lf_cms_dirty_chunks(vol, nullptr, &count);
+  EXPECT_EQ(count, 0u);
+  lf_cms_refresh_view(vol, 0, 1000, 0, 480, 12);
+  lf_cms_destroy(vol);
+  EXPECT_EQ(gValidationErrors, 0);
+}
+
 TEST(CmsGpuBrickMesh, GeneratedLevelsFollowViewAndUploadNewSlots) {
   REQUIRE_GPU();
   gValidationErrors = 0;

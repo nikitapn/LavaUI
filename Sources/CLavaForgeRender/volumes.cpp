@@ -160,8 +160,8 @@ uint32_t WaxVolumes::clone(const WaxVolumes &source, uint32_t handle,
       .pCommandBuffers = &cmd,
     };
     ok = vkEndCommandBuffer(cmd) == VK_SUCCESS &&
-         vkQueueSubmit(from.queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS &&
-         vkQueueWaitIdle(from.queue) == VK_SUCCESS;
+         from.submitQueue(1, &submit, VK_NULL_HANDLE) == VK_SUCCESS &&
+         from.waitForQueue() == VK_SUCCESS;
   }
   if (cmd) vkFreeCommandBuffers(from.device, from.pool, 1, &cmd);
   if (ok) {
@@ -197,7 +197,7 @@ uint32_t WaxVolumes::clone(const WaxVolumes &source, uint32_t handle,
 void WaxVolumes::remove(uint32_t handle) {
   auto it = volumes.find(handle);
   if (it == volumes.end()) return;
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
   releaseVolume(it->second);
   volumes.erase(it);
 }
@@ -506,7 +506,7 @@ void WaxVolumes::planBlas(VkCommandBuffer cmd, Volume &v) {
   // all in; what falls past it is missing from the shadows for a frame.
   const uint32_t want = std::min(capacity, counted + counted / 4 + 4096);
   if (want > v.blasCapacity) {
-    vkDeviceWaitIdle(gpu.device);  // rare: growth only, and older frames use it
+    gpu.waitForDevice();  // rare: growth only, and older frames use it
     if (v.blas && gpu.destroyAS) gpu.destroyAS(gpu.device, v.blas, nullptr);
     v.blas = VK_NULL_HANDLE;
     v.blasAddress = 0;
@@ -626,7 +626,7 @@ int WaxVolumes::reload(const std::set<std::string> &changed, const std::string &
       }
     }
     if (allOk) {
-      vkDeviceWaitIdle(gpu.device);
+      gpu.waitForDevice();
       for (size_t i = 0; i < computes.size(); ++i) {
         VkPipeline &slot = this->*computes[i].pipeline;
         if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
@@ -658,7 +658,7 @@ int WaxVolumes::reload(const std::set<std::string> &changed, const std::string &
                 desc.file);
         continue;
       }
-      vkDeviceWaitIdle(gpu.device);
+      gpu.waitForDevice();
       VkPipeline &slot = this->*desc.pipeline;
       if (slot) vkDestroyPipeline(gpu.device, slot, nullptr);
       slot = made;

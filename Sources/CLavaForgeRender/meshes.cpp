@@ -7,7 +7,7 @@ namespace lf {
 MeshStore::~MeshStore() {
   if (!gpu.device) return;
   // Teardown: whatever retired meshes are still waiting on goes with it.
-  vkDeviceWaitIdle(gpu.device);
+  gpu.waitForDevice();
   for (auto &r : retired) freeRetired(r);
   retired.clear();
   freeRetired(unfenced);
@@ -36,13 +36,27 @@ void MeshStore::beginBatch() {
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
     .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
   };
-  vkBeginCommandBuffer(batch.cmd, &begin);
+  if (vkBeginCommandBuffer(batch.cmd, &begin) != VK_SUCCESS) {
+    vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &batch.cmd);
+    batch.cmd = VK_NULL_HANDLE;
+    return;
+  }
   batch.active = true;
 }
 
-bool MeshStore::endBatch() {
+bool MeshStore::tryBeginUpload() {
+  collectRetired();
+  // Count upload submissions only. An ordinary frame may also retire meshes.
+  if (std::count_if(retired.begin(), retired.end(),
+                    [](const Retired& r) { return r.cmd != VK_NULL_HANDLE; }) >= 3)
+    return false;
+  beginBatch();
+  return batch.active;
+}
+
+bool MeshStore::endBatch(bool wait) {
   if (!batch.active) return true;
-  LF_CPU_ZONE("Mesh batch submit + wait");
+  LF_CPU_ZONE("Mesh batch submit");
   batch.active = false;
   bool ok = true;
   if (!batch.builds.empty()) {
@@ -69,7 +83,22 @@ bool MeshStore::endBatch() {
     }
     gpu.cmdBuildAS(batch.cmd, uint32_t(infos.size()), infos.data(), ranges.data());
   }
-  vkEndCommandBuffer(batch.cmd);
+  if (!wait) {
+    // Later draws share this queue. Make copies and BLAS writes visible
+    // to vertex fetch, TLAS construction and ray queries in those submits.
+    VkMemoryBarrier ready{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                          .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+                          .dstAccessMask = VK_ACCESS_INDEX_READ_BIT | VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT};
+    VkPipelineStageFlags src = VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkPipelineStageFlags dst = VK_PIPELINE_STAGE_VERTEX_INPUT_BIT;
+    if (!batch.builds.empty()) {
+      ready.srcAccessMask |= VK_ACCESS_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
+      ready.dstAccessMask |= VK_ACCESS_ACCELERATION_STRUCTURE_READ_BIT_KHR;
+      src |= VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR;
+      dst |= VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    }
+    vkCmdPipelineBarrier(batch.cmd, src, dst, 0, 1, &ready, 0, nullptr, 0, nullptr);
+  }
 
   VkFence fence = VK_NULL_HANDLE;
   VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
@@ -78,22 +107,28 @@ bool MeshStore::endBatch() {
     .commandBufferCount = 1,
     .pCommandBuffers = &batch.cmd,
   };
-  // One wait for the whole batch, as `upload` and the BLAS build each did for
-  // themselves: the meshes are drawn by the next frame, and the staging and
-  // scratch buffers are freed just below.
-  ok = vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS &&
-       vkQueueSubmit(gpu.queue, 1, &submit, fence) == VK_SUCCESS &&
-       vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
-  if (fence) vkDestroyFence(gpu.device, fence, nullptr);
-  vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &batch.cmd);
+  ok = vkEndCommandBuffer(batch.cmd) == VK_SUCCESS &&
+       vkCreateFence(gpu.device, &fenceInfo, nullptr, &fence) == VK_SUCCESS &&
+       gpu.submitQueue(1, &submit, fence) == VK_SUCCESS;
+  if (ok && !wait) {
+    Retired upload;
+    upload.buffers.swap(batch.transient);
+    upload.fence = fence;
+    upload.cmd = batch.cmd;
+    retired.push_back(std::move(upload));
+  } else {
+    if (ok) ok = vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+    if (fence) vkDestroyFence(gpu.device, fence, nullptr);
+    vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &batch.cmd);
+    for (Allocation &a : batch.transient) gpu.release(a);
+    batch.transient.clear();
+  }
   batch.cmd = VK_NULL_HANDLE;
-  for (Allocation &a : batch.transient) gpu.release(a);
-  batch.transient.clear();
   batch.builds.clear();
 
   if (!ok) {
     // Nothing of the batch can be trusted: drop its meshes.
-    vkDeviceWaitIdle(gpu.device);
+    gpu.waitForDevice();
     for (uint32_t handle : batch.added) {
       auto it = meshes.find(handle);
       if (it == meshes.end()) continue;
@@ -191,6 +226,7 @@ void MeshStore::freeRetired(Retired &r) {
   for (VkAccelerationStructureKHR as : r.structures)
     if (gpu.destroyAS) gpu.destroyAS(gpu.device, as, nullptr);
   for (Allocation &a : r.buffers) gpu.release(a);
+  if (r.cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &r.cmd);
   if (r.fence) vkDestroyFence(gpu.device, r.fence, nullptr);
   r = Retired{};
 }
@@ -213,11 +249,11 @@ void MeshStore::collectRetired() {
     // submitted before it has finished: every frame that drew these meshes.
     VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     if (vkCreateFence(gpu.device, &fenceInfo, nullptr, &unfenced.fence) == VK_SUCCESS &&
-        vkQueueSubmit(gpu.queue, 0, nullptr, unfenced.fence) == VK_SUCCESS) {
+        gpu.submitQueue(0, nullptr, unfenced.fence) == VK_SUCCESS) {
       retired.push_back(std::move(unfenced));
     } else {
       LF_CPU_ZONE("Mesh retire (device idle)");
-      vkDeviceWaitIdle(gpu.device); // no fence to wait on: the old way
+      gpu.waitForDevice(); // no fence to wait on: the old way
       freeRetired(unfenced);
     }
     unfenced = Retired{};
@@ -436,11 +472,11 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
                           bool volumesDrawn) {
   if (!gpu.hasRayQuery) return;
   uint32_t rtCount = 0;
-  for (const Draw &draw : frame.opaque) {
-    if (draw.mesh->blasAddress != 0) rtCount += draw.count;
-  }
-  for (const Draw &draw : frame.wax) {
-    if (draw.mesh->blasAddress != 0) rtCount += draw.count;
+  // Voxel chunks draw with a separate shading pipeline but their BLAS
+  // instances are solid occluders just like the ordinary opaque meshes.
+  for (const auto* list : {&frame.opaque, &frame.voxel, &frame.wax}) {
+    for (const Draw& draw : *list)
+      if (draw.mesh->blasAddress != 0) rtCount += draw.count;
   }
   if (volumesDrawn) {
     for (const auto &v : frame.volumes) {
@@ -455,45 +491,29 @@ void MeshStore::buildTlas(VkCommandBuffer cmd, Tlas &tlas,
   auto *dstInst =
     static_cast<VkAccelerationStructureInstanceKHR *>(tlas.instances.mapped);
   uint32_t outIdx = 0;
-  for (const Draw &draw : frame.opaque) {
-    if (draw.mesh->blasAddress == 0) continue;
-    for (uint32_t j = 0; j < draw.count; ++j) {
-      const uint32_t rowIdx = draw.first + j;
-      const float *m = rows[rowIdx].model;
-      VkAccelerationStructureInstanceKHR inst{};
-      for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 4; ++c) {
-          inst.transform.matrix[r][c] = m[c * 4 + r];
+  auto addMeshes = [&](const std::vector<Draw>& draws, uint32_t mask,
+                       VkGeometryInstanceFlagsKHR extraFlags) {
+    for (const Draw& draw : draws) {
+      if (draw.mesh->blasAddress == 0) continue;
+      for (uint32_t j = 0; j < draw.count; ++j) {
+        const uint32_t rowIdx = draw.first + j;
+        const float *m = rows[rowIdx].model;
+        VkAccelerationStructureInstanceKHR inst{};
+        for (int r = 0; r < 3; ++r) {
+          for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = m[c * 4 + r];
         }
+        inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
+        inst.mask = mask;
+        inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR | extraFlags;
+        inst.accelerationStructureReference = draw.mesh->blasAddress;
+        dstInst[outIdx++] = inst;
       }
-      inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
-      inst.mask = kRayMaskSolid;
-      inst.instanceShaderBindingTableRecordOffset = 0;
-      inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR;
-      inst.accelerationStructureReference = draw.mesh->blasAddress;
-      dstInst[outIdx++] = inst;
     }
-  }
-  // The wax: not opaque, so a shadow ray is told about each of its
-  // surfaces and lets some light through (rt_shadow.glsl), and under a
-  // mask of its own, so the wax's own shading can look past it.
-  for (const Draw &draw : frame.wax) {
-    if (draw.mesh->blasAddress == 0) continue;
-    for (uint32_t j = 0; j < draw.count; ++j) {
-      const uint32_t rowIdx = draw.first + j;
-      const float *m = rows[rowIdx].model;
-      VkAccelerationStructureInstanceKHR inst{};
-      for (int r = 0; r < 3; ++r) {
-        for (int c = 0; c < 4; ++c) inst.transform.matrix[r][c] = m[c * 4 + r];
-      }
-      inst.instanceCustomIndex = rowIdx & 0xFFFFFFu;
-      inst.mask = kRayMaskWax;
-      inst.flags = VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR |
-                   VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR;
-      inst.accelerationStructureReference = draw.mesh->blasAddress;
-      dstInst[outIdx++] = inst;
-    }
-  }
+  };
+  addMeshes(frame.opaque, kRayMaskSolid, 0);
+  addMeshes(frame.voxel, kRayMaskSolid, 0);
+  // Wax lets some light through and its shading can look past its own mask.
+  addMeshes(frame.wax, kRayMaskWax, VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR);
   if (volumesDrawn) {
     for (const auto &v : frame.volumes) {
       if (v.volume->blasAddress == 0) continue;

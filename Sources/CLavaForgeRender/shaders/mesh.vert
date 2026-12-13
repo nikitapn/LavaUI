@@ -38,7 +38,10 @@ void main() {
   mat3 normalMatrix = mat3(inst.normalColumns[0].xyz, inst.normalColumns[1].xyz,
                            inst.normalColumns[2].xyz);
   vNormal = normalMatrix * inNormal;
-  vLocal = inPosition;
+  // Voxel noise and triplanar textures use continuous volume coordinates.
+  // Non-voxel instances have zeroes in the padding of the normal matrix.
+  vLocal = inPosition + vec3(inst.normalColumns[0].w, inst.normalColumns[1].w,
+                             inst.normalColumns[2].w);
   vWorld = world.xyz;
   vUv = inUv;
   vMaterialIndex = inst.materialIndex;
