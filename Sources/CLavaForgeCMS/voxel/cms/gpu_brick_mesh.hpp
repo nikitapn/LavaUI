@@ -163,6 +163,7 @@ private:
   std::vector<Copy> copies_; // staged this call, recorded ahead of pass 1
 
   BrickCut cut_;
+  size_t uploadedSlots_ = 0; // generated bricks append on camera moves
   std::vector<std::array<i64, 4>> jobList_; // base fine cell, stride
   std::vector<u32>   jobNodes_; // the node of each job
   std::vector<u32>   selected_; // every block of the cut, in cut order

@@ -27,7 +27,7 @@ struct Brick {
 
 layout(std140, binding = 0) uniform Params {
     vec4  domain;  // lo, hi, cosFeatureLo, cosCrease
-    ivec4 grid;    // cellDepth, unused x3
+    ivec4 grid;    // cellDepth, generated, unused x2
     uvec4 counts;  // jobCount, cellCapacity, triCapacity, mixed cut
 };
 
@@ -39,6 +39,7 @@ layout(std430, binding = 7) readonly buffer Children { Entry children[]; };
 
 uint curJob;
 i64vec4 job; // base fine cell, stride
+bool generated() { return grid.y != 0; }
 int64_t cellsPerSide() { return 1L << grid.x; }
 
 Entry neighbour(i64vec3 cell) {
@@ -70,12 +71,12 @@ vec3 cornerPoint(i64vec3 g) {
     return latticePoint(domain.x, domain.y, grid.x, g);
 }
 
-float cornerValue(i64vec3 g) {
-    i64vec3 c = clamp(g, i64vec3(0), i64vec3(cellsPerSide() - 1));
+float cornerValue(i64vec3 g, int64_t stride) {
+    i64vec3 c = clamp(g, i64vec3(0), i64vec3(cellsPerSide() - stride));
     int64_t span;
-    Entry pg = lookup(c, 8, span);
+    Entry pg = lookup(c, 8 * stride, span);
     if (pg.slot == kNoSlot) return pg.value;
-    uint idx = cornerAt(ivec3(c & 7L));
+    uint idx = cornerAt(ivec3((c / stride) & 7L));
     int q = sext8(bricks[pg.slot].corner[idx >> 2], idx & 3u);
     return float(q) / 127.0 * bricks[pg.slot].scale;
 }
@@ -93,20 +94,20 @@ vec3 unpackNormal(uint e) {
     return m > 1e-20 ? v / m : vec3(0.0, 1.0, 0.0);
 }
 
-bool crossing(uint axis, i64vec3 g, out vec3 p, out vec3 n, out int64_t advance) {
+bool crossing(uint axis, i64vec3 g, int64_t stride, out vec3 p, out vec3 n, out int64_t advance) {
     advance = 1;
     p = vec3(0.0);
     n = vec3(0.0);
     int64_t span;
-    Entry pg = lookup(g, 8, span);
+    Entry pg = lookup(g, 8 * stride, span);
     if (pg.slot == kNoSlot) {
         advance = span - (g[axis] & (span - 1));
         return false;
     }
     i64vec3 g1 = g;
-    g1[axis] += 1;
-    if ((cornerValue(g) < 0.0) == (cornerValue(g1) < 0.0)) return false;
-    uint e = bricks[pg.slot].edge[axis * kBrickVol + cornerAt(ivec3(g & 7L))];
+    g1[axis] += stride;
+    if ((cornerValue(g, stride) < 0.0) == (cornerValue(g1, stride) < 0.0)) return false;
+    uint e = bricks[pg.slot].edge[axis * kBrickVol + cornerAt(ivec3((g / stride) & 7L))];
     p = mix(cornerPoint(g), cornerPoint(g1), float(e & 0xffffu) / 65535.0);
     n = unpackNormal(e);
     return true;
@@ -118,18 +119,18 @@ bool crossingAtStride(uint axis, i64vec3 g, int64_t stride, out vec3 p, out vec3
     sub = 0;
     if (any(lessThan(g, i64vec3(0))) || any(greaterThanEqual(g, i64vec3(cellsPerSide())))) return false;
     int64_t advance;
-    if (stride <= 1) return crossing(axis, g, p, n, advance);
+    if (generated() || stride <= 1) return crossing(axis, g, stride, p, n, advance);
     p = vec3(0.0);
     n = vec3(0.0);
     i64vec3 far = g;
     far[axis] += stride;
     // The GPU only needs the first crossing. Skip entire homogeneous
     // spans, which have no outgoing edges of their own.
-    if ((cornerValue(g) < 0.0) == (cornerValue(far) < 0.0)) return false;
+    if ((cornerValue(g, 1) < 0.0) == (cornerValue(far, 1) < 0.0)) return false;
     for (int64_t k = 0; k < stride; k += advance) {
         i64vec3 fine = g;
         fine[axis] += k;
-        if (crossing(axis, fine, p, n, advance)) {
+        if (crossing(axis, fine, 1, p, n, advance)) {
             sub = k;
             return true;
         }
@@ -138,8 +139,9 @@ bool crossingAtStride(uint axis, i64vec3 g, int64_t stride, out vec3 p, out vec3
 }
 
 // Trilinear over stored corners; only ever asked inside the domain.
-float sampleField(vec3 p) {
-    int64_t total = cellsPerSide();
+float sampleField(vec3 p, int64_t stride) {
+    if (!generated()) stride = 1;
+    int64_t total = cellsPerSide() / stride;
     float span = domain.y - domain.x;
     vec3 u = (p - vec3(domain.x)) / span * float(total);
     vec3 f = floor(u);
@@ -147,7 +149,7 @@ float sampleField(vec3 p) {
     vec3 w = clamp(u - vec3(c), vec3(0.0), vec3(1.0));
     float v[8];
     for (int k = 0; k < 8; ++k)
-        v[k] = cornerValue(c + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1));
+        v[k] = cornerValue((c + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1)) * stride, stride);
     float x00 = mix(v[0], v[1], w.x);
     float x10 = mix(v[2], v[3], w.x);
     float x01 = mix(v[4], v[5], w.x);

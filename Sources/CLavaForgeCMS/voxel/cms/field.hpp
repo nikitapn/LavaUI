@@ -1,10 +1,9 @@
 #pragma once
 
-// Stored Hermite voxel field: an octree whose leaves carry dense bricks.
+// Hermite voxel field: baked leaves or a cache of generated nodes at any depth.
 //
-// This replaces "the field is a function we re-evaluate" with "the field is
-// data we edit in place". A stroke rewrites the bricks it overlaps and nothing
-// else, so its cost follows the brush rather than the model.
+// Baked bricks own editable data. Generated bricks are read-only samples
+// of a deterministic field and can be regenerated at their own resolution.
 //
 // Layout
 // ------
@@ -106,7 +105,7 @@ struct FieldNode {
   LatticeIndex index{0};
   u8    depth   = 0;
   u32   child0  = ~0u; // ~0u = leaf
-  u32   brick   = ~0u; // ~0u = homogeneous, no storage
+  u32   brick   = ~0u; // ~0u = homogeneous or not yet generated
   u32   parent  = ~0u; // ~0u = root
   u32   bricksBelow = 0; // bricks in this subtree, this node's own included
   i8    uniform = 0;   // saturated value of a homogeneous leaf
@@ -128,11 +127,26 @@ struct EditStats {
   std::string str() const;
 };
 
+// Both functions must be deterministic and safe for concurrent reads.
+// The signed distance bound prunes homogeneous subtrees before sampling.
+struct Generator {
+  DensityFn density;
+  std::function<u8(const vec3&)> material{};
+};
+
 class BrickField {
 public:
   // Seed the store from one of the analytic scenes. Everything after this is a
   // voxel edit; the analytic function is not consulted again.
   void bake(Scene scene, float extent, int brickDepth);
+
+  // Attach a read-only generator. Only the root exists until a cut requests
+  // detail. An explicit uniform level or view limits the work of a rebuild.
+  void generate(Generator generator, float extent, int maxDepth);
+  void generate(Scene scene, float extent, int maxDepth) {
+    generate(Generator{sceneFunction(scene)}, extent, maxDepth);
+  }
+  bool generated() const { return bool(generator_.density); }
 
   bool  empty() const { return nodes_.empty(); }
   float extent() const { return extent_; }
@@ -143,11 +157,12 @@ public:
   float domainLo() const { return -extent_; }
   float domainHi() const { return  extent_; }
 
-  // Corner value at a global lattice index, in world units.
-  float cornerValue(LatticeIndex g) const;
+  // Global fine-lattice coordinates, aligned to the requested power-of-two
+  // stride. Baked fields always read the finest stored lattice.
+  float cornerValue(LatticeIndex g, i64 stride = 1) const;
   vec3  cornerPoint(LatticeIndex g) const;
   /// Per-corner material ID (0=Auto, 1=Rock, 2=Dirt, 3=Snow, 4=Ice).
-  u8    cornerMaterial(LatticeIndex g) const;
+  u8    cornerMaterial(LatticeIndex g, i64 stride = 1) const;
 
   // The stored crossing on the edge from g to g + axis, if the corners
   // straddle zero. This is the accessor the mesher will read instead of
@@ -155,7 +170,8 @@ public:
   bool crossing(int axis, LatticeIndex g, vec3& p, vec3& n) const;
 
   // Same, for a lattice edge `stride` fine cells long -- the edge of a cell at
-  // a coarser LOD. There is no mip pyramid: a coarse corner value IS the fine
+  // a coarser LOD. Generated fields read the brick at this stride. In a
+  // baked field a coarse corner value IS the fine
   // value at that point, and a coarse edge's crossing is one of the fine
   // crossings it spans, so every level reads the one stored copy. Nothing to
   // downsample, nothing to rebuild after an edit.
@@ -179,7 +195,9 @@ public:
   // Fine cells per cell of a brick at this depth; 1 at brickDepth().
   i64 brickStride(u8 depth) const { return i64(1) << (brickDepth_ - int(depth)); }
 
-  // False only when the octree can PROVE the span holds no surface: every
+  // Generated fields test this level's eight corner signs. The mesher
+  // also visits the boundary layer touching finer neighbours.
+  // For baked fields, false only when the octree can prove the span holds no surface: every
   // node it overlaps is homogeneous. Corner signs cannot be trusted for this
   // at a coarse stride: the value saturates a couple of fine cells from the
   // surface, so eight agreeing corners say nothing about the middle.
@@ -194,10 +212,10 @@ public:
   // stride is answered exactly for every stride >= kOccCells.
   bool regionHasSurface(LatticeIndex g, i64 stride) const;
 
-  // Trilinear over stored corners. For the face-centre test that splits an
-  // ambiguous face, and for the brush; it ignores the exact crossings, so
-  // nothing that places surface should read it.
+  // General sampling uses the generator or baked trilinear reconstruction.
+  // The ambiguous-face test interpolates the shared face's lattice.
   float     sample(const vec3& p) const;
+  float     faceSample(const vec3& p, i64 stride) const;
   DensityFn function() const;
 
   // Sphere-trace the store. Do not reach for the generic raycast() on
@@ -252,34 +270,44 @@ private:
   };
   static constexpr size_t kUndoDepth = 64;
 
-  u32   findLeaf(LatticeIndex cell) const;             // leaf node containing a cell
+  u32   findNode(LatticeIndex cell, i64 stride = 1) const;
   float nodeScale(u8 depth) const;
-  u32   allocBrick();
+  u32   allocBrick() const;
   void  freeBrick(u32 idx);
-  // Hang a fresh brick on / take it off a leaf, keeping bricksBelow true on
+  // Hang a fresh brick on / take it off a node, keeping bricksBelow true on
   // the path to the root. Every brick assignment goes through these two.
-  u32   attachBrick(u32 node);
+  u32   attachBrick(u32 node) const;
   void  detachBrick(u32 node);
   void  fillUniform(Brick& b, i8 value, float scale) const;
   // Recompute a brick's occupancy mask from its closed corner range; reads
   // the neighbours' corners, so call it once every corner has settled.
-  void  refreshOccupancy(u32 node);
+  void  refreshOccupancy(u32 node) const;
   bool  canCollapse(u32 node, bool& solid) const;
 
+  // Only the serial cut preparation grows this cache. Mesh workers read
+  // stable node indices and slots after the cut has prepared all neighbours.
+  friend class BrickCut;
+  void splitGenerated(u32 node) const;
+  void requestBlock(LatticeIndex origin, u8 depth, std::vector<u32>& pending) const;
+  void finishGeneration(const std::vector<u32>& pending) const;
+  i8 uniformSign(const DensityFn& sdf, u32 node) const;
+  u32 splitNode(u32 node) const;
+  void fillCorners(const DensityFn& sdf, u32 node) const;
   void buildNode(const DensityFn& sdf, u32 self);
-  void bakeEdges(const DensityFn& sdf);
+  void bakeEdges(const DensityFn& sdf, u32 node) const;
 
   float oldCornerValue(const EditRecord& rec, LatticeIndex g) const;
   void  resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
                      EditStats& st);
 
-  std::vector<FieldNode>  nodes_;
-  std::vector<Brick>      bricks_;
+  Generator generator_;
+  mutable std::vector<FieldNode> nodes_;
+  mutable std::vector<Brick> bricks_;
   /// Parallel per-brick corner material IDs (same slot index as `bricks_`),
   /// kept separate from `Brick` so the GPU std430 layout of `Brick` stays
   /// byte-for-byte unchanged.
-  std::vector<std::array<u8, kBrickVol>> brickMaterials_;
-  std::vector<u32>        freeBricks_;
+  mutable std::vector<std::array<u8, kBrickVol>> brickMaterials_;
+  mutable std::vector<u32> freeBricks_;
   std::vector<EditRecord> journal_;
   float extent_     = 3.0f;
   int   brickDepth_ = 2;

@@ -97,9 +97,12 @@ int contourFace(uint axis, int side, i64vec3 fi, int64_t stride, i64vec4 es, flo
             keyIdx[sAxis[s]] += sub;
             found[n].p = p;
             found[n].n = nrm;
-            // Fine sub-edge identity, with level and axis in the fourth lane.
-            found[n].key = i64vec4(keyIdx, grid.x * 4 + int(sAxis[s]));
-            found[n].intoOutside = cornerValue(enter) < 0.0;
+            // Generated crossings belong to their sampling level. Baked
+            // crossings retain the identity of their original fine edge.
+            int64_t keyStride = generated() ? e : 1L;
+            int level = grid.x - int(findLSB(keyStride));
+            found[n].key = i64vec4(keyIdx / keyStride, level * 4 + int(sAxis[s]));
+            found[n].intoOutside = cornerValue(enter, keyStride) < 0.0;
             ++n;
         }
     }
@@ -111,7 +114,7 @@ int contourFace(uint axis, int side, i64vec3 fi, int64_t stride, i64vec4 es, flo
     vec3 hi = cornerPoint(hiIdx);
 
     bool useNext = true;
-    if (n != 2) useNext = sampleField((lo + hi) * 0.5) < 0.0;
+    if (n != 2) useNext = sampleField((lo + hi) * 0.5, stride) < 0.0;
 
     bool rev = reverses(axis, uint(side));
     int segs = 0;

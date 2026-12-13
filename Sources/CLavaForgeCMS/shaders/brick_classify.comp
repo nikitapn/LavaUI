@@ -27,6 +27,21 @@ struct Counters {
 layout(std430, binding = 4) writeonly buffer Cells { uint cells[]; }; // job << 9 | local
 layout(std430, binding = 5) buffer CounterBuf { Counters counters; };
 
+// Mirror the CPU's conservative boundary test. A fine midpoint can
+// cross the surface even if all eight coarse corners agree.
+bool touchesFiner(i64vec3 g, ivec3 l) {
+    for (int z = -int(l.z == 0); z <= int(l.z == 7); ++z)
+    for (int y = -int(l.y == 0); y <= int(l.y == 7); ++y)
+    for (int x = -int(l.x == 0); x <= int(l.x == 7); ++x) {
+        int axes = abs(x) + abs(y) + abs(z);
+        if (axes == 0 || axes == 3) continue;
+        i64vec3 q = g + i64vec3(x, y, z) * job.w;
+        if (any(lessThan(q, i64vec3(0))) || any(greaterThanEqual(q, i64vec3(cellsPerSide())))) continue;
+        if (neighbour(q).level > neighbour(g).level) return true;
+    }
+    return false;
+}
+
 void main() {
     // 2D grid: one dimension tops out at 65535 groups.
     uint gid = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x;
@@ -39,13 +54,15 @@ void main() {
     i64vec3 g = job.xyz + l * stride;
 
     bool surface;
-    if (stride > 1) {
+    if (!generated() && stride > 1) {
         surface = regionHasSurface(g, stride);
     } else {
-        bool neg = cornerValue(g) < 0.0;
+        bool neg = cornerValue(g, stride) < 0.0;
         surface = false;
         for (int k = 1; k < 8 && !surface; ++k)
-            surface = (cornerValue(g + i64vec3(k & 1, (k >> 1) & 1, (k >> 2) & 1)) < 0.0) != neg;
+            surface = (cornerValue(g + i64vec3(k & 1, (k >> 1) & 1, (k >> 2) & 1) * stride, stride) < 0.0) != neg;
+        if (!surface && stride > 1 && counts.w != 0u)
+            surface = touchesFiner(g, ivec3(l));
     }
     if (!surface) return;
     uint dst = atomicAdd(counters.cells, 1u);

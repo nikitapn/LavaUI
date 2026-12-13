@@ -78,6 +78,14 @@ void lf_cms_destroy(LFCmsVolume *vol);
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth);
 
+/// Attach a read-only analytic field and mesh its initial view. Subsequent
+/// lf_cms_refresh_view calls generate only newly needed bricks. pixel_error
+/// is the target projected cell width. Strokes are ignored and saving fails
+/// for generated fields. Use lf_cms_bake for editable volumes.
+void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
+                     int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                     float focal_px, float pixel_error);
+
 /// Applies a spherical CSG or paint stroke (`add != 0` = union, `0` = subtract;
 /// `paint_only != 0` paints `material` without changing geometry) and updates
 /// the mesh incrementally.

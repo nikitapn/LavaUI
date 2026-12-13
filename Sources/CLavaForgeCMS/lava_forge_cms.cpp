@@ -361,10 +361,27 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   vol->rebuildAll();
 }
 
+void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
+                     int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                     float focal_px, float pixel_error) {
+  if (!vol) return;
+  vol->field.generate(static_cast<cms::Scene>(scene), extent, max_depth);
+  vol->viewLodEnabled = true;
+  vol->pixelError = std::clamp(pixel_error, 0.5f, 64.0f);
+  vol->lastCutView = {vec3(eye_x, eye_y, eye_z), focal_px, vol->pixelError};
+  vol->mesher.setUniformLevel(-1);
+  vol->mesher.setView(vol->lastCutView);
+  if (vol->gpuMesher) {
+    vol->gpuMesher->setUniformLevel(-1);
+    vol->gpuMesher->setView(vol->lastCutView);
+  }
+  vol->rebuildAll();
+}
+
 void lf_cms_apply_sphere(LFCmsVolume *vol,
                          float cx, float cy, float cz, float radius,
                          int32_t add, uint8_t material, int32_t paint_only) {
-  if (!vol || vol->field.empty()) return;
+  if (!vol || vol->field.empty() || vol->field.generated()) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isBox = false;
@@ -381,7 +398,7 @@ void lf_cms_apply_box(LFCmsVolume *vol,
                       float hx, float hy, float hz,
                       const float *rot3x3, int32_t add,
                       uint8_t material, int32_t paint_only) {
-  if (!vol || vol->field.empty()) return;
+  if (!vol || vol->field.empty() || vol->field.generated()) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isBox = true;
@@ -450,7 +467,7 @@ void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
                         float cx, float cy, float cz,
                         const float *rot3x3, float scale, int32_t add,
                         uint8_t material, int32_t paint_only) {
-  if (!vol || vol->field.empty() || !stamp || !stamp->grid || !(scale > 0.0f)) return;
+  if (!vol || vol->field.empty() || vol->field.generated() || !stamp || !stamp->grid || !(scale > 0.0f)) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isStamp = true;
@@ -690,6 +707,10 @@ int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity) {
   if (!vol || !path) {
     writeError(error, error_capacity, "invalid volume or path");
+    return -1;
+  }
+  if (vol->field.generated()) {
+    writeError(error, error_capacity, "generated fields cannot be saved as baked snapshots");
     return -1;
   }
   try {

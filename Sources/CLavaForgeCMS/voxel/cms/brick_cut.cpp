@@ -33,7 +33,7 @@ void BrickCut::recut(const BrickField& field) {
   std::vector<Block> before;
   before.swap(tree_);
   leaves_.clear();
-  stale_.assign(field.nodes().size(), before.empty());
+  stale_.clear();
   if (field.empty()) return;
 
   // Rebuild the inexpensive topology from cached decisions. Starting with
@@ -43,6 +43,13 @@ void BrickCut::recut(const BrickField& field) {
   if (uniformLevel_ >= 0) tree_[0].reason = CutReason::Fixed;
   chooseCut(field, 0);
   if (uniformLevel_ < 0) balanceCut(field);
+  if (field.generated()) {
+    std::vector<u32> pending;
+    for (const Block& b : tree_)
+      if (b.child == ~0u) field.requestBlock(b.origin, b.depth, pending);
+    field.finishGeneration(pending);
+  }
+  stale_.assign(field.nodes().size(), before.empty());
   if (!before.empty()) staleAround(before, 0, 0);
 
   for (u32 i = 0; i < tree_.size(); ++i)
@@ -65,6 +72,7 @@ const BrickCut::Block& BrickCut::leaf(LatticeIndex b) const {
 
 void BrickCut::split(const BrickField& field, u32 i, CutReason reason) {
   const Block parent = tree_[i];
+  if (field.generated()) field.splitGenerated(parent.node);
   const FieldNode& n = field.nodes()[parent.node];
   tree_[i].child = u32(tree_.size());
   const u8 d = parent.depth + 1;
@@ -76,7 +84,8 @@ void BrickCut::split(const BrickField& field, u32 i, CutReason reason) {
 
 void BrickCut::chooseCut(const BrickField& field, u32 i) {
   const u32 node = tree_[i].node;
-  if (field.nodes()[node].isLeaf()) return;
+  const FieldNode& n = field.nodes()[node];
+  if (field.generated() ? n.uniform != 0 || n.depth == depth_ : n.isLeaf()) return;
   CutReason why = CutReason::Fixed;
   if (uniformLevel_ >= 0 ? tree_[i].depth >= uniformLevel_ : coarseEnough(field, node, why))
     return;
@@ -156,21 +165,29 @@ void BrickCut::forget(const BrickField& field, const vec3& lo, const vec3& hi) {
 // the same normal-angle and hidden-ripple signals, so a node the shape test
 // would accept with no visible error still passes here.
 bool BrickCut::coarseEnough(const BrickField& field, u32 node, CutReason& why) {
-  if (node >= shape_.size()) {
+  if (!field.generated() && node >= shape_.size()) {
     shape_.resize(field.nodes().size(), -1);
     error_.resize(field.nodes().size(), -1.0f);
   }
   why = CutReason::Fixed;
   if (view_) {
-    if (error_[node] < 0.0f) error_[node] = geometricError(field, node);
+    // A generated block has no guaranteed finer samples. Its projected
+    // cell width bounds refinement without materialising the next level.
+    float error;
+    if (field.generated()) {
+      error = field.cellSize() * float(field.brickStride(field.nodes()[node].depth));
+    } else {
+      if (error_[node] < 0.0f) error_[node] = geometricError(field, node);
+      error = error_[node];
+    }
     vec3 lo, hi;
     field.nodeBounds(node, lo, hi);
     const float dist = hlslpp::length(hlslpp::max(hlslpp::max(lo - view_->eye, view_->eye - hi), vec3(0.0f)));
-    if (error_[node] * view_->focalPx <= view_->pixelError * dist) return true;
+    if (error * view_->focalPx <= view_->pixelError * dist) return true;
     why = CutReason::ViewError;
     return false;
   }
-  if (!lod_) return false;
+  if (field.generated() || !lod_) return false;
   if (shape_[node] < 0) shape_[node] = i8(representable(field, node));
   why = CutReason(shape_[node]);
   return why == CutReason::Coarsest;

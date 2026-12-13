@@ -1,6 +1,7 @@
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/parallel.hpp"
 
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <format>
@@ -73,8 +74,10 @@ void contourFace(const BrickField& f, u32 axis, LatticeIndex fi, i64 stride, con
       // faces were contoured at two different levels.
       LatticeIndex keyIdx = idx;
       keyIdx[s.axis] += sub;
-      found[n].h = Hermite{p, nrm, {u32(f.cellDepth()), u32(s.axis), keyIdx}};
-      found[n].intoOutside = f.cornerValue(enter) < 0.0f;
+      const i64 keyStride = f.generated() ? es : 1;
+      const u32 level = f.cellDepth() - std::countr_zero(u64(keyStride));
+      found[n].h = Hermite{p, nrm, {level, u32(s.axis), keyIdx / keyStride}};
+      found[n].intoOutside = f.cornerValue(enter, keyStride) < 0.0f;
       ++n;
     }
   }
@@ -89,7 +92,7 @@ void contourFace(const BrickField& f, u32 axis, LatticeIndex fi, i64 stride, con
   // which way the arcs run. Signs alternate around the boundary, so pairing
   // every exit with its neighbour on one side never crosses two arcs.
   bool useNext = true;
-  if (n != 2) useNext = f.sample((lo + hi) * 0.5f) < 0.0f;
+  if (n != 2) useNext = f.faceSample((lo + hi) * 0.5f, stride) < 0.0f;
 
   for (int i = 0; i < n; ++i) {
     if (!found[i].intoOutside) continue;
@@ -142,15 +145,32 @@ i64 BrickMesher::edgeStride(const BrickField& field, int eAxis, LatticeIndex e, 
 void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) const {
   out = Cached{};
   const FieldNode& n = field.nodes()[node];
-  // A node above brickDepth has no brick of its own; it is meshed by reading
-  // the finest data with a stride, which is what makes LOD free of a pyramid.
+  // A generated node reads its own brick. A baked node reads the
+  // underlying finest data with a stride.
   const i64 stride = field.brickStride(n.depth);
   if (stride < 1) return;
-  if (stride == 1 && !n.hasBrick()) return;
+  if ((stride == 1 || field.generated()) && !n.hasBrick()) return;
 
   const float cosLo = std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg))));
   const int shift = field.cellDepth() - int(n.depth);
   const LatticeIndex base = n.index * (i64(1) << shift);
+
+  // On a transition a coarse cell's corners can agree while an edge
+  // midpoint on a finer face changes sign. Contour the touching layer
+  // conservatively, including cells meeting a finer block only at an edge.
+  const auto touchesFiner = [&](LatticeIndex g) {
+    if (!cut_.mixed() || stride == 1) return false;
+    const auto local = (g - base) / stride;
+    for (int z = -(local.z == 0); z <= (local.z == 7); ++z)
+      for (int y = -(local.y == 0); y <= (local.y == 7); ++y)
+        for (int x = -(local.x == 0); x <= (local.x == 7); ++x) {
+          const int axes = std::abs(x) + std::abs(y) + std::abs(z);
+          if (axes == 0 || axes == 3) continue;
+          const auto q = g + LatticeIndex(x, y, z) * stride;
+          if (q.inside(field.cellsPerSide()) && cut_.levelOfCell(q) > n.depth) return true;
+        }
+    return false;
+  };
 
   std::vector<Seg> segs;
   std::vector<FaceSample> samples;
@@ -168,7 +188,7 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
         // it opens a crack against a finer neighbour -- so ask the field's tree,
         // which can prove a span empty.
         if (stride > 1) {
-          if (!field.regionHasSurface(g, stride)) continue;
+          if (!field.regionHasSurface(g, stride) && !(field.generated() && touchesFiner(g))) continue;
         } else {
           const bool neg = field.cornerValue(g) < 0.0f;
           bool mixed = false;
@@ -297,7 +317,7 @@ void BrickMesher::refreshCache(const BrickField& field,
   std::vector<u32> selected;
   if (cut_.uniformLevel() < 0 && !cut_.mixed()) {
     for (u32 i = 0; i < static_cast<u32>(field.nodes().size()); ++i)
-      if (field.nodes()[i].isLeaf() && field.nodes()[i].hasBrick()) selected.push_back(i);
+      if (field.nodes()[i].depth == field.brickDepth() && field.nodes()[i].hasBrick()) selected.push_back(i);
   } else {
     cut_.forEachBlock(field, [&](u32 node, LatticeIndex) { selected.push_back(node); });
   }

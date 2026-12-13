@@ -1,6 +1,6 @@
 # Forge voxels: adaptive storage depth
 
-Phase 1 is implemented. Phases 2–6 remain design proposals.
+Phases 1 and 2 are implemented. Phases 3–6 remain design proposals.
 
 `BrickCut` now stores a sparse tree and visits leaves in the original z/y/x
 order. Each GPU job has 27 neighbour entries. A coarse entry can refer to
@@ -9,6 +9,14 @@ the finest depth. Both meshers key those crossings by the fine sub-edge's
 level, axis and signed 64-bit coordinates. Vulkan meshing requires
 `shaderInt64`. Forge enables it when available and falls back to CPU
 meshing otherwise.
+
+Use `BrickField::generate` for a read-only field backed by a scene or a
+custom `Generator`. Set a view or uniform level before the first rebuild.
+Without either, both meshers request full detail. The C API takes the first
+view in `lf_cms_generate` and accepts camera changes via `lf_cms_refresh_view`.
+In generated space, `pixelError` sets the target projected cell width.
+Generated bricks stay cached across camera moves until the field is replaced.
+The editor still uses `lf_cms_bake` for editable, saveable volumes.
 
 ## Why
 
@@ -247,12 +255,11 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
 1. **Scale-free indexing (complete).** A homogeneous depth-12 field has one
    cut leaf and no brick jobs. Tests cover deep coordinates, loop identity,
    an exact mesh comparison across volume sizes and GPU sculpting and undo.
-2. **Bricks at every level, from a generator.** Add the generator interface
-   and generated bricks on demand for the nodes a cut asks for. Use the
-   projected-cell-size criterion in generated space and keep `bake()` as
-   "generate everything to depth N" for tests. Test: a generated depth-N mesh
-   equals today's baked mesh of the same scene; mixed generated levels are
-   watertight (`interiorOpenEdges`).
+2. **Bricks at every level, from a generator (complete).** The cut requests
+   bricks at each selected level plus the owners of their boundary samples.
+   Both meshers read a shared edge at the finest incident level. Tests cover
+   exact full-detail buffers, coarse crossings, mixed-level watertightness
+   and camera changes on CPU and Vulkan.
 3. **Edits at a target depth.** Splitting and materialising, derived
    ancestors, the stored-depth limit in the cut, undo, and format v2 with v1
    loading. Test: a fine stroke in coarse ground is watertight; undo restores

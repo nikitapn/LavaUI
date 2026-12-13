@@ -498,3 +498,24 @@ TEST(CmsGpuBrickMesh, ViewRefreshThroughTheCApiRedoesOnlyChangedChunks) {
   lf_cms_destroy(vol);
   EXPECT_EQ(gValidationErrors, 0);
 }
+TEST(CmsGpuBrickMesh, GeneratedLevelsFollowViewAndUploadNewSlots) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  for (Scene scene : {Scene::Sphere, Scene::Terrain}) {
+    BrickField f;
+    const float extent = scene == Scene::Sphere ? 3.0f : 256.0f;
+    f.generate(scene, extent, 5);
+    BrickMesher cpu;
+    GpuBrickMesher gpu(headless().ctx);
+    for (const auto& eye : {vec3(0, 0, 100), vec3(-0.8f, 0.1f, -0.5f),
+                           vec3(-0.65f, 0.1f, -0.5f), vec3(0, 0, 100)}) {
+      const LodView view{eye * extent, 320, 12};
+      cpu.setView(view);
+      gpu.setView(view);
+      cpu.refreshView(f);
+      gpu.refreshView(f);
+      expectSameMesh(cpu, gpu, f, sceneName(scene), int(cpu.stats().tris / 10000));
+    }
+  }
+  EXPECT_EQ(gValidationErrors, 0);
+}

@@ -50,7 +50,7 @@ static_assert(sizeof(Entry) == 16);
 
 struct GpuParams {
   vec4  domain; // lo, hi, cosFeatureLo, cosCrease
-  ivec4 grid;   // cellDepth, unused x3
+  ivec4 grid;   // cellDepth, generated, unused x2
   uvec4 counts; // jobCount, cellCapacity, triCapacity, mixed cut
 };
 static_assert(sizeof(GpuParams) == 48);
@@ -274,27 +274,32 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
   std::vector<Entry> children;
   HashMap<u32, Entry> shared;
 
-  // Until bricks are stored at every depth a coarse block can span many
-  // fine slots. Share the sparse descendants of overlapping job windows.
-  const auto encode = [&](auto&& self, u32 i) -> Entry {
+  // Generated jobs use their own scale and at most one finer level
+  // for stitching. Baked jobs still need all the way down to fine slots.
+  const auto entry = [&](u32 i) {
     const FieldNode& n = field.nodes()[i];
     Entry e;
-    if (n.hasBrick()) {
-      e.slot = n.brick;
-    } else if (n.isLeaf()) {
-      e.value = field.cornerValue(n.index * (field.brickStride(n.depth) * kBrickCells));
-    } else {
-      if (auto it = shared.find(i); it != shared.end()) return it->second;
-      e.child = u32(children.size());
-      children.resize(children.size() + 8);
-      for (u32 k = 0; k < 8; ++k) {
-        const Entry c = self(self, n.child0 + k);
-        children[e.child + k] = c;
-        if (c.slot != ~0u && (c.child != ~0u || field.bricks()[c.slot].occupied))
-          e.slot = 0; // internal: some descendant is occupied
-      }
-      shared.emplace(i, e);
+    e.slot = n.brick;
+    if (!n.hasBrick() && n.uniform) {
+      const i64 stride = field.brickStride(n.depth);
+      e.value = field.cornerValue(n.index * (stride * kBrickCells), stride);
     }
+    return e;
+  };
+  const auto encode = [&](auto&& self, u32 i) -> Entry {
+    const FieldNode& n = field.nodes()[i];
+    if (n.isLeaf()) return entry(i);
+    if (auto it = shared.find(i); it != shared.end()) return it->second;
+    Entry e = entry(i);
+    e.child = u32(children.size());
+    children.resize(children.size() + 8);
+    for (u32 k = 0; k < 8; ++k) {
+      const Entry c = field.generated() ? entry(n.child0 + k) : self(self, n.child0 + k);
+      children[e.child + k] = c;
+      if (!field.generated() && c.slot != ~0u && (c.child != ~0u || field.bricks()[c.slot].occupied))
+        e.slot = 0; // baked internal node: some descendant is occupied
+    }
+    shared.emplace(i, e);
     return e;
   };
   for (u32 job : jobNodes_) {
@@ -323,9 +328,9 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
   ensure(bricks_, std::max<size_t>(src.size(), 1) * sizeof(Brick), kUploaded, Memory::Device);
   const bool full = !lo || !hi || bricks_.size != poolBefore;
   std::vector<u32> slots;
-  if (full) {
-    slots.resize(src.size());
-    for (u32 i = 0; i < static_cast<u32>(src.size()); ++i) slots[i] = i;
+  if (full || field.generated()) {
+    const size_t first = full ? 0 : uploadedSlots_;
+    for (size_t i = first; i < src.size(); ++i) slots.push_back(u32(i));
   } else {
     const auto& nodes = field.nodes();
     for (u32 i = 0; i < static_cast<u32>(nodes.size()); ++i) {
@@ -336,6 +341,8 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
       slots.push_back(nodes[i].brick);
     }
   }
+
+  uploadedSlots_ = src.size();
 
   const VkDeviceSize brickBytes = slots.size() * sizeof(Brick);
   const VkDeviceSize bytes = (neighbours.size() + children.size()) * sizeof(Entry)
@@ -398,7 +405,7 @@ void GpuBrickMesher::selectJobs(const BrickField& field,
       reuse_[k] = 1;
       continue;
     }
-    if (n.bricksBelow == 0) continue; // meshed empty in commit()
+    if (field.generated() ? !n.hasBrick() : n.bricksBelow == 0) continue; // meshed empty in commit()
     const i64 stride = field.brickStride(n.depth);
     const auto base = n.index * (stride * kBrickCells);
     jobList_.push_back({base.x, base.y, base.z, stride});
@@ -462,7 +469,7 @@ void GpuBrickMesher::run(const BrickField& field) {
       vec4(field.domainLo(), field.domainHi(),
            std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg)))),
            std::cos(float(hlslpp::radians(hlslpp::float1(kMeshCreaseAngleDeg))))),
-      ivec4(field.cellDepth(), 0, 0, 0),
+      ivec4(field.cellDepth(), field.generated() ? 1 : 0, 0, 0),
       uvec4(jobs, cellCap, triCap, cut_.mixed() ? 1u : 0u),
     };
   };

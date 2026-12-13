@@ -111,6 +111,7 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
 } // namespace
 
 size_t BrickField::save(std::ostream& out) const {
+  if (generated()) throw std::logic_error("cannot save generated cache as a baked field");
   Writer w;
   w.put(kMagic, sizeof(kMagic));
   w.put(kVersion);

@@ -852,6 +852,119 @@ int interiorOpenEdges(const ShadedMesh& m, float wall, float margin) {
 }
 } // namespace
 
+TEST(CmsGenerated, FullDetailMatchesBakedBuffers) {
+  for (int scene = 0; scene < int(Scene::Count); ++scene) {
+    SCOPED_TRACE(sceneName(Scene(scene)));
+    const float extent = scene >= int(Scene::Terrain) ? 64.0f : 3.0f;
+    BrickField baked, generated;
+    baked.bake(Scene(scene), extent, 2);
+    generated.generate(Scene(scene), extent, 2);
+    ASSERT_EQ(generated.liveBricks(), 0u);
+    BrickMesher a, b;
+    a.rebuild(baked);
+    b.rebuild(generated);
+    EXPECT_EQ(generated.liveBricks(), baked.liveBricks());
+    ASSERT_EQ(a.mesh().indices, b.mesh().indices);
+    for (size_t i = 0; i < a.mesh().indices.size(); ++i)
+      for (int axis = 0; axis < 3; ++axis) {
+        ASSERT_EQ(std::bit_cast<u32>(float(a.mesh().positions[i][axis])),
+                  std::bit_cast<u32>(float(b.mesh().positions[i][axis])));
+        ASSERT_EQ(std::bit_cast<u32>(float(a.mesh().normals[i][axis])),
+                  std::bit_cast<u32>(float(b.mesh().normals[i][axis])));
+      }
+  }
+}
+
+TEST(CmsGenerated, CoarseBrickUsesItsOwnLattice) {
+  BrickField generated;
+  generated.generate(Scene::Combo, 3, 12);
+  BrickMesher m;
+  for (int depth : {0, 2, 1, 2}) {
+    SCOPED_TRACE(depth);
+    m.setUniformLevel(depth);
+    m.rebuild(generated);
+    BrickField baked;
+    baked.bake(Scene::Combo, 3, depth);
+    BrickMesher reference;
+    reference.setUniformLevel(depth);
+    reference.rebuild(baked);
+    ASSERT_EQ(canonical(m.mesh()), canonical(reference.mesh()));
+  }
+  // Materialising finer children must not turn cached parents into editable
+  // leaves or allow the transient tree to leak into the snapshot format.
+  std::stringstream bytes;
+  EXPECT_THROW(generated.save(bytes), std::logic_error);
+  EXPECT_TRUE(bytes.str().empty());
+  EXPECT_THROW(generated.applyStroke(sphereStroke(false, vec3(0), 0.5f)), std::logic_error);
+}
+
+TEST(CmsGenerated, LargeFieldOnlyMaterialisesRequestedLevels) {
+  BrickField f;
+  f.generate(Generator{sceneFunction(Scene::Sphere), [](const vec3&) -> u8 { return 3; }}, 3, 12);
+  EXPECT_EQ(f.nodes().size(), 1u);
+  EXPECT_EQ(f.cornerMaterial(LatticeIndex(0)), 3);
+  EXPECT_TRUE(f.raycast(vec3(0, 0, 4), vec3(0, 0, -1)).has_value());
+  BrickMesher m;
+  m.setView(LodView{vec3(0, 0, 1000), 400, 12});
+  m.rebuild(f);
+  ASSERT_EQ(f.liveBricks(), 1u);
+  EXPECT_EQ(f.cornerMaterial(LatticeIndex(0), f.brickStride(0)), 3);
+  EXPECT_GT(m.stats().tris, 0u);
+  EXPECT_EQ(m.stats().maxLevel, 0u);
+  const auto root = canonical(m.mesh());
+  m.setView(LodView{vec3(0, 0, 2.25f), 400, 12});
+  m.refreshView(f);
+  EXPECT_GT(m.stats().maxLevel, m.stats().minLevel);
+  EXPECT_LT(m.stats().maxLevel, 12u);
+  EXPECT_LT(f.liveBricks(), 3000u);
+  EXPECT_TRUE(f.nodes()[0].hasBrick());
+  EXPECT_FALSE(f.nodes()[0].isLeaf());
+  EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  const u32 resident = f.liveBricks();
+  m.refreshView(f);
+  EXPECT_TRUE(m.changedNodes().empty());
+  EXPECT_EQ(f.liveBricks(), resident);
+  m.setView(LodView{vec3(0, 0, 1000), 400, 12});
+  m.refreshView(f);
+  EXPECT_EQ(canonical(m.mesh()), root);
+  EXPECT_EQ(f.liveBricks(), resident);
+}
+
+TEST(CmsGenerated, CApiStartsAtTheRequestedView) {
+  LFCmsVolume* vol = lf_cms_create();
+  lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 1000, 400, 12);
+  LFCmsStats far{}, near{};
+  lf_cms_stats(vol, &far);
+  EXPECT_EQ(far.live_bricks, 1u);
+  EXPECT_GT(far.triangles, 0u);
+  lf_cms_clear_dirty_chunks(vol);
+  EXPECT_EQ(lf_cms_refresh_view(vol, 0, 0, 2.25f, 400, 12), 1);
+  lf_cms_stats(vol, &near);
+  EXPECT_GT(near.triangles, far.triangles);
+  EXPECT_EQ(near.open_loops, 0u);
+  lf_cms_destroy(vol);
+}
+
+TEST(CmsGenerated, MixedTerrainStaysClosedAcrossCameraMoves) {
+  BrickField f;
+  f.generate(Scene::Terrain, 256, 5);
+  BrickMesher m;
+  for (float x : {-180.0f, -100.0f, 120.0f}) {
+    const LodView view{vec3(x, 20, -150), 480, 12};
+    m.setView(view);
+    m.refreshView(f);
+    ASSERT_GT(m.stats().tris, 0u);
+    EXPECT_GT(m.stats().maxLevel, m.stats().minLevel);
+    EXPECT_EQ(interiorOpenEdges(m.mesh(), f.extent(), 16.0f), 0);
+    BrickField fresh;
+    fresh.generate(Scene::Terrain, 256, 5);
+    BrickMesher ref;
+    ref.setView(view);
+    ref.rebuild(fresh);
+    EXPECT_EQ(canonical(m.mesh()), canonical(ref.mesh()));
+  }
+}
+
 // A camera move remeshes only the blocks whose level changed, re-splits only
 // the chunks they reach, and marks dirty only the chunks whose triangles
 // differ: each refresh used to rebuild and re-upload all 64, which froze the
