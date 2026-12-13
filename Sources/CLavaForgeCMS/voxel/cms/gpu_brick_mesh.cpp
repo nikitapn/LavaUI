@@ -328,9 +328,15 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
   ensure(bricks_, std::max<size_t>(src.size(), 1) * sizeof(Brick), kUploaded, Memory::Device);
   const bool full = !lo || !hi || bricks_.size != poolBefore;
   std::vector<u32> slots;
-  if (full || field.generated()) {
-    const size_t first = full ? 0 : uploadedSlots_;
-    for (size_t i = first; i < src.size(); ++i) slots.push_back(u32(i));
+  if (field.generated()) {
+    uploadedVersions_.resize(src.size());
+    for (u32 i = 0; i < src.size(); ++i) {
+      const u64 version = field.slotVersion(i);
+      if (full || version != uploadedVersions_[i]) slots.push_back(i);
+      uploadedVersions_[i] = version;
+    }
+  } else if (full) {
+    for (u32 i = 0; i < src.size(); ++i) slots.push_back(i);
   } else {
     const auto& nodes = field.nodes();
     for (u32 i = 0; i < static_cast<u32>(nodes.size()); ++i) {
@@ -341,8 +347,6 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
       slots.push_back(nodes[i].brick);
     }
   }
-
-  uploadedSlots_ = src.size();
 
   const VkDeviceSize brickBytes = slots.size() * sizeof(Brick);
   const VkDeviceSize bytes = (neighbours.size() + children.size()) * sizeof(Entry)
@@ -677,8 +681,7 @@ void GpuBrickMesher::update(const BrickField& field, const vec3& lo, const vec3&
     rebuild(field);
     return;
   }
-  const vec3 a = lo - vec3(field.cellSize());
-  const vec3 b = hi + vec3(field.cellSize());
+  const auto [a, b] = field.updateBounds(lo - vec3(field.cellSize()), hi + vec3(field.cellSize()));
   cut_.update(field, a, b);
   remesh(field, &a, &b, &a, &b);
 }

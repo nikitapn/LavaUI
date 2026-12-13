@@ -78,13 +78,16 @@ void lf_cms_destroy(LFCmsVolume *vol);
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth);
 
-/// Attach a read-only analytic field and mesh its initial view. Subsequent
+/// Attach an editable analytic field and mesh its initial view. Subsequent
 /// lf_cms_refresh_view calls generate only newly needed bricks. pixel_error
-/// is the target projected cell width. Strokes are ignored and saving fails
-/// for generated fields. Use lf_cms_bake for editable volumes.
+/// is the target projected cell width. Stroke depth follows brush size.
+/// Snapshots store the scene and edited bricks only.
 void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
                      int32_t max_depth, float eye_x, float eye_y, float eye_z,
                      float focal_px, float pixel_error);
+
+/// True for an analytic field with sparse edits, including a loaded v3 file.
+int32_t lf_cms_is_generated(const LFCmsVolume *vol);
 
 /// Applies a spherical CSG or paint stroke (`add != 0` = union, `0` = subtract;
 /// `paint_only != 0` paints `material` without changing geometry) and updates
@@ -174,7 +177,8 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
                         uint32_t *out_count);
 
 /// Saves / loads a binary `.cms` snapshot of the field. Returns 0 on success,
-/// -1 with a message in `error`.
+/// -1 with a message in `error`. A generated snapshot loaded without a
+/// camera or fixed level starts at an overview until lf_cms_refresh_view.
 int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity);
 int32_t lf_cms_load(LFCmsVolume *vol, const char *path,

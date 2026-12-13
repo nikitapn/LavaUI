@@ -53,6 +53,7 @@ struct Stroke {
   SphereBrush sphere;
   BoxBrush    box;
   StampBrush  stamp;
+  int targetDepth = -1; // generated fields: negative selects by brush size
 
   float distance(const vec3& p) const {
     if (isStamp) return stamp.distance(p);

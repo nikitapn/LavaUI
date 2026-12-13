@@ -441,8 +441,7 @@ void BrickMesher::update(const BrickField& field, const vec3& lo, const vec3& hi
   }
   const auto t0 = Clock::now();
   const float cell = field.cellSize();
-  const vec3 a = lo - vec3(cell);
-  const vec3 b = hi + vec3(cell);
+  const auto [a, b] = field.updateBounds(lo - vec3(cell), hi + vec3(cell));
   cut_.update(field, a, b);
   refreshCache(field, &a, &b);
   lastRemeshMs_ = msSince(t0) - lastAssembleMs_;

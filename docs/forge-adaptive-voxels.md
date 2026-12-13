@@ -1,26 +1,29 @@
 # Forge voxels: adaptive storage depth
 
-Phases 1 and 2 are implemented. Phases 3–6 remain design proposals.
+Phases 1–3 are implemented. Phases 4–6 remain design proposals.
 
 `BrickCut` now stores a sparse tree and visits leaves in the original z/y/x
-order. Each GPU job has 27 neighbour entries. A coarse entry can refer to
-shared sparse descendants because the field still stores crossings only at
-the finest depth. Both meshers key those crossings by the fine sub-edge's
-level, axis and signed 64-bit coordinates. Vulkan meshing requires
-`shaderInt64`. Forge enables it when available and falls back to CPU
-meshing otherwise.
+order. Each GPU job has 27 neighbour entries. Baked blocks can refer to
+shared sparse descendants for fine crossings. Generated blocks read their
+own level and one finer level for stitching. Edge keys use level, axis and
+signed 64-bit coordinates. Vulkan meshing requires `shaderInt64`. Forge
+enables it when available and falls back to CPU meshing otherwise.
 
-Use `BrickField::generate` for a read-only field backed by a scene or a
-custom `Generator`. Set a view or uniform level before the first rebuild.
-Without either, both meshers request full detail. The C API takes the first
-view in `lf_cms_generate` and accepts camera changes via `lf_cms_refresh_view`.
-In generated space, `pixelError` sets the target projected cell width.
-Generated bricks stay cached across camera moves until the field is replaced.
-The editor still uses `lf_cms_bake` for editable, saveable volumes.
+Use `BrickField::generate` with a scene or a custom `Generator`. Set a view
+or uniform level before the first rebuild. Without either, both meshers
+request full detail. The C API takes the first view in `lf_cms_generate`
+and accepts camera changes via `lf_cms_refresh_view`. In generated space,
+`pixelError` sets the target projected cell width. Cached samples survive
+camera moves. An edit retires affected cache entries for reuse.
+
+Forge uses generation when creating a volume with view LOD active and no
+fixed level. Other new volumes use the existing eager bake. Changing the
+view setting on an existing baked volume keeps its data. Generated snapshots
+reopen with view LOD unless a fixed level was selected.
 
 ## Why
 
-`BrickField` stores one uniform finest lattice. `brickDepth` fixes it for the
+A baked `BrickField` stores one uniform finest lattice. `brickDepth` fixes it for the
 whole volume: `8 << brickDepth` cells per side, every brick hangs at
 `brickDepth`, and a coarse LOD level reads that finest data at a stride. The
 octree only buys sparsity, because homogeneous air and rock cost a byte, and a
@@ -40,6 +43,51 @@ That breaks down in two ways:
 
 The goal is **memory and work that scale with what you edited plus what the
 camera needs, not with surface area at the finest level**.
+
+## Meshing cost and backend choice
+
+Keep CMS through the storage migration. The generator, edit overlay and
+residency budget would also be needed by dual contouring (DC). CMS contours
+faces, links segments into loops and triangulates fans. A basic DC extractor
+solves for one vertex per active cell and emits two triangles around each
+interior sign-changing edge. Both can preserve sharp features. A single
+vertex can join disconnected sheets in one cell. See the
+[original DC paper](https://people.eecs.berkeley.edu/~jrs/meshpapers/JuLosassoSchaeferWarren.pdf)
+and [Manifold Dual Contouring](https://www.cse.wustl.edu/~taoju/research/dualsimp_tvcg.pdf).
+
+A one-off uniform-grid CPU experiment at 128³ cells used the same Hermite
+samples and QEF solver. The prototype clamped one solution per cell, averaged
+normals and expanded quads into triangle lists. It omitted adaptive stitching,
+crease-aware shading, incremental invalidation and topology safeguards.
+These numbers estimate the opportunity on this workload. They do not establish
+the cost or visual quality of a production adaptive DC backend.
+
+| Scene (extent) | CMS triangles | DC triangles | CMS ms | DC ms |
+|---|---:|---:|---:|---:|
+| Sphere (3) | 137,304 | 68,652 | 40.2 | 26.3 |
+| Combo (3) | 338,920 | 167,780 | 103.2 | 65.9 |
+| Terrain (256) | 146,581 | 51,638 | 55.1 | 35.4 |
+
+Five-run medians after warmup on a Ryzen 7 5800H, 15 Taskflow workers,
+`-O2`. Times include extraction, flat assembly, materials and chunk preparation.
+They exclude field generation, GPU uploads and rendering. The prototype saved
+35–36% of that CPU time. Terrain extraction alone took 33.95 vs 27.83 ms,
+while chunk preparation took 21.0 vs 7.64 ms. At three 32-byte vertices and
+three 32-bit indices per triangle, one terrain mesh took 15.1 vs 5.3 MiB
+before cached copies or acceleration structures.
+
+A separate CPU camera sweep through generated terrain (extent 256, depth 8,
+480 px focal length, 12 px target) revisited positions along X from
+(-180, 20, -150). Median refresh through chunk sync was 74 ms for one-unit
+steps (15 actual updates) and 210 ms for eight-unit steps (30 updates).
+A separate warm run of cut selection and generation alone took 5.9 ms at
+eight-unit steps. No GPU uploads were included.
+
+Prioritise reducing duplicated vertices while preserving normal and material
+seams, adding hysteresis to cut selection and budgeting asynchronous remesh
+work while the old geometry stays visible. Compare backends on the same
+moving cut and strokes, including thin features, creases, topology, upload
+bytes and frame latency, before committing to a switch.
 
 ## Original scaling limits
 
@@ -63,14 +111,13 @@ camera needs, not with surface area at the finest level**.
 A voxel object has a **generator**, a deterministic SDF plus materials
 (today's `Scene` functions, later a planet: sphere + layered noise + caves).
 Unedited space is never stored as authoritative data. Bricks are produced from
-the generator on demand at whatever depth is asked for. They live in a cache
-that can be evicted under a memory budget.
+the generator on demand at whatever depth is asked for. The cache has no eviction budget yet. Phase 4 adds one.
 
 **Edited** bricks are authoritative. A stroke replaces the generator inside
 its region from then on. They are what gets saved and journalled.
 
-`bake()` becomes "attach a generator". Today's eager bake survives only as a
-test convenience.
+`generate()` attaches the generator. `bake()` retains the eager path for
+existing workflows and reference tests.
 
 ### 2. Every node may own a brick at its own level
 
@@ -88,8 +135,9 @@ point has one stored value per level that holds a brick there.
   - the "extra crossings / hidden detail" count is stored per coarse edge, so
     the cut can still see detail a level drops.
 
-  Re-deriving after a stroke touches only the stroke's ancestors: O(depth) per
-  brick touched.
+  Invalidation walks the affected subtrees and the shared boundary.
+  Ancestors are derived on demand when the cut needs them. A point query
+  can also read the overlay directly without allocating an ancestor.
 
 This keeps the property the mesher relies on: **every level agrees with
 every other level about the sign at a shared lattice point.** For generated
@@ -113,9 +161,8 @@ Today's stitching rules carry over unchanged in meaning:
 What changes is *where* "read at stride `s`" goes: to the brick at the level
 whose cell size is `s`, not to the finest data. Every consumer of one edge asks
 for the same stride, so every consumer gets the same crossing, keyed the same
-way. Keys become (level, axis, lattice index at that level). The "key by the
-fine sub-edge" trick is only needed while a derived coarse edge stands for a
-fine one; a derived edge can store which fine sub-edge it came from.
+way. Keys become (level, axis, lattice index at that level). Generated and derived edges share this key. The baked path retains its
+fine sub-edge keys.
 
 ### 4. Where the data runs out
 
@@ -136,19 +183,24 @@ generator.
 
 ### 5. Edits
 
-- A stroke picks a **target depth**: by default the level whose cell is about
-  brush radius / 4, clamped to the generator's maximum. An explicit "detail"
-  control can override it (open question).
-- Inside the stroke's AABB plus one cell: split nodes down to the target
-  depth, materialise bricks from the generator (or by subsampling the stored
-  parent), then apply the CSG as `applyStroke` does today.
-- If finer edited bricks already exist in the region, the stroke is applied
-  at **their** depth too, so earlier fine detail is never discarded by a
-  coarse brush.
-- Re-derive the ancestors (section 2). Mark the region dirty for the cut and
-  the mesher (today's `update(lo, hi)`).
-- Undo journals each brick it changes, at every level. The derived ancestors
-  are re-derived, not journalled. Store journal bricks compressed (section 8).
+- By default the cell width is about one quarter of the brush radius.
+  Boxes and stamps use the largest half-extent of the world-aligned bounds.
+  C++ callers can override this with `Stroke::targetDepth`. The C API and
+  editor use automatic depth. Both choices clamp to the field maximum.
+- Visit the brush bounds plus one target cell. Materialise new leaves from
+  the generator. Splitting an earlier edit preserves all child regions,
+  interpolating the stored corners before applying CSG. Existing finer
+  leaves receive the stroke at their own depth.
+- An edited node is a storage leaf even if it has cached descendants.
+  Finer neighbours can request interpolated boundary samples. The cut
+  checks required face and edge neighbour splits before accepting a
+  refinement, so 2:1 balance respects the storage limit.
+- Undo records previous authored bricks and the identities of new leaves.
+  Derived ancestors and transition samples are disposable. CPU and GPU
+  remesh the affected bounds plus cut changes. Per-slot versions let the
+  GPU detect reused storage after edits and undo.
+- Ray marching stops at storage boundaries so the generator's distance
+  estimate cannot step over an addition in the next subtree.
 
 ### 6. The cut becomes sparse
 
@@ -165,9 +217,9 @@ of octree nodes** (the cut's leaves):
   node hides, which a generated region doesn't have until it is generated. For
   generated space, use the projected cell size (refine while a cell covers
   more than `k` px), optionally scaled by a roughness value the generator
-  reports per brick (for example the maximum normal turn inside it). Keep
-  today's geometric error where finer stored data exists (edited space). This
-  is the usual planet/clipmap criterion and needs no lookahead.
+  reports per brick (for example the maximum normal turn inside it).
+  The current generated cut uses projected width throughout, including
+  over edits. Baked fields retain geometric error.
 
 Rough working set for a flat view: each LOD level covers a distance shell of
 about `3π d²` surface in `(8h)²` blocks, about `3π F² / (64 k²)` blocks per
@@ -225,17 +277,16 @@ deferred earlier, and it becomes required here.
 
 ### 11. Persistence
 
-Format v2 stores:
+Baked snapshots already use v2 for corner materials. Both v1 and v2 load
+as baked fields. Baked saves continue to write v2.
 
-- the generator: its kind and parameters (seed, radius, noise stack, maximum
-  depth);
-- the edited bricks only, keyed by (level, index) and compressed as in
-  section 8;
-- no derived ancestors and no generated bricks, since both are rebuilt on
-  load.
-
-v1 files load as "no generator" plus every brick as edited at `brickDepth`,
-so today's `.cms` files keep working.
+Generated snapshots use v3. They store the built-in scene ID, extent,
+maximum depth and a pruned tree whose paths encode each edited brick's
+depth and index. Leaves carry either a generator marker or an authored
+brick with corners, live Hermite edges and materials. The checksum covers
+the header and payload. Loading rebuilds the edit counts and occupancy.
+The camera cache, derived ancestors and undo history stay out of the file.
+Custom C++ generator callbacks have no persistent ID and cannot be saved.
 
 ## What stays
 
@@ -260,10 +311,10 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
    Both meshers read a shared edge at the finest incident level. Tests cover
    exact full-detail buffers, coarse crossings, mixed-level watertightness
    and camera changes on CPU and Vulkan.
-3. **Edits at a target depth.** Splitting and materialising, derived
-   ancestors, the stored-depth limit in the cut, undo, and format v2 with v1
-   loading. Test: a fine stroke in coarse ground is watertight; undo restores
-   the exact mesh; save→load round-trips.
+3. **Edits at a target depth (complete).** Sparse authored leaves,
+   derived samples and crossing counts, storage-aware balancing, undo
+   and v3 snapshots with v1/v2 loading. Tests cover watertight mixed
+   terrain, exact mesh restoration, round-trips and CPU/Vulkan parity.
 4. **Compact bricks and the cache budget.** Live-edge lists and LRU
    eviction. Test: memory stays under budget while flying a scripted path.
 5. **Render chunks and async work.** Dynamic chunks with chunk-local
@@ -279,7 +330,5 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
   generation?
 - How coarse an edit may be over finer existing edits: always the finest, as
   proposed, or let a coarse "smooth" brush deliberately erase detail?
-- Whether derived coarse edges keep their fine sub-edge (needed for the
-  key-matching trick) or crossings are re-keyed per level everywhere.
 - Paging edited bricks to disk for very large edited worlds, and its file
   layout.

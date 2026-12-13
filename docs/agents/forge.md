@@ -111,8 +111,8 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   changed (`BrickCut::staleAround`); the GPU tags each triangle with its job
   and reads back only the new ones. Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
   emits 32-byte `LFCmsVertex` buffers matching `LFVertex` byte-for-byte.
-- Planned: adaptive storage depth and generator-backed fields for very large
-  voxel objects such as planets. See the design draft
+- Generated volumes store sparse edits at brush-selected depths. Built-in
+  scenes save as v3 and baked v1/v2 files remain readable. See
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).
 - After editing CMS compute shaders under
   [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run
@@ -137,10 +137,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `sculpt_at` (one click at a 0…1 viewport point on the selected Voxel node).
   `LAVA_FILE_CHOOSER=<script>` can answer the Load… dialog headlessly by
   writing a path to the file named by `--output=`.
-- Run the 51 C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
+- Run the C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
   (configured in [Sources/CLavaForgeCMS/meson.build](../../Sources/CLavaForgeCMS/meson.build)
   with `optimization=2` so the 128³/256³ LOD cases stay fast in debug builds).
-- In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) bake or load
+- In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) generate, bake or load
   `.cms` snapshots in `Engine.swift` and render via `LF_SHADING_VOXEL`
   (`voxel.frag` / `voxel_rt.frag`). Sculpt mode (`SetSculptBrush`, `SculptUndo`,
   `SetVoxelConfig`, `SetVoxelLod`, `SetVoxelDebug`) raycasts the brick field in

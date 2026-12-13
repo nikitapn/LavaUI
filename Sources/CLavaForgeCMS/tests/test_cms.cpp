@@ -1,3 +1,5 @@
+#include <unistd.h>
+#include <cstring>
 #include <algorithm>
 #include <chrono>
 #include <bit>
@@ -890,12 +892,104 @@ TEST(CmsGenerated, CoarseBrickUsesItsOwnLattice) {
     reference.rebuild(baked);
     ASSERT_EQ(canonical(m.mesh()), canonical(reference.mesh()));
   }
-  // Materialising finer children must not turn cached parents into editable
-  // leaves or allow the transient tree to leak into the snapshot format.
+  // Cached levels never enter the snapshot.
   std::stringstream bytes;
-  EXPECT_THROW(generated.save(bytes), std::logic_error);
+  EXPECT_LT(generated.save(bytes), 64u);
+}
+
+TEST(CmsGenerated, FineEditInCoarseGroundRoundTripsAndUndoesExactly) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 9);
+  BrickMesher m;
+  const LodView view{vec3(0, 0, 2.3f), 256, 12};
+  m.setView(view);
+  m.rebuild(f);
+  const auto original = m.mesh();
+  auto s = sphereStroke(false, vec3(0, 0, 2), 0.18f);
+  s.material = 3;
+  EXPECT_GT(f.applyStroke(s).edgesFromBrush, 0u);
+  m.update(f, s.aabbLo(), s.aabbHi());
+  ASSERT_TRUE(f.hasEdits());
+  for (const auto& n : f.nodes()) if (n.edited) { EXPECT_EQ(n.depth, 4); }
+  EXPECT_GT(m.stats().maxLevel, m.stats().minLevel);
+  EXPECT_EQ(m.stats().openLoops, 0u);
+  EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  EXPECT_NE(canonical(original), canonical(m.mesh()));
+  EXPECT_GT(f.sample(vec3(0, 0, 1.95f)), 0);
+  EXPECT_EQ(f.cornerMaterial(f.cellIndexOf(vec3(0, 0, 1.95f))), 3);
+  std::stringstream bytes;
+  f.save(bytes);
+  BrickField copy;
+  copy.load(bytes);
+  ASSERT_TRUE(copy.generated());
+  EXPECT_EQ(copy.liveBricks(), copy.nodes()[0].editsBelow);
+  EXPECT_EQ(copy.editCount(), 0u);
+  BrickMesher other;
+  other.setView(view);
+  other.rebuild(copy);
+  EXPECT_EQ(canonical(m.mesh()), canonical(other.mesh()));
+  std::stringstream again;
+  copy.save(again);
+  EXPECT_EQ(bytes.str(), again.str());
+  auto bounds = f.undo();
+  ASSERT_TRUE(bounds);
+  m.update(f, bounds->lo, bounds->hi);
+  EXPECT_FALSE(f.hasEdits());
+  ASSERT_EQ(m.mesh().indices, original.indices);
+  for (size_t i = 0; i < original.positions.size(); ++i) {
+    ASSERT_TRUE(hlslpp::all(m.mesh().positions[i] == original.positions[i]));
+    ASSERT_TRUE(hlslpp::all(m.mesh().normals[i] == original.normals[i]));
+  }
+}
+
+TEST(CmsGenerated, SplitPreservesEditsAndCoarseBrushKeepsFineLeaves) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 5);
+  BrickMesher m;
+  m.setUniformLevel(4);
+  auto coarse = sphereStroke(false, vec3(0, 0, 2), 0.45f);
+  coarse.targetDepth = 2;
+  f.applyStroke(coarse);
+  std::stringstream first;
+  f.save(first);
+  m.rebuild(f);
+  const auto shape = canonical(m.mesh());
+  EXPECT_EQ(m.cut().levelOfCell(f.cellIndexOf(coarse.sphere.center)), 2);
+  EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  auto fine = sphereStroke(true, vec3(0, 0, 1.6f), 0.16f);
+  fine.targetDepth = 4;
+  f.applyStroke(fine);
+  m.update(f, fine.aabbLo(), fine.aabbHi());
+  EXPECT_EQ(m.cut().levelOfCell(f.cellIndexOf(fine.sphere.center)), 4);
+  EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  std::stringstream second;
+  f.save(second);
+  f.applyStroke(coarse);
+  EXPECT_GT(f.sample(fine.sphere.center), 0);
+  EXPECT_TRUE(f.undo());
+  std::stringstream restored;
+  f.save(restored);
+  EXPECT_EQ(second.str(), restored.str());
+  auto b = f.undo();
+  ASSERT_TRUE(b);
+  m.update(f, b->lo, b->hi);
+  std::stringstream restoredFirst;
+  f.save(restoredFirst);
+  EXPECT_EQ(first.str(), restoredFirst.str());
+  EXPECT_EQ(shape, canonical(m.mesh()));
+}
+
+TEST(CmsGenerated, CustomGeneratorEditsAreTransient) {
+  BrickField f;
+  f.generate(Generator{[](const vec3&) { return 5.0f; }}, 3, 12);
+  auto s = sphereStroke(true, vec3(0), 0.4f);
+  f.applyStroke(s);
+  EXPECT_LT(f.sample(vec3(0)), 0);
+  std::stringstream bytes;
+  EXPECT_THROW(f.save(bytes), std::logic_error);
   EXPECT_TRUE(bytes.str().empty());
-  EXPECT_THROW(generated.applyStroke(sphereStroke(false, vec3(0), 0.5f)), std::logic_error);
+  EXPECT_TRUE(f.undo());
+  EXPECT_FLOAT_EQ(f.sample(vec3(0)), 5);
 }
 
 TEST(CmsGenerated, LargeFieldOnlyMaterialisesRequestedLevels) {
@@ -1445,4 +1539,126 @@ TEST(CmsFieldIo, BadInputThrowsAndLeavesTheFieldAlone) {
   std::string magic = good;
   magic[0] = 'X';
   rejects(magic, "wrong magic");
+}
+
+TEST(CmsGenerated, DerivedEdgesKeepFirstCrossingAndCountHiddenDetail) {
+  BrickField f;
+  f.generate(Scene::Sphere, 4, 12);
+  auto s = sphereStroke(false, vec3(0.375f, 0, 0), 0.125f);
+  s.targetDepth = 6;
+  f.applyStroke(s);
+  const auto origin = f.cellIndexOf(vec3(0));
+  const i64 coarse = f.brickStride(0);
+  vec3 p, n;
+  int count = 0;
+  for (int pass = 0; pass < 2; ++pass) {
+    EXPECT_FALSE(f.crossingAtStride(0, origin, coarse, p, n, &count));
+    EXPECT_EQ(count, 2);
+    EXPECT_GT(f.hiddenDetail(0, origin, coarse), 0);
+    BrickMesher m;
+    m.setUniformLevel(0);
+    m.rebuild(f);
+  }
+  s.sphere = {vec3(0.95f, 0, 0), 0.125f};
+  f.applyStroke(s);
+  BrickMesher m;
+  m.setUniformLevel(0);
+  m.rebuild(f);
+  ASSERT_TRUE(f.crossingAtStride(0, origin, coarse, p, n, &count));
+  EXPECT_EQ(count, 3);
+  EXPECT_NEAR(p.x, 0.25f, 0.0001f);
+  EXPECT_GT(n.x, 0.99f);
+}
+
+TEST(CmsGenerated, RayCannotSkipAnAdditionAndPaintSurvivesLoad) {
+  BrickField f;
+  f.generate(Scene::Sphere, 8, 10);
+  auto s = sphereStroke(true, vec3(0, 0, 6), 0.25f);
+  f.applyStroke(s);
+  const auto hit = f.raycast(vec3(0, 0, 10), vec3(0, 0, -1));
+  ASSERT_TRUE(hit);
+  EXPECT_NEAR(hit->z, 6.25f, 0.005f);
+  const auto before = snapshot(f);
+  s.paintOnly = true;
+  s.material = 4;
+  f.applyStroke(s);
+  const auto g = f.cellIndexOf(s.sphere.center);
+  EXPECT_EQ(restored(snapshot(f)).cornerMaterial(g), 4);
+  EXPECT_TRUE(f.undo());
+  EXPECT_EQ(snapshot(f), before);
+}
+
+TEST(CmsGenerated, TerrainEditsMatchFreshCutAfterLoadAndViewChange) {
+  BrickField f;
+  f.generate(Scene::Terrain, 128, 7);
+  BrickMesher m;
+  const LodView view{vec3(-15, 12, 0), 200, 12};
+  m.setView(view);
+  m.rebuild(f);
+  for (const int depth : {3, 6, 4}) {
+    Stroke s = sphereStroke(depth == 6, vec3(-10, 0, 0), depth == 6 ? 2 : 9);
+    s.targetDepth = depth;
+    f.applyStroke(s);
+    m.update(f, s.aabbLo(), s.aabbHi());
+    EXPECT_EQ(interiorOpenEdges(m.mesh(), f.extent(), 16), 0);
+    auto copy = restored(snapshot(f));
+    BrickMesher fresh;
+    fresh.setView(view);
+    fresh.rebuild(copy);
+    EXPECT_EQ(canonical(m.mesh()), canonical(fresh.mesh()));
+    const auto bytes = snapshot(f);
+    m.setView(LodView{vec3(-200, 500, 0), 200, 12});
+    m.refreshView(f);
+    EXPECT_EQ(bytes, snapshot(f));
+    m.setView(view);
+    m.refreshView(f);
+    EXPECT_EQ(canonical(m.mesh()), canonical(fresh.mesh()));
+  }
+}
+
+TEST(CmsGenerated, CApiEditsSaveAndLoadWithoutRequestingFullDepth) {
+  auto* vol = lf_cms_create();
+  lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 2.3f, 200, 12);
+  lf_cms_apply_sphere(vol, 0, 0, 2, 0.25f, 0, 1, 0);
+  lf_cms_apply_box(vol, 0, 0, 2, 0.15f, 0.15f, 0.15f, nullptr, 1, 2, 0);
+  LFCmsStats edited{};
+  lf_cms_stats(vol, &edited);
+  EXPECT_EQ(edited.edit_count, 2u);
+  EXPECT_EQ(edited.open_loops, 0u);
+  char path[] = "/tmp/cms-generated-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  char error[256] = {};
+  EXPECT_EQ(lf_cms_save(vol, path, error, sizeof error), 0) << error;
+  lf_cms_destroy(vol);
+  vol = lf_cms_create();
+  EXPECT_EQ(lf_cms_load(vol, path, error, sizeof error), 0) << error;
+  std::remove(path);
+  EXPECT_TRUE(lf_cms_is_generated(vol));
+  lf_cms_refresh_view(vol, 0, 0, 2.3f, 200, 12);
+  LFCmsStats loaded{};
+  lf_cms_stats(vol, &loaded);
+  EXPECT_EQ(loaded.edit_count, 0u);
+  EXPECT_EQ(loaded.triangles, edited.triangles);
+  EXPECT_LT(loaded.live_bricks, 5000u);
+  lf_cms_apply_sphere(vol, 0, 0, 2, 0.25f, 0, 3, 1);
+  EXPECT_EQ(lf_cms_undo(vol), 1);
+  lf_cms_destroy(vol);
+}
+
+TEST(CmsFieldIo, LegacyVersionOneLoadsWithoutMaterials) {
+  // A single homogeneous leaf has no material stream in either version.
+  BrickField baked;
+  baked.bake(Scene::Sphere, 0.5f, 3);
+  auto bytes = snapshot(baked);
+  ASSERT_EQ(bytes.at(4), 2);
+  bytes[4] = 1;
+  u32 checksum = 2166136261u;
+  for (size_t i = 0; i < bytes.size() - sizeof(u32); ++i)
+    checksum = (checksum ^ u8(bytes[i])) * 16777619u;
+  std::memcpy(bytes.data() + bytes.size() - sizeof(u32), &checksum, sizeof checksum);
+  auto f = restored(bytes);
+  EXPECT_FALSE(f.generated());
+  EXPECT_EQ(snapshot(f), snapshot(baked));
 }

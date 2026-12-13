@@ -2,8 +2,8 @@
 
 // Hermite voxel field: baked leaves or a cache of generated nodes at any depth.
 //
-// Baked bricks own editable data. Generated bricks are read-only samples
-// of a deterministic field and can be regenerated at their own resolution.
+// Only baked and edited bricks own data. All other bricks can be regenerated
+// from the seed and the sparse edit overlay.
 //
 // Layout
 // ------
@@ -108,6 +108,8 @@ struct FieldNode {
   u32   brick   = ~0u; // ~0u = homogeneous or not yet generated
   u32   parent  = ~0u; // ~0u = root
   u32   bricksBelow = 0; // bricks in this subtree, this node's own included
+  u32   editsBelow = 0; // authoritative bricks in this subtree, including self
+  bool  edited = false; // a storage leaf even when there are cached descendants
   i8    uniform = 0;   // saturated value of a homogeneous leaf
 
   bool isLeaf() const { return child0 == ~0u; }
@@ -140,13 +142,17 @@ public:
   // voxel edit; the analytic function is not consulted again.
   void bake(Scene scene, float extent, int brickDepth);
 
-  // Attach a read-only generator. Only the root exists until a cut requests
+  // Attach a generator. Only the root exists until a cut requests
   // detail. An explicit uniform level or view limits the work of a rebuild.
   void generate(Generator generator, float extent, int maxDepth);
   void generate(Scene scene, float extent, int maxDepth) {
     generate(Generator{sceneFunction(scene)}, extent, maxDepth);
+    scene_ = scene;
   }
   bool generated() const { return bool(generator_.density); }
+
+  bool hasEdits() const { return !nodes_.empty() && nodes_[0].editsBelow != 0; }
+  u64 slotVersion(u32 slot) const { return versions_[slot]; }
 
   bool  empty() const { return nodes_.empty(); }
   float extent() const { return extent_; }
@@ -233,6 +239,9 @@ public:
     vec3 lo{0.0f}, hi{0.0f};
   };
 
+  // Materialising or splitting storage can affect a whole brick outside
+  // the brush. Include those bounds in incremental mesh invalidation.
+  Bounds updateBounds(vec3 lo, vec3 hi) const;
   EditStats applyStroke(const Stroke& s);
   // Undo the last stroke and report the region it restored.
   std::optional<Bounds> undo();
@@ -264,6 +273,7 @@ private:
     i8    uniform = 0;
   };
   struct EditRecord {
+    std::vector<u32> created; // undo returns these nodes to the generator
     std::vector<Saved> saved;
     ankerl::unordered_dense::map<u32, u32> at; // node -> slot in saved
     Bounds bounds{};
@@ -294,13 +304,29 @@ private:
   u32 splitNode(u32 node) const;
   void fillCorners(const DensityFn& sdf, u32 node) const;
   void buildNode(const DensityFn& sdf, u32 self);
-  void bakeEdges(const DensityFn& sdf, u32 node) const;
+  void bakeEdges(const DensityFn& sdf, u32 node, bool materialising = false) const;
 
   float oldCornerValue(const EditRecord& rec, LatticeIndex g) const;
   void  resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
                      EditStats& st);
 
+  void setEdited(u32 node, bool edited);
+  u32 overlayOwner(LatticeIndex g, const EditRecord* before = nullptr) const;
+  float overlayValue(LatticeIndex g, const EditRecord* before = nullptr) const;
+  u8 overlayMaterial(LatticeIndex g) const;
+  HermiteEdge overlayEdge(int axis, LatticeIndex g, i64 stride, int* count = nullptr) const;
+  void prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>& touched, EditStats& st);
+  void invalidateOverlay(const Bounds& bounds);
+  void expandGenerated(u32 node) const;
+  void markChanged(u32 node) const;
+
   Generator generator_;
+  std::optional<Scene> scene_;
+  std::optional<Bounds> changed_;
+  mutable u64 revision_ = 0;
+  mutable std::vector<u64> versions_;
+  // Sorted by edge in each derived slot. Single crossings need no metadata.
+  mutable std::vector<std::vector<std::pair<u32, int>>> extraCrossings_;
   mutable std::vector<FieldNode> nodes_;
   mutable std::vector<Brick> bricks_;
   /// Parallel per-brick corner material IDs (same slot index as `bricks_`),

@@ -519,3 +519,31 @@ TEST(CmsGpuBrickMesh, GeneratedLevelsFollowViewAndUploadNewSlots) {
   }
   EXPECT_EQ(gValidationErrors, 0);
 }
+
+TEST(CmsGpuBrickMesh, GeneratedEditsAndUndoRefreshReusedSlots) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 4);
+  BrickMesher cpu;
+  GpuBrickMesher gpu(headless().ctx);
+  const LodView view{vec3(0.25f, 0, 2.1f), 200, 12};
+  cpu.setView(view);
+  gpu.setView(view);
+  cpu.rebuild(f);
+  gpu.rebuild(f);
+  for (int depth : {2, 4, 2}) {
+    Stroke s = ball(depth == 4, vec3(0, 0, 2), depth == 4 ? 0.2f : 0.48f);
+    s.targetDepth = depth;
+    f.applyStroke(s);
+    cpu.update(f, s.aabbLo(), s.aabbHi());
+    gpu.update(f, s.aabbLo(), s.aabbHi());
+    expectSameMesh(cpu, gpu, f, "edit");
+  }
+  while (const auto b = f.undo()) {
+    cpu.update(f, b->lo, b->hi);
+    gpu.update(f, b->lo, b->hi);
+    expectSameMesh(cpu, gpu, f, "undo");
+  }
+  EXPECT_EQ(gValidationErrors, 0);
+}

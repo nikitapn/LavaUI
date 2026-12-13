@@ -1406,13 +1406,25 @@ final class Engine: @unchecked Sendable {
             var err = [CChar](repeating: 0, count: 256)
             if lf_cms_load(vol, full, &err, err.count) == 0 {
                 loaded = true
+                if lf_cms_is_generated(vol) != 0 && entry.uniformLevel < 0 {
+                    entry.viewLod = true
+                }
                 log("loaded CMS voxel \(rel)")
             } else {
                 log("CMS load \(rel) failed (\(cText(err))); re-baking")
             }
         }
         if !loaded {
-            lf_cms_bake(vol, LFCmsScene(rawValue: cfg.seed), cfg.extent, cfg.brickDepth)
+            let seed = LFCmsScene(rawValue: cfg.seed)
+            if entry.viewLod, entry.uniformLevel < 0, let inv = worldMatrix(of: node.id)?.inverse {
+                // Supply the first cut before any bricks are requested.
+                let eye = inv.transformPoint(camera.eye)
+                let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
+                lf_cms_generate(vol, seed, cfg.extent, cfg.brickDepth,
+                                eye.x, eye.y, eye.z, focalPx, entry.pixelError)
+            } else {
+                lf_cms_bake(vol, seed, cfg.extent, cfg.brickDepth)
+            }
         }
         cmsVolumes[node.id] = entry
         syncDirtyCmsChunks(nodeID: node.id, renderer: renderer)

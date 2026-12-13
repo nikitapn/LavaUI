@@ -41,8 +41,9 @@ void BrickCut::recut(const BrickField& field) {
   tree_.reserve(before.size());
   tree_.emplace_back();
   if (uniformLevel_ >= 0) tree_[0].reason = CutReason::Fixed;
+  edited_ = field.hasEdits();
   chooseCut(field, 0);
-  if (uniformLevel_ < 0) balanceCut(field);
+  if (!edited_ && uniformLevel_ < 0) balanceCut(field);
   if (field.generated()) {
     std::vector<u32> pending;
     for (const Block& b : tree_)
@@ -89,8 +90,38 @@ void BrickCut::chooseCut(const BrickField& field, u32 i) {
   CutReason why = CutReason::Fixed;
   if (uniformLevel_ >= 0 ? tree_[i].depth >= uniformLevel_ : coarseEnough(field, node, why))
     return;
-  split(field, i, why);
+  if (edited_) {
+    if (!trySplit(field, i, why)) return;
+  } else {
+    split(field, i, why);
+  }
   for (u32 k = 0; k < 8; ++k) chooseCut(field, tree_[i].child + k);
+}
+
+// A split at depth d requires all 18 face/edge neighbours to reach d.
+// Request strictly shallower splits first. A stored leaf can veto a whole
+// chain of refinements, so we never have to undo an unbalanced split.
+bool BrickCut::trySplit(const BrickField& field, u32 i, CutReason reason) {
+  const Block b = tree_[i];
+  if (b.child != ~0u) return true;
+  if (field.nodes()[b.node].edited) return false;
+  if (b.depth >= 2) {
+    for (int z = -1; z <= 1; ++z)
+      for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+          const int distance = std::abs(x) + std::abs(y) + std::abs(z);
+          if (distance == 0 || distance == 3) continue;
+          const auto q = b.origin + LatticeIndex(x, y, z) * span(b.depth);
+          if (!q.inside(grid())) continue;
+          u32 j = 0;
+          for (int d = 0; d < b.depth; ++d) {
+            if (tree_[j].child == ~0u && !trySplit(field, j, CutReason::Balance)) return false;
+            j = tree_[j].child + q.octant(depth_ - d - 1);
+          }
+        }
+  }
+  split(field, i, reason);
+  return true;
 }
 
 // Every split at depth d puts children at d+1 on all faces and edges.

@@ -1,6 +1,8 @@
 // BrickField snapshot: the binary format behind save() / load().
 //
 //   "CMSF"  u32 version  f32 extent  i32 brickDepth
+//   v3 only: u32 built-in scene. The tree stops at authored bricks and
+//   tag 1 with value 0 means "use generator" regardless of cache state.
 //   u32 nodeCount  u32 brickCount
 //   tree    pre-order, one byte per node:
 //             0 internal -- its 8 children follow, in cornerOffset order
@@ -10,6 +12,7 @@
 //   edges   per brick, in tree order: u32 count, then one record
 //             (u16 t, i8 nx, i8 ny) per edge whose corners straddle zero,
 //             in (axis, z, y, x) order
+//   v2+: material per brick (zero, constant or 512 corner IDs)
 //   u32     FNV-1a of every byte before it
 //
 // Little-endian throughout. Only what cannot be derived is written: node
@@ -39,7 +42,8 @@ static_assert(std::endian::native == std::endian::little,
               "the snapshot is written as the in-memory bytes of little-endian scalars");
 
 constexpr char kMagic[4] = {'C', 'M', 'S', 'F'};
-constexpr u32  kVersion = 2;
+constexpr u32 kBakedVersion = 2;
+constexpr u32 kGeneratedVersion = 3;
 
 enum : u8 { kTagInternal = 0, kTagUniform = 1, kTagBrick = 2 };
 
@@ -86,6 +90,7 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
   constexpr int side = int(kBrickCells) + 1;
   const Brick& b = f.bricks()[n.brick];
   const LatticeIndex base = n.index * int(kBrickCells);
+  const i64 stride = f.brickStride(n.depth);
   std::array<bool, size_t(side * side * side)> neg{};
   for (int z = 0; z < side; ++z)
     for (int y = 0; y < side; ++y)
@@ -95,7 +100,7 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
         // a negative to 0), so the byte's sign is cornerValue's sign.
         neg[size_t((z * side + y) * side + x)] =
           owned ? b.corner[Brick::cornerAt(u32(x), u32(y), u32(z))] < 0
-                : f.cornerValue(base + ivec3(x, y, z)) < 0.0f;
+                : f.cornerValue((base + ivec3(x, y, z)) * stride, stride) < 0.0f;
       }
   const auto at = [&](int x, int y, int z) { return neg[size_t((z * side + y) * side + x)]; };
   for (u32 axis = 0; axis < 3; ++axis)
@@ -111,22 +116,26 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
 } // namespace
 
 size_t BrickField::save(std::ostream& out) const {
-  if (generated()) throw std::logic_error("cannot save generated cache as a baked field");
+  if (generated() && !scene_) throw std::logic_error("custom generators have no snapshot ID");
   Writer w;
   w.put(kMagic, sizeof(kMagic));
-  w.put(kVersion);
+  w.put(generated() ? kGeneratedVersion : kBakedVersion);
   w.put(extent_);
   w.put(i32(brickDepth_));
+  if (generated()) w.put(u32(*scene_));
 
   // Tree first, collecting brick leaves in the order the reader will see them.
   std::vector<u32> order; // brick leaves, pre-order
   std::vector<u8> tree;
-  tree.reserve(nodes_.size() * 2);
+  if (!generated()) tree.reserve(nodes_.size() * 2);
   u32 nodeCount = 0;
   const auto walk = [&](auto&& self, u32 idx) -> void {
     const FieldNode& n = nodes_[idx];
     ++nodeCount;
-    if (!n.isLeaf()) {
+    if (generated() && !n.editsBelow) {
+      tree.push_back(kTagUniform);
+      tree.push_back(0);
+    } else if (!n.isLeaf() && !n.edited) {
       tree.push_back(kTagInternal);
       for (u32 k = 0; k < 8; ++k) self(self, n.child0 + k);
     } else if (n.hasBrick()) {
@@ -200,16 +209,21 @@ void BrickField::load(std::istream& in) {
   if (std::memcmp(magic, kMagic, sizeof(kMagic)) != 0)
     throw std::runtime_error("BrickField::load: not a BrickField snapshot");
   const u32 ver = r.get<u32>();
-  if (ver != 1 && ver != kVersion) throw std::runtime_error("BrickField::load: unsupported version");
+  if (ver < 1 || ver > kGeneratedVersion) throw std::runtime_error("BrickField::load: unsupported version");
   const float extent = r.get<float>();
   const i32 brickDepth = r.get<i32>();
+  const bool adaptive = ver == kGeneratedVersion;
+  const Scene scene = adaptive ? Scene(r.get<u32>()) : Scene::Box;
   const u32 nodeCount = r.get<u32>();
   const u32 brickCount = r.get<u32>();
-  if (!(extent > 0.0f) || brickDepth < 0 || brickDepth > kMaxBrickDepth)
+  if (!(extent > 0.0f) || !std::isfinite(extent) || brickDepth < 0 || brickDepth > kMaxBrickDepth ||
+      nodeCount > bytes.size() || brickCount > bytes.size() / kBrickVol ||
+      (adaptive && (!nodeCount || scene >= Scene::Count)))
     throw std::runtime_error("BrickField::load: bad header");
 
   // Parse into a fresh field and swap it in only once all of it is good.
   BrickField f;
+  if (adaptive) f.generate(scene, extent, brickDepth);
   f.extent_ = extent;
   f.brickDepth_ = brickDepth;
   f.nodes_.reserve(nodeCount);
@@ -237,18 +251,25 @@ void BrickField::load(std::istream& in) {
       }
       for (u32 k = 0; k < 8; ++k) self(self, child0 + k);
     } else if (tag == kTagUniform) {
-      f.nodes_[idx].uniform = r.get<i8>();
+      const i8 value = r.get<i8>();
+      if (adaptive && value) throw std::runtime_error("BrickField::load: invalid generator tag");
+      f.nodes_[idx].uniform = adaptive ? f.uniformSign(f.generator_.density, idx) : value;
     } else if (tag == kTagBrick) {
-      if (int(n.depth) != brickDepth) throw std::runtime_error("BrickField::load: brick above brickDepth");
+      if (!adaptive && int(n.depth) != brickDepth) throw std::runtime_error("BrickField::load: brick above brickDepth");
       if (order.size() >= brickCount) throw std::runtime_error("BrickField::load: more bricks than counted");
       f.nodes_[idx].brick = static_cast<u32>(order.size());
+      if (adaptive) {
+        f.setEdited(idx, true);
+        f.markChanged(idx);
+      }
       order.push_back(idx);
     } else {
       throw std::runtime_error("BrickField::load: bad node tag");
     }
   };
   if (nodeCount > 0) {
-    f.nodes_.emplace_back();
+    if (adaptive) f.nodes_[0].uniform = 0;
+    else f.nodes_.emplace_back();
     parse(parse, 0);
   }
   if (f.nodes_.size() != nodeCount || order.size() != brickCount)
@@ -258,6 +279,11 @@ void BrickField::load(std::istream& in) {
     b.scale = r.get<float>();
     b.flags = r.get<u8>();
     r.get(b.corner.data(), b.corner.size());
+  }
+  if (adaptive) {
+    for (const u32 i : order)
+      if (f.bricks_[f.nodes_[i].brick].scale != f.nodeScale(f.nodes_[i].depth))
+        throw std::runtime_error("BrickField::load: bad edit scale");
   }
   // Every corner is in, so the straddle test now sees what the writer saw.
   for (const u32 idx : order) {

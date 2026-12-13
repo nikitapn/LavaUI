@@ -332,13 +332,22 @@ struct LFCmsVolume {
   void updateRegion(const vec3 &lo, const vec3 &hi, bool remesh) {
     ZoneScopedN("CMS update region");
     if (field.empty()) return;
-    if (remesh) {
+    if (remesh || field.generated()) {
       if (gpuActive()) gpuMesher->update(field, lo, hi);
       else mesher.update(field, lo, hi);
     }
     const float margin = field.cellSize() * 2.0f;
-    forgetBrickChunks(lo - vec3(margin), hi + vec3(margin));
-    const uint64_t mask = chunksInBounds(lo - vec3(margin), hi + vec3(margin));
+    const auto [a, b] = field.updateBounds(lo - vec3(margin), hi + vec3(margin));
+    forgetBrickChunks(a, b);
+    uint64_t mask = chunksInBounds(a, b);
+    // A storage limit can move the balanced cut beyond the brush.
+    if (field.generated()) {
+      for (u32 i : changedNodes()) {
+        vec3 p, q;
+        field.nodeBounds(i, p, q);
+        mask |= chunksInBounds(p - vec3(margin), q + vec3(margin));
+      }
+    }
     syncChunks(mask);
   }
 };
@@ -378,10 +387,14 @@ void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
   vol->rebuildAll();
 }
 
+int32_t lf_cms_is_generated(const LFCmsVolume *vol) {
+  return vol && vol->field.generated();
+}
+
 void lf_cms_apply_sphere(LFCmsVolume *vol,
                          float cx, float cy, float cz, float radius,
                          int32_t add, uint8_t material, int32_t paint_only) {
-  if (!vol || vol->field.empty() || vol->field.generated()) return;
+  if (!vol || vol->field.empty()) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isBox = false;
@@ -398,7 +411,7 @@ void lf_cms_apply_box(LFCmsVolume *vol,
                       float hx, float hy, float hz,
                       const float *rot3x3, int32_t add,
                       uint8_t material, int32_t paint_only) {
-  if (!vol || vol->field.empty() || vol->field.generated()) return;
+  if (!vol || vol->field.empty()) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isBox = true;
@@ -467,7 +480,7 @@ void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
                         float cx, float cy, float cz,
                         const float *rot3x3, float scale, int32_t add,
                         uint8_t material, int32_t paint_only) {
-  if (!vol || vol->field.empty() || vol->field.generated() || !stamp || !stamp->grid || !(scale > 0.0f)) return;
+  if (!vol || vol->field.empty() || !stamp || !stamp->grid || !(scale > 0.0f)) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isStamp = true;
@@ -709,10 +722,6 @@ int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
     writeError(error, error_capacity, "invalid volume or path");
     return -1;
   }
-  if (vol->field.generated()) {
-    writeError(error, error_capacity, "generated fields cannot be saved as baked snapshots");
-    return -1;
-  }
   try {
     std::ofstream out(path, std::ios::binary);
     if (!out) {
@@ -740,6 +749,13 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
       return -1;
     }
     vol->field.load(in);
+    if (vol->field.generated() && !vol->mesher.cut().view() && vol->mesher.uniformLevel() < 0) {
+      // A fresh handle has no camera yet. Avoid a full-depth build on load.
+      vol->viewLodEnabled = true;
+      vol->lastCutView = {vec3(0, 0, 4 * vol->field.extent()), 480, vol->pixelError};
+      vol->mesher.setView(vol->lastCutView);
+      if (vol->gpuMesher) vol->gpuMesher->setView(vol->lastCutView);
+    }
     vol->rebuildAll();
     return 0;
   } catch (const std::exception &e) {

@@ -73,7 +73,7 @@ public:
   const std::optional<LodView>& view() const { return view_; }
 
   // Faces are contoured at the finer neighbour's stride only in this mode.
-  bool  mixed() const { return (lod_ || view_) && uniformLevel_ < 0; }
+  bool  mixed() const { return edited_ || ((lod_ || view_) && uniformLevel_ < 0); }
 
   void rebuild(const BrickField& field);
   // Forget shape and error tests only where [lo, hi] reaches, then recut.
@@ -114,6 +114,7 @@ private:
 
   const Block& leaf(LatticeIndex b) const;
   void split(const BrickField& field, u32 i, CutReason reason);
+  bool trySplit(const BrickField& field, u32 i, CutReason reason);
   void chooseCut(const BrickField& field, u32 i);
   void balanceCut(const BrickField& field);
   void staleAround(const std::vector<Block>& before, u32 old, u32 now);
@@ -131,6 +132,7 @@ private:
   std::vector<u8> stale_;
   int depth_ = 0;
   int   uniformLevel_ = -1;
+  bool  edited_ = false;
   bool  lod_ = false;
   float lodAngleDeg_ = kNormalAngleThresholdDeg;
   std::optional<LodView> view_;
