@@ -917,9 +917,9 @@ class PixelArenas {
 /// another client's must neither show nor drop its frames.
 class VideoLeases {
  public:
-  /// Three is what a player cycles through; the rest is room to replace a set
-  /// at a new size before the old one is detached.
-  static constexpr size_t kPerSession = 8;
+  /// Forge can have two targets with three buffers each. Replacing its
+  /// Vulkan device requires one new set per target before retiring either.
+  static constexpr size_t kPerSession = 12;
 
   bool full(const void *session) const {
     std::lock_guard lock(mutex_);

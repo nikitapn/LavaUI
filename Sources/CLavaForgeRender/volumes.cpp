@@ -115,6 +115,85 @@ uint32_t WaxVolumes::add(uint32_t x, uint32_t y, uint32_t z, char *error, size_t
   return handle;
 }
 
+// The particles and frame counter are the persistent simulation state. The
+// next draw reconstructs the grid and surface from them on the new device.
+uint32_t WaxVolumes::clone(const WaxVolumes &source, uint32_t handle,
+                           char *error, size_t cap) {
+  auto found = source.volumes.find(handle);
+  if (found == source.volumes.end()) {
+    say(error, cap, "unknown source volume %u", handle);
+    return 0;
+  }
+  const Volume &old = found->second;
+  const uint32_t cloned = add(old.res[0], old.res[1], old.res[2], error, cap);
+  if (!cloned || !old.initialized) return cloned;
+
+  Volume &volume = volumes.at(cloned);
+  Gpu &from = source.gpu;
+  Allocation staging;
+  VkCommandBuffer cmd = VK_NULL_HANDLE;
+  const VkCommandBufferAllocateInfo cmdInfo{
+    .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+    .commandPool = from.pool,
+    .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY,
+    .commandBufferCount = 1,
+  };
+  bool ok = from.allocateShared(staging, old.particles.size, VK_BUFFER_USAGE_TRANSFER_DST_BIT) &&
+            vkAllocateCommandBuffers(from.device, &cmdInfo, &cmd) == VK_SUCCESS;
+  if (ok) {
+    const VkCommandBufferBeginInfo begin{
+      .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+      .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    };
+    ok = vkBeginCommandBuffer(cmd, &begin) == VK_SUCCESS;
+  }
+  if (ok) {
+    barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    const VkBufferCopy region{.size = old.particles.size};
+    vkCmdCopyBuffer(cmd, old.particles.buffer, staging.buffer, 1, &region);
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    const VkSubmitInfo submit{
+      .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+      .commandBufferCount = 1,
+      .pCommandBuffers = &cmd,
+    };
+    ok = vkEndCommandBuffer(cmd) == VK_SUCCESS &&
+         vkQueueSubmit(from.queue, 1, &submit, VK_NULL_HANDLE) == VK_SUCCESS &&
+         vkQueueWaitIdle(from.queue) == VK_SUCCESS;
+  }
+  if (cmd) vkFreeCommandBuffers(from.device, from.pool, 1, &cmd);
+  if (ok) {
+    Allocation particles;
+    ok = gpu.upload(particles, staging.mapped, old.particles.size,
+                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT);
+    if (ok) {
+      gpu.release(volume.particles);
+      volume.particles = particles;
+      const VkDescriptorBufferInfo info{.buffer = particles.buffer, .range = particles.size};
+      const VkWriteDescriptorSet write{
+        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+        .dstSet = volume.set,
+        .dstBinding = 0,
+        .descriptorCount = 1,
+        .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+        .pBufferInfo = &info,
+      };
+      vkUpdateDescriptorSets(gpu.device, 1, &write, 0, nullptr);
+      volume.initialized = true;
+      volume.frameCounter = old.frameCounter;
+    }
+  }
+  from.release(staging);
+  if (!ok) {
+    say(error, cap, "could not transfer the fluid particles for volume %u", handle);
+    remove(cloned);
+    return 0;
+  }
+  return cloned;
+}
+
 void WaxVolumes::remove(uint32_t handle) {
   auto it = volumes.find(handle);
   if (it == volumes.end()) return;
@@ -135,7 +214,8 @@ bool WaxVolumes::makeVolume(Volume &v, char *error, size_t cap) {
                     VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
                     VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
                 : 0;
-  if (!local(v.particles, VkDeviceSize(v.particleCount()) * 8 * sizeof(float), 0) ||
+  if (!local(v.particles, VkDeviceSize(v.particleCount()) * 8 * sizeof(float),
+             VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
       !local(v.field, VkDeviceSize(v.points()) * sizeof(float), 0) ||
       !local(v.vertices, nCells * sizeof(LFVertex),
              VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | rtInput) ||

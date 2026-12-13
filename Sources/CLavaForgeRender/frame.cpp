@@ -376,6 +376,9 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     }
   } else if (volumesDrawn) {
     // Update each volume's firstInstance to match this target's instance table row.
+    // The main viewport may still be reading the shared indirect command.
+    barrier(b.cmd, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     for (const auto &v : frame.volumes) {
       vkCmdUpdateBuffer(b.cmd, v.volume->command.buffer,
                         offsetof(VkDrawIndexedIndirectCommand, firstInstance),

@@ -95,7 +95,7 @@ bool Gpu::pickDevice(const char *node, char *error, size_t cap) {
   return false;
 }
 
-bool Gpu::createDevice(char *error, size_t cap) {
+bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
   uint32_t n = 0;
   vkGetPhysicalDeviceQueueFamilyProperties(physical, &n, nullptr);
   std::vector<VkQueueFamilyProperties> families(n);
@@ -163,10 +163,7 @@ bool Gpu::createDevice(char *error, size_t cap) {
       enabledExts.push_back(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
     }
 #endif
-    const bool disableRt =
-      std::getenv("LAVA_FORGE_NO_RT") != nullptr &&
-      std::strcmp(std::getenv("LAVA_FORGE_NO_RT"), "1") == 0;
-    if (!disableRt &&
+    if (rayTracing &&
         hasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
         hasExtension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
         hasExtension(available, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME)) {
@@ -410,6 +407,11 @@ bool Gpu::upload(Allocation &out, const void *bytes, VkDeviceSize size,
     vkBeginCommandBuffer(cmd, &begin);
     VkBufferCopy region{.size = size};
     vkCmdCopyBuffer(cmd, staging.buffer, out.buffer, 1, &region);
+    if (usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) {
+      barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
     vkEndCommandBuffer(cmd);
     VkSubmitInfo submit{
       .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,

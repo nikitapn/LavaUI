@@ -39,6 +39,15 @@ extern "C" {
 LFRenderer *lf_renderer_create(const char *render_node,
                                const uint64_t *modifiers, size_t modifier_count,
                                char *error, size_t error_capacity) {
+  const char *disabled = std::getenv("LAVA_FORGE_NO_RT");
+  return lf_renderer_create_with_ray_tracing(
+      render_node, modifiers, modifier_count,
+      !disabled || std::strcmp(disabled, "1") != 0, error, error_capacity);
+}
+
+LFRenderer *lf_renderer_create_with_ray_tracing(
+    const char *render_node, const uint64_t *modifiers, size_t modifier_count,
+    int ray_tracing, char *error, size_t error_capacity) {
   auto *r = new LFRenderer();
   VkApplicationInfo app{
     .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
@@ -149,7 +158,7 @@ LFRenderer *lf_renderer_create(const char *render_node,
     delete r;
     return nullptr;
   }
-  if (!r->gpu.createDevice(error, error_capacity) ||
+  if (!r->gpu.createDevice(ray_tracing != 0, error, error_capacity) ||
       !r->createPipeline(error, error_capacity)) {
     delete r;
     return nullptr;
@@ -347,6 +356,11 @@ int32_t lf_renderer_end_mesh_batch(LFRenderer *r) { return r->meshes.endBatch() 
 uint32_t lf_renderer_create_volume(LFRenderer *r, uint32_t x, uint32_t y,
                                    uint32_t z, char *error, size_t error_capacity) {
   return r->wax.add(x, y, z, error, error_capacity);
+}
+
+uint32_t lf_renderer_clone_volume(LFRenderer *destination, LFRenderer *source,
+                                  uint32_t handle, char *error, size_t error_capacity) {
+  return destination->wax.clone(source->wax, handle, error, error_capacity);
 }
 
 void lf_renderer_destroy_volume(LFRenderer *r, uint32_t handle) {

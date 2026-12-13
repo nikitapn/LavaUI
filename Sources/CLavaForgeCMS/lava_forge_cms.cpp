@@ -506,6 +506,9 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *queue,
                                uint32_t queue_family) {
   if (!vol || !physical_device || !device || !queue) return 0;
+  // A replacement Vulkan device has no cached brick meshes. Rebuild from
+  // the live field while the old device still exists to destroy its mesher.
+  const bool rebuild = vol->gpuActive() && !vol->field.empty();
   try {
     cms::ComputeContext ctx{};
     ctx.physical = static_cast<VkPhysicalDevice>(physical_device);
@@ -520,11 +523,13 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
     } else if (vol->lastCutView.eye.x < 1e20f) {
       vol->gpuMesher->setView(vol->lastCutView);
     }
+    if (rebuild) vol->rebuildAll();
     return 1;
   } catch (const std::exception &e) {
     std::fprintf(stderr, "[cms] GPU mesher init failed (falling back to CPU): %s\n", e.what());
     vol->gpuMesher.reset();
     vol->useGpu = false;
+    if (rebuild) vol->rebuildAll();
     return 0;
   }
 }

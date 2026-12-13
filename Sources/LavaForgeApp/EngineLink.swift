@@ -39,9 +39,13 @@ final class EngineLink: @unchecked Sendable {
     private var sets = BufferSets()
     /// A set whose buffers are still arriving, by slot.
     private var arriving: (generation: UInt32, count: UInt32, handles: [UInt32: UInt32])?
+    /// Replacement sets stay separate until the new renderer presents them.
+    private var staged: [UInt32: (generation: UInt32, width: UInt32, height: UInt32, count: UInt32, handles: [UInt32: UInt32])] = [:]
     private var latest: (frame: VideoFrame, generation: UInt32)?
     /// Secondary render target (target == 1): separate Camera Preview window.
     private var previewSets = BufferSets()
+    private var previewOpen = false
+    private var switchingRenderer = false
     private var previewArriving: (generation: UInt32, count: UInt32, handles: [UInt32: UInt32])?
     private var previewLatest: (frame: VideoFrame, generation: UInt32)?
     private var shownThisSecond = 0
@@ -79,6 +83,9 @@ final class EngineLink: @unchecked Sendable {
         get { lock.lock(); defer { lock.unlock() }; return _preferredRenderNode }
         set { lock.lock(); _preferredRenderNode = newValue; lock.unlock() }
     }
+
+    /// Main-thread preference applied when the engine creates its Vulkan device.
+    var rayTracingEnabled = true
 
     init(host: any GPUResourceHost) {
         videoHost = host as? any VideoFrameHost
@@ -184,6 +191,7 @@ final class EngineLink: @unchecked Sendable {
         // debug build, with the viewport frozen on its last frame and the
         // app none the wiser until it ended. A user's own setting wins.
         var env = ProcessInfo.processInfo.environment
+        env["LAVA_FORGE_NO_RT"] = rayTracingEnabled ? nil : "1"
         if env["SWIFT_BACKTRACE"] == nil {
             env["SWIFT_BACKTRACE"] = "enable=yes,interactive=no,color=no,threads=crashed,"
                 + "registers=none,images=none,symbolicate=fast"
@@ -293,6 +301,8 @@ final class EngineLink: @unchecked Sendable {
                 gone += previewSets.reset()
                 if let partial = previewArriving { gone += partial.handles.values }
                 previewArriving = nil
+                gone += staged.values.flatMap { $0.handles.values }
+                staged.removeAll()
                 lock.unlock()
                 for handle in gone { videoHost?.detachVideoBuffer(handle) }
                 if restartWhenStopped {
@@ -326,6 +336,37 @@ final class EngineLink: @unchecked Sendable {
         }
     }
 
+    func setRayTracing(_ enabled: Bool, completion: @escaping @Sendable (String?) -> Void) {
+        lock.lock()
+        guard let engine else {
+            lock.unlock()
+            completion("The engine is unavailable.")
+            return
+        }
+        switchingRenderer = true
+        let instance = epoch
+        lock.unlock()
+        commandQueue.async { [self] in
+            let failure: String?
+            do {
+                try blockingCall(timeout: 65) { try await engine.setRayTracing(enabled: enabled) }
+                failure = nil
+            } catch let error as EngineFailure {
+                failure = error.message
+            } catch {
+                failure = "Could not switch ray tracing: \(error)"
+            }
+            MainQueue.async { [self] in
+                lock.lock()
+                switchingRenderer = false
+                let current = instance == epoch && pid != 0
+                lock.unlock()
+                completion(current ? failure : "The engine stopped during the ray tracing switch.")
+                ViewInvalidation.markNeedsRedraw()
+            }
+        }
+    }
+
     /// An `[unreliable]` call, sent from the calling thread at once.
     ///
     /// Nothing comes back, so it need not wait its turn on the command queue,
@@ -351,7 +392,7 @@ final class EngineLink: @unchecked Sendable {
 
     fileprivate func hello(engine reference: String, instance: Int) {
         guard isCurrent(instance),
-              let proxy = ForgeReference.connect(reference, as: ForgeEngine.self, timeoutMs: 5000)
+              let proxy = ForgeReference.connect(reference, as: ForgeEngine.self, timeoutMs: 60000)
         else { return }
         lock.lock()
         engine = proxy
@@ -382,8 +423,17 @@ final class EngineLink: @unchecked Sendable {
     }
 
     fileprivate func attach(target: UInt32, generation: UInt32, slot: UInt32, count: UInt32,
-                            dmabuf: Int32, layout: ForgeBufferLayout, instance: Int) {
-        guard isCurrent(instance), let videoHost else { return }
+                            dmabuf: Int32, layout: ForgeBufferLayout, staged isStaged: Bool, instance: Int) -> Bool {
+        guard isCurrent(instance), let videoHost else { return false }
+        if isStaged {
+            lock.lock()
+            let previous = staged[target]
+            let retiring = target == 1 ? previewSets.retiring : sets.retiring
+            let canAttach = (target != 1 || previewOpen)
+                && retiring.isEmpty && (previous == nil || previous?.generation == generation)
+            lock.unlock()
+            guard canAttach else { return false }
+        }
         let wanted = VideoBufferLayout(
             width: layout.width, height: layout.height, fourcc: layout.fourcc,
             modifier: layout.modifier, offset: layout.planeOffset, stride: layout.stride
@@ -391,6 +441,18 @@ final class EngineLink: @unchecked Sendable {
         let handle = videoHost.attachVideoBuffer(fd: dmabuf, layout: wanted)
 
         lock.lock()
+        if isStaged {
+            if target == 1 && !previewOpen {
+                lock.unlock()
+                if let handle { videoHost.detachVideoBuffer(handle) }
+                return false
+            }
+            if let handle {
+                staged[target, default: (generation, layout.width, layout.height, count, [:])].handles[slot] = handle
+            }
+            lock.unlock()
+            return handle != nil
+        }
         let isPreview = target == 1
         var curArriving = isPreview ? previewArriving : arriving
         if curArriving?.generation != generation { curArriving = (generation, count, [:]) }
@@ -406,7 +468,7 @@ final class EngineLink: @unchecked Sendable {
             lock.unlock()
             for made in partial { videoHost.detachVideoBuffer(made) }
             notice("The compositor refused a \(layout.width)×\(layout.height) frame buffer.")
-            return
+            return false
         }
         curArriving!.handles[slot] = handle
         var done: BufferSets.Set?
@@ -422,16 +484,41 @@ final class EngineLink: @unchecked Sendable {
             arriving = curArriving
             if let done { sets.arrived(done) }
         }
+        let superseded = done == nil ? nil : staged.removeValue(forKey: target)
         lock.unlock()
+        if let superseded {
+            for handle in superseded.handles.values { videoHost.detachVideoBuffer(handle) }
+        }
+        return true
+    }
+
+    fileprivate func discardStagedBuffers(target: UInt32, generation: UInt32, instance: Int) {
+        guard isCurrent(instance) else { return }
+        lock.lock()
+        let discarded = staged[target]?.generation == generation ? staged.removeValue(forKey: target) : nil
+        lock.unlock()
+        if let discarded {
+            for handle in discarded.handles.values { videoHost?.detachVideoBuffer(handle) }
+        }
     }
 
     fileprivate func present(target: UInt32, generation: UInt32, slot: UInt32, fence: Int32?, instance: Int) {
         guard isCurrent(instance) else { return }
         let isPreview = target == 1
         lock.lock()
-        let handle = isPreview
-            ? previewSets.handle(generation: generation, index: slot)
-            : sets.handle(generation: generation, index: slot)
+        let replacement = staged[target]
+        let stagedSet: BufferSets.Set?
+        if let replacement, replacement.generation == generation,
+           replacement.handles.count == Int(replacement.count) {
+            stagedSet = .init(generation: generation,
+                              handles: (0..<replacement.count).compactMap { replacement.handles[$0] },
+                              width: replacement.width, height: replacement.height)
+        } else {
+            stagedSet = nil
+        }
+        let handle = stagedSet.flatMap { slot < $0.handles.count ? $0.handles[Int(slot)] : nil }
+            ?? (isPreview ? previewSets.handle(generation: generation, index: slot)
+                          : sets.handle(generation: generation, index: slot))
         lock.unlock()
         guard let handle, let videoHost else { return }
         let shown = fence.map { videoHost.showVideoBuffer(handle, ready: $0) }
@@ -439,6 +526,14 @@ final class EngineLink: @unchecked Sendable {
         guard let frame = shown else { return }
         var rate: Int?
         lock.lock()
+        if isPreview && !previewOpen {
+            lock.unlock()
+            return
+        }
+        if let stagedSet, staged[target]?.generation == generation {
+            staged.removeValue(forKey: target)
+            if isPreview { previewSets.arrived(stagedSet) } else { sets.arrived(stagedSet) }
+        }
         if isPreview {
             previewLatest = (frame, generation)
         } else {
@@ -511,16 +606,24 @@ final class EngineLink: @unchecked Sendable {
         }
     }
 
+    func beginPreview() {
+        lock.lock()
+        previewOpen = true
+        lock.unlock()
+    }
+
     /// Clears the preview target's cached frame and detaches its buffers when
     /// the Camera Preview window closes.
     func clearPreview() {
         lock.lock()
+        previewOpen = false
         previewLatest = nil
         lock.unlock()
         FrameTasks.after { [self] in
             lock.lock()
             var gone = previewSets.reset()
             if let partial = previewArriving { gone += partial.handles.values }
+            if let replacement = staged.removeValue(forKey: 1) { gone += replacement.handles.values }
             previewArriving = nil
             lock.unlock()
             for handle in gone { videoHost?.detachVideoBuffer(handle) }
@@ -531,7 +634,7 @@ final class EngineLink: @unchecked Sendable {
     /// the buffer book allows reaches the engine.
     func setSize(width: Float, height: Float) {
         lock.lock()
-        let hasEngine = engine != nil
+        let hasEngine = engine != nil && !switchingRenderer && staged[0] == nil
         let wanted = hasEngine
             ? sets.request(width: UInt32(max(0, width.rounded())), height: UInt32(max(0, height.rounded())))
             : nil
@@ -583,9 +686,13 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
     }
 
     override func attachBuffer(target: UInt32, generation: UInt32, slot: UInt32, count: UInt32,
-                               dmabuf: UniqueFD, layout: ForgeBufferLayout) {
+                               dmabuf: UniqueFD, layout: ForgeBufferLayout, staged: Bool) -> Bool {
         link?.attach(target: target, generation: generation, slot: slot, count: count,
-                     dmabuf: dmabuf.rawValue, layout: layout, instance: epoch)
+                     dmabuf: dmabuf.rawValue, layout: layout, staged: staged, instance: epoch) ?? false
+    }
+
+    override func discardStagedBuffers(target: UInt32, generation: UInt32) {
+        link?.discardStagedBuffers(target: target, generation: generation, instance: epoch)
     }
 
     override func present(target: UInt32, generation: UInt32, slot: UInt32, done: UniqueFD) {

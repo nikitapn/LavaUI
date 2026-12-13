@@ -63,6 +63,7 @@ struct WaxVolumes {
   /// Room for a volume of this many cells along each axis (2…256): its
   /// handle, never 0, or 0 with a reason in `error`.
   uint32_t add(uint32_t x, uint32_t y, uint32_t z, char *error, size_t cap);
+  uint32_t clone(const WaxVolumes &source, uint32_t handle, char *error, size_t cap);
   /// Frees a volume once the GPU is done with it; unknown handles are ignored.
   void remove(uint32_t handle);
 

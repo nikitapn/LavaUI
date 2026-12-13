@@ -202,8 +202,11 @@ interface ForgeViewport {
 
   /// Buffer `slot` of set `generation` on render `target` (0 = main viewport,
   /// 1 = camera preview), which has `count` buffers.
-  void AttachBuffer(target: in u32, generation: in u32, slot: in u32, count: in u32,
-                    dmabuf: in fd, layout: in ForgeBufferLayout);
+  boolean AttachBuffer(target: in u32, generation: in u32, slot: in u32, count: in u32,
+                       dmabuf: in fd, layout: in ForgeBufferLayout, staged: in boolean);
+
+  /// Drops replacement renderer buffers if the device switch fails.
+  void DiscardStagedBuffers(target: in u32, generation: in u32);
 
   /// Buffer `slot` on `target` holds a frame; `done` is a sync_file that
   /// signals when the engine's GPU work has finished.
@@ -402,6 +405,9 @@ interface ForgeEngine {
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.
   [unreliable] void Crash();
+
+  /// Rebuilds the Vulkan renderer while keeping the scene and engine alive.
+  void SetRayTracing(enabled: in boolean) raises(EngineFailure);
 }
 
 // ─── Embeddable Scene Player (`BakedScene` ↔ `LavaForgeEngine --play`) ──────

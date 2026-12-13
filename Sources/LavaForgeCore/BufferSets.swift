@@ -6,8 +6,8 @@
 /// what LavaPlayer learnt the hard way (its video went black for a frame or two
 /// on every resize), and this is the same rule in a form a test can hold.
 ///
-/// It also keeps the compositor's cap honest: a connection may hold eight video
-/// buffers, a set is three, so at most one resize may be in flight. A size
+/// Keep at most one resize in flight per target so the compositor has room
+/// for both its current and replacement sets. A size
 /// asked for while one is pending is asked for again once it settles — the
 /// viewport calls `request` on every paint, so the newest size always wins.
 public struct BufferSets: Equatable, Sendable {

@@ -99,11 +99,14 @@ final class ForgeSession: @unchecked Sendable {
     }
 
     static let gpuSettingKey = "engine.gpu"
+    private static let rayTracingSettingKey = "engine.rayTracing"
 
     /// Discovered GPU choices (`auto` + each `/dev/dri/renderD*` node).
     let availableGPUs: [GPUOption]
     /// Active GPU preference (`"auto"` or a `/dev/dri/renderD*` path).
     var gpuPreference: String
+    private(set) var rayTracingEnabled: Bool
+    private(set) var isSwitchingRayTracing = false
 
     struct LibraryStamp: Equatable {
         var path: String
@@ -148,8 +151,12 @@ final class ForgeSession: @unchecked Sendable {
         let savedGPU = AppSettings.string(forKey: Self.gpuSettingKey)
         let chosen = Self.resolveGPUPreference(envGPU ?? savedGPU ?? "auto", in: gpus)
         self.gpuPreference = chosen
+        let rayTracingEnabled = AppSettings.bool(forKey: Self.rayTracingSettingKey)
+            ?? (ProcessInfo.processInfo.environment["LAVA_FORGE_NO_RT"] != "1")
+        self.rayTracingEnabled = rayTracingEnabled
         link = EngineLink(host: host)
         link.preferredRenderNode = (chosen == "auto") ? nil : chosen
+        link.rayTracingEnabled = rayTracingEnabled
         builder = project.map { ScriptBuilder(project: $0) }
         link.onStatus = { [unowned self] in statusChanged($0) }
         link.onScene = { [unowned self] in scene = $0 }
@@ -282,6 +289,7 @@ final class ForgeSession: @unchecked Sendable {
 
     func openCameraPreview(for nodeID: Int32) {
         let cam = scene.selectedCamera
+        link.beginPreview()
         link.send("SetPreviewCamera") { try await $0.setPreviewCamera(node: nodeID) }
         guard previewWindow == nil else { return }
         let title = selectedEntry.map { "Camera — \($0.name)" } ?? "Camera Preview"
@@ -690,6 +698,23 @@ final class ForgeSession: @unchecked Sendable {
             link.preferredRenderNode = resolved
         }
         restartEngine()
+    }
+
+    func toggleRayTracing() {
+        guard isRunning, !isSwitchingRayTracing else { return }
+        let enabled = !rayTracingEnabled
+        isSwitchingRayTracing = true
+        link.setRayTracing(enabled) { [weak self] failure in
+            guard let self else { return }
+            isSwitchingRayTracing = false
+            if let failure {
+                notice = failure
+                return
+            }
+            rayTracingEnabled = enabled
+            AppSettings.set(enabled, forKey: Self.rayTracingSettingKey)
+            link.rayTracingEnabled = enabled
+        }
     }
 
     private static func discoverGPUs() -> [GPUOption] {

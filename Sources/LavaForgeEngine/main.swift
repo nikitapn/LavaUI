@@ -97,6 +97,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
         try engine.start(renderNode: renderNode, modifiers: modifiers)
     }
 
+    override func setRayTracing(enabled: Bool) throws {
+        try engine.setRayTracing(enabled)
+    }
+
     override func resize(width: UInt32, height: UInt32) throws {
         try engine.resize(width: width, height: height)
     }

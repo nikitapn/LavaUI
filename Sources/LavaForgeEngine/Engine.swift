@@ -16,18 +16,20 @@ final class Engine: @unchecked Sendable {
     var authored: Scene
     let scripts = ScriptHost()
 
-    /// Every mesh a node can name. The data goes to the renderer once and is
-    /// not kept; until there is a renderer it waits in `unuploaded`.
+    /// CPU mesh data survives Vulkan device replacement, including imported assets.
     var meshes = MeshLibrary()
     var meshHandles: [Int32: UInt32] = [:]
-    var unuploaded: [Int32: MeshData] = [:]
+    private var meshData: [Int32: MeshData] = [:]
     let cubeMesh: Int32
     let sphereMesh: Int32
     let planeMesh: Int32
     /// Cached asset mesh IDs by standardized file path, so loading a scene
     /// that references the same `.glb` across many nodes parses it once.
     private var assetMeshes: [String: [Int32?]] = [:]
-    let textures = TextureCache()
+    private var texturedAssets: [(model: GLTFModel, key: String, ids: [Int32?])] = []
+    var textures = TextureCache()
+    private var rendererConfig: (node: String, modifiers: [UInt64])?
+    private var rayTracingEnabled = ProcessInfo.processInfo.environment["LAVA_FORGE_NO_RT"] != "1"
     var environmentPath: String?
     private var agentServer: ForgeAgentServer?
     /// The renderer's volume for each metaball node, made the first time it
@@ -148,11 +150,11 @@ final class Engine: @unchecked Sendable {
     init(loop: EngineLoop) {
         self.loop = loop
         cubeMesh = meshes.add("Cube", bounds: MeshData.cube.bounds!, source: .primitive(.cube))
-        unuploaded[cubeMesh] = MeshData.cube
+        meshData[cubeMesh] = MeshData.cube
         sphereMesh = meshes.add("Sphere", bounds: MeshData.sphere.bounds!, source: .primitive(.sphere))
-        unuploaded[sphereMesh] = MeshData.sphere
+        meshData[sphereMesh] = MeshData.sphere
         planeMesh = meshes.add("Plane", bounds: MeshData.plane.bounds!, source: .primitive(.plane))
-        unuploaded[planeMesh] = MeshData.plane
+        meshData[planeMesh] = MeshData.plane
         authored = DemoScene.make(cube: cubeMesh)
         scene = authored
         let envPort = ProcessInfo.processInfo.environment["LAVA_FORGE_AGENT_PORT"]
@@ -169,25 +171,127 @@ final class Engine: @unchecked Sendable {
 
     func start(renderNode node: String, modifiers: [UInt64]) throws -> String {
         if let renderer { return String(cString: lf_renderer_device_name(renderer)) }
-        var error = [CChar](repeating: 0, count: 512)
-        renderer = modifiers.withUnsafeBufferPointer { mods in
-            lf_renderer_create(node, mods.baseAddress, mods.count, &error, error.count)
+        let fresh = try makeRenderer(node: node, modifiers: modifiers, rayTracing: rayTracingEnabled)
+        do {
+            meshHandles = try uploadMeshes(to: fresh)
+        } catch {
+            lf_renderer_destroy(fresh)
+            throw error
         }
-        guard let renderer else {
-            let reason = cText(error)
-            log("no renderer: \(reason)")
-            throw EngineFailure(message: "The engine could not start its renderer: \(reason)")
-        }
-        let name = String(cString: lf_renderer_device_name(renderer))
+        renderer = fresh
+        rendererConfig = (node, modifiers)
+        loop.setExtraPollFd(lf_renderer_shader_watch_fd(fresh))
+        let name = String(cString: lf_renderer_device_name(fresh))
         log("rendering on \(name) (\(node))")
-        lf_renderer_set_debug_view(renderer, debugView)
-        loop.setExtraPollFd(lf_renderer_shader_watch_fd(renderer))
-        for (id, data) in unuploaded.sorted(by: { $0.key < $1.key }) {
-            try upload(data, as: id, name: meshes.entries[Int(id)].name)
-        }
-        unuploaded = [:]
         sendScene()
         return name
+    }
+
+    func setRayTracing(_ enabled: Bool) throws {
+        guard enabled != rayTracingEnabled else { return }
+        guard let old = renderer, let config = rendererConfig, let outbox else {
+            throw EngineFailure(message: "Ray tracing can be changed once the renderer has started.")
+        }
+
+        let fresh = try makeRenderer(node: config.node, modifiers: config.modifiers, rayTracing: enabled)
+        var committed = false
+        defer { lf_renderer_destroy(committed ? old : fresh) }
+
+        let handles = try uploadMeshes(to: fresh)
+        let newTextures = TextureCache()
+        for asset in texturedAssets {
+            newTextures.register(model: asset.model, assetKey: asset.key, meshIDs: asset.ids,
+                                 renderer: fresh, log: log)
+        }
+        try textures.validateReplacement(newTextures)
+        try textures.copyEnvironment(to: newTextures, renderer: fresh, log: log)
+        var chunkMeshes: [Int32: [UInt32: UInt32]] = [:]
+        for (id, entry) in cmsVolumes {
+            var chunks: [UInt32: UInt32] = [:]
+            for chunk in 0..<LF_CMS_MAX_CHUNKS {
+                if let handle = try uploadCmsChunk(chunk, from: entry.vol, to: fresh) {
+                    chunks[chunk] = handle
+                }
+            }
+            chunkMeshes[id] = chunks
+        }
+
+        var newVolumeHandles = volumeHandles
+        for (id, volume) in volumeHandles where volume.handle != 0 {
+            var error = [CChar](repeating: 0, count: 256)
+            let handle = lf_renderer_clone_volume(fresh, old, volume.handle, &error, error.count)
+            guard handle != 0 else {
+                throw EngineFailure(message: "Could not restore the fluid volume: \(cText(error))")
+            }
+            newVolumeHandles[id] = (handle, volume.resolution)
+        }
+
+        let targets: [(id: UInt32, width: UInt32, height: UInt32, generation: UInt32)] = [
+            (0, width, height, generation + 1),
+            (1, previewWidth, previewHeight, previewGeneration + 1)
+        ].filter { $0.1 > 0 && $0.2 > 0 }
+        do {
+            for target in targets {
+                try attachTarget(target.id, width: target.width, height: target.height,
+                                 generation: target.generation, renderer: fresh, outbox: outbox, staged: true)
+            }
+        } catch {
+            for target in targets {
+                try? outbox.sendAndWait("DiscardStagedBuffers") {
+                    try await $0.discardStagedBuffers(target: target.id, generation: target.generation)
+                }
+            }
+            throw error
+        }
+
+        renderer = fresh
+        textures = newTextures
+        meshHandles = handles
+        rayTracingEnabled = enabled
+        loop.setExtraPollFd(lf_renderer_shader_watch_fd(fresh))
+        volumeHandles = newVolumeHandles
+        for (id, chunks) in chunkMeshes {
+            guard var entry = cmsVolumes[id] else { continue }
+            entry.chunkMeshes = chunks
+            bindCmsDevice(entry.vol, renderer: fresh)
+            cmsVolumes[id] = entry
+            syncDirtyCmsChunks(nodeID: id, renderer: fresh)
+        }
+        for target in targets {
+            activateTarget(target.id, width: target.width, height: target.height, generation: target.generation)
+        }
+        dirty = true
+        committed = true
+    }
+
+    private func makeRenderer(node: String, modifiers: [UInt64], rayTracing: Bool) throws -> OpaquePointer {
+        var error = [CChar](repeating: 0, count: 512)
+        let renderer = modifiers.withUnsafeBufferPointer { mods in
+            lf_renderer_create_with_ray_tracing(node, mods.baseAddress, mods.count,
+                                                rayTracing ? 1 : 0, &error, error.count)
+        }
+        guard let renderer else {
+            throw EngineFailure(message: "The engine could not start its renderer: \(cText(error))")
+        }
+        lf_renderer_set_debug_view(renderer, debugView)
+        return renderer
+    }
+
+    private func uploadMeshes(to renderer: OpaquePointer) throws -> [Int32: UInt32] {
+        var handles: [Int32: UInt32] = [:]
+        lf_renderer_begin_mesh_batch(renderer)
+        do {
+            for (id, data) in meshData.sorted(by: { $0.key < $1.key }) {
+                handles[id] = try upload(data, to: renderer, name: meshes.entries[Int(id)].name)
+            }
+        } catch {
+            _ = lf_renderer_end_mesh_batch(renderer)
+            throw error
+        }
+        guard lf_renderer_end_mesh_batch(renderer) != 0 else {
+            throw EngineFailure(message: "The renderer could not upload scene meshes.")
+        }
+        return handles
     }
 
     func select(_ node: Int32) {
@@ -361,9 +465,9 @@ final class Engine: @unchecked Sendable {
     func setLightConfig(node id: Int32, _ raw: LightConfig) {
         guard scene[id]?.light != nil else { return }
         var config = raw
-        config.intensity = max(0, min(config.intensity, 200))
-        config.range = max(0, min(config.range, 500))
-        config.radius = max(0.01, min(config.radius, 10))
+        config.intensity = max(0, config.intensity)
+        config.range = max(0, config.range)
+        config.radius = max(0.01, config.radius)
         config.innerAngleDegrees = max(1, min(config.innerAngleDegrees, 89))
         config.outerAngleDegrees = max(config.innerAngleDegrees, min(config.outerAngleDegrees, 90))
         edit("Light Settings", key: "light \(id)") {
@@ -686,6 +790,7 @@ final class Engine: @unchecked Sendable {
                         textures.register(model: model, assetKey: key, meshIDs: uploaded,
                                           renderer: renderer, log: log)
                     }
+                    texturedAssets.append((model, key, uploaded))
                     assetMeshes[key] = uploaded
                     ids = uploaded
                 }
@@ -992,16 +1097,14 @@ final class Engine: @unchecked Sendable {
     func addMesh(_ name: String, _ data: MeshData, source: MeshSource? = nil) throws -> Int32? {
         guard data.isValid, let bounds = data.bounds else { return nil }
         let id = meshes.add(name, bounds: bounds, source: source)
-        if renderer != nil {
-            try upload(data, as: id, name: name)
-        } else {
-            unuploaded[id] = data
+        if let renderer {
+            meshHandles[id] = try upload(data, to: renderer, name: name)
         }
+        meshData[id] = data
         return id
     }
 
-    private func upload(_ data: MeshData, as id: Int32, name: String) throws {
-        guard let renderer else { return }
+    private func upload(_ data: MeshData, to renderer: OpaquePointer, name: String) throws -> UInt32 {
         var vertices = [LFVertex](repeating: LFVertex(), count: data.positions.count)
         for i in vertices.indices {
             let p = data.positions[i], n = data.normals[i], uv = data.uvs[i]
@@ -1021,7 +1124,7 @@ final class Engine: @unchecked Sendable {
         guard handle != 0 else {
             throw EngineFailure(message: "Mesh \(name) could not be uploaded: \(cText(error))")
         }
-        meshHandles[id] = handle
+        return handle
     }
 
     /// Reads a glTF model and adds it to the scene under a group named for
@@ -1210,25 +1313,17 @@ final class Engine: @unchecked Sendable {
                         log("CMS chunk uploads failed on the GPU")
                     }
                 }
-                var err = [CChar](repeating: 0, count: 256)
                 for i in 0..<Int(count) {
                     let cid = idsPtr[i]
-                    if let oldHandle = entry.chunkMeshes.removeValue(forKey: cid), oldHandle != 0 {
+                    if let oldHandle = entry.chunkMeshes.removeValue(forKey: cid) {
                         lf_renderer_destroy_mesh(renderer, oldHandle)
                     }
-                    var vPtr: UnsafePointer<LFCmsVertex>?
-                    var vCount: UInt32 = 0
-                    var iPtr: UnsafePointer<UInt32>?
-                    var iCount: UInt32 = 0
-                    lf_cms_chunk_mesh_data(entry.vol, cid, &vPtr, &vCount, &iPtr, &iCount)
-                    guard let vPtr, let iPtr, vCount > 0, iCount > 0 else { continue }
-                    let handle = vPtr.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) { lfVerts in
-                        lf_renderer_create_mesh(renderer, lfVerts, vCount, iPtr, iCount, &err, err.count)
-                    }
-                    if handle != 0 {
-                        entry.chunkMeshes[cid] = handle
-                    } else {
-                        log("CMS chunk \(cid) upload failed: \(cText(err))")
+                    do {
+                        entry.chunkMeshes[cid] = try uploadCmsChunk(cid, from: entry.vol, to: renderer)
+                    } catch let failure as EngineFailure {
+                        log(failure.message)
+                    } catch {
+                        log("CMS chunk \(cid) upload failed: \(error)")
                     }
                 }
             }
@@ -1236,6 +1331,31 @@ final class Engine: @unchecked Sendable {
             cmsVolumes[nodeID] = entry
         }
         reportVoxelStats(nodeID: nodeID)
+    }
+
+    private func uploadCmsChunk(_ id: UInt32, from volume: OpaquePointer,
+                                to renderer: OpaquePointer) throws -> UInt32? {
+        var vertices: UnsafePointer<LFCmsVertex>?
+        var vertexCount: UInt32 = 0
+        var indices: UnsafePointer<UInt32>?
+        var indexCount: UInt32 = 0
+        lf_cms_chunk_mesh_data(volume, id, &vertices, &vertexCount, &indices, &indexCount)
+        guard let vertices, let indices, vertexCount > 0, indexCount > 0 else { return nil }
+        var error = [CChar](repeating: 0, count: 256)
+        let handle = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
+            lf_renderer_create_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
+        }
+        guard handle != 0 else {
+            throw EngineFailure(message: "CMS chunk \(id) upload failed: \(cText(error))")
+        }
+        return handle
+    }
+
+    private func bindCmsDevice(_ volume: OpaquePointer, renderer: OpaquePointer) {
+        var context = LFRenderVulkanContext()
+        lf_renderer_get_vulkan_context(renderer, &context)
+        _ = lf_cms_set_gpu_context(volume, context.physical_device, context.device,
+                                   context.queue, context.queue_family)
     }
 
     private func ensureCmsChunks(for node: SceneNode, renderer: OpaquePointer) -> [UInt32] {
@@ -1257,12 +1377,7 @@ final class Engine: @unchecked Sendable {
             lf_cms_destroy(old.vol)
         }
         guard let vol = lf_cms_create() else { return [] }
-        var vkCtx = LFRenderVulkanContext()
-        lf_renderer_get_vulkan_context(renderer, &vkCtx)
-        if vkCtx.device != nil {
-            _ = lf_cms_set_gpu_context(vol, vkCtx.physical_device, vkCtx.device,
-                                       vkCtx.queue, vkCtx.queue_family)
-        }
+        bindCmsDevice(vol, renderer: renderer)
         var entry = CmsEntry(vol: vol, config: cfg)
         if let old = previous {
             entry.useGpu = old.useGpu
@@ -1438,6 +1553,7 @@ final class Engine: @unchecked Sendable {
             textures.register(model: model, assetKey: standardizedPath, meshIDs: meshIDs,
                               renderer: renderer, log: log)
         }
+        texturedAssets.append((model, standardizedPath, meshIDs))
         assetMeshes[standardizedPath] = meshIDs
 
         let root = ((path as NSString).lastPathComponent as NSString).deletingPathExtension
@@ -1497,28 +1613,37 @@ final class Engine: @unchecked Sendable {
         guard let renderer, let outbox else {
             throw EngineFailure(message: "Resize before Start")
         }
+        let nextGeneration = (target == 1 ? previewGeneration : generation) + 1
+        try attachTarget(target, width: w, height: h, generation: nextGeneration,
+                         renderer: renderer, outbox: outbox)
+        activateTarget(target, width: w, height: h, generation: nextGeneration)
+    }
+
+    private func activateTarget(_ target: UInt32, width w: UInt32, height h: UInt32, generation: UInt32) {
+        if target == 1 {
+            previewGeneration = generation
+            previewWidth = w
+            previewHeight = h
+            previewFree = Set(0..<bufferCount)
+            previewLastDrawn = bufferCount - 1
+        } else {
+            self.generation = generation
+            width = w
+            height = h
+            free = Set(0..<bufferCount)
+            lastDrawn = bufferCount - 1
+        }
+        dirty = true
+    }
+
+    private func attachTarget(_ target: UInt32, width w: UInt32, height h: UInt32,
+                              generation: UInt32, renderer: OpaquePointer, outbox: Outbox,
+                              staged: Bool = false) throws {
         var infos = [LFBufferInfo](repeating: LFBufferInfo(), count: Int(bufferCount))
         var error = [CChar](repeating: 0, count: 512)
         guard lf_renderer_allocate_target(renderer, target, w, h, bufferCount, &infos, &error, error.count) == 0 else {
             throw EngineFailure(message: "Could not make \(w)×\(h) frames: \(cText(error))")
         }
-        let gen: UInt32
-        if target == 1 {
-            previewGeneration += 1
-            previewWidth = w
-            previewHeight = h
-            previewFree = Set(0..<bufferCount)
-            previewLastDrawn = bufferCount - 1
-            gen = previewGeneration
-        } else {
-            generation += 1
-            width = w
-            height = h
-            free = Set(0..<bufferCount)
-            lastDrawn = bufferCount - 1
-            gen = generation
-        }
-        dirty = true
         let count = bufferCount
         defer { for info in infos { close(info.fd) } }
         for (slot, info) in infos.enumerated() {
@@ -1528,10 +1653,13 @@ final class Engine: @unchecked Sendable {
             )
             let fd = info.fd
             try outbox.sendAndWait("AttachBuffer") {
-                try await $0.attachBuffer(
-                    target: target, generation: gen, slot: UInt32(slot),
-                    count: count, dmabuf: fd, layout: layout
+                let accepted = try await $0.attachBuffer(
+                    target: target, generation: generation, slot: UInt32(slot),
+                    count: count, dmabuf: fd, layout: layout, staged: staged
                 )
+                if staged && !accepted {
+                    throw EngineFailure(message: "The viewport could not accept replacement renderer buffers.")
+                }
             }
         }
     }

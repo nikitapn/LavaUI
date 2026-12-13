@@ -1,5 +1,6 @@
 import CLavaForgeRender
 import Foundation
+import LavaForgeAPI
 import LavaForgeCore
 
 /// Bindless texture indices extracted from a glTF mesh primitive.
@@ -138,6 +139,24 @@ final class TextureCache {
         return slot
     }
 
+    /// Retains the uploaded image data so an edited or removed file cannot
+    /// change the environment during Vulkan device replacement.
+    private var uploadEnvironment: ((OpaquePointer, (String) -> Void) -> Bool)?
+
+    func copyEnvironment(to cache: TextureCache, renderer: OpaquePointer, log: (String) -> Void) throws {
+        guard let uploadEnvironment else { return }
+        guard uploadEnvironment(renderer, log) else {
+            throw EngineFailure(message: "Could not restore the environment on the replacement renderer.")
+        }
+        cache.uploadEnvironment = uploadEnvironment
+    }
+
+    func validateReplacement(_ cache: TextureCache) throws {
+        for (key, slot) in uploaded where slot >= 0 && (cache.uploaded[key] ?? -1) < 0 {
+            throw EngineFailure(message: "Could not restore texture \(key.asset)#\(key.imageIndex).")
+        }
+    }
+
     /// Loads an optional environment map into the renderer:
     /// - `nil` or empty: reverts to the built-in procedural studio gradient.
     /// - A directory containing 6 cubemap faces (`posx/negx/posy/negy/posz/negz`,
@@ -149,7 +168,9 @@ final class TextureCache {
     ) {
         var error = [CChar](repeating: 0, count: 256)
         guard let path, !path.isEmpty else {
-            _ = lf_renderer_set_environment_hdr(renderer, nil, 0, &error, error.count)
+            if lf_renderer_set_environment_hdr(renderer, nil, 0, &error, error.count) == 0 {
+                uploadEnvironment = nil
+            }
             return
         }
         let url = path.hasPrefix("/")
@@ -169,15 +190,21 @@ final class TextureCache {
             log("environment HDR unreadable: \(url.path)")
             return
         }
-        let rc: Int32 = data.withUnsafeBytes { raw in
-            guard let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return -1 }
-            return lf_renderer_set_environment_hdr(renderer, ptr, data.count, &error, error.count)
+        let name = url.lastPathComponent
+        let upload: (OpaquePointer, (String) -> Void) -> Bool = { renderer, log in
+            var error = [CChar](repeating: 0, count: 256)
+            let rc = data.withUnsafeBytes { raw in
+                lf_renderer_set_environment_hdr(renderer, raw.bindMemory(to: UInt8.self).baseAddress,
+                                                data.count, &error, error.count)
+            }
+            if rc != 0 {
+                log("environment HDR failed (\(name)): \(cText(error))")
+                return false
+            }
+            log("loaded environment HDR \(name)")
+            return true
         }
-        if rc != 0 {
-            log("environment HDR failed (\(url.lastPathComponent)): \(cText(error))")
-        } else {
-            log("loaded environment HDR \(url.lastPathComponent)")
-        }
+        if upload(renderer, log) { uploadEnvironment = upload }
     }
 
     private func loadCubemapDirectory(
@@ -217,18 +244,24 @@ final class TextureCache {
             faceData.append(data)
         }
 
-        var error = [CChar](repeating: 0, count: 256)
-        let rc: Int32 = withFacePointers(faceData) { ptrs, sizes in
-            lf_renderer_set_skybox_cubemap(renderer, ptrs, sizes, &error, error.count)
+        let faces = faceData
+        let name = url.lastPathComponent
+        let upload: (OpaquePointer, (String) -> Void) -> Bool = { renderer, log in
+            var error = [CChar](repeating: 0, count: 256)
+            let rc = Self.withFacePointers(faces) { ptrs, sizes in
+                lf_renderer_set_skybox_cubemap(renderer, ptrs, sizes, &error, error.count)
+            }
+            if rc != 0 {
+                log("cubemap failed (\(name)): \(cText(error))")
+                return false
+            }
+            log("loaded skybox cubemap \(name)")
+            return true
         }
-        if rc != 0 {
-            log("cubemap failed (\(url.lastPathComponent)): \(cText(error))")
-        } else {
-            log("loaded skybox cubemap \(url.lastPathComponent)")
-        }
+        if upload(renderer, log) { uploadEnvironment = upload }
     }
 
-    private func withFacePointers(
+    private static func withFacePointers(
         _ faces: [Data],
         _ body: (UnsafePointer<UnsafePointer<UInt8>?>, UnsafePointer<Int>) -> Int32
     ) -> Int32 {

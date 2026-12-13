@@ -69,7 +69,7 @@ struct Gpu {
   bool pickDevice(const char *node, char *error, size_t cap);
   /// The device, queue, pool and allocator, with ray tracing where the
   /// device has it.
-  bool createDevice(char *error, size_t cap);
+  bool createDevice(bool rayTracing, char *error, size_t cap);
 
   // Memory.
   uint32_t memoryType(uint32_t bits, VkMemoryPropertyFlags wanted,

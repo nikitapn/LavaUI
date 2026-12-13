@@ -107,6 +107,11 @@ struct LavaForgeApp {
                         ) { session.buildScripts() }
                         MenuItem("Restart Engine", id: "engine.restart") { session.restartEngine() }
                         MenuSeparator()
+                        MenuItem(
+                            "Ray Tracing", id: "engine.rayTracing",
+                            isEnabled: session.isRunning && !session.isSwitchingRayTracing,
+                            isChecked: session.rayTracingEnabled
+                        ) { session.toggleRayTracing() }
                         Menu("GPU", id: "engine.gpu") {
                             for gpu in session.availableGPUs {
                                 MenuItem(

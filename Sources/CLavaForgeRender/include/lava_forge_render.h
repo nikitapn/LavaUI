@@ -218,6 +218,12 @@ LFRenderer *lf_renderer_create(const char *render_node,
                                const uint64_t *modifiers, size_t modifier_count,
                                char *error, size_t error_capacity);
 
+/// Creates a renderer with an explicit ray tracing preference. GPUs without
+/// ray query support use raster shadows.
+LFRenderer *lf_renderer_create_with_ray_tracing(
+    const char *render_node, const uint64_t *modifiers, size_t modifier_count,
+    int ray_tracing, char *error, size_t error_capacity);
+
 void lf_renderer_destroy(LFRenderer *renderer);
 
 /// Borrowed Vulkan handles owned by `renderer`, for external compute passes
@@ -274,6 +280,11 @@ uint32_t lf_renderer_create_volume(LFRenderer *renderer, uint32_t x, uint32_t y,
                                    uint32_t z, char *error, size_t error_capacity);
 
 /// Frees a volume, after any frame drawing it. Unknown handles are ignored.
+/// Recreates a volume on the replacement renderer and copies its live fluid
+/// particles. The surface and acceleration structures are generated on draw.
+uint32_t lf_renderer_clone_volume(LFRenderer *destination, LFRenderer *source,
+                                  uint32_t handle, char *error, size_t error_capacity);
+
 void lf_renderer_destroy_volume(LFRenderer *renderer, uint32_t volume);
 
 /// Adds a material to the GPU material table. Returns its handle, never 0,

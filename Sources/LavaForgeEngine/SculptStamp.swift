@@ -79,7 +79,7 @@ final class SculptStamp: @unchecked Sendable {
             }
         }
         guard let handle else {
-            throw Failure(description: String(cString: err))
+            throw Failure(description: err.withUnsafeBufferPointer { String(cString: $0.baseAddress!) })
         }
         return SculptStamp(handle: handle, lo: lo, hi: hi, triangles: indices.count / 3)
     }

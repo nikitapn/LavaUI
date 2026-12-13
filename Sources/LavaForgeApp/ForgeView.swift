@@ -931,13 +931,19 @@ private struct LightSection: View {
                     session.setLightConfig(next)
                 }
             }
-            FluidSlider(label: "Intensity", value: light.intensity, range: 0...40, decimals: 1) {
+            FluidSlider(
+                label: "Intensity", value: light.intensity, range: 0...10000,
+                decimals: 1, logarithmic: true
+            ) {
                 var next = session.scene.selectedLight
                 next.intensity = $0
                 session.setLightConfig(next)
             }
             if light.kind != .directional {
-                FluidSlider(label: "Range", value: light.range, range: 0...30, decimals: 1) {
+                FluidSlider(
+                    label: "Range", value: light.range, range: 0...3000,
+                    decimals: 1, logarithmic: true
+                ) {
                     var next = session.scene.selectedLight
                     next.range = $0
                     session.setLightConfig(next)
@@ -1254,12 +1260,27 @@ private struct FluidSlider: View {
     let range: ClosedRange<Float>
     var step: Float? = nil
     var decimals: Int = 2
+    var logarithmic = false
     let onChange: (Float) -> Void
 
     var body: some View {
+        let lower = range.lowerBound
+        let upper = range.upperBound
+        // log1p keeps the lower endpoint reachable, including zero intensity.
+        let sliderRange = logarithmic ? 0...log1p(upper - lower) : range
         let binding = Binding<Float>(
-            get: { value },
-            set: { onChange($0) }
+            get: { logarithmic ? log1p(max(0, value - lower)) : value },
+            set: { position in
+                guard logarithmic else {
+                    onChange(position)
+                    return
+                }
+                if position >= sliderRange.upperBound {
+                    onChange(upper)
+                } else {
+                    onChange(lower + expm1(position))
+                }
+            }
         )
         let formatted = decimals == 0
             ? String(Int(value.rounded()))
@@ -1270,7 +1291,7 @@ private struct FluidSlider: View {
                 Spacer()
                 Text(formatted, color: ForgeColors.warning, lineLimit: 1)
             }
-            Slider(value: binding, in: range, step: step)
+            Slider(value: binding, in: sliderRange, step: logarithmic ? nil : step)
         }
     }
 }
