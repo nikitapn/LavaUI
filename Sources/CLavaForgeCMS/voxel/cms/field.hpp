@@ -19,6 +19,7 @@
 #include <cassert>
 #include <deque>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <ankerl/unordered_dense.h>
 #include <vector>
@@ -192,8 +193,14 @@ struct Generator {
   std::function<u8(const vec3&)> material{};
 };
 
+class EditPages;
 class BrickField {
 public:
+  BrickField();
+  ~BrickField();
+  BrickField(BrickField&&) noexcept;
+  BrickField& operator=(BrickField&&) noexcept;
+
   // Seed the store from one of the analytic scenes. Everything after this is a
   // voxel edit; the analytic function is not consulted again.
   void bake(Scene scene, float extent, int brickDepth);
@@ -215,8 +222,13 @@ public:
     size_t pinnedBytes = 0;
     size_t editedBytes = 0;
     u64 evictions = 0;
+    size_t editBudgetBytes = 0;
+    size_t pinnedEditBytes = 0;
+    size_t decodedPageBytes = 0;
+    u64 pageReads = 0, pageEvictions = 0, spillWrites = 0;
   };
   void setCacheBudget(size_t bytes);
+  void setEditCacheBudget(size_t bytes);
   CacheStats cacheStats() const;
   bool pinned(const Brick& b) const { return epoch_ && b.lastUse == epoch_; }
 
@@ -324,6 +336,10 @@ public:
   // it.
   size_t save(std::ostream& out) const;
   void   load(std::istream& in);
+  // Keep a file open for random reads. The borrowed-stream overload cannot
+  // assume the caller will keep the stream alive after load returns.
+  void loadFile(const std::string& path);
+  Brick copyEdit(u32 node) const;
 
   const std::vector<FieldNode>& nodes() const { return nodes_; }
   // Slot-indexed, freed slots included: FieldNode::brick indexes it directly.
@@ -366,7 +382,12 @@ private:
   // Only the serial cut preparation grows this cache. Mesh workers read
   // stable node indices and slots after the cut has prepared all neighbours.
   friend class BrickCut;
+  void loadImpl(std::istream& in, std::shared_ptr<std::istream> file);
   void trimCache() const;
+  void trimEdits() const;
+  std::shared_ptr<const Brick> authoredBrick(u32 node) const;
+  void restoreBrick(u32 node) const;
+  void forgetBacking(u32 node);
   void pinNeighbours(LatticeIndex origin, u8 depth) const;
   void pruneBelowCut(u32 node) const;
   void splitGenerated(u32 node) const;
@@ -397,6 +418,8 @@ private:
   std::optional<Bounds> changed_;
   mutable u64 revision_ = 0;
   size_t budgetBytes_ = 64u << 20;
+  size_t editBudgetBytes_ = 128u << 20;
+  mutable std::unique_ptr<EditPages> pages_;
   mutable u64 epoch_ = 0;
   mutable u64 evictions_ = 0;
   mutable std::vector<FieldNode> nodes_;

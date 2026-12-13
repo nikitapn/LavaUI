@@ -31,7 +31,8 @@ void parallelFor(size_t n, const std::function<void(size_t)>& fn) {
   // Dynamic: brick costs range from an empty brick to a dense one.
   flow.for_each_index(size_t(0), n, size_t(1), [&](size_t i) { fn(i); },
                       tf::DynamicPartitioner<>());
-  executor().run(flow).wait();
+  // Page faults can fail. Never publish a partially populated cut.
+  executor().run(flow).get();
 }
 
 } // namespace cms

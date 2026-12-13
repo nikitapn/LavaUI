@@ -9,6 +9,7 @@
 #include <random>
 #include <thread>
 #include <sstream>
+#include <fstream>
 #include <stdexcept>
 
 #include <gtest/gtest.h>
@@ -1974,7 +1975,17 @@ TEST(CmsGenerated, CApiEditsSaveAndLoadWithoutRequestingFullDepth) {
   EXPECT_EQ(lf_cms_save(vol, path, error, sizeof error), 0) << error;
   lf_cms_destroy(vol);
   vol = lf_cms_create();
+  lf_cms_set_edit_cache_budget(vol, 0);
   EXPECT_EQ(lf_cms_load(vol, path, error, sizeof error), 0) << error;
+  // Saving over the backing path must preserve unloaded pages on both handles.
+  EXPECT_EQ(lf_cms_save(vol, path, error, sizeof error), 0) << error;
+  BrickField saved;
+  saved.loadFile(path);
+  EXPECT_TRUE(saved.hasEdits());
+  LFCmsCacheStats cache{};
+  lf_cms_cache_stats(vol, &cache);
+  EXPECT_EQ(cache.edit_budget_bytes, 0u);
+  EXPECT_GT(cache.page_reads, 0u);
   std::remove(path);
   EXPECT_TRUE(lf_cms_is_generated(vol));
   lf_cms_refresh_view(vol, 0, 0, 2.3f, 200, 12);
@@ -2135,4 +2146,110 @@ TEST(CmsBrickCache, EvictionPreservesEditsSnapshotsAndUndo) {
   ASSERT_TRUE(bounds);
   m.update(f, bounds->lo, bounds->hi);
   EXPECT_EQ(canonical(m.mesh()), original);
+}
+
+TEST(CmsBrickCache, FilePagesReloadAcrossCutsEditsAndUndo) {
+  BrickField resident;
+  resident.generate(Scene::Sphere, 3, 9);
+  Stroke carve = sphereStroke(false, vec3(0, 0, 2), 0.85f);
+  carve.material = 3;
+  carve.targetDepth = 4;
+  resident.applyStroke(carve);
+  const auto original = snapshot(resident);
+  char path[] = "/tmp/cms-paged-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  {
+    std::ofstream file(path, std::ios::binary);
+    resident.save(file);
+  }
+  BrickField paged;
+  paged.setEditCacheBudget(128 * 1024);
+  paged.loadFile(path);
+  std::remove(path); // Future reads must use the open file.
+  EXPECT_TRUE(paged.hasEdits());
+  EXPECT_EQ(paged.nodes()[0].editsBelow, resident.nodes()[0].editsBelow);
+  EXPECT_EQ(paged.liveBricks(), 0u);
+  EXPECT_EQ(paged.cacheStats().editedBytes, 0u);
+  EXPECT_EQ(paged.cacheStats().editBudgetBytes, 128 * 1024u);
+
+  const auto point = vec3(0.1f, 0, 1.65f);
+  EXPECT_FLOAT_EQ(paged.sample(point), resident.sample(point));
+  const auto cell = paged.cellIndexOf(point);
+  EXPECT_EQ(paged.cornerMaterial(cell), 3);
+  const auto hit = paged.raycast(vec3(0, 0, 4), vec3(0, 0, -1));
+  const auto expected = resident.raycast(vec3(0, 0, 4), vec3(0, 0, -1));
+  ASSERT_TRUE(hit && expected);
+  EXPECT_TRUE(hlslpp::all(*hit == *expected));
+  EXPECT_EQ(snapshot(paged), original);
+  const auto reads = paged.cacheStats().pageReads;
+  EXPECT_GT(reads, 1u);
+  EXPECT_GT(paged.cacheStats().pageEvictions, 0u);
+
+  const LodView near{vec3(0, 0, 2.3f), 200, 12};
+  const LodView far{vec3(0, 0, 100), 200, 12};
+  BrickMesher cpu;
+  paged.setCacheBudget(0);
+  paged.setEditCacheBudget(0);
+  const auto compare = [&](LodView view) {
+    BrickMesher reference;
+    reference.setView(view);
+    reference.rebuild(resident);
+    cpu.setView(view);
+    cpu.refreshView(paged);
+    EXPECT_EQ(canonical(cpu.mesh()), canonical(reference.mesh()));
+    EXPECT_EQ(unbalancedEdges(cpu.mesh()), 0);
+    const auto stats = paged.cacheStats();
+    EXPECT_EQ(stats.editedBytes, stats.pinnedEditBytes);
+    EXPECT_EQ(stats.decodedPageBytes, 0u);
+  };
+  compare(near);
+  EXPECT_GT(paged.cacheStats().pinnedEditBytes, 0u);
+  compare(far);
+  EXPECT_EQ(paged.cacheStats().pinnedEditBytes, 0u);
+  compare(near);
+  EXPECT_GT(paged.cacheStats().pageReads, reads);
+  EXPECT_EQ(paged.cacheStats().spillWrites, 0u);
+  compare(far);
+
+  auto fine = sphereStroke(true, vec3(0, 0, 1.25f), 0.18f);
+  fine.targetDepth = 5;
+  fine.material = 4;
+  for (auto* f : {&resident, &paged}) f->applyStroke(fine);
+  EXPECT_GT(paged.cacheStats().spillWrites, 0u);
+  EXPECT_EQ(snapshot(paged), snapshot(resident));
+  cpu.update(paged, fine.aabbLo(), fine.aabbHi());
+  compare(near);
+  compare(far);
+  auto bounds = paged.undo();
+  ASSERT_TRUE(bounds);
+  ASSERT_TRUE(resident.undo());
+  EXPECT_EQ(snapshot(paged), original);
+  cpu.update(paged, bounds->lo, bounds->hi);
+  compare(near);
+}
+
+TEST(CmsBrickCache, DirtyEditsCanSpillBeforeTheFirstSave) {
+  BrickField f;
+  f.setEditCacheBudget(0);
+  f.generate(Scene::Sphere, 3, 7);
+  auto edit = sphereStroke(false, vec3(0, 0, 2), 0.4f);
+  edit.material = 2;
+  f.applyStroke(edit);
+  const auto saved = snapshot(f);
+  EXPECT_EQ(f.cacheStats().editedBytes, 0u);
+  EXPECT_GT(f.cacheStats().spillWrites, 0u);
+  for (int i = 0; i < 3; ++i) {
+    edit.paintOnly = true;
+    edit.material = 4;
+    f.applyStroke(edit);
+    EXPECT_EQ(f.cornerMaterial(f.cellIndexOf(edit.sphere.center)), 4);
+    EXPECT_NE(snapshot(f), saved);
+    ASSERT_TRUE(f.undo());
+    EXPECT_EQ(snapshot(f), saved);
+    EXPECT_EQ(f.cacheStats().editedBytes, 0u);
+  }
+  ASSERT_TRUE(f.undo());
+  EXPECT_FALSE(f.hasEdits());
 }

@@ -13,7 +13,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
+#include <ext/stdio_filebuf.h>
+#include <unistd.h>
 #include <future>
 #include <numeric>
 #include <memory>
@@ -423,6 +424,12 @@ void lf_cms_set_cache_budget(LFCmsVolume *vol, size_t bytes) {
   vol->field.setCacheBudget(bytes);
 }
 
+void lf_cms_set_edit_cache_budget(LFCmsVolume *vol, size_t bytes) {
+  if (!vol) return;
+  vol->finish();
+  vol->field.setEditCacheBudget(bytes);
+}
+
 void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
   if (vol && vol->pending.valid()) vol->pending.wait();
   if (!out) return;
@@ -432,7 +439,9 @@ void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
   }
   const auto stats = vol->field.cacheStats();
   *out = {stats.budgetBytes, stats.residentBytes, stats.pinnedBytes,
-          stats.editedBytes, stats.evictions};
+          stats.editedBytes, stats.evictions, stats.editBudgetBytes,
+          stats.pinnedEditBytes, stats.decodedPageBytes, stats.pageReads,
+          stats.pageEvictions, stats.spillWrites};
 }
 
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
@@ -814,15 +823,23 @@ int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
     writeError(error, error_capacity, "invalid volume or path");
     return -1;
   }
+  // A loaded volume can still fault pages from the old inode during and
+  // after Save. Only replace the path once the entire new file is closed.
+  std::string temp = std::string(path) + ".XXXXXX";
+  const int fd = mkstemp(temp.data());
+  if (fd < 0) {
+    writeError(error, error_capacity, "could not create temporary snapshot");
+    return -1;
+  }
   try {
-    std::ofstream out(path, std::ios::binary);
-    if (!out) {
-      writeError(error, error_capacity, "could not open file for writing");
-      return -1;
-    }
+    __gnu_cxx::stdio_filebuf<char> buffer(fd, std::ios::out | std::ios::binary);
+    std::ostream out(&buffer);
     vol->field.save(out);
+    if (!buffer.close() || std::rename(temp.c_str(), path) != 0)
+      throw std::runtime_error("could not publish snapshot");
     return 0;
   } catch (const std::exception &e) {
+    std::remove(temp.c_str());
     writeError(error, error_capacity, e.what());
     return -1;
   }
@@ -836,12 +853,7 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
     return -1;
   }
   try {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) {
-      writeError(error, error_capacity, "could not open file for reading");
-      return -1;
-    }
-    vol->field.load(in);
+    vol->field.loadFile(path);
     vol->generated = vol->field.generated();
     if (vol->field.generated() && !vol->mesher.cut().view() && vol->mesher.uniformLevel() < 0) {
       // A fresh handle has no camera yet. Avoid a full-depth build on load.

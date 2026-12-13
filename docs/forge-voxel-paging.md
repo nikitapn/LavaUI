@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phase 7A is implemented. The remaining phases describe planned work.
+Phases 7A and 7B are implemented. The remaining phases describe planned work.
 
 ## Roadmap
 
@@ -27,12 +27,9 @@ A page read seeks directly to its payload and verifies its checksum before
 decoding. No neighbouring corners, generator calls or camera state are
 needed to decode it.
 
-The editor still uses `BrickField::load` to materialise every authored brick
-and rebuild occupancy after all shared corners are available. The loader
-keeps the old field intact on failure. This stage bounds the extra payload
-buffer during save and load, while resident edits still grow with the
-total edited area. Baked saves stay at v2. Readers accept v1–v3 and the
-next save of a generated v3 field upgrades it to v4.
+A complete load validates every page before replacing the field. Baked saves
+stay at v2. Readers accept v1–v3 and the next save of a generated v3 field
+upgrades it to v4. Section 7B describes which bytes remain resident.
 
 ### Binary layout
 
@@ -85,14 +82,72 @@ checksums, brick reconstruction and meshing.
 V4 uses Zstd for the smaller files. Revisit that choice with cold reads
 and real planet edits in 7D. The sphere has many uniform regions.
 
-## 7B–7E. Streaming design
+## 7B. Bounded edit residency
 
-- **Residency.** Distinguish generator space, unloaded edits and resident
-  edits. Start with a separate 128 MiB decoded edit budget alongside the
-  existing 64 MiB generated cache. Pin the cut, shared sample owners and
-  active brush dependencies. Clean cold pages may be evicted. Dirty pages
-  need recoverable backing before eviction. Undo must keep old contents
-  accessible even when the current page changes.
+`lf_cms_load` uses `BrickField::loadFile`. V4 does one sequential validation
+pass, retaining the sparse tree and a page and record number per edit. The
+directory alone cannot distinguish holes inside a page range. Open time
+therefore still scales with file size. The tree keeps each edit's depth
+limit even when its payload is absent. A borrowed `std::istream` has no
+lifetime guarantee, so `load(stream)` materialises edits before trimming.
+
+- Point samples, materials, crossing queries and raycasts can read cold
+  bricks directly. A shared reference keeps each decoded page alive for
+  the duration of the read, even if a different worker evicts it.
+- Cut preparation collects missing authored bricks and their shared
+  boundary owners, sorts them by page and gives each a stable slot.
+  Workers recompute occupancy after all corners are available. Both CPU
+  and GPU meshers consume the same slots. Distant views can still read
+  many pages to derive ancestors. This motivates 7C.
+- A brush restores affected bricks before mutation and disconnects their
+  old file addresses. Undo owns before-images independently. If a cold
+  brick has no up-to-date backing, eviction first writes a checksummed
+  record to a private temporary file. Slots are reused. A failed write
+  leaves the original brick resident. Temporary backing lasts only as
+  long as the field and provides no crash recovery.
+- Save still writes a whole snapshot. The C API creates a sibling file,
+  closes it and renames it over the destination. The active field can
+  keep reading the old inode until it closes, including after Save As.
+  The next load uses the replacement. Incremental commits and durable
+  recovery remain in 7E.
+
+### Budget and counters
+
+The edit budget defaults to **128 MiB per volume** and survives generation
+and load. Use `BrickField::setEditCacheBudget` or
+`lf_cms_set_edit_cache_budget`. It is independent of the 64 MiB generated
+brick budget. `lf_cms_cache_stats` reports the following values.
+
+| Counter | Meaning |
+|---|---|
+| `edited_bytes` | Authored working bricks plus decoded LRU pages |
+| `pinned_edit_bytes` | Working bricks required by the active cut and its ring |
+| `decoded_page_bytes` | Decoded pages retained for reuse |
+| `page_reads`, `page_evictions` | Demand reads and LRU removals, including private spill records, excluding the initial scan |
+| `spill_writes` | Completed private writebacks |
+
+At zero budget the cut keeps its pins. Active operations can temporarily
+hold additional bricks and one page buffer per worker. The budget excludes
+octree and directory metadata, the 64-stroke undo journal, allocator
+overhead, renderer resources and the OS file cache.
+
+### Stress check
+
+With the 1,944-brick field above and a 256 KiB edit budget, one save
+followed by three views at Z = 2.5, 4 and 20 reproduced the v4 bytes and
+all three mesh hashes. The near cut pinned 1,881,360 bytes. At Z = 20 the
+field retained 261,956 bytes of edits with no pins. The initial cache
+performed 42,796 demand reads. Temporary read buffers and sorting requested
+owners by page brought that to 410 in one run. Worker scheduling changes
+the exact count. These are page decodes, including OS cache hits.
+
+The zero-budget tests compare against an in-memory field, visit near
+and far cuts, and check sculpting, paint, raycasts, undo, snapshot bytes
+and watertightness. The Vulkan test compares CPU and device meshes after
+eviction and return.
+
+## 7C–7E. Streaming design
+
 - **Distance.** Cache exact subsampled ancestors with first crossings,
   hidden-crossing counts and dependency versions. Invalidate ancestors
   and shared boundaries after edits or undo. The fine edits remain authoritative.

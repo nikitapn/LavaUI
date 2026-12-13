@@ -126,7 +126,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   scenes save [indexed v4 pages](../forge-voxel-paging.md) with libzstd.
   Baked v1/v2 and generated v3 files remain readable. Use
   `lf_cms_set_cache_budget` and `lf_cms_cache_stats` for generated CPU brick
-  residency. Each volume defaults to 64 MiB plus any excess pins. See
+  residency. Each volume defaults to 64 MiB plus any excess pins. The
+  separate edit budget defaults to 128 MiB. Set it with
+  `lf_cms_set_edit_cache_budget` and use `BrickField::loadFile` for
+  disk-backed v4 tests. See
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).
 - Use [ForgePlanet](../../Examples/ForgePlanet/scene.json) for orbit and
   ground tests. Seed 9 always needs a view cut in the editor. Its default

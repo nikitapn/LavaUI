@@ -299,8 +299,9 @@ count.
   and extra-crossing capacity. Pinned bytes are included in that total.
   A cut larger than the budget keeps all its pins. Zero evicts every unpinned
   cache entry. New samples can temporarily overlap old ones during a refresh.
-- Edited bricks stay resident and are reported separately. The budget excludes
-  octree metadata, allocator overhead, undo history, meshes and GPU buffers.
+- [Edited bricks](forge-voxel-paging.md#7b-bounded-edit-residency) have a
+  separate 128 MiB budget. Both budgets exclude octree metadata, allocator
+  overhead, undo history, meshes and GPU buffers.
 
 **Flight check.** `CmsBrickCache.ScriptedTerrainFlightStaysWithinBudget`
 uses depth-eight terrain at extent 256, focal length 480 px and a 12 px

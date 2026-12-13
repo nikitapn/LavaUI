@@ -1,6 +1,7 @@
 // Generated v4 snapshots. The only work proportional to the file at open
 // is reading its sparse directory. Page reads never sample the field.
 #include "voxel/cms/snapshot.hpp"
+#include "edit_pages.hpp"
 #include "snapshot_io.hpp"
 
 #include <algorithm>
@@ -132,7 +133,8 @@ size_t snapshot::savePaged(std::ostream& out, const BrickField& field, Scene sce
       return;
     }
     record.bytes.clear();
-    encode(record, n, field.bricks()[n.brick]);
+    if (n.hasBrick()) encode(record, n, field.bricks()[n.brick]);
+    else encode(record, n, field.copyEdit(node));
     if (page.bytes.size() + record.bytes.size() > kPageBytes) flush();
     const i64 span = i64(1) << (field.brickDepth() - n.depth);
     if (!count) first = n.index * span;
@@ -223,6 +225,98 @@ std::vector<SnapshotBrick> SnapshotIndex::readPage(std::istream& in, size_t page
   }
   check(r.p == r.end && last == p.last, "CMS snapshot: page does not match index");
   return result;
+}
+
+void EditPages::bind(u32 node, u32 page, u32 slot) {
+  addresses_[node] = {page, slot, 0};
+}
+
+void EditPages::drop(std::list<Cached>::iterator it) {
+  bytes_ -= it->bytes;
+  cached_.erase(it->key);
+  lru_.erase(it);
+  ++evictions_;
+}
+
+void EditPages::trim() {
+  while (bytes_ > budget_ && lru_.size() > readers_) drop(std::prev(lru_.end()));
+}
+
+void EditPages::setBudget(size_t bytes) {
+  budget_ = bytes;
+  trim();
+}
+
+void EditPages::forget(u32 node) {
+  const auto it = addresses_.find(node);
+  if (it == addresses_.end()) return;
+  const u64 key = it->second.key;
+  if (key >= kSpill) {
+    if (const auto old = cached_.find(key); old != cached_.end()) drop(old->second);
+    free_.push_back(u32(key - kSpill));
+  }
+  addresses_.erase(it);
+}
+
+bool EditPages::back(u32 node, const FieldNode& n, const Brick& b) {
+  if (addresses_.contains(node)) return true;
+  // A stroke must not commit to the user's snapshot just to free memory.
+  // One sparse slot holds even a brick with all 1536 edges and 512 materials.
+  // On write failure leave the only good copy in the field.
+  if (!scratch_) scratch_.reset(std::tmpfile());
+  if (!scratch_) return false;
+  Writer w;
+  encode(w, n, b);
+  const u32 slot = free_.empty() ? nextSlot_ : free_.back();
+  FILE* file = scratch_.get();
+  if (w.bytes.size() > kSlotBytes || std::fseek(file, slot * kSlotBytes, SEEK_SET) ||
+      std::fwrite(w.bytes.data(), 1, w.bytes.size(), file) != w.bytes.size() || std::fflush(file))
+    return false;
+  if (free_.empty()) ++nextSlot_;
+  else free_.pop_back();
+  addresses_[node] = {kSpill + slot, u32(w.bytes.size()), fnv1a(w.bytes.data(), w.bytes.size())};
+  ++writes_;
+  return true;
+}
+
+std::shared_ptr<const Brick> EditPages::read(u32 node, int depth, float extent) {
+  const auto addr = std::as_const(addresses_).at(node);
+  const u32 slot = addr.key < kSpill ? addr.slot : 0;
+  std::lock_guard lock(mutex_);
+  if (const auto it = cached_.find(addr.key); it != cached_.end()) {
+    lru_.splice(lru_.begin(), lru_, it->second);
+    const auto& page = lru_.front().data;
+    return {page, &(*page)[slot].data};
+  }
+  auto page = std::make_shared<Page>();
+  if (addr.key < kSpill) {
+    *page = index_->readPage(*file_, addr.key);
+  } else {
+    std::vector<u8> bytes(addr.slot);
+    FILE* file = scratch_.get();
+    check(!std::fseek(file, (addr.key - kSpill) * kSlotBytes, SEEK_SET) &&
+          std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size() &&
+          fnv1a(bytes.data(), bytes.size()) == addr.checksum, "CMS: cannot read spilled edit");
+    Reader r{bytes.data(), bytes.data() + bytes.size()};
+    page->push_back(decode(r, depth, extent));
+  }
+  ++reads_;
+  size_t size = page->capacity() * sizeof(SnapshotBrick);
+  for (const auto& edit : *page) size += edit.data.bytes() - sizeof(Brick);
+  bytes_ += size;
+  lru_.push_front({addr.key, size, page});
+  cached_[addr.key] = lru_.begin();
+  trim();
+  return {page, &(*page)[slot].data};
+}
+
+void EditPages::addStats(BrickField::CacheStats& stats) const {
+  std::lock_guard lock(mutex_);
+  stats.decodedPageBytes = bytes_;
+  stats.editedBytes += bytes_;
+  stats.pageReads = reads_;
+  stats.pageEvictions = evictions_;
+  stats.spillWrites = writes_;
 }
 
 } // namespace cms

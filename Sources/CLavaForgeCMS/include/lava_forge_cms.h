@@ -85,11 +85,20 @@ typedef struct LFCmsCacheStats {
   size_t pinned_bytes;
   size_t edited_bytes;
   uint64_t evictions;
+  size_t edit_budget_bytes;
+  size_t pinned_edit_bytes;
+  size_t decoded_page_bytes; // included in edited_bytes
+  uint64_t page_reads;
+  uint64_t page_evictions;
+  uint64_t spill_writes;
 } LFCmsCacheStats;
 
 /// Default 64 MiB per volume. Zero retains only pinned and edited bricks.
 /// The setting survives generation and snapshot loads.
 void lf_cms_set_cache_budget(LFCmsVolume *vol, size_t bytes);
+/// Default 128 MiB. Covers decoded edit pages and authored working bricks.
+/// Active cut pins can exceed the limit. Zero keeps only those pins.
+void lf_cms_set_edit_cache_budget(LFCmsVolume *vol, size_t bytes);
 void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out);
 
 /// Bakes an analytic seed scene into the brick octree and builds its mesh.

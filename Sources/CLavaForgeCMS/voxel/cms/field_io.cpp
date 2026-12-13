@@ -27,10 +27,12 @@
 
 #include "voxel/cms/snapshot.hpp"
 #include "snapshot_io.hpp"
+#include "edit_pages.hpp"
 
 #include <array>
 #include <bit>
 #include <cstring>
+#include <fstream>
 #include <istream>
 #include <iterator>
 #include <ostream>
@@ -81,7 +83,10 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
 
 size_t BrickField::save(std::ostream& out) const {
   if (generated() && !scene_) throw std::logic_error("custom generators have no snapshot ID");
-  if (generated()) return savePaged(out, *this, *scene_);
+  if (generated()) {
+    EditPages::Batch batch(pages_.get(), 1);
+    return savePaged(out, *this, *scene_);
+  }
   Writer w;
   w.put(kMagic, sizeof(kMagic));
   w.put(kBakedVersion);
@@ -139,18 +144,33 @@ size_t BrickField::save(std::ostream& out) const {
   return w.bytes.size();
 }
 
+void BrickField::loadFile(const std::string& path) {
+  auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
+  if (!*file) throw std::runtime_error("BrickField::load: could not open file");
+  loadImpl(*file, file);
+}
+
 void BrickField::load(std::istream& in) {
+  loadImpl(in, nullptr);
+}
+
+void BrickField::loadImpl(std::istream& in, std::shared_ptr<std::istream> file) {
   std::vector<u8> bytes(8);
   if (!in.read(reinterpret_cast<char*>(bytes.data()), 8))
     throw std::runtime_error("BrickField::load: truncated");
   Reader prefix{bytes.data() + 4, bytes.data() + 8};
   if (prefix.get<u32>() == kPagedVersion) {
-    const SnapshotIndex index(in);
+    const auto index = std::make_shared<SnapshotIndex>(in);
     BrickField f;
     f.budgetBytes_ = budgetBytes_;
-    f.generate(index.scene(), index.extent(), index.depth());
-    for (size_t page = 0; page < index.pages().size(); ++page) {
-      for (auto& edit : index.readPage(in, page)) {
+    f.editBudgetBytes_ = editBudgetBytes_;
+    f.generate(index->scene(), index->extent(), index->depth());
+    if (file) f.pages_ = std::make_unique<EditPages>(file, index);
+    // v4 page ranges can contain holes. Scan once to validate records and
+    // retain exact authored paths, even when no payload is resident.
+    for (size_t page = 0; page < index->pages().size(); ++page) {
+      u32 entry = 0;
+      for (auto& edit : index->readPage(in, page)) {
         u32 node = 0;
         for (int bit = edit.depth - 1; bit >= 0; --bit) {
           f.nodes_[node].uniform = 0;
@@ -158,15 +178,20 @@ void BrickField::load(std::istream& in) {
           node = f.nodes_[node].child0 + edit.index.octant(bit);
         }
         f.nodes_[node].uniform = 0;
-        const u32 slot = f.attachBrick(node);
-        f.bricks_[slot] = std::move(edit.data);
-        f.bricks_[slot].owner = node;
         f.setEdited(node, true);
-        f.markChanged(node);
+        if (file) {
+          f.pages_->bind(node, u32(page), entry++);
+        } else {
+          const u32 slot = f.attachBrick(node);
+          f.bricks_[slot] = std::move(edit.data);
+          f.bricks_[slot].owner = node;
+          f.markChanged(node);
+        }
       }
     }
     // The positive shell can belong to a later page.
     for (const Brick& b : f.bricks_) f.refreshOccupancy(b.owner);
+    f.trimEdits();
     *this = std::move(f);
     return;
   }
@@ -204,6 +229,7 @@ void BrickField::load(std::istream& in) {
   f.nodes_.reserve(nodeCount);
   f.bricks_.resize(brickCount);
   f.budgetBytes_ = budgetBytes_;
+  f.editBudgetBytes_ = editBudgetBytes_;
   std::vector<u32> order;
   order.reserve(brickCount);
 
@@ -286,6 +312,7 @@ void BrickField::load(std::istream& in) {
       for (u32 k = 0; k < 8; ++k) n.bricksBelow += f.nodes_[n.child0 + k].bricksBelow;
   }
   for (const u32 idx : order) f.refreshOccupancy(idx);
+  f.trimEdits();
 
   *this = std::move(f);
 }

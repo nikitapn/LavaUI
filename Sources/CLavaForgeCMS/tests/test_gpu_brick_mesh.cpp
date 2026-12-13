@@ -595,6 +595,7 @@ TEST(CmsGpuBrickMesh, GeneratedEditsAndUndoRefreshReusedSlots) {
   gValidationErrors = 0;
   BrickField f;
   f.generate(Scene::Sphere, 3, 4);
+  f.setEditCacheBudget(0);
   BrickMesher cpu;
   GpuBrickMesher gpu(headless().ctx);
   const LodView view{vec3(0.25f, 0, 2.1f), 200, 12};
@@ -610,6 +611,14 @@ TEST(CmsGpuBrickMesh, GeneratedEditsAndUndoRefreshReusedSlots) {
     gpu.update(f, s.aabbLo(), s.aabbHi());
     expectSameMesh(cpu, gpu, f, "edit");
   }
+  for (const auto& v : {LodView{vec3(0, 0, 100), 200, 12}, view}) {
+    cpu.setView(v);
+    gpu.setView(v);
+    cpu.refreshView(f);
+    gpu.refreshView(f);
+    expectSameMesh(cpu, gpu, f, "paged");
+  }
+  EXPECT_GT(f.cacheStats().pageReads, 0u);
   while (const auto b = f.undo()) {
     cpu.update(f, b->lo, b->hi);
     gpu.update(f, b->lo, b->hi);
