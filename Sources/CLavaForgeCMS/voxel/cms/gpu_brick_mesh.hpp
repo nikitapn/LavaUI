@@ -2,17 +2,16 @@
 
 // BrickMesher on the GPU: uniform levels and the adaptive cut.
 //
-// Two passes over the stored field, no octree and no face table:
+// Two passes over the stored field:
 //   brick_classify -- one thread per cell of each job, appends surface cells
 //   brick_cells    -- one thread per surface cell: contour, link, fan
 // A job is one node of the cut, meshed as 8^3 cells at its own stride: the
 // same BrickCut the CPU mesher uses. In an adaptive cut the levels go up too,
 // so a face shared with a finer neighbour is contoured at its stride.
 //
-// The field lives in device-local memory: a dense page table over the finest
-// brick grid (which replaces findLeaf) and the Brick array byte for byte, both
-// sent through one staging buffer. update() sends only the bricks an edit
-// reached; the page table is small and goes up whole.
+// Each job has 27 neighbour entries at its own scale. Coarse jobs can
+// descend from those entries to the original fine bricks. The device-local
+// brick pool mirrors the field's slots and receives incremental edits.
 //
 // Like BrickMesher, it keeps one mesh per block of the cut and remeshes only
 // the blocks an edit reached or whose (neighbour's) level changed: those go
@@ -31,6 +30,7 @@
 // Depends on a bare compute context rather than Vulkan, so it also runs
 // headless in the tests.
 
+#include <array>
 #include <functional>
 #include <string>
 #include <vector>
@@ -102,7 +102,7 @@ public:
 
   // bricks = blocks with triangles, remeshed = blocks meshed by the last call.
   const MeshStats& stats() const { return stats_; }
-  float lastUploadMs() const { return lastUploadMs_; } // CPU side: page table + staging
+  float lastUploadMs() const { return lastUploadMs_; } // CPU side: neighbours + staging
   float lastGpuMs() const { return lastGpuMs_; }       // copies + both passes, to the fence
 
 private:
@@ -131,14 +131,14 @@ private:
   // lo/hi null: every brick. An empty box (lo > hi): none, just the tables.
   void stageField(const BrickField& field, const vec3* lo, const vec3* hi);
   // From cut_: every block of the cut, and as jobs the ones that are stale
-  // (see BrickCut::staleAround; `before` empty: all) or overlap [lo, hi].
-  void selectJobs(const BrickField& field, const std::vector<u8>& before,
+  // (see BrickCut::staleAround) or overlap [lo, hi].
+  void selectJobs(const BrickField& field,
                   const vec3* lo, const vec3* hi);
   // Mesh the jobs into meshed_, one Cached per job.
   void run(const BrickField& field);
   // The jobs' meshes and the reused blocks become the cache; assemble mesh_.
   void commit();
-  void remesh(const BrickField& field, const std::vector<u8>& before,
+  void remesh(const BrickField& field,
               const vec3* lo, const vec3* hi, const vec3* stageLo, const vec3* stageHi);
   void submit(const std::function<void(VkCommandBuffer)>& record);
 
@@ -155,15 +155,15 @@ private:
   VkFence               fence_ = VK_NULL_HANDLE;
   bool                  descriptorsDirty_ = true;
 
-  // Device-local: pages_, bricks_, jobs_, cells_, verts_, levels_, tags_,
+  // Device-local: neighbours_, bricks_, jobs_, cells_, verts_, children_, tags_,
   // jobStats_. tags_: the job of each output triangle. jobStats_: per job
   // cells, faces, segs, loops, openLoops (8 words a job).
-  Buffer params_, pages_, bricks_, jobs_, cells_, counters_, verts_, levels_, tags_, jobStats_;
+  Buffer params_, neighbours_, bricks_, jobs_, cells_, counters_, verts_, children_, tags_, jobStats_;
   Buffer staging_, readback_;
   std::vector<Copy> copies_; // staged this call, recorded ahead of pass 1
 
   BrickCut cut_;
-  std::vector<ivec4> jobList_; // base fine cell, stride
+  std::vector<std::array<i64, 4>> jobList_; // base fine cell, stride
   std::vector<u32>   jobNodes_; // the node of each job
   std::vector<u32>   selected_; // every block of the cut, in cut order
   std::vector<u8>    reuse_;    // per selected_: keep its cached mesh

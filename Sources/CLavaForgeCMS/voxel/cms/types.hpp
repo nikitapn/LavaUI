@@ -3,6 +3,7 @@
 // Shared vocabulary of the CMS brick meshers: constants, the analytic seed
 // scenes, lattice keys, and the face-sample records loops are built from.
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -60,24 +61,54 @@ inline std::pair<int, int> otherAxes(int axis) {
   return {0, 1};
 }
 
-// Packed (axis:2, depth:6, x:18, y:18, z:18). Unique for every lattice face/edge/point.
-inline u64 packKey(u32 axis, u32 depth, u32 x, u32 y, u32 z) {
-  return (u64(axis) & 3ull)
-       | ((u64(depth) & 63ull) << 2)
-       | ((u64(x) & 0x3ffffull) << 8)
-       | ((u64(y) & 0x3ffffull) << 26)
-       | ((u64(z) & 0x3ffffull) << 44);
-}
+// Only brick-local offsets fit in hlslpp's int3. Keep global arithmetic
+// signed (neighbour probes can be negative), including the far wall 2^depth.
+constexpr int kMaxCellDepth = 62;
 
-inline float lattice(float lo, float hi, int depth, int i) {
-  const int d = depth < 0 ? 0 : (depth > 30 ? 30 : depth);
-  const int n = 1 << d;
+struct LatticeIndex {
+  i64 x, y, z;
+
+  constexpr explicit LatticeIndex(i64 v = 0) : x(v), y(v), z(v) {}
+  constexpr LatticeIndex(i64 x, i64 y, i64 z) : x(x), y(y), z(z) {}
+  LatticeIndex(ivec3 v) : x(v.x), y(v.y), z(v.z) {}
+
+  i64& operator[](int i) { return i == 0 ? x : i == 1 ? y : z; }
+  i64 operator[](int i) const { return i == 0 ? x : i == 1 ? y : z; }
+  bool operator==(const LatticeIndex&) const = default;
+  LatticeIndex operator+(LatticeIndex b) const { return {x + b.x, y + b.y, z + b.z}; }
+  LatticeIndex operator-(LatticeIndex b) const { return {x - b.x, y - b.y, z - b.z}; }
+  LatticeIndex operator*(i64 s) const { return {x * s, y * s, z * s}; }
+  LatticeIndex operator/(i64 s) const { return {x / s, y / s, z / s}; }
+  bool inside(i64 side) const {
+    return x >= 0 && y >= 0 && z >= 0 && x < side && y < side && z < side;
+  }
+  LatticeIndex clamped(i64 last) const {
+    return {std::clamp<i64>(x, 0, last), std::clamp<i64>(y, 0, last), std::clamp<i64>(z, 0, last)};
+  }
+  u32 octant(int bit) const {
+    return u32(((x >> bit) & 1) | (((y >> bit) & 1) << 1) | (((z >> bit) & 1) << 2));
+  }
+  vec3 asFloat() const { return vec3(float(x), float(y), float(z)); }
+  static LatticeIndex floorClamped(vec3 p, i64 last) {
+    const auto cell = [last](float f) { return f <= 0 ? i64(0) : f >= float(last) ? last : i64(f); };
+    return {cell(p.x), cell(p.y), cell(p.z)};
+  }
+};
+
+struct LatticeKey {
+  u32 level = 0, axis = 0;
+  LatticeIndex index{};
+  bool operator==(const LatticeKey&) const = default;
+};
+
+inline float lattice(float lo, float hi, int depth, i64 i) {
+  const i64 n = i64(1) << depth;
   if (i == 0) return lo;
   if (i == n) return hi;
   return lo + (hi - lo) * (static_cast<float>(i) / static_cast<float>(n));
 }
 
-inline vec3 latticePoint(float lo, float hi, int depth, ivec3 idx) {
+inline vec3 latticePoint(float lo, float hi, int depth, LatticeIndex idx) {
   return vec3(
     lattice(lo, hi, depth, idx.x),
     lattice(lo, hi, depth, idx.y),
@@ -155,11 +186,10 @@ inline bool reverses(int axis, int side) {
 struct Hermite {
   vec3 p{0.0f};
   vec3 n{0.0f};
-  u64  edge = 0;
+  LatticeKey edge{};
 };
 
 struct FaceSample {
-  u64     faceKey = 0;
   Hermite p1;
   Hermite p2;
   vec3    featP{0.0f};

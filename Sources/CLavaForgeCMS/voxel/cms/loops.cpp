@@ -8,20 +8,14 @@ namespace cms {
 
 std::vector<std::vector<FaceSample>> linkLoops(const std::vector<FaceSample>& samples) {
   std::vector<std::vector<FaceSample>> out;
-  HashMap<u64, std::vector<int>> starts;
-  starts.reserve(samples.size());
-  for (int i = 0; i < static_cast<int>(samples.size()); ++i)
-    starts[samples[static_cast<size_t>(i)].p1.edge].push_back(i);
-
+  // A cell has only a handful of segments. Scan in insertion order to
+  // preserve the first-unused tie break without hashing full lattice keys.
   std::vector<char> unused(samples.size(), 1);
-
-  auto take = [&](u64 key) -> int {
-    auto it = starts.find(key);
-    if (it == starts.end()) return -1;
-    for (int cand : it->second) {
-      if (unused[static_cast<size_t>(cand)]) {
-        unused[static_cast<size_t>(cand)] = 0;
-        return cand;
+  auto take = [&](const LatticeKey& key) -> int {
+    for (size_t i = 0; i < samples.size(); ++i) {
+      if (unused[i] && samples[i].p1.edge == key) {
+        unused[i] = 0;
+        return static_cast<int>(i);
       }
     }
     return -1;

@@ -98,7 +98,7 @@ std::string EditStats::str() const {
 
 float BrickField::nodeScale(u8 depth) const {
   // Cell size at this node's level times the range we care to resolve.
-  const float cell = 2.0f * extent_ / static_cast<float>(1 << (int(depth) + int(kBrickLogCells)));
+  const float cell = 2.0f * extent_ / static_cast<float>(i64(1) << (int(depth) + int(kBrickLogCells)));
   return kValueCells * cell;
 }
 
@@ -164,7 +164,7 @@ void BrickField::fillUniform(Brick& b, i8 value, float scale) const {
 void BrickField::refreshOccupancy(u32 node) {
   const FieldNode& n = nodes_[node];
   Brick& b = bricks_[n.brick];
-  const ivec3 base = n.index * int(kBrickCells);
+  const LatticeIndex base = n.index * int(kBrickCells);
   constexpr int side = int(kBrickCells) + 1;
   // Signs of the closed range read once: owned corners straight from the
   // brick, the far layer from the neighbours.
@@ -175,7 +175,7 @@ void BrickField::refreshOccupancy(u32 node) {
         const bool owned = x < int(kBrickCells) && y < int(kBrickCells) && z < int(kBrickCells);
         neg[size_t((z * side + y) * side + x)] = owned
           ? b.corner[Brick::cornerAt(u32(x), u32(y), u32(z))] < 0
-          : cornerValue(base + ivec3(x, y, z)) < 0.0f;
+          : cornerValue(base + LatticeIndex(x, y, z)) < 0.0f;
       }
   u64 mask = 0;
   for (u32 bz = 0; bz < kOccSide; ++bz)
@@ -202,52 +202,48 @@ bool BrickField::canCollapse(u32 node, bool& solid) const {
   return true;
 }
 
-vec3 BrickField::cornerPoint(ivec3 g) const {
+vec3 BrickField::cornerPoint(LatticeIndex g) const {
   return latticePoint(domainLo(), domainHi(), cellDepth(), g);
 }
 
-u32 BrickField::findLeaf(ivec3 cell) const {
+u32 BrickField::findLeaf(LatticeIndex cell) const {
   if (nodes_.empty()) return ~0u;
-  const int total = cellsPerSide();
-  cell = hlslpp::clamp(cell, ivec3(0), ivec3(total - 1));
+  const i64 total = cellsPerSide();
+  cell = cell.clamped(total - 1);
   u32 idx = 0;
   for (int d = 0; d < brickDepth_; ++d) {
     const FieldNode& n = nodes_[idx];
     if (n.isLeaf()) return idx;
     const int shift = cellDepth() - d - 1;
-    const int cx = (int(cell.x) >> shift) & 1;
-    const int cy = (int(cell.y) >> shift) & 1;
-    const int cz = (int(cell.z) >> shift) & 1;
-    idx = n.child0 + static_cast<u32>(cx + 2 * cy + 4 * cz);
+    idx = n.child0 + cell.octant(shift);
   }
   return idx;
 }
 
-float BrickField::cornerValue(ivec3 g) const {
+float BrickField::cornerValue(LatticeIndex g) const {
   if (nodes_.empty()) return 1.0f;
   // The far wall of the domain has no owning brick; clamp onto the last owned
   // plane. Prototype boundary condition -- the surface must stay off the wall.
-  const int total = cellsPerSide();
-  const ivec3 c = hlslpp::clamp(g, ivec3(0), ivec3(total - 1));
+  const i64 total = cellsPerSide();
+  const LatticeIndex c = g.clamped(total - 1);
   const u32 leaf = findLeaf(c);
   if (leaf == ~0u) return 1.0f;
   const FieldNode& n = nodes_[leaf];
   if (!n.hasBrick()) return unpackValue(n.uniform, nodeScale(n.depth));
   const Brick& b = bricks_[n.brick];
   const int shift = cellDepth() - int(n.depth);
-  const ivec3 base = n.index * (1 << shift);
-  const ivec3 l = c - base;
+  const LatticeIndex base = n.index * (i64(1) << shift);
+  const LatticeIndex l = c - base;
   return unpackValue(b.corner[Brick::cornerAt(u32(l.x), u32(l.y), u32(l.z))], b.scale);
 }
 
-bool BrickField::crossing(int axis, ivec3 g, vec3& p, vec3& n) const {
+bool BrickField::crossing(int axis, LatticeIndex g, vec3& p, vec3& n) const {
   // No brick owns an edge starting on the far wall of the domain, and a coarse
   // walk reaches it. cornerValue() clamps there by design; an edge record
   // cannot, so report no crossing and leave the mesh open at the wall.
-  const int total = cellsPerSide();
-  if (hlslpp::any(g < ivec3(0))
-   || hlslpp::any(g >= ivec3(total))) return false;
-  ivec3 g1 = g;
+  const i64 total = cellsPerSide();
+  if (!g.inside(total)) return false;
+  LatticeIndex g1 = g;
   g1[axis] += 1;
   const float v0 = cornerValue(g);
   const float v1 = cornerValue(g1);
@@ -258,16 +254,16 @@ bool BrickField::crossing(int axis, ivec3 g, vec3& p, vec3& n) const {
   if (!nd.hasBrick()) return false;
   const Brick& b = bricks_[nd.brick];
   const int shift = cellDepth() - int(nd.depth);
-  const ivec3 base = nd.index * (1 << shift);
-  const ivec3 l = g - base;
+  const LatticeIndex base = nd.index * (i64(1) << shift);
+  const LatticeIndex l = g - base;
   const HermiteEdge& e = b.edge[Brick::edgeAt(u32(axis), u32(l.x), u32(l.y), u32(l.z))];
   p = hlslpp::lerp(cornerPoint(g), cornerPoint(g1), unpackT(e.t));
   n = unpackNormal(e.n);
   return true;
 }
 
-bool BrickField::crossingAtStride(int axis, ivec3 g, int stride, vec3& p, vec3& n,
-                                  int* extra, int* sub) const {
+bool BrickField::crossingAtStride(int axis, LatticeIndex g, i64 stride, vec3& p, vec3& n,
+                                  int* extra, i64* sub) const {
   if (extra) *extra = 0;
   if (sub) *sub = 0;
   if (stride <= 1) {
@@ -275,7 +271,8 @@ bool BrickField::crossingAtStride(int axis, ivec3 g, int stride, vec3& p, vec3& 
     if (extra) *extra = hit ? 1 : 0;
     return hit;
   }
-  ivec3 far = g;
+  if (nodes_.empty() || !g.inside(cellsPerSide())) return false;
+  LatticeIndex far = g;
   far[axis] += stride;
   const bool straddles = (cornerValue(g) < 0.0f) != (cornerValue(far) < 0.0f);
 
@@ -283,9 +280,19 @@ bool BrickField::crossingAtStride(int axis, ivec3 g, int stride, vec3& p, vec3& 
   // sign; the first sub-crossing is the one the coarse edge stands for.
   bool found = false;
   int count = 0;
-  for (int k = 0; k < stride; ++k) {
-    ivec3 fine = g;
+  for (i64 k = 0; k < stride; ++k) {
+    LatticeIndex fine = g;
     fine[axis] += k;
+    // A homogeneous node owns no crossings, including the last outgoing
+    // edge. Jump to the next owner instead of scanning a planet-sized gap.
+    if (stride > kBrickCells && (k == 0 || fine[axis] % kBrickCells == 0)) {
+      const FieldNode& owner = nodes_[findLeaf(fine)];
+      if (!owner.hasBrick()) {
+        const i64 span = brickStride(owner.depth) * kBrickCells;
+        k += span - (fine[axis] & (span - 1)) - 1;
+        continue;
+      }
+    }
     vec3 sp, sn;
     if (!crossing(axis, fine, sp, sn)) continue;
     ++count;
@@ -300,12 +307,12 @@ bool BrickField::crossingAtStride(int axis, ivec3 g, int stride, vec3& p, vec3& 
   return straddles && found;
 }
 
-float BrickField::hiddenDetail(int axis, ivec3 g, int stride) const {
+float BrickField::hiddenDetail(int axis, LatticeIndex g, i64 stride) const {
   float v[65];
-  stride = std::min(stride, 64);
+  stride = std::min<i64>(stride, 64);
   int changes = 0;
   for (int k = 0; k <= stride; ++k) {
-    ivec3 c = g;
+    LatticeIndex c = g;
     c[axis] += k;
     v[k] = cornerValue(c);
     if (k > 0 && (v[k] < 0.0f) != (v[k - 1] < 0.0f)) ++changes;
@@ -330,24 +337,23 @@ float BrickField::sample(const vec3& p) const {
   // so still lets a sphere-tracing brush ray converge onto it.
   const float outside = sdf::box(p, vec3(0.0f), vec3(extent_));
   if (outside > 0.0f) return outside;
-  const int total = cellsPerSide();
+  const i64 total = cellsPerSide();
   const float span = domainHi() - domainLo();
   const vec3 u = (p - vec3(domainLo())) / span * static_cast<float>(total);
-  const vec3 f = hlslpp::floor(u);
-  const ivec3 c = hlslpp::clamp(ivec3(f), ivec3(0), ivec3(total - 1));
-  const vec3 w = hlslpp::clamp(u - vec3(c), vec3(0.0f), vec3(1.0f));
+  const LatticeIndex c = LatticeIndex::floorClamped(u, total - 1);
+  const vec3 w = hlslpp::clamp(u - c.asFloat(), vec3(0.0f), vec3(1.0f));
   float v[8];
   // Fast path: one descent, then eight local reads. Only a cell on the brick's
   // far face has to fall back to the per-corner lookup.
   const u32 leaf = findLeaf(c);
   const FieldNode& nd = nodes_[leaf];
   const int shift = cellDepth() - int(nd.depth);
-  const ivec3 l = c - nd.index * (1 << shift);
-  const int brickSpan = 1 << shift;
-  if (nd.hasBrick() && int(l.x) + 1 < brickSpan && int(l.y) + 1 < brickSpan && int(l.z) + 1 < brickSpan) {
+  const LatticeIndex l = c - nd.index * (i64(1) << shift);
+  const i64 brickSpan = i64(1) << shift;
+  if (nd.hasBrick() && l.x + 1 < brickSpan && l.y + 1 < brickSpan && l.z + 1 < brickSpan) {
     const Brick& b = bricks_[nd.brick];
     for (int k = 0; k < 8; ++k) {
-      const ivec3 o = l + cornerOffset(k);
+      const LatticeIndex o = l + cornerOffset(k);
       v[k] = unpackValue(b.corner[Brick::cornerAt(u32(o.x), u32(o.y), u32(o.z))], b.scale);
     }
   } else if (!nd.hasBrick()) {
@@ -362,32 +368,33 @@ float BrickField::sample(const vec3& p) const {
   return std::lerp(std::lerp(x00, x10, float(w.y)), std::lerp(x01, x11, float(w.y)), float(w.z));
 }
 
-ivec3 BrickField::cellIndexOf(const vec3& p) const {
-  const int total = cellsPerSide();
+LatticeIndex BrickField::cellIndexOf(const vec3& p) const {
+  const i64 total = cellsPerSide();
   const float span = domainHi() - domainLo();
   const vec3 u = (p - vec3(domainLo())) / span * static_cast<float>(total);
-  return hlslpp::clamp(ivec3(hlslpp::floor(u)), ivec3(0), ivec3(total - 1));
+  return LatticeIndex::floorClamped(u, total - 1);
 }
 
-bool BrickField::regionHasSurface(ivec3 g, int stride) const {
+bool BrickField::regionHasSurface(LatticeIndex g, i64 stride) const {
   if (nodes_.empty()) return false;
-  const ivec3 end = g + ivec3(stride);
+  const LatticeIndex end = g + LatticeIndex(stride);
   // Over the nodes whose cells overlap [g, end). A span aligned to its own
   // stride -- every caller's -- is one node, so this is a single descent.
   const auto visit = [&](auto&& self, u32 idx) -> bool {
     const FieldNode& n = nodes_[idx];
     if (n.bricksBelow == 0) return false;
-    const int span = 1 << (cellDepth() - int(n.depth));
-    const ivec3 base = n.index * span;
-    if (hlslpp::any(end <= base)
-     || hlslpp::any(g >= base + ivec3(span))) return false;
+    const i64 span = i64(1) << (cellDepth() - int(n.depth));
+    const LatticeIndex base = n.index * span;
+    for (int a = 0; a < 3; ++a)
+      if (end[a] <= base[a] || g[a] >= base[a] + span) return false;
     if (n.isLeaf()) {
       // Only a leaf at brickDepth can carry a brick, so span == kBrickCells.
       const u64 occ = bricks_[n.brick].occupied;
-      const ivec3 dlo = hlslpp::max(g, base) - base;
-      const ivec3 dhi = hlslpp::min(end, base + ivec3(span)) - base - ivec3(1);
-      const ivec3 lo(int(dlo.x) >> int(kOccLog), int(dlo.y) >> int(kOccLog), int(dlo.z) >> int(kOccLog));
-      const ivec3 hi(int(dhi.x) >> int(kOccLog), int(dhi.y) >> int(kOccLog), int(dhi.z) >> int(kOccLog));
+      ivec3 lo, hi;
+      for (int a = 0; a < 3; ++a) {
+        lo[a] = int((std::max(g[a], base[a]) - base[a]) >> kOccLog);
+        hi[a] = int((std::min(end[a], base[a] + span) - base[a] - 1) >> kOccLog);
+      }
       for (int z = lo.z; z <= hi.z; ++z)
         for (int y = lo.y; y <= hi.y; ++y)
           for (int x = lo.x; x <= hi.x; ++x)
@@ -471,12 +478,12 @@ DensityFn BrickField::function() const {
 // contiguous run of 8 before recursing, so a child's own subtree can append
 // freely without breaking the run.
 void BrickField::buildNode(const DensityFn& sdf, u32 self) {
-  const ivec3 index = nodes_[self].index;
+  const LatticeIndex index = nodes_[self].index;
   const u8 depth = nodes_[self].depth;
 
   const int shift = cellDepth() - int(depth);
-  const vec3 lo = cornerPoint(index * (1 << shift));
-  const vec3 hi = cornerPoint((index + ivec3(1)) * (1 << shift));
+  const vec3 lo = cornerPoint(index * (i64(1) << shift));
+  const vec3 hi = cornerPoint((index + LatticeIndex(1)) * (i64(1) << shift));
   const float halfDiag = 0.5f * float(hlslpp::length(hi - lo));
 
   // A 1-Lipschitz field cannot reach the surface inside this node if its
@@ -514,11 +521,11 @@ void BrickField::buildNode(const DensityFn& sdf, u32 self) {
   const u32 brick = attachBrick(self);
   Brick& b = bricks_[brick];
   b.scale = nodeScale(depth);
-  const ivec3 base = index * int(kBrickCells);
+  const LatticeIndex base = index * int(kBrickCells);
   for (u32 z = 0; z < kBrickCells; ++z) {
     for (u32 y = 0; y < kBrickCells; ++y) {
       for (u32 x = 0; x < kBrickCells; ++x) {
-        const ivec3 g = base + ivec3(int(x), int(y), int(z));
+        const LatticeIndex g = base + LatticeIndex(int(x), int(y), int(z));
         b.corner[Brick::cornerAt(x, y, z)] = packValue(sdf(cornerPoint(g)), b.scale);
       }
     }
@@ -529,13 +536,13 @@ void BrickField::bakeEdges(const DensityFn& sdf) {
   for (FieldNode& n : nodes_) {
     if (!n.hasBrick()) continue;
     Brick& b = bricks_[n.brick];
-    const ivec3 base = n.index * int(kBrickCells);
+    const LatticeIndex base = n.index * int(kBrickCells);
     for (u32 axis = 0; axis < 3; ++axis) {
       for (u32 z = 0; z < kBrickCells; ++z) {
         for (u32 y = 0; y < kBrickCells; ++y) {
           for (u32 x = 0; x < kBrickCells; ++x) {
-            const ivec3 g = base + ivec3(int(x), int(y), int(z));
-            ivec3 g1 = g;
+            const LatticeIndex g = base + LatticeIndex(int(x), int(y), int(z));
+            LatticeIndex g1 = g;
             g1[axis] += 1;
             const float v0 = cornerValue(g);
             const float v1 = cornerValue(g1);
@@ -563,7 +570,7 @@ void BrickField::bake(Scene scene, float extent, int brickDepth) {
   freeBricks_.clear();
   journal_.clear();
   extent_ = extent;
-  brickDepth_ = std::max(0, brickDepth);
+  brickDepth_ = std::clamp(brickDepth, 0, kMaxBrickDepth);
 
   const DensityFn sdf = sceneFunction(scene);
   nodes_.emplace_back();
@@ -575,9 +582,9 @@ void BrickField::bake(Scene scene, float extent, int brickDepth) {
   bakeEdges(sdf);
 }
 
-float BrickField::oldCornerValue(const EditRecord& rec, ivec3 g) const {
-  const int total = cellsPerSide();
-  const ivec3 c = hlslpp::clamp(g, ivec3(0), ivec3(total - 1));
+float BrickField::oldCornerValue(const EditRecord& rec, LatticeIndex g) const {
+  const i64 total = cellsPerSide();
+  const LatticeIndex c = g.clamped(total - 1);
   const u32 leaf = findLeaf(c);
   if (leaf == ~0u) return 1.0f;
   const auto it = rec.at.find(leaf);
@@ -586,8 +593,8 @@ float BrickField::oldCornerValue(const EditRecord& rec, ivec3 g) const {
   if (s.wasHomogeneous) return unpackValue(s.uniform, nodeScale(nodes_[leaf].depth));
   const FieldNode& n = nodes_[leaf];
   const int shift = cellDepth() - int(n.depth);
-  const ivec3 base = n.index * (1 << shift);
-  const ivec3 l = c - base;
+  const LatticeIndex base = n.index * (i64(1) << shift);
+  const LatticeIndex l = c - base;
   return unpackValue(s.data.corner[Brick::cornerAt(u32(l.x), u32(l.y), u32(l.z))],
                      s.data.scale);
 }
@@ -596,7 +603,7 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
                               EditStats& st) {
   FieldNode& n = nodes_[node];
   Brick& b = bricks_[n.brick];
-  const ivec3 base = n.index * int(kBrickCells);
+  const LatticeIndex base = n.index * int(kBrickCells);
   const auto brush = [&s](const vec3& p) { return s.distance(p); };
   // The field's normal on the brush's surface. A subtract leaves
   // max(d, -brush), whose gradient there is -grad(brush): the brush's own
@@ -615,8 +622,8 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
     for (u32 z = 0; z < kBrickCells; ++z) {
       for (u32 y = 0; y < kBrickCells; ++y) {
         for (u32 x = 0; x < kBrickCells; ++x) {
-          const ivec3 g = base + ivec3(int(x), int(y), int(z));
-          ivec3 g1 = g;
+          const LatticeIndex g = base + LatticeIndex(int(x), int(y), int(z));
+          LatticeIndex g1 = g;
           g1[axis] += 1;
 
           const float v0 = cornerValue(g);
@@ -720,11 +727,13 @@ EditStats BrickField::applyStroke(const Stroke& s) {
   const auto visit = [&](auto&& self, u32 idx) -> void {
     FieldNode& n = nodes_[idx];
     const int shift = cellDepth() - int(n.depth);
-    const vec3 a = cornerPoint(n.index * (1 << shift));
-    const vec3 c = cornerPoint((n.index + ivec3(1)) * (1 << shift));
+    const vec3 a = cornerPoint(n.index * (i64(1) << shift));
+    const vec3 c = cornerPoint((n.index + LatticeIndex(1)) * (i64(1) << shift));
     if (hlslpp::any(c < lo) || hlslpp::any(a > hi)) return;
     if (!n.isLeaf()) {
-      for (int k = 0; k < 8; ++k) self(self, n.child0 + u32(k));
+      // A descendant split can reallocate nodes_ while visiting siblings.
+      const u32 child0 = n.child0;
+      for (int k = 0; k < 8; ++k) self(self, child0 + u32(k));
       return;
     }
     if (s.paintOnly && !n.hasBrick()) return;
@@ -735,7 +744,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
       // only the ones the brush reaches. Uniform bytes are saturated, so the
       // children hold the same field, and undo can leave the split in place.
       const u32 child0 = static_cast<u32>(nodes_.size());
-      const ivec3 index = n.index;
+      const LatticeIndex index = n.index;
       const u8 depth = n.depth;
       const i8 uniform = n.uniform;
       nodes_.resize(child0 + 8); // invalidates n
@@ -770,12 +779,12 @@ EditStats BrickField::applyStroke(const Stroke& s) {
     for (u32 idx : touched) {
       FieldNode& n = nodes_[idx];
       auto& mats = brickMaterials_[n.brick];
-      const ivec3 base = n.index * int(kBrickCells);
+      const LatticeIndex base = n.index * int(kBrickCells);
       for (u32 z = 0; z < kBrickCells; ++z) {
         for (u32 y = 0; y < kBrickCells; ++y) {
           for (u32 x = 0; x < kBrickCells; ++x) {
             const u32 ci = Brick::cornerAt(x, y, z);
-            const vec3 p = cornerPoint(base + ivec3(int(x), int(y), int(z)));
+            const vec3 p = cornerPoint(base + LatticeIndex(int(x), int(y), int(z)));
             if (s.distance(p) <= cell) {
               if (mats[ci] != s.material) {
                 mats[ci] = s.material;
@@ -797,12 +806,12 @@ EditStats BrickField::applyStroke(const Stroke& s) {
     FieldNode& n = nodes_[idx];
     Brick& b = bricks_[n.brick];
     auto& mats = brickMaterials_[n.brick];
-    const ivec3 base = n.index * int(kBrickCells);
+    const LatticeIndex base = n.index * int(kBrickCells);
     for (u32 z = 0; z < kBrickCells; ++z) {
       for (u32 y = 0; y < kBrickCells; ++y) {
         for (u32 x = 0; x < kBrickCells; ++x) {
           const u32 ci = Brick::cornerAt(x, y, z);
-          const vec3 p = cornerPoint(base + ivec3(int(x), int(y), int(z)));
+          const vec3 p = cornerPoint(base + LatticeIndex(int(x), int(y), int(z)));
           const float v = unpackValue(b.corner[ci], b.scale);
           const float d = s.distance(p);
           const float nv = s.add ? std::min(v, d) : std::max(v, -d);
@@ -857,22 +866,22 @@ std::optional<BrickField::Bounds> BrickField::undo() {
   return bounds;
 }
 
-u8 BrickField::cornerMaterial(ivec3 g) const {
+u8 BrickField::cornerMaterial(LatticeIndex g) const {
   if (nodes_.empty()) return 0;
-  const int n = cellsPerSide();
-  g = hlslpp::clamp(g, ivec3(0), ivec3(n - 1));
+  const i64 n = cellsPerSide();
+  g = g.clamped(n - 1);
   const u32 leaf = findLeaf(g);
   const FieldNode& fn = nodes_[leaf];
   if (!fn.hasBrick()) return 0;
-  const ivec3 local = g - fn.index * int(kBrickCells);
+  const LatticeIndex local = g - fn.index * int(kBrickCells);
   return brickMaterials_[fn.brick][Brick::cornerAt(u32(local.x), u32(local.y), u32(local.z))];
 }
 
 void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {
   const FieldNode& n = nodes_[node];
   const int shift = cellDepth() - int(n.depth);
-  lo = cornerPoint(n.index * (1 << shift));
-  hi = cornerPoint((n.index + ivec3(1)) * (1 << shift));
+  lo = cornerPoint(n.index * (i64(1) << shift));
+  hi = cornerPoint((n.index + LatticeIndex(1)) * (i64(1) << shift));
 }
 
 size_t BrickField::bytes() const {

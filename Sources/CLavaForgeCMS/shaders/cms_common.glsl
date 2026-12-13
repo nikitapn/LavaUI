@@ -8,15 +8,14 @@ const float kQefRcond = 0.1;
 const float kFaceFeatureSlack = 1e-4; // see faceFeature in qef.hpp
 const float kFaceFeatureMinInPlane = 0.5; // ditto
 
-float lattice(float lo, float hi, int depth, int i) {
-    depth = clamp(depth, 0, 30);
-    int n = 1 << depth;
+float lattice(float lo, float hi, int depth, int64_t i) {
+    int64_t n = 1L << depth;
     if (i == 0) return lo;
     if (i == n) return hi;
     return lo + (hi - lo) * (float(i) / float(n));
 }
 
-vec3 latticePoint(float lo, float hi, int depth, ivec3 idx) {
+vec3 latticePoint(float lo, float hi, int depth, i64vec3 idx) {
     return vec3(
         lattice(lo, hi, depth, idx.x),
         lattice(lo, hi, depth, idx.y),
@@ -27,16 +26,6 @@ void otherAxes(uint axis, out uint b, out uint c) {
     if (axis == 0u) { b = 1u; c = 2u; }
     else if (axis == 1u) { b = 0u; c = 2u; }
     else { b = 0u; c = 1u; }
-}
-
-uvec2 packEdge(uint axis, uint depth, uint x, uint y, uint z) {
-    uint lo = (axis & 3u)
-            | ((depth & 63u) << 2)
-            | ((x & 0x3ffffu) << 8)
-            | ((y & 63u) << 26);
-    uint hi = ((y >> 6) & 0xfffu)
-            | ((z & 0x3ffffu) << 12);
-    return uvec2(lo, hi);
 }
 
 bool reverses(uint axis, uint side) {

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <bit>
 #include <cstdio>
 #include <array>
 #include <map>
@@ -55,6 +56,77 @@ Stroke sphereStroke(bool add, vec3 c, float r) {
 }
 
 } // namespace
+
+TEST(CmsField, DeepHomogeneousCutHasOneLeaf) {
+  for (int depth : {12, 32, kMaxBrickDepth}) {
+    BrickField field;
+    field.bake(Scene::Sphere, 0.5f, depth); // entirely inside the sphere
+    ASSERT_EQ(field.nodes().size(), 1u);
+    ASSERT_EQ(field.liveBricks(), 0u);
+    EXPECT_EQ(field.cellsPerSide(), i64(8) << depth);
+    vec3 p, n;
+    EXPECT_FALSE(field.crossingAtStride(0, LatticeIndex(0), field.brickStride(0), p, n));
+    EXPECT_EQ(field.cellIndexOf(vec3(0)), LatticeIndex(i64(4) << depth));
+    EXPECT_EQ(field.cellIndexOf(vec3(0.5f)), LatticeIndex(field.cellsPerSide() - 1));
+
+    BrickMesher m;
+    m.setLod(true);
+    m.rebuild(field);
+    EXPECT_EQ(m.cut().leafCount(), 1u);
+    EXPECT_EQ(m.cut().levelOfBrick(LatticeIndex(m.cut().grid() - 1)), 0);
+    EXPECT_EQ(m.stats().tris, 0u);
+    m.refreshView(field);
+    EXPECT_TRUE(m.changedNodes().empty());
+    std::stringstream bytes;
+    field.save(bytes);
+    BrickField loaded;
+    loaded.load(bytes);
+    EXPECT_EQ(loaded.cellsPerSide(), field.cellsPerSide());
+  }
+}
+
+TEST(CmsField, LoopKeysKeepAllCoordinateBitsAndLevel) {
+  FaceSample first, wrong, next;
+  first.p2.edge = {45, 1, {3, 4, 5}};
+  next.p1.edge = first.p2.edge;
+  for (int axis = 0; axis < 3; ++axis) {
+    wrong.p1.edge = first.p2.edge;
+    wrong.p1.edge.index[axis] += i64(1) << 40;
+    EXPECT_NE(wrong.p1.edge, first.p2.edge);
+    const auto loops = linkLoops({first, wrong, next});
+    ASSERT_EQ(loops.front().size(), 2u);
+    EXPECT_EQ(loops.front().back().p1.edge, next.p1.edge);
+  }
+  wrong.p1.edge = first.p2.edge;
+  ++wrong.p1.edge.level;
+  EXPECT_NE(wrong.p1.edge, first.p2.edge);
+}
+
+TEST(CmsLod, SparseCarveMatchesSmallVolumeBitForBit) {
+  // Same cell size and stroke. The large field would need 2^36 dense
+  // brick entries, yet the surface occupies only the eight central bricks.
+  BrickField large, small;
+  large.bake(Scene::Sphere, 0.5f, 12);
+  small.bake(Scene::Sphere, 0.5f / 512, 3);
+  const Stroke stroke = sphereStroke(false, vec3(0), 5.25f * large.cellSize());
+  BrickMesher a, b;
+  a.rebuild(large);
+  large.applyStroke(stroke);
+  small.applyStroke(stroke);
+  a.update(large, stroke.aabbLo(), stroke.aabbHi());
+  b.rebuild(small);
+  ASSERT_GT(a.stats().tris, 0u);
+  EXPECT_LT(a.cut().leafCount(), 10000u);
+  EXPECT_EQ(a.mesh().indices, b.mesh().indices);
+  const auto compare = [](const auto& lhs, const auto& rhs) {
+    ASSERT_EQ(lhs.size(), rhs.size());
+    for (size_t i = 0; i < lhs.size(); ++i)
+      for (int axis = 0; axis < 3; ++axis)
+        ASSERT_EQ(std::bit_cast<u32>(float(lhs[i][axis])), std::bit_cast<u32>(float(rhs[i][axis])));
+  };
+  compare(a.mesh().positions, b.mesh().positions);
+  compare(a.mesh().normals, b.mesh().normals);
+}
 
 TEST(CmsField, PackValueNeverFlipsSign) {
   // A negative value rounding into 0 would read as outside and drag the

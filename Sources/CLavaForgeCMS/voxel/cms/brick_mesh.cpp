@@ -34,12 +34,12 @@ struct Seg {
 // that meets the edge -- this cell's other face along it included -- sees the
 // same crossings on it and the cell's loop can close. Up to 8 hits: 2:1
 // balance across edges keeps a side to at most two spans.
-void contourFace(const BrickField& f, u32 axis, ivec3 fi, int stride, const int edgeStride[4],
+void contourFace(const BrickField& f, u32 axis, LatticeIndex fi, i64 stride, const i64 edgeStride[4],
                  float cosLo, std::vector<Seg>& out, int* lostDetail) {
   const auto [b, c] = otherAxes(static_cast<int>(axis));
-  ivec3 ib = fi; ib[c] += stride;
-  ivec3 ic = fi; ic[b] += stride;
-  const struct { int axis; ivec3 idx; bool fwd; } sides[4] = {
+  LatticeIndex ib = fi; ib[c] += stride;
+  LatticeIndex ic = fi; ic[b] += stride;
+  const struct { int axis; LatticeIndex idx; bool fwd; } sides[4] = {
     {b, fi, true},
     {c, ic, true},
     {b, ib, false},
@@ -51,38 +51,36 @@ void contourFace(const BrickField& f, u32 axis, ivec3 fi, int stride, const int 
   int n = 0;
   for (int k = 0; k < 4; ++k) {
     const auto& s = sides[k];
-    const int es = std::clamp(edgeStride[k], 1, stride);
+    const i64 es = std::clamp<i64>(edgeStride[k], 1, stride);
     const int spans = stride / es;
     for (int i = 0; i < spans && n < 8; ++i) {
       // Backward sides are walked from their far end, so their spans too.
-      ivec3 idx = s.idx;
+      LatticeIndex idx = s.idx;
       idx[s.axis] += (s.fwd ? i : spans - 1 - i) * es;
       vec3 p, nrm;
-      int extra = 0, sub = 0;
+      int extra = 0;
+      i64 sub = 0;
       if (!f.crossingAtStride(s.axis, idx, es, p, nrm, &extra, &sub)) {
         if (lostDetail && extra > 0) *lostDetail += extra;
         continue;
       }
       if (lostDetail && extra > 1) *lostDetail += extra - 1;
-      ivec3 enter = idx;
+      LatticeIndex enter = idx;
       if (!s.fwd) enter[s.axis] += es;
       // Keyed by the FINE sub-edge that actually carries the crossing, never by
       // the coarse span. A coarse walk and a fine walk then produce the same key
       // for the same crossing, which is what lets a loop close in a cell whose
       // faces were contoured at two different levels.
-      ivec3 keyIdx = idx;
+      LatticeIndex keyIdx = idx;
       keyIdx[s.axis] += sub;
-      found[n].h = Hermite{p, nrm,
-                           packKey(static_cast<u32>(s.axis), 0u,
-                                   static_cast<u32>(keyIdx.x), static_cast<u32>(keyIdx.y),
-                                   static_cast<u32>(keyIdx.z))};
+      found[n].h = Hermite{p, nrm, {u32(f.cellDepth()), u32(s.axis), keyIdx}};
       found[n].intoOutside = f.cornerValue(enter) < 0.0f;
       ++n;
     }
   }
   if (n < 2) return;
 
-  ivec3 hiIdx = fi + ivec3(stride);
+  LatticeIndex hiIdx = fi + LatticeIndex(stride);
   hiIdx[axis] -= stride;
   const vec3 lo = f.cornerPoint(fi);
   const vec3 hi = f.cornerPoint(hiIdx);
@@ -124,13 +122,13 @@ std::string MeshStats::str() const {
 // this a coarse cell whose face borders a finer cell saw an extra crossing on
 // that face's edges that its other faces missed, its loop stayed open, and the
 // cut had to refine whole blocks around every such face to avoid it.
-int BrickMesher::edgeStride(const BrickField& field, int eAxis, ivec3 e, int stride) const {
+i64 BrickMesher::edgeStride(const BrickField& field, int eAxis, LatticeIndex e, i64 stride) const {
   const auto [b, c] = otherAxes(eAxis);
-  const int n = field.cellsPerSide();
-  int best = stride;
+  const i64 n = field.cellsPerSide();
+  i64 best = stride;
   for (int db = -1; db <= 0; ++db) {
     for (int dc = -1; dc <= 0; ++dc) {
-      ivec3 cell = e;
+      LatticeIndex cell = e;
       cell[b] += db;
       cell[c] += dc;
       if (cell[b] < 0 || cell[c] < 0 || cell[b] >= n || cell[c] >= n
@@ -138,7 +136,7 @@ int BrickMesher::edgeStride(const BrickField& field, int eAxis, ivec3 e, int str
       best = std::min(best, field.brickStride(cut_.levelOfCell(cell)));
     }
   }
-  return std::max(best, 1);
+  return best;
 }
 
 void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) const {
@@ -146,13 +144,13 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
   const FieldNode& n = field.nodes()[node];
   // A node above brickDepth has no brick of its own; it is meshed by reading
   // the finest data with a stride, which is what makes LOD free of a pyramid.
-  const int stride = field.brickStride(n.depth);
+  const i64 stride = field.brickStride(n.depth);
   if (stride < 1) return;
   if (stride == 1 && !n.hasBrick()) return;
 
   const float cosLo = std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg))));
   const int shift = field.cellDepth() - int(n.depth);
-  const ivec3 base = n.index * (1 << shift);
+  const LatticeIndex base = n.index * (i64(1) << shift);
 
   std::vector<Seg> segs;
   std::vector<FaceSample> samples;
@@ -162,7 +160,7 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
   for (u32 cz = 0; cz < kBrickCells; ++cz) {
     for (u32 cy = 0; cy < kBrickCells; ++cy) {
       for (u32 cx = 0; cx < kBrickCells; ++cx) {
-        const ivec3 g = base + ivec3(int(cx), int(cy), int(cz)) * stride;
+        const LatticeIndex g = base + LatticeIndex(int(cx), int(cy), int(cz)) * stride;
 
         // Skip solid and empty cells before touching a single face. At a
         // coarse stride the corner signs are not a safe test -- the surface can
@@ -175,7 +173,7 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
           const bool neg = field.cornerValue(g) < 0.0f;
           bool mixed = false;
           for (int k = 1; k < 8 && !mixed; ++k)
-            mixed = (field.cornerValue(g + cornerOffset(k) * stride) < 0.0f) != neg;
+            mixed = (field.cornerValue(g + LatticeIndex(cornerOffset(k)) * stride) < 0.0f) != neg;
           if (!mixed) continue;
         }
         ++out.cells;
@@ -185,34 +183,34 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
           for (int side = 0; side < 2; ++side) {
             // side 0: the cell's high face, with the cell on the minus side.
             // side 1: its low face, cell on the plus side (see reverses()).
-            ivec3 fi = g;
+            LatticeIndex fi = g;
             if (side == 0) fi[axis] += stride;
 
             // A shared face is contoured at the FINER of the two cells and both
             // consume the result, so the two sides cannot disagree about where
             // the surface crosses it. Without this a level change is a crack.
-            int faceStride = stride;
+            i64 faceStride = stride;
             if (cut_.mixed()) {
-              ivec3 nb = g;
+              LatticeIndex nb = g;
               nb[axis] += (side == 0) ? stride : -1;
               if (nb[axis] >= 0 && nb[axis] < field.cellsPerSide())
                 faceStride = std::min(stride, field.brickStride(cut_.levelOfCell(nb)));
             }
-            const int sub = std::max(1, stride / std::max(faceStride, 1));
+            const int sub = int(stride / faceStride);
 
             segs.clear();
             const auto [fb, fc] = otherAxes(static_cast<int>(axis));
             for (int u = 0; u < sub; ++u) {
               for (int v = 0; v < sub; ++v) {
-                ivec3 sfi = fi;
+                LatticeIndex sfi = fi;
                 sfi[fb] += u * faceStride;
                 sfi[fc] += v * faceStride;
                 // Sides in contourFace's order: b from sfi, c from sfi + b,
                 // b from sfi + c, c from sfi.
-                int es[4] = {faceStride, faceStride, faceStride, faceStride};
+                i64 es[4] = {faceStride, faceStride, faceStride, faceStride};
                 if (cut_.mixed() && faceStride > 1) {
-                  ivec3 ib = sfi; ib[fc] += faceStride;
-                  ivec3 ic = sfi; ic[fb] += faceStride;
+                  LatticeIndex ib = sfi; ib[fc] += faceStride;
+                  LatticeIndex ic = sfi; ic[fb] += faceStride;
                   es[0] = edgeStride(field, fb, sfi, faceStride);
                   es[1] = edgeStride(field, fc, ic, faceStride);
                   es[2] = edgeStride(field, fb, ib, faceStride);
@@ -227,9 +225,6 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
             const bool rev = reverses(static_cast<int>(axis), side);
             for (const Seg& s : segs) {
               FaceSample fs;
-              fs.faceKey = packKey(axis, 0u,
-                                   static_cast<u32>(fi.x), static_cast<u32>(fi.y),
-                                   static_cast<u32>(fi.z));
               fs.p1 = rev ? s.b : s.a;
               fs.p2 = rev ? s.a : s.b;
               fs.featP = s.hasFeat ? s.feat : 0.5f * (s.a.p + s.b.p);
@@ -247,7 +242,7 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
         if (samples.empty()) continue;
 
         const vec3 lo = field.cornerPoint(g);
-        const vec3 hi = field.cornerPoint(g + ivec3(stride));
+        const vec3 hi = field.cornerPoint(g + LatticeIndex(stride));
         for (const auto& ring : linkLoops(samples)) {
           ++out.loops;
           // A ring that does not come back to its first edge means the cell's
@@ -286,7 +281,7 @@ void BrickMesher::setLod(bool on, float normalAngleDeg) {
   cache_.clear();
 }
 
-void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& before,
+void BrickMesher::refreshCache(const BrickField& field,
                                const vec3* lo, const vec3* hi) {
   ZoneScopedN("Brick CMS remesh");
   HashMap<u32, Cached> next;
@@ -296,12 +291,6 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
   stats_.minLevel = 255;
   stats_.maxLevel = 0;
 
-  std::vector<u8> stale;
-  if (!before.empty()) stale = cut_.staleAround(before);
-  const auto blockStale = [&](ivec3 origin, int span) {
-    return cut_.blockStale(stale, origin, span);
-  };
-
   // Full detail keeps the original walk: every leaf that carries storage, no
   // level array in play. LOD is strictly additive, so turning it off has to
   // land on exactly the code path that was verified without it.
@@ -310,7 +299,7 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
     for (u32 i = 0; i < static_cast<u32>(field.nodes().size()); ++i)
       if (field.nodes()[i].isLeaf() && field.nodes()[i].hasBrick()) selected.push_back(i);
   } else {
-    cut_.forEachBlock(field, [&](u32 node, ivec3) { selected.push_back(node); });
+    cut_.forEachBlock(field, [&](u32 node, LatticeIndex) { selected.push_back(node); });
   }
 
   // Which blocks need meshing, decided in order; the meshing itself runs on
@@ -325,10 +314,7 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
     stats_.minLevel = std::min(stats_.minLevel, u32(lv));
     stats_.maxLevel = std::max(stats_.maxLevel, u32(lv));
 
-    const ivec3 b = field.nodes()[node].index
-                  * (1 << (field.brickDepth() - int(lv)));
-    bool dirty = before.empty()
-              || blockStale(b, 1 << (field.brickDepth() - int(lv)));
+    bool dirty = cut_.blockStale(node);
     if (!dirty && lo && hi) {
       vec3 nlo, nhi;
       field.nodeBounds(node, nlo, nhi);
@@ -411,7 +397,7 @@ void BrickMesher::rebuild(const BrickField& field) {
   const auto t0 = Clock::now();
   cache_.clear();
   cut_.rebuild(field);
-  refreshCache(field, {}, nullptr, nullptr);
+  refreshCache(field, nullptr, nullptr);
   lastRemeshMs_ = msSince(t0) - lastAssembleMs_;
 }
 
@@ -422,9 +408,8 @@ void BrickMesher::refreshView(const BrickField& field) {
     return;
   }
   const auto t0 = Clock::now();
-  const std::vector<u8> before = cut_.levels();
   cut_.recut(field);
-  refreshCache(field, before, nullptr, nullptr);
+  refreshCache(field, nullptr, nullptr);
   lastRemeshMs_ = msSince(t0) - lastAssembleMs_;
 }
 
@@ -438,9 +423,8 @@ void BrickMesher::update(const BrickField& field, const vec3& lo, const vec3& hi
   const float cell = field.cellSize();
   const vec3 a = lo - vec3(cell);
   const vec3 b = hi + vec3(cell);
-  const std::vector<u8> before = cut_.levels();
   cut_.update(field, a, b);
-  refreshCache(field, before, &a, &b);
+  refreshCache(field, &a, &b);
   lastRemeshMs_ = msSince(t0) - lastAssembleMs_;
 }
 

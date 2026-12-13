@@ -47,7 +47,7 @@ typedef struct LFCmsVertex {
 
 /// Summary stats for the current field and mesh.
 typedef struct LFCmsStats {
-  uint32_t cells_per_side;
+  uint32_t cells_per_side; // saturates at UINT32_MAX
   float cell_size;
   uint32_t live_bricks;
   uint32_t cached_bricks;
@@ -181,6 +181,7 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
                       uint32_t *out_index_count);
 
 /// Provides borrowed Vulkan handles so `vol` can run `GpuBrickMesher`.
+/// Enable shaderInt64 at device creation when supported.
 /// Returns 1 on success, 0 on failure (keeps CPU fallback).
 int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *physical_device,

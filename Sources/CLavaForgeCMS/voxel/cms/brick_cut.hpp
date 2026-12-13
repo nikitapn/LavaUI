@@ -2,12 +2,10 @@
 
 // Which node meshes each part of the domain: the LOD cut shared by the CPU and
 // GPU brick meshers. A node at depth d is meshed as 8^3 cells at stride
-// 2^(brickDepth - d), so the cut is a level per brick of the finest grid.
-//
-// Levels live in a dense array over the brick grid rather than on the nodes,
-// so "split this node" is a block fill and balancing is a couple of sweeps.
+// 2^(brickDepth - d). Only the selected leaves and their ancestors exist.
+// A balance split can extend past a homogeneous field leaf, so the cut
+// owns its topology independently of the stored tree.
 
-#include <array>
 #include <optional>
 #include <vector>
 
@@ -78,88 +76,66 @@ public:
   bool  mixed() const { return (lod_ || view_) && uniformLevel_ < 0; }
 
   void rebuild(const BrickField& field);
-  // Re-choose only where [lo, hi] reaches, then rebalance everything. Lands on
-  // exactly the cut rebuild() would. Falls back to rebuild() when the grid
-  // changed.
+  // Forget shape and error tests only where [lo, hi] reaches, then recut.
   void update(const BrickField& field, const vec3& lo, const vec3& hi);
   // Re-choose the whole cut for the current view without an edit: the shape
   // test is cached per node, so this is a tree walk and a rebalance.
   void recut(const BrickField& field);
 
   bool matches(const BrickField& field) const {
-    return !level_.empty() && grid_ == (1 << field.brickDepth());
+    return !tree_.empty() && depth_ == field.brickDepth();
   }
-  int grid() const { return grid_; }
-  const std::vector<u8>& levels() const { return level_; }
-  u8  levelOfBrick(ivec3 b) const;
-  CutReason reasonOfBrick(ivec3 b) const;
-  u8  levelOfCell(ivec3 fineCell) const {
-    // Avoid hlslpp's `int3 >> uint` overload which shifts left in upstream hlslpp.
-    return levelOfBrick(ivec3(int(fineCell.x) >> int(kBrickLogCells),
-                              int(fineCell.y) >> int(kBrickLogCells),
-                              int(fineCell.z) >> int(kBrickLogCells)));
-  }
+  i64 grid() const { return i64(1) << depth_; }
+  u8 levelOfBrick(LatticeIndex b) const { return leaf(b).depth; }
+  CutReason reasonOfBrick(LatticeIndex b) const { return leaf(b).reason; }
+  u8 levelOfCell(LatticeIndex cell) const { return levelOfBrick(cell / kBrickCells); }
 
-  // Per brick of the grid: does its block need meshing again after the cut
-  // moved from `before` to now? A block is stale when its own level changes
-  // and also when a neighbour's does (faces and edges are read at the finer
-  // side's stride), so every brick within one of a change is marked. Shared
-  // by the CPU and GPU meshers so both remesh the same blocks.
-  std::vector<u8> staleAround(const std::vector<u8>& before) const;
-  bool blockStale(const std::vector<u8>& stale, ivec3 origin, int span) const {
-    for (int z = origin.z; z < int(origin.z) + span; ++z)
-      for (int y = origin.y; y < int(origin.y) + span; ++y)
-        for (int x = origin.x; x < int(origin.x) + span; ++x)
-          if (stale[size_t((z * grid_ + y) * grid_ + x)]) return true;
-    return false;
-  }
+  // Indexed by stored node, shared by both mesh caches.
+  bool blockStale(u32 node) const { return stale_[node]; }
+  size_t leafCount() const { return leaves_.size(); }
 
-  // The node meshing each block of the cut, with the brick-grid origin of its
-  // block.
+  // Virtual balance leaves share one empty field node and cache entry.
   template <class Fn> void forEachBlock(const BrickField& field, Fn&& fn) const {
-    for (int z = 0; z < grid_; ++z)
-      for (int y = 0; y < grid_; ++y)
-        for (int x = 0; x < grid_; ++x) {
-          const u8 lv = levelOfBrick(ivec3(x, y, z));
-          const int span = 1 << (field.brickDepth() - int(lv));
-          if ((x % span) || (y % span) || (z % span)) continue; // not a block origin
-          fn(nodeOfBrick(field, ivec3(x, y, z), lv), ivec3(x, y, z));
-        }
+    for (u32 i : leaves_) {
+      const Block& b = tree_[i];
+      const FieldNode& n = field.nodes()[b.node];
+      if (b.origin == n.index * field.brickStride(n.depth)) fn(b.node, b.origin);
+    }
   }
 
 private:
+  struct Block {
+    LatticeIndex origin{}; // finest brick coordinates
+    u32 node = 0;          // backing field node
+    u32 child = ~0u;
+    u8 depth = 0;
+    CutReason reason = CutReason::Coarsest;
+  };
+
+  const Block& leaf(LatticeIndex b) const;
+  void split(const BrickField& field, u32 i, CutReason reason);
+  void chooseCut(const BrickField& field, u32 i);
+  void balanceCut(const BrickField& field);
+  void staleAround(const std::vector<Block>& before, u32 old, u32 now);
+  void markTouching(u32 i, LatticeIndex lo, LatticeIndex hi);
+  i64 span(u8 d) const { return i64(1) << (depth_ - d); }
+
   // Coarsest if the node's shape survives meshing at its level, else why not.
   CutReason representable(const BrickField& field, u32 node) const;
   float geometricError(const BrickField& field, u32 node) const;
   bool  coarseEnough(const BrickField& field, u32 node, CutReason& why);
   void  forget(const BrickField& field, const vec3& lo, const vec3& hi);
-  void chooseCut(const BrickField& field, u32 node, const vec3* lo, const vec3* hi);
-  void chooseUniform(const BrickField& field, u32 node, int want);
-  void balanceCut();
-  // Balance the chosen cut to 2:1 across faces and edges.
-  void finishCut(const BrickField& field);
-  void fillBlock(ivec3 origin, int span, u8 value);
-  void fillReason(ivec3 origin, int span, CutReason why);
-  void markBalanced(); // reason_ = wantReason_, Balance where balancing refined
-  u32  nodeOfBrick(const BrickField& field, ivec3 b, u8 depth) const;
 
-  std::vector<u8> level_; // cut depth per brick-grid cell
-  // The cut as chooseCut left it, before balancing. Balancing only refines,
-  // so an update re-balances a copy of this rather than the last balanced cut;
-  // otherwise a refinement the edit made unnecessary would never go away.
-  std::vector<u8> want_;
-  // Per brick: why its block is not coarser, before and after balancing.
-  std::vector<u8> wantReason_;
-  std::vector<u8> reason_;
-  int   grid_ = 1; // 1 << brickDepth
+  std::vector<Block> tree_;
+  std::vector<u32> leaves_;
+  std::vector<u8> stale_;
+  int depth_ = 0;
   int   uniformLevel_ = -1;
   bool  lod_ = false;
   float lodAngleDeg_ = kNormalAngleThresholdDeg;
   std::optional<LodView> view_;
   // representable() (a CutReason) and geometricError() per node, -1 for not
-  // asked yet. They
-  // read only the field, so they survive camera moves; an edit forgets the
-  // nodes it reached.
+  // asked yet. They survive camera moves. Edits invalidate affected nodes.
   std::vector<i8>    shape_;
   std::vector<float> error_;
 };

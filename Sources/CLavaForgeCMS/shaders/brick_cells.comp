@@ -1,4 +1,5 @@
 #version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
 #extension GL_GOOGLE_include_directive : require
 
 // Brick mesher, pass 2: one thread per surface cell from pass 1. Contours the
@@ -29,14 +30,11 @@ struct Counters {
     uint pad1;
 };
 
-layout(std430, binding = 3) readonly buffer Jobs { ivec4 jobs[]; };
 layout(std430, binding = 4) readonly buffer Cells { uint cells[]; };
 layout(std430, binding = 5) buffer CounterBuf { Counters counters; };
 // Mesh3D::Vertex, eight floats: position, normal, texCoord. The renderer binds
 // this buffer as its vertex buffer, so the layout is the renderer's.
 layout(std430, binding = 6) writeonly buffer Verts { float verts[]; };
-// BrickCut levels, one byte per brick of the finest grid, four to a word.
-layout(std430, binding = 7) readonly buffer Levels { uint levels[]; };
 // The job each output triangle came from, so the host can file the triangles
 // under their block and keep the rest of its cache.
 layout(std430, binding = 8) writeonly buffer Tags { uint tags[]; };
@@ -50,9 +48,9 @@ const int kMaxSamples = 32;
 
 struct Sample {
     vec3  p1, n1;
-    uvec2 k1;
+    i64vec4 k1;
     vec3  p2, n2;
-    uvec2 k2;
+    i64vec4 k2;
     vec3  featP, featN;
     bool  middle;
 };
@@ -62,11 +60,10 @@ Sample samp[kMaxSamples];
 int    ns = 0;
 Sample ring[kMaxSamples];
 int    rn = 0;
-uint   curJob = 0u;
 
 struct Hit {
     vec3  p, n;
-    uvec2 key;
+    i64vec4 key;
     bool  intoOutside;
 };
 
@@ -74,40 +71,41 @@ struct Hit {
 // Side s is read in spans of es[s], the finest stride around that edge (see
 // edgeStride); 2:1 balance keeps a side to two spans, so eight hits at most.
 // Returns the segments it added.
-int contourFace(uint axis, int side, ivec3 fi, int stride, ivec4 es, float cosLo) {
+int contourFace(uint axis, int side, i64vec3 fi, int64_t stride, i64vec4 es, float cosLo) {
     uint b, c;
     otherAxes(axis, b, c);
-    ivec3 ib = fi; ib[c] += stride;
-    ivec3 ic = fi; ic[b] += stride;
+    i64vec3 ib = fi; ib[c] += stride;
+    i64vec3 ic = fi; ic[b] += stride;
     uint  sAxis[4] = uint[](b, c, b, c);
-    ivec3 sIdx[4]  = ivec3[](fi, ic, ib, fi);
+    i64vec3 sIdx[4]  = i64vec3[](fi, ic, ib, fi);
     bool  sFwd[4]  = bool[](true, true, false, false);
 
     Hit found[8];
     int n = 0;
     for (int s = 0; s < 4; ++s) {
-        int e = clamp(es[s], 1, stride);
-        int spans = stride / e;
+        int64_t e = clamp(es[s], 1, stride);
+        int spans = int(stride / e);
         for (int i = 0; i < spans && n < 8; ++i) {
-            ivec3 idx = sIdx[s];
+            i64vec3 idx = sIdx[s];
             idx[sAxis[s]] += (sFwd[s] ? i : spans - 1 - i) * e;
             vec3 p, nrm;
-            int sub;
+            int64_t sub;
             if (!crossingAtStride(sAxis[s], idx, e, p, nrm, sub)) continue;
-            ivec3 enter = idx;
+            i64vec3 enter = idx;
             if (!sFwd[s]) enter[sAxis[s]] += e;
-            ivec3 keyIdx = idx;
+            i64vec3 keyIdx = idx;
             keyIdx[sAxis[s]] += sub;
             found[n].p = p;
             found[n].n = nrm;
-            found[n].key = packEdge(sAxis[s], 0u, uint(keyIdx.x), uint(keyIdx.y), uint(keyIdx.z));
+            // Fine sub-edge identity, with level and axis in the fourth lane.
+            found[n].key = i64vec4(keyIdx, grid.x * 4 + int(sAxis[s]));
             found[n].intoOutside = cornerValue(enter) < 0.0;
             ++n;
         }
     }
     if (n < 2) return 0;
 
-    ivec3 hiIdx = fi + ivec3(stride);
+    i64vec3 hiIdx = fi + i64vec3(stride);
     hiIdx[axis] -= stride;
     vec3 lo = cornerPoint(fi);
     vec3 hi = cornerPoint(hiIdx);
@@ -145,26 +143,20 @@ int contourFace(uint axis, int side, ivec3 fi, int stride, ivec4 es, float cosLo
     return segs;
 }
 
-int brickLevel(ivec3 fineCell) {
-    ivec3 b = fineCell >> 3;
-    uint i = pageIndex(b);
-    return int((levels[i >> 2] >> (8u * (i & 3u))) & 255u);
-}
-
 // BrickMesher::edgeStride: the finest stride of the cells around a lattice
 // edge, so every face that meets the edge reads the same crossings on it.
-int edgeStride(uint eAxis, ivec3 e, int stride) {
+int64_t edgeStride(uint eAxis, i64vec3 e, int64_t stride) {
     uint b, c;
     otherAxes(eAxis, b, c);
     int brickDepth = grid.x - 3;
-    int best = stride;
+    int64_t best = stride;
     for (int db = -1; db <= 0; ++db) {
         for (int dc = -1; dc <= 0; ++dc) {
-            ivec3 cell = e;
+            i64vec3 cell = e;
             cell[b] += db;
             cell[c] += dc;
-            if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(grid.y)))) continue;
-            best = min(best, 1 << (brickDepth - brickLevel(cell)));
+            if (any(lessThan(cell, i64vec3(0))) || any(greaterThanEqual(cell, i64vec3(cellsPerSide())))) continue;
+            best = min(best, 1L << (brickDepth - int(neighbour(cell).level)));
         }
     }
     return max(best, 1);
@@ -353,44 +345,44 @@ void main() {
     uint packed = cells[i];
     uint local = packed & 511u;
     curJob = packed >> 9;
-    ivec4 job = jobs[curJob];
+    job = jobs[curJob];
     uint js = curJob * 8u;
     atomicAdd(jobStats[js + 0u], 1u);
-    int stride = job.w;
-    ivec3 l = ivec3(int(local & 7u), int((local >> 3) & 7u), int(local >> 6));
-    ivec3 g = job.xyz + l * stride;
+    int64_t stride = job.w;
+    i64vec3 l = i64vec3(int(local & 7u), int((local >> 3) & 7u), int(local >> 6));
+    i64vec3 g = job.xyz + l * stride;
     float cosLo = domain.z;
     int brickDepth = grid.x - 3;
 
     ns = 0;
     for (uint axis = 0u; axis < 3u; ++axis) {
         for (int side = 0; side < 2; ++side) {
-            ivec3 fi = g;
+            i64vec3 fi = g;
             if (side == 0) fi[axis] += stride;
             // The finer side's stride on a shared face, as in meshBrick.
-            int faceStride = stride;
+            int64_t faceStride = stride;
             if (counts.w != 0u) {
-                ivec3 nb = g;
+                i64vec3 nb = g;
                 nb[axis] += side == 0 ? stride : -1;
-                if (nb[axis] >= 0 && nb[axis] < grid.y)
-                    faceStride = min(stride, 1 << (brickDepth - brickLevel(nb)));
+                if (nb[axis] >= 0 && nb[axis] < cellsPerSide())
+                    faceStride = min(stride, 1L << (brickDepth - int(neighbour(nb).level)));
             }
-            int sub = max(1, stride / max(faceStride, 1));
+            int sub = int(stride / faceStride);
             uint b, c;
             otherAxes(axis, b, c);
             int segs = 0;
             for (int u = 0; u < sub; ++u) {
                 for (int v = 0; v < sub; ++v) {
-                    ivec3 sfi = fi;
+                    i64vec3 sfi = fi;
                     sfi[b] += u * faceStride;
                     sfi[c] += v * faceStride;
                     // Sides in contourFace's order: b from sfi, c from
                     // sfi + b, b from sfi + c, c from sfi.
-                    ivec4 es = ivec4(faceStride);
+                    i64vec4 es = i64vec4(faceStride);
                     if (counts.w != 0u && faceStride > 1) {
-                        ivec3 ib = sfi; ib[c] += faceStride;
-                        ivec3 ic = sfi; ic[b] += faceStride;
-                        es = ivec4(edgeStride(b, sfi, faceStride), edgeStride(c, ic, faceStride),
+                        i64vec3 ib = sfi; ib[c] += faceStride;
+                        i64vec3 ic = sfi; ic[b] += faceStride;
+                        es = i64vec4(edgeStride(b, sfi, faceStride), edgeStride(c, ic, faceStride),
                                    edgeStride(b, ib, faceStride), edgeStride(c, sfi, faceStride));
                     }
                     segs += contourFace(axis, side, sfi, faceStride, es, cosLo);
@@ -405,7 +397,7 @@ void main() {
     if (ns == 0) return;
 
     vec3 lo = cornerPoint(g);
-    vec3 hi = cornerPoint(g + ivec3(stride));
+    vec3 hi = cornerPoint(g + i64vec3(stride));
 
     // linkLoops(): seeds in order, each step takes the first unused sample
     // that starts on the edge the last one ended on.

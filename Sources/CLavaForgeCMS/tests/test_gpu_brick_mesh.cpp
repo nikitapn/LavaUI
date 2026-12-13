@@ -113,6 +113,9 @@ struct Headless {
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
     ctx.physical = devs[size_t(best)];
+    VkPhysicalDeviceFeatures features{};
+    features.shaderInt64 = VK_TRUE;
+    di.pEnabledFeatures = &features;
     if (vkCreateDevice(ctx.physical, &di, nullptr, &ctx.device) != VK_SUCCESS) return;
     vkGetDeviceQueue(ctx.device, family, 0, &ctx.queue);
     ctx.queueFamily = family;
@@ -216,6 +219,35 @@ Stroke ball(bool add, vec3 c, float r) {
 
 } // namespace
 
+TEST(CmsGpuBrickMesh, SparseWindowTracksDeepCarveAndUndo) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  BrickField f;
+  f.bake(Scene::Sphere, 0.5f, 12);
+  BrickMesher cpu;
+  GpuBrickMesher gpu(headless().ctx);
+  cpu.rebuild(f);
+  gpu.rebuild(f);
+  EXPECT_EQ(gpu.cut().leafCount(), 1u);
+  EXPECT_EQ(gpu.stats().tris, 0u);
+  const Stroke s = ball(false, vec3(0), 5.25f * f.cellSize());
+  f.applyStroke(s);
+  cpu.update(f, s.aabbLo(), s.aabbHi());
+  gpu.update(f, s.aabbLo(), s.aabbHi());
+  ASSERT_GT(cpu.stats().tris, 0u);
+  expectSameMesh(cpu, gpu, f, "deep carve");
+  cpu.setUniformLevel(0);
+  gpu.setUniformLevel(0);
+  cpu.rebuild(f);
+  gpu.rebuild(f);
+  expectSameMesh(cpu, gpu, f, "coarse stride through homogeneous neighbours");
+  const auto bounds = f.undo();
+  ASSERT_TRUE(bounds);
+  gpu.update(f, bounds->lo, bounds->hi);
+  EXPECT_EQ(gpu.stats().tris, 0u);
+  EXPECT_EQ(gValidationErrors, 0);
+}
+
 TEST(CmsGpuBrickMesh, FullDetailMatchesTheCpuMesher) {
   REQUIRE_GPU();
   gValidationErrors = 0;
@@ -252,7 +284,7 @@ TEST(CmsGpuBrickMesh, UniformLevelsMatchTheCpuMesher) {
 
 TEST(CmsGpuBrickMesh, TerrainCoarseLevelsMatchTheCpuMesher) {
   // Strides up to 16: coarse cells span several bricks, so the occupancy walk
-  // and the strided crossing scan cross page boundaries.
+  // and the strided crossing scan cross brick boundaries.
   REQUIRE_GPU();
   gValidationErrors = 0;
   BrickField f;

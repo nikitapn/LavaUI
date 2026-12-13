@@ -123,6 +123,7 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
   VkPhysicalDeviceFeatures enabled{};
   enabled.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
   indirectFirstInstance = supported.drawIndirectFirstInstance == VK_TRUE;
+  enabled.shaderInt64 = supported.shaderInt64; // CMS lattice coordinates
   enabled.wideLines = supported.wideLines;
   wideLines = supported.wideLines == VK_TRUE;
   enabled.fillModeNonSolid = supported.fillModeNonSolid;

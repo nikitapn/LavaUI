@@ -1,6 +1,14 @@
 # Forge voxels: adaptive storage depth
 
-Status: design draft (2026-12-13). Nothing here is implemented yet.
+Phase 1 is implemented. Phases 2–6 remain design proposals.
+
+`BrickCut` now stores a sparse tree and visits leaves in the original z/y/x
+order. Each GPU job has 27 neighbour entries. A coarse entry can refer to
+shared sparse descendants because the field still stores crossings only at
+the finest depth. Both meshers key those crossings by the fine sub-edge's
+level, axis and signed 64-bit coordinates. Vulkan meshing requires
+`shaderInt64`. Forge enables it when available and falls back to CPU
+meshing otherwise.
 
 ## Why
 
@@ -25,7 +33,7 @@ That breaks down in two ways:
 The goal is **memory and work that scale with what you edited plus what the
 camera needs, not with surface area at the finest level**.
 
-## What must change (dense or fixed-size assumptions today)
+## Original scaling limits
 
 | Where | Assumption | Breaks at |
 |---|---|---|
@@ -236,10 +244,9 @@ so today's `.cms` files keep working.
 
 Each phase lands with the existing 54 CMS tests passing, plus its own.
 
-1. **Scale-free indexing.** Replace the dense `grid³` cut with a node-set cut
-   and the GPU page table with per-job neighbour tables. Lattice indices
-   become `i64` and edge keys `(level, axis, index)`. Behaviour is identical.
-   Test: an empty depth-12 field costs nothing, and meshes match today's.
+1. **Scale-free indexing (complete).** A homogeneous depth-12 field has one
+   cut leaf and no brick jobs. Tests cover deep coordinates, loop identity,
+   an exact mesh comparison across volume sizes and GPU sculpting and undo.
 2. **Bricks at every level, from a generator.** Add the generator interface
    and generated bricks on demand for the nodes a cut asks for. Use the
    projected-cell-size criterion in generated space and keep `bake()` as

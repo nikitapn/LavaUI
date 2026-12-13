@@ -85,7 +85,7 @@ template <class Fn>
 void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
   constexpr int side = int(kBrickCells) + 1;
   const Brick& b = f.bricks()[n.brick];
-  const ivec3 base = n.index * int(kBrickCells);
+  const LatticeIndex base = n.index * int(kBrickCells);
   std::array<bool, size_t(side * side * side)> neg{};
   for (int z = 0; z < side; ++z)
     for (int y = 0; y < side; ++y)
@@ -204,7 +204,7 @@ void BrickField::load(std::istream& in) {
   const i32 brickDepth = r.get<i32>();
   const u32 nodeCount = r.get<u32>();
   const u32 brickCount = r.get<u32>();
-  if (!(extent > 0.0f) || brickDepth < 0 || brickDepth > 10)
+  if (!(extent > 0.0f) || brickDepth < 0 || brickDepth > kMaxBrickDepth)
     throw std::runtime_error("BrickField::load: bad header");
 
   // Parse into a fresh field and swap it in only once all of it is good.

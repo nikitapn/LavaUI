@@ -41,6 +41,7 @@ namespace cms {
 constexpr u32 kBrickCells    = 8; // cells per brick side
 constexpr u32 kBrickVol      = kBrickCells * kBrickCells * kBrickCells;
 constexpr u32 kBrickLogCells = 3; // log2(kBrickCells)
+constexpr int kMaxBrickDepth = kMaxCellDepth - int(kBrickLogCells);
 static_assert(kBrickCells == (1u << kBrickLogCells));
 
 // Corner values are quantised against the brick's own cell size rather than a
@@ -102,7 +103,7 @@ struct Brick {
 constexpr u8 kBrickEdgeAmbiguity = 1u;
 
 struct FieldNode {
-  ivec3 index{0};
+  LatticeIndex index{0};
   u8    depth   = 0;
   u32   child0  = ~0u; // ~0u = leaf
   u32   brick   = ~0u; // ~0u = homogeneous, no storage
@@ -137,21 +138,21 @@ public:
   float extent() const { return extent_; }
   int   brickDepth() const { return brickDepth_; }
   int   cellDepth() const { return brickDepth_ + static_cast<int>(kBrickLogCells); }
-  int   cellsPerSide() const { return 1 << cellDepth(); }
+  i64   cellsPerSide() const { return i64(1) << cellDepth(); }
   float cellSize() const { return 2.0f * extent_ / static_cast<float>(cellsPerSide()); }
   float domainLo() const { return -extent_; }
   float domainHi() const { return  extent_; }
 
   // Corner value at a global lattice index, in world units.
-  float cornerValue(ivec3 g) const;
-  vec3  cornerPoint(ivec3 g) const;
+  float cornerValue(LatticeIndex g) const;
+  vec3  cornerPoint(LatticeIndex g) const;
   /// Per-corner material ID (0=Auto, 1=Rock, 2=Dirt, 3=Snow, 4=Ice).
-  u8    cornerMaterial(ivec3 g) const;
+  u8    cornerMaterial(LatticeIndex g) const;
 
   // The stored crossing on the edge from g to g + axis, if the corners
   // straddle zero. This is the accessor the mesher will read instead of
   // root-finding an analytic function.
-  bool crossing(int axis, ivec3 g, vec3& p, vec3& n) const;
+  bool crossing(int axis, LatticeIndex g, vec3& p, vec3& n) const;
 
   // Same, for a lattice edge `stride` fine cells long -- the edge of a cell at
   // a coarser LOD. There is no mip pyramid: a coarse corner value IS the fine
@@ -165,18 +166,18 @@ public:
   // `sub` reports which fine sub-edge carried it, so a coarse walk and a fine
   // walk key the same crossing identically and loops still link where two
   // levels meet.
-  bool crossingAtStride(int axis, ivec3 g, int stride, vec3& p, vec3& n,
-                        int* extra = nullptr, int* sub = nullptr) const;
+  bool crossingAtStride(int axis, LatticeIndex g, i64 stride, vec3& p, vec3& n,
+                        int* extra = nullptr, i64* sub = nullptr) const;
 
   // How much a coarse edge loses, in field units, when its span changes sign
   // more than once. The edge stands for one sign change at most; the fine
   // corners on the wrong side of the best single split form the ripple it
   // drops, and their largest |value| -- a distance -- is the ripple's height.
   // 0 when the span changes sign at most once.
-  float hiddenDetail(int axis, ivec3 g, int stride) const;
+  float hiddenDetail(int axis, LatticeIndex g, i64 stride) const;
 
   // Fine cells per cell of a brick at this depth; 1 at brickDepth().
-  int brickStride(u8 depth) const { return 1 << (brickDepth_ - int(depth)); }
+  i64 brickStride(u8 depth) const { return i64(1) << (brickDepth_ - int(depth)); }
 
   // False only when the octree can PROVE the span holds no surface: every
   // node it overlaps is homogeneous. Corner signs cannot be trusted for this
@@ -191,7 +192,7 @@ public:
   //
   // Inside a brick it reads the occupancy mask, so a span aligned to its
   // stride is answered exactly for every stride >= kOccCells.
-  bool regionHasSurface(ivec3 g, int stride) const;
+  bool regionHasSurface(LatticeIndex g, i64 stride) const;
 
   // Trilinear over stored corners. For the face-centre test that splits an
   // ambiguous face, and for the brush; it ignores the exact crossings, so
@@ -207,7 +208,7 @@ public:
   std::optional<vec3> raycast(vec3 origin, vec3 dir, float tmax = 4096.0f,
                               int steps = 512) const;
 
-  ivec3 cellIndexOf(const vec3& p) const;
+  LatticeIndex cellIndexOf(const vec3& p) const;
 
   // World-space region an edit changed, so the mesher knows what to redo.
   struct Bounds {
@@ -251,7 +252,7 @@ private:
   };
   static constexpr size_t kUndoDepth = 64;
 
-  u32   findLeaf(ivec3 cell) const;             // leaf node containing a cell
+  u32   findLeaf(LatticeIndex cell) const;             // leaf node containing a cell
   float nodeScale(u8 depth) const;
   u32   allocBrick();
   void  freeBrick(u32 idx);
@@ -268,7 +269,7 @@ private:
   void buildNode(const DensityFn& sdf, u32 self);
   void bakeEdges(const DensityFn& sdf);
 
-  float oldCornerValue(const EditRecord& rec, ivec3 g) const;
+  float oldCornerValue(const EditRecord& rec, LatticeIndex g) const;
   void  resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
                      EditStats& st);
 

@@ -85,7 +85,7 @@ public:
   const std::vector<LineSeg>& contours() const { return contours_; }
 
   // Cut level covering a fine cell; also what the debug view colours by.
-  u8 levelOfCell(const BrickField&, ivec3 fineCell) const { return cut_.levelOfCell(fineCell); }
+  u8 levelOfCell(const BrickField&, LatticeIndex fineCell) const { return cut_.levelOfCell(fineCell); }
   const BrickCut& cut() const { return cut_; }
 
   float lastRemeshMs() const { return lastRemeshMs_; }
@@ -116,10 +116,10 @@ private:
   };
 
   void meshBrick(const BrickField& field, u32 node, Cached& out) const;
-  int  edgeStride(const BrickField& field, int eAxis, ivec3 e, int stride) const;
+  i64  edgeStride(const BrickField& field, int eAxis, LatticeIndex e, i64 stride) const;
   void assemble();
 
-  void refreshCache(const BrickField& field, const std::vector<u8>& before,
+  void refreshCache(const BrickField& field,
                     const vec3* lo, const vec3* hi);
 
   BrickCut cut_;

@@ -149,14 +149,14 @@ struct LFCmsVolume {
   }
 
   LFCmsVertex makeVertex(const vec3 &p, const vec3 &nm,
-                         float lo, float invCell, int maxIdx) const {
+                         float lo, float invCell, i64 maxIdx) const {
     LFCmsVertex v{};
     v.position[0] = p.x; v.position[1] = p.y; v.position[2] = p.z;
     v.normal[0] = nm.x;  v.normal[1] = nm.y;  v.normal[2] = nm.z;
 
     const vec3 g = (p - vec3(lo)) * invCell;
-    const cms::ivec3 c0 = hlslpp::clamp(cms::ivec3(hlslpp::floor(g)), cms::ivec3(0), cms::ivec3(maxIdx));
-    const vec3 f = hlslpp::clamp(g - vec3(c0), vec3(0.0f), vec3(1.0f));
+    const auto c0 = cms::LatticeIndex::floorClamped(g, maxIdx);
+    const vec3 f = hlslpp::clamp(g - c0.asFloat(), vec3(0.0f), vec3(1.0f));
     float aRock = 0.0f, aDirt = 0.0f, aSnow = 0.0f;
     bool computedAuto = false;
     float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f;
@@ -195,7 +195,7 @@ struct LFCmsVolume {
   }
 
   void splitBrick(const cms::ShadedMesh &m, BrickChunks &bc,
-                  float lo, float invCell, int maxIdx) const {
+                  float lo, float invCell, i64 maxIdx) const {
     bc.parts.clear();
     const size_t ic = m.indices.size();
     for (size_t i = 0; i + 2 < ic; i += 3) {
@@ -241,7 +241,7 @@ struct LFCmsVolume {
     ZoneValue(uint64_t(__builtin_popcountll(mask)));
     const float lo = field.domainLo();
     const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
-    const int maxIdx = std::max(field.cellsPerSide() - 1, 0);
+    const i64 maxIdx = field.cellsPerSide() - 1;
 
     for (uint32_t c = 0; c < kChunkCount; ++c) {
       if (mask & (uint64_t(1) << c)) {
@@ -313,7 +313,7 @@ struct LFCmsVolume {
     vertices.resize(n);
     const float lo = field.domainLo();
     const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
-    const int maxIdx = std::max(field.cellsPerSide() - 1, 0);
+    const i64 maxIdx = field.cellsPerSide() - 1;
     for (size_t i = 0; i < n; ++i) {
       vertices[i] = makeVertex(m.positions[i], m.normals[i], lo, invCell, maxIdx);
     }
@@ -652,7 +652,7 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
     const cms::BrickCut &cut = vol->gpuActive() ? vol->gpuMesher->cut() : vol->mesher.cut();
     if (cut.matches(vol->field)) {
       const auto &nodes = vol->field.nodes();
-      cut.forEachBlock(vol->field, [&](u32 node, cms::ivec3 origin) {
+      cut.forEachBlock(vol->field, [&](u32 node, cms::LatticeIndex origin) {
         if (nodes[node].bricksBelow == 0) return;
         const cms::CutReason why = cut.reasonOfBrick(origin);
         vec3 lo, hi;
@@ -791,7 +791,8 @@ void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   if (!vol || vol->field.empty()) return;
   const bool gpu = vol->gpuActive();
   const cms::MeshStats &ms = gpu ? vol->gpuMesher->stats() : vol->mesher.stats();
-  out_stats->cells_per_side = static_cast<uint32_t>(vol->field.cellsPerSide());
+  // The editor protocol still reports a 32-bit diagnostic.
+  out_stats->cells_per_side = u32(std::min<i64>(vol->field.cellsPerSide(), UINT32_MAX));
   out_stats->cell_size = vol->field.cellSize();
   out_stats->live_bricks = vol->field.liveBricks();
   out_stats->cached_bricks = ms.bricks;
@@ -806,7 +807,7 @@ void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   const cms::BrickCut &cut = gpu ? vol->gpuMesher->cut() : vol->mesher.cut();
   if (cut.matches(vol->field)) {
     const auto &nodes = vol->field.nodes();
-    cut.forEachBlock(vol->field, [&](u32 node, cms::ivec3 origin) {
+    cut.forEachBlock(vol->field, [&](u32 node, cms::LatticeIndex origin) {
       if (nodes[node].bricksBelow == 0) return;
       const int idx = static_cast<int>(cut.reasonOfBrick(origin));
       if (idx >= 0 && idx < 6) ++out_stats->reason_counts[idx];

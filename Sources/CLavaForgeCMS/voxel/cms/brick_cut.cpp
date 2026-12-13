@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
 #include "tracy/Tracy.hpp"
 
@@ -11,111 +12,126 @@ void BrickCut::rebuild(const BrickField& field) {
   ZoneScopedN("BrickCut rebuild");
   shape_.assign(field.nodes().size(), -1);
   error_.assign(field.nodes().size(), -1.0f);
-  grid_ = 1 << field.brickDepth();
-  level_.assign(size_t(grid_) * grid_ * grid_, static_cast<u8>(field.brickDepth()));
-  wantReason_.assign(level_.size(), u8(CutReason::Fixed));
-  if (uniformLevel_ >= 0) {
-    chooseUniform(field, 0, std::min(uniformLevel_, field.brickDepth()));
-    want_.clear();
-    reason_ = wantReason_;
-  } else {
-    chooseCut(field, 0, nullptr, nullptr);
-    want_ = level_;
-    finishCut(field);
-    markBalanced();
-  }
+  tree_.clear();
+  depth_ = field.brickDepth();
+  recut(field);
 }
 
 void BrickCut::update(const BrickField& field, const vec3& lo, const vec3& hi) {
-  if (!matches(field)) {
-    rebuild(field);
-    return;
-  }
-  if (uniformLevel_ >= 0) {
-    chooseUniform(field, 0, std::min(uniformLevel_, field.brickDepth()));
-    reason_.assign(level_.size(), u8(CutReason::Fixed));
-    return;
-  }
   forget(field, lo, hi);
-  // Distance changes the answer everywhere at once, and with the shape test
-  // cached a whole cut is cheap.
-  if (view_) {
-    recut(field);
-    return;
-  }
-  // Re-choose the cut only where the edit landed, then rebalance globally --
-  // balancing is a sweep over a small dense array, and a level change has to
-  // be allowed to propagate out of the edited region.
-  if (want_.size() != level_.size()) want_ = level_;
-  level_ = want_;
-  chooseCut(field, 0, &lo, &hi);
-  want_ = level_;
-  finishCut(field);
-  markBalanced();
+  recut(field);
 }
 
 void BrickCut::recut(const BrickField& field) {
   ZoneScopedN("BrickCut recut");
-  if (!matches(field) || uniformLevel_ >= 0) {
-    rebuild(field);
+  if (depth_ != field.brickDepth()) {
+    tree_.clear();
+    shape_.assign(field.nodes().size(), -1);
+    error_.assign(field.nodes().size(), -1.0f);
+  }
+  depth_ = field.brickDepth();
+  std::vector<Block> before;
+  before.swap(tree_);
+  leaves_.clear();
+  stale_.assign(field.nodes().size(), before.empty());
+  if (field.empty()) return;
+
+  // Rebuild the inexpensive topology from cached decisions. Starting with
+  // the balanced tree would keep refinements that an edit made unnecessary.
+  tree_.reserve(before.size());
+  tree_.emplace_back();
+  if (uniformLevel_ >= 0) tree_[0].reason = CutReason::Fixed;
+  chooseCut(field, 0);
+  if (uniformLevel_ < 0) balanceCut(field);
+  if (!before.empty()) staleAround(before, 0, 0);
+
+  for (u32 i = 0; i < tree_.size(); ++i)
+    if (tree_[i].child == ~0u) leaves_.push_back(i);
+  // Preserve the old z/y/x scan order for mesh concatenation and versions.
+  std::sort(leaves_.begin(), leaves_.end(), [&](u32 a, u32 b) {
+    const auto& p = tree_[a].origin;
+    const auto& q = tree_[b].origin;
+    return std::tie(p.z, p.y, p.x) < std::tie(q.z, q.y, q.x);
+  });
+}
+
+const BrickCut::Block& BrickCut::leaf(LatticeIndex b) const {
+  b = b.clamped(grid() - 1);
+  u32 i = 0;
+  while (tree_[i].child != ~0u)
+    i = tree_[i].child + b.octant(depth_ - tree_[i].depth - 1);
+  return tree_[i];
+}
+
+void BrickCut::split(const BrickField& field, u32 i, CutReason reason) {
+  const Block parent = tree_[i];
+  const FieldNode& n = field.nodes()[parent.node];
+  tree_[i].child = u32(tree_.size());
+  const u8 d = parent.depth + 1;
+  for (u32 k = 0; k < 8; ++k) {
+    const auto origin = parent.origin + LatticeIndex(cornerOffset(k)) * span(d);
+    tree_.push_back({origin, n.isLeaf() ? parent.node : n.child0 + k, ~0u, d, reason});
+  }
+}
+
+void BrickCut::chooseCut(const BrickField& field, u32 i) {
+  const u32 node = tree_[i].node;
+  if (field.nodes()[node].isLeaf()) return;
+  CutReason why = CutReason::Fixed;
+  if (uniformLevel_ >= 0 ? tree_[i].depth >= uniformLevel_ : coarseEnough(field, node, why))
     return;
-  }
-  chooseCut(field, 0, nullptr, nullptr);
-  want_ = level_;
-  finishCut(field);
-  markBalanced();
+  split(field, i, why);
+  for (u32 k = 0; k < 8; ++k) chooseCut(field, tree_[i].child + k);
 }
 
-void BrickCut::markBalanced() {
-  reason_ = wantReason_;
-  for (size_t i = 0; i < level_.size(); ++i)
-    if (level_[i] > want_[i]) reason_[i] = u8(CutReason::Balance);
-}
-
-// Only the 2:1 ratio is enforced. A coarse cell next to a finer one used to
-// need refining wherever its faces' edges hid a second crossing, or its loop
-// could not close; the mesher now reads each edge at the finest stride around
-// it (BrickMesher::edgeStride), so any balanced cut closes. On a depth-5 terrain
-// that refinement, cascading through rebalancing, held 600-1150 bricks finer
-// than the view asked for and took most of each refresh.
-void BrickCut::finishCut(const BrickField&) {
+// Every split at depth d puts children at d+1 on all faces and edges.
+// Its 18 adjacent depth-d regions therefore have to reach at least d.
+// Queue newly forced splits too, including those over homogeneous space.
+void BrickCut::balanceCut(const BrickField& field) {
   ZoneScopedN("BrickCut balance");
-  balanceCut();
-}
-
-std::vector<u8> BrickCut::staleAround(const std::vector<u8>& before) const {
-  std::vector<u8> stale(level_.size(), 0);
-  if (before.size() != level_.size()) {
-    std::fill(stale.begin(), stale.end(), u8(1));
-    return stale;
-  }
-  for (int z = 0; z < grid_; ++z)
-    for (int y = 0; y < grid_; ++y)
-      for (int x = 0; x < grid_; ++x) {
-        const size_t i = size_t((z * grid_ + y) * grid_ + x);
-        if (before[i] == level_[i]) continue;
-        for (int dz = -1; dz <= 1; ++dz)
-          for (int dy = -1; dy <= 1; ++dy)
-            for (int dx = -1; dx <= 1; ++dx) {
-              const ivec3 q(x + dx, y + dy, z + dz);
-              if (hlslpp::any(q < ivec3(0)) || hlslpp::any(q >= ivec3(grid_))) continue;
-              stale[size_t((q.z * grid_ + q.y) * grid_ + q.x)] = 1;
+  std::vector<u32> queue;
+  for (u32 i = 0; i < tree_.size(); ++i)
+    if (tree_[i].child != ~0u) queue.push_back(i);
+  for (size_t j = 0; j < queue.size(); ++j) {
+    const Block b = tree_[queue[j]];
+    if (b.depth < 2) continue;
+    for (int z = -1; z <= 1; ++z)
+      for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+          const int distance = std::abs(x) + std::abs(y) + std::abs(z);
+          if (distance == 0 || distance == 3) continue;
+          const auto q = b.origin + LatticeIndex(x, y, z) * span(b.depth);
+          if (!q.inside(grid())) continue;
+          u32 i = 0;
+          for (int d = 0; d < b.depth; ++d) {
+            if (tree_[i].child == ~0u) {
+              split(field, i, CutReason::Balance);
+              queue.push_back(i);
             }
-      }
-  return stale;
+            i = tree_[i].child + q.octant(depth_ - d - 1);
+          }
+        }
+  }
 }
 
-void BrickCut::fillReason(ivec3 origin, int span, CutReason why) {
-  for (int z = origin.z; z < int(origin.z) + span; ++z)
-    for (int y = origin.y; y < int(origin.y) + span; ++y)
-      for (int x = origin.x; x < int(origin.x) + span; ++x)
-        wantReason_[size_t((z * grid_ + y) * grid_ + x)] = u8(why);
+// Compare corresponding subtrees. At the first split/merge the whole box
+// changed level. Closed bounds include the one-brick halo of the old cut.
+void BrickCut::staleAround(const std::vector<Block>& before, u32 old, u32 now) {
+  const Block& b = tree_[now];
+  const u32 child = before[old].child;
+  if ((child == ~0u) != (b.child == ~0u)) {
+    markTouching(0, b.origin, b.origin + LatticeIndex(span(b.depth)));
+  } else if (child != ~0u) {
+    for (u32 k = 0; k < 8; ++k) staleAround(before, child + k, b.child + k);
+  }
 }
 
-CutReason BrickCut::reasonOfBrick(ivec3 b) const {
-  if (reason_.size() != level_.size()) return CutReason::Fixed;
-  b = hlslpp::clamp(b, ivec3(0), ivec3(grid_ - 1));
-  return CutReason(reason_[size_t((b.z * grid_ + b.y) * grid_ + b.x)]);
+void BrickCut::markTouching(u32 i, LatticeIndex lo, LatticeIndex hi) {
+  const Block& b = tree_[i];
+  for (int a = 0; a < 3; ++a)
+    if (b.origin[a] > hi[a] || b.origin[a] + span(b.depth) < lo[a]) return;
+  if (b.child == ~0u) stale_[b.node] = 1;
+  else for (u32 k = 0; k < 8; ++k) markTouching(b.child + k, lo, hi);
 }
 
 void BrickCut::forget(const BrickField& field, const vec3& lo, const vec3& hi) {
@@ -169,17 +185,17 @@ bool BrickCut::coarseEnough(const BrickField& field, u32 node, CutReason& why) {
 // goes unseen.
 float BrickCut::geometricError(const BrickField& field, u32 node) const {
   const FieldNode& n = field.nodes()[node];
-  const int stride = field.brickStride(n.depth);
+  const i64 stride = field.brickStride(n.depth);
   if (stride <= 1) return 0.0f;
   const int shift = field.cellDepth() - int(n.depth);
-  const ivec3 base = n.index * (1 << shift);
+  const LatticeIndex base = n.index * (i64(1) << shift);
   const float h = field.cellSize() * float(stride);
 
   float worst = 0.0f;
   for (u32 cz = 0; cz < kBrickCells; ++cz) {
     for (u32 cy = 0; cy < kBrickCells; ++cy) {
       for (u32 cx = 0; cx < kBrickCells; ++cx) {
-        const ivec3 g = base + ivec3(int(cx), int(cy), int(cz)) * stride;
+        const LatticeIndex g = base + LatticeIndex(int(cx), int(cy), int(cz)) * stride;
         if (!field.regionHasSurface(g, stride)) continue;
         vec3 normals[12];
         int count = 0;
@@ -187,7 +203,7 @@ float BrickCut::geometricError(const BrickField& field, u32 node) const {
           const auto [b, c] = otherAxes(static_cast<int>(axis));
           for (int u = 0; u < 2; ++u) {
             for (int v = 0; v < 2; ++v) {
-              ivec3 e = g;
+              LatticeIndex e = g;
               e[b] += u * stride;
               e[c] += v * stride;
               vec3 p, nrm;
@@ -209,48 +225,23 @@ float BrickCut::geometricError(const BrickField& field, u32 node) const {
   return worst;
 }
 
-// Every brick at `uniformLevel_`, or shallower where the tree already stops
-// (a homogeneous node holds no surface, so meshing it at its own depth costs
-// nothing and produces nothing).
-void BrickCut::chooseUniform(const BrickField& field, u32 node, int want) {
-  const FieldNode& n = field.nodes()[node];
-  const int span = 1 << (field.brickDepth() - int(n.depth));
-  if (n.isLeaf() || int(n.depth) >= want) {
-    fillBlock(n.index * span, span, n.depth);
-    return;
-  }
-  for (int k = 0; k < 8; ++k) chooseUniform(field, n.child0 + u32(k), want);
-}
-
-u8 BrickCut::levelOfBrick(ivec3 b) const {
-  b = hlslpp::clamp(b, ivec3(0), ivec3(grid_ - 1));
-  return level_[size_t((b.z * grid_ + b.y) * grid_ + b.x)];
-}
-
-void BrickCut::fillBlock(ivec3 origin, int span, u8 value) {
-  for (int z = origin.z; z < int(origin.z) + span; ++z)
-    for (int y = origin.y; y < int(origin.y) + span; ++y)
-      for (int x = origin.x; x < int(origin.x) + span; ++x)
-        level_[size_t((z * grid_ + y) * grid_ + x)] = value;
-}
-
 // Can this whole subtree be meshed at its own level? Two ways to fail: a
 // coarse edge that spans more than one crossing (detail the level cannot
 // hold), or crossings inside one cell whose normals disagree -- the same
 // normal-angle criterion the octree used to split on.
 CutReason BrickCut::representable(const BrickField& field, u32 node) const {
   const FieldNode& n = field.nodes()[node];
-  const int stride = field.brickStride(n.depth);
+  const i64 stride = field.brickStride(n.depth);
   if (stride <= 1) return CutReason::Coarsest;
   const int shift = field.cellDepth() - int(n.depth);
-  const ivec3 base = n.index * (1 << shift);
+  const LatticeIndex base = n.index * (i64(1) << shift);
   const float cosLo = std::cos(float(hlslpp::radians(hlslpp::float1(lodAngleDeg_))));
   const float tol = kHiddenDetailCells * field.cellSize();
 
   for (u32 cz = 0; cz < kBrickCells; ++cz) {
     for (u32 cy = 0; cy < kBrickCells; ++cy) {
       for (u32 cx = 0; cx < kBrickCells; ++cx) {
-        const ivec3 g = base + ivec3(int(cx), int(cy), int(cz)) * stride;
+        const LatticeIndex g = base + LatticeIndex(int(cx), int(cy), int(cz)) * stride;
         // Every cell the octree cannot prove empty, not just the ones whose
         // coarse corners straddle -- see BrickMesher::meshBrick.
         if (!field.regionHasSurface(g, stride)) continue;
@@ -260,7 +251,7 @@ CutReason BrickCut::representable(const BrickField& field, u32 node) const {
           const auto [b, c] = otherAxes(static_cast<int>(axis));
           for (int u = 0; u < 2; ++u) {
             for (int v = 0; v < 2; ++v) {
-              ivec3 e = g;
+              LatticeIndex e = g;
               e[b] += u * stride;
               e[c] += v * stride;
               vec3 p, nrm;
@@ -279,75 +270,6 @@ CutReason BrickCut::representable(const BrickField& field, u32 node) const {
     }
   }
   return CutReason::Coarsest;
-}
-
-void BrickCut::chooseCut(const BrickField& field, u32 node, const vec3* lo, const vec3* hi) {
-  const FieldNode& n = field.nodes()[node];
-  const int span = 1 << (field.brickDepth() - int(n.depth));
-  if (lo && hi) { // region-limited refresh: leave the rest of the cut alone
-    vec3 nlo, nhi;
-    field.nodeBounds(node, nlo, nhi);
-    if (hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi)) return;
-  }
-  // The root has no coarser level; below it, the parent's refusal (written
-  // over this block when it recursed) is the reason this block is not coarser.
-  if (n.depth == 0) fillReason(ivec3(0), span, CutReason::Coarsest);
-  CutReason why = CutReason::Fixed;
-  if (n.isLeaf() || int(n.depth) >= field.brickDepth() || coarseEnough(field, node, why)) {
-    fillBlock(n.index * span, span, n.depth);
-    return;
-  }
-  fillReason(n.index * span, span, why);
-  // If the old cut stopped at or above this node, it filled the whole block, so
-  // children outside the edit would keep that coarse level. Decide them all,
-  // as a rebuild would.
-  if (lo && hi && levelOfBrick(n.index * span) <= n.depth) lo = hi = nullptr;
-  for (int k = 0; k < 8; ++k) chooseCut(field, n.child0 + u32(k), lo, hi);
-}
-
-// A cell may only meet cells one level away, across faces AND edges: the face
-// stitch assumes a 2:1 ratio, and an edge shared by cells two levels apart
-// would break loop linking even where the faces look balanced.
-void BrickCut::balanceCut() {
-  const int gridLog = grid_ > 1 ? 31 - __builtin_clz(u32(grid_)) : 0;
-  for (int pass = 0; pass < 32; ++pass) {
-    bool changed = false;
-    for (int z = 0; z < grid_; ++z) {
-      for (int y = 0; y < grid_; ++y) {
-        for (int x = 0; x < grid_; ++x) {
-          const ivec3 b(x, y, z);
-          const u8 lv = levelOfBrick(b);
-          u8 worst = lv;
-          for (int dz = -1; dz <= 1; ++dz)
-            for (int dy = -1; dy <= 1; ++dy)
-              for (int dx = -1; dx <= 1; ++dx) {
-                if (std::abs(dx) + std::abs(dy) + std::abs(dz) > 2) continue; // faces + edges
-                const ivec3 nb = b + ivec3(dx, dy, dz);
-                if (hlslpp::any(nb < ivec3(0))
-                 || hlslpp::any(nb >= ivec3(grid_))) continue;
-                worst = std::max(worst, levelOfBrick(nb));
-              }
-          if (worst <= lv + 1) continue;
-          const int span = 1 << (gridLog - int(lv));
-          fillBlock((b / span) * span, span, static_cast<u8>(lv + 1));
-          changed = true;
-        }
-      }
-    }
-    if (!changed) return;
-  }
-}
-
-u32 BrickCut::nodeOfBrick(const BrickField& field, ivec3 b, u8 depth) const {
-  u32 idx = 0;
-  for (int d = 0; d < int(depth); ++d) {
-    const FieldNode& n = field.nodes()[idx];
-    if (n.isLeaf()) return idx;
-    const int shift = field.brickDepth() - d - 1;
-    idx = n.child0 + u32(((int(b.x) >> shift) & 1) + 2 * ((int(b.y) >> shift) & 1)
-                       + 4 * ((int(b.z) >> shift) & 1));
-  }
-  return idx;
 }
 
 } // namespace cms

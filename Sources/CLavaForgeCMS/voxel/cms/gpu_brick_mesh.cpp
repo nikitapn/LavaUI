@@ -38,14 +38,19 @@ static_assert(offsetof(GpuMeshVertex, position) == 0);
 static_assert(offsetof(GpuMeshVertex, normal) == 12);
 static_assert(offsetof(GpuMeshVertex, texCoord) == 24);
 
-struct GpuPage {
-  u32   slot;
-  float value;
+// Matches Entry in brick_store.glsl. Internal entries aggregate occupancy
+// so classify can stop at an aligned coarse cell rather than scan its volume.
+struct Entry {
+  u32 slot = ~0u;
+  float value = 0;
+  u32 child = ~0u;
+  u32 level = 0;
 };
+static_assert(sizeof(Entry) == 16);
 
 struct GpuParams {
   vec4  domain; // lo, hi, cosFeatureLo, cosCrease
-  ivec4 grid;   // cellDepth, cellsPerSide, bricksPerSide, 0
+  ivec4 grid;   // cellDepth, unused x3
   uvec4 counts; // jobCount, cellCapacity, triCapacity, mixed cut
 };
 static_assert(sizeof(GpuParams) == 48);
@@ -68,6 +73,9 @@ constexpr VkBufferUsageFlags kVertexOut =
 } // namespace
 
 GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
+  VkPhysicalDeviceFeatures features{};
+  vkGetPhysicalDeviceFeatures(ctx.physical, &features);
+  if (!features.shaderInt64) throw std::runtime_error("GPU brick meshing requires shaderInt64");
   u32 nFamilies = 0;
   vkGetPhysicalDeviceQueueFamilyProperties(ctx_.physical, &nFamilies, nullptr);
   std::vector<VkQueueFamilyProperties> families(nFamilies);
@@ -143,13 +151,13 @@ GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
 
   // Every binding needs a live buffer before the set can be written.
   ensure(params_, sizeof(GpuParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
-  ensure(pages_, 256, kUploaded, Memory::Device);
+  ensure(neighbours_, 256, kUploaded, Memory::Device);
   ensure(bricks_, sizeof(Brick), kUploaded, Memory::Device);
   ensure(jobs_, 256, kUploaded, Memory::Device);
   ensure(cells_, 256, kSsbo, Memory::Device);
   ensure(counters_, sizeof(GpuCounters), kSsbo, Memory::Readback);
   ensure(verts_, 256, kVertexOut, Memory::Device);
-  ensure(levels_, 256, kUploaded, Memory::Device);
+  ensure(children_, 256, kUploaded, Memory::Device);
   ensure(tags_, 256, kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Device);
   ensure(jobStats_, 256, kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
          Memory::Device);
@@ -158,8 +166,8 @@ GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
 GpuBrickMesher::~GpuBrickMesher() {
   if (!ctx_.device) return;
   vkQueueWaitIdle(ctx_.queue);
-  for (Buffer* b : {&params_, &pages_, &bricks_, &jobs_, &cells_, &counters_, &verts_,
-                    &levels_, &tags_, &jobStats_, &staging_, &readback_})
+  for (Buffer* b : {&params_, &neighbours_, &bricks_, &jobs_, &cells_, &counters_, &verts_,
+                    &children_, &tags_, &jobStats_, &staging_, &readback_})
     destroy(*b);
   vkDestroyFence(ctx_.device, fence_, nullptr);
   vkDestroyCommandPool(ctx_.device, cmdPool_, nullptr);
@@ -233,8 +241,8 @@ void GpuBrickMesher::destroy(Buffer& b) {
 
 void GpuBrickMesher::writeDescriptors() {
   if (!descriptorsDirty_) return;
-  const Buffer* bufs[kBindings] = {&params_, &pages_, &bricks_, &jobs_, &cells_, &counters_,
-                                   &verts_, &levels_, &tags_, &jobStats_};
+  const Buffer* bufs[kBindings] = {&params_, &neighbours_, &bricks_, &jobs_, &cells_, &counters_,
+                                   &verts_, &children_, &tags_, &jobStats_};
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet w[kBindings]{};
   for (u32 i = 0; i < kBindings; ++i) {
@@ -255,33 +263,63 @@ void GpuBrickMesher::writeDescriptors() {
 // move it into the device-local buffers. The copies are recorded ahead of
 // pass 1 in the same submit.
 //
-// Pages: one per finest brick. A homogeneous leaf above brickDepth fills
-// every page it covers with its value -- any of its corners reads the same.
 // Bricks: a full copy on rebuild or when the device pool had to be
 // reallocated; otherwise only the bricks whose nodes overlap the edit. Slots a
 // stroke appended belong to nodes it reached, so they are in that set too.
 // Slot indices are the field's own.
 void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const vec3* hi) {
   ZoneScopedN("GPU brick mesh stage");
-  const int bps = 1 << field.brickDepth();
-  const size_t pageCount = size_t(bps) * size_t(bps) * size_t(bps);
-  std::vector<GpuPage> pages(pageCount);
-  for (const FieldNode& n : field.nodes()) {
-    if (!n.isLeaf()) continue;
-    const int span = 1 << (field.brickDepth() - int(n.depth));
-    const ivec3 o = n.index * span;
-    GpuPage pg{~0u, 0.0f};
-    if (n.hasBrick()) pg.slot = n.brick;
-    else pg.value = field.cornerValue(n.index * (1 << (field.cellDepth() - int(n.depth))));
-    for (int z = o.z; z < int(o.z) + span; ++z)
-      for (int y = o.y; y < int(o.y) + span; ++y)
-        for (int x = o.x; x < int(o.x) + span; ++x)
-          pages[size_t((z * bps + y) * bps + x)] = pg;
+  std::vector<Entry> neighbours;
+  neighbours.reserve(jobNodes_.size() * 27);
+  std::vector<Entry> children;
+  HashMap<u32, Entry> shared;
+
+  // Until bricks are stored at every depth a coarse block can span many
+  // fine slots. Share the sparse descendants of overlapping job windows.
+  const auto encode = [&](auto&& self, u32 i) -> Entry {
+    const FieldNode& n = field.nodes()[i];
+    Entry e;
+    if (n.hasBrick()) {
+      e.slot = n.brick;
+    } else if (n.isLeaf()) {
+      e.value = field.cornerValue(n.index * (field.brickStride(n.depth) * kBrickCells));
+    } else {
+      if (auto it = shared.find(i); it != shared.end()) return it->second;
+      e.child = u32(children.size());
+      children.resize(children.size() + 8);
+      for (u32 k = 0; k < 8; ++k) {
+        const Entry c = self(self, n.child0 + k);
+        children[e.child + k] = c;
+        if (c.slot != ~0u && (c.child != ~0u || field.bricks()[c.slot].occupied))
+          e.slot = 0; // internal: some descendant is occupied
+      }
+      shared.emplace(i, e);
+    }
+    return e;
+  };
+  for (u32 job : jobNodes_) {
+    const FieldNode& n = field.nodes()[job];
+    const i64 span = field.brickStride(n.depth);
+    for (int z = -1; z <= 1; ++z)
+      for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+          // Probe the touching side. By 2:1 balance, all touching children
+          // of a split face/edge neighbour have the same level.
+          const auto probe = (n.index * span + LatticeIndex(x < 0 ? -1 : x * span,
+                                                           y < 0 ? -1 : y * span,
+                                                           z < 0 ? -1 : z * span))
+                                 .clamped(cut_.grid() - 1);
+          u32 i = 0;
+          for (int d = 0; d < n.depth && !field.nodes()[i].isLeaf(); ++d)
+            i = field.nodes()[i].child0 + probe.octant(field.brickDepth() - d - 1);
+          Entry e = encode(encode, i);
+          e.level = cut_.levelOfBrick(probe);
+          neighbours.push_back(e);
+        }
   }
 
   const auto& src = field.bricks();
   const VkDeviceSize poolBefore = bricks_.size;
-  ensure(pages_, pageCount * sizeof(GpuPage), kUploaded, Memory::Device);
   ensure(bricks_, std::max<size_t>(src.size(), 1) * sizeof(Brick), kUploaded, Memory::Device);
   const bool full = !lo || !hi || bricks_.size != poolBefore;
   std::vector<u32> slots;
@@ -299,22 +337,25 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
     }
   }
 
-  const VkDeviceSize pageBytes = pageCount * sizeof(GpuPage);
   const VkDeviceSize brickBytes = slots.size() * sizeof(Brick);
-  const VkDeviceSize jobBytes = jobList_.size() * sizeof(ivec4);
-  // One byte per brick, padded to whole words; only a mixed cut reads them.
-  const VkDeviceSize levelBytes = cut_.mixed() ? (pageCount + 3) / 4 * 4 : 0;
-  ensure(staging_, std::max<VkDeviceSize>(pageBytes + brickBytes + jobBytes + levelBytes, 1),
-         VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
-  ensure(jobs_, std::max<VkDeviceSize>(jobBytes, 1), kUploaded, Memory::Device);
-  ensure(levels_, std::max<VkDeviceSize>(levelBytes, 4), kUploaded, Memory::Device);
+  const VkDeviceSize bytes = (neighbours.size() + children.size()) * sizeof(Entry)
+                           + jobList_.size() * sizeof(jobList_[0]) + brickBytes;
+  ensure(staging_, std::max<VkDeviceSize>(bytes, 1), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
 
   auto* out = static_cast<u8*>(staging_.mapped);
   copies_.clear();
   VkDeviceSize at = 0;
-  std::memcpy(out + at, pages.data(), pageBytes);
-  copies_.push_back({pages_.buffer, {at, 0, pageBytes}});
-  at += pageBytes;
+  const auto stage = [&](Buffer& buffer, const auto& values) {
+    if (values.empty()) return;
+    const VkDeviceSize size = values.size() * sizeof(values[0]);
+    ensure(buffer, size, kUploaded, Memory::Device);
+    std::memcpy(out + at, values.data(), size);
+    copies_.push_back({buffer.buffer, {at, 0, size}});
+    at += size;
+  };
+  stage(neighbours_, neighbours);
+  stage(children_, children);
+  stage(jobs_, jobList_);
   // Runs of consecutive slots go up as one region; a full upload is one copy.
   for (size_t i = 0; i < slots.size();) {
     size_t j = i + 1;
@@ -326,22 +367,12 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
     at += bytes;
     i = j;
   }
-  if (jobBytes > 0) {
-    std::memcpy(out + at, jobList_.data(), jobBytes);
-    copies_.push_back({jobs_.buffer, {at, 0, jobBytes}});
-    at += jobBytes;
-  }
-  if (levelBytes > 0) {
-    std::memset(out + at, 0, levelBytes);
-    std::memcpy(out + at, cut_.levels().data(), cut_.levels().size());
-    copies_.push_back({levels_.buffer, {at, 0, levelBytes}});
-  }
 }
 
 // Every block of the cut is kept in selected_; the stale ones that hold any
 // brick become jobs. A block without bricks cannot contain surface at any
 // stride, so it is cached empty without a job.
-void GpuBrickMesher::selectJobs(const BrickField& field, const std::vector<u8>& before,
+void GpuBrickMesher::selectJobs(const BrickField& field,
                                 const vec3* lo, const vec3* hi) {
   ZoneScopedN("GPU brick mesh select");
   jobList_.clear();
@@ -350,17 +381,14 @@ void GpuBrickMesher::selectJobs(const BrickField& field, const std::vector<u8>& 
   stats_.minLevel = 255;
   stats_.maxLevel = 0;
   const auto& nodes = field.nodes();
-  cut_.forEachBlock(field, [&](u32 idx, ivec3) { selected_.push_back(idx); });
-  std::vector<u8> stale;
-  if (!before.empty()) stale = cut_.staleAround(before);
+  cut_.forEachBlock(field, [&](u32 idx, LatticeIndex) { selected_.push_back(idx); });
   reuse_.assign(selected_.size(), 0);
   for (size_t k = 0; k < selected_.size(); ++k) {
     const u32 idx = selected_[k];
     const FieldNode& n = nodes[idx];
     stats_.minLevel = std::min(stats_.minLevel, u32(n.depth));
     stats_.maxLevel = std::max(stats_.maxLevel, u32(n.depth));
-    const int span = 1 << (field.brickDepth() - int(n.depth));
-    bool dirty = before.empty() || cut_.blockStale(stale, n.index * span, span);
+    bool dirty = cut_.blockStale(idx);
     if (!dirty && lo && hi) {
       vec3 nlo, nhi;
       field.nodeBounds(idx, nlo, nhi);
@@ -371,8 +399,9 @@ void GpuBrickMesher::selectJobs(const BrickField& field, const std::vector<u8>& 
       continue;
     }
     if (n.bricksBelow == 0) continue; // meshed empty in commit()
-    const ivec3 base = n.index * (1 << (field.cellDepth() - int(n.depth)));
-    jobList_.emplace_back(base, field.brickStride(n.depth));
+    const i64 stride = field.brickStride(n.depth);
+    const auto base = n.index * (stride * kBrickCells);
+    jobList_.push_back({base.x, base.y, base.z, stride});
     jobNodes_.push_back(idx);
   }
   if (stats_.minLevel == 255) stats_.minLevel = 0;
@@ -433,7 +462,7 @@ void GpuBrickMesher::run(const BrickField& field) {
       vec4(field.domainLo(), field.domainHi(),
            std::cos(float(hlslpp::radians(hlslpp::float1(kFeatureMinAngleDeg)))),
            std::cos(float(hlslpp::radians(hlslpp::float1(kMeshCreaseAngleDeg))))),
-      ivec4(field.cellDepth(), field.cellsPerSide(), 1 << field.brickDepth(), 0),
+      ivec4(field.cellDepth(), 0, 0, 0),
       uvec4(jobs, cellCap, triCap, cut_.mixed() ? 1u : 0u),
     };
   };
@@ -606,11 +635,11 @@ void GpuBrickMesher::commit() {
   stats_.remeshed = remeshed;
 }
 
-void GpuBrickMesher::remesh(const BrickField& field, const std::vector<u8>& before,
+void GpuBrickMesher::remesh(const BrickField& field,
                             const vec3* lo, const vec3* hi,
                             const vec3* stageLo, const vec3* stageHi) {
   const auto t0 = Clock::now();
-  selectJobs(field, before, lo, hi);
+  selectJobs(field, lo, hi);
   stageField(field, stageLo, stageHi);
   lastUploadMs_ = msSince(t0);
   run(field);
@@ -621,7 +650,7 @@ void GpuBrickMesher::rebuild(const BrickField& field) {
   ZoneScopedN("GPU brick mesh rebuild");
   cache_.clear();
   cut_.rebuild(field);
-  remesh(field, {}, nullptr, nullptr, nullptr, nullptr);
+  remesh(field, nullptr, nullptr, nullptr, nullptr);
 }
 
 void GpuBrickMesher::refreshView(const BrickField& field) {
@@ -630,10 +659,9 @@ void GpuBrickMesher::refreshView(const BrickField& field) {
     rebuild(field);
     return;
   }
-  const std::vector<u8> before = cut_.levels();
   cut_.recut(field);
   const vec3 none0(1e30f), none1(-1e30f); // empty: the field did not change
-  remesh(field, before, nullptr, nullptr, &none0, &none1);
+  remesh(field, nullptr, nullptr, &none0, &none1);
 }
 
 void GpuBrickMesher::update(const BrickField& field, const vec3& lo, const vec3& hi) {
@@ -644,9 +672,8 @@ void GpuBrickMesher::update(const BrickField& field, const vec3& lo, const vec3&
   }
   const vec3 a = lo - vec3(field.cellSize());
   const vec3 b = hi + vec3(field.cellSize());
-  const std::vector<u8> before = cut_.levels();
   cut_.update(field, a, b);
-  remesh(field, before, &a, &b, &a, &b);
+  remesh(field, &a, &b, &a, &b);
 }
 
 } // namespace cms
