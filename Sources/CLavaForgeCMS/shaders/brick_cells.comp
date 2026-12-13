@@ -10,7 +10,8 @@
 //
 // Each job carries its own stride. In a mixed cut (counts.w) a face shared
 // with a finer neighbour is contoured at that neighbour's stride, as up to
-// 2x2 sub-faces, exactly as meshBrick does; otherwise at the cell's own.
+// 2x2 sub-faces, exactly as meshBrick does; otherwise at the cell's own. Each
+// face edge is read at the finest stride around it (edgeStride), as there.
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
@@ -64,8 +65,10 @@ struct Hit {
 };
 
 // contourFace() + the FaceSample conversion in meshBrick, for one (sub-)face.
+// Side s is read in spans of es[s], the finest stride around that edge (see
+// edgeStride); 2:1 balance keeps a side to two spans, so eight hits at most.
 // Returns the segments it added.
-int contourFace(uint axis, int side, ivec3 fi, int stride, float cosLo) {
+int contourFace(uint axis, int side, ivec3 fi, int stride, ivec4 es, float cosLo) {
     uint b, c;
     otherAxes(axis, b, c);
     ivec3 ib = fi; ib[c] += stride;
@@ -74,21 +77,27 @@ int contourFace(uint axis, int side, ivec3 fi, int stride, float cosLo) {
     ivec3 sIdx[4]  = ivec3[](fi, ic, ib, fi);
     bool  sFwd[4]  = bool[](true, true, false, false);
 
-    Hit found[4];
+    Hit found[8];
     int n = 0;
     for (int s = 0; s < 4; ++s) {
-        vec3 p, nrm;
-        int sub;
-        if (!crossingAtStride(sAxis[s], sIdx[s], stride, p, nrm, sub)) continue;
-        ivec3 enter = sIdx[s];
-        if (!sFwd[s]) enter[sAxis[s]] += stride;
-        ivec3 keyIdx = sIdx[s];
-        keyIdx[sAxis[s]] += sub;
-        found[n].p = p;
-        found[n].n = nrm;
-        found[n].key = packEdge(sAxis[s], 0u, uint(keyIdx.x), uint(keyIdx.y), uint(keyIdx.z));
-        found[n].intoOutside = cornerValue(enter) < 0.0;
-        ++n;
+        int e = clamp(es[s], 1, stride);
+        int spans = stride / e;
+        for (int i = 0; i < spans && n < 8; ++i) {
+            ivec3 idx = sIdx[s];
+            idx[sAxis[s]] += (sFwd[s] ? i : spans - 1 - i) * e;
+            vec3 p, nrm;
+            int sub;
+            if (!crossingAtStride(sAxis[s], idx, e, p, nrm, sub)) continue;
+            ivec3 enter = idx;
+            if (!sFwd[s]) enter[sAxis[s]] += e;
+            ivec3 keyIdx = idx;
+            keyIdx[sAxis[s]] += sub;
+            found[n].p = p;
+            found[n].n = nrm;
+            found[n].key = packEdge(sAxis[s], 0u, uint(keyIdx.x), uint(keyIdx.y), uint(keyIdx.z));
+            found[n].intoOutside = cornerValue(enter) < 0.0;
+            ++n;
+        }
     }
     if (n < 2) return 0;
 
@@ -134,6 +143,25 @@ int brickLevel(ivec3 fineCell) {
     ivec3 b = fineCell >> 3;
     uint i = pageIndex(b);
     return int((levels[i >> 2] >> (8u * (i & 3u))) & 255u);
+}
+
+// BrickMesher::edgeStride: the finest stride of the cells around a lattice
+// edge, so every face that meets the edge reads the same crossings on it.
+int edgeStride(uint eAxis, ivec3 e, int stride) {
+    uint b, c;
+    otherAxes(eAxis, b, c);
+    int brickDepth = grid.x - 3;
+    int best = stride;
+    for (int db = -1; db <= 0; ++db) {
+        for (int dc = -1; dc <= 0; ++dc) {
+            ivec3 cell = e;
+            cell[b] += db;
+            cell[c] += dc;
+            if (any(lessThan(cell, ivec3(0))) || any(greaterThanEqual(cell, ivec3(grid.y)))) continue;
+            best = min(best, 1 << (brickDepth - brickLevel(cell)));
+        }
+    }
+    return max(best, 1);
 }
 
 // fanFolds() over the current ring.
@@ -346,7 +374,16 @@ void main() {
                     ivec3 sfi = fi;
                     sfi[b] += u * faceStride;
                     sfi[c] += v * faceStride;
-                    segs += contourFace(axis, side, sfi, faceStride, cosLo);
+                    // Sides in contourFace's order: b from sfi, c from
+                    // sfi + b, b from sfi + c, c from sfi.
+                    ivec4 es = ivec4(faceStride);
+                    if (counts.w != 0u && faceStride > 1) {
+                        ivec3 ib = sfi; ib[c] += faceStride;
+                        ivec3 ic = sfi; ic[b] += faceStride;
+                        es = ivec4(edgeStride(b, sfi, faceStride), edgeStride(c, ic, faceStride),
+                                   edgeStride(b, ib, faceStride), edgeStride(c, sfi, faceStride));
+                    }
+                    segs += contourFace(axis, side, sfi, faceStride, es, cosLo);
                 }
             }
             if (segs > 0) {

@@ -116,6 +116,7 @@ private:
   };
 
   void meshBrick(const BrickField& field, u32 node, Cached& out) const;
+  int  edgeStride(const BrickField& field, int eAxis, ivec3 e, int stride) const;
   void assemble();
 
   void refreshCache(const BrickField& field, const std::vector<u8>& before,

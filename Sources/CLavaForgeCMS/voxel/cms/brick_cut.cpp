@@ -11,8 +11,6 @@ void BrickCut::rebuild(const BrickField& field) {
   ZoneScopedN("BrickCut rebuild");
   shape_.assign(field.nodes().size(), -1);
   error_.assign(field.nodes().size(), -1.0f);
-  faceHidden_.assign(field.nodes().size(), {});
-  faceHiddenKnown_.assign(field.nodes().size(), 0);
   grid_ = 1 << field.brickDepth();
   level_.assign(size_t(grid_) * grid_ * grid_, static_cast<u8>(field.brickDepth()));
   wantReason_.assign(level_.size(), u8(CutReason::Fixed));
@@ -71,121 +69,18 @@ void BrickCut::recut(const BrickField& field) {
 void BrickCut::markBalanced() {
   reason_ = wantReason_;
   for (size_t i = 0; i < level_.size(); ++i)
-    if (level_[i] > want_[i])
-      reason_[i] = u8(stitched_[i] ? CutReason::SecondCrossing : CutReason::Balance);
+    if (level_[i] > want_[i]) reason_[i] = u8(CutReason::Balance);
 }
 
-void BrickCut::finishCut(const BrickField& field) {
-  ZoneScopedN("BrickCut balance + stitch");
-  stitched_.assign(level_.size(), 0);
-  for (int pass = 0; pass < 64; ++pass) {
-    balanceCut();
-    if (!stitchCut(field)) return;
-  }
-}
-
-// A coarse cell's face that borders a finer neighbour is contoured at the
-// neighbour's stride and sees every crossing on its edges; the cell's other
-// faces along those edges are contoured at the cell's own stride and keep one
-// crossing per edge. If such an edge hides a second crossing the two disagree
-// and the cell's loop cannot close. The shape test cannot rule this out: a
-// block can reach its level by balancing, never having been tested at it, and
-// which neighbours end up finer is only known now. Refine such blocks; the
-// caller rebalances. Mirrors the faceStride choice in BrickMesher::meshBrick.
-const std::array<u64, 6>& BrickCut::faceHidden(const BrickField& field, u32 node) {
-  if (node >= faceHidden_.size()) {
-    faceHidden_.resize(field.nodes().size(), {});
-    faceHiddenKnown_.resize(field.nodes().size(), 0);
-  }
-  if (faceHiddenKnown_[node]) return faceHidden_[node];
-  std::array<u64, 6>& out = faceHidden_[node];
-  out = {};
-  const FieldNode& n = field.nodes()[node];
-  const int stride = field.brickStride(n.depth);
-  const int cells = int(kBrickCells);
-  const ivec3 base = n.index * (cells * stride);
-  for (int axis = 0; axis < 3; ++axis) {
-    const auto [b, c] = otherAxes(axis);
-    for (int side = 0; side < 2; ++side) {
-      for (int u = 0; u < cells; ++u) {
-        for (int v = 0; v < cells; ++v) {
-          ivec3 fi = base;
-          fi[axis] += side == 0 ? cells * stride : 0;
-          fi[b] += u * stride;
-          fi[c] += v * stride;
-          for (int k = 0; k < 4; ++k) {
-            const int eAxis = k < 2 ? b : c;
-            ivec3 e = fi;
-            if (k == 1) e[c] += stride;
-            if (k == 3) e[b] += stride;
-            vec3 p, nrm;
-            int extra = 0;
-            field.crossingAtStride(eAxis, e, stride, p, nrm, &extra);
-            if (extra > 1) {
-              out[size_t(axis * 2 + side)] |= u64(1) << (u * cells + v);
-              break;
-            }
-          }
-        }
-      }
-    }
-  }
-  faceHiddenKnown_[node] = 1;
-  return out;
-}
-
-// A coarse cell's face that borders a finer neighbour is contoured at the
-// neighbour's stride and sees every crossing on its edges; the cell's other
-// faces along those edges are contoured at the cell's own stride and keep one
-// crossing per edge. If such an edge hides a second crossing the two disagree
-// and the cell's loop cannot close. The shape test cannot rule this out: a
-// block can reach its level by balancing, never having been tested at it, and
-// which neighbours end up finer is only known now. Refine such blocks; the
-// caller rebalances. Mirrors the faceStride choice in BrickMesher::meshBrick.
-bool BrickCut::stitchCut(const BrickField& field) {
-  bool changed = false;
-  std::vector<std::pair<ivec3, int>> refine; // block origin, span
-  forEachBlock(field, [&](u32 node, ivec3 origin) {
-    const FieldNode& n = field.nodes()[node];
-    if (n.bricksBelow == 0) return;
-    const int stride = field.brickStride(n.depth);
-    if (stride <= 1) return;
-    const int span = 1 << (field.brickDepth() - int(n.depth));
-    const int cells = int(kBrickCells);
-    const ivec3 base = n.index * (span * cells);
-    const std::array<u64, 6>* hidden = nullptr;
-    for (int axis = 0; axis < 3; ++axis) {
-      const auto [b, c] = otherAxes(axis);
-      for (int side = 0; side < 2; ++side) {
-        for (int u = 0; u < cells; ++u) {
-          for (int v = 0; v < cells; ++v) {
-            ivec3 nb = base;
-            nb[axis] += side == 0 ? cells * stride : -1;
-            nb[b] += u * stride;
-            nb[c] += v * stride;
-            if (nb[axis] < 0 || nb[axis] >= field.cellsPerSide()) continue;
-            if (field.brickStride(levelOfCell(nb)) >= stride) continue;
-            // Contoured finer: none of its coarse edges may hide a crossing.
-            if (!hidden) hidden = &faceHidden(field, node);
-            if (((*hidden)[size_t(axis * 2 + side)] >> (u * cells + v)) & 1u) {
-              refine.emplace_back(origin, span);
-              return;
-            }
-          }
-        }
-      }
-    }
-  });
-  for (const auto& [origin, span] : refine) {
-    const u8 lv = levelOfBrick(origin);
-    fillBlock(origin, span, u8(lv + 1));
-    for (int z = origin.z; z < int(origin.z) + span; ++z)
-      for (int y = origin.y; y < int(origin.y) + span; ++y)
-        for (int x = origin.x; x < int(origin.x) + span; ++x)
-          stitched_[size_t((z * grid_ + y) * grid_ + x)] = 1;
-    changed = true;
-  }
-  return changed;
+// Only the 2:1 ratio is enforced. A coarse cell next to a finer one used to
+// need refining wherever its faces' edges hid a second crossing, or its loop
+// could not close; the mesher now reads each edge at the finest stride around
+// it (BrickMesher::edgeStride), so any balanced cut closes. On a depth-5 terrain
+// that refinement, cascading through rebalancing, held 600-1150 bricks finer
+// than the view asked for and took most of each refresh.
+void BrickCut::finishCut(const BrickField&) {
+  ZoneScopedN("BrickCut balance");
+  balanceCut();
 }
 
 void BrickCut::fillReason(ivec3 origin, int span, CutReason why) {
@@ -204,16 +99,13 @@ CutReason BrickCut::reasonOfBrick(ivec3 b) const {
 void BrickCut::forget(const BrickField& field, const vec3& lo, const vec3& hi) {
   shape_.resize(field.nodes().size(), -1);
   error_.resize(field.nodes().size(), -1.0f);
-  faceHidden_.resize(field.nodes().size(), {});
-  faceHiddenKnown_.resize(field.nodes().size(), 0);
   for (u32 i = 0; i < static_cast<u32>(shape_.size()); ++i) {
-    if (shape_[i] < 0 && error_[i] < 0.0f && !faceHiddenKnown_[i]) continue;
+    if (shape_[i] < 0 && error_[i] < 0.0f) continue;
     vec3 nlo, nhi;
     field.nodeBounds(i, nlo, nhi);
     if (hlslpp::any(nhi < lo) || hlslpp::any(nlo > hi)) continue;
     shape_[i] = -1;
     error_[i] = -1.0f;
-    faceHiddenKnown_[i] = 0;
   }
 }
 

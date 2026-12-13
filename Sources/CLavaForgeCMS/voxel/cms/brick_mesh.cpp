@@ -28,8 +28,13 @@ struct Seg {
 };
 
 // One face of the uniform lattice, walked CCW in (b, c). The four boundary
-// edges carry stored crossings; nothing is root-found here.
-void contourFace(const BrickField& f, u32 axis, ivec3 fi, int stride,
+// edges carry stored crossings; nothing is root-found here. Side k is read in
+// spans of edgeStride[k] (a divisor of `stride`): an edge is sampled at the
+// finest stride of the cells around it, never at the face's, so every face
+// that meets the edge -- this cell's other face along it included -- sees the
+// same crossings on it and the cell's loop can close. Up to 8 hits: 2:1
+// balance across edges keeps a side to at most two spans.
+void contourFace(const BrickField& f, u32 axis, ivec3 fi, int stride, const int edgeStride[4],
                  float cosLo, std::vector<Seg>& out, int* lostDetail) {
   const auto [b, c] = otherAxes(static_cast<int>(axis));
   ivec3 ib = fi; ib[c] += stride;
@@ -42,30 +47,38 @@ void contourFace(const BrickField& f, u32 axis, ivec3 fi, int stride,
   };
 
   struct Hit { Hermite h; bool intoOutside; };
-  Hit found[4];
+  Hit found[8];
   int n = 0;
-  for (const auto& s : sides) {
-    vec3 p, nrm;
-    int extra = 0, sub = 0;
-    if (!f.crossingAtStride(s.axis, s.idx, stride, p, nrm, &extra, &sub)) {
-      if (lostDetail && extra > 0) *lostDetail += extra;
-      continue;
+  for (int k = 0; k < 4; ++k) {
+    const auto& s = sides[k];
+    const int es = std::clamp(edgeStride[k], 1, stride);
+    const int spans = stride / es;
+    for (int i = 0; i < spans && n < 8; ++i) {
+      // Backward sides are walked from their far end, so their spans too.
+      ivec3 idx = s.idx;
+      idx[s.axis] += (s.fwd ? i : spans - 1 - i) * es;
+      vec3 p, nrm;
+      int extra = 0, sub = 0;
+      if (!f.crossingAtStride(s.axis, idx, es, p, nrm, &extra, &sub)) {
+        if (lostDetail && extra > 0) *lostDetail += extra;
+        continue;
+      }
+      if (lostDetail && extra > 1) *lostDetail += extra - 1;
+      ivec3 enter = idx;
+      if (!s.fwd) enter[s.axis] += es;
+      // Keyed by the FINE sub-edge that actually carries the crossing, never by
+      // the coarse span. A coarse walk and a fine walk then produce the same key
+      // for the same crossing, which is what lets a loop close in a cell whose
+      // faces were contoured at two different levels.
+      ivec3 keyIdx = idx;
+      keyIdx[s.axis] += sub;
+      found[n].h = Hermite{p, nrm,
+                           packKey(static_cast<u32>(s.axis), 0u,
+                                   static_cast<u32>(keyIdx.x), static_cast<u32>(keyIdx.y),
+                                   static_cast<u32>(keyIdx.z))};
+      found[n].intoOutside = f.cornerValue(enter) < 0.0f;
+      ++n;
     }
-    if (lostDetail && extra > 1) *lostDetail += extra - 1;
-    ivec3 enter = s.idx;
-    if (!s.fwd) enter[s.axis] += stride;
-    // Keyed by the FINE sub-edge that actually carries the crossing, never by
-    // the coarse span. A coarse walk and a fine walk then produce the same key
-    // for the same crossing, which is what lets a loop close in a cell whose
-    // faces were contoured at two different levels.
-    ivec3 keyIdx = s.idx;
-    keyIdx[s.axis] += sub;
-    found[n].h = Hermite{p, nrm,
-                         packKey(static_cast<u32>(s.axis), 0u,
-                                 static_cast<u32>(keyIdx.x), static_cast<u32>(keyIdx.y),
-                                 static_cast<u32>(keyIdx.z))};
-    found[n].intoOutside = f.cornerValue(enter) < 0.0f;
-    ++n;
   }
   if (n < 2) return;
 
@@ -74,8 +87,9 @@ void contourFace(const BrickField& f, u32 axis, ivec3 fi, int stride,
   const vec3 lo = f.cornerPoint(fi);
   const vec3 hi = f.cornerPoint(hiIdx);
 
-  // Two crossings pair unambiguously; four need the face-centre sign to say
-  // which way the two arcs run.
+  // Two crossings pair unambiguously; more need the face-centre sign to say
+  // which way the arcs run. Signs alternate around the boundary, so pairing
+  // every exit with its neighbour on one side never crosses two arcs.
   bool useNext = true;
   if (n != 2) useNext = f.sample((lo + hi) * 0.5f) < 0.0f;
 
@@ -102,6 +116,29 @@ std::string MeshStats::str() const {
                      "{} loops ({} open), {} triangles",
                      bricks, remeshed, minLevel, maxLevel, cells, faces, segs,
                      loops, openLoops, tris);
+}
+
+// The stride a lattice edge is read at: the finest of the (up to) four cells
+// around it, so the faces that share the edge -- contoured at whatever stride
+// their own two cells agree on -- all see the same crossings on it. Without
+// this a coarse cell whose face borders a finer cell saw an extra crossing on
+// that face's edges that its other faces missed, its loop stayed open, and the
+// cut had to refine whole blocks around every such face to avoid it.
+int BrickMesher::edgeStride(const BrickField& field, int eAxis, ivec3 e, int stride) const {
+  const auto [b, c] = otherAxes(eAxis);
+  const int n = field.cellsPerSide();
+  int best = stride;
+  for (int db = -1; db <= 0; ++db) {
+    for (int dc = -1; dc <= 0; ++dc) {
+      ivec3 cell = e;
+      cell[b] += db;
+      cell[c] += dc;
+      if (cell[b] < 0 || cell[c] < 0 || cell[b] >= n || cell[c] >= n
+       || cell[eAxis] < 0 || cell[eAxis] >= n) continue;
+      best = std::min(best, field.brickStride(cut_.levelOfCell(cell)));
+    }
+  }
+  return std::max(best, 1);
 }
 
 void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) const {
@@ -170,7 +207,18 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
                 ivec3 sfi = fi;
                 sfi[fb] += u * faceStride;
                 sfi[fc] += v * faceStride;
-                contourFace(field, axis, sfi, faceStride, cosLo, segs, &out.lostDetail);
+                // Sides in contourFace's order: b from sfi, c from sfi + b,
+                // b from sfi + c, c from sfi.
+                int es[4] = {faceStride, faceStride, faceStride, faceStride};
+                if (cut_.mixed() && faceStride > 1) {
+                  ivec3 ib = sfi; ib[fc] += faceStride;
+                  ivec3 ic = sfi; ic[fb] += faceStride;
+                  es[0] = edgeStride(field, fb, sfi, faceStride);
+                  es[1] = edgeStride(field, fc, ic, faceStride);
+                  es[2] = edgeStride(field, fb, ib, faceStride);
+                  es[3] = edgeStride(field, fc, sfi, faceStride);
+                }
+                contourFace(field, axis, sfi, faceStride, es, cosLo, segs, &out.lostDetail);
               }
             }
             if (segs.empty()) continue;

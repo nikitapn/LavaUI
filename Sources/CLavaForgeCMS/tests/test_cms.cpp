@@ -780,13 +780,6 @@ int interiorOpenEdges(const ShadedMesh& m, float wall, float margin) {
 }
 } // namespace
 
-// Gentle terrain is where the stitch is tested hardest: the ground lies almost
-// in the horizontal lattice planes, so coarse edges along it hide ripples, and
-// some blocks reach their level by balancing without ever being tested at it.
-// A coarse cell whose face is stitched to a finer block then saw two crossings
-// on an edge its other face saw once, and its loop stayed open -- 22 holes on
-// a depth-5 terrain, and 124 when ripples on block boundaries were allowed
-// before stitchCut existed.
 // A camera move remeshes only the blocks whose level changed, re-splits only
 // the chunks they reach, and marks dirty only the chunks whose triangles
 // differ: each refresh used to rebuild and re-upload all 64, which froze the
@@ -876,6 +869,15 @@ TEST(CmsLod, ChunkVertexCacheFollowsPaintAndStrokes) {
   lf_cms_destroy(vol);
 }
 
+// Gentle terrain is where the stitch is tested hardest: the ground lies almost
+// in the horizontal lattice planes, so coarse edges along it hide ripples, and
+// some blocks reach their level by balancing without ever being tested at it.
+// A coarse cell whose face borders a finer block used to see two crossings on
+// an edge its other face saw once, and its loop stayed open -- 22 holes on a
+// depth-5 terrain. The cut then refined every such block, which on a sculpted
+// terrain held over half the bricks finer than a coarse view asked for; now
+// the mesher reads each edge at the finest stride around it, so the coarse
+// view case (32 px) is the one that would open first.
 TEST(CmsLod, AdaptiveTerrainHasNoHoles) {
   {
     BrickField f;
@@ -886,9 +888,17 @@ TEST(CmsLod, AdaptiveTerrainHasNoHoles) {
     const float margin = 2.0f * f.cellSize() * float(1 << (f.brickDepth() - int(m.stats().minLevel)));
     EXPECT_EQ(interiorOpenEdges(m.mesh(), -f.domainLo(), margin), 0) << "shape cut";
     m.setLod(false, 70.0f);
-    m.setView(LodView{vec3(-200.0f, 20.0f, -180.0f), 1303.0f, 4.0f});
-    m.rebuild(f);
-    EXPECT_EQ(interiorOpenEdges(m.mesh(), -f.domainLo(), margin), 0) << "view cut";
+    for (float px : {4.0f, 32.0f}) {
+      m.setView(LodView{vec3(-200.0f, 20.0f, -180.0f), 1303.0f, px});
+      m.rebuild(f);
+      const float vm = 2.0f * f.cellSize() * float(1 << (f.brickDepth() - int(m.stats().minLevel)));
+      EXPECT_EQ(interiorOpenEdges(m.mesh(), -f.domainLo(), vm), 0) << "view cut " << px << " px";
+      // With a view, only the view and the 2:1 balance may hold a block fine.
+      for (int z = 0; z < m.cut().grid(); ++z)
+        for (int y = 0; y < m.cut().grid(); ++y)
+          for (int x = 0; x < m.cut().grid(); ++x)
+            ASSERT_NE(m.cut().reasonOfBrick(ivec3(x, y, z)), CutReason::SecondCrossing) << px << " px";
+    }
   }
   BrickField f;
   f.bake(Scene::Terrain, 256.0f, 4);

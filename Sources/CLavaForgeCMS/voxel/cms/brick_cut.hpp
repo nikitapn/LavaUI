@@ -28,8 +28,7 @@ struct LodView {
 // Why a block of the cut is not one level coarser, for the debug view.
 enum class CutReason : u8 {
   Coarsest,       // the root: nothing coarser exists
-  SecondCrossing, // a coarse edge would hide a ripple taller than kHiddenDetailCells,
-                  // or any second crossing on a face stitched to a finer block
+  SecondCrossing, // a coarse edge would hide a ripple taller than kHiddenDetailCells
   NormalAngle,    // crossing normals in a coarse cell disagree past the angle
   ViewError,      // the coarser level's error is too large on screen
   Balance,        // the shape allowed coarser; the 2:1 balance did not
@@ -51,9 +50,9 @@ inline const char* cutReasonName(CutReason r) {
 // count as holding the shape. Gentle terrain lies almost along the horizontal
 // edges, and sub-cell undulations crossed them twice everywhere: before the
 // ripple was sized, a hidden second crossing of any height held 1064 of the
-// full-detail blocks of a depth-5 terrain at full detail. Where the dropped
-// crossing would break the stitch with a finer neighbour, stitchCut refines
-// the block afterwards, whatever the ripple's height.
+// full-detail blocks of a depth-5 terrain at full detail. A dropped crossing
+// on an edge a finer neighbour also reads is not lost: the mesher reads every
+// edge at the finest stride around it.
 constexpr float kHiddenDetailCells = 0.5f;
 
 class BrickCut {
@@ -123,13 +122,8 @@ private:
   void chooseCut(const BrickField& field, u32 node, const vec3* lo, const vec3* hi);
   void chooseUniform(const BrickField& field, u32 node, int want);
   void balanceCut();
-  // Balance, then refine any block whose stitch with a finer neighbour would
-  // not close, and balance again, until neither changes anything.
+  // Balance the chosen cut to 2:1 across faces and edges.
   void finishCut(const BrickField& field);
-  bool stitchCut(const BrickField& field);
-  // Per face of the node's block (axis * 2 + side), one bit per coarse cell
-  // whose face there has an edge hiding a second crossing. Field-only, cached.
-  const std::array<u64, 6>& faceHidden(const BrickField& field, u32 node);
   void fillBlock(ivec3 origin, int span, u8 value);
   void fillReason(ivec3 origin, int span, CutReason why);
   void markBalanced(); // reason_ = wantReason_, Balance where balancing refined
@@ -143,7 +137,6 @@ private:
   // Per brick: why its block is not coarser, before and after balancing.
   std::vector<u8> wantReason_;
   std::vector<u8> reason_;
-  std::vector<u8> stitched_; // bricks stitchCut refined
   int   grid_ = 1; // 1 << brickDepth
   int   uniformLevel_ = -1;
   bool  lod_ = false;
@@ -155,8 +148,6 @@ private:
   // nodes it reached.
   std::vector<i8>    shape_;
   std::vector<float> error_;
-  std::vector<std::array<u64, 6>> faceHidden_;
-  std::vector<u8>    faceHiddenKnown_;
 };
 
 } // namespace cms
