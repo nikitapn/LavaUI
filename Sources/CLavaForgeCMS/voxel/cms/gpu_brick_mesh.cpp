@@ -57,7 +57,8 @@ static_assert(sizeof(GpuCounters) == 32);
 
 constexpr u32 kGroup = 64;        // local_size_x of both passes
 constexpr u32 kTrisPerCell = 8;   // first guess; the cells pass reruns if short
-constexpr u32 kBindings = 8;
+constexpr u32 kBindings = 10;
+constexpr u32 kJobStatWords = 8; // cells, faces, segs, loops, openLoops, pad x3
 
 constexpr VkBufferUsageFlags kSsbo = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 constexpr VkBufferUsageFlags kUploaded = kSsbo | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
@@ -149,13 +150,16 @@ GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
   ensure(counters_, sizeof(GpuCounters), kSsbo, Memory::Readback);
   ensure(verts_, 256, kVertexOut, Memory::Device);
   ensure(levels_, 256, kUploaded, Memory::Device);
+  ensure(tags_, 256, kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Device);
+  ensure(jobStats_, 256, kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+         Memory::Device);
 }
 
 GpuBrickMesher::~GpuBrickMesher() {
   if (!ctx_.device) return;
   vkQueueWaitIdle(ctx_.queue);
   for (Buffer* b : {&params_, &pages_, &bricks_, &jobs_, &cells_, &counters_, &verts_,
-                    &levels_, &staging_, &readback_})
+                    &levels_, &tags_, &jobStats_, &staging_, &readback_})
     destroy(*b);
   vkDestroyFence(ctx_.device, fence_, nullptr);
   vkDestroyCommandPool(ctx_.device, cmdPool_, nullptr);
@@ -230,7 +234,7 @@ void GpuBrickMesher::destroy(Buffer& b) {
 void GpuBrickMesher::writeDescriptors() {
   if (!descriptorsDirty_) return;
   const Buffer* bufs[kBindings] = {&params_, &pages_, &bricks_, &jobs_, &cells_, &counters_,
-                                   &verts_, &levels_};
+                                   &verts_, &levels_, &tags_, &jobStats_};
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet w[kBindings]{};
   for (u32 i = 0; i < kBindings; ++i) {
@@ -334,22 +338,43 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
   }
 }
 
-// The cut's blocks, keeping only nodes that hold any brick: one without
-// cannot contain surface at any stride.
-void GpuBrickMesher::selectJobs(const BrickField& field) {
+// Every block of the cut is kept in selected_; the stale ones that hold any
+// brick become jobs. A block without bricks cannot contain surface at any
+// stride, so it is cached empty without a job.
+void GpuBrickMesher::selectJobs(const BrickField& field, const std::vector<u8>& before,
+                                const vec3* lo, const vec3* hi) {
   ZoneScopedN("GPU brick mesh select");
   jobList_.clear();
+  jobNodes_.clear();
+  selected_.clear();
   stats_.minLevel = 255;
   stats_.maxLevel = 0;
   const auto& nodes = field.nodes();
-  cut_.forEachBlock(field, [&](u32 idx, ivec3) {
+  cut_.forEachBlock(field, [&](u32 idx, ivec3) { selected_.push_back(idx); });
+  std::vector<u8> stale;
+  if (!before.empty()) stale = cut_.staleAround(before);
+  reuse_.assign(selected_.size(), 0);
+  for (size_t k = 0; k < selected_.size(); ++k) {
+    const u32 idx = selected_[k];
     const FieldNode& n = nodes[idx];
     stats_.minLevel = std::min(stats_.minLevel, u32(n.depth));
     stats_.maxLevel = std::max(stats_.maxLevel, u32(n.depth));
-    if (n.bricksBelow == 0) return;
+    const int span = 1 << (field.brickDepth() - int(n.depth));
+    bool dirty = before.empty() || cut_.blockStale(stale, n.index * span, span);
+    if (!dirty && lo && hi) {
+      vec3 nlo, nhi;
+      field.nodeBounds(idx, nlo, nhi);
+      dirty = !(hlslpp::any(nhi < *lo) || hlslpp::any(nlo > *hi));
+    }
+    if (!dirty && cache_.find(idx) != cache_.end()) {
+      reuse_[k] = 1;
+      continue;
+    }
+    if (n.bricksBelow == 0) continue; // meshed empty in commit()
     const ivec3 base = n.index * (1 << (field.cellDepth() - int(n.depth)));
     jobList_.emplace_back(base, field.brickStride(n.depth));
-  });
+    jobNodes_.push_back(idx);
+  }
   if (stats_.minLevel == 255) stats_.minLevel = 0;
 }
 
@@ -393,9 +418,11 @@ void GpuBrickMesher::submit(const std::function<void(VkCommandBuffer)>& record) 
 void GpuBrickMesher::run(const BrickField& field) {
   ZoneScopedN("GPU brick mesh run");
   const u32 jobs = static_cast<u32>(jobList_.size());
-  stats_.bricks = stats_.remeshed = jobs;
-  stats_.cells = stats_.faces = stats_.segs = stats_.loops = stats_.openLoops = stats_.tris = 0;
+  meshed_.assign(jobs, Cached{});
   const auto t0 = Clock::now();
+  const VkDeviceSize statBytes = std::max<VkDeviceSize>(VkDeviceSize(jobs) * kJobStatWords * 4, 4);
+  ensure(jobStats_, statBytes,
+         kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Device);
   const u32 cellCap = std::max<u32>(jobs * kBrickVol, 1);
   ensure(cells_, cellCap * sizeof(u32), kSsbo, Memory::Device);
 
@@ -439,58 +466,162 @@ void GpuBrickMesher::run(const BrickField& field) {
   u32 triCap = std::max<u32>(cells * kTrisPerCell, 1);
   for (int attempt = 0; attempt < 2 && cells > 0; ++attempt) {
     ensure(verts_, VkDeviceSize(triCap) * 3 * sizeof(GpuMeshVertex), kVertexOut, Memory::Device);
+    ensure(tags_, VkDeviceSize(triCap) * sizeof(u32), kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+           Memory::Device);
     writeParams(triCap);
     *counters = GpuCounters{cells, 0, 0, 0, 0, 0, 0, 0};
     writeDescriptors();
     submit([&](VkCommandBuffer cmd) {
+      // Per-job stats start at zero on every attempt.
+      vkCmdFillBuffer(cmd, jobStats_.buffer, 0, statBytes, 0);
+      VkMemoryBarrier fb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+      fb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+      fb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+      vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                           0, 1, &fb, 0, nullptr, 0, nullptr);
       vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cellsPipe_);
       dispatch(cmd, cells);
     });
     if (counters->tris <= triCap) break;
     triCap = counters->tris; // exact now; the second run cannot overflow
   }
+  const u32 tris = cells > 0 ? std::min(counters->tris, triCap) : 0;
+  if (jobs == 0) {
+    lastGpuMs_ = msSince(t0);
+    return;
+  }
+
+  // Bring back only this call's triangles, their tags and the job stats.
+  const VkDeviceSize vertBytes = VkDeviceSize(tris) * 3 * sizeof(GpuMeshVertex);
+  const VkDeviceSize tagBytes = VkDeviceSize(tris) * sizeof(u32);
+  ensure(readback_, std::max<VkDeviceSize>(vertBytes + tagBytes + statBytes, 1),
+         VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+  {
+    ZoneScopedN("GPU brick mesh readback");
+    submit([&](VkCommandBuffer cmd) {
+      if (cells == 0) vkCmdFillBuffer(cmd, jobStats_.buffer, 0, statBytes, 0);
+      if (tris > 0) {
+        const VkBufferCopy v{0, 0, vertBytes};
+        vkCmdCopyBuffer(cmd, verts_.buffer, readback_.buffer, 1, &v);
+        const VkBufferCopy t{0, vertBytes, tagBytes};
+        vkCmdCopyBuffer(cmd, tags_.buffer, readback_.buffer, 1, &t);
+      }
+      if (cells == 0) {
+        VkMemoryBarrier fb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+        fb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+        fb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 1, &fb, 0, nullptr, 0, nullptr);
+      }
+      const VkBufferCopy st{0, vertBytes + tagBytes, statBytes};
+      vkCmdCopyBuffer(cmd, jobStats_.buffer, readback_.buffer, 1, &st);
+    });
+  }
   lastGpuMs_ = msSince(t0);
 
-  if (cells > 0) {
-    const GpuCounters c = *counters;
-    stats_.tris = c.tris;
-    stats_.faces = c.faces;
-    stats_.segs = c.segs;
-    stats_.loops = c.loops;
-    stats_.openLoops = c.openLoops;
+  // Bucket the triangles by job: count, size, fill.
+  ZoneScopedN("GPU brick mesh bucket");
+  const auto* base = static_cast<const u8*>(readback_.mapped);
+  const auto* v = reinterpret_cast<const GpuMeshVertex*>(base);
+  const auto* tags = reinterpret_cast<const u32*>(base + vertBytes);
+  const auto* st = reinterpret_cast<const u32*>(base + vertBytes + tagBytes);
+  std::vector<u32> count(jobs, 0);
+  for (u32 t = 0; t < tris; ++t)
+    if (tags[t] < jobs) ++count[tags[t]];
+  for (u32 j = 0; j < jobs; ++j) {
+    Cached& c = meshed_[j];
+    const u32 n = count[j] * 3;
+    c.shaded.positions.reserve(n);
+    c.shaded.normals.reserve(n);
+    c.cells = st[j * kJobStatWords + 0];
+    c.faces = st[j * kJobStatWords + 1];
+    c.segs = st[j * kJobStatWords + 2];
+    c.loops = st[j * kJobStatWords + 3];
+    c.openLoops = st[j * kJobStatWords + 4];
   }
-  stats_.cells = cells;
+  for (u32 t = 0; t < tris; ++t) {
+    if (tags[t] >= jobs) continue;
+    ShadedMesh& m = meshed_[tags[t]].shaded;
+    for (u32 k = 0; k < 3; ++k) {
+      const GpuMeshVertex& x = v[t * 3 + k];
+      m.positions.push_back(vec3(x.position[0], x.position[1], x.position[2]));
+      m.normals.push_back(vec3(x.normal[0], x.normal[1], x.normal[2]));
+    }
+  }
+  for (Cached& c : meshed_) {
+    c.shaded.indices.resize(c.shaded.positions.size());
+    for (u32 i = 0; i < static_cast<u32>(c.shaded.indices.size()); ++i) c.shaded.indices[i] = i;
+  }
 }
 
-void GpuBrickMesher::readMesh(ShadedMesh& out) {
-  ZoneScopedN("GPU brick mesh readback");
-  const size_t nv = vertexCount();
-  out.positions.resize(nv);
-  out.normals.resize(nv);
-  out.indices.resize(nv);
-  if (nv == 0) return;
-  const VkDeviceSize bytes = nv * sizeof(GpuMeshVertex);
-  ensure(readback_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
-  submit([&](VkCommandBuffer cmd) {
-    const VkBufferCopy region{0, 0, bytes};
-    vkCmdCopyBuffer(cmd, verts_.buffer, readback_.buffer, 1, &region);
-  });
-  const auto* v = static_cast<const GpuMeshVertex*>(readback_.mapped);
-  for (size_t i = 0; i < nv; ++i) {
-    out.positions[i] = vec3(v[i].position[0], v[i].position[1], v[i].position[2]);
-    out.normals[i] = vec3(v[i].normal[0], v[i].normal[1], v[i].normal[2]);
-    out.indices[i] = static_cast<u32>(i);
+void GpuBrickMesher::commit() {
+  ZoneScopedN("GPU brick mesh commit");
+  HashMap<u32, Cached> next;
+  next.reserve(selected_.size());
+  changed_.clear();
+  u32 remeshed = 0;
+  size_t j = 0;
+  for (size_t k = 0; k < selected_.size(); ++k) {
+    const u32 node = selected_[k];
+    if (reuse_[k]) {
+      next.emplace(node, std::move(cache_.find(node)->second));
+      continue;
+    }
+    // Cached even when empty, as BrickMesher does, so it is not redone on
+    // every call. A job's mesh, or nothing for a block without bricks.
+    Cached c;
+    if (j < jobNodes_.size() && jobNodes_[j] == node) c = std::move(meshed_[j++]);
+    c.version = nextVersion_++;
+    ++remeshed;
+    changed_.push_back(node);
+    next.emplace(node, std::move(c));
   }
+  for (const auto& [node, c] : cache_)
+    if (next.find(node) == next.end()) changed_.push_back(node);
+  cache_ = std::move(next);
+  meshed_.clear();
+
+  stats_.bricks = 0;
+  stats_.cells = stats_.faces = stats_.segs = stats_.loops = stats_.openLoops = 0;
+  size_t total = 0;
+  for (const auto& [node, c] : cache_) total += c.shaded.positions.size();
+  mesh_.positions.clear();
+  mesh_.normals.clear();
+  mesh_.indices.clear();
+  mesh_.positions.reserve(total);
+  mesh_.normals.reserve(total);
+  for (const auto& [node, c] : cache_) {
+    if (!c.shaded.positions.empty()) ++stats_.bricks;
+    mesh_.positions.insert(mesh_.positions.end(), c.shaded.positions.begin(), c.shaded.positions.end());
+    mesh_.normals.insert(mesh_.normals.end(), c.shaded.normals.begin(), c.shaded.normals.end());
+    stats_.cells += c.cells;
+    stats_.faces += c.faces;
+    stats_.segs += c.segs;
+    stats_.loops += c.loops;
+    stats_.openLoops += c.openLoops;
+  }
+  mesh_.indices.resize(mesh_.positions.size());
+  for (u32 i = 0; i < static_cast<u32>(mesh_.indices.size()); ++i) mesh_.indices[i] = i;
+  stats_.tris = static_cast<u32>(mesh_.positions.size() / 3);
+  stats_.remeshed = remeshed;
+}
+
+void GpuBrickMesher::remesh(const BrickField& field, const std::vector<u8>& before,
+                            const vec3* lo, const vec3* hi,
+                            const vec3* stageLo, const vec3* stageHi) {
+  const auto t0 = Clock::now();
+  selectJobs(field, before, lo, hi);
+  stageField(field, stageLo, stageHi);
+  lastUploadMs_ = msSince(t0);
+  run(field);
+  commit();
 }
 
 void GpuBrickMesher::rebuild(const BrickField& field) {
   ZoneScopedN("GPU brick mesh rebuild");
-  const auto t0 = Clock::now();
+  cache_.clear();
   cut_.rebuild(field);
-  selectJobs(field);
-  stageField(field, nullptr, nullptr);
-  lastUploadMs_ = msSince(t0);
-  run(field);
+  remesh(field, {}, nullptr, nullptr, nullptr, nullptr);
 }
 
 void GpuBrickMesher::refreshView(const BrickField& field) {
@@ -499,26 +630,23 @@ void GpuBrickMesher::refreshView(const BrickField& field) {
     rebuild(field);
     return;
   }
-  const auto t0 = Clock::now();
+  const std::vector<u8> before = cut_.levels();
   cut_.recut(field);
-  selectJobs(field);
   const vec3 none0(1e30f), none1(-1e30f); // empty: the field did not change
-  stageField(field, &none0, &none1);
-  lastUploadMs_ = msSince(t0);
-  run(field);
+  remesh(field, before, nullptr, nullptr, &none0, &none1);
 }
 
 void GpuBrickMesher::update(const BrickField& field, const vec3& lo, const vec3& hi) {
   ZoneScopedN("GPU brick mesh update");
-  const auto t0 = Clock::now();
+  if (!cut_.matches(field)) {
+    rebuild(field);
+    return;
+  }
   const vec3 a = lo - vec3(field.cellSize());
   const vec3 b = hi + vec3(field.cellSize());
-  if (cut_.matches(field)) cut_.update(field, a, b);
-  else cut_.rebuild(field);
-  selectJobs(field);
-  stageField(field, &a, &b);
-  lastUploadMs_ = msSince(t0);
-  run(field);
+  const std::vector<u8> before = cut_.levels();
+  cut_.update(field, a, b);
+  remesh(field, before, &a, &b, &a, &b);
 }
 
 } // namespace cms

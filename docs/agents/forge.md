@@ -106,7 +106,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - [CLavaForgeCMS](../../Sources/CLavaForgeCMS) implements Cubical Marching
   Squares over an octree of dense `8³` Hermite voxel bricks (`BrickField`),
   with both an incremental CPU mesher (`BrickMesher`) and a Vulkan 1.4 GPU
-  compute mesher (`GpuBrickMesher`). Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
+  compute mesher (`GpuBrickMesher`). Both keep one mesh per block of the LOD
+  cut and remesh only blocks an edit reached or whose (neighbour's) level
+  changed (`BrickCut::staleAround`); the GPU tags each triangle with its job
+  and reads back only the new ones. Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
   emits 32-byte `LFCmsVertex` buffers matching `LFVertex` byte-for-byte.
 - After editing CMS compute shaders under
   [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run

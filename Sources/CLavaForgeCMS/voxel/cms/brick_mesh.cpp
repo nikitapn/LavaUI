@@ -296,36 +296,10 @@ void BrickMesher::refreshCache(const BrickField& field, const std::vector<u8>& b
   stats_.minLevel = 255;
   stats_.maxLevel = 0;
 
-  // A brick is stale when its own level changes, and also when a neighbour's
-  // does: a shared face is contoured at the finer side's stride, so the level
-  // across it decides the segments this brick's fans close on. Mark every
-  // brick within one of a change.
-  const std::vector<u8>& level = cut_.levels();
-  const int grid = cut_.grid();
   std::vector<u8> stale;
-  if (!before.empty()) {
-    stale.assign(level.size(), 0);
-    for (int z = 0; z < grid; ++z)
-      for (int y = 0; y < grid; ++y)
-        for (int x = 0; x < grid; ++x) {
-          const size_t i = size_t((z * grid + y) * grid + x);
-          if (before[i] == level[i]) continue;
-          for (int dz = -1; dz <= 1; ++dz)
-            for (int dy = -1; dy <= 1; ++dy)
-              for (int dx = -1; dx <= 1; ++dx) {
-                const ivec3 q(x + dx, y + dy, z + dz);
-                if (hlslpp::any(q < ivec3(0))
-                 || hlslpp::any(q >= ivec3(grid))) continue;
-                stale[size_t((q.z * grid + q.y) * grid + q.x)] = 1;
-              }
-        }
-  }
+  if (!before.empty()) stale = cut_.staleAround(before);
   const auto blockStale = [&](ivec3 origin, int span) {
-    for (int z = origin.z; z < int(origin.z) + span; ++z)
-      for (int y = origin.y; y < int(origin.y) + span; ++y)
-        for (int x = origin.x; x < int(origin.x) + span; ++x)
-          if (stale[size_t((z * grid + y) * grid + x)]) return true;
-    return false;
+    return cut_.blockStale(stale, origin, span);
   };
 
   // Full detail keeps the original walk: every leaf that carries storage, no

@@ -6,6 +6,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -14,6 +15,7 @@
 
 #include <vulkan/vulkan.h>
 
+#include "lava_forge_cms.h"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
@@ -396,11 +398,71 @@ TEST(CmsGpuBrickMesh, ViewCutMatchesTheCpuMesher) {
     cpu.refreshView(f);
     gpu.refreshView(f);
     expectSameMesh(cpu, gpu, f, ("moved " + std::to_string(k)).c_str());
+    // Only the blocks whose (neighbour's) level changed, the same ones the
+    // CPU mesher redid: the GPU used to remesh the whole cut every move.
+    EXPECT_EQ(gpu.stats().remeshed, cpu.stats().remeshed) << "moved " << k;
+    std::vector<u32> gc = gpu.changedNodes(), cc = cpu.changedNodes();
+    std::sort(gc.begin(), gc.end());
+    std::sort(cc.begin(), cc.end());
+    EXPECT_EQ(gc, cc) << "moved " << k;
   }
   const Stroke s = ball(true, vec3(30.0f, 2.0f, 20.0f), 20.0f);
   f.applyStroke(s);
   cpu.update(f, s.aabbLo(), s.aabbHi());
   gpu.update(f, s.aabbLo(), s.aabbHi());
   expectSameMesh(cpu, gpu, f, "stroke");
+  EXPECT_EQ(gValidationErrors, 0);
+}
+
+// The C API on the GPU mesher: a camera move re-splits and marks dirty only
+// the chunks the remeshed blocks reach, and the chunks together are still
+// the mesh a fresh GPU mesher makes from the new eye.
+TEST(CmsGpuBrickMesh, ViewRefreshThroughTheCApiRedoesOnlyChangedChunks) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  const ComputeContext& ctx = headless().ctx;
+  LFCmsVolume* vol = lf_cms_create();
+  ASSERT_EQ(lf_cms_set_gpu_context(vol, ctx.physical, ctx.device, ctx.queue, ctx.queueFamily), 1);
+  lf_cms_set_use_gpu(vol, 1);
+  lf_cms_bake(vol, LF_CMS_SCENE_TERRAIN, 256.0f, 4);
+  lf_cms_set_lod(vol, -1, 0, 70.0f, 1, 4.0f);
+  const float focal = 1303.0f;
+  ASSERT_EQ(lf_cms_refresh_view(vol, -200.0f, 20.0f, -180.0f, focal, 4.0f), 1);
+  lf_cms_clear_dirty_chunks(vol);
+
+  const vec3 eye(-160.0f, 20.0f, -150.0f);
+  ASSERT_EQ(lf_cms_refresh_view(vol, eye.x, eye.y, eye.z, focal, 4.0f), 1);
+  LFCmsStats st{};
+  lf_cms_stats(vol, &st);
+  EXPECT_EQ(st.using_gpu, 1u);
+  EXPECT_LT(st.remeshed_bricks, st.cached_bricks) << "a short move remeshed everything";
+  const uint32_t* ids = nullptr;
+  uint32_t dirty = 0;
+  lf_cms_dirty_chunks(vol, &ids, &dirty);
+  EXPECT_GT(dirty, 0u);
+  EXPECT_LT(dirty, LF_CMS_MAX_CHUNKS / 2) << "a short move redid most of the terrain";
+
+  ShadedMesh got;
+  for (uint32_t c = 0; c < LF_CMS_MAX_CHUNKS; ++c) {
+    const LFCmsVertex* v = nullptr;
+    const uint32_t* ix = nullptr;
+    uint32_t nv = 0, ni = 0;
+    lf_cms_chunk_mesh_data(vol, c, &v, &nv, &ix, &ni);
+    for (uint32_t i = 0; i < ni; ++i) {
+      got.positions.push_back(vec3(v[ix[i]].position[0], v[ix[i]].position[1], v[ix[i]].position[2]));
+      got.normals.push_back(vec3(v[ix[i]].normal[0], v[ix[i]].normal[1], v[ix[i]].normal[2]));
+    }
+  }
+  BrickField f;
+  f.bake(Scene::Terrain, 256.0f, 4);
+  GpuBrickMesher ref(ctx);
+  ref.setLod(false, 70.0f);
+  ref.setView(LodView{eye, focal, 4.0f});
+  ref.rebuild(f);
+  ASSERT_EQ(got.positions.size(), ref.mesh().positions.size());
+  const float eps = 1e-4f * f.cellSize();
+  EXPECT_EQ(unmatchedTriangles(got, ref.mesh(), eps), 0);
+  EXPECT_EQ(unmatchedTriangles(ref.mesh(), got, eps), 0);
+  lf_cms_destroy(vol);
   EXPECT_EQ(gValidationErrors, 0);
 }

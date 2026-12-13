@@ -14,9 +14,13 @@
 // sent through one staging buffer. update() sends only the bricks an edit
 // reached; the page table is small and goes up whole.
 //
-// The mesh stays on the GPU. vertexBuffer() is a non-indexed triangle list in
-// Mesh3D::Vertex layout that a renderer binds directly; readMesh() copies it
-// back into a ShadedMesh for the tests, which compare it against BrickMesher.
+// Like BrickMesher, it keeps one mesh per block of the cut and remeshes only
+// the blocks an edit reached or whose (neighbour's) level changed: those go
+// up as the job list, the cells pass tags every triangle with its job, and
+// only the new triangles come back. A camera move then costs the blocks that
+// changed, not the whole terrain. mesh() is the assembled result, in the
+// layout BrickMesher::mesh() has; forEachCachedBrick / changedNodes mirror
+// BrickMesher so a caller can split the mesh per block either way.
 //
 // Synchronisation: every submit is queued behind earlier vertex reads of the
 // output and ends visible to vertex input, and the call returns once the GPU is
@@ -64,10 +68,16 @@ public:
   GpuBrickMesher& operator=(const GpuBrickMesher&) = delete;
 
   // Same meaning as BrickMesher::setUniformLevel / setLod.
-  void setUniformLevel(int level) { cut_.setUniformLevel(level); }
+  void setUniformLevel(int level) {
+    if (level == cut_.uniformLevel()) return;
+    cut_.setUniformLevel(level);
+    cache_.clear();
+  }
   int  uniformLevel() const { return cut_.uniformLevel(); }
   void setLod(bool on, float normalAngleDeg = kNormalAngleThresholdDeg) {
+    if (on == cut_.lod() && normalAngleDeg == cut_.lodAngleDeg()) return;
     cut_.setLod(on, normalAngleDeg);
+    cache_.clear();
   }
   bool lod() const { return cut_.lod(); }
   const BrickCut& cut() const { return cut_; }
@@ -79,14 +89,18 @@ public:
   // Upload the bricks overlapping [lo, hi] (plus a cell) and remesh.
   void update(const BrickField& field, const vec3& lo, const vec3& hi);
 
-  // Triangle list, 3 * stats().tris vertices of GpuMeshVertex. The handle
-  // changes when the buffer grows, so read it again after every call.
-  VkBuffer vertexBuffer() const { return verts_.buffer; }
-  u32      vertexCount() const { return stats_.tris * 3; }
-  // Copy the mesh back, in the layout BrickMesher::mesh() has.
-  void     readMesh(ShadedMesh& out);
+  const ShadedMesh& mesh() const { return mesh_; }
+  // Copy of mesh(), for the tests.
+  void readMesh(ShadedMesh& out) const { out = mesh_; }
+  // Same meaning as BrickMesher's.
+  const std::vector<u32>& changedNodes() const { return changed_; }
+  template <class Fn>
+  void forEachCachedBrick(Fn&& fn) const {
+    for (const auto& [node, c] : cache_) fn(node, c.shaded, c.version);
+  }
+  size_t cachedBricks() const { return cache_.size(); }
 
-  // bricks = jobs in the cut, remeshed = jobs meshed (all of them, for now).
+  // bricks = blocks with triangles, remeshed = blocks meshed by the last call.
   const MeshStats& stats() const { return stats_; }
   float lastUploadMs() const { return lastUploadMs_; } // CPU side: page table + staging
   float lastGpuMs() const { return lastGpuMs_; }       // copies + both passes, to the fence
@@ -104,13 +118,28 @@ private:
     VkBufferCopy region;
   };
 
+  // One block's mesh and its share of the stats, as BrickMesher keeps them.
+  struct Cached {
+    u64 version = 0;
+    ShadedMesh shaded;
+    u32 cells = 0, faces = 0, segs = 0, loops = 0, openLoops = 0;
+  };
+
   void ensure(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory);
   void destroy(Buffer& b);
   void writeDescriptors();
   // lo/hi null: every brick. An empty box (lo > hi): none, just the tables.
   void stageField(const BrickField& field, const vec3* lo, const vec3* hi);
-  void selectJobs(const BrickField& field); // from cut_
+  // From cut_: every block of the cut, and as jobs the ones that are stale
+  // (see BrickCut::staleAround; `before` empty: all) or overlap [lo, hi].
+  void selectJobs(const BrickField& field, const std::vector<u8>& before,
+                  const vec3* lo, const vec3* hi);
+  // Mesh the jobs into meshed_, one Cached per job.
   void run(const BrickField& field);
+  // The jobs' meshes and the reused blocks become the cache; assemble mesh_.
+  void commit();
+  void remesh(const BrickField& field, const std::vector<u8>& before,
+              const vec3* lo, const vec3* hi, const vec3* stageLo, const vec3* stageHi);
   void submit(const std::function<void(VkCommandBuffer)>& record);
 
   ComputeContext ctx_;
@@ -126,13 +155,26 @@ private:
   VkFence               fence_ = VK_NULL_HANDLE;
   bool                  descriptorsDirty_ = true;
 
-  // Device-local: pages_, bricks_, jobs_, cells_, verts_, levels_.
-  Buffer params_, pages_, bricks_, jobs_, cells_, counters_, verts_, levels_;
+  // Device-local: pages_, bricks_, jobs_, cells_, verts_, levels_, tags_,
+  // jobStats_. tags_: the job of each output triangle. jobStats_: per job
+  // cells, faces, segs, loops, openLoops (8 words a job).
+  Buffer params_, pages_, bricks_, jobs_, cells_, counters_, verts_, levels_, tags_, jobStats_;
   Buffer staging_, readback_;
   std::vector<Copy> copies_; // staged this call, recorded ahead of pass 1
 
   BrickCut cut_;
   std::vector<ivec4> jobList_; // base fine cell, stride
+  std::vector<u32>   jobNodes_; // the node of each job
+  std::vector<u32>   selected_; // every block of the cut, in cut order
+  std::vector<u8>    reuse_;    // per selected_: keep its cached mesh
+  std::vector<Cached> meshed_;  // per job, from run()
+
+  HashMap<u32, Cached> cache_;
+  std::vector<u32> changed_;
+  // Disjoint from BrickMesher's versions: a caller keyed by version never
+  // mistakes one mesher's block for the other's.
+  u64 nextVersion_ = u64(1) << 62;
+  ShadedMesh mesh_;
 
   MeshStats  stats_;
   float lastUploadMs_ = 0.0f;

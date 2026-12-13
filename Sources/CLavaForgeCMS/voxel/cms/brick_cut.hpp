@@ -100,6 +100,20 @@ public:
                               int(fineCell.z) >> int(kBrickLogCells)));
   }
 
+  // Per brick of the grid: does its block need meshing again after the cut
+  // moved from `before` to now? A block is stale when its own level changes
+  // and also when a neighbour's does (faces and edges are read at the finer
+  // side's stride), so every brick within one of a change is marked. Shared
+  // by the CPU and GPU meshers so both remesh the same blocks.
+  std::vector<u8> staleAround(const std::vector<u8>& before) const;
+  bool blockStale(const std::vector<u8>& stale, ivec3 origin, int span) const {
+    for (int z = origin.z; z < int(origin.z) + span; ++z)
+      for (int y = origin.y; y < int(origin.y) + span; ++y)
+        for (int x = origin.x; x < int(origin.x) + span; ++x)
+          if (stale[size_t((z * grid_ + y) * grid_ + x)]) return true;
+    return false;
+  }
+
   // The node meshing each block of the cut, with the brick-grid origin of its
   // block.
   template <class Fn> void forEachBlock(const BrickField& field, Fn&& fn) const {

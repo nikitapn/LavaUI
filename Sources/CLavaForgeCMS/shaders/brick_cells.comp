@@ -37,6 +37,11 @@ layout(std430, binding = 5) buffer CounterBuf { Counters counters; };
 layout(std430, binding = 6) writeonly buffer Verts { float verts[]; };
 // BrickCut levels, one byte per brick of the finest grid, four to a word.
 layout(std430, binding = 7) readonly buffer Levels { uint levels[]; };
+// The job each output triangle came from, so the host can file the triangles
+// under their block and keep the rest of its cache.
+layout(std430, binding = 8) writeonly buffer Tags { uint tags[]; };
+// Per job, eight words: cells, faces, segs, loops, openLoops, pad.
+layout(std430, binding = 9) buffer JobStats { uint jobStats[]; };
 
 // Six faces, at most two segments each (four crossings pair into two arcs),
 // and a face shared with a finer neighbour is up to four sub-faces. 32 keeps
@@ -57,6 +62,7 @@ Sample samp[kMaxSamples];
 int    ns = 0;
 Sample ring[kMaxSamples];
 int    rn = 0;
+uint   curJob = 0u;
 
 struct Hit {
     vec3  p, n;
@@ -272,6 +278,7 @@ vec3 solveFeaturePoint(vec3 cellLo, vec3 cellHi, out vec3 centre) {
 void emitTri(vec3 a, vec3 na, vec3 b, vec3 nb, vec3 c, vec3 nc) {
     uint dst = atomicAdd(counters.tris, 1u);
     if (dst >= counts.z) return;
+    tags[dst] = curJob;
     vec3 raw = cross(b - a, c - a);
     float rm = length(raw);
     vec3 fn = rm > 1e-12 ? raw / rm : raw;
@@ -345,7 +352,10 @@ void main() {
     if (i >= min(counters.cells, counts.y)) return;
     uint packed = cells[i];
     uint local = packed & 511u;
-    ivec4 job = jobs[packed >> 9];
+    curJob = packed >> 9;
+    ivec4 job = jobs[curJob];
+    uint js = curJob * 8u;
+    atomicAdd(jobStats[js + 0u], 1u);
     int stride = job.w;
     ivec3 l = ivec3(int(local & 7u), int((local >> 3) & 7u), int(local >> 6));
     ivec3 g = job.xyz + l * stride;
@@ -387,8 +397,8 @@ void main() {
                 }
             }
             if (segs > 0) {
-                atomicAdd(counters.faces, 1u);
-                atomicAdd(counters.segs, uint(segs));
+                atomicAdd(jobStats[js + 1u], 1u);
+                atomicAdd(jobStats[js + 2u], uint(segs));
             }
         }
     }
@@ -417,8 +427,8 @@ void main() {
             unused &= ~(1u << uint(nxt));
             ring[rn++] = samp[nxt];
         }
-        atomicAdd(counters.loops, 1u);
-        if (ring[0].k1 != ring[rn - 1].k2) atomicAdd(counters.openLoops, 1u);
+        atomicAdd(jobStats[js + 3u], 1u);
+        if (ring[0].k1 != ring[rn - 1].k2) atomicAdd(jobStats[js + 4u], 1u);
         fanRing(featurePoint(lo, hi), domain.w);
     }
 }

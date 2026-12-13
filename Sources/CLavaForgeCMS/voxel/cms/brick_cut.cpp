@@ -83,6 +83,28 @@ void BrickCut::finishCut(const BrickField&) {
   balanceCut();
 }
 
+std::vector<u8> BrickCut::staleAround(const std::vector<u8>& before) const {
+  std::vector<u8> stale(level_.size(), 0);
+  if (before.size() != level_.size()) {
+    std::fill(stale.begin(), stale.end(), u8(1));
+    return stale;
+  }
+  for (int z = 0; z < grid_; ++z)
+    for (int y = 0; y < grid_; ++y)
+      for (int x = 0; x < grid_; ++x) {
+        const size_t i = size_t((z * grid_ + y) * grid_ + x);
+        if (before[i] == level_[i]) continue;
+        for (int dz = -1; dz <= 1; ++dz)
+          for (int dy = -1; dy <= 1; ++dy)
+            for (int dx = -1; dx <= 1; ++dx) {
+              const ivec3 q(x + dx, y + dy, z + dz);
+              if (hlslpp::any(q < ivec3(0)) || hlslpp::any(q >= ivec3(grid_))) continue;
+              stale[size_t((q.z * grid_ + q.y) * grid_ + q.x)] = 1;
+            }
+      }
+  return stale;
+}
+
 void BrickCut::fillReason(ivec3 origin, int span, CutReason why) {
   for (int z = origin.z; z < int(origin.z) + span; ++z)
     for (int y = origin.y; y < int(origin.y) + span; ++y)
