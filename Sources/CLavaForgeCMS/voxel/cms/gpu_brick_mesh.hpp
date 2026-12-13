@@ -88,9 +88,12 @@ public:
   // Upload the bricks overlapping [lo, hi] (plus a cell) and remesh.
   void update(const BrickField& field, const vec3& lo, const vec3& hi);
 
-  const ShadedMesh& mesh() const { return mesh_; }
+  const ShadedMesh& mesh() const {
+    if (!mesh_) mesh_ = assembleFlatMesh(*this);
+    return *mesh_;
+  }
   // Copy of mesh(), for the tests.
-  void readMesh(ShadedMesh& out) const { out = mesh_; }
+  void readMesh(ShadedMesh& out) const { out = mesh(); }
   // Same meaning as BrickMesher's.
   const std::vector<u32>& changedNodes() const { return changed_; }
   template <class Fn>
@@ -135,7 +138,7 @@ private:
                   const vec3* lo, const vec3* hi);
   // Mesh the jobs into meshed_, one Cached per job.
   void run(const BrickField& field);
-  // The jobs' meshes and the reused blocks become the cache; assemble mesh_.
+  // The jobs' meshes and the reused blocks become the cache.
   void commit();
   void remesh(const BrickField& field,
               const vec3* lo, const vec3* hi, const vec3* stageLo, const vec3* stageHi);
@@ -174,7 +177,7 @@ private:
   // Disjoint from BrickMesher's versions: a caller keyed by version never
   // mistakes one mesher's block for the other's.
   u64 nextVersion_ = u64(1) << 62;
-  ShadedMesh mesh_;
+  mutable std::optional<ShadedMesh> mesh_;
 
   MeshStats  stats_;
   float lastUploadMs_ = 0.0f;

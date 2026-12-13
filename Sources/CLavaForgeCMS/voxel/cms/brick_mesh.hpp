@@ -13,6 +13,8 @@
 // and leaves every other cached fan alone, which is what makes remeshing cost
 // the brush rather than the model.
 
+#include <numeric>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,23 @@ struct MeshStats {
 
   std::string str() const;
 };
+
+// The renderer streams the cached bricks directly. Only flat readers
+// need a second copy of the entire cut, in the original cache order.
+template<class Mesher>
+ShadedMesh assembleFlatMesh(const Mesher& mesher) {
+  ShadedMesh mesh;
+  const size_t total = size_t(mesher.stats().tris) * 3;
+  mesh.positions.reserve(total);
+  mesh.normals.reserve(total);
+  mesher.forEachCachedBrick([&](u32, const ShadedMesh& part, u64) {
+    mesh.positions.insert(mesh.positions.end(), part.positions.begin(), part.positions.end());
+    mesh.normals.insert(mesh.normals.end(), part.normals.begin(), part.normals.end());
+  });
+  mesh.indices.resize(mesh.positions.size());
+  std::iota(mesh.indices.begin(), mesh.indices.end(), 0u);
+  return mesh;
+}
 
 class BrickMesher {
 public:
@@ -67,7 +86,10 @@ public:
   // move when this brick does.
   void update(const BrickField& field, const vec3& lo, const vec3& hi);
 
-  const ShadedMesh& mesh() const { return mesh_; }
+  const ShadedMesh& mesh() const {
+    if (!mesh_) mesh_ = assembleFlatMesh(*this);
+    return *mesh_;
+  }
   const MeshStats&  stats() const { return stats_; }
   // Nodes the last rebuild / update / refreshView remeshed or stopped
   // meshing: everything whose triangles may differ from before, so a caller
@@ -103,7 +125,7 @@ public:
 private:
   // Shaded per brick, not at assemble time: buildShadedMesh is per-triangle
   // once explicit normals are supplied, so doing it here keeps that cost on
-  // the remeshed bricks and leaves assemble() a concatenation.
+  // the remeshed bricks and lets flat readers concatenate on demand.
   struct Cached {
     // New for every meshBrick, never reused: a caller keeping something
     // derived from `shaded` knows it is stale when this differs.
@@ -116,7 +138,6 @@ private:
   };
 
   void meshBrick(const BrickField& field, u32 node, Cached& out) const;
-  i64  edgeStride(const BrickField& field, int eAxis, LatticeIndex e, i64 stride) const;
   void assemble();
 
   void refreshCache(const BrickField& field,
@@ -127,7 +148,7 @@ private:
   HashMap<u32, Cached> cache_;
   std::vector<u32> changed_;
   u64 nextVersion_ = 1;
-  ShadedMesh mesh_;
+  mutable std::optional<ShadedMesh> mesh_;
   std::vector<LineSeg> contours_;
   bool collectContours_ = false;
   MeshStats  stats_;

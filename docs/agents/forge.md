@@ -120,6 +120,8 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   Apply the origin to both the instance transform and `voxel_origin` for
   continuous triplanar shading. A dirty ID with no vertices removes a chunk.
   Acknowledge dirty IDs only after the entire new cut has been submitted.
+  The next worker can already be running during upload. Poll again only
+  after acknowledgement, and read field stats before starting that worker.
 - Generated volumes store sparse edits at brush-selected depths. Built-in
   scenes save as v3 and baked v1/v2 files remain readable. Use
   `lf_cms_set_cache_budget` and `lf_cms_cache_stats` for generated CPU brick

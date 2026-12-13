@@ -45,7 +45,11 @@ final class Engine: @unchecked Sendable {
         let ids: [UInt32]
         var staged: [UInt32: CmsMesh] = [:]
         var offset = 0
-        init(_ ids: [UInt32]) { self.ids = ids }
+        let stats: LFCmsStats
+        init(_ ids: [UInt32], stats: LFCmsStats) {
+            self.ids = ids
+            self.stats = stats
+        }
     }
 
     /// Live CMS voxel objects & their uploaded per-chunk GPU mesh/BLAS handles, by node id.
@@ -1246,10 +1250,10 @@ final class Engine: @unchecked Sendable {
 
     func sculptUndo(nodeID: Int32) {
         guard let renderer, let entry = cmsVolumes[nodeID] else { return }
-        if lf_cms_undo(entry.vol) != 0 {
-            invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
-            dirty = true
-        }
+        // Even an empty undo can publish a pending view, invalidating
+        // the chunk snapshot used by a partial upload.
+        invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
+        if lf_cms_undo(entry.vol) != 0 { dirty = true }
     }
 
     func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
@@ -1330,10 +1334,7 @@ final class Engine: @unchecked Sendable {
         }
     }
 
-    func reportVoxelStats(nodeID: Int32) {
-        guard let entry = cmsVolumes[nodeID] else { return }
-        var st = LFCmsStats()
-        lf_cms_stats(entry.vol, &st)
+    private func reportVoxelStats(nodeID: Int32, _ st: LFCmsStats) {
         let reasons: [UInt32] = [
             st.reason_counts.0, st.reason_counts.1, st.reason_counts.2,
             st.reason_counts.3, st.reason_counts.4, st.reason_counts.5,
@@ -1380,14 +1381,20 @@ final class Engine: @unchecked Sendable {
                 var ids: UnsafePointer<UInt32>?
                 var count: UInt32 = 0
                 lf_cms_dirty_chunks(entry.vol, &ids, &count)
-                guard count > 0 || entry.replaceAll && status == 1 else {
-                    if status == 1 {
-                        reportVoxelStats(nodeID: id)
-                        dirty = true
-                    }
+                guard status == 1 || count > 0 else { continue }
+                // Stats read the mutable field and can wait for its worker.
+                // Capture them at publication, before starting another cut.
+                var stats = LFCmsStats()
+                lf_cms_stats(entry.vol, &stats)
+                // Re-submit the latest eye even if motion stopped while
+                // this cut was being built and the viewport is paused.
+                dirty = true
+                guard count > 0 || entry.replaceAll else {
+                    reportVoxelStats(nodeID: id, stats)
                     continue
                 }
-                entry.upload = CmsUpload(Array(UnsafeBufferPointer(start: ids, count: Int(count))))
+                entry.upload = CmsUpload(Array(UnsafeBufferPointer(start: ids, count: Int(count))),
+                                         stats: stats)
                 cmsVolumes[id] = entry
             }
             guard let upload = entry.upload, remaining > 0,
@@ -1432,7 +1439,7 @@ final class Engine: @unchecked Sendable {
             entry.upload = nil
             cmsVolumes[id] = entry
             lf_cms_clear_dirty_chunks(entry.vol)
-            reportVoxelStats(nodeID: id)
+            reportVoxelStats(nodeID: id, upload.stats)
             dirty = true
         }
     }
@@ -1957,12 +1964,13 @@ final class Engine: @unchecked Sendable {
             }
             if node.voxel != nil {
                 let chunkHandles = ensureCmsChunks(for: node, renderer: renderer)
-                if let entry = cmsVolumes[node.id], entry.upload == nil, entry.viewLod, entry.uniformLevel < 0,
+                if let entry = cmsVolumes[node.id], entry.viewLod, entry.uniformLevel < 0,
                    let inv = world.inverse {
                     let localEye = inv.transformPoint(eye)
                     let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
-                    // A busy volume ignores this request. Publication makes
-                    // the next draw submit the latest eye, even after a stop.
+                    // Mesh the next view while staging the published one.
+                    // The worker cannot replace those buffers until we poll,
+                    // which advanceCmsChunks defers until the upload finishes.
                     traceZone("Engine: CMS view LOD") {
                         _ = lf_cms_refresh_view(entry.vol, localEye.x, localEye.y, localEye.z,
                                                 entry.lodFocal(focalPx, eye: localEye), entry.pixelError)

@@ -125,28 +125,48 @@ std::string MeshStats::str() const {
                      loops, openLoops, tris);
 }
 
-// The stride a lattice edge is read at: the finest of the (up to) four cells
-// around it, so the faces that share the edge -- contoured at whatever stride
-// their own two cells agree on -- all see the same crossings on it. Without
-// this a coarse cell whose face borders a finer cell saw an extra crossing on
-// that face's edges that its other faces missed, its loop stayed open, and the
-// cut had to refine whole blocks around every such face to avoid it.
-i64 BrickMesher::edgeStride(const BrickField& field, int eAxis, LatticeIndex e, i64 stride) const {
-  const auto [b, c] = otherAxes(eAxis);
-  const i64 n = field.cellsPerSide();
-  i64 best = stride;
-  for (int db = -1; db <= 0; ++db) {
-    for (int dc = -1; dc <= 0; ++dc) {
-      LatticeIndex cell = e;
-      cell[b] += db;
-      cell[c] += dc;
-      if (cell[b] < 0 || cell[c] < 0 || cell[b] >= n || cell[c] >= n
-       || cell[eAxis] < 0 || cell[eAxis] >= n) continue;
-      best = std::min(best, field.brickStride(cut_.levelOfCell(cell)));
-    }
+namespace {
+
+// Balance guarantees that a split neighbour has exactly half our stride
+// everywhere it touches our face or edge. Query those 18 neighbours once
+// per block, instead of walking the cut up to four times per contour edge.
+struct Transitions {
+  bool finer[3][3][3]{};
+  bool any = false;
+
+  Transitions(const BrickCut& cut, const FieldNode& node, LatticeIndex base, i64 width, i64 side) {
+    if (!cut.mixed() || width == kBrickCells) return;
+    for (int z = -1; z <= 1; ++z)
+      for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+          const int axes = std::abs(x) + std::abs(y) + std::abs(z);
+          if (axes == 0 || axes == 3) continue;
+          const auto q = base + LatticeIndex(x, y, z) * width;
+          if (q.inside(side) && cut.levelOfCell(q) > node.depth) {
+            finer[z + 1][y + 1][x + 1] = true;
+            any = true;
+          }
+        }
   }
-  return best;
-}
+
+  bool at(LatticeIndex offset) const {
+    return finer[offset.z + 1][offset.y + 1][offset.x + 1];
+  }
+
+  bool face(int axis, i64 direction) const {
+    LatticeIndex offset;
+    offset[axis] = direction;
+    return at(offset);
+  }
+
+  // A boundary cell also sees each face and edge incident on its corner.
+  bool touches(LatticeIndex d) const {
+    return face(0, d.x) || face(1, d.y) || face(2, d.z)
+        || at({d.x, d.y, 0}) || at({d.x, 0, d.z}) || at({0, d.y, d.z});
+  }
+};
+
+} // namespace
 
 void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) const {
   out = Cached{};
@@ -161,22 +181,28 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
   const int shift = field.cellDepth() - int(n.depth);
   const LatticeIndex base = n.index * (i64(1) << shift);
 
-  // On a transition a coarse cell's corners can agree while an edge
-  // midpoint on a finer face changes sign. Contour the touching layer
-  // conservatively, including cells meeting a finer block only at an edge.
-  const auto touchesFiner = [&](LatticeIndex g) {
-    if (!cut_.mixed() || stride == 1) return false;
-    const auto local = (g - base) / stride;
-    for (int z = -(local.z == 0); z <= (local.z == 7); ++z)
-      for (int y = -(local.y == 0); y <= (local.y == 7); ++y)
-        for (int x = -(local.x == 0); x <= (local.x == 7); ++x) {
-          const int axes = std::abs(x) + std::abs(y) + std::abs(z);
-          if (axes == 0 || axes == 3) continue;
-          const auto q = g + LatticeIndex(x, y, z) * stride;
-          if (q.inside(field.cellsPerSide()) && cut_.levelOfCell(q) > n.depth) return true;
-        }
-    return false;
+  const i64 width = stride * kBrickCells;
+  const Transitions transitions(cut_, n, base, width, field.cellsPerSide());
+  // A face already split in two cannot touch anything even finer along
+  // an edge, because that would violate edge balance with this block.
+  const auto edgeStride = [&](int axis, LatticeIndex e) {
+    const auto [b, c] = otherAxes(axis);
+    const auto local = e - base;
+    LatticeIndex d;
+    for (int a : {b, c}) d[a] = (local[a] == width) - (local[a] == 0);
+    return transitions.at(d) || transitions.face(b, d[b]) || transitions.face(c, d[c])
+      ? stride / 2 : stride;
   };
+
+  // Generated bricks and finest baked leaves have a native lattice.
+  // Read its shared corner signs once, including the neighbours' shell.
+  const bool native = field.generated() || stride == 1;
+  BrickField::CornerSigns signs;
+  if (native) {
+    if (!transitions.any && !field.bricks()[n.brick].occupied) return;
+    signs = field.cornerSigns(node);
+  }
+  const auto boundary = [](u32 i) { return int(i == kBrickCells - 1) - int(i == 0); };
 
   std::vector<Seg> segs;
   std::vector<FaceSample> samples;
@@ -188,19 +214,17 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
       for (u32 cx = 0; cx < kBrickCells; ++cx) {
         const LatticeIndex g = base + LatticeIndex(int(cx), int(cy), int(cz)) * stride;
 
-        // Skip solid and empty cells before touching a single face. At a
-        // coarse stride the corner signs are not a safe test -- the surface can
-        // graze through a cell whose eight coarse corners agree, and skipping
-        // it opens a crack against a finer neighbour -- so ask the field's tree,
-        // which can prove a span empty.
-        if (stride > 1) {
-          if (!field.regionHasSurface(g, stride) && !(field.generated() && touchesFiner(g))) continue;
-        } else {
-          const bool neg = field.cornerValue(g) < 0.0f;
-          bool mixed = false;
-          for (int k = 1; k < 8 && !mixed; ++k)
-            mixed = (field.cornerValue(g + LatticeIndex(cornerOffset(k)) * stride) < 0.0f) != neg;
-          if (!mixed) continue;
+        if (native) {
+          constexpr int w = BrickField::kSide;
+          const auto* p = signs.data() + (cz * w + cy) * w + cx;
+          const bool mixed = p[0] != p[1] || p[0] != p[w] || p[0] != p[w+1]
+            || p[0] != p[w*w] || p[0] != p[w*w+1] || p[0] != p[w*w+w] || p[0] != p[w*w+w+1];
+          // A finer neighbour can introduce a midpoint crossing even
+          // when this cell's own corners agree.
+          if (!mixed && !(transitions.any &&
+              transitions.touches({boundary(cx), boundary(cy), boundary(cz)}))) continue;
+        } else if (!field.regionHasSurface(g, stride)) {
+          continue;
         }
         ++out.cells;
 
@@ -216,11 +240,9 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
             // consume the result, so the two sides cannot disagree about where
             // the surface crosses it. Without this a level change is a crack.
             i64 faceStride = stride;
-            if (cut_.mixed()) {
-              LatticeIndex nb = g;
-              nb[axis] += (side == 0) ? stride : -1;
-              if (nb[axis] >= 0 && nb[axis] < field.cellsPerSide())
-                faceStride = std::min(stride, field.brickStride(cut_.levelOfCell(nb)));
+            if (transitions.any) {
+              const auto offset = fi[axis] - base[axis];
+              if (transitions.face(axis, (offset == width) - (offset == 0))) faceStride /= 2;
             }
             const int sub = int(stride / faceStride);
 
@@ -234,13 +256,13 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
                 // Sides in contourFace's order: b from sfi, c from sfi + b,
                 // b from sfi + c, c from sfi.
                 i64 es[4] = {faceStride, faceStride, faceStride, faceStride};
-                if (cut_.mixed() && faceStride > 1) {
+                if (transitions.any && faceStride == stride) {
                   LatticeIndex ib = sfi; ib[fc] += faceStride;
                   LatticeIndex ic = sfi; ic[fb] += faceStride;
-                  es[0] = edgeStride(field, fb, sfi, faceStride);
-                  es[1] = edgeStride(field, fc, ic, faceStride);
-                  es[2] = edgeStride(field, fb, ib, faceStride);
-                  es[3] = edgeStride(field, fc, sfi, faceStride);
+                  es[0] = edgeStride(fb, sfi);
+                  es[1] = edgeStride(fc, ic);
+                  es[2] = edgeStride(fb, ib);
+                  es[3] = edgeStride(fc, sfi);
                 }
                 contourFace(field, axis, sfi, faceStride, es, cosLo, segs, &out.lostDetail);
               }
@@ -390,21 +412,12 @@ void BrickMesher::assemble() {
   const auto t0 = Clock::now();
   stats_.bricks = 0;
   stats_.cells = stats_.faces = stats_.segs = stats_.loops = stats_.openLoops = 0;
+  mesh_.reset();
   size_t total = 0;
-  for (const auto& [node, c] : cache_) total += c.shaded.positions.size();
-  mesh_.positions.clear();
-  mesh_.normals.clear();
-  mesh_.indices.clear();
   contours_.clear();
-  mesh_.positions.reserve(total);
-  mesh_.normals.reserve(total);
-  mesh_.indices.reserve(total);
   for (const auto& [node, c] : cache_) {
     if (!c.shaded.positions.empty()) ++stats_.bricks;
-    mesh_.positions.insert(mesh_.positions.end(),
-                           c.shaded.positions.begin(), c.shaded.positions.end());
-    mesh_.normals.insert(mesh_.normals.end(),
-                         c.shaded.normals.begin(), c.shaded.normals.end());
+    total += c.shaded.positions.size();
     contours_.insert(contours_.end(), c.contours.begin(), c.contours.end());
     stats_.cells += c.cells;
     stats_.faces += c.faces;
@@ -412,9 +425,7 @@ void BrickMesher::assemble() {
     stats_.loops += c.loops;
     stats_.openLoops += c.openLoops;
   }
-  for (u32 i = 0; i < static_cast<u32>(mesh_.positions.size()); ++i)
-    mesh_.indices.push_back(i);
-  stats_.tris = static_cast<u32>(mesh_.positions.size() / 3);
+  stats_.tris = static_cast<u32>(total / 3);
   lastAssembleMs_ = msSince(t0);
 }
 

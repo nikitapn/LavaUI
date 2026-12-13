@@ -336,8 +336,18 @@ struct LFCmsVolume {
         pending = std::async(std::launch::async, work);
         return;
       } catch (const std::system_error& e) {
-        // Thread creation failed. Keep the field and published mesh in sync.
+        // An upload may still borrow the published chunks. Even if thread
+        // creation fails, defer the swap until the owner polls or finishes.
         std::fprintf(stderr, "[cms] running mesh inline: %s\n", e.what());
+        std::promise<void> ready;
+        pending = ready.get_future();
+        try {
+          work();
+          ready.set_value();
+        } catch (...) {
+          ready.set_exception(std::current_exception());
+        }
+        return;
       }
     }
     work();

@@ -1281,6 +1281,40 @@ TEST(CmsAsync, SplitAndMergePublishCompleteLocalMeshes) {
   }
 }
 
+TEST(CmsAsync, StageOneCutWhileBuildingTheNext) {
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  auto* vol = owner.get();
+  lf_cms_set_async(vol, 1);
+  lf_cms_generate(vol, LF_CMS_SCENE_PLANET, 16384, 13, 0, 30000, 0, 480, 24);
+  ASSERT_EQ(waitForCut(vol), 1);
+  const auto orbit = chunkVertices(vol);
+  lf_cms_clear_dirty_chunks(vol);
+
+  lf_cms_refresh_view(vol, 0, 10077, 0, 240, 30);
+  ASSERT_EQ(waitForCut(vol), 1);
+  const uint32_t* ids;
+  uint32_t count;
+  lf_cms_dirty_chunks(vol, &ids, &count);
+  ASSERT_GT(count, 1u);
+  const std::vector<uint32_t> staged(ids, ids + count);
+  const auto surface = chunkVertices(vol);
+  ASSERT_NE(surface.size(), orbit.size());
+
+  lf_cms_refresh_view(vol, 0, 30000, 0, 480, 24);
+  // Wait for the worker without publishing. The rest of the upload
+  // must still see the original dirty list and all its vertex buffers.
+  LFCmsCacheStats stats{};
+  lf_cms_cache_stats(vol, &stats);
+  lf_cms_dirty_chunks(vol, &ids, &count);
+  EXPECT_EQ(std::vector<uint32_t>(ids, ids + count), staged);
+  EXPECT_EQ(chunkVertices(vol), surface);
+  lf_cms_clear_dirty_chunks(vol);
+  ASSERT_EQ(lf_cms_poll(vol), 1);
+  lf_cms_dirty_chunks(vol, &ids, &count);
+  EXPECT_GT(count, 1u);
+  EXPECT_EQ(chunkVertices(vol), orbit);
+}
+
 TEST(CmsAsync, BackToBackEditsPreserveUnacknowledgedChanges) {
   std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
   auto* vol = owner.get();

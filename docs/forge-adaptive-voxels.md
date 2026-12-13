@@ -367,6 +367,11 @@ engine thread. The previous publication remains readable while the job runs.
 changes until acknowledged, including removals with zero vertices.
 A busy volume skips camera requests. After publication the engine draws
 again with the current eye, so stopping mid-job still selects the final view.
+The engine can request the next cut immediately, even if the current cut
+takes several ticks to upload. It captures stats before submitting that
+request because reading the field later could wait for the next worker.
+It acknowledges the staged IDs before polling again. This lets one worker
+run ahead by one cut while all upload batches read the same snapshot.
 
 Each tick, including while paused, the engine stages up to 4 MiB of vertex
 and index data across volumes, finishing the last whole chunk. At most
@@ -379,6 +384,17 @@ or intervening edit discards staged handles and preserves the old display.
 Snapshot I/O, sculpting, raycasts, configuration changes and teardown can
 still wait for an outstanding job. The brick cache budget excludes meshes,
 including the overlap of displayed and staged cuts.
+
+**Refinement cost.** The CPU mesher looks up the 18 face and edge
+neighbours once per block. The 2:1 restriction guarantees that a split
+neighbour has half the stride everywhere along the shared boundary.
+Native blocks reuse a 9³ array of corner signs, including the shared
+positive shell. Generated edges use the packed crossing bit to avoid
+walking the tree again for both endpoints. Coarse baked cells still need
+the conservative surface test. CPU and GPU meshers compute statistics
+from cached bricks and assemble the flat vertex and index arrays only
+when a reader requests them. The assembly counter covers the work done
+during refresh, excluding that optional read.
 
 **Flight measurements.** A headless C++ harness (`-O2`, Tracy, monotonic
 timer) ran the CPU mesher and Forge Vulkan renderer with raster shadows,
@@ -434,6 +450,50 @@ After 18 warmup frames, 60 draws including a final device wait averaged
 1.97 ms in orbit (8 chunks, 83,292 triangles) and 4.09 ms near the
 surface (114 chunks, 375,326 triangles). These timings hold the cut
 fixed and exclude generation, uploads, editor UI and presentation.
+
+#### Refinement during descent
+
+The benchmark below runs the CPU mesher synchronously at 31 fixed heights.
+It descends from 20 km above the north pole to 4 m, climbs to 150 m and
+repeats the last stretch. It uses the editor's orbital adjustment with
+a 640 px camera focal length and a 32 px target. Preparation includes
+generation, meshing and chunk publication. The last two columns count
+bytes and simulated upload batches. No renderer or GPU is required.
+
+```bash
+ninja -C build Sources/CLavaForgeCMS/cms_descent
+build/Sources/CLavaForgeCMS/cms_descent
+```
+
+Three paired optimized runs compared the same samples with commit
+`803caa3`. Median preparation time per sample fell from **104.9 ms to
+34.1 ms**. Total preparation fell from 3.13 s to 1.15 s. Both versions
+produced 228,761,064 bytes in 61 batches with identical work counts at
+each height. A separate check hashed chunk origins, interleaved vertices
+and indices at all 31 stops. All hashes matched.
+
+The offscreen flight harness also tested the asynchronous path on the
+RTX 3060 Laptop at 960 × 540 with raster shadows and real mesh uploads.
+It moved from 20 km to 8 m above the pole on a logarithmic path, then
+stopped at 4 m on tick 240. Each tick was paced at 60 Hz. Mesh age counts
+ticks since the camera sample used by the displayed cut, including time
+spent waiting for a replacement. When a new cut changed no geometry, the
+current mesh counted as up to date for that sample.
+
+| Median of three runs | Phase 6 | With overlapping uploads and faster meshing |
+|---|---:|---:|
+| Displayed mesh age, median | 9 ticks | 2 ticks |
+| Displayed mesh age, p95 | 17 ticks | 5 ticks |
+| Time to final cut after stopping | 7 ticks | 2 ticks |
+| Mesh replacements | 34 | 59 |
+| Uploaded MiB | 235.3 | 340.5 |
+| Tick p99 | 6.04 ms | 6.71 ms |
+
+All six runs finished at 390,902 triangles and stayed within 16.67 ms per
+tick. More frequent updates increased upload traffic. Even with the faster
+worker the displayed cut could lag by eight ticks. The test excludes Swift,
+the editor UI and presentation. A separate run with Vulkan synchronization
+validation enabled reported no errors.
 
 ### 11. Persistence
 

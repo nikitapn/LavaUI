@@ -12,6 +12,18 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     '../../canvas/third-party/taskflow',
   )
 
+  cms_sources = [
+    'lava_forge_cms.cpp',
+    'voxel/cms/brick_cut.cpp',
+    'voxel/cms/brick_mesh.cpp',
+    'voxel/cms/loops.cpp',
+    'voxel/cms/field.cpp',
+    'voxel/cms/field_io.cpp',
+    'voxel/cms/gpu_brick_mesh.cpp',
+    'voxel/cms/stamp.cpp',
+    'voxel/cms/parallel.cpp',
+  ]
+
   cms_test_exe = executable(
     'cms_tests',
     [
@@ -19,19 +31,20 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_cms.cpp',
       'tests/test_gpu_brick_mesh.cpp',
       'tests/test_stamp.cpp',
-      'lava_forge_cms.cpp',
-      'voxel/cms/brick_cut.cpp',
-      'voxel/cms/brick_mesh.cpp',
-      'voxel/cms/loops.cpp',
-      'voxel/cms/field.cpp',
-      'voxel/cms/field_io.cpp',
-      'voxel/cms/gpu_brick_mesh.cpp',
-      'voxel/cms/stamp.cpp',
-      'voxel/cms/parallel.cpp',
-    ],
+    ] + cms_sources,
     include_directories: cms_inc,
     dependencies: [vulkan_dep, gtest_dep, gmock_dep, dependency('threads')],
     override_options: ['optimization=2'],
+  )
+
+  executable(
+    'cms_descent',
+    'tests/bench_descent.cpp',
+    objects: cms_test_exe.extract_objects(cms_sources),
+    include_directories: cms_inc,
+    dependencies: [vulkan_dep, dependency('threads')],
+    override_options: ['optimization=2'],
+    build_by_default: false,
   )
 
   # The LOD and terrain cases bake 128^3 and 256^3 fields; allow extra time.

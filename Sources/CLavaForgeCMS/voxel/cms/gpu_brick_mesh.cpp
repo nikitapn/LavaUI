@@ -660,26 +660,18 @@ void GpuBrickMesher::commit() {
 
   stats_.bricks = 0;
   stats_.cells = stats_.faces = stats_.segs = stats_.loops = stats_.openLoops = 0;
+  mesh_.reset();
   size_t total = 0;
-  for (const auto& [node, c] : cache_) total += c.shaded.positions.size();
-  mesh_.positions.clear();
-  mesh_.normals.clear();
-  mesh_.indices.clear();
-  mesh_.positions.reserve(total);
-  mesh_.normals.reserve(total);
   for (const auto& [node, c] : cache_) {
     if (!c.shaded.positions.empty()) ++stats_.bricks;
-    mesh_.positions.insert(mesh_.positions.end(), c.shaded.positions.begin(), c.shaded.positions.end());
-    mesh_.normals.insert(mesh_.normals.end(), c.shaded.normals.begin(), c.shaded.normals.end());
+    total += c.shaded.positions.size();
     stats_.cells += c.cells;
     stats_.faces += c.faces;
     stats_.segs += c.segs;
     stats_.loops += c.loops;
     stats_.openLoops += c.openLoops;
   }
-  mesh_.indices.resize(mesh_.positions.size());
-  for (u32 i = 0; i < static_cast<u32>(mesh_.indices.size()); ++i) mesh_.indices[i] = i;
-  stats_.tris = static_cast<u32>(mesh_.positions.size() / 3);
+  stats_.tris = static_cast<u32>(total / 3);
   stats_.remeshed = remeshed;
 }
 

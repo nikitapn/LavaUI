@@ -77,11 +77,16 @@ float unpackValue(i8 q, float scale);
 // Generation, load and CSG all append in axis/z/y/x order.
 class LiveEdges {
 public:
-  HermiteEdge operator[](u32 e) const {
+  const HermiteEdge* find(u32 e) const {
     const u32 word = e / 64;
     const u64 bit = u64(1) << (e % 64);
-    if (!(mask_[word] & bit)) return {};
-    return records_[base_[word] + std::popcount(mask_[word] & (bit - 1))];
+    if (!(mask_[word] & bit)) return nullptr;
+    return &records_[base_[word] + std::popcount(mask_[word] & (bit - 1))];
+  }
+
+  HermiteEdge operator[](u32 e) const {
+    const auto* edge = find(e);
+    return edge ? *edge : HermiteEdge{};
   }
 
   HermiteEdge& append(u32 e, HermiteEdge edge = {}) {
@@ -258,6 +263,11 @@ public:
 
   // Fine cells per cell of a brick at this depth; 1 at brickDepth().
   i64 brickStride(u8 depth) const { return i64(1) << (brickDepth_ - int(depth)); }
+
+  // The owned 8³ corners plus the positive shell shared with neighbours.
+  static constexpr int kSide = kBrickCells + 1;
+  using CornerSigns = std::array<bool, kSide * kSide * kSide>;
+  CornerSigns cornerSigns(u32 node) const;
 
   // Generated fields test this level's eight corner signs. The mesher
   // also visits the boundary layer touching finer neighbours.

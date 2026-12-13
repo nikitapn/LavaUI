@@ -182,7 +182,7 @@ void BrickField::fillUniform(Brick& b, i8 value, float scale) const {
 // re-saturating is invisible. Without collapsing at all, every subtract would
 // leave a permanent scar of near-zero values holding a brick open in empty
 // space.
-void BrickField::refreshOccupancy(u32 node) const {
+BrickField::CornerSigns BrickField::cornerSigns(u32 node) const {
   const FieldNode& n = nodes_[node];
   Brick& b = bricks_[n.brick];
   const i64 stride = brickStride(n.depth);
@@ -190,7 +190,7 @@ void BrickField::refreshOccupancy(u32 node) const {
   constexpr int side = int(kBrickCells) + 1;
   // Signs of the closed range read once: owned corners straight from the
   // brick, the far layer from the neighbours.
-  std::array<bool, size_t(side * side * side)> neg{};
+  CornerSigns neg;
   for (int z = 0; z < side; ++z)
     for (int y = 0; y < side; ++y)
       for (int x = 0; x < side; ++x) {
@@ -199,6 +199,13 @@ void BrickField::refreshOccupancy(u32 node) const {
           ? b.corner[Brick::cornerAt(u32(x), u32(y), u32(z))] < 0
           : cornerValue((base + LatticeIndex(x, y, z)) * stride, stride) < 0.0f;
       }
+  return neg;
+}
+
+void BrickField::refreshOccupancy(u32 node) const {
+  auto& b = bricks_[nodes_[node].brick];
+  const auto neg = cornerSigns(node);
+  constexpr int side = kSide;
   u64 mask = 0;
   for (u32 bz = 0; bz < kOccSide; ++bz)
     for (u32 by = 0; by < kOccSide; ++by)
@@ -310,13 +317,16 @@ bool BrickField::crossingAtStride(int axis, LatticeIndex g, i64 stride, vec3& p,
         overlayEdge(axis, g, stride, extra);
       }
     }
-    if ((cornerValue(g, stride) < 0) == (cornerValue(end, stride) < 0)) return false;
     HermiteEdge edge;
     if (owner.hasBrick() && brickStride(owner.depth) == stride) {
+      // The packed edge bit already records a sign change at this level,
+      // including edges ending in the next brick. Avoid two tree walks.
       const auto l = g / stride - owner.index * kBrickCells;
-      edge = bricks_[owner.brick].edge[Brick::edgeAt(axis, l.x, l.y, l.z)];
+      const auto* hit = bricks_[owner.brick].edge.find(Brick::edgeAt(axis, l.x, l.y, l.z));
+      if (!hit) return false;
+      edge = *hit;
     } else {
-      if (owner.uniform) return false;
+      if (owner.uniform || (cornerValue(g, stride) < 0) == (cornerValue(end, stride) < 0)) return false;
       edge = overlayEdge(axis, g, stride);
     }
     p = hlslpp::lerp(cornerPoint(g), cornerPoint(end), unpackT(edge.t));
@@ -706,9 +716,15 @@ void BrickField::bakeEdges(const DensityFn& sdf, u32 node, bool materialising) c
             continue;
           }
           const bool neg = b.corner[Brick::cornerAt(x, y, z)] < 0;
-          const float v = (hasEdits() || materialising) ? overlayValue(end.clamped(cellsPerSide() - stride))
-                                     : cornerValue(end, stride);
-          if (neg == (v < 0)) continue;
+          // The corner pass has already computed every interior endpoint.
+          // Only the positive wall can require an unmaterialised neighbour.
+          auto local = LatticeIndex(x, y, z);
+          ++local[axis];
+          const bool farNeg = local[axis] < kBrickCells
+            ? b.corner[Brick::cornerAt(local.x, local.y, local.z)] < 0
+            : (hasEdits() || materialising ? overlayValue(end.clamped(cellsPerSide() - stride))
+                                           : cornerValue(end, stride)) < 0;
+          if (neg == farNeg) continue;
           b.edge.append(e, hasEdits() ? overlayEdge(axis, g, stride)
                                       : generateEdge(sdf, cornerPoint(g), cornerPoint(end)));
         }
