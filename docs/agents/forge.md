@@ -130,7 +130,9 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   separate edit budget defaults to 128 MiB. Set it with
   `lf_cms_set_edit_cache_budget` and use `BrickField::loadFile` for
   disk-backed v4 tests. See
-  [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).
+  [forge-adaptive-voxels.md](../forge-adaptive-voxels.md). For changes to
+  the on-disk formats, follow the [planet asset design](../forge-planet-assets.md)
+  and its plan to retire the legacy readers.
 - Use [ForgePlanet](../../Examples/ForgePlanet/scene.json) for orbit and
   ground tests. Seed 9 always needs a view cut in the editor. Its default
   depth 13 is too large for a full bake. Keep instance translations,

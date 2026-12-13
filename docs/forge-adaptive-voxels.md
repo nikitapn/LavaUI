@@ -2,6 +2,8 @@
 
 Phases 1–6 are implemented. Section 9 covers precision and section 10 covers
 the frame budget. [Phase 7](forge-voxel-paging.md) covers disk paging.
+The [planet asset design](forge-planet-assets.md) describes the planned
+split between baked terrain, procedural features and user edits.
 
 ## Try the planet
 
@@ -145,9 +147,10 @@ winding galleries subtracted from the crust. Cartesian sampling avoids
 seams at the poles. Each term is scaled by a bound on its gradient so
 uniform-region rejection and ray marching remain conservative. Unpainted
 surfaces use radial slope, elevation and latitude for rock, dirt and snow.
-Unedited space is never stored as authoritative data. Bricks are produced from
-the generator on demand at the requested depth. Section 8 describes the
-cache budget.
+The built-in preset needs no terrain file. The planned generator can also
+sample an immutable `.planet` asset and apply a `.procedural` recipe before
+the edit overlay. Both paths produce bricks on demand. Section 8 describes
+the cache budget.
 
 **Edited** bricks are authoritative. A stroke replaces the generator inside
 its region from then on. They are what gets saved and journalled.
@@ -504,7 +507,10 @@ validation enabled reported no errors.
 
 ### 11. Persistence
 
-Baked snapshots already use v2 for corner materials. Both v1 and v2 load
+The following versions describe the current engine. The next revision
+adopts a [current-format-only policy](forge-planet-assets.md#identity-and-format-policy).
+
+Baked snapshots use v2 for corner materials. Both v1 and v2 load
 as baked fields. Baked saves continue to write v2.
 
 Generated snapshots now use [indexed v4 pages](forge-voxel-paging.md).

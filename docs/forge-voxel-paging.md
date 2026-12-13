@@ -6,6 +6,9 @@ IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
 Phases 7A and 7B are implemented. The remaining phases describe planned work.
+The [planet asset design](forge-planet-assets.md) separates the immutable
+`.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
+The binary layout below documents the current implementation.
 
 ## Roadmap
 
@@ -13,7 +16,8 @@ Phases 7A and 7B are implemented. The remaining phases describe planned work.
 |---|---|---|
 | 7A | Indexed v4 snapshots and independent page decoding | Read any page without its neighbours. Compare meshes against v3 at several distances. |
 | 7B | Bounded cache for decoded edits | Revisit evicted edits under a tiny budget. Verify brush queries, seams, undo and CPU/GPU agreement. |
-| 7C | Persist derived coarse bricks | An orbital view of a densely edited planet reads coarse data without loading all fine pages. |
+| Before 7C | Separate terrain, recipe and edit sources. Share page I/O and index exact edit coverage. | Locate edits from metadata alone. Reject mismatched source IDs and unsupported file versions. |
+| 7C | Persist derived coarse edit bricks independently of the terrain pyramid | An orbital view of a densely edited planet reads coarse data without loading all fine pages. |
 | 7D | Asynchronous requests and prefetch | Fly faster than disk throughput without blocking the frame or showing unedited terrain. |
 | 7E | Incremental saves and recovery | Interrupt saves at each write boundary. Reopen the last complete generation and compact without changing the field. |
 
@@ -27,9 +31,10 @@ A page read seeks directly to its payload and verifies its checksum before
 decoding. No neighbouring corners, generator calls or camera state are
 needed to decode it.
 
-A complete load validates every page before replacing the field. Baked saves
-stay at v2. Readers accept v1–v3 and the next save of a generated v3 field
-upgrades it to v4. Section 7B describes which bytes remain resident.
+A complete load currently validates every page before replacing the field.
+Baked saves use v2. Readers also accept v1 and v3. The next revision
+[retires legacy formats](forge-planet-assets.md#identity-and-format-policy).
+Section 7B describes which bytes remain resident.
 
 ### Binary layout
 
@@ -148,16 +153,20 @@ eviction and return.
 
 ## 7C–7E. Streaming design
 
-- **Distance.** Cache exact subsampled ancestors with first crossings,
-  hidden-crossing counts and dependency versions. Invalidate ancestors
-  and shared boundaries after edits or undo. The fine edits remain authoritative.
-- **Scheduling.** Prioritise visible pages and pending brush queries, then
-  read ahead along the flight path. Try 32 MiB of compressed read-ahead.
+- **Distance.** Cache exact subsampled edit ancestors with first crossings,
+  hidden-crossing counts and dependency versions. Bind them to the planet
+  and recipe IDs. Invalidate affected ancestors and shared boundaries after
+  edits or undo. The fine edits remain authoritative. Use prebuilt elevation
+  tiles for the unedited landscape.
+- **Scheduling.** Request terrain tiles and edit pages for the same cut.
+  Prioritise visible pages and pending brush queries, then read ahead along
+  the flight path. Try 32 MiB of compressed read-ahead.
   Keep the last complete mesh visible until the new cut and its neighbours
   are ready. A missing or corrupt edited page must never become a generator
   sample. Measure read amplification, resident bytes and frame stalls.
-- **Saving.** Track dirty pages separately from the undo stack. Append
-  replacement pages and changed index paths, flush them, then publish a
+- **Saving.** Write only the world's `.cms` overlay. Track dirty pages
+  separately from the undo stack. Append replacement pages and changed
+  index paths, flush them, then publish a
   checksummed generation in alternating root slots. Keep the previous root
   readable until publication completes. Compact live pages into a replacement
   file when obsolete space warrants it. This will require a new layout
