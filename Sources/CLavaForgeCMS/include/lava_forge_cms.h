@@ -1,5 +1,5 @@
 // C API over the Cubical Marching Squares (CMS) voxel terrain & CSG library.
-// Exposes BrickField (octree of dense 8^3 Hermite bricks with CSG brushes,
+// Exposes BrickField (octree of compact 8^3 Hermite bricks with CSG brushes,
 // undo journal, raycasting, and binary save/load) and BrickMesher (incremental
 // per-brick crack-free CMS meshing) to Swift without C++ interop friction.
 
@@ -70,6 +70,21 @@ typedef struct LFCmsStats {
 
 LFCmsVolume *lf_cms_create(void);
 void lf_cms_destroy(LFCmsVolume *vol);
+
+/// Generated CPU bricks only. The cut and its resident ring stay pinned even
+/// if larger than the budget. Edited bricks are tracked separately.
+typedef struct LFCmsCacheStats {
+  size_t budget_bytes;
+  size_t resident_bytes;
+  size_t pinned_bytes;
+  size_t edited_bytes;
+  uint64_t evictions;
+} LFCmsCacheStats;
+
+/// Default 64 MiB per volume. Zero retains only pinned and edited bricks.
+/// The setting survives generation and snapshot loads.
+void lf_cms_set_cache_budget(LFCmsVolume *vol, size_t bytes);
+void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out);
 
 /// Bakes an analytic seed scene into the brick octree and builds its mesh.
 /// `extent` is the half-size of the cubic domain in world units (e.g. 64.0 for

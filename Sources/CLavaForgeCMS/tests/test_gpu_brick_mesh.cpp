@@ -505,6 +505,7 @@ TEST(CmsGpuBrickMesh, GeneratedLevelsFollowViewAndUploadNewSlots) {
     BrickField f;
     const float extent = scene == Scene::Sphere ? 3.0f : 256.0f;
     f.generate(scene, extent, 5);
+    f.setCacheBudget(0);
     BrickMesher cpu;
     GpuBrickMesher gpu(headless().ctx);
     for (const auto& eye : {vec3(0, 0, 100), vec3(-0.8f, 0.1f, -0.5f),
@@ -516,6 +517,7 @@ TEST(CmsGpuBrickMesh, GeneratedLevelsFollowViewAndUploadNewSlots) {
       gpu.refreshView(f);
       expectSameMesh(cpu, gpu, f, sceneName(scene), int(cpu.stats().tris / 10000));
     }
+    EXPECT_GT(f.cacheStats().evictions, 0u);
   }
   EXPECT_EQ(gValidationErrors, 0);
 }

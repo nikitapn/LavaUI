@@ -164,15 +164,13 @@ size_t BrickField::save(std::ostream& out) const {
     forEachCrossing(*this, nodes_[idx], [&](u32 e) { live.push_back(e); });
     w.put(u32(live.size()));
     for (const u32 e : live) {
-      w.put(b.edge[e].t);
-      w.put(b.edge[e].n.x);
-      w.put(b.edge[e].n.y);
+      w.put(b.edge[e]);
     }
   }
 
   for (const u32 idx : order) {
-    const auto& mats = brickMaterials_[nodes_[idx].brick];
-    const u8 first = mats[0];
+    const auto& mats = bricks_[nodes_[idx].brick].materials;
+    const u8 first = mats.empty() ? 0 : mats[0];
     bool uniform = true;
     for (u8 m : mats) {
       if (m != first) { uniform = false; break; }
@@ -228,8 +226,7 @@ void BrickField::load(std::istream& in) {
   f.brickDepth_ = brickDepth;
   f.nodes_.reserve(nodeCount);
   f.bricks_.resize(brickCount);
-  f.brickMaterials_.resize(brickCount);
-  for (auto& m : f.brickMaterials_) m.fill(0);
+  f.budgetBytes_ = budgetBytes_;
   std::vector<u32> order;
   order.reserve(brickCount);
 
@@ -258,6 +255,7 @@ void BrickField::load(std::istream& in) {
       if (!adaptive && int(n.depth) != brickDepth) throw std::runtime_error("BrickField::load: brick above brickDepth");
       if (order.size() >= brickCount) throw std::runtime_error("BrickField::load: more bricks than counted");
       f.nodes_[idx].brick = static_cast<u32>(order.size());
+      f.bricks_[order.size()].owner = idx;
       if (adaptive) {
         f.setEdited(idx, true);
         f.markChanged(idx);
@@ -292,21 +290,20 @@ void BrickField::load(std::istream& in) {
     u32 read = 0;
     forEachCrossing(f, f.nodes_[idx], [&](u32 e) {
       if (read++ >= count) return;
-      b.edge[e].t = r.get<u16>();
-      b.edge[e].n.x = r.get<i8>();
-      b.edge[e].n.y = r.get<i8>();
+      b.edge.append(e, r.get<HermiteEdge>());
     });
+    b.edge.compact();
     if (read != count) throw std::runtime_error("BrickField::load: edge count mismatch");
   }
   if (ver >= 2) {
     for (const u32 idx : order) {
-      auto& mats = f.brickMaterials_[f.nodes_[idx].brick];
+      auto& mats = f.bricks_[f.nodes_[idx].brick].materials;
       const u8 mode = r.get<u8>();
-      if (mode == 0) {
-        mats.fill(0);
-      } else if (mode == 1) {
-        mats.fill(r.get<u8>());
+      if (mode == 0) continue;
+      if (mode == 1) {
+        mats.assign(kBrickVol, r.get<u8>());
       } else if (mode == 2) {
+        mats.resize(kBrickVol);
         r.get(mats.data(), mats.size());
       } else {
         throw std::runtime_error("BrickField::load: bad material mode");

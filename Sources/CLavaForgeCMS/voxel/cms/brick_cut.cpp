@@ -1,4 +1,5 @@
 #include "voxel/cms/brick_cut.hpp"
+#include "voxel/cms/parallel.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -45,10 +46,17 @@ void BrickCut::recut(const BrickField& field) {
   chooseCut(field, 0);
   if (!edited_ && uniformLevel_ < 0) balanceCut(field);
   if (field.generated()) {
+    ++field.epoch_;
     std::vector<u32> pending;
     for (const Block& b : tree_)
       if (b.child == ~0u) field.requestBlock(b.origin, b.depth, pending);
+    parallelFor(tree_.size(), [&](size_t i) {
+      const Block& b = tree_[i];
+      if (b.child == ~0u) field.pinNeighbours(b.origin, b.depth);
+    });
     field.finishGeneration(pending);
+    for (const Block& b : tree_)
+      if (b.child == ~0u) field.pruneBelowCut(b.node);
   }
   stale_.assign(field.nodes().size(), before.empty());
   if (!before.empty()) staleAround(before, 0, 0);
@@ -159,7 +167,7 @@ void BrickCut::balanceCut(const BrickField& field) {
 void BrickCut::staleAround(const std::vector<Block>& before, u32 old, u32 now) {
   const Block& b = tree_[now];
   const u32 child = before[old].child;
-  if ((child == ~0u) != (b.child == ~0u)) {
+  if ((child == ~0u) != (b.child == ~0u) || before[old].node != b.node) {
     markTouching(0, b.origin, b.origin + LatticeIndex(span(b.depth)));
   } else if (child != ~0u) {
     for (u32 k = 0; k < 8; ++k) staleAround(before, child + k, b.child + k);

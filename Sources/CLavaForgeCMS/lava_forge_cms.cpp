@@ -363,6 +363,21 @@ LFCmsVolume *lf_cms_create(void) { return new LFCmsVolume(); }
 
 void lf_cms_destroy(LFCmsVolume *vol) { delete vol; }
 
+void lf_cms_set_cache_budget(LFCmsVolume *vol, size_t bytes) {
+  if (vol) vol->field.setCacheBudget(bytes);
+}
+
+void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
+  if (!out) return;
+  if (!vol) {
+    *out = {};
+    return;
+  }
+  const auto stats = vol->field.cacheStats();
+  *out = {stats.budgetBytes, stats.residentBytes, stats.pinnedBytes,
+          stats.editedBytes, stats.evictions};
+}
+
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth) {
   if (!vol) return;
@@ -695,7 +710,7 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
     const auto &nodes = vol->field.nodes();
     for (u32 i = 0; i < nodes.size(); ++i) {
       const cms::FieldNode &n = nodes[i];
-      if (!n.isLeaf()) continue;
+      if (!n.isLeaf() || (i != 0 && n.parent == ~0u)) continue;
       vec3 lo, hi;
       vol->field.nodeBounds(i, lo, hi);
       const vec4 col = n.hasBrick()

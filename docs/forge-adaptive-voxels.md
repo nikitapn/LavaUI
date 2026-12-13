@@ -1,6 +1,6 @@
 # Forge voxels: adaptive storage depth
 
-Phases 1–3 are implemented. Phases 4–6 remain design proposals.
+Phases 1–4 are implemented. Phases 5–6 remain design proposals.
 
 `BrickCut` now stores a sparse tree and visits leaves in the original z/y/x
 order. Each GPU job has 27 neighbour entries. Baked blocks can refer to
@@ -13,8 +13,9 @@ Use `BrickField::generate` with a scene or a custom `Generator`. Set a view
 or uniform level before the first rebuild. Without either, both meshers
 request full detail. The C API takes the first view in `lf_cms_generate`
 and accepts camera changes via `lf_cms_refresh_view`. In generated space,
-`pixelError` sets the target projected cell width. Cached samples survive
-camera moves. An edit retires affected cache entries for reuse.
+`pixelError` sets the target projected cell width. The cache retains samples
+across camera moves within a configurable byte budget. Edits invalidate
+affected entries.
 
 Forge uses generation when creating a volume with view LOD active and no
 fixed level. Other new volumes use the existing eager bake. Changing the
@@ -111,7 +112,8 @@ bytes and frame latency, before committing to a switch.
 A voxel object has a **generator**, a deterministic SDF plus materials
 (today's `Scene` functions, later a planet: sphere + layered noise + caves).
 Unedited space is never stored as authoritative data. Bricks are produced from
-the generator on demand at whatever depth is asked for. The cache has no eviction budget yet. Phase 4 adds one.
+the generator on demand at the requested depth. Section 8 describes the
+cache budget.
 
 **Edited** bricks are authoritative. A stroke replaces the generator inside
 its region from then on. They are what gets saved and journalled.
@@ -197,8 +199,8 @@ generator.
   refinement, so 2:1 balance respects the storage limit.
 - Undo records previous authored bricks and the identities of new leaves.
   Derived ancestors and transition samples are disposable. CPU and GPU
-  remesh the affected bounds plus cut changes. Per-slot versions let the
-  GPU detect reused storage after edits and undo.
+  remesh the affected bounds plus cut changes. Content versions let the
+  GPU detect changes after edits and undo.
 - Ray marching stops at storage boundaries so the generator's distance
   estimate cannot step over an addition in the next subtree.
 
@@ -228,30 +230,62 @@ level. At focal 800 px and `k = 8`, that is about 1.5k blocks per level, about
 
 ### 7. Meshing and the GPU
 
-The per-block mesher is unchanged in substance: 8³ cells at the block's
-stride, faces at the finer side's stride, edges at the finest stride around
-them. It reads through a **block view** instead of global lattice lookups:
-the block's own brick plus its face/edge/corner neighbours' bricks at the
-strides the stitching asks for. That view is built once per job.
+Each block meshes 8³ cells at its own stride. Faces use the finer side's
+stride. Edges use the finest stride around them. CPU workers look up
+crossings directly in compact bricks. The Vulkan mesher builds a 27-entry
+neighbour table per job and expands changed bricks into the existing dense
+shader layout during upload.
 
-- **CPU:** the block view replaces `findLeaf` per lookup.
-- **GPU:** no global page table. Each job uploads a 27-entry neighbour slot
-  table (brick slot and level per neighbour), and the shader reads through
-  it. Brick upload becomes "the cut's working set", sent incrementally like
-  today's edited-brick copies.
-- Generation can move to the GPU later (the generator in GLSL, one dispatch
-  per batch of new bricks). It is not needed for v1.
+For generated fields the device pool maps content versions to slots in the
+current working set. A CPU eviction can move a brick without changing its
+version. Reusing unchanged GPU slots avoids uploading the entire host cache.
+Device buffers retain capacity across cuts. Generation still runs on the CPU.
 
 ### 8. Memory
 
-- Edge records are 6 KB of a 6.7 KB brick and mostly dead: only edges whose
-  corners straddle zero are read. The save format already drops dead edges.
-  Do the same in memory for cached and edited bricks (corners plus a compact
-  list of live edges) and expand on demand when meshing. Expect 5–10× smaller
-  bricks.
-- A generated-brick cache with a byte budget and LRU eviction. Bricks in the
-  current cut plus one ring are pinned.
-- Edited bricks stay resident in v1. Paging them to disk is a later step.
+Baked, generated and edited bricks, including undo copies, store one bit
+per possible edge and one four-byte Hermite record per live crossing.
+A prefix count per 64-bit word plus a popcount locates the record. Material
+storage is allocated on the first non-default value. The snapshot format
+is unchanged.
+
+The default generated CPU brick budget is **64 MiB per volume**. Set it
+in bytes with `BrickField::setCacheBudget` or `lf_cms_set_cache_budget`.
+The setting survives generation and load. Use `cacheStats()` or
+`lf_cms_cache_stats` to inspect residency, pins, authored bytes and eviction
+count.
+
+- A cut pins its bricks and the resident one-brick ring at each selected
+  depth. Missing owners of shared boundary samples are generated. Other
+  neighbours are retained only if already present.
+- Once generation finishes, least-recently-used bricks are evicted until
+  the cache fits. Requests in one cut share a timestamp. Empty child groups
+  below the cut are recycled while preserving active nodes and edit paths.
+- Resident bytes include the compact bricks and allocated edge, material
+  and extra-crossing capacity. Pinned bytes are included in that total.
+  A cut larger than the budget keeps all its pins. Zero evicts every unpinned
+  cache entry. New samples can temporarily overlap old ones during a refresh.
+- Edited bricks stay resident and are reported separately. The budget excludes
+  octree metadata, allocator overhead, undo history, meshes and GPU buffers.
+
+**Flight check.** `CmsBrickCache.ScriptedTerrainFlightStaysWithinBudget`
+uses depth-eight terrain at extent 256, focal length 480 px and a 12 px
+target. The eye moves from (-180, 20, -150) through eleven 32-unit steps
+along X and returns to the start. With a 12 MiB budget, the largest pinned
+set was 10.73 MiB. Every completed cut fit and 39,942 bricks were evicted.
+The octree reached 45,329 node slots, about 2.42 MiB of node data.
+
+With the default budget the same flight retained 44,895 bricks in 39.48 MiB,
+averaging 922 bytes per brick. The old dense layout alone would require
+285.66 MiB for those bricks, excluding the separate material arrays. That
+is a 7.2× reduction in brick storage.
+
+On the shorter eight-unit camera sweep described above, a before/after
+CPU run with the default budget produced identical triangle, remesh and
+dirty-chunk counts. Median warm cut time increased from 4.9 to 8.1 ms and
+refresh through chunk sync from 197.7 to 211.7 ms. These are 30 revisits
+per build on the same machine. Pinning and cache maintenance add work even
+when no bricks are evicted.
 
 ### 9. Precision and rendering
 
@@ -315,8 +349,9 @@ Each phase lands with the existing 54 CMS tests passing, plus its own.
    derived samples and crossing counts, storage-aware balancing, undo
    and v3 snapshots with v1/v2 loading. Tests cover watertight mixed
    terrain, exact mesh restoration, round-trips and CPU/Vulkan parity.
-4. **Compact bricks and the cache budget.** Live-edge lists and LRU
-   eviction. Test: memory stays under budget while flying a scripted path.
+4. **Compact bricks and the cache budget (complete).** Tests cover live
+   crossings, LRU order, a scripted terrain flight, authored data and undo
+   under eviction, and CPU/Vulkan agreement with only the pinned set.
 5. **Render chunks and async work.** Dynamic chunks with chunk-local
    coordinates, and generation and meshing off the main thread. Measure with
    Tracy: no frame over budget while flying.

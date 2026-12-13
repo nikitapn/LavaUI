@@ -24,14 +24,22 @@ void check(VkResult r, const char* what) {
   if (r != VK_SUCCESS) throw std::runtime_error(std::string("GpuBrickMesher: ") + what);
 }
 
-// brick_store.glsl reads the pool as the C++ Brick array, byte for byte.
-static_assert(offsetof(Brick, scale) == 0);
-static_assert(offsetof(Brick, flags) == 4);
-static_assert(offsetof(Brick, occupied) == 8);
-static_assert(offsetof(Brick, corner) == 16);
-static_assert(offsetof(Brick, edge) == 16 + kBrickVol);
-static_assert(sizeof(Brick) == 16 + kBrickVol + 3 * kBrickVol * sizeof(HermiteEdge));
-static_assert(sizeof(Brick) % 8 == 0, "std430 array stride of a struct with a uvec2");
+// Keep the dense shader ABI local to uploads. No dense CPU copy survives
+// staging, and a cached CPU brick need not have a GPU allocation at all.
+struct DeviceBrick {
+  float scale;
+  u32 flags;
+  u64 occupied;
+  std::array<i8, kBrickVol> corner;
+  std::array<HermiteEdge, 3 * kBrickVol> edge;
+};
+static_assert(offsetof(DeviceBrick, scale) == 0);
+static_assert(offsetof(DeviceBrick, flags) == 4);
+static_assert(offsetof(DeviceBrick, occupied) == 8);
+static_assert(offsetof(DeviceBrick, corner) == 16);
+static_assert(offsetof(DeviceBrick, edge) == 16 + kBrickVol);
+static_assert(sizeof(DeviceBrick) == 16 + kBrickVol + 3 * kBrickVol * sizeof(HermiteEdge));
+static_assert(sizeof(DeviceBrick) % 8 == 0, "std430 array stride of a struct with a uvec2");
 
 // brick_cells.comp writes eight floats per vertex in this order.
 static_assert(offsetof(GpuMeshVertex, position) == 0);
@@ -152,7 +160,7 @@ GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
   // Every binding needs a live buffer before the set can be written.
   ensure(params_, sizeof(GpuParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
   ensure(neighbours_, 256, kUploaded, Memory::Device);
-  ensure(bricks_, sizeof(Brick), kUploaded, Memory::Device);
+  ensure(bricks_, sizeof(DeviceBrick), kUploaded, Memory::Device);
   ensure(jobs_, 256, kUploaded, Memory::Device);
   ensure(cells_, 256, kSsbo, Memory::Device);
   ensure(counters_, sizeof(GpuCounters), kSsbo, Memory::Readback);
@@ -263,10 +271,8 @@ void GpuBrickMesher::writeDescriptors() {
 // move it into the device-local buffers. The copies are recorded ahead of
 // pass 1 in the same submit.
 //
-// Bricks: a full copy on rebuild or when the device pool had to be
-// reallocated; otherwise only the bricks whose nodes overlap the edit. Slots a
-// stroke appended belong to nodes it reached, so they are in that set too.
-// Slot indices are the field's own.
+// Baked uploads use field slots directly. For generated fields the device
+// pool covers the cut and its ring, independent of the host LRU budget.
 void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const vec3* hi) {
   ZoneScopedN("GPU brick mesh stage");
   std::vector<Entry> neighbours;
@@ -325,16 +331,41 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
 
   const auto& src = field.bricks();
   const VkDeviceSize poolBefore = bricks_.size;
-  ensure(bricks_, std::max<size_t>(src.size(), 1) * sizeof(Brick), kUploaded, Memory::Device);
-  const bool full = !lo || !hi || bricks_.size != poolBefore;
   std::vector<u32> slots;
+  std::vector<u32> sources; // device slot -> CPU slot
   if (field.generated()) {
-    uploadedVersions_.resize(src.size());
+    // Retain existing device offsets where possible. CPU eviction moves
+    // slots but a brick's version stays unique until the next rebuild.
+    for (const Brick& b : src)
+      if (field.pinned(b)) sources.push_back(~0u);
+  }
+  const auto count = field.generated() ? sources.size() : src.size();
+  ensure(bricks_, std::max<size_t>(count, 1) * sizeof(DeviceBrick), kUploaded, Memory::Device);
+  const bool full = !lo || !hi || bricks_.size != poolBefore;
+  if (field.generated()) {
+    std::vector<u32> missing;
     for (u32 i = 0; i < src.size(); ++i) {
-      const u64 version = field.slotVersion(i);
-      if (full || version != uploadedVersions_[i]) slots.push_back(i);
-      uploadedVersions_[i] = version;
+      if (!field.pinned(src[i])) continue;
+      const auto it = uploaded_.find(src[i].version);
+      if (!full && it != uploaded_.end() && it->second < count)
+        sources[it->second] = i;
+      else
+        missing.push_back(i);
     }
+    uploaded_.clear();
+    std::vector<u32> deviceSlot(src.size(), ~0u);
+    for (u32 slot = 0; slot < count; ++slot) {
+      if (sources[slot] == ~0u) {
+        sources[slot] = missing.back();
+        missing.pop_back();
+        slots.push_back(slot);
+      }
+      deviceSlot[sources[slot]] = slot;
+      uploaded_.emplace(src[sources[slot]].version, slot);
+    }
+    for (auto* table : {&neighbours, &children})
+      for (Entry& e : *table)
+        if (e.slot != ~0u) e.slot = deviceSlot[e.slot];
   } else if (full) {
     for (u32 i = 0; i < src.size(); ++i) slots.push_back(i);
   } else {
@@ -348,7 +379,7 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
     }
   }
 
-  const VkDeviceSize brickBytes = slots.size() * sizeof(Brick);
+  const VkDeviceSize brickBytes = slots.size() * sizeof(DeviceBrick);
   const VkDeviceSize bytes = (neighbours.size() + children.size()) * sizeof(Entry)
                            + jobList_.size() * sizeof(jobList_[0]) + brickBytes;
   ensure(staging_, std::max<VkDeviceSize>(bytes, 1), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
@@ -371,10 +402,14 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
   for (size_t i = 0; i < slots.size();) {
     size_t j = i + 1;
     while (j < slots.size() && slots[j] == slots[j - 1] + 1) ++j;
-    const VkDeviceSize bytes = (j - i) * sizeof(Brick);
-    for (size_t k = i; k < j; ++k)
-      std::memcpy(out + at + (k - i) * sizeof(Brick), &src[slots[k]], sizeof(Brick));
-    copies_.push_back({bricks_.buffer, {at, VkDeviceSize(slots[i]) * sizeof(Brick), bytes}});
+    const VkDeviceSize bytes = (j - i) * sizeof(DeviceBrick);
+    for (size_t k = i; k < j; ++k) {
+      const auto& b = src[field.generated() ? sources[slots[k]] : slots[k]];
+      DeviceBrick dense{b.scale, b.flags, b.occupied, b.corner, {}};
+      b.edge.expand(dense.edge);
+      std::memcpy(out + at + (k - i) * sizeof(DeviceBrick), &dense, sizeof dense);
+    }
+    copies_.push_back({bricks_.buffer, {at, VkDeviceSize(slots[i]) * sizeof(DeviceBrick), bytes}});
     at += bytes;
     i = j;
   }

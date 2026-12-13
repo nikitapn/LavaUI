@@ -104,7 +104,7 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 ## CMS voxels and CSG
 
 - [CLavaForgeCMS](../../Sources/CLavaForgeCMS) implements Cubical Marching
-  Squares over an octree of dense `8³` Hermite voxel bricks (`BrickField`),
+  Squares over an octree of compact `8³` Hermite voxel bricks (`BrickField`),
   with both an incremental CPU mesher (`BrickMesher`) and a Vulkan 1.4 GPU
   compute mesher (`GpuBrickMesher`). Both keep one mesh per block of the LOD
   cut and remesh only blocks an edit reached or whose (neighbour's) level
@@ -112,7 +112,9 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   and reads back only the new ones. Its C API ([lava_forge_cms.h](../../Sources/CLavaForgeCMS/include/lava_forge_cms.h))
   emits 32-byte `LFCmsVertex` buffers matching `LFVertex` byte-for-byte.
 - Generated volumes store sparse edits at brush-selected depths. Built-in
-  scenes save as v3 and baked v1/v2 files remain readable. See
+  scenes save as v3 and baked v1/v2 files remain readable. Use
+  `lf_cms_set_cache_budget` and `lf_cms_cache_stats` for generated CPU brick
+  residency. Each volume defaults to 64 MiB plus any excess pins. See
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md).
 - After editing CMS compute shaders under
   [Sources/CLavaForgeCMS/shaders](../../Sources/CLavaForgeCMS/shaders), run

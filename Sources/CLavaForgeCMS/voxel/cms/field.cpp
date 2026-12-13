@@ -1,6 +1,7 @@
 #include "voxel/cms/field.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <format>
@@ -117,30 +118,36 @@ u32 BrickField::allocBrick() const {
     const u32 idx = freeBricks_.back();
     freeBricks_.pop_back();
     bricks_[idx] = Brick{};
-    brickMaterials_[idx].fill(0);
     return idx;
   }
   bricks_.emplace_back();
-  brickMaterials_.emplace_back();
-  brickMaterials_.back().fill(0);
   return static_cast<u32>(bricks_.size() - 1);
-}
-
-void BrickField::freeBrick(u32 idx) {
-  if (idx == ~0u) return;
-  freeBricks_.push_back(idx);
 }
 
 u32 BrickField::attachBrick(u32 node) const {
   const u32 brick = allocBrick();
   nodes_[node].brick = brick;
+  bricks_[brick].owner = node;
   for (u32 i = node; i != ~0u; i = nodes_[i].parent) ++nodes_[i].bricksBelow;
   return brick;
 }
 
-void BrickField::detachBrick(u32 node) {
+void BrickField::detachBrick(u32 node) const {
   if (!nodes_[node].hasBrick()) return;
-  freeBrick(nodes_[node].brick);
+  const u32 slot = nodes_[node].brick;
+  if (generated()) {
+    // Only nodes are stable handles. Moving the tail into the hole releases
+    // storage and keeps versions attached to their original contents.
+    if (slot != bricks_.size() - 1) {
+      bricks_[slot] = std::move(bricks_.back());
+      nodes_[bricks_[slot].owner].brick = slot;
+    }
+    bricks_.pop_back();
+  } else {
+    // Baked Vulkan uploads address slots directly across incremental edits.
+    bricks_[slot] = Brick{};
+    freeBricks_.push_back(slot);
+  }
   nodes_[node].brick = ~0u;
   for (u32 i = node; i != ~0u; i = nodes_[i].parent) --nodes_[i].bricksBelow;
 }
@@ -150,7 +157,7 @@ void BrickField::fillUniform(Brick& b, i8 value, float scale) const {
   b.flags = 0;
   b.occupied = 0;
   b.corner.fill(value);
-  b.edge.fill(HermiteEdge{});
+  b.edge = {};
 }
 
 // A brick can go back to a saturated byte once nothing in it carries surface.
@@ -271,7 +278,7 @@ bool BrickField::crossing(int axis, LatticeIndex g, vec3& p, vec3& n) const {
   const int shift = cellDepth() - int(nd.depth);
   const LatticeIndex base = nd.index * (i64(1) << shift);
   const LatticeIndex l = g - base;
-  const HermiteEdge& e = b.edge[Brick::edgeAt(u32(axis), u32(l.x), u32(l.y), u32(l.z))];
+  const HermiteEdge e = b.edge[Brick::edgeAt(u32(axis), u32(l.x), u32(l.y), u32(l.z))];
   p = hlslpp::lerp(cornerPoint(g), cornerPoint(g1), unpackT(e.t));
   n = unpackNormal(e.n);
   return true;
@@ -291,7 +298,7 @@ bool BrickField::crossingAtStride(int axis, LatticeIndex g, i64 stride, vec3& p,
       if (owner.hasBrick()) {
         const auto l = g / stride - owner.index * kBrickCells;
         const u32 e = Brick::edgeAt(axis, l.x, l.y, l.z);
-        const auto& counts = extraCrossings_[owner.brick];
+        const auto& counts = bricks_[owner.brick].extraCrossings;
         const auto it = std::lower_bound(counts.begin(), counts.end(), e,
           [](auto pair, u32 edge) { return pair.first < edge; });
         if (it != counts.end() && it->first == e) *extra = it->second;
@@ -624,8 +631,15 @@ i8 BrickField::uniformSign(const DensityFn& sdf, u32 node) const {
 }
 
 u32 BrickField::splitNode(u32 node) const {
-  const u32 child0 = u32(nodes_.size());
-  nodes_.resize(child0 + 8);
+  u32 child0;
+  if (freeChildGroups_.empty()) {
+    child0 = u32(nodes_.size());
+    nodes_.resize(child0 + 8);
+  } else {
+    child0 = freeChildGroups_.back();
+    freeChildGroups_.pop_back();
+    std::fill_n(nodes_.begin() + child0, 8, FieldNode{});
+  }
   nodes_[node].child0 = child0;
   for (int k = 0; k < 8; ++k) {
     FieldNode& child = nodes_[child0 + k];
@@ -661,7 +675,7 @@ void BrickField::fillCorners(const DensityFn& sdf, u32 node) const {
         const vec3 p = cornerPoint(g * stride);
         const u32 at = Brick::cornerAt(x, y, z);
         b.corner[at] = packValue(hasEdits() ? overlayValue(g * stride) : sdf(p), b.scale);
-        if (generated()) brickMaterials_[n.brick][at] = overlayMaterial(g * stride);
+        if (generator_.material || hasEdits()) b.setMaterial(at, overlayMaterial(g * stride));
       }
     }
   }
@@ -682,22 +696,26 @@ void BrickField::bakeEdges(const DensityFn& sdf, u32 node, bool materialising) c
           const auto e = Brick::edgeAt(axis, x, y, z);
           if (n.editsBelow && !n.edited) {
             int count = 0;
-            b.edge[e] = overlayEdge(axis, g, stride, &count);
-            if (count > 1) extraCrossings_[n.brick].emplace_back(e, count);
+            const auto first = overlayEdge(axis, g, stride, &count);
+            if (count & 1) b.edge.append(e, first);
+            if (count > 1) b.extraCrossings.emplace_back(e, count);
             continue;
           }
           const bool neg = b.corner[Brick::cornerAt(x, y, z)] < 0;
           const float v = (hasEdits() || materialising) ? overlayValue(end.clamped(cellsPerSide() - stride))
                                      : cornerValue(end, stride);
           if (neg == (v < 0)) continue;
-          b.edge[e] = hasEdits()
-            ? overlayEdge(axis, g, stride) : generateEdge(sdf, cornerPoint(g), cornerPoint(end));
+          b.edge.append(e, hasEdits() ? overlayEdge(axis, g, stride)
+                                      : generateEdge(sdf, cornerPoint(g), cornerPoint(end)));
         }
+  b.edge.compact();
 }
 
 void BrickField::generate(Generator generator, float extent, int maxDepth) {
   if (!generator.density) throw std::invalid_argument("missing voxel generator");
+  const size_t budget = budgetBytes_;
   *this = BrickField{};
+  budgetBytes_ = budget;
   generator_ = std::move(generator);
   extent_ = extent;
   brickDepth_ = std::clamp(maxDepth, 0, kMaxBrickDepth);
@@ -727,10 +745,93 @@ void BrickField::requestBlock(LatticeIndex origin, u8 depth, std::vector<u32>& p
       i = nodes_[i].child0 + index.octant(bit);
       if (inherited) nodes_[i].uniform = 0;
     }
-    if (nodes_[i].uniform || nodes_[i].hasBrick()) continue;
-    attachBrick(i);
-    markChanged(i);
-    pending.push_back(i);
+    if (nodes_[i].uniform) {
+      nodes_[i].lastRequest = u32(epoch_);
+      continue;
+    }
+    if (!nodes_[i].hasBrick()) {
+      attachBrick(i);
+      markChanged(i);
+      pending.push_back(i);
+    }
+    bricks_[nodes_[i].brick].lastUse = epoch_;
+  }
+}
+
+void BrickField::pinNeighbours(LatticeIndex origin, u8 depth) const {
+  const auto block = origin / brickStride(depth);
+  // The other 19 neighbours do not own samples in this closed block.
+  // Keep any resident ones warm without generating extra bricks.
+  const i64 stride = brickStride(depth);
+  for (int z = -1; z <= 1; ++z)
+    for (int y = -1; y <= 1; ++y)
+      for (int x = -1; x <= 1; ++x) {
+        if (x >= 0 && y >= 0 && z >= 0) continue;
+        const auto q = block + LatticeIndex(x, y, z);
+        if (!q.inside(i64(1) << depth)) continue;
+        const auto& n = nodes_[findNode(q * (stride * kBrickCells), stride)];
+        // Several leaves can touch the same slot. All topology changes
+        // finish before this parallel pass and eviction runs after it.
+        if (n.depth == depth && n.hasBrick())
+          std::atomic_ref(bricks_[n.brick].lastUse).store(epoch_, std::memory_order_relaxed);
+      }
+}
+
+// Only descend below a selected leaf. The cut and every authored path
+// (including ancestors referenced by undo) keep their node IDs. Keep the
+// bounds of dropped nodes until the next cut so chunk invalidation can
+// still find geometry removed during this refresh.
+void BrickField::pruneBelowCut(u32 node) const {
+  auto& n = nodes_[node];
+  if (n.isLeaf()) return;
+  bool keep = n.bricksBelow != u32(n.hasBrick());
+  for (u32 k = 0; k < 8; ++k) {
+    const u32 child = n.child0 + k;
+    pruneBelowCut(child);
+    const auto& c = nodes_[child];
+    keep |= !c.isLeaf() || c.lastRequest == u32(epoch_);
+  }
+  if (keep) return;
+  for (u32 k = 0; k < 8; ++k) nodes_[n.child0 + k].parent = ~0u;
+  freeChildGroups_.push_back(n.child0);
+  n.child0 = ~0u;
+}
+
+void BrickField::setCacheBudget(size_t bytes) {
+  budgetBytes_ = bytes;
+  if (generated()) trimCache();
+}
+
+BrickField::CacheStats BrickField::cacheStats() const {
+  CacheStats result{budgetBytes_, 0, 0, 0, evictions_};
+  if (!generated()) return result;
+  for (const auto& b : bricks_) {
+    if (nodes_[b.owner].edited) {
+      result.editedBytes += b.bytes();
+    } else {
+      result.residentBytes += b.bytes();
+      if (pinned(b)) result.pinnedBytes += b.bytes();
+    }
+  }
+  return result;
+}
+
+void BrickField::trimCache() const {
+  ZoneScopedN("BrickField trim");
+  auto stats = cacheStats();
+  if (stats.residentBytes <= budgetBytes_ || stats.residentBytes == stats.pinnedBytes) return;
+  // All requests in one cut have equal recency. Break ties by node ID.
+  // Collect node IDs, since retiring a slot can move other bricks.
+  std::vector<std::pair<u64, u32>> cold;
+  for (const auto& b : bricks_)
+    if (!pinned(b) && !nodes_[b.owner].edited) cold.emplace_back(b.lastUse, b.owner);
+  std::sort(cold.begin(), cold.end());
+  for (const auto& candidate : cold) {
+    const u32 i = candidate.second;
+    stats.residentBytes -= bricks_[nodes_[i].brick].bytes();
+    detachBrick(i);
+    ++evictions_;
+    if (stats.residentBytes <= budgetBytes_) break;
   }
 }
 
@@ -742,11 +843,15 @@ void BrickField::finishGeneration(const std::vector<u32>& pending) const {
     refreshOccupancy(pending[k]);
     bakeEdges(sdf, pending[k]);
   });
+  // Edge counts are now known and all workers have released their slots.
+  trimCache();
 }
 
 void BrickField::bake(Scene scene, float extent, int brickDepth) {
   ZoneScopedN("BrickField bake");
+  const size_t budget = budgetBytes_;
   *this = BrickField{};
+  budgetBytes_ = budget;
   extent_ = extent;
   brickDepth_ = std::clamp(brickDepth, 0, kMaxBrickDepth);
 
@@ -823,7 +928,7 @@ u8 BrickField::overlayMaterial(LatticeIndex g) const {
   if (owner == ~0u) return generator_.material ? generator_.material(cornerPoint(g)) : 0;
   const FieldNode& n = nodes_[owner];
   const auto l = g / brickStride(n.depth) - n.index * kBrickCells;
-  return brickMaterials_[n.brick][Brick::cornerAt(l.x, l.y, l.z)];
+  return bricks_[n.brick].material(Brick::cornerAt(l.x, l.y, l.z));
 }
 
 // Descend only through spans with finer authored samples. Re-map the
@@ -868,12 +973,9 @@ void BrickField::expandGenerated(u32 node) const {
 }
 
 void BrickField::markChanged(u32 node) const {
-  if (versions_.size() < bricks_.size()) {
-    versions_.resize(bricks_.size());
-    extraCrossings_.resize(bricks_.size());
-  }
-  extraCrossings_[nodes_[node].brick].clear();
-  versions_[nodes_[node].brick] = ++revision_;
+  Brick& b = bricks_[nodes_[node].brick];
+  b.extraCrossings.clear();
+  b.version = ++revision_;
 }
 
 BrickField::Bounds BrickField::updateBounds(vec3 lo, vec3 hi) const {
@@ -925,7 +1027,7 @@ void BrickField::prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>&
     if (!hit && !inherited) return;
     if (n.edited) {
       rec.at.emplace(i, u32(rec.saved.size()));
-      rec.saved.push_back({i, bricks_[n.brick], brickMaterials_[n.brick]});
+      rec.saved.push_back({i, bricks_[n.brick]});
     }
     if (hit && (n.depth < depth || (n.editsBelow && !n.edited))) {
       expandGenerated(i);
@@ -948,6 +1050,7 @@ void BrickField::prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>&
   for (u32 i : rec.created) {
     auto& n = nodes_[i];
     bricks_[n.brick] = Brick{};
+    bricks_[n.brick].owner = i;
     fillCorners(generator_.density, i);
     bakeEdges(generator_.density, i, true);
   }
@@ -981,6 +1084,9 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
   Brick& b = bricks_[n.brick];
   const LatticeIndex base = n.index * int(kBrickCells);
   const i64 stride = brickStride(n.depth);
+  // Rebuild the live list in order. Surviving crossings retain the exact
+  // old record, and edges that stopped straddling need no tombstones.
+  const auto oldEdges = std::exchange(b.edge, LiveEdges{});
   const auto brush = [&s](const vec3& p) { return s.distance(p); };
   // The field's normal on the brush's surface. A subtract leaves
   // max(d, -brush), whose gradient there is -grad(brush): the brush's own
@@ -1023,7 +1129,8 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
             ? (b0 <= 0.0f) != (b1 <= 0.0f)
             : (b0 < 0.0f) != (b1 < 0.0f);
 
-          HermiteEdge& rec_e = b.edge[Brick::edgeAt(axis, x, y, z)];
+          const u32 e = Brick::edgeAt(axis, x, y, z);
+          HermiteEdge& rec_e = b.edge.append(e, oldEdges[e]);
 
           if (hadCrossing && !brushCuts) {
             // The brush never reached this edge: the stored crossing is still
@@ -1089,6 +1196,7 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
       }
     }
   }
+  b.edge.compact();
 }
 
 EditStats BrickField::applyStroke(const Stroke& s) {
@@ -1154,7 +1262,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
       ++st.bricksMaterialised;
     }
     rec.at.emplace(idx, static_cast<u32>(rec.saved.size()));
-    rec.saved.push_back(Saved{idx, bricks_[n.brick], brickMaterials_[n.brick], wasHomogeneous, uniform});
+    rec.saved.push_back(Saved{idx, bricks_[n.brick], wasHomogeneous, uniform});
     touched.push_back(idx);
     ++st.bricksVisited;
   };
@@ -1167,7 +1275,6 @@ EditStats BrickField::applyStroke(const Stroke& s) {
     Brick& b = bricks_[n.brick];
     const i64 stride = brickStride(n.depth);
     const float spacing = cell * float(stride);
-    auto& mats = brickMaterials_[n.brick];
     const LatticeIndex base = n.index * int(kBrickCells);
     for (u32 z = 0; z < kBrickCells; ++z) {
       for (u32 y = 0; y < kBrickCells; ++y) {
@@ -1177,8 +1284,8 @@ EditStats BrickField::applyStroke(const Stroke& s) {
           const float v = unpackValue(b.corner[ci], b.scale);
           const float d = s.distance(p);
           if (s.paintOnly) {
-            if (d <= spacing && mats[ci] != s.material) {
-              mats[ci] = s.material;
+            if (d <= spacing && b.material(ci) != s.material) {
+              b.setMaterial(ci, s.material);
               ++st.cornersChanged;
             }
             continue;
@@ -1190,7 +1297,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
             ++st.cornersChanged;
           }
           if (s.material != 0 && d <= spacing) {
-            mats[ci] = s.material;
+            b.setMaterial(ci, s.material);
           }
         }
       }
@@ -1238,7 +1345,6 @@ std::optional<BrickField::Bounds> BrickField::undo() {
     }
     if (!n.hasBrick()) attachBrick(s.node); // it was collapsed after the edit
     bricks_[n.brick] = s.data;
-    brickMaterials_[n.brick] = s.materials;
   }
   if (generated()) invalidateOverlay(bounds);
   journal_.pop_back();
@@ -1254,7 +1360,7 @@ u8 BrickField::cornerMaterial(LatticeIndex g, i64 stride) const {
     return overlayMaterial(g);
   if (!fn.hasBrick()) return 0;
   const LatticeIndex local = (stride == 1 ? g : g / stride) - fn.index * kBrickCells;
-  return brickMaterials_[fn.brick][Brick::cornerAt(u32(local.x), u32(local.y), u32(local.z))];
+  return bricks_[fn.brick].material(Brick::cornerAt(u32(local.x), u32(local.y), u32(local.z)));
 }
 
 void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {
@@ -1265,7 +1371,9 @@ void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {
 }
 
 size_t BrickField::bytes() const {
-  return nodes_.size() * sizeof(FieldNode) + bricks_.size() * sizeof(Brick);
+  size_t total = nodes_.size() * sizeof(FieldNode);
+  for (const Brick& b : bricks_) total += b.bytes();
+  return total;
 }
 
 std::string BrickField::stats() const {

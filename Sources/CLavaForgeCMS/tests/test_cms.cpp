@@ -1026,6 +1026,7 @@ TEST(CmsGenerated, LargeFieldOnlyMaterialisesRequestedLevels) {
 
 TEST(CmsGenerated, CApiStartsAtTheRequestedView) {
   LFCmsVolume* vol = lf_cms_create();
+  lf_cms_set_cache_budget(vol, 0);
   lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 1000, 400, 12);
   LFCmsStats far{}, near{};
   lf_cms_stats(vol, &far);
@@ -1035,6 +1036,11 @@ TEST(CmsGenerated, CApiStartsAtTheRequestedView) {
   EXPECT_EQ(lf_cms_refresh_view(vol, 0, 0, 2.25f, 400, 12), 1);
   lf_cms_stats(vol, &near);
   EXPECT_GT(near.triangles, far.triangles);
+  LFCmsCacheStats cache{};
+  lf_cms_cache_stats(vol, &cache);
+  EXPECT_EQ(cache.budget_bytes, 0u);
+  EXPECT_EQ(cache.resident_bytes, cache.pinned_bytes);
+  EXPECT_GT(cache.evictions, 0u);
   EXPECT_EQ(near.open_loops, 0u);
   lf_cms_destroy(vol);
 }
@@ -1661,4 +1667,137 @@ TEST(CmsFieldIo, LegacyVersionOneLoadsWithoutMaterials) {
   auto f = restored(bytes);
   EXPECT_FALSE(f.generated());
   EXPECT_EQ(snapshot(f), snapshot(baked));
+}
+
+TEST(CmsBrickCache, OnlyLiveCrossingsSurviveSculptAndUndo) {
+  BrickField f;
+  f.bake(Scene::Sphere, 3, 3);
+  const auto before = snapshot(f);
+  const auto check = [&] {
+    size_t total = 0;
+    for (const auto& n : f.nodes()) {
+      if (!n.hasBrick()) continue;
+      const auto& b = f.bricks()[n.brick];
+      total += b.bytes();
+      size_t count = 0;
+      for (u32 z = 0; z < kBrickCells; ++z)
+        for (u32 y = 0; y < kBrickCells; ++y)
+          for (u32 x = 0; x < kBrickCells; ++x) {
+            const auto p = n.index * kBrickCells + LatticeIndex(x, y, z);
+            for (int a = 0; a < 3; ++a) {
+              auto q = p;
+              ++q[a];
+              if ((f.cornerValue(p) < 0) != (f.cornerValue(q) < 0)) ++count;
+            }
+          }
+      ASSERT_EQ(count, b.edge.size());
+    }
+    const size_t dense = f.liveBricks() * (16 + kBrickVol + 3 * kBrickVol * sizeof(HermiteEdge));
+    EXPECT_LT(5 * total, dense);
+  };
+  check();
+  f.applyStroke(sphereStroke(false, vec3(0, 0, 2), 0.5f));
+  check();
+  ASSERT_TRUE(f.undo());
+  check();
+  EXPECT_EQ(snapshot(f), before);
+}
+
+TEST(CmsBrickCache, TrimmingPrefersTheMostRecentlyVisitedLevels) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 8);
+  BrickCut cut;
+  for (int d : {0, 1, 2, 0}) {
+    cut.setUniformLevel(d);
+    cut.recut(f);
+  }
+  size_t oldest = 0;
+  for (const auto& n : f.nodes())
+    if (n.depth == 1 && n.hasBrick()) oldest += f.bricks()[n.brick].bytes();
+  ASSERT_GT(oldest, 0u);
+  const auto full = f.cacheStats();
+  f.setCacheBudget(full.residentBytes - oldest);
+  EXPECT_EQ(f.cacheStats().residentBytes, full.residentBytes - oldest);
+  for (const auto& n : f.nodes()) {
+    if (n.depth == 1) { EXPECT_FALSE(n.hasBrick()); }
+  }
+  EXPECT_TRUE(f.nodes()[0].hasBrick());
+  EXPECT_GT(f.liveBricks(), 1u);
+  f.setCacheBudget(0);
+  EXPECT_EQ(f.liveBricks(), 1u);
+  EXPECT_EQ(f.cacheStats().residentBytes, full.pinnedBytes);
+}
+
+TEST(CmsBrickCache, ScriptedTerrainFlightStaysWithinBudget) {
+  BrickField f;
+  constexpr size_t budget = 12u << 20;
+  f.setCacheBudget(budget);
+  f.generate(Scene::Terrain, 256, 8);
+  BrickCut cut;
+  for (int k = 0; k <= 12; ++k) {
+    const float x = k == 12 ? -180.f : -180.f + k * 32;
+    SCOPED_TRACE(x);
+    cut.setView(LodView{vec3(x, 20, -150), 480, 12});
+    cut.recut(f);
+    const auto stats = f.cacheStats();
+    EXPECT_EQ(stats.budgetBytes, budget);
+    EXPECT_GT(stats.pinnedBytes, 0u);
+    EXPECT_LE(stats.pinnedBytes, stats.residentBytes);
+    EXPECT_LE(stats.residentBytes, budget);
+    EXPECT_EQ(f.nodes()[0].bricksBelow, f.liveBricks());
+    size_t bytes = 0;
+    for (const auto& b : f.bricks()) {
+      bytes += b.bytes();
+      ASSERT_LT(b.owner, f.nodes().size());
+      ASSERT_EQ(&b, &f.bricks()[f.nodes()[b.owner].brick]);
+    }
+    EXPECT_EQ(bytes, stats.residentBytes);
+    // Old paths must be recycled, too. Without recycling this flight
+    // leaves over 92,000 nodes in the field.
+    EXPECT_LT(f.nodes().size(), 55000u);
+  }
+  EXPECT_GT(f.cacheStats().evictions, 20000u);
+}
+
+TEST(CmsBrickCache, EvictionPreservesEditsSnapshotsAndUndo) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 8);
+  f.setCacheBudget(0);
+  BrickMesher m;
+  const LodView near{vec3(0, 0, 2.3f), 240, 12};
+  const LodView far{vec3(0, 0, 100), 240, 12};
+  m.setView(near);
+  m.rebuild(f);
+  const auto original = canonical(m.mesh());
+  auto s = sphereStroke(false, vec3(0, 0, 2), 0.4f);
+  s.material = 3;
+  f.applyStroke(s);
+  m.update(f, s.aabbLo(), s.aabbHi());
+  const auto sculpted = canonical(m.mesh());
+  const auto bytes = snapshot(f);
+  const auto fine = sphereStroke(true, vec3(0, 0, 1.63f), 0.125f);
+  f.applyStroke(fine);
+  m.update(f, fine.aabbLo(), fine.aabbHi());
+  const auto edited = snapshot(f);
+  const auto fineMesh = canonical(m.mesh());
+  for (const auto& v : {far, near, far, near}) {
+    m.setView(v);
+    m.refreshView(f);
+    const auto stats = f.cacheStats();
+    EXPECT_EQ(stats.residentBytes, stats.pinnedBytes);
+    EXPECT_GT(stats.editedBytes, 0u);
+    EXPECT_EQ(snapshot(f), edited);
+    EXPECT_EQ(unbalancedEdges(m.mesh()), 0);
+  }
+  EXPECT_GT(f.cacheStats().evictions, 0u);
+  EXPECT_EQ(canonical(m.mesh()), fineMesh);
+  auto bounds = f.undo();
+  ASSERT_TRUE(bounds);
+  m.update(f, bounds->lo, bounds->hi);
+  EXPECT_EQ(snapshot(f), bytes);
+  EXPECT_EQ(canonical(m.mesh()), sculpted);
+  bounds = f.undo();
+  ASSERT_TRUE(bounds);
+  m.update(f, bounds->lo, bounds->hi);
+  EXPECT_EQ(canonical(m.mesh()), original);
 }

@@ -7,26 +7,17 @@
 //
 // Layout
 // ------
-// A brick is dense over kBrickCells^3 CELLS. The lattice underneath it has
-// three dense edge arrays -- X, Y and Z -- and every edge belongs to exactly
-// one brick: the one owning its lower corner. So the Hermite records are dense
-// and contiguous AND single-owner at the same time. The duplication people
-// worry about comes from storing Hermite per CELL (12 edges each, every edge
-// shared by 4 cells, four copies free to disagree); per-edge-in-a-brick has
-// none of that. Cells inside the brick index the same slot.
-//
-// The +1 boundary corner layer is deliberately NOT stored -- it belongs to the
-// neighbouring brick. Gather it once per brick when meshing, not once per cell.
-//
-// A crossing exists on an edge iff the two corner values straddle zero, so no
-// per-edge "occupied" flag is needed and there is nothing to clear when an edge
-// stops crossing: the record is simply never read. Corner signs are the single
-// source of truth for topology.
+// Each brick owns its 8^3 lower corners and the three outgoing edges
+// per corner. The +1 shell belongs to neighbouring bricks. Only straddling
+// edges have records. Corner signs remain the source of truth for topology.
 //
 // Sparsity is the homogeneous node: a subtree entirely inside or entirely
 // outside carries no brick at all, just a saturated value.
 
 #include <array>
+#include <bit>
+#include <cassert>
+#include <deque>
 #include <iosfwd>
 #include <string>
 #include <ankerl/unordered_dense.h>
@@ -81,12 +72,67 @@ static_assert(sizeof(HermiteEdge) == 4);
 i8    packValue(float v, float scale);
 float unpackValue(i8 q, float scale);
 
+// One bit per potential crossing. A prefix per 64 edges lets mesh workers
+// find the packed record with a single popcount, without expanding the brick.
+// Generation, load and CSG all append in axis/z/y/x order.
+class LiveEdges {
+public:
+  HermiteEdge operator[](u32 e) const {
+    const u32 word = e / 64;
+    const u64 bit = u64(1) << (e % 64);
+    if (!(mask_[word] & bit)) return {};
+    return records_[base_[word] + std::popcount(mask_[word] & (bit - 1))];
+  }
+
+  HermiteEdge& append(u32 e, HermiteEdge edge = {}) {
+    const u32 word = e / 64;
+    const u64 bit = u64(1) << (e % 64);
+    assert(mask_[word] < bit);
+    if (!mask_[word]) base_[word] = u16(records_.size());
+    mask_[word] |= bit;
+    return records_.emplace_back(edge);
+  }
+
+  void expand(std::array<HermiteEdge, 3 * kBrickVol>& out) const {
+    size_t i = 0;
+    for (u32 word = 0; word < mask_.size(); ++word)
+      for (u64 bits = mask_[word]; bits; bits &= bits - 1)
+        out[word * 64 + std::countr_zero(bits)] = records_[i++];
+  }
+  void compact() { records_.shrink_to_fit(); }
+  size_t size() const { return records_.size(); }
+  size_t allocated() const { return records_.capacity() * sizeof(HermiteEdge); }
+
+private:
+  std::array<u64, 3 * kBrickVol / 64> mask_{};
+  std::array<u16, 3 * kBrickVol / 64> base_{};
+  std::vector<HermiteEdge> records_;
+};
+
 struct Brick {
   float scale = 1.0f; // world units at |q| == 127
   u8    flags = 0;
   u64   occupied = 0; // kOccSide^3 block mask, see kOccCells
-  std::array<i8, kBrickVol>              corner{};
-  std::array<HermiteEdge, 3 * kBrickVol> edge{};
+  std::array<i8, kBrickVol> corner{};
+  LiveEdges edge;
+  std::vector<u8> materials; // empty for automatic material
+  std::vector<std::pair<u32, int>> extraCrossings;
+  u32 owner = ~0u;
+  u64 version = 0;
+  u64 lastUse = 0;
+
+  u8 material(u32 at) const { return materials.empty() ? 0 : materials[at]; }
+  void setMaterial(u32 at, u8 value) {
+    if (materials.empty()) {
+      if (!value) return;
+      materials.resize(kBrickVol);
+    }
+    materials[at] = value;
+  }
+  size_t bytes() const {
+    return sizeof(Brick) + edge.allocated() + materials.capacity()
+         + extraCrossings.capacity() * sizeof(extraCrossings.front());
+  }
 
   static constexpr u32 cornerAt(u32 x, u32 y, u32 z) {
     return (z * kBrickCells + y) * kBrickCells + x;
@@ -111,6 +157,8 @@ struct FieldNode {
   u32   editsBelow = 0; // authoritative bricks in this subtree, including self
   bool  edited = false; // a storage leaf even when there are cached descendants
   i8    uniform = 0;   // saturated value of a homogeneous leaf
+
+  u32   lastRequest = 0; // keep homogeneous boundary paths through this cut
 
   bool isLeaf() const { return child0 == ~0u; }
   bool hasBrick() const { return brick != ~0u; }
@@ -152,7 +200,16 @@ public:
   bool generated() const { return bool(generator_.density); }
 
   bool hasEdits() const { return !nodes_.empty() && nodes_[0].editsBelow != 0; }
-  u64 slotVersion(u32 slot) const { return versions_[slot]; }
+  struct CacheStats {
+    size_t budgetBytes = 0;
+    size_t residentBytes = 0; // includes pinned bytes, excludes authored data
+    size_t pinnedBytes = 0;
+    size_t editedBytes = 0;
+    u64 evictions = 0;
+  };
+  void setCacheBudget(size_t bytes);
+  CacheStats cacheStats() const;
+  bool pinned(const Brick& b) const { return epoch_ && b.lastUse == epoch_; }
 
   bool  empty() const { return nodes_.empty(); }
   float extent() const { return extent_; }
@@ -256,7 +313,7 @@ public:
 
   const std::vector<FieldNode>& nodes() const { return nodes_; }
   // Slot-indexed, freed slots included: FieldNode::brick indexes it directly.
-  const std::vector<Brick>&     bricks() const { return bricks_; }
+  const std::deque<Brick>&      bricks() const { return bricks_; }
   void nodeBounds(u32 node, vec3& lo, vec3& hi) const;
   u32 liveBricks() const { return static_cast<u32>(bricks_.size() - freeBricks_.size()); }
   size_t bytes() const;
@@ -268,7 +325,6 @@ private:
   struct Saved {
     u32   node = ~0u;
     Brick data{};
-    std::array<u8, kBrickVol> materials{};
     bool  wasHomogeneous = false;
     i8    uniform = 0;
   };
@@ -283,11 +339,10 @@ private:
   u32   findNode(LatticeIndex cell, i64 stride = 1) const;
   float nodeScale(u8 depth) const;
   u32   allocBrick() const;
-  void  freeBrick(u32 idx);
   // Hang a fresh brick on / take it off a node, keeping bricksBelow true on
   // the path to the root. Every brick assignment goes through these two.
   u32   attachBrick(u32 node) const;
-  void  detachBrick(u32 node);
+  void  detachBrick(u32 node) const;
   void  fillUniform(Brick& b, i8 value, float scale) const;
   // Recompute a brick's occupancy mask from its closed corner range; reads
   // the neighbours' corners, so call it once every corner has settled.
@@ -297,6 +352,9 @@ private:
   // Only the serial cut preparation grows this cache. Mesh workers read
   // stable node indices and slots after the cut has prepared all neighbours.
   friend class BrickCut;
+  void trimCache() const;
+  void pinNeighbours(LatticeIndex origin, u8 depth) const;
+  void pruneBelowCut(u32 node) const;
   void splitGenerated(u32 node) const;
   void requestBlock(LatticeIndex origin, u8 depth, std::vector<u32>& pending) const;
   void finishGeneration(const std::vector<u32>& pending) const;
@@ -324,15 +382,14 @@ private:
   std::optional<Scene> scene_;
   std::optional<Bounds> changed_;
   mutable u64 revision_ = 0;
-  mutable std::vector<u64> versions_;
-  // Sorted by edge in each derived slot. Single crossings need no metadata.
-  mutable std::vector<std::vector<std::pair<u32, int>>> extraCrossings_;
+  size_t budgetBytes_ = 64u << 20;
+  mutable u64 epoch_ = 0;
+  mutable u64 evictions_ = 0;
   mutable std::vector<FieldNode> nodes_;
-  mutable std::vector<Brick> bricks_;
-  /// Parallel per-brick corner material IDs (same slot index as `bricks_`),
-  /// kept separate from `Brick` so the GPU std430 layout of `Brick` stays
-  /// byte-for-byte unchanged.
-  mutable std::vector<std::array<u8, kBrickVol>> brickMaterials_;
+  mutable std::vector<u32> freeChildGroups_;
+  // A deque lets eviction release the payload immediately without relocating
+  // every surviving brick or keeping a vector at the largest cut's capacity.
+  mutable std::deque<Brick> bricks_;
   mutable std::vector<u32> freeBricks_;
   std::vector<EditRecord> journal_;
   float extent_     = 3.0f;
