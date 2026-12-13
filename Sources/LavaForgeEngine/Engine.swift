@@ -1209,7 +1209,7 @@ final class Engine: @unchecked Sendable {
     }
 
     func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
-        let clampedDepth = max(1, min(brickDepth, 5))
+        let clampedDepth = max(1, min(brickDepth, 6))
         let clampedExtent = max(2.0, min(extent, 1024.0))
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
         authored.update(nodeID) { $0.voxel = cfg }

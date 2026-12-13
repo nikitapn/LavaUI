@@ -1454,6 +1454,7 @@ private struct VoxelSection: View {
                         ComboBoxItem("64³ (Medium)", tag: Int32(3)),
                         ComboBoxItem("128³ (High)", tag: Int32(4)),
                         ComboBoxItem("256³ (Ultra)", tag: Int32(5)),
+                        ComboBoxItem("512³ (Max)", tag: Int32(6)),
                     ],
                     width: .pt(130)
                 )

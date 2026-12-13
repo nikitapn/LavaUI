@@ -52,7 +52,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     public var seed: UInt32
     /// Half-size of the cubic voxel domain in local units.
     public var extent: Float
-    /// Octree brick depth (`8 << brickDepth` cells/side: 2 = 32³, 3 = 64³, 4 = 128³).
+    /// Octree brick depth (`8 << brickDepth` cells/side: 2 = 32³ … 5 = 256³, 6 = 512³).
     public var brickDepth: Int32
     /// Optional binary `.cms` snapshot path (relative to `scene.json`) preserving
     /// sculpted CSG edits across saves.

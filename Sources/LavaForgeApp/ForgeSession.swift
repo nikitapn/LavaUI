@@ -597,7 +597,7 @@ final class ForgeSession: @unchecked Sendable {
         guard id >= 0 else { return }
         if let seed { voxelSeed = seed }
         if let extent { voxelExtent = max(2.0, min(extent, 1024.0)) }
-        if let brickDepth { voxelDepth = max(1, min(brickDepth, 5)) }
+        if let brickDepth { voxelDepth = max(1, min(brickDepth, 6)) }
         let s = voxelSeed, e = voxelExtent, d = voxelDepth
         link.send("SetVoxelConfig") { engine in
             try await engine.setVoxelConfig(nodeId: id, seed: s, extent: e, brickDepth: d)
