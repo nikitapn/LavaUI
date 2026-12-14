@@ -329,8 +329,16 @@ public struct OverlayView<Content: View, OverlayContent: View>: PrimitiveView {
         if let existing = att.root {
             configure(box, root: existing)
             let content = overlayContent
+            // A deferred reconcile runs when the overlay is next asked whether
+            // it is presented — during layout or emit, where the stack is
+            // empty — so it replays the `.font()` / `.theme()` in force now.
+            // Without it, a combo box under `.font(small)` opened with rows
+            // rebuilt in the default font, and shrank on the next body pass.
+            let environment = Environment.stackSnapshot
             let reconcile = {
-                existing.updateContent(ViewGraph.reconcile(existing.contentNode, with: content))
+                Environment.withRestoredStack(environment) {
+                    existing.updateContent(ViewGraph.reconcile(existing.contentNode, with: content))
+                }
             }
             if att.isPresented() {
                 att.pendingContent = nil

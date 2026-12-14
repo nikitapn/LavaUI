@@ -140,4 +140,34 @@ final class EnvironmentFontTests: XCTestCase {
         )
         XCTAssertEqual(item.font?.identity, custom.identity)
     }
+
+    /// A closed overlay keeps its newest content and applies it when it
+    /// opens — outside the walk, with no `.font()` on the stack. The
+    /// Output panel's channel picker opened in the default face and shrank
+    /// to its own on the next frame.
+    func testDeferredOverlayContentKeepsTheFontItWasGivenUnder() throws {
+        let custom = try loadFace(pixelSize: 32)
+        FontStore.default = try loadFace(pixelSize: 16)
+        var presented = false
+        let binding = Binding(get: { presented }, set: { presented = $0 })
+        func view(_ n: Int) -> some View {
+            Text("field")
+                .overlay(isPresented: binding) { Text("row \(n)") }
+                .font(custom)
+        }
+
+        let host = LayoutHost()
+        host.setRoot(view(0))
+        _ = host.calculateLayout(width: 400, height: 200)
+        // Changed while closed: held back, not reconciled.
+        host.setRoot(view(1))
+        _ = host.calculateLayout(width: 400, height: 200)
+
+        presented = true
+        let root = try XCTUnwrap(host.rootNode)
+        let overlay = try XCTUnwrap(OverlayScan.presented(in: root).first)
+        let row = try XCTUnwrap(allText(try XCTUnwrap(overlay.root)).first)
+        XCTAssertEqual(row.text, "row 1")
+        XCTAssertEqual(row.font?.identity, custom.identity, "the opened list fell back to the default face")
+    }
 }
