@@ -365,33 +365,63 @@ final class EditorPositionTests: XCTestCase {
             list.clear()
             list.emitTree(root, viewportW: Self.viewport.w, viewportH: Self.viewport.h)
         }
-        func grow(_ from: Int) { text += "\n" + (from..<(from + 50)).map { "line \($0)" }.joined(separator: "\n") }
+        var lines = 400
+        func grow() {
+            text += "\n" + ((lines + 1)...(lines + 50)).map { "line \($0)" }.joined(separator: "\n")
+            lines += 50
+        }
         func end() throws -> Int { try leaf().editing.layout.rows.last?.upperBound ?? 0 }
+        /// A plain caret at the end, scrolled there.
+        func caretAtEnd() throws {
+            controller.reveal(line: lines)
+            show(follows: true)
+            let at = try end()
+            controller.restore(EditorPosition(scrollY: try XCTUnwrap(controller.position()).scrollY, anchor: at, focus: at))
+            show(follows: true)
+        }
 
+        // At the end with a caret: followed, and the caret goes with the end.
+        // A restore queued with the text, as a reload from disk does, does
+        // not pull it back.
         show(follows: true)
-        controller.reveal(line: 400)
-        show(follows: true)
-        // As a reload from disk does: the position kept, queued with the text.
+        try caretAtEnd()
+        XCTAssertTrue(try leaf().showsEnd())
         let kept = try XCTUnwrap(controller.position())
         XCTAssertNotNil(kept.topOffset)
-        grow(401)
+        grow()
         controller.restore(kept)
         show(follows: true)
         XCTAssertTrue(try leaf().showsEnd(), "at the end: followed")
         XCTAssertEqual(controller.position()?.focus, try end(), "caret at the new end")
 
+        // At the end with a selection: followed, and the selection kept.
+        controller.reveal(line: lines)
+        show(follows: true)
+        let selected = try XCTUnwrap(controller.position())
+        XCTAssertNotEqual(selected.anchor, selected.focus, "reveal(line:) selects the line")
+        grow()
+        show(follows: true)
+        XCTAssertTrue(try leaf().showsEnd(), "followed with a selection")
+        let after = try XCTUnwrap(controller.position())
+        XCTAssertEqual(after.anchor, selected.anchor)
+        XCTAssertEqual(after.focus, selected.focus)
+
+        // Scrolled up: left alone, selection and all.
         controller.reveal(line: 10)
         show(follows: true)
-        let scrolled = try XCTUnwrap(controller.position()).scrollY
-        grow(451)
+        let scrolled = try XCTUnwrap(controller.position())
+        grow()
         show(follows: true)
         XCTAssertFalse(try leaf().showsEnd(), "scrolled up: left alone")
-        XCTAssertEqual(try XCTUnwrap(controller.position()).scrollY, scrolled, accuracy: 0.5)
+        let still = try XCTUnwrap(controller.position())
+        XCTAssertEqual(still.scrollY, scrolled.scrollY, accuracy: 0.5)
+        XCTAssertEqual(still.anchor, scrolled.anchor)
+        XCTAssertEqual(still.focus, scrolled.focus)
 
         // Off, the default: at the end, and still not followed.
-        controller.reveal(line: 500)
+        try caretAtEnd()
         show(follows: false)
-        grow(501)
+        grow()
         show(follows: false)
         XCTAssertFalse(try leaf().showsEnd(), "followed without being asked to")
     }

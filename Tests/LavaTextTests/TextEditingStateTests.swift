@@ -210,6 +210,34 @@ final class TextEditingStateTests: XCTestCase {
         s.setText("ab", keepingCursor: true)
         XCTAssertEqual(offset(s), 2, "cursor clamped into the shorter buffer")
     }
+
+    /// A log appended to keeps what the reader selected in it.
+    func testSetTextKeepingSelectionSurvivesAnAppend() {
+        var s = TextEditingState("one\ntwo\nthree\n")
+        s.setCursor(s.text.index(s.text.startIndex, offsetBy: 4))
+        s.setCursor(s.text.index(s.text.startIndex, offsetBy: 7), extending: true)
+        XCTAssertEqual(s.selectedText, "two")
+        s.setText(s.text + "four\n", keepingSelection: true)
+        XCTAssertEqual(s.selectedText, "two")
+
+        // Backwards, the focus before the anchor, is kept the same way round.
+        s.setCursor(s.text.index(s.text.startIndex, offsetBy: 13))
+        s.setCursor(s.text.index(s.text.startIndex, offsetBy: 8), extending: true)
+        s.setText(s.text + "five\n", keepingSelection: true)
+        XCTAssertEqual(s.selectedText, "three")
+        XCTAssertEqual(offset(s), 8, "focus stays where it was")
+    }
+
+    /// Text before the selection changed — a rewritten file, a log trimmed
+    /// at its start: the same offsets would select something else.
+    func testSetTextKeepingSelectionCollapsesWhenTheStartChanged() {
+        var s = TextEditingState("one\ntwo\n")
+        s.setCursor(s.text.index(s.text.startIndex, offsetBy: 4))
+        s.setCursor(s.text.index(s.text.startIndex, offsetBy: 7), extending: true)
+        s.setText("ONE\ntwo\nthree\n", keepingSelection: true)
+        XCTAssertFalse(s.hasSelection)
+        XCTAssertEqual(offset(s), 7, "the caret is kept as before")
+    }
 }
 
 // MARK: - Word selection (double-click)

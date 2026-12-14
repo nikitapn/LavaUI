@@ -557,10 +557,25 @@ public struct TextEditingState: Equatable {
     }
 
     /// Replaces the whole buffer, e.g. when the bound value changed elsewhere.
-    public mutating func setText(_ new: String, keepingCursor: Bool = false) {
-        let offset = keepingCursor
-            ? text.utf8.distance(from: text.utf8.startIndex, to: focus.samePosition(in: text.utf8)!)
+    ///
+    /// `keepingSelection` keeps the selection too, not only the caret — but
+    /// only while the text up to its far end is unchanged, as when a log is
+    /// appended to. Anything else (a file rewritten, a log trimmed at the
+    /// start) would leave the same offsets selecting other text, so the
+    /// selection collapses to the caret as it does without it.
+    public mutating func setText(_ new: String, keepingCursor: Bool = false, keepingSelection: Bool = false) {
+        let utf8 = text.utf8
+        let offset = keepingCursor || keepingSelection
+            ? utf8.distance(from: utf8.startIndex, to: focus.samePosition(in: utf8)!)
             : new.utf8.count
+        var anchorOffset: Int?
+        if keepingSelection, anchor != focus {
+            let kept = utf8.distance(from: utf8.startIndex, to: anchor.samePosition(in: utf8)!)
+            let reach = max(kept, offset)
+            if new.utf8.count >= reach, utf8.prefix(reach).elementsEqual(new.utf8.prefix(reach)) {
+                anchorOffset = kept
+            }
+        }
         text = new
         changeLog.removeAll()
         revision = Self.nextRevision()
@@ -574,7 +589,7 @@ public struct TextEditingState: Equatable {
         // and boundary-snapping both live in `index(atUTF8Offset:)`; doing them
         // here used to mean a full walk of the new buffer on every reload.
         focus = index(atUTF8Offset: offset)
-        anchor = focus
+        anchor = anchorOffset.map { index(atUTF8Offset: $0) } ?? focus
     }
 
     // MARK: Helpers

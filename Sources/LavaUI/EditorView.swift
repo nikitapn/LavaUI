@@ -1192,7 +1192,7 @@ public struct EditorView: PrimitiveView {
             leaf.cancelVim()
             leaf.caretBeforeScroll = nil
             leaf.lastCaretKeyTime = nil
-            leaf.editing.setText(text, keepingCursor: true)
+            leaf.editing.setText(text, keepingCursor: true, keepingSelection: true)
             // Before `configure` reads the row count for the gutter, not after
             // the next layout pass — otherwise a buffer that just grew from 99
             // to 100 lines measures its gutter one digit short for a frame.
@@ -1203,7 +1203,13 @@ public struct EditorView: PrimitiveView {
         // new text: following outranks it, as the reader was at the end.
         // `revealRange` clamps to the buffer, and its scroll to the bottom.
         if following, let font = leaf.font ?? FontStore.default {
-            leaf.revealRange(Int.max..<Int.max, font: font)
+            // A selection the reader made is theirs: the view follows, the
+            // selection stays. Otherwise the caret goes with the end.
+            if leaf.editing.hasSelection {
+                leaf.scrollToEnd(font: font)
+            } else {
+                leaf.revealRange(Int.max..<Int.max, font: font)
+            }
             // A restore anchors the old top row, resolved at layout — after
             // this, and it would scroll straight back.
             leaf.pendingTopLine = nil
@@ -1228,7 +1234,7 @@ public struct EditorView: PrimitiveView {
             slot.state = TextEditingState(text)
             slot.isFilled = true
         } else if slot.state.text != text {
-            slot.state.setText(text, keepingCursor: true)
+            slot.state.setText(text, keepingCursor: true, keepingSelection: true)
         }
         leaf.editingSlot = slot
         leaf.editingKey = stateKey
@@ -1759,6 +1765,19 @@ extension LeafNode {
                                  fraction.isFinite ? min(0.999, max(-1, fraction)) : 0)
         }
         ViewInvalidation.markNeedsRedraw()
+    }
+
+    /// Scrolls so the last row sits at the foot of the view, leaving the
+    /// caret and selection where they are. The same clamp `revealRange`
+    /// ends in for the last row.
+    func scrollToEnd(font: UIFont) {
+        let rows = editing.layout.rows
+        guard !rows.isEmpty else { return }
+        let visible = viewportHeight > 0
+            ? max(font.lineHeight, viewportHeight - textInset * 2)
+            : Float(max(1, maxLines)) * font.lineHeight
+        let contentHeight = documentY(ofRow: rows.count, lineHeight: font.lineHeight)
+        scrollY = max(0, contentHeight - Double(visible))
     }
 
     /// Whether the last row is on screen: scrolled all the way down, or a
