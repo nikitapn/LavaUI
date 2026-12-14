@@ -79,6 +79,13 @@ public:
     cache_.clear();
   }
   bool lod() const { return cut_.lod(); }
+  void setDualContour(bool on) {
+    if (on == dualContour_) return;
+    dualContour_ = on;
+    cache_.clear();
+    mesh_.reset();
+  }
+  bool dualContour() const { return dualContour_; }
   const BrickCut& cut() const { return cut_; }
   void setView(const std::optional<LodView>& view) { cut_.setView(view); }
   // The camera moved: re-choose the cut and remesh. No field upload.
@@ -150,6 +157,9 @@ private:
   VkPipelineLayout      pipeLayout_ = VK_NULL_HANDLE;
   VkPipeline            classifyPipe_ = VK_NULL_HANDLE;
   VkPipeline            cellsPipe_ = VK_NULL_HANDLE;
+  VkPipeline            dcClassifyPipe_ = VK_NULL_HANDLE;
+  VkPipeline            dcEdgesPipe_ = VK_NULL_HANDLE;
+  bool                  dualContour_ = false;
   VkDescriptorPool      descPool_ = VK_NULL_HANDLE;
   VkDescriptorSet       set_ = VK_NULL_HANDLE;
   VkCommandPool         cmdPool_ = VK_NULL_HANDLE;

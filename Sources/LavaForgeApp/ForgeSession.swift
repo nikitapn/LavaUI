@@ -689,11 +689,11 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
-    func applyVoxelMesher(useGpu: Bool, dualContour: Bool = false) {
+    func applyVoxelMesher(useGpu: Bool? = nil, dualContour: Bool? = nil) {
         let id = scene.selected
         guard id >= 0 else { return }
-        voxelUseGpu = useGpu && !dualContour
-        voxelDualContour = dualContour
+        if let useGpu { voxelUseGpu = useGpu }
+        if let dualContour { voxelDualContour = dualContour }
         let g = voxelUseGpu, dc = voxelDualContour
         link.send("SetVoxelMesher") { engine in
             try await engine.setVoxelMesher(nodeId: id, useGpu: g, dualContour: dc)

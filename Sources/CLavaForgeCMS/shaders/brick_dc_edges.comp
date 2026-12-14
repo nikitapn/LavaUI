@@ -1,0 +1,275 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+
+// Dual Contouring GPU mesher, pass 2: one thread per owned sign-changing
+// minimal edge from pass 1. Solves the QEF vertex of each distinct incident
+// cell (up to 4) and emits 1 or 2 crease-shaded triangles.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "cms_common.glsl"
+#include "brick_store.glsl"
+
+struct Counters {
+    uint cells;
+    uint tris;
+    uint faces;
+    uint segs;
+    uint loops;
+    uint openLoops;
+    uint pad0;
+    uint pad1;
+};
+
+struct Vertex {
+    float px, py, pz;
+    float nx, ny, nz;
+    float u, v;
+};
+
+layout(std430, binding = 4) readonly  buffer Cells { uint cells[]; };
+layout(std430, binding = 5)           buffer CounterBuf { Counters counters; };
+layout(std430, binding = 6) writeonly buffer Verts { Vertex verts[]; };
+layout(std430, binding = 8) writeonly buffer Tags  { uint tags[]; };
+layout(std430, binding = 9)           buffer JobStats { uint jobStats[]; };
+
+uint dcLevel(Entry e) { return e.level & 0xffu; }
+uint dcJobDepth() { return dcLevel(neighbours[curJob * 27u + 13u]); }
+uint dcLevelAt(i64vec3 p, int64_t S) {
+    Entry e = neighbour(p);
+    if (generated() && dcLevel(e) <= dcJobDepth()) return dcLevel(e);
+    int64_t span;
+    return dcLevel(lookup(p, 4L * S, span));
+}
+int64_t dcBrickStride(Entry e) { return 1L << (grid.x - 3 - int(e.level >> 8)); }
+
+void dcBrickFor(i64vec3 c, int64_t stride, out uint slot, out int64_t bs, out float fallback) {
+    Entry pg = neighbour(c);
+    fallback = pg.value;
+    if (stride > job.w && dcLevel(pg) <= dcJobDepth() && pg.child != kNoSlot) {
+        slot = pg.child;
+        bs = stride;
+    } else {
+        slot = pg.slot;
+        bs = dcBrickStride(pg);
+    }
+}
+
+float dcCornerValue(i64vec3 g, int64_t stride) {
+    if (!generated()) return cornerValue(g, 1L);
+    i64vec3 c = clamp(g, i64vec3(0), i64vec3(cellsPerSide() - stride));
+    uint slot;
+    int64_t bs;
+    float fallback;
+    dcBrickFor(c, stride, slot, bs, fallback);
+    if (slot == kNoSlot) return fallback;
+    uint idx = cornerAt(ivec3((c / bs) & 7L));
+    int q = sext8(bricks[slot].corner[idx >> 2], idx & 3u);
+    return float(q) / 127.0 * bricks[slot].scale;
+}
+
+bool dcCrossingAtStride(uint axis, i64vec3 g, int64_t stride, out vec3 p, out vec3 n) {
+    p = vec3(0.0);
+    n = vec3(0.0);
+    if (any(lessThan(g, i64vec3(0L))) || any(greaterThanEqual(g, i64vec3(cellsPerSide())))) return false;
+    if (!generated()) {
+        int64_t sub;
+        return crossingAtStride(axis, g, stride, p, n, sub);
+    }
+    i64vec3 g1 = g;
+    g1[axis] += stride;
+    if ((dcCornerValue(g, stride) < 0.0) == (dcCornerValue(g1, stride) < 0.0)) return false;
+    uint slot;
+    int64_t bs;
+    float fallback;
+    dcBrickFor(g, stride, slot, bs, fallback);
+    if (slot == kNoSlot) return false;
+    if (bs == stride) {
+        uint e = bricks[slot].edge[axis * kBrickVol + cornerAt(ivec3((g / bs) & 7L))];
+        p = mix(cornerPoint(g), cornerPoint(g1), float(e & 0xffffu) / 65535.0);
+        n = unpackNormal(e);
+        return true;
+    }
+    // Coarser cell edge lying on a finer neighbour's face (bs == stride / 2):
+    // take the first straddling sub-edge, matching BrickField::overlayEdge.
+    int64_t steps = stride / bs;
+    for (int64_t k = 0L; k < steps; ++k) {
+        i64vec3 sg = g;
+        sg[axis] += k * bs;
+        i64vec3 sg1 = sg;
+        sg1[axis] += bs;
+        if ((dcCornerValue(sg, bs) < 0.0) == (dcCornerValue(sg1, bs) < 0.0)) continue;
+        uint sslot;
+        int64_t sbs;
+        float sfb;
+        dcBrickFor(sg, bs, sslot, sbs, sfb);
+        if (sslot == kNoSlot) continue;
+        uint e = bricks[sslot].edge[axis * kBrickVol + cornerAt(ivec3((sg / sbs) & 7L))];
+        p = mix(cornerPoint(sg), cornerPoint(sg1), float(e & 0xffffu) / 65535.0);
+        n = unpackNormal(e);
+        return true;
+    }
+    return false;
+}
+
+struct DcVertex {
+    vec3 pos;
+    vec3 normal;
+};
+
+DcVertex solveCell(i64vec3 origin, int64_t stride) {
+    vec3 pts[12];
+    vec3 nrms[12];
+    int count = 0;
+    vec3 massPoint = vec3(0.0);
+    vec3 avgN = vec3(0.0);
+    for (uint a = 0u; a < 3u; ++a) {
+        uint eb, ec;
+        otherAxes(a, eb, ec);
+        for (int u = 0; u < 2; ++u) {
+            for (int v = 0; v < 2; ++v) {
+                i64vec3 e = origin;
+                e[eb] += int64_t(u) * stride;
+                e[ec] += int64_t(v) * stride;
+                vec3 p, nm;
+                if (!dcCrossingAtStride(a, e, stride, p, nm)) continue;
+                pts[count] = p;
+                nrms[count] = nm;
+                massPoint += p;
+                avgN += nm;
+                ++count;
+            }
+        }
+    }
+
+    vec3 lo = cornerPoint(origin);
+    vec3 hi = cornerPoint(origin + i64vec3(stride));
+    DcVertex vert;
+    if (count == 0) {
+        vert.pos = 0.5 * (lo + hi);
+        vert.normal = vec3(0.0, 1.0, 0.0);
+        return vert;
+    }
+
+    massPoint /= float(count);
+    float nLen = length(avgN);
+    vert.normal = nLen > 1e-12 ? avgN / nLen : vec3(0.0, 1.0, 0.0);
+
+    mat3 ATA = mat3(0.0);
+    vec3 ATb = vec3(0.0);
+    for (int i = 0; i < count; ++i) {
+        vec3 n = nrms[i];
+        float b = dot(n, pts[i] - massPoint);
+        ATA[0] += n * n.x;
+        ATA[1] += n * n.y;
+        ATA[2] += n * n.z;
+        ATb += n * b;
+    }
+    vec3 x, S;
+    mat3 V;
+    solveQefAta(ATA, ATb, x, S, V);
+    vec3 pt = x + massPoint;
+    float diag = length(hi - lo);
+    float slack = 1e-3 * diag;
+    if (all(greaterThanEqual(pt, lo - vec3(slack))) && all(lessThanEqual(pt, hi + vec3(slack)))) {
+        vert.pos = clamp(pt, lo, hi);
+    } else {
+        float cutoff = kQefRcond * S[0];
+        vec3 nullv[3] = vec3[3](vec3(0.0), vec3(0.0), vec3(0.0));
+        int nnull = 0;
+        for (int c = 0; c < 3; ++c) {
+            if (!(S[c] > cutoff && S[c] > 1e-12)) nullv[nnull++] = V[c];
+        }
+        vec3 q;
+        if (nearestInSpan(pt, nullv, nnull, lo, hi, 1e-5 * diag, q)) vert.pos = q;
+        else vert.pos = pullOntoSpan(pt, massPoint, lo, hi);
+    }
+    return vert;
+}
+
+void emitTri(DcVertex a, DcVertex b, DcVertex c) {
+    vec3 fn = cross(b.pos - a.pos, c.pos - a.pos);
+    float len = length(fn);
+    if (len < 1e-12) return;
+    vec3 fnu = fn / len;
+    uint ti = atomicAdd(counters.tris, 1u);
+    if (ti >= counts.z) return;
+    tags[ti] = curJob;
+    float cosCrease = domain.w;
+    DcVertex vs[3] = DcVertex[3](a, b, c);
+    for (int k = 0; k < 3; ++k) {
+        vec3 nm = dot(vs[k].normal, fnu) >= cosCrease ? vs[k].normal : fnu;
+        float m = length(nm);
+        nm = m > 1e-12 ? nm / m : fnu;
+        verts[ti * 3u + uint(k)] = Vertex(vs[k].pos.x, vs[k].pos.y, vs[k].pos.z,
+                                          nm.x, nm.y, nm.z, 0.0, 0.0);
+    }
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x;
+    if (gid >= counters.cells) return;
+    uint packed = cells[gid];
+    curJob = packed >> 11;
+    uint edgeIdx = packed & 2047u;
+
+    job = jobs[curJob];
+    int64_t S = job.w;
+    bool mixed = counts.w != 0u;
+    uint d = dcLevel(neighbours[curJob * 27u + 13u]);
+
+    uint axis = edgeIdx / 648u;
+    uint rem  = edgeIdx - axis * 648u;
+    uint ia   = rem / 81u;
+    uint rem2 = rem - ia * 81u;
+    uint ic   = rem2 / 9u;
+    uint ib   = rem2 - ic * 9u;
+
+    uint b = (axis + 1u) % 3u;
+    uint c = (axis + 2u) % 3u;
+
+    i64vec3 local = i64vec3(0L);
+    local[axis] = int64_t(ia);
+    local[b]    = int64_t(ib);
+    local[c]    = int64_t(ic);
+    i64vec3 g = job.xyz + local * S;
+    i64vec3 g1 = g;
+    g1[axis] += S;
+
+    bool neg0 = dcCornerValue(g, S) < 0.0;
+    bool neg1 = dcCornerValue(g1, S) < 0.0;
+
+    const ivec2 kQuadOff[4] = ivec2[4](ivec2(-1, -1), ivec2(0, -1), ivec2(0, 0), ivec2(-1, 0));
+    i64vec3 origin[4];
+    DcVertex v[4];
+    for (int q = 0; q < 4; ++q) {
+        i64vec3 p = g;
+        p[b] += int64_t(kQuadOff[q].x) * S;
+        p[c] += int64_t(kQuadOff[q].y) * S;
+        uint qd = mixed ? dcLevelAt(p, S) : d;
+        int64_t qs = 1L << (grid.x - 3 - int(qd));
+        origin[q] = (p / qs) * qs;
+        bool reused = false;
+        for (int prev = 0; prev < q; ++prev) {
+            if (origin[prev] == origin[q]) {
+                v[q] = v[prev];
+                reused = true;
+                break;
+            }
+        }
+        if (!reused) v[q] = solveCell(origin[q], qs);
+    }
+
+    atomicAdd(jobStats[curJob * 8u + 0u], 1u);
+
+    bool flip = !neg0 && neg1;
+    if (origin[0] != origin[1] && origin[1] != origin[2] && origin[0] != origin[2]) {
+        if (!flip) emitTri(v[0], v[1], v[2]);
+        else       emitTri(v[0], v[2], v[1]);
+    }
+    if (origin[0] != origin[2] && origin[2] != origin[3] && origin[0] != origin[3]) {
+        if (!flip) emitTri(v[0], v[2], v[3]);
+        else       emitTri(v[0], v[3], v[2]);
+    }
+}

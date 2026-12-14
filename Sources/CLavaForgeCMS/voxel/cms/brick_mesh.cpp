@@ -405,6 +405,7 @@ void BrickMesher::meshBrickDC(const BrickField& field, u32 node, Cached& out) co
   const float cosCrease = std::cos(float(hlslpp::radians(hlslpp::float1(kMeshCreaseAngleDeg))));
   std::vector<Triangle> tris;
   std::vector<vec3> normals;
+  u32 activeEdges = 0;
 
   auto emitTri = [&](const DcVertex& a, const DcVertex& b, const DcVertex& c) {
     const vec3 fn = hlslpp::cross(b.pos - a.pos, c.pos - a.pos);
@@ -480,6 +481,7 @@ void BrickMesher::meshBrickDC(const BrickField& field, u32 node, Cached& out) co
 
           // Emit 1 or 2 triangles; shared origins across 2:1 transitions collapse
           // cleanly into a single triangle.
+          ++activeEdges;
           const bool flip = !neg0 && neg1;
           if (origin[0] != origin[1] && origin[1] != origin[2] && origin[0] != origin[2]) {
             if (!flip) emitTri(v[0], v[1], v[2]);
@@ -494,7 +496,7 @@ void BrickMesher::meshBrickDC(const BrickField& field, u32 node, Cached& out) co
     }
   }
 
-  out.cells = static_cast<u32>(cellCache.size());
+  out.cells = activeEdges;
   out.shaded = buildShadedMesh(tris, kMeshCreaseAngleDeg, false, normals);
 }
 

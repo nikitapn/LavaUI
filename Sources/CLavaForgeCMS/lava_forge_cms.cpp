@@ -111,7 +111,7 @@ struct LFCmsVolume {
   float pixelError = 2.0f;
   cms::LodView lastCutView{vec3(1e30f), 0.0f, 0.0f};
 
-  bool gpuActive() const { return useGpu && !mesher.dualContour() && gpuMesher != nullptr; }
+  bool gpuActive() const { return useGpu && gpuMesher != nullptr; }
 
   // The active mesher's per-block cache, whichever it is.
   template <class Fn> void forEachCachedBrick(Fn &&fn) const {
@@ -674,6 +674,7 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
     // A settings change can invalidate the movement threshold while the
     // cut still has a camera. Preserve it to avoid a full-depth rebuild.
     vol->gpuMesher->setView(vol->mesher.cut().view());
+    vol->gpuMesher->setDualContour(vol->mesher.dualContour());
     if (rebuild) vol->rebuildAll();
     return 1;
   } catch (const std::exception &e) {
@@ -702,6 +703,7 @@ void lf_cms_set_dual_contour(LFCmsVolume *vol, int32_t enabled) {
   const bool want = (enabled != 0);
   if (vol->mesher.dualContour() == want) return;
   vol->mesher.setDualContour(want);
+  if (vol->gpuMesher) vol->gpuMesher->setDualContour(want);
   if (!vol->field.empty()) {
     vol->rebuildAll();
   }

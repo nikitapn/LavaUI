@@ -9,6 +9,8 @@
 
 #include "spv/brick_cells.h"
 #include "spv/brick_classify.h"
+#include "spv/brick_dc_classify.h"
+#include "spv/brick_dc_edges.h"
 #include "tracy/Tracy.hpp"
 
 namespace cms {
@@ -129,6 +131,8 @@ GpuBrickMesher::GpuBrickMesher(const ComputeContext& ctx) : ctx_(ctx) {
   };
   classifyPipe_ = pipeline("brick_classify", cms_brick_classify_spv, sizeof cms_brick_classify_spv);
   cellsPipe_ = pipeline("brick_cells", cms_brick_cells_spv, sizeof cms_brick_cells_spv);
+  dcClassifyPipe_ = pipeline("brick_dc_classify", cms_brick_dc_classify_spv, sizeof cms_brick_dc_classify_spv);
+  dcEdgesPipe_ = pipeline("brick_dc_edges", cms_brick_dc_edges_spv, sizeof cms_brick_dc_edges_spv);
 
   VkDescriptorPoolSize sizes[2] = {
     {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
@@ -181,6 +185,8 @@ GpuBrickMesher::~GpuBrickMesher() {
   vkDestroyDescriptorPool(ctx_.device, descPool_, nullptr);
   vkDestroyPipeline(ctx_.device, classifyPipe_, nullptr);
   vkDestroyPipeline(ctx_.device, cellsPipe_, nullptr);
+  vkDestroyPipeline(ctx_.device, dcClassifyPipe_, nullptr);
+  vkDestroyPipeline(ctx_.device, dcEdgesPipe_, nullptr);
   vkDestroyPipelineLayout(ctx_.device, pipeLayout_, nullptr);
   vkDestroyDescriptorSetLayout(ctx_.device, setLayout_, nullptr);
 }
@@ -288,6 +294,10 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
       const i64 stride = field.brickStride(n.depth);
       e.value = field.cornerValue(n.index * (stride * kBrickCells), stride);
     }
+    if (dualContour_) {
+      const u8 lvl = cut_.levelOfBrick(n.index * field.brickStride(n.depth));
+      e.level = u32(lvl) | (u32(n.depth) << 8);
+    }
     return e;
   };
   const auto encode = [&](auto&& self, u32 i) -> Entry {
@@ -304,6 +314,10 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
         e.slot = 0; // baked internal node: some descendant is occupied
     }
     shared.emplace(i, e);
+    if (dualContour_) {
+      const u8 lvl = cut_.levelOfBrick(n.index * field.brickStride(n.depth));
+      e.level = u32(lvl) | (u32(n.depth) << 8);
+    }
     return e;
   };
   for (u32 job : jobNodes_) {
@@ -318,11 +332,30 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
                                                            y < 0 ? -1 : y * span,
                                                            z < 0 ? -1 : z * span))
                                  .clamped(cut_.grid() - 1);
+          const u8 cutLevel = cut_.levelOfBrick(probe);
           u32 i = 0;
           for (int d = 0; d < n.depth && !field.nodes()[i].isLeaf(); ++d)
             i = field.nodes()[i].child0 + probe.octant(field.brickDepth() - d - 1);
           Entry e = encode(encode, i);
-          e.level = cut_.levelOfBrick(probe);
+          if (!dualContour_) {
+            e.level = u32(cutLevel);
+          } else if (field.generated() && cutLevel <= n.depth) {
+            // Keep the depth-d brick in e.slot for S-stride queries, and stash
+            // the depth-(d-1) brick slot in e.child for 2*S-stride QEF solves
+            // so a fine job reads the exact same coarse bricks as its coarse
+            // neighbour (flagged by cutLevel <= jobDepth).
+            u32 parentBrick = ~0u;
+            if (n.depth > 0) {
+              u32 pi = 0;
+              for (int d = 0; d < n.depth - 1 && !field.nodes()[pi].isLeaf(); ++d)
+                pi = field.nodes()[pi].child0 + probe.octant(field.brickDepth() - d - 1);
+              parentBrick = field.nodes()[pi].brick;
+            }
+            e.child = parentBrick;
+            e.level = u32(cutLevel) | (u32(field.nodes()[i].depth) << 8);
+          } else if (e.child == ~0u) {
+            e.level = u32(cutLevel) | (u32(field.nodes()[i].depth) << 8);
+          }
           neighbours.push_back(e);
         }
   }
@@ -364,6 +397,14 @@ void GpuBrickMesher::stageField(const BrickField& field, const vec3* lo, const v
     for (auto* table : {&neighbours, &children})
       for (Entry& e : *table)
         if (e.slot != ~0u) e.slot = deviceSlot[e.slot];
+    if (dualContour_) {
+      for (size_t k = 0; k < neighbours.size(); ++k) {
+        Entry& e = neighbours[k];
+        const u8 jobDepth = field.nodes()[jobNodes_[k / 27]].depth;
+        if ((e.level & 0xffu) <= jobDepth && e.child != ~0u)
+          e.child = deviceSlot[e.child];
+      }
+    }
   } else if (full) {
     for (u32 i = 0; i < src.size(); ++i) slots.push_back(i);
   } else {
@@ -500,7 +541,9 @@ void GpuBrickMesher::run(const BrickField& field) {
   const VkDeviceSize statBytes = std::max<VkDeviceSize>(VkDeviceSize(jobs) * kJobStatWords * 4, 4);
   ensure(jobStats_, statBytes,
          kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Device);
-  const u32 cellCap = std::max<u32>(jobs * kBrickVol, 1);
+  constexpr u32 kDcEdgesPerJob = 1944u; // 3 * 8 * 9 * 9
+  const u32 pass1PerJob = dualContour_ ? kDcEdgesPerJob : kBrickVol;
+  const u32 cellCap = std::max<u32>(jobs * pass1PerJob, 1);
   ensure(cells_, cellCap * sizeof(u32), kSsbo, Memory::Device);
 
   auto* params = static_cast<GpuParams*>(params_.mapped);
@@ -533,14 +576,15 @@ void GpuBrickMesher::run(const BrickField& field) {
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                          0, 1, &mb, 0, nullptr, 0, nullptr);
     if (jobs > 0) {
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, classifyPipe_);
-      dispatch(cmd, jobs * kBrickVol);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                        dualContour_ ? dcClassifyPipe_ : classifyPipe_);
+      dispatch(cmd, jobs * pass1PerJob);
     }
   });
   copies_.clear();
   const u32 cells = std::min(counters->cells, cellCap);
 
-  u32 triCap = std::max<u32>(cells * kTrisPerCell, 1);
+  u32 triCap = std::max<u32>(cells * (dualContour_ ? 2u : kTrisPerCell), 1);
   for (int attempt = 0; attempt < 2 && cells > 0; ++attempt) {
     ensure(verts_, VkDeviceSize(triCap) * 3 * sizeof(GpuMeshVertex), kVertexOut, Memory::Device);
     ensure(tags_, VkDeviceSize(triCap) * sizeof(u32), kSsbo | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
@@ -556,7 +600,8 @@ void GpuBrickMesher::run(const BrickField& field) {
       fb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
       vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                            0, 1, &fb, 0, nullptr, 0, nullptr);
-      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, cellsPipe_);
+      vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE,
+                        dualContour_ ? dcEdgesPipe_ : cellsPipe_);
       dispatch(cmd, cells);
     });
     if (counters->tris <= triCap) break;

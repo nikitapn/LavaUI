@@ -1353,11 +1353,11 @@ final class Engine: @unchecked Sendable {
 
     func setVoxelMesher(nodeID: Int32, useGpu: Bool, dualContour: Bool) {
         guard let renderer, var entry = cmsVolumes[nodeID] else { return }
-        entry.useGpu = useGpu && !dualContour
+        entry.useGpu = useGpu
         entry.dualContour = dualContour
         cmsVolumes[nodeID] = entry
         lf_cms_set_dual_contour(entry.vol, dualContour ? 1 : 0)
-        lf_cms_set_use_gpu(entry.vol, entry.useGpu ? 1 : 0)
+        lf_cms_set_use_gpu(entry.vol, useGpu ? 1 : 0)
         invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
         dirty = true
     }

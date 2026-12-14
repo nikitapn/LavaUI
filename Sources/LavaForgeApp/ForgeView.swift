@@ -1482,14 +1482,17 @@ private struct VoxelSection: View {
             HStack(alignment: .center, spacing: 6) {
                 Text("Mesher", color: Theme.current.textSecondary)
                 Spacer()
-                Button("CMS", style: (!session.voxelUseGpu && !session.voxelDualContour) ? activeBtn : btn) {
-                    session.applyVoxelMesher(useGpu: false, dualContour: false)
+                Button("CMS", style: !session.voxelDualContour ? activeBtn : btn) {
+                    session.applyVoxelMesher(dualContour: false)
                 }
                 Button("DC", style: session.voxelDualContour ? activeBtn : btn) {
-                    session.applyVoxelMesher(useGpu: false, dualContour: true)
+                    session.applyVoxelMesher(dualContour: true)
+                }
+                Button("CPU", style: !session.voxelUseGpu ? activeBtn : btn) {
+                    session.applyVoxelMesher(useGpu: false)
                 }
                 Button("GPU", style: session.voxelUseGpu ? activeBtn : btn) {
-                    session.applyVoxelMesher(useGpu: true, dualContour: false)
+                    session.applyVoxelMesher(useGpu: true)
                 }
             }
             Divider()
@@ -1691,11 +1694,12 @@ private struct VoxelSection: View {
                     Text("\(st.triangles) tris · \(st.cachedBricks) bricks (\(st.remeshedBricks) remeshed)",
                          color: Theme.current.textDim)
                     if st.usingGpu {
-                        Text(String(format: "[GPU] stage %.2f ms · gpu %.2f ms · edits %u",
+                        let tag = session.voxelDualContour ? "DC GPU" : "CMS GPU"
+                        Text(String(format: "[\(tag)] stage %.2f ms · gpu %.2f ms · edits %u",
                                     st.remeshMs, st.gpuMs, st.edits),
                              color: Theme.current.textDim)
                     } else {
-                        let tag = session.voxelDualContour ? "DC" : "CMS"
+                        let tag = session.voxelDualContour ? "DC CPU" : "CMS CPU"
                         Text(String(format: "[\(tag)] remesh %.2f ms · asm %.2f ms · edits %u",
                                     st.remeshMs, st.assembleMs, st.edits),
                              color: Theme.current.textDim)

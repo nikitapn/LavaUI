@@ -1,0 +1,120 @@
+#version 450
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+#extension GL_GOOGLE_include_directive : require
+
+// Dual Contouring GPU mesher, pass 1: one thread per candidate edge of every
+// job (3 axes * 8 * 9 * 9 = 1944 edges per job). Appends the sign-changing
+// minimal edges owned by this job so pass 2 emits each quad exactly once.
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+#include "cms_common.glsl"
+#include "brick_store.glsl"
+
+const uint kDcEdgesPerJob = 1944u; // 3 * 8 * 9 * 9
+
+struct Counters {
+    uint cells;
+    uint tris;
+    uint faces;
+    uint segs;
+    uint loops;
+    uint openLoops;
+    uint pad0;
+    uint pad1;
+};
+
+layout(std430, binding = 4) writeonly buffer Cells { uint cells[]; }; // (job << 11) | edgeIdx
+layout(std430, binding = 5) buffer CounterBuf { Counters counters; };
+
+uint dcLevel(Entry e) { return e.level & 0xffu; }
+uint dcJobDepth() { return dcLevel(neighbours[curJob * 27u + 13u]); }
+uint dcLevelAt(i64vec3 p, int64_t S) {
+    Entry e = neighbour(p);
+    if (generated() && dcLevel(e) <= dcJobDepth()) return dcLevel(e);
+    int64_t span;
+    return dcLevel(lookup(p, 4L * S, span));
+}
+int64_t dcBrickStride(Entry e) { return 1L << (grid.x - 3 - int(e.level >> 8)); }
+
+float dcCornerValue(i64vec3 g, int64_t stride) {
+    if (!generated()) return cornerValue(g, 1L);
+    i64vec3 c = clamp(g, i64vec3(0), i64vec3(cellsPerSide() - stride));
+    Entry pg = neighbour(c);
+    if (pg.slot == kNoSlot) return pg.value;
+    int64_t bs = dcBrickStride(pg);
+    uint idx = cornerAt(ivec3((c / bs) & 7L));
+    int q = sext8(bricks[pg.slot].corner[idx >> 2], idx & 3u);
+    return float(q) / 127.0 * bricks[pg.slot].scale;
+}
+
+void main() {
+    uint gid = gl_GlobalInvocationID.y * gl_NumWorkGroups.x * 64u + gl_GlobalInvocationID.x;
+    curJob = gid / kDcEdgesPerJob;
+    if (curJob >= counts.x) return;
+    uint edgeIdx = gid - curJob * kDcEdgesPerJob;
+
+    job = jobs[curJob];
+    int64_t S = job.w;
+    int64_t total = cellsPerSide();
+    bool mixed = counts.w != 0u;
+
+    uint axis = edgeIdx / 648u;
+    uint rem  = edgeIdx - axis * 648u;
+    uint ia   = rem / 81u;
+    uint rem2 = rem - ia * 81u;
+    uint ic   = rem2 / 9u;
+    uint ib   = rem2 - ic * 9u;
+
+    if (!mixed && (ib == 8u || ic == 8u)) return;
+
+    uint b = (axis + 1u) % 3u;
+    uint c = (axis + 2u) % 3u;
+
+    i64vec3 local = i64vec3(0L);
+    local[axis] = int64_t(ia);
+    local[b]    = int64_t(ib);
+    local[c]    = int64_t(ic);
+    i64vec3 g = job.xyz + local * S;
+    i64vec3 g1 = g;
+    g1[axis] += S;
+
+    if (any(lessThan(g, i64vec3(0L))) || any(greaterThanEqual(g, i64vec3(total)))) return;
+    if (any(lessThan(g1, i64vec3(0L))) || any(greaterThanEqual(g1, i64vec3(total)))) return;
+    if (g[b] < S || g[c] < S) return;
+
+    bool neg0 = dcCornerValue(g, S) < 0.0;
+    bool neg1 = dcCornerValue(g1, S) < 0.0;
+    if (neg0 == neg1) return;
+
+    uint d = dcLevel(neighbours[curJob * 27u + 13u]);
+    const ivec2 kQuadOff[4] = ivec2[4](ivec2(-1, -1), ivec2(0, -1), ivec2(0, 0), ivec2(-1, 0));
+    i64vec3 qCell[4];
+    uint qDepth[4];
+    uint maxD = 0u;
+    for (int q = 0; q < 4; ++q) {
+        i64vec3 p = g;
+        p[b] += int64_t(kQuadOff[q].x) * S;
+        p[c] += int64_t(kQuadOff[q].y) * S;
+        if (any(lessThan(p, i64vec3(0L))) || any(greaterThanEqual(p, i64vec3(total)))) return;
+        qCell[q] = p;
+        qDepth[q] = mixed ? dcLevelAt(p, S) : d;
+        maxD = max(maxD, qDepth[q]);
+    }
+    if (maxD != d) return;
+
+    // Canonical owner quadrant priority: (0,0)=q2, (-1,0)=q3, (0,-1)=q1, (-1,-1)=q0.
+    const int kOwnerOrder[4] = int[4](2, 3, 1, 0);
+    int ownerQ = -1;
+    for (int k = 0; k < 4; ++k) {
+        int q = kOwnerOrder[k];
+        if (qDepth[q] == d) { ownerQ = q; break; }
+    }
+    if (ownerQ < 0) return;
+
+    i64vec3 ownerLocal = (qCell[ownerQ] - job.xyz) / S;
+    if (any(lessThan(ownerLocal, i64vec3(0L))) || any(greaterThanEqual(ownerLocal, i64vec3(8L)))) return;
+
+    uint dst = atomicAdd(counters.cells, 1u);
+    if (dst < counts.y) cells[dst] = (curJob << 11) | edgeIdx;
+}
