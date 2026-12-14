@@ -612,6 +612,11 @@ private struct Viewport: View {
                                 session.setSculpt(shape: (session.sculptShape + 1) % 3)
                             }
                             .agentId("sculpt-shape")
+                            Button(session.sculptPlacement == 1 ? "Free" : "Surface",
+                                   style: session.sculptPlacement == 1 ? gizmoActive : gizmoBtn) {
+                                session.setSculpt(placement: (session.sculptPlacement + 1) % 2)
+                            }
+                            .agentId("sculpt-placement")
                             if session.sculptShape == 2 {
                                 // Kept to two buttons: the toolbar shares the
                                 // viewport's top edge with the shading menu. The
@@ -1498,6 +1503,16 @@ private struct VoxelSection: View {
                     session.setSculpt(shape: (session.sculptShape + 1) % 3)
                 }
             }
+            HStack(alignment: .center, spacing: 6) {
+                Text("Placement", color: Theme.current.textSecondary)
+                Spacer()
+                Button("Surface", style: session.sculptPlacement == 0 ? activeBtn : btn) {
+                    session.setSculpt(placement: 0)
+                }
+                Button("Free", style: session.sculptPlacement == 1 ? activeBtn : btn) {
+                    session.setSculpt(placement: 1)
+                }
+            }
             if session.sculptShape == 2 {
                 HStack(alignment: .center, spacing: 6) {
                     Text("Stamp", color: Theme.current.textSecondary)
@@ -1507,13 +1522,63 @@ private struct VoxelSection: View {
                         session.loadStampDialog()
                     }
                 }
+            }
+            if session.sculptPlacement == 1 {
                 FluidSlider(
-                    label: "Stamp Yaw",
+                    label: "Distance",
+                    value: session.sculptDistance,
+                    range: 1.0...max(4096.0, session.sculptRadius * 8.0),
+                    decimals: 0
+                ) { session.setSculpt(distance: $0) }
+                FluidSlider(
+                    label: "Yaw",
                     value: session.sculptYaw,
                     range: 0...360,
-                    step: 15,
+                    step: 5,
                     decimals: 0
                 ) { session.setSculpt(yaw: $0) }
+                FluidSlider(
+                    label: "Pitch",
+                    value: session.sculptPitch,
+                    range: -180...180,
+                    step: 5,
+                    decimals: 0
+                ) { session.setSculpt(pitch: $0) }
+                FluidSlider(
+                    label: "Roll",
+                    value: session.sculptRoll,
+                    range: -180...180,
+                    step: 5,
+                    decimals: 0
+                ) { session.setSculpt(roll: $0) }
+                HStack(alignment: .center, spacing: 6) {
+                    Button("Reset Rotation", style: btn) {
+                        session.setSculpt(yaw: 0, pitch: 0, roll: 0)
+                    }
+                    Spacer()
+                }
+            } else {
+                let offsetRange = max(1.0, session.sculptRadius)
+                HStack(alignment: .center, spacing: 6) {
+                    FluidSlider(
+                        label: "Vertical Offset",
+                        value: session.sculptVerticalOffset,
+                        range: -offsetRange...offsetRange,
+                        decimals: offsetRange >= 50 ? 0 : 1
+                    ) { session.setSculpt(verticalOffset: $0) }
+                    Button("0", style: btn) {
+                        session.setSculpt(verticalOffset: 0)
+                    }
+                }
+                if session.sculptShape == 1 || session.sculptShape == 2 {
+                    FluidSlider(
+                        label: session.sculptShape == 2 ? "Stamp Yaw" : "Box Yaw",
+                        value: session.sculptYaw,
+                        range: 0...360,
+                        step: 5,
+                        decimals: 0
+                    ) { session.setSculpt(yaw: $0) }
+                }
             }
             HStack(alignment: .center, spacing: 6) {
                 Text("Material", color: Theme.current.textSecondary)
@@ -1533,10 +1598,12 @@ private struct VoxelSection: View {
             FluidSlider(
                 label: session.sculptShape == 2 ? "Stamp Size" : "Brush Radius",
                 value: session.sculptRadius,
-                // A stamp is a whole model (a volcano on a big terrain), a
-                // sphere or box a tool tip.
-                range: session.sculptShape == 2 ? 1.0...1024.0 : 0.5...16.0,
-                decimals: session.sculptShape == 2 ? 0 : 1
+                // Up to 4096 so large features (volcanoes, mountain ranges) can
+                // be stamped onto a planet.
+                range: session.sculptShape == 2
+                    ? 1.0...4096.0
+                    : (session.planetSelected ? 1.0...4096.0 : 0.5...64.0),
+                decimals: session.sculptShape == 2 || session.planetSelected ? 0 : 1
             ) { session.setSculpt(radius: $0) }
             HStack(alignment: .center, spacing: 6) {
                 Button("Undo Stroke", style: btn) { session.sculptUndo() }

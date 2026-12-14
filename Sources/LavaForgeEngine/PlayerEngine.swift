@@ -455,7 +455,7 @@ final class PlayerEngine: @unchecked Sendable {
                     lf_renderer_draw_target(
                         renderer, 0, slot, &cam, inst.baseAddress, UInt32(inst.count),
                         vols.baseAddress, UInt32(vols.count), 1,
-                        nil, 0, nil, 0
+                        nil, 0, 0, nil, 0
                     )
                 }
             }

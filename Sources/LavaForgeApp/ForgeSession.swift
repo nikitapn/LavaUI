@@ -61,16 +61,24 @@ final class ForgeSession: @unchecked Sendable {
     var sculptShape: UInt8 = 0
     /// For a stamp, half its longest side once placed.
     var sculptRadius: Float = 3.0
-    /// A stamp's turn about the node's up axis, degrees.
+    /// Brush rotation in degrees (Surface uses yaw about up/gravity; Free uses yaw/pitch/roll).
     var sculptYaw: Float = 0
+    var sculptPitch: Float = 0
+    var sculptRoll: Float = 0
+    /// 0 = Surface (raycast + planet gravity alignment + vertical offset), 1 = Free (camera ray at distance).
+    var sculptPlacement: UInt8 = 0
+    /// Camera-to-brush distance in Free placement mode.
+    var sculptDistance: Float = 20.0
+    /// Offset along the local up/gravity axis in Surface placement mode (negative sinks into surface).
+    var sculptVerticalOffset: Float = 0
     /// The model the stamp was baked from; re-sent if the engine restarts.
     var stampPath: String?
     /// True from asking for a stamp until the engine says it is baked.
     var stampLoading = false
     @ObservationIgnored private var stampResetsSize = false
     /// Samples along the model's longest side. 128 keeps a crater rim crisp
-    /// at a few seconds' bake; the engine clamps it to 16...256.
-    static let stampResolution: Int32 = 128
+    /// at a few seconds' bake; the engine clamps it to 16...512.
+    static let stampResolution: Int32 = 256
     var stampName: String? {
         stampPath.map { (($0 as NSString).lastPathComponent as NSString).deletingPathExtension }
     }
@@ -534,21 +542,40 @@ final class ForgeSession: @unchecked Sendable {
         shape: UInt8? = nil,
         radius: Float? = nil,
         material: UInt8? = nil,
-        yaw: Float? = nil
+        yaw: Float? = nil,
+        pitch: Float? = nil,
+        roll: Float? = nil,
+        placement: UInt8? = nil,
+        distance: Float? = nil,
+        verticalOffset: Float? = nil
     ) {
         if let active { sculptActive = active }
         if let op { sculptOp = op % 3 }
         if let shape { sculptShape = shape % 3 }
-        if let radius { sculptRadius = max(0.25, min(radius, 1024.0)) }
+        if let radius { sculptRadius = max(0.25, min(radius, 4096.0)) }
         if let material { sculptMaterial = material % 5 }
         if let yaw {
             let wrapped = yaw.truncatingRemainder(dividingBy: 360)
             sculptYaw = wrapped < 0 ? wrapped + 360 : wrapped
         }
+        if let pitch { sculptPitch = max(-180.0, min(pitch, 180.0)) }
+        if let roll { sculptRoll = max(-180.0, min(roll, 180.0)) }
+        if let placement {
+            sculptPlacement = placement % 2
+            if sculptPlacement == 1 && distance == nil {
+                sculptDistance = max(sculptDistance, sculptRadius * 3.0)
+            }
+        }
+        if let distance { sculptDistance = max(0.5, min(distance, 32768.0)) }
+        if let verticalOffset { sculptVerticalOffset = max(-4096.0, min(verticalOffset, 4096.0)) }
         let a = sculptActive, o = sculptOp, sh = sculptShape, r = sculptRadius
-        let m = sculptMaterial, y = sculptYaw
+        let m = sculptMaterial, y = sculptYaw, p = sculptPitch, rl = sculptRoll
+        let pl = sculptPlacement, d = sculptDistance, vo = sculptVerticalOffset
         link.send("SetSculptBrush") { engine in
-            try await engine.setSculptBrush(active: a, op: o, shape: sh, radius: r, material: m, yaw: y)
+            try await engine.setSculptBrush(
+                active: a, op: o, shape: sh, radius: r, material: m,
+                yaw: y, pitch: p, roll: rl, placement: pl, distance: d, verticalOffset: vo
+            )
         }
     }
 

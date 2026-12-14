@@ -1064,8 +1064,10 @@ HermiteEdge BrickField::overlayEdge(int axis, LatticeIndex g, i64 stride, int* c
     const auto l = g / stride - n.index * kBrickCells;
     return authoredBrick(node)->edge[Brick::edgeAt(axis, l.x, l.y, l.z)];
   }
-  if (overlayOwner(g) != ~0u) {
-    // A finer brush or transition is interpolating a coarser stored brick.
+  const auto far = end.clamped(cellsPerSide() - stride);
+  if (overlayOwner(g) != ~0u || overlayOwner(far) != ~0u) {
+    // A finer brush or transition is interpolating a coarser stored brick, or
+    // an unedited brick's outgoing edge crosses into an edited neighbour.
     return generateEdge(function(), cornerPoint(g), cornerPoint(end));
   }
   return generateEdge(generator_.density, cornerPoint(g), cornerPoint(end));
@@ -1103,6 +1105,12 @@ void BrickField::invalidateOverlay(const Bounds& bounds) {
     nodeBounds(i, lo, hi);
     if (hlslpp::any(hi < bounds.lo) || hlslpp::any(lo > bounds.hi)) return;
     n.uniform = inherited || n.editsBelow ? 0 : uniformSign(generator_.density, i);
+    if (n.hasBrick()) {
+      // A neighbour touching this brick's low faces reads its stored edges;
+      // include this brick's full bounds so mesh caches remesh that neighbour.
+      changed_->lo = hlslpp::min(changed_->lo, lo);
+      changed_->hi = hlslpp::max(changed_->hi, hi);
+    }
     if (!n.edited) detachBrick(i);
     else if (n.hasBrick()) markChanged(i);
     if (!n.isLeaf())
@@ -1115,9 +1123,21 @@ void BrickField::prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>&
                              EditStats& st) {
   const vec3 half = (s.aabbHi() - s.aabbLo()) * 0.5f;
   const float radius = std::max({float(half.x), float(half.y), float(half.z), cellSize()});
-  const int depth = std::clamp(s.targetDepth < 0
-    ? int(std::round(std::log2(extent_ / radius))) : s.targetDepth, 0, brickDepth_);
-  const float margin = nodeScale(u8(depth)) / kValueCells;
+  int autoDepth = int(std::round(std::log2(extent_ / radius)));
+  if (s.isStamp && s.stamp.grid && s.stamp.scale > 0.0f) {
+    // A stamp carries a baked SDF grid whose detail lives at its own cell
+    // spacing, not one coarse 8-cell brick across the whole model. Match the
+    // stamp's world-space sample spacing, capped at 256 cells along the
+    // longest side so a very dense bake cannot explode brick counts.
+    constexpr float kMaxStampAutoCells = 256.0f;
+    const float stampCell = std::max(s.stamp.grid->spacing() * s.stamp.scale,
+                                     (2.0f * radius) / kMaxStampAutoCells);
+    const float targetBrick = float(kBrickCells) * stampCell;
+    autoDepth = std::max(autoDepth, int(std::round(std::log2((2.0f * extent_) / targetBrick))));
+  }
+  const int depth = std::clamp(s.targetDepth < 0 ? autoDepth : s.targetDepth, 0, brickDepth_);
+  const float targetScale = nodeScale(u8(depth));
+  const float margin = targetScale / kValueCells;
   const vec3 lo = s.aabbLo() - vec3(margin);
   const vec3 hi = s.aabbHi() + vec3(margin);
   rec.bounds = {lo, hi};
@@ -1129,7 +1149,21 @@ void BrickField::prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>&
     const auto n = nodes_[i];
     vec3 a, b;
     nodeBounds(i, a, b);
-    const bool hit = !(hlslpp::any(b < lo) || hlslpp::any(a > hi));
+    bool hit = !(hlslpp::any(b < lo) || hlslpp::any(a > hi));
+    if (hit) {
+      // The brush SDF is 1-Lipschitz; skip subtrees whose closed box clears
+      // the brush's influence band, and skip unedited uniform subtrees where
+      // the CSG op is a no-op. This leaves air and untouched ground unedited
+      // so view LOD stays full-resolution right up to the stamp's surface.
+      const vec3 c = (a + b) * 0.5f;
+      const float halfDiag = float(hlslpp::length(b - c));
+      const float reach = n.edited ? nodeScale(n.depth) : targetScale;
+      if (s.distance(c) > halfDiag + margin + reach) hit = false;
+      else if (!n.edited && !n.editsBelow && n.uniform != 0 && !s.paintOnly) {
+        if (s.add && n.uniform < 0 && s.material == 0) hit = false;
+        else if (!s.add && n.uniform > 0) hit = false;
+      }
+    }
     if (!hit && !inherited) return;
     if (n.edited) {
       rec.at.emplace(i, u32(rec.saved.size()));
@@ -1159,9 +1193,12 @@ void BrickField::prepareEdit(const Stroke& s, EditRecord& rec, std::vector<u32>&
     auto& n = nodes_[i];
     bricks_[n.brick] = Brick{};
     bricks_[n.brick].owner = i;
+  }
+  parallelFor(rec.created.size(), [&](size_t k) {
+    const u32 i = rec.created[k];
     fillCorners(generator_.density, i);
     bakeEdges(generator_.density, i, true);
-  }
+  });
   for (const auto& saved : rec.saved)
     if (nodes_[saved.node].depth < depth) setEdited(saved.node, false);
   for (u32 i : rec.created) setEdited(i, true);
@@ -1309,7 +1346,7 @@ void BrickField::resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,
 
 EditStats BrickField::applyStroke(const Stroke& s) {
   ZoneScopedN("BrickField stroke");
-  EditPages::Batch batch(pages_.get(), 1);
+  EditPages::Batch batch(pages_.get(), workerCount());
   EditStats st;
   if (nodes_.empty()) return st;
 
@@ -1379,12 +1416,15 @@ EditStats BrickField::applyStroke(const Stroke& s) {
   else visit(visit, 0);
 
   // Resolve every corner before edges read across brick boundaries.
-  for (u32 idx : touched) {
+  std::atomic<u32> cornersChanged{0};
+  parallelFor(touched.size(), [&](size_t k) {
+    const u32 idx = touched[k];
     FieldNode& n = nodes_[idx];
     Brick& b = bricks_[n.brick];
     const i64 stride = brickStride(n.depth);
     const float spacing = cell * float(stride);
     const LatticeIndex base = n.index * int(kBrickCells);
+    u32 changed = 0;
     for (u32 z = 0; z < kBrickCells; ++z) {
       for (u32 y = 0; y < kBrickCells; ++y) {
         for (u32 x = 0; x < kBrickCells; ++x) {
@@ -1395,7 +1435,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
           if (s.paintOnly) {
             if (d <= spacing && b.material(ci) != s.material) {
               b.setMaterial(ci, s.material);
-              ++st.cornersChanged;
+              ++changed;
             }
             continue;
           }
@@ -1403,7 +1443,7 @@ EditStats BrickField::applyStroke(const Stroke& s) {
           const i8 q = packValue(nv, b.scale);
           if (q != b.corner[ci]) {
             b.corner[ci] = q;
-            ++st.cornersChanged;
+            ++changed;
           }
           if (s.material != 0 && d <= spacing) {
             b.setMaterial(ci, s.material);
@@ -1411,14 +1451,29 @@ EditStats BrickField::applyStroke(const Stroke& s) {
         }
       }
     }
-  }
+    if (changed) cornersChanged.fetch_add(changed, std::memory_order_relaxed);
+  });
+  st.cornersChanged += cornersChanged.load(std::memory_order_relaxed);
 
   // --- phase B: edges ------------------------------------------------------
-  if (!s.paintOnly)
-    for (u32 idx : touched) resolveEdges(s, rec, idx, st);
+  if (!s.paintOnly) {
+    std::atomic<u32> edgesKept{0}, edgesFromBrush{0}, edgesInterpolated{0}, edgesAmbiguous{0};
+    parallelFor(touched.size(), [&](size_t k) {
+      EditStats local;
+      resolveEdges(s, rec, touched[k], local);
+      if (local.edgesKept)         edgesKept.fetch_add(local.edgesKept, std::memory_order_relaxed);
+      if (local.edgesFromBrush)    edgesFromBrush.fetch_add(local.edgesFromBrush, std::memory_order_relaxed);
+      if (local.edgesInterpolated) edgesInterpolated.fetch_add(local.edgesInterpolated, std::memory_order_relaxed);
+      if (local.edgesAmbiguous)    edgesAmbiguous.fetch_add(local.edgesAmbiguous, std::memory_order_relaxed);
+    });
+    st.edgesKept         += edgesKept.load(std::memory_order_relaxed);
+    st.edgesFromBrush    += edgesFromBrush.load(std::memory_order_relaxed);
+    st.edgesInterpolated += edgesInterpolated.load(std::memory_order_relaxed);
+    st.edgesAmbiguous    += edgesAmbiguous.load(std::memory_order_relaxed);
+  }
   if (generated()) {
-    for (u32 i : rec.created) refreshOccupancy(i);
-    for (u32 i : touched) refreshOccupancy(i);
+    parallelFor(rec.created.size(), [&](size_t k) { refreshOccupancy(rec.created[k]); });
+    parallelFor(touched.size(), [&](size_t k) { refreshOccupancy(touched[k]); });
     trimEdits();
     return st;
   }

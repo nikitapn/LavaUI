@@ -180,8 +180,8 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func resetScene() { engine.resetScene() }
     override func importModel(path: String) throws -> ForgeImport { try engine.importModel(path) }
     override func setEnvironment(path: String) throws { engine.setEnvironment(path) }
-    override func setSculptBrush(active: Bool, op: UInt8, shape: UInt8, radius: Float, material: UInt8, yaw: Float) {
-        engine.setSculptBrush(active: active, op: op, shape: shape, radius: radius, material: material, yaw: yaw)
+    override func setSculptBrush(active: Bool, op: UInt8, shape: UInt8, radius: Float, material: UInt8, yaw: Float, pitch: Float, roll: Float, placement: UInt8, distance: Float, verticalOffset: Float) {
+        engine.setSculptBrush(active: active, op: op, shape: shape, radius: radius, material: material, yaw: yaw, pitch: pitch, roll: roll, placement: placement, distance: distance, verticalOffset: verticalOffset)
     }
     override func loadSculptStamp(path: String, resolution: Int32) {
         engine.loadSculptStamp(path: path, resolution: resolution)

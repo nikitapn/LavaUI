@@ -25,6 +25,7 @@ LFRenderer::~LFRenderer() {
     if (shadowCube) vmaDestroyImage(gpu.allocator, shadowCube, shadowCubeAlloc);
     if (shadowSampler) vkDestroySampler(gpu.device, shadowSampler, nullptr);
     if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
+    if (depthLinePipeline) vkDestroyPipeline(gpu.device, depthLinePipeline, nullptr);
     if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
     if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
@@ -263,6 +264,7 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
                             uint32_t step_volumes,
                             const LFOverlayVertex *overlay_lines,
                             uint32_t overlay_line_vertices,
+                            uint32_t depth_line_vertices,
                             const LFOverlayVertex *overlay_tris,
                             uint32_t overlay_tri_vertices) {
   LF_CPU_ZONE("lf_renderer_draw_target");
@@ -289,7 +291,8 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   }
   {
     LF_CPU_ZONE("record");
-    r->record(t, b, *camera, frame, step_volumes != 0, lineCount, triCount);
+    const uint32_t depthLines = std::min(depth_line_vertices, lineCount);
+    r->record(t, b, *camera, frame, step_volumes != 0, lineCount, depthLines, triCount);
   }
 
   VkSubmitInfo submit{
@@ -334,7 +337,7 @@ int lf_renderer_draw(LFRenderer *r, uint32_t index, const LFCamera *camera,
                      uint32_t overlay_tri_vertices) {
   return lf_renderer_draw_target(r, 0, index, camera, instances, count, volumes,
                                  volume_count, 1, overlay_lines,
-                                 overlay_line_vertices, overlay_tris,
+                                 overlay_line_vertices, 0, overlay_tris,
                                  overlay_tri_vertices);
 }
 

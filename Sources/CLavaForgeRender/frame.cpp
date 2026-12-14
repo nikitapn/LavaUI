@@ -326,7 +326,8 @@ void LFRenderer::drawOpaque(VkCommandBuffer cmd, const Buffer &b, const Frame &f
 }
 
 void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
-                        bool stepVolumes, uint32_t overlayLineVertices, uint32_t overlayTriVertices) {
+                        bool stepVolumes, uint32_t overlayLineVertices, uint32_t depthLineVertices,
+                        uint32_t overlayTriVertices) {
   VkCommandBufferBeginInfo begin{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
     .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -619,6 +620,11 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                        VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                        0, sizeof push, &push);
   }
+  if (depthLineVertices > 0 && depthLinePipeline) {
+    vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, depthLinePipeline);
+    vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
+    vkCmdDraw(b.cmd, depthLineVertices, 1, 0, 0);
+  }
   vkCmdEndRendering(b.cmd);
   }
 
@@ -778,7 +784,9 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
               exportViaCopy ? t.composite : b.image,
               exportViaCopy ? t.compositeView : b.view,
               showNormals, [&] {
-    if (overlayTriVertices > 0 || overlayLineVertices > 0) {
+    const uint32_t topLineVertices = overlayLineVertices > depthLineVertices
+                                         ? overlayLineVertices - depthLineVertices : 0;
+    if (overlayTriVertices > 0 || topLineVertices > 0) {
       vkCmdPushConstants(b.cmd, layout,
                          VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                          0, sizeof push, &push);
@@ -788,10 +796,10 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayTris.buffer, &zero);
       vkCmdDraw(b.cmd, overlayTriVertices, 1, 0, 0);
     }
-    if (overlayLineVertices > 0) {
+    if (topLineVertices > 0) {
       vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, linePipeline);
       vkCmdBindVertexBuffers(b.cmd, 0, 1, &b.overlayLines.buffer, &zero);
-      vkCmdDraw(b.cmd, overlayLineVertices, 1, 0, 0);
+      vkCmdDraw(b.cmd, topLineVertices, 1, depthLineVertices, 0);
     }
   });
 

@@ -373,11 +373,19 @@ interface ForgeEngine {
   /// Configures the interactive CSG sculpt brush for a selected Voxel node.
   /// `op`: 0 = Carve, 1 = Add, 2 = Paint (material only).
   /// `shape`: 0 = Sphere, 1 = Box, 2 = Stamp (the last LoadSculptStamp).
-  /// `radius`: a stamp's half-size, its longest side scaled to 2 * radius.
+  /// `radius`: a stamp's half-size, its longest side scaled to 2 * radius (up to 4096).
   /// `material`: 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
-  /// `yaw`: a stamp's turn about the node's up axis, in degrees.
+  /// `yaw`, `pitch`, `roll`: brush rotation in degrees (Surface mode uses yaw
+  /// about the local up/gravity axis; Free mode uses full ZXY Euler rotation).
+  /// `placement`: 0 = Surface (raycast + planet gravity alignment + vertical
+  /// offset), 1 = Free (placed along the cursor ray at `distance` from camera).
+  /// `distance`: camera-to-brush distance in Free mode.
+  /// `verticalOffset`: offset along the up/gravity axis in Surface mode
+  /// (negative sinks into the surface, positive raises above it).
   void SetSculptBrush(active: in boolean, op: in u8, shape: in u8,
-                      radius: in f32, material: in u8, yaw: in f32);
+                      radius: in f32, material: in u8, yaw: in f32,
+                      pitch: in f32, roll: in f32, placement: in u8,
+                      distance: in f32, verticalOffset: in f32);
 
   /// Bakes a glTF model into the stamp brush, `resolution` samples along its
   /// longest side. Returns at once: the bake runs off the render loop, and

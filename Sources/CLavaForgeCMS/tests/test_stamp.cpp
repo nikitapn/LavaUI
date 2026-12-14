@@ -335,3 +335,104 @@ TEST(CmsStamp, CApiStampsAndUndoes) {
   EXPECT_EQ(lf_cms_stamp_bake(flat, 3, idx, 3, 32, err, sizeof err), nullptr);
   EXPECT_NE(std::string(err), "");
 }
+
+// Stamping a model into an adaptive generated planet must store the stamp at
+// its own grid spacing (not one 8-cell brick across the whole model) and leave
+// surrounding untouched planet ground unedited so view LOD stays sharp.
+TEST(CmsStamp, GeneratedPlanetStampKeepsResolutionAndSurroundingLod) {
+  const auto grid = std::make_shared<const SdfGrid>(
+    sphereMesh(1.0f, 24, 16).bake(64));
+
+  BrickField f;
+  f.generate(Scene::Planet, 16384.0f, 13);
+  const auto hit = f.raycast(vec3(0.0f, 15000.0f, 0.0f), vec3(0.0f, -1.0f, 0.0f), 10000.0f);
+  ASSERT_TRUE(hit.has_value());
+
+  Stroke s;
+  s.add = true;
+  s.isStamp = true;
+  s.stamp = StampBrush{grid, *hit, mat3::identity(), 500.0f};
+  const EditStats st = f.applyStroke(s);
+  EXPECT_GT(st.edgesFromBrush, 0u);
+
+  int minEditedDepth = 99, maxEditedDepth = -1;
+  u32 editedCount = 0;
+  for (const auto& n : f.nodes()) {
+    if (!n.edited) continue;
+    minEditedDepth = std::min(minEditedDepth, int(n.depth));
+    maxEditedDepth = std::max(maxEditedDepth, int(n.depth));
+    ++editedCount;
+  }
+  ASSERT_GT(editedCount, 0u);
+  // A 500 m radius brush previously chose depth round(log2(16384/500)) = 5
+  // (128 m cells). At resolution 64 (~16 m spacing) it should pick depth 8.
+  EXPECT_EQ(minEditedDepth, 8);
+  EXPECT_EQ(maxEditedDepth, 8);
+
+  BrickMesher m;
+  m.setView(LodView{*hit + vec3(700.0f, 120.0f, 0.0f), 600.0f, 32.0f});
+  m.rebuild(f);
+  EXPECT_EQ(m.stats().openLoops, 0u);
+  // Ground outside the stamp is not locked to depth 5 or 8; view LOD refines it.
+  EXPECT_GT(m.stats().maxLevel, 8);
+
+  const auto undone = f.undo();
+  ASSERT_TRUE(undone.has_value());
+  EXPECT_FALSE(f.hasEdits());
+}
+
+TEST(CmsStamp, PlanetSurfaceBoxHasNoHolesOrCracks) {
+  LFCmsVolume* vol = lf_cms_create();
+  float hit[3] = {};
+  const vec3 eye(6500.0f, 6500.0f, 5500.0f);
+  const vec3 dir = hlslpp::normalize(-eye);
+  lf_cms_generate(vol, LF_CMS_SCENE_PLANET, 16384.0f, 13, eye.x, eye.y, eye.z, 600.0f, 32.0f);
+  ASSERT_NE(lf_cms_raycast(vol, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, 8000.0f, hit), 0);
+  // Align box +Y with planet radial normal, just like Forge's Surface mode.
+  const vec3 up = hlslpp::normalize(vec3(hit[0], hit[1], hit[2]));
+  const vec3 ref = std::abs(float(up.z)) < 0.99f ? vec3(0, 0, 1) : vec3(0, 1, 0);
+  const vec3 rx = hlslpp::normalize(hlslpp::cross(up, ref));
+  const vec3 rz = hlslpp::normalize(hlslpp::cross(rx, up));
+  const float rot[9] = {rx.x, rx.y, rx.z, up.x, up.y, up.z, rz.x, rz.y, rz.z};
+
+  auto checkClosed = [&](const char* tag) {
+    LFCmsStats st{};
+    lf_cms_stats(vol, &st);
+    EXPECT_EQ(st.open_loops, 0u) << tag;
+    const LFCmsVertex* verts = nullptr;
+    const uint32_t* indices = nullptr;
+    uint32_t vcount = 0, icount = 0;
+    lf_cms_mesh_data(vol, &verts, &vcount, &indices, &icount);
+    ASSERT_GT(icount, 0u) << tag;
+    auto quant = [](float v) { return int64_t(std::llround(double(v) * 1024.0)); };
+    struct Key {
+      int64_t x, y, z;
+      auto operator<=>(const Key&) const = default;
+    };
+    std::map<std::pair<Key, Key>, int> edges;
+    for (uint32_t i = 0; i + 2 < icount; i += 3) {
+      Key k[3];
+      for (int j = 0; j < 3; ++j) {
+        const auto& p = verts[indices[i + j]].position;
+        k[j] = {quant(p[0]), quant(p[1]), quant(p[2])};
+      }
+      for (int j = 0; j < 3; ++j) {
+        Key a = k[j], b = k[(j + 1) % 3];
+        if (a == b) continue;
+        if (a < b) edges[{a, b}] += 1;
+        else       edges[{b, a}] -= 1;
+      }
+    }
+    int bad = 0;
+    for (const auto& [_, c] : edges) if (c != 0) ++bad;
+    EXPECT_EQ(bad, 0) << tag;
+  };
+
+  lf_cms_apply_box(vol, hit[0], hit[1], hit[2], 339.0f, 339.0f, 339.0f, rot, 1, 0, 0);
+  checkClosed("first box");
+  // Place a second box nearby to stress edited-to-edited and edited-to-unedited seams.
+  const vec3 p2 = vec3(hit[0], hit[1], hit[2]) + rx * 500.0f;
+  lf_cms_apply_box(vol, p2.x, p2.y, p2.z, 339.0f, 339.0f, 339.0f, rot, 1, 0, 0);
+  checkClosed("second box");
+  lf_cms_destroy(vol);
+}

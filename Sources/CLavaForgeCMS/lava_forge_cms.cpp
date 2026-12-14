@@ -480,6 +480,38 @@ int32_t lf_cms_is_generated(const LFCmsVolume *vol) {
   return vol && vol->generated;
 }
 
+// In a generated (adaptive LOD) volume, a large brush placed on a finely
+// refined patch would otherwise store coarse edited bricks and force the
+// surrounding surface down via 2:1 balance. Use the brush's unrotated half-size
+// (so gravity-aligned rotated boxes don't lose a level to AABB inflation),
+// ensure at least 32 cells across the brush (baseDepth + 2) for crisp rotated
+// edges, and match the current cut's depth up to 128 cells across (baseDepth + 4).
+static int brushTargetDepth(const LFCmsVolume &vol, const cms::Stroke &s) {
+  if (!vol.field.generated()) return -1;
+  const vec3 lo = s.aabbLo(), hi = s.aabbHi();
+  const vec3 center = (lo + hi) * 0.5f;
+  const vec3 aabbHalf = (hi - lo) * 0.5f;
+  const float radius = s.isBox
+    ? std::max({float(s.box.half.x), float(s.box.half.y), float(s.box.half.z), vol.field.cellSize()})
+    : std::max(s.sphere.radius, vol.field.cellSize());
+  const int baseDepth = int(std::round(std::log2(vol.field.extent() / radius)));
+  const int minAutoDepth = std::min(baseDepth + 2, vol.field.brickDepth());
+  const int maxAutoDepth = std::min(baseDepth + 4, vol.field.brickDepth());
+  int cutDepth = minAutoDepth;
+  const cms::BrickCut &cut = vol.gpuActive() ? vol.gpuMesher->cut() : vol.mesher.cut();
+  if (cut.matches(vol.field)) {
+    cutDepth = std::max(cutDepth, int(cut.levelOfCell(vol.field.cellIndexOf(center))));
+    for (int axis = 0; axis < 3; ++axis) {
+      for (float sign : {-1.0f, 1.0f}) {
+        vec3 p = center;
+        p[axis] += sign * aabbHalf[axis];
+        cutDepth = std::max(cutDepth, int(cut.levelOfCell(vol.field.cellIndexOf(p))));
+      }
+    }
+  }
+  return std::clamp(cutDepth, minAutoDepth, maxAutoDepth);
+}
+
 void lf_cms_apply_sphere(LFCmsVolume *vol,
                          float cx, float cy, float cz, float radius,
                          int32_t add, uint8_t material, int32_t paint_only) {
@@ -492,6 +524,7 @@ void lf_cms_apply_sphere(LFCmsVolume *vol,
   s.material = material;
   s.sphere.center = vec3(cx, cy, cz);
   s.sphere.radius = radius;
+  s.targetDepth = brushTargetDepth(*vol, s);
   vol->field.applyStroke(s);
   vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
 }
@@ -520,6 +553,7 @@ void lf_cms_apply_box(LFCmsVolume *vol,
   } else {
     s.box.rot = mat3::identity();
   }
+  s.targetDepth = brushTargetDepth(*vol, s);
   vol->field.applyStroke(s);
   vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
 }

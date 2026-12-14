@@ -295,7 +295,12 @@ extension Engine {
                 shape: num("shape").map { UInt8(clamping: Int($0)) } ?? sculptShape,
                 radius: num("radius") ?? sculptRadius,
                 material: num("material").map { UInt8(clamping: Int($0)) } ?? sculptMaterial,
-                yaw: num("yaw") ?? sculptYaw
+                yaw: num("yaw") ?? sculptYaw,
+                pitch: num("pitch") ?? sculptPitch,
+                roll: num("roll") ?? sculptRoll,
+                placement: num("placement").map { UInt8(clamping: Int($0)) } ?? sculptPlacement,
+                distance: num("distance") ?? sculptDistance,
+                verticalOffset: num("verticalOffset") ?? sculptVerticalOffset
             )
             return ["ok": true]
 
@@ -310,7 +315,9 @@ extension Engine {
         case "sculpt_status":
             var out: [String: Any] = [
                 "ok": true, "active": sculptActive, "shape": Int(sculptShape),
-                "radius": sculptRadius, "yaw": sculptYaw, "generation": stampGeneration,
+                "radius": sculptRadius, "yaw": sculptYaw, "pitch": sculptPitch, "roll": sculptRoll,
+                "placement": Int(sculptPlacement), "distance": sculptDistance,
+                "verticalOffset": sculptVerticalOffset, "generation": stampGeneration,
             ]
             if let stamp = sculptStamp {
                 out["stamp"] = ["triangles": stamp.triangles, "halfSize": stamp.halfSize,

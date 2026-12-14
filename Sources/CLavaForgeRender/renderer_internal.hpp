@@ -415,7 +415,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 11;
+constexpr uint32_t kGraphicsPipelines = 12;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -547,6 +547,7 @@ struct LFRenderer {
   uint32_t debugView = 0;
   /// The opaque pipeline's twin drawing edges: polygon mode LINE, tested
   /// against the scene's depth, pulled towards the eye so it wins there.
+  VkPipeline depthLinePipeline = VK_NULL_HANDLE;
   VkPipeline wirePipeline = VK_NULL_HANDLE;
 
   /// The same, blending and not writing depth: anything see-through,
@@ -670,5 +671,6 @@ struct LFRenderer {
                   bool volumesDrawn);
 
   void record(RenderTarget &t, Buffer &b, const LFCamera &camera, const Frame &frame,
-              bool stepVolumes, uint32_t overlayLineVertices, uint32_t overlayTriVertices);
+              bool stepVolumes, uint32_t overlayLineVertices, uint32_t depthLineVertices,
+              uint32_t overlayTriVertices);
 };

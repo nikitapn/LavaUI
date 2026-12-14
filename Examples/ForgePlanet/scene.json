@@ -1,22 +1,56 @@
 {
-  "version": 1,
-  "camera": {
-    "distance": 30000,
-    "pitch": 0.26,
-    "target": [0, 0, 0],
-    "yaw": 0.56
+  "camera" : {
+    "distance" : 20444.16,
+    "pitch" : 0.75400203,
+    "rotation" : [
+      -0.63849986,
+      -0.6755804,
+      -0.28001222,
+      0.23979647
+    ],
+    "target" : [
+      456.6488621725948,
+      4256.846674089946,
+      -4294.442519381351
+    ],
+    "yaw" : 3.0955215
   },
-  "nodes": [
+  "environment" : "\/home\/nikita\/projects\/HelloWorld\/Examples\/ForgeDemo\/Assets\/skybox",
+  "nodes" : [
     {
-      "id": 1,
-      "parent": -1,
-      "name": "Planet",
-      "position": [0, 0, 0],
-      "rotation": [0, 0, 0, 1],
-      "scale": [1, 1, 1],
-      "color": [1, 1, 1, 1],
-      "roughness": 0.88,
-      "voxel": { "seed": 9, "extent": 16384, "brickDepth": 13 }
+      "color" : [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id" : 1,
+      "name" : "Planet",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.88,
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "voxel" : {
+        "brickDepth" : 13,
+        "extent" : 16384,
+        "file" : "Planet_1.cms",
+        "seed" : 9
+      }
     }
-  ]
+  ],
+  "version" : 1
 }

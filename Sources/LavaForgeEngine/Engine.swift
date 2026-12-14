@@ -91,13 +91,25 @@ final class Engine: @unchecked Sendable {
     var sculptRadius: Float = 3.0
     /// 0 = Auto, 1 = Rock, 2 = Dirt, 3 = Snow, 4 = Ice.
     var sculptMaterial: UInt8 = 0
-    /// A stamp's turn about the node's up axis, degrees.
+    /// Brush rotation in degrees (Surface uses yaw about up/gravity; Free uses yaw/pitch/roll).
     var sculptYaw: Float = 0
+    var sculptPitch: Float = 0
+    var sculptRoll: Float = 0
+    /// 0 = Surface (raycast + planet gravity alignment + verticalOffset), 1 = Free (camera ray at distance).
+    var sculptPlacement: UInt8 = 0
+    /// Camera-to-brush distance in Free placement mode.
+    var sculptDistance: Float = 20.0
+    /// Offset along the local up/gravity vector in Surface placement mode (negative sinks into surface).
+    var sculptVerticalOffset: Float = 0
     var sculptDragging = false
     var sculptHitWorld: Vec3?
     /// The same hit in the node's own space, where strokes are applied; the
     /// stamp preview is drawn from it so it shows the node's rotation too.
     var sculptHitLocal: Vec3?
+    /// Un-offset surface hit in Surface mode, so adjusting verticalOffset updates the preview live.
+    var sculptBaseLocal: Vec3?
+    /// Last viewport cursor (0...1) seen during sculpt hover/drag, so Free mode sliders update live.
+    var lastSculptCursor: (Float, Float)?
     var lastSculptLocal: Vec3?
     /// The baked stamp brush, its source, and the model's bounds in its own
     /// units (what the preview outlines).
@@ -883,10 +895,12 @@ final class Engine: @unchecked Sendable {
     func hover(x: Float, y: Float) {
         guard activeDrag == nil else { return }
         if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
-            let hit = raycastVoxel(nodeID: selected, x: x, y: y)
+            lastSculptCursor = (x, y)
+            let hit = sculptTarget(nodeID: selected, x: x, y: y)
             if hit?.world != sculptHitWorld {
                 sculptHitWorld = hit?.world
                 sculptHitLocal = hit?.local
+                sculptBaseLocal = hit?.baseLocal
                 dirty = true
             }
             return
@@ -903,10 +917,12 @@ final class Engine: @unchecked Sendable {
         sculptDragging = false
         lastSculptLocal = nil
         if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
-            if let hit = raycastVoxel(nodeID: selected, x: x, y: y) {
+            lastSculptCursor = (x, y)
+            if let hit = sculptTarget(nodeID: selected, x: x, y: y) {
                 sculptDragging = true
                 sculptHitWorld = hit.world
                 sculptHitLocal = hit.local
+                sculptBaseLocal = hit.baseLocal
                 applySculptStroke(nodeID: selected, localPoint: hit.local)
                 lastSculptLocal = hit.local
                 return
@@ -931,9 +947,11 @@ final class Engine: @unchecked Sendable {
 
     func pointerMove(x: Float, y: Float, dx: Float, dy: Float) {
         if sculptDragging, selected >= 0, scene[selected]?.voxel != nil {
-            if let hit = raycastVoxel(nodeID: selected, x: x, y: y) {
+            lastSculptCursor = (x, y)
+            if let hit = sculptTarget(nodeID: selected, x: x, y: y) {
                 sculptHitWorld = hit.world
                 sculptHitLocal = hit.local
+                sculptBaseLocal = hit.baseLocal
                 // A stamp is a whole model: dragging one would smear copies of
                 // it along the path, so it lands once per click.
                 if sculptShape == 2 {
@@ -1194,20 +1212,41 @@ final class Engine: @unchecked Sendable {
 
     // MARK: - CMS Voxel Objects & CSG Sculpting
 
-    func setSculptBrush(active: Bool, op: UInt8, shape: UInt8, radius: Float, material: UInt8, yaw: Float) {
+    func setSculptBrush(active: Bool, op: UInt8, shape: UInt8, radius: Float, material: UInt8,
+                        yaw: Float, pitch: Float, roll: Float, placement: UInt8,
+                        distance: Float, verticalOffset: Float) {
         sculptActive = active
         sculptOp = op
         sculptShape = min(shape, 2)
-        // Up to the largest terrain's half-size (extent 1024), so a stamp can
-        // be a mountain range.
-        sculptRadius = max(0.25, min(radius, 1024.0))
+        // Up to 4096 so large features (volcanoes, mountain ranges) can be stamped onto a planet.
+        sculptRadius = max(0.25, min(radius, 4096.0))
         sculptMaterial = material
         sculptYaw = yaw
+        sculptPitch = pitch
+        sculptRoll = roll
+        sculptPlacement = min(placement, 1)
+        sculptDistance = max(0.5, min(distance, 32768.0))
+        sculptVerticalOffset = max(-4096.0, min(verticalOffset, 4096.0))
         if !active {
             sculptDragging = false
             sculptHitWorld = nil
             sculptHitLocal = nil
+            sculptBaseLocal = nil
             lastSculptLocal = nil
+        } else if selected >= 0, scene[selected]?.voxel != nil {
+            if sculptPlacement == 1 {
+                let cursor = lastSculptCursor ?? (0.5, 0.5)
+                if let hit = sculptTarget(nodeID: selected, x: cursor.0, y: cursor.1) {
+                    sculptHitWorld = hit.world
+                    sculptHitLocal = hit.local
+                    sculptBaseLocal = hit.baseLocal
+                }
+            } else if let base = sculptBaseLocal, let world = worldMatrix(of: selected) {
+                let up = sculptUpVector(nodeID: selected, localPoint: base)
+                let localPt = base + up * sculptVerticalOffset
+                sculptHitLocal = localPt
+                sculptHitWorld = world.transformPoint(localPt)
+            }
         }
         dirty = true
     }
@@ -1220,7 +1259,7 @@ final class Engine: @unchecked Sendable {
     func loadSculptStamp(path: String, resolution: Int32) {
         stampGeneration += 1
         let generation = stampGeneration
-        let res = max(16, min(resolution, 256))
+        let res = max(16, min(resolution, 512))
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             let result = Result { try SculptStamp.bake(path: path, resolution: res) }
             loop.post { [self] in
@@ -1567,6 +1606,30 @@ final class Engine: @unchecked Sendable {
         return (localPt, worldPt)
     }
 
+    private func sculptUpVector(nodeID: Int32, localPoint: Vec3) -> Vec3 {
+        if let entry = cmsVolumes[nodeID], entry.config.isPlanet, localPoint.length > 1e-4 {
+            return localPoint.normalized
+        }
+        return Vec3(0, 1, 0)
+    }
+
+    private func sculptTarget(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3, baseLocal: Vec3)? {
+        guard let world = worldMatrix(of: nodeID),
+              let inv = world.inverse
+        else { return nil }
+        if sculptPlacement == 1 {
+            guard let ray = viewportRay(x: x, y: y) else { return nil }
+            let worldPt = ray.origin + ray.direction * sculptDistance
+            let localPt = inv.transformPoint(worldPt)
+            return (localPt, worldPt, localPt)
+        }
+        guard let hit = raycastVoxel(nodeID: nodeID, x: x, y: y) else { return nil }
+        let up = sculptUpVector(nodeID: nodeID, localPoint: hit.local)
+        let localPt = hit.local + up * sculptVerticalOffset
+        let worldPt = world.transformPoint(localPt)
+        return (localPt, worldPt, hit.local)
+    }
+
     private func applySculptStroke(nodeID: Int32, localPoint: Vec3) {
         guard let renderer, let entry = cmsVolumes[nodeID] else { return }
         let r = sculptRadius
@@ -1574,12 +1637,13 @@ final class Engine: @unchecked Sendable {
         let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
         if sculptShape == 2 {
             guard let stamp = sculptStamp else { return }
-            var rot = stampRotation()
+            var rot = brushRotation(nodeID: nodeID, localPoint: localPoint)
             lf_cms_apply_stamp(entry.vol, stamp.handle, localPoint.x, localPoint.y, localPoint.z,
                                &rot, r / stamp.halfSize, addFlag, sculptMaterial, paintOnly)
         } else if sculptShape == 1 {
+            var rot = brushRotation(nodeID: nodeID, localPoint: localPoint)
             lf_cms_apply_box(entry.vol, localPoint.x, localPoint.y, localPoint.z,
-                             r, r, r, nil, addFlag, sculptMaterial, paintOnly)
+                             r, r, r, &rot, addFlag, sculptMaterial, paintOnly)
         } else {
             lf_cms_apply_sphere(entry.vol, localPoint.x, localPoint.y, localPoint.z,
                                 r, addFlag, sculptMaterial, paintOnly)
@@ -1588,18 +1652,45 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    /// The stamp's yaw about the node's up axis, column-major local->node as
-    /// lf_cms_apply_stamp takes it: columns are the stamp's x, y and z.
-    private func stampRotation() -> [Float] {
-        let a = sculptYaw * .pi / 180
+    /// Brush orientation as a column-major 3×3 matrix (local -> node), as
+    /// lf_cms_apply_stamp and lf_cms_apply_box expect: columns are the brush's
+    /// x, y and z axes in node-local space.
+    /// - Surface mode: aligns +Y with the planet's outward radial vector
+    ///   (orthogonal to gravity) or +Y on flat terrain, then spins by `sculptYaw`.
+    /// - Free mode: full ZXY Euler rotation (`sculptPitch`, `sculptYaw`, `sculptRoll`).
+    private func brushRotation(nodeID: Int32, localPoint: Vec3) -> [Float] {
+        let deg2rad: Float = .pi / 180
+        if sculptPlacement == 1 {
+            let m = Quat.eulerZXY(Vec3(
+                sculptPitch * deg2rad,
+                sculptYaw * deg2rad,
+                sculptRoll * deg2rad
+            )).matrix
+            return [
+                m.c0.x, m.c0.y, m.c0.z,
+                m.c1.x, m.c1.y, m.c1.z,
+                m.c2.x, m.c2.y, m.c2.z,
+            ]
+        }
+        let up = sculptUpVector(nodeID: nodeID, localPoint: localPoint)
+        let ref = abs(up.z) < 0.99 ? Vec3(0, 0, 1) : Vec3(0, 1, 0)
+        let baseRight = up.cross(ref).normalized
+        let baseForward = baseRight.cross(up).normalized
+        let a = sculptYaw * deg2rad
         let c = cos(a), s = sin(a)
-        return [c, 0, -s, 0, 1, 0, s, 0, c]
+        let xAxis = baseRight * c - baseForward * s
+        let zAxis = baseRight * s + baseForward * c
+        return [
+            xAxis.x, xAxis.y, xAxis.z,
+            up.x, up.y, up.z,
+            zAxis.x, zAxis.y, zAxis.z,
+        ]
     }
 
     /// The stamp's model bounds as placed by a click at `hitLocal`, drawn
     /// through the node's world matrix, and a cross at the pivot: the model's
     /// origin, which is where the click lands.
-    private func appendStampOverlay(nodeWorld: Mat4, hitLocal: Vec3, stamp: SculptStamp, op: UInt8,
+    private func appendStampOverlay(nodeID: Int32, nodeWorld: Mat4, hitLocal: Vec3, stamp: SculptStamp, op: UInt8,
                                     into lines: inout [LFOverlayVertex]) {
         let col: (Float, Float, Float, Float)
         switch op {
@@ -1608,7 +1699,7 @@ final class Engine: @unchecked Sendable {
         default: col = (1.0, 0.40, 0.25, 0.95)
         }
         let scale = sculptRadius / stamp.halfSize
-        let rot = stampRotation()
+        let rot = brushRotation(nodeID: nodeID, localPoint: hitLocal)
         func place(_ p: Vec3) -> Vec3 {
             let q = p * scale
             let local = hitLocal + Vec3(rot[0], rot[1], rot[2]) * q.x
@@ -1632,7 +1723,8 @@ final class Engine: @unchecked Sendable {
         seg(place(Vec3(0, 0, -arm)), place(Vec3(0, 0, arm)))
     }
 
-    private func appendSculptBrushOverlay(center: Vec3, radius: Float, isBox: Bool, op: UInt8,
+    private func appendSculptBrushOverlay(nodeID: Int32, nodeWorld: Mat4, localCenter: Vec3,
+                                          worldCenter: Vec3, radius: Float, isBox: Bool, op: UInt8,
                                           into lines: inout [LFOverlayVertex]) {
         let col: (Float, Float, Float, Float)
         switch op {
@@ -1645,16 +1737,23 @@ final class Engine: @unchecked Sendable {
             lines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
         }
         if isBox {
-            let r = radius
+            let rot = brushRotation(nodeID: nodeID, localPoint: localCenter)
+            let ax = Vec3(rot[0], rot[1], rot[2]) * sculptRadius
+            let ay = Vec3(rot[3], rot[4], rot[5]) * sculptRadius
+            let az = Vec3(rot[6], rot[7], rot[8]) * sculptRadius
+            func corner(_ sx: Float, _ sy: Float, _ sz: Float) -> Vec3 {
+                nodeWorld.transformPoint(localCenter + ax * sx + ay * sy + az * sz)
+            }
             let c = [
-                center + Vec3(-r, -r, -r), center + Vec3( r, -r, -r),
-                center + Vec3( r,  r, -r), center + Vec3(-r,  r, -r),
-                center + Vec3(-r, -r,  r), center + Vec3( r, -r,  r),
-                center + Vec3( r,  r,  r), center + Vec3(-r,  r,  r),
+                corner(-1, -1, -1), corner( 1, -1, -1),
+                corner( 1,  1, -1), corner(-1,  1, -1),
+                corner(-1, -1,  1), corner( 1, -1,  1),
+                corner( 1,  1,  1), corner(-1,  1,  1),
             ]
             let edges = [(0,1),(1,2),(2,3),(3,0),(4,5),(5,6),(6,7),(7,4),(0,4),(1,5),(2,6),(3,7)]
             for (i, j) in edges { seg(c[i], c[j]) }
         } else {
+            let center = worldCenter
             let steps = 28
             for i in 0..<steps {
                 let a0 = Float(i) * (2.0 * .pi / Float(steps))
@@ -1907,6 +2006,7 @@ final class Engine: @unchecked Sendable {
         pendingSimDt = 0
         pendingVolumeReset = false
 
+        var cmsDebugLines: [LFOverlayVertex] = []
         for (i, node) in scene.nodes.enumerated() {
             let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
@@ -1958,6 +2058,32 @@ final class Engine: @unchecked Sendable {
             }
             if node.voxel != nil {
                 let chunkHandles = ensureCmsChunks(for: node, renderer: renderer)
+                // Collect debug lines before lf_cms_refresh_view starts the next
+                // async worker, so moving the camera doesn't leave debugLines stale
+                // behind vol->pending. `world` is already camera-relative (`renderWorlds[i]`).
+                if let entry = cmsVolumes[node.id],
+                   entry.showBricks || entry.showOctree || entry.showContours {
+                    var linesPtr: UnsafePointer<LFCmsDebugLine>?
+                    var lineCount: UInt32 = 0
+                    lf_cms_debug_lines(
+                        entry.vol,
+                        entry.showBricks ? 1 : 0,
+                        entry.showOctree ? 1 : 0,
+                        entry.showContours ? 1 : 0,
+                        &linesPtr, &lineCount
+                    )
+                    if let linesPtr, lineCount > 0 {
+                        cmsDebugLines.reserveCapacity(cmsDebugLines.count + Int(lineCount) * 2)
+                        for k in 0..<Int(lineCount) {
+                            let seg = linesPtr[k]
+                            let a = world.transformPoint(Vec3(seg.a.0, seg.a.1, seg.a.2))
+                            let b = world.transformPoint(Vec3(seg.b.0, seg.b.1, seg.b.2))
+                            let col = (seg.color.0, seg.color.1, seg.color.2, seg.color.3)
+                            cmsDebugLines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
+                            cmsDebugLines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
+                        }
+                    }
+                }
                 if let entry = cmsVolumes[node.id], entry.viewLod, entry.uniformLevel < 0,
                    let inv = world.inverse {
                     let localEye = inv.transformPoint(eye)
@@ -2011,12 +2137,13 @@ final class Engine: @unchecked Sendable {
             instance.material = textures.materialHandle(for: node, renderer: renderer)
             instances.append(instance)
         }
-        var overlayLines: [LFOverlayVertex] = []
+        var depthLines: [LFOverlayVertex] = []
+        var topLines: [LFOverlayVertex] = []
         var overlayTris: [LFOverlayVertex] = []
         for (node, world) in zip(scene.nodes, worlds) {
             if let camCfg = node.camera {
                 for v in Gizmo.buildCameraFrustum(world: world, config: camCfg, selected: node.id == selected) {
-                    overlayLines.append(LFOverlayVertex(
+                    depthLines.append(LFOverlayVertex(
                         position: (v.position.x, v.position.y, v.position.z),
                         color: (v.color.x, v.color.y, v.color.z, v.color.w)
                     ))
@@ -2024,32 +2151,10 @@ final class Engine: @unchecked Sendable {
             }
             if let lightCfg = node.light {
                 for v in Gizmo.buildLightIndicator(world: world, config: lightCfg, selected: node.id == selected) {
-                    overlayLines.append(LFOverlayVertex(
+                    depthLines.append(LFOverlayVertex(
                         position: (v.position.x, v.position.y, v.position.z),
                         color: (v.color.x, v.color.y, v.color.z, v.color.w)
                     ))
-                }
-            }
-            if let entry = cmsVolumes[node.id],
-               entry.showBricks || entry.showOctree || entry.showContours {
-                var linesPtr: UnsafePointer<LFCmsDebugLine>?
-                var lineCount: UInt32 = 0
-                lf_cms_debug_lines(
-                    entry.vol,
-                    entry.showBricks ? 1 : 0,
-                    entry.showOctree ? 1 : 0,
-                    entry.showContours ? 1 : 0,
-                    &linesPtr, &lineCount
-                )
-                if let linesPtr, lineCount > 0 {
-                    for i in 0..<Int(lineCount) {
-                        let seg = linesPtr[i]
-                        let a = world.transformPoint(Vec3(seg.a.0, seg.a.1, seg.a.2))
-                        let b = world.transformPoint(Vec3(seg.b.0, seg.b.1, seg.b.2))
-                        let col = (seg.color.0, seg.color.1, seg.color.2, seg.color.3)
-                        overlayLines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
-                        overlayLines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
-                    }
                 }
             }
         }
@@ -2057,21 +2162,23 @@ final class Engine: @unchecked Sendable {
             if sculptShape == 2 {
                 if let local = sculptHitLocal, let stamp = sculptStamp,
                    let world = worldMatrix(of: selected) {
-                    appendStampOverlay(nodeWorld: world, hitLocal: local, stamp: stamp,
-                                       op: sculptOp, into: &overlayLines)
+                    appendStampOverlay(nodeID: selected, nodeWorld: world, hitLocal: local, stamp: stamp,
+                                       op: sculptOp, into: &depthLines)
                 }
-            } else if let hit = sculptHitWorld {
+            } else if let hit = sculptHitWorld, let local = sculptHitLocal,
+                      let world = worldMatrix(of: selected) {
                 let worldScale = scene[selected]?.transform.scale.x ?? 1.0
                 appendSculptBrushOverlay(
-                    center: hit, radius: sculptRadius * abs(worldScale),
-                    isBox: sculptShape == 1, op: sculptOp, into: &overlayLines
+                    nodeID: selected, nodeWorld: world, localCenter: local,
+                    worldCenter: hit, radius: sculptRadius * abs(worldScale),
+                    isBox: sculptShape == 1, op: sculptOp, into: &depthLines
                 )
             }
         } else if let frame = selectedGizmoFrame() {
             let geo = Gizmo.buildGeometry(
                 frame: frame, mode: gizmoMode, hovered: hoveredHandle, active: activeDrag?.handle
             )
-            overlayLines.append(contentsOf: geo.lines.map { v in
+            topLines.append(contentsOf: geo.lines.map { v in
                 LFOverlayVertex(
                     position: (v.position.x, v.position.y, v.position.z),
                     color: (v.color.x, v.color.y, v.color.z, v.color.w)
@@ -2093,8 +2200,17 @@ final class Engine: @unchecked Sendable {
                     vertices[i].position = (q.x, q.y, q.z)
                 }
             }
-            rebase(&overlayLines)
+            rebase(&depthLines)
+            rebase(&topLines)
             rebase(&overlayTris)
+        }
+        if !cmsDebugLines.isEmpty {
+            depthLines.append(contentsOf: cmsDebugLines)
+        }
+        let depthLineCount = UInt32(depthLines.count)
+        var overlayLines = depthLines
+        if !topLines.isEmpty {
+            overlayLines.append(contentsOf: topLines)
         }
         let lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
         lights.withUnsafeBufferPointer { buf in
@@ -2112,7 +2228,7 @@ final class Engine: @unchecked Sendable {
                             lf_renderer_draw_target(
                                 renderer, 0, index, &cam, inst.baseAddress, UInt32(inst.count),
                                 vols.baseAddress, UInt32(vols.count), 1,
-                                lines.baseAddress, UInt32(lines.count),
+                                lines.baseAddress, UInt32(lines.count), depthLineCount,
                                 tris.baseAddress, UInt32(tris.count)
                             )
                         }
@@ -2177,7 +2293,7 @@ final class Engine: @unchecked Sendable {
                         lf_renderer_draw_target(
                             renderer, 1, previewSlot, &pCam, inst.baseAddress, UInt32(inst.count),
                             vols.baseAddress, UInt32(vols.count), 0,
-                            nil, 0, nil, 0
+                            nil, 0, 0, nil, 0
                         )
                     }
                 }

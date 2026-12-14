@@ -227,7 +227,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   waxPipeline = made[7];
   skyboxPipeline = made[8];
   voxelPipeline = made[9];
-  wirePipeline = made[10];
+  depthLinePipeline = made[10];
+  wirePipeline = made[11];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -487,7 +488,7 @@ bool LFRenderer::buildGraphicsPipelines(
   skyboxDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -530,10 +531,22 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[8].pDepthStencilState = &skyboxDepth;
   // Voxel: triplanar multi-material shading with voxel.frag / voxel_rt.frag.
   infos[9].pStages = voxelStages;
+  // Depth-tested 3D lines (debug bricks/octree/contours, sculpt brush preview):
+  // drawn at the end of Pass 1 (HDR MSAA scene pass) with LESS_OR_EQUAL depth
+  // test and no depth write so lines behind opaque terrain/planets are culled.
+  VkPipelineDepthStencilStateCreateInfo depthLineDepth = seeThroughDepth;
+  depthLineDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
+  infos[10].pStages = overlayStages;
+  infos[10].pVertexInputState = &overlayVertexInput;
+  infos[10].pInputAssemblyState = &lineAssembly;
+  infos[10].pRasterizationState = &lineRaster;
+  infos[10].pDepthStencilState = &depthLineDepth;
+  infos[10].pColorBlendState = &over;
   // Wireframe (debug view): the mesh's own shaders, which answer with the
   // line's colour while `debug.y` is set. Both faces, so the far side of
   // the wax shows through where nothing opaque hides it; the bias pulls
   // the edges in front of the faces they bound, or half would z-fight.
+  // Kept last so `!gpu.lineFill` skips only this pipeline.
   VkPipelineRasterizationStateCreateInfo wireRaster = bothFaces;
   wireRaster.polygonMode = VK_POLYGON_MODE_LINE;
   wireRaster.depthBiasEnable = VK_TRUE;
@@ -541,8 +554,8 @@ bool LFRenderer::buildGraphicsPipelines(
   wireRaster.depthBiasSlopeFactor = -1.5f;
   VkPipelineDepthStencilStateCreateInfo wireDepth = seeThroughDepth;
   wireDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-  infos[10].pRasterizationState = &wireRaster;
-  infos[10].pDepthStencilState = &wireDepth;
+  infos[11].pRasterizationState = &wireRaster;
+  infos[11].pDepthStencilState = &wireDepth;
   infos[10].pColorBlendState = &over;
   const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 

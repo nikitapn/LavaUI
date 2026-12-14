@@ -383,6 +383,9 @@ void lf_renderer_set_debug_view(LFRenderer *renderer, uint32_t flags);
 /// Draws into buffer `index` of render target `target` (0 = main, 1 = camera
 /// preview). Set `step_volumes` to 0 on secondary targets so the fluid
 /// simulation does not advance twice per frame.
+/// `depth_line_vertices` is the prefix of `overlay_lines` drawn with depth
+/// testing in the scene pass (debug wireframes, sculpt brush preview); the
+/// remaining line vertices draw on top in the composite pass (transform gizmos).
 int lf_renderer_draw_target(LFRenderer *renderer, uint32_t target, uint32_t index,
                             const LFCamera *camera,
                             const LFInstance *instances, uint32_t instance_count,
@@ -390,6 +393,7 @@ int lf_renderer_draw_target(LFRenderer *renderer, uint32_t target, uint32_t inde
                             uint32_t step_volumes,
                             const LFOverlayVertex *overlay_lines,
                             uint32_t overlay_line_vertices,
+                            uint32_t depth_line_vertices,
                             const LFOverlayVertex *overlay_tris,
                             uint32_t overlay_tri_vertices);
 
