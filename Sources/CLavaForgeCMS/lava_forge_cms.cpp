@@ -111,7 +111,7 @@ struct LFCmsVolume {
   float pixelError = 2.0f;
   cms::LodView lastCutView{vec3(1e30f), 0.0f, 0.0f};
 
-  bool gpuActive() const { return useGpu && gpuMesher != nullptr; }
+  bool gpuActive() const { return useGpu && !mesher.dualContour() && gpuMesher != nullptr; }
 
   // The active mesher's per-block cache, whichever it is.
   template <class Fn> void forEachCachedBrick(Fn &&fn) const {
@@ -691,6 +691,17 @@ void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu) {
   const bool want = (use_gpu != 0);
   if (vol->useGpu == want) return;
   vol->useGpu = want;
+  if (!vol->field.empty()) {
+    vol->rebuildAll();
+  }
+}
+
+void lf_cms_set_dual_contour(LFCmsVolume *vol, int32_t enabled) {
+  if (!vol) return;
+  vol->finish();
+  const bool want = (enabled != 0);
+  if (vol->mesher.dualContour() == want) return;
+  vol->mesher.setDualContour(want);
   if (!vol->field.empty()) {
     vol->rebuildAll();
   }

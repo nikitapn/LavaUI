@@ -313,6 +313,191 @@ void BrickMesher::meshBrick(const BrickField& field, u32 node, Cached& out) cons
   out.shaded = buildShadedMesh(tris, kMeshCreaseAngleDeg, false, normals);
 }
 
+void BrickMesher::meshBrickDC(const BrickField& field, u32 node, Cached& out) const {
+  out = Cached{};
+  const FieldNode& n = field.nodes()[node];
+  const int d = int(n.depth);
+  const i64 S = field.brickStride(n.depth);
+  const LatticeIndex base = n.index * int(kBrickCells); // level-d cell origin
+  const i64 total = field.cellsPerSide();
+  const bool mixed = cut_.mixed();
+
+  struct DcCellKey {
+    i64 x, y, z, stride;
+    bool operator==(const DcCellKey& o) const = default;
+  };
+  struct DcCellKeyHash {
+    size_t operator()(const DcCellKey& k) const {
+      u64 h = 1469598103934665603ull;
+      auto mix = [&](u64 v) { h ^= v; h *= 1099511628211ull; };
+      mix(u64(k.x)); mix(u64(k.y)); mix(u64(k.z)); mix(u64(k.stride));
+      return size_t(h);
+    }
+  };
+  struct DcVertex {
+    vec3 pos{0.0f};
+    vec3 normal{0.0f, 1.0f, 0.0f};
+  };
+  HashMap<DcCellKey, DcVertex, DcCellKeyHash> cellCache;
+
+  const auto solveCell = [&](LatticeIndex origin, i64 stride) -> DcVertex {
+    const DcCellKey key{origin.x, origin.y, origin.z, stride};
+    if (auto it = cellCache.find(key); it != cellCache.end()) return it->second;
+
+    vec3 pts[12];
+    vec3 nrms[12];
+    int count = 0;
+    vec3 centroid(0.0f);
+    vec3 avgN(0.0f);
+    for (int a = 0; a < 3; ++a) {
+      const auto [eb, ec] = otherAxes(a);
+      for (int u = 0; u < 2; ++u) {
+        for (int v = 0; v < 2; ++v) {
+          LatticeIndex e = origin;
+          e[eb] += u * stride;
+          e[ec] += v * stride;
+          vec3 p, nm;
+          if (!field.crossingAtStride(a, e, stride, p, nm)) continue;
+          pts[count] = p;
+          nrms[count] = nm;
+          centroid += p;
+          avgN += nm;
+          ++count;
+        }
+      }
+    }
+
+    const vec3 lo = field.cornerPoint(origin);
+    const vec3 hi = field.cornerPoint(origin + LatticeIndex(stride));
+    DcVertex vert;
+    if (count == 0) {
+      vert.pos = (lo + hi) * 0.5f;
+      vert.normal = vec3(0.0f, 1.0f, 0.0f);
+    } else {
+      centroid /= float(count);
+      const float nLen = float(hlslpp::length(avgN));
+      vert.normal = nLen > 1e-12f ? avgN / nLen : vec3(0.0f, 1.0f, 0.0f);
+
+      float rhs[12];
+      for (int i = 0; i < count; ++i)
+        rhs[i] = float(hlslpp::dot(nrms[i], pts[i] - centroid));
+      const SvdNx3 svd = solveQefNx3(nrms, rhs, count);
+      const vec3 pt = svd.x + centroid;
+      const float diag = float(hlslpp::length(hi - lo));
+      const float slack = 1e-3f * diag;
+      if (hlslpp::all(pt >= lo - vec3(slack)) && hlslpp::all(pt <= hi + vec3(slack))) {
+        vert.pos = hlslpp::clamp(pt, lo, hi);
+      } else {
+        const float cutoff = kQefRcond * svd.S[0];
+        mat3 null(vec3(0.0f), vec3(0.0f), vec3(0.0f));
+        int nnull = 0;
+        for (int c = 0; c < 3; ++c)
+          if (!(svd.S[c] > cutoff && svd.S[c] > 1e-12f)) null[nnull++] = svd.V[c];
+        vec3 q;
+        if (nearestInSpan(pt, null, nnull, lo, hi, 1e-5f * diag, q)) vert.pos = q;
+        else vert.pos = pullOntoSpan(pt, centroid, lo, hi);
+      }
+    }
+    cellCache.emplace(key, vert);
+    return vert;
+  };
+
+  const float cosCrease = std::cos(float(hlslpp::radians(hlslpp::float1(kMeshCreaseAngleDeg))));
+  std::vector<Triangle> tris;
+  std::vector<vec3> normals;
+
+  auto emitTri = [&](const DcVertex& a, const DcVertex& b, const DcVertex& c) {
+    const vec3 fn = hlslpp::cross(b.pos - a.pos, c.pos - a.pos);
+    const float len = float(hlslpp::length(fn));
+    if (len < 1e-12f) return;
+    const vec3 fnu = fn / len;
+    tris.push_back({a.pos, b.pos, c.pos});
+    for (const DcVertex* v : {&a, &b, &c}) {
+      normals.push_back(float(hlslpp::dot(v->normal, fnu)) >= cosCrease ? v->normal : fnu);
+    }
+  };
+
+  // Right-handed cyclic axes (axis, b, c) so b x c == +axis.
+  // Each minimal edge at depth d is owned by the first incident quadrant in
+  // {(1,1), (0,1), (1,0), (0,0)} whose cut depth equals d.
+  for (int axis = 0; axis < 3; ++axis) {
+    const int b = (axis + 1) % 3;
+    const int c = (axis + 2) % 3;
+    const int bMax = mixed ? int(kBrickCells) + 1 : int(kBrickCells);
+    const int cMax = mixed ? int(kBrickCells) + 1 : int(kBrickCells);
+    for (int ia = 0; ia < int(kBrickCells); ++ia) {
+      for (int ic = 0; ic < cMax; ++ic) {
+        for (int ib = 0; ib < bMax; ++ib) {
+          LatticeIndex local(0);
+          local[axis] = ia;
+          local[b] = ib;
+          local[c] = ic;
+          const LatticeIndex g = (base + local) * S;
+          LatticeIndex g1 = g;
+          g1[axis] += S;
+          if (!g.inside(total) || !g1.inside(total)) continue;
+          if (g[b] < S || g[c] < S) continue;
+
+          const bool neg0 = field.cornerValue(g, S) < 0.0f;
+          const bool neg1 = field.cornerValue(g1, S) < 0.0f;
+          if (neg0 == neg1) continue;
+
+          // 4 incident quadrants around the edge in CCW order looking from +axis:
+          // q0 = (-1,-1), q1 = (0,-1), q2 = (0,0), q3 = (-1,0) in (b, c).
+          static constexpr int kQuadOff[4][2] = {{-1, -1}, {0, -1}, {0, 0}, {-1, 0}};
+          LatticeIndex qCell[4];
+          int qDepth[4];
+          int maxD = 0;
+          bool inBounds = true;
+          for (int q = 0; q < 4; ++q) {
+            LatticeIndex p = g;
+            p[b] += kQuadOff[q][0] * S;
+            p[c] += kQuadOff[q][1] * S;
+            if (!p.inside(total)) { inBounds = false; break; }
+            qCell[q] = p;
+            qDepth[q] = mixed ? int(cut_.levelOfCell(p)) : d;
+            maxD = std::max(maxD, qDepth[q]);
+          }
+          if (!inBounds || maxD != d) continue;
+
+          // Canonical owner quadrant priority: (0,0)=q2, (-1,0)=q3, (0,-1)=q1, (-1,-1)=q0.
+          static constexpr int kOwnerOrder[4] = {2, 3, 1, 0};
+          int ownerQ = -1;
+          for (int q : kOwnerOrder) {
+            if (qDepth[q] == d) { ownerQ = q; break; }
+          }
+          if (ownerQ < 0) continue;
+          const LatticeIndex ownerLocal = qCell[ownerQ] / S - base;
+          if (!ownerLocal.inside(int(kBrickCells))) continue;
+
+          LatticeIndex origin[4];
+          DcVertex v[4];
+          for (int q = 0; q < 4; ++q) {
+            const i64 qs = field.brickStride(u8(qDepth[q]));
+            origin[q] = (qCell[q] / qs) * qs;
+            v[q] = solveCell(origin[q], qs);
+          }
+
+          // Emit 1 or 2 triangles; shared origins across 2:1 transitions collapse
+          // cleanly into a single triangle.
+          const bool flip = !neg0 && neg1;
+          if (origin[0] != origin[1] && origin[1] != origin[2] && origin[0] != origin[2]) {
+            if (!flip) emitTri(v[0], v[1], v[2]);
+            else       emitTri(v[0], v[2], v[1]);
+          }
+          if (origin[0] != origin[2] && origin[2] != origin[3] && origin[0] != origin[3]) {
+            if (!flip) emitTri(v[0], v[2], v[3]);
+            else       emitTri(v[0], v[3], v[2]);
+          }
+        }
+      }
+    }
+  }
+
+  out.cells = static_cast<u32>(cellCache.size());
+  out.shaded = buildShadedMesh(tris, kMeshCreaseAngleDeg, false, normals);
+}
+
 // --------------------------------------------------------------------------
 // LOD cut
 // --------------------------------------------------------------------------
@@ -379,7 +564,8 @@ void BrickMesher::refreshCache(const BrickField& field,
     ZoneScopedN("Brick CMS mesh bricks");
     ZoneValue(uint64_t(toMesh.size()));
     parallelFor(toMesh.size(), [&](size_t i) {
-      meshBrick(field, selected[toMesh[i]], meshed[i]);
+      if (dualContour_) meshBrickDC(field, selected[toMesh[i]], meshed[i]);
+      else              meshBrick(field, selected[toMesh[i]], meshed[i]);
     });
   }
   size_t m = 0;

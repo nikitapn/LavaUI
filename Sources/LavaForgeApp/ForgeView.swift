@@ -1482,11 +1482,14 @@ private struct VoxelSection: View {
             HStack(alignment: .center, spacing: 6) {
                 Text("Mesher", color: Theme.current.textSecondary)
                 Spacer()
-                Button("CPU", style: !session.voxelUseGpu ? activeBtn : btn) {
-                    session.applyVoxelMesher(useGpu: false)
+                Button("CMS", style: (!session.voxelUseGpu && !session.voxelDualContour) ? activeBtn : btn) {
+                    session.applyVoxelMesher(useGpu: false, dualContour: false)
+                }
+                Button("DC", style: session.voxelDualContour ? activeBtn : btn) {
+                    session.applyVoxelMesher(useGpu: false, dualContour: true)
                 }
                 Button("GPU", style: session.voxelUseGpu ? activeBtn : btn) {
-                    session.applyVoxelMesher(useGpu: true)
+                    session.applyVoxelMesher(useGpu: true, dualContour: false)
                 }
             }
             Divider()
@@ -1692,7 +1695,8 @@ private struct VoxelSection: View {
                                     st.remeshMs, st.gpuMs, st.edits),
                              color: Theme.current.textDim)
                     } else {
-                        Text(String(format: "[CPU] remesh %.2f ms · asm %.2f ms · edits %u",
+                        let tag = session.voxelDualContour ? "DC" : "CMS"
+                        Text(String(format: "[\(tag)] remesh %.2f ms · asm %.2f ms · edits %u",
                                     st.remeshMs, st.assembleMs, st.edits),
                              color: Theme.current.textDim)
                     }

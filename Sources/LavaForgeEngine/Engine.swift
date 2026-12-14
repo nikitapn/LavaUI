@@ -60,6 +60,7 @@ final class Engine: @unchecked Sendable {
         var replaceAll = true
         var config: VoxelConfig
         var useGpu: Bool = false
+        var dualContour: Bool = false
         var uniformLevel: Int32 = -1
         var adaptiveLod: Bool = false
         var viewLod: Bool = false
@@ -1350,11 +1351,13 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    func setVoxelMesher(nodeID: Int32, useGpu: Bool) {
+    func setVoxelMesher(nodeID: Int32, useGpu: Bool, dualContour: Bool) {
         guard let renderer, var entry = cmsVolumes[nodeID] else { return }
-        entry.useGpu = useGpu
+        entry.useGpu = useGpu && !dualContour
+        entry.dualContour = dualContour
         cmsVolumes[nodeID] = entry
-        lf_cms_set_use_gpu(entry.vol, useGpu ? 1 : 0)
+        lf_cms_set_dual_contour(entry.vol, dualContour ? 1 : 0)
+        lf_cms_set_use_gpu(entry.vol, entry.useGpu ? 1 : 0)
         invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
         dirty = true
     }
@@ -1530,6 +1533,7 @@ final class Engine: @unchecked Sendable {
         if let old = previous {
             entry.chunkMeshes = old.chunkMeshes
             entry.useGpu = old.useGpu
+            entry.dualContour = old.dualContour
             if old.config.isPlanet == cfg.isPlanet {
                 entry.uniformLevel = old.uniformLevel
                 entry.adaptiveLod = old.adaptiveLod
@@ -1551,6 +1555,7 @@ final class Engine: @unchecked Sendable {
         // per-frame view refresh reads.
         lf_cms_set_lod(vol, entry.uniformLevel, entry.adaptiveLod ? 1 : 0, 70.0,
                        entry.viewLod ? 1 : 0, entry.pixelError)
+        lf_cms_set_dual_contour(vol, entry.dualContour ? 1 : 0)
         lf_cms_set_use_gpu(vol, entry.useGpu ? 1 : 0)
         lf_cms_set_collect_contours(vol, entry.showContours ? 1 : 0)
         lf_cms_set_async(vol, 1)

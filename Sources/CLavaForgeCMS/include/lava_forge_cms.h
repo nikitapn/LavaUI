@@ -241,6 +241,10 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
 /// (`1`). Falls back to CPU if no Vulkan context has been provided.
 void lf_cms_set_use_gpu(LFCmsVolume *vol, int32_t use_gpu);
 
+/// Switches the CPU mesher between Cubical Marching Squares (`0`) and
+/// Dual Contouring (`1`). When enabled, uses the CPU path. Rebuilds when changed.
+void lf_cms_set_dual_contour(LFCmsVolume *vol, int32_t enabled);
+
 /// Borrowed live octree chunk IDs. IDs are sparse and can be recycled.
 /// All chunk accessors read the last publication even while meshing.
 /// Borrowed pointers expire on publication or a synchronous mutation.

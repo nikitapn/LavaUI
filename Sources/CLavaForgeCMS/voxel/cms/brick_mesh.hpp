@@ -106,6 +106,16 @@ public:
   bool collectContours() const { return collectContours_; }
   const std::vector<LineSeg>& contours() const { return contours_; }
 
+  // Switch between Cubical Marching Squares (false) and Dual Contouring (true).
+  // Both share the same BrickCut, Hermite QEF solver, and per-brick cache.
+  void setDualContour(bool on) {
+    if (on == dualContour_) return;
+    dualContour_ = on;
+    cache_.clear();
+    mesh_.reset();
+  }
+  bool dualContour() const { return dualContour_; }
+
   // Cut level covering a fine cell; also what the debug view colours by.
   u8 levelOfCell(const BrickField&, LatticeIndex fineCell) const { return cut_.levelOfCell(fineCell); }
   const BrickCut& cut() const { return cut_; }
@@ -138,6 +148,7 @@ private:
   };
 
   void meshBrick(const BrickField& field, u32 node, Cached& out) const;
+  void meshBrickDC(const BrickField& field, u32 node, Cached& out) const;
   void assemble();
 
   void refreshCache(const BrickField& field,
@@ -151,6 +162,7 @@ private:
   mutable std::optional<ShadedMesh> mesh_;
   std::vector<LineSeg> contours_;
   bool collectContours_ = false;
+  bool dualContour_ = false;
   MeshStats  stats_;
   float lastRemeshMs_ = 0.0f;
   float lastAssembleMs_ = 0.0f;

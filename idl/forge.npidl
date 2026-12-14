@@ -412,7 +412,8 @@ interface ForgeEngine {
 
   /// Switches a Voxel node between the CPU BrickMesher and the Vulkan compute
   /// GpuBrickMesher.
-  void SetVoxelMesher(nodeId: in i32, useGpu: in boolean);
+  /// Switches between CPU CMS, CPU Dual Contouring, and GPU CMS meshers.
+  void SetVoxelMesher(nodeId: in i32, useGpu: in boolean, dualContour: in boolean);
 
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.

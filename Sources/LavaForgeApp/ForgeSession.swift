@@ -96,6 +96,7 @@ final class ForgeSession: @unchecked Sendable {
     var voxelShowOctree = false
     var voxelShowContours = false
     var voxelUseGpu = false
+    var voxelDualContour = false
     /// Live CMS mesher diagnostics per Voxel node ID.
     var voxelStats: [Int32: ForgeVoxelStats] = [:]
 
@@ -688,12 +689,14 @@ final class ForgeSession: @unchecked Sendable {
         }
     }
 
-    func applyVoxelMesher(useGpu: Bool) {
+    func applyVoxelMesher(useGpu: Bool, dualContour: Bool = false) {
         let id = scene.selected
         guard id >= 0 else { return }
-        voxelUseGpu = useGpu
+        voxelUseGpu = useGpu && !dualContour
+        voxelDualContour = dualContour
+        let g = voxelUseGpu, dc = voxelDualContour
         link.send("SetVoxelMesher") { engine in
-            try await engine.setVoxelMesher(nodeId: id, useGpu: useGpu)
+            try await engine.setVoxelMesher(nodeId: id, useGpu: g, dualContour: dc)
         }
     }
 
