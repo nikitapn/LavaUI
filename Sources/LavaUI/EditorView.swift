@@ -1046,6 +1046,13 @@ public struct EditorView: PrimitiveView {
     /// (`lineMarks`), errors and warnings (`decorations`) and search
     /// matches — where in the whole file they are, as an overview ruler.
     public var overviewMarks: Bool
+    /// Follows a buffer that grows from outside, as `tail -f` does: when the
+    /// bound text is replaced (a file reloaded from disk, a log appended to)
+    /// while the last row is on screen, the editor scrolls to the new end and
+    /// puts the caret there. A reader scrolled up is left where they are, and
+    /// the user's own typing never moves anything. Off by default: most
+    /// buffers are documents, and a reload of one keeps its place.
+    public var followsEnd: Bool
 
     /// Creates an editor bound to `text`. Every parameter matches the property of the same name.
     public init(
@@ -1087,6 +1094,7 @@ public struct EditorView: PrimitiveView {
         zone: EditorZoneAnchor? = nil,
         lineEndHint: EditorLineEndHint? = nil,
         overviewMarks: Bool = false,
+        followsEnd: Bool = false,
         cursorBlink: Bool = true,
         vimRegisters: VimRegisters? = nil,
         onVimStatus: ((String) -> Void)? = nil,
@@ -1099,6 +1107,7 @@ public struct EditorView: PrimitiveView {
         self.onVimPending = onVimPending
         self.onVimAction = onVimAction
         self.overviewMarks = overviewMarks
+        self.followsEnd = followsEnd
         self.zone = zone
         self.lineEndHint = lineEndHint
         self.stateStore = stateStore
@@ -1175,7 +1184,11 @@ public struct EditorView: PrimitiveView {
             leaf.forgetRows()
             leaf.seedLogicalRows()
         }
+        // Asked of the old buffer, before it goes: after, the end on screen
+        // is the old one.
+        var following = false
         if leaf.editing.text != text {
+            following = followsEnd && leaf.showsEnd()
             leaf.cancelVim()
             leaf.caretBeforeScroll = nil
             leaf.lastCaretKeyTime = nil
@@ -1186,6 +1199,18 @@ public struct EditorView: PrimitiveView {
             leaf.seedLogicalRows()
         }
         configure(leaf)
+        // After `configure`, which applies a restore the app queued with the
+        // new text: following outranks it, as the reader was at the end.
+        // `revealRange` clamps to the buffer, and its scroll to the bottom.
+        if following, let font = leaf.font ?? FontStore.default {
+            leaf.revealRange(Int.max..<Int.max, font: font)
+            // A restore anchors the old top row, resolved at layout — after
+            // this, and it would scroll straight back.
+            leaf.pendingTopLine = nil
+            leaf.pendingFontAnchor = nil
+            leaf.pendingAnchorCentred = false
+            ViewInvalidation.markNeedsRedraw()
+        }
         if !leaf.usesTextMeasure { leaf.installTextMeasure() }
         leaf.markMeasureDirty()
         return leaf
@@ -1734,6 +1759,13 @@ extension LeafNode {
                                  fraction.isFinite ? min(0.999, max(-1, fraction)) : 0)
         }
         ViewInvalidation.markNeedsRedraw()
+    }
+
+    /// Whether the last row is on screen: scrolled all the way down, or a
+    /// buffer short enough to show whole. False until laid out.
+    func showsEnd() -> Bool {
+        guard let font = font ?? FontStore.default else { return false }
+        return rowIsOnScreen(ofOffset: editing.layout.rows.last?.upperBound ?? 0, lineHeight: font.lineHeight)
     }
 
     func rowIsOnScreen(ofOffset offset: Int, lineHeight: Float) -> Bool {

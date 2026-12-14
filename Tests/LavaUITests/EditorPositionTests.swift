@@ -350,4 +350,49 @@ final class EditorPositionTests: XCTestCase {
         XCTAssertEqual(text, "x" + Self.shortText)
     }
 
+
+    /// `followsEnd`: a buffer replaced from outside with a longer one follows
+    /// its end when the reader was there, and keeps its place otherwise.
+    func testFollowsEndOnlyFromTheEnd() throws {
+        var text = Self.longText
+        let binding = Binding(get: { text }, set: { text = $0 })
+        let controller = EditorController()
+        func show(follows: Bool) {
+            host.setRoot(EditorView(text: binding, visibleLines: 10, controller: controller, followsEnd: follows))
+            _ = host.calculateLayout(width: Self.viewport.w, height: Self.viewport.h)
+            guard let root = host.rootNode else { return }
+            let list = DrawList(editor: editor)
+            list.clear()
+            list.emitTree(root, viewportW: Self.viewport.w, viewportH: Self.viewport.h)
+        }
+        func grow(_ from: Int) { text += "\n" + (from..<(from + 50)).map { "line \($0)" }.joined(separator: "\n") }
+        func end() throws -> Int { try leaf().editing.layout.rows.last?.upperBound ?? 0 }
+
+        show(follows: true)
+        controller.reveal(line: 400)
+        show(follows: true)
+        // As a reload from disk does: the position kept, queued with the text.
+        let kept = try XCTUnwrap(controller.position())
+        XCTAssertNotNil(kept.topOffset)
+        grow(401)
+        controller.restore(kept)
+        show(follows: true)
+        XCTAssertTrue(try leaf().showsEnd(), "at the end: followed")
+        XCTAssertEqual(controller.position()?.focus, try end(), "caret at the new end")
+
+        controller.reveal(line: 10)
+        show(follows: true)
+        let scrolled = try XCTUnwrap(controller.position()).scrollY
+        grow(451)
+        show(follows: true)
+        XCTAssertFalse(try leaf().showsEnd(), "scrolled up: left alone")
+        XCTAssertEqual(try XCTUnwrap(controller.position()).scrollY, scrolled, accuracy: 0.5)
+
+        // Off, the default: at the end, and still not followed.
+        controller.reveal(line: 500)
+        show(follows: false)
+        grow(501)
+        show(follows: false)
+        XCTAssertFalse(try leaf().showsEnd(), "followed without being asked to")
+    }
 }

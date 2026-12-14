@@ -376,7 +376,11 @@ struct LavaEditorView: View {
                     stateKey: doc.id,
                     zone: session.chatAnchor,
                     lineEndHint: focused ? session.inlineBlameHint() : nil,
-                    overviewMarks: true
+                    overviewMarks: true,
+                    // A log another program writes follows its end while the
+                    // reader is there; reloading any other file is the same
+                    // replacement, and keeps its place unless at the end.
+                    followsEnd: true
                 )
                 .documentVim(session, document: pane.controller)
                 .flexGrow(1)

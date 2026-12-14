@@ -49,8 +49,9 @@ final class ExtensionOutput {
     /// in it, so switching channels comes back to where the reader was.
     @ObservationIgnored let editor = EditorController()
     @ObservationIgnored let states = EditorStateStore()
-    /// Channels to show from their end the next time they are drawn: one
-    /// whose end was on screen when lines came, or that grew while hidden.
+    /// Channels to show from their end the next time they are drawn: new
+    /// ones, and ones that grew while another was shown. The one on screen
+    /// follows its end itself (`EditorView.followsEnd`).
     @ObservationIgnored var following: Set<String> = []
     @ObservationIgnored private var nextID = 0
 
@@ -73,12 +74,7 @@ final class ExtensionOutput {
     /// without its newline waits for the rest. Carriage returns go — a
     /// progress line rewriting itself is kept as its last state.
     func append(_ text: String, to channel: Channel) {
-        // Followed when its end is on screen, as a terminal does; a reader
-        // scrolled up into it is left where they are.
-        if shown !== channel || channel.characters == 0
-            || editor.isOnScreen(channel.characters - 1, key: channel.key) {
-            following.insert(channel.key)
-        }
+        if shown !== channel { following.insert(channel.key) }
         var pieces = (channel.partial + text).split(separator: "\n", omittingEmptySubsequences: false)
         channel.partial = String(pieces.removeLast())
         guard !pieces.isEmpty else { return }
@@ -213,6 +209,7 @@ struct ExtensionOutputView: View {
                     onZoom: { session.zoom(by: $0) },
                     stateStore: output.states,
                     stateKey: channel.key,
+                    followsEnd: true,
                     cursorBlink: false
                 )
                 .flexGrow(1)
