@@ -38,6 +38,9 @@ final class ExtensionOutputTests: XCTestCase {
         }
         XCTAssertEqual(build.lines.map(\.text), ["[1/3] CXX a.o", "../a.cc:1:2: error: boom", "progress 100%", "FAILED: a.o"])
         XCTAssertEqual(build.partial, "part", "the last line waits for its newline")
+        XCTAssertEqual(build.text, "[1/3] CXX a.o\n../a.cc:1:2: error: boom\nprogress 100%\nFAILED: a.o\n",
+                       "the editor's buffer is the same lines")
+        XCTAssertEqual(build.characters, build.text.count)
         XCTAssertEqual(ExtensionOutput.severity(of: build.lines[1].text), .error)
         XCTAssertEqual(ExtensionOutput.severity(of: build.lines[3].text), .error)
         XCTAssertNil(ExtensionOutput.severity(of: build.lines[0].text))
@@ -48,6 +51,7 @@ final class ExtensionOutputTests: XCTestCase {
         XCTAssertTrue(output.channel("Build", of: "build.tool") === build, "one channel per name")
         output.clear(build)
         XCTAssertEqual(build.lines, [])
+        XCTAssertEqual(build.text, "")
         XCTAssertEqual(build.partial, "")
         _ = other
     }
@@ -59,6 +63,8 @@ final class ExtensionOutputTests: XCTestCase {
         XCTAssertEqual(build.lines.count, ExtensionOutput.capacity)
         XCTAssertEqual(build.lines.first?.text, "line 6")
         XCTAssertEqual(build.lines.last?.text, "line \(ExtensionOutput.capacity + 5)")
+        XCTAssertTrue(build.text.hasPrefix("line 6\n"), "the buffer drops the same lines")
+        XCTAssertEqual(build.characters, build.text.count)
     }
 
     func testThePanelComesUpOnlyForSomethingTheUserDid() {
