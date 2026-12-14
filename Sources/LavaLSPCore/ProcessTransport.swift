@@ -12,6 +12,7 @@ final class ProcessTransport: @unchecked Sendable {
 
     init(command: [String], root: URL, processes: any WorkspaceProcesses,
          receive: @escaping @Sendable (JSON) -> Void,
+         log: @escaping @Sendable (Data) -> Void = { _ in },
          fail: @escaping @Sendable (String) -> Void,
          exited: @escaping @Sendable (ServerExit) -> Void) throws {
         let framer = FramerBox()
@@ -32,7 +33,10 @@ final class ProcessTransport: @unchecked Sendable {
                     fail(String(describing: error))
                 }
             },
-            diagnostics: { tail.append($0) },
+            diagnostics: { chunk in
+                tail.append(chunk)
+                log(chunk)
+            },
             failed: fail,
             exited: exited
         )

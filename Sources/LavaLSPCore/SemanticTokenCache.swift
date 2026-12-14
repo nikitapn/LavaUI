@@ -15,7 +15,10 @@ import Foundation
 ///
 /// One small file per source file, written atomically, so two editors racing
 /// to write one leave one whole entry; anything unreadable is a miss. The
-/// directory keeps the `maximumEntries` most recently written.
+/// directory keeps the `maximumEntries` most recently written — enough for
+/// every project file of a few projects: at 2 000 the background pass over
+/// this repository alone evicted what it had just written, and started
+/// over at every launch.
 ///
 /// Its first line is a header on its own, with the source file's size and
 /// modification time as they were when the tokens were written — enough for
@@ -25,7 +28,7 @@ public struct SemanticTokenCache: Sendable {
     public let directory: URL
     public let maximumEntries: Int
 
-    public init(directory: URL, maximumEntries: Int = 2000) {
+    public init(directory: URL, maximumEntries: Int = 20_000) {
         self.directory = directory
         self.maximumEntries = maximumEntries
     }
@@ -147,8 +150,28 @@ public struct SemanticTokenCache: Sendable {
         } catch {
             return
         }
-        prune()
+        if Self.prunes.due() { prune() }
     }
+
+    /// Every entry gone — after a server upgrade changed what it answers,
+    /// or to fill the cache again from nothing.
+    public func clear() {
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    /// Listing a directory of thousands of entries is not worth doing on
+    /// every write; one write in `every` is enough to keep it near the cap.
+    private final class PruneCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        func due(every: Int = 100) -> Bool {
+            lock.withLock {
+                count += 1
+                return count % every == 1
+            }
+        }
+    }
+    private static let prunes = PruneCounter()
 
     /// Down to `maximumEntries`, oldest written first.
     func prune() {

@@ -49,6 +49,12 @@ public enum LSPEvent: Sendable {
     case notification(method: String, params: JSON?)
     case exited(ServerExit, willRestart: Bool)
     case failed(LSPClientError)
+    /// What the server wrote to stderr — its own log — as it wrote it.
+    /// clangd and sourcekit-lsp say there what they are busy with, which is
+    /// the one way to tell a server indexing from one stuck on a file.
+    case log(String)
+    /// A process was started for the server: the first, or a restart.
+    case launched(command: [String])
 }
 
 public struct LSPRequestID: Hashable, Sendable {
@@ -242,6 +248,10 @@ public final class LSPClient: @unchecked Sendable {
                     guard let self, self.generation == generation, self.transport != nil else { return }
                     self.receive(message)
                 }
+            }, log: { [weak self] chunk in
+                // On the callbacks queue like every event, so lines arrive in
+                // order with the exit that follows them.
+                self?.emit(.log(String(decoding: chunk, as: UTF8.self)))
             }, fail: { [weak self] reason in
                 self?.reportTransport(reason, generation: generation)
             }, exited: { [weak self] exit in
@@ -255,6 +265,7 @@ public final class LSPClient: @unchecked Sendable {
             scheduleRestart()
             return
         }
+        emit(.launched(command: config.command))
 
         let params: JSON = .object([
             "processId": .integer(Int(ProcessInfo.processInfo.processIdentifier)),

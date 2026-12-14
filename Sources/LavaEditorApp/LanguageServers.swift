@@ -44,6 +44,21 @@ final class LanguageServers {
     @ObservationIgnored var processes: any WorkspaceProcesses = LocalWorkspaceProcesses()
     @ObservationIgnored var files: any WorkspaceFiles = LocalWorkspaceFiles()
     @ObservationIgnored var search: any WorkspaceSearch = LocalWorkspaceSearch()
+    /// Text for an Output channel, by name: each server's stderr and what
+    /// happened to it, and the colour cache's passes. A server running at
+    /// 100% says there what it is working on.
+    @ObservationIgnored var output: (_ channel: String, _ text: String) -> Void = { _, _ in }
+
+    /// What the last `sync` was given, for warming, which picks a server per
+    /// file the way a tab does.
+    @ObservationIgnored private var configs: [LanguageServerConfig] = []
+    @ObservationIgnored private var workspaceRoot: URL?
+    /// Servers stopped from the menu: not started again for a tab until
+    /// restarted, or the settings change.
+    @ObservationIgnored private var stopped: Set<Key> = []
+    /// Every server started this session and what it was started with, so
+    /// its Output channel can start it again when no tab would.
+    @ObservationIgnored private var known: [Key: LanguageServerConfig] = [:]
 
     struct Key: Hashable {
         let name: String
@@ -125,6 +140,8 @@ final class LanguageServers {
     func sync(
         _ documents: [EditorDocument], active: Int, configs: [LanguageServerConfig], workspaceRoot: URL?
     ) {
+        self.configs = configs
+        self.workspaceRoot = workspaceRoot
         retireChangedServers(configs)
         var live = Set<Int>()
         warm.tabs = documents.compactMap { $0.url?.standardizedFileURL.path }
@@ -244,7 +261,10 @@ final class LanguageServers {
                 if let open = opened[id], open.text == text, !open.modified { remember(id, open) }
                 // Past its warm-up: a server that answers a tab will answer
                 // the files nobody has opened yet.
-                if warm.answered.insert(key).inserted { scheduleWarm(after: 2) }
+                if warm.answered.insert(key).inserted {
+                    flushWaiting(key)
+                    scheduleWarm(after: 2)
+                }
             }
         case .success(nil):
             retrySemantic(id)
@@ -307,32 +327,54 @@ final class LanguageServers {
     @ObservationIgnored var warmEnabled = true
 
     /// Filling the token cache for files nobody has opened, so they open
-    /// coloured too: one file at a time, through the server that would
-    /// serve it, only while the editor is idle — nothing typed for a few
-    /// seconds, nothing of the user's waiting on a server, no server busy
-    /// with its own progress, not on battery — and only through servers
-    /// that have already answered a tab, which is how a server's warm-up
-    /// (sourcekit-lsp's empty answers) is told from a file with nothing in
-    /// it. A file is opened, asked for, and closed again at once, so the
-    /// server does not keep its AST. Files whose entry is current
-    /// (`SemanticTokenCache.isCurrent`) cost a `stat` and one line of the
-    /// entry, so a warm cache is checked in moments at every start.
+    /// coloured too: one file at a time, through the server `select` would
+    /// give it, only while the editor is idle — nothing typed for a few
+    /// seconds, nothing of the user's waiting on a server. A file is opened,
+    /// asked for, and closed again at once, so the server does not keep its
+    /// AST. Files whose entry is current (`SemanticTokenCache.isCurrent`)
+    /// cost a `stat` and one line of the entry, so a warm cache is checked in
+    /// moments at every start, and only files changed since are asked again.
+    ///
+    /// Left out: vendored code (submodules, `third-party/` and the like —
+    /// thousands of files nobody edits, and the ones that kept a server at
+    /// 100%), and files whose server would only be guessing their flags
+    /// (`SemanticTokenWarmup.worthAsking`).
+    ///
+    /// Two modes. On its own (`editor.warmSemanticTokens`) it goes only
+    /// through servers that have already answered a tab — which is how a
+    /// server's warm-up (sourcekit-lsp's empty answers) is told from a file
+    /// with nothing in it — and waits while a server reports `$/progress` or
+    /// the machine is on battery. Asked for (`cacheWholeProject`, the Cache
+    /// Colours for Whole Project command) it starts the servers the files
+    /// need, and does not wait for their indexing or for mains power.
     private struct Warmup {
         var queue: [String] = []
         var queued: Set<String> = []
-        /// Server roots whose files have been listed.
+        /// Roots whose files have been listed.
         var listed: Set<String> = []
+        /// Listings not back yet: a pass is not over while one is out.
+        var listing = 0
         /// The session's tabs, opened or not, which go first.
         var tabs: [String] = []
         var inFlight: String?
+        var requested = Date.distantPast
         var scheduled = false
         var lastActivity = Date.distantPast
         var answered: Set<Key> = []
-        /// Servers a warm request crashed: left alone for the session, so
-        /// warming never spends more than one of the client's restarts.
+        /// Servers a warm request crashed, or that timed out too often: left
+        /// alone for the session (until asked for a whole-project pass).
         var crashed: Set<Key> = []
+        var timeouts: [Key: Int] = [:]
+        /// Empty answers from a server started for the pass, still loading.
+        var loading: [Key: Int] = [:]
+        /// Files for a server not running or not answered yet, asked once it is.
+        var waiting: [Key: [String]] = [:]
         var progress: [Key: Set<String>] = [:]
         var battery: (checked: Date, onBattery: Bool)?
+        /// A whole-project pass was asked for: see above.
+        var full = false
+        var started = Date()
+        var asked = 0, stored = 0, current = 0, skipped = 0, vendored = 0
     }
 
     @ObservationIgnored private var warm = Warmup()
@@ -341,9 +383,31 @@ final class LanguageServers {
     private static let warmIdle: TimeInterval = 3
     /// Larger files are left until they are opened.
     private static let warmLargestFile = 2 << 20
+    /// A timed-out file is quarantined; this many and the server is left alone.
+    private static let warmTimeoutLimit = 3
+    /// The Output channel the passes report to.
+    static let warmChannel = "Colour cache"
+
+    /// Asks every project file's server for its colours, starting servers
+    /// that are not running: the cache filled for the whole project, not
+    /// only for what was opened. Files already current are not asked again.
+    func cacheWholeProject() {
+        warm.full = true
+        warm.listed.removeAll()
+        warm.queued.removeAll()
+        warm.queue.removeAll()
+        warm.waiting.removeAll()
+        warm.crashed.removeAll()
+        warm.timeouts.removeAll()
+        warm.loading.removeAll()
+        warm.started = Date()
+        (warm.asked, warm.stored, warm.current, warm.skipped, warm.vendored) = (0, 0, 0, 0, 0)
+        output(Self.warmChannel, "Caching colours for every project file (\(Self.clock())).\n")
+        scheduleWarm(after: 0)
+    }
 
     private func scheduleWarm(after seconds: Double = 0.2) {
-        guard warmEnabled, !warm.scheduled else { return }
+        guard warmEnabled || warm.full, !warm.scheduled else { return }
         warm.scheduled = true
         let owner = LanguageServersRef(self)
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + seconds) {
@@ -353,8 +417,9 @@ final class LanguageServers {
 
     private var warmIdleNow: Bool {
         guard Date().timeIntervalSince(warm.lastActivity) > Self.warmIdle,
-              semanticWanted.isEmpty, semanticInFlight.isEmpty, lookingUp.isEmpty,
-              warm.progress.values.allSatisfy(\.isEmpty) else { return false }
+              semanticWanted.isEmpty, semanticInFlight.isEmpty, lookingUp.isEmpty else { return false }
+        if warm.full { return true }
+        guard warm.progress.values.allSatisfy(\.isEmpty) else { return false }
         if warm.battery.map({ Date().timeIntervalSince($0.checked) > 30 }) ?? true {
             warm.battery = (Date(), PowerSupply.read().map { !$0.pluggedIn } ?? false)
         }
@@ -363,76 +428,155 @@ final class LanguageServers {
 
     private func warmStep() {
         warm.scheduled = false
-        guard warmEnabled, warm.inFlight == nil else { return }
+        guard warmEnabled || warm.full, warm.inFlight == nil else { return }
         guard warmIdleNow else { return scheduleWarm(after: 2) }
-        for key in warm.answered where !warm.listed.contains(key.root) {
-            warm.listed.insert(key.root)
-            listForWarming(key.root)
-        }
-        while !warm.queue.isEmpty {
-            let path = warm.queue.removeFirst()
-            guard !opened.values.contains(where: { $0.path == path }),
-                  let (key, language) = warmServer(for: path) else { continue }
-            warm.inFlight = path
-            let cache = tokenCache
-            let owner = LanguageServersRef(self)
-            let files = files
-            DispatchQueue.global(qos: .utility).async {
-                var read: String?
-                if !cache.isCurrent(path: path, server: key.name),
-                   let data = try? files.read(URL(fileURLWithPath: path)), data.count <= Self.warmLargestFile {
-                    read = String(data: data, encoding: .utf8)
+        listRootsForWarming()
+        guard !warm.queue.isEmpty else { return finishPassIfDone() }
+        let path = warm.queue.removeFirst()
+        guard !opened.values.contains(where: { $0.path == path }) else { return scheduleWarm(after: 0) }
+        warm.inFlight = path
+        let url = URL(fileURLWithPath: path)
+        let root = workspaceRoot ?? url.deletingLastPathComponent()
+        let configs = configs
+        let disk = Self.serverFiles(files)
+        let cache = tokenCache
+        let owner = LanguageServersRef(self)
+        let files = files
+        DispatchQueue.global(qos: .utility).async {
+            var route: WarmRoute = .skip
+            if let language = Self.languageID(for: url),
+               let choice = LanguageServerConfig.choose(for: url, in: root, configs: configs,
+                                                        language: language, files: disk) {
+                let serverRoot = choice.root.standardizedFileURL
+                let key = Key(name: choice.config.name, root: serverRoot.path)
+                if !SemanticTokenWarmup.worthAsking(path: path, language: language, root: key.root,
+                                                    reason: choice.reason) {
+                    route = .skip
+                } else if cache.isCurrent(path: path, server: key.name) {
+                    route = .current
+                } else if let data = try? files.read(url), data.count <= Self.warmLargestFile,
+                          let text = String(data: data, encoding: .utf8) {
+                    route = .ask(key: key, config: choice.config, root: serverRoot, language: language, text: text)
                 }
-                let text = read
-                MainQueue.async { owner.servers?.warmRequest(path, key: key, language: language, text: text) }
             }
-            return
+            let decided = route
+            MainQueue.async { owner.servers?.warmRoute(path, decided) }
         }
     }
 
-    /// The running server that would serve `path`, if it has answered a tab.
-    private func warmServer(for path: String) -> (Key, String)? {
-        guard let language = Self.languageID(for: URL(fileURLWithPath: path)) else { return nil }
-        let key = servers.first { key, server in
-            path.hasPrefix(key.root + "/") && server.languages.contains(language)
-                && warm.answered.contains(key) && !warm.crashed.contains(key) && !semanticUnsupported.contains(key)
-                && server.capabilities?.supportsSemanticTokensFull == true
-        }?.key
-        return key.map { ($0, language) }
+    private enum WarmRoute {
+        case skip, current
+        case ask(key: Key, config: LanguageServerConfig, root: URL, language: String, text: String)
+    }
+
+    private func warmRoute(_ path: String, _ route: WarmRoute) {
+        warm.inFlight = nil
+        guard case .ask(let key, let config, let root, let language, let text) = route else {
+            if case .current = route { warm.current += 1 } else { warm.skipped += 1 }
+            return scheduleWarm(after: 0)
+        }
+        guard !warm.crashed.contains(key), !semanticUnsupported.contains(key), !stopped.contains(key) else {
+            warm.skipped += 1
+            return scheduleWarm(after: 0)
+        }
+        let server: Server
+        if let running = servers[key] {
+            server = running
+        } else if warm.full {
+            output(Self.warmChannel, "Starting \(key.name) for \(key.root).\n")
+            server = start(config, root: root, key: key)
+        } else {
+            // Its server is not running: asked if a tab starts it.
+            warm.waiting[key, default: []].append(path)
+            return scheduleWarm(after: 0)
+        }
+        guard server.capabilities != nil, warm.full || warm.answered.contains(key) else {
+            warm.waiting[key, default: []].append(path)
+            return scheduleWarm(after: 0)
+        }
+        warmRequest(path, key: key, language: language, text: text)
+    }
+
+    /// Files waiting on `key` go to the front of the queue: it can answer now.
+    private func flushWaiting(_ key: Key) {
+        guard let paths = warm.waiting.removeValue(forKey: key), !paths.isEmpty else { return }
+        warm.queue.insert(contentsOf: paths, at: 0)
+        scheduleWarm()
+    }
+
+    /// The folder open and the roots of servers that answered, listed once
+    /// each. A server's root inside the folder is covered by the folder.
+    private func listRootsForWarming() {
+        var roots: [String] = []
+        if let root = workspaceRoot?.standardizedFileURL.path, warm.full || !warm.answered.isEmpty {
+            roots.append(root)
+        }
+        for key in warm.answered where !roots.contains(where: { key.root.hasPrefix($0 + "/") || key.root == $0 }) {
+            roots.append(key.root)
+        }
+        for root in roots where warm.listed.insert(root).inserted { listForWarming(root) }
     }
 
     private func listForWarming(_ root: String) {
         let tabs = warm.tabs.filter { $0.hasPrefix(root + "/") }
+        warm.listing += 1
         let owner = LanguageServersRef(self)
         let search = search
+        let files = files
         DispatchQueue.global(qos: .utility).async {
-            let files = (search.files(root: URL(fileURLWithPath: root)) ?? [])
+            let gitmodules = (try? files.read(URL(fileURLWithPath: root).appendingPathComponent(".gitmodules")))
+                .map { String(decoding: $0, as: UTF8.self) } ?? ""
+            let submodules = SemanticTokenWarmup.submodules(gitmodules: gitmodules)
+            let listed = (search.files(root: URL(fileURLWithPath: root)) ?? [])
                 .filter { Self.languageID(for: URL(fileURLWithPath: $0)) != nil }
-            let ordered = SemanticTokenWarmup.order(files: files, tabs: tabs)
+            let own = listed.filter { !SemanticTokenWarmup.isVendored($0, root: root, submodules: submodules) }
+            let ordered = SemanticTokenWarmup.order(files: own, tabs: tabs)
+            let vendored = listed.count - own.count
             MainQueue.async {
                 guard let servers = owner.servers else { return }
+                servers.warm.listing = max(0, servers.warm.listing - 1)
+                var added = 0
                 for path in ordered where servers.warm.queued.insert(path).inserted {
                     servers.warm.queue.append(path)
+                    added += 1
+                }
+                servers.warm.vendored += vendored
+                if servers.warm.full {
+                    servers.output(Self.warmChannel, "\(root): \(added) files to check, \(vendored) vendored left out.\n")
                 }
                 servers.scheduleWarm()
             }
         }
     }
 
-    /// `text` is nil for a file whose entry is current, or that could not be
-    /// read: nothing to ask.
-    private func warmRequest(_ path: String, key: Key, language: String, text: String?) {
-        guard let text else {
-            warm.inFlight = nil
-            return scheduleWarm(after: 0)
+    private func finishPassIfDone() {
+        guard warm.full, warm.inFlight == nil, warm.queue.isEmpty, warm.listing == 0,
+              warm.waiting.allSatisfy({ key, paths in paths.isEmpty || servers[key] == nil }) else { return }
+        warm.full = false
+        let seconds = Int(Date().timeIntervalSince(warm.started))
+        output(Self.warmChannel, "Done in \(seconds / 60)m\(seconds % 60)s: asked \(warm.asked), "
+               + "cached \(warm.stored), \(warm.current) already current, \(warm.skipped) without build flags, "
+               + "\(warm.vendored) vendored.\n")
+        if !warm.crashed.isEmpty {
+            output(Self.warmChannel, "Left out after failures: \(warm.crashed.map(\.name).sorted().joined(separator: ", ")).\n")
         }
+    }
+
+    private func warmRequest(_ path: String, key: Key, language: String, text: String) {
         guard warmIdleNow, let server = servers[key], let capabilities = server.capabilities,
               !opened.values.contains(where: { $0.path == path }) else {
             // Busy again: put it back at the front for later.
-            warm.inFlight = nil
             if servers[key] != nil, warm.queued.contains(path) { warm.queue.insert(path, at: 0) }
             return scheduleWarm(after: 2)
         }
+        guard capabilities.supportsSemanticTokensFull else {
+            semanticUnsupported.insert(key)
+            warm.waiting[key] = nil
+            return scheduleWarm(after: 0)
+        }
+        warm.inFlight = path
+        warm.requested = Date()
+        warm.asked += 1
         let uri = URL(fileURLWithPath: path).absoluteString
         let encoding = capabilities.positionEncoding
         server.client.didOpen(uri: uri, languageID: language, text: text, pullDiagnostics: false)
@@ -453,28 +597,65 @@ final class LanguageServers {
         if let server = servers[key], !opened.values.contains(where: { $0.path == path }) {
             server.client.didClose(uri: uri)
         }
+        let took = Date().timeIntervalSince(warm.requested)
+        let name = URL(fileURLWithPath: path).lastPathComponent
+        // Where a server spends its time: the files worth knowing about when
+        // one sits at 100%.
+        if took > 5 { output(Self.channel(for: key), "[colour cache] \(path) took \(Int(took)) s.\n") }
         let cache = tokenCache
-        let name = key.name
+        let server = key.name
         switch result {
         case .success(let decoded?) where !decoded.tokens.isEmpty:
+            warm.stored += 1
             DispatchQueue.global(qos: .utility).async {
-                cache.store(path: path, text: text, server: name, encoding: encoding, tokens: decoded.tokens)
+                cache.store(path: path, text: text, server: server, encoding: encoding, tokens: decoded.tokens)
             }
-        case .failure(.serverExited), .failure(.timedOut):
+            if warm.answered.insert(key).inserted { flushWaiting(key) }
+        case .success where !text.isEmpty && !warm.answered.contains(key):
+            // A server started for the pass, still loading its build
+            // settings (sourcekit-lsp answers empty until it has): this file
+            // again in a moment, for up to a minute.
+            warm.loading[key, default: 0] += 1
+            if warm.loading[key, default: 0] < 30 {
+                warm.queue.insert(path, at: 0)
+                warm.asked -= 1
+                return scheduleWarm(after: 2)
+            }
+            giveUp(key, "\(server) gave no colours for a minute after starting")
+        case .failure(.serverExited):
             // Servers have bugs on particular files: sourcekit-lsp crashes on
             // some in this repository whether a tab or the warmer opens them.
-            // A timeout is the same thing seen earlier — the server dying on
-            // this file in the background — and whatever is asked next only
-            // finds out; so both mean: not this file again until it changes,
-            // and not this server again this session.
-            DispatchQueue.global(qos: .utility).async { cache.quarantine(path: path, server: name) }
-            warm.crashed.insert(key)
-            report("\(name) failed on \(URL(fileURLWithPath: path).lastPathComponent) while caching colours in the background; "
-                   + "it will not be asked about that file again until it changes.")
+            // Not this file again until it changes, and not this server again
+            // this session: each crash spends one of the client's restarts.
+            DispatchQueue.global(qos: .utility).async { cache.quarantine(path: path, server: server) }
+            giveUp(key, "\(server) crashed on \(name) while caching colours in the background; "
+                   + "it will not be asked about that file again until it changes")
+        case .failure(.timedOut):
+            // The server may still be working on it — a clangd parse is not
+            // interrupted by a cancel — so the file is not asked again until
+            // it changes, and a server that keeps timing out is left alone.
+            DispatchQueue.global(qos: .utility).async { cache.quarantine(path: path, server: server) }
+            output(Self.channel(for: key), "[colour cache] \(path) timed out; not asked again until it changes. "
+                   + "If the server stays busy, restart it (View → Language Servers).\n")
+            warm.timeouts[key, default: 0] += 1
+            if warm.timeouts[key, default: 0] >= Self.warmTimeoutLimit {
+                giveUp(key, "\(server) timed out on \(Self.warmTimeoutLimit) files while caching colours")
+            }
         default:
             break
         }
+        if warm.full, warm.asked > 0, warm.asked % 100 == 0 {
+            output(Self.warmChannel, "\(warm.asked) asked, \(warm.stored) cached, \(warm.queue.count) to check.\n")
+        }
         scheduleWarm()
+    }
+
+    /// No more background asking of `key` this session.
+    private func giveUp(_ key: Key, _ why: String) {
+        warm.crashed.insert(key)
+        warm.waiting[key] = nil
+        output(Self.warmChannel, why + ".\n")
+        report(why + ".")
     }
 
     /// Asks again later, backing off, for a tab the server had nothing for
@@ -562,6 +743,7 @@ final class LanguageServers {
     /// whose own settings changed is restarted by the next `sync`.
     func settingsChanged() {
         unserved.removeAll()
+        stopped.removeAll()
     }
 
     /// Extensions were reloaded: stop any running model-backed language
@@ -646,14 +828,133 @@ final class LanguageServers {
         refreshes[key] = nil
         warm.answered.remove(key)
         warm.crashed.remove(key)
+        warm.timeouts[key] = nil
+        warm.loading[key] = nil
         warm.progress[key] = nil
         warm.listed.remove(key.root)
         semanticGeneration &+= 1
         requestSync()
     }
 
-    /// The servers running, by name and root. For tests.
+    /// The servers running, by name and root.
     var running: [Key] { Array(servers.keys) }
+
+    // MARK: Control from the menu
+
+    /// The Output channel a server writes to: its name and the folder it
+    /// serves, since a window can run one clangd per build.
+    static func channel(for key: Key) -> String {
+        "\(key.name) · \(URL(fileURLWithPath: key.root).lastPathComponent)"
+    }
+
+    /// The server behind an Output channel, running or stopped from the menu.
+    func server(forChannel name: String) -> Key? {
+        known.keys.first { Self.channel(for: $0) == name }
+    }
+
+    /// The server the tab is open with.
+    func server(for document: Int) -> Key? { opened[document]?.key }
+
+    /// Stops `keys` (every server when nil) and starts them again for the
+    /// tabs that use them — the way out of a server stuck on a file.
+    func restart(_ keys: [Key]? = nil) {
+        let keys = keys ?? (Array(servers.keys) + Array(stopped))
+        for key in keys {
+            output(Self.channel(for: key), "── \(Self.clock()) restarting, as asked\n")
+            stopped.remove(key)
+            retire(key)
+        }
+        unserved.removeAll()
+        // One no tab uses — started for the colour cache, or stopped —
+        // is started here; the sync starts the rest for their tabs.
+        let used = Set(opened.values.map(\.key))
+        for key in keys where !used.contains(key) && servers[key] == nil {
+            guard let config = known[key], configs.contains(config) else { continue }
+            _ = start(config, root: URL(fileURLWithPath: key.root), key: key)
+        }
+        requestSync()
+    }
+
+    /// Stops `keys` (every server when nil) until restarted: their tabs go
+    /// without colours, problems and completion meanwhile.
+    func stop(_ keys: [Key]? = nil) {
+        for key in keys ?? Array(servers.keys) {
+            output(Self.channel(for: key), "── \(Self.clock()) stopped, as asked\n")
+            stopped.insert(key)
+            retire(key)
+        }
+    }
+
+    /// Every cached colour gone, so each file is asked again — when a
+    /// server's answers changed (an upgrade, a new compile database).
+    func clearColourCache() {
+        let cache = tokenCache
+        warm.listed.removeAll()
+        warm.queued.removeAll()
+        warm.queue.removeAll()
+        output(Self.warmChannel, "Cleared \(cache.directory.path).\n")
+        DispatchQueue.global(qos: .utility).async { cache.clear() }
+    }
+
+    /// What resetting removes of a server's own: clangd's background index
+    /// (beside the compile database's project, and in the build folder
+    /// meson's database is in). sourcekit-lsp's `.build/index-build` is
+    /// left: it holds the modules prepared for the index too, and costs a
+    /// build to replace; restarting re-reads it.
+    static func indexFolders(for key: Key) -> [URL] {
+        guard key.name == "clangd" else { return [] }
+        let root = URL(fileURLWithPath: key.root)
+        return [root.appendingPathComponent(".cache/clangd/index"),
+                root.appendingPathComponent("build/.cache/clangd/index")]
+    }
+
+    /// Clears the colour cache and every running server's own index, then
+    /// starts the servers again. The servers are stopped first, so none is
+    /// writing its index while it goes, and kept stopped until it has.
+    /// Only for a folder on this machine: a remote host's files are not
+    /// removed from here.
+    func resetCaches(local: Bool) {
+        clearColourCache()
+        guard local else {
+            output(Self.warmChannel, "Servers' own indexes are on the remote host and were left; restarting.\n")
+            return restart()
+        }
+        let keys = Array(servers.keys)
+        let group = DispatchGroup()
+        for key in keys {
+            guard let server = servers[key] else { continue }
+            stopped.insert(key)
+            group.enter()
+            // The completion holds the client: `retire` drops the editor's
+            // reference, and a client released mid-stop is killed by its
+            // deinit and never calls back — nor finishes writing its index.
+            let client = server.client
+            client.stop { withExtendedLifetime(client) { group.leave() } }
+            retire(key)
+        }
+        let owner = LanguageServersRef(self)
+        group.notify(queue: .global(qos: .utility)) {
+            var removed: [String] = []
+            for folder in keys.flatMap(Self.indexFolders(for:))
+            where FileManager.default.fileExists(atPath: folder.path) {
+                if (try? FileManager.default.removeItem(at: folder)) != nil { removed.append(folder.path) }
+            }
+            let gone = removed
+            MainQueue.async {
+                guard let servers = owner.servers else { return }
+                servers.output(Self.warmChannel, gone.isEmpty
+                               ? "No server index to remove; restarting.\n"
+                               : "Removed \(gone.joined(separator: ", ")); restarting.\n")
+                servers.restart(keys)
+            }
+        }
+    }
+
+    static func clock() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: Date())
+    }
 
     private func attach(
         _ document: EditorDocument, url: URL, configs: [LanguageServerConfig], workspaceRoot: URL?
@@ -688,6 +989,10 @@ final class LanguageServers {
 
     private func open(_ id: Int, file: URL, language: String, config: LanguageServerConfig, root: URL) {
         let key = Key(name: config.name, root: root.standardizedFileURL.path)
+        guard !stopped.contains(key) else {
+            unserved.insert(id)
+            return
+        }
         let server = servers[key] ?? start(config, root: root, key: key)
         // Opened with empty text and brought up to date by the sync it asks
         // for: the text here would be whatever it was before the lookup.
@@ -715,6 +1020,7 @@ final class LanguageServers {
         }
         let server = Server(client: client, config: config)
         servers[key] = server
+        known[key] = config
         client.start()
         return server
     }
@@ -742,14 +1048,22 @@ final class LanguageServers {
         cacheLooked.removeAll()
         warm = Warmup()
         refreshes.removeAll()
+        stopped.removeAll()
+        known.removeAll()
     }
 
     private func handle(_ event: LSPEvent, from key: Key) {
         guard let server = servers[key] else { return }
         switch event {
+        case .log(let text):
+            output(Self.channel(for: key), text)
+        case .launched(let command):
+            output(Self.channel(for: key), "── \(Self.clock()) started \(command.joined(separator: " ")) in \(key.root)\n")
         case .ready(let capabilities):
             server.capabilities = capabilities
             server.reportedFailure = false
+            // Files the whole-project pass started it for.
+            if warm.full { flushWaiting(key) }
             // A restarted server has none of the results it handed out.
             for (id, open) in opened where open.key == key { semantic[id]?.snapshot = nil }
             requestSync()
@@ -763,6 +1077,9 @@ final class LanguageServers {
             guard opened.values.contains(where: { $0.path == path }) else { return }
             diagnostics[path] = published.diagnostics.isEmpty ? nil : published.diagnostics
         case .exited(let exit, let willRestart):
+            output(Self.channel(for: key), "── \(Self.clock()) exited with \(exit.signaled ? "signal" : "status") \(exit.status)"
+                   + (willRestart ? ", restarting\n" : "\n"))
+            if !willRestart { warm.waiting[key] = nil }
             server.capabilities = nil
             warm.answered.remove(key)
             warm.progress[key] = nil
@@ -771,6 +1088,7 @@ final class LanguageServers {
                 report("\(key.name) stopped (\(exit)).")
             }
         case .failed(let error):
+            output(Self.channel(for: key), "── \(Self.clock()) failed: \(error)\n")
             if !server.reportedFailure {
                 server.reportedFailure = true
                 report("\(key.name): \(error)")

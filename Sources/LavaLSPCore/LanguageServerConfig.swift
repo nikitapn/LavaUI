@@ -26,9 +26,27 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
                               files: ServerFiles = .local) async -> (config: Self, root: URL)? {
         await withCheckedContinuation { result in
             DispatchQueue.global(qos: .utility).async {
-                result.resume(returning: match(file, workspaceRoot, configs, language, files))
+                result.resume(returning: match(file, workspaceRoot, configs, language, files).map { ($0.config, $0.root) })
             }
         }
+    }
+
+    /// Why `select` chose the server it did.
+    public enum Reason: Sendable, Equatable {
+        /// A compile database lists the file: its flags are known.
+        case compileDatabase
+        /// The nearest project marker is this server's (`Package.swift`).
+        case marker
+        /// Neither: the first server for the language, guessing.
+        case fallback
+    }
+
+    /// `select`, on the calling thread, saying why. For a caller already off
+    /// the main thread asking about many files — warming the token cache
+    /// leaves out files only a guess would serve.
+    public static func choose(for file: URL, in workspaceRoot: URL, configs: [Self], language: String? = nil,
+                              files: ServerFiles = .local) -> (config: Self, root: URL, reason: Reason)? {
+        match(file, workspaceRoot, configs, language, files)
     }
 
     /// Which server takes a file when more than one could — clangd and
@@ -47,7 +65,7 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
     /// header is never in a compile database, so a database claims it when
     /// it lists a file in the header's folder or the one above.
     private static func match(_ file: URL, _ workspaceRoot: URL, _ configs: [Self],
-                              _ language: String?, _ files: ServerFiles) -> (config: Self, root: URL)? {
+                              _ language: String?, _ files: ServerFiles) -> (config: Self, root: URL, reason: Reason)? {
         let language = (language ?? file.pathExtension).lowercased()
         let candidates = configs.filter { $0.languages.contains { $0.lowercased() == language } }
         guard let first = candidates.first else { return nil }
@@ -62,12 +80,14 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
             if let directory = config.compileCommandsDirectory(relativeTo: workspaceRoot),
                CompileDatabases.covers(file, database: directory.appendingPathComponent("compile_commands.json"),
                                        files: files) {
-                return (config, workspaceRoot.standardizedFileURL)
+                return (config, workspaceRoot.standardizedFileURL, .compileDatabase)
             }
             for directory in ancestors {
                 for marker in config.rootMarkers where marker.hasSuffix("compile_commands.json") {
                     let database = directory.appendingPathComponent(marker)
-                    if CompileDatabases.covers(file, database: database, files: files) { return (config, directory) }
+                    if CompileDatabases.covers(file, database: database, files: files) {
+                        return (config, directory, .compileDatabase)
+                    }
                 }
             }
         }
@@ -82,14 +102,14 @@ public struct LanguageServerConfig: Codable, Sendable, Equatable {
                 }
             }
         }
-        if let best { return (best.config, best.root) }
+        if let best { return (best.config, best.root, .marker) }
         // 3. The first, rooted where any of its markers is.
         for directory in ancestors where first.rootMarkers.contains(where: {
             files.exists(directory.appendingPathComponent($0))
         }) {
-            return (first, directory)
+            return (first, directory, .fallback)
         }
-        return (first, workspaceRoot)
+        return (first, workspaceRoot, .fallback)
     }
 
     /// The folder a `--compile-commands-dir=DIR` (or `--compile-commands-dir

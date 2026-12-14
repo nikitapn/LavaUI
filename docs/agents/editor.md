@@ -122,7 +122,22 @@ opened, through the servers already running: one file at a time, open → ask �
 idle — 3 s since typing, nothing of the user's waiting, no `$/progress` running
 (sourcekit-lsp's Indexing), not on battery — and only through a server that has answered a tab.
 Order: the session's tabs, their folders, then `ProjectFiles.list` (`rg --files`). `isCurrent`
-reads one header line per entry, so a warm cache is checked in moments. **Servers crash on
+reads one header line per entry, so a warm cache is checked in moments, and each start asks again
+only about files changed since. Each file goes to the server `LanguageServerConfig.choose` gives
+it (a tab's choice, with the `Reason`); left out are vendored code (`SemanticTokenWarmup.isVendored`:
+`.gitmodules` paths and folders like `third-party/` — 7 000 of this repository's files, and a TBB
+test header kept sourcekit-lsp's clangd at 100%) and files whose flags only a guess would give
+(`worthAsking`: C-family outside a compile database and outside a package's `Sources/` / `Tests/`).
+The cache holds 20 000 entries; at 2 000 the pass evicted its own work and restarted every launch.
+**View → Language Servers** (`LanguageServers` "Control from the menu"): Cache Colours for Whole
+Project (`cacheWholeProject` — starts the servers files need, ignores `$/progress` and battery,
+reports to Output → *Language servers: Colour cache*), restart / stop (all, or the tab's server),
+Clear Colour Cache, and Reset Caches and Indexes (also clangd's `.cache/clangd/index`, after the
+server has exited; sourcekit-lsp's `.build/index-build` is kept — it holds prepared modules).
+Every server's stderr and its starts and exits stream to an Output channel of its own
+(`LSPEvent.log` / `.launched`), with Restart/Stop beside the channel picker; a warm file over 5 s
+or timing out is named there. A timeout quarantines the file; three and the server is left alone.
+[`.clangd`](../../.clangd) keeps clangd's background index off `third-party/` sources. **Servers crash on
 particular files** — sourcekit-lsp SIGSEGVs on any file reading a `public lazy var` of another
 module (`UIFont.contentDigest`: `EmbeddedPreview.swift`,
 `Examples/EditorExtensions/JSONOverview.swift`) when its background preparation builds that

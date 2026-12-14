@@ -455,6 +455,32 @@ public struct LavaEditorApp {
                 ) { session.toggleProblems() }
                 MenuItem("Extension Log", id: "view.extension-log") { session.showExtensionLog() }
                 MenuItem("Output", id: "view.extension-output") { session.showExtensionOutput() }
+                Menu("Language Servers", id: "view.language-servers") {
+                    MenuItem("Show Language Server Logs", id: "view.language-servers.logs") {
+                        session.showLanguageServerLogs()
+                    }
+                    MenuItem("Restart Language Server for This File", id: "view.language-servers.restart-active",
+                             isEnabled: session.languageServers.server(for: session.active.id) != nil) {
+                        session.restartLanguageServerForActiveTab()
+                    }
+                    MenuItem("Restart All Language Servers", id: "view.language-servers.restart") {
+                        session.languageServers.restart()
+                    }
+                    MenuItem("Stop All Language Servers", id: "view.language-servers.stop",
+                             isEnabled: !session.languageServers.running.isEmpty) {
+                        session.languageServers.stop()
+                    }
+                    MenuSeparator()
+                    MenuItem("Cache Colours for Whole Project", id: "view.language-servers.cache-project") {
+                        session.cacheProjectColours()
+                    }
+                    MenuItem("Clear Colour Cache", id: "view.language-servers.clear-cache") {
+                        session.languageServers.clearColourCache()
+                    }
+                    MenuItem("Reset Caches and Indexes, then Restart", id: "view.language-servers.reset") {
+                        session.resetLanguageServerCaches()
+                    }
+                }
                 MenuItem(
                     "Terminal", id: "view.terminal",
                     shortcut: KeyShortcut(KeyCode.graveAccent, .primary)

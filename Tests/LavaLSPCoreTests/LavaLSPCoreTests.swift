@@ -201,6 +201,23 @@ import Testing
         #expect(selected?.root.path == "/remote/project/nested")
     }
 
+    /// `choose` says why: warming leaves out files only a guess would serve.
+    @Test func choosingSaysWhy() {
+        let root = URL(fileURLWithPath: "/remote/project")
+        let present: Set<String> = ["/remote/project/Package.swift"]
+        let files = ServerFiles(exists: { present.contains($0.path) }, modified: { _ in nil }, read: { _ in nil })
+        let swift = LanguageServerConfig(name: "Swift", command: ["sourcekit-lsp"], languages: ["swift"],
+                                         rootMarkers: ["Package.swift"])
+        let python = LanguageServerConfig(name: "pylsp", command: ["pylsp"], languages: ["python"],
+                                          rootMarkers: ["pyproject.toml"])
+        let marked = LanguageServerConfig.choose(for: root.appendingPathComponent("Sources/a.swift"), in: root,
+                                                 configs: [swift, python], files: files)
+        #expect(marked?.reason == .marker)
+        let guessed = LanguageServerConfig.choose(for: root.appendingPathComponent("tools/a.py"), in: root,
+                                                  configs: [swift, python], language: "python", files: files)
+        #expect(guessed?.reason == .fallback)
+    }
+
     /// The two C-family servers, as the editor's defaults configure them.
     private var cFamily: [LanguageServerConfig] {
         [

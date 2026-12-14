@@ -76,7 +76,8 @@ public enum SettingsSchema {
               "Indent a file the way it is already indented, over tabSize and insertSpaces."),
         .init(["editor", "warmSemanticTokens"], .boolean,
               "While the editor is idle, ask the running language servers for the colours of files not yet "
-                  + "opened, so they open coloured."),
+                  + "opened, so they open coloured. Vendored folders and submodules are left out; View → "
+                  + "Language Servers → Cache Colours for Whole Project does every file at once."),
         .init(["editor", "languages"], .object, "Indentation for one language, by its id: \"swift\", \"cpp\", …"),
         .init(["editor", "languages", "*"], .object, "Indentation for this language, over the editor's."),
         .init(["editor", "languages", "*", "tabSize"], .integer, "Columns a tab takes in this language.",

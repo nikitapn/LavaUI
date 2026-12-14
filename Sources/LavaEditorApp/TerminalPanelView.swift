@@ -58,6 +58,17 @@ struct TerminalPanelView: View {
                 }
                 if showsOutput {
                     if session.extensionOutput.channels.count > 1 { outputChannel }
+                    if let server = session.shownLanguageServer {
+                        let running = session.languageServers.running.contains(server)
+                        pill(running ? "Restart" : "Start", isActive: false, theme: theme) {
+                            session.languageServers.restart([server])
+                        }
+                        .agentId("language-server-restart")
+                        if running {
+                            pill("Stop", isActive: false, theme: theme) { session.languageServers.stop([server]) }
+                                .agentId("language-server-stop")
+                        }
+                    }
                     pill("Copy", isActive: false, theme: theme) { session.copyExtensionOutput() }
                         .agentId("extension-output-copy")
                     pill("Clear", isActive: false, theme: theme) {
@@ -103,7 +114,7 @@ struct TerminalPanelView: View {
         let items = output.channels.map { ComboBoxItem($0.title, tag: $0.key) }
         let box = ComboBox(
             selection: Binding(get: { output.shown?.key ?? "" }, set: { output.selected = $0 }),
-            items: items, width: .pt(220)
+            items: items, width: .pt(200)
         )
         if let font = session.fonts.status {
             box.font(font).agentId("extension-output-channel")

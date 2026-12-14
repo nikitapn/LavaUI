@@ -9,6 +9,52 @@ extension EditorSession {
     func startLanguageServers() {
         languageServers.report = { [weak self] message in self?.notice = message }
         languageServers.requestSync = { [weak self] in self?.scheduleLanguageSync() }
+        languageServers.output = { [weak self] channel, text in
+            guard let output = self?.extensionOutput else { return }
+            output.append(text, to: output.channel(channel, of: Self.languageServerOutput))
+        }
+    }
+
+    /// The Output channels' owner for language servers, beside extensions'.
+    static let languageServerOutput = "Language servers"
+
+    /// The server whose log the Output panel shows, if it shows one.
+    var shownLanguageServer: LanguageServers.Key? {
+        guard let channel = extensionOutput.shown, channel.extensionID == Self.languageServerOutput else { return nil }
+        return languageServers.server(forChannel: channel.name)
+    }
+
+    /// View → Language Servers → Show Logs: the server of the tab in front,
+    /// else the colour cache's channel, else whatever Output has.
+    func showLanguageServerLogs() {
+        let key = languageServers.server(for: active.id)
+        let name = key.map(LanguageServers.channel(for:)) ?? LanguageServers.warmChannel
+        if let channel = extensionOutput.channels.first(where: {
+            $0.extensionID == Self.languageServerOutput && $0.name == name
+        }) ?? extensionOutput.channels.first(where: { $0.extensionID == Self.languageServerOutput }) {
+            extensionOutput.selected = channel.key
+        }
+        showExtensionOutput()
+    }
+
+    func restartLanguageServerForActiveTab() {
+        guard let key = languageServers.server(for: active.id) else {
+            notice = "No language server has this tab open."
+            return
+        }
+        languageServers.restart([key])
+    }
+
+    func cacheProjectColours() {
+        languageServers.cacheWholeProject()
+        extensionOutput.selected = extensionOutput.channel(LanguageServers.warmChannel, of: Self.languageServerOutput).key
+        showExtensionOutput()
+    }
+
+    func resetLanguageServerCaches() {
+        languageServers.resetCaches(local: !isRemote)
+        extensionOutput.selected = extensionOutput.channel(LanguageServers.warmChannel, of: Self.languageServerOutput).key
+        showExtensionOutput()
     }
 
     /// Debounced: `documents` changes on every keystroke, and a server needs

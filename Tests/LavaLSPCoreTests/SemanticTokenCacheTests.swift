@@ -128,3 +128,39 @@ extension SemanticTokenCacheTests {
         #expect(!cache.isQuarantined(path: source.path, server: "s"))
     }
 }
+
+@Suite struct SemanticTokenWarmupFilterTests {
+    @Test func submodulesAreReadFromGitmodules() {
+        let text = """
+        [submodule "canvas/third-party/stb"]
+        \tpath = canvas/third-party/stb
+        \turl = https://example.invalid/stb.git
+        [submodule "libs/x"]
+            path=libs/x
+        """
+        #expect(SemanticTokenWarmup.submodules(gitmodules: text) == ["canvas/third-party/stb", "libs/x"])
+    }
+
+    @Test func vendoredCodeIsLeftOut() {
+        let root = "/repo"
+        let subs = ["libs/x"]
+        #expect(SemanticTokenWarmup.isVendored("/repo/libs/x/a.c", root: root, submodules: subs))
+        #expect(SemanticTokenWarmup.isVendored("/repo/canvas/third-party/tbb/test.h", root: root, submodules: subs))
+        #expect(SemanticTokenWarmup.isVendored("/repo/web/node_modules/m/i.js", root: root, submodules: subs))
+        #expect(!SemanticTokenWarmup.isVendored("/repo/libs/xy/a.c", root: root, submodules: subs))
+        #expect(!SemanticTokenWarmup.isVendored("/repo/Sources/vendor.swift", root: root, submodules: subs),
+                "a file named like a folder is not one")
+        #expect(!SemanticTokenWarmup.isVendored("/elsewhere/third-party/a.c", root: root, submodules: subs))
+    }
+
+    @Test func onlyFilesWithKnownFlagsAreAsked() {
+        #expect(SemanticTokenWarmup.worthAsking(path: "/r/canvas/a.cpp", language: "cpp", root: "/r",
+                                                reason: .compileDatabase))
+        #expect(SemanticTokenWarmup.worthAsking(path: "/r/Sources/CX/a.c", language: "c", root: "/r", reason: .marker))
+        #expect(!SemanticTokenWarmup.worthAsking(path: "/r/docs/a.c", language: "c", root: "/r", reason: .marker),
+                "in a package but in no target: no flags")
+        #expect(SemanticTokenWarmup.worthAsking(path: "/r/Examples/a.swift", language: "swift", root: "/r", reason: .marker))
+        #expect(!SemanticTokenWarmup.worthAsking(path: "/r/a.swift", language: "swift", root: "/r", reason: .fallback))
+        #expect(SemanticTokenWarmup.worthAsking(path: "/r/a.py", language: "python", root: "/r", reason: .fallback))
+    }
+}
