@@ -44,6 +44,13 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   (`LAVA_FORGE_AGENT_PORT` overrides it, `=0` disables it). Commands run on
   `EngineLoop`, update an attached editor live, and `screenshot` reads back the
   Vulkan target directly as PNG.
+  `get_settings` and `set_ray_tracing` cover the Engine menu's settings.
+  The engine reports `rayTracing` in `ForgeScene`, so the editor adopts a
+  switch an agent made as its saved setting. GPU choice stays the editor's,
+  because it restarts the engine. `set_preview_camera` enables `screenshot`
+  target 1. Unknown nodes and kinds are refused, not ignored. A relative
+  `set_environment` path is resolved against the scene's folder. Positive
+  `set_orbit_camera` pitch looks down from above.
 
 ## Ownership and rendering
 

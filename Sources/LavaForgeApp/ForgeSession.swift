@@ -171,6 +171,15 @@ final class ForgeSession: @unchecked Sendable {
         link.onScene = { [unowned self] next in
             let changed = scene.selected != next.selected || scene.selectedVoxel != next.selectedVoxel
             scene = next
+            // An agent can switch ray tracing in the engine (lava_forge_mcp's
+            // set_ray_tracing). Adopt it as the setting, so the menu shows it
+            // and a restarted engine keeps it. Not while our own switch is in
+            // flight: its completion decides.
+            if !isSwitchingRayTracing, next.rayTracing != self.rayTracingEnabled {
+                self.rayTracingEnabled = next.rayTracing
+                AppSettings.set(next.rayTracing, forKey: Self.rayTracingSettingKey)
+                link.rayTracingEnabled = next.rayTracing
+            }
             if changed && voxelSelected { reflectVoxel(next.selectedVoxel) }
         }
         link.onTransform = { [unowned self] node, transform in

@@ -139,6 +139,30 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             r = engine_call("set_shading_mode", p)
         elif name == "set_paused":
             r = engine_call("set_paused", {"paused": bool(arguments["paused"])})
+        elif name in ("get_settings", "reset_scene", "undo", "redo", "frame_selected", "sculpt_status"):
+            r = engine_call(name)
+        elif name == "set_ray_tracing":
+            r = engine_call("set_ray_tracing", {"enabled": bool(arguments["enabled"])}, timeout=120.0)
+        elif name == "set_preview_camera":
+            r = engine_call("set_preview_camera", {"node": int(arguments.get("node", -1))})
+        elif name == "set_sculpt_brush":
+            p = {}
+            if "active" in arguments:
+                p["active"] = bool(arguments["active"])
+            for k in ("op", "shape", "material", "placement"):
+                if k in arguments:
+                    p[k] = int(arguments[k])
+            for k in ("radius", "yaw", "pitch", "roll", "distance", "verticalOffset"):
+                if k in arguments:
+                    p[k] = float(arguments[k])
+            r = engine_call("set_sculpt_brush", p)
+        elif name == "load_sculpt_stamp":
+            r = engine_call(
+                "load_sculpt_stamp",
+                {"path": str(arguments["path"]), "resolution": int(arguments.get("resolution", 128))},
+            )
+        elif name == "sculpt_at":
+            r = engine_call("sculpt_at", {"x": float(arguments["x"]), "y": float(arguments["y"])})
         elif name == "screenshot":
             target = int(arguments.get("target", 0))
             r = engine_call("screenshot", {"target": target})
@@ -302,7 +326,11 @@ TOOLS = [
     },
     {
         "name": "set_orbit_camera",
-        "description": "Position the viewport orbit camera (target [x,y,z], yaw, pitch and roll in radians, distance).",
+        "description": (
+            "Position the viewport orbit camera: target [x,y,z], yaw, pitch and roll in radians, "
+            "distance. Positive pitch puts the camera above the target looking down; negative looks up "
+            "from below (often from under the ground)."
+        ),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -343,6 +371,105 @@ TOOLS = [
                 "target": {"type": "integer", "default": 0},
                 "output_path": {"type": "string", "description": "Optional file path to also save the PNG"},
             },
+        },
+    },
+    {
+        "name": "get_settings",
+        "description": (
+            "Engine settings and state: device, ray_tracing, paused, studio_light, debug_view, "
+            "preview_camera, environment, play time, loaded script names and binding problems, undo/redo labels."
+        ),
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_ray_tracing",
+        "description": (
+            "Turn hardware ray tracing on or off (the editor's Engine > Ray Tracing). Rebuilds the "
+            "renderer keeping the scene; the editor saves it as its setting. Returns the settings."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"enabled": {"type": "boolean"}},
+            "required": ["enabled"],
+        },
+    },
+    {
+        "name": "reset_scene",
+        "description": "Put every node back where it was authored, play time to zero, scripts made anew.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "undo",
+        "description": "Take back the last edit to the authored scene. Returns its label.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "redo",
+        "description": "Do again the last edit undone. Returns its label.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "frame_selected",
+        "description": "Move the orbit camera to frame the selected node.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_preview_camera",
+        "description": "Render screenshot target 1 from a camera node (node id), or stop with -1.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"node": {"type": "integer"}},
+            "required": ["node"],
+        },
+    },
+    {
+        "name": "set_sculpt_brush",
+        "description": (
+            "Configure the CSG sculpt brush for the selected Voxel node; omitted values keep the current "
+            "ones. op: 0 carve, 1 add, 2 paint. shape: 0 sphere, 1 box, 2 stamp. material: 0 auto, "
+            "1 rock, 2 dirt, 3 snow, 4 ice. placement: 0 surface, 1 free. Angles in degrees."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "active": {"type": "boolean"},
+                "op": {"type": "integer"},
+                "shape": {"type": "integer"},
+                "radius": {"type": "number"},
+                "material": {"type": "integer"},
+                "yaw": {"type": "number"},
+                "pitch": {"type": "number"},
+                "roll": {"type": "number"},
+                "placement": {"type": "integer"},
+                "distance": {"type": "number"},
+                "verticalOffset": {"type": "number"},
+            },
+        },
+    },
+    {
+        "name": "load_sculpt_stamp",
+        "description": "Bake a glTF model into the stamp brush (shape 2). Returns at once; poll sculpt_status.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"path": {"type": "string"}, "resolution": {"type": "integer", "default": 128}},
+            "required": ["path"],
+        },
+    },
+    {
+        "name": "sculpt_status",
+        "description": "The sculpt brush settings and the loaded stamp, if any.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "sculpt_at",
+        "description": (
+            "One click of the brush at a viewport point (x, y in 0..1 from the top left) on the selected "
+            "Voxel node. Returns where it landed in the node's space."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"x": {"type": "number"}, "y": {"type": "number"}},
+            "required": ["x", "y"],
         },
     },
 ]

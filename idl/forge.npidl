@@ -136,6 +136,10 @@ message ForgeScene {
   voxelDepth: i32;
   /// Whether the editor's auxiliary studio light and ambient IBL are on.
   studioLight: boolean;
+  /// Whether the renderer was made with hardware ray tracing asked for.
+  /// The app owns the setting, but agents switch it in the engine too
+  /// (`set_ray_tracing`), so the app adopts what this says.
+  rayTracing: boolean;
   /// Node ID currently shown in the Camera Preview window, or -1.
   previewCamera: i32;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).

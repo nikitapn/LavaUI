@@ -1,6 +1,7 @@
 import CLavaForgeRender
 import Foundation
 import Glibc
+import LavaForgeAPI
 import LavaForgeCore
 import Synchronization
 
@@ -122,6 +123,52 @@ extension Engine {
             let device = renderer.map { String(cString: lf_renderer_device_name($0)) } ?? "none"
             return ["ok": true, "device": device, "nodes": authored.nodes.count, "paused": paused]
 
+        // Engine settings, as the editor's Engine and View menus have them.
+        case "get_settings":
+            return agentSettings()
+
+        // Rebuilds the renderer (like the editor's Engine ▸ Ray Tracing); the
+        // editor adopts the change as its saved setting. Takes a second or two.
+        case "set_ray_tracing":
+            guard let enabled = params["enabled"] as? Bool else {
+                return ["ok": false, "error": "missing enabled"]
+            }
+            do {
+                try setRayTracing(enabled)
+            } catch let failure as EngineFailure {
+                return ["ok": false, "error": failure.message]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
+            }
+            return agentSettings()
+
+        case "reset_scene":
+            resetScene()
+            return ["ok": true]
+
+        case "undo", "redo":
+            let label = cmd == "undo" ? history.undoLabel : history.redoLabel
+            guard let label else { return ["ok": false, "error": "nothing to \(cmd)"] }
+            if cmd == "undo" { undo() } else { redo() }
+            return ["ok": true, "label": label]
+
+        case "frame_selected":
+            guard scene[selected] != nil else { return ["ok": false, "error": "nothing selected"] }
+            frameSelected()
+            return ["ok": true]
+
+        // Renders target 1 (screenshot target 1) from a camera node; -1 stops it.
+        case "set_preview_camera":
+            let id = Int32((params["node"] as? Int) ?? -1)
+            do {
+                try setPreviewCamera(id)
+            } catch let failure as EngineFailure {
+                return ["ok": false, "error": failure.message]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
+            }
+            return ["ok": true, "preview_camera": previewCamera]
+
         case "get_scene":
             return ["ok": true, "scene": serializeSceneForAgent()]
 
@@ -159,22 +206,30 @@ extension Engine {
             }
 
         case "set_environment":
-            let path = params["path"] as? String
-            environmentPath = (path?.isEmpty == false) ? path : nil
-            if let renderer {
-                let baseURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-                textures.setEnvironment(path: environmentPath, baseURL: baseURL,
-                                        renderer: renderer, log: log)
+            do {
+                try setEnvironment((params["path"] as? String) ?? "")
+            } catch let failure as EngineFailure {
+                return ["ok": false, "error": failure.message]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
             }
-            dirty = true
             return ["ok": true, "environment": environmentPath ?? ""]
 
         case "add_node":
-            let kind = UInt8((params["kind"] as? Int) ?? 1)
+            let rawKind = (params["kind"] as? Int) ?? 1
+            guard (0...6).contains(rawKind) else {
+                return ["ok": false, "error": "kind \(rawKind) is not 0 group … 6 light"]
+            }
+            let kind = UInt8(rawKind)
             let parent = Int32((params["parent"] as? Int) ?? -1)
-            let newId = addNode(kind: kind, parent: parent)
-            if let name = params["name"] as? String, newId >= 0 {
-                renameNode(newId, name: name)
+            if parent >= 0, authored[parent] == nil {
+                return ["ok": false, "error": "unknown parent \(parent)"]
+            }
+            let name = params["name"] as? String
+            let newId = edit("Add \(name ?? "Node")") {
+                let id = addNode(kind: kind, parent: parent)
+                if let name, id >= 0 { renameNode(id, name: name) }
+                return id
             }
             return ["ok": true, "id": newId]
 
@@ -182,6 +237,7 @@ extension Engine {
             guard let id = params["node"] as? Int else {
                 return ["ok": false, "error": "missing node"]
             }
+            guard authored[Int32(id)] != nil else { return ["ok": false, "error": "unknown node \(id)"] }
             deleteNode(Int32(id))
             return ["ok": true]
 
@@ -189,11 +245,13 @@ extension Engine {
             guard let id = params["node"] as? Int, let name = params["name"] as? String else {
                 return ["ok": false, "error": "missing node or name"]
             }
+            guard authored[Int32(id)] != nil else { return ["ok": false, "error": "unknown node \(id)"] }
             renameNode(Int32(id), name: name)
             return ["ok": true]
 
         case "select":
             let id = Int32((params["node"] as? Int) ?? -1)
+            guard id < 0 || authored[id] != nil else { return ["ok": false, "error": "unknown node \(id)"] }
             select(id)
             return ["ok": true, "selected": selected]
 
@@ -356,6 +414,24 @@ extension Engine {
         return out
     }
 
+    private func agentSettings() -> [String: Any] {
+        [
+            "ok": true,
+            "device": renderer.map { String(cString: lf_renderer_device_name($0)) } ?? "none",
+            "ray_tracing": rayTracingEnabled,
+            "paused": paused,
+            "studio_light": studioLight,
+            "debug_view": Int(debugView),
+            "preview_camera": previewCamera,
+            "environment": environmentPath ?? "",
+            "time": time,
+            "scripts": scripts.report.names,
+            "script_problems": scripts.report.problems,
+            "undo": history.undoLabel ?? "",
+            "redo": history.redoLabel ?? "",
+        ]
+    }
+
     private func serializeSceneForAgent() -> [String: Any] {
         let nodes: [[String: Any]] = authored.nodes.map { n in
             let euler = n.transform.eulerAngles
@@ -385,11 +461,21 @@ extension Engine {
             if let c = n.camera {
                 d["camera"] = ["fov": c.fovDegrees, "width": c.width, "height": c.height]
             }
+            if let s = n.script {
+                d["script"] = ["name": s.name, "parameters": s.parameters]
+            }
+            // Authored above; where scripts have it now, while playing.
+            if let live = scene[n.id], live.transform != n.transform {
+                let p = live.transform.position
+                d["live_position"] = [p.x, p.y, p.z]
+            }
             return d
         }
         return [
             "selected": selected,
             "paused": paused,
+            "ray_tracing": rayTracingEnabled,
+            "time": time,
             "studio_light": studioLight,
             "debug_view": Int(debugView),
             "environment": environmentPath ?? "",
@@ -404,6 +490,13 @@ extension Engine {
     private func captureAgentScreenshot(target: UInt32) -> [String: Any] {
         guard let renderer else {
             return ["ok": false, "error": "renderer not initialized"]
+        }
+        guard target <= 1 else { return ["ok": false, "error": "target is 0 (viewport) or 1 (camera preview)"] }
+        if target == 1, previewCamera < 0 || previewWidth == 0 {
+            return ["ok": false, "error": "no camera preview: set_preview_camera to a camera node first"]
+        }
+        if target == 0, width == 0 {
+            return ["ok": false, "error": "the viewport has no size yet"]
         }
         // Force a fresh frame draw so recent edits are reflected immediately.
         dirty = true

@@ -39,6 +39,8 @@ public struct SceneSummary: Equatable, Sendable {
     public var selectedVoxel: VoxelConfig
     /// Whether the editor's auxiliary studio light and ambient IBL are active.
     public var studioLight: Bool
+    /// Whether the engine's renderer asked for hardware ray tracing.
+    public var rayTracing: Bool
     /// Node ID currently shown in the separate Camera Preview window, or -1.
     public var previewCamera: Int32
     /// Active 3D viewport gizmo mode.
@@ -66,6 +68,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedLight: LightConfig = LightConfig(),
         selectedVoxel: VoxelConfig = VoxelConfig(),
         studioLight: Bool = true,
+        rayTracing: Bool = true,
         previewCamera: Int32 = -1,
         gizmoMode: GizmoMode = .move,
         selectedModel: VolumeModel? = nil,
@@ -87,6 +90,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedLight = selectedLight
         self.selectedVoxel = selectedVoxel
         self.studioLight = studioLight
+        self.rayTracing = rayTracing
         self.previewCamera = previewCamera
         self.gizmoMode = gizmoMode
         self.selectedModel = selectedModel
@@ -99,7 +103,8 @@ public struct SceneSummary: Equatable, Sendable {
     public init(
         _ scene: Scene, selected: Int32, paused: Bool,
         gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
-        studioLight: Bool = true, undoLabel: String = "", redoLabel: String = ""
+        studioLight: Bool = true, rayTracing: Bool = true,
+        undoLabel: String = "", redoLabel: String = ""
     ) {
         let sel = scene[selected]
         self.init(
@@ -117,6 +122,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedLight: sel?.light ?? LightConfig(),
             selectedVoxel: sel?.voxel ?? VoxelConfig(),
             studioLight: studioLight,
+            rayTracing: rayTracing,
             previewCamera: previewCamera,
             gizmoMode: gizmoMode,
             selectedModel: sel?.volume?.model,

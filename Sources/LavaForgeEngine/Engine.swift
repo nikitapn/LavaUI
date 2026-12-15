@@ -29,7 +29,7 @@ final class Engine: @unchecked Sendable {
     private var texturedAssets: [(model: GLTFModel, key: String, ids: [Int32?])] = []
     var textures = TextureCache()
     private var rendererConfig: (node: String, modifiers: [UInt64])?
-    private var rayTracingEnabled = ProcessInfo.processInfo.environment["LAVA_FORGE_NO_RT"] != "1"
+    private(set) var rayTracingEnabled = ProcessInfo.processInfo.environment["LAVA_FORGE_NO_RT"] != "1"
     var environmentPath: String?
     private var agentServer: ForgeAgentServer?
     /// The renderer's volume for each metaball node, made the first time it
@@ -310,6 +310,9 @@ final class Engine: @unchecked Sendable {
         }
         dirty = true
         committed = true
+        // The app learns the switch from the scene, which matters when an
+        // agent made it rather than the app's menu.
+        sendScene()
     }
 
     private func makeRenderer(node: String, modifiers: [UInt64], rayTracing: Bool) throws -> OpaquePointer {
@@ -1081,9 +1084,13 @@ final class Engine: @unchecked Sendable {
         editDepth += 1
         defer {
             editDepth -= 1
-            history.record(before: before, after: Authoring(scene: authored, selected: selected),
-                           label: label(), key: key, now: ProcessInfo.processInfo.systemUptime)
-            if editDepth == 0 { announceEdit() }
+            // An edit made of others (an agent's add-and-name) is one step:
+            // only the outermost records, from before any of it.
+            if editDepth == 0 {
+                history.record(before: before, after: Authoring(scene: authored, selected: selected),
+                               label: label(), key: key, now: ProcessInfo.processInfo.systemUptime)
+                announceEdit()
+            }
         }
         return try change()
     }
@@ -1205,10 +1212,18 @@ final class Engine: @unchecked Sendable {
         return try edit("Import \(file)") { try importModelUnrecorded(path) }
     }
 
-    func setEnvironment(_ path: String) {
+    /// A relative `path` is the scene's, as a loaded or saved scene file
+    /// keeps it; the working directory only before any scene has a folder.
+    func setEnvironment(_ path: String) throws {
+        let baseURL = sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        if !path.isEmpty {
+            let url = path.hasPrefix("/") ? URL(fileURLWithPath: path) : baseURL.appendingPathComponent(path)
+            guard FileManager.default.fileExists(atPath: url.path) else {
+                throw EngineFailure(message: "No environment at \(url.path)")
+            }
+        }
         environmentPath = path.isEmpty ? nil : path
         if let renderer {
-            let baseURL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
             textures.setEnvironment(path: environmentPath, baseURL: baseURL,
                                     renderer: renderer, log: log)
         }
@@ -1838,7 +1853,7 @@ final class Engine: @unchecked Sendable {
         let scene = ForgeScene(SceneSummary(
             scene, selected: selected, paused: paused,
             gizmoMode: gizmoMode, previewCamera: previewCamera,
-            studioLight: studioLight,
+            studioLight: studioLight, rayTracing: rayTracingEnabled,
             undoLabel: sentLabels.0, redoLabel: sentLabels.1
         ))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
