@@ -1717,6 +1717,173 @@
         "name" : "Marble",
         "parameters" : "size = 512; scale = 6"
       }
+    },
+    {
+      "color" : [
+        0.8,
+        0.8,
+        0.8,
+        1
+      ],
+      "id" : 49,
+      "name" : "Orbiters",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "script" : {
+        "name" : "Ring",
+        "parameters" : "radius = 1.25; speed = 0.6; bob = 0.08"
+      }
+    },
+    {
+      "color" : [
+        1,
+        0.35,
+        0.3,
+        1
+      ],
+      "emissive" : 0.6,
+      "id" : 50,
+      "mesh" : {
+        "primitive" : {
+          "_0" : "sphere"
+        }
+      },
+      "name" : "Orbiter A",
+      "parent" : 49,
+      "position" : [
+        1.25,
+        0.45,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.16,
+        0.16,
+        0.16
+      ]
+    },
+    {
+      "color" : [
+        0.35,
+        1,
+        0.45,
+        1
+      ],
+      "emissive" : 0.6,
+      "id" : 51,
+      "mesh" : {
+        "primitive" : {
+          "_0" : "sphere"
+        }
+      },
+      "name" : "Orbiter B",
+      "parent" : 49,
+      "position" : [
+        -0.6,
+        0.6,
+        1.1
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.16,
+        0.16,
+        0.16
+      ]
+    },
+    {
+      "color" : [
+        0.35,
+        0.55,
+        1,
+        1
+      ],
+      "emissive" : 0.6,
+      "id" : 52,
+      "mesh" : {
+        "primitive" : {
+          "_0" : "sphere"
+        }
+      },
+      "name" : "Orbiter C",
+      "parent" : 49,
+      "position" : [
+        -0.6,
+        0.75,
+        -1.1
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.16,
+        0.16,
+        0.16
+      ]
+    },
+    {
+      "color" : [
+        1,
+        0.9,
+        0.4,
+        1
+      ],
+      "emissive" : 1,
+      "id" : 53,
+      "mesh" : {
+        "primitive" : {
+          "_0" : "sphere"
+        }
+      },
+      "name" : "Firefly",
+      "parent" : -1,
+      "position" : [
+        1.25,
+        0.8,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "scale" : [
+        0.07,
+        0.07,
+        0.07
+      ],
+      "script" : {
+        "name" : "Follow",
+        "parameters" : "target = Orbiter A; offset = 0 0.35 0; stiffness = 3"
+      }
     }
   ],
   "version" : 1

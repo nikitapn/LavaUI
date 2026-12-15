@@ -1,7 +1,15 @@
 import CLavaForgeScriptABI
 
-/// Lower-level reach into the engine, for prototyping: look nodes up and
-/// give them textures made in Swift.
+/// Lower-level reach into the engine, for prototyping: look nodes up, move
+/// any of them, and give them textures made in Swift.
+///
+/// ```swift
+/// // On a group: turn its children in a ring.
+/// for (i, child) in frame.engine.children(of: node.id).enumerated() {
+///     let angle = Float(frame.time) + Float(i) * 2 * .pi / 3
+///     frame.engine[child]?.position = SIMD3(cos(angle), 0, sin(angle)) * 2
+/// }
+/// ```
 ///
 /// ```swift
 /// mutating func update(_ node: inout Node, _ frame: Frame) {
@@ -28,6 +36,9 @@ public struct Engine: @unchecked Sendable {
 
     init(_ table: UnsafePointer<LFScriptEngine>?) { self.table = table }
 
+    /// An engine over a table a test made, to run a script without one.
+    public init(testing table: UnsafePointer<LFScriptEngine>) { self.table = table }
+
     /// The first node named `name`.
     public func node(named name: String) -> NodeID? {
         guard let table else { return nil }
@@ -51,6 +62,57 @@ public struct Engine: @unchecked Sendable {
             )
         }
         return result == 0
+    }
+
+    /// A node as it is now, any node: read it, or write it back with a
+    /// change (`frame.engine[id]?.position.y += 1`). Written at once; a
+    /// script that runs later this frame sees it. Played, not authored:
+    /// Reset puts it back. For this script's own node, change the `node`
+    /// `update` is given instead: what that returns wins.
+    public subscript(id: NodeID) -> Node? {
+        get {
+            guard let table else { return nil }
+            var live = LFScriptNode(), authored = LFScriptNode()
+            guard table.pointee.get_node(table.pointee.context, id.raw, &live, &authored) == 0 else { return nil }
+            var node = Node(live, authored: authored)
+            node.id = id
+            return node
+        }
+        nonmutating set {
+            guard let table, var value = newValue?.c else { return }
+            _ = table.pointee.set_node(table.pointee.context, id.raw, &value)
+        }
+    }
+
+    /// The node's parent; nil at the root.
+    public func parent(of node: NodeID) -> NodeID? {
+        guard let table else { return nil }
+        let id = table.pointee.parent(table.pointee.context, node.raw)
+        return id >= 0 ? NodeID(id) : nil
+    }
+
+    /// The node's direct children, in scene order.
+    public func children(of node: NodeID) -> [NodeID] {
+        guard let table else { return [] }
+        let count = table.pointee.children(table.pointee.context, node.raw, nil, 0)
+        guard count > 0 else { return [] }
+        var ids = [Int32](repeating: -1, count: Int(count))
+        let written = table.pointee.children(table.pointee.context, node.raw, &ids, count)
+        return ids.prefix(Int(min(written, count))).map(NodeID.init)
+    }
+
+    /// The node's world matrix as four columns, this frame's writes
+    /// included.
+    public func worldMatrix(of node: NodeID) -> [SIMD4<Float>]? {
+        guard let table else { return nil }
+        var m = [Float](repeating: 0, count: 16)
+        guard table.pointee.world_matrix(table.pointee.context, node.raw, &m) == 0 else { return nil }
+        return (0..<4).map { SIMD4(m[$0 * 4], m[$0 * 4 + 1], m[$0 * 4 + 2], m[$0 * 4 + 3]) }
+    }
+
+    /// Where the node is in the world.
+    public func worldPosition(of node: NodeID) -> SIMD3<Float>? {
+        worldMatrix(of: node).map { SIMD3($0[3].x, $0[3].y, $0[3].z) }
     }
 
     /// Gives `slot` back to the node's own material.

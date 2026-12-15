@@ -54,10 +54,18 @@ final class ScriptHost {
     /// Lent to every `update`, pointing back here. Allocated once so its
     /// address is stable for the C side.
     private lazy var engineTable: UnsafeMutablePointer<LFScriptEngine> = makeEngineTable()
-    /// During `run`: node names and ids as the frame began, because the
-    /// scene itself is being written and cannot be read from a callback.
+    /// During `run`, the scene being played, moved here from the engine's
+    /// `inout` for the frame. A callback cannot reach the caller's `inout`,
+    /// so scripts read and write this. Each `update` is made outside any
+    /// access to it, so a callback touching it is never an overlapping one.
+    private var working = Scene()
+    private var authoredScene = Scene()
+    /// Where each node is in `working.nodes`, and the first node of each
+    /// name, as the frame began. A script cannot add or remove nodes.
+    private var nodeIndex: [Int32: Int] = [:]
     private var nodeNames: [String: Int32] = [:]
-    private var nodeIDs: Set<Int32> = []
+    /// World matrices of `working`, made on the first ask after a write.
+    private var worlds: [Mat4]?
     /// The node whose script is running, so its writes are owned by it.
     private var running: Int32 = -1
     /// The last refusal said for each texture, so a script that asks every
@@ -189,24 +197,34 @@ final class ScriptHost {
     /// One frame of every instance, parents first as the scene lists them.
     func run(_ scene: inout Scene, authored: Scene, time: Double, delta: Double) {
         guard let library, !instances.isEmpty else { return }
+        // Moved, not copied: the engine's `scene` is empty until it is
+        // given back, so writes here copy no storage.
+        swap(&working, &scene)
+        authoredScene = authored
+        defer {
+            swap(&working, &scene)
+            working = Scene()
+            authoredScene = Scene()
+            worlds = nil
+            running = -1
+        }
+        nodeIndex.removeAll(keepingCapacity: true)
         nodeNames.removeAll(keepingCapacity: true)
-        nodeIDs.removeAll(keepingCapacity: true)
-        for node in scene.nodes {
-            nodeIDs.insert(node.id)
+        for (i, node) in working.nodes.enumerated() {
+            nodeIndex[node.id] = i
             if nodeNames[node.name] == nil { nodeNames[node.name] = node.id }
         }
+        worlds = nil
         let engine = UnsafePointer(engineTable)
-        defer { running = -1 }
-        for node in scene.nodes {
-            guard let instance = instances[node.id] else { continue }
-            let rest = authored[node.id] ?? node
-            running = node.id
-            scene.update(node.id) { node in
-                var state = LFScriptNode(node)
-                var original = LFScriptNode(rest)
-                library.table.update(instance, node.id, &state, &original, time, delta, engine)
-                state.apply(to: &node)
-            }
+        for i in working.nodes.indices {
+            let id = working.nodes[i].id
+            guard let instance = instances[id] else { continue }
+            running = id
+            var state = LFScriptNode(working.nodes[i])
+            var original = LFScriptNode(authoredScene[id] ?? working.nodes[i])
+            library.table.update(instance, id, &state, &original, time, delta, engine)
+            working.update(at: i) { state.apply(to: &$0) }
+            worlds = nil
         }
     }
 
@@ -239,6 +257,50 @@ final class ScriptHost {
                 guard let context else { return }
                 let host = ScriptHost.from(context)
                 host.textures.clear(ScriptTextures.Key(node: node, slot: slot), renderer: host.renderer)
+            },
+            get_node: { context, node, out, authored in
+                guard let context else { return -1 }
+                let host = ScriptHost.from(context)
+                guard let i = host.nodeIndex[node] else { return -1 }
+                let live = host.working.nodes[i]
+                out?.pointee = LFScriptNode(live)
+                authored?.pointee = LFScriptNode(host.authoredScene[node] ?? live)
+                return 0
+            },
+            set_node: { context, node, value in
+                guard let context, let value else { return -1 }
+                let host = ScriptHost.from(context)
+                guard let i = host.nodeIndex[node] else { return -1 }
+                let written = value.pointee
+                guard written.isFinite else { return -1 }
+                host.working.update(at: i) { written.apply(to: &$0) }
+                host.worlds = nil
+                return 0
+            },
+            parent: { context, node in
+                guard let context else { return -1 }
+                let host = ScriptHost.from(context)
+                return host.nodeIndex[node].map { host.working.nodes[$0].parent } ?? -1
+            },
+            children: { context, node, out, capacity in
+                guard let context else { return 0 }
+                let host = ScriptHost.from(context)
+                guard host.nodeIndex[node] != nil else { return 0 }
+                var count: UInt32 = 0
+                for child in host.working.nodes where child.parent == node {
+                    if let out, count < capacity { out[Int(count)] = child.id }
+                    count += 1
+                }
+                return count
+            },
+            world_matrix: { context, node, out in
+                guard let context, let out else { return -1 }
+                let host = ScriptHost.from(context)
+                guard let i = host.nodeIndex[node] else { return -1 }
+                if host.worlds == nil { host.worlds = host.working.worldMatrices() }
+                let floats = host.worlds![i].floats
+                for k in 0..<16 { out[k] = floats[k] }
+                return 0
             }
         ))
         return table
@@ -254,7 +316,7 @@ final class ScriptHost {
     ) -> String? {
         let key = ScriptTextures.Key(node: node, slot: slot)
         do {
-            guard nodeIDs.contains(node) else { throw ScriptTextureError("no node \(node)") }
+            guard nodeIndex[node] != nil else { throw ScriptTextureError("no node \(node)") }
             try textures.write(key, owner: running, width: width, height: height, pixels: pixels,
                                renderer: renderer)
             said[key] = nil
@@ -294,6 +356,13 @@ struct ScriptLoadError: Error, CustomStringConvertible {
 }
 
 extension LFScriptNode {
+    /// A script's NaN would spread into every matrix under the node.
+    var isFinite: Bool {
+        let values = [position.0, position.1, position.2, rotation.0, rotation.1, rotation.2,
+                      scale.0, scale.1, scale.2, color.0, color.1, color.2, color.3]
+        return values.allSatisfy(\.isFinite)
+    }
+
     init(_ node: SceneNode) {
         let t = node.transform
         let euler = t.eulerAngles

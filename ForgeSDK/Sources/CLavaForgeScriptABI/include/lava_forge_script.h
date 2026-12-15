@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LF_SCRIPT_ABI 2
+#define LF_SCRIPT_ABI 3
 
 // A node as a script sees it. Lengths, not pointers, so it can be copied.
 typedef struct LFScriptNode {
@@ -68,6 +68,28 @@ typedef struct LFScriptEngine {
                            char *error, size_t capacity);
   // Gives `slot` back to the node's own material. Nothing if it has none.
   void (*clear_texture)(void *context, int32_t node, uint32_t slot);
+
+  // Node `node` as it is now in `out`, and as the scene was authored in
+  // `authored`; either may be NULL. Local to its parent, like the node a
+  // script is given. A node whose script has already run this frame shows
+  // what it did; one whose script has not, last frame's. Returns 0, or -1
+  // for no such node.
+  int32_t (*get_node)(void *context, int32_t node, LFScriptNode *out,
+                      LFScriptNode *authored);
+  // Writes node `node`'s transform and colour, at once: a script that runs
+  // after this one this frame, or reads it, sees the value. Played, not
+  // authored: Reset puts it back. On the script's own node, the node its
+  // `update` returns wins. Returns 0, or -1 for no such node.
+  int32_t (*set_node)(void *context, int32_t node, const LFScriptNode *value);
+  // The parent of `node`, or -1 for a root node or no such node.
+  int32_t (*parent)(void *context, int32_t node);
+  // Up to `capacity` of `node`'s direct children, in scene order, into `out`
+  // (which may be NULL to count them). Returns how many it has.
+  uint32_t (*children)(void *context, int32_t node, int32_t *out,
+                       uint32_t capacity);
+  // `node`'s world matrix, column-major, into `out`, with this frame's
+  // writes so far. Returns 0, or -1 for no such node.
+  int32_t (*world_matrix)(void *context, int32_t node, float out[16]);
 } LFScriptEngine;
 
 typedef struct LFScriptLibrary {

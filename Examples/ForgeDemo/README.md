@@ -18,6 +18,10 @@ library's one entry point, `lava_forge_scripts`. Its own fields are lost on
 every reload: what has to carry over belongs on the node, and
 `node.authored` is where the scene put it.
 
+`frame.engine[id]` reads and writes any node, not only the script's own.
+`Ring`, on the `Orbiters` group, turns its children in a circle about the
+lamp. `Follow` makes `Firefly` chase `Orbiter A` by its world position.
+
 `frame.engine` reaches further, for prototyping: `Plasma` (the cube beside
 the lamp) redraws an animated texture into its node's albedo and emissive
 20 times a second, and `Marble` (the sphere) makes veined albedo and

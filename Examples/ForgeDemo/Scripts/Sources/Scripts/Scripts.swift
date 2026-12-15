@@ -7,7 +7,7 @@ import Glibc
 /// The library's one entry point: every script the scene may name.
 @_cdecl("lava_forge_scripts")
 public func scripts() -> UnsafeRawPointer {
-    ScriptLibrary.export(Spin.self, Bob.self, Pulse.self, Plasma.self, Marble.self)
+    ScriptLibrary.export(Spin.self, Bob.self, Pulse.self, Plasma.self, Marble.self, Ring.self, Follow.self)
 }
 
 /// Turns about `axis` at `speed` radians a second.
@@ -55,6 +55,61 @@ struct Pulse: NodeScript {
     mutating func update(_ node: inout Node, _ frame: Frame) {
         let t = Float(0.5 + 0.5 * sin(frame.time * Double(speed)))
         node.scale = SIMD3(repeating: low + (high - low) * t)
+    }
+}
+
+// MARK: - Moving other nodes
+//
+// `frame.engine[id]` reads and writes any node, not just the script's own,
+// so one script can drive many: a group arranging its children, a node
+// chasing another.
+
+/// On a group: spaces its children evenly on a circle about it, turning at
+/// `speed` radians a second, each bobbing about its authored height.
+struct Ring: NodeScript {
+    var radius: Float
+    var speed: Float
+    var bob: Float
+
+    init(_ parameters: Parameters) throws {
+        radius = try parameters.number("radius", default: 1)
+        speed = try parameters.number("speed", default: 0.5)
+        bob = try parameters.number("bob", default: 0.1)
+    }
+
+    mutating func update(_ node: inout Node, _ frame: Frame) {
+        let children = frame.engine.children(of: node.id)
+        let t = Float(frame.time)
+        for (i, id) in children.enumerated() {
+            guard var child = frame.engine[id] else { continue }
+            let angle = t * speed + Float(i) * 2 * .pi / Float(children.count)
+            let height = child.authored.position.y + bob * sin(t * 2 + Float(i))
+            child.position = SIMD3(cos(angle) * radius, height, sin(angle) * radius)
+            frame.engine[id] = child
+        }
+    }
+}
+
+/// Chases another node (`target`, by name) through the world, `offset`
+/// from it, closing `stiffness` of the gap a second. Put it at the root:
+/// it writes its own position as a world one.
+struct Follow: NodeScript {
+    var target: String
+    var offset: SIMD3<Float>
+    var stiffness: Float
+
+    init(_ parameters: Parameters) throws {
+        target = parameters.text("target", default: "")
+        offset = try parameters.vector("offset", default: [0, 0.5, 0])
+        stiffness = try parameters.number("stiffness", default: 4)
+        guard !target.isEmpty else { throw ParameterError("say which node to follow: target = <name>") }
+    }
+
+    mutating func update(_ node: inout Node, _ frame: Frame) {
+        guard let id = frame.engine.node(named: target),
+              let goal = frame.engine.worldPosition(of: id) else { return }
+        let k = min(1, stiffness * Float(frame.delta))
+        node.position += (goal + offset - node.position) * k
     }
 }
 

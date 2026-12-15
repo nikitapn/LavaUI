@@ -100,7 +100,8 @@ final class EngineTableTests: XCTestCase {
                 calls.append("write \(node) \(slot) \(width)x\(height) \(bytes)")
                 return 0
             },
-            clear_texture: { _, node, slot in calls.append("clear \(node) \(slot)") }
+            clear_texture: { _, node, slot in calls.append("clear \(node) \(slot)") },
+            get_node: nil, set_node: nil, parent: nil, children: nil, world_matrix: nil
         )
         let table = testTable().assumingMemoryBound(to: LFScriptLibrary.self).pointee
         var error = [CChar](repeating: 0, count: 64)
@@ -115,5 +116,55 @@ final class EngineTableTests: XCTestCase {
     func testWithoutAnEngineNothingHappens() {
         XCTAssertNil(Engine().node(named: "x"))
         XCTAssertFalse(Engine().setTexture(Image(width: 1, height: 1), on: NodeID(1)))
+    }
+}
+
+/// Lifts every child of its node by its index.
+private struct Lift2: NodeScript {
+    init(_ parameters: Parameters) throws {}
+
+    mutating func update(_ node: inout Node, _ frame: Frame) {
+        for (i, child) in frame.engine.children(of: node.id).enumerated() {
+            frame.engine[child]?.position.y += Float(i + 1)
+        }
+    }
+}
+
+/// Three nodes: 1 the parent of 2 and 3. What `set_node` wrote lands here.
+nonisolated(unsafe) private var fakeNodes: [Int32: LFScriptNode] = [:]
+
+extension EngineTableTests {
+    func testAScriptReadsAndWritesOtherNodes() throws {
+        let zero = LFScriptNode(position: (0, 0, 0), rotation: (0, 0, 0), scale: (1, 1, 1), color: (1, 1, 1, 1))
+        fakeNodes = [1: zero, 2: zero, 3: zero]
+        var engine = LFScriptEngine(
+            context: nil, find_node: nil, write_texture: nil, clear_texture: nil,
+            get_node: { _, id, out, authored in
+                guard let node = fakeNodes[id] else { return -1 }
+                out?.pointee = node
+                authored?.pointee = node
+                return 0
+            },
+            set_node: { _, id, value in
+                guard fakeNodes[id] != nil, let value else { return -1 }
+                fakeNodes[id] = value.pointee
+                return 0
+            },
+            parent: { _, id in id == 1 ? -1 : 1 },
+            children: { _, id, out, capacity in
+                guard id == 1 else { return 0 }
+                if let out, capacity >= 2 { out[0] = 2; out[1] = 3 }
+                return 2
+            },
+            world_matrix: nil
+        )
+        var script = try Lift2(Parameters(parsing: ""))
+        var node = Node(id: NodeID(1))
+        withUnsafePointer(to: &engine) { table in
+            script.update(&node, Frame(time: 0, delta: 0, engine: Engine(testing: table)))
+        }
+        XCTAssertEqual(fakeNodes[2]?.position.1, 1)
+        XCTAssertEqual(fakeNodes[3]?.position.1, 2)
+        XCTAssertEqual(fakeNodes[1]?.position.1, 0)
     }
 }

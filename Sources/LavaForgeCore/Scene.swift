@@ -412,6 +412,12 @@ public struct Scene: Equatable, Sendable {
 
     public func index(of id: Int32) -> Int? { nodes.firstIndex { $0.id == id } }
 
+    /// `update` for a caller that already knows where the node is: the
+    /// script host, which touches nodes by id many times a frame.
+    public mutating func update(at index: Int, _ change: (inout SceneNode) -> Void) {
+        change(&nodes[index])
+    }
+
     public subscript(id: Int32) -> SceneNode? {
         get { index(of: id).map { nodes[$0] } }
         set {
