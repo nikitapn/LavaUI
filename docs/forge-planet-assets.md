@@ -99,6 +99,115 @@ During descent, keep the previous complete cut visible until finer terrain,
 edits and shared boundaries are ready. A pending edit page must never expose
 the unedited base. On ascent, release fine data independently in each cache.
 
+## Erosion and baking
+
+Erosion is a surface process: water runs over the terrain and carves
+valleys into it. Run it on the elevation heightfield, never on voxels. The
+planet stores the eroded elevation. The recipe adds 3D features such as
+caves, overhangs and arches on top of it.
+
+### Resolution budget
+
+The editor preset has a 10 km radius and 0.5 m cells (extent 16384,
+brick depth 13). One cube face spans about 15.7 km of arc.
+
+| Cell | Samples per face | Samples in total | Raw at 4 B per sample |
+|---|---|---|---|
+| 0.5 m | about 32k² | 6.4 G | about 25 GB |
+| 4 m | 4096² | 100 M | about 400 MB |
+| 16 m | 1024² | 6.3 M | about 25 MB |
+
+Do not store the full resolution. Erosion's large structure, such as
+drainage networks, valleys and ridges, spans tens of metres and more. Below
+a few metres, simulated gullies are indistinguishable from well-shaped
+noise.
+
+### Three levels
+
+1. **Global, about 16 m: tectonic uplift and fluvial erosion.** Solve
+   the stream power law over geological time with an implicit O(n) solver
+   (Braun and Willett 2013; Cordonnier et al. 2016 for terrain from uplift
+   and erosion). The solver produces a drainage network. Rivers reach the
+   sea or a lake, tributaries join, and valleys connect. Fill depressions
+   across the whole sphere first (priority-flood, Barnes et al. 2014). An
+   enclosed basin then becomes a lake rather than a sink that traps every
+   river.
+2. **Regional, about 4 m: hydraulic and thermal refinement.** Upsample
+   the global result in tiles that overlap their neighbours, then run
+   droplet hydraulic erosion and thermal (talus) erosion. The coarser level
+   constrains the finer one. Fix river outlets and tile-edge inflows from
+   the global flow so refinement cannot reroute a river. This is the finest
+   level the planet stores.
+3. **Local, 4 m to 0.5 m: detail evaluated on demand.** Do not simulate
+   it. A recipe operation adds gullies and runnels aligned with the stored
+   flow direction and slope, such as noise warped along the slope gradient.
+   Full detail then exists only near the camera, and file size stops
+   growing with resolution.
+
+Each level is a deterministic function of the recipe seed and the level
+above it. Checkpoint each level so a later level can be rerun without the
+earlier ones.
+
+### Sphere
+
+- Route flow on one graph over all six faces. Edge cells take their
+  neighbours from the adjacent face. Rivers must cross seams without a
+  kink or a dam.
+- Use real cell areas and distances in the solver. Cube-sphere cells near
+  face corners are smaller, about 1.4 times. A cell grid that assumes
+  uniform spacing erodes them at a different rate.
+- Use an equal-area-leaning cube mapping, such as a tangent warp, to keep
+  that variation small.
+
+### Channels
+
+Alongside elevation, the planet stores:
+
+- **Flow direction** and **flow accumulation**: river paths and gully
+  orientation for level 3, river materials and placement of water bodies.
+- **Sediment and deposition**: alluvial fans, riverbeds and scree for the
+  material rules.
+- **Hardness or strata**, if the baker models them: inputs that cave
+  operations can follow, such as dissolution along a soft layer.
+
+These channels are separate tile ranges, like the material channel, so a
+geometry query never reads them.
+
+### Diffusion-limited aggregation
+
+Diffusion-limited aggregation (DLA) grows branching structures that resemble
+ridge and valley networks. The multi-scale form grows a coarse tree,
+upscales it with a blur, adds finer growth and sums the result into
+heights. It is fast, but it is not hydrology: nothing guarantees that water
+drains along its valleys. Use it as **uplift input to level 1**. DLA shapes
+dendritic mountain ranges, and the stream power solver carves consistent
+valleys into them. For an asteroid without water, DLA alone or noise alone
+is enough.
+
+### 3D features
+
+Overhangs, arches and karst caves need voxels. Keep them local:
+
+- **Recipe operations informed by the bake**, such as cave systems under
+  river valleys or along soft strata. They stay deterministic and cost
+  nothing to store.
+- **Offline 3D erosion around chosen sites**, such as a canyon or an arch.
+  Store the result as an authored layer with the same addressing as edits.
+  Do not run it planet-wide.
+
+### Order of work
+
+1. Read the planet's elevation pyramid at a coarse bake with face seams and
+   the nested-sample rule from [What changes with distance](#what-changes-with-distance).
+   `planet::density` samples it in place of its noise height.
+2. Write the offline baker for levels 1 and 2. It is a CLI tool with
+   checkpoints. Level 1 runs on the CPU. Level 2 may use the GPU.
+3. Add the level 3 detail operation to the recipe evaluator.
+
+Tests: a river that must cross a cube-face seam, a closed basin that must
+become a lake, tiles that agree along shared edges after level 2, and
+byte-identical output for the same seed and generator revision.
+
 ## Identity and format policy
 
 The scene paths locate files. A content ID identifies the exact terrain
