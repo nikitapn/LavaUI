@@ -31,6 +31,10 @@ engine starts â€” a stand-in until scenes are saved in a project. Import Modelâ€
 (Ctrl+I) adds any other. `Assets/make_lamp.py` writes the lamp: three meshes
 turned on a lathe from profile curves, standard library only. A node's glTF
 `extras` can bind a script: `{"script": "Spin", "parameters": "speed = 2"}`.
+In the editor, the properties panel's Script section binds the selected
+node to any script the library exports, with its parameters
+(`speed = 2; axis = 0 1 0`, Enter to apply). A refusal shows under the
+field, and Save Scene keeps the binding.
 
 The wax is a metaball volume: a node with `extras.volume` (a box, a grid
 resolution, a threshold, a colour and how much of it glows), whose children

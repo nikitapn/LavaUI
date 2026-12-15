@@ -363,6 +363,14 @@ final class ForgeSession: @unchecked Sendable {
         link.send("DuplicateNode") { _ = try await $0.duplicateNode(node: id) }
     }
 
+    /// Binds the selected node to `name` with `parameters`; an empty name
+    /// unbinds it.
+    func setScript(name: String, parameters: String) {
+        let id = scene.selected
+        guard id >= 0 else { return }
+        link.send("SetScript") { try await $0.setScript(node: id, name: name, parameters: parameters) }
+    }
+
     func renameSelected(_ name: String) {
         let id = scene.selected
         guard id >= 0 else { return }

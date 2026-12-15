@@ -65,14 +65,20 @@ final class ScriptHost {
     private var said: [ScriptTextures.Key: String] = [:]
     /// By node id: the instance, made by `library`'s table.
     private var instances: [Int32: UnsafeMutableRawPointer] = [:]
-    private var problems: [String] = []
+    /// Bindings that did not take, by node, in scene order. Each line
+    /// starts with the node's name; the editor shows a node's own under its
+    /// Script section.
+    private var problems: [(node: Int32, text: String)] = []
+    /// Which script each node was last bound to: a texture outlives a
+    /// reload of the same script, not a change to another.
+    private var boundNames: [Int32: String] = [:]
     private var copies = 0
 
     var report: Report {
         Report(
             version: version,
             names: library.map { $0.names.sorted { $0.value < $1.value }.map(\.key) } ?? [],
-            problems: problems
+            problems: problems.map(\.text)
         )
     }
 
@@ -120,31 +126,63 @@ final class ScriptHost {
         return report
     }
 
+    /// Why node `id`'s binding did not take, if it did not.
+    func problem(for id: Int32) -> String? {
+        problems.first { $0.node == id }?.text
+    }
+
+    /// Makes node `id`'s instance anew, and no other: binding a script to
+    /// one node does not start every other script over. Drops its
+    /// textures when it no longer has a script.
+    func rebind(_ id: Int32, in scene: Scene) {
+        if let instance = instances.removeValue(forKey: id), let library {
+            library.table.destroy(instance)
+        }
+        problems.removeAll { $0.node == id }
+        let name = scene[id]?.script?.name
+        if name != boundNames[id] {
+            textures.retain(renderer: renderer) { owner, _ in owner != id }
+            said = said.filter { $0.key.node != id }
+        }
+        boundNames[id] = name
+        guard let node = scene[id], node.script != nil else { return }
+        guard library != nil else { return }
+        // In scene order, so the list reads as the scene does.
+        let order = Dictionary(uniqueKeysWithValues: scene.nodes.enumerated().map { ($1.id, $0) })
+        instantiate(node)
+        problems.sort { (order[$0.node] ?? .max) < (order[$1.node] ?? .max) }
+    }
+
     /// Makes every bound node's instance anew from its parameters.
     func bind(_ scene: Scene) {
         destroyInstances()
         problems = []
-        // A texture lasts while the node that made it has a script (any:
-        // the library may be mid-rebuild) and the node it is on exists.
+        // A texture lasts while the node that made it keeps the same script
+        // (whether or not the library has it: it may be mid-rebuild) and
+        // the node it is on exists.
+        let names = Dictionary(uniqueKeysWithValues: scene.nodes.compactMap { n in n.script.map { (n.id, $0.name) } })
         if !textures.isEmpty {
-            let scripted = Set(scene.nodes.filter { $0.script != nil }.map(\.id))
             let present = Set(scene.nodes.map(\.id))
-            textures.retain(renderer: renderer) { scripted.contains($0) && present.contains($1) }
-            said = said.filter { scripted.contains($0.key.node) }
+            let kept = Set(names.keys.filter { names[$0] == boundNames[$0] })
+            textures.retain(renderer: renderer) { kept.contains($0) && present.contains($1) }
+            said = said.filter { kept.contains($0.key.node) }
         }
-        guard let library else { return }
-        for node in scene.nodes {
-            guard let binding = node.script else { continue }
-            guard let index = library.names[binding.name] else {
-                problems.append("\(node.name): no script named \(binding.name)")
-                continue
-            }
-            var error = [CChar](repeating: 0, count: 512)
-            if let instance = library.table.create(index, binding.parameters, &error, error.count) {
-                instances[node.id] = instance
-            } else {
-                problems.append("\(node.name): \(binding.name) refused “\(binding.parameters)”: \(cText(error))")
-            }
+        boundNames = names
+        guard library != nil else { return }
+        for node in scene.nodes { instantiate(node) }
+    }
+
+    private func instantiate(_ node: SceneNode) {
+        guard let library, let binding = node.script else { return }
+        guard let index = library.names[binding.name] else {
+            problems.append((node.id, "\(node.name): no script named \(binding.name)"))
+            return
+        }
+        var error = [CChar](repeating: 0, count: 512)
+        if let instance = library.table.create(index, binding.parameters, &error, error.count) {
+            instances[node.id] = instance
+        } else {
+            problems.append((node.id, "\(node.name): \(binding.name) refused “\(binding.parameters)”: \(cText(error))"))
         }
     }
 

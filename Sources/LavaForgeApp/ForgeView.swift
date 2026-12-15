@@ -23,8 +23,10 @@ struct ForgeView: View {
                 VStack(flexGrow: 1, spacing: 0) {
                     if !session.fullscreen { Toolbar(session: session) }
                     if !session.fullscreen, let notice = session.notice { noticeBar(notice) }
-                    if !session.fullscreen, let problems = session.scripts?.problems, !problems.isEmpty {
-                        ProblemsBar(problems: problems)
+                    // From the scene, which the engine resends whenever a
+                    // binding changes; the LoadScripts reply goes stale.
+                    if !session.fullscreen, !session.scene.scriptProblems.isEmpty {
+                        ProblemsBar(problems: session.scene.scriptProblems)
                     }
                     // The clip editor stays mounted under the viewport and only
                     // collapses, so opening it does not rebuild the viewport.
@@ -819,6 +821,9 @@ private struct PropertiesPanel: View {
                                 FluidPhysicsSection(session: session)
                             }
                         }
+                        CollapsibleSection(title: "Script") {
+                            ScriptSection(session: session, entry: entry)
+                        }
                     }
                 }
                 .flexGrow(1)
@@ -1132,6 +1137,79 @@ private struct MaterialSection: View {
                     color: session.scene.selectedColor, emissive: session.scene.selectedEmissive,
                     metallic: session.scene.selectedMetallic, roughness: $0
                 )
+            }
+        }
+    }
+}
+
+/// Which script the selected node runs, and its parameters.
+///
+/// The choices are what the loaded library exports. A bound name the
+/// library lacks stays listed, so the binding is visible and can be
+/// removed. Changing the script clears the parameters, because one
+/// script's are rarely another's: the new one starts from its defaults.
+private struct ScriptSection: View {
+    let session: ForgeSession
+    let entry: SceneSummary.Entry
+
+    @State private var draft = ""
+    @State private var editing = false
+    @State private var lastNodeID: Int32 = -1
+
+    var body: some View {
+        let names = session.scripts?.names ?? []
+        var items = [ComboBoxItem("None", tag: "")]
+        items += names.map { ComboBoxItem($0, tag: $0) }
+        if !entry.script.isEmpty, !names.contains(entry.script) {
+            items.append(ComboBoxItem(entry.script, tag: entry.script, detail: "not in library"))
+        }
+        let parameters = session.scene.selectedScriptParameters
+        let text = Binding<String>(
+            get: { editing && lastNodeID == entry.id ? draft : parameters },
+            set: {
+                editing = true
+                lastNodeID = entry.id
+                draft = $0
+            }
+        )
+        let problem = session.scene.selectedScriptProblem
+        return VStack(spacing: 8) {
+            HStack(alignment: .center, spacing: 6) {
+                Text("Script", color: Theme.current.textDim)
+                Spacer()
+                ComboBox(
+                    selection: Binding<String>(
+                        get: { entry.script },
+                        set: { name in
+                            guard name != entry.script else { return }
+                            editing = false
+                            session.setScript(name: name, parameters: "")
+                        }
+                    ),
+                    items: items,
+                    width: .pt(150)
+                )
+                .agentId("script-name")
+            }
+            if !entry.script.isEmpty {
+                TextField(
+                    text: text,
+                    placeholder: "name = value; …",
+                    onCancel: { editing = false },
+                    onSubmit: {
+                        session.setScript(name: entry.script, parameters: draft)
+                        editing = false
+                    }
+                )
+                .frame(height: .pt(26))
+                .agentId("script-parameters")
+            }
+            if !problem.isEmpty {
+                Text(problem, color: ForgeColors.warning)
+                    .agentId("script-problem")
+            } else if session.scripts == nil {
+                Text(session.canBuild ? "Scripts are not loaded yet." : "This project has no Scripts package.",
+                     color: Theme.current.textDim)
             }
         }
     }

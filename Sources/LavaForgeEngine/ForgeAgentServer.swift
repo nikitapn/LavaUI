@@ -142,6 +142,22 @@ extension Engine {
             }
             return agentSettings()
 
+        // Binds a node to a script (name, parameters), or unbinds it with an
+        // empty name, as the editor's Script section does.
+        case "set_script":
+            guard let id = params["node"] as? Int else { return ["ok": false, "error": "missing node"] }
+            do {
+                try setScript(Int32(id), name: (params["name"] as? String) ?? "",
+                              parameters: (params["parameters"] as? String) ?? "")
+            } catch let failure as EngineFailure {
+                return ["ok": false, "error": failure.message]
+            } catch {
+                return ["ok": false, "error": "\(error)"]
+            }
+            var out: [String: Any] = ["ok": true, "scripts": scripts.report.names]
+            if let problem = scripts.problem(for: Int32(id)) { out["problem"] = problem }
+            return out
+
         case "reset_scene":
             resetScene()
             return ["ok": true]

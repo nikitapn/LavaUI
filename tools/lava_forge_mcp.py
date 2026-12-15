@@ -143,6 +143,15 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             r = engine_call(name)
         elif name == "set_ray_tracing":
             r = engine_call("set_ray_tracing", {"enabled": bool(arguments["enabled"])}, timeout=120.0)
+        elif name == "set_script":
+            r = engine_call(
+                "set_script",
+                {
+                    "node": int(arguments["node"]),
+                    "name": str(arguments.get("name", "")),
+                    "parameters": str(arguments.get("parameters", "")),
+                },
+            )
         elif name == "set_preview_camera":
             r = engine_call("set_preview_camera", {"node": int(arguments.get("node", -1))})
         elif name == "set_sculpt_brush":
@@ -391,6 +400,24 @@ TOOLS = [
             "type": "object",
             "properties": {"enabled": {"type": "boolean"}},
             "required": ["enabled"],
+        },
+    },
+    {
+        "name": "set_script",
+        "description": (
+            "Bind a node to a script from the project's library (name, parameters as "
+            "'key = value; key = 1 2 3'), or unbind it with an empty name. One undo step; only that "
+            "node's script restarts. Returns the library's script names and, if the script refused "
+            "the parameters, the reason."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "node": {"type": "integer"},
+                "name": {"type": "string"},
+                "parameters": {"type": "string"},
+            },
+            "required": ["node"],
         },
     },
     {

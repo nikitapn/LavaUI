@@ -41,6 +41,12 @@ public struct SceneSummary: Equatable, Sendable {
     public var studioLight: Bool
     /// Whether the engine's renderer asked for hardware ray tracing.
     public var rayTracing: Bool
+    /// `selected`'s script parameters; empty for none.
+    public var selectedScriptParameters: String
+    /// Why `selected`'s binding did not take; empty when it did.
+    public var selectedScriptProblem: String
+    /// Every binding that did not take, one line each.
+    public var scriptProblems: [String]
     /// Node ID currently shown in the separate Camera Preview window, or -1.
     public var previewCamera: Int32
     /// Active 3D viewport gizmo mode.
@@ -69,6 +75,9 @@ public struct SceneSummary: Equatable, Sendable {
         selectedVoxel: VoxelConfig = VoxelConfig(),
         studioLight: Bool = true,
         rayTracing: Bool = true,
+        selectedScriptParameters: String = "",
+        selectedScriptProblem: String = "",
+        scriptProblems: [String] = [],
         previewCamera: Int32 = -1,
         gizmoMode: GizmoMode = .move,
         selectedModel: VolumeModel? = nil,
@@ -91,6 +100,9 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedVoxel = selectedVoxel
         self.studioLight = studioLight
         self.rayTracing = rayTracing
+        self.selectedScriptParameters = selectedScriptParameters
+        self.selectedScriptProblem = selectedScriptProblem
+        self.scriptProblems = scriptProblems
         self.previewCamera = previewCamera
         self.gizmoMode = gizmoMode
         self.selectedModel = selectedModel
@@ -104,6 +116,7 @@ public struct SceneSummary: Equatable, Sendable {
         _ scene: Scene, selected: Int32, paused: Bool,
         gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
         studioLight: Bool = true, rayTracing: Bool = true,
+        scriptProblems: [String] = [], selectedScriptProblem: String = "",
         undoLabel: String = "", redoLabel: String = ""
     ) {
         let sel = scene[selected]
@@ -123,6 +136,9 @@ public struct SceneSummary: Equatable, Sendable {
             selectedVoxel: sel?.voxel ?? VoxelConfig(),
             studioLight: studioLight,
             rayTracing: rayTracing,
+            selectedScriptParameters: sel?.script?.parameters ?? "",
+            selectedScriptProblem: selectedScriptProblem,
+            scriptProblems: scriptProblems,
             previewCamera: previewCamera,
             gizmoMode: gizmoMode,
             selectedModel: sel?.volume?.model,

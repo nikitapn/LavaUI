@@ -1054,10 +1054,29 @@ final class Engine: @unchecked Sendable {
             log("scripts v\(report.version): \(report.names.joined(separator: ", "))"
                 + (report.problems.isEmpty ? "" : "; \(report.problems.count) problem(s)"))
             dirty = true
+            sendScene() // the problems it carries changed
             return ForgeScripts(version: report.version, names: report.names, problems: report.problems)
         } catch {
             log("scripts not loaded: \(error)")
             throw EngineFailure(message: "Scripts not loaded: \(error)")
+        }
+    }
+
+    /// Binds `id` to `name` with `parameters`, or unbinds it for an empty
+    /// name: an edit of the authored scene, so Save keeps it and Undo takes
+    /// it back.
+    func setScript(_ id: Int32, name: String, parameters: String) throws {
+        guard let node = authored[id] else { throw EngineFailure(message: "No node \(id)") }
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let binding = name.isEmpty ? nil : ScriptBinding(name, parameters.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard binding != node.script else { return }
+        let label = binding == nil ? "Remove Script from \(node.name)" : "Set Script on \(node.name)"
+        edit(label) {
+            authored.update(id) { $0.script = binding }
+            scene.update(id) { $0.script = binding }
+            scripts.rebind(id, in: scene)
+            dirty = true
+            sendScene()
         }
     }
 
@@ -1854,6 +1873,8 @@ final class Engine: @unchecked Sendable {
             scene, selected: selected, paused: paused,
             gizmoMode: gizmoMode, previewCamera: previewCamera,
             studioLight: studioLight, rayTracing: rayTracingEnabled,
+            scriptProblems: scripts.report.problems,
+            selectedScriptProblem: scripts.problem(for: selected) ?? "",
             undoLabel: sentLabels.0, redoLabel: sentLabels.1
         ))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }

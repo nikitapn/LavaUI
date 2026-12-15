@@ -140,6 +140,13 @@ message ForgeScene {
   /// The app owns the setting, but agents switch it in the engine too
   /// (`set_ray_tracing`), so the app adopts what this says.
   rayTracing: boolean;
+  /// `selected`'s script parameters (`name = value; …`); empty for none.
+  selectedScriptParameters: string;
+  /// Why `selected`'s script binding did not take; empty when it did.
+  selectedScriptProblem: string;
+  /// Every binding that did not take, one line each, as
+  /// `ForgeScripts.problems`, kept current as bindings change.
+  scriptProblems: vector<string>;
   /// Node ID currently shown in the Camera Preview window, or -1.
   previewCamera: i32;
   /// 0 move, 1 rotate, 2 scale (`LavaForgeCore.GizmoMode`).
@@ -353,6 +360,12 @@ interface ForgeEngine {
   /// unloaded: the Swift runtime keeps pointers into every image it has
   /// seen, so closing one would leave them dangling.
   ForgeScripts LoadScripts(path: in string) raises(EngineFailure);
+
+  /// Binds `node` to the script `name` with `parameters` (`name = value; …`),
+  /// or unbinds it when `name` is empty. One undo step, saved with the
+  /// scene. Only that node's script starts over. A binding the library
+  /// refuses is kept, and says why in `ForgeScene.selectedScriptProblem`.
+  void SetScript(node: in i32, name: in string, parameters: in string) raises(EngineFailure);
 
   /// Takes back the last edit to the authored scene, or does the last one
   /// taken back again. The history is the engine's, because the edits are:
