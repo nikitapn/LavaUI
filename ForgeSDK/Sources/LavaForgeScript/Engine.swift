@@ -1,4 +1,5 @@
 import CLavaForgeScriptABI
+@_exported import LavaForgeMath
 
 /// Lower-level reach into the engine, for prototyping: look nodes up, move
 /// any of them, and give them textures made in Swift.
@@ -101,18 +102,22 @@ public struct Engine: @unchecked Sendable {
         return ids.prefix(Int(min(written, count))).map(NodeID.init)
     }
 
-    /// The node's world matrix as four columns, this frame's writes
-    /// included.
-    public func worldMatrix(of node: NodeID) -> [SIMD4<Float>]? {
+    /// The node's world matrix, this frame's writes included.
+    public func worldMatrix(of node: NodeID) -> Mat4? {
         guard let table else { return nil }
         var m = [Float](repeating: 0, count: 16)
         guard table.pointee.world_matrix(table.pointee.context, node.raw, &m) == 0 else { return nil }
-        return (0..<4).map { SIMD4(m[$0 * 4], m[$0 * 4 + 1], m[$0 * 4 + 2], m[$0 * 4 + 3]) }
+        return Mat4(
+            Vec4(m[0], m[1], m[2], m[3]),
+            Vec4(m[4], m[5], m[6], m[7]),
+            Vec4(m[8], m[9], m[10], m[11]),
+            Vec4(m[12], m[13], m[14], m[15])
+        )
     }
 
     /// Where the node is in the world.
-    public func worldPosition(of node: NodeID) -> SIMD3<Float>? {
-        worldMatrix(of: node).map { SIMD3($0[3].x, $0[3].y, $0[3].z) }
+    public func worldPosition(of node: NodeID) -> Vec3? {
+        worldMatrix(of: node).map { Vec3($0.c3.x, $0.c3.y, $0.c3.z) }
     }
 
     /// Gives `slot` back to the node's own material.

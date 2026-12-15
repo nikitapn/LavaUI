@@ -14,12 +14,14 @@ import PackageDescription
 let package = Package(
     name: "ForgeSDK",
     products: [
+        .library(name: "LavaForgeMath", targets: ["LavaForgeMath"]),
         .library(name: "LavaForgeScript", targets: ["LavaForgeScript"]),
         .library(name: "CLavaForgeScriptABI", targets: ["CLavaForgeScriptABI"]),
     ],
     targets: [
         .target(name: "CLavaForgeScriptABI"),
-        .target(name: "LavaForgeScript", dependencies: ["CLavaForgeScriptABI"]),
-        .testTarget(name: "LavaForgeScriptTests", dependencies: ["LavaForgeScript", "CLavaForgeScriptABI"]),
+        .target(name: "LavaForgeMath"),
+        .target(name: "LavaForgeScript", dependencies: ["CLavaForgeScriptABI", "LavaForgeMath"]),
+        .testTarget(name: "LavaForgeScriptTests", dependencies: ["LavaForgeScript", "LavaForgeMath", "CLavaForgeScriptABI"]),
     ]
 )

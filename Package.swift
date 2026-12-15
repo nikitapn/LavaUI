@@ -505,9 +505,13 @@ var targets: [Target] = [
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd")]
     ),
-    // Scene, math, picking and the buffer-set book. No engine, no GPU and no
-    // RPC: what the two processes agree on is a test.
-    .target(name: "LavaForgeCore"),
+    // Scene, picking and the buffer-set book (math and Transform live in
+    // ForgeSDK's LavaForgeMath so scripts share them). No engine, no GPU and
+    // no RPC: what the two processes agree on is a test.
+    .target(
+        name: "LavaForgeCore",
+        dependencies: [.product(name: "LavaForgeMath", package: "ForgeSDK")]
+    ),
 
     // A LavaUI app with no window and no GPU, drawn by the wlroots compositor
     // and driven by input it forwards. See Sources/LavaSurface/main.swift.

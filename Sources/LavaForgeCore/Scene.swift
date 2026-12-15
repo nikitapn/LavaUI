@@ -4,29 +4,7 @@ import Glibc
 import Darwin
 #endif
 
-/// Position, rotation (unit quaternion) and scale, relative to the parent.
-public struct Transform: Equatable, Sendable {
-    public var position: Vec3
-    public var rotation: Quat
-    public var scale: Vec3
-
-    public init(position: Vec3 = .zero, rotation: Quat = .identity, scale: Vec3 = .one) {
-        self.position = position
-        self.rotation = rotation
-        self.scale = scale
-    }
-
-    /// Convenience view of `rotation` as ZXY Euler angles in radians (for UI
-    /// inspectors and simple scripts).
-    public var eulerAngles: Vec3 {
-        get { rotation.eulerZXY }
-        set { rotation = .eulerZXY(newValue) }
-    }
-
-    public var matrix: Mat4 {
-        Mat4.translation(position) * rotation.matrix * Mat4.scale(scale)
-    }
-}
+@_exported import LavaForgeMath
 
 /// What a node is, as the scene tree shows it.
 public enum Shape: UInt8, Sendable {
