@@ -1,18 +1,15 @@
 /// What a LavaForge project's scripts are written against.
 ///
-/// A script is a type that acts on one node every frame:
+/// A script is a type that acts on one node every frame. Its settings are
+/// `@Param` fields, which the editor draws as controls and the scene
+/// saves with the binding:
 ///
 /// ```swift
 /// import LavaForgeScript
 ///
 /// struct Spin: NodeScript {
-///     var axis: SIMD3<Float>
-///     var speed: Float
-///
-///     init(_ parameters: Parameters) throws {
-///         axis = try parameters.vector("axis", default: [0, 1, 0])
-///         speed = try parameters.number("speed", default: 1)
-///     }
+///     @Param var axis: SIMD3<Float> = [0, 1, 0]
+///     @Param(0...20) var speed: Float = 1
 ///
 ///     mutating func update(_ node: inout Node, _ frame: Frame) {
 ///         node.rotation += axis * speed * Float(frame.delta)
@@ -27,10 +24,11 @@
 ///
 /// The project builds them into one shared library, and the engine loads it
 /// again after every build without stopping. **A script's own fields do not
-/// survive that**: each instance is made again from its parameters. Anything
-/// that has to carry over is on the node, which the engine keeps — and
-/// `Node.authored` is the node as the scene was made, so a script that moves
-/// something about where it started need remember nothing.
+/// survive that**: each instance is made again, with `init()` and then its
+/// `@Param`s from the binding. Anything that has to carry over is on the
+/// node, which the engine keeps, and `Node.authored` is the node as the
+/// scene was made, so a script that moves something about where it started
+/// need remember nothing.
 ///
 /// A script that traps takes the engine down with it, never the editor.
 public protocol NodeScript {
@@ -38,15 +36,21 @@ public protocol NodeScript {
     /// otherwise.
     static var name: String { get }
 
-    /// Throw `ParameterError` (or anything) to refuse a binding; the editor
-    /// shows the message.
-    init(_ parameters: Parameters) throws
+    /// Every field at its default. A struct whose fields all have one gets
+    /// this for free.
+    init()
+
+    /// After the `@Param`s are set: throw `ParameterError` (or anything) to
+    /// refuse a binding for a reason one field's range cannot say. The
+    /// editor shows the message.
+    mutating func validate() throws
 
     mutating func update(_ node: inout Node, _ frame: Frame)
 }
 
 extension NodeScript {
     public static var name: String { String(describing: Self.self) }
+    public mutating func validate() throws {}
 }
 
 /// A node's transform and colour, as a script may change them.

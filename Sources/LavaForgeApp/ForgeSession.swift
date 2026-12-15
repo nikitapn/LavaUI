@@ -29,6 +29,8 @@ final class ForgeSession: @unchecked Sendable {
     var build = Build.none
     /// What the engine last said it loaded; nil while it has none.
     var scripts: ForgeScripts?
+    /// Decoded `ForgeScripts.fields`, for the loaded library's version.
+    @ObservationIgnored private var fieldCache: (version: UInt32, byName: [String: [ScriptField]]) = (0, [:])
     /// The build log is open below the viewport.
     var showsBuildLog = false
     /// The library the engine was running when it died. A restarted engine
@@ -361,6 +363,20 @@ final class ForgeSession: @unchecked Sendable {
         let id = scene.selected
         guard id >= 0 else { return }
         link.send("DuplicateNode") { _ = try await $0.duplicateNode(node: id) }
+    }
+
+    /// The `@Param` fields script `name` declares, from the loaded library;
+    /// nil when the library does not have it (or none is loaded).
+    func fields(of name: String) -> [ScriptField]? {
+        guard let scripts, let index = scripts.names.firstIndex(of: name),
+              index < scripts.fields.count else { return nil }
+        if fieldCache.version != scripts.version {
+            fieldCache = (scripts.version, [:])
+        }
+        if let cached = fieldCache.byName[name] { return cached }
+        let decoded = ScriptField.decode(scripts.fields[index])
+        fieldCache.byName[name] = decoded
+        return decoded
     }
 
     /// Binds the selected node to `name` with `parameters`; an empty name

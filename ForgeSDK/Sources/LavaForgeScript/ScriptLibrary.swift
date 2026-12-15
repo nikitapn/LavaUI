@@ -23,6 +23,9 @@ import Darwin
 public enum ScriptLibrary {
     nonisolated(unsafe) private static var types: [any NodeScript.Type] = []
     nonisolated(unsafe) private static var names: [UnsafeMutablePointer<CChar>] = []
+    /// Per script, its fields as JSON, or why its declaration is wrong.
+    nonisolated(unsafe) private static var fieldTexts: [UnsafeMutablePointer<CChar>] = []
+    nonisolated(unsafe) private static var declarationErrors: [String?] = []
     nonisolated(unsafe) private static var table: UnsafeMutablePointer<LFScriptLibrary>?
 
     /// Builds the table once; later calls return the same one.
@@ -30,12 +33,24 @@ public enum ScriptLibrary {
         if let table { return UnsafeRawPointer(table) }
         types = scripts
         names = scripts.map { strdup($0.name)! }
+        for type in scripts {
+            do {
+                fieldTexts.append(strdup(try describeFields(of: type.init()))!)
+                declarationErrors.append(nil)
+            } catch {
+                fieldTexts.append(strdup("[]")!)
+                declarationErrors.append("\(type.name) declares its fields wrongly: \(error)")
+            }
+        }
         let made = UnsafeMutablePointer<LFScriptLibrary>.allocate(capacity: 1)
         made.initialize(to: LFScriptLibrary(
             abi: UInt32(LF_SCRIPT_ABI),
             count: UInt32(scripts.count),
             name: { index in
                 index < ScriptLibrary.names.count ? UnsafePointer(ScriptLibrary.names[Int(index)]) : nil
+            },
+            fields: { index in
+                index < ScriptLibrary.fieldTexts.count ? UnsafePointer(ScriptLibrary.fieldTexts[Int(index)]) : nil
             },
             create: { index, parameters, error, capacity in
                 ScriptLibrary.create(index, parameters, error, capacity)
@@ -76,9 +91,12 @@ public enum ScriptLibrary {
         }
         guard Int(index) < types.count else { return fail("no script \(index)") }
         let type = types[Int(index)]
+        if let declared = declarationErrors[Int(index)] { return fail(declared) }
         do {
             let text = parameters.map { String(cString: $0) } ?? ""
-            let script = try type.init(Parameters(parsing: text))
+            var script = type.init()
+            try applyFields(Parameters(parsing: text), to: script)
+            try script.validate()
             return Unmanaged.passRetained(Instance(script)).toOpaque()
         } catch {
             return fail("\(error)")

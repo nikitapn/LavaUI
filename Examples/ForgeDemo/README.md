@@ -14,7 +14,11 @@ down, never the editor; the library stays unloaded until the next build, which
 starts the engine again.
 
 A script is a `NodeScript` from `ForgeSDK` (`LavaForgeScript`), listed in the
-library's one entry point, `lava_forge_scripts`. Its own fields are lost on
+library's one entry point, `lava_forge_scripts`. Its settings are `@Param`
+fields. The editor's Script section draws each as a control: a slider for a
+range (logarithmic where the script asks), a toggle for a `Bool`, a colour
+for `color: true`, a dropdown for `options:`, a node picker for
+`node: true`. Its own fields are lost on
 every reload: what has to carry over belongs on the node, and
 `node.authored` is where the scene put it.
 
@@ -36,8 +40,7 @@ engine starts â€” a stand-in until scenes are saved in a project. Import Modelâ€
 turned on a lathe from profile curves, standard library only. A node's glTF
 `extras` can bind a script: `{"script": "Spin", "parameters": "speed = 2"}`.
 In the editor, the properties panel's Script section binds the selected
-node to any script the library exports, with its parameters
-(`speed = 2; axis = 0 1 0`, Enter to apply). A refusal shows under the
+node to any script the library exports, and sets its fields. A refusal shows under the
 field, and Save Scene keeps the binding.
 
 The wax is a metaball volume: a node with `extras.volume` (a box, a grid

@@ -27,6 +27,9 @@ final class ScriptTextures {
         var srgb: Bool
         var pixels: [UInt8]
         var index: Int32
+        /// Its owner's binding changed since it was written: dropped after
+        /// the owner's next update unless that writes it again.
+        var stale = false
     }
 
     /// The largest side a script may ask for. Bigger is a mistake in a
@@ -67,6 +70,7 @@ final class ScriptTextures {
             }
             entry.owner = owner
             entry.pixels = Array(pixels)
+            entry.stale = false
             entries[key] = entry
             return
         }
@@ -79,6 +83,19 @@ final class ScriptTextures {
         entries[key] = Entry(owner: owner, width: width, height: height, srgb: srgb,
                              pixels: Array(pixels), index: index)
         refreshSet(key.node)
+    }
+
+    /// Marks what `owner`'s script wrote, to see what it writes again.
+    func markStale(owner: Int32) {
+        for (key, entry) in entries where entry.owner == owner { entries[key]?.stale = true }
+    }
+
+    /// Drops what `owner`'s script wrote and did not write again since
+    /// `markStale`: a texture for a node it no longer targets.
+    func sweepStale(owner: Int32, renderer: OpaquePointer?) {
+        for (key, entry) in entries where entry.owner == owner && entry.stale {
+            clear(key, renderer: renderer)
+        }
     }
 
     func clear(_ key: Key, renderer: OpaquePointer?) {

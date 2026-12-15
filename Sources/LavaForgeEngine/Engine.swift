@@ -1055,7 +1055,8 @@ final class Engine: @unchecked Sendable {
                 + (report.problems.isEmpty ? "" : "; \(report.problems.count) problem(s)"))
             dirty = true
             sendScene() // the problems it carries changed
-            return ForgeScripts(version: report.version, names: report.names, problems: report.problems)
+            return ForgeScripts(version: report.version, names: report.names, problems: report.problems,
+                                fields: report.fields)
         } catch {
             log("scripts not loaded: \(error)")
             throw EngineFailure(message: "Scripts not loaded: \(error)")
@@ -1071,7 +1072,10 @@ final class Engine: @unchecked Sendable {
         let binding = name.isEmpty ? nil : ScriptBinding(name, parameters.trimmingCharacters(in: .whitespacesAndNewlines))
         guard binding != node.script else { return }
         let label = binding == nil ? "Remove Script from \(node.name)" : "Set Script on \(node.name)"
-        edit(label) {
+        // A slider drags through many values: one step, while the script
+        // stays the same and the changes come close together.
+        let key = binding?.name == node.script?.name ? "script-parameters-\(id)" : nil
+        edit(label, key: key) {
             authored.update(id) { $0.script = binding }
             scene.update(id) { $0.script = binding }
             scripts.rebind(id, in: scene)

@@ -443,6 +443,11 @@ extension Engine {
             "time": time,
             "scripts": scripts.report.names,
             "script_problems": scripts.report.problems,
+            // Each script's @Param fields, as the editor draws them.
+            "script_fields": Dictionary(uniqueKeysWithValues: zip(
+                scripts.report.names,
+                scripts.report.fields.map { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) ?? [] }
+            )),
             "undo": history.undoLabel ?? "",
             "redo": history.redoLabel ?? "",
         ]

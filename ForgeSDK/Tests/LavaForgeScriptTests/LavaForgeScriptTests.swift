@@ -25,12 +25,8 @@ final class ParametersTests: XCTestCase {
 }
 
 private struct Lift: NodeScript {
-    var height: Float
+    @Param var height: Float = 1
     var calls = 0
-
-    init(_ parameters: Parameters) throws {
-        height = try parameters.number("height", default: 1)
-    }
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         calls += 1
@@ -40,14 +36,14 @@ private struct Lift: NodeScript {
 
 /// A process exports one table, the first asked for, so every test asks for
 /// the same one.
-private func testTable() -> UnsafeRawPointer { ScriptLibrary.export(Lift.self, Paint.self) }
+private func testTable() -> UnsafeRawPointer { ScriptLibrary.export(Lift.self, Paint.self, Glow.self, Broken.self) }
 
 /// The table, called the way the engine calls it: through C.
 final class ScriptLibraryTests: XCTestCase {
     func testTheTableMakesRunsAndDestroysAnInstance() throws {
         let table = testTable().assumingMemoryBound(to: LFScriptLibrary.self).pointee
         XCTAssertEqual(table.abi, UInt32(LF_SCRIPT_ABI))
-        XCTAssertEqual(table.count, 2)
+        XCTAssertEqual(table.count, 4)
         XCTAssertEqual(String(cString: table.name(0)!), "Lift")
 
         var error = [CChar](repeating: 0, count: 128)
@@ -69,13 +65,12 @@ final class ScriptLibraryTests: XCTestCase {
         let table = testTable().assumingMemoryBound(to: LFScriptLibrary.self).pointee
         var error = [CChar](repeating: 0, count: 128)
         XCTAssertNil(table.create(0, "height=tall", &error, error.count))
-        XCTAssertTrue(String(cString: error).contains("not a number"), String(cString: error))
+        XCTAssertTrue(String(cString: error).contains("is not a number"), String(cString: error))
     }
 }
 
 /// Paints its node, and names another, through `Frame.engine`.
 private struct Paint: NodeScript {
-    init(_ parameters: Parameters) throws {}
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         let image = Image(width: 2, height: 1) { u, _ in SIMD4(u < 0.5 ? 1 : 0, 0, 0, 1) }
@@ -121,7 +116,6 @@ final class EngineTableTests: XCTestCase {
 
 /// Lifts every child of its node by its index.
 private struct Lift2: NodeScript {
-    init(_ parameters: Parameters) throws {}
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         for (i, child) in frame.engine.children(of: node.id).enumerated() {
@@ -158,7 +152,7 @@ extension EngineTableTests {
             },
             world_matrix: nil
         )
-        var script = try Lift2(Parameters(parsing: ""))
+        var script = Lift2()
         var node = Node(id: NodeID(1))
         withUnsafePointer(to: &engine) { table in
             script.update(&node, Frame(time: 0, delta: 0, engine: Engine(testing: table)))
@@ -166,5 +160,85 @@ extension EngineTableTests {
         XCTAssertEqual(fakeNodes[2]?.position.1, 1)
         XCTAssertEqual(fakeNodes[3]?.position.1, 2)
         XCTAssertEqual(fakeNodes[1]?.position.1, 0)
+    }
+}
+
+/// Every kind of field.
+private struct Glow: NodeScript {
+    @Param(0...10) var speed: Float = 1
+    @Param(1...10_000, logarithmic: true) var intensity: Float = 100
+    @Param(8...1024) var size = 128
+    @Param var axis: SIMD3<Float> = [0, 1, 0]
+    @Param(color: true) var tint: SIMD3<Float> = [1, 0.5, 0.25]
+    @Param var enabled = true
+    @Param(options: ["sine", "square"]) var wave = "sine"
+    @Param(node: true, help: "What to light") var target = ""
+    var frames = 0
+
+    mutating func validate() throws {
+        if wave == "square", speed > 5 { throw ParameterError("a square wave above 5 flickers") }
+    }
+
+    mutating func update(_ node: inout Node, _ frame: Frame) {
+        node.position = axis * speed
+        node.scale = SIMD3(repeating: Float(size))
+        node.color = SIMD4(tint, enabled ? 1 : 0)
+    }
+}
+
+/// A range on a text: a mistake the library reports instead of trapping.
+private struct Broken: NodeScript {
+    @Param(0...1) var label = "x"
+    mutating func update(_ node: inout Node, _ frame: Frame) {}
+}
+
+final class FieldTests: XCTestCase {
+    private var table: LFScriptLibrary { testTable().assumingMemoryBound(to: LFScriptLibrary.self).pointee }
+
+    private func make(_ parameters: String) -> (UnsafeMutableRawPointer?, String) {
+        var error = [CChar](repeating: 0, count: 256)
+        let instance = table.create(2, parameters, &error, error.count)
+        return (instance, String(cString: error))
+    }
+
+    func testFieldsAreSetFromTheBinding() throws {
+        let (made, _) = make("speed = 2; size = 16; axis = 1 0 0; tint = 0 1 0; enabled = off; unknown = 3")
+        let instance = try XCTUnwrap(made)
+        var node = LFScriptNode(position: (0, 0, 0), rotation: (0, 0, 0), scale: (1, 1, 1), color: (1, 1, 1, 1))
+        var authored = node
+        table.update(instance, 1, &node, &authored, 0, 0, nil)
+        table.destroy(instance)
+        XCTAssertEqual(node.position.0, 2)
+        XCTAssertEqual(node.scale.0, 16)
+        XCTAssertEqual(node.color.1, 1)
+        XCTAssertEqual(node.color.3, 0)
+    }
+
+    func testOutOfRangeWrongTypeAndValidateAreRefused() {
+        XCTAssertTrue(make("size = 4").1.contains("size must be 8…1024, not 4"))
+        XCTAssertTrue(make("size = 9.5").1.contains("is not a whole number"))
+        XCTAssertTrue(make("wave = saw").1.contains("one of sine, square"))
+        XCTAssertTrue(make("enabled = maybe").1.contains("true or false"))
+        XCTAssertTrue(make("wave = square; speed = 8").1.contains("flickers"))
+    }
+
+    func testTheLibraryDescribesEachField() throws {
+        let json = String(cString: try XCTUnwrap(table.fields(2)))
+        XCTAssertTrue(json.hasPrefix("[{\"name\":\"speed\",\"kind\":\"number\",\"default\":\"1\""), json)
+        XCTAssertTrue(json.contains("\"name\":\"intensity\",\"kind\":\"number\",\"default\":\"100\""), json)
+        XCTAssertTrue(json.contains("\"min\":1,\"max\":10000,\"logarithmic\":true"), json)
+        XCTAssertTrue(json.contains("\"name\":\"size\",\"kind\":\"number\",\"default\":\"128\",\"integer\":true"), json)
+        XCTAssertTrue(json.contains("\"kind\":\"color\",\"default\":\"1 0.5 0.25\""), json)
+        XCTAssertTrue(json.contains("\"options\":[\"sine\",\"square\"]"), json)
+        XCTAssertTrue(json.contains("\"kind\":\"node\""), json)
+        XCTAssertTrue(json.contains("\"help\":\"What to light\""), json)
+        XCTAssertFalse(json.contains("frames"), "a plain stored property is not a field")
+        XCTAssertTrue(String(cString: try XCTUnwrap(table.fields(0))).hasPrefix("[{\"name\":\"height\",\"kind\":\"number\""))
+    }
+
+    func testAWronglyDeclaredScriptRefusesEveryBinding() {
+        var error = [CChar](repeating: 0, count: 256)
+        XCTAssertNil(table.create(3, "", &error, error.count))
+        XCTAssertTrue(String(cString: error).contains("a range is for numbers"), String(cString: error))
     }
 }

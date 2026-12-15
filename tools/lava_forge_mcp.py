@@ -386,7 +386,9 @@ TOOLS = [
         "name": "get_settings",
         "description": (
             "Engine settings and state: device, ray_tracing, paused, studio_light, debug_view, "
-            "preview_camera, environment, play time, loaded script names and binding problems, undo/redo labels."
+            "preview_camera, environment, play time, loaded script names and binding problems, each "
+            "script's @Param fields (script_fields: name, kind, default, range, logarithmic, options), "
+            "undo/redo labels."
         ),
         "inputSchema": {"type": "object", "properties": {}},
     },

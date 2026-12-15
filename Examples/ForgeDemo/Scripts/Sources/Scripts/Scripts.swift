@@ -12,13 +12,8 @@ public func scripts() -> UnsafeRawPointer {
 
 /// Turns about `axis` at `speed` radians a second.
 struct Spin: NodeScript {
-    var axis: SIMD3<Float>
-    var speed: Float
-
-    init(_ parameters: Parameters) throws {
-        axis = try parameters.vector("axis", default: [0, 1, 0])
-        speed = try parameters.number("speed", default: 1)
-    }
+    @Param var axis: SIMD3<Float> = [0, 1, 0]
+    @Param(-20...20) var speed: Float = 1
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         node.rotation += axis * speed * Float(frame.delta)
@@ -27,13 +22,8 @@ struct Spin: NodeScript {
 
 /// Bobs up and down about where the scene put it.
 struct Bob: NodeScript {
-    var amplitude: Float
-    var speed: Float
-
-    init(_ parameters: Parameters) throws {
-        amplitude = try parameters.number("amplitude", default: 0.5)
-        speed = try parameters.number("speed", default: 2)
-    }
+    @Param(0...5) var amplitude: Float = 0.5
+    @Param(0...20) var speed: Float = 2
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         node.position.y = node.authored.position.y + amplitude * Float(sin(frame.time * Double(speed)))
@@ -42,15 +32,9 @@ struct Bob: NodeScript {
 
 /// Breathes: a uniform scale between two sizes.
 struct Pulse: NodeScript {
-    var low: Float
-    var high: Float
-    var speed: Float
-
-    init(_ parameters: Parameters) throws {
-        low = try parameters.number("low", default: 0.8)
-        high = try parameters.number("high", default: 1.2)
-        speed = try parameters.number("speed", default: 1)
-    }
+    @Param(0.01...10, logarithmic: true) var low: Float = 0.8
+    @Param(0.01...10, logarithmic: true) var high: Float = 1.2
+    @Param(0...20) var speed: Float = 1
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         let t = Float(0.5 + 0.5 * sin(frame.time * Double(speed)))
@@ -67,15 +51,9 @@ struct Pulse: NodeScript {
 /// On a group: spaces its children evenly on a circle about it, turning at
 /// `speed` radians a second, each bobbing about its authored height.
 struct Ring: NodeScript {
-    var radius: Float
-    var speed: Float
-    var bob: Float
-
-    init(_ parameters: Parameters) throws {
-        radius = try parameters.number("radius", default: 1)
-        speed = try parameters.number("speed", default: 0.5)
-        bob = try parameters.number("bob", default: 0.1)
-    }
+    @Param(0...10) var radius: Float = 1
+    @Param(-5...5) var speed: Float = 0.5
+    @Param(0...1) var bob: Float = 0.1
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         let children = frame.engine.children(of: node.id)
@@ -94,14 +72,12 @@ struct Ring: NodeScript {
 /// from it, closing `stiffness` of the gap a second. Put it at the root:
 /// it writes its own position as a world one.
 struct Follow: NodeScript {
-    var target: String
-    var offset: SIMD3<Float>
-    var stiffness: Float
+    @Param(node: true) var target = ""
+    @Param var offset: SIMD3<Float> = [0, 0.5, 0]
+    @Param(0.1...100, logarithmic: true, help: "How much of the gap it closes a second")
+    var stiffness: Float = 4
 
-    init(_ parameters: Parameters) throws {
-        target = parameters.text("target", default: "")
-        offset = try parameters.vector("offset", default: [0, 0.5, 0])
-        stiffness = try parameters.number("stiffness", default: 4)
+    mutating func validate() throws {
         guard !target.isEmpty else { throw ParameterError("say which node to follow: target = <name>") }
     }
 
@@ -123,20 +99,11 @@ struct Follow: NodeScript {
 /// An animated plasma, redrawn `rate` times a second into its own node's
 /// albedo, or into `target`'s (a node name) when given. It also glows.
 struct Plasma: NodeScript {
-    var size: Int
-    var rate: Double
-    var target: String
-    var glow: Bool
+    @Param(8...1024, logarithmic: true, help: "Pixels a side") var size = 128
+    @Param(1...120, logarithmic: true, help: "Redraws a second") var rate: Double = 20
+    @Param(node: true, help: "Paint another node; this one when empty") var target = ""
+    @Param var glow = true
     var drawn = -Double.infinity
-
-    init(_ parameters: Parameters) throws {
-        size = Int(try parameters.number("size", default: 128))
-        rate = Double(try parameters.number("rate", default: 20))
-        target = parameters.text("target", default: "")
-        glow = try parameters.number("glow", default: 1) != 0
-        guard (8...1024).contains(size) else { throw ParameterError("size must be 8…1024, not \(size)") }
-        guard rate > 0 else { throw ParameterError("rate must be above 0") }
-    }
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         // The upload waits for the GPU: draw at `rate`, not every frame.
@@ -164,22 +131,15 @@ struct Plasma: NodeScript {
 /// Veined marble, made once (again after each reload): albedo from turbulent
 /// value noise, and a roughness map that polishes the veins.
 struct Marble: NodeScript {
-    var size: Int
-    var scale: Float
-    var veins: SIMD3<Float>
+    @Param(8...4096, logarithmic: true, help: "Pixels a side") var size = 512
+    @Param(1...32, help: "Noise cells across, a whole number so it tiles") var scale = 6
+    @Param(color: true) var veins: SIMD3<Float> = [0.18, 0.2, 0.26]
     var made = false
-
-    init(_ parameters: Parameters) throws {
-        size = Int(try parameters.number("size", default: 512))
-        scale = try parameters.number("scale", default: 6)
-        veins = try parameters.vector("veins", default: [0.18, 0.2, 0.26])
-        guard (8...4096).contains(size) else { throw ParameterError("size must be 8…4096, not \(size)") }
-    }
 
     mutating func update(_ node: inout Node, _ frame: Frame) {
         guard !made else { return }
         made = true
-        let scale = scale, veins = veins
+        let scale = Float(scale), veins = veins
         func vein(_ u: Float, _ v: Float) -> Float {
             // Tiles: the noise wraps at `period` cells, like the UVs.
             let period = Int(scale.rounded())

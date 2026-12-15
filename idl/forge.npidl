@@ -176,6 +176,9 @@ message ForgeScripts {
   /// Bindings that did not take, one line each: a script the library does
   /// not have, or parameters it refused. Those nodes stand still.
   problems: vector<string>;
+  /// Per entry of `names`, that script's `@Param` fields as the JSON array
+  /// `LFScriptLibrary.fields` describes (`ScriptField` decodes one).
+  fields: vector<string>;
 }
 
 /// What `ImportModel` added.

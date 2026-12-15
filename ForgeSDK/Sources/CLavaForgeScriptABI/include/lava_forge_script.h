@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LF_SCRIPT_ABI 3
+#define LF_SCRIPT_ABI 4
 
 // A node as a script sees it. Lengths, not pointers, so it can be copied.
 typedef struct LFScriptNode {
@@ -98,7 +98,15 @@ typedef struct LFScriptLibrary {
   uint32_t count;
   // The name of script `index`, < count. Lives as long as the library.
   const char *(*name)(uint32_t index);
-  // An instance of script `index` configured by `parameters`, or NULL with a
+  // Script `index`'s settings, as a JSON array the editor draws controls
+  // from, in declaration order. Each is an object with `name`, `kind`
+  // (number, bool, vector, color, text, choice or node), `default` (as a
+  // binding writes it), `label`, `integer`, `components`, and optionally
+  // `min`, `max`, `logarithmic`, `options` and `help`. Lives as long as
+  // the library.
+  const char *(*fields)(uint32_t index);
+  // An instance of script `index` configured by `parameters` (`name = value;
+  // …`, one per field; names it has no field for are ignored), or NULL with a
   // message in `error` (NUL-terminated, at most `capacity` bytes).
   void *(*create)(uint32_t index, const char *parameters, char *error,
                   size_t capacity);

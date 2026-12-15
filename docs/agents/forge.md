@@ -96,7 +96,18 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - The project's `Scripts/` package builds as a dynamic library. Each reload
   loads a fresh copy and remakes script instances. Keep persistent values
   on the node. A library that crashed the engine is held back until rebuilt.
-- Scripts reach the engine through `LFScriptEngine` (script ABI 3), lent to
+- A script's settings are `@Param` fields (script ABI 4), for example
+  `@Param(1...10_000, logarithmic: true) var intensity: Float = 100`. The
+  library describes them as JSON (`LFScriptLibrary.fields`, decoded by
+  `ScriptField`), and the editor's Script section draws a control for each:
+  a slider (logarithmic on request), a number, a vector, a colour, a
+  toggle, a choice or a node picker. Values stay the binding's
+  `name = value; …` text (`ScriptParameters`). Fields at their default are
+  left out of it, so a script's new default reaches every node. Changes to
+  one node's parameters that come close together are one undo step.
+  Textures a script stops writing after a rebind are dropped after its next
+  update.
+- Scripts reach the engine through `LFScriptEngine` (script ABI 4), lent to
   each `update` as `frame.engine`. They can find a node by name, read or
   write any node's transform and colour (`frame.engine[id]`), walk parents
   and children, read a world matrix, and write or clear

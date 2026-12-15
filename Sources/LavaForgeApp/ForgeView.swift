@@ -1173,6 +1173,7 @@ private struct ScriptSection: View {
             }
         )
         let problem = session.scene.selectedScriptProblem
+        let fields = session.fields(of: entry.script)
         return VStack(spacing: 8) {
             HStack(alignment: .center, spacing: 6) {
                 Text("Script", color: Theme.current.textDim)
@@ -1191,7 +1192,14 @@ private struct ScriptSection: View {
                 )
                 .agentId("script-name")
             }
-            if !entry.script.isEmpty {
+            if let fields, !fields.isEmpty {
+                ForEach(fields, id: \.name) { field in
+                    ScriptFieldControl(session: session, nodeID: entry.id, script: entry.script, field: field)
+                }
+            }
+            // The text itself, for a script the library does not describe:
+            // one it lacks, or none loaded.
+            if !entry.script.isEmpty, fields == nil {
                 TextField(
                     text: text,
                     placeholder: "name = value; …",
@@ -1212,6 +1220,142 @@ private struct ScriptSection: View {
                      color: Theme.current.textDim)
             }
         }
+    }
+}
+
+/// One `@Param` of the selected node's script, as the control its kind
+/// calls for. Every change writes the whole parameter text back, leaving
+/// out fields at their default.
+private struct ScriptFieldControl: View {
+    let session: ForgeSession
+    let nodeID: Int32
+    let script: String
+    let field: ScriptField
+
+    var body: some View {
+        let parameters = ScriptParameters(parsing: session.scene.selectedScriptParameters)
+        let value = parameters.value(of: field)
+        let numbers = ScriptParameters.numbers(value) ?? ScriptParameters.numbers(field.default) ?? [0]
+        return VStack(spacing: 4) {
+            control(value: value, numbers: numbers)
+            if let help = field.help {
+                Text(help, color: Theme.current.textDim)
+            }
+        }
+        .agentId("script-field-\(field.name)")
+    }
+
+    private func write(_ value: String) {
+        var parameters = ScriptParameters(parsing: session.scene.selectedScriptParameters)
+        parameters.set(field, value)
+        session.setScript(name: script, parameters: parameters.text)
+    }
+
+    private func writeNumbers(_ values: [Float]) {
+        write(values.map { ScriptParameters.format($0, integer: field.integer) }.joined(separator: " "))
+    }
+
+    @ViewBuilder
+    private func control(value: String, numbers: [Float]) -> some View {
+        switch field.kind {
+        case .number:
+            if let min = field.min, let max = field.max {
+                FluidSlider(
+                    label: field.label, value: numbers[0], range: Float(min)...Float(max),
+                    step: field.integer && field.logarithmic != true ? 1 : nil,
+                    decimals: field.integer ? 0 : (max - min <= 2 ? 3 : 2),
+                    logarithmic: field.logarithmic == true
+                ) { writeNumbers([field.integer ? $0.rounded() : $0]) }
+            } else {
+                VStack(spacing: 6) {
+                    Text(field.label, color: Theme.current.textSecondary)
+                    AxisField(axis: "", accent: Theme.current.textSecondary, value: numbers[0], nodeID: nodeID) {
+                        writeNumbers([field.integer ? $0.rounded() : $0])
+                    }
+                }
+            }
+        case .vector:
+            let v = numbers.count >= 3 ? numbers : Array(repeating: numbers[0], count: 3)
+            TransformSection(title: field.label, x: v[0], y: v[1], z: v[2], nodeID: nodeID) { x, y, z in
+                writeNumbers([x, y, z] + (field.components == 4 ? [numbers.count == 4 ? numbers[3] : 1] : []))
+            }
+        case .color:
+            let alpha = field.components == 4
+            VStack(spacing: 6) {
+                Text(field.label, color: Theme.current.textSecondary)
+                ColorPicker(
+                    color: Binding<Color>(
+                        get: {
+                            let c = numbers.count >= 3 ? numbers : [1, 1, 1]
+                            return Color(r: c[0], g: c[1], b: c[2], a: c.count >= 4 ? c[3] : 1)
+                        },
+                        set: { writeNumbers([$0.r, $0.g, $0.b] + (alpha ? [$0.a] : [])) }
+                    ),
+                    showsAlpha: alpha, showsHex: true
+                )
+            }
+        case .bool:
+            let on = value == "true"
+            HStack(alignment: .center, spacing: 6) {
+                Text(field.label, color: Theme.current.textSecondary)
+                Spacer()
+                Button(on ? "On" : "Off", style: ButtonStyle(
+                    background: on ? Theme.current.selectionFill : Theme.current.background,
+                    hover: on ? Theme.current.selectionFill : Theme.current.hover,
+                    cornerRadius: 6, padding: 6
+                )) { write(on ? "false" : "true") }
+            }
+        case .choice, .node:
+            let names = field.kind == .node
+                ? [""] + session.scene.nodes.map(\.name).filter { !$0.isEmpty }
+                : field.options ?? []
+            var seen = Set<String>()
+            let items = names.filter { seen.insert($0).inserted }.map {
+                ComboBoxItem($0.isEmpty ? "None" : $0, tag: $0)
+            } + (names.contains(value) ? [] : [ComboBoxItem(value, tag: value, detail: "missing")])
+            HStack(alignment: .center, spacing: 6) {
+                Text(field.label, color: Theme.current.textSecondary)
+                Spacer()
+                ComboBox(selection: Binding<String>(get: { value }, set: { write($0) }),
+                         items: items, width: .pt(150))
+            }
+        case .text:
+            VStack(spacing: 6) {
+                Text(field.label, color: Theme.current.textSecondary)
+                ScriptTextField(value: value, key: "\(nodeID).\(field.name)") { write($0) }
+            }
+        }
+    }
+}
+
+/// A text field that applies on Enter: a name half typed is not sent.
+private struct ScriptTextField: View {
+    let value: String
+    let key: String
+    let onCommit: (String) -> Void
+
+    @State private var draft = ""
+    @State private var editing = false
+    @State private var lastKey = ""
+
+    var body: some View {
+        TextField(
+            text: Binding<String>(
+                get: { editing && lastKey == key ? draft : value },
+                set: {
+                    editing = true
+                    lastKey = key
+                    draft = $0
+                }
+            ),
+            onCancel: { editing = false },
+            onSubmit: {
+                // `;` ends a parameter; the script could not read it back.
+                onCommit(draft.replacingOccurrences(of: ";", with: ","))
+                editing = false
+            }
+        )
+        .frame(height: .pt(26))
     }
 }
 
@@ -1351,10 +1495,16 @@ private struct FluidSlider: View {
     var body: some View {
         let lower = range.lowerBound
         let upper = range.upperBound
-        // log1p keeps the lower endpoint reachable, including zero intensity.
-        let sliderRange = logarithmic ? 0...log1p(upper - lower) : range
+        // From a positive lower end, equal travel per factor (log). From
+        // zero, log1p, which keeps zero reachable (a light switched off).
+        let ratio = logarithmic && lower > 0
+        let sliderRange: ClosedRange<Float> = ratio ? log(lower)...log(upper)
+            : logarithmic ? 0...log1p(upper - lower) : range
         let binding = Binding<Float>(
-            get: { logarithmic ? log1p(max(0, value - lower)) : value },
+            get: {
+                ratio ? log(min(max(value, lower), upper))
+                    : logarithmic ? log1p(max(0, value - lower)) : value
+            },
             set: { position in
                 guard logarithmic else {
                     onChange(position)
@@ -1362,8 +1512,10 @@ private struct FluidSlider: View {
                 }
                 if position >= sliderRange.upperBound {
                     onChange(upper)
+                } else if position <= sliderRange.lowerBound {
+                    onChange(lower)
                 } else {
-                    onChange(lower + expm1(position))
+                    onChange(ratio ? exp(position) : lower + expm1(position))
                 }
             }
         )

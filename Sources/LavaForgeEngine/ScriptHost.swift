@@ -28,11 +28,15 @@ final class ScriptHost {
         var version: UInt32
         var names: [String]
         var problems: [String]
+        /// Per name, the script's fields as JSON (`LFScriptLibrary.fields`).
+        var fields: [String]
     }
 
     private struct Library {
         var table: LFScriptLibrary
         var names: [String: UInt32]
+        /// By index, as the library describes its scripts' fields.
+        var fields: [String]
         var stamp: Stamp
     }
 
@@ -80,13 +84,17 @@ final class ScriptHost {
     /// Which script each node was last bound to: a texture outlives a
     /// reload of the same script, not a change to another.
     private var boundNames: [Int32: String] = [:]
+    /// Scripts whose stale textures go after their next update.
+    private var sweepAfterUpdate: Set<Int32> = []
     private var copies = 0
 
     var report: Report {
-        Report(
+        let ordered = library.map { $0.names.sorted { $0.value < $1.value } } ?? []
+        return Report(
             version: version,
-            names: library.map { $0.names.sorted { $0.value < $1.value }.map(\.key) } ?? [],
-            problems: problems.map(\.text)
+            names: ordered.map(\.key),
+            problems: problems.map(\.text),
+            fields: ordered.map { library!.fields[Int($0.value)] }
         )
     }
 
@@ -127,8 +135,12 @@ final class ScriptHost {
             names[String(cString: name)] = index
         }
 
+        let fields = (0..<table.count).map { index in
+            table.fields(index).map { String(cString: $0) } ?? "[]"
+        }
+
         destroyInstances()
-        library = Library(table: table, names: names, stamp: stamp)
+        library = Library(table: table, names: names, fields: fields, stamp: stamp)
         version += 1
         bind(scene)
         return report
@@ -151,6 +163,11 @@ final class ScriptHost {
         if name != boundNames[id] {
             textures.retain(renderer: renderer) { owner, _ in owner != id }
             said = said.filter { $0.key.node != id }
+        } else {
+            // Same script, new parameters: keep what it rewrites (no
+            // flicker while a slider drags), drop what it stops writing.
+            textures.markStale(owner: id)
+            sweepAfterUpdate.insert(id)
         }
         boundNames[id] = name
         guard let node = scene[id], node.script != nil else { return }
@@ -174,6 +191,13 @@ final class ScriptHost {
             let kept = Set(names.keys.filter { names[$0] == boundNames[$0] })
             textures.retain(renderer: renderer) { kept.contains($0) && present.contains($1) }
             said = said.filter { kept.contains($0.key.node) }
+            // Every instance is new: what each writes again on its first
+            // update stays, what it no longer writes (another target, a
+            // slot it stopped using) goes.
+            for owner in kept {
+                textures.markStale(owner: owner)
+                sweepAfterUpdate.insert(owner)
+            }
         }
         boundNames = names
         guard library != nil else { return }
@@ -225,6 +249,7 @@ final class ScriptHost {
             library.table.update(instance, id, &state, &original, time, delta, engine)
             working.update(at: i) { state.apply(to: &$0) }
             worlds = nil
+            if sweepAfterUpdate.remove(id) != nil { textures.sweepStale(owner: id, renderer: renderer) }
         }
     }
 
