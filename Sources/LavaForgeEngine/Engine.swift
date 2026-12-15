@@ -218,6 +218,7 @@ final class Engine: @unchecked Sendable {
             throw error
         }
         renderer = fresh
+        scripts.renderer = fresh
         rendererConfig = (node, modifiers)
         loop.setExtraPollFd(lf_renderer_shader_watch_fd(fresh))
         let name = String(cString: lf_renderer_device_name(fresh))
@@ -244,6 +245,7 @@ final class Engine: @unchecked Sendable {
         }
         try textures.validateReplacement(newTextures)
         try textures.copyEnvironment(to: newTextures, renderer: fresh, log: log)
+        let scriptTextures = try scripts.textures.upload(to: fresh)
         var chunkMeshes: [Int32: [UInt32: CmsMesh]] = [:]
         for (id, entry) in cmsVolumes {
             var chunks: [UInt32: CmsMesh] = [:]
@@ -288,6 +290,8 @@ final class Engine: @unchecked Sendable {
 
         renderer = fresh
         textures = newTextures
+        scripts.renderer = fresh
+        scripts.textures.adopt(scriptTextures)
         meshHandles = handles
         rayTracingEnabled = enabled
         loop.setExtraPollFd(lf_renderer_shader_watch_fd(fresh))
@@ -2102,7 +2106,8 @@ final class Engine: @unchecked Sendable {
                     }
                 }
                 guard !chunkHandles.isEmpty else { continue }
-                let matHandle = textures.materialHandle(for: node, renderer: renderer)
+                let matHandle = textures.materialHandle(for: node, renderer: renderer,
+                                                   overrides: scripts.textures.overrides(for: node.id))
                 for chunk in chunkHandles {
                     var instance = LFInstance()
                     // Combine the absolute node and chunk translations in
@@ -2139,7 +2144,8 @@ final class Engine: @unchecked Sendable {
                 instance.ior = glass.ior
                 instance.thickness = glass.thickness
             }
-            instance.material = textures.materialHandle(for: node, renderer: renderer)
+            instance.material = textures.materialHandle(for: node, renderer: renderer,
+                                                   overrides: scripts.textures.overrides(for: node.id))
             instances.append(instance)
         }
         var depthLines: [LFOverlayVertex] = []

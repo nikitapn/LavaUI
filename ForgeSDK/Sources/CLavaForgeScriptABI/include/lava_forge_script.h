@@ -21,7 +21,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define LF_SCRIPT_ABI 1
+#define LF_SCRIPT_ABI 2
 
 // A node as a script sees it. Lengths, not pointers, so it can be copied.
 typedef struct LFScriptNode {
@@ -33,6 +33,43 @@ typedef struct LFScriptNode {
   float color[4];
 } LFScriptNode;
 
+// Which of a node's material maps a script texture replaces. Albedo and
+// emissive are sRGB colour; normal and metallic-roughness are linear data.
+typedef enum LFScriptTextureSlot {
+  LF_SCRIPT_TEXTURE_ALBEDO = 0,
+  LF_SCRIPT_TEXTURE_NORMAL = 1,
+  LF_SCRIPT_TEXTURE_METALLIC_ROUGHNESS = 2,
+  LF_SCRIPT_TEXTURE_EMISSIVE = 3,
+  LF_SCRIPT_TEXTURE_SLOT_COUNT = 4,
+} LFScriptTextureSlot;
+
+// What the engine lends a script during `update`, and only then: neither
+// the table nor `context` may be kept. Valid on the engine's loop thread.
+//
+// Resources are the engine's, named by (node, slot) rather than handed out
+// as handles, so a reloaded library finds what the last one made: script
+// state does not survive a reload, the engine's does. A texture lives
+// until it is cleared, its node is removed, or the node whose script made
+// it no longer has a script. The engine keeps a copy of the pixels, so it
+// can upload them again to a replacement GPU without asking the script.
+typedef struct LFScriptEngine {
+  void *context;
+  // The id of the first node named `name`, or -1.
+  int32_t (*find_node)(void *context, const char *name);
+  // Gives node `node` a `width` x `height` RGBA8 texture in `slot`: made the
+  // first time and when the size changes, rewritten in place otherwise.
+  // `byte_count` must be width * height * 4; the engine copies the pixels
+  // before returning. The upload waits for the GPU, so write only when the
+  // pixels change, and keep animated textures small.
+  // Returns 0, or -1 with a NUL-terminated reason in `error`.
+  int32_t (*write_texture)(void *context, int32_t node, uint32_t slot,
+                           uint32_t width, uint32_t height,
+                           const uint8_t *rgba, size_t byte_count,
+                           char *error, size_t capacity);
+  // Gives `slot` back to the node's own material. Nothing if it has none.
+  void (*clear_texture)(void *context, int32_t node, uint32_t slot);
+} LFScriptEngine;
+
 typedef struct LFScriptLibrary {
   // LF_SCRIPT_ABI, as the library was built.
   uint32_t abi;
@@ -43,10 +80,12 @@ typedef struct LFScriptLibrary {
   // message in `error` (NUL-terminated, at most `capacity` bytes).
   void *(*create)(uint32_t index, const char *parameters, char *error,
                   size_t capacity);
-  // One frame. `node` is read and written; `authored` is the node as the
-  // scene was made, for a script that moves it about a fixed point.
-  void (*update)(void *instance, LFScriptNode *node,
-                 const LFScriptNode *authored, double time, double delta);
+  // One frame of the script on node `id`. `node` is read and written;
+  // `authored` is the node as the scene was made, for a script that moves
+  // it about a fixed point. `engine` is valid for this call only.
+  void (*update)(void *instance, int32_t id, LFScriptNode *node,
+                 const LFScriptNode *authored, double time, double delta,
+                 const LFScriptEngine *engine);
   void (*destroy)(void *instance);
 } LFScriptLibrary;
 

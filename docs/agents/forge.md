@@ -89,6 +89,16 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - The project's `Scripts/` package builds as a dynamic library. Each reload
   loads a fresh copy and remakes script instances. Keep persistent values
   on the node. A library that crashed the engine is held back until rebuilt.
+- Scripts reach the engine through `LFScriptEngine` (script ABI 2), lent to
+  each `update` as `frame.engine`: find a node by name, and write or clear
+  RGBA8 textures in a node's albedo, normal, metallic-roughness or emissive
+  slot. [ScriptTextures](../../Sources/LavaForgeEngine/ScriptTextures.swift)
+  owns them by (node, slot), so a reload rewrites the same texture in place
+  (`lf_renderer_update_texture_rgba8`), and keeps the pixels on the CPU for
+  device replacement. One lasts while the node whose script wrote it has a
+  script. `TextureCache.materialHandle` merges them over the mesh's own
+  maps. Uploads wait for the GPU; scripts should write on change, not
+  every frame.
 
 ## Wax and lamp authoring
 

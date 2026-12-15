@@ -51,6 +51,8 @@ extension NodeScript {
 
 /// A node's transform and colour, as a script may change them.
 public struct Node: Sendable {
+    /// Which node this is, for `Frame.engine`. Changing it changes nothing.
+    public var id: NodeID
     public var position: SIMD3<Float>
     /// Euler angles in radians, applied Z, then X, then Y.
     public var rotation: SIMD3<Float>
@@ -77,9 +79,11 @@ public struct Node: Sendable {
     }
 
     public init(
+        id: NodeID = NodeID(-1),
         position: SIMD3<Float> = .zero, rotation: SIMD3<Float> = .zero,
         scale: SIMD3<Float> = .one, color: SIMD4<Float> = .one, authored: Authored? = nil
     ) {
+        self.id = id
         self.position = position
         self.rotation = rotation
         self.scale = scale
@@ -95,9 +99,20 @@ public struct Frame: Sendable {
     public var time: Double
     /// Seconds since the last frame, at most a tenth.
     public var delta: Double
+    /// The engine, for this frame only: see `Engine`.
+    public var engine: Engine
 
-    public init(time: Double, delta: Double) {
+    public init(time: Double, delta: Double, engine: Engine = Engine()) {
         self.time = time
         self.delta = delta
+        self.engine = engine
     }
+}
+
+/// A node, as the engine names it: stable for as long as the node exists,
+/// and across script reloads.
+public struct NodeID: Hashable, Sendable, CustomStringConvertible {
+    public var raw: Int32
+    public init(_ raw: Int32) { self.raw = raw }
+    public var description: String { "#\(raw)" }
 }

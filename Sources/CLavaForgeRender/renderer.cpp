@@ -416,6 +416,14 @@ int32_t lf_renderer_create_texture_rgba8(LFRenderer *r,
   return r->textures.addRgba8(rgba, width, height, srgb != 0, error, error_capacity);
 }
 
+int lf_renderer_update_texture_rgba8(LFRenderer *r, int32_t texture,
+                                     const uint8_t *rgba,
+                                     uint32_t width, uint32_t height,
+                                     char *error, size_t error_capacity) {
+  return r->textures.updateRgba8(texture, rgba, width, height, error,
+                                 error_capacity) ? 0 : -1;
+}
+
 void lf_renderer_destroy_texture(LFRenderer *r, int32_t texture) {
   r->textures.remove(texture);
 }

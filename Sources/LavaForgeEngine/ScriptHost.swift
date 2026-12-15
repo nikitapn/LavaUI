@@ -47,6 +47,22 @@ final class ScriptHost {
 
     private var library: Library?
     private var version: UInt32 = 0
+    /// What scripts gave nodes through `LFScriptEngine`; outlives libraries.
+    let textures = ScriptTextures()
+    /// The renderer `textures` live on; the engine sets it.
+    var renderer: OpaquePointer?
+    /// Lent to every `update`, pointing back here. Allocated once so its
+    /// address is stable for the C side.
+    private lazy var engineTable: UnsafeMutablePointer<LFScriptEngine> = makeEngineTable()
+    /// During `run`: node names and ids as the frame began, because the
+    /// scene itself is being written and cannot be read from a callback.
+    private var nodeNames: [String: Int32] = [:]
+    private var nodeIDs: Set<Int32> = []
+    /// The node whose script is running, so its writes are owned by it.
+    private var running: Int32 = -1
+    /// The last refusal said for each texture, so a script that asks every
+    /// frame logs once.
+    private var said: [ScriptTextures.Key: String] = [:]
     /// By node id: the instance, made by `library`'s table.
     private var instances: [Int32: UnsafeMutableRawPointer] = [:]
     private var problems: [String] = []
@@ -108,6 +124,14 @@ final class ScriptHost {
     func bind(_ scene: Scene) {
         destroyInstances()
         problems = []
+        // A texture lasts while the node that made it has a script (any:
+        // the library may be mid-rebuild) and the node it is on exists.
+        if !textures.isEmpty {
+            let scripted = Set(scene.nodes.filter { $0.script != nil }.map(\.id))
+            let present = Set(scene.nodes.map(\.id))
+            textures.retain(renderer: renderer) { scripted.contains($0) && present.contains($1) }
+            said = said.filter { scripted.contains($0.key.node) }
+        }
         guard let library else { return }
         for node in scene.nodes {
             guard let binding = node.script else { continue }
@@ -127,15 +151,83 @@ final class ScriptHost {
     /// One frame of every instance, parents first as the scene lists them.
     func run(_ scene: inout Scene, authored: Scene, time: Double, delta: Double) {
         guard let library, !instances.isEmpty else { return }
+        nodeNames.removeAll(keepingCapacity: true)
+        nodeIDs.removeAll(keepingCapacity: true)
+        for node in scene.nodes {
+            nodeIDs.insert(node.id)
+            if nodeNames[node.name] == nil { nodeNames[node.name] = node.id }
+        }
+        let engine = UnsafePointer(engineTable)
+        defer { running = -1 }
         for node in scene.nodes {
             guard let instance = instances[node.id] else { continue }
             let rest = authored[node.id] ?? node
+            running = node.id
             scene.update(node.id) { node in
                 var state = LFScriptNode(node)
                 var original = LFScriptNode(rest)
-                library.table.update(instance, &state, &original, time, delta)
+                library.table.update(instance, node.id, &state, &original, time, delta, engine)
                 state.apply(to: &node)
             }
+        }
+    }
+
+    // MARK: - What scripts may ask (LFScriptEngine)
+
+    private func makeEngineTable() -> UnsafeMutablePointer<LFScriptEngine> {
+        let table = UnsafeMutablePointer<LFScriptEngine>.allocate(capacity: 1)
+        // Unretained: the host lives as long as the engine, and the table is
+        // only lent during `run`.
+        table.initialize(to: LFScriptEngine(
+            context: Unmanaged.passUnretained(self).toOpaque(),
+            find_node: { context, name in
+                guard let context, let name else { return -1 }
+                return ScriptHost.from(context).nodeNames[String(cString: name)] ?? -1
+            },
+            write_texture: { context, node, slot, width, height, rgba, count, error, capacity in
+                guard let context else { return -1 }
+                let message = ScriptHost.from(context).writeTexture(
+                    node, slot, width, height, UnsafeBufferPointer(start: rgba, count: rgba == nil ? 0 : count)
+                )
+                guard let message else { return 0 }
+                if let error, capacity > 0 {
+                    let bytes = Array(message.utf8.prefix(capacity - 1))
+                    for (i, byte) in bytes.enumerated() { error[i] = CChar(bitPattern: byte) }
+                    error[bytes.count] = 0
+                }
+                return -1
+            },
+            clear_texture: { context, node, slot in
+                guard let context else { return }
+                let host = ScriptHost.from(context)
+                host.textures.clear(ScriptTextures.Key(node: node, slot: slot), renderer: host.renderer)
+            }
+        ))
+        return table
+    }
+
+    private static func from(_ context: UnsafeMutableRawPointer) -> ScriptHost {
+        Unmanaged<ScriptHost>.fromOpaque(context).takeUnretainedValue()
+    }
+
+    /// Nil, or why not (said in the log once per texture and reason).
+    private func writeTexture(
+        _ node: Int32, _ slot: UInt32, _ width: UInt32, _ height: UInt32, _ pixels: UnsafeBufferPointer<UInt8>
+    ) -> String? {
+        let key = ScriptTextures.Key(node: node, slot: slot)
+        do {
+            guard nodeIDs.contains(node) else { throw ScriptTextureError("no node \(node)") }
+            try textures.write(key, owner: running, width: width, height: height, pixels: pixels,
+                               renderer: renderer)
+            said[key] = nil
+            return nil
+        } catch {
+            let message = "\(error)"
+            if said[key] != message {
+                said[key] = message
+                log("script on node \(running): texture for node \(node) slot \(slot) refused: \(message)")
+            }
+            return message
         }
     }
 

@@ -1,13 +1,19 @@
 {
   "camera" : {
-    "distance" : 2500,
-    "pitch" : -0.010580819,
-    "target" : [
-      -1447.0852,
-      57.682343,
-      -1212.6606
+    "distance" : 61.36735,
+    "pitch" : 0.15172188,
+    "rotation" : [
+      0.07274084,
+      -0.21565332,
+      -0.022056261,
+      -0.9735071
     ],
-    "yaw" : 13.472794
+    "target" : [
+      -22.904580927915504,
+      -7.311221685283556,
+      -50.12196702363167
+    ],
+    "yaw" : 0.43511367
   },
   "environment" : "\/home\/nikita\/projects\/HelloWorld\/Examples\/ForgeDemo\/Assets\/skybox",
   "nodes" : [
@@ -1640,240 +1646,60 @@
     },
     {
       "color" : [
-        0.8,
-        0.8,
-        0.8,
+        1,
+        1,
+        1,
         1
       ],
-      "id" : 40,
-      "light" : {
-        "color" : [
-          1,
-          0.82,
-          0.55
-        ],
-        "innerAngleDegrees" : 20,
-        "intensity" : 13.046038,
-        "kind" : 1,
-        "outerAngleDegrees" : 35,
-        "radius" : 0.15,
-        "range" : 8
+      "emissive" : 0.35,
+      "id" : 47,
+      "mesh" : {
+        "primitive" : {
+          "_0" : "cube"
+        }
       },
-      "name" : "Light",
+      "name" : "Plasma Cube",
       "parent" : -1,
       "position" : [
-        0.058468997,
-        4.1758146,
-        -1.0969079
+        1.8,
+        0.45,
+        0.6
       ],
       "rotation" : [
         0,
+        0.38268346,
         0,
-        0,
-        1
+        0.92387956
       ],
       "scale" : [
-        1,
-        1,
-        1
-      ]
-    },
-    {
-      "color" : [
-        1,
-        1,
-        1,
-        1
+        0.7,
+        0.7,
+        0.7
       ],
-      "id" : 41,
-      "name" : "Terrain",
-      "parent" : -1,
-      "position" : [
-        0,
-        -4,
-        0
-      ],
-      "rotation" : [
-        0,
-        0,
-        0,
-        1
-      ],
-      "roughness" : 0.88,
-      "scale" : [
-        1,
-        1,
-        1
-      ],
-      "voxel" : {
-        "brickDepth" : 5,
-        "extent" : 487.79944,
-        "file" : "Terrain_41.cms",
-        "seed" : 7
+      "script" : {
+        "name" : "Plasma",
+        "parameters" : "size = 128; rate = 20"
       }
     },
     {
       "color" : [
-        0.8,
-        0.8,
-        0.8,
-        1
-      ],
-      "id" : 42,
-      "name" : "volcano",
-      "parent" : -1,
-      "position" : [
-        0,
-        0,
-        23.990868
-      ],
-      "rotation" : [
-        0,
-        0,
-        0,
-        1
-      ],
-      "scale" : [
+        1,
         1,
         1,
         1
-      ]
-    },
-    {
-      "camera" : {
-        "far" : 1000,
-        "fovDegrees" : 35.1154,
-        "height" : 720,
-        "near" : 0.1,
-        "transparent" : false,
-        "width" : 1280
-      },
-      "color" : [
-        0.8,
-        0.8,
-        0.8,
-        1
       ],
-      "id" : 43,
-      "name" : "Cam",
-      "parent" : 42,
-      "position" : [
-        4,
-        3.5,
-        24
-      ],
-      "rotation" : [
-        -0.006143588,
-        0.082478955,
-        0.000508449,
-        0.9965738
-      ],
-      "scale" : [
-        1,
-        1,
-        1
-      ]
-    },
-    {
-      "color" : [
-        0.8,
-        0.8,
-        0.8,
-        1
-      ],
-      "id" : 44,
-      "light" : {
-        "color" : [
-          0.99999994,
-          0.6262097,
-          0.27169976
-        ],
-        "innerAngleDegrees" : 1,
-        "intensity" : 9.497349,
-        "kind" : 1,
-        "outerAngleDegrees" : 45,
-        "radius" : 0.15,
-        "range" : 0
-      },
-      "name" : "CraterGlow",
-      "parent" : 42,
-      "position" : [
-        0,
-        7.5,
-        0
-      ],
-      "rotation" : [
-        -0.7071068,
-        0,
-        0,
-        0.7071068
-      ],
-      "scale" : [
-        1,
-        1,
-        1
-      ]
-    },
-    {
-      "color" : [
-        0.8,
-        0.8,
-        0.8,
-        1
-      ],
-      "id" : 45,
-      "light" : {
-        "color" : [
-          0.99999994,
-          0.7014107,
-          0.5370987
-        ],
-        "innerAngleDegrees" : 1,
-        "intensity" : 5.8028274,
-        "kind" : 0,
-        "outerAngleDegrees" : 45,
-        "radius" : 0.05,
-        "range" : 0
-      },
-      "name" : "RimSun",
-      "parent" : 42,
-      "position" : [
-        0,
-        29.092037,
-        0
-      ],
-      "rotation" : [
-        -0.015134437,
-        -0.98106027,
-        -0.08583166,
-        0.17298739
-      ],
-      "scale" : [
-        1,
-        1,
-        1
-      ]
-    },
-    {
-      "color" : [
-        0.8,
-        0.8,
-        0.8,
-        1
-      ],
-      "id" : 46,
+      "id" : 48,
       "mesh" : {
-        "asset" : {
-          "index" : 0,
-          "path" : "\/home\/nikita\/.config\/Claude\/scratch-workspaces\/608a58cd-953d-4ecc-b6f0-ed7adc2f24de\/ffa809c6-f386-4865-a70f-7a16c5df3b89\/scratch-2026-12-12-7efb3e\/volcano.glb"
+        "primitive" : {
+          "_0" : "sphere"
         }
       },
-      "name" : "Volcano",
-      "parent" : 42,
+      "name" : "Marble Orb",
+      "parent" : -1,
       "position" : [
-        0,
-        0,
-        0
+        -1.8,
+        0.5,
+        0.6
       ],
       "rotation" : [
         0,
@@ -1881,12 +1707,16 @@
         0,
         1
       ],
-      "roughness" : 0.60283375,
+      "roughness" : 1,
       "scale" : [
-        1,
-        1,
-        1
-      ]
+        0.9,
+        0.9,
+        0.9
+      ],
+      "script" : {
+        "name" : "Marble",
+        "parameters" : "size = 512; scale = 6"
+      }
     }
   ],
   "version" : 1

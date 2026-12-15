@@ -40,11 +40,12 @@ public enum ScriptLibrary {
             create: { index, parameters, error, capacity in
                 ScriptLibrary.create(index, parameters, error, capacity)
             },
-            update: { instance, node, authored, time, delta in
+            update: { instance, id, node, authored, time, delta, engine in
                 guard let instance, let node, let authored else { return }
                 let box = Unmanaged<Instance>.fromOpaque(instance).takeUnretainedValue()
                 var value = Node(node.pointee, authored: authored.pointee)
-                box.script.update(&value, Frame(time: time, delta: delta))
+                value.id = NodeID(id)
+                box.script.update(&value, Frame(time: time, delta: delta, engine: Engine(engine)))
                 node.pointee = value.c
             },
             destroy: { instance in

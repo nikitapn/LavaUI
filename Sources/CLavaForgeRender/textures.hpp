@@ -17,6 +17,7 @@ struct Texture {
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t mipLevels = 1;
+  VkFormat format = VK_FORMAT_UNDEFINED;
 };
 
 struct TextureStore {
@@ -52,6 +53,13 @@ struct TextureStore {
   int32_t addRgba8(const uint8_t *rgba, uint32_t width, uint32_t height,
                    bool srgb, char *error, size_t cap);
 
+  /// Rewrites an RGBA8 texture made by `addRgba8` (or `addEncoded`) with
+  /// pixels of the same size, mips included, in its existing slot. Waits
+  /// for the upload; frames already submitted finish reading the old
+  /// pixels first. False with a reason in `error`.
+  bool updateRgba8(int32_t index, const uint8_t *rgba, uint32_t width,
+                   uint32_t height, char *error, size_t cap);
+
   /// Decodes a Radiance `.hdr` equirectangular environment map with stb_image
   /// and uploads it as RGBA16F with full GPU-generated mipmaps for roughness
   /// IBL. Returns the 0-based bindless slot index (and writes `outMaxLod`), or
@@ -75,6 +83,10 @@ private:
   int32_t uploadPixels(const void *pixels, VkDeviceSize byteSize,
                        uint32_t width, uint32_t height, VkFormat format,
                        uint32_t *outMipLevels, char *error, size_t cap);
+  /// Copies `staging` into mip 0 of `tex`, blits the rest of the chain and
+  /// leaves every level shader-readable. Submits and waits. `rewrite` when
+  /// frames already submitted may be sampling the image.
+  bool copyAndMip(Texture &tex, const Allocation &staging, bool rewrite);
   bool uploadCubemap(const void *facePixels[6], VkDeviceSize faceByteSize,
                      uint32_t size, VkFormat format, Texture &outTex,
                      char *error, size_t cap);

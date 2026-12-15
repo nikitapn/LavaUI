@@ -60,7 +60,11 @@ final class TextureCache {
     /// Returns a GPU material handle for `node` if its mesh has textures or uses
     /// a dedicated shading model like `LF_SHADING_VOXEL` (updating it in place
     /// with the node's live colour/PBR/emissive factors), or 0 for plain PBR.
-    func materialHandle(for node: SceneNode, renderer: OpaquePointer) -> UInt32 {
+    /// `overrides` are maps a script gave this node (`ScriptTextures`): each
+    /// non-negative one replaces the mesh's own, and any makes a material
+    /// for a mesh that has none.
+    func materialHandle(for node: SceneNode, renderer: OpaquePointer,
+                        overrides: MeshTextureSet? = nil) -> UInt32 {
         if node.voxel != nil {
             var mat = LFMaterial()
             mat.color = (node.color.x, node.color.y, node.color.z, node.color.w)
@@ -82,7 +86,13 @@ final class TextureCache {
             if handle != 0 { nodeMaterials[node.id] = handle }
             return handle
         }
-        guard let tex = byMesh[node.mesh] else { return 0 }
+        guard var tex = byMesh[node.mesh] ?? overrides.map({ _ in MeshTextureSet() }) else { return 0 }
+        if let overrides {
+            if overrides.albedo >= 0 { tex.albedo = overrides.albedo }
+            if overrides.normal >= 0 { tex.normal = overrides.normal }
+            if overrides.metallicRoughness >= 0 { tex.metallicRoughness = overrides.metallicRoughness }
+            if overrides.emissive >= 0 { tex.emissive = overrides.emissive }
+        }
         var mat = LFMaterial()
         mat.color = (node.color.x, node.color.y, node.color.z, node.color.w)
         mat.metallic = node.metallic

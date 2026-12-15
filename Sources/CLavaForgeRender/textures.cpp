@@ -211,71 +211,8 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
                       width, height, format, nullptr, error, cap);
 }
 
-int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
-                                   uint32_t width, uint32_t height,
-                                   VkFormat format, uint32_t *outMipLevels,
-                                   char *error, size_t cap) {
-  uint32_t slot = UINT32_MAX;
-  if (!freeSlots.empty()) {
-    slot = freeSlots.back();
-    freeSlots.pop_back();
-  } else if (slots.size() < capacity) {
-    slot = uint32_t(slots.size());
-    slots.emplace_back();
-  } else {
-    say(error, cap, "bindless texture table full (%u)", capacity);
-    return -1;
-  }
-
-  uint32_t mipLevels = 1;
-  for (uint32_t d = std::max(width, height); d > 1; d >>= 1) ++mipLevels;
-
-  // Check if the format supports linear blitting for GPU mipmap generation.
-  VkFormatProperties fmtProps{};
-  vkGetPhysicalDeviceFormatProperties(gpu.physical, format, &fmtProps);
-  const bool canBlit =
-    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 &&
-    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0 &&
-    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
-  if (!canBlit) mipLevels = 1;
-
-  Texture tex;
-  tex.width = width;
-  tex.height = height;
-  tex.mipLevels = mipLevels;
-
-  Allocation staging;
-  if (!gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
-    freeSlots.push_back(slot);
-    say(error, cap, "texture staging buffer failed");
-    return -1;
-  }
-  std::memcpy(staging.mapped, pixels, size_t(byteSize));
-
-  VkImageCreateInfo imgInfo{
-    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-    .imageType = VK_IMAGE_TYPE_2D,
-    .format = format,
-    .extent = {width, height, 1},
-    .mipLevels = mipLevels,
-    .arrayLayers = 1,
-    .samples = VK_SAMPLE_COUNT_1_BIT,
-    .tiling = VK_IMAGE_TILING_OPTIMAL,
-    .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
-             VK_IMAGE_USAGE_TRANSFER_DST_BIT |
-             VK_IMAGE_USAGE_SAMPLED_BIT,
-    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-  };
-  VmaAllocationCreateInfo allocInfo{};
-  allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
-  if (vmaCreateImage(gpu.allocator, &imgInfo, &allocInfo, &tex.image,
-                     &tex.alloc, nullptr) != VK_SUCCESS) {
-    gpu.release(staging);
-    freeSlots.push_back(slot);
-    say(error, cap, "texture image allocation failed (%ux%u)", width, height);
-    return -1;
-  }
-
+bool TextureStore::copyAndMip(Texture &tex, const Allocation &staging,
+                              bool rewrite) {
   VkCommandBufferAllocateInfo cmdInfo{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
     .commandPool = gpu.pool,
@@ -295,6 +232,11 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
     vkBeginCommandBuffer(cmd, &begin);
 
     // Transition all mips to TRANSFER_DST_OPTIMAL for staging copy + mip blits.
+    // A texture being rewritten may still be read by frames already
+    // submitted. The first scope of a barrier is every command earlier in
+    // submission order on this queue, so waiting on all of them here is the
+    // whole write-after-read dependency. Old contents are discarded
+    // (UNDEFINED), since every level is written again.
     VkImageMemoryBarrier toDst{
       .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
       .srcAccessMask = 0,
@@ -304,22 +246,24 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .image = tex.image,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, mipLevels, 0, 1},
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, tex.mipLevels, 0, 1},
     };
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+    vkCmdPipelineBarrier(cmd,
+                         rewrite ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT
+                                 : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                          VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
                          nullptr, 1, &toDst);
 
     VkBufferImageCopy copyRegion{
       .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-      .imageExtent = {width, height, 1},
+      .imageExtent = {tex.width, tex.height, 1},
     };
     vkCmdCopyBufferToImage(cmd, staging.buffer, tex.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyRegion);
 
-    int32_t mipW = int32_t(width);
-    int32_t mipH = int32_t(height);
-    for (uint32_t m = 1; m < mipLevels; ++m) {
+    int32_t mipW = int32_t(tex.width);
+    int32_t mipH = int32_t(tex.height);
+    for (uint32_t m = 1; m < tex.mipLevels; ++m) {
       VkImageMemoryBarrier toSrc{
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
@@ -374,7 +318,7 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
       .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
       .image = tex.image,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, mipLevels - 1, 1, 0, 1},
+      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, tex.mipLevels - 1, 1, 0, 1},
     };
     vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
@@ -391,6 +335,76 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
   }
   if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
   if (fence) vkDestroyFence(gpu.device, fence, nullptr);
+  return ok;
+}
+
+int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
+                                   uint32_t width, uint32_t height,
+                                   VkFormat format, uint32_t *outMipLevels,
+                                   char *error, size_t cap) {
+  uint32_t slot = UINT32_MAX;
+  if (!freeSlots.empty()) {
+    slot = freeSlots.back();
+    freeSlots.pop_back();
+  } else if (slots.size() < capacity) {
+    slot = uint32_t(slots.size());
+    slots.emplace_back();
+  } else {
+    say(error, cap, "bindless texture table full (%u)", capacity);
+    return -1;
+  }
+
+  uint32_t mipLevels = 1;
+  for (uint32_t d = std::max(width, height); d > 1; d >>= 1) ++mipLevels;
+
+  // Check if the format supports linear blitting for GPU mipmap generation.
+  VkFormatProperties fmtProps{};
+  vkGetPhysicalDeviceFormatProperties(gpu.physical, format, &fmtProps);
+  const bool canBlit =
+    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 &&
+    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0 &&
+    (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
+  if (!canBlit) mipLevels = 1;
+
+  Texture tex;
+  tex.width = width;
+  tex.height = height;
+  tex.mipLevels = mipLevels;
+  tex.format = format;
+
+  Allocation staging;
+  if (!gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+    freeSlots.push_back(slot);
+    say(error, cap, "texture staging buffer failed");
+    return -1;
+  }
+  std::memcpy(staging.mapped, pixels, size_t(byteSize));
+
+  VkImageCreateInfo imgInfo{
+    .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+    .imageType = VK_IMAGE_TYPE_2D,
+    .format = format,
+    .extent = {width, height, 1},
+    .mipLevels = mipLevels,
+    .arrayLayers = 1,
+    .samples = VK_SAMPLE_COUNT_1_BIT,
+    .tiling = VK_IMAGE_TILING_OPTIMAL,
+    .usage = VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+             VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+             VK_IMAGE_USAGE_SAMPLED_BIT,
+    .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+  };
+  VmaAllocationCreateInfo allocInfo{};
+  allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  if (vmaCreateImage(gpu.allocator, &imgInfo, &allocInfo, &tex.image,
+                     &tex.alloc, nullptr) != VK_SUCCESS) {
+    gpu.release(staging);
+    freeSlots.push_back(slot);
+    say(error, cap, "texture image allocation failed (%ux%u)", width, height);
+    return -1;
+  }
+
+  const bool ok = copyAndMip(tex, staging, false);
   gpu.release(staging);
 
   if (!ok) {
@@ -432,6 +446,38 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
   slots[slot] = tex;
   if (outMipLevels) *outMipLevels = mipLevels;
   return int32_t(slot);
+}
+
+bool TextureStore::updateRgba8(int32_t index, const uint8_t *rgba,
+                               uint32_t width, uint32_t height,
+                               char *error, size_t cap) {
+  if (index < 0 || size_t(index) >= slots.size() ||
+      slots[size_t(index)].image == VK_NULL_HANDLE) {
+    say(error, cap, "no texture in slot %d", index);
+    return false;
+  }
+  Texture &tex = slots[size_t(index)];
+  if (tex.format != VK_FORMAT_R8G8B8A8_SRGB && tex.format != VK_FORMAT_R8G8B8A8_UNORM) {
+    say(error, cap, "texture %d is not RGBA8", index);
+    return false;
+  }
+  if (!rgba || width != tex.width || height != tex.height) {
+    say(error, cap, "texture %d is %ux%u, not %ux%u", index, tex.width,
+        tex.height, width, height);
+    return false;
+  }
+  const VkDeviceSize byteSize = VkDeviceSize(width) * VkDeviceSize(height) * 4;
+  Allocation staging;
+  if (!gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+    say(error, cap, "texture staging buffer failed");
+    return false;
+  }
+  std::memcpy(staging.mapped, rgba, size_t(byteSize));
+  // The descriptor keeps naming the same view, so nothing is rebound.
+  const bool ok = copyAndMip(tex, staging, true);
+  gpu.release(staging);
+  if (!ok) say(error, cap, "texture update failed");
+  return ok;
 }
 
 void TextureStore::remove(int32_t index) {

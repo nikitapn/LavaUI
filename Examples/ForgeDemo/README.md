@@ -1,8 +1,8 @@
 # ForgeDemo
 
 A LavaForge project: the scripts the built-in demo scene names (`Spin`, `Bob`,
-`Pulse`), and a lava lamp in `Assets/lamp.glb` whose wax the `Wax` script
-moves.
+`Pulse`), two that make textures in Swift (`Plasma`, `Marble`), and a lava
+lamp in `Assets/lamp.glb` whose wax the `Wax` script moves.
 
     LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 
@@ -17,6 +17,14 @@ A script is a `NodeScript` from `ForgeSDK` (`LavaForgeScript`), listed in the
 library's one entry point, `lava_forge_scripts`. Its own fields are lost on
 every reload: what has to carry over belongs on the node, and
 `node.authored` is where the scene put it.
+
+`frame.engine` reaches further, for prototyping: `Plasma` (the cube beside
+the lamp) redraws an animated texture into its node's albedo and emissive
+20 times a second, and `Marble` (the sphere) makes veined albedo and
+roughness maps once. Both build an `Image` in Swift and hand it to
+`frame.engine.setTexture(_:on:slot:)`; `frame.engine.node(named:)` finds
+another node to paint. Edit either and save: the textures change in a
+second or two, without rebuilding the engine.
 
 Every `.glb` and `.gltf` in `Assets/` is imported into the scene when an
 engine starts — a stand-in until scenes are saved in a project. Import Model…

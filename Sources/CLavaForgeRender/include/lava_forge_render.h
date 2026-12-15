@@ -330,6 +330,16 @@ int32_t lf_renderer_create_texture_rgba8(LFRenderer *renderer,
                                          char *error,
                                          size_t error_capacity);
 
+/// Rewrites a texture made by `lf_renderer_create_texture_rgba8` (or
+/// `_encoded`) in place, mips included: same slot, so materials naming it
+/// need no update. `width` and `height` must match the texture's. Frames
+/// already submitted finish with the old pixels; the call waits for the
+/// upload. Returns 0, or -1 with a reason in `error`.
+int lf_renderer_update_texture_rgba8(LFRenderer *renderer, int32_t texture,
+                                     const uint8_t *rgba,
+                                     uint32_t width, uint32_t height,
+                                     char *error, size_t error_capacity);
+
 /// Frees a bindless texture slot. Negative or unknown indices are ignored.
 void lf_renderer_destroy_texture(LFRenderer *renderer, int32_t texture);
 
