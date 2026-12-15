@@ -898,32 +898,52 @@ final class LanguageServers {
 
     /// What resetting removes of a server's own: clangd's background index
     /// (beside the compile database's project, and in the build folder
-    /// meson's database is in). sourcekit-lsp's `.build/index-build` is
-    /// left: it holds the modules prepared for the index too, and costs a
-    /// build to replace; restarting re-reads it.
+    /// meson's database is in), and sourcekit-lsp's whole index build,
+    /// which costs one background build of the package to replace.
     static func indexFolders(for key: Key) -> [URL] {
-        guard key.name == "clangd" else { return [] }
         let root = URL(fileURLWithPath: key.root)
-        return [root.appendingPathComponent(".cache/clangd/index"),
-                root.appendingPathComponent("build/.cache/clangd/index")]
+        switch key.name {
+        case "clangd":
+            return [root.appendingPathComponent(".cache/clangd/index"),
+                    root.appendingPathComponent("build/.cache/clangd/index")]
+        case "sourcekit-lsp":
+            // sourcekit-lsp's own build of the package, made to type-check
+            // and index. Its plan is taken once: a file added to a path
+            // dependency outside this root is never seen, so the
+            // dependency's module goes on missing that file's API and every
+            // use of it is reported as an error. Only a fresh plan fixes
+            // that, and a removed folder is the only way to force one.
+            return [root.appendingPathComponent(".build/index-build")]
+        default:
+            return []
+        }
     }
 
     /// Clears the colour cache and every running server's own index, then
-    /// starts the servers again. The servers are stopped first, so none is
-    /// writing its index while it goes, and kept stopped until it has.
-    /// Only for a folder on this machine: a remote host's files are not
-    /// removed from here.
+    /// starts the servers again.
     func resetCaches(local: Bool) {
         clearColourCache()
+        resetIndexes(Array(servers.keys), local: local, channel: Self.warmChannel)
+    }
+
+    /// Clears these servers' own indexes and starts them again — one
+    /// server's, so a stale Swift package does not cost clangd its index of
+    /// the whole C++ tree. The colour cache is kept: a server's colours are
+    /// asked again as files change, and an open file is coloured afresh
+    /// when the server comes back. A server that was stopped is started.
+    /// The servers are stopped first, so none is writing its index while it
+    /// goes, and kept stopped until it has. Only for a folder on this
+    /// machine: a remote host's files are not removed from here.
+    func resetIndexes(_ keys: [Key], local: Bool, channel: String? = nil) {
+        let channels = channel.map { [$0] } ?? keys.map(Self.channel(for:))
         guard local else {
-            output(Self.warmChannel, "Servers' own indexes are on the remote host and were left; restarting.\n")
-            return restart()
+            for channel in channels { output(channel, "Servers' own indexes are on the remote host and were left; restarting.\n") }
+            return restart(keys)
         }
-        let keys = Array(servers.keys)
         let group = DispatchGroup()
         for key in keys {
-            guard let server = servers[key] else { continue }
             stopped.insert(key)
+            guard let server = servers[key] else { continue }
             group.enter()
             // The completion holds the client: `retire` drops the editor's
             // reference, and a client released mid-stop is killed by its
@@ -942,9 +962,10 @@ final class LanguageServers {
             let gone = removed
             MainQueue.async {
                 guard let servers = owner.servers else { return }
-                servers.output(Self.warmChannel, gone.isEmpty
-                               ? "No server index to remove; restarting.\n"
-                               : "Removed \(gone.joined(separator: ", ")); restarting.\n")
+                let text = gone.isEmpty
+                    ? "No server index to remove; restarting.\n"
+                    : "Removed \(gone.joined(separator: ", ")); restarting.\n"
+                for channel in channels { servers.output(channel, text) }
                 servers.restart(keys)
             }
         }

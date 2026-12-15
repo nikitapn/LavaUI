@@ -132,8 +132,12 @@ The cache holds 20 000 entries; at 2 000 the pass evicted its own work and resta
 **View → Language Servers** (`LanguageServers` "Control from the menu"): Cache Colours for Whole
 Project (`cacheWholeProject` — starts the servers files need, ignores `$/progress` and battery,
 reports to Output → *Language servers: Colour cache*), restart / stop (all, or the tab's server),
-Clear Colour Cache, and Reset Caches and Indexes (also clangd's `.cache/clangd/index`, after the
-server has exited; sourcekit-lsp's `.build/index-build` is kept — it holds prepared modules).
+Clear Colour Cache, Reset Index for This File's Server (`resetIndexes`, one server; also the
+Output pane's Reset pill beside Restart/Stop) and Reset All Caches and Indexes (the colour cache too).
+A reset removes clangd's `.cache/clangd/index` and sourcekit-lsp's `.build/index-build`, after the
+server has exited. sourcekit-lsp plans that build
+once, so a file added to a path dependency outside the package (ForgeSDK under a Forge project's
+`Scripts/`) stays missing from it and its API is reported as unknown until the reset.
 Every server's stderr and its starts and exits stream to an Output channel of its own
 (`LSPEvent.log` / `.launched`), with Restart/Stop beside the channel picker; a warm file over 5 s
 or timing out is named there. A timeout quarantines the file; three and the server is left alone.

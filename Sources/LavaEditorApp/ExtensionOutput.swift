@@ -163,11 +163,6 @@ extension EditorSession {
         terminal.content = .output
         setPanelOpen(true)
     }
-
-    func copyExtensionOutput() {
-        guard let channel = extensionOutput.shown else { return }
-        ClipboardBridge.write(channel.text)
-    }
 }
 
 /// The panel's Output view: one channel in a read-only editor — selectable,

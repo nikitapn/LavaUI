@@ -463,6 +463,10 @@ public struct LavaEditorApp {
                              isEnabled: session.languageServers.server(for: session.active.id) != nil) {
                         session.restartLanguageServerForActiveTab()
                     }
+                    MenuItem("Reset Index for This File's Server", id: "view.language-servers.reset-active",
+                             isEnabled: session.languageServers.server(for: session.active.id) != nil) {
+                        session.resetLanguageServerForActiveTab()
+                    }
                     MenuItem("Restart All Language Servers", id: "view.language-servers.restart") {
                         session.languageServers.restart()
                     }
@@ -477,7 +481,7 @@ public struct LavaEditorApp {
                     MenuItem("Clear Colour Cache", id: "view.language-servers.clear-cache") {
                         session.languageServers.clearColourCache()
                     }
-                    MenuItem("Reset Caches and Indexes, then Restart", id: "view.language-servers.reset") {
+                    MenuItem("Reset All Caches and Indexes, then Restart", id: "view.language-servers.reset") {
                         session.resetLanguageServerCaches()
                     }
                 }

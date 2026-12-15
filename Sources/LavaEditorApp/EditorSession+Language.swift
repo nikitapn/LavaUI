@@ -45,6 +45,17 @@ extension EditorSession {
         languageServers.restart([key])
     }
 
+    /// Resets the index of the server the tab is open with and shows its
+    /// log, where the removal and the restart are reported.
+    func resetLanguageServerForActiveTab() {
+        guard let key = languageServers.server(for: active.id) else {
+            notice = "No language server has this tab open."
+            return
+        }
+        languageServers.resetIndexes([key], local: !isRemote)
+        showLanguageServerLogs()
+    }
+
     func cacheProjectColours() {
         languageServers.cacheWholeProject()
         extensionOutput.selected = extensionOutput.channel(LanguageServers.warmChannel, of: Self.languageServerOutput).key

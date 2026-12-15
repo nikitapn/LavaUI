@@ -68,13 +68,11 @@ struct TerminalPanelView: View {
                             pill("Stop", isActive: false, theme: theme) { session.languageServers.stop([server]) }
                                 .agentId("language-server-stop")
                         }
+                        pill("Reset", isActive: false, theme: theme) {
+                            session.languageServers.resetIndexes([server], local: !session.isRemote)
+                        }
+                        .agentId("language-server-reset")
                     }
-                    pill("Copy", isActive: false, theme: theme) { session.copyExtensionOutput() }
-                        .agentId("extension-output-copy")
-                    pill("Clear", isActive: false, theme: theme) {
-                        if let channel = session.extensionOutput.shown { session.extensionOutput.clear(channel) }
-                    }
-                    .agentId("extension-output-clear")
                 }
                 if showsTerminal, let current = panel.current {
                     pill("Kill", isActive: false, theme: theme) { session.closeTerminal(current) }
