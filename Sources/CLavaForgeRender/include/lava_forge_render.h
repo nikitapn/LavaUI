@@ -111,6 +111,11 @@ typedef struct {
   /// origin, or 0. Rock beds then follow the height above it instead of
   /// the volume's y axis.
   float voxel_planet_radius;
+  /// Non-zero when this voxel ground lies under the ocean set with
+  /// lf_renderer_set_ocean, whose surface is `voxel_sea_level` above
+  /// `voxel_planet_radius`.
+  uint32_t voxel_ocean;
+  float voxel_sea_level;
 } LFInstance;
 
 /// Light kinds for `LFLight::kind`.
@@ -383,6 +388,26 @@ void lf_free(void *ptr);
 /// `count == 0` restores a default studio directional key light.
 void lf_renderer_set_lights(LFRenderer *renderer, const LFLight *lights,
                             uint32_t count);
+
+/// A planet's ocean: a sphere of water drawn over everything opaque, with
+/// the voxel terrain under it tinted by the water its light crosses.
+typedef struct {
+  /// The planet's centre in the world space of the frames that follow (the
+  /// same space as instance models, so eye-relative when they are).
+  float center[3];
+  /// Sea level from the centre, in world units.
+  float radius;
+  /// Linear colour the water scatters, as sunlit deep water looks.
+  float color[3];
+  /// 1 for clear ocean water; higher sees deeper, lower is murkier.
+  float clarity;
+  /// Seconds, for the waves.
+  float time;
+} LFOcean;
+
+/// The ocean for the frames after this, or NULL for none. One ocean at a
+/// time: voxel instances with `voxel_ocean` set are the ground beneath it.
+void lf_renderer_set_ocean(LFRenderer *renderer, const LFOcean *ocean);
 
 /// Debug views, for `lf_renderer_set_debug_view`: surfaces coloured by their
 /// interpolated normal (world space, xyz → rgb, unlit, no glass), and every

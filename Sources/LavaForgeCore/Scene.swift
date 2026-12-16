@@ -44,11 +44,24 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     public var planetFile: String?
     /// Immutable planet recipe. Paths in scene files are relative to scene.json.
     public var procedural: String?
+    /// A planet's ocean: the sea surface's height above the planet's datum
+    /// radius, or nil for no ocean. Only drawing reads it, so changing it
+    /// never regenerates the volume (see `sameVolume`).
+    public var seaLevel: Float?
+
+    /// Whether two configurations generate the same volume: everything but
+    /// what is only drawn over it.
+    public func sameVolume(as other: VoxelConfig) -> Bool {
+        var a = self, b = other
+        a.seaLevel = nil
+        b.seaLevel = nil
+        return a == b
+    }
 
     public var hasExternalSource: Bool { planetFile != nil || procedural != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case seed, extent, brickDepth, file, procedural
+        case seed, extent, brickDepth, file, procedural, seaLevel
         case planetFile = "planet"
     }
 
@@ -58,7 +71,8 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         brickDepth: Int32 = 3,
         file: String? = nil,
         planetFile: String? = nil,
-        procedural: String? = nil
+        procedural: String? = nil,
+        seaLevel: Float? = nil
     ) {
         self.seed = planetFile == nil && procedural == nil ? seed : Self.planet.seed
         self.extent = extent
@@ -66,6 +80,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         self.file = file
         self.planetFile = planetFile
         self.procedural = procedural
+        self.seaLevel = seaLevel
     }
 
     public init(from decoder: Decoder) throws {
@@ -75,6 +90,11 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         file = try c.decodeIfPresent(String.self, forKey: .file)
         procedural = try c.decodeIfPresent(String.self, forKey: .procedural)
         planetFile = try c.decodeIfPresent(String.self, forKey: .planetFile)
+        seaLevel = try c.decodeIfPresent(Float.self, forKey: .seaLevel)
+        if let seaLevel, !seaLevel.isFinite {
+            throw DecodingError.dataCorruptedError(forKey: .seaLevel, in: c,
+                debugDescription: "Sea level must be finite")
+        }
         if planetFile != nil || procedural != nil {
             // External sources use the planet camera, gravity and sparse cut.
             seed = try c.decodeIfPresent(UInt32.self, forKey: .seed) ?? Self.planet.seed

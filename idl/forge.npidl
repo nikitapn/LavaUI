@@ -134,6 +134,10 @@ message ForgeScene {
   voxelSeed: u32;
   voxelExtent: f32;
   voxelDepth: i32;
+  /// Whether the selected planet has an ocean, and its surface's height
+  /// above the planet's datum radius.
+  voxelHasSea: boolean;
+  voxelSeaLevel: f32;
   /// Whether the editor's auxiliary studio light and ambient IBL are on.
   studioLight: boolean;
   /// Whether the renderer was made with hardware ray tracing asked for.
@@ -434,6 +438,11 @@ interface ForgeEngine {
   /// GpuBrickMesher.
   /// Switches between CPU CMS, CPU Dual Contouring, and GPU CMS meshers.
   void SetVoxelMesher(nodeId: in i32, useGpu: in boolean, dualContour: in boolean);
+
+  /// Gives a planet Voxel node an ocean whose surface is `seaLevel` above
+  /// its datum radius, or takes it away. Only drawing changes: the volume
+  /// is not regenerated.
+  void SetVoxelSeaLevel(nodeId: in i32, enabled: in boolean, seaLevel: in f32);
 
   /// For trying the app's recovery: the engine aborts. Unreliable because
   /// nothing would be left to reply.

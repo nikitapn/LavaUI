@@ -154,8 +154,11 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       const LFInstance &in = instances[ri.srcIndex];
       batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
       writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in), in.voxel_origin);
-      // Voxel rows have no wax: its first parameter carries the planet radius.
+      // Voxel rows have no wax: its parameters carry the planet radius, the
+      // sea level above it and whether the ocean covers this ground.
       rows[row].waxParams[0] = in.voxel_planet_radius;
+      rows[row].waxParams[1] = in.voxel_sea_level;
+      rows[row].waxParams[2] = in.voxel_ocean && ocean.radius > 0 ? 1.0f : 0.0f;
       ++row;
     }
     frame.voxel.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
@@ -241,10 +244,31 @@ void LFRenderer::writeInstance(GpuInstance &out, const float model[16],
   out.waxParams[3] = 0;
 }
 
-void LFRenderer::uploadLights(Buffer &b) {
+void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
   if (!b.lightsBuffer.mapped) return;
   auto *dst = static_cast<GpuLightsBuffer *>(b.lightsBuffer.mapped);
   dst->frameIndex = frameCounter++;
+  // The eye's height above the sea in double: the shader's sphere test
+  // takes it as given, since |eye - centre|^2 - r^2 in float at a 10 km
+  // radius cancels to metres of error near the surface.
+  std::memset(dst->oceanSphere, 0, sizeof dst->oceanSphere + sizeof dst->oceanParams +
+                                   sizeof dst->oceanColor);
+  if (ocean.radius > 0) {
+    double d2 = 0;
+    for (int i = 0; i < 3; ++i) {
+      const double d = double(camera.eye[i]) - double(ocean.center[i]);
+      d2 += d * d;
+    }
+    for (int i = 0; i < 3; ++i) {
+      dst->oceanSphere[i] = ocean.center[i];
+      dst->oceanColor[i] = ocean.color[i];
+    }
+    dst->oceanSphere[3] = ocean.radius;
+    dst->oceanParams[0] = float(std::sqrt(d2) - double(ocean.radius));
+    dst->oceanParams[1] = ocean.time;
+    dst->oceanParams[2] = 1.0f;
+    dst->oceanParams[3] = ocean.clarity > 0 ? ocean.clarity : 1.0f;
+  }
   dst->envTexIndex = envTexIndex;
   dst->envMaxLod = envMaxLod;
   activeShadowCount = 0;
@@ -398,7 +422,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
             VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
   }
 
-  uploadLights(b);
+  uploadLights(b, camera);
 
   // ── Build per-frame TLAS for hardware ray tracing (VK_KHR_ray_query) ──
   {
@@ -704,6 +728,11 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                               1, &t.sceneSet, 0, nullptr);
       if (!hasMsaa() && isFirst) {
         vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, copyPipeline);
+        vkCmdDraw(b.cmd, 3, 1, 0, 0);
+      }
+      // The ocean before any glass, so glass in front of the sea refracts it.
+      if (isFirst && !showNormals && ocean.radius > 0 && oceanPipeline) {
+        vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, oceanPipeline);
         vkCmdDraw(b.cmd, 3, 1, 0, 0);
       }
       // Normals hide the glass: what is under it is what the view is for.

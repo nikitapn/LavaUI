@@ -27,6 +27,7 @@ LFRenderer::~LFRenderer() {
     if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
     if (depthLinePipeline) vkDestroyPipeline(gpu.device, depthLinePipeline, nullptr);
     if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
+    if (oceanPipeline) vkDestroyPipeline(gpu.device, oceanPipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
     if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
@@ -219,6 +220,11 @@ int lf_renderer_allocate(LFRenderer *r, uint32_t width, uint32_t height,
 
 void lf_renderer_set_debug_view(LFRenderer *r, uint32_t flags) {
   if (r) r->debugView = flags;
+}
+
+void lf_renderer_set_ocean(LFRenderer *r, const LFOcean *ocean) {
+  if (!r) return;
+  r->ocean = ocean && ocean->radius > 0 ? *ocean : LFOcean{};
 }
 
 void lf_renderer_set_lights(LFRenderer *r, const LFLight *lights,

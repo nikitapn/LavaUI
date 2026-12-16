@@ -20,7 +20,7 @@ struct Instance {
   float _pad;
   // Wax per-instance bounds & bulb scale: x = box_min.y, y = box_max.y,
   // z = bulb scale (1 at kReferenceBulb). Voxel terrain: x = planet radius
-  // (0 for a flat volume).
+  // (0 for a flat volume), y = sea level above it, z = 1 under the ocean.
   vec4 waxParams;
 };
 

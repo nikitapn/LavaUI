@@ -585,6 +585,37 @@ Basins below the datum show as dirt until water is rendered. The climate
 lines are tuned for relief of about ±1.5 km on a 10 km planet and are not
 yet configurable.
 
+## Ocean
+
+A planet node with `"seaLevel": <height>` in its `voxel` block has a sea
+whose surface lies that far above the datum radius. In the inspector, use
+**Ocean On/Off** and the **Sea Level** slider. Only drawing reads the sea
+level (`VoxelConfig.sameVolume`), so changing it never regenerates the
+volume, and it is undoable like other node edits.
+
+Rendering is split in two, because the glass pass cannot read the depth
+buffer:
+
+- The voxel shader dims and tints ground below the sea by the water its
+  light crosses. That is the depth below the surface on the way down, and
+  the slanted path on the way back to the eye (`water.glsl`). Red is
+  absorbed first, then green, and the water fills in its own scattered
+  colour.
+- `ocean.frag` draws the surface as a fullscreen pass at the start of the
+  glass pass. Each pixel's view ray meets the sea sphere, writes its depth,
+  and blends what the surface reflects: the sky by Fresnel and the sun's
+  glint off twelve travelling wave trains. Each train fades by its own
+  wavelength with the pixel footprint. The eye's height above the sea is
+  computed in double on the CPU, since a float sphere test at a 10 km
+  radius loses metres. The surface depth is pulled three depth-buffer
+  steps toward the eye, so ground a few decimetres under the sea does not
+  z-fight it.
+
+One ocean is drawn per frame, for the first planet with a sea level. The
+grass rule's shoreline is still the datum, not the sea level. Lakes above
+sea level and rivers are not drawn yet; both can come from the bake's flow
+channels and filled depressions.
+
 ## Identity and format policy
 
 The scene paths locate files. Use XXH3-128 content IDs for terrain and

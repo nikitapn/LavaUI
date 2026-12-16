@@ -37,6 +37,13 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   int envTexIndex;
   float envMaxLod;
   vec4 shadowRanges;
+  // The planet ocean (lf_renderer_set_ocean). oceanSphere: centre in this
+  // frame's world space, sea radius. oceanParams: the eye's height above
+  // the sea (taken in double on the CPU: a float sphere test at 10 km loses
+  // metres), seconds, 1 when there is an ocean, clarity. oceanColor: rgb.
+  vec4 oceanSphere;
+  vec4 oceanParams;
+  vec4 oceanColor;
   Light lights[];
 };
 #endif

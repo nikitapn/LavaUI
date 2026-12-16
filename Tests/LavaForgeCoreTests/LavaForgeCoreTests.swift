@@ -79,6 +79,29 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertThrowsError(try decode(#""seed":2"#))
     }
 
+    func testSeaLevelIsSavedButNeverRegeneratesTheVolume() throws {
+        let config = try JSONDecoder().decode(VoxelConfig.self, from: Data("""
+            {"procedural":"Planet.procedural","extent":16384,"brickDepth":13,"seaLevel":-12.5}
+            """.utf8))
+        XCTAssertEqual(config.seaLevel, -12.5)
+        let restored = try JSONDecoder().decode(VoxelConfig.self, from: JSONEncoder().encode(config))
+        XCTAssertEqual(restored, config)
+
+        var dry = config
+        dry.seaLevel = nil
+        XCTAssertNotEqual(dry, config)
+        XCTAssertTrue(dry.sameVolume(as: config), "drawing only: the volume stays")
+        var deeper = config
+        deeper.extent = 8192
+        XCTAssertFalse(deeper.sameVolume(as: config))
+
+        var scene = Scene()
+        let id = scene.add("Planet", voxel: config)
+        let saved = SceneDocument(scene: scene, meshes: MeshLibrary(), baseDirectory: "/project")
+        let node = try XCTUnwrap(SceneDocument.decodeJSON(saved.encodeJSON()).nodes.first { $0.id == id })
+        XCTAssertEqual(node.voxel?.seaLevel, -12.5)
+    }
+
     func testPlanetAssetWithAndWithoutRecipe() throws {
         let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

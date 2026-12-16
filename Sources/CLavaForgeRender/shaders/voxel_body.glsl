@@ -5,6 +5,7 @@
 // stretch UVs.
 
 #include "lighting.glsl"
+#include "water.glsl"
 
 #ifdef RAY_TRACED
 layout(set = 0, binding = 4) uniform sampler2D denoisedShadow;
@@ -423,5 +424,14 @@ void main() {
                          radiance, shadow, 1.0);
   }
 
+  // Ground under the ocean is seen through the water above it: the surface
+  // pass (ocean.frag) only adds what the surface reflects.
+  if (vWaxParams.z > 0.5 && oceanOn()) {
+    float depth = gPlanetRadius + vWaxParams.y - length(p);
+    if (depth > 0.0) {
+      vec3 up = normalize(vWorld - oceanSphere.xyz);
+      lit = underOcean(lit, depth, up, pc.eye.xyz - vWorld, ambientScale);
+    }
+  }
   outColor = vec4(hdrEncode(lit), 1.0);
 }

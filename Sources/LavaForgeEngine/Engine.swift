@@ -810,7 +810,7 @@ final class Engine: @unchecked Sendable {
             // A stale volume still holds the replaced scene's strokes; the
             // loaded scene's own file is already what it should save as.
             guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id],
-                  entry.config == voxel, !entry.loadFailed,
+                  entry.config.sameVolume(as: voxel), !entry.loadFailed,
                   !staleCmsVolumes.contains(id) else { continue }
             var st = LFCmsStats()
             lf_cms_stats(entry.vol, &st)
@@ -1420,7 +1420,8 @@ final class Engine: @unchecked Sendable {
             clampedExtent = max(clampedExtent, Float(lf_cms_planet_outer_radius(asset.handle)).nextUp)
         }
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth,
-                              planetFile: terrain, procedural: planet ? scene[nodeID]?.voxel?.procedural : nil)
+                              planetFile: terrain, procedural: planet ? scene[nodeID]?.voxel?.procedural : nil,
+                              seaLevel: planet ? scene[nodeID]?.voxel?.seaLevel : nil)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
         if planet && !wasPlanet { framePlanet(nodeID) }
@@ -1433,6 +1434,19 @@ final class Engine: @unchecked Sendable {
         // config differ, replaces it, and carries its LOD and mesher settings
         // over. Destroying it here would leave nothing to carry them from.
         dirty = true
+    }
+
+    /// Only drawing reads the sea level (VoxelConfig.sameVolume), so this
+    /// never regenerates the planet. Slider drags merge into one undo step.
+    func setVoxelSeaLevel(nodeID: Int32, enabled: Bool, seaLevel: Float) {
+        guard let voxel = scene[nodeID]?.voxel, voxel.isPlanet, seaLevel.isFinite else { return }
+        let level: Float? = enabled ? min(max(seaLevel, -voxel.extent), voxel.extent) : nil
+        edit(enabled ? "Sea Level" : "Remove Ocean", key: "sea \(nodeID)") {
+            scene.update(nodeID) { $0.voxel?.seaLevel = level }
+            authored.update(nodeID) { $0.voxel?.seaLevel = level }
+        }
+        dirty = true
+        if nodeID == selected { sendScene() }
     }
 
     func setVoxelLod(nodeID: Int32, uniformLevel: Int32, adaptive: Bool,
@@ -1635,7 +1649,7 @@ final class Engine: @unchecked Sendable {
 
     private func ensureCmsChunks(for node: SceneNode, renderer: OpaquePointer) -> [CmsMesh] {
         guard let cfg = node.voxel else { return [] }
-        if let existing = cmsVolumes[node.id], existing.config == cfg,
+        if let existing = cmsVolumes[node.id], existing.config.sameVolume(as: cfg),
            !staleCmsVolumes.contains(node.id) {
             return Array(existing.chunkMeshes.values)
         }
@@ -2151,6 +2165,7 @@ final class Engine: @unchecked Sendable {
         pendingVolumeReset = false
 
         var cmsDebugLines: [LFOverlayVertex] = []
+        var ocean: LFOcean?
         for (i, node) in scene.nodes.enumerated() {
             let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
@@ -2245,6 +2260,20 @@ final class Engine: @unchecked Sendable {
                                                    overrides: scripts.textures.overrides(for: node.id))
                 // Rock beds wrap a planet at constant height (voxel_body.glsl).
                 let planetRadius = cmsVolumes[node.id].map { Float(lf_cms_planet_radius($0.vol)) } ?? 0
+                // The first planet with a sea level gets the ocean; its centre
+                // is the node's origin in this frame's (eye-relative) space.
+                let seaLevel = planetRadius > 0 ? node.voxel?.seaLevel : nil
+                if let seaLevel, ocean == nil {
+                    let w = renderWorlds[i]
+                    let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
+                    var o = LFOcean()
+                    copy([w.c3.x, w.c3.y, w.c3.z], into: &o.center)
+                    o.radius = (planetRadius + seaLevel) * scale
+                    copy([0.02, 0.085, 0.11], into: &o.color)
+                    o.clarity = 1
+                    o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
+                    ocean = o
+                }
                 for chunk in chunkHandles {
                     var instance = LFInstance()
                     // Combine the absolute node and chunk translations in
@@ -2255,6 +2284,10 @@ final class Engine: @unchecked Sendable {
                     copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
                     copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
                     instance.voxel_planet_radius = planetRadius
+                    if let seaLevel {
+                        instance.voxel_ocean = 1
+                        instance.voxel_sea_level = seaLevel
+                    }
                     instance.mesh = chunk.handle
                     instance.checker = node.checker
                     instance.selected = lit.contains(node.id) ? 1 : 0
@@ -2360,6 +2393,11 @@ final class Engine: @unchecked Sendable {
         var overlayLines = depthLines
         if !topLines.isEmpty {
             overlayLines.append(contentsOf: topLines)
+        }
+        if var ocean {
+            lf_renderer_set_ocean(renderer, &ocean)
+        } else {
+            lf_renderer_set_ocean(renderer, nil)
         }
         let lights = collectSceneLights(scene: scene, worlds: renderWorlds, studioLight: studioLight)
         lights.withUnsafeBufferPointer { buf in

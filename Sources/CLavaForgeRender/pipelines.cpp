@@ -228,7 +228,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   skyboxPipeline = made[8];
   voxelPipeline = made[9];
   depthLinePipeline = made[10];
-  wirePipeline = made[11];
+  oceanPipeline = made[11];
+  wirePipeline = made[12];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -270,12 +271,14 @@ bool LFRenderer::buildGraphicsPipelines(
   VkShaderModule skyboxVert = module(kSkyboxVert);
   VkShaderModule skyboxFrag = module(kSkyboxFrag);
   VkShaderModule voxelFrag = module(gpu.hasRayQuery ? kVoxelRtFrag : kVoxelFrag);
+  VkShaderModule oceanVert = module(kOceanVert);
+  VkShaderModule oceanFrag = module(kOceanFrag);
   if (!vert || !frag || !waxFrag || !glassFrag || !screenVert || !copyFrag ||
       !overlayVert || !overlayFrag || !shadowVert || !shadowFrag ||
-      !skyboxVert || !skyboxFrag || !voxelFrag) {
+      !skyboxVert || !skyboxFrag || !voxelFrag || !oceanVert || !oceanFrag) {
     for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, shadowVert, shadowFrag,
-                             skyboxVert, skyboxFrag, voxelFrag}) {
+                             skyboxVert, skyboxFrag, voxelFrag, oceanVert, oceanFrag}) {
       if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
     say(error, cap, "vkCreateShaderModule failed");
@@ -488,7 +491,7 @@ bool LFRenderer::buildGraphicsPipelines(
   skyboxDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -554,8 +557,25 @@ bool LFRenderer::buildGraphicsPipelines(
   wireRaster.depthBiasSlopeFactor = -1.5f;
   VkPipelineDepthStencilStateCreateInfo wireDepth = seeThroughDepth;
   wireDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
-  infos[11].pRasterizationState = &wireRaster;
-  infos[11].pDepthStencilState = &wireDepth;
+  // Ocean: a fullscreen triangle that writes the sea sphere's depth, tested
+  // against what is opaque, blended premultiplied over it (ocean.frag).
+  VkPipelineShaderStageCreateInfo oceanStages[2] = {stages[0], stages[1]};
+  oceanStages[0].module = oceanVert;
+  oceanStages[1].module = oceanFrag;
+  VkPipelineColorBlendAttachmentState premultipliedAttachment = overAttachment;
+  premultipliedAttachment.srcColorBlendFactor = VK_BLEND_FACTOR_ONE;
+  VkPipelineColorBlendStateCreateInfo premultiplied{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO,
+    .attachmentCount = 1,
+    .pAttachments = &premultipliedAttachment,
+  };
+  infos[11].pStages = oceanStages;
+  infos[11].pVertexInputState = &noVertices;
+  infos[11].pRasterizationState = &bothFaces;
+  infos[11].pDepthStencilState = &seeThroughDepth;
+  infos[11].pColorBlendState = &premultiplied;
+  infos[12].pRasterizationState = &wireRaster;
+  infos[12].pDepthStencilState = &wireDepth;
   infos[10].pColorBlendState = &over;
   const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
@@ -563,7 +583,7 @@ bool LFRenderer::buildGraphicsPipelines(
                                                     infos, nullptr, made);
   for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                            overlayVert, overlayFrag, shadowVert, shadowFrag,
-                           skyboxVert, skyboxFrag, voxelFrag}) {
+                           skyboxVert, skyboxFrag, voxelFrag, oceanVert, oceanFrag}) {
     vkDestroyShaderModule(gpu.device, m, nullptr);
   }
   if (result != VK_SUCCESS) {

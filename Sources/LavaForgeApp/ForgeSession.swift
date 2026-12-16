@@ -88,6 +88,8 @@ final class ForgeSession: @unchecked Sendable {
     var sculptMaterial: UInt8 = 0
     var voxelSeed: UInt32 = 7
     var voxelExtent: Float = 32.0
+    /// The selected planet's sea level above its datum radius; nil, no ocean.
+    var voxelSeaLevel: Float?
     var voxelDepth: Int32 = 3
     /// CMS LOD & debug overlay toggles for the selected Voxel node.
     var voxelLodLevel: Int32 = -1
@@ -666,6 +668,18 @@ final class ForgeSession: @unchecked Sendable {
         voxelSeed = config.seed
         voxelExtent = config.extent
         voxelDepth = config.brickDepth
+        voxelSeaLevel = config.seaLevel
+    }
+
+    /// Adds, moves or removes the selected planet's ocean. Drawing only: the
+    /// engine keeps the generated volume.
+    func applyVoxelSeaLevel(_ level: Float?) {
+        let id = scene.selected
+        guard id >= 0, planetSelected else { return }
+        voxelSeaLevel = level
+        link.send("SetVoxelSeaLevel") { engine in
+            try await engine.setVoxelSeaLevel(nodeId: id, enabled: level != nil, seaLevel: level ?? 0)
+        }
     }
 
     func applyVoxelConfig(seed: UInt32? = nil, extent: Float? = nil, brickDepth: Int32? = nil) {

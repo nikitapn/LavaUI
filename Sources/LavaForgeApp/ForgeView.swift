@@ -1709,6 +1709,26 @@ private struct VoxelSection: View {
                 range: session.planetSelected ? 1024.0...32_768.0 : 8.0...1024.0,
                 decimals: 0
             ) { session.applyVoxelConfig(extent: $0) }
+            if session.planetSelected {
+                HStack(alignment: .center, spacing: 6) {
+                    Text("Ocean", color: Theme.current.textSecondary)
+                    Spacer()
+                    Button("Off", style: session.voxelSeaLevel == nil ? activeBtn : btn) {
+                        session.applyVoxelSeaLevel(nil)
+                    }
+                    Button("On", style: session.voxelSeaLevel != nil ? activeBtn : btn) {
+                        session.applyVoxelSeaLevel(session.voxelSeaLevel ?? 0)
+                    }
+                }
+                if let level = session.voxelSeaLevel {
+                    FluidSlider(
+                        label: "Sea Level",
+                        value: level,
+                        range: -1000.0...1500.0,
+                        decimals: 0
+                    ) { session.applyVoxelSeaLevel($0) }
+                }
+            }
             HStack(alignment: .center, spacing: 6) {
                 Text("Mesher", color: Theme.current.textSecondary)
                 Spacer()

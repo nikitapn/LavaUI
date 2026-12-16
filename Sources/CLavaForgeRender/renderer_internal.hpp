@@ -143,8 +143,13 @@ struct GpuLightsBuffer {
   int32_t envTexIndex;
   float envMaxLod;
   float shadowRanges[kMaxShadowCubes];
+  // As the shaders' Lights header: see lf_renderer_set_ocean.
+  float oceanSphere[4];
+  float oceanParams[4];
+  float oceanColor[4];
   GpuLight lights[kMaxLights];
 };
+static_assert(offsetof(GpuLightsBuffer, lights) % 16 == 0, "std430 aligns Light to 16");
 
 struct PostPush {
   float params[4];
@@ -404,6 +409,8 @@ enum GraphicsShaderIndex : size_t {
   kSkyboxFrag,
   kVoxelFrag,
   kVoxelRtFrag,
+  kOceanVert,
+  kOceanFrag,
   kGraphicsShaderCount,
 };
 
@@ -415,7 +422,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 12;
+constexpr uint32_t kGraphicsPipelines = 13;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -549,6 +556,8 @@ struct LFRenderer {
   /// against the scene's depth, pulled towards the eye so it wins there.
   VkPipeline depthLinePipeline = VK_NULL_HANDLE;
   VkPipeline wirePipeline = VK_NULL_HANDLE;
+  /// The ocean surface (ocean.vert / ocean.frag), drawn in the glass pass.
+  VkPipeline oceanPipeline = VK_NULL_HANDLE;
 
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.
@@ -572,6 +581,8 @@ struct LFRenderer {
 
   /// Active scene lights (uploaded into each frame's `lightsBuffer`).
   std::vector<GpuLight> lights;
+  /// The ocean, uploaded with the lights; `ocean.radius <= 0` is none.
+  LFOcean ocean{};
   /// Side of each shadow cubemap face. On an RT GPU the cubemap is never
   /// drawn or sampled — every shadow is ray-traced — and it exists only so
   /// descriptor binding 2 names a valid image: 1x1, not 24 MiB at 512.
@@ -660,7 +671,7 @@ struct LFRenderer {
                             uint32_t materialIndex, uint32_t flags,
                             const float *voxelOrigin = nullptr);
 
-  void uploadLights(Buffer &b);
+  void uploadLights(Buffer &b, const LFCamera &camera);
 
   /// The opaque scene as the scene pass draws it, for the shadow pass.
   /// The lights and every opaque transform, as the shadow denoiser's
