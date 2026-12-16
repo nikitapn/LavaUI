@@ -233,11 +233,31 @@ void main() {
   // Per-material linear albedos and micro-heights (for crevice-aware blending).
   // Wide enough apart that random beds still read as beds; the old regular
   // sine was visible at half this spread only because it repeated.
-  vec3 rockDark = vec3(0.045, 0.048, 0.054);
-  vec3 rockLight = vec3(0.205, 0.198, 0.190);
-  vec3 rockCol = mix(rockDark, rockLight, clamp(strata * 0.70 + midN * 0.30, 0.0, 1.0));
-  rockCol *= mix(0.84, 1.12, fineN) * mix(0.80, 1.15, macroTone);
+  vec3 rockDark = vec3(0.032, 0.034, 0.039);
+  vec3 rockLight = vec3(0.245, 0.236, 0.222);
+  // The beds and mid noise fade to their mean once a pixel covers them, which
+  // left distant cliffs one flat grey. Two coarser octaves (wavelengths of
+  // about 11 and 29 units) take over as they fade, like a second texture
+  // scale blended by distance. Each fades by its own wavelength, as midN
+  // does (about a ninth to a half of it per pixel): sampled any coarser, an
+  // octave aliases into speckle, which the contrast curve below amplifies.
+  // Gentle, and gone by a few pixels per wavelength: any stronger and mid
+  // range rock read as wormy grey noise rather than stone.
+  float farDetailA = 1.0 - smoothstep(0.6, 2.5, footprint);
+  float farDetailB = 1.0 - smoothstep(1.6, 7.0, footprint);
+  float farN = 0.5 + (triNoise(p * 0.09, triW) - 0.5) * 0.20 * farDetailA
+                   + (triNoise(p * 0.035, triW) - 0.5) * 0.35 * farDetailB;
+  float bedTone = mix(farN, clamp(strata * 0.70 + midN * 0.30, 0.0, 1.0), midDetail);
+  // Push the beds toward light and dark instead of a mid grey, but only
+  // where the beds themselves show: at range the curve would only sharpen
+  // the coarse octaves into blotches.
+  bedTone = mix(bedTone, smoothstep(0.12, 0.88, bedTone), midDetail);
+  vec3 rockCol = mix(rockDark, rockLight, bedTone);
+  rockCol *= mix(0.70, 1.22, fineN) * mix(0.72, 1.20, macroTone);
   float rockH = clamp(strata * 0.45 + midN * 0.55, 0.0, 1.0);
+  // Crevices: the low parts of the rock's own micro-height go darker, a cheap
+  // stand-in for occlusion. At range only a little of farN carries it.
+  rockCol *= mix(0.55, 1.10, mix(0.5 + (farN - 0.5) * 0.5, rockH, midDetail));
 
   vec3 dirtDark = vec3(0.075, 0.052, 0.034);
   vec3 dirtLight = vec3(0.185, 0.135, 0.088);
@@ -315,7 +335,7 @@ void main() {
   vec3 grad = terrainHeightGrad(p, triW, wRock, wDirt, wSnow, wIce, wGrass);
   // Project gradient onto the surface tangent plane so it only tilts N.
   vec3 surfGrad = grad - Ngeom * dot(grad, Ngeom);
-  float bumpStrength = 0.28 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce + 0.14 * wGrass;
+  float bumpStrength = 0.36 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce + 0.14 * wGrass;
   vec3 N = normalize(Ngeom - surfGrad * (bumpStrength * fineDetail));
 
   // Per-layer PBR roughness (ice is glossy, snow has subtle micro-glint).
