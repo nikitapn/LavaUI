@@ -1646,6 +1646,25 @@ u8 BrickField::cornerMaterial(LatticeIndex g, i64 stride) const {
   return bricks_[fn.brick].material(Brick::cornerAt(u32(local.x), u32(local.y), u32(local.z)));
 }
 
+std::vector<BrickField::Bounds> BrickField::editedRegions() const {
+  std::vector<Bounds> out;
+  if (!hasEdits()) return out;
+  std::vector<u32> stack{0};
+  while (!stack.empty()) {
+    const u32 i = stack.back();
+    stack.pop_back();
+    const FieldNode& n = nodes_[i];
+    if (n.edited) {
+      Bounds b;
+      nodeBounds(i, b.lo, b.hi);
+      out.push_back(b);
+    } else if (n.editsBelow && !n.isLeaf()) {
+      for (u32 c = 0; c < 8; ++c) stack.push_back(n.child0 + c);
+    }
+  }
+  return out;
+}
+
 void BrickField::nodeBounds(u32 node, vec3& lo, vec3& hi) const {
   const FieldNode& n = nodes_[node];
   const int shift = cellDepth() - int(n.depth);

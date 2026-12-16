@@ -96,14 +96,30 @@ final class Engine: @unchecked Sendable {
     }
     private var planets: [String: Planet] = [:]
 
-    /// Where a planet with an ocean holds water (lf_cms_planet_water), by
+    /// Where a planet with an ocean holds water (lf_cms_ground_water), by
     /// node: the map's texture and the lakes' mesh. Built off the loop thread
-    /// whenever the planet or its sea level changes; until the new map
-    /// lands, the old one keeps drawing.
+    /// whenever the planet, its sea level or its ground changes; until the
+    /// new map lands, the old one keeps drawing.
     private struct WaterMapKey: Equatable {
         var planet: String
         var seaLevel: Float
+        /// How many times edits have changed the node's ground.
+        var edits: Int
     }
+    /// The ground each ocean node's water stands on (lf_cms_planet_ground),
+    /// built off the loop thread once per planet, then kept up to date with
+    /// the node's volume on the loop thread, which edits it.
+    private final class Ground: @unchecked Sendable {
+        let handle: OpaquePointer
+        init(_ handle: OpaquePointer) { self.handle = handle }
+        deinit { lf_cms_ground_destroy(handle) }
+    }
+    private struct NodeGround {
+        var planet: String
+        var ground: Ground?
+        var edits = 0
+    }
+    private var grounds: [Int32: NodeGround] = [:]
     private struct WaterMap {
         var key: WaterMapKey
         var texture: Int32
@@ -111,7 +127,7 @@ final class Engine: @unchecked Sendable {
         var lakes: UInt32 // 0 without lakes
     }
     private var waterMaps: [Int32: WaterMap] = [:]
-    /// What lf_cms_planet_water returned, destroyed with the box.
+    /// What lf_cms_ground_water returned, destroyed with the box.
     private final class BuiltWater: @unchecked Sendable {
         let handle: OpaquePointer
         init(_ handle: OpaquePointer) { self.handle = handle }
@@ -125,15 +141,36 @@ final class Engine: @unchecked Sendable {
     /// about a second.
     private static let waterMapLevel: UInt32 = 4
 
-    private func requestWaterMap(node id: Int32, key: WaterMapKey) {
-        wantedWaterMaps[id] = key
-        guard !buildingWaterMaps.contains(id), let planet = planets[key.planet] else { return }
-        buildingWaterMaps.insert(id)
+    private func buildGround(node id: Int32, planet path: String) {
+        guard let planet = planets[path] else { return }
         // `planet` stays alive while the closure holds it.
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
-            let built = lf_cms_planet_water(planet.handle, Double(key.seaLevel), Self.waterMapLevel,
-                                            &error, error.count)
+            let built = lf_cms_planet_ground(planet.handle, Self.waterMapLevel, &error, error.count)
+                .map { Ground($0) }
+            let message = built == nil ? cText(error) : ""
+            loop.post { [self] in
+                guard grounds[id]?.planet == path else { return }
+                guard let built else {
+                    log("water ground: \(message)")
+                    return
+                }
+                grounds[id]?.ground = built
+                dirty = true
+            }
+        }
+    }
+
+    private func requestWaterMap(node id: Int32, key: WaterMapKey) {
+        wantedWaterMaps[id] = key
+        guard !buildingWaterMaps.contains(id), let ground = grounds[id]?.ground,
+              grounds[id]?.planet == key.planet else { return }
+        // The job floods a copy: the loop thread keeps following edits.
+        guard let copy = lf_cms_ground_copy(ground.handle).map({ Ground($0) }) else { return }
+        buildingWaterMaps.insert(id)
+        DispatchQueue.global(qos: .utility).async { [self] in
+            var error = [CChar](repeating: 0, count: 256)
+            let built = lf_cms_ground_water(copy.handle, Double(key.seaLevel), &error, error.count)
                 .map { BuiltWater($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
@@ -183,12 +220,21 @@ final class Engine: @unchecked Sendable {
         if map.lakes != 0 { lf_renderer_destroy_mesh(renderer, map.lakes) }
     }
 
-    /// The node's water map for this frame: asks for a new one when the
-    /// planet or sea level changed, and draws with whatever map it has.
-    private func waterMap(for node: SceneNode, seaLevel: Float) -> WaterMap? {
+    /// The node's water map for this frame: follows the volume's edits, asks
+    /// for a new map when the planet, sea level or ground changed, and draws
+    /// with whatever map it has.
+    private func waterMap(for node: SceneNode, seaLevel: Float, volume: OpaquePointer?) -> WaterMap? {
         guard let path = node.voxel?.planetFile else { return nil }
-        let key = WaterMapKey(planet: path, seaLevel: seaLevel)
-        if wantedWaterMaps[node.id] != key { requestWaterMap(node: node.id, key: key) }
+        if grounds[node.id]?.planet != path {
+            grounds[node.id] = NodeGround(planet: path)
+            buildGround(node: node.id, planet: path)
+        }
+        if let ground = grounds[node.id]?.ground {
+            // -1 while the volume generates or cuts: the next frame retries.
+            if let volume, lf_cms_ground_follow(ground.handle, volume) == 1 { grounds[node.id]?.edits += 1 }
+            let key = WaterMapKey(planet: path, seaLevel: seaLevel, edits: grounds[node.id]?.edits ?? 0)
+            if wantedWaterMaps[node.id] != key { requestWaterMap(node: node.id, key: key) }
+        }
         return waterMaps[node.id].flatMap { $0.key.planet == path ? $0 : nil }
     }
     private final class Recipe {
@@ -2380,7 +2426,7 @@ final class Engine: @unchecked Sendable {
                     let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),
                                 Vec3(w.c2.x, w.c2.y, w.c2.z)].map { $0.normalized }
                     copy(axes.flatMap { [$0.x, $0.y, $0.z] }, into: &o.to_local)
-                    if let map = waterMap(for: node, seaLevel: seaLevel) {
+                    if let map = waterMap(for: node, seaLevel: seaLevel, volume: cmsVolumes[node.id]?.vol) {
                         o.water_map = map.texture
                         o.water_map_cells = map.cells
                         o.lakes = map.lakes
@@ -2515,6 +2561,7 @@ final class Engine: @unchecked Sendable {
             waterMaps[id] = nil
         }
         for id in wantedWaterMaps.keys where id != oceanNode { wantedWaterMaps[id] = nil }
+        for id in grounds.keys where id != oceanNode { grounds[id] = nil }
         if var ocean {
             lf_renderer_set_ocean(renderer, &ocean)
         } else {

@@ -148,15 +148,33 @@ LFCmsPlanet *lf_cms_planet_load(const char *path, char *error, size_t error_capa
 void lf_cms_planet_destroy(LFCmsPlanet *planet);
 double lf_cms_planet_outer_radius(const LFCmsPlanet *planet);
 
-/// Where the planet holds standing water with its sea at `sea_level` above
-/// the datum radius: the sea (all ground at or below that level, as erosion
-/// counts it) and every enclosed depression filled to where it spills.
-/// Floods the elevation at `level` (clamped to the asset's finest), which
-/// has 64 << level cells per face edge. Returns NULL with a message in
-/// `error` on failure. Seconds of work at level 4: call it off the render
-/// thread. The water keeps no reference to the planet.
+/// The ground a planet's water stands on: its elevation on a lattice of
+/// 64 << level cells per face edge (clamped to the asset's finest), and how
+/// far voxel edits have moved each column since. Building it reads the
+/// whole lattice, about half a second at level 4: call it off the render
+/// thread. It keeps no reference to the planet.
+typedef struct LFCmsGround LFCmsGround;
+LFCmsGround *lf_cms_planet_ground(const LFCmsPlanet *planet, uint32_t level,
+                                  char *error, size_t error_capacity);
+LFCmsGround *lf_cms_ground_copy(const LFCmsGround *ground);
+void lf_cms_ground_destroy(LFCmsGround *ground);
+/// Brings the ground up to date with the volume's edits: every edit a newly
+/// generated or loaded volume holds, then each edit and undo since. Reads
+/// the volume, so call it on the thread that edits it. Returns 1 when the
+/// ground changed, 0 when not, and -1 while the volume is busy generating
+/// or cutting (try again on a later frame).
+int32_t lf_cms_ground_follow(LFCmsGround *ground, LFCmsVolume *volume);
+
+/// Where water stands on the ground with the sea at `sea_level` above the
+/// datum radius. On unedited ground: the sea (all ground at or below that
+/// level, as erosion counts it) and every enclosed depression filled to
+/// where it spills. Edits move water but never make it: a stretch the
+/// edited ground floods stays wet only if it reaches the sea or water that
+/// stood on the unedited ground, so a pit dug in dry land stays dry. Seconds
+/// of work at level 4: call it off the render thread. Returns NULL with a
+/// message in `error` on failure.
 typedef struct LFCmsWater LFCmsWater;
-LFCmsWater *lf_cms_planet_water(const LFCmsPlanet *planet, double sea_level, uint32_t level,
+LFCmsWater *lf_cms_ground_water(const LFCmsGround *ground, double sea_level,
                                 char *error, size_t error_capacity);
 void lf_cms_water_destroy(LFCmsWater *water);
 /// The water levels as an RGBA8 atlas of 6 * cells x cells texels, faces

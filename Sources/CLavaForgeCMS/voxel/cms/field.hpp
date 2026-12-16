@@ -311,6 +311,8 @@ public:
   // General sampling uses the generator or baked trilinear reconstruction.
   // The ambiguous-face test interpolates the shared face's lattice.
   float     sample(const vec3& p) const;
+  // The generator's density, as if nothing were edited. Generated fields only.
+  float     sourceSample(const vec3& p) const { return generator_.density(p); }
   float     faceSample(const vec3& p, i64 stride) const;
   DensityFn function() const;
 
@@ -335,6 +337,9 @@ public:
   EditStats applyStroke(const Stroke& s);
   // Undo the last stroke and report the region it restored.
   std::optional<Bounds> undo();
+  // The regions edits own: each edited storage node's box, coarsest first
+  // (an edited node's descendants are inside it).
+  std::vector<Bounds> editedRegions() const;
   u32       editCount() const { return static_cast<u32>(journal_.size()); }
 
   // V5 edit overlay (load requires a seekable input stream). Only generated

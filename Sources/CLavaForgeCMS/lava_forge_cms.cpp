@@ -1,5 +1,6 @@
 // C API wrapper over cms::BrickField + cms::BrickMesher.
 
+#include <atomic>
 #include "lava_forge_cms.h"
 #include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
@@ -401,6 +402,16 @@ struct LFCmsVolume {
   }
 
   bool generated = false;
+  // What the water follows (lf_cms_ground_follow): an epoch, unique across
+  // volumes, taken whenever the field is replaced (generate, bake, load),
+  // and the bounds of every geometry edit and undo since.
+  u64 fieldEpoch = 0;
+  std::vector<cms::BrickField::Bounds> editLog;
+  void newField() {
+    static std::atomic<u64> epochs{0};
+    fieldEpoch = ++epochs;
+    editLog.clear();
+  }
   // The datum radius of a radial field, 0 otherwise. Set on the calling
   // thread when generation is requested or a file loads, so the renderer can
   // read it every frame without waiting for the worker.
@@ -620,6 +631,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   vol->generated = false;
   vol->planetRadius = 0; // a baked field is never radial
   vol->setTerrain(nullptr);
+  vol->newField();
   vol->schedule([=] {
     vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
     vol->rebuild();
@@ -677,6 +689,7 @@ int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
     vol->setTerrain(nullptr);
     vol->planetRadius = s == cms::Scene::Planet ? planet::radius(extent) : 0;
+    vol->newField();
     vol->schedule([=] {
       vol->field.generate(s, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -712,13 +725,125 @@ struct LFCmsWater {
   std::vector<u32> indices;
 };
 
-LFCmsWater* lf_cms_planet_water(const LFCmsPlanet* planet, double sea_level, uint32_t level,
-                                char* error, size_t error_capacity) {
+struct LFCmsGround {
+  cms::WaterGround ground;
+  // The volume and field epoch the edits were last read from, and how
+  // many of its log's entries.
+  const LFCmsVolume* volume = nullptr;
+  u64 epoch = 0;
+  size_t edits = 0;
+};
+
+LFCmsGround* lf_cms_planet_ground(const LFCmsPlanet* planet, uint32_t level, char* error,
+                                  size_t error_capacity) {
   try {
     if (!planet) throw std::invalid_argument("missing planet");
+    return new LFCmsGround{cms::WaterGround::ofPlanet(planet->asset, level)};
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+LFCmsGround* lf_cms_ground_copy(const LFCmsGround* ground) {
+  return ground ? new LFCmsGround(*ground) : nullptr;
+}
+
+void lf_cms_ground_destroy(LFCmsGround* ground) { delete ground; }
+
+// The top of the ground in the column along unit `d` from the planet's
+// centre, as a radius: the first surface met falling from `top`, no lower
+// than `bottom`. `density` is negative inside.
+static double columnTop(const std::function<double(const vec3&)>& density, const vec3& d,
+                        double top, double bottom) {
+  double r = top;
+  double v = density(d * float(r));
+  if (!(v > 0)) return top; // buried: the column is solid to its top
+  for (int step = 0; step < 4096 && r > bottom; ++step) {
+    const double next = std::max(bottom, r - std::max(0.9 * v, 0.05));
+    const double w = density(d * float(next));
+    if (!(w > 0)) {
+      // Bisect the bracket [next, r] to a centimetre.
+      double lo = next, hi = r;
+      while (hi - lo > 0.01) {
+        const double mid = 0.5 * (lo + hi);
+        (density(d * float(mid)) > 0 ? hi : lo) = mid;
+      }
+      return 0.5 * (lo + hi);
+    }
+    r = next;
+    v = w;
+  }
+  return bottom;
+}
+
+int32_t lf_cms_ground_follow(LFCmsGround* ground, LFCmsVolume* vol) try {
+  if (!ground || !vol) return 0;
+  // A cut or generation in flight may be reading or replacing the field.
+  if (vol->pending.valid() &&
+      vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    return -1;
+  if (!vol->terrainError.empty() || vol->field.empty() || !vol->field.generated() ||
+      !vol->field.isPlanet())
+    return 0;
+  bool changed = false;
+  std::vector<cms::BrickField::Bounds> regions;
+  if (ground->volume != vol || ground->epoch != vol->fieldEpoch) {
+    // Another field: every edit it holds, saved ones included.
+    changed = ground->ground.edited();
+    ground->ground.clearDeltas();
+    regions = vol->field.editedRegions();
+    ground->volume = vol;
+    ground->epoch = vol->fieldEpoch;
+  } else {
+    regions.assign(vol->editLog.begin() + std::min(ground->edits, vol->editLog.size()),
+                   vol->editLog.end());
+  }
+  ground->edits = vol->editLog.size();
+  if (regions.empty()) return changed;
+
+  // Each column once, measured from above the highest box over it and
+  // above its unedited ground (a box under the surface, a cave, must not
+  // read as the column's top) down past the lowest.
+  const double radius = ground->ground.radius();
+  struct Span { vec3 d; double top, bottom; };
+  cms::HashMap<size_t, Span> columns;
+  for (const auto& b : regions) {
+    double near = std::numeric_limits<double>::infinity(), far = 0;
+    for (u32 k = 0; k < 8; ++k) {
+      const vec3 p(k & 1 ? b.hi.x : b.lo.x, k & 2 ? b.hi.y : b.lo.y, k & 4 ? b.hi.z : b.lo.z);
+      const double r = hlslpp::length(p);
+      near = std::min(near, r), far = std::max(far, r);
+    }
+    ground->ground.columnsThrough(b.lo, b.hi, [&](size_t slot, const vec3& d) {
+      const double base = radius + ground->ground.base(slot);
+      const double top = std::max(far, base) + 4, bottom = std::min(near, base) - 4;
+      const auto [it, added] = columns.try_emplace(slot, Span{d, top, bottom});
+      if (!added) {
+        it->second.top = std::max(it->second.top, top);
+        it->second.bottom = std::min(it->second.bottom, bottom);
+      }
+    });
+  }
+  const cms::BrickField& field = vol->field;
+  for (const auto& [slot, c] : columns) {
+    const double now = columnTop([&](const vec3& p) { return double(field.sample(p)); }, c.d, c.top, c.bottom);
+    const double was = columnTop([&](const vec3& p) { return double(field.sourceSample(p)); }, c.d, c.top, c.bottom);
+    changed = ground->ground.setDelta(slot, float(now - was)) || changed;
+  }
+  return changed;
+} catch (const cms::PlanetAsset::ReadError& error) {
+  vol->failTerrain(error);
+  return 0;
+}
+
+LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level, char* error,
+                                size_t error_capacity) {
+  try {
+    if (!ground) throw std::invalid_argument("missing ground");
     if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
-    const cms::WaterMap map = cms::waterMap(planet->asset, sea_level, level);
-    const cms::LakeMesh lakes = cms::lakeSurfaces(map, planet->asset.radius());
+    const cms::WaterMap map = cms::flood(ground->ground, sea_level);
+    const cms::LakeMesh lakes = cms::lakeSurfaces(map, ground->ground.radius());
     auto water = std::make_unique<LFCmsWater>();
     water->cells = map.cells;
     water->atlas = map.rgba();
@@ -806,6 +931,7 @@ int32_t lf_cms_generate_sources(LFCmsVolume* vol, const LFCmsPlanet* planet, con
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
     vol->setTerrain(planet ? &planet->asset : nullptr);
     vol->planetRadius = sourcesRadius(sources);
+    vol->newField();
     vol->schedule([=] {
       vol->field.generate(sources, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -887,6 +1013,7 @@ static void applyStroke(LFCmsVolume* vol, const cms::Stroke& s) {
   if (!vol->terrainError.empty()) return;
   try {
     vol->field.applyStroke(s);
+    if (!s.paintOnly) vol->editLog.push_back({s.aabbLo(), s.aabbHi()});
     vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
   } catch (const cms::PlanetAsset::ReadError& error) {
     vol->failTerrain(error);
@@ -1003,6 +1130,7 @@ int32_t lf_cms_undo(LFCmsVolume *vol) try {
   if (!vol || !vol->terrainError.empty() || vol->field.empty()) return 0;
   auto bounds = vol->field.undo();
   if (!bounds) return 0;
+  vol->editLog.push_back(*bounds);
   vol->updateRegion(bounds->lo, bounds->hi, true);
   return 1;
 } catch (const cms::PlanetAsset::ReadError& error) {
@@ -1285,6 +1413,7 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
   }
   try {
     vol->field.loadFile(path);
+    vol->newField();
     vol->terrainError.clear();
     vol->generated = vol->field.generated();
     vol->planetRadius = vol->field.planetRadius();

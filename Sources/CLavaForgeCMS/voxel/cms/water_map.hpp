@@ -5,12 +5,11 @@
 // wet cell can be under water, so a hole drilled into a mountain below sea
 // level stays dry, as a sealed pit would.
 //
-// The sea is all ground at or below sea level, as level 1 erosion counts
-// it (erosion.cpp, drain()), so the water agrees with how the bake carved
-// the planet. Every enclosed depression above it fills to the level it
-// spills at (Priority-Flood, Barnes et al. 2014). The flood runs on the
-// planet asset's own lattice, with seam vertices shared like SphereGrid's,
-// but keeps only a few bytes per vertex so a load can afford it.
+// The flood (Priority-Flood, Barnes et al. 2014) runs on the planet asset's
+// own lattice, with seam vertices shared like SphereGrid's, but keeps only
+// a few bytes per vertex so a load can afford it. Water is a still
+// equilibrium, not a simulation: after an edit the whole lattice floods
+// again, in about a second at level 4.
 
 #include "voxel/cms/planet_asset.hpp"
 
@@ -42,14 +41,63 @@ struct WaterMap {
   std::vector<u8> rgba() const;
 };
 
-// The asset's elevation at `level` (or its finest, if coarser) on a lattice
-// of 64 << level intervals per face edge.
+// The flood's ground: heights above the datum at every vertex of a lattice
+// of `cells` intervals per face edge (faces in PlanetAsset order, a seam
+// vertex in each face's slot), and how far voxel edits moved the top of
+// each column since. Edits are kept as a change, measured on the volume
+// against its unedited source, because the asset's heights are not the
+// volume's surface: recipes carve detail the lattice never sees, and an
+// absolute height would step by that much at an edit's rim.
+using LatticeHeight = std::function<double(u32 face, u32 i, u32 j)>;
+class WaterGround {
+public:
+  // `height(face, i, j)` for i, j in [0, cells], metres above the datum. A
+  // seam vertex is asked once, on the first face that holds it.
+  WaterGround(u32 cells, double radius, const LatticeHeight& height);
+  // The asset's elevation at `level` (or its finest, if coarser), on a
+  // lattice of 64 << level intervals.
+  static WaterGround ofPlanet(const PlanetAsset& asset, u32 level);
+
+  u32 cells() const { return cells_; }
+  double radius() const { return radius_; }
+  size_t slots() const { return base_.size(); }
+  float base(size_t slot) const { return base_[slot]; }
+  float height(size_t slot) const;
+  bool edited() const { return !delta_.empty(); }
+
+  // Every slot whose column, the ray from the planet's centre through it,
+  // may cross the box, with that ray's unit direction (the same for each
+  // slot of a seam vertex). Conservative: a few miss the box.
+  using Column = std::function<void(size_t slot, const vec3& direction)>;
+  void columnsThrough(const vec3& lo, const vec3& hi, const Column& visit) const;
+  // How far edits moved the top of a slot's column; within a centimetre of
+  // zero is none. Returns whether that changed anything.
+  bool setDelta(size_t slot, float delta);
+  void clearDeltas() { delta_.clear(); }
+
+private:
+  u32 cells_ = 0;
+  double radius_ = 0;
+  std::vector<float> base_;
+  HashMap<u32, float> delta_;
+};
+
+// Where water stands on the ground with the sea at `seaLevel`. On unedited
+// ground: the sea is all ground at or below sea level, as level 1 erosion
+// counts it (erosion.cpp, drain()), and every enclosed depression above it
+// fills to the level it spills at. Edits move water but never make it: a
+// stretch flooded on the edited ground stays wet only if it reaches the
+// sea or water that stood on the unedited ground, so a trench through a
+// lake's rim lowers the lake and a dam raises it, a channel from the shore
+// lets the sea in, and a pit dug in dry land, below sea level or not,
+// stays dry.
+WaterMap flood(const WaterGround& ground, double seaLevel);
+
+// The asset's elevation at `level` (or its finest, if coarser) flooded,
+// without edits.
 WaterMap waterMap(const PlanetAsset& asset, double seaLevel, u32 level);
 
-// The same flood over any elevation on the lattice: `height(face, i, j)`
-// for i, j in [0, cells], metres above the datum. A seam vertex is asked
-// once, on the first face that holds it.
-using LatticeHeight = std::function<double(u32 face, u32 i, u32 j)>;
+// The same flood over any elevation on the lattice, without edits.
 WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height);
 
 // The lakes' surfaces: a quad over every cell wet above the sea, its

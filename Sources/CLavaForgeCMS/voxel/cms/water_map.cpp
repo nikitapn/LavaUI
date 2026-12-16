@@ -6,7 +6,6 @@
 #include <cmath>
 #include <queue>
 #include <stdexcept>
-#include <unordered_map>
 
 #include "voxel/cms/parallel.hpp"
 
@@ -49,17 +48,81 @@ struct Lattice {
   bool onSeam(u32 i, u32 j) const { return i == 0 || j == 0 || i == n || j == n; }
 };
 
+// Lattice helpers over the flat slot index.
+std::array<u32, 3> locate(const Lattice& lat, size_t s) {
+  const size_t perFace = size_t(lat.side) * lat.side;
+  const size_t rest = s % perFace;
+  return {u32(s / perFace), u32(rest % lat.side), u32(rest / lat.side)};
+}
+
+// Every slot of the vertex at `s`, itself included.
+template <class Visit> void forTwins(const Lattice& lat, size_t s, Visit&& visit) {
+  const auto [face, i, j] = locate(lat, s);
+  if (!lat.onSeam(i, j)) {
+    visit(s);
+    return;
+  }
+  size_t twin[3];
+  const u32 n = lat.twins(face, i, j, twin);
+  for (u32 k = 0; k < n; ++k) visit(twin[k]);
+}
+
+// Every slot sharing a face quad with `s` on its own face. A seam vertex's
+// other slots, which callers always handle together, reach across the seam.
+template <class Visit> void forNeighbours(const Lattice& lat, size_t s, Visit&& visit) {
+  const auto [face, i, j] = locate(lat, s);
+  for (i32 dj = -1; dj <= 1; ++dj)
+    for (i32 di = -1; di <= 1; ++di) {
+      const i32 ni = i32(i) + di, nj = i32(j) + dj;
+      if ((!di && !dj) || ni < 0 || nj < 0 || ni > i32(lat.n) || nj > i32(lat.n)) continue;
+      visit(lat.slot(face, u32(ni), u32(nj)));
+    }
+}
+
+// Priority-Flood from the seeds, which hold water at `sea`: every vertex
+// rises to the lowest level water can reach it at, so enclosed depressions
+// fill to their spill level and dry ground, flats included, keeps exactly
+// its own height. No epsilon: nothing here is routed. Without seeds the
+// lowest vertex is the only outlet, as in erosion's drain().
+std::vector<float> priorityFlood(const Lattice& lat, const std::vector<float>& h,
+                                 const std::vector<u8>& seed, float sea) {
+  const size_t count = lat.slots();
+  std::vector<float> water(count, std::numeric_limits<float>::infinity());
+  std::vector<u8> closed(count, 0);
+  using Item = std::pair<float, u32>;
+  std::priority_queue<Item, std::vector<Item>, std::greater<>> open;
+  const auto close = [&](size_t s, float level) {
+    forTwins(lat, s, [&](size_t t) {
+      closed[t] = 1;
+      water[t] = level;
+      open.emplace(level, u32(t));
+    });
+  };
+  for (size_t s = 0; s < count; ++s)
+    if (seed[s] && !closed[s]) close(s, sea);
+  if (open.empty()) {
+    const size_t low = size_t(std::min_element(h.begin(), h.end()) - h.begin());
+    close(low, h[low]);
+  }
+  while (!open.empty()) {
+    const auto [level, s] = open.top();
+    open.pop();
+    forNeighbours(lat, s, [&](size_t w) {
+      if (!closed[w]) close(w, std::max(h[w], level));
+    });
+  }
+  return water;
+}
+
 } // namespace
 
-WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height) {
+WaterGround::WaterGround(u32 cells, double radius, const LatticeHeight& height)
+    : cells_(cells), radius_(radius) {
   if (cells == 0 || cells > 8192) throw std::invalid_argument("invalid water map lattice");
   const Lattice lat{cells, cells + 1};
-  const size_t count = lat.slots();
-  const float sea = float(seaLevel);
-
+  base_.resize(lat.slots());
   // Heights, asked once per vertex: a seam vertex on the first face that
   // holds it, then copied to its other slots.
-  std::vector<float> h(count);
   parallelFor(6 * lat.side, [&](size_t row) {
     const u32 face = u32(row / lat.side), j = u32(row % lat.side);
     for (u32 i = 0; i <= cells; ++i) {
@@ -68,7 +131,7 @@ WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height) {
         lat.twins(face, i, j, twin);
         if (twin[0] != lat.slot(face, i, j)) continue;
       }
-      h[lat.slot(face, i, j)] = float(height(face, i, j));
+      base_[lat.slot(face, i, j)] = float(height(face, i, j));
     }
   });
   for (u32 face = 0; face < 6; ++face)
@@ -77,79 +140,133 @@ WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height) {
         if (!lat.onSeam(i, j)) continue;
         size_t twin[3];
         lat.twins(face, i, j, twin);
-        h[lat.slot(face, i, j)] = h[twin[0]];
+        base_[lat.slot(face, i, j)] = base_[twin[0]];
       }
+}
 
-  const auto locate = [&](size_t s) {
-    const size_t perFace = size_t(lat.side) * lat.side;
-    const size_t rest = s % perFace;
-    return std::array<u32, 3>{u32(s / perFace), u32(rest % lat.side), u32(rest / lat.side)};
-  };
-  // Every slot sharing a face quad with `s` on its own face; a seam
-  // vertex's other slots reach across the seam.
-  const auto forNeighbours = [&](u32 face, i32 i, i32 j, auto&& visit) {
-    for (i32 dj = -1; dj <= 1; ++dj)
-      for (i32 di = -1; di <= 1; ++di) {
-        const i32 ni = i + di, nj = j + dj;
-        if ((!di && !dj) || ni < 0 || nj < 0 || ni > i32(cells) || nj > i32(cells)) continue;
-        visit(u32(ni), u32(nj));
-      }
-  };
+WaterGround WaterGround::ofPlanet(const PlanetAsset& asset, u32 level) {
+  const u32 l = std::min(level, asset.levels() - 1);
+  const u32 cells = PlanetAsset::cells << l;
+  return WaterGround(cells, asset.radius(), [&](u32 face, u32 i, u32 j) {
+    return asset.elevation(face, 2.0 * i / cells - 1, 2.0 * j / cells - 1, l);
+  });
+}
 
-  // The sea is all ground at or below sea level, as level 1 erosion counts
-  // it (erosion.cpp, drain()): the bake carved no outlets for basins below
-  // sea level, so filling them to their rims instead drowned whole valleys
-  // (32% of Refined.planet became lake, against 0.9% this way).
-  const auto inSea = [&](size_t s) { return h[s] <= sea; };
+float WaterGround::height(size_t slot) const {
+  const auto it = delta_.find(u32(slot));
+  return base_[slot] + (it == delta_.end() ? 0.0f : it->second);
+}
 
-  // Priority-Flood (Barnes et al. 2014) from the sea inwards: every vertex
-  // rises to the lowest level water can reach it at, so enclosed
-  // depressions fill to their spill level and dry ground, flats included,
-  // keeps exactly its own height. No epsilon: nothing here is routed.
-  std::vector<float> water(count, std::numeric_limits<float>::infinity());
-  std::vector<u8> closed(count, 0);
-  using Item = std::pair<float, u32>;
-  std::priority_queue<Item, std::vector<Item>, std::greater<>> open;
-  const auto close = [&](u32 face, u32 i, u32 j, float level) {
-    if (lat.onSeam(i, j)) {
-      size_t twin[3];
-      const u32 n = lat.twins(face, i, j, twin);
-      for (u32 k = 0; k < n; ++k) {
-        closed[twin[k]] = 1;
-        water[twin[k]] = level;
-        open.emplace(level, u32(twin[k]));
-      }
-    } else {
-      const size_t s = lat.slot(face, i, j);
-      closed[s] = 1;
-      water[s] = level;
-      open.emplace(level, u32(s));
+bool WaterGround::setDelta(size_t slot, float delta) {
+  const auto it = delta_.find(u32(slot));
+  if (!(std::abs(delta) > 0.01f)) {
+    if (it == delta_.end()) return false;
+    delta_.erase(it);
+    return true;
+  }
+  if (it != delta_.end() && it->second == delta) return false;
+  delta_[u32(slot)] = delta;
+  return true;
+}
+
+void WaterGround::columnsThrough(const vec3& lo, const vec3& hi, const Column& visit) const {
+  const Lattice lat{cells_, cells_ + 1};
+  const double n = cells_;
+  for (u32 face = 0; face < 6; ++face) {
+    const u32 axis = face / 2, a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+    const double sign = face % 2 ? -1 : 1;
+    // A convex box wholly in front of the face's plane projects onto it as
+    // the hull of its corners' projections (lattice coordinate i is
+    // (p[a1] / |p[axis]| + 1) n / 2); one straddling the plane through the
+    // centre may reach anywhere on the face.
+    constexpr double inf = std::numeric_limits<double>::infinity();
+    double iLo = inf, iHi = -inf, jLo = inf, jHi = -inf;
+    u32 front = 0;
+    for (u32 k = 0; k < 8; ++k) {
+      const double p[3] = {double(k & 1 ? hi.x : lo.x), double(k & 2 ? hi.y : lo.y),
+                           double(k & 4 ? hi.z : lo.z)};
+      const double w = sign * p[axis];
+      if (!(w > 0)) continue;
+      ++front;
+      const double i = (p[a1] / w + 1) * n / 2, j = (p[a2] / w + 1) * n / 2;
+      iLo = std::min(iLo, i), iHi = std::max(iHi, i);
+      jLo = std::min(jLo, j), jHi = std::max(jHi, j);
     }
-  };
-  for (u32 face = 0; face < 6; ++face)
-    for (u32 j = 0; j <= cells; ++j)
-      for (u32 i = 0; i <= cells; ++i) {
-        const size_t s = lat.slot(face, i, j);
-        if (!closed[s] && inSea(s)) close(face, i, j, sea);
+    if (!front) continue;
+    if (front < 8) iLo = jLo = 0, iHi = jHi = n;
+    // Beyond the face's square: its columns belong to a neighbour face.
+    if (iLo > n || jLo > n || iHi < 0 || jHi < 0) continue;
+    const u32 i0 = u32(std::clamp(std::floor(iLo), 0.0, n)), i1 = u32(std::clamp(std::ceil(iHi), 0.0, n));
+    const u32 j0 = u32(std::clamp(std::floor(jLo), 0.0, n)), j1 = u32(std::clamp(std::ceil(jHi), 0.0, n));
+    for (u32 j = j0; j <= j1; ++j)
+      for (u32 i = i0; i <= i1; ++i) {
+        const auto c = lat.cube(face, i, j);
+        const double x = c[0], y = c[1], z = c[2];
+        const double length = std::sqrt(x * x + y * y + z * z);
+        visit(lat.slot(face, i, j), vec3(float(x / length), float(y / length), float(z / length)));
       }
-  if (open.empty()) {
-    // No sea: the lowest vertex is the only outlet, as in drain().
-    const size_t low = size_t(std::min_element(h.begin(), h.end()) - h.begin());
-    const auto [face, i, j] = locate(low);
-    close(face, i, j, h[low]);
   }
-  while (!open.empty()) {
-    const auto [level, s] = open.top();
-    open.pop();
-    const auto [face, i, j] = locate(s);
-    forNeighbours(face, i32(i), i32(j), [&](u32 ni, u32 nj) {
-      const size_t w = lat.slot(face, ni, nj);
-      if (!closed[w]) close(face, ni, nj, std::max(h[w], level));
-    });
+}
+
+WaterMap flood(const WaterGround& ground, double seaLevel) {
+  const u32 cells = ground.cells();
+  const Lattice lat{cells, cells + 1};
+  const size_t count = lat.slots();
+  const float sea = float(seaLevel);
+
+  // The unedited ground's water. The sea is all ground at or below sea
+  // level, as level 1 erosion counts it: the bake carved no outlets for
+  // basins below sea level, so filling them to their rims instead drowned
+  // whole valleys (32% of Refined.planet became lake, against 0.9% this way).
+  std::vector<float> h(count);
+  std::vector<u8> seed(count);
+  for (size_t s = 0; s < count; ++s) {
+    h[s] = ground.base(s);
+    seed[s] = h[s] <= sea;
+  }
+  std::vector<float> water = priorityFlood(lat, h, seed, sea);
+  std::vector<u8> wet(count);
+  for (size_t s = 0; s < count; ++s) wet[s] = seed[s] || water[s] > h[s];
+
+  if (ground.edited()) {
+    // The edited ground floods from what is still sea. Each stretch it
+    // wets is kept only if it reaches that sea or water that stood before
+    // the edits; the rest is a hollow nothing fills.
+    const std::vector<u8> before = std::move(wet);
+    for (size_t s = 0; s < count; ++s) {
+      h[s] = ground.height(s);
+      seed[s] = seed[s] && h[s] <= sea;
+    }
+    water = priorityFlood(lat, h, seed, sea);
+    wet.assign(count, 0);
+    std::vector<u8> seen(count, 0);
+    std::vector<size_t> stretch, queue;
+    const auto candidate = [&](size_t s) { return seed[s] || water[s] > h[s]; };
+    for (size_t start = 0; start < count; ++start) {
+      if (seen[start] || !candidate(start)) continue;
+      stretch.clear();
+      queue.assign(1, start);
+      forTwins(lat, start, [&](size_t t) { seen[t] = 1; });
+      bool keep = false;
+      while (!queue.empty()) {
+        const size_t s = queue.back();
+        queue.pop_back();
+        forTwins(lat, s, [&](size_t t) {
+          stretch.push_back(t);
+          keep = keep || seed[t] || before[t];
+          forNeighbours(lat, t, [&](size_t w) {
+            if (seen[w] || !candidate(w)) return;
+            forTwins(lat, w, [&](size_t u) { seen[u] = 1; });
+            queue.push_back(w);
+          });
+        });
+      }
+      if (keep)
+        for (size_t s : stretch) wet[s] = 1;
+    }
   }
 
-  // Cells wet where any corner is: in the sea, or under a lake (the flood
-  // raised it above its ground).
+  // Cells wet where any corner is, at the highest wet corner's level.
   WaterMap map;
   map.cells = cells;
   map.seaLevel = sea;
@@ -160,7 +277,7 @@ WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height) {
       float level = WaterMap::kDry;
       for (u32 c = 0; c < 4; ++c) {
         const size_t s = lat.slot(face, i + (c & 1), j + (c >> 1));
-        if (inSea(s) || water[s] > h[s]) level = std::max(level, water[s]);
+        if (wet[s]) level = std::max(level, water[s]);
       }
       map.level[(size_t(face) * cells + j) * cells + i] = level;
     }
@@ -168,12 +285,12 @@ WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height) {
   return map;
 }
 
+WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height) {
+  return flood(WaterGround(cells, 0, height), seaLevel);
+}
+
 WaterMap waterMap(const PlanetAsset& asset, double seaLevel, u32 level) {
-  const u32 l = std::min(level, asset.levels() - 1);
-  const u32 cells = PlanetAsset::cells << l;
-  return floodLattice(cells, seaLevel, [&](u32 face, u32 i, u32 j) {
-    return asset.elevation(face, 2.0 * i / cells - 1, 2.0 * j / cells - 1, l);
-  });
+  return flood(WaterGround::ofPlanet(asset, level), seaLevel);
 }
 
 LakeMesh lakeSurfaces(const WaterMap& map, double radius) {
@@ -196,7 +313,7 @@ LakeMesh lakeSurfaces(const WaterMap& map, double radius) {
       return size_t(h);
     }
   };
-  std::unordered_map<Key, u32, Hash> corners;
+  HashMap<Key, u32, Hash> corners;
   const auto corner = [&](u32 face, u32 i, u32 j, float level) {
     const Key key{lat.cube(face, i, j), std::bit_cast<u32>(level)};
     const auto [it, added] = corners.try_emplace(key, u32(mesh.positions.size()));
