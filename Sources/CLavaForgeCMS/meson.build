@@ -4,6 +4,7 @@ vulkan_dep = dependency('vulkan', required: false)
 
 if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
   zstd_dep = dependency('libzstd')
+  xxhash_dep = dependency('libxxhash', version: '>=0.8.0')
   cms_inc = include_directories(
     '.',
     'include',
@@ -19,6 +20,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/brick_mesh.cpp',
     'voxel/cms/loops.cpp',
     'voxel/cms/field.cpp',
+    'voxel/cms/field_sources.cpp',
     'voxel/cms/field_io.cpp',
     'voxel/cms/snapshot.cpp',
     'voxel/cms/gpu_brick_mesh.cpp',
@@ -35,7 +37,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_stamp.cpp',
     ] + cms_sources,
     include_directories: cms_inc,
-    dependencies: [vulkan_dep, zstd_dep, gtest_dep, gmock_dep, dependency('threads')],
+    dependencies: [vulkan_dep, zstd_dep, xxhash_dep, gtest_dep, gmock_dep, dependency('threads')],
     override_options: ['optimization=2'],
   )
 
@@ -44,7 +46,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'tests/bench_descent.cpp',
     objects: cms_test_exe.extract_objects(cms_sources),
     include_directories: cms_inc,
-    dependencies: [vulkan_dep, zstd_dep, dependency('threads')],
+    dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
     override_options: ['optimization=2'],
     build_by_default: false,
   )

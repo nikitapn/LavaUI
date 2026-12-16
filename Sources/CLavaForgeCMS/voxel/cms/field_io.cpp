@@ -82,7 +82,7 @@ void forEachCrossing(const BrickField& f, const FieldNode& n, Fn&& fn) {
 } // namespace
 
 size_t BrickField::save(std::ostream& out) const {
-  if (generated() && !scene_) throw std::logic_error("custom generators have no snapshot ID");
+  if (generated() && !scene_) throw std::logic_error("CMS v4 can only save built-in generators");
   if (generated()) {
     EditPages::Batch batch(pages_.get(), 1);
     return savePaged(out, *this, *scene_);

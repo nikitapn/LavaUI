@@ -32,7 +32,7 @@ static void autoMaterialWeights(const vec3 &p, const vec3 &n, const cms::BrickFi
                                 float &wRock, float &wDirt, float &wSnow) {
   if (field.isPlanet()) {
     // Elevation and slope follow radial gravity on both hemispheres.
-    const float r = float(planet::radius(field.extent()));
+    const float r = float(field.planetRadius());
     const float d = hlslpp::length(p);
     const vec3 radial = p / std::max(d, 1e-6f);
     const float slope = smoothstepF(0.45f, 0.88f, hlslpp::dot(n, radial));

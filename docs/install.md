@@ -55,7 +55,7 @@ They cover four groups, not just the engine:
 - **canvas / LavaUI** — Vulkan, GLFW, FreeType, HarfBuzz, GLib, libdbusmenu-glib, librsvg, cairo, X11, libdrm, Boost.Stacktrace
 - **compositor** — wlroots 0.19, wayland, xkbcommon, pixman, libseat, libinput, libdisplay-info, libliftoff, libsystemd, seatd, Xwayland
 - **NPRPC** — Boost headers + program_options
-- **apps** — libpulse (panel volume), libarchive (LavaExplorer's archives), libzstd (Forge voxel pages)
+- **apps** — libpulse (panel volume), libarchive (LavaExplorer's archives), libzstd (Forge voxel pages), xxHash (Forge source IDs)
 
 On Arch the list includes `perl-file-mimeinfo`. Outside a desktop that sets
 `XDG_CURRENT_DESKTOP`, `xdg-mime` and `xdg-open` fall back to `mimetype`, and

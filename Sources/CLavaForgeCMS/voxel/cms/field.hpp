@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "voxel/cms/edit.hpp"
+#include "voxel/cms/field_sources.hpp"
 #include "voxel/cms/types.hpp"
 
 namespace cms {
@@ -186,13 +187,6 @@ struct EditStats {
   std::string str() const;
 };
 
-// Both functions must be deterministic and safe for concurrent reads.
-// The signed distance bound prunes homogeneous subtrees before sampling.
-struct Generator {
-  DensityFn density;
-  std::function<u8(const vec3&)> material{};
-};
-
 class EditPages;
 class BrickField {
 public:
@@ -208,11 +202,11 @@ public:
   // Attach a generator. Only the root exists until a cut requests
   // detail. An explicit uniform level or view limits the work of a rebuild.
   void generate(Generator generator, float extent, int maxDepth);
-  void generate(Scene scene, float extent, int maxDepth) {
-    generate(Generator{sceneFunction(scene, extent)}, extent, maxDepth);
-    scene_ = scene;
-  }
-  bool isPlanet() const { return scene_ == Scene::Planet; }
+  void generate(FieldSources sources, float extent, int maxDepth);
+  void generate(Scene scene, float extent, int maxDepth);
+  const std::optional<SourceIdentity>& sourceIdentity() const { return identity_; }
+  double planetRadius() const { return generator_.planetRadius; }
+  bool isPlanet() const { return planetRadius() > 0; }
   bool generated() const { return bool(generator_.density); }
 
   bool hasEdits() const { return !nodes_.empty() && nodes_[0].editsBelow != 0; }
@@ -414,7 +408,8 @@ private:
   void markChanged(u32 node) const;
 
   Generator generator_;
-  std::optional<Scene> scene_;
+  std::optional<SourceIdentity> identity_;
+  std::optional<Scene> scene_; // Only the built-in overload can write a v4 scene ID.
   std::optional<Bounds> changed_;
   mutable u64 revision_ = 0;
   size_t budgetBytes_ = 64u << 20;

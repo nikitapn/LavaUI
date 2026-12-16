@@ -38,8 +38,7 @@ inline double noise(double x, double y, double z) {
   return l + w * (plane(k + 1) - l);
 }
 
-inline float density(const vec3& p, float extent) {
-  const double r = radius(extent);
+inline double rock(const vec3& p, double r) {
   const double x = double(p.x) / r, y = double(p.y) / r, z = double(p.z) / r;
   const double radial = std::sqrt(x*x + y*y + z*z);
   // Value noise has partials bounded by 2 * max(smoothstep') = 3.
@@ -53,7 +52,13 @@ inline float density(const vec3& p, float extent) {
     amplitude *= 0.32;
     frequency *= 2;
   }
-  const double rock = (radial - 1 - height) / 2.2;
+  return r * ((radial - 1 - height) / 2.2);
+}
+
+// Both inputs are distances in volume units. Keep double precision through
+// the subtraction so a shared corner rounds only once at the field boundary.
+inline double carveCaves(const vec3& p, double r, double base) {
+  const double x = double(p.x) / r, y = double(p.y) / r, z = double(p.z) / r;
 
   // Two winding galleries. Vary both burial depth and latitude so the
   // roof breaks through only in scattered valleys. The extra slope is
@@ -63,7 +68,12 @@ inline float density(const vec3& p, float extent) {
     const double v = c - 0.052 * std::sin(5*a) - 0.025 * std::sin(4*(b-1));
     return (0.012 - std::sqrt(h*h + v*v)) / 1.5;
   };
-  return float(r * std::max({rock, tunnel(x, z, y), tunnel(y, x, z)}));
+  return std::max({base, r * tunnel(x, z, y), r * tunnel(y, x, z)});
+}
+
+inline float density(const vec3& p, float extent) {
+  const double r = radius(extent);
+  return float(carveCaves(p, r, rock(p, r)));
 }
 
 } // namespace planet

@@ -739,6 +739,9 @@ void BrickField::bakeEdges(const DensityFn& sdf, u32 node, bool materialising) c
 
 void BrickField::generate(Generator generator, float extent, int maxDepth) {
   if (!generator.density) throw std::invalid_argument("missing voxel generator");
+  if (!std::isfinite(extent) || extent <= 0) throw std::invalid_argument("invalid voxel extent");
+  if (!std::isfinite(generator.planetRadius) || generator.planetRadius < 0)
+    throw std::invalid_argument("invalid planet radius");
   const size_t budget = budgetBytes_, edits = editBudgetBytes_;
   *this = BrickField{};
   budgetBytes_ = budget;

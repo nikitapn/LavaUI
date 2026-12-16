@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A and 7B are implemented. The remaining phases describe planned work.
+Phases 7A through 7B.1 are implemented. The remaining phases describe planned work.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -16,7 +16,10 @@ The binary layout below documents the current implementation.
 |---|---|---|
 | 7A | Indexed v4 snapshots and independent page decoding | Read any page without its neighbours. Compare meshes against v3 at several distances. |
 | 7B | Bounded cache for decoded edits | Revisit evicted edits under a tiny budget. Verify brush queries, seams, undo and CPU/GPU agreement. |
-| Before 7C | Separate terrain, recipe and edit sources. Share page I/O and index exact edit coverage. | Locate edits from metadata alone. Reject mismatched source IDs and unsupported file versions. |
+| 7B.1 | Compose terrain and procedural sources beneath edits | Preserve exact planet output for both CMS and Dual Contouring. |
+| 7B.2 | Load versioned `.procedural` recipes | Reproduce the planet preset and apply its caves to a separate terrain. |
+| 7B.3 | Stream a `.planet` tile pyramid with shared page I/O | Bake a synthetic planet and verify shared signs across faces and levels. |
+| 7B.4 | Bind v5 edits to the source identities and index exact edit coverage | Locate edits from metadata alone. Reject mismatches, replace the demo snapshot and retire older formats. |
 | 7C | Persist derived coarse edit bricks independently of the terrain pyramid | An orbital view of a densely edited planet reads coarse data without loading all fine pages. |
 | 7D | Asynchronous requests and prefetch | Fly faster than disk throughput without blocking the frame or showing unedited terrain. |
 | 7E | Incremental saves and recovery | Interrupt saves at each write boundary. Reopen the last complete generation and compact without changing the field. |
@@ -150,6 +153,29 @@ The zero-budget tests compare against an in-memory field, visit near
 and far cuts, and check sculpting, paint, raycasts, undo, snapshot bytes
 and watertightness. The Vulkan test compares CPU and device meshes after
 eviction and return.
+
+## 7B.1. Composable field sources
+
+[FieldSources](../Sources/CLavaForgeCMS/voxel/cms/field_sources.hpp) accepts
+one base. A procedural recipe can provide that base itself or modify the
+density and materials of a supplied terrain. A modifier can require a
+particular terrain ID. The field validates the combination and binds the
+callbacks once when the volume opens. Both meshers, picking and the first
+stroke then use the same generator. Authored bricks retain final density
+and material values, including any rock used to fill a procedural cave.
+
+The source identity records the optional terrain and recipe IDs, evaluator
+revision, extent and actual brick depth. Each ID is an unseeded XXH3-128
+digest in canonical byte order, matching `xxhsum -H128`. The built-in presets
+use their canonical scene name as the recipe content. The revision tracks
+changes to the evaluator. Custom callbacks without an identity remain
+transient. V4 still writes only built-in scene IDs and rejects external
+sources before writing any bytes.
+
+The 31-step [descent benchmark](forge-adaptive-voxels.md#refinement-during-descent)
+produced byte-identical chunk origins, vertices and indices before and after
+7B.1 for each CPU mesher. The composed planet test also compares separate
+rock and cave callbacks against the single preset at orbital and cave views.
 
 ## 7C–7E. Streaming design
 

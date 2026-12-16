@@ -464,6 +464,7 @@ fixed and exclude generation, uploads, editor UI and presentation.
 #### Refinement during descent
 
 The benchmark below runs the CPU mesher synchronously at 31 fixed heights.
+It uses CMS by default. Pass `--dc` for Dual Contouring on the same flight.
 It descends from 20 km above the north pole to 4 m, climbs to 150 m and
 repeats the last stretch. It uses the editor's orbital adjustment with
 a 640 px camera focal length and a 32 px target. Preparation includes
@@ -473,7 +474,22 @@ bytes and simulated upload batches. No renderer or GPU is required.
 ```bash
 ninja -C build Sources/CLavaForgeCMS/cms_descent
 build/Sources/CLavaForgeCMS/cms_descent
+build/Sources/CLavaForgeCMS/cms_descent --dc
 ```
+
+The 7B.1 comparison used the median total preparation time of three runs
+per configuration. A headless version of the same flight attached a Vulkan
+compute context on an RTX 3060 Laptop with validation off. These timings
+include compute transfers and exclude the renderer's mesh uploads and drawing.
+
+| Mesher | CPU preparation | Vulkan preparation | Triangles at 4 m | Upload bytes over flight | Batches |
+|---|---:|---:|---:|---:|---:|
+| CMS | 668 ms | 750 ms | 390,902 | 228,761,064 | 61 |
+| DC | 1,042 ms | 639 ms | 191,732 | 116,867,016 | 39 |
+
+DC roughly halved geometry and cut Vulkan preparation time by 15% on
+this flight. CMS prepared the same views faster on the CPU. Compare
+end-to-end frame times with real mesh uploads before choosing a default.
 
 Three paired optimized runs compared the same samples with commit
 `803caa3`. Median preparation time per sample fell from **104.9 ms to

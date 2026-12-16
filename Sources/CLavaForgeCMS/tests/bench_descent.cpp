@@ -6,11 +6,17 @@
 #include <chrono>
 #include <cstdio>
 #include <memory>
+#include <string_view>
 
-int main() {
+int main(int argc, char** argv) {
+  if (argc > 2 || (argc == 2 && std::string_view(argv[1]) != "--dc")) {
+    std::fprintf(stderr, "usage: cms_descent [--dc]\n");
+    return 2;
+  }
   using Clock = std::chrono::steady_clock;
   std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
   auto* vol = owner.get();
+  lf_cms_set_dual_contour(vol, argc == 2);
   constexpr float extent = 16384, pole = 10073.427734f;
   constexpr int budget = 4 * 1024 * 1024;
   bool initial = true;

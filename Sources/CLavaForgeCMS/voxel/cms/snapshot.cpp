@@ -14,7 +14,6 @@ namespace cms {
 namespace {
 using namespace snapshot;
 
-constexpr u32 kGeneratorRevision = 1;
 constexpr u32 kHeaderBytes = 24, kEntryBytes = 72, kFooterBytes = 8;
 constexpr u32 kPageBytes = 64 * 1024;
 constexpr u32 kMinBrickBytes = 25 + 5 + kBrickVol + 3 * kBrickVol / 8 + 1;

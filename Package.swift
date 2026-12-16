@@ -503,7 +503,7 @@ var targets: [Target] = [
             // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
             .headerSearchPath("../../canvas/third-party/taskflow"),
         ] + tracyCxxSettings,
-        linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd")]
+        linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd"), .linkedLibrary("xxhash")]
     ),
     // Scene, picking and the buffer-set book (math and Transform live in
     // ForgeSDK's LavaForgeMath so scripts share them). No engine, no GPU and

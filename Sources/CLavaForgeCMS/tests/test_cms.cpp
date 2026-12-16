@@ -1027,6 +1027,138 @@ TEST(CmsGenerated, LargeFieldOnlyMaterialisesRequestedLevels) {
   EXPECT_EQ(f.liveBricks(), resident);
 }
 
+TEST(CmsSources, ComposedPlanetMatchesPresetInBothMeshers) {
+  constexpr float extent = 16384;
+  const double radius = planet::radius(extent);
+  TerrainSource rock{contentId("noise rock"), radius,
+                     [radius](const vec3& p) { return planet::rock(p, radius); }};
+  ProceduralSource caves{contentId("galleries"), 1, TerrainModifier{planet::carveCaves}};
+  BrickField preset, composed;
+  preset.generate(Scene::Planet, extent, 13);
+  composed.generate(FieldSources{rock, caves}, extent, 13);
+  EXPECT_EQ(composed.planetRadius(), preset.planetRadius());
+  EXPECT_NE(composed.sourceIdentity(), preset.sourceIdentity());
+  const vec3 cave(0, 0, 9870);
+  ASSERT_LT(rock.density(cave), 0);
+  ASSERT_GT(composed.sample(cave), 0);
+  EXPECT_EQ(composed.sample(cave), preset.sample(cave));
+  for (bool dc : {false, true}) {
+    BrickMesher a, b;
+    a.setDualContour(dc);
+    b.setDualContour(dc);
+    for (float z : {30000.f, 9900.f}) {
+      SCOPED_TRACE(::testing::Message() << "dc=" << dc << " z=" << z);
+      const LodView view{vec3(0, 0, z), 360, 32};
+      a.setView(view);
+      b.setView(view);
+      a.refreshView(preset);
+      b.refreshView(composed);
+      ASSERT_FALSE(a.mesh().indices.empty());
+      ASSERT_EQ(a.mesh().indices, b.mesh().indices);
+      auto compare = [](const auto& lhs, const auto& rhs) {
+        ASSERT_EQ(lhs.size(), rhs.size());
+        for (size_t i = 0; i < lhs.size(); ++i)
+          for (int axis = 0; axis < 3; ++axis)
+            ASSERT_EQ(std::bit_cast<u32>(float(lhs[i][axis])), std::bit_cast<u32>(float(rhs[i][axis])));
+      };
+      compare(a.mesh().positions, b.mesh().positions);
+      compare(a.mesh().normals, b.mesh().normals);
+    }
+  }
+}
+
+TEST(CmsSources, EditsOwnComposedDensityAndMaterial) {
+  TerrainSource terrain{contentId("sphere r=2 clay"), 2, sceneFunction(Scene::Sphere),
+                        [](const vec3&) -> u8 { return 2; }};
+  TerrainModifier hollow{
+    [](const vec3& p, double r, double base) {
+      return std::max(base, r * 0.25 - double(hlslpp::length(p)));
+    },
+    [](const vec3&, u8 material) -> u8 { return material + 1; }, terrain.id};
+  ProceduralSource recipe{contentId("hollow 0.25"), 1, hollow};
+  BrickField a, b;
+  a.generate(FieldSources{terrain, std::nullopt}, 3, 6);
+  EXPECT_EQ(a.planetRadius(), 2);
+  EXPECT_LT(a.sample(vec3(0)), 0);
+  const auto center = a.cellIndexOf(vec3(0));
+  EXPECT_EQ(a.cornerMaterial(center), 2);
+  EXPECT_FALSE(a.sourceIdentity()->procedural);
+
+  a.generate(FieldSources{terrain, recipe}, 3, 6);
+  b.generate(FieldSources{terrain, recipe}, 3, 6);
+  EXPECT_EQ(a.sourceIdentity(), b.sourceIdentity());
+  EXPECT_EQ(a.sample(vec3(0)), 0.5f);
+  EXPECT_EQ(a.cornerMaterial(center), 3);
+  const auto hit = a.raycast(vec3(0), vec3(1, 0, 0));
+  ASSERT_TRUE(hit);
+  EXPECT_NEAR(float(hit->x), 0.5f, a.cellSize());
+  auto fill = sphereStroke(true, vec3(0), 0.3f);
+  fill.material = 1;
+  a.applyStroke(fill);
+  a.applyStroke(sphereStroke(false, vec3(0.22f, 0, 0), 0.1f));
+  EXPECT_LT(a.sample(vec3(0)), 0);
+  EXPECT_EQ(a.cornerMaterial(center), 1);
+  EXPECT_EQ(b.sample(vec3(0)), 0.5f);
+  EXPECT_EQ(b.cornerMaterial(center), 3);
+  EXPECT_EQ(a.sourceIdentity(), b.sourceIdentity());
+  std::stringstream out;
+  EXPECT_THROW(a.save(out), std::logic_error);
+  EXPECT_TRUE(out.str().empty());
+  ASSERT_TRUE(a.undo());
+  ASSERT_TRUE(a.undo());
+  EXPECT_EQ(a.sample(vec3(0)), 0.5f);
+  EXPECT_EQ(a.cornerMaterial(center), 3);
+}
+
+TEST(CmsSources, CanonicalXxh3Identity) {
+  // printf sphere | xxhsum -H128
+  constexpr ContentId expected{0xbb, 0xa6, 0x87, 0xdb, 0x0f, 0xcf, 0xa3, 0xa3,
+                               0xbf, 0x1b, 0xd4, 0x71, 0x73, 0xe9, 0x8b, 0x8f};
+  EXPECT_EQ(contentId("sphere"), expected);
+  EXPECT_NE(contentId(std::string_view("sphere\0", 7)), expected);
+}
+
+TEST(CmsSources, IdentityIncludesDomainContentAndEvaluator) {
+  BrickField field;
+  field.generate(Scene::Sphere, 3, 6);
+  const auto id = field.sourceIdentity();
+  ASSERT_TRUE(id);
+  EXPECT_FALSE(id->terrain);
+  EXPECT_EQ(id->procedural, contentId("sphere"));
+  std::stringstream out;
+  field.save(out);
+  field.load(out);
+  EXPECT_EQ(field.sourceIdentity(), id);
+  field.generate(Scene::Sphere, 4, 6);
+  EXPECT_NE(field.sourceIdentity(), id);
+  field.generate(Scene::Sphere, 3, 5);
+  EXPECT_NE(field.sourceIdentity(), id);
+  field.generate(Scene::Box, 3, 6);
+  EXPECT_NE(field.sourceIdentity(), id);
+  ProceduralSource recipe{*id->procedural, id->evaluatorRevision + 1, Generator{sceneFunction(Scene::Sphere)}};
+  field.generate(FieldSources{std::nullopt, recipe}, 3, 6);
+  EXPECT_NE(field.sourceIdentity(), id);
+  EXPECT_FALSE(field.isPlanet());
+  field.generate(Generator{sceneFunction(Scene::Sphere)}, 3, 6);
+  EXPECT_FALSE(field.sourceIdentity());
+}
+
+TEST(CmsSources, RejectsInvalidCombinationsBeforeReplacingField) {
+  BrickField f;
+  f.generate(Scene::Sphere, 3, 6);
+  const auto original = f.sourceIdentity();
+  TerrainSource terrain{contentId("rock"), 2, sceneFunction(Scene::Sphere)};
+  ProceduralSource base{contentId("box"), 1, Generator{sceneFunction(Scene::Box)}};
+  ProceduralSource caves{contentId("caves"), 1,
+                         TerrainModifier{planet::carveCaves, {}, contentId("different rock")}};
+  EXPECT_THROW(f.generate(FieldSources{}, 3, 6), std::invalid_argument);
+  EXPECT_THROW(f.generate(FieldSources{std::nullopt, caves}, 3, 6), std::invalid_argument);
+  EXPECT_THROW(f.generate(FieldSources{terrain, base}, 3, 6), std::invalid_argument);
+  EXPECT_THROW(f.generate(FieldSources{terrain, caves}, 3, 6), std::invalid_argument);
+  EXPECT_EQ(f.sourceIdentity(), original);
+  EXPECT_EQ(f.sample(vec3(0)), -2);
+}
+
 TEST(CmsPlanet, OrbitToSurfaceAndBack) {
   BrickField f;
   f.generate(Scene::Planet, 16384, 13);

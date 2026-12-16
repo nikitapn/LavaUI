@@ -1,8 +1,9 @@
 # Forge planet assets
 
 **Design for the next format revision.** Forge currently has a built-in
-[planet generator](../Sources/CLavaForgeCMS/voxel/planet.hpp) and
-[paged v4 edits](forge-voxel-paging.md). External `.planet` and
+[planet generator](../Sources/CLavaForgeCMS/voxel/planet.hpp),
+[in-memory source composition](forge-voxel-paging.md#7b1-composable-field-sources)
+and [paged v4 edits](forge-voxel-paging.md). External `.planet` and
 `.procedural` assets are planned. Bake expensive terrain once, evaluate
 local detail on demand and store each player's changes separately.
 
@@ -199,7 +200,8 @@ Overhangs, arches and karst caves need voxels. Keep them local:
 
 1. Read the planet's elevation pyramid at a coarse bake with face seams and
    the nested-sample rule from [What changes with distance](#what-changes-with-distance).
-   `planet::density` samples it in place of its noise height.
+   Supply a `TerrainSource` that samples the tiles in place of `planet::rock`.
+   The same `planet::carveCaves` modifier can operate on either base.
 2. Write the offline baker for levels 1 and 2. It is a CLI tool with
    checkpoints. Level 1 runs on the CPU. Level 2 may use the GPU.
 3. Add the level 3 detail operation to the recipe evaluator.
@@ -210,8 +212,11 @@ byte-identical output for the same seed and generator revision.
 
 ## Identity and format policy
 
-The scene paths locate files. A content ID identifies the exact terrain
-used to create a save. Store the planet ID, recipe ID and evaluator revision
+The scene paths locate files. Use XXH3-128 content IDs for terrain and
+recipes. Hash canonical terrain data incrementally during the bake and
+publish the ID in the header so opening a planet requires no full scan.
+Use XXH3-64 checksums for individual tiles and v5 edit pages.
+Store the planet ID, recipe ID and evaluator revision
 alongside the volume extent and lattice depth in the edit header. Include
 explicit absence for optional inputs. Moving assets preserves their IDs.
 Changing terrain or cave parameters changes the corresponding ID.
