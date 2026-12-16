@@ -5,6 +5,7 @@
 #include "voxel/cms/snapshot.hpp"
 #include "snapshot_io.hpp"
 #include "edit_pages.hpp"
+#include "parallel.hpp"
 
 #include <fstream>
 #include <istream>
@@ -14,7 +15,7 @@
 namespace cms {
 
 size_t BrickField::save(std::ostream& out) const {
-  EditPages::Batch batch(pages_.get(), 1);
+  EditPages::Batch batch(pages_.get(), workerCount());
   return snapshot::save(out, *this);
 }
 
@@ -66,6 +67,15 @@ void BrickField::attach(std::istream& in, std::shared_ptr<std::istream> file,
     f.setEdited(node, true);
     if (file) f.pages_->bind(node, edit.page, edit.slot);
     nodes.push_back(node);
+  }
+  // The tree is complete, so every branch node now exists.
+  if (file) {
+    for (const auto& ancestor : index->derived()) {
+      u32 node = 0;
+      for (int bit = ancestor.depth - 1; bit >= 0; --bit)
+        node = f.nodes_[node].child0 + ancestor.index.octant(bit);
+      f.pages_->bindDerived(node, ancestor.page, ancestor.slot);
+    }
   }
   // A borrowed stream may not outlive this call. Materialise every edit.
   if (!file) {

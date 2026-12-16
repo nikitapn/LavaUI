@@ -901,7 +901,7 @@ TEST(CmsGenerated, CoarseBrickUsesItsOwnLattice) {
   }
   // Cached levels never enter the snapshot: only the header and footer.
   std::stringstream bytes;
-  EXPECT_EQ(generated.save(bytes), 73u);
+  EXPECT_EQ(generated.save(bytes), 77u);
 }
 
 TEST(CmsGenerated, FineEditInCoarseGroundRoundTripsAndUndoesExactly) {
@@ -1847,6 +1847,7 @@ TEST(CmsFieldIo, GeneratedPagesAreIndependentlyAddressable) {
   ASSERT_GE(index.pages().size(), 2u);
   std::streamsize payload = 0;
   for (const auto& p : index.pages()) payload += p.storedBytes;
+  for (const auto& p : index.derivedPages()) payload += p.storedBytes;
   EXPECT_EQ(buf.bytes, std::streamsize(buf.str().size()) - payload);
   EXPECT_EQ(index.edits().size(), f.nodes()[0].editsBelow);
   EXPECT_EQ(index.identity(), *f.sourceIdentity());
@@ -2408,6 +2409,91 @@ TEST(CmsBrickCache, FilePagesReloadAcrossCutsEditsAndUndo) {
   EXPECT_EQ(snapshot(paged), original);
   cpu.update(paged, bounds->lo, bounds->hi);
   compare(near);
+}
+
+// 7C: a file carries the ancestors of its edits. From orbit a densely
+// edited planet reads only those coarse pages, never the fine edits, and
+// produces the mesh the resident field does. Edits and undo fall back to
+// deriving the ancestors they touch, and a save writes the same bytes.
+TEST(CmsBrickCache, OrbitReadsPersistedAncestorsInsteadOfFineEdits) {
+  BrickField resident;
+  resident.generate(Scene::Planet, 16384, 13);
+  const auto top = resident.raycast(vec3(0, 30000, 0), vec3(0, -1, 0), 60000);
+  ASSERT_TRUE(top);
+  std::mt19937 rng(11);
+  std::uniform_real_distribution<float> U(-1500.f, 1500.f);
+  for (int k = 0; k < 160; ++k) {
+    const vec3 probe(U(rng), 30000, U(rng));
+    const auto hit = resident.raycast(probe, vec3(0, -1, 0), 60000);
+    ASSERT_TRUE(hit);
+    // Large overlapping strokes cover the coarse lattice an orbital cut
+    // samples, the case that used to read every fine page beneath it.
+    auto s = sphereStroke(k % 3 == 0, *hit, 40.0f + float(k % 4) * 10);
+    s.targetDepth = 9 + k % 2;
+    s.material = u8(k % 5);
+    resident.applyStroke(s);
+  }
+  ASSERT_GT(resident.nodes()[0].editsBelow, 500u);
+  const auto original = snapshot(resident);
+  char path[] = "/tmp/cms-ancestors-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  {
+    std::ofstream file(path, std::ios::binary);
+    file << original;
+  }
+  std::ifstream probe(path, std::ios::binary);
+  const SnapshotIndex index(probe);
+  EXPECT_EQ(index.edits().size(), resident.nodes()[0].editsBelow);
+  EXPECT_FALSE(index.derived().empty());
+
+  BrickField paged;
+  paged.setCacheBudget(0);
+  paged.setEditCacheBudget(0);
+  paged.loadFile(path);
+  std::remove(path);
+  const LodView orbit{vec3(0, 30000, 0), 480, 24};
+  const LodView near{*top + vec3(30, 40, 0), 480, 12};
+  BrickMesher cpu;
+  const auto compare = [&](const LodView& view) {
+    BrickMesher reference;
+    reference.setView(view);
+    reference.rebuild(resident);
+    cpu.setView(view);
+    cpu.refreshView(paged);
+    ASSERT_GT(cpu.stats().tris, 0u);
+    EXPECT_EQ(canonical(cpu.mesh()), canonical(reference.mesh()));
+    EXPECT_EQ(cpu.stats().openLoops, 0u);
+  };
+  compare(orbit);
+  std::printf("%zu edits in %zu pages, %zu ancestors in %zu pages, %zu bytes; orbit read %llu ancestor pages\n",
+              index.edits().size(), index.pages().size(), index.derived().size(), index.derivedPages().size(),
+              original.size(), (unsigned long long)paged.cacheStats().derivedPageReads);
+  EXPECT_EQ(paged.cacheStats().pageReads, 0u) << "orbit read fine edit pages";
+  EXPECT_GT(paged.cacheStats().derivedPageReads, 0u);
+  EXPECT_LE(paged.cacheStats().derivedPageReads, index.derivedPages().size());
+
+  compare(near);
+  const auto fine = paged.cacheStats().pageReads;
+  EXPECT_GT(fine, 0u);
+  compare(orbit);
+  EXPECT_EQ(paged.cacheStats().pageReads, fine) << "returning to orbit re-read fine pages";
+  EXPECT_EQ(snapshot(paged), original);
+
+  // A stroke retires the ancestors it reaches. Those are derived again from
+  // the fine edits, the rest still come from the file.
+  auto s = sphereStroke(false, *top, 9.0f);
+  s.targetDepth = 12;
+  for (auto* f : {&resident, &paged}) f->applyStroke(s);
+  cpu.update(paged, s.aabbLo(), s.aabbHi());
+  compare(orbit);
+  compare(near);
+  EXPECT_EQ(snapshot(paged), snapshot(resident));
+  ASSERT_TRUE(paged.undo());
+  ASSERT_TRUE(resident.undo());
+  compare(orbit);
+  EXPECT_EQ(snapshot(paged), original);
 }
 
 TEST(CmsBrickCache, DirtyEditsCanSpillBeforeTheFirstSave) {

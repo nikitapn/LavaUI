@@ -14,15 +14,21 @@ struct SnapshotBrick {
   Brick data;
 };
 
-// A v5 edit overlay. Opening reads the header, page directory and edit tree,
-// which together locate every authored brick without touching a payload.
+// A v5 edit overlay. Opening reads the header, page directories and edit
+// tree, which together locate every authored brick and every derived
+// ancestor without touching a payload.
+//
+// Derived pages hold the ancestors of the edits, exactly as the field would
+// derive them from the fine edits and the sources. They let a distant cut read
+// one coarse brick instead of every fine page below it. They carry no user
+// data: a writer may omit them and a reader may ignore them.
 class SnapshotIndex {
 public:
   struct Page {
     u64 offset;
     u32 storedBytes, decodedBytes, brickCount;
     u64 checksum;
-    u32 firstEdit; // derived: index into edits()
+    u32 firstEdit; // computed on open: index into edits() or derived()
   };
   // Pre-order of the edit tree, which is also Morton order of each edit's
   // first maximum-depth brick. Page records follow the same order.
@@ -39,6 +45,10 @@ public:
   int depth() const { return identity_.brickDepth; }
   const std::vector<Page>& pages() const { return pages_; }
   const std::vector<Edit>& edits() const { return edits_; }
+  // Branch nodes of the edit tree in pre-order. Empty when the file stores
+  // no derived pages.
+  const std::vector<Page>& derivedPages() const { return derivedPages_; }
+  const std::vector<Edit>& derived() const { return derived_; }
 
   // The edit covering a maximum-depth brick, if any. Exact: untouched space
   // between two edits of one page reports no edit.
@@ -48,11 +58,13 @@ public:
     return edit ? std::optional<size_t>(edits_[*edit].page) : std::nullopt;
   }
   std::vector<SnapshotBrick> readPage(std::istream& in, size_t page) const;
+  // Includes each brick's hidden crossing counts.
+  std::vector<SnapshotBrick> readDerivedPage(std::istream& in, size_t page) const;
 
 private:
   SourceIdentity identity_{};
-  std::vector<Page> pages_;
-  std::vector<Edit> edits_;
+  std::vector<Page> pages_, derivedPages_;
+  std::vector<Edit> edits_, derived_;
 };
 
 // For diagnostics: the terrain and recipe IDs as hex, the evaluator, extent

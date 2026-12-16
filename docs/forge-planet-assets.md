@@ -342,7 +342,7 @@ byte-identical output for the same seed and generator revision.
 The scene paths locate files. Use XXH3-128 content IDs for terrain and
 recipes. Hash canonical terrain data incrementally during the bake and
 publish the ID in the header so opening a planet requires no full scan.
-Use XXH3-64 checksums for individual tiles and v5 edit pages.
+Use XXH3-64 checksums for individual tiles and edit pages.
 Store the planet ID, recipe ID and evaluator revision
 alongside the volume extent and lattice depth in the edit header. Include
 explicit absence for optional inputs. Moving assets preserves their IDs.
@@ -355,7 +355,7 @@ for clear errors. The next writer and reader can change together without
 retaining migration code for earlier snapshots. This policy is independent
 of content identity. Two different planets can use the same format revision.
 
-Since 7B.4 the engine reads and writes only `.cms` v5. Every editable
+The engine reads and writes only the current `.cms` revision, v5. Every editable
 object generates from a deterministic source plus sparse edits.
 [ForgeDemo's terrain](../Examples/ForgeDemo/Terrain_41.cms) was converted
 from baked v2 and verified against it. Eager baking remains for computation
@@ -369,8 +369,8 @@ original file is left as it was.
   and memory accounting. Give terrain tiles and edit bricks distinct keys,
   payloads, budgets and eviction rules. Only edits need dirty writeback.
 - Put exact edit coverage in the index. Done in v5: opening reads only the
-  header, directory and edit tree. Once 7C lands, drawing the overview
-  should also avoid fine edit pages.
+  header, directories and edit tree. Since 7C the overview reads
+  persisted ancestors instead of fine edit pages.
 - Keep the planet's offline elevation pyramid separate from 7C's derived
   edit ancestors. Invalidate an ancestor when its source IDs or dependent
   edit generations change. Never invalidate shared terrain after a stroke.

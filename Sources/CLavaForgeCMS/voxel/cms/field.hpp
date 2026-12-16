@@ -228,6 +228,7 @@ public:
     size_t pinnedEditBytes = 0;
     size_t decodedPageBytes = 0;
     u64 pageReads = 0, pageEvictions = 0, spillWrites = 0;
+    u64 derivedPageReads = 0; // persisted ancestors, not included in pageReads
   };
   void setCacheBudget(size_t bytes);
   void setEditCacheBudget(size_t bytes);
@@ -349,6 +350,9 @@ public:
   // As loadFile, with a file and index the caller already opened and checked.
   void attachFile(std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index);
   Brick copyEdit(u32 node) const;
+  // The ancestor of edits at a branch node of the edit tree, as a cut would
+  // derive it: resident, from the file's derived pages, or freshly derived.
+  Brick derivedBrick(u32 node) const;
 
   const std::vector<FieldNode>& nodes() const { return nodes_; }
   // Slot-indexed, freed slots included: FieldNode::brick indexes it directly.
@@ -405,9 +409,11 @@ private:
   i8 uniformSign(const DensityFn& sdf, u32 node) const;
   u32 splitNode(u32 node) const;
   void fillCorners(const DensityFn& sdf, u32 node) const;
+  void fillCorners(const DensityFn& sdf, u32 node, Brick& b) const;
   void buildNode(const DensityFn& sdf, u32 self);
   HermiteEdge sourceEdge(const DensityFn& sdf, LatticeIndex g, LatticeIndex end, i64 stride) const;
   void bakeEdges(const DensityFn& sdf, u32 node, bool materialising = false) const;
+  void bakeEdges(const DensityFn& sdf, u32 node, Brick& b, bool materialising) const;
 
   float oldCornerValue(const EditRecord& rec, LatticeIndex g) const;
   void  resolveEdges(const Stroke& s, const EditRecord& rec, u32 node,

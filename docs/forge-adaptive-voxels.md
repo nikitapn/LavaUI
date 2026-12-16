@@ -524,8 +524,8 @@ validation enabled reported no errors.
 
 Forge reads and writes only [v5 edit overlays](forge-voxel-paging.md),
 following the [current-format-only policy](forge-planet-assets.md#identity-and-format-policy).
-A file stores the source identity, extent, maximum depth, authored bricks
-and an exact edit tree. Baked fields cannot be saved. The reader rebuilds
+A file stores the source identity, extent, maximum depth, authored bricks,
+their derived ancestors and an exact edit tree. Baked fields cannot be saved. The reader rebuilds
 edit counts, and occupancy once payloads are read.
 The camera cache, derived ancestors and undo history stay out of the file.
 Custom C++ generator callbacks have no persistent ID and cannot be saved.

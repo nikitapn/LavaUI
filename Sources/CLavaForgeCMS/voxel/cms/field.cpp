@@ -688,8 +688,11 @@ void BrickField::buildNode(const DensityFn& sdf, u32 self) {
 }
 
 void BrickField::fillCorners(const DensityFn& sdf, u32 node) const {
+  fillCorners(sdf, node, bricks_[nodes_[node].brick]);
+}
+
+void BrickField::fillCorners(const DensityFn& sdf, u32 node, Brick& b) const {
   const FieldNode& n = nodes_[node];
-  Brick& b = bricks_[n.brick];
   b.scale = nodeScale(n.depth);
   const i64 stride = brickStride(n.depth);
   const LatticeIndex base = n.index * kBrickCells;
@@ -723,8 +726,11 @@ HermiteEdge BrickField::sourceEdge(const DensityFn& sdf, LatticeIndex g, Lattice
 }
 
 void BrickField::bakeEdges(const DensityFn& sdf, u32 node, bool materialising) const {
+  bakeEdges(sdf, node, bricks_[nodes_[node].brick], materialising);
+}
+
+void BrickField::bakeEdges(const DensityFn& sdf, u32 node, Brick& b, bool materialising) const {
   const FieldNode& n = nodes_[node];
-  Brick& b = bricks_[n.brick];
   const i64 stride = brickStride(n.depth);
   const LatticeIndex base = n.index * kBrickCells;
   for (u32 axis = 0; axis < 3; ++axis)
@@ -884,6 +890,19 @@ void BrickField::setEditCacheBudget(size_t bytes) {
 
 Brick BrickField::copyEdit(u32 node) const { return *authoredBrick(node); }
 
+Brick BrickField::derivedBrick(u32 node) const {
+  const FieldNode& n = nodes_[node];
+  assert(n.editsBelow && !n.edited);
+  // Invalidation detaches every resident ancestor an edit could affect and
+  // forgets its persisted copy, so either one is current.
+  if (n.hasBrick()) return bricks_[n.brick];
+  if (pages_ && pages_->hasDerived(node)) return *pages_->readDerived(node);
+  Brick b;
+  fillCorners(generator_.density, node, b);
+  bakeEdges(generator_.density, node, b, false);
+  return b;
+}
+
 std::shared_ptr<const Brick> BrickField::authoredBrick(u32 node) const {
   const FieldNode& n = nodes_[node];
   assert(n.edited);
@@ -949,24 +968,40 @@ void BrickField::trimCache() const {
 
 void BrickField::finishGeneration(const std::vector<u32>& pending) const {
   EditPages::Batch batch(pages_.get(), pages_ ? std::min(pending.size(), workerCount()) : 0);
+  // Edits and persisted ancestors come from disk. Only the rest is derived.
+  std::vector<u8> loaded(pending.size());
   if (pages_) {
-    std::vector<std::pair<u64, u32>> reads;
-    for (const u32 i : pending)
-      if (nodes_[i].edited) reads.emplace_back(pages_->key(i), i);
+    std::vector<std::pair<u64, size_t>> reads;
+    for (size_t k = 0; k < pending.size(); ++k) {
+      const u32 i = pending[k];
+      if (nodes_[i].edited) reads.emplace_back(pages_->key(i), k);
+      else if (pages_->hasDerived(i)) reads.emplace_back(pages_->derivedKey(i), k);
+    }
     std::sort(reads.begin(), reads.end());
-    for (const auto& [_, node] : reads) {
-      restoreBrick(node);
+    for (const auto& [_, k] : reads) {
+      const u32 node = pending[k];
+      loaded[k] = 1;
+      if (nodes_[node].edited) {
+        restoreBrick(node);
+      } else {
+        // requestBlock attached the slot and gave it a fresh version.
+        Brick& b = bricks_[nodes_[node].brick];
+        const u64 version = b.version;
+        b = *pages_->readDerived(node);
+        b.owner = node;
+        b.version = version;
+      }
       bricks_[nodes_[node].brick].lastUse = epoch_;
     }
   }
   const DensityFn& sdf = generator_.density;
   parallelFor(pending.size(), [&](size_t k) {
-    if (!nodes_[pending[k]].edited) fillCorners(sdf, pending[k]);
+    if (!loaded[k]) fillCorners(sdf, pending[k]);
   });
   // Boundary edges read neighbouring corners, so finish the corner pass first.
   parallelFor(pending.size(), [&](size_t k) {
     refreshOccupancy(pending[k]);
-    if (!nodes_[pending[k]].edited) bakeEdges(sdf, pending[k]);
+    if (!loaded[k]) bakeEdges(sdf, pending[k]);
   });
   // Edge counts are now known and all workers have released their slots.
   trimEdits();
@@ -999,6 +1034,7 @@ void BrickField::bake(Scene scene, float extent, int brickDepth) {
 void BrickField::setEdited(u32 node, bool edited) {
   if (nodes_[node].edited == edited) return;
   if (!edited) forgetBacking(node);
+  else if (pages_) pages_->forgetDerived(node);
   nodes_[node].edited = edited;
   for (u32 i = node; i != ~0u; i = nodes_[i].parent) {
     if (edited) ++nodes_[i].editsBelow;
@@ -1128,6 +1164,7 @@ void BrickField::invalidateOverlay(const Bounds& bounds) {
     vec3 lo, hi;
     nodeBounds(i, lo, hi);
     if (hlslpp::any(hi < bounds.lo) || hlslpp::any(lo > bounds.hi)) return;
+    if (pages_) pages_->forgetDerived(i);
     n.uniform = inherited || n.editsBelow ? 0 : uniformSign(generator_.density, i);
     if (n.hasBrick()) {
       // A neighbour touching this brick's low faces reads its stored edges;

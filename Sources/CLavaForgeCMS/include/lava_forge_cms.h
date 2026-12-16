@@ -91,6 +91,9 @@ typedef struct LFCmsCacheStats {
   uint64_t page_reads;
   uint64_t page_evictions;
   uint64_t spill_writes;
+  /// Reads of persisted coarse ancestors. A distant view of an edited file
+  /// reads these instead of the fine pages counted in page_reads.
+  uint64_t derived_page_reads;
 } LFCmsCacheStats;
 
 /// Default 64 MiB per volume. Zero retains only pinned and edited bricks.

@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A through 7B.4 are implemented. The remaining phases describe planned work.
+Phases 7A through 7C are implemented. The remaining phases describe planned work.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -33,8 +33,8 @@ A page read seeks directly to its payload and verifies its checksum before
 decoding. No neighbouring corners, generator calls or camera state are
 needed to decode it.
 
-7B.4 replaced the v4 snapshot with v5, described below. Only the current
-revision is read: [older files are reported](forge-planet-assets.md#identity-and-format-policy),
+7B.4 replaced the v4 snapshot with v5, described below. 7C added its
+derived pages before any v5 file was in use, so the tag did not change. Only the current revision is read: [older files are reported](forge-planet-assets.md#identity-and-format-policy),
 not migrated. Section 7B describes which bytes remain resident.
 
 ### Binary layout
@@ -44,29 +44,32 @@ All scalars are little-endian. Records have no alignment padding.
 | Section | Contents in order |
 |---|---|
 | Header, 53 bytes | `CMSF`, u32 version 5, f32 half-extent, i32 maximum brick depth, u8 source flags (1 terrain, 2 recipe), 16-byte terrain ID, 16-byte recipe ID, u32 evaluator revision |
-| Data | Independent pages in octree traversal order, each at most 64 KiB decoded |
-| Directory, 28 bytes per page | u64 file offset, u32 stored bytes, u32 decoded bytes, u32 brick count, u64 payload checksum |
+| Data | Edit pages in octree traversal order, then derived pages, each at most 64 KiB decoded |
+| Directories, 28 bytes per page | Edit pages, then derived pages: u64 file offset, u32 stored bytes, u32 decoded bytes, u32 brick count, u64 payload checksum |
 | Edit tree | One byte per node in pre-order. A nonzero byte lists the octants holding edits below; zero marks an authored brick. |
-| Footer, 20 bytes | u64 edit tree bytes, u32 page count, u64 checksum of header, directory, tree and the preceding footer fields |
+| Footer, 24 bytes | u64 edit tree bytes, u32 edit page count, u32 derived page count, u64 checksum of header, directories, tree and the preceding footer fields |
 
 The header records the [source identity](#7b4-bound-edits-and-an-exact-index).
 An absent source has a cleared flag, a zero ID and, for the recipe, a zero
 revision. The footer lets the writer emit pages in one pass without seeking
-back. An unedited volume occupies 73 bytes. Each page is a Zstandard frame
+back. An unedited volume occupies 77 bytes. Each page is a Zstandard frame
 (level 1) or raw bytes when compression would not shrink it. Equal stored
 and decoded sizes denote raw data. Checksums use XXH3-64. Payloads must be
 contiguous. The *n*th zero byte of the tree is the *n*th record across the
 pages in order, so the tree alone gives every edit's depth, coordinates,
-page and slot. Octant order matches the Morton order used for lookups:
+page and slot. Likewise the *n*th nonzero byte is the *n*th derived record,
+the [ancestor](#7c-persisted-ancestors) at that branch. Derived pages cover
+every branch or none. Octant order matches the Morton order used for lookups:
 X contributes the low bit of each octant, Y the middle and Z the high bit.
 
 Each record carries f32 scale, u8 flags, 512 signed corner bytes, a
 192-byte mask of live edges and one four-byte Hermite record per set bit in
 ascending edge order. Material mode 0 means automatic, 1 adds one constant
 byte and 2 adds 512 bytes. The depth comes from the tree. The prefix counts
-used for runtime lookup are reconstructed on decode. Undo history,
-generated caches, derived ancestors and transient mesh IDs stay out of the
-snapshot.
+used for runtime lookup are reconstructed on decode. A derived record then
+adds a u16 count and, per edge whose span changes sign more than once,
+a u16 edge index and u32 crossing count in ascending edge order. Undo
+history, generated caches and transient mesh IDs stay out of the snapshot.
 
 ### First comparison
 
@@ -105,7 +108,7 @@ lifetime guarantee, so `load(stream)` materialises edits before trimming.
   boundary owners, sorts them by page and gives each a stable slot.
   Workers recompute occupancy after all corners are available. Both CPU
   and GPU meshers consume the same slots. Distant views can still read
-  many pages to derive ancestors. This motivates 7C.
+  many pages to derive ancestors. [7C](#7c-persisted-ancestors) persists them.
 - A brush restores affected bricks before mutation and disconnects their
   old file addresses. Undo owns before-images independently. If a cold
   brick has no up-to-date backing, eviction first writes a checksummed
@@ -230,13 +233,43 @@ records. The full-detail mesh (781,438 triangles), every lattice sign,
 material and crossing matched the baked file exactly. Opening it reads
 12,920 bytes.
 
-## 7C–7E. Streaming design
+## 7C. Persisted ancestors
 
-- **Distance.** Cache exact subsampled edit ancestors with first crossings,
-  hidden-crossing counts and dependency versions. Bind them to the planet
-  and recipe IDs. Invalidate affected ancestors and shared boundaries after
-  edits or undo. The fine edits remain authoritative. Use prebuilt elevation
-  tiles for the unedited landscape.
+A cut above edited bricks derives each coarse ancestor from the edits: its
+corners are subsampled edit values, and each edge keeps the first fine
+crossing and counts the others. Deriving an ancestor near the root reads
+every fine page its lattice passes through. Saving now writes the ancestor
+of every branch of the edit tree in its own derived pages. The header's
+source identity binds them, like the edits. Unedited terrain still comes
+from the `.planet` tiles and recipe.
+
+After a load, a requested ancestor with a persisted copy is read from its
+derived page, otherwise it is derived as before. Both give the same bytes,
+so meshes are unchanged. An ancestor depends only on the edits and sources
+inside its closed bounds, the same rule that already retires resident
+ancestors. A stroke or undo therefore forgets the persisted copies of
+the ancestors it retires, and those are derived from the fine edits until the next save.
+Nothing is written back. The fine edits stay authoritative. Saving takes
+each ancestor from the resident brick, the old file or a fresh derivation,
+in parallel batches.
+
+The acceptance test sculpts 160 overlapping strokes at depths 9 and 10 into
+a 3 km patch of the planet preset. This yields 9,577 edits in 165 pages
+and 2,653 ancestors in 53 derived pages, 4.3 MB in all. With a zero edit
+budget, an orbital view at 30 km read 4 derived pages and no fine page.
+With the derived pages disabled, the same view read 37 fine pages and
+re-read 33 when returning from the ground. Meshes matched the resident field at
+orbit, at 40 m above the edits, after a further stroke and after its undo.
+The saved bytes were identical after each round trip.
+
+The examples were rewritten with derived pages and their mesh hashes still match. Derived
+pages add about 30%: ForgePlanet is 919,758 bytes and the demo terrain
+1,948,443. Re-saving a loaded file takes 17 and 32 ms. Deriving every
+ancestor, as after a fresh load from a stream, takes 52 and 140 ms on a
+Ryzen 7 5800H.
+
+## 7D–7E. Streaming design
+
 - **Scheduling.** Request terrain tiles and edit pages for the same cut.
   Prioritise visible pages and pending brush queries, then read ahead along
   the flight path. Try 32 MiB of compressed read-ahead.

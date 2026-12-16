@@ -469,7 +469,7 @@ void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
   *out = {stats.budgetBytes, stats.residentBytes, stats.pinnedBytes,
           stats.editedBytes, stats.evictions, stats.editBudgetBytes,
           stats.pinnedEditBytes, stats.decodedPageBytes, stats.pageReads,
-          stats.pageEvictions, stats.spillWrites};
+          stats.pageEvictions, stats.spillWrites, stats.derivedPageReads};
 }
 
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,

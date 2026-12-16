@@ -172,7 +172,7 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - [ForgeProcedural](../../Examples/ForgeProcedural/scene.json) loads a
   [versioned recipe](../forge-planet-assets.md#procedural-recipes) with
   Glaze. Initialise the headers with `git submodule update --init third-party/glaze`.
-  Recipe edits are transient until v5 can bind source IDs.
+  Recipe edits save like any other, bound to the recipe's content ID.
 - Use [ForgePlanet](../../Examples/ForgePlanet/scene.json) for orbit and
   ground tests. Seed 9 always needs a view cut in the editor. Its default
   depth 13 is too large for a full bake. Keep instance translations,
