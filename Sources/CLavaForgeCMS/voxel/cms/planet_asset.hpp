@@ -32,8 +32,20 @@ public:
   double outerRadius() const;
   u32 levels() const;
   double elevation(u32 face, double u, double v, u32 level) const;
-  struct Stats { size_t residentBytes, pinnedBytes; u64 reads, evictions; };
+  struct Stats {
+    size_t residentBytes, pinnedBytes;
+    u64 reads, evictions; // reads include the roots and every prefetch
+    u64 prefetchReads, prefetchHits;
+  };
   Stats stats() const;
+  // Read ahead the tiles a cut from this view is likely to sample, nearest
+  // first, within `budget` compressed bytes. The cut's cell width at a
+  // distance d is about max(cellSize, pixelError * d / focalPx); a tile is
+  // wanted where its level's error is within 1/32 of that. Edge probes stop
+  // at 1/8, but corner samples near the surface refine further, and the
+  // tighter bound measured twice the useful reads with the same amplification.
+  // Replaces the previous read-ahead queue.
+  void prefetch(const vec3& eye, float focalPx, float pixelError, float cellSize, size_t budget) const;
 
 private:
   struct Store;

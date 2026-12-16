@@ -890,6 +890,39 @@ void BrickField::setEditCacheBudget(size_t bytes) {
 
 Brick BrickField::copyEdit(u32 node) const { return *authoredBrick(node); }
 
+// The same projected-error test as BrickCut, applied to the edit tree alone:
+// an ancestor fine enough for the view needs its derived page, and an edit
+// the cut reaches needs its own page. Balance can refine one ring further;
+// a page the plan misses is still read on demand.
+void BrickField::prefetch(vec3 eye, float focalPx, float pixelError, size_t budget) const {
+  if (!pages_ || !hasEdits() || !budget) return;
+  std::vector<std::pair<float, u32>> wanted;
+  const auto visit = [&](auto&& self, u32 node) -> void {
+    const FieldNode& n = nodes_[node];
+    if (!n.editsBelow) return;
+    vec3 lo, hi;
+    nodeBounds(node, lo, hi);
+    const float dist = hlslpp::length(hlslpp::max(hlslpp::max(lo - eye, eye - hi), vec3(0.0f)));
+    if (n.edited) {
+      if (!n.hasBrick() && pages_->onFile(node)) wanted.emplace_back(dist, node);
+      return;
+    }
+    const float error = cellSize() * float(brickStride(n.depth));
+    if (error * focalPx <= pixelError * dist) {
+      if (!n.hasBrick() && pages_->hasDerived(node)) wanted.emplace_back(dist, node);
+      return;
+    }
+    for (u32 k = 0; k < 8; ++k) self(self, n.child0 + k);
+  };
+  visit(visit, 0);
+  std::stable_sort(wanted.begin(), wanted.end(),
+                   [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<u32> nodes;
+  nodes.reserve(wanted.size());
+  for (const auto& w : wanted) nodes.push_back(w.second);
+  pages_->prefetch(nodes, budget);
+}
+
 Brick BrickField::derivedBrick(u32 node) const {
   const FieldNode& n = nodes_[node];
   assert(n.editsBelow && !n.edited);
@@ -970,6 +1003,10 @@ void BrickField::finishGeneration(const std::vector<u32>& pending) const {
   EditPages::Batch batch(pages_.get(), pages_ ? std::min(pending.size(), workerCount()) : 0);
   // Edits and persisted ancestors come from disk. Only the rest is derived.
   std::vector<u8> loaded(pending.size());
+  // A failed read must never leave a slot that looks like generated data.
+  // Every pending node was cold or new, and cold edits keep their backing,
+  // so retiring all of this request's slots restores the previous field.
+  try {
   if (pages_) {
     std::vector<std::pair<u64, size_t>> reads;
     for (size_t k = 0; k < pending.size(); ++k) {
@@ -978,6 +1015,14 @@ void BrickField::finishGeneration(const std::vector<u32>& pending) const {
       else if (pages_->hasDerived(i)) reads.emplace_back(pages_->derivedKey(i), k);
     }
     std::sort(reads.begin(), reads.end());
+    // Start every read at once on the I/O threads when the decoded pages
+    // fit the budget; otherwise they could evict each other before use.
+    if (reads.size() > 1 && pages_->budget() >= reads.size() * (64u << 10)) {
+      std::vector<u32> nodes;
+      nodes.reserve(reads.size());
+      for (const auto& [_, k] : reads) nodes.push_back(pending[k]);
+      pages_->prefetch(nodes, SIZE_MAX, false);
+    }
     for (const auto& [_, k] : reads) {
       const u32 node = pending[k];
       loaded[k] = 1;
@@ -1003,6 +1048,10 @@ void BrickField::finishGeneration(const std::vector<u32>& pending) const {
     refreshOccupancy(pending[k]);
     if (!loaded[k]) bakeEdges(sdf, pending[k]);
   });
+  } catch (...) {
+    for (const u32 node : pending) detachBrick(node);
+    throw;
+  }
   // Edge counts are now known and all workers have released their slots.
   trimEdits();
   trimCache();

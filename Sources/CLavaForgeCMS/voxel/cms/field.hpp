@@ -196,6 +196,7 @@ struct EditStats {
 
 class EditPages;
 class SnapshotIndex;
+namespace page { class File; }
 class BrickField {
 public:
   BrickField();
@@ -229,6 +230,7 @@ public:
     size_t decodedPageBytes = 0;
     u64 pageReads = 0, pageEvictions = 0, spillWrites = 0;
     u64 derivedPageReads = 0; // persisted ancestors, not included in pageReads
+    u64 prefetchReads = 0, prefetchHits = 0; // pages read ahead, and later used
   };
   void setCacheBudget(size_t bytes);
   void setEditCacheBudget(size_t bytes);
@@ -348,7 +350,11 @@ public:
   // assume the caller will keep the stream alive after load returns.
   void loadFile(const std::string& path);
   // As loadFile, with a file and index the caller already opened and checked.
-  void attachFile(std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index);
+  void attachFile(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index);
+  // Read ahead the edit and ancestor pages a cut from this view would use,
+  // nearest first, within `budget` compressed bytes. Only the field owner
+  // calls this; the reads complete on the I/O threads.
+  void prefetch(vec3 eye, float focalPx, float pixelError, size_t budget) const;
   Brick copyEdit(u32 node) const;
   // The ancestor of edits at a branch node of the edit tree, as a cut would
   // derive it: resident, from the file's derived pages, or freshly derived.
@@ -395,7 +401,7 @@ private:
   // Only the serial cut preparation grows this cache. Mesh workers read
   // stable node indices and slots after the cut has prepared all neighbours.
   friend class BrickCut;
-  void attach(std::istream& in, std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index);
+  void attach(std::istream* in, std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index);
   void trimCache() const;
   void trimEdits() const;
   std::shared_ptr<const Brick> authoredBrick(u32 node) const;

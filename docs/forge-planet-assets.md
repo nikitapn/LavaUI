@@ -95,7 +95,8 @@ The six roots stay pinned. A 64 MiB decoded tile cache per asset evicts
 fine tiles independently of edited bricks. In-flight samples retain a
 reference until they finish. The directory, decompression scratch and
 active references outside the cache are additional memory. Reads are
-synchronous on demand. The editor prepares the cut on its mesh worker.
+concurrent and can run ahead of the camera ([7D](forge-voxel-paging.md#7d-asynchronous-reads-and-read-ahead)).
+The editor prepares the cut on its mesh worker.
 
 Coarse samples are nested exactly. The difference between two bilinear
 levels reaches its extrema at fine cell corners. The baker adds each

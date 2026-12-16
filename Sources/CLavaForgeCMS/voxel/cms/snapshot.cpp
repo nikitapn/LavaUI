@@ -361,54 +361,68 @@ std::optional<size_t> SnapshotIndex::find(LatticeIndex finestBrick) const {
   return size_t(std::prev(it) - edits_.begin());
 }
 
-std::vector<SnapshotBrick> SnapshotIndex::readPage(std::istream& in, size_t page) const {
-  const auto& p = pages_.at(page);
-  const auto bytes = page::read(in, p.offset, p.storedBytes, p.decodedBytes,
-    [&](const auto& data) { return checksum(data) == p.checksum; });
+std::vector<SnapshotBrick> SnapshotIndex::decodePage(const std::vector<u8>& bytes, size_t page,
+                                                     bool derived) const {
+  const auto& p = (derived ? derivedPages_ : pages_)[page];
+  const auto& entries = derived ? derived_ : edits_;
   Reader r{bytes.data(), bytes.data() + bytes.size()};
   std::vector<SnapshotBrick> result;
   result.reserve(p.brickCount);
   for (u32 i = 0; i < p.brickCount; ++i) {
-    const auto& e = edits_[p.firstEdit + i];
-    result.push_back({e.depth, e.index, decode(r, e.depth, extent())});
+    const auto& e = entries[p.firstEdit + i];
+    result.push_back({e.depth, e.index, derived ? decodeDerived(r, e.depth, extent()) : decode(r, e.depth, extent())});
   }
   check(r.p == r.end, "CMS edits: page does not match index");
   return result;
 }
 
-std::vector<SnapshotBrick> SnapshotIndex::readDerivedPage(std::istream& in, size_t page) const {
-  const auto& p = derivedPages_.at(page);
-  const auto bytes = page::read(in, p.offset, p.storedBytes, p.decodedBytes,
-    [&](const auto& data) { return checksum(data) == p.checksum; });
-  Reader r{bytes.data(), bytes.data() + bytes.size()};
-  std::vector<SnapshotBrick> result;
-  result.reserve(p.brickCount);
-  for (u32 i = 0; i < p.brickCount; ++i) {
-    const auto& e = derived_[p.firstEdit + i];
-    result.push_back({e.depth, e.index, decodeDerived(r, e.depth, extent())});
-  }
-  check(r.p == r.end, "CMS edits: derived page does not match index");
-  return result;
+std::vector<SnapshotBrick> SnapshotIndex::readPage(std::istream& in, size_t page) const {
+  const auto& p = pages_.at(page);
+  return decodePage(page::read(in, p.offset, p.storedBytes, p.decodedBytes,
+    [&](const auto& data) { return checksum(data) == p.checksum; }), page, false);
 }
+
+std::vector<SnapshotBrick> SnapshotIndex::readPage(const page::File& file, size_t page) const {
+  const auto& p = pages_.at(page);
+  return decodePage(page::read(file, p.offset, p.storedBytes, p.decodedBytes,
+    [&](const auto& data) { return checksum(data) == p.checksum; }), page, false);
+}
+
+std::vector<SnapshotBrick> SnapshotIndex::readDerivedPage(const page::File& file, size_t page) const {
+  const auto& p = derivedPages_.at(page);
+  return decodePage(page::read(file, p.offset, p.storedBytes, p.decodedBytes,
+    [&](const auto& data) { return checksum(data) == p.checksum; }), page, true);
+}
+
+EditPages::EditPages() : cache_(std::make_shared<page::Cache<Page>>()) {}
+
+EditPages::EditPages(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index)
+    : file_(std::move(file)), index_(std::move(index)), cache_(std::make_shared<page::Cache<Page>>()) {}
 
 void EditPages::bind(u32 node, u32 page, u32 slot) {
   addresses_[node] = {page, slot, 0, 0};
 }
 
-void EditPages::drop(std::list<Cached>::iterator it) {
-  bytes_ -= it->bytes;
-  cached_.erase(it->key);
-  lru_.erase(it);
-  ++evictions_;
+namespace {
+size_t residentBytes(const std::vector<SnapshotBrick>& page) {
+  size_t size = page.capacity() * sizeof(SnapshotBrick);
+  for (const auto& b : page) size += b.data.bytes() - sizeof(Brick);
+  return size;
 }
+} // namespace
 
-void EditPages::trim() {
-  while (bytes_ > budget_ && lru_.size() > readers_) drop(std::prev(lru_.end()));
-}
-
-void EditPages::setBudget(size_t bytes) {
-  budget_ = bytes;
-  trim();
+page::Cache<EditPages::Page>::Load EditPages::loader(u64 key) const {
+  return [file = file_, index = index_, counters = counters_, key] {
+    std::shared_ptr<const Page> page;
+    if (key >= kDerived) {
+      page = std::make_shared<const Page>(index->readDerivedPage(*file, key - kDerived));
+      ++counters->derivedReads;
+    } else {
+      page = std::make_shared<const Page>(index->readPage(*file, key));
+      ++counters->pageReads;
+    }
+    return std::pair{page, residentBytes(*page)};
+  };
 }
 
 void EditPages::forget(u32 node) {
@@ -416,7 +430,7 @@ void EditPages::forget(u32 node) {
   if (it == addresses_.end()) return;
   const u64 key = it->second.key;
   if (key >= kSpill) {
-    if (const auto old = cached_.find(key); old != cached_.end()) drop(old->second);
+    cache_->erase(key);
     free_.push_back(u32(key - kSpill));
   }
   addresses_.erase(it);
@@ -433,6 +447,7 @@ bool EditPages::back(u32 node, const Brick& b) {
   encode(w, b);
   const u32 slot = free_.empty() ? nextSlot_ : free_.back();
   FILE* file = scratch_.get();
+  std::lock_guard lock(spillMutex_);
   if (w.bytes.size() > kSlotBytes || std::fseek(file, slot * kSlotBytes, SEEK_SET) ||
       std::fwrite(w.bytes.data(), 1, w.bytes.size(), file) != w.bytes.size() || std::fflush(file))
     return false;
@@ -446,63 +461,66 @@ bool EditPages::back(u32 node, const Brick& b) {
 std::shared_ptr<const Brick> EditPages::read(u32 node, int depth, float extent) {
   // File pages take each depth from the index. A spill record has only the node's.
   const auto addr = std::as_const(addresses_).at(node);
-  const u32 slot = addr.key < kSpill ? addr.slot : 0;
-  std::lock_guard lock(mutex_);
-  if (const auto it = cached_.find(addr.key); it != cached_.end()) {
-    lru_.splice(lru_.begin(), lru_, it->second);
-    const auto& page = lru_.front().data;
-    return {page, &(*page)[slot].data};
-  }
-  auto page = std::make_shared<Page>();
   if (addr.key < kSpill) {
-    *page = index_->readPage(*file_, addr.key);
-  } else {
-    std::vector<u8> bytes(addr.bytes);
-    FILE* file = scratch_.get();
-    check(!std::fseek(file, (addr.key - kSpill) * kSlotBytes, SEEK_SET) &&
-          std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size() &&
-          checksum(bytes) == addr.checksum, "CMS: cannot read spilled edit");
-    Reader r{bytes.data(), bytes.data() + bytes.size()};
-    page->push_back({u8(depth), LatticeIndex(0), decode(r, depth, extent)});
+    const auto page = cache_->get(addr.key, loader(addr.key));
+    return {page, &(*page)[addr.slot].data};
   }
-  ++reads_;
-  size_t size = page->capacity() * sizeof(SnapshotBrick);
-  for (const auto& edit : *page) size += edit.data.bytes() - sizeof(Brick);
-  bytes_ += size;
-  lru_.push_front({addr.key, size, page});
-  cached_[addr.key] = lru_.begin();
-  trim();
-  return {page, &(*page)[slot].data};
+  // Spill records are read synchronously, so the loader can borrow this.
+  const auto page = cache_->get(addr.key, [&] {
+    std::vector<u8> bytes(addr.bytes);
+    {
+      std::lock_guard lock(spillMutex_);
+      FILE* file = scratch_.get();
+      check(!std::fseek(file, (addr.key - kSpill) * kSlotBytes, SEEK_SET) &&
+            std::fread(bytes.data(), 1, bytes.size(), file) == bytes.size(), "CMS: cannot read spilled edit");
+    }
+    check(checksum(bytes) == addr.checksum, "CMS: cannot read spilled edit");
+    Reader r{bytes.data(), bytes.data() + bytes.size()};
+    auto spilled = std::make_shared<Page>();
+    spilled->push_back({u8(depth), LatticeIndex(0), decode(r, depth, extent)});
+    ++counters_->pageReads;
+    return std::pair{std::shared_ptr<const Page>(spilled), residentBytes(*spilled)};
+  });
+  return {page, &(*page)[0].data};
 }
 
 std::shared_ptr<const Brick> EditPages::readDerived(u32 node) {
   const auto [page, slot] = std::as_const(derived_).at(node);
-  const u64 key = kDerived + page;
-  std::lock_guard lock(mutex_);
-  if (const auto it = cached_.find(key); it != cached_.end()) {
-    lru_.splice(lru_.begin(), lru_, it->second);
-    const auto& data = lru_.front().data;
-    return {data, &(*data)[slot].data};
-  }
-  auto data = std::make_shared<Page>(index_->readDerivedPage(*file_, page));
-  ++derivedReads_;
-  size_t size = data->capacity() * sizeof(SnapshotBrick);
-  for (const auto& b : *data) size += b.data.bytes() - sizeof(Brick);
-  bytes_ += size;
-  lru_.push_front({key, size, data});
-  cached_[key] = lru_.begin();
-  trim();
+  const auto data = cache_->get(kDerived + page, loader(kDerived + page));
   return {data, &(*data)[slot].data};
 }
 
+void EditPages::prefetch(const std::vector<u32>& nodes, size_t budget, bool speculative) {
+  if (!file_) return;
+  std::vector<page::Cache<Page>::Request> requests;
+  HashMap<u64, bool> seen;
+  for (const u32 node : nodes) {
+    u64 key;
+    size_t stored;
+    if (const auto d = derived_.find(node); d != derived_.end()) {
+      key = kDerived + d->second.first;
+      stored = index_->derivedPages()[d->second.first].storedBytes;
+    } else if (onFile(node)) {
+      key = addresses_.at(node).key;
+      stored = index_->pages()[key].storedBytes;
+    } else {
+      continue;
+    }
+    if (seen.emplace(key, true).second) requests.push_back({key, stored, loader(key)});
+  }
+  cache_->prefetch(std::move(requests), budget, speculative);
+}
+
 void EditPages::addStats(BrickField::CacheStats& stats) const {
-  std::lock_guard lock(mutex_);
-  stats.decodedPageBytes = bytes_;
-  stats.editedBytes += bytes_;
-  stats.derivedPageReads = derivedReads_;
-  stats.pageReads = reads_;
-  stats.pageEvictions = evictions_;
+  const auto c = cache_->stats();
+  stats.decodedPageBytes = c.bytes;
+  stats.editedBytes += c.bytes;
+  stats.derivedPageReads = counters_->derivedReads;
+  stats.pageReads = counters_->pageReads;
+  stats.pageEvictions = c.evictions;
   stats.spillWrites = writes_;
+  stats.prefetchReads = c.prefetchReads;
+  stats.prefetchHits = c.prefetchHits;
 }
 
 } // namespace cms

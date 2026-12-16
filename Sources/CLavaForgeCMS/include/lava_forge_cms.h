@@ -94,6 +94,14 @@ typedef struct LFCmsCacheStats {
   /// Reads of persisted coarse ancestors. A distant view of an edited file
   /// reads these instead of the fine pages counted in page_reads.
   uint64_t derived_page_reads;
+  /// Edit and ancestor pages read ahead of a cut, and requests they served.
+  uint64_t prefetch_reads;
+  uint64_t prefetch_hits;
+  /// Planet tiles: all disk reads (including the six roots and read-ahead),
+  /// read-ahead alone, and requests served by read-ahead.
+  uint64_t tile_reads;
+  uint64_t tile_prefetch_reads;
+  uint64_t tile_prefetch_hits;
 } LFCmsCacheStats;
 
 /// Default 64 MiB per volume. Zero retains only pinned and edited bricks.
@@ -103,6 +111,11 @@ void lf_cms_set_cache_budget(LFCmsVolume *vol, size_t bytes);
 /// Active cut pins can exceed the limit. Zero keeps only those pins.
 void lf_cms_set_edit_cache_budget(LFCmsVolume *vol, size_t bytes);
 void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out);
+/// Compressed bytes of planet tiles and edit pages to read ahead, split
+/// evenly. Each view refresh first reads its own pages on the I/O threads,
+/// then queues the view the camera is heading for. Default 32 MiB; zero
+/// reads only on demand. Read-ahead never changes what is meshed.
+void lf_cms_set_read_ahead(LFCmsVolume *vol, size_t bytes);
 
 /// Bakes an analytic seed scene into the brick octree and builds its mesh.
 /// For reference and computation only: a baked field cannot be saved.

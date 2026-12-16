@@ -194,32 +194,25 @@ ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, c
   }
 }
 
-struct PlanetAsset::Store {
-  std::ifstream in;
+struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
+  page::File file;
   ContentId id;
   double radius, inner, outer, bound;
   u32 last;
   std::vector<Entry> entries;
   std::array<double, maxLevel + 1> errors{};
   std::array<std::shared_ptr<const Tile>, 6> roots;
-  struct Cached {
-    std::shared_ptr<const Tile> data;
-    std::list<u32>::iterator position;
-  };
-  std::mutex mutex;
-  std::unordered_map<u32, Cached> cache;
-  std::list<u32> recent;
-  size_t capacity;
-  u64 reads = 0, evictions = 0;
+  // Tile reads never hold the cache lock, so mesh workers that miss
+  // different tiles read them concurrently.
+  std::shared_ptr<page::Cache<Tile>> cache = std::make_shared<page::Cache<Tile>>();
   inline static std::atomic<u64> nextSerial{1};
   const u64 serial = nextSerial++;
 
-  Store(const std::string& path, size_t budget) : in(path, std::ios::binary | std::ios::ate) {
-    check(bool(in), "cannot open file");
-    const auto size = in.tellg();
+  Store(const std::string& path, size_t budget) : file(open(path)) {
+    const auto size = fileSize(path);
     check(size >= std::streamoff(headerSize), "truncated header");
     std::vector<u8> meta(headerSize);
-    page::readAt(in, 0, meta.data(), meta.size());
+    file.read(0, meta.data(), meta.size());
     page::Reader h{meta.data(), meta.data() + headerSize};
     check(h.get<u32>() == magic && h.get<u32>() == version && h.get<u32>() == N, "unsupported format");
     last = h.get<u32>();
@@ -232,7 +225,7 @@ struct PlanetAsset::Store {
     check(next <= u64(size), "truncated directory");
     meta.resize(next);
     std::memset(meta.data() + headerSize - 8, 0, 8);
-    page::readAt(in, headerSize, meta.data() + headerSize, next - headerSize);
+    file.read(headerSize, meta.data() + headerSize, next - headerSize);
     check(XXH3_64bits(meta.data(), meta.size()) == checksum, "directory checksum mismatch");
     page::Reader r{meta.data() + headerSize, meta.data() + meta.size()};
     entries.reserve(count);
@@ -260,21 +253,38 @@ struct PlanetAsset::Store {
     // inside the inscribed sphere to remove its singularity at the centre.
     bound = 1 + (outer - inner + 3 * slope) / inner;
     check(std::isfinite(bound), "invalid slope");
-    capacity = budget / tileBytes > 6 ? budget / tileBytes - 6 : 0;
+    const size_t capacity = budget / tileBytes > 6 ? budget / tileBytes - 6 : 0;
+    cache->setBudget(capacity * tileBytes);
     for (u32 face = 0; face < 6; ++face) roots[face] = read(face);
   }
 
-  std::shared_ptr<const Tile> read(u32 key) try {
+  static page::File open(const std::string& path) try {
+    return page::File(path);
+  } catch (const std::runtime_error&) {
+    throw std::runtime_error("planet: cannot open file");
+  }
+  static std::streamoff fileSize(const std::string& path) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    check(bool(in), "cannot open file");
+    return in.tellg();
+  }
+
+  mutable std::atomic<u64> diskReads{0};
+  std::shared_ptr<const Tile> read(u32 key) const try {
     const auto& e = entries[key];
-    auto bytes = page::read(in, e.offset, e.bytes, tileBytes, [&](const auto& payload) {
+    auto bytes = page::read(file, e.offset, e.bytes, tileBytes, [&](const auto& payload) {
       return XXH3_64bits(payload.data(), payload.size()) == e.hash;
     });
     auto tile = std::make_shared<Tile>();
     std::memcpy(tile->data(), bytes.data(), tileBytes);
-    ++reads;
+    ++diskReads;
     return tile;
   } catch (const std::runtime_error& e) {
     throw ReadError("planet tile " + std::to_string(key) + ": " + e.what());
+  }
+
+  page::Cache<Tile>::Load loader(u32 key) const {
+    return [self = shared_from_this(), key] { return std::pair{self->read(key), tileBytes}; };
   }
 
   std::shared_ptr<const Tile> lookup(u32 key, u32 level) {
@@ -285,25 +295,35 @@ struct PlanetAsset::Store {
     auto& hint = hints[level];
     if (hint.serial == serial && hint.key == key)
       if (auto tile = hint.data.lock()) return tile;
-    std::lock_guard lock(mutex);
-    std::shared_ptr<const Tile> tile;
-    if (auto found = cache.find(key); found != cache.end()) {
-      recent.splice(recent.begin(), recent, found->second.position);
-      tile = found->second.data;
-    } else {
-      tile = read(key);
-      if (capacity) {
-        if (cache.size() == capacity) {
-          cache.erase(recent.back());
-          recent.pop_back();
-          ++evictions;
-        }
-        recent.push_front(key);
-        cache.emplace(key, Cached{tile, recent.begin()});
-      }
-    }
+    auto tile = cache->get(key, loader(key));
     hint = {serial, key, tile};
     return tile;
+  }
+
+  void prefetch(const vec3& eye, double focal, double pixelError, double cell, size_t budget) const {
+    struct Want { double dist; u32 key; };
+    std::vector<Want> wants;
+    const auto visit = [&](auto&& self, u32 level, u32 face, u32 i, u32 j) -> void {
+      const double n = double(1u << level);
+      const auto dir = direction(face, (i + 0.5) / n * 2 - 1, (j + 0.5) / n * 2 - 1);
+      const vec3 p(float(dir[0] * radius), float(dir[1] * radius), float(dir[2] * radius));
+      // A tile spans at most about 2r/n of arc; take the closest it can get.
+      const double dist = std::max(0.0, double(hlslpp::length(eye - p)) - 1.5 * radius / n);
+      const double h = std::max(cell, pixelError * dist / focal);
+      u32 need = 0;
+      while (need < last && errors[need] > h / 32) ++need;
+      if (level < need) {
+        for (u32 k = 0; k < 4; ++k) self(self, level + 1, face, 2 * i + (k & 1), 2 * j + (k >> 1));
+      } else if (level) {
+        wants.push_back({dist, indexOf(level, face, i, j)});
+      }
+    };
+    for (u32 face = 0; face < 6; ++face) visit(visit, 0, face, 0, 0);
+    std::stable_sort(wants.begin(), wants.end(), [](const Want& a, const Want& b) { return a.dist < b.dist; });
+    std::vector<page::Cache<Tile>::Request> requests;
+    requests.reserve(wants.size());
+    for (const auto& w : wants) requests.push_back({w.key, entries[w.key].bytes, loader(w.key)});
+    cache->prefetch(std::move(requests), budget);
   }
 
   double elevation(const Location& loc, u32 level, double& error) {
@@ -356,8 +376,13 @@ double PlanetAsset::elevation(u32 face, double u, double v, u32 level) const {
 }
 
 PlanetAsset::Stats PlanetAsset::stats() const {
-  std::lock_guard lock(store_->mutex);
-  return {(6 + store_->cache.size()) * tileBytes, 6 * tileBytes, store_->reads, store_->evictions};
+  const auto c = store_->cache->stats();
+  return {(6 + store_->cache->size()) * tileBytes, 6 * tileBytes, store_->diskReads.load(), c.evictions,
+          c.prefetchReads, c.prefetchHits};
+}
+
+void PlanetAsset::prefetch(const vec3& eye, float focalPx, float pixelError, float cellSize, size_t budget) const {
+  if (budget && focalPx > 0) store_->prefetch(eye, focalPx, pixelError, cellSize, budget);
 }
 
 } // namespace cms

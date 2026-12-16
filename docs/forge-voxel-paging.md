@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A through 7C are implemented. The remaining phases describe planned work.
+Phases 7A through 7D are implemented. The remaining phases describe planned work.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -268,14 +268,65 @@ pages add about 30%: ForgePlanet is 919,758 bytes and the demo terrain
 ancestor, as after a fresh load from a stream, takes 52 and 140 ms on a
 Ryzen 7 5800H.
 
-## 7D–7E. Streaming design
+## 7D. Asynchronous reads and read-ahead
 
-- **Scheduling.** Request terrain tiles and edit pages for the same cut.
-  Prioritise visible pages and pending brush queries, then read ahead along
-  the flight path. Try 32 MiB of compressed read-ahead.
-  Keep the last complete mesh visible until the new cut and its neighbours
-  are ready. A missing or corrupt edited page must never become a generator
-  sample. Measure read amplification, resident bytes and frame stalls.
+The frame never waits for the disk. One worker per volume plans and meshes
+each cut, and the frame only submits camera requests and polls for
+publication. The previous publication stays visible until a cut and its
+neighbours are complete.
+
+[page::Cache](../Sources/CLavaForgeCMS/voxel/cms/page_cache.hpp) serves
+terrain tiles and edit pages. Reads use `pread` on one descriptor, so they
+run concurrently, and the cache never holds its lock during I/O. The first
+request for a page performs the load, and later requests wait for it. Before,
+one stream and one lock serialised every miss, including the parallel corner
+pass over planet tiles. A failed load reaches every waiter and is not
+cached, so the next request retries it.
+
+Four dedicated I/O threads run read-ahead off the compute pool:
+
+1. When a cut starts, its edit and ancestor pages are planned from the
+   edit tree with the cut's own projected-error test. The terrain tiles are
+   planned on the cube-sphere quadtree, at the level whose error is within
+   1/32 of the cut's cell width at that distance. Reads are queued nearest
+   first. The cut then issues its remaining demand reads in parallel when
+   their decoded pages fit the edit budget.
+2. When the cut finishes, the camera velocity, smoothed over refresh calls,
+   predicts the view about two cuts ahead (0.25 to 2 s). That view's pages
+   are queued in place of anything not yet started.
+
+`lf_cms_set_read_ahead` sets the compressed budget, 32 MiB by default, split
+between tiles and edits. Zero disables speculative reads. Read-ahead only
+changes when data arrives, never what is meshed.
+
+A failed read cannot expose the unedited base. A cut that cannot read an
+edit or ancestor retires every slot it requested and leaves the published
+chunks untouched. `lf_cms_poll` reports -2. The next refresh rebuilds the
+cut from scratch and succeeds once the file is readable again. A
+synchronous volume handles the error the same way instead of throwing
+through the C API. Terrain read errors still stop the volume until the
+asset is reloaded, as in 7B.3.
+
+Chunk shading used to read every fine edit page. Vertex materials were
+sampled on the finest lattice, which reaches the authored brick under even
+a coarse vertex. Materials now come from the lattice of the brick that
+meshed the vertex, its derived ancestor from afar. An orbital view of an
+edited file therefore reads no fine pages through the C API either. In the
+streaming test, the first cut read 65 of 258 fine pages instead of 257.
+
+The streaming tests delay every read by 2 to 4 ms. In a 60-frame flight
+low over 16,140 edits in 258 pages, no frame took longer than 0.13 ms, and
+every publication matched a fresh mesher for the view that started it.
+With read-ahead, 39 of 40 speculative edit reads were used. Meshing, not I/O,
+limited that flight to 8 publications with or without read-ahead. On a
+descent onto a level 3 planet, read-ahead fetched 58 tiles and later
+requests used 31 of them. Total tile reads rose from 215 to 242, an
+amplification of 13%. The final meshes matched. Corrupting an edit page under
+the camera kept the previous mesh for two attempts. Repairing the file in
+place then published the correct mesh.
+
+## 7E. Incremental saves
+
 - **Saving.** Write only the world's `.cms` overlay. Track dirty pages
   separately from the undo stack. Append replacement pages and changed
   index paths, flush them, then publish a

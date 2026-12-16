@@ -3,20 +3,20 @@
 #include "voxel/cms/snapshot.hpp"
 
 #include <cstdio>
-#include <list>
+#include <atomic>
 #include <mutex>
 
 namespace cms {
 
 // Immutable v5 records (edits and derived ancestors) and private spill
-// records share an LRU. Only the serial field owner changes addresses.
-// Parallel samplers lease the decoded page so another worker can evict it
-// without invalidating their references.
+// records share one page::Cache. Only the serial field owner changes
+// addresses. Parallel samplers lease the decoded page so another worker can
+// evict it without invalidating their references. File and derived pages
+// can also be prefetched on the I/O threads.
 class EditPages {
 public:
-  EditPages() = default;
-  EditPages(std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index)
-    : file_(std::move(file)), index_(std::move(index)) {}
+  EditPages();
+  EditPages(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index);
 
   // A zero retention budget must not decompress the same page for every
   // corner. Allow one temporary read buffer per active worker in a batch.
@@ -24,13 +24,10 @@ public:
   class Batch {
   public:
     Batch(EditPages* pages, size_t readers) : pages_(pages) {
-      if (pages_) pages_->readers_ = readers;
+      if (pages_) pages_->cache_->setReaders(readers);
     }
     ~Batch() {
-      if (pages_) {
-        pages_->readers_ = 0;
-        pages_->trim();
-      }
+      if (pages_) pages_->cache_->setReaders(0);
     }
     Batch(const Batch&) = delete;
     Batch& operator=(const Batch&) = delete;
@@ -46,12 +43,23 @@ public:
   void forgetDerived(u32 node) { derived_.erase(node); }
   u64 derivedKey(u32 node) const { return kDerived + derived_.at(node).first; }
   std::shared_ptr<const Brick> readDerived(u32 node);
+  // A file page (not a spill record) backs this node.
+  bool onFile(u32 node) const {
+    const auto it = addresses_.find(node);
+    return it != addresses_.end() && it->second.key < kSpill;
+  }
   u64 key(u32 node) const { return addresses_.at(node).key; }
   void forget(u32 node);
   bool back(u32 node, const Brick& b);
   std::shared_ptr<const Brick> read(u32 node, int depth, float extent);
-  void setBudget(size_t bytes);
+  void setBudget(size_t bytes) { cache_->setBudget(bytes); }
+  size_t budget() const { return cache_->budget(); }
   void addStats(BrickField::CacheStats& stats) const;
+
+  // Queue reads for these file-backed edits and persisted ancestors, most
+  // urgent first, within `budget` compressed bytes. Replaces the previous
+  // queue. Nodes without a file copy are skipped.
+  void prefetch(const std::vector<u32>& nodes, size_t budget, bool speculative = true);
 
 private:
   using Page = std::vector<SnapshotBrick>;
@@ -61,29 +69,26 @@ private:
     u32 bytes; // of a spill record
     u64 checksum; // of a spill record
   };
-  struct Cached {
-    u64 key;
-    size_t bytes;
-    std::shared_ptr<const Page> data;
+  // Prefetches can finish after the field is gone. They own this.
+  struct Counters {
+    std::atomic<u64> pageReads{0}, derivedReads{0};
   };
   static constexpr u64 kSpill = u64(1) << 32;
   static constexpr u64 kSlotBytes = 8192;
   static constexpr u64 kDerived = u64(1) << 40; // above every spill slot
-  void drop(std::list<Cached>::iterator it);
-  void trim();
+  page::Cache<Page>::Load loader(u64 key) const;
 
-  std::shared_ptr<std::istream> file_;
+  std::shared_ptr<const page::File> file_;
   std::shared_ptr<const SnapshotIndex> index_;
+  std::shared_ptr<page::Cache<Page>> cache_;
+  std::shared_ptr<Counters> counters_ = std::make_shared<Counters>();
   std::unique_ptr<FILE, int(*)(FILE*)> scratch_{nullptr, std::fclose};
+  std::mutex spillMutex_; // concurrent samplers can read spill records
   u32 nextSlot_ = 0;
   std::vector<u32> free_;
   HashMap<u32, Address> addresses_;
   HashMap<u32, std::pair<u32, u32>> derived_; // node -> derived page, slot
-  mutable std::mutex mutex_;
-  std::list<Cached> lru_;
-  HashMap<u64, std::list<Cached>::iterator> cached_;
-  size_t budget_ = 0, bytes_ = 0, readers_ = 0;
-  u64 reads_ = 0, evictions_ = 0, writes_ = 0, derivedReads_ = 0;
+  u64 writes_ = 0;
 };
 
 } // namespace cms

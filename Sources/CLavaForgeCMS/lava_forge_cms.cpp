@@ -19,7 +19,10 @@
 #include <ext/stdio_filebuf.h>
 #include <fstream>
 #include <unistd.h>
+#include <chrono>
 #include <future>
+#include <optional>
+#include <utility>
 #include <numeric>
 #include <memory>
 #include <string>
@@ -104,6 +107,7 @@ struct LFCmsVolume {
   bool useGpu = false;
 
   mutable std::vector<LFCmsVertex> vertices;
+  mutable std::vector<u32> flatIndices;
   mutable bool flatDirty = true;
   using Chunks = cms::HashMap<u32, std::shared_ptr<const LFCmsChunkMesh>>;
   Chunks chunks, nextChunks;
@@ -132,14 +136,17 @@ struct LFCmsVolume {
   }
   const cms::ShadedMesh &mesh() const { return gpuActive() ? gpuMesher->mesh() : mesher.mesh(); }
 
+  // Materials come from the lattice of the brick that meshed the vertex.
+  // A coarse block then shades from its own (possibly derived) brick and
+  // never reads the fine edits beneath it, which an orbital view must not.
   LFCmsVertex makeVertex(const vec3 &p, const vec3 &nm,
-                         float lo, float invCell, i64 maxIdx) const {
+                         float lo, float invCell, i64 maxIdx, i64 stride = 1) const {
     LFCmsVertex v{};
     v.position[0] = p.x; v.position[1] = p.y; v.position[2] = p.z;
     v.normal[0] = nm.x;  v.normal[1] = nm.y;  v.normal[2] = nm.z;
 
-    const vec3 g = (p - vec3(lo)) * invCell;
-    const auto c0 = cms::LatticeIndex::floorClamped(g, maxIdx);
+    const vec3 g = (p - vec3(lo)) * (invCell / float(stride));
+    const auto c0 = cms::LatticeIndex::floorClamped(g, (maxIdx + 1) / stride - 1);
     const vec3 f = hlslpp::clamp(g - c0.asFloat(), vec3(0.0f), vec3(1.0f));
     float aRock = 0.0f, aDirt = 0.0f, aSnow = 0.0f;
     bool computedAuto = false;
@@ -150,7 +157,7 @@ struct LFCmsVolume {
                        (off.y ? f.y : 1.0f - f.y) *
                        (off.z ? f.z : 1.0f - f.z);
       if (wt <= 0.0f) continue;
-      const u8 mat = field.cornerMaterial(c0 + off);
+      const u8 mat = field.cornerMaterial((c0 + off) * stride, stride);
       switch (mat) {
         case LF_CMS_MAT_ROCK:
           break;
@@ -250,9 +257,10 @@ struct LFCmsVolume {
       const auto& v = *stale[i];
       auto& part = *v.cached;
       part.version = v.version;
+      const i64 stride = field.generated() ? field.brickStride(nodes[v.node].depth) : 1;
       part.vertices.reserve(v.mesh->indices.size());
       for (u32 k : v.mesh->indices)
-        part.vertices.push_back(makeVertex(v.mesh->positions[k], v.mesh->normals[k], lo, invCell, maxIdx));
+        part.vertices.push_back(makeVertex(v.mesh->positions[k], v.mesh->normals[k], lo, invCell, maxIdx, stride));
       part.hash = triangleSetHash(part.vertices);
     });
 
@@ -318,19 +326,56 @@ struct LFCmsVolume {
   /// Legacy flat vertex buffer for `lf_cms_mesh_data` (populated lazily).
   void syncFlatVertices() const {
     if (!flatDirty) return;
-    const cms::ShadedMesh &m = mesh();
-    const size_t n = m.positions.size();
-    vertices.resize(n);
+    // Per brick, so materials match the chunks (see makeVertex).
+    vertices.clear();
     const float lo = field.domainLo();
     const float invCell = field.cellSize() > 0.0f ? (1.0f / field.cellSize()) : 1.0f;
     const i64 maxIdx = field.cellsPerSide() - 1;
-    for (size_t i = 0; i < n; ++i) {
-      vertices[i] = makeVertex(m.positions[i], m.normals[i], lo, invCell, maxIdx);
-    }
+    const auto& nodes = field.nodes();
+    forEachCachedBrick([&](u32 node, const cms::ShadedMesh& part, uint64_t) {
+      const i64 stride = field.generated() ? field.brickStride(nodes[node].depth) : 1;
+      for (u32 k : part.indices)
+        vertices.push_back(makeVertex(part.positions[k], part.normals[k], lo, invCell, maxIdx, stride));
+    });
+    flatIndices.resize(vertices.size());
+    std::iota(flatIndices.begin(), flatIndices.end(), 0u);
     flatDirty = false;
   }
 
   bool generated = false;
+
+  // 7D read-ahead. The planet handle may be released by the engine; the
+  // asset shares its open file and tile cache with the field's source.
+  std::optional<cms::PlanetAsset> terrain;
+  size_t readAhead = 32u << 20;
+  vec3 velocity{0.0f}, sampleEye{0.0f};
+  std::chrono::steady_clock::time_point sampleTime{};
+  bool hasSample = false;
+  float lastJobSeconds = 0.0f;
+  // A failed cut can leave the mesher's cut half built. Start over.
+  bool needsRebuild = false;
+
+  // Smooth the camera velocity across refresh calls, whether or not they
+  // start a cut, so prediction keeps working while a cut is in flight.
+  void sampleCamera(const vec3& eye) {
+    const auto now = std::chrono::steady_clock::now();
+    if (hasSample) {
+      const float dt = std::chrono::duration<float>(now - sampleTime).count();
+      if (dt > 1.0f) velocity = vec3(0.0f);
+      else if (dt > 1e-3f) velocity = 0.5f * velocity + 0.5f * (eye - sampleEye) / dt;
+      else return;
+    }
+    hasSample = true;
+    sampleEye = eye;
+    sampleTime = now;
+  }
+
+  // Queue reads for a view, terrain and edits sharing the budget.
+  void prefetchView(const cms::LodView& v) const {
+    if (!readAhead) return;
+    field.prefetch(v.eye, v.focalPx, v.pixelError, readAhead / 2);
+    if (terrain) terrain->prefetch(v.eye, v.focalPx, v.pixelError, field.cellSize(), readAhead / 2);
+  }
   // A failed tile read can interrupt a corner pass. Keep the published
   // chunks, but never reuse the partial cut or expose it through the C API.
   mutable std::string terrainError;
@@ -377,7 +422,19 @@ struct LFCmsVolume {
       publish();
     } catch (const cms::PlanetAsset::ReadError& error) {
       failTerrain(error);
+    } catch (const std::exception& e) {
+      // Keep the last complete publication: an unreadable edit page must
+      // never be replaced by generated terrain.
+      std::fprintf(stderr, "[cms] mesh failed: %s\n", e.what());
+      failCut();
     }
+  }
+
+  void failCut() {
+    brickChunks.clear();
+    nextChunks.clear();
+    lastCutView.eye = vec3(1e30f);
+    needsRebuild = true;
   }
 
   int finish(bool wait = true) {
@@ -392,8 +449,7 @@ struct LFCmsVolume {
       return -2;
     } catch (const std::exception& e) {
       std::fprintf(stderr, "[cms] background mesh failed: %s\n", e.what());
-      brickChunks.clear();
-      lastCutView.eye = vec3(1e30f);
+      failCut();
       return -2;
     }
   }
@@ -458,6 +514,12 @@ void lf_cms_set_edit_cache_budget(LFCmsVolume *vol, size_t bytes) {
   vol->field.setEditCacheBudget(bytes);
 }
 
+void lf_cms_set_read_ahead(LFCmsVolume *vol, size_t bytes) {
+  if (!vol) return;
+  vol->finish();
+  vol->readAhead = bytes;
+}
+
 void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
   if (vol && vol->pending.valid()) vol->pending.wait();
   if (!out) return;
@@ -469,7 +531,14 @@ void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out) {
   *out = {stats.budgetBytes, stats.residentBytes, stats.pinnedBytes,
           stats.editedBytes, stats.evictions, stats.editBudgetBytes,
           stats.pinnedEditBytes, stats.decodedPageBytes, stats.pageReads,
-          stats.pageEvictions, stats.spillWrites, stats.derivedPageReads};
+          stats.pageEvictions, stats.spillWrites, stats.derivedPageReads,
+          stats.prefetchReads, stats.prefetchHits};
+  if (vol->terrain) {
+    const auto t = vol->terrain->stats();
+    out->tile_reads = t.reads;
+    out->tile_prefetch_reads = t.prefetchReads;
+    out->tile_prefetch_hits = t.prefetchHits;
+  }
 }
 
 void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
@@ -478,6 +547,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   vol->finish();
   vol->terrainError.clear();
   vol->generated = false;
+  vol->terrain.reset();
   vol->schedule([=] {
     vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
     vol->rebuild();
@@ -506,15 +576,16 @@ static void prepareGeneratedView(LFCmsVolume* vol, float eye_x, float eye_y, flo
 // Read only metadata, and refuse a file made for other sources before the
 // volume changes. The worker then attaches the same open file.
 struct OpenedEdits {
-  std::shared_ptr<std::istream> file;
+  std::shared_ptr<const cms::page::File> file;
   std::shared_ptr<const cms::SnapshotIndex> index;
 };
 
 static OpenedEdits openEdits(const char* path, const cms::SourceIdentity& expected) {
   if (!path || !*path) return {};
-  auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
-  if (!*file) throw std::runtime_error(std::string("could not open ") + path);
-  auto index = std::make_shared<const cms::SnapshotIndex>(*file);
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error(std::string("could not open ") + path);
+  auto index = std::make_shared<const cms::SnapshotIndex>(in);
+  auto file = std::make_shared<const cms::page::File>(path);
   if (index->identity() != expected) {
     throw std::runtime_error("edits were made for " + cms::describe(index->identity()) +
                              ", not " + cms::describe(expected));
@@ -532,6 +603,7 @@ int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     if (s >= cms::Scene::Count) throw std::invalid_argument("invalid voxel scene");
     auto opened = openEdits(edits, cms::sceneIdentity(s, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
+    vol->terrain.reset();
     vol->schedule([=] {
       vol->field.generate(s, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -602,6 +674,8 @@ int32_t lf_cms_generate_sources(LFCmsVolume* vol, const LFCmsPlanet* planet, con
     auto sources = resolveSources(planet, recipe, extent);
     auto opened = openEdits(edits, cms::sourceIdentity(sources, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
+    vol->terrain.reset();
+    if (planet) vol->terrain = planet->asset;
     vol->schedule([=] {
       vol->field.generate(sources, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -919,6 +993,7 @@ void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
 int32_t lf_cms_refresh_view(LFCmsVolume *vol,
                             float eye_x, float eye_y, float eye_z,
                             float focal_px, float pixel_error) {
+  if (vol) vol->sampleCamera(vec3(eye_x, eye_y, eye_z));
   if (!vol || vol->pending.valid() || !vol->terrainError.empty() || vol->field.empty() || !vol->viewLodEnabled ||
       vol->mesher.uniformLevel() >= 0) {
     return 0;
@@ -937,9 +1012,19 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
   vol->lastCutView = v;
   vol->mesher.setView(v);
   if (vol->gpuMesher) vol->gpuMesher->setView(v);
-  vol->schedule([vol] {
-    if (vol->gpuActive()) vol->gpuMesher->refreshView(vol->field);
+  // Read this cut's pages in parallel while it is planned, then queue the
+  // view the camera is heading for, about two cuts ahead.
+  const float ahead = std::clamp(2.0f * vol->lastJobSeconds, 0.25f, 2.0f);
+  const cms::LodView next{v.eye + vol->velocity * ahead, v.focalPx, v.pixelError};
+  const bool rebuild = std::exchange(vol->needsRebuild, false);
+  vol->schedule([vol, v, next, rebuild] {
+    const auto start = std::chrono::steady_clock::now();
+    vol->prefetchView(v);
+    if (rebuild) vol->rebuild();
+    else if (vol->gpuActive()) vol->gpuMesher->refreshView(vol->field);
     else vol->mesher.refreshView(vol->field);
+    vol->prefetchView(next);
+    vol->lastJobSeconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
   });
   return vol->terrainError.empty() && !vol->asynchronous && !vol->nextDirty.empty();
 }
@@ -1109,11 +1194,10 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
     return;
   }
   vol->syncFlatVertices();
-  const cms::ShadedMesh &m = vol->mesh();
   if (out_vertices) *out_vertices = vol->vertices.data();
   if (out_vertex_count) *out_vertex_count = static_cast<uint32_t>(vol->vertices.size());
-  if (out_indices) *out_indices = m.indices.data();
-  if (out_index_count) *out_index_count = static_cast<uint32_t>(m.indices.size());
+  if (out_indices) *out_indices = vol->flatIndices.data();
+  if (out_index_count) *out_index_count = static_cast<uint32_t>(vol->flatIndices.size());
 }
 
 void lf_cms_chunk_ids(const LFCmsVolume *vol, const u32 **ids, u32 *count) {

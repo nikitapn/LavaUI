@@ -20,20 +20,21 @@ size_t BrickField::save(std::ostream& out) const {
 }
 
 void BrickField::loadFile(const std::string& path) {
-  auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
-  if (!*file) throw std::runtime_error("CMS edits: could not open " + path);
-  attachFile(file, std::make_shared<SnapshotIndex>(*file));
+  std::ifstream in(path, std::ios::binary);
+  if (!in) throw std::runtime_error("CMS edits: could not open " + path);
+  auto index = std::make_shared<SnapshotIndex>(in);
+  attachFile(std::make_shared<page::File>(path), std::move(index));
 }
 
-void BrickField::attachFile(std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index) {
-  attach(*file, file, std::move(index));
+void BrickField::attachFile(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index) {
+  attach(nullptr, std::move(file), std::move(index));
 }
 
 void BrickField::load(std::istream& in) {
-  attach(in, nullptr, std::make_shared<SnapshotIndex>(in));
+  attach(&in, nullptr, std::make_shared<SnapshotIndex>(in));
 }
 
-void BrickField::attach(std::istream& in, std::shared_ptr<std::istream> file,
+void BrickField::attach(std::istream* in, std::shared_ptr<const page::File> file,
                         std::shared_ptr<const SnapshotIndex> index) {
   // Edits own final samples of one particular base. Keep this field's sources
   // when they match. Otherwise only a built-in preset can be recreated here.
@@ -81,7 +82,7 @@ void BrickField::attach(std::istream& in, std::shared_ptr<std::istream> file,
   if (!file) {
     for (size_t page = 0; page < index->pages().size(); ++page) {
       u32 entry = index->pages()[page].firstEdit;
-      for (auto& edit : index->readPage(in, page)) {
+      for (auto& edit : index->readPage(*in, page)) {
         const u32 node = nodes[entry++];
         const u32 slot = f.attachBrick(node);
         f.bricks_[slot] = std::move(edit.data);

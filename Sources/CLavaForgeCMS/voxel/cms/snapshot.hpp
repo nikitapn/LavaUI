@@ -2,6 +2,8 @@
 
 #include "voxel/cms/field.hpp"
 
+#include "voxel/cms/page_cache.hpp"
+
 #include <span>
 
 namespace cms {
@@ -57,11 +59,14 @@ public:
     const auto edit = find(finestBrick);
     return edit ? std::optional<size_t>(edits_[*edit].page) : std::nullopt;
   }
+  // The File overloads are thread-safe.
   std::vector<SnapshotBrick> readPage(std::istream& in, size_t page) const;
+  std::vector<SnapshotBrick> readPage(const page::File& file, size_t page) const;
   // Includes each brick's hidden crossing counts.
-  std::vector<SnapshotBrick> readDerivedPage(std::istream& in, size_t page) const;
+  std::vector<SnapshotBrick> readDerivedPage(const page::File& file, size_t page) const;
 
 private:
+  std::vector<SnapshotBrick> decodePage(const std::vector<u8>& bytes, size_t page, bool derived) const;
   SourceIdentity identity_{};
   std::vector<Page> pages_, derivedPages_;
   std::vector<Edit> edits_, derived_;

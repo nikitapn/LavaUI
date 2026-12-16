@@ -9,6 +9,7 @@
 #include <zstd.h>
 
 #include "util/types.hpp"
+#include "voxel/cms/page_cache.hpp"
 
 namespace cms::page {
 
@@ -56,6 +57,23 @@ inline std::span<const u8> encode(std::span<const u8> raw, std::vector<u8>& scra
   const auto n = ZSTD_compress(scratch.data(), scratch.size(), raw.data(), raw.size(), 1);
   if (ZSTD_isError(n)) throw std::runtime_error("voxel page: compression failed");
   return n < raw.size() ? std::span<const u8>(scratch.data(), n) : raw;
+}
+
+inline std::vector<u8> decode(std::vector<u8> bytes, size_t decoded) {
+  if (bytes.size() == decoded) return bytes;
+  std::vector<u8> raw(decoded);
+  if (ZSTD_decompress(raw.data(), raw.size(), bytes.data(), bytes.size()) != decoded)
+    throw std::runtime_error("voxel page: decompression failed");
+  return raw;
+}
+
+// Thread-safe: many readers can share one File.
+template<class Verify>
+std::vector<u8> read(const File& file, u64 offset, size_t stored, size_t decoded, Verify verify) {
+  std::vector<u8> bytes(stored);
+  file.read(offset, bytes.data(), stored);
+  if (!verify(bytes)) throw std::runtime_error("voxel page: checksum mismatch");
+  return decode(std::move(bytes), decoded);
 }
 
 template<class Verify>
