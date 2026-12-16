@@ -23,6 +23,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/field.cpp',
     'voxel/cms/field_sources.cpp',
     'voxel/cms/procedural.cpp',
+    'voxel/cms/planet_asset.cpp',
     'voxel/cms/field_io.cpp',
     'voxel/cms/snapshot.cpp',
     'voxel/cms/gpu_brick_mesh.cpp',
@@ -36,6 +37,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_main.cpp',
       'tests/test_cms.cpp',
       'tests/test_procedural.cpp',
+      'tests/test_planet_asset.cpp',
       'tests/test_gpu_brick_mesh.cpp',
       'tests/test_stamp.cpp',
     ] + cms_sources,
@@ -51,6 +53,16 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     objects: cms_test_exe.extract_objects(cms_sources),
     include_directories: cms_inc,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
+    override_options: ['optimization=2'],
+    build_by_default: false,
+  )
+
+  executable(
+    'planet_bake',
+    'tools/planet_bake.cpp',
+    objects: cms_test_exe.extract_objects('voxel/cms/planet_asset.cpp'),
+    include_directories: cms_inc,
+    dependencies: [zstd_dep, xxhash_dep, dependency('threads')],
     override_options: ['optimization=2'],
     build_by_default: false,
   )

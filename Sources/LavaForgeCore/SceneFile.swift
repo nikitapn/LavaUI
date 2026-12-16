@@ -222,6 +222,9 @@ public struct SceneDocument: Codable, Equatable, Sendable {
             }
             let t = node.transform
             var voxel = node.voxel
+            if let prefix, let path = voxel?.planetFile, path.hasPrefix(prefix) {
+                voxel?.planetFile = String(path.dropFirst(prefix.count))
+            }
             if let prefix, let path = voxel?.procedural, path.hasPrefix(prefix) {
                 voxel?.procedural = String(path.dropFirst(prefix.count))
             }

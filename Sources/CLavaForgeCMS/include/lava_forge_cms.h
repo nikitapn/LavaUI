@@ -116,15 +116,24 @@ void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
                      int32_t max_depth, float eye_x, float eye_y, float eye_z,
                      float focal_px, float pixel_error);
 
-/// Compile a standalone planet recipe before replacing the current scene.
+/// Load shared terrain and recipe assets before replacing the current scene.
 /// Returns NULL and a diagnostic on failure. A volume keeps its own reference
 /// to the compiled operations, including while the initial cut runs asynchronously.
+typedef struct LFCmsPlanet LFCmsPlanet;
+LFCmsPlanet *lf_cms_planet_load(const char *path, char *error, size_t error_capacity);
+void lf_cms_planet_destroy(LFCmsPlanet *planet);
+double lf_cms_planet_outer_radius(const LFCmsPlanet *planet);
+
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);
 void lf_cms_recipe_destroy(LFCmsRecipe *recipe);
-void lf_cms_generate_recipe(LFCmsVolume *vol, const LFCmsRecipe *recipe, float extent,
-                            int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                            float focal_px, float pixel_error);
+/// Accepts terrain alone, terrain with a modifier, or a standalone recipe.
+/// Validate during scene load to surface errors before the first frame.
+int32_t lf_cms_validate_sources(const LFCmsPlanet *planet, const LFCmsRecipe *recipe,
+                                float extent, char *error, size_t error_capacity);
+int32_t lf_cms_generate_sources(LFCmsVolume *vol, const LFCmsPlanet *planet, const LFCmsRecipe *recipe,
+                                float extent, int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                                float focal_px, float pixel_error, char *error, size_t error_capacity);
 /// True when a generated field owns authored bricks, independent of undo depth.
 int32_t lf_cms_has_edits(const LFCmsVolume *vol);
 

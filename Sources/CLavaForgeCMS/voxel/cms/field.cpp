@@ -55,10 +55,15 @@ u16 packT(float t) {
 
 float unpackT(u16 t) { return static_cast<float>(t) / 65535.0f; }
 
-HermiteEdge generateEdge(const DensityFn& sdf, const vec3& p0, const vec3& p1) {
-  const float t = refineRoot(sdf, p0, p1, sdf(p0), sdf(p1));
+template<class Fn>
+HermiteEdge solveEdge(const Fn& sdf, const vec3& p0, const vec3& p1, float a, float b) {
+  const float t = refineRoot(sdf, p0, p1, a, b);
   const vec3 hit = hlslpp::lerp(p0, p1, t);
   return {packT(t), packNormal(gradientOf(sdf, hit, kNormalEps))};
+}
+
+HermiteEdge generateEdge(const DensityFn& sdf, const vec3& p0, const vec3& p1) {
+  return solveEdge(sdf, p0, p1, sdf(p0), sdf(p1));
 }
 
 } // namespace
@@ -701,6 +706,22 @@ void BrickField::fillCorners(const DensityFn& sdf, u32 node) const {
   }
 }
 
+HermiteEdge BrickField::sourceEdge(const DensityFn& sdf, LatticeIndex g, LatticeIndex end, i64 stride) const {
+  const auto a = cornerPoint(g), b = cornerPoint(end);
+  if (!generator_.edgeDensity) return generateEdge(sdf, a, b);
+  // One continuous surface for the entire bisection and its normal probes.
+  // Refine when the approximate surface moves a crossing past either end.
+  const bool negative = sdf(a) < 0;
+  float tolerance = cellSize() * float(stride) * 0.125f;
+  const auto probe = [&](const vec3& p) { return generator_.edgeDensity(p, tolerance); };
+  for (;;) {
+    const float da = probe(a), db = probe(b);
+    if (!tolerance || ((da < 0) == negative && (db < 0) != negative))
+      return solveEdge(probe, a, b, da, db);
+    tolerance = 0; // the finest level always agrees with the resolved signs
+  }
+}
+
 void BrickField::bakeEdges(const DensityFn& sdf, u32 node, bool materialising) const {
   const FieldNode& n = nodes_[node];
   Brick& b = bricks_[n.brick];
@@ -732,7 +753,7 @@ void BrickField::bakeEdges(const DensityFn& sdf, u32 node, bool materialising) c
                                            : cornerValue(end, stride)) < 0;
           if (neg == farNeg) continue;
           b.edge.append(e, hasEdits() ? overlayEdge(axis, g, stride)
-                                      : generateEdge(sdf, cornerPoint(g), cornerPoint(end)));
+                                      : sourceEdge(sdf, g, end, stride));
         }
   b.edge.compact();
 }
@@ -1073,7 +1094,7 @@ HermiteEdge BrickField::overlayEdge(int axis, LatticeIndex g, i64 stride, int* c
     // an unedited brick's outgoing edge crosses into an edited neighbour.
     return generateEdge(function(), cornerPoint(g), cornerPoint(end));
   }
-  return generateEdge(generator_.density, cornerPoint(g), cornerPoint(end));
+  return sourceEdge(generator_.density, g, end, stride);
 }
 
 void BrickField::expandGenerated(u32 node) const {

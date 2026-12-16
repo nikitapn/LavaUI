@@ -20,6 +20,8 @@
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
+#include "voxel/cms/planet_asset.hpp"
+#include "voxel/cms/procedural.hpp"
 
 using namespace cms;
 
@@ -587,6 +589,30 @@ TEST(CmsGpuBrickMesh, PlanetSurfaceMatchesCpu) {
     expectSameMesh(cpu, gpu, f, "planet");
   }
   EXPECT_EQ(cpu.stats().maxLevel, 13u);
+  EXPECT_EQ(gValidationErrors, 0);
+}
+
+TEST(CmsGpuBrickMesh, StreamedTerrainWithCavesMatchesCpuAcrossFaceSeam) {
+  REQUIRE_GPU();
+  gValidationErrors = 0;
+  PlanetAsset planet(FORGE_RECIPE_DIR "/../ForgeTerrain/Synthetic.planet");
+  auto caves = ProceduralRecipe::load(FORGE_RECIPE_DIR "/Caves.procedural");
+  for (bool dc : {false, true}) {
+    BrickField f;
+    f.generate(FieldSources{planet.source(), caves.source(16384)}, 16384, 13);
+    BrickMesher cpu;
+    GpuBrickMesher gpu(headless().ctx);
+    cpu.setDualContour(dc);
+    gpu.setDualContour(dc);
+    for (const vec3& eye : {vec3(0, 0, 30000), vec3(7400, 0, 7200), vec3(7200, 0, 7400)}) {
+      const LodView view{eye, 320, 32};
+      cpu.setView(view);
+      gpu.setView(view);
+      cpu.refreshView(f);
+      gpu.refreshView(f);
+      expectSameMesh(cpu, gpu, f, dc ? "streamed DC" : "streamed CMS");
+    }
+  }
   EXPECT_EQ(gValidationErrors, 0);
 }
 

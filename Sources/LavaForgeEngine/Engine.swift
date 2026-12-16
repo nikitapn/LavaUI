@@ -78,6 +78,19 @@ final class Engine: @unchecked Sendable {
         var showContours: Bool = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
+    private final class Planet {
+        let handle: OpaquePointer
+        init(path: String) throws {
+            var error = [CChar](repeating: 0, count: 512)
+            guard let handle = lf_cms_planet_load(path, &error, error.count) else {
+                throw EngineFailure(message: "\(path): \(cText(error))")
+            }
+            self.handle = handle
+        }
+
+        deinit { lf_cms_planet_destroy(handle) }
+    }
+    private var planets: [String: Planet] = [:]
     private final class Recipe {
         let handle: OpaquePointer
 
@@ -773,6 +786,7 @@ final class Engine: @unchecked Sendable {
         pruneVolumes()
         pruneCmsVolumes()
         sceneBaseDir = nil
+        planets.removeAll()
         recipes.removeAll()
         selected = -1
         hoveredHandle = nil
@@ -787,11 +801,11 @@ final class Engine: @unchecked Sendable {
     func saveScene(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent()
-        // Fail before any other node writes a snapshot. V4 has no recipe ID.
-        for node in authored.nodes where node.voxel?.procedural != nil {
+        // Fail before any other node writes a snapshot. V4 has no external source IDs.
+        for node in authored.nodes where node.voxel?.hasExternalSource == true {
             if let entry = cmsVolumes[node.id], entry.config == node.voxel,
                !staleCmsVolumes.contains(node.id), lf_cms_has_edits(entry.vol) != 0 {
-                throw EngineFailure(message: "Cannot save edits to \(node.name). CMS v4 cannot store a procedural recipe ID.")
+                throw EngineFailure(message: "Cannot save edits to \(node.name). CMS v4 cannot store external source IDs.")
             }
         }
         sceneBaseDir = baseDir
@@ -800,7 +814,7 @@ final class Engine: @unchecked Sendable {
             let id = authored.nodes[i].id
             // A stale volume still holds the replaced scene's strokes; the
             // loaded scene's own file is already what it should save as.
-            guard var voxel = authored.nodes[i].voxel, voxel.procedural == nil, let entry = cmsVolumes[id],
+            guard var voxel = authored.nodes[i].voxel, !voxel.hasExternalSource, let entry = cmsVolumes[id],
                   entry.config == voxel,
                   !staleCmsVolumes.contains(id) else { continue }
             var st = LFCmsStats()
@@ -886,13 +900,30 @@ final class Engine: @unchecked Sendable {
 
         // Validate every reference before replacing the active scene, including
         // hidden nodes. Reloading the same scene picks up changed recipe bytes.
+        var newPlanets: [String: Planet] = [:]
         var newRecipes: [String: Recipe] = [:]
-        for i in loaded.nodes.indices {
-            guard let path = loaded.nodes[i].voxel?.procedural else { continue }
-            let absolute = URL(fileURLWithPath: path, relativeTo: baseDir).standardizedFileURL.path
-            if newRecipes[absolute] == nil { newRecipes[absolute] = try Recipe(path: absolute) }
-            loaded.update(at: i) { $0.voxel?.procedural = absolute }
+        func resolve(_ path: String) -> String {
+            URL(fileURLWithPath: path, relativeTo: baseDir).standardizedFileURL.path
         }
+        for i in loaded.nodes.indices {
+            guard var config = loaded.nodes[i].voxel, config.hasExternalSource else { continue }
+            config.planetFile = config.planetFile.map(resolve)
+            config.procedural = config.procedural.map(resolve)
+            if let path = config.planetFile, newPlanets[path] == nil {
+                newPlanets[path] = try Planet(path: path)
+            }
+            if let path = config.procedural, newRecipes[path] == nil {
+                newRecipes[path] = try Recipe(path: path)
+            }
+            let terrain = config.planetFile.flatMap { newPlanets[$0]?.handle }
+            let recipe = config.procedural.flatMap { newRecipes[$0]?.handle }
+            var error = [CChar](repeating: 0, count: 512)
+            guard lf_cms_validate_sources(terrain, recipe, config.extent, &error, error.count) == 0 else {
+                throw EngineFailure(message: "\(loaded.nodes[i].name): \(cText(error))")
+            }
+            loaded.update(at: i) { $0.voxel = config }
+        }
+        planets = newPlanets
         recipes = newRecipes
         authored = loaded
         scene = loaded
@@ -1374,9 +1405,14 @@ final class Engine: @unchecked Sendable {
         let planet = seed == VoxelConfig.planet.seed
         let wasPlanet = scene[nodeID]?.voxel?.isPlanet == true
         let clampedDepth = max(1, min(brickDepth, planet ? 14 : 6))
-        let clampedExtent = max(2.0, min(extent, planet ? 32_768 : 1024))
+        let terrain = planet ? scene[nodeID]?.voxel?.planetFile : nil
+        var clampedExtent = max(2.0, min(extent, planet ? 32_768 : 1024))
+        if let terrain, let asset = planets[terrain] {
+            // A baked radius is absolute. Shrinking the volume cannot rescale the surface.
+            clampedExtent = max(clampedExtent, Float(lf_cms_planet_outer_radius(asset.handle)).nextUp)
+        }
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth,
-                              procedural: planet ? scene[nodeID]?.voxel?.procedural : nil)
+                              planetFile: terrain, procedural: planet ? scene[nodeID]?.voxel?.procedural : nil)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
         if planet && !wasPlanet { framePlanet(nodeID) }
@@ -1595,6 +1631,11 @@ final class Engine: @unchecked Sendable {
            !staleCmsVolumes.contains(node.id) {
             return Array(existing.chunkMeshes.values)
         }
+        let terrain = cfg.planetFile.flatMap { planets[$0] }
+        if let path = cfg.planetFile, terrain == nil {
+            log("Missing planet \(path)")
+            return []
+        }
         let recipe = cfg.procedural.flatMap { recipes[$0] }
         if let path = cfg.procedural, recipe == nil {
             log("Missing compiled recipe \(path)")
@@ -1665,9 +1706,13 @@ final class Engine: @unchecked Sendable {
                     ?? Vec3(0, 0, 2 * cfg.extent)
                 let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
                 let focal = entry.lodFocal(focalPx, eye: eye)
-                if let recipe {
-                    lf_cms_generate_recipe(vol, recipe.handle, cfg.extent, cfg.brickDepth,
-                                           eye.x, eye.y, eye.z, focal, entry.pixelError)
+                if cfg.hasExternalSource {
+                    var error = [CChar](repeating: 0, count: 512)
+                    if lf_cms_generate_sources(vol, terrain?.handle, recipe?.handle, cfg.extent,
+                                               cfg.brickDepth, eye.x, eye.y, eye.z, focal,
+                                               entry.pixelError, &error, error.count) != 0 {
+                        log("CMS sources failed for \(node.name): \(cText(error))")
+                    }
                 } else {
                     lf_cms_generate(vol, seed, cfg.extent, cfg.brickDepth,
                                     eye.x, eye.y, eye.z, focal, entry.pixelError)

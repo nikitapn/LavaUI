@@ -12,31 +12,44 @@ ContentId contentId(std::string_view bytes) {
   return std::to_array(id.digest);
 }
 
+void FieldSources::validate() const {
+  if (procedural) {
+    if (!procedural->evaluatorRevision) throw std::invalid_argument("missing voxel evaluator revision");
+    if (auto* base = std::get_if<Generator>(&procedural->operation)) {
+      if (terrain) throw std::invalid_argument("two voxel base fields");
+      if (!base->density) throw std::invalid_argument("missing voxel generator");
+      return;
+    }
+    const auto& modifier = std::get<TerrainModifier>(procedural->operation);
+    if (!terrain) throw std::invalid_argument("recipe requires a separate terrain");
+    if (modifier.requiredTerrain && *modifier.requiredTerrain != terrain->id)
+      throw std::invalid_argument("recipe requires a different terrain");
+    if (!modifier.density && !modifier.material)
+      throw std::invalid_argument("empty terrain modifier");
+  }
+  if (!terrain || !terrain->density) throw std::invalid_argument("missing voxel terrain");
+  if (!std::isfinite(terrain->radius) || terrain->radius <= 0)
+    throw std::invalid_argument("invalid terrain radius");
+}
+
 namespace {
 
 Generator compose(FieldSources sources) {
+  sources.validate();
   auto& terrain = sources.terrain;
   auto& recipe = sources.procedural;
-  if (recipe) {
-    if (auto* base = std::get_if<Generator>(&recipe->operation)) {
-      if (terrain) throw std::invalid_argument("two voxel base fields");
-      return std::move(*base);
-    }
-  }
-  if (!terrain || !terrain->density) throw std::invalid_argument("missing voxel terrain");
+  if (!terrain) return std::move(std::get<Generator>(recipe->operation));
   const double radius = terrain->radius;
-  if (!std::isfinite(radius) || radius <= 0) throw std::invalid_argument("invalid terrain radius");
-
   auto* modifier = recipe ? &std::get<TerrainModifier>(recipe->operation) : nullptr;
-  if (modifier) {
-    if (modifier->requiredTerrain && *modifier->requiredTerrain != terrain->id)
-      throw std::invalid_argument("recipe requires a different terrain");
-    if (!modifier->density && !modifier->material)
-      throw std::invalid_argument("empty terrain modifier");
-  }
 
   Generator result;
   result.planetRadius = radius;
+  if (terrain->edgeDensity && modifier && modifier->density) {
+    result.edgeDensity = [base = std::move(terrain->edgeDensity), apply = modifier->density, radius]
+        (const vec3& p, float error) { return float(apply(p, radius, base(p, error))); };
+  } else if (terrain->edgeDensity) {
+    result.edgeDensity = std::move(terrain->edgeDensity);
+  }
   if (modifier && modifier->density) {
     result.density = [base = std::move(terrain->density), apply = std::move(modifier->density), radius]
         (const vec3& p) { return float(apply(p, radius, base(p))); };
@@ -60,7 +73,6 @@ void BrickField::generate(FieldSources sources, float extent, int maxDepth) {
   if (sources.procedural) {
     id.procedural = sources.procedural->id;
     id.evaluatorRevision = sources.procedural->evaluatorRevision;
-    if (!id.evaluatorRevision) throw std::invalid_argument("missing voxel evaluator revision");
   }
   generate(compose(std::move(sources)), extent, maxDepth);
   id.extent = extent_;

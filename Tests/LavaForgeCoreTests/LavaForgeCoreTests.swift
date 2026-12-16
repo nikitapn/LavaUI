@@ -75,6 +75,30 @@ final class ForgeMathTests: XCTestCase {
         }
     }
 
+    func testPlanetAssetWithAndWithoutRecipe() throws {
+        let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Examples/ForgeTerrain")
+        let doc = try SceneDocument.decodeJSON(Data(contentsOf: example.appendingPathComponent("scene.json")))
+        var scene = try doc.buildScene { _ in nil }
+        let config = try XCTUnwrap(scene[1]?.voxel)
+        XCTAssertEqual(config.planetFile, "Synthetic.planet")
+        XCTAssertEqual(config.procedural, "../ForgeProcedural/Caves.procedural")
+        XCTAssertTrue(config.isPlanet)
+        let absolute = example.appendingPathComponent("Synthetic.planet").path
+        scene.update(1) {
+            $0.voxel?.planetFile = absolute
+            $0.voxel?.procedural = nil
+        }
+        let saved = SceneDocument(scene: scene, meshes: MeshLibrary(), baseDirectory: example.path)
+        let restored = try SceneDocument.decodeJSON(saved.encodeJSON())
+        let terrain = try XCTUnwrap(restored.nodes.first?.voxel)
+        XCTAssertEqual(terrain.planetFile, "Synthetic.planet")
+        XCTAssertNil(terrain.procedural)
+        XCTAssertTrue(terrain.hasExternalSource)
+        XCTAssertTrue(terrain.isPlanet)
+    }
+
     func testLegacyCameraKeepsItsView() throws {
         let json = #"{"target":[2,3,4],"yaw":0.56,"pitch":0.26,"distance":30}"#
         let camera = try JSONDecoder().decode(SceneDocument.CameraRecord.self, from: Data(json.utf8)).orbitCamera

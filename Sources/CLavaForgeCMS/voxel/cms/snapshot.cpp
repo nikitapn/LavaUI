@@ -2,13 +2,13 @@
 // is reading its sparse directory. Page reads never sample the field.
 #include "voxel/cms/snapshot.hpp"
 #include "edit_pages.hpp"
+#include "page_io.hpp"
 #include "snapshot_io.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <istream>
 #include <ostream>
-#include <zstd.h>
 
 namespace cms {
 namespace {
@@ -43,11 +43,7 @@ LatticeIndex getIndex(Reader& r) {
   return {r.get<i64>(), r.get<i64>(), r.get<i64>()};
 }
 
-void readAt(std::istream& in, u64 offset, void* data, size_t bytes) {
-  in.seekg(std::streamoff(offset), std::ios::beg);
-  if (!in.read(static_cast<char*>(data), std::streamsize(bytes)))
-    throw std::runtime_error("CMS snapshot: truncated or not seekable");
-}
+using page::readAt;
 
 void encode(Writer& w, const FieldNode& n, const Brick& b) {
   w.put(n.depth);
@@ -84,7 +80,7 @@ SnapshotBrick decode(Reader& r, int maxDepth, float extent) {
 
 size_t snapshot::savePaged(std::ostream& out, const BrickField& field, Scene scene) {
   u64 offset = 0;
-  const auto emit = [&](const std::vector<u8>& bytes) {
+  const auto emit = [&](std::span<const u8> bytes) {
     out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
     check(bool(out), "CMS snapshot: write failed");
     offset += bytes.size();
@@ -104,11 +100,7 @@ size_t snapshot::savePaged(std::ostream& out, const BrickField& field, Scene sce
   u32 count = 0, pages = 0;
   const auto flush = [&] {
     if (!count) return;
-    compressed.resize(ZSTD_compressBound(page.bytes.size()));
-    const size_t n = ZSTD_compress(compressed.data(), compressed.size(), page.bytes.data(), page.bytes.size(), 1);
-    check(!ZSTD_isError(n), "CMS snapshot: compression failed");
-    compressed.resize(n);
-    const auto& payload = n < page.bytes.size() ? compressed : page.bytes;
+    const auto payload = page::encode(page.bytes, compressed);
     putIndex(directory, first);
     putIndex(directory, last);
     directory.put(offset);
@@ -202,15 +194,8 @@ std::optional<size_t> SnapshotIndex::pageFor(LatticeIndex finestBrick) const {
 
 std::vector<SnapshotBrick> SnapshotIndex::readPage(std::istream& in, size_t page) const {
   const auto& p = pages_.at(page);
-  std::vector<u8> bytes(p.storedBytes);
-  readAt(in, p.offset, bytes.data(), bytes.size());
-  check(fnv1a(bytes.data(), bytes.size()) == p.checksum, "CMS snapshot: page checksum mismatch");
-  if (p.storedBytes != p.decodedBytes) {
-    std::vector<u8> raw(p.decodedBytes);
-    check(ZSTD_decompress(raw.data(), raw.size(), bytes.data(), bytes.size()) == raw.size(),
-          "CMS snapshot: page decompression failed");
-    bytes.swap(raw);
-  }
+  const auto bytes = page::read(in, p.offset, p.storedBytes, p.decodedBytes,
+    [&](const auto& data) { return fnv1a(data.data(), data.size()) == p.checksum; });
   Reader r{bytes.data(), bytes.data() + bytes.size()};
   std::vector<SnapshotBrick> result;
   result.reserve(p.brickCount);

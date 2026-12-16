@@ -6,6 +6,7 @@
 #include "voxel/cms/gpu_brick_mesh.hpp"
 #include "voxel/cms/parallel.hpp"
 #include "voxel/cms/procedural.hpp"
+#include "voxel/cms/planet_asset.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -85,6 +86,10 @@ static uint64_t triangleSetHash(const std::vector<LFCmsVertex>& vertices) {
   }
   return sum;
 }
+
+struct LFCmsPlanet {
+  cms::PlanetAsset asset;
+};
 
 struct LFCmsRecipe {
   cms::ProceduralRecipe recipe;
@@ -324,6 +329,14 @@ struct LFCmsVolume {
   }
 
   bool generated = false;
+  // A failed tile read can interrupt a corner pass. Keep the published
+  // chunks, but never reuse the partial cut or expose it through the C API.
+  mutable std::string terrainError;
+  void failTerrain(const cms::PlanetAsset::ReadError& error) const {
+    terrainError = error.what();
+    std::fprintf(stderr, "[cms] %s; reload terrain to retry\n", error.what());
+  }
+
   bool asynchronous = false;
   std::future<void> pending;
 
@@ -331,6 +344,7 @@ struct LFCmsVolume {
   // mutable field, mesher and per-brick cache. Explicit edits/configuration
   // synchronise with that owner. A camera refresh never waits.
   template<class Fn> void schedule(Fn fn) {
+    if (!terrainError.empty()) return;
     auto work = [this, fn = std::move(fn)] {
       ZoneScopedN("CMS prepare chunks");
       nextChunks.clear();
@@ -356,8 +370,12 @@ struct LFCmsVolume {
         return;
       }
     }
-    work();
-    publish();
+    try {
+      work();
+      publish();
+    } catch (const cms::PlanetAsset::ReadError& error) {
+      failTerrain(error);
+    }
   }
 
   int finish(bool wait = true) {
@@ -367,6 +385,9 @@ struct LFCmsVolume {
       pending.get();
       publish();
       return 1;
+    } catch (const cms::PlanetAsset::ReadError& error) {
+      failTerrain(error);
+      return -2;
     } catch (const std::exception& e) {
       std::fprintf(stderr, "[cms] background mesh failed: %s\n", e.what());
       brickChunks.clear();
@@ -453,6 +474,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
                  int32_t brick_depth) {
   if (!vol) return;
   vol->finish();
+  vol->terrainError.clear();
   vol->generated = false;
   vol->schedule([=] {
     vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
@@ -463,6 +485,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
 static void prepareGeneratedView(LFCmsVolume* vol, float eye_x, float eye_y, float eye_z,
                                  float focal_px, float pixel_error) {
   vol->finish();
+  vol->terrainError.clear();
   vol->generated = true;
   vol->viewLodEnabled = true;
   vol->pixelError = std::clamp(pixel_error, 0.5f, 64.0f);
@@ -486,12 +509,26 @@ void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
   });
 }
 
+LFCmsPlanet* lf_cms_planet_load(const char* path, char* error, size_t error_capacity) {
+  try {
+    if (!path) throw std::invalid_argument("missing planet path");
+    return new LFCmsPlanet{cms::PlanetAsset(path)};
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+void lf_cms_planet_destroy(LFCmsPlanet* planet) { delete planet; }
+
+double lf_cms_planet_outer_radius(const LFCmsPlanet* planet) {
+  return planet ? planet->asset.outerRadius() : 0;
+}
+
 LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capacity) {
   try {
     if (!path) throw std::invalid_argument("missing procedural path");
-    auto recipe = cms::ProceduralRecipe::load(path);
-    if (recipe.needsTerrain()) throw std::invalid_argument("recipe requires a separate terrain");
-    return new LFCmsRecipe{std::move(recipe)};
+    return new LFCmsRecipe{cms::ProceduralRecipe::load(path)};
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
     return nullptr;
@@ -500,15 +537,47 @@ LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capa
 
 void lf_cms_recipe_destroy(LFCmsRecipe* recipe) { delete recipe; }
 
-void lf_cms_generate_recipe(LFCmsVolume* vol, const LFCmsRecipe* recipe, float extent,
-                            int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                            float focal_px, float pixel_error) {
-  if (!vol || !recipe) return;
-  prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
-  vol->schedule([=, program = recipe->recipe] {
-    vol->field.generate(cms::FieldSources{std::nullopt, program.source(extent)}, extent, max_depth);
-    vol->rebuild();
-  });
+static cms::FieldSources resolveSources(const LFCmsPlanet* planet, const LFCmsRecipe* recipe, float extent) {
+  if (!std::isfinite(extent) || extent <= 0 || (planet && planet->asset.outerRadius() >= extent))
+    throw std::invalid_argument("planet must fit inside the voxel extent");
+  cms::FieldSources sources;
+  if (planet) sources.terrain = planet->asset.source();
+  if (recipe) sources.procedural = recipe->recipe.source(extent);
+  sources.validate();
+  return sources;
+}
+
+int32_t lf_cms_validate_sources(const LFCmsPlanet* planet, const LFCmsRecipe* recipe, float extent,
+                                char* error, size_t error_capacity) {
+  try {
+    resolveSources(planet, recipe, extent);
+    return 0;
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return -1;
+  }
+}
+
+int32_t lf_cms_generate_sources(LFCmsVolume* vol, const LFCmsPlanet* planet, const LFCmsRecipe* recipe,
+                                float extent, int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                                float focal_px, float pixel_error, char* error, size_t error_capacity) {
+  try {
+    if (!vol) throw std::invalid_argument("missing voxel volume");
+    auto sources = resolveSources(planet, recipe, extent);
+    prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
+    vol->schedule([=] {
+      vol->field.generate(sources, extent, max_depth);
+      vol->rebuild();
+    });
+    if (!vol->terrainError.empty()) {
+      writeError(error, error_capacity, vol->terrainError.c_str());
+      return -1;
+    }
+    return 0;
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return -1;
+  }
 }
 
 int32_t lf_cms_has_edits(const LFCmsVolume* vol) {
@@ -552,11 +621,21 @@ static int brushTargetDepth(const LFCmsVolume &vol, const cms::Stroke &s) {
   return std::clamp(cutDepth, minAutoDepth, maxAutoDepth);
 }
 
+static void applyStroke(LFCmsVolume* vol, const cms::Stroke& s) {
+  if (!vol->terrainError.empty()) return;
+  try {
+    vol->field.applyStroke(s);
+    vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
+  } catch (const cms::PlanetAsset::ReadError& error) {
+    vol->failTerrain(error);
+  }
+}
+
 void lf_cms_apply_sphere(LFCmsVolume *vol,
                          float cx, float cy, float cz, float radius,
                          int32_t add, uint8_t material, int32_t paint_only) {
   if (vol) vol->finish();
-  if (!vol || vol->field.empty()) return;
+  if (!vol || !vol->terrainError.empty() || vol->field.empty()) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isBox = false;
@@ -565,8 +644,7 @@ void lf_cms_apply_sphere(LFCmsVolume *vol,
   s.sphere.center = vec3(cx, cy, cz);
   s.sphere.radius = radius;
   s.targetDepth = brushTargetDepth(*vol, s);
-  vol->field.applyStroke(s);
-  vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
+  applyStroke(vol, s);
 }
 
 void lf_cms_apply_box(LFCmsVolume *vol,
@@ -575,7 +653,7 @@ void lf_cms_apply_box(LFCmsVolume *vol,
                       const float *rot3x3, int32_t add,
                       uint8_t material, int32_t paint_only) {
   if (vol) vol->finish();
-  if (!vol || vol->field.empty()) return;
+  if (!vol || !vol->terrainError.empty() || vol->field.empty()) return;
   cms::Stroke s{};
   s.add = (add != 0);
   s.isBox = true;
@@ -594,8 +672,7 @@ void lf_cms_apply_box(LFCmsVolume *vol,
     s.box.rot = mat3::identity();
   }
   s.targetDepth = brushTargetDepth(*vol, s);
-  vol->field.applyStroke(s);
-  vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
+  applyStroke(vol, s);
 }
 
 struct LFCmsStamp {
@@ -656,25 +733,27 @@ void lf_cms_apply_stamp(LFCmsVolume *vol, const LFCmsStamp *stamp,
   s.stamp.center = vec3(cx, cy, cz);
   s.stamp.rot = rotationFromColumns(rot3x3);
   s.stamp.scale = scale;
-  vol->field.applyStroke(s);
-  vol->updateRegion(s.aabbLo(), s.aabbHi(), !s.paintOnly);
+  applyStroke(vol, s);
 }
 
-int32_t lf_cms_undo(LFCmsVolume *vol) {
+int32_t lf_cms_undo(LFCmsVolume *vol) try {
   if (vol) vol->finish();
-  if (!vol || vol->field.empty()) return 0;
+  if (!vol || !vol->terrainError.empty() || vol->field.empty()) return 0;
   auto bounds = vol->field.undo();
   if (!bounds) return 0;
   vol->updateRegion(bounds->lo, bounds->hi, true);
   return 1;
+} catch (const cms::PlanetAsset::ReadError& error) {
+  vol->failTerrain(error);
+  return 0;
 }
 
 int32_t lf_cms_raycast(const LFCmsVolume *vol,
                        float ox, float oy, float oz,
                        float dx, float dy, float dz,
-                       float tmax, float out_hit[3]) {
+                       float tmax, float out_hit[3]) try {
   if (vol && vol->pending.valid()) vol->pending.wait();
-  if (!vol || vol->field.empty()) return 0;
+  if (!vol || !vol->terrainError.empty() || vol->field.empty()) return 0;
   auto hit = vol->field.raycast(vec3(ox, oy, oz), vec3(dx, dy, dz), tmax);
   if (!hit) return 0;
   if (out_hit) {
@@ -683,6 +762,9 @@ int32_t lf_cms_raycast(const LFCmsVolume *vol,
     out_hit[2] = hit->z;
   }
   return 1;
+} catch (const cms::PlanetAsset::ReadError& error) {
+  vol->failTerrain(error);
+  return 0;
 }
 
 int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
@@ -783,7 +865,7 @@ void lf_cms_set_lod(LFCmsVolume *vol, int32_t uniform_level,
 int32_t lf_cms_refresh_view(LFCmsVolume *vol,
                             float eye_x, float eye_y, float eye_z,
                             float focal_px, float pixel_error) {
-  if (!vol || vol->pending.valid() || vol->field.empty() || !vol->viewLodEnabled ||
+  if (!vol || vol->pending.valid() || !vol->terrainError.empty() || vol->field.empty() || !vol->viewLodEnabled ||
       vol->mesher.uniformLevel() >= 0) {
     return 0;
   }
@@ -805,7 +887,7 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
     if (vol->gpuActive()) vol->gpuMesher->refreshView(vol->field);
     else vol->mesher.refreshView(vol->field);
   });
-  return !vol->asynchronous && !vol->nextDirty.empty();
+  return vol->terrainError.empty() && !vol->asynchronous && !vol->nextDirty.empty();
 }
 
 void lf_cms_set_collect_contours(LFCmsVolume *vol, int32_t on) {
@@ -941,6 +1023,7 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
   }
   try {
     vol->field.loadFile(path);
+    vol->terrainError.clear();
     vol->generated = vol->field.generated();
     if (vol->field.generated() && !vol->mesher.cut().view() && vol->mesher.uniformLevel() < 0) {
       // A fresh handle has no camera yet. Avoid a full-depth build on load.
@@ -964,7 +1047,7 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
                       const uint32_t **out_indices,
                       uint32_t *out_index_count) {
   if (vol && vol->pending.valid()) vol->pending.wait();
-  if (!vol) {
+  if (!vol || !vol->terrainError.empty()) {
     if (out_vertices) *out_vertices = nullptr;
     if (out_vertex_count) *out_vertex_count = 0;
     if (out_indices) *out_indices = nullptr;
@@ -1031,7 +1114,7 @@ void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
   if (vol && vol->pending.valid()) vol->pending.wait();
   if (!out_stats) return;
   std::memset(out_stats, 0, sizeof *out_stats);
-  if (!vol || vol->field.empty()) return;
+  if (!vol || !vol->terrainError.empty() || vol->field.empty()) return;
   const bool gpu = vol->gpuActive();
   const cms::MeshStats &ms = gpu ? vol->gpuMesher->stats() : vol->mesher.stats();
   // The editor protocol still reports a 32-bit diagnostic.

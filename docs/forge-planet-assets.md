@@ -1,9 +1,10 @@
 # Forge planet assets
 
-Forge can load [version 1 procedural recipes](#procedural-recipes)
-and compose them with an in-memory terrain. Built-in scenes support
-[paged v4 edits](forge-voxel-paging.md). Streaming `.planet` assets and
-binding saves to external sources are planned for 7B.3 and 7B.4.
+Forge streams [version 1 elevation tiles](#streamed-terrain) and can
+apply [procedural recipes](#procedural-recipes) to them. Built-in scenes
+support [paged v4 edits](forge-voxel-paging.md). Binding saves to external
+sources is planned for 7B.4. The first baker generates synthetic terrain.
+Erosion and additional channels are described below as future work.
 
 ## What ships and what changes
 
@@ -18,7 +19,8 @@ share both world assets and have an intact mountainside. An untouched world
 needs no edit file. Ordinary saves never run erosion or rewrite either
 shared asset.
 
-The proposed voxel record resolves the three paths relative to `scene.json`.
+The target voxel record resolves the three paths relative to `scene.json`.
+Until 7B.4, omit `file` when using either external source.
 
 ```json
 {
@@ -35,6 +37,81 @@ the recipe when it needs only baked terrain. A procedural-only world can
 omit the planet when its recipe supplies a complete base field, as the
 current planet preset does. A cave-only recipe requires a base. An omitted
 layer is intentional. A missing referenced file is a load error.
+
+## Streamed terrain
+
+Open [ForgeTerrain](../Examples/ForgeTerrain/scene.json) for a two-level
+planet with the gallery recipe. Remove `procedural` to see the terrain
+alone. The asset stores its radius in metres. Its highest point must fit
+inside the volume's half-extent. Multiple nodes referencing the same
+resolved path share the open file and decoded tiles. Each node has its
+own field, mesh cut and edit history.
+
+Build a larger example from the repository root with Meson.
+
+```sh
+ninja -C build Sources/CLavaForgeCMS/planet_bake
+build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 4
+```
+
+The optional argument is the **finest level** from 0 to 8, default 4.
+Level 4 has 1,024 intervals across each face. Level 1 reproduces the
+example. The tool prints the content ID for `requiresTerrain`. It writes
+to a temporary file and renames it after a successful bake. An open asset
+retains the previous file until scene reload.
+
+[PlanetAsset::bake](../Sources/CLavaForgeCMS/voxel/cms/planet_asset.cpp)
+accepts a radius and a deterministic elevation function of a unit direction.
+The CLI supplies a 10 km radius and a synthetic ridge and valley crossing
+the +X/+Z seam. An offline erosion solver can supply a finished heightfield
+through the same interface. The builder holds a tile and directory data
+in memory and hashes uncompressed samples incrementally.
+
+### Planet v1 layout
+
+All scalars are little-endian. The format fixes the units to metres and
+uses a normalized cube projection. Face order is +X, −X, +Y, −Y, +Z, −Z.
+Set the major coordinate to ±1. The next two axes in cyclic XYZ order carry
+U and V from −1 to +1. Normalize the resulting direction. At equal absolute
+coordinates, sampling prefers X, then Y, then Z.
+
+| Region | Contents in order |
+|---|---|
+| Header, 48 bytes | `LFPN`, u32 version, u32 tile cells (64), u32 finest level, f64 mean radius, 16-byte canonical XXH3-128 ID, u64 metadata checksum |
+| Directory, 44 bytes per tile | u64 offset, u32 stored size, u64 payload checksum, f32 subtree elevation minimum and maximum, f64 slope bound and f64 geometric error |
+| Payload | 65 × 65 f32 heights in row order, including the shared upper borders. Each tile is independently compressed with Zstd level 1 or stored raw when compression would not shrink it. |
+
+Level L has 2ᴸ tiles per side and starts at directory entry
+`2 × (4^L − 1)`. Within a level, order by face, Y, then X.
+The asset ID covers the first 24 header bytes followed by decoded tiles
+in directory order. XXH3-64 covers the header with its checksum zeroed
+plus the directory, and separately each stored payload. The header and
+directory are verified at open. A tile is verified before decompression.
+A failed read keeps the previous complete chunk publication visible.
+Reload the repaired asset to resume.
+
+### Sampling and residency
+
+The six roots stay pinned. A 64 MiB decoded tile cache per asset evicts
+fine tiles independently of edited bricks. In-flight samples retain a
+reference until they finish. The directory, decompression scratch and
+active references outside the cache are additional memory. Reads are
+synchronous on demand. The editor prepares the cut on its mesh worker.
+
+Coarse samples are nested exactly. The difference between two bilinear
+levels reaches its extrema at fine cell corners. The baker adds each
+child's worst difference to its error and takes the maximum over children.
+At runtime, a density query subtracts the uncertainty from its step and
+descends when the sign is uncertain or close to the surface. This decision
+is independent of the camera and brick depth. A slope bound accounts for
+the cube projection. Inside the minimum radius, displacement fades toward
+the centre to keep the bound finite.
+
+For edge positions and normals the mesher chooses a continuous level with
+worst radial error at most one eighth of the current cell width. If its
+endpoint signs disagree with the resolved crossing, it uses full detail.
+This keeps bisection and gradient probes on one surface. Caves, fills and
+paint still apply in volume space.
 
 ## Procedural recipes
 
@@ -69,9 +146,8 @@ Use `"base": "terrain"` for a modifier such as
 [Caves.procedural](../Examples/ForgeProcedural/Caves.procedural).
 It inherits the supplied terrain's radius, density and materials. An
 optional `requiresTerrain` string pins its 32-hex-digit XXH3-128 ID.
-Modifiers require at least one operation and a terrain source. The C++
-field accepts them now. The editor can open standalone recipes until
-the terrain reader lands.
+Modifiers require at least one operation and a terrain source. Forge checks
+the binding and extent before replacing the active scene.
 
 | Operation | Parameters | Effect |
 |---|---|---|
@@ -87,9 +163,9 @@ keys, unsupported revisions and invalid operations during scene load.
 Reload the scene to pick up changes. Paths resolve relative to the scene.
 
 **Persistence until 7B.4.** Sculpt and undo work in memory. V4 cannot
-identify an external recipe. Forge rejects a voxel record that pairs
-`procedural` with `file` and refuses to save a scene with outstanding
-recipe edits before writing any snapshots. The original
+identify external sources. Forge rejects a voxel record that pairs
+`planet` or `procedural` with `file` and refuses to save a scene with
+outstanding external-source edits before writing any snapshots. The original
 [ForgePlanet](../Examples/ForgePlanet/scene.json) uses the built-in preset
 and retains its saved edits.
 
@@ -253,10 +329,8 @@ Overhangs, arches and karst caves need voxels. Keep them local:
 
 ### Order of work
 
-1. Read the planet's elevation pyramid at a coarse bake with face seams and
-   the nested-sample rule from [What changes with distance](#what-changes-with-distance).
-   Supply a `TerrainSource` that samples the tiles in place of `planet::rock`.
-   The same `planet::carveCaves` modifier can operate on either base.
+1. The synthetic elevation pyramid and streamed `TerrainSource` landed in
+   7B.3. The same galleries can operate on either base.
 2. Write the offline baker for levels 1 and 2. It is a CLI tool with
    checkpoints. Level 1 runs on the CPU. Level 2 may use the GPU.
 3. Add the level 3 detail operation to the recipe evaluator.

@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A through 7B.2 are implemented. The remaining phases describe planned work.
+Phases 7A through 7B.3 are implemented. The remaining phases describe planned work.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -190,6 +190,20 @@ the scene releases the recipe handle.
 The example recipe matched the built-in planet byte for byte for all 31
 descent views with both CPU meshers. Tests also apply the galleries to a
 separate terrain and check ordered fills, paint, edits and undo.
+
+## 7B.3. Streamed elevation
+
+[Planet v1](forge-planet-assets.md#streamed-terrain) and v4 edit pages
+share [offset reads, compression and decoding](../Sources/CLavaForgeCMS/voxel/cms/page_io.hpp).
+Each reader supplies its own checksum and validates its own index.
+Terrain has a separate cache with six pinned roots and no dirty writeback.
+
+On a four-level synthetic planet with the gallery recipe, opening read
+6 of 510 tiles. A CPU flight with a 480 px focal length and 32 px error
+had read 76 tiles at 20 km over the north pole and 215 by 4 m above it.
+Returning to orbit required no additional reads. The test suite covers
+cube seams, nested samples, uncertain signs, eviction, corrupt payloads,
+independent edits and CPU/Vulkan agreement in both meshers.
 
 ## 7C–7E. Streaming design
 

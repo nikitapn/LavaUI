@@ -165,6 +165,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   [forge-adaptive-voxels.md](../forge-adaptive-voxels.md). For changes to
   the on-disk formats, follow the [planet asset design](../forge-planet-assets.md)
   and its plan to retire the legacy readers.
+- [ForgeTerrain](../../Examples/ForgeTerrain/scene.json) combines a
+  [streamed planet](../forge-planet-assets.md#streamed-terrain) and a
+  cave recipe. Build the synthetic baker with
+  `ninja -C build Sources/CLavaForgeCMS/planet_bake`.
 - [ForgeProcedural](../../Examples/ForgeProcedural/scene.json) loads a
   [versioned recipe](../forge-planet-assets.md#procedural-recipes) with
   Glaze. Initialise the headers with `git submodule update --init third-party/glaze`.

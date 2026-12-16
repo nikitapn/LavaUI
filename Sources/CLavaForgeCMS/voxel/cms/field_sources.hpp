@@ -16,6 +16,9 @@ struct Generator {
   DensityFn density;
   MaterialFn material{};
   double planetRadius = 0; // zero for non-radial fields
+  // Optional smooth approximation for Hermite probes only. Topology and
+  // picking always use density, which resolves ambiguous signs.
+  std::function<float(const vec3&, float)> edgeDensity{};
 };
 
 // Hash canonical content, including generation parameters, never the path
@@ -38,6 +41,7 @@ struct TerrainSource {
   double radius;
   std::function<double(const vec3&)> density;
   MaterialFn material{};
+  std::function<double(const vec3&, float)> edgeDensity{};
 };
 
 struct TerrainModifier {
@@ -57,6 +61,7 @@ struct ProceduralSource {
 struct FieldSources {
   std::optional<TerrainSource> terrain;
   std::optional<ProceduralSource> procedural;
+  void validate() const;
 };
 
 } // namespace cms

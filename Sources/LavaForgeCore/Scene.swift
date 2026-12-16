@@ -39,20 +39,31 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     /// Optional binary `.cms` snapshot path (relative to `scene.json`) preserving
     /// sculpted CSG edits across saves.
     public var file: String?
+    /// Streamed elevation pyramid. Kept independent of the optional recipe.
+    public var planetFile: String?
     /// Immutable planet recipe. Paths in scene files are relative to scene.json.
     public var procedural: String?
+
+    public var hasExternalSource: Bool { planetFile != nil || procedural != nil }
+
+    private enum CodingKeys: String, CodingKey {
+        case seed, extent, brickDepth, file, procedural
+        case planetFile = "planet"
+    }
 
     public init(
         seed: UInt32 = 7,
         extent: Float = 32.0,
         brickDepth: Int32 = 3,
         file: String? = nil,
+        planetFile: String? = nil,
         procedural: String? = nil
     ) {
-        self.seed = procedural == nil ? seed : Self.planet.seed
+        self.seed = planetFile == nil && procedural == nil ? seed : Self.planet.seed
         self.extent = extent
         self.brickDepth = brickDepth
         self.file = file
+        self.planetFile = planetFile
         self.procedural = procedural
     }
 
@@ -62,17 +73,19 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         brickDepth = try c.decode(Int32.self, forKey: .brickDepth)
         file = try c.decodeIfPresent(String.self, forKey: .file)
         procedural = try c.decodeIfPresent(String.self, forKey: .procedural)
-        if let procedural {
-            // V1 standalone recipes use the planet camera, gravity and sparse cut.
+        planetFile = try c.decodeIfPresent(String.self, forKey: .planetFile)
+        if planetFile != nil || procedural != nil {
+            // External sources use the planet camera, gravity and sparse cut.
             seed = try c.decodeIfPresent(UInt32.self, forKey: .seed) ?? Self.planet.seed
-            guard seed == Self.planet.seed, !procedural.isEmpty, !procedural.utf8.contains(0),
+            let paths = [planetFile, procedural].compactMap { $0 }
+            guard seed == Self.planet.seed, paths.allSatisfy({ !$0.isEmpty && !$0.utf8.contains(0) }),
                   extent > 0, extent.isFinite, (0...59).contains(brickDepth) else {
-                throw DecodingError.dataCorruptedError(forKey: .procedural, in: c,
-                    debugDescription: "Invalid procedural planet path, seed or domain")
+                throw DecodingError.dataCorruptedError(forKey: planetFile == nil ? .procedural : .planetFile, in: c,
+                    debugDescription: "Invalid planet path, seed or domain")
             }
             guard file == nil else {
                 throw DecodingError.dataCorruptedError(forKey: .file, in: c,
-                    debugDescription: "CMS v4 cannot bind edits to an external recipe")
+                    debugDescription: "CMS v4 cannot bind edits to external sources")
             }
         } else {
             seed = try c.decode(UInt32.self, forKey: .seed)

@@ -493,7 +493,7 @@ var targets: [Target] = [
                 condition: .when(platforms: [.linux])
             ),
         ],
-        exclude: ["shaders", "tests", "meson.build"],
+        exclude: ["shaders", "tests", "tools", "meson.build"],
         cxxSettings: [
             .headerSearchPath("."),
             .headerSearchPath("third-party"),

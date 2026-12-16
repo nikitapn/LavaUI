@@ -53,7 +53,7 @@ TEST(CmsRecipe, AsyncLifetimeAndExactPublishedMeshes) {
     auto* recipe = lf_cms_recipe_load(planetPath, error, sizeof error);
     ASSERT_NE(recipe, nullptr) << error;
     lf_cms_set_async(b.get(), 1);
-    lf_cms_generate_recipe(b.get(), recipe, extent, 13, 0, 0, 30000, 360, 32);
+    ASSERT_EQ(lf_cms_generate_sources(b.get(), nullptr, recipe, extent, 13, 0, 0, 30000, 360, 32, error, sizeof error), 0);
     lf_cms_recipe_destroy(recipe);
     lf_cms_generate(a.get(), LF_CMS_SCENE_PLANET, extent, 13, 0, 0, 30000, 360, 32);
     lf_cms_set_async(b.get(), 0); // publish the initial cut
@@ -155,6 +155,9 @@ TEST(CmsRecipe, InvalidInputsNeverBecomePresets) {
   char error[256]{};
   EXPECT_EQ(lf_cms_recipe_load(FORGE_RECIPE_DIR "/missing", error, sizeof error), nullptr);
   EXPECT_STRNE(error, "");
-  EXPECT_EQ(lf_cms_recipe_load(cavesPath, error, sizeof error), nullptr);
+  auto* caves = lf_cms_recipe_load(cavesPath, error, sizeof error);
+  ASSERT_NE(caves, nullptr);
+  EXPECT_NE(lf_cms_validate_sources(nullptr, caves, extent, error, sizeof error), 0);
+  lf_cms_recipe_destroy(caves);
   EXPECT_NE(std::strstr(error, "terrain"), nullptr);
 }

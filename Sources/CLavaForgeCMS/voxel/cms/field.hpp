@@ -391,6 +391,7 @@ private:
   u32 splitNode(u32 node) const;
   void fillCorners(const DensityFn& sdf, u32 node) const;
   void buildNode(const DensityFn& sdf, u32 self);
+  HermiteEdge sourceEdge(const DensityFn& sdf, LatticeIndex g, LatticeIndex end, i64 stride) const;
   void bakeEdges(const DensityFn& sdf, u32 node, bool materialising = false) const;
 
   float oldCornerValue(const EditRecord& rec, LatticeIndex g) const;
