@@ -157,6 +157,7 @@ the binding and extent before replacing the active scene.
 | `carve` | `center` as [x, y, z] and positive `radius` in volume-local units | Subtract a sphere. |
 | `fill` | Same as `carve` | Add a sphere, including inside an earlier cave. |
 | `paint` | Same sphere plus `material` of `auto`, `rock`, `dirt`, `snow` or `ice` | Set the material inside the sphere. The last matching paint wins. |
+| `gullies` | `depth` in (0, 16] and `spacing` in [0.5, 256] metres; terrain base only | Carve runnels along the terrain's stored flow ([level 3](#level-3-gullies)). |
 
 Geometry and paint are independent. Each channel follows array order.
 Coordinates and sphere radii are limited to a magnitude of 10⁹. V1 accepts
@@ -302,7 +303,7 @@ reads them. `PlanetAsset::flow` samples them bilinearly. A sample is
 
 | Byte | Contents |
 |---|---|
-| 0, 1 | Flow direction downstream, signed, as components along the unit lattice axes of the face's U and V. Zero where nothing flows. |
+| 0, 1 | Flow direction downstream scaled by the ground slope (saturating at 1), signed, as components along the unit lattice axes of the face's U and V. Zero on flats, so lakes and the sea have no direction. |
 | 2 | Upstream drainage area: log₂ of square metres in sixths of an octave, zero below 1 m² |
 | 3 | Ground deposited (+) or eroded (−) by level 2: signed, square root companded to ±16 m, so 1 mm steps near zero and 0.25 m at 16 m |
 
@@ -490,13 +491,66 @@ Known limits:
   per batch of 16 tiles, and 350 s with channels. The planet file is
   196 MB, 76 MB of it channels. Level 6 has four times the tiles.
 
+### Level 3: gullies
+
+A `gullies` operation in a terrain recipe carves runnels that follow the
+planet's stored flow, near the camera only and without storing anything.
+
+```json
+{ "op": "gullies", "depth": 1.5, "spacing": 12 }
+```
+
+`depth` is the deepest cut in metres, from 0 to 16. `spacing` is the
+distance between runnels across the flow, from 0.5 to 256 m. A runnel's
+rounded V takes about a third of the spacing, so a spacing several times
+the depth gives gentle runnels and a smaller one gives slots. The recipe's seed varies the
+pattern. The terrain must store flow channels; Forge refuses the scene
+otherwise.
+
+- **Where.** Strength grows with slope from 0.08 to 0.4, starts below
+  ridge crests (drainage area from 20 to 200 m²) and fades in trunk
+  channels (from 2 × 10⁴ to 2 × 10⁵ m²), whose beds level 2 already
+  shaped. Ground where level 2 deposited more than 0.25 m, such as fans
+  and riverbeds, smooths out by 1.5 m. Flats, lakes and the sea have no
+  slope and stay uncut.
+- **Pattern.** Phasor noise (Tricard et al. 2019): wave kernels on a
+  jittered lattice, each a wave across the flow under an envelope one
+  spacing wide. The phase of their sum gives stripes along the flow with
+  even contrast and exact spacing, which bend as the flow turns and fork
+  where the sum vanishes; the cut fades there. Rotating stretched noise
+  about distant lattice corners swung runnels into hooks wherever the
+  flow turned, and its blends left straight seams.
+- **Distance bound.** Carving only removes rock. A point in the air keeps
+  the terrain's density, and rock deeper than `depth` moves up by it.
+  Only the band in between reads the flow, and its density is divided by
+  three times the steepest wall the profile allows, because the phase
+  advances faster where kernels interfere. A test checks the result
+  against the distance to a densely sampled surface: on uniform flow,
+  a third of this bound fails it, so the margin covers turning flow.
+- **Level of detail.** Topology and picking see the full detail. Edge
+  probes fade the cut out between an eighth and half of the spacing, so a
+  coarse cut never resolves runnels it cannot show.
+- **Slope.** The channel layer stores the ground slope as the length of
+  its flow vector, so the strength needs no extra elevation reads.
+- **Cost.** Meshing the level 5 example from 700 m above the ground with
+  galleries and gullies made 2 to 4% more triangles than galleries alone
+  and took 20 to 30% longer, at pixel errors 32 and 16.
+
+Known limits:
+
+- Runnels follow the bilinear flow of the finest stored level, so they
+  bend at its cell edges (7.7 m at level 5), and some end in short hooks
+  where the flow turns sharply.
+- The base terrain itself is bilinear between stored samples. Its facets
+  show between runnels, where level 3 leaves the ground alone.
+
 ### Order of work
 
 1. The synthetic elevation pyramid and streamed `TerrainSource` landed in
    7B.3. The same galleries can operate on either base.
 2. Level 1 runs on the CPU, with checkpoints, as described above.
 3. Level 2 runs on the GPU, as described above.
-4. Add the level 3 detail operation to the recipe evaluator.
+4. Level 3 is the `gullies` recipe operation, as described above.
 
 Tests: a river that must cross a cube-face seam, a closed basin that must
 become a lake, tiles that agree along shared edges after level 2, and

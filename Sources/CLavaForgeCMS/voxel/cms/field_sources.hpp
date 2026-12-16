@@ -36,12 +36,27 @@ struct SourceIdentity {
   bool operator==(const SourceIdentity&) const = default;
 };
 
+// Where water runs on a terrain at a point, for detail that follows it.
+struct TerrainFlow {
+  vec3 direction{0, 0, 0}; // downstream, unit and tangent to the sphere; zero on flats
+  float slope = 0;         // ground gradient, rise over run, saturating at 1
+  float area = 0;          // upstream drainage area in square volume units
+  float deposit = 0;       // ground the bake deposited (+) or eroded (-), volume units
+  // Density change per volume unit of ground height near the surface, so
+  // a modifier can move the ground by a known height.
+  float densityPerHeight = 1;
+};
+// tolerance < 0 reads the finest level; otherwise any level whose
+// elevation is within tolerance, like the terrain's edge density.
+using FlowFn = std::function<TerrainFlow(const vec3&, float tolerance)>;
+
 struct TerrainSource {
   ContentId id;
   double radius;
   std::function<double(const vec3&)> density;
   MaterialFn material{};
   std::function<double(const vec3&, float)> edgeDensity{};
+  FlowFn flow{}; // empty unless the terrain stores flow channels
 };
 
 struct TerrainModifier {
@@ -50,6 +65,10 @@ struct TerrainModifier {
   std::function<double(const vec3&, double, double)> density;
   std::function<u8(const vec3&, u8)> material{};
   std::optional<ContentId> requiredTerrain{};
+  // Instead of density, for detail that follows the terrain's flow:
+  // (position, radius, underlying density, tolerance, flow). Tolerance is
+  // negative for exact queries. Requires a terrain with flow channels.
+  std::function<double(const vec3&, double, double, float, const FlowFn&)> flowDensity{};
 };
 
 struct ProceduralSource {

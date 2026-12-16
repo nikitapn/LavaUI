@@ -220,7 +220,8 @@ TEST(CmsPlanetAsset, FlowChannelsRoundTripAndStayOffTheGeometryPath) {
   // as functions of the lattice so every level samples the same field.
   const auto channels = [](u32 face, u32 level, u32 i, u32 j) {
     const double n = double(PlanetAsset::cells << level);
-    return PlanetAsset::Flow{1, 0, float(std::exp2(4 + 20 * i / n)), float(face) + float(8 * j / n - 4)};
+    return PlanetAsset::Flow{1, 0, float(std::exp2(4 + 20 * i / n)), float(face) + float(8 * j / n - 4),
+                             float(0.2 + 0.5 * j / n)};
   };
   Temp plain, flowing;
   const auto plainId = PlanetAsset::bake(plain.path, 10000, 2, PlanetAsset::synthetic);
@@ -246,6 +247,7 @@ TEST(CmsPlanetAsset, FlowChannelsRoundTripAndStayOffTheGeometryPath) {
       EXPECT_NEAR(std::log2(f.area), std::log2(want.area), 0.1);
       // Square-root companding: about 1% of the value at this size.
       EXPECT_NEAR(f.deposit, want.deposit, 0.02 * std::abs(want.deposit) + 0.01);
+      EXPECT_NEAR(f.slope, want.slope, 0.01);
     }
   EXPECT_GT(a.stats().flowReads, 0u);
 }

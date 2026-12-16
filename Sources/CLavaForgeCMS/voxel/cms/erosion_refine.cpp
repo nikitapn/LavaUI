@@ -184,7 +184,7 @@ void FlowGrid::summarise() {
       for (u32 i = 0; i <= n; ++i) {
         // The fine vertices nearer this one than any other coarse vertex.
         u8 area = 0;
-        double u = 0, v = 0, deposit = 0;
+        double u = 0, v = 0, deposit = 0, slope = 0;
         u32 count = 0;
         for (u32 y = j > 0 ? 2 * j - 1 : 0; y <= std::min(2 * j + 1, fine); ++y)
           for (u32 x = i > 0 ? 2 * i - 1 : 0; x <= std::min(2 * i + 1, fine); ++x) {
@@ -194,9 +194,11 @@ void FlowGrid::summarise() {
             u += f.area * f.u;
             v += f.area * f.v;
             deposit += f.deposit;
+            slope += f.slope;
             ++count;
           }
-        auto summary = PlanetAsset::FlowSample::encode({float(u), float(v), 0, float(deposit / count)});
+        auto summary =
+          PlanetAsset::FlowSample::encode({float(u), float(v), 0, float(deposit / count), float(slope / count)});
         summary.area = area;
         coarse[index(l, face, i, j)] = summary;
       }
@@ -213,13 +215,14 @@ FlowGrid flowOf(const SphereGrid& grid, const Checkpoint& level1, u32 level) {
     for (u32 i = 0; i <= n; ++i) {
       const u32 v = grid.vertex(face, i, j), r = level1.receiver[v];
       const auto& d = grid.direction(v);
-      double du = 0, dv = 0;
+      double du = 0, dv = 0, slope = 0;
       if (r != v) {
+        slope = std::max(0.0, double(level1.elevation[v] - level1.elevation[r])) / grid.distance(v, r);
         const auto ex = unitAxis(d, extended(face, 2.0 * (i + 1) / n - 1, 2.0 * j / n - 1));
         const auto ey = unitAxis(d, extended(face, 2.0 * i / n - 1, 2.0 * (j + 1) / n - 1));
         std::tie(du, dv) = alongAxes(unitAxis(d, grid.direction(r)), ex, ey);
       }
-      out.at(face, i, j) = PlanetAsset::FlowSample::encode({float(du), float(dv), level1.area[v], 0});
+      out.at(face, i, j) = PlanetAsset::FlowSample::encode({float(du), float(dv), level1.area[v], 0, float(slope)});
     }
   });
   out.summarise();
@@ -451,7 +454,23 @@ Refined refine(const Checkpoint& level1, const RefineParams& params, const Simul
       const double q = std::sqrt(flow[0] * flow[0] + flow[1] * flow[1] + flow[2] * flow[2]);
       const double width = radius * 0.5 * (sx + sy);
       out.flow.at(face, i, j) =
-        PlanetAsset::FlowSample::encode({float(qu), float(qv), float(q * width / tp.rain), float(change)});
+        PlanetAsset::FlowSample::encode({float(qu), float(qv), float(q * width / tp.rain), float(change), 1});
+    }
+  });
+  // Slope of the final ground, now that every face is complete: central
+  // differences along each lattice axis, one-sided on the face's edge.
+  parallelFor(6 * size_t(n + 1), [&](size_t row) {
+    const u32 face = u32(row / (n + 1)), j = u32(row % (n + 1));
+    const auto& h = out.elevation;
+    for (u32 i = 0; i <= n; ++i) {
+      const u32 i0 = i ? i - 1 : 0, i1 = std::min(i + 1, n), j0 = j ? j - 1 : 0, j1 = std::min(j + 1, n);
+      const double gx = (h.at(face, i1, j) - h.at(face, i0, j)) /
+                        (radius * arc(direction(face, i0, j), direction(face, i1, j)));
+      const double gy = (h.at(face, i, j1) - h.at(face, i, j0)) /
+                        (radius * arc(direction(face, i, j0), direction(face, i, j1)));
+      auto flow = out.flow.at(face, i, j).decode();
+      flow.slope = float(std::hypot(gx, gy));
+      out.flow.at(face, i, j) = PlanetAsset::FlowSample::encode(flow);
     }
   });
   out.flow.summarise();

@@ -196,14 +196,15 @@ TEST(CmsErosionRefine, FlowRunsDownhillAndAgreesAcrossSeams) {
 
 TEST(CmsErosionRefine, CoarseFlowKeepsTheLargestRiver) {
   FlowGrid g(2); // 256 intervals per face edge
-  g.at(3, 101, 57) = PlanetAsset::FlowSample::encode({0, -1, 1e8, 2});
-  g.at(3, 100, 57) = PlanetAsset::FlowSample::encode({1, 0, 1e3, 0});
+  g.at(3, 101, 57) = PlanetAsset::FlowSample::encode({0, -1, 1e8, 2, 0.9f});
+  g.at(3, 100, 57) = PlanetAsset::FlowSample::encode({1, 0, 1e3, 0, 0.9f});
   g.summarise();
   // Level 1 vertex (50, 28) covers fine vertices 99..101 by 55..57.
   const auto f = g(3, 1, 50, 28);
   EXPECT_NEAR(std::log2(f.area), std::log2(1e8), 0.1);
   EXPECT_NEAR(f.v, -1, 0.02) << "the larger river decides the direction";
   EXPECT_NEAR(f.deposit, 2.0 / 9, 0.02);
+  EXPECT_NEAR(f.slope, 0.2, 0.01) << "mean of 0.9, 0.9 and seven flat vertices";
   EXPECT_NEAR(std::log2(g(3, 0, 25, 14).area), std::log2(1e8), 0.1);
   EXPECT_EQ(g(3, 0, 40, 40).area, 0);
 }
@@ -227,6 +228,11 @@ TEST(CmsErosionRefine, LevelOneFlowPointsAtReceivers) {
           EXPECT_EQ(f.u, 0);
           continue;
         }
+        // Lake beds route across the water surface and may rise: no slope.
+        const double drop = std::max(0.0, double(level1.elevation[v] - level1.elevation[r]));
+        EXPECT_NEAR(f.slope, std::min(1.0, drop / grid.distance(v, r)), 0.01);
+        // Direction is stored scaled by slope; below one step it is lost.
+        if (f.slope == 0) continue;
         // The receiver is one of the eight lattice neighbours on this face.
         for (int dj = -1; dj <= 1; ++dj)
           for (int di = -1; di <= 1; ++di)

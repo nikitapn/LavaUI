@@ -105,13 +105,14 @@ PlanetAsset::Flow interpolateFlow(const FlowTile& tile, double x, double y) {
   for (u32 k = 0; k < 4; ++k) {
     const double w = (k & 1 ? fx : 1 - fx) * (k & 2 ? fy : 1 - fy);
     const auto& s = tile[(j + (k >> 1)) * side + i + (k & 1)];
-    const auto f = s.decode();
-    u += w * f.u;
-    v += w * f.v;
+    u += w * (s.u / 127.0);
+    v += w * (s.v / 127.0);
     logArea += w * s.area;
-    deposit += w * f.deposit;
+    deposit += w * s.decode().deposit;
   }
-  return {float(u), float(v), logArea > 0 ? float(std::exp2(logArea / 6)) : 0.0f, float(deposit)};
+  const double slope = std::hypot(u, v);
+  return {float(slope > 0 ? u / slope : 0), float(slope > 0 ? v / slope : 0),
+          logArea > 0 ? float(std::exp2(logArea / 6)) : 0.0f, float(deposit), float(slope)};
 }
 
 } // namespace
@@ -120,9 +121,10 @@ PlanetAsset::FlowSample PlanetAsset::FlowSample::encode(const Flow& f) {
   const auto snorm = [](double x) { return i8(std::lround(std::clamp(x, -1.0, 1.0) * 127)); };
   FlowSample s;
   const double length = std::hypot(double(f.u), double(f.v));
+  const double slope = std::clamp(double(f.slope), 0.0, 1.0);
   if (length > 0) {
-    s.u = snorm(f.u / length);
-    s.v = snorm(f.v / length);
+    s.u = snorm(f.u / length * slope);
+    s.v = snorm(f.v / length * slope);
   }
   s.area = f.area >= 1 ? u8(std::min<long>(255, std::lround(std::log2(double(f.area)) * 6))) : 0;
   const double d = std::min(1.0, std::abs(double(f.deposit)) / 16);
@@ -131,9 +133,9 @@ PlanetAsset::FlowSample PlanetAsset::FlowSample::encode(const Flow& f) {
 }
 
 PlanetAsset::Flow PlanetAsset::FlowSample::decode() const {
-  const double d = deposit / 127.0;
-  return {float(u / 127.0), float(v / 127.0), area ? float(std::exp2(area / 6.0)) : 0.0f,
-          float(std::copysign(16 * d * d, d))};
+  const double d = deposit / 127.0, x = u / 127.0, y = v / 127.0, slope = std::hypot(x, y);
+  return {float(slope > 0 ? x / slope : 0), float(slope > 0 ? y / slope : 0),
+          area ? float(std::exp2(area / 6.0)) : 0.0f, float(std::copysign(16 * d * d, d)), float(slope)};
 }
 
 PlanetAsset::Direction PlanetAsset::direction(u32 face, double u, double v) {
@@ -397,6 +399,37 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
     return interpolateFlow(*tile, (x - i) * N, (y - j) * N);
   }
 
+  // Flow at a point in space, its direction as a tangent vector. The
+  // lattice axes of the face are the cube axes after U and V, projected
+  // onto the tangent plane, which is what the stored components follow.
+  TerrainFlow terrainFlow(const vec3& p, float tolerance) {
+    const auto loc = locate(p);
+    if (!loc.radius) return {};
+    u32 level = last;
+    if (tolerance >= 0) {
+      level = 0;
+      while (level < last && errors[level] > tolerance) ++level;
+    }
+    const auto f = flow(loc, level);
+    TerrainFlow out;
+    out.slope = f.slope;
+    out.area = f.area;
+    out.deposit = f.deposit;
+    out.densityPerHeight = float(1 / bound);
+    if (f.slope <= 0) return out;
+    const u32 axis = loc.face / 2;
+    const vec3 n = p / float(loc.radius);
+    vec3 eu(0, 0, 0), ev(0, 0, 0);
+    eu[(axis + 1) % 3] = 1;
+    ev[(axis + 2) % 3] = 1;
+    eu = hlslpp::normalize(eu - n * hlslpp::dot(n, eu));
+    ev = hlslpp::normalize(ev - n * hlslpp::dot(n, ev));
+    const vec3 d = eu * f.u + ev * f.v;
+    const float length = float(hlslpp::length(d));
+    if (length > 0) out.direction = d / length;
+    return out;
+  }
+
   page::Cache<Tile>::Load loader(u32 key) const {
     return [self = shared_from_this(), key] { return std::pair{self->read(key), tileBytes}; };
   }
@@ -475,9 +508,11 @@ PlanetAsset::PlanetAsset(const std::string& path, size_t budget)
     : store_(std::make_shared<Store>(path, budget)) {}
 
 TerrainSource PlanetAsset::source() const {
-  return {store_->id, store_->radius,
-          [s = store_](const vec3& p) { return s->density(p, -1); }, {},
-          [s = store_](const vec3& p, float error) { return s->density(p, error); }};
+  TerrainSource source{store_->id, store_->radius,
+                       [s = store_](const vec3& p) { return s->density(p, -1); }, {},
+                       [s = store_](const vec3& p, float error) { return s->density(p, error); }};
+  if (hasChannels()) source.flow = [s = store_](const vec3& p, float tolerance) { return s->terrainFlow(p, tolerance); };
+  return source;
 }
 
 double PlanetAsset::outerRadius() const { return store_->outer; }

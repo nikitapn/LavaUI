@@ -25,8 +25,11 @@ void FieldSources::validate() const {
     if (!terrain) throw std::invalid_argument("recipe requires a separate terrain");
     if (modifier.requiredTerrain && *modifier.requiredTerrain != terrain->id)
       throw std::invalid_argument("recipe requires a different terrain");
-    if (!modifier.density && !modifier.material)
+    if (!modifier.density && !modifier.material && !modifier.flowDensity)
       throw std::invalid_argument("empty terrain modifier");
+    if (modifier.flowDensity && (!terrain->flow || modifier.density))
+      throw std::invalid_argument(terrain->flow ? "terrain modifier has two densities"
+                                                : "recipe follows flow, but the terrain stores no flow channels");
   }
   if (!terrain || !terrain->density) throw std::invalid_argument("missing voxel terrain");
   if (!std::isfinite(terrain->radius) || terrain->radius <= 0)
@@ -45,13 +48,29 @@ Generator compose(FieldSources sources) {
 
   Generator result;
   result.planetRadius = radius;
-  if (terrain->edgeDensity && modifier && modifier->density) {
+  // Tested once: the branches below move the callbacks out.
+  const bool followsFlow = modifier && modifier->flowDensity;
+  if (followsFlow) {
+    // The terrain's own density and flow at the same tolerance, so the
+    // detail fades with the elevation it sits on.
+    auto apply = std::move(modifier->flowDensity);
+    auto flow = std::move(terrain->flow);
+    if (terrain->edgeDensity)
+      result.edgeDensity = [base = std::move(terrain->edgeDensity), apply, flow, radius](const vec3& p, float error) {
+        return float(apply(p, radius, base(p, error), error, flow));
+      };
+    result.density = [base = std::move(terrain->density), apply, flow, radius](const vec3& p) {
+      return float(apply(p, radius, base(p), -1.0f, flow));
+    };
+  } else if (terrain->edgeDensity && modifier && modifier->density) {
     result.edgeDensity = [base = std::move(terrain->edgeDensity), apply = modifier->density, radius]
         (const vec3& p, float error) { return float(apply(p, radius, base(p, error))); };
   } else if (terrain->edgeDensity) {
     result.edgeDensity = std::move(terrain->edgeDensity);
   }
-  if (modifier && modifier->density) {
+  if (followsFlow) {
+    // Set above.
+  } else if (modifier && modifier->density) {
     result.density = [base = std::move(terrain->density), apply = std::move(modifier->density), radius]
         (const vec3& p) { return float(apply(p, radius, base(p))); };
   } else {

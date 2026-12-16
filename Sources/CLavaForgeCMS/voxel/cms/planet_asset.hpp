@@ -29,9 +29,12 @@ public:
     float u = 0, v = 0;
     float area = 0;      // upstream drainage area, m²; 0 below 1 m²
     float deposit = 0;   // metres of ground the bake deposited (+) or eroded (-)
+    float slope = 0;     // ground gradient, rise over run; stored up to 1
   };
-  // 4 bytes per vertex. Area keeps a sixth of an octave, and deposit is
-  // square-root companded to ±16 m: 1 mm steps near zero, 0.25 m at 16 m.
+  // 4 bytes per vertex. The direction scaled by the slope is one vector,
+  // so it interpolates smoothly and costs no extra byte. Area keeps a sixth
+  // of an octave, and deposit is square-root companded to ±16 m: 1 mm steps
+  // near zero, 0.25 m at 16 m.
   struct FlowSample {
     i8 u = 0, v = 0;
     u8 area = 0;
