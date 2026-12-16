@@ -46,6 +46,13 @@ normal: their dot product is below −0.5 and the triangle has at least two
 neighbours. The renderer culls such a triangle as a back face, so a fold reads
 as a slit even in a closed mesh.
 
+The tables in this note use that first definition. It misses a flipped quad,
+whose two triangles agree with each other across the diagonal. The tests in
+`tests/test_dual_contour.cpp` therefore count a triangle opposed by at least
+two neighbours. A triangle beside a genuine crease has only one, so creases
+still don't count. Under that rule the ridged view folds 2,494 DC triangles
+against 105 for CMS, and the built-in planet view 27 against a ceiling of 30.
+
 | Scene, cut | CMS folded | DC folded |
 |---|---:|---:|
 | Refined.planet + gullies, 100 m, view LOD | 11 of 721,760 | 1,034 of 289,032 (0.36%) |
@@ -100,11 +107,12 @@ parity (`expectSameMesh`) intact and the shaders' SPIR-V regenerated.
 
 ### 1. Measure folds in the tests
 
-Factor the two copies of the unpaired-edge count in `test_stamp.cpp` and
-`test_gpu_brick_mesh.cpp` into a shared mesh-check helper, and add the fold
-count beside it. Assert today's numbers as an upper bound for terrain,
-ridged mountains and the built-in planet, for CPU and Vulkan, at a uniform
-level and under view LOD. Later steps tighten the bounds.
+Implemented. `tests/mesh_checks.hpp` replaces the two copies of the
+unpaired-edge count and adds the fold count. `CmsDualContour` pins a ceiling
+per scene and cut on CPU and Vulkan, and checks holes only for closed shapes,
+because terrain leaves the volume through its sides. A synthetic flipped quad
+and a knife-edge roof fix what the fold count means. Later steps lower the
+ceilings.
 
 ### 2. Fold-safe vertex placement
 

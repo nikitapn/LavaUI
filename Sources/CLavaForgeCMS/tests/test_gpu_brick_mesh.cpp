@@ -23,6 +23,7 @@
 #include "voxel/cms/planet_asset.hpp"
 #include "voxel/cms/procedural.hpp"
 #include "headless_gpu.hpp"
+#include "mesh_checks.hpp"
 
 using namespace cms;
 using cms::test::gValidationErrors;
@@ -572,28 +573,7 @@ TEST(CmsGpuBrickMesh, DualContourMatchesCpuOnBoxAndPlanet) {
     expectSameMesh(cpu, gpu, f, "dc planet", 16);
     ShadedMesh g3;
     gpu.readMesh(g3);
-    auto quant = [](float v) { return int64_t(std::llround(double(v) * 1024.0)); };
-    struct Key {
-      int64_t x, y, z;
-      auto operator<=>(const Key&) const = default;
-    };
-    std::map<std::pair<Key, Key>, int> edges;
-    for (size_t i = 0; i + 2 < g3.indices.size(); i += 3) {
-      Key k[3];
-      for (int j = 0; j < 3; ++j) {
-        const vec3 p = g3.positions[g3.indices[i + j]];
-        k[j] = {quant(p.x), quant(p.y), quant(p.z)};
-      }
-      for (int j = 0; j < 3; ++j) {
-        Key a = k[j], b = k[(j + 1) % 3];
-        if (a == b) continue;
-        if (a < b) edges[{a, b}] += 1;
-        else       edges[{b, a}] -= 1;
-      }
-    }
-    int bad = 0;
-    for (const auto& [_, c] : edges) if (c != 0) ++bad;
-    EXPECT_EQ(bad, 0) << "GPU DC planet has cracks";
+    EXPECT_EQ(test::checkMesh(g3).unpaired, 0u) << "GPU DC planet has cracks";
   }
   EXPECT_EQ(gValidationErrors, 0);
 }

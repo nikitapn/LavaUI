@@ -53,6 +53,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_erosion_tile.cpp',
       'tests/test_erosion_refine.cpp',
       'tests/test_gullies.cpp',
+      'tests/test_dual_contour.cpp',
     ] + cms_sources,
     cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,

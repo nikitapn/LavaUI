@@ -11,6 +11,7 @@
 #include "voxel/cms/edit.hpp"
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/stamp.hpp"
+#include "mesh_checks.hpp"
 
 using namespace cms;
 
@@ -438,31 +439,6 @@ TEST(CmsStamp, PlanetSurfaceBoxHasNoHolesOrCracks) {
 }
 
 TEST(CmsStamp, DualContouringProducesWatertightUniformAndAdaptiveMeshes) {
-  auto countUnbalanced = [](const ShadedMesh& mesh) {
-    auto quant = [](float v) { return int64_t(std::llround(double(v) * 1024.0)); };
-    struct Key {
-      int64_t x, y, z;
-      auto operator<=>(const Key&) const = default;
-    };
-    std::map<std::pair<Key, Key>, int> edges;
-    for (size_t i = 0; i + 2 < mesh.indices.size(); i += 3) {
-      Key k[3];
-      for (int j = 0; j < 3; ++j) {
-        const vec3 p = mesh.positions[mesh.indices[i + j]];
-        k[j] = {quant(p.x), quant(p.y), quant(p.z)};
-      }
-      for (int j = 0; j < 3; ++j) {
-        Key a = k[j], b = k[(j + 1) % 3];
-        if (a == b) continue;
-        if (a < b) edges[{a, b}] += 1;
-        else       edges[{b, a}] -= 1;
-      }
-    }
-    int bad = 0;
-    for (const auto& [_, c] : edges) if (c != 0) ++bad;
-    return bad;
-  };
-
   // Uniform baked box: DC should be watertight and use fewer triangles than CMS.
   BrickField box;
   box.bake(Scene::Box, 3.0f, 2);
@@ -472,7 +448,7 @@ TEST(CmsStamp, DualContouringProducesWatertightUniformAndAdaptiveMeshes) {
   dcM.rebuild(box);
   EXPECT_GT(dcM.stats().tris, 0u);
   EXPECT_LT(dcM.stats().tris, cmsM.stats().tris);
-  EXPECT_EQ(countUnbalanced(dcM.mesh()), 0) << "uniform DC box has cracks";
+  EXPECT_EQ(test::checkMesh(dcM.mesh()).unpaired, 0u) << "uniform DC box has cracks";
 
   // Adaptive 2:1 view-LOD planet: DC must stitch across LOD transitions without cracks.
   BrickField planet;
@@ -483,5 +459,5 @@ TEST(CmsStamp, DualContouringProducesWatertightUniformAndAdaptiveMeshes) {
   dcPlanet.rebuild(planet);
   EXPECT_GT(dcPlanet.stats().tris, 0u);
   EXPECT_GT(dcPlanet.stats().maxLevel, dcPlanet.stats().minLevel);
-  EXPECT_EQ(countUnbalanced(dcPlanet.mesh()), 0) << "adaptive DC planet has cracks";
+  EXPECT_EQ(test::checkMesh(dcPlanet.mesh()).unpaired, 0u) << "adaptive DC planet has cracks";
 }
