@@ -737,7 +737,7 @@ private struct PropertiesPanel: View {
     let session: ForgeSession
 
     var body: some View {
-        VStack(width: .pt(260), spacing: 0) {
+        VStack(width: .pt(280), spacing: 0) {
             HStack(padding: 12, alignment: .center, spacing: 0) {
                 Text("PROPERTIES", color: Theme.current.textDim)
                 Spacer()
