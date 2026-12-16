@@ -4,6 +4,7 @@
 #include <condition_variable>
 #include <deque>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <stdexcept>
 #include <thread>
 #include <unistd.h>
@@ -65,6 +66,12 @@ void File::read(u64 offset, void* data, size_t bytes) const {
     offset += u64(n);
     bytes -= size_t(n);
   }
+}
+
+bool File::sameFile(const std::string& path) const {
+  struct stat mine{}, other{};
+  return ::fstat(fd_, &mine) == 0 && ::stat(path.c_str(), &other) == 0 && mine.st_dev == other.st_dev &&
+         mine.st_ino == other.st_ino;
 }
 
 void File::setTestLatency(std::chrono::microseconds latency) {

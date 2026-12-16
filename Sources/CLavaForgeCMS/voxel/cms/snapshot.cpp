@@ -1,6 +1,7 @@
-// V5 edit overlays with persisted ancestors. Opening reads the header,
-// directories and edit tree, which are proportional to the number of edits,
-// never to their payloads. Page reads never sample the field.
+// V5 edit overlays: an append-only file with two alternating root slots.
+// Opening reads the header, the roots and one index, which is proportional
+// to the number of edits, never to their payloads. Page reads never sample
+// the field.
 #include "voxel/cms/snapshot.hpp"
 #include "edit_pages.hpp"
 #include "page_io.hpp"
@@ -19,8 +20,13 @@ namespace cms {
 namespace {
 using namespace snapshot;
 
-constexpr u32 kHeaderBytes = 53, kEntryBytes = 28, kFooterBytes = 24;
-constexpr u32 kPageBytes = 64 * 1024;
+constexpr u32 kHeaderBytes = 53, kEntryBytes = 28;
+// Pages close at 64 KiB decoded. Smaller pages make an append around a
+// stroke smaller (16 KiB pages wrote 40% of the bytes) but cost a read each,
+// and a flight over slow storage published fewer cuts. An append writes about
+// a dozen pages per local stroke whatever the file size, so reads win. One
+// record can exceed the target; readers accept a page of up to 128 KiB.
+constexpr u32 kPageBytes = 64 * 1024, kMaxPageBytes = 128 * 1024;
 constexpr u32 kMinBrickBytes = 5 + kBrickVol + 3 * kBrickVol / 8 + 1;
 enum : u8 { kHasTerrain = 1, kHasRecipe = 2 };
 
@@ -130,113 +136,192 @@ std::string describe(const SourceIdentity& id) {
 u64 snapshot::checksum(std::span<const u8> bytes) { return XXH3_64bits(bytes.data(), bytes.size()); }
 
 
-size_t snapshot::save(std::ostream& out, const BrickField& field) {
+std::vector<u8> snapshot::header(const SourceIdentity& id) {
+  Writer w;
+  putHeader(w, id);
+  w.bytes.resize(kSlotOffset[0], 0);
+  return w.bytes;
+}
+
+std::array<u8, kSlotBytes> snapshot::slot(std::span<const u8> header, const Root& root) {
+  Writer w;
+  w.put(root.generation);
+  w.put(root.indexOffset);
+  w.put(root.indexBytes);
+  w.put(root.end);
+  w.put(root.indexChecksum);
+  XXH3_state_t* state = XXH3_createState();
+  check(state, "CMS edits: out of memory");
+  XXH3_64bits_reset(state);
+  XXH3_64bits_update(state, header.data(), kHeaderBytes);
+  XXH3_64bits_update(state, w.bytes.data(), w.bytes.size());
+  w.put(u64(XXH3_64bits_digest(state)));
+  XXH3_freeState(state);
+  std::array<u8, kSlotBytes> out;
+  std::memcpy(out.data(), w.bytes.data(), out.size());
+  return out;
+}
+
+snapshot::Body snapshot::writeBody(const BrickField& field, u64 base, const SnapshotIndex* old,
+                                   const EditPages* pages, const Emit& emit) {
   const auto& id = field.sourceIdentity();
   if (!field.generated()) throw std::logic_error("CMS edits need a generated field; baked fields cannot be saved");
   if (!id) throw std::logic_error("CMS edits need identified sources; custom generators cannot be saved");
-  u64 offset = 0;
-  const auto emit = [&](std::span<const u8> bytes) {
-    out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
-    check(bool(out), "CMS edits: write failed");
+  u64 offset = base, live = 0;
+  const auto put = [&](std::span<const u8> bytes) {
+    emit(bytes);
     offset += bytes.size();
-  };
-  Writer header;
-  putHeader(header, *id);
-  emit(header.bytes);
-
-  Writer directory, derivedDirectory, page, record;
-  std::vector<u8> tree, compressed;
-  u32 count = 0, pages = 0, derivedPages = 0;
-  Writer* target = &directory;
-  u32* counter = &pages;
-  const auto flush = [&] {
-    if (!count) return;
-    const auto payload = page::encode(page.bytes, compressed);
-    target->put(offset);
-    target->put(u32(payload.size()));
-    target->put(u32(page.bytes.size()));
-    target->put(count);
-    target->put(checksum(payload));
-    emit(payload);
-    page.bytes.clear();
-    count = 0;
-    ++*counter;
-  };
-  const auto add = [&] {
-    if (page.bytes.size() + record.bytes.size() > kPageBytes) flush();
-    page.put(record.bytes.data(), record.bytes.size());
-    ++count;
   };
 
   // One byte per node of the edit tree: the octants holding edits below,
   // or zero for an authored brick. Octant order keeps records in Morton order.
-  std::vector<u32> branches;
+  std::vector<u8> tree;
+  std::vector<u32> leaves, branches;
   const auto visit = [&](auto&& self, u32 node) -> void {
     const auto& n = field.nodes()[node];
-    if (!n.edited) {
-      u8 mask = 0;
-      for (u32 k = 0; k < 8; ++k)
-        if (field.nodes()[n.child0 + k].editsBelow) mask |= u8(1u << k);
-      tree.push_back(mask);
-      branches.push_back(node);
-      for (u32 k = 0; k < 8; ++k)
-        if (mask & (1u << k)) self(self, n.child0 + k);
+    if (n.edited) {
+      tree.push_back(0);
+      leaves.push_back(node);
       return;
     }
-    tree.push_back(0);
-    record.bytes.clear();
-    if (n.hasBrick()) encode(record, field.bricks()[n.brick]);
-    else encode(record, field.copyEdit(node));
-    add();
+    u8 mask = 0;
+    for (u32 k = 0; k < 8; ++k)
+      if (field.nodes()[n.child0 + k].editsBelow) mask |= u8(1u << k);
+    tree.push_back(mask);
+    branches.push_back(node);
+    for (u32 k = 0; k < 8; ++k)
+      if (mask & (1u << k)) self(self, n.child0 + k);
   };
   if (field.hasEdits()) visit(visit, 0);
-  flush();
-
-  // Then the ancestors, so a distant cut never needs the fine pages above.
-  target = &derivedDirectory;
-  counter = &derivedPages;
-  // Deriving reads only the field, so batches run in parallel.
-  constexpr size_t kBatch = 256;
-  std::vector<Brick> batch;
-  for (size_t at = 0; at < branches.size(); at += kBatch) {
-    batch.assign(std::min(kBatch, branches.size() - at), Brick{});
-    parallelFor(batch.size(), [&](size_t k) { batch[k] = field.derivedBrick(branches[at + k]); });
-    for (const Brick& b : batch) {
+  // An old page is referenced again only if every record in it is clean and
+  // the records still follow each other in the new order. Anything else is
+  // rewritten into new pages appended at the end.
+  Writer page, record;
+  std::vector<u8> compressed;
+  const auto pass = [&](const std::vector<u32>& nodes, bool derived, Writer& directory, u32& pageCount,
+                        const auto& encodeNode) {
+    u32 count = 0;
+    const auto flush = [&] {
+      if (!count) return;
+      const auto payload = page::encode(page.bytes, compressed);
+      directory.put(offset);
+      directory.put(u32(payload.size()));
+      directory.put(u32(page.bytes.size()));
+      directory.put(count);
+      directory.put(checksum(payload));
+      live += payload.size();
+      put(payload);
+      page.bytes.clear();
+      count = 0;
+      ++pageCount;
+    };
+    const auto address = [&](u32 node) {
+      return pages ? (derived ? pages->derivedAddress(node) : pages->fileAddress(node)) : std::nullopt;
+    };
+    for (size_t i = 0; i < nodes.size();) {
+      if (const auto at = address(nodes[i]); old && at && at->second == 0) {
+        const auto& p = (derived ? old->derivedPages() : old->pages())[at->first];
+        bool whole = i + p.brickCount <= nodes.size();
+        for (u32 k = 1; whole && k < p.brickCount; ++k)
+          whole = address(nodes[i + k]) == std::pair{at->first, k};
+        if (whole) {
+          flush();
+          directory.put(p.offset);
+          directory.put(p.storedBytes);
+          directory.put(p.decodedBytes);
+          directory.put(p.brickCount);
+          directory.put(p.checksum);
+          live += p.storedBytes;
+          ++pageCount;
+          i += p.brickCount;
+          continue;
+        }
+      }
       record.bytes.clear();
-      encodeDerived(record, b);
-      add();
+      encodeNode(i);
+      if (page.bytes.size() + record.bytes.size() > kPageBytes) flush();
+      page.put(record.bytes.data(), record.bytes.size());
+      ++count;
+      ++i;
     }
-  }
-  flush();
+    flush();
+  };
 
-  Writer footer;
-  footer.put(u64(tree.size()));
-  footer.put(pages);
-  footer.put(derivedPages);
-  XXH3_state_t* state = XXH3_createState();
-  check(state, "CMS edits: out of memory");
-  XXH3_64bits_reset(state);
-  XXH3_64bits_update(state, header.bytes.data(), header.bytes.size());
-  XXH3_64bits_update(state, directory.bytes.data(), directory.bytes.size());
-  XXH3_64bits_update(state, derivedDirectory.bytes.data(), derivedDirectory.bytes.size());
-  XXH3_64bits_update(state, tree.data(), tree.size());
-  XXH3_64bits_update(state, footer.bytes.data(), footer.bytes.size());
-  footer.put(u64(XXH3_64bits_digest(state)));
-  XXH3_freeState(state);
-  emit(directory.bytes);
-  emit(derivedDirectory.bytes);
-  emit(tree);
-  emit(footer.bytes);
-  return offset;
+  Writer directory, derivedDirectory;
+  u32 editPages = 0, derivedPages = 0;
+  pass(leaves, false, directory, editPages, [&](size_t i) {
+    const auto& n = field.nodes()[leaves[i]];
+    if (n.hasBrick()) encode(record, field.bricks()[n.brick]);
+    else encode(record, field.copyEdit(leaves[i]));
+  });
+
+  // Ancestors to rewrite are derived in parallel batches, in order of use.
+  std::vector<size_t> fresh;
+  for (size_t i = 0; i < branches.size(); ++i)
+    if (!pages || !pages->derivedAddress(branches[i])) fresh.push_back(i);
+  HashMap<size_t, Brick> derivedBricks;
+  constexpr size_t kBatch = 256;
+  size_t nextFresh = 0;
+  pass(branches, true, derivedDirectory, derivedPages, [&](size_t i) {
+    if (nextFresh < fresh.size() && fresh[nextFresh] <= i && !derivedBricks.contains(i)) {
+      derivedBricks.clear();
+      std::vector<Brick> batch(std::min(kBatch, fresh.size() - nextFresh));
+      parallelFor(batch.size(), [&](size_t k) { batch[k] = field.derivedBrick(branches[fresh[nextFresh + k]]); });
+      for (size_t k = 0; k < batch.size(); ++k) derivedBricks.emplace(fresh[nextFresh + k], std::move(batch[k]));
+      nextFresh += batch.size();
+    }
+    if (const auto it = derivedBricks.find(i); it != derivedBricks.end()) encodeDerived(record, it->second);
+    else encodeDerived(record, field.derivedBrick(branches[i])); // clean, but its page is being rewritten
+  });
+
+  Writer index;
+  index.put(editPages);
+  index.put(derivedPages);
+  index.put(u64(tree.size()));
+  index.put(directory.bytes.data(), directory.bytes.size());
+  index.put(derivedDirectory.bytes.data(), derivedDirectory.bytes.size());
+  index.put(tree.data(), tree.size());
+  Body body;
+  body.root.indexOffset = offset;
+  body.root.indexBytes = index.bytes.size();
+  body.root.indexChecksum = checksum(index.bytes);
+  put(index.bytes);
+  body.root.end = offset;
+  body.liveBytes = kDataStart + live + index.bytes.size();
+  return body;
+}
+
+size_t snapshot::save(std::ostream& out, const BrickField& field) {
+  const auto& id = field.sourceIdentity();
+  if (!id) throw std::logic_error("CMS edits need identified sources; custom generators cannot be saved");
+  const auto head = header(*id);
+  const auto write = [&](std::span<const u8> bytes) {
+    out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    check(bool(out), "CMS edits: write failed");
+  };
+  // Validate before the first byte: a failure leaves the stream empty.
+  if (!field.generated()) throw std::logic_error("CMS edits need a generated field; baked fields cannot be saved");
+  const std::array<u8, 2 * kSlotBytes> empty{};
+  write(head);
+  write(empty);
+  auto body = writeBody(field, kDataStart, nullptr, nullptr, write);
+  body.root.generation = 1;
+  const auto root = slot(head, body.root);
+  // Generation g always lives in slot g % 2, so the next append keeps it.
+  out.seekp(std::streamoff(kSlotOffset[body.root.generation % 2]));
+  write(root);
+  out.seekp(std::streamoff(body.root.end));
+  check(bool(out), "CMS edits: write failed");
+  return body.root.end;
 }
 
 SnapshotIndex::SnapshotIndex(std::istream& in) {
   in.seekg(0, std::ios::end);
   const std::streamoff size = in.tellg();
   check(size >= 8, "CMS edits: truncated header");
-  u8 header[kHeaderBytes];
-  readAt(in, 0, header, 8);
-  Reader h{header, header + sizeof(header)};
+  u8 head[kDataStart];
+  readAt(in, 0, head, 8);
+  Reader h{head, head + sizeof(head)};
   char magic[4];
   h.get(magic, sizeof magic);
   check(std::memcmp(magic, kMagic, 4) == 0, "CMS edits: not a .cms file");
@@ -245,14 +330,26 @@ SnapshotIndex::SnapshotIndex(std::istream& in) {
     throw std::runtime_error("CMS edits: unsupported version " + std::to_string(version) + ", expected " +
                              std::to_string(kVersion));
   }
-  check(size >= kHeaderBytes + kFooterBytes, "CMS edits: missing header or footer");
-  readAt(in, 8, header + 8, kHeaderBytes - 8);
+  check(size >= std::streamoff(kDataStart), "CMS edits: missing header or roots");
+  readAt(in, 8, head + 8, kDataStart - 8);
   identity_.extent = h.get<float>();
   identity_.brickDepth = h.get<i32>();
   const u8 present = h.get<u8>();
   const auto terrain = h.get<ContentId>();
   const auto recipe = h.get<ContentId>();
   identity_.evaluatorRevision = h.get<u32>();
+
+  // Each slot names a complete generation. Take the newest whose slot and
+  // index both verify; a save interrupted before its root landed leaves the
+  // previous one in place.
+  std::vector<snapshot::Root> roots;
+  for (const u64 at : kSlotOffset) {
+    Reader r{head + at, head + at + kSlotBytes};
+    snapshot::Root root{r.get<u64>(), r.get<u64>(), r.get<u64>(), r.get<u64>(), r.get<u64>()};
+    const auto expected = slot({head, kDataStart}, root);
+    if (root.generation && std::memcmp(expected.data(), head + at, kSlotBytes) == 0) roots.push_back(root);
+  }
+  check(!roots.empty(), "CMS edits: no complete generation");
   check(identity_.extent > 0 && std::isfinite(2 * identity_.extent) && identity_.brickDepth >= 0 &&
         identity_.brickDepth <= kMaxBrickDepth, "CMS edits: invalid domain");
   check(!(present & ~(kHasTerrain | kHasRecipe)) && present &&
@@ -262,50 +359,57 @@ SnapshotIndex::SnapshotIndex(std::istream& in) {
         "CMS edits: invalid source identity");
   if (present & kHasTerrain) identity_.terrain = terrain;
   if (present & kHasRecipe) identity_.procedural = recipe;
+  std::sort(roots.begin(), roots.end(), [](const auto& a, const auto& b) { return a.generation > b.generation; });
+  std::string failure;
+  for (const auto& root : roots) {
+    try {
+      open(in, u64(size), root);
+      return;
+    } catch (const std::runtime_error& e) {
+      if (failure.empty()) failure = e.what();
+      pages_.clear();
+      derivedPages_.clear();
+      edits_.clear();
+      derived_.clear();
+    }
+  }
+  throw std::runtime_error(failure);
+}
 
-  u8 footer[kFooterBytes];
-  readAt(in, u64(size) - kFooterBytes, footer, sizeof(footer));
-  Reader tail{footer, footer + sizeof(footer)};
-  const u64 treeBytes = tail.get<u64>();
-  const u32 count = tail.get<u32>();
-  const u32 derivedCount = tail.get<u32>();
-  const u64 stored = tail.get<u64>();
-  const u64 room = u64(size) - kHeaderBytes - kFooterBytes;
+void SnapshotIndex::open(std::istream& in, u64 size, const SnapshotRoot& root) {
+  check(root.end <= size && root.indexOffset >= kDataStart && root.indexBytes >= 16 &&
+        root.indexOffset + root.indexBytes == root.end, "CMS edits: bad index size");
+  std::vector<u8> index(root.indexBytes);
+  readAt(in, root.indexOffset, index.data(), index.size());
+  check(checksum(index) == root.indexChecksum, "CMS edits: index checksum mismatch");
+  Reader r{index.data(), index.data() + index.size()};
+  const u32 count = r.get<u32>();
+  const u32 derivedCount = r.get<u32>();
+  const u64 treeBytes = r.get<u64>();
   const u64 directoryBytes = (u64(count) + derivedCount) * kEntryBytes;
-  check(directoryBytes <= room && treeBytes <= room - directoryBytes, "CMS edits: bad index size");
-  const u64 directoryOffset = u64(size) - kFooterBytes - treeBytes - directoryBytes;
-  std::vector<u8> index(directoryBytes + treeBytes);
-  readAt(in, directoryOffset, index.data(), index.size());
-  XXH3_state_t* state = XXH3_createState();
-  check(state, "CMS edits: out of memory");
-  XXH3_64bits_reset(state);
-  XXH3_64bits_update(state, header, sizeof(header));
-  XXH3_64bits_update(state, index.data(), index.size());
-  XXH3_64bits_update(state, footer, kFooterBytes - sizeof(u64));
-  const u64 digest = XXH3_64bits_digest(state);
-  XXH3_freeState(state);
-  check(digest == stored, "CMS edits: index checksum mismatch");
+  check(directoryBytes <= index.size() - 16 && treeBytes == index.size() - 16 - directoryBytes,
+        "CMS edits: bad index size");
+  generation_ = root.generation;
+  end_ = root.end;
 
-  Reader r{index.data(), index.data() + directoryBytes};
-  u64 next = kHeaderBytes, bricks = 0, ancestors = 0;
+  // Pages may sit anywhere before the index: an append reuses older ones.
+  u64 bricks = 0, ancestors = 0;
   const auto readPages = [&](u32 n, std::vector<Page>& out, u64& total, u32 minBytes) {
     for (u32 i = 0; i < n; ++i) {
       Page p{r.get<u64>(), r.get<u32>(), r.get<u32>(), r.get<u32>(), r.get<u64>(), u32(total)};
-      check(p.offset == next && p.storedBytes && p.storedBytes <= p.decodedBytes &&
-            p.decodedBytes <= kPageBytes && p.brickCount && p.brickCount <= p.decodedBytes / minBytes,
-            "CMS edits: invalid page descriptor");
-      next += p.storedBytes;
+      check(p.offset >= kDataStart && p.storedBytes && p.offset + p.storedBytes <= root.indexOffset &&
+            p.storedBytes <= p.decodedBytes && p.decodedBytes <= kMaxPageBytes && p.brickCount &&
+            p.brickCount <= p.decodedBytes / minBytes, "CMS edits: invalid page descriptor");
       total += p.brickCount;
       out.push_back(p);
     }
   };
   readPages(count, pages_, bricks, kMinBrickBytes);
   readPages(derivedCount, derivedPages_, ancestors, kMinBrickBytes + 2);
-  check(next == directoryOffset, "CMS edits: invalid payload size");
 
   // Walk the tree with an explicit stack. Every branch byte must have a
   // child below the maximum depth, and every byte must be consumed.
-  const u8* t = index.data() + directoryBytes;
+  const u8* t = r.p;
   const u8* end = t + treeBytes;
   struct Frame { LatticeIndex index; u8 depth; };
   std::vector<Frame> stack;
@@ -400,7 +504,21 @@ EditPages::EditPages(std::shared_ptr<const page::File> file, std::shared_ptr<con
     : file_(std::move(file)), index_(std::move(index)), cache_(std::make_shared<page::Cache<Page>>()) {}
 
 void EditPages::bind(u32 node, u32 page, u32 slot) {
+  forget(node); // a saved spill record is no longer needed
   addresses_[node] = {page, slot, 0, 0};
+}
+
+void EditPages::rebind(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index,
+                       bool sameFile) {
+  file_ = std::move(file);
+  index_ = std::move(index);
+  derived_.clear();
+  for (auto it = addresses_.begin(); it != addresses_.end();) {
+    if (it->second.key < kSpill) it = addresses_.erase(it);
+    else ++it;
+  }
+  // Offsets in another file name other bytes.
+  if (!sameFile) cache_->clear();
 }
 
 namespace {
@@ -411,14 +529,14 @@ size_t residentBytes(const std::vector<SnapshotBrick>& page) {
 }
 } // namespace
 
-page::Cache<EditPages::Page>::Load EditPages::loader(u64 key) const {
-  return [file = file_, index = index_, counters = counters_, key] {
+page::Cache<EditPages::Page>::Load EditPages::loader(bool derived, u32 number) const {
+  return [file = file_, index = index_, counters = counters_, derived, number] {
     std::shared_ptr<const Page> page;
-    if (key >= kDerived) {
-      page = std::make_shared<const Page>(index->readDerivedPage(*file, key - kDerived));
+    if (derived) {
+      page = std::make_shared<const Page>(index->readDerivedPage(*file, number));
       ++counters->derivedReads;
     } else {
-      page = std::make_shared<const Page>(index->readPage(*file, key));
+      page = std::make_shared<const Page>(index->readPage(*file, number));
       ++counters->pageReads;
     }
     return std::pair{page, residentBytes(*page)};
@@ -462,7 +580,7 @@ std::shared_ptr<const Brick> EditPages::read(u32 node, int depth, float extent) 
   // File pages take each depth from the index. A spill record has only the node's.
   const auto addr = std::as_const(addresses_).at(node);
   if (addr.key < kSpill) {
-    const auto page = cache_->get(addr.key, loader(addr.key));
+    const auto page = cache_->get(index_->pages()[addr.key].offset, loader(false, u32(addr.key)));
     return {page, &(*page)[addr.slot].data};
   }
   // Spill records are read synchronously, so the loader can borrow this.
@@ -486,7 +604,7 @@ std::shared_ptr<const Brick> EditPages::read(u32 node, int depth, float extent) 
 
 std::shared_ptr<const Brick> EditPages::readDerived(u32 node) {
   const auto [page, slot] = std::as_const(derived_).at(node);
-  const auto data = cache_->get(kDerived + page, loader(kDerived + page));
+  const auto data = cache_->get(index_->derivedPages()[page].offset, loader(true, page));
   return {data, &(*data)[slot].data};
 }
 
@@ -495,18 +613,19 @@ void EditPages::prefetch(const std::vector<u32>& nodes, size_t budget, bool spec
   std::vector<page::Cache<Page>::Request> requests;
   HashMap<u64, bool> seen;
   for (const u32 node : nodes) {
-    u64 key;
-    size_t stored;
+    bool derived;
+    u32 number;
     if (const auto d = derived_.find(node); d != derived_.end()) {
-      key = kDerived + d->second.first;
-      stored = index_->derivedPages()[d->second.first].storedBytes;
+      derived = true;
+      number = d->second.first;
     } else if (onFile(node)) {
-      key = addresses_.at(node).key;
-      stored = index_->pages()[key].storedBytes;
+      derived = false;
+      number = u32(addresses_.at(node).key);
     } else {
       continue;
     }
-    if (seen.emplace(key, true).second) requests.push_back({key, stored, loader(key)});
+    const auto& p = (derived ? index_->derivedPages() : index_->pages())[number];
+    if (seen.emplace(p.offset, true).second) requests.push_back({p.offset, p.storedBytes, loader(derived, number)});
   }
   cache_->prefetch(std::move(requests), budget, speculative);
 }

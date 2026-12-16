@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A through 7D are implemented. The remaining phases describe planned work.
+Phases 7A through 7E are implemented.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -43,20 +43,23 @@ All scalars are little-endian. Records have no alignment padding.
 
 | Section | Contents in order |
 |---|---|
-| Header, 53 bytes | `CMSF`, u32 version 5, f32 half-extent, i32 maximum brick depth, u8 source flags (1 terrain, 2 recipe), 16-byte terrain ID, 16-byte recipe ID, u32 evaluator revision |
-| Data | Edit pages in octree traversal order, then derived pages, each at most 64 KiB decoded |
-| Directories, 28 bytes per page | Edit pages, then derived pages: u64 file offset, u32 stored bytes, u32 decoded bytes, u32 brick count, u64 payload checksum |
-| Edit tree | One byte per node in pre-order. A nonzero byte lists the octants holding edits below; zero marks an authored brick. |
-| Footer, 24 bytes | u64 edit tree bytes, u32 edit page count, u32 derived page count, u64 checksum of header, directories, tree and the preceding footer fields |
+| Header, 64 bytes | `CMSF`, u32 version 5, f32 half-extent, i32 maximum brick depth, u8 source flags (1 terrain, 2 recipe), 16-byte terrain ID, 16-byte recipe ID, u32 evaluator revision, zero padding |
+| Root slots, 2 × 48 bytes at 64 and 112 | u64 generation, u64 index offset, u64 index bytes, u64 logical end, u64 index checksum, u64 checksum of the first 53 header bytes and the preceding slot fields |
+| Body, from byte 160 | Pages and indexes in any order. Pages close at 64 KiB decoded. |
+| Index | u32 edit page count, u32 derived page count, u64 edit tree bytes, then 28 bytes per page (edit pages, then derived pages: u64 file offset, u32 stored bytes, u32 decoded bytes, u32 brick count, u64 payload checksum), then the edit tree |
 
 The header records the [source identity](#7b4-bound-edits-and-an-exact-index).
 An absent source has a cleared flag, a zero ID and, for the recipe, a zero
-revision. The footer lets the writer emit pages in one pass without seeking
-back. An unedited volume occupies 77 bytes. Each page is a Zstandard frame
-(level 1) or raw bytes when compression would not shrink it. Equal stored
-and decoded sizes denote raw data. Checksums use XXH3-64. Payloads must be
-contiguous. The *n*th zero byte of the tree is the *n*th record across the
-pages in order, so the tree alone gives every edit's depth, coordinates,
+revision. Generation *g* lives in slot *g* mod 2. A reader takes the newest
+slot whose checksum and index both verify, and ignores everything past its
+logical end. The index ends exactly there. A complete save is generation 1
+with the other slot zeroed. An unedited volume occupies 176 bytes. Each
+page is a Zstandard frame (level 1) or raw bytes when compression would not
+shrink it. Equal stored and decoded sizes denote raw data. Checksums use
+XXH3-64. The edit tree is one byte per node in pre-order. A nonzero byte
+lists the octants holding edits below and zero marks an authored brick. The
+*n*th zero byte of the tree is the *n*th record across the edit pages in
+directory order, so the tree alone gives every edit's depth, coordinates,
 page and slot. Likewise the *n*th nonzero byte is the *n*th derived record,
 the [ancestor](#7c-persisted-ancestors) at that branch. Derived pages cover
 every branch or none. Octant order matches the Morton order used for lookups:
@@ -115,11 +118,9 @@ lifetime guarantee, so `load(stream)` materialises edits before trimming.
   record to a private temporary file. Slots are reused. A failed write
   leaves the original brick resident. Temporary backing lasts only as
   long as the field and provides no crash recovery.
-- Save still writes a whole snapshot. The C API creates a sibling file,
-  closes it and renames it over the destination. The active field can
-  keep reading the old inode until it closes, including after Save As.
-  The next load uses the replacement. Incremental commits and durable
-  recovery remain in 7E.
+- Saving to the file the field reads [appends a generation](#7e-incremental-saves-and-recovery).
+  Otherwise the C API writes a sibling file and renames it over the
+  destination. Either way the field then reads the saved file.
 
 ### Budget and counters
 
@@ -325,12 +326,40 @@ amplification of 13%. The final meshes matched. Corrupting an edit page under
 the camera kept the previous mesh for two attempts. Repairing the file in
 place then published the correct mesh.
 
-## 7E. Incremental saves
+## 7E. Incremental saves and recovery
 
-- **Saving.** Write only the world's `.cms` overlay. Track dirty pages
-  separately from the undo stack. Append replacement pages and changed
-  index paths, flush them, then publish a
-  checksummed generation in alternating root slots. Keep the previous root
-  readable until publication completes. Compact live pages into a replacement
-  file when obsolete space warrants it. This will require a new layout
-  revision beyond the single-directory v5 snapshot.
+`BrickField::commit`, behind `lf_cms_save`, saves to the file the field
+already reads by appending. It truncates anything past the published end,
+left by an interrupted append. It then writes the changed pages and a new
+index there, syncs, and writes the root slot of the next generation. The
+other slot keeps the previous generation until that root is durable. The
+field then rebinds to the new index. Reused pages keep their offsets, so
+the decoded cache stays valid.
+
+Dirty tracking is the existing page binding, independent of the undo
+journal. A stroke or undo detaches the edits and ancestors it changes from
+their file pages. An old page is referenced again only if every record in it
+is still bound to it, in the same order. Insertions and dirty records
+rewrite the rest of their page. Ancestors whose page is rewritten are taken
+from memory or the old page, and only missing ones are derived.
+
+A different path, or `compact`, writes a complete generation-1 file beside
+the target and renames it into place, as before. So does a save whose file
+exceeds 1 MiB and twice its live bytes. The compacted file is byte-identical
+to a fresh save of the field. Clearing the cache on a file change also drops
+loads in flight, so a late prefetch cannot store the old file's bytes under
+the new file's offsets.
+
+The tests stop a save at each boundary: after half the appended data, after
+the data, after its sync, after half the root, after the root and after its
+sync. The full-write path stops after writing, after syncing and after the
+rename. Reopening gives the previous field until the root lands, then the new
+one. The field itself is unchanged, no temporary file remains and the next
+save succeeds. A damaged newest index falls back to the previous root.
+
+On the 24-stroke sphere test (2,386,421 bytes), adding one small stroke
+appended 290,265 bytes, mostly 11 rewritten pages around it. That cost
+depends on the stroke, not on the file size. 16 KiB pages cut it to 115,960
+bytes, but a flight over storage with a 4 ms read latency then needed
+372 reads instead of 134 and published 5 cuts instead of 8, so pages stay at
+64 KiB. Repainting one region compacted the file after three appends.

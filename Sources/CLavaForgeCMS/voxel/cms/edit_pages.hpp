@@ -41,14 +41,34 @@ public:
   void bindDerived(u32 node, u32 page, u32 slot) { derived_[node] = {page, slot}; }
   bool hasDerived(u32 node) const { return derived_.contains(node); }
   void forgetDerived(u32 node) { derived_.erase(node); }
-  u64 derivedKey(u32 node) const { return kDerived + derived_.at(node).first; }
+  // Cache keys are file offsets, so pages an append reuses stay cached.
+  u64 derivedKey(u32 node) const { return index_->derivedPages()[derived_.at(node).first].offset; }
   std::shared_ptr<const Brick> readDerived(u32 node);
   // A file page (not a spill record) backs this node.
   bool onFile(u32 node) const {
     const auto it = addresses_.find(node);
     return it != addresses_.end() && it->second.key < kSpill;
   }
-  u64 key(u32 node) const { return addresses_.at(node).key; }
+  u64 key(u32 node) const {
+    const auto& a = addresses_.at(node);
+    return a.key < kSpill ? index_->pages()[a.key].offset : a.key;
+  }
+  // The clean file copy of an edit or ancestor: page and slot in index().
+  std::optional<std::pair<u32, u32>> fileAddress(u32 node) const {
+    const auto it = addresses_.find(node);
+    if (it == addresses_.end() || it->second.key >= kSpill) return std::nullopt;
+    return std::pair{u32(it->second.key), it->second.slot};
+  }
+  std::optional<std::pair<u32, u32>> derivedAddress(u32 node) const {
+    const auto it = derived_.find(node);
+    return it == derived_.end() ? std::nullopt : std::optional(it->second);
+  }
+  const std::shared_ptr<const page::File>& file() const { return file_; }
+  const std::shared_ptr<const SnapshotIndex>& index() const { return index_; }
+  // Switch to another generation of the same file, or to another file.
+  // File addresses are dropped (rebind them with bind and bindDerived);
+  // spill records stay until a bind replaces them.
+  void rebind(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index, bool sameFile);
   void forget(u32 node);
   bool back(u32 node, const Brick& b);
   std::shared_ptr<const Brick> read(u32 node, int depth, float extent);
@@ -73,10 +93,9 @@ private:
   struct Counters {
     std::atomic<u64> pageReads{0}, derivedReads{0};
   };
-  static constexpr u64 kSpill = u64(1) << 32;
+  static constexpr u64 kSpill = u64(1) << 62; // above every file offset
   static constexpr u64 kSlotBytes = 8192;
-  static constexpr u64 kDerived = u64(1) << 40; // above every spill slot
-  page::Cache<Page>::Load loader(u64 key) const;
+  page::Cache<Page>::Load loader(bool derived, u32 page) const;
 
   std::shared_ptr<const page::File> file_;
   std::shared_ptr<const SnapshotIndex> index_;

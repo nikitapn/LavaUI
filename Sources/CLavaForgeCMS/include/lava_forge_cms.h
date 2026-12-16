@@ -262,12 +262,16 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
 
 /// Saves / loads a v5 `.cms` edit overlay. Returns 0 on success, -1 with a
 /// message in `error`. Saving needs a generated field with identified
-/// sources. Loading keeps the volume's sources when the file matches them
+/// sources. Saving to the file the volume reads appends only the changed
+/// pages and publishes them as a new generation; any other path, or a file
+/// mostly made of obsolete pages, gets a complete file renamed into place.
+/// An interrupted save leaves the previous generation readable. The volume
+/// reads the saved file afterwards. Loading keeps the volume's sources when the file matches them
 /// and otherwise accepts only a built-in preset; prefer the `edits` argument
 /// of lf_cms_generate*, which checks the binding first. A volume loaded
 /// without a camera or fixed level starts at an overview until
 /// lf_cms_refresh_view.
-int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
+int32_t lf_cms_save(LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity);
 int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity);

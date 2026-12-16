@@ -21,6 +21,8 @@
 #include <iosfwd>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <functional>
 #include <ankerl/unordered_dense.h>
 #include <vector>
 
@@ -349,6 +351,24 @@ public:
   // Keep a file open for random reads. The borrowed-stream overload cannot
   // assume the caller will keep the stream alive after load returns.
   void loadFile(const std::string& path);
+  // Save to `path` and keep reading from it. When this field already reads
+  // that file, only changed pages and a new index are appended, then a root
+  // slot publishes the new generation; the previous one stays readable until
+  // then. Otherwise, or when obsolete space exceeds the live data (above
+  // 1 MiB), or on request, a complete file is written beside it and renamed
+  // into place. On failure the field is unchanged and the file still opens
+  // at its previous generation.
+  struct CommitOptions {
+    bool compact = false;
+    // Tests: called at each write boundary; throwing simulates a crash.
+    std::function<void(std::string_view stage)> interrupt;
+  };
+  struct CommitResult {
+    u64 bytesWritten = 0, generation = 0;
+    bool appended = false;
+  };
+  CommitResult commit(const std::string& path, const CommitOptions& options);
+  CommitResult commit(const std::string& path) { return commit(path, CommitOptions{}); }
   // As loadFile, with a file and index the caller already opened and checked.
   void attachFile(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index);
   // Read ahead the edit and ancestor pages a cut from this view would use,
@@ -401,6 +421,7 @@ private:
   // Only the serial cut preparation grows this cache. Mesh workers read
   // stable node indices and slots after the cut has prepared all neighbours.
   friend class BrickCut;
+  void rebindFile(std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index, bool sameFile);
   void attach(std::istream* in, std::shared_ptr<const page::File> file, std::shared_ptr<const SnapshotIndex> index);
   void trimCache() const;
   void trimEdits() const;

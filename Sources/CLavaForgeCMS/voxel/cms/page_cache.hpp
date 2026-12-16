@@ -33,6 +33,8 @@ public:
   File& operator=(const File&) = delete;
   // Throws std::runtime_error on a short read.
   void read(u64 offset, void* data, size_t bytes) const;
+  // Whether `path` currently names this open file (same device and inode).
+  bool sameFile(const std::string& path) const;
   // Delays every read, to test streaming against a slow disk.
   static void setTestLatency(std::chrono::microseconds latency);
 
@@ -92,10 +94,11 @@ public:
   // A non-speculative call only starts reads a caller is about to request:
   // it cancels nothing, cannot be cancelled and counts as ordinary reads.
   void prefetch(std::vector<Request> requests, size_t budget, bool speculative = true) {
-    u64 generation = 0;
-    if (speculative) {
+    u64 generation = 0, epoch;
+    {
       std::lock_guard lock(mutex_);
-      generation = ++generation_;
+      if (speculative) generation = ++generation_;
+      epoch = epoch_;
     }
     size_t queued = 0;
     std::weak_ptr<Cache> self = this->shared_from_this();
@@ -106,11 +109,11 @@ public:
         if (ready_.contains(r.key) || inflight_.contains(r.key)) continue;
       }
       queued += r.storedBytes;
-      submitIo([self, generation, key = r.key, load = std::move(r.load)] {
+      submitIo([self, generation, epoch, key = r.key, load = std::move(r.load)] {
         const auto cache = self.lock();
         if (!cache) return;
         std::unique_lock lock(cache->mutex_);
-        if ((generation && generation != cache->generation_) || cache->ready_.contains(key) ||
+        if ((generation && generation != cache->generation_) || epoch != cache->epoch_ || cache->ready_.contains(key) ||
             cache->inflight_.contains(key))
           return;
         try {
@@ -120,6 +123,18 @@ public:
         }
       });
     }
+  }
+
+  // Forget everything, including loads in flight, when keys change meaning
+  // (another file). Queued speculative loads are cancelled.
+  void clear() {
+    std::lock_guard lock(mutex_);
+    ++epoch_;
+    ++generation_;
+    inflight_.clear();
+    ready_.clear();
+    recent_.clear();
+    stats_.bytes = 0;
   }
 
   void erase(u64 key) {
@@ -160,23 +175,31 @@ private:
   struct Pending {
     std::shared_future<Ptr> future;
     bool prefetched;
+    u64 epoch;
   };
   using Map = ankerl::unordered_dense::map<u64, Entry>;
 
   Ptr loadLocked(u64 key, const Load& load, std::unique_lock<std::mutex>& lock, bool prefetched) {
     std::promise<Ptr> promise;
-    inflight_[key] = {promise.get_future().share(), prefetched};
+    const u64 epoch = epoch_;
+    inflight_[key] = {promise.get_future().share(), prefetched, epoch};
     lock.unlock();
     std::pair<Ptr, size_t> result;
     try {
       result = load();
     } catch (...) {
       lock.lock();
-      inflight_.erase(key);
+      if (epoch == epoch_) inflight_.erase(key);
       promise.set_exception(std::current_exception());
       throw;
     }
     lock.lock();
+    // A clear() since the load began means the key now names other bytes.
+    // Hand the value to whoever waited for it, but do not keep it.
+    if (epoch != epoch_) {
+      promise.set_value(result.first);
+      return result.first;
+    }
     const bool unclaimed = inflight_.at(key).prefetched;
     inflight_.erase(key);
     recent_.push_front(key);
@@ -204,7 +227,7 @@ private:
   ankerl::unordered_dense::map<u64, Pending> inflight_;
   std::list<u64> recent_;
   size_t budget_ = 0, readers_ = 0;
-  u64 generation_ = 0;
+  u64 generation_ = 0, epoch_ = 0;
   Stats stats_;
 };
 

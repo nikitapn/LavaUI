@@ -901,7 +901,7 @@ TEST(CmsGenerated, CoarseBrickUsesItsOwnLattice) {
   }
   // Cached levels never enter the snapshot: only the header and footer.
   std::stringstream bytes;
-  EXPECT_EQ(generated.save(bytes), 77u);
+  EXPECT_EQ(generated.save(bytes), 176u);
 }
 
 TEST(CmsGenerated, FineEditInCoarseGroundRoundTripsAndUndoesExactly) {
@@ -1927,7 +1927,13 @@ TEST(CmsFieldIo, CorruptPageIsIsolatedAndFullLoadIsTransactional) {
   };
   rejects(damaged);
   rejects(good.substr(0, good.size() - 1));
-  rejects(good + "junk");
+  // Bytes past the published end are an interrupted append, not damage.
+  {
+    std::istringstream tail(good + "junk");
+    BrickField appended;
+    appended.load(tail);
+    EXPECT_EQ(snapshot(appended), good);
+  }
   for (size_t pos : {size_t(8), good.size() - 9, good.size() - 1}) {
     damaged = good;
     damaged[pos] ^= 1;

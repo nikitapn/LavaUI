@@ -8,6 +8,11 @@
 
 namespace cms {
 
+// One complete generation of an edit file.
+struct SnapshotRoot {
+  u64 generation = 0, indexOffset = 0, indexBytes = 0, end = 0, indexChecksum = 0;
+};
+
 // Addresses on disk describe the authored tree, independent of recycled node
 // IDs, the active cut and GPU slots. See docs/forge-voxel-paging.md.
 struct SnapshotBrick {
@@ -43,6 +48,9 @@ public:
   // Use a separate stream per concurrent reader.
   explicit SnapshotIndex(std::istream& in);
   const SourceIdentity& identity() const { return identity_; }
+  // The generation opened and the file's logical end in it.
+  u64 generation() const { return generation_; }
+  u64 end() const { return end_; }
   float extent() const { return identity_.extent; }
   int depth() const { return identity_.brickDepth; }
   const std::vector<Page>& pages() const { return pages_; }
@@ -66,8 +74,10 @@ public:
   std::vector<SnapshotBrick> readDerivedPage(const page::File& file, size_t page) const;
 
 private:
+  void open(std::istream& in, u64 size, const SnapshotRoot& root);
   std::vector<SnapshotBrick> decodePage(const std::vector<u8>& bytes, size_t page, bool derived) const;
   SourceIdentity identity_{};
+  u64 generation_ = 0, end_ = 0;
   std::vector<Page> pages_, derivedPages_;
   std::vector<Edit> edits_, derived_;
 };

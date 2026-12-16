@@ -1124,30 +1124,19 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
   if (out_count) *out_count = static_cast<uint32_t>(vol->debugLines.size());
 }
 
-int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
+int32_t lf_cms_save(LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity) {
   if (vol && vol->pending.valid()) vol->pending.wait();
   if (!vol || !path) {
     writeError(error, error_capacity, "invalid volume or path");
     return -1;
   }
-  // A loaded volume can still fault pages from the old inode during and
-  // after Save. Only replace the path once the entire new file is closed.
-  std::string temp = std::string(path) + ".XXXXXX";
-  const int fd = mkstemp(temp.data());
-  if (fd < 0) {
-    writeError(error, error_capacity, "could not create temporary snapshot");
-    return -1;
-  }
   try {
-    __gnu_cxx::stdio_filebuf<char> buffer(fd, std::ios::out | std::ios::binary);
-    std::ostream out(&buffer);
-    vol->field.save(out);
-    if (!buffer.close() || std::rename(temp.c_str(), path) != 0)
-      throw std::runtime_error("could not publish snapshot");
+    // Appends a generation to the file this volume reads, or writes a
+    // complete one; either way the volume then reads the saved file.
+    vol->field.commit(path);
     return 0;
   } catch (const std::exception &e) {
-    std::remove(temp.c_str());
     writeError(error, error_capacity, e.what());
     return -1;
   }

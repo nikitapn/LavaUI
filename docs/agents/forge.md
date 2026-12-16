@@ -212,4 +212,5 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
   `SetVoxelConfig`, `SetVoxelLod`, `SetVoxelDebug`) raycasts the brick field in
   node-local space, draws a 3D wireframe brush preview, applies incremental
   sphere/box CSG & material-paint strokes, reports `VoxelStats`, and writes
-  `.cms` files beside `scene.json` on Save Scene.
+  `.cms` files beside `scene.json` on Save Scene, appending only changed pages
+  to a file the volume already reads (`BrickField::commit`).

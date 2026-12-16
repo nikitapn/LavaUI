@@ -42,6 +42,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_gpu_brick_mesh.cpp',
       'tests/test_stamp.cpp',
       'tests/test_streaming.cpp',
+      'tests/test_commit.cpp',
     ] + cms_sources,
     cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,
