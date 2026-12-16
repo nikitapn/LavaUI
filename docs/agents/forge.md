@@ -204,8 +204,10 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - Run the C++ and Vulkan compute unit tests with `meson test -C build cms_tests`
   (configured in [Sources/CLavaForgeCMS/meson.build](../../Sources/CLavaForgeCMS/meson.build)
   with `optimization=2` so the 128³/256³ LOD cases stay fast in debug builds).
-- In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) generate, bake or load
-  `.cms` snapshots in `Engine.swift` and render via `LF_SHADING_VOXEL`
+- In `LavaForge`, Voxel nodes (`Shape.voxel`, `VoxelConfig`) always generate from
+  their seed or external sources in `Engine.swift`, attach an optional v5 `.cms`
+  edit overlay bound to those sources (checked at scene load with
+  `lf_cms_check_edits`), and render via `LF_SHADING_VOXEL`
   (`voxel.frag` / `voxel_rt.frag`). Sculpt mode (`SetSculptBrush`, `SculptUndo`,
   `SetVoxelConfig`, `SetVoxelLod`, `SetVoxelDebug`) raycasts the brick field in
   node-local space, draws a 3D wireframe brush preview, applies incremental

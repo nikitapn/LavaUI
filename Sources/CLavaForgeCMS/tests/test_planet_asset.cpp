@@ -166,7 +166,7 @@ TEST(CmsPlanetAsset, ValidatesAndRetainsSourcesAcrossAsyncLoad) {
   auto* volume = lf_cms_create();
   lf_cms_set_async(volume, 1);
   EXPECT_EQ(lf_cms_generate_sources(volume, planet, recipe, 16384, 13, 0, 30000, 0,
-                                     480, 32, error, sizeof error), 0) << error;
+                                     480, 32, nullptr, error, sizeof error), 0) << error;
   lf_cms_recipe_destroy(recipe);
   lf_cms_planet_destroy(planet);
   lf_cms_set_async(volume, 0);
@@ -190,7 +190,7 @@ TEST(CmsPlanetAsset, FailedFineReadKeepsLastPublication) {
   auto* planet = lf_cms_planet_load(file.path, error, sizeof error);
   ASSERT_TRUE(planet) << error;
   auto* volume = lf_cms_create();
-  lf_cms_generate(volume, LF_CMS_SCENE_SPHERE, 3, 3, 0, 0, 9, 240, 16);
+  lf_cms_generate(volume, LF_CMS_SCENE_SPHERE, 3, 3, 0, 0, 9, 240, 16, nullptr, nullptr, 0);
   const u32* ids;
   u32 count;
   lf_cms_chunk_ids(volume, &ids, &count);
@@ -202,7 +202,7 @@ TEST(CmsPlanetAsset, FailedFineReadKeepsLastPublication) {
   lf_cms_clear_dirty_chunks(volume);
   lf_cms_set_async(volume, 1);
   EXPECT_EQ(lf_cms_generate_sources(volume, planet, nullptr, 16384, 13, 0, 10160, 0,
-                                     480, 32, error, sizeof error), 0);
+                                     480, 32, nullptr, error, sizeof error), 0);
   lf_cms_planet_destroy(planet);
   LFCmsStats stats{};
   lf_cms_stats(volume, &stats); // waits for the worker without publishing

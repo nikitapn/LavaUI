@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A through 7B.3 are implemented. The remaining phases describe planned work.
+Phases 7A through 7B.4 are implemented. The remaining phases describe planned work.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -14,7 +14,7 @@ The binary layout below documents the current implementation.
 
 | Phase | Deliverable | Acceptance check |
 |---|---|---|
-| 7A | Indexed v4 snapshots and independent page decoding | Read any page without its neighbours. Compare meshes against v3 at several distances. |
+| 7A | Indexed snapshots and independent page decoding | Read any page without its neighbours. Compare meshes against v3 at several distances. |
 | 7B | Bounded cache for decoded edits | Revisit evicted edits under a tiny budget. Verify brush queries, seams, undo and CPU/GPU agreement. |
 | 7B.1 | Compose terrain and procedural sources beneath edits | Preserve exact planet output for both CMS and Dual Contouring. |
 | 7B.2 | Load versioned `.procedural` recipes | Reproduce the planet preset and apply its caves to a separate terrain. |
@@ -26,18 +26,16 @@ The binary layout below documents the current implementation.
 
 ## 7A. Random access
 
-The C++ `SnapshotIndex` reads the header and directory from a seekable
-stream. Query it with a brick coordinate at the volume's maximum brick
-depth. A hit gives one candidate page. Gaps inside a page's Morton range
-are possible, so check the decoded brick bounds for exact ownership.
+The C++ `SnapshotIndex` reads the header, directory and edit tree from a
+seekable stream. Query it with a brick coordinate at the volume's maximum
+brick depth. A hit gives the exact edit covering that brick and its page.
 A page read seeks directly to its payload and verifies its checksum before
 decoding. No neighbouring corners, generator calls or camera state are
 needed to decode it.
 
-A complete load currently validates every page before replacing the field.
-Baked saves use v2. Readers also accept v1 and v3. The next revision
-[retires legacy formats](forge-planet-assets.md#identity-and-format-policy).
-Section 7B describes which bytes remain resident.
+7B.4 replaced the v4 snapshot with v5, described below. Only the current
+revision is read: [older files are reported](forge-planet-assets.md#identity-and-format-policy),
+not migrated. Section 7B describes which bytes remain resident.
 
 ### Binary layout
 
@@ -45,28 +43,30 @@ All scalars are little-endian. Records have no alignment padding.
 
 | Section | Contents in order |
 |---|---|
-| Header, 24 bytes | `CMSF`, u32 version 4, f32 half-extent, i32 maximum brick depth, u32 built-in scene ID, u32 generator revision |
+| Header, 53 bytes | `CMSF`, u32 version 5, f32 half-extent, i32 maximum brick depth, u8 source flags (1 terrain, 2 recipe), 16-byte terrain ID, 16-byte recipe ID, u32 evaluator revision |
 | Data | Independent pages in octree traversal order, each at most 64 KiB decoded |
-| Directory, 72 bytes per page | First and last inclusive maximum-depth brick coordinates (each 3 × i64), u64 file offset, u32 stored bytes, u32 decoded bytes, u32 brick count, u32 payload checksum |
-| Footer, 8 bytes | u32 page count, u32 checksum of header, directory and page count |
+| Directory, 28 bytes per page | u64 file offset, u32 stored bytes, u32 decoded bytes, u32 brick count, u64 payload checksum |
+| Edit tree | One byte per node in pre-order. A nonzero byte lists the octants holding edits below; zero marks an authored brick. |
+| Footer, 20 bytes | u64 edit tree bytes, u32 page count, u64 checksum of header, directory, tree and the preceding footer fields |
 
-The footer lets the writer emit pages in one pass without seeking back.
-An unedited volume occupies 32 bytes. Each page is a Zstandard frame
+The header records the [source identity](#7b4-bound-edits-and-an-exact-index).
+An absent source has a cleared flag, a zero ID and, for the recipe, a zero
+revision. The footer lets the writer emit pages in one pass without seeking
+back. An unedited volume occupies 73 bytes. Each page is a Zstandard frame
 (level 1) or raw bytes when compression would not shrink it. Equal stored
-and decoded sizes denote raw data. Checksums use 32-bit FNV-1a over stored
-bytes, as in the legacy snapshot. The directory must describe contiguous
-payloads with disjoint, increasing Morton ranges. X contributes the low bit
-of each octant, Y the middle and Z the high bit. Three coordinates keep
-all 59 bits per axis supported by the lattice.
+and decoded sizes denote raw data. Checksums use XXH3-64. Payloads must be
+contiguous. The *n*th zero byte of the tree is the *n*th record across the
+pages in order, so the tree alone gives every edit's depth, coordinates,
+page and slot. Octant order matches the Morton order used for lookups:
+X contributes the low bit of each octant, Y the middle and Z the high bit.
 
-Each brick carries its u8 depth, three i64 brick coordinates **at that
-depth**, f32 scale, u8 flags, 512 signed corner bytes, a 192-byte mask of
-live edges and one four-byte Hermite record per set bit in ascending edge
-order. Material mode 0 means automatic, 1 adds one constant byte and 2
-adds 512 bytes. The mask replaces the v3 requirement to sample neighbouring
-bricks to know which edges have records. The prefix counts used for runtime
-lookup are reconstructed on decode. Undo history, generated caches, derived
-ancestors and transient mesh IDs stay out of the snapshot.
+Each record carries f32 scale, u8 flags, 512 signed corner bytes, a
+192-byte mask of live edges and one four-byte Hermite record per set bit in
+ascending edge order. Material mode 0 means automatic, 1 adds one constant
+byte and 2 adds 512 bytes. The depth comes from the tree. The prefix counts
+used for runtime lookup are reconstructed on decode. Undo history,
+generated caches, derived ancestors and transient mesh IDs stay out of the
+snapshot.
 
 ### First comparison
 
@@ -92,11 +92,10 @@ and real planet edits in 7D. The sphere has many uniform regions.
 
 ## 7B. Bounded edit residency
 
-`lf_cms_load` uses `BrickField::loadFile`. V4 does one sequential validation
-pass, retaining the sparse tree and a page and record number per edit. The
-directory alone cannot distinguish holes inside a page range. Open time
-therefore still scales with file size. The tree keeps each edit's depth
-limit even when its payload is absent. A borrowed `std::istream` has no
+`lf_cms_load` uses `BrickField::loadFile`. Since 7B.4 opening reads only
+metadata and retains the sparse tree and a page and record number per
+edit. A corrupt payload is reported when that page is first read. The tree
+keeps each edit's depth limit even when its payload is absent. A borrowed `std::istream` has no
 lifetime guarantee, so `load(stream)` materialises edits before trimming.
 
 - Point samples, materials, crossing queries and raycasts can read cold
@@ -169,8 +168,7 @@ revision, extent and actual brick depth. Each ID is an unseeded XXH3-128
 digest in canonical byte order, matching `xxhsum -H128`. The built-in presets
 use their canonical scene name as the recipe content. The revision tracks
 changes to the evaluator. Custom callbacks without an identity remain
-transient. V4 still writes only built-in scene IDs and rejects external
-sources before writing any bytes.
+transient and cannot be saved.
 
 The 31-step [descent benchmark](forge-adaptive-voxels.md#refinement-during-descent)
 produced byte-identical chunk origins, vertices and indices before and after
@@ -193,7 +191,7 @@ separate terrain and check ordered fills, paint, edits and undo.
 
 ## 7B.3. Streamed elevation
 
-[Planet v1](forge-planet-assets.md#streamed-terrain) and v4 edit pages
+[Planet v1](forge-planet-assets.md#streamed-terrain) and edit pages
 share [offset reads, compression and decoding](../Sources/CLavaForgeCMS/voxel/cms/page_io.hpp).
 Each reader supplies its own checksum and validates its own index.
 Terrain has a separate cache with six pinned roots and no dirty writeback.
@@ -204,6 +202,33 @@ had read 76 tiles at 20 km over the north pole and 215 by 4 m above it.
 Returning to orbit required no additional reads. The test suite covers
 cube seams, nested samples, uncertain signs, eviction, corrupt payloads,
 independent edits and CPU/Vulkan agreement in both meshers.
+
+## 7B.4. Bound edits and an exact index
+
+A v5 file stores the source identity of the field it edits. Loading keeps
+the volume's sources when the identities are equal. A built-in preset can
+also be recreated from its ID. Anything else is rejected before the field
+changes. `lf_cms_generate` and `lf_cms_generate_sources` take the edit path
+and check the binding from metadata before scheduling any work.
+`lf_cms_check_edits` performs the same check during scene load, so a
+missing, older or mismatched file fails the load instead of showing the
+unedited base. The engine never saves over a file it could not attach.
+
+Every voxel node now generates. Without view LOD the volume keeps its
+uniform or full-detail cut. `lf_cms_bake` remains for reference tests, but
+a baked field cannot be saved.
+
+Both examples were converted with the pre-change code, which this change
+removes. [ForgePlanet's](../Examples/ForgePlanet/Planet_1.cms) 3,508 edits
+went from 721,139 v4 bytes to 709,853. Opening it reads 5,378 bytes.
+Mesh hashes matched the v4 file at four views, including one above the
+edits. The demo terrain was a baked v2 file at brick depth 5. It is now the
+built-in terrain plus 8,449 finest-depth edits in 1,555,219 bytes, down
+from 2,785,375. The edits are the bricks that differed from the generator,
+plus their 26 neighbours so that shared boundary edges keep their baked
+records. The full-detail mesh (781,438 triangles), every lattice sign,
+material and crossing matched the baked file exactly. Opening it reads
+12,920 bytes.
 
 ## 7C–7E. Streaming design
 
@@ -224,4 +249,4 @@ independent edits and CPU/Vulkan agreement in both meshers.
   checksummed generation in alternating root slots. Keep the previous root
   readable until publication completes. Compact live pages into a replacement
   file when obsolete space warrants it. This will require a new layout
-  revision beyond the single-directory v4 snapshot.
+  revision beyond the single-directory v5 snapshot.

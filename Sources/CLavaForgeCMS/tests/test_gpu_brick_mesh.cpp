@@ -531,7 +531,7 @@ TEST(CmsGpuBrickMesh, AsyncSharedQueueAndDeviceRebind) {
   ASSERT_EQ(bind(), 1);
   lf_cms_set_use_gpu(vol, 1);
   lf_cms_set_async(vol, 1);
-  lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 128, 4, -100, 20, -80, 480, 12);
+  lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 128, 4, -100, 20, -80, 480, 12, nullptr, nullptr, 0);
   ASSERT_EQ(bind(), 1); // joins the first job before replacing its mesher
   uint32_t count = 0;
   lf_cms_chunk_ids(vol, nullptr, &count);

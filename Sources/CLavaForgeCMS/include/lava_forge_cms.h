@@ -102,6 +102,7 @@ void lf_cms_set_edit_cache_budget(LFCmsVolume *vol, size_t bytes);
 void lf_cms_cache_stats(const LFCmsVolume *vol, LFCmsCacheStats *out);
 
 /// Bakes an analytic seed scene into the brick octree and builds its mesh.
+/// For reference and computation only: a baked field cannot be saved.
 /// `extent` is the half-size of the cubic domain in world units (e.g. 64.0 for
 /// terrain); `brick_depth` sets resolution (`8 << brick_depth` cells/side, e.g.
 /// 2 = 32^3, 3 = 64^3, 4 = 128^3).
@@ -111,10 +112,17 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
 /// Attach an editable analytic field and mesh its initial view. Subsequent
 /// lf_cms_refresh_view calls generate only newly needed bricks. pixel_error
 /// is the target projected cell width. Stroke depth follows brush size.
-/// Snapshots store the scene and edited bricks only.
-void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
-                     int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                     float focal_px, float pixel_error);
+/// A focal_px of zero or less keeps the volume's own lf_cms_set_lod settings
+/// instead of starting at this view.
+///
+/// `edits` optionally names a v5 `.cms` overlay. Its source identity must
+/// match the scene, extent and depth. On a mismatch or unreadable index the
+/// call returns -1 with a message and leaves the volume and the file as they
+/// were. Edit pages are read on demand from the open file.
+int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
+                        int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                        float focal_px, float pixel_error, const char *edits,
+                        char *error, size_t error_capacity);
 
 /// Load shared terrain and recipe assets before replacing the current scene.
 /// Returns NULL and a diagnostic on failure. A volume keeps its own reference
@@ -131,13 +139,22 @@ void lf_cms_recipe_destroy(LFCmsRecipe *recipe);
 /// Validate during scene load to surface errors before the first frame.
 int32_t lf_cms_validate_sources(const LFCmsPlanet *planet, const LFCmsRecipe *recipe,
                                 float extent, char *error, size_t error_capacity);
+/// As lf_cms_generate, including the optional `edits` overlay.
 int32_t lf_cms_generate_sources(LFCmsVolume *vol, const LFCmsPlanet *planet, const LFCmsRecipe *recipe,
                                 float extent, int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                                float focal_px, float pixel_error, char *error, size_t error_capacity);
+                                float focal_px, float pixel_error, const char *edits,
+                                char *error, size_t error_capacity);
+/// Read only the header and index of a `.cms` overlay and check it against
+/// the sources a volume would generate: `planet` and `recipe` when either is
+/// given, otherwise the built-in `scene`. Returns 0, or -1 with a message for
+/// a missing, corrupt, unsupported or mismatched file.
+int32_t lf_cms_check_edits(const char *path, LFCmsScene scene, const LFCmsPlanet *planet,
+                           const LFCmsRecipe *recipe, float extent, int32_t max_depth,
+                           char *error, size_t error_capacity);
 /// True when a generated field owns authored bricks, independent of undo depth.
 int32_t lf_cms_has_edits(const LFCmsVolume *vol);
 
-/// True for an analytic field with sparse edits, including loaded v3 and v4 files.
+/// True for a generated field, with or without sparse edits.
 int32_t lf_cms_is_generated(const LFCmsVolume *vol);
 
 /// Applies a spherical CSG or paint stroke (`add != 0` = union, `0` = subtract;
@@ -227,9 +244,13 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
                         const LFCmsDebugLine **out_lines,
                         uint32_t *out_count);
 
-/// Saves / loads a binary `.cms` snapshot of the field. Returns 0 on success,
-/// -1 with a message in `error`. A generated snapshot loaded without a
-/// camera or fixed level starts at an overview until lf_cms_refresh_view.
+/// Saves / loads a v5 `.cms` edit overlay. Returns 0 on success, -1 with a
+/// message in `error`. Saving needs a generated field with identified
+/// sources. Loading keeps the volume's sources when the file matches them
+/// and otherwise accepts only a built-in preset; prefer the `edits` argument
+/// of lf_cms_generate*, which checks the binding first. A volume loaded
+/// without a camera or fixed level starts at an overview until
+/// lf_cms_refresh_view.
 int32_t lf_cms_save(const LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity);
 int32_t lf_cms_load(LFCmsVolume *vol, const char *path,

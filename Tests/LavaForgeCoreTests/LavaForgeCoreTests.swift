@@ -66,13 +66,17 @@ final class ForgeMathTests: XCTestCase {
         }
     }
 
-    func testRecipeRejectsLegacyEditsAndConflictingSeeds() {
-        for extra in [#""file":"edits.cms""#, #""seed":2"#] {
-            let data = Data("""
+    func testRecipeAcceptsEditsButRejectsConflictingSeeds() throws {
+        func decode(_ extra: String) throws -> VoxelConfig {
+            try JSONDecoder().decode(VoxelConfig.self, from: Data("""
                 {"procedural":"Planet.procedural","extent":16384,"brickDepth":13,\(extra)}
-                """.utf8)
-            XCTAssertThrowsError(try JSONDecoder().decode(VoxelConfig.self, from: data))
+                """.utf8))
         }
+        // The engine checks the edits' source binding when it loads the scene.
+        let edited = try decode(#""file":"edits.cms""#)
+        XCTAssertEqual(edited.file, "edits.cms")
+        XCTAssertTrue(edited.hasExternalSource)
+        XCTAssertThrowsError(try decode(#""seed":2"#))
     }
 
     func testPlanetAssetWithAndWithoutRecipe() throws {

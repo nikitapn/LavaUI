@@ -27,7 +27,7 @@ int main(int argc, char** argv) {
     const float focal = 640 * (1 + 2 * std::clamp(y / extent - 1, 0.f, 1.f));
     const auto start = Clock::now();
     if (initial) {
-      lf_cms_generate(vol, LF_CMS_SCENE_PLANET, extent, 13, 0, y, 0, focal, 32);
+      lf_cms_generate(vol, LF_CMS_SCENE_PLANET, extent, 13, 0, y, 0, focal, 32, nullptr, nullptr, 0);
       initial = false;
     } else {
       lf_cms_refresh_view(vol, 0, y, 0, focal, 32);

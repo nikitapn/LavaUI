@@ -7,6 +7,7 @@
 #include "voxel/cms/parallel.hpp"
 #include "voxel/cms/procedural.hpp"
 #include "voxel/cms/planet_asset.hpp"
+#include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ext/stdio_filebuf.h>
+#include <fstream>
 #include <unistd.h>
 #include <future>
 #include <numeric>
@@ -482,11 +484,14 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   });
 }
 
+// Without a focal length the volume keeps the cut its lf_cms_set_lod
+// settings describe, like a baked field.
 static void prepareGeneratedView(LFCmsVolume* vol, float eye_x, float eye_y, float eye_z,
                                  float focal_px, float pixel_error) {
   vol->finish();
   vol->terrainError.clear();
   vol->generated = true;
+  if (!(focal_px > 0)) return;
   vol->viewLodEnabled = true;
   vol->pixelError = std::clamp(pixel_error, 0.5f, 64.0f);
   vol->lastCutView = {vec3(eye_x, eye_y, eye_z), focal_px, vol->pixelError};
@@ -498,15 +503,45 @@ static void prepareGeneratedView(LFCmsVolume* vol, float eye_x, float eye_y, flo
   }
 }
 
-void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
-                     int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                     float focal_px, float pixel_error) {
-  if (!vol) return;
-  prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
-  vol->schedule([=] {
-    vol->field.generate(static_cast<cms::Scene>(scene), extent, max_depth);
-    vol->rebuild();
-  });
+// Read only metadata, and refuse a file made for other sources before the
+// volume changes. The worker then attaches the same open file.
+struct OpenedEdits {
+  std::shared_ptr<std::istream> file;
+  std::shared_ptr<const cms::SnapshotIndex> index;
+};
+
+static OpenedEdits openEdits(const char* path, const cms::SourceIdentity& expected) {
+  if (!path || !*path) return {};
+  auto file = std::make_shared<std::ifstream>(path, std::ios::binary);
+  if (!*file) throw std::runtime_error(std::string("could not open ") + path);
+  auto index = std::make_shared<const cms::SnapshotIndex>(*file);
+  if (index->identity() != expected) {
+    throw std::runtime_error("edits were made for " + cms::describe(index->identity()) +
+                             ", not " + cms::describe(expected));
+  }
+  return {std::move(file), std::move(index)};
+}
+
+int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
+                        int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                        float focal_px, float pixel_error, const char *edits,
+                        char *error, size_t error_capacity) {
+  try {
+    if (!vol) throw std::invalid_argument("missing voxel volume");
+    const auto s = static_cast<cms::Scene>(scene);
+    if (s >= cms::Scene::Count) throw std::invalid_argument("invalid voxel scene");
+    auto opened = openEdits(edits, cms::sceneIdentity(s, extent, max_depth));
+    prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
+    vol->schedule([=] {
+      vol->field.generate(s, extent, max_depth);
+      if (opened.index) vol->field.attachFile(opened.file, opened.index);
+      vol->rebuild();
+    });
+    return 0;
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return -1;
+  }
 }
 
 LFCmsPlanet* lf_cms_planet_load(const char* path, char* error, size_t error_capacity) {
@@ -560,19 +595,38 @@ int32_t lf_cms_validate_sources(const LFCmsPlanet* planet, const LFCmsRecipe* re
 
 int32_t lf_cms_generate_sources(LFCmsVolume* vol, const LFCmsPlanet* planet, const LFCmsRecipe* recipe,
                                 float extent, int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                                float focal_px, float pixel_error, char* error, size_t error_capacity) {
+                                float focal_px, float pixel_error, const char* edits,
+                                char* error, size_t error_capacity) {
   try {
     if (!vol) throw std::invalid_argument("missing voxel volume");
     auto sources = resolveSources(planet, recipe, extent);
+    auto opened = openEdits(edits, cms::sourceIdentity(sources, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
     vol->schedule([=] {
       vol->field.generate(sources, extent, max_depth);
+      if (opened.index) vol->field.attachFile(opened.file, opened.index);
       vol->rebuild();
     });
     if (!vol->terrainError.empty()) {
       writeError(error, error_capacity, vol->terrainError.c_str());
       return -1;
     }
+    return 0;
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return -1;
+  }
+}
+
+int32_t lf_cms_check_edits(const char* path, LFCmsScene scene, const LFCmsPlanet* planet,
+                           const LFCmsRecipe* recipe, float extent, int32_t max_depth,
+                           char* error, size_t error_capacity) {
+  try {
+    if (!path || !*path) throw std::invalid_argument("missing edit path");
+    const auto s = static_cast<cms::Scene>(scene);
+    if (!planet && !recipe && s >= cms::Scene::Count) throw std::invalid_argument("invalid voxel scene");
+    openEdits(path, planet || recipe ? cms::sourceIdentity(resolveSources(planet, recipe, extent), extent, max_depth)
+                                     : cms::sceneIdentity(s, extent, max_depth));
     return 0;
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());

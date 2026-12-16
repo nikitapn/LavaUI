@@ -4,7 +4,12 @@
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/procedural.hpp"
 
+#include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <unistd.h>
 #include <sstream>
 
 using namespace cms;
@@ -38,9 +43,24 @@ TEST(CmsRecipe, StandaloneAndTerrainModifierMatchPreset) {
   }
   EXPECT_GT(a.sample(vec3(0, 0, 9870)), 0);
   EXPECT_LT(a.sample(vec3(0, 0, 9600)), 0);
+  // The recipe's edits do not attach to the built-in preset it reproduces.
+  Stroke carve;
+  carve.sphere = {vec3(0, 0, 9600), 40};
+  carve.targetDepth = 8;
+  a.applyStroke(carve);
   std::stringstream out;
-  EXPECT_THROW(a.save(out), std::logic_error);
-  EXPECT_TRUE(out.str().empty());
+  a.save(out);
+  BrickField preset;
+  preset.generate(Scene::Planet, extent, 13);
+  EXPECT_THROW(preset.load(out), std::runtime_error);
+  EXPECT_FALSE(preset.hasEdits());
+  out.clear();
+  out.seekg(0);
+  BrickField again;
+  again.generate(FieldSources{std::nullopt, planetRecipe.source(extent)}, extent, 13);
+  again.load(out);
+  EXPECT_TRUE(again.hasEdits());
+  EXPECT_GT(again.sample(vec3(0, 0, 9600)), 0);
 }
 
 TEST(CmsRecipe, AsyncLifetimeAndExactPublishedMeshes) {
@@ -53,9 +73,9 @@ TEST(CmsRecipe, AsyncLifetimeAndExactPublishedMeshes) {
     auto* recipe = lf_cms_recipe_load(planetPath, error, sizeof error);
     ASSERT_NE(recipe, nullptr) << error;
     lf_cms_set_async(b.get(), 1);
-    ASSERT_EQ(lf_cms_generate_sources(b.get(), nullptr, recipe, extent, 13, 0, 0, 30000, 360, 32, error, sizeof error), 0);
+    ASSERT_EQ(lf_cms_generate_sources(b.get(), nullptr, recipe, extent, 13, 0, 0, 30000, 360, 32, nullptr, error, sizeof error), 0);
     lf_cms_recipe_destroy(recipe);
-    lf_cms_generate(a.get(), LF_CMS_SCENE_PLANET, extent, 13, 0, 0, 30000, 360, 32);
+    lf_cms_generate(a.get(), LF_CMS_SCENE_PLANET, extent, 13, 0, 0, 30000, 360, 32, nullptr, nullptr, 0);
     lf_cms_set_async(b.get(), 0); // publish the initial cut
     for (float z : {30000.f, 9900.f}) {
       if (z == 9900.f) {
@@ -160,4 +180,77 @@ TEST(CmsRecipe, InvalidInputsNeverBecomePresets) {
   EXPECT_NE(lf_cms_validate_sources(nullptr, caves, extent, error, sizeof error), 0);
   lf_cms_recipe_destroy(caves);
   EXPECT_NE(std::strstr(error, "terrain"), nullptr);
+}
+
+namespace {
+std::string fileBytes(const char* path) {
+  std::ifstream in(path, std::ios::binary);
+  return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+}
+} // namespace
+
+// Edits bind to the recipe that produced them. The C API checks the binding
+// from metadata before touching the volume, and never rewrites the file.
+TEST(CmsRecipe, EditsSaveAgainstTheRecipeAndRejectOtherSources) {
+  using Volume = std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)>;
+  char error[512]{};
+  auto* recipe = lf_cms_recipe_load(planetPath, error, sizeof error);
+  ASSERT_NE(recipe, nullptr) << error;
+  const vec3 eye(0, 10400, 0);
+  Volume a(lf_cms_create(), lf_cms_destroy);
+  ASSERT_EQ(lf_cms_generate_sources(a.get(), nullptr, recipe, extent, 13, eye.x, eye.y, eye.z, 480, 24,
+                                    nullptr, error, sizeof error), 0) << error;
+  float hit[3];
+  ASSERT_EQ(lf_cms_raycast(a.get(), eye.x, eye.y, eye.z, 0, -1, 0, 1000, hit), 1);
+  lf_cms_apply_sphere(a.get(), hit[0], hit[1], hit[2], 6, 0, 3, 0);
+  ASSERT_EQ(lf_cms_has_edits(a.get()), 1);
+  LFCmsStats edited{};
+  lf_cms_stats(a.get(), &edited);
+
+  char path[] = "/tmp/cms-recipe-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  ASSERT_EQ(lf_cms_save(a.get(), path, error, sizeof error), 0) << error;
+  const auto saved = fileBytes(path);
+
+  EXPECT_EQ(lf_cms_check_edits(path, LF_CMS_SCENE_PLANET, nullptr, recipe, extent, 13, error, sizeof error), 0)
+    << error;
+  // The built-in preset produces the same planet but is a different source.
+  EXPECT_EQ(lf_cms_check_edits(path, LF_CMS_SCENE_PLANET, nullptr, nullptr, extent, 13, error, sizeof error), -1);
+  EXPECT_NE(std::strstr(error, "edits were made for"), nullptr) << error;
+  EXPECT_EQ(lf_cms_check_edits(path, LF_CMS_SCENE_PLANET, nullptr, recipe, extent, 12, error, sizeof error), -1);
+  EXPECT_EQ(lf_cms_check_edits("/tmp/cms-missing-file", LF_CMS_SCENE_PLANET, nullptr, recipe, extent, 13,
+                               error, sizeof error), -1);
+
+  Volume preset(lf_cms_create(), lf_cms_destroy);
+  EXPECT_EQ(lf_cms_generate(preset.get(), LF_CMS_SCENE_PLANET, extent, 13, eye.x, eye.y, eye.z, 480, 24, path,
+                            error, sizeof error), -1);
+  EXPECT_FALSE(lf_cms_is_generated(preset.get()));
+  EXPECT_EQ(fileBytes(path), saved);
+
+  Volume b(lf_cms_create(), lf_cms_destroy);
+  lf_cms_set_edit_cache_budget(b.get(), 0);
+  ASSERT_EQ(lf_cms_generate_sources(b.get(), nullptr, recipe, extent, 13, eye.x, eye.y, eye.z, 480, 24,
+                                    path, error, sizeof error), 0) << error;
+  lf_cms_recipe_destroy(recipe);
+  std::remove(path); // pages come from the open file
+  EXPECT_EQ(lf_cms_has_edits(b.get()), 1);
+  LFCmsStats loaded{};
+  lf_cms_stats(b.get(), &loaded);
+  EXPECT_EQ(loaded.triangles, edited.triangles);
+  EXPECT_EQ(loaded.open_loops, 0u);
+  float again[3];
+  ASSERT_EQ(lf_cms_raycast(b.get(), eye.x, eye.y, eye.z, 0, -1, 0, 1000, again), 1);
+  EXPECT_LT(again[1], hit[1] - 4);
+}
+
+// The shipped examples must stay in the current format and bound to the
+// sources their scenes name.
+TEST(CmsRecipe, ExampleEditsMatchTheirScenes) {
+  char error[512]{};
+  EXPECT_EQ(lf_cms_check_edits(FORGE_RECIPE_DIR "/../ForgePlanet/Planet_1.cms", LF_CMS_SCENE_PLANET, nullptr,
+                               nullptr, 16384, 13, error, sizeof error), 0) << error;
+  EXPECT_EQ(lf_cms_check_edits(FORGE_RECIPE_DIR "/../ForgeDemo/Terrain_41.cms", LF_CMS_SCENE_TERRAIN, nullptr,
+                               nullptr, 487.79944f, 5, error, sizeof error), 0) << error;
 }

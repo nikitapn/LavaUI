@@ -888,7 +888,7 @@ std::shared_ptr<const Brick> BrickField::authoredBrick(u32 node) const {
   const FieldNode& n = nodes_[node];
   assert(n.edited);
   if (n.hasBrick()) return {std::shared_ptr<const Brick>{}, &bricks_[n.brick]};
-  return pages_->read(node, brickDepth_, extent_);
+  return pages_->read(node, n.depth, extent_);
 }
 
 void BrickField::restoreBrick(u32 node) const {
@@ -919,7 +919,7 @@ void BrickField::trimEdits() const {
     for (auto [_, node] : cold) {
       const auto& n = nodes_[node];
       const auto& b = bricks_[n.brick];
-      if (!pages_->back(node, n, b)) continue;
+      if (!pages_->back(node, b)) continue;
       working -= b.bytes();
       detachBrick(node);
       if (working <= editBudgetBytes_) break;

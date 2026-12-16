@@ -76,6 +76,8 @@ final class Engine: @unchecked Sendable {
         var showBricks: Bool = false
         var showOctree: Bool = false
         var showContours: Bool = false
+        /// The edits could not be attached. Never save this volume over them.
+        var loadFailed = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
     private final class Planet {
@@ -801,21 +803,14 @@ final class Engine: @unchecked Sendable {
     func saveScene(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent()
-        // Fail before any other node writes a snapshot. V4 has no external source IDs.
-        for node in authored.nodes where node.voxel?.hasExternalSource == true {
-            if let entry = cmsVolumes[node.id], entry.config == node.voxel,
-               !staleCmsVolumes.contains(node.id), lf_cms_has_edits(entry.vol) != 0 {
-                throw EngineFailure(message: "Cannot save edits to \(node.name). CMS v4 cannot store external source IDs.")
-            }
-        }
         sceneBaseDir = baseDir
         // Persist any sculpted CMS voxel snapshots beside `scene.json`.
         for i in authored.nodes.indices {
             let id = authored.nodes[i].id
             // A stale volume still holds the replaced scene's strokes; the
             // loaded scene's own file is already what it should save as.
-            guard var voxel = authored.nodes[i].voxel, !voxel.hasExternalSource, let entry = cmsVolumes[id],
-                  entry.config == voxel,
+            guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id],
+                  entry.config == voxel, !entry.loadFailed,
                   !staleCmsVolumes.contains(id) else { continue }
             var st = LFCmsStats()
             lf_cms_stats(entry.vol, &st)
@@ -906,22 +901,35 @@ final class Engine: @unchecked Sendable {
             URL(fileURLWithPath: path, relativeTo: baseDir).standardizedFileURL.path
         }
         for i in loaded.nodes.indices {
-            guard var config = loaded.nodes[i].voxel, config.hasExternalSource else { continue }
-            config.planetFile = config.planetFile.map(resolve)
-            config.procedural = config.procedural.map(resolve)
-            if let path = config.planetFile, newPlanets[path] == nil {
-                newPlanets[path] = try Planet(path: path)
+            guard var config = loaded.nodes[i].voxel else { continue }
+            var terrain: OpaquePointer?
+            var recipe: OpaquePointer?
+            if config.hasExternalSource {
+                config.planetFile = config.planetFile.map(resolve)
+                config.procedural = config.procedural.map(resolve)
+                if let path = config.planetFile, newPlanets[path] == nil {
+                    newPlanets[path] = try Planet(path: path)
+                }
+                if let path = config.procedural, newRecipes[path] == nil {
+                    newRecipes[path] = try Recipe(path: path)
+                }
+                terrain = config.planetFile.flatMap { newPlanets[$0]?.handle }
+                recipe = config.procedural.flatMap { newRecipes[$0]?.handle }
+                var error = [CChar](repeating: 0, count: 512)
+                guard lf_cms_validate_sources(terrain, recipe, config.extent, &error, error.count) == 0 else {
+                    throw EngineFailure(message: "\(loaded.nodes[i].name): \(cText(error))")
+                }
+                loaded.update(at: i) { $0.voxel = config }
             }
-            if let path = config.procedural, newRecipes[path] == nil {
-                newRecipes[path] = try Recipe(path: path)
+            // Edits bind to their sources. Refuse a missing, older or
+            // mismatched file now, before it could be regenerated or saved over.
+            if let rel = config.file, !rel.isEmpty {
+                var error = [CChar](repeating: 0, count: 512)
+                guard lf_cms_check_edits(resolve(rel), LFCmsScene(rawValue: config.seed), terrain, recipe,
+                                         config.extent, config.brickDepth, &error, error.count) == 0 else {
+                    throw EngineFailure(message: "\(loaded.nodes[i].name): \(rel): \(cText(error))")
+                }
             }
-            let terrain = config.planetFile.flatMap { newPlanets[$0]?.handle }
-            let recipe = config.procedural.flatMap { newRecipes[$0]?.handle }
-            var error = [CChar](repeating: 0, count: 512)
-            guard lf_cms_validate_sources(terrain, recipe, config.extent, &error, error.count) == 0 else {
-                throw EngineFailure(message: "\(loaded.nodes[i].name): \(cText(error))")
-            }
-            loaded.update(at: i) { $0.voxel = config }
         }
         planets = newPlanets
         recipes = newRecipes
@@ -1681,45 +1689,42 @@ final class Engine: @unchecked Sendable {
         lf_cms_set_use_gpu(vol, entry.useGpu ? 1 : 0)
         lf_cms_set_collect_contours(vol, entry.showContours ? 1 : 0)
         lf_cms_set_async(vol, 1)
-        var loaded = false
-        if let rel = cfg.file, !rel.isEmpty {
-            let full = rel.hasPrefix("/")
+        // Always generate: a built-in scene or external sources plus the
+        // optional sparse edits bound to them. Without view LOD, no focal
+        // length keeps the uniform or full-detail cut set above.
+        let editsPath = cfg.file.flatMap { rel -> String? in
+            guard !rel.isEmpty else { return nil }
+            return rel.hasPrefix("/")
                 ? rel
                 : (sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
                     .appendingPathComponent(rel).path
-            var err = [CChar](repeating: 0, count: 256)
-            if lf_cms_load(vol, full, &err, err.count) == 0 {
-                loaded = true
-                if lf_cms_is_generated(vol) != 0 && entry.uniformLevel < 0 {
-                    entry.viewLod = true
-                }
-                log("loaded CMS voxel \(rel)")
-            } else {
-                log("CMS load \(rel) failed (\(cText(err))); re-baking")
-            }
         }
-        if !loaded {
-            let seed = LFCmsScene(rawValue: cfg.seed)
-            if entry.viewLod, entry.uniformLevel < 0 {
-                // Even a temporarily singular transform must stay sparse.
-                let eye = worldMatrix(of: node.id)?.relative(to: camera.preciseEye).inverse?.transformPoint(.zero)
-                    ?? Vec3(0, 0, 2 * cfg.extent)
-                let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
-                let focal = entry.lodFocal(focalPx, eye: eye)
-                if cfg.hasExternalSource {
-                    var error = [CChar](repeating: 0, count: 512)
-                    if lf_cms_generate_sources(vol, terrain?.handle, recipe?.handle, cfg.extent,
-                                               cfg.brickDepth, eye.x, eye.y, eye.z, focal,
-                                               entry.pixelError, &error, error.count) != 0 {
-                        log("CMS sources failed for \(node.name): \(cText(error))")
-                    }
-                } else {
-                    lf_cms_generate(vol, seed, cfg.extent, cfg.brickDepth,
-                                    eye.x, eye.y, eye.z, focal, entry.pixelError)
-                }
-            } else {
-                lf_cms_bake(vol, seed, cfg.extent, cfg.brickDepth)
-            }
+        var eye = Vec3(0, 0, 2 * cfg.extent)
+        var focal: Float = 0
+        if entry.viewLod, entry.uniformLevel < 0 {
+            // Even a temporarily singular transform must stay sparse.
+            eye = worldMatrix(of: node.id)?.relative(to: camera.preciseEye).inverse?.transformPoint(.zero) ?? eye
+            let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
+            focal = entry.lodFocal(focalPx, eye: eye)
+        }
+        var error = [CChar](repeating: 0, count: 512)
+        let status: Int32
+        if cfg.hasExternalSource {
+            status = lf_cms_generate_sources(vol, terrain?.handle, recipe?.handle, cfg.extent, cfg.brickDepth,
+                                             eye.x, eye.y, eye.z, focal, entry.pixelError, editsPath,
+                                             &error, error.count)
+        } else {
+            status = lf_cms_generate(vol, LFCmsScene(rawValue: cfg.seed), cfg.extent, cfg.brickDepth,
+                                     eye.x, eye.y, eye.z, focal, entry.pixelError, editsPath,
+                                     &error, error.count)
+        }
+        if status != 0 {
+            // Leave the volume empty rather than show an unedited base that
+            // a later save would write over the user's edits.
+            log("CMS voxel \(node.name) failed: \(cText(error))")
+            entry.loadFailed = true
+        } else if let rel = cfg.file {
+            log("loaded CMS voxel \(rel)")
         }
         cmsVolumes[node.id] = entry
         return Array(entry.chunkMeshes.values)

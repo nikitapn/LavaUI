@@ -48,10 +48,9 @@ and accepts camera changes via `lf_cms_refresh_view`. In generated space,
 across camera moves within a configurable byte budget. Edits invalidate
 affected entries.
 
-Forge uses generation when creating a volume with view LOD active and no
-fixed level. Other new volumes use the existing eager bake. Changing the
-view setting on an existing baked volume keeps its data. Generated snapshots
-reopen with view LOD unless a fixed level was selected.
+Forge generates every voxel volume. With view LOD off it keeps the
+uniform or full-detail cut, which matches the eager bake. The bake remains
+for reference tests.
 
 ## Why
 
@@ -523,16 +522,11 @@ validation enabled reported no errors.
 
 ### 11. Persistence
 
-The following versions describe the current engine. The next revision
-adopts a [current-format-only policy](forge-planet-assets.md#identity-and-format-policy).
-
-Baked snapshots use v2 for corner materials. Both v1 and v2 load
-as baked fields. Baked saves continue to write v2.
-
-Generated snapshots now use [indexed v4 pages](forge-voxel-paging.md).
-The field stores the built-in scene, generator revision, extent, maximum
-depth and authored bricks. The v3 reader still accepts the original pruned
-tree with a single checksum. Both readers rebuild edit counts and occupancy.
+Forge reads and writes only [v5 edit overlays](forge-voxel-paging.md),
+following the [current-format-only policy](forge-planet-assets.md#identity-and-format-policy).
+A file stores the source identity, extent, maximum depth, authored bricks
+and an exact edit tree. Baked fields cannot be saved. The reader rebuilds
+edit counts, and occupancy once payloads are read.
 The camera cache, derived ancestors and undo history stay out of the file.
 Custom C++ generator callbacks have no persistent ID and cannot be saved.
 

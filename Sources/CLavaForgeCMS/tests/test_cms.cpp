@@ -82,11 +82,15 @@ TEST(CmsField, DeepHomogeneousCutHasOneLeaf) {
     EXPECT_EQ(m.stats().tris, 0u);
     m.refreshView(field);
     EXPECT_TRUE(m.changedNodes().empty());
+    // Baked fields are references only. The generated twin persists.
     std::stringstream bytes;
-    field.save(bytes);
-    BrickField loaded;
+    EXPECT_THROW(field.save(bytes), std::logic_error);
+    BrickField generated, loaded;
+    generated.generate(Scene::Sphere, 0.5f, depth);
+    generated.save(bytes);
     loaded.load(bytes);
     EXPECT_EQ(loaded.cellsPerSide(), field.cellsPerSide());
+    EXPECT_FALSE(loaded.hasEdits());
   }
 }
 
@@ -895,9 +899,9 @@ TEST(CmsGenerated, CoarseBrickUsesItsOwnLattice) {
     reference.rebuild(baked);
     ASSERT_EQ(canonical(m.mesh()), canonical(reference.mesh()));
   }
-  // Cached levels never enter the snapshot.
+  // Cached levels never enter the snapshot: only the header and footer.
   std::stringstream bytes;
-  EXPECT_LT(generated.save(bytes), 64u);
+  EXPECT_EQ(generated.save(bytes), 73u);
 }
 
 TEST(CmsGenerated, FineEditInCoarseGroundRoundTripsAndUndoesExactly) {
@@ -1101,9 +1105,20 @@ TEST(CmsSources, EditsOwnComposedDensityAndMaterial) {
   EXPECT_EQ(b.sample(vec3(0)), 0.5f);
   EXPECT_EQ(b.cornerMaterial(center), 3);
   EXPECT_EQ(a.sourceIdentity(), b.sourceIdentity());
+  // Edits persist against the composed identity. They attach only to a
+  // field with the same terrain and recipe.
   std::stringstream out;
-  EXPECT_THROW(a.save(out), std::logic_error);
-  EXPECT_TRUE(out.str().empty());
+  a.save(out);
+  b.load(out);
+  EXPECT_LT(b.sample(vec3(0)), 0);
+  EXPECT_EQ(b.cornerMaterial(center), 1);
+  BrickField other;
+  other.generate(FieldSources{terrain, std::nullopt}, 3, 6);
+  out.clear();
+  out.seekg(0);
+  EXPECT_THROW(other.load(out), std::runtime_error);
+  EXPECT_FALSE(other.hasEdits());
+  EXPECT_FALSE(other.sourceIdentity()->procedural);
   ASSERT_TRUE(a.undo());
   ASSERT_TRUE(a.undo());
   EXPECT_EQ(a.sample(vec3(0)), 0.5f);
@@ -1212,7 +1227,7 @@ TEST(CmsPlanet, CaveAndSculptSurviveReload) {
 TEST(CmsGenerated, CApiStartsAtTheRequestedView) {
   LFCmsVolume* vol = lf_cms_create();
   lf_cms_set_cache_budget(vol, 0);
-  lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 1000, 400, 12);
+  lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 1000, 400, 12, nullptr, nullptr, 0);
   LFCmsStats far{}, near{};
   lf_cms_stats(vol, &far);
   EXPECT_EQ(far.live_bricks, 1u);
@@ -1343,7 +1358,7 @@ TEST(CmsAsync, SplitAndMergePublishCompleteLocalMeshes) {
   std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
   auto* vol = owner.get();
   lf_cms_set_async(vol, 1);
-  lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 256, 8, 0, 10000, 0, 600, 12);
+  lf_cms_generate(vol, LF_CMS_SCENE_TERRAIN, 256, 8, 0, 10000, 0, 600, 12, nullptr, nullptr, 0);
   const uint32_t* ids;
   uint32_t count;
   lf_cms_chunk_ids(vol, &ids, &count);
@@ -1419,7 +1434,7 @@ TEST(CmsAsync, StageOneCutWhileBuildingTheNext) {
   std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
   auto* vol = owner.get();
   lf_cms_set_async(vol, 1);
-  lf_cms_generate(vol, LF_CMS_SCENE_PLANET, 16384, 13, 0, 30000, 0, 480, 24);
+  lf_cms_generate(vol, LF_CMS_SCENE_PLANET, 16384, 13, 0, 30000, 0, 480, 24, nullptr, nullptr, 0);
   ASSERT_EQ(waitForCut(vol), 1);
   const auto orbit = chunkVertices(vol);
   lf_cms_clear_dirty_chunks(vol);
@@ -1830,7 +1845,11 @@ TEST(CmsFieldIo, GeneratedPagesAreIndependentlyAddressable) {
   std::istream in(&buf);
   const SnapshotIndex index(in);
   ASSERT_GE(index.pages().size(), 2u);
-  EXPECT_LE(buf.bytes, std::streamsize(40 + 72 * index.pages().size()));
+  std::streamsize payload = 0;
+  for (const auto& p : index.pages()) payload += p.storedBytes;
+  EXPECT_EQ(buf.bytes, std::streamsize(buf.str().size()) - payload);
+  EXPECT_EQ(index.edits().size(), f.nodes()[0].editsBelow);
+  EXPECT_EQ(index.identity(), *f.sourceIdentity());
   EXPECT_EQ(index.depth(), kMaxBrickDepth);
   EXPECT_FALSE(index.pageFor(LatticeIndex(-1)));
   EXPECT_FALSE(index.pageFor(LatticeIndex(i64(1) << kMaxBrickDepth)));
@@ -1846,6 +1865,19 @@ TEST(CmsFieldIo, GeneratedPagesAreIndependentlyAddressable) {
       const i64 span = i64(1) << (index.depth() - b.depth);
       EXPECT_EQ(index.pageFor(b.index * span), i);
       EXPECT_EQ(index.pageFor(b.index * span + LatticeIndex(span - 1)), i);
+      // The index is exact: a neighbour outside every edit has no page,
+      // even when it falls inside this page's Morton range.
+      for (int k = 1; k < 8; ++k) {
+        const auto next = (b.index + cornerOffset(k)) * span;
+        if (!next.inside(i64(1) << index.depth())) continue;
+        bool covered = false;
+        for (const auto& e : index.edits()) {
+          const int shift = index.depth() - e.depth;
+          covered |= (next.x >> shift) == e.index.x && (next.y >> shift) == e.index.y &&
+                     (next.z >> shift) == e.index.z;
+        }
+        EXPECT_EQ(index.find(next).has_value(), covered);
+      }
       u32 node = 0;
       for (int bit = b.depth - 1; bit >= 0; --bit) {
         ASSERT_FALSE(f.nodes()[node].isLeaf());
@@ -1902,32 +1934,6 @@ TEST(CmsFieldIo, CorruptPageIsIsolatedAndFullLoadIsTransactional) {
   }
 }
 
-TEST(CmsFieldIo, VersionThreeEditUpgradesToPagedSnapshot) {
-  // At depth zero a v2 surface brick has exactly the v3 payload. Insert
-  // the generator ID to describe the same data as a single authored root.
-  BrickField baked;
-  baked.bake(Scene::Sphere, 3, 0);
-  auto v3 = snapshot(baked);
-  ASSERT_EQ(baked.liveBricks(), 1u);
-  const u32 seed = u32(Scene::Box);
-  v3[4] = 3;
-  v3.insert(16, reinterpret_cast<const char*>(&seed), sizeof(seed));
-  u32 checksum = 2166136261u;
-  for (size_t i = 0; i < v3.size() - sizeof(u32); ++i)
-    checksum = (checksum ^ u8(v3[i])) * 16777619u;
-  std::memcpy(v3.data() + v3.size() - sizeof(u32), &checksum, sizeof checksum);
-  auto legacy = restored(v3);
-  ASSERT_TRUE(legacy.hasEdits());
-  const auto v4 = snapshot(legacy);
-  ASSERT_EQ(v4.at(4), 4);
-  auto copy = restored(v4);
-  EXPECT_EQ(v4, snapshot(copy));
-  BrickMesher a, b;
-  a.rebuild(legacy);
-  b.rebuild(copy);
-  EXPECT_GT(a.stats().tris, 0u);
-  EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh()));
-}
 
 // A loaded field is the saved one: every corner, every crossing the mesher can
 // read, the same mesh at full detail and under the adaptive cut, and the same
@@ -1936,13 +1942,16 @@ TEST(CmsFieldIo, RoundTripIsExact) {
   for (Scene sc : {Scene::Combo, Scene::Terrain}) {
     const float extent = sc == Scene::Terrain ? 256.0f : 3.0f;
     BrickField f;
-    f.bake(sc, extent, 3);
+    f.generate(sc, extent, 3);
     std::mt19937 rng(5);
     std::uniform_real_distribution<float> U(-0.5f * extent, 0.5f * extent);
     for (int k = 0; k < 6; ++k) {
       vec3 c(U(rng), U(rng), U(rng));
       if (sc == Scene::Terrain) c.y = U(rng) * 0.05f;
-      f.applyStroke(sphereStroke(k % 2 == 0, c, 0.15f * extent));
+      auto s = sphereStroke(k % 2 == 0, c, 0.15f * extent);
+      s.targetDepth = k % 3 + 1;
+      s.material = u8(k % 5);
+      f.applyStroke(s);
     }
     const std::string bytes = snapshot(f);
     BrickField g = restored(bytes);
@@ -1950,7 +1959,7 @@ TEST(CmsFieldIo, RoundTripIsExact) {
 
     EXPECT_EQ(g.extent(), f.extent());
     EXPECT_EQ(g.brickDepth(), f.brickDepth());
-    EXPECT_EQ(g.liveBricks(), f.liveBricks());
+    EXPECT_EQ(g.nodes()[0].editsBelow, f.nodes()[0].editsBelow);
     EXPECT_EQ(g.editCount(), 0u);
     const int n = f.cellsPerSide();
     int corners = 0, crossings = 0;
@@ -1958,7 +1967,7 @@ TEST(CmsFieldIo, RoundTripIsExact) {
       for (int y = 0; y <= n; ++y)
         for (int x = 0; x <= n; ++x) {
           const ivec3 c(x, y, z);
-          corners += f.cornerValue(c) != g.cornerValue(c);
+          corners += f.cornerValue(c) != g.cornerValue(c) || f.cornerMaterial(c) != g.cornerMaterial(c);
           for (int a = 0; a < 3; ++a) {
             vec3 p0, n0, p1, n1;
             const bool h0 = f.crossing(a, c, p0, n0), h1 = g.crossing(a, c, p1, n1);
@@ -1968,13 +1977,14 @@ TEST(CmsFieldIo, RoundTripIsExact) {
     EXPECT_EQ(corners, 0) << sceneName(sc);
     EXPECT_EQ(crossings, 0) << sceneName(sc);
 
-    for (bool lod : {false, true}) {
+    for (int level : {-1, 1}) {
       BrickMesher a, b;
-      a.setLod(lod, 70.0f);
-      b.setLod(lod, 70.0f);
+      a.setUniformLevel(level);
+      b.setUniformLevel(level);
       a.rebuild(f);
       b.rebuild(g);
-      EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh())) << sceneName(sc) << " lod " << lod;
+      EXPECT_GT(a.stats().tris, 0u);
+      EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh())) << sceneName(sc) << " level " << level;
     }
 
     // Sculpting carries on as if nothing happened. (The occupancy masks and
@@ -1983,8 +1993,6 @@ TEST(CmsFieldIo, RoundTripIsExact) {
     f.applyStroke(s);
     g.applyStroke(s);
     BrickMesher a, b;
-    a.setLod(true, 70.0f);
-    b.setLod(true, 70.0f);
     a.rebuild(f);
     b.rebuild(g);
     EXPECT_EQ(canonical(a.mesh()), canonical(b.mesh())) << sceneName(sc) << " after a stroke";
@@ -1994,11 +2002,13 @@ TEST(CmsFieldIo, RoundTripIsExact) {
 
 TEST(CmsFieldIo, BadInputThrowsAndLeavesTheFieldAlone) {
   BrickField f;
-  f.bake(Scene::Sphere, 3.0f, 2);
+  f.generate(Scene::Sphere, 3.0f, 2);
+  f.applyStroke(sphereStroke(false, vec3(0, 0, 2), 0.5f));
   const std::string good = snapshot(f);
 
   BrickField g;
-  g.bake(Scene::Torus, 3.0f, 2);
+  g.generate(Scene::Torus, 3.0f, 2);
+  g.applyStroke(sphereStroke(true, vec3(2, 0, 0), 0.5f));
   const std::string before = snapshot(g);
   const auto rejects = [&](std::string bytes, const char* what) {
     std::istringstream in(bytes, std::ios::binary);
@@ -2013,6 +2023,31 @@ TEST(CmsFieldIo, BadInputThrowsAndLeavesTheFieldAlone) {
   std::string magic = good;
   magic[0] = 'X';
   rejects(magic, "wrong magic");
+  // Earlier revisions are reported, never migrated.
+  for (char version : {1, 2, 3, 4, 6}) {
+    std::string old = good;
+    old[4] = version;
+    std::istringstream in(old, std::ios::binary);
+    try {
+      g.load(in);
+      ADD_FAILURE() << "loaded version " << int(version);
+    } catch (const std::runtime_error& e) {
+      EXPECT_NE(std::string(e.what()).find("unsupported version " + std::to_string(version)), std::string::npos)
+        << e.what();
+    }
+    EXPECT_EQ(snapshot(g), before);
+  }
+  // The header, including the recipe ID, is covered by the index checksum.
+  std::string unknown = good;
+  unknown[40] ^= 1;
+  std::istringstream in(unknown, std::ios::binary);
+  EXPECT_THROW(g.load(in), std::runtime_error);
+  EXPECT_EQ(snapshot(g), before);
+  BrickField baked;
+  baked.bake(Scene::Sphere, 3.0f, 2);
+  std::ostringstream none;
+  EXPECT_THROW(baked.save(none), std::logic_error);
+  EXPECT_TRUE(none.str().empty());
 }
 
 TEST(CmsGenerated, DerivedEdgesKeepFirstCrossingAndCountHiddenDetail) {
@@ -2092,7 +2127,7 @@ TEST(CmsGenerated, TerrainEditsMatchFreshCutAfterLoadAndViewChange) {
 
 TEST(CmsGenerated, CApiEditsSaveAndLoadWithoutRequestingFullDepth) {
   auto* vol = lf_cms_create();
-  lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 2.3f, 200, 12);
+  lf_cms_generate(vol, LF_CMS_SCENE_SPHERE, 3, 12, 0, 0, 2.3f, 200, 12, nullptr, nullptr, 0);
   lf_cms_apply_sphere(vol, 0, 0, 2, 0.25f, 0, 1, 0);
   lf_cms_apply_box(vol, 0, 0, 2, 0.15f, 0.15f, 0.15f, nullptr, 1, 2, 0);
   LFCmsStats edited{};
@@ -2131,26 +2166,39 @@ TEST(CmsGenerated, CApiEditsSaveAndLoadWithoutRequestingFullDepth) {
   lf_cms_destroy(vol);
 }
 
-TEST(CmsFieldIo, LegacyVersionOneLoadsWithoutMaterials) {
-  // A single homogeneous leaf has no material stream in either version.
-  BrickField baked;
-  baked.bake(Scene::Sphere, 0.5f, 3);
-  auto bytes = snapshot(baked);
-  ASSERT_EQ(bytes.at(4), 2);
-  bytes[4] = 1;
-  u32 checksum = 2166136261u;
-  for (size_t i = 0; i < bytes.size() - sizeof(u32); ++i)
-    checksum = (checksum ^ u8(bytes[i])) * 16777619u;
-  std::memcpy(bytes.data() + bytes.size() - sizeof(u32), &checksum, sizeof checksum);
-  auto f = restored(bytes);
-  EXPECT_FALSE(f.generated());
-  EXPECT_EQ(snapshot(f), snapshot(baked));
+namespace {
+// Baked fields have no snapshot. Compare their whole tree and every brick.
+std::string bakedState(const BrickField& f) {
+  // Walk the live tree, as the retired baked snapshot did. Undo can leave
+  // recycled entries in the node array that the tree no longer reaches.
+  std::string out;
+  const auto put = [&](const void* p, size_t n) { out.append(static_cast<const char*>(p), n); };
+  const auto walk = [&](auto&& self, u32 i) -> void {
+    const auto& n = f.nodes()[i];
+    if (!n.isLeaf()) {
+      out.push_back('i');
+      for (u32 k = 0; k < 8; ++k) self(self, n.child0 + k);
+    } else if (!n.hasBrick()) {
+      out.push_back('u');
+      put(&n.uniform, 1);
+    } else {
+      out.push_back('b');
+      const auto& b = f.bricks()[n.brick];
+      put(b.corner.data(), b.corner.size());
+      put(b.edge.mask().data(), sizeof(b.edge.mask()));
+      put(b.edge.records().data(), b.edge.size() * sizeof(HermiteEdge));
+      for (u32 k = 0; k < kBrickVol; ++k) out.push_back(char(b.material(k)));
+    }
+  };
+  if (!f.empty()) walk(walk, 0);
+  return out;
 }
+} // namespace
 
 TEST(CmsBrickCache, OnlyLiveCrossingsSurviveSculptAndUndo) {
   BrickField f;
   f.bake(Scene::Sphere, 3, 3);
-  const auto before = snapshot(f);
+  const auto before = bakedState(f);
   const auto check = [&] {
     size_t total = 0;
     for (const auto& n : f.nodes()) {
@@ -2178,7 +2226,7 @@ TEST(CmsBrickCache, OnlyLiveCrossingsSurviveSculptAndUndo) {
   check();
   ASSERT_TRUE(f.undo());
   check();
-  EXPECT_EQ(snapshot(f), before);
+  EXPECT_EQ(bakedState(f), before);
 }
 
 TEST(CmsBrickCache, TrimmingPrefersTheMostRecentlyVisitedLevels) {

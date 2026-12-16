@@ -36,6 +36,13 @@ constexpr u32 kBrickLogCells = 3; // log2(kBrickCells)
 constexpr int kMaxBrickDepth = kMaxCellDepth - int(kBrickLogCells);
 static_assert(kBrickCells == (1u << kBrickLogCells));
 
+// The identity a field generated from these inputs reports. Edit overlays
+// store it and attach only to a field with the same one.
+SourceIdentity sourceIdentity(const FieldSources& sources, float extent, int maxDepth);
+SourceIdentity sceneIdentity(Scene scene, float extent, int maxDepth);
+// The built-in preset an identity names, if any.
+std::optional<Scene> builtinScene(const SourceIdentity& id);
+
 // Corner values are quantised against the brick's own cell size rather than a
 // fixed world range, so the 8 bits land where they are needed. Beyond
 // kValueCells cells from the surface the value saturates and only its sign
@@ -188,6 +195,7 @@ struct EditStats {
 };
 
 class EditPages;
+class SnapshotIndex;
 class BrickField {
 public:
   BrickField();
@@ -324,15 +332,22 @@ public:
   std::optional<Bounds> undo();
   u32       editCount() const { return static_cast<u32>(journal_.size()); }
 
-  // Binary snapshot (v4 requires a seekable input stream). save() returns the
-  // bytes written; load() replaces this field, or throws std::runtime_error
-  // and leaves it untouched. The undo history is not saved, and load() drops
-  // it.
+  // V5 edit overlay (load requires a seekable input stream). Only generated
+  // fields with identified sources can save; baked fields and custom
+  // generators throw std::logic_error. save() returns the bytes written.
+  //
+  // Loading replaces this field with the same sources plus the file's edits.
+  // The file's identity must match this field's, or name a built-in preset.
+  // Otherwise, or on any other error, it throws std::runtime_error and
+  // leaves the field untouched. The undo history is not saved and load()
+  // drops it.
   size_t save(std::ostream& out) const;
   void   load(std::istream& in);
   // Keep a file open for random reads. The borrowed-stream overload cannot
   // assume the caller will keep the stream alive after load returns.
   void loadFile(const std::string& path);
+  // As loadFile, with a file and index the caller already opened and checked.
+  void attachFile(std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index);
   Brick copyEdit(u32 node) const;
 
   const std::vector<FieldNode>& nodes() const { return nodes_; }
@@ -376,7 +391,7 @@ private:
   // Only the serial cut preparation grows this cache. Mesh workers read
   // stable node indices and slots after the cut has prepared all neighbours.
   friend class BrickCut;
-  void loadImpl(std::istream& in, std::shared_ptr<std::istream> file);
+  void attach(std::istream& in, std::shared_ptr<std::istream> file, std::shared_ptr<const SnapshotIndex> index);
   void trimCache() const;
   void trimEdits() const;
   std::shared_ptr<const Brick> authoredBrick(u32 node) const;
@@ -410,7 +425,6 @@ private:
 
   Generator generator_;
   std::optional<SourceIdentity> identity_;
-  std::optional<Scene> scene_; // Only the built-in overload can write a v4 scene ID.
   std::optional<Bounds> changed_;
   mutable u64 revision_ = 0;
   size_t budgetBytes_ = 64u << 20;

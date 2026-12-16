@@ -1,9 +1,9 @@
 # Forge planet assets
 
 Forge streams [version 1 elevation tiles](#streamed-terrain) and can
-apply [procedural recipes](#procedural-recipes) to them. Built-in scenes
-support [paged v4 edits](forge-voxel-paging.md). Binding saves to external
-sources is planned for 7B.4. The first baker generates synthetic terrain.
+apply [procedural recipes](#procedural-recipes) to them. Every voxel source
+supports [paged v5 edits](forge-voxel-paging.md) bound to its identity.
+The first baker generates synthetic terrain.
 Erosion and additional channels are described below as future work.
 
 ## What ships and what changes
@@ -19,8 +19,7 @@ share both world assets and have an intact mountainside. An untouched world
 needs no edit file. Ordinary saves never run erosion or rewrite either
 shared asset.
 
-The target voxel record resolves the three paths relative to `scene.json`.
-Until 7B.4, omit `file` when using either external source.
+The voxel record resolves the three paths relative to `scene.json`.
 
 ```json
 {
@@ -162,12 +161,11 @@ up to 64 operations and 64 KiB per file. Forge rejects unknown or duplicate
 keys, unsupported revisions and invalid operations during scene load.
 Reload the scene to pick up changes. Paths resolve relative to the scene.
 
-**Persistence until 7B.4.** Sculpt and undo work in memory. V4 cannot
-identify external sources. Forge rejects a voxel record that pairs
-`planet` or `procedural` with `file` and refuses to save a scene with
-outstanding external-source edits before writing any snapshots. The original
-[ForgePlanet](../Examples/ForgePlanet/scene.json) uses the built-in preset
-and retains its saved edits.
+**Persistence.** Save Scene writes each sculpted node's edits to its `file`.
+The edits name the terrain and recipe IDs, so they reload only with the
+same assets. [ForgePlanet](../Examples/ForgePlanet/scene.json) uses the
+built-in preset. Its edits cannot be attached to `Planet.procedural`, even
+though that recipe reproduces the same planet.
 
 ## Layout and ownership
 
@@ -357,24 +355,22 @@ for clear errors. The next writer and reader can change together without
 retaining migration code for earlier snapshots. This policy is independent
 of content identity. Two different planets can use the same format revision.
 
-Today the engine still writes v2 for baked objects and v4 for generated
-ones, and reads v1 through v4. When switching formats, move editable
-built-in objects to a deterministic source plus sparse edits and replace
-[ForgeDemo's v2 terrain](../Examples/ForgeDemo/Terrain_41.cms) in the same
-change. Verify its authored shape and materials before retiring the fixture.
-Keep eager baking available for computation and reference tests. Retire the
-old persistence paths, including v4 once superseded. Report unsupported
-files in the editor instead of silently regenerating a seed or overwriting
-the original file.
+Since 7B.4 the engine reads and writes only `.cms` v5. Every editable
+object generates from a deterministic source plus sparse edits.
+[ForgeDemo's terrain](../Examples/ForgeDemo/Terrain_41.cms) was converted
+from baked v2 and verified against it. Eager baking remains for computation
+and reference tests but cannot be saved. Scene load reports an unsupported,
+missing or mismatched edit file instead of regenerating the seed. The
+original file is left as it was.
 
 ## Integration before 7C
 
 - Share indexed page reads, checksums, decompression, request scheduling
   and memory accounting. Give terrain tiles and edit bricks distinct keys,
   payloads, budgets and eviction rules. Only edits need dirty writeback.
-- Put exact edit coverage in the index. V4 currently scans every page on
-  open to discover gaps. Opening the index should require only metadata.
-  Once 7C lands, drawing the overview should also avoid fine edit pages.
+- Put exact edit coverage in the index. Done in v5: opening reads only the
+  header, directory and edit tree. Once 7C lands, drawing the overview
+  should also avoid fine edit pages.
 - Keep the planet's offline elevation pyramid separate from 7C's derived
   edit ancestors. Invalidate an ancestor when its source IDs or dependent
   edit generations change. Never invalidate shared terrain after a stroke.

@@ -36,8 +36,9 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     public var extent: Float
     /// Octree brick depth (`8 << brickDepth` cells/side: 2 = 32³ … 5 = 256³, 6 = 512³).
     public var brickDepth: Int32
-    /// Optional binary `.cms` snapshot path (relative to `scene.json`) preserving
-    /// sculpted CSG edits across saves.
+    /// Optional `.cms` edit overlay (relative to `scene.json`) preserving
+    /// sculpted CSG edits across saves. It is bound to the seed or external
+    /// sources, extent and depth, and fails to load against any others.
     public var file: String?
     /// Streamed elevation pyramid. Kept independent of the optional recipe.
     public var planetFile: String?
@@ -82,10 +83,6 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
                   extent > 0, extent.isFinite, (0...59).contains(brickDepth) else {
                 throw DecodingError.dataCorruptedError(forKey: planetFile == nil ? .procedural : .planetFile, in: c,
                     debugDescription: "Invalid planet path, seed or domain")
-            }
-            guard file == nil else {
-                throw DecodingError.dataCorruptedError(forKey: .file, in: c,
-                    debugDescription: "CMS v4 cannot bind edits to external sources")
             }
         } else {
             seed = try c.decode(UInt32.self, forKey: .seed)

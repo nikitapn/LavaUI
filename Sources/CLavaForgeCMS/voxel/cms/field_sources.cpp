@@ -1,5 +1,6 @@
 #include "voxel/cms/field.hpp"
 
+#include <algorithm>
 #include <xxhash.h>
 #include <stdexcept>
 
@@ -67,16 +68,35 @@ Generator compose(FieldSources sources) {
 
 } // namespace
 
-void BrickField::generate(FieldSources sources, float extent, int maxDepth) {
+SourceIdentity sourceIdentity(const FieldSources& sources, float extent, int maxDepth) {
   SourceIdentity id{};
   if (sources.terrain) id.terrain = sources.terrain->id;
   if (sources.procedural) {
     id.procedural = sources.procedural->id;
     id.evaluatorRevision = sources.procedural->evaluatorRevision;
   }
+  id.extent = extent;
+  id.brickDepth = std::clamp(maxDepth, 0, kMaxBrickDepth);
+  return id;
+}
+
+// The built-in presets use their canonical scene name as recipe content.
+SourceIdentity sceneIdentity(Scene scene, float extent, int maxDepth) {
+  SourceIdentity id{std::nullopt, contentId(sceneName(scene)), kGeneratorRevision, extent,
+                    std::clamp(maxDepth, 0, kMaxBrickDepth)};
+  return id;
+}
+
+std::optional<Scene> builtinScene(const SourceIdentity& id) {
+  if (id.terrain || !id.procedural || id.evaluatorRevision != kGeneratorRevision) return std::nullopt;
+  for (u32 s = 0; s < u32(Scene::Count); ++s)
+    if (contentId(sceneName(Scene(s))) == *id.procedural) return Scene(s);
+  return std::nullopt;
+}
+
+void BrickField::generate(FieldSources sources, float extent, int maxDepth) {
+  const auto id = cms::sourceIdentity(sources, extent, maxDepth);
   generate(compose(std::move(sources)), extent, maxDepth);
-  id.extent = extent_;
-  id.brickDepth = brickDepth_;
   identity_ = id;
 }
 
@@ -86,7 +106,6 @@ void BrickField::generate(Scene scene, float extent, int maxDepth) {
   if (scene == Scene::Planet) base.planetRadius = planet::radius(extent);
   ProceduralSource preset{contentId(sceneName(scene)), kGeneratorRevision, std::move(base)};
   generate(FieldSources{std::nullopt, std::move(preset)}, extent, maxDepth);
-  scene_ = scene;
 }
 
 } // namespace cms

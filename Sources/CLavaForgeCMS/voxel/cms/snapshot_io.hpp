@@ -10,13 +10,11 @@
 namespace cms::snapshot {
 
 constexpr char kMagic[4] = {'C', 'M', 'S', 'F'};
-constexpr u32 kPagedVersion = 4;
+// Only the current revision is read. The tag exists for clear errors.
+constexpr u32 kVersion = 5;
 
-
-inline u32 fnv1a(const u8* p, size_t n, u32 h = 2166136261u) {
-  for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 16777619u;
-  return h;
-}
+// XXH3-64 for pages, spill records and the index.
+u64 checksum(std::span<const u8> bytes);
 
 using page::Writer;
 using page::Reader;
@@ -46,10 +44,10 @@ inline void readMaterials(Reader& r, std::vector<u8>& mats) {
       mats.resize(kBrickVol);
       r.get(mats.data(), mats.size());
       break;
-    default: throw std::runtime_error("BrickField::load: bad material mode");
+    default: throw std::runtime_error("CMS edits: bad material mode");
   }
 }
 
-size_t savePaged(std::ostream& out, const BrickField& field, Scene scene);
+size_t save(std::ostream& out, const BrickField& field);
 
 } // namespace cms::snapshot

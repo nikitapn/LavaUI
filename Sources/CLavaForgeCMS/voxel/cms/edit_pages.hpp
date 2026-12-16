@@ -8,7 +8,7 @@
 
 namespace cms {
 
-// Immutable v4 records and private spill records share an LRU. Only the
+// Immutable v5 records and private spill records share an LRU. Only the
 // serial field owner changes addresses. Parallel samplers lease the decoded
 // page so another worker can evict it without invalidating their references.
 class EditPages {
@@ -40,7 +40,7 @@ public:
   void bind(u32 node, u32 page, u32 slot);
   u64 key(u32 node) const { return addresses_.at(node).key; }
   void forget(u32 node);
-  bool back(u32 node, const FieldNode& n, const Brick& b);
+  bool back(u32 node, const Brick& b);
   std::shared_ptr<const Brick> read(u32 node, int depth, float extent);
   void setBudget(size_t bytes);
   void addStats(BrickField::CacheStats& stats) const;
@@ -49,8 +49,9 @@ private:
   using Page = std::vector<SnapshotBrick>;
   struct Address {
     u64 key; // snapshot page or private spill slot
-    u32 slot;
-    u32 checksum;
+    u32 slot; // within a snapshot page
+    u32 bytes; // of a spill record
+    u64 checksum; // of a spill record
   };
   struct Cached {
     u64 key;

@@ -386,7 +386,7 @@ TEST(CmsStamp, PlanetSurfaceBoxHasNoHolesOrCracks) {
   float hit[3] = {};
   const vec3 eye(6500.0f, 6500.0f, 5500.0f);
   const vec3 dir = hlslpp::normalize(-eye);
-  lf_cms_generate(vol, LF_CMS_SCENE_PLANET, 16384.0f, 13, eye.x, eye.y, eye.z, 600.0f, 32.0f);
+  lf_cms_generate(vol, LF_CMS_SCENE_PLANET, 16384.0f, 13, eye.x, eye.y, eye.z, 600.0f, 32.0f, nullptr, nullptr, 0);
   ASSERT_NE(lf_cms_raycast(vol, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z, 8000.0f, hit), 0);
   // Align box +Y with planet radial normal, just like Forge's Surface mode.
   const vec3 up = hlslpp::normalize(vec3(hit[0], hit[1], hit[2]));
