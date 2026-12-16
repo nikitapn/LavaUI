@@ -1,0 +1,187 @@
+#version 450
+
+// Level 2 erosion, one pass of a step over a batch of tiles: the GPU copy of
+// voxel/cms/erosion_tile.cpp, which is the reference. Keep both in step.
+// The pass is a specialization constant, so one module gives six pipelines.
+// One thread per vertex; z is the tile.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+
+layout(constant_id = 0) const uint kPass = 0u;
+const uint kFlux = 0u, kWater = 1u, kErode = 2u, kTransport = 3u, kSettle = 4u, kThermal = 5u;
+
+layout(std140, binding = 0) uniform Params {
+    uint side;
+    uint tiles;
+    uint pad0, pad1;
+    float dt;
+    float gravity;
+    float rain;
+    float evaporation;
+    float capacity;
+    float dissolve;
+    float deposit;
+    float depthScale;
+    float minSine;
+    float maxErode;
+    float maxSpeed;
+    float minDepth;
+    float talus;
+    float thermal;
+    float seaLevel;
+    float wetTalus;
+    float wetFlow;
+    float pad2, pad3, pad4;
+} p;
+
+layout(std430, binding = 1) buffer Terrain { float terrain[]; };
+layout(std430, binding = 2) buffer Water { float water[]; };
+layout(std430, binding = 3) buffer Sediment { float sediment[]; };
+layout(std430, binding = 4) readonly buffer Metric { vec4 metric[]; }; // +x m, +y m, area m²
+layout(std430, binding = 5) readonly buffer Inflow { float inflow[]; };
+layout(std430, binding = 6) buffer Flux { vec4 flux[]; };          // -x, +x, -y, +y
+layout(std430, binding = 7) buffer Velocity { vec4 velocity[]; };  // vx, vy, sine of slope
+layout(std430, binding = 8) buffer Scratch { float scratch[]; };
+
+int side;
+uint tile;
+
+uint at(int x, int y) { return (tile * uint(side) + uint(y)) * uint(side) + uint(x); }
+float mx(uint c) { return metric[c].x; }
+float my(uint c) { return metric[c].y; }
+// Squared discharge per metre of width.
+float stream(uint c) { vec2 v = velocity[c].xy; return (v.x * v.x + v.y * v.y) * (water[c] * water[c]); }
+
+void fluxPass(int x, int y) {
+    uint c = at(x, y);
+    float d = water[c];
+    float h = terrain[c] + d;
+    ivec2 nb[4] = ivec2[4](ivec2(x - 1, y), ivec2(x + 1, y), ivec2(x, y - 1), ivec2(x, y + 1));
+    vec4 f = flux[c];
+    float sum = 0.0;
+    for (int k = 0; k < 4; ++k) {
+        bool inside = nb[k].x >= 0 && nb[k].x < side && nb[k].y >= 0 && nb[k].y < side;
+        uint n = inside ? at(nb[k].x, nb[k].y) : c;
+        float dh = inside ? h - (terrain[n] + water[n]) : d;
+        float length = k == 0 ? mx(n) : k == 1 ? mx(c) : k == 2 ? my(n) : my(c);
+        float width = k < 2 ? my(c) : mx(c);
+        float next = max(0.0, f[k] + p.dt * p.gravity * dh * (width * width / length));
+        f[k] = next;
+        sum += next;
+    }
+    if (sum > 0.0) {
+        float scale = min(1.0, d * metric[c].z / (sum * p.dt));
+        f *= scale;
+    }
+    flux[c] = f;
+}
+
+void waterPass(int x, int y) {
+    uint c = at(x, y);
+    float fromL = x > 0 ? flux[at(x - 1, y)].y : 0.0;
+    float fromR = x < side - 1 ? flux[at(x + 1, y)].x : 0.0;
+    float fromB = y > 0 ? flux[at(x, y - 1)].w : 0.0;
+    float fromT = y < side - 1 ? flux[at(x, y + 1)].z : 0.0;
+    vec4 f = flux[c];
+    float inSum = fromL + fromR + fromB + fromT;
+    float outSum = f.x + f.y + f.z + f.w;
+    float d = water[c];
+    float d1 = max(0.0, d + p.dt * (inSum - outSum) / metric[c].z);
+    float mean = 0.5 * (d + d1);
+    float wx = 0.5 * ((fromL - f.x) + (f.y - fromR));
+    float wy = 0.5 * ((fromB - f.z) + (f.w - fromT));
+    float vx = 0.0, vy = 0.0;
+    if (mean > p.minDepth) {
+        vx = wx / (my(c) * mean);
+        vy = wy / (mx(c) * mean);
+        float speed = sqrt(vx * vx + vy * vy);
+        if (speed > p.maxSpeed) {
+            vx *= p.maxSpeed / speed;
+            vy *= p.maxSpeed / speed;
+        }
+    }
+    float gx, gy;
+    if (x == 0) gx = (terrain[at(1, y)] - terrain[c]) / mx(c);
+    else if (x == side - 1) gx = (terrain[c] - terrain[at(x - 1, y)]) / mx(at(x - 1, y));
+    else gx = (terrain[at(x + 1, y)] - terrain[at(x - 1, y)]) / (mx(at(x - 1, y)) + mx(c));
+    if (y == 0) gy = (terrain[at(x, 1)] - terrain[c]) / my(c);
+    else if (y == side - 1) gy = (terrain[c] - terrain[at(x, y - 1)]) / my(at(x, y - 1));
+    else gy = (terrain[at(x, y + 1)] - terrain[at(x, y - 1)]) / (my(at(x, y - 1)) + my(c));
+    float g2 = gx * gx + gy * gy;
+    water[c] = d1;
+    velocity[c] = vec4(vx, vy, sqrt(g2 / (1.0 + g2)), 0.0);
+}
+
+void erodePass(int x, int y) {
+    uint c = at(x, y);
+    float b = terrain[c] + scratch[c];
+    float s = sediment[c];
+    vec4 v = velocity[c];
+    float speed = sqrt(v.x * v.x + v.y * v.y);
+    float depth = min(1.0, water[c] / p.depthScale);
+    float cap = p.capacity * max(v.z, p.minSine) * speed * depth;
+    if (cap > s) {
+        float e = min(p.dissolve * p.dt * (cap - s), p.maxErode);
+        b -= e;
+        s += e;
+    } else {
+        float e = min(p.deposit * p.dt, 1.0) * (s - cap);
+        b += e;
+        s -= e;
+    }
+    terrain[c] = b;
+    sediment[c] = s;
+}
+
+void transportPass(int x, int y) {
+    uint c = at(x, y);
+    float last = float(side - 1);
+    vec4 v = velocity[c];
+    float px = clamp(float(x) - v.x * p.dt / mx(c), 0.0, last);
+    float py = clamp(float(y) - v.y * p.dt / my(c), 0.0, last);
+    int x0 = min(int(px), side - 2), y0 = min(int(py), side - 2);
+    float fx = px - float(x0), fy = py - float(y0);
+    float lo = sediment[at(x0, y0)] * (1.0 - fx) + sediment[at(x0 + 1, y0)] * fx;
+    float hi = sediment[at(x0, y0 + 1)] * (1.0 - fx) + sediment[at(x0 + 1, y0 + 1)] * fx;
+    scratch[c] = lo * (1.0 - fy) + hi * fy;
+}
+
+void settlePass(int x, int y) {
+    uint c = at(x, y);
+    sediment[c] = scratch[c];
+    float d = water[c] * (1.0 - p.evaporation * p.dt) + p.dt * (p.rain + inflow[c] / metric[c].z);
+    if (terrain[c] < p.seaLevel) d = p.seaLevel - terrain[c];
+    water[c] = d;
+}
+
+void thermalPass(int x, int y) {
+    uint c = at(x, y);
+    float b = terrain[c];
+    float delta = 0.0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            int qx = x + dx, qy = y + dy;
+            if ((dx == 0 && dy == 0) || qx < 0 || qx >= side || qy < 0 || qy >= side) continue;
+            uint q = at(qx, qy);
+            float diff = terrain[q] - b;
+            uint o = at(min(x, qx), min(y, qy));
+            float length = dx == 0 ? my(o) : dy == 0 ? mx(o) : sqrt(mx(o) * mx(o) + my(o) * my(o));
+            float talus = max(stream(c), stream(q)) > p.wetFlow * p.wetFlow ? p.wetTalus : p.talus;
+            float excess = abs(diff) - talus * length;
+            if (excess > 0.0) delta += (diff > 0.0 ? 0.5 : -0.5) * p.thermal * p.dt * excess;
+        }
+    scratch[c] = delta;
+}
+
+void main() {
+    side = int(p.side);
+    tile = gl_GlobalInvocationID.z;
+    int x = int(gl_GlobalInvocationID.x), y = int(gl_GlobalInvocationID.y);
+    if (x >= side || y >= side || tile >= p.tiles) return;
+    if (kPass == kFlux) fluxPass(x, y);
+    else if (kPass == kWater) waterPass(x, y);
+    else if (kPass == kErode) erodePass(x, y);
+    else if (kPass == kTransport) transportPass(x, y);
+    else if (kPass == kSettle) settlePass(x, y);
+    else thermalPass(x, y);
+}

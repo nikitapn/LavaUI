@@ -36,20 +36,12 @@
 #include <vulkan/vulkan.h>
 
 #include "voxel/cms/brick_cut.hpp"
+#include "voxel/cms/compute_context.hpp"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/loops.hpp"
 #include "voxel/cms/field.hpp"
 
 namespace cms {
-
-struct ComputeContext {
-  VkPhysicalDevice physical = VK_NULL_HANDLE;
-  VkDevice         device = VK_NULL_HANDLE;
-  VkQueue          queue = VK_NULL_HANDLE;
-  u32              queueFamily = 0;
-  std::string      shaderDir = "shaders";
-  std::mutex* queueMutex = nullptr;
-};
 
 // One output vertex: the same 32 bytes as Mesh3D::Vertex.
 struct GpuMeshVertex {

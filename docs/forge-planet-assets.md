@@ -265,7 +265,8 @@ noise.
    river.
 2. **Regional, about 4 m: hydraulic and thermal refinement.** Upsample
    the global result in tiles that overlap their neighbours, then run
-   droplet hydraulic erosion and thermal (talus) erosion. The coarser level
+   hydraulic erosion (the virtual pipe model) and thermal (talus) erosion
+   on the GPU. The coarser level
    constrains the finer one. Fix river outlets and tile-edge inflows from
    the global flow so refinement cannot reroute a river. This is the finest
    level the planet stores.
@@ -398,13 +399,81 @@ Known limits:
   vertices at 15.3 m spacing. Its 200 steps took 311 s at 421% CPU on a
   Ryzen 7 5800H. The planet file is 30.7 MB and the checkpoint 72 MB.
 
+### Level 2 implementation
+
+[erosion_refine.cpp](../Sources/CLavaForgeCMS/voxel/cms/erosion_refine.cpp)
+refines a level 1 checkpoint to the planet's finest level. It runs the tile
+passes of [erosion_tile.cpp](../Sources/CLavaForgeCMS/voxel/cms/erosion_tile.cpp)
+on the GPU through [gpu_erosion.cpp](../Sources/CLavaForgeCMS/voxel/cms/gpu_erosion.cpp).
+
+```sh
+# From a checkpoint, to level 5 (2048 intervals per face, 7.7 m):
+build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 5 --refine --from /tmp/Aster.lfer
+# Both levels in one run, level 1 at level 4:
+build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 5 --erode --erode-level 4 --refine
+```
+
+- **Tiles.** Each face is cut into cores of 512 intervals. A tile adds a
+  halo of 48 vertices on each side and is simulated as one square lattice.
+  Past a seam the halo continues in its own face's projection, so it lands
+  on the next face. Spacing and cell area come from the sphere per vertex.
+- **Base.** Catmull-Rom interpolation of level 1 elevation. Two half Jacobi
+  passes over level 1 land first damp the diagonal hatching its
+  eight-direction routing leaves. Seeded noise adds 1.5 m of detail at
+  wavelengths from 40 m down, so water has something to organise.
+- **Rivers.** Level 1 keeps them in place. Each level 1 vertex in a tile
+  with a donor outside the tile receives the donor's upstream area times
+  the rain rate as discharge. Lakes start full to their level 1 surface.
+  Rain falls on every cell and evaporates slowly.
+- **Step.** The virtual pipe model (Mei, Decaudin and Hu 2007) moves water
+  through four pipes per cell. Water dissolves ground below its transport
+  capacity, which scales with speed, slope and depth, and deposits above
+  it. Sediment moves semi-Lagrangian. Pairs of the eight neighbours steeper
+  than the angle of repose (0.8) exchange ground. Where a stream carries
+  more than 0.05 m²/s per metre of width, the angle drops to 0.35, so its
+  banks fail and channels widen into valleys. Every pass writes only its
+  own cell.
+- **Blend.** Only the change erosion makes is kept. A vertex takes the
+  changes of every tile that reaches it, on any face, with weight 1 in a
+  core falling smoothly to 0 halfway through the halo. Seams, corners and
+  tile edges stay continuous, and no tile's outer boundary shows.
+- **GPU.** One shader holds the six passes, chosen by a specialization
+  constant. A batch of 16 tiles stays on the device for the whole run, and
+  steps are submitted 64 at a time. The CPU reference agrees with it to
+  1 mm after 120 steps, and a device repeats its own result bit for bit.
+  Another device or `--cpu` gives a slightly different planet, with its own
+  content ID. `--gpu name` picks a device. `--tiles 5,6,9,10` simulates
+  only those tiles for a quick look, and the rest keep the base.
+
+The run is a storm rather than a climate. At realistic rain (2 × 10⁻⁶ m/s)
+3000 steps of 0.2 s simulate ten minutes, and the river inflows had not
+crossed a tile. Level 2 rains 10⁻⁴ m/s for 8000 steps of 0.25 s. Tuning
+also found:
+
+- Without the smoothing passes, new gullies followed level 1's hatching.
+- A lower angle of repose everywhere slumped level 1's hillslopes by up to
+  16 m. Choosing it by water depth collapsed lake shores and coasts, and by
+  speed alone it caught thin sheet flow. Discharge per width singles out
+  streams.
+
+Known limits:
+
+- Level 1 never limits slopes below sea level, so continental shelves end
+  in underwater cliffs with gradients up to 3.7. Level 2 relaxes them, and
+  the coast retreats a few cells.
+- Flow and sediment channels are not stored yet.
+- A level 5 bake from the level 4 checkpoint simulates 96 tiles of 609²
+  vertices for 8000 steps. It took 334 s on a laptop RTX 3060, about 55 s
+  per batch of 16 tiles. The planet file is 120 MB. Level 6 has four times
+  the tiles.
+
 ### Order of work
 
 1. The synthetic elevation pyramid and streamed `TerrainSource` landed in
    7B.3. The same galleries can operate on either base.
 2. Level 1 runs on the CPU, with checkpoints, as described above.
-   Level 2 is next and may use the GPU.
-3. Add the level 3 detail operation to the recipe evaluator.
+3. Level 2 runs on the GPU, as described above.
+4. Add the level 3 detail operation to the recipe evaluator.
 
 Tests: a river that must cross a cube-face seam, a closed basin that must
 become a lake, tiles that agree along shared edges after level 2, and

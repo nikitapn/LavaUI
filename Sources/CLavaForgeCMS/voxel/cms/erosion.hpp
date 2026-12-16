@@ -124,5 +124,7 @@ struct Checkpoint {
   std::vector<u32> receiver;
 };
 Checkpoint loadCheckpoint(const std::string& path);
+// The checkpoint saveCheckpoint would write, without the file.
+Checkpoint snapshot(const SphereGrid& grid, const Params& params, const Result& result);
 
 } // namespace cms::erosion

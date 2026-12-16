@@ -1,4 +1,5 @@
 #include "voxel/cms/erosion.hpp"
+#include "voxel/cms/erosion_noise.hpp"
 #include "parallel.hpp"
 #include "page_io.hpp"
 
@@ -41,51 +42,7 @@ double chord(const Direction& a, const Direction& b) {
   return std::sqrt(x * x + y * y + z * z);
 }
 
-// Seeded 3D gradient noise. Hashing the lattice cell with the seed keeps
-// every evaluation independent, so the result does not depend on threads.
-u64 mix(u64 x) {
-  x ^= x >> 30;
-  x *= 0xbf58476d1ce4e5b9ull;
-  x ^= x >> 27;
-  x *= 0x94d049bb133111ebull;
-  return x ^ (x >> 31);
-}
-
-double gradient(i64 x, i64 y, i64 z, u64 seed, double dx, double dy, double dz) {
-  const u64 h = mix(seed ^ mix(u64(x) * 0x9e3779b97f4a7c15ull ^ mix(u64(y) + 0x632be59bd9b4e019ull) ^
-                               mix(u64(z) + 0x85157af5ull)));
-  static constexpr double g[12][3] = {{1, 1, 0}, {-1, 1, 0}, {1, -1, 0}, {-1, -1, 0}, {1, 0, 1}, {-1, 0, 1},
-                                      {1, 0, -1}, {-1, 0, -1}, {0, 1, 1}, {0, -1, 1}, {0, 1, -1}, {0, -1, -1}};
-  const auto& v = g[h % 12];
-  return v[0] * dx + v[1] * dy + v[2] * dz;
-}
-
-double noise(double x, double y, double z, u64 seed) {
-  const double fx = std::floor(x), fy = std::floor(y), fz = std::floor(z);
-  const i64 ix = i64(fx), iy = i64(fy), iz = i64(fz);
-  const double dx = x - fx, dy = y - fy, dz = z - fz;
-  const auto fade = [](double t) { return t * t * t * (t * (t * 6 - 15) + 10); };
-  const double u = fade(dx), v = fade(dy), w = fade(dz);
-  double r[2][2][2];
-  for (int k = 0; k < 8; ++k) {
-    const int a = k & 1, b = (k >> 1) & 1, c = k >> 2;
-    r[c][b][a] = gradient(ix + a, iy + b, iz + c, seed, dx - a, dy - b, dz - c);
-  }
-  const auto lerp = [](double a, double b, double t) { return a + (b - a) * t; };
-  return lerp(lerp(lerp(r[0][0][0], r[0][0][1], u), lerp(r[0][1][0], r[0][1][1], u), v),
-              lerp(lerp(r[1][0][0], r[1][0][1], u), lerp(r[1][1][0], r[1][1][1], u), v), w);
-}
-
-double fbm(const Direction& d, double frequency, int octaves, u64 seed) {
-  double sum = 0, amplitude = 1, norm = 0;
-  for (int o = 0; o < octaves; ++o) {
-    sum += amplitude * noise(d[0] * frequency, d[1] * frequency, d[2] * frequency, mix(seed + u64(o)));
-    norm += amplitude;
-    amplitude *= 0.5;
-    frequency *= 2;
-  }
-  return sum / norm;
-}
+using noise::fbm;
 
 double smoothstep(double a, double b, double x) {
   const double t = std::clamp((x - a) / (b - a), 0.0, 1.0);
@@ -436,6 +393,18 @@ void saveCheckpoint(const std::string& path, const SphereGrid& grid, const Param
     check(bool(out), "cannot write checkpoint");
   }
   check(std::rename(temp.c_str(), path.c_str()) == 0, "cannot publish checkpoint");
+}
+
+Checkpoint snapshot(const SphereGrid& grid, const Params& params, const Result& result) {
+  Checkpoint c;
+  c.intervals = grid.intervals();
+  c.radius = grid.radius();
+  c.params = params;
+  c.elevation.assign(result.elevation.begin(), result.elevation.end());
+  c.water.assign(result.drainage.water.begin(), result.drainage.water.end());
+  c.area.assign(result.drainage.area.begin(), result.drainage.area.end());
+  c.receiver = result.drainage.receiver;
+  return c;
 }
 
 Checkpoint loadCheckpoint(const std::string& path) {
