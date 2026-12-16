@@ -75,6 +75,14 @@ TEST(ErosionTile, RainCutsChannelsDownTheSlope) {
   double edge = 0;
   for (u32 y = 0; y < 64; ++y) edge = std::max(edge, double(b.water[y * 64]));
   EXPECT_LT(edge, 1.0);
+  // The slope falls toward -x, so the mean discharge points that way.
+  double along = 0, across = 0;
+  for (size_t c = 0; c < b.cells(); ++c) {
+    along += b.discharge[c * 2];
+    across += std::abs(b.discharge[c * 2 + 1]);
+  }
+  EXPECT_LT(along, 0.0);
+  EXPECT_GT(-along, across);
 }
 
 TEST(ErosionTile, SeaHoldsItsLevel) {
@@ -101,10 +109,16 @@ TEST(ErosionTileGpu, MatchesTheReference) {
   GpuTileEroder eroder(test::headless().ctx);
   eroder.simulate(gpu, p, 120);
   double worst = 0, moved = 0;
+  double flowing = 0;
   for (size_t c = 0; c < cpu.cells(); ++c) {
     worst = std::max(worst, double(std::abs(cpu.terrain[c] - gpu.terrain[c])));
     worst = std::max(worst, double(std::abs(cpu.water[c] - gpu.water[c])));
+    for (size_t k = 0; k < 2; ++k) {
+      worst = std::max(worst, double(std::abs(cpu.discharge[c * 2 + k] - gpu.discharge[c * 2 + k])));
+      flowing = std::max(flowing, double(std::abs(cpu.discharge[c * 2 + k])));
+    }
   }
+  EXPECT_GT(flowing, 1e-3) << "m²/s; the mean discharge must be recorded";
   const auto start = slope(80, 3);
   for (size_t c = 0; c < cpu.cells(); ++c) moved = std::max(moved, double(std::abs(cpu.terrain[c] - start.terrain[c])));
   EXPECT_GT(moved, 1e-3);

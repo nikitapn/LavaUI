@@ -44,6 +44,35 @@ private:
   std::vector<float> values_;
 };
 
+// Flow channels for PlanetAsset::bake: the finest lattice, filled by the
+// producer, then summarised into every coarser level. A coarse vertex
+// keeps the largest drainage area in its footprint, so rivers survive
+// coarsening, the area-weighted direction and the mean deposit.
+class FlowGrid {
+public:
+  explicit FlowGrid(u32 level);
+  u32 level() const { return u32(levels_.size() - 1); }
+  PlanetAsset::FlowSample& at(u32 face, u32 i, u32 j) { return levels_.back()[index(level(), face, i, j)]; }
+  // Builds levels below the finest from it. Call once the finest is filled.
+  void summarise();
+  // PlanetAsset::Channels.
+  PlanetAsset::Flow operator()(u32 face, u32 level, u32 i, u32 j) const {
+    return levels_[level][index(level, face, i, j)].decode();
+  }
+
+private:
+  static size_t index(u32 level, u32 face, u32 i, u32 j) {
+    const size_t side = (size_t(PlanetAsset::cells) << level) + 1;
+    return (face * side + j) * side + i;
+  }
+  std::vector<std::vector<PlanetAsset::FlowSample>> levels_;
+};
+
+// Channels straight from level 1, when it is baked without refinement:
+// the direction to each vertex's receiver and its drainage area. The grid
+// must be the planet's finest lattice.
+FlowGrid flowOf(const SphereGrid& grid, const Checkpoint& level1, u32 level);
+
 struct RefineParams {
   u32 level = 5;       // planet tile level: 64 << level intervals per face edge
   u32 core = 512;      // intervals per tile edge that the tile owns; clamped to the face
@@ -67,8 +96,15 @@ struct RefineStats {
   double maxLowered = 0, maxRaised = 0; // metres, over every tile vertex
 };
 
+struct Refined {
+  FaceGrid elevation;
+  // Direction and drainage area from the mean discharge of the tiles,
+  // deposit from the change erosion made.
+  FlowGrid flow;
+};
+
 // progress(done, total) after each batch; may be empty.
-FaceGrid refine(const Checkpoint& level1, const RefineParams& params, const Simulator& simulate,
-                RefineStats* stats = nullptr, const std::function<void(u32, u32)>& progress = {});
+Refined refine(const Checkpoint& level1, const RefineParams& params, const Simulator& simulate,
+               RefineStats* stats = nullptr, const std::function<void(u32, u32)>& progress = {});
 
 } // namespace cms::erosion

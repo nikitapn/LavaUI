@@ -19,6 +19,7 @@ void TileBatch::resize(u32 s, u32 t) {
   sediment.assign(n, 0.0f);
   metric.assign(n * 4, 0.0f);
   inflow.assign(n, 0.0f);
+  discharge.assign(n * 2, 0.0f);
 }
 
 namespace {
@@ -97,10 +98,21 @@ struct Passes {
     else if (y == side - 1) gy = (b[c] - b[at(t, x, y - 1)]) / my(at(t, x, y - 1));
     else gy = (b[at(t, x, y + 1)] - b[at(t, x, y - 1)]) / (my(at(t, x, y - 1)) + my(c));
     const float g2 = gx * gx + gy * gy;
+    float lowest = b[c];
+    for (i32 dy = -1; dy <= 1; ++dy)
+      for (i32 dx = -1; dx <= 1; ++dx) {
+        const i32 qx = x + dx, qy = y + dy;
+        if (qx >= 0 && qx < side && qy >= 0 && qy < side) lowest = std::min(lowest, b[at(t, qx, qy)]);
+      }
     tb.water[c] = d1;
+    if (p.average > 0.0f) {
+      tb.discharge[c * 2] += p.average * (vx * mean);
+      tb.discharge[c * 2 + 1] += p.average * (vy * mean);
+    }
     v(c, 0) = vx;
     v(c, 1) = vy;
     v(c, 2) = std::sqrt(g2 / (1.0f + g2));
+    v(c, 3) = lowest;
   }
 
   void erode(u32 t, i32 x, i32 y) {
@@ -112,7 +124,10 @@ struct Passes {
     const float depth = std::min(1.0f, tb.water[c] / p.depthScale);
     const float capacity = p.capacity * std::max(v(c, 2), p.minSine) * speed * depth;
     if (capacity > s) {
-      const float e = std::min(p.dissolve * p.dt * (capacity - s), p.maxErode);
+      // Never below the lowest neighbour: a pit would slow the water,
+      // which deposits a bar below it, and the bed turns to beads.
+      const float floor = std::max(0.0f, b - v(c, 3));
+      const float e = std::min({p.dissolve * p.dt * (capacity - s), p.maxErode, floor});
       b -= e;
       s += e;
     } else {
@@ -186,8 +201,12 @@ void simulate(TileBatch& batch, const TileParams& params, u32 steps, TileFlow* f
   if (flow.flux.size() != n * 4) flow.flux.assign(n * 4, 0.0f);
   if (flow.velocity.size() != n * 4) flow.velocity.assign(n * 4, 0.0f);
   if (flow.scratch.size() != n) flow.scratch.assign(n, 0.0f);
-  Passes p{batch, flow, params, i32(batch.side)};
+  batch.discharge.assign(n * 2, 0.0f);
+  TileParams stepParams = params;
+  const u32 from = averageStart(steps);
+  Passes p{batch, flow, stepParams, i32(batch.side)};
   for (u32 step = 0; step < steps; ++step) {
+    stepParams.average = step >= from ? 1.0f / float(steps - from) : 0.0f;
     each(batch.side, batch.tiles, [&](u32 t, i32 x, i32 y) { p.flux(t, x, y); });
     each(batch.side, batch.tiles, [&](u32 t, i32 x, i32 y) { p.water(t, x, y); });
     each(batch.side, batch.tiles, [&](u32 t, i32 x, i32 y) { p.erode(t, x, y); });

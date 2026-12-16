@@ -45,8 +45,8 @@ private:
   VkCommandBuffer upload_ = VK_NULL_HANDLE, steps_ = VK_NULL_HANDLE, readback_ = VK_NULL_HANDLE;
   VkFence fence_ = VK_NULL_HANDLE;
 
-  // Bindings 0..8 in shaders/erosion_tile.comp order.
-  Buffer params_, terrain_, water_, sediment_, metric_, inflow_, flux_, velocity_, scratch_;
+  // Bindings 0..9 in shaders/erosion_tile.comp order.
+  Buffer params_, terrain_, water_, sediment_, metric_, inflow_, flux_, velocity_, scratch_, discharge_;
   Buffer staging_, results_;
   float lastGpuMs_ = 0.0f;
 };

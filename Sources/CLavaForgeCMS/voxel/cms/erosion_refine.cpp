@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 
 namespace cms::erosion {
 namespace {
@@ -50,6 +51,23 @@ u32 locate(const Direction& d, u32 n, double& x, double& y) {
 double arc(const Direction& a, const Direction& b) {
   const double x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
   return 2 * std::asin(std::min(1.0, std::sqrt(x * x + y * y + z * z) / 2));
+}
+
+// Components of a tangent vector along two unit lattice axes. Near cube
+// corners the axes are far from orthogonal, so solve rather than project.
+std::pair<double, double> alongAxes(const std::array<double, 3>& q, const std::array<double, 3>& ex,
+                                    const std::array<double, 3>& ey) {
+  const auto dot = [](const auto& a, const auto& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+  const double xx = dot(ex, ex), xy = dot(ex, ey), yy = dot(ey, ey), qx = dot(q, ex), qy = dot(q, ey);
+  const double det = xx * yy - xy * xy;
+  return {(qx * yy - qy * xy) / det, (qy * xx - qx * xy) / det};
+}
+
+std::array<double, 3> unitAxis(const Direction& from, const Direction& to) {
+  std::array<double, 3> e{to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+  const double length = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+  for (double& c : e) c /= length;
+  return e;
 }
 
 double smoothstep(double a, double b, double x) {
@@ -149,6 +167,65 @@ struct Layout {
 
 FaceGrid::FaceGrid(u32 n) : n_(n), values_(6 * size_t(n + 1) * (n + 1), 0.0f) {}
 
+FlowGrid::FlowGrid(u32 level) : levels_(level + 1) {
+  check(level <= PlanetAsset::maxLevel, "invalid flow level");
+  const size_t side = (size_t(PlanetAsset::cells) << level) + 1;
+  levels_.back().resize(6 * side * side);
+}
+
+void FlowGrid::summarise() {
+  for (u32 l = level(); l-- > 0;) {
+    const u32 n = PlanetAsset::cells << l, fine = 2 * n;
+    auto& coarse = levels_[l];
+    coarse.resize(6 * size_t(n + 1) * (n + 1));
+    const auto& from = levels_[l + 1];
+    parallelFor(6 * size_t(n + 1), [&](size_t row) {
+      const u32 face = u32(row / (n + 1)), j = u32(row % (n + 1));
+      for (u32 i = 0; i <= n; ++i) {
+        // The fine vertices nearer this one than any other coarse vertex.
+        u8 area = 0;
+        double u = 0, v = 0, deposit = 0;
+        u32 count = 0;
+        for (u32 y = j > 0 ? 2 * j - 1 : 0; y <= std::min(2 * j + 1, fine); ++y)
+          for (u32 x = i > 0 ? 2 * i - 1 : 0; x <= std::min(2 * i + 1, fine); ++x) {
+            const auto& s = from[index(l + 1, face, x, y)];
+            const auto f = s.decode();
+            area = std::max(area, s.area);
+            u += f.area * f.u;
+            v += f.area * f.v;
+            deposit += f.deposit;
+            ++count;
+          }
+        auto summary = PlanetAsset::FlowSample::encode({float(u), float(v), 0, float(deposit / count)});
+        summary.area = area;
+        coarse[index(l, face, i, j)] = summary;
+      }
+    });
+  }
+}
+
+FlowGrid flowOf(const SphereGrid& grid, const Checkpoint& level1, u32 level) {
+  const u32 n = PlanetAsset::cells << level;
+  check(grid.intervals() == n && level1.intervals == n, "level 1 must be on the planet's finest lattice");
+  FlowGrid out(level);
+  parallelFor(6 * size_t(n + 1), [&](size_t row) {
+    const u32 face = u32(row / (n + 1)), j = u32(row % (n + 1));
+    for (u32 i = 0; i <= n; ++i) {
+      const u32 v = grid.vertex(face, i, j), r = level1.receiver[v];
+      const auto& d = grid.direction(v);
+      double du = 0, dv = 0;
+      if (r != v) {
+        const auto ex = unitAxis(d, extended(face, 2.0 * (i + 1) / n - 1, 2.0 * j / n - 1));
+        const auto ey = unitAxis(d, extended(face, 2.0 * i / n - 1, 2.0 * (j + 1) / n - 1));
+        std::tie(du, dv) = alongAxes(unitAxis(d, grid.direction(r)), ex, ey);
+      }
+      out.at(face, i, j) = PlanetAsset::FlowSample::encode({float(du), float(dv), level1.area[v], 0});
+    }
+  });
+  out.summarise();
+  return out;
+}
+
 double FaceGrid::sample(const Direction& d) const {
   double x, y;
   const u32 face = locate(d, n_, x, y);
@@ -158,8 +235,8 @@ double FaceGrid::sample(const Direction& d) const {
          (at(face, i, j + 1) * (1 - fx) + at(face, i + 1, j + 1) * fx) * fy;
 }
 
-FaceGrid refine(const Checkpoint& level1, const RefineParams& params, const Simulator& simulate,
-                RefineStats* stats, const std::function<void(u32, u32)>& progress) {
+Refined refine(const Checkpoint& level1, const RefineParams& params, const Simulator& simulate,
+               RefineStats* stats, const std::function<void(u32, u32)>& progress) {
   check(params.level <= PlanetAsset::maxLevel && params.halo >= 4 && params.batch >= 1 && simulate, "invalid parameters");
   const u32 n = PlanetAsset::cells << params.level;
   check(level1.intervals <= n, "level 1 is finer than the target");
@@ -206,6 +283,8 @@ FaceGrid refine(const Checkpoint& level1, const RefineParams& params, const Simu
   }
 
   RefineStats local;
+  // Per tile vertex: the change in ground, then the mean unit discharge
+  // along the tile's +x and +y.
   std::vector<std::vector<float>> change(lay.count());
   std::vector<u32> seen(coarseSize, ~0u);
   const size_t perTile = size_t(lay.side) * lay.side;
@@ -218,7 +297,7 @@ FaceGrid refine(const Checkpoint& level1, const RefineParams& params, const Simu
     if (params.only.empty() || std::find(params.only.begin(), params.only.end(), t) != params.only.end())
       order.push_back(t);
   const u32 total = u32(order.size());
-  for (auto& delta : change) delta.assign(perTile, 0.0f);
+  for (auto& delta : change) delta.assign(perTile * 3, 0.0f);
 
   for (u32 start = 0; start < total; start += params.batch) {
     const u32 count = std::min(params.batch, total - start);
@@ -291,22 +370,36 @@ FaceGrid refine(const Checkpoint& level1, const RefineParams& params, const Simu
     for (u32 k = 0; k < count; ++k) {
       auto& delta = change[order[start + k]];
       for (size_t c = 0; c < perTile; ++c) {
-        delta[c] = batch.terrain[k * perTile + c] - before[k * perTile + c];
-        local.maxLowered = std::max(local.maxLowered, double(-delta[c]));
-        local.maxRaised = std::max(local.maxRaised, double(delta[c]));
+        const float dh = batch.terrain[k * perTile + c] - before[k * perTile + c];
+        delta[c * 3] = dh;
+        delta[c * 3 + 1] = batch.discharge[(k * perTile + c) * 2];
+        delta[c * 3 + 2] = batch.discharge[(k * perTile + c) * 2 + 1];
+        local.maxLowered = std::max(local.maxLowered, double(-dh));
+        local.maxRaised = std::max(local.maxRaised, double(dh));
       }
     }
     if (progress) progress(start + count, total);
   }
 
+  // Unit vector along a face's lattice +x or +y at lattice point (x, y).
+  const auto axis = [&](u32 face, double x, double y, bool alongY, const Direction& at) {
+    const Direction next = alongY ? direction(face, x, y + 1) : direction(face, x + 1, y);
+    std::array<double, 3> e{next[0] - at[0], next[1] - at[1], next[2] - at[2]};
+    const double length = std::sqrt(e[0] * e[0] + e[1] * e[1] + e[2] * e[2]);
+    for (double& c : e) c /= length;
+    return std::pair{e, length};
+  };
+
   // Blend: each vertex takes the change of every tile whose weight reaches
-  // it, on any face whose projection holds it.
-  FaceGrid out(n);
+  // it, on any face whose projection holds it. Discharge blends as a vector
+  // in space, because tiles from another face measure it along other axes.
+  Refined out{FaceGrid(n), FlowGrid(params.level)};
   parallelFor(6 * size_t(n + 1), [&](size_t row) {
     const u32 face = u32(row / (n + 1)), j = u32(row % (n + 1));
     for (u32 i = 0; i <= n; ++i) {
       const Direction d = direction(face, i, j);
       double sum = 0, weight = 0;
+      std::array<double, 3> flow{};
       for (u32 f = 0; f < 6; ++f) {
         double u, v;
         if (!project(d, f, u, v)) continue;
@@ -330,16 +423,38 @@ FaceGrid refine(const Checkpoint& level1, const RefineParams& params, const Simu
             const u32 a = std::min(u32(lx), lay.side - 2), b = std::min(u32(ly), lay.side - 2);
             const double fx = lx - a, fy = ly - b;
             const auto& delta = change[t];
-            const auto at = [&](u32 p, u32 q) { return double(delta[size_t(q) * lay.side + p]); };
-            const double value = (at(a, b) * (1 - fx) + at(a + 1, b) * fx) * (1 - fy) +
-                                 (at(a, b + 1) * (1 - fx) + at(a + 1, b + 1) * fx) * fy;
-            sum += w * value;
+            const auto at = [&](u32 p, u32 q, u32 k) { return double(delta[(size_t(q) * lay.side + p) * 3 + k]); };
+            const auto lerp = [&](u32 k) {
+              return (at(a, b, k) * (1 - fx) + at(a + 1, b, k) * fx) * (1 - fy) +
+                     (at(a, b + 1, k) * (1 - fx) + at(a + 1, b + 1, k) * fx) * fy;
+            };
+            sum += w * lerp(0);
             weight += w;
+            const double qx = lerp(1), qy = lerp(2);
+            if (qx != 0 || qy != 0) {
+              const Direction p = direction(f, x, y);
+              const auto [ex, lx0] = axis(f, x, y, false, p);
+              const auto [ey, ly0] = axis(f, x, y, true, p);
+              for (u32 c = 0; c < 3; ++c) flow[c] += w * (qx * ex[c] + qy * ey[c]);
+            }
           }
       }
-      out.at(face, i, j) = float(base(d) + (weight > 0 ? sum / weight : 0));
+      const double change = weight > 0 ? sum / weight : 0;
+      out.elevation.at(face, i, j) = float(base(d) + change);
+      // Back on this face's axes. Unit discharge across the cell's width,
+      // over the rain rate, is the area draining through it once the storm
+      // is steady.
+      const auto [ex, sx] = axis(face, i, j, false, d);
+      const auto [ey, sy] = axis(face, i, j, true, d);
+      for (double& c : flow) c = weight > 0 ? c / weight : 0;
+      const auto [qu, qv] = alongAxes(flow, ex, ey);
+      const double q = std::sqrt(flow[0] * flow[0] + flow[1] * flow[1] + flow[2] * flow[2]);
+      const double width = radius * 0.5 * (sx + sy);
+      out.flow.at(face, i, j) =
+        PlanetAsset::FlowSample::encode({float(qu), float(qv), float(q * width / tp.rain), float(change)});
     }
   });
+  out.flow.summarise();
   local.tiles = total;
   if (stats) *stats = local;
   return out;

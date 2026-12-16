@@ -12,10 +12,12 @@
 //              below empty. A pipe across the tile edge drains to a
 //              surface level with the cell's ground, so rivers leave freely.
 //   water      new depth from the net flow, velocity from the flow through
-//              the cell, and the sine of the ground slope
+//              the cell, the sine of the ground slope and the lowest
+//              neighbouring ground
 //   erode      apply last step's thermal change, then dissolve ground into
-//              suspended sediment below the transport capacity or deposit
-//              above it
+//              suspended sediment below the transport capacity, never below
+//              the lowest neighbour, or deposit above it. Digging pits would
+//              bead channel beds into pits and bars.
 //   transport  carry sediment back along the velocity (semi-Lagrangian)
 //   settle     evaporate, then add rain and the fixed river inflows; below
 //              sea level the surface is held at sea level
@@ -65,7 +67,10 @@ struct TileParams {
   // sea are too still, so hillslopes and shores keep the dry angle.
   float wetTalus = 0.35f;
   float wetFlow = 0.05f;       // m²/s
-  float pad2 = 0.0f, pad3 = 0.0f, pad4 = 0.0f;
+  // Set by simulate(), not by callers: the weight each step adds to the
+  // mean discharge, zero before averageStart().
+  float average = 0.0f;
+  float pad3 = 0.0f, pad4 = 0.0f;
 };
 static_assert(sizeof(TileParams) == 96);
 
@@ -77,6 +82,10 @@ struct TileBatch {
   std::vector<float> sediment; // suspended, metres of ground
   std::vector<float> metric;   // 4 per vertex: +x metres, +y metres, area m², unused
   std::vector<float> inflow;   // m³/s added each step, from outside the tile
+  // Output: 2 per vertex, the mean unit discharge (velocity times depth)
+  // along +x and +y from averageStart(steps) on, m²/s. One snapshot of a
+  // storm sloshes; the mean says where water runs.
+  std::vector<float> discharge;
 
   size_t cells() const { return size_t(side) * side * tiles; }
   void resize(u32 side, u32 tiles);
@@ -85,9 +94,14 @@ struct TileBatch {
 // The internal state the passes carry between steps. Zero at the start.
 struct TileFlow {
   std::vector<float> flux;     // 4 per vertex: -x, +x, -y, +y, m³/s
-  std::vector<float> velocity; // 4 per vertex: vx, vy, sine of slope, unused
+  std::vector<float> velocity; // 4 per vertex: vx, vy, sine of slope, lowest neighbouring ground
   std::vector<float> scratch;  // thermal change, then transported sediment
 };
+
+// The step discharge starts averaging at: half way, on a multiple of the
+// GPU's submission chunk so both backends average the same steps.
+constexpr u32 kStepsPerSubmit = 64;
+inline u32 averageStart(u32 steps) { return steps / 2 / kStepsPerSubmit * kStepsPerSubmit; }
 
 void simulate(TileBatch& batch, const TileParams& params, u32 steps, TileFlow* flow = nullptr);
 

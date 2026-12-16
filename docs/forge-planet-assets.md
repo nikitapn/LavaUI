@@ -76,14 +76,16 @@ coordinates, sampling prefers X, then Y, then Z.
 
 | Region | Contents in order |
 |---|---|
-| Header, 48 bytes | `LFPN`, u32 version, u32 tile cells (64), u32 finest level, f64 mean radius, 16-byte canonical XXH3-128 ID, u64 metadata checksum |
+| Header, 56 bytes | `LFPN`, u32 version, u32 tile cells (64), u32 finest level, f64 mean radius, u32 channel layers (0 or 1), u32 reserved (0), 16-byte canonical XXH3-128 ID, u64 metadata checksum |
 | Directory, 44 bytes per tile | u64 offset, u32 stored size, u64 payload checksum, f32 subtree elevation minimum and maximum, f64 slope bound and f64 geometric error |
-| Payload | 65 × 65 f32 heights in row order, including the shared upper borders. Each tile is independently compressed with Zstd level 1 or stored raw when compression would not shrink it. |
+| Channel directory, 20 bytes per tile | Only with a channel layer: u64 offset, u32 stored size, u64 payload checksum, in the same tile order |
+| Payload | Elevation tiles, then channel tiles, each in directory order. An elevation tile is 65 × 65 f32 heights in row order, including the shared upper borders. A channel tile is 65 × 65 [flow samples](#channels) of 4 bytes. Each tile is independently compressed with Zstd level 1 or stored raw when compression would not shrink it. |
 
 Level L has 2ᴸ tiles per side and starts at directory entry
 `2 × (4^L − 1)`. Within a level, order by face, Y, then X.
-The asset ID covers the first 24 header bytes followed by decoded tiles
-in directory order. XXH3-64 covers the header with its checksum zeroed
+The asset ID covers the first 32 header bytes followed by decoded tiles
+in directory order, elevation then channels. Level 3 detail follows the
+channels, so they are part of the terrain an edit binds to. XXH3-64 covers the header with its checksum zeroed
 plus the directory, and separately each stored payload. The header and
 directory are verified at open. A tile is verified before decompression.
 A failed read keeps the previous complete chunk publication visible.
@@ -293,17 +295,30 @@ earlier ones.
 
 ### Channels
 
-Alongside elevation, the planet stores:
+An eroding bake stores one flow sample per vertex beside the elevation, in
+tile ranges of their own with their own cache, so a geometry query never
+reads them. `PlanetAsset::flow` samples them bilinearly. A sample is
+4 bytes:
 
-- **Flow direction** and **flow accumulation**: river paths and gully
-  orientation for level 3, river materials and placement of water bodies.
-- **Sediment and deposition**: alluvial fans, riverbeds and scree for the
-  material rules.
-- **Hardness or strata**, if the baker models them: inputs that cave
-  operations can follow, such as dissolution along a soft layer.
+| Byte | Contents |
+|---|---|
+| 0, 1 | Flow direction downstream, signed, as components along the unit lattice axes of the face's U and V. Zero where nothing flows. |
+| 2 | Upstream drainage area: log₂ of square metres in sixths of an octave, zero below 1 m² |
+| 3 | Ground deposited (+) or eroded (−) by level 2: signed, square root companded to ±16 m, so 1 mm steps near zero and 0.25 m at 16 m |
 
-These channels are separate tile ranges, like the material channel, so a
-geometry query never reads them.
+Level 2 averages each tile's unit discharge over the second half of the
+storm and blends it like the ground change, as a vector in space because
+tiles from another face measure it along other axes. Discharge across a
+cell's width over the rain rate gives the drainage area. A level 1 bake
+without refinement stores the direction to each vertex's receiver and its
+drainage area, with no deposit. Coarse levels summarise their footprint:
+the largest area, so rivers survive coarsening, the area-weighted
+direction and the mean deposit.
+
+They serve level 3 gully orientation and strength, river materials,
+placement of water bodies and alluvial fans. Hardness or strata, if a
+baker models them, would be another layer that cave operations can
+follow.
 
 ### Diffusion-limited aggregation
 
@@ -411,6 +426,8 @@ on the GPU through [gpu_erosion.cpp](../Sources/CLavaForgeCMS/voxel/cms/gpu_eros
 build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 5 --refine --from /tmp/Aster.lfer
 # Both levels in one run, level 1 at level 4:
 build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 5 --erode --erode-level 4 --refine
+# Level 1 alone from its checkpoint, at the level it was made for:
+build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 4 --from /tmp/Aster.lfer
 ```
 
 - **Tiles.** Each face is cut into cores of 512 intervals. A tile adds a
@@ -437,6 +454,10 @@ build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 5 --erode --erode-leve
   changes of every tile that reaches it, on any face, with weight 1 in a
   core falling smoothly to 0 halfway through the halo. Seams, corners and
   tile edges stay continuous, and no tile's outer boundary shows.
+- **Channel beds.** Erosion never takes a cell below its lowest neighbour.
+  A pit slows the water, which drops a bar below it, and beds turned into
+  beads of pits and bars. The limit halved bed roughness along a test
+  valley.
 - **GPU.** One shader holds the six passes, chosen by a specialization
   constant. A batch of 16 tiles stays on the device for the whole run, and
   steps are submitted 64 at a time. The CPU reference agrees with it to
@@ -458,14 +479,16 @@ also found:
 
 Known limits:
 
+- Stored drainage area tops out near 2 km² at level 5. Long rivers fed at
+  tile edges have not reached steady flow by the end of the storm, so
+  trunk rivers carry less than level 1 says they drain.
 - Level 1 never limits slopes below sea level, so continental shelves end
   in underwater cliffs with gradients up to 3.7. Level 2 relaxes them, and
   the coast retreats a few cells.
-- Flow and sediment channels are not stored yet.
 - A level 5 bake from the level 4 checkpoint simulates 96 tiles of 609²
   vertices for 8000 steps. It took 334 s on a laptop RTX 3060, about 55 s
-  per batch of 16 tiles. The planet file is 120 MB. Level 6 has four times
-  the tiles.
+  per batch of 16 tiles, and 350 s with channels. The planet file is
+  196 MB, 76 MB of it channels. Level 6 has four times the tiles.
 
 ### Order of work
 

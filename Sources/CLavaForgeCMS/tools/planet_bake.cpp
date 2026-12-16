@@ -33,7 +33,8 @@ int usage() {
                "                   [--cpu] [--gpu name]\n"
                "\n"
                "--refine runs level 2 at max-level, on level 1 from --from or from --erode at\n"
-               "--erode-level (default 4). Without --refine, --erode runs level 1 at max-level.\n");
+               "--erode-level (default 4). Without --refine, --erode runs level 1 at max-level\n"
+               "and --from bakes a checkpoint made at max-level as it is.\n");
   return 2;
 }
 
@@ -87,8 +88,12 @@ int main(int argc, char** argv) {
     if (!ok || level > cms::PlanetAsset::maxLevel) return usage();
   }
   if (refine && erode && erodeLevel > level) return usage();
-  if (refine && erode == !from.empty()) {
-    std::fprintf(stderr, "--refine needs exactly one of --erode or --from\n");
+  if (erode && !from.empty()) {
+    std::fprintf(stderr, "--erode and --from both supply level 1; pass one\n");
+    return 2;
+  }
+  if (refine && !erode && from.empty()) {
+    std::fprintf(stderr, "--refine needs --erode or --from\n");
     return 2;
   }
   try {
@@ -111,11 +116,26 @@ int main(int argc, char** argv) {
       if (refine) {
         coarse = cms::erosion::snapshot(grid, params, result);
       } else {
-        id = cms::PlanetAsset::bake(output, radius, level,
-                                    [&](cms::PlanetAsset::Direction d) { return grid.sample(result.elevation, d); });
+        const auto flow = cms::erosion::flowOf(grid, cms::erosion::snapshot(grid, params, result), level);
+        id = cms::PlanetAsset::bake(
+          output, radius, level, [&](cms::PlanetAsset::Direction d) { return grid.sample(result.elevation, d); },
+          std::cref(flow));
       }
     }
     if (!from.empty()) coarse = cms::erosion::loadCheckpoint(from);
+    if (!from.empty() && !refine) {
+      // Level 1 as it is, with its channels: the checkpoint's lattice must be
+      // the finest level's.
+      const cms::erosion::SphereGrid grid(coarse->intervals, coarse->radius);
+      if (grid.intervals() != cms::PlanetAsset::cells << level)
+        throw std::runtime_error("the checkpoint has " + std::to_string(grid.intervals()) +
+                                 " intervals per face; bake it at the level with that many, or pass --refine");
+      const std::vector<double> elevation(coarse->elevation.begin(), coarse->elevation.end());
+      const auto flow = cms::erosion::flowOf(grid, *coarse, level);
+      id = cms::PlanetAsset::bake(
+        output, coarse->radius, level, [&](cms::PlanetAsset::Direction d) { return grid.sample(elevation, d); },
+        std::cref(flow));
+    }
     if (refine) {
       refineParams.level = level;
       refineParams.seed = coarse->params.seed;
@@ -135,16 +155,17 @@ int main(int argc, char** argv) {
       std::fprintf(stderr, "level 2: %u intervals per face on %s, %u steps\n", cms::PlanetAsset::cells << level,
                    cpu ? "the CPU" : device->name().c_str(), refineParams.steps);
       cms::erosion::RefineStats stats;
-      const auto faces = cms::erosion::refine(*coarse, refineParams, simulate, &stats, [&](u32 done, u32 total) {
+      const auto refined = cms::erosion::refine(*coarse, refineParams, simulate, &stats, [&](u32 done, u32 total) {
         std::fprintf(stderr, "tiles %u/%u, %.1f s\n", done, total, seconds());
       });
       std::fprintf(stderr, "%u tiles, %.0f inflow sites, lowered up to %.2f m, raised up to %.2f m\n", stats.tiles,
                    stats.inflowSites, stats.maxLowered, stats.maxRaised);
-      id = cms::PlanetAsset::bake(output, coarse->radius, level,
-                                  [&](cms::PlanetAsset::Direction d) { return faces.sample(d); });
+      id = cms::PlanetAsset::bake(
+        output, coarse->radius, level, [&](cms::PlanetAsset::Direction d) { return refined.elevation.sample(d); },
+        std::cref(refined.flow));
     }
-    if (!erode && !refine) id = cms::PlanetAsset::bake(output, radius, level, cms::PlanetAsset::synthetic);
-    if (erode || refine) std::fprintf(stderr, "baked in %.1f s\n", seconds());
+    if (!erode && from.empty()) id = cms::PlanetAsset::bake(output, radius, level, cms::PlanetAsset::synthetic);
+    if (erode || !from.empty()) std::fprintf(stderr, "baked in %.1f s\n", seconds());
     for (auto b : id) std::printf("%02x", b);
     std::puts("");
   } catch (const std::exception& e) {

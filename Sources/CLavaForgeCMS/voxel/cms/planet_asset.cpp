@@ -21,8 +21,19 @@ namespace {
 constexpr u32 N = PlanetAsset::cells, side = N + 1;
 constexpr u32 magic = 0x4e50464c; // LFPN
 constexpr u32 version = 1;
-constexpr size_t headerSize = 48, entrySize = 44;
+constexpr size_t headerSize = 56, entrySize = 44, flowEntrySize = 20;
+// The ID covers the header up to the ID itself, then every decoded tile.
+constexpr size_t identityBytes = 32;
 using Tile = std::array<float, side * side>;
+using FlowTile = std::array<PlanetAsset::FlowSample, side * side>;
+static_assert(sizeof(PlanetAsset::FlowSample) == 4 && sizeof(FlowTile) == PlanetAsset::tileBytes);
+
+// A tile range beside the elevation: where its payload is and its hash.
+struct FlowEntry {
+  u64 offset;
+  u32 bytes;
+  u64 hash;
+};
 
 struct Entry {
   u64 offset;
@@ -85,7 +96,45 @@ Location locate(const vec3& p) {
           std::sqrt(a[0]*a[0] + a[1]*a[1] + a[2]*a[2])};
 }
 
+// Corners decoded to quantities that interpolate linearly: the direction
+// vector, log area and deposit.
+PlanetAsset::Flow interpolateFlow(const FlowTile& tile, double x, double y) {
+  const u32 i = std::min(u32(x), N - 1), j = std::min(u32(y), N - 1);
+  const double fx = x - i, fy = y - j;
+  double u = 0, v = 0, logArea = 0, deposit = 0;
+  for (u32 k = 0; k < 4; ++k) {
+    const double w = (k & 1 ? fx : 1 - fx) * (k & 2 ? fy : 1 - fy);
+    const auto& s = tile[(j + (k >> 1)) * side + i + (k & 1)];
+    const auto f = s.decode();
+    u += w * f.u;
+    v += w * f.v;
+    logArea += w * s.area;
+    deposit += w * f.deposit;
+  }
+  return {float(u), float(v), logArea > 0 ? float(std::exp2(logArea / 6)) : 0.0f, float(deposit)};
+}
+
 } // namespace
+
+PlanetAsset::FlowSample PlanetAsset::FlowSample::encode(const Flow& f) {
+  const auto snorm = [](double x) { return i8(std::lround(std::clamp(x, -1.0, 1.0) * 127)); };
+  FlowSample s;
+  const double length = std::hypot(double(f.u), double(f.v));
+  if (length > 0) {
+    s.u = snorm(f.u / length);
+    s.v = snorm(f.v / length);
+  }
+  s.area = f.area >= 1 ? u8(std::min<long>(255, std::lround(std::log2(double(f.area)) * 6))) : 0;
+  const double d = std::min(1.0, std::abs(double(f.deposit)) / 16);
+  s.deposit = snorm(std::copysign(std::sqrt(d), double(f.deposit)));
+  return s;
+}
+
+PlanetAsset::Flow PlanetAsset::FlowSample::decode() const {
+  const double d = deposit / 127.0;
+  return {float(u / 127.0), float(v / 127.0), area ? float(std::exp2(area / 6.0)) : 0.0f,
+          float(std::copysign(16 * d * d, d))};
+}
 
 PlanetAsset::Direction PlanetAsset::direction(u32 face, double u, double v) {
   check(face < 6 && std::abs(u) <= 1 && std::abs(v) <= 1, "invalid cube coordinates");
@@ -108,7 +157,8 @@ double PlanetAsset::synthetic(Direction d) {
        - 130 * std::exp(-600*valley*valley) + 12 * std::sin(73*x + 19*y) * std::cos(47*z);
 }
 
-ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, const Height& height) {
+ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, const Height& height,
+                            const Channels& channels) {
   check(level <= maxLevel && std::isfinite(radius) && radius > 0 && height, "invalid bake parameters");
   std::string temp = path + ".XXXXXX";
   const int fd = mkstemp(temp.data());
@@ -118,8 +168,9 @@ ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, c
     std::ostream out(&buffer);
     out.exceptions(std::ios::badbit | std::ios::failbit);
     std::vector<Entry> entries(start(level + 1));
+    std::vector<FlowEntry> flowEntries(channels ? entries.size() : 0);
     std::vector<double> delta(entries.size());
-    u64 offset = headerSize + entrySize * entries.size();
+    u64 offset = headerSize + entrySize * entries.size() + flowEntrySize * flowEntries.size();
     out.seekp(offset);
     page::Writer meta;
     meta.put(magic);
@@ -127,8 +178,11 @@ ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, c
     meta.put(N);
     meta.put(level);
     meta.put(radius);
+    meta.put(u32(channels ? 1 : 0));
+    meta.put(u32(0));
     std::unique_ptr<XXH3_state_t, decltype(&XXH3_freeState)> state(XXH3_createState(), XXH3_freeState);
     check(state && XXH3_128bits_reset(state.get()) == XXH_OK, "cannot initialise hash");
+    check(meta.bytes.size() == identityBytes, "header layout");
     XXH3_128bits_update(state.get(), meta.bytes.data(), meta.bytes.size());
     std::vector<u8> scratch;
     Tile tile;
@@ -150,6 +204,21 @@ ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, c
         e.offset = offset;
         e.bytes = u32(payload.size());
         e.hash = XXH3_64bits(payload.data(), payload.size());
+        out.write(reinterpret_cast<const char*>(payload.data()), e.bytes);
+        offset += e.bytes;
+      }
+    }
+    // Channels follow every elevation tile, in the same order.
+    FlowTile flow;
+    for (u32 l = 0; channels && l <= level; ++l) {
+      const u32 n = 1u << l;
+      for (u32 face = 0; face < 6; ++face) for (u32 y = 0; y < n; ++y) for (u32 x = 0; x < n; ++x) {
+        for (u32 j = 0; j <= N; ++j) for (u32 i = 0; i <= N; ++i)
+          flow[j*side + i] = FlowSample::encode(channels(face, l, x*N + i, y*N + j));
+        XXH3_128bits_update(state.get(), flow.data(), tileBytes);
+        auto payload = page::encode({reinterpret_cast<const u8*>(flow.data()), tileBytes}, scratch);
+        auto& e = flowEntries[indexOf(l, face, x, y)];
+        e = {offset, u32(payload.size()), XXH3_64bits(payload.data(), payload.size())};
         out.write(reinterpret_cast<const char*>(payload.data()), e.bytes);
         offset += e.bytes;
       }
@@ -181,6 +250,11 @@ ContentId PlanetAsset::bake(const std::string& path, double radius, u32 level, c
       meta.put(e.slope);
       meta.put(e.error);
     }
+    for (const auto& e : flowEntries) {
+      meta.put(e.offset);
+      meta.put(e.bytes);
+      meta.put(e.hash);
+    }
     const u64 checksum = XXH3_64bits(meta.bytes.data(), meta.bytes.size());
     std::memcpy(meta.bytes.data() + headerSize - 8, &checksum, 8);
     out.seekp(0);
@@ -200,11 +274,13 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
   double radius, inner, outer, bound;
   u32 last;
   std::vector<Entry> entries;
+  std::vector<FlowEntry> flowEntries; // empty without channels
   std::array<double, maxLevel + 1> errors{};
   std::array<std::shared_ptr<const Tile>, 6> roots;
   // Tile reads never hold the cache lock, so mesh workers that miss
   // different tiles read them concurrently.
   std::shared_ptr<page::Cache<Tile>> cache = std::make_shared<page::Cache<Tile>>();
+  std::shared_ptr<page::Cache<FlowTile>> flowCache = std::make_shared<page::Cache<FlowTile>>();
   inline static std::atomic<u64> nextSerial{1};
   const u64 serial = nextSerial++;
 
@@ -217,11 +293,14 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
     check(h.get<u32>() == magic && h.get<u32>() == version && h.get<u32>() == N, "unsupported format");
     last = h.get<u32>();
     radius = h.get<double>();
+    const u32 layers = h.get<u32>();
+    check(h.get<u32>() == 0 && layers <= 1, "unsupported channels");
     check(last <= maxLevel && std::isfinite(radius) && radius > 0, "invalid domain");
     id = h.get<ContentId>();
     const auto checksum = h.get<u64>();
     const auto count = start(last + 1);
-    u64 next = headerSize + entrySize * count;
+    const u32 flowCount = layers ? count : 0;
+    u64 next = headerSize + entrySize * count + flowEntrySize * flowCount;
     check(next <= u64(size), "truncated directory");
     meta.resize(next);
     std::memset(meta.data() + headerSize - 8, 0, 8);
@@ -248,6 +327,13 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
         next += e.bytes;
       }
     }
+    flowEntries.reserve(flowCount);
+    for (u32 k = 0; k < flowCount; ++k) {
+      FlowEntry e{r.get<u64>(), r.get<u32>(), r.get<u64>()};
+      check(e.offset == next && e.bytes && e.bytes <= tileBytes, "invalid channel range");
+      flowEntries.push_back(e);
+      next += e.bytes;
+    }
     check(next == u64(size), "invalid file size");
     // Cube projection has Jacobian norm <= 3 / |p|. Fade displacement
     // inside the inscribed sphere to remove its singularity at the centre.
@@ -255,6 +341,9 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
     check(std::isfinite(bound), "invalid slope");
     const size_t capacity = budget / tileBytes > 6 ? budget / tileBytes - 6 : 0;
     cache->setBudget(capacity * tileBytes);
+    // Channels serve materials and surface detail near the camera; a
+    // quarter of the elevation budget covers that view.
+    flowCache->setBudget(budget / 4);
     for (u32 face = 0; face < 6; ++face) roots[face] = read(face);
   }
 
@@ -281,6 +370,31 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
     return tile;
   } catch (const std::runtime_error& e) {
     throw ReadError("planet tile " + std::to_string(key) + ": " + e.what());
+  }
+
+  mutable std::atomic<u64> flowReads{0};
+  std::shared_ptr<const FlowTile> readFlow(u32 key) const try {
+    const auto& e = flowEntries[key];
+    auto bytes = page::read(file, e.offset, e.bytes, tileBytes, [&](const auto& payload) {
+      return XXH3_64bits(payload.data(), payload.size()) == e.hash;
+    });
+    auto tile = std::make_shared<FlowTile>();
+    std::memcpy(tile->data(), bytes.data(), tileBytes);
+    ++flowReads;
+    return tile;
+  } catch (const std::runtime_error& e) {
+    throw ReadError("planet channel tile " + std::to_string(key) + ": " + e.what());
+  }
+
+  Flow flow(const Location& loc, u32 level) {
+    const u32 n = 1u << level;
+    const double x = (loc.u + 1) * (0.5 * n), y = (loc.v + 1) * (0.5 * n);
+    const u32 i = std::min(u32(x), n - 1), j = std::min(u32(y), n - 1);
+    const u32 key = indexOf(level, loc.face, i, j);
+    const auto tile = flowCache->get(key, [self = shared_from_this(), key] {
+      return std::pair{self->readFlow(key), tileBytes};
+    });
+    return interpolateFlow(*tile, (x - i) * N, (y - j) * N);
   }
 
   page::Cache<Tile>::Load loader(u32 key) const {
@@ -378,7 +492,15 @@ double PlanetAsset::elevation(u32 face, double u, double v, u32 level) const {
 PlanetAsset::Stats PlanetAsset::stats() const {
   const auto c = store_->cache->stats();
   return {(6 + store_->cache->size()) * tileBytes, 6 * tileBytes, store_->diskReads.load(), c.evictions,
-          c.prefetchReads, c.prefetchHits};
+          c.prefetchReads, c.prefetchHits, store_->flowReads.load()};
+}
+
+bool PlanetAsset::hasChannels() const { return !store_->flowEntries.empty(); }
+
+PlanetAsset::Flow PlanetAsset::flow(u32 face, double u, double v, u32 level) const {
+  check(hasChannels(), "no flow channels");
+  check(face < 6 && std::abs(u) <= 1 && std::abs(v) <= 1 && level < levels(), "invalid tile coordinates");
+  return store_->flow({face, u, v, 0}, level);
 }
 
 void PlanetAsset::prefetch(const vec3& eye, float focalPx, float pixelError, float cellSize, size_t budget) const {

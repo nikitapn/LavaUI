@@ -21,9 +21,33 @@ public:
   using Direction = std::array<double, 3>;
   using Height = std::function<double(Direction)>;
 
+  // Where water runs, stored beside the elevation by an eroding bake. A
+  // separate tile range with its own cache: geometry never reads it.
+  struct Flow {
+    // Downstream, as components along the unit lattice axes of the face's
+    // U and V (not orthogonal near corners): unit length, or zero.
+    float u = 0, v = 0;
+    float area = 0;      // upstream drainage area, m²; 0 below 1 m²
+    float deposit = 0;   // metres of ground the bake deposited (+) or eroded (-)
+  };
+  // 4 bytes per vertex. Area keeps a sixth of an octave, and deposit is
+  // square-root companded to ±16 m: 1 mm steps near zero, 0.25 m at 16 m.
+  struct FlowSample {
+    i8 u = 0, v = 0;
+    u8 area = 0;
+    i8 deposit = 0;
+    static FlowSample encode(const Flow& flow);
+    Flow decode() const;
+  };
+  // Flow at lattice vertex (i, j) of `level`, both in [0, 64 << level]. A
+  // coarse vertex should summarise its footprint, so it is the caller's
+  // to aggregate: rivers vanish if coarse levels only point sample.
+  using Channels = std::function<Flow(u32 face, u32 level, u32 i, u32 j)>;
+
   // Height is a deterministic function of a unit direction in planet space.
   // The baker keeps one decoded tile and the directory metadata in memory.
-  static ContentId bake(const std::string& path, double radius, u32 level, const Height& height);
+  static ContentId bake(const std::string& path, double radius, u32 level, const Height& height,
+                        const Channels& channels = {});
   static double synthetic(Direction dir);
   static Direction direction(u32 face, double u, double v);
 
@@ -32,10 +56,14 @@ public:
   double outerRadius() const;
   u32 levels() const;
   double elevation(u32 face, double u, double v, u32 level) const;
+  bool hasChannels() const;
+  // Bilinear in direction, log area and deposit. Throws without channels.
+  Flow flow(u32 face, double u, double v, u32 level) const;
   struct Stats {
     size_t residentBytes, pinnedBytes;
     u64 reads, evictions; // reads include the roots and every prefetch
     u64 prefetchReads, prefetchHits;
+    u64 flowReads; // channel tiles read, which elevation queries never cause
   };
   Stats stats() const;
   // Read ahead the tiles a cut from this view is likely to sample, nearest

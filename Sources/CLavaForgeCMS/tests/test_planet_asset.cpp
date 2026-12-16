@@ -182,7 +182,7 @@ TEST(CmsPlanetAsset, FailedFineReadKeepsLastPublication) {
   auto data = bytes(example);
   // Damage all fine payloads while preserving the six roots and directory.
   u64 firstFine;
-  std::memcpy(&firstFine, data.data() + 48 + 6 * 44, sizeof firstFine);
+  std::memcpy(&firstFine, data.data() + 56 + 6 * 44, sizeof firstFine); // header, then the six roots
   ASSERT_LT(firstFine, data.size());
   std::fill(data.begin() + firstFine, data.end(), 0);
   std::ofstream(file.path, std::ios::binary).write(data.data(), data.size());
@@ -213,4 +213,39 @@ TEST(CmsPlanetAsset, FailedFineReadKeepsLastPublication) {
   lf_cms_dirty_chunks(volume, &ids, &count);
   EXPECT_EQ(count, 0u);
   lf_cms_destroy(volume);
+}
+
+TEST(CmsPlanetAsset, FlowChannelsRoundTripAndStayOffTheGeometryPath) {
+  // Flow along +U with area growing along it and a deposit rising along V,
+  // as functions of the lattice so every level samples the same field.
+  const auto channels = [](u32 face, u32 level, u32 i, u32 j) {
+    const double n = double(PlanetAsset::cells << level);
+    return PlanetAsset::Flow{1, 0, float(std::exp2(4 + 20 * i / n)), float(face) + float(8 * j / n - 4)};
+  };
+  Temp plain, flowing;
+  const auto plainId = PlanetAsset::bake(plain.path, 10000, 2, PlanetAsset::synthetic);
+  const auto flowId = PlanetAsset::bake(flowing.path, 10000, 2, PlanetAsset::synthetic, channels);
+  EXPECT_NE(plainId, flowId) << "level 3 detail reads the channels, so they are part of the terrain";
+  EXPECT_FALSE(PlanetAsset(plain.path).hasChannels());
+  EXPECT_THROW(PlanetAsset(plain.path).flow(0, 0, 0, 0), std::runtime_error);
+
+  PlanetAsset a(flowing.path);
+  ASSERT_TRUE(a.hasChannels());
+  EXPECT_EQ(a.elevation(2, 0.3, -0.4, 2), PlanetAsset(plain.path).elevation(2, 0.3, -0.4, 2));
+  // Elevation and density probes alone never read a channel tile.
+  const auto density = a.source().density;
+  for (int k = 0; k < 200; ++k) density(vec3(10000.f * std::cos(k * 0.1f), 50.f * k, 9000.f * std::sin(k * 0.1f)));
+  EXPECT_EQ(a.stats().flowReads, 0u);
+
+  for (u32 level = 0; level < 3; ++level)
+    for (u32 face = 0; face < 6; ++face) {
+      const auto f = a.flow(face, 0.25, -0.5, level);
+      const auto want = channels(face, level, u32(0.625 * (64 << level)), u32(0.25 * (64 << level)));
+      EXPECT_NEAR(f.u, 1, 0.01);
+      EXPECT_NEAR(f.v, 0, 0.01);
+      EXPECT_NEAR(std::log2(f.area), std::log2(want.area), 0.1);
+      // Square-root companding: about 1% of the value at this size.
+      EXPECT_NEAR(f.deposit, want.deposit, 0.02 * std::abs(want.deposit) + 0.01);
+    }
+  EXPECT_GT(a.stats().flowReads, 0u);
 }

@@ -31,7 +31,8 @@ layout(std140, binding = 0) uniform Params {
     float seaLevel;
     float wetTalus;
     float wetFlow;
-    float pad2, pad3, pad4;
+    float average;
+    float pad3, pad4;
 } p;
 
 layout(std430, binding = 1) buffer Terrain { float terrain[]; };
@@ -40,8 +41,9 @@ layout(std430, binding = 3) buffer Sediment { float sediment[]; };
 layout(std430, binding = 4) readonly buffer Metric { vec4 metric[]; }; // +x m, +y m, area m²
 layout(std430, binding = 5) readonly buffer Inflow { float inflow[]; };
 layout(std430, binding = 6) buffer Flux { vec4 flux[]; };          // -x, +x, -y, +y
-layout(std430, binding = 7) buffer Velocity { vec4 velocity[]; };  // vx, vy, sine of slope
+layout(std430, binding = 7) buffer Velocity { vec4 velocity[]; };  // vx, vy, sine of slope, lowest neighbour
 layout(std430, binding = 8) buffer Scratch { float scratch[]; };
+layout(std430, binding = 9) buffer Discharge { vec2 discharge[]; }; // mean velocity times depth
 
 int side;
 uint tile;
@@ -108,8 +110,15 @@ void waterPass(int x, int y) {
     else if (y == side - 1) gy = (terrain[c] - terrain[at(x, y - 1)]) / my(at(x, y - 1));
     else gy = (terrain[at(x, y + 1)] - terrain[at(x, y - 1)]) / (my(at(x, y - 1)) + my(c));
     float g2 = gx * gx + gy * gy;
+    float lowest = terrain[c];
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+            int qx = x + dx, qy = y + dy;
+            if (qx >= 0 && qx < side && qy >= 0 && qy < side) lowest = min(lowest, terrain[at(qx, qy)]);
+        }
     water[c] = d1;
-    velocity[c] = vec4(vx, vy, sqrt(g2 / (1.0 + g2)), 0.0);
+    if (p.average > 0.0) discharge[c] += vec2(p.average * (vx * mean), p.average * (vy * mean));
+    velocity[c] = vec4(vx, vy, sqrt(g2 / (1.0 + g2)), lowest);
 }
 
 void erodePass(int x, int y) {
@@ -121,7 +130,7 @@ void erodePass(int x, int y) {
     float depth = min(1.0, water[c] / p.depthScale);
     float cap = p.capacity * max(v.z, p.minSine) * speed * depth;
     if (cap > s) {
-        float e = min(p.dissolve * p.dt * (cap - s), p.maxErode);
+        float e = min(min(p.dissolve * p.dt * (cap - s), p.maxErode), max(0.0, b - v.w));
         b -= e;
         s += e;
     } else {

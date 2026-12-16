@@ -68,10 +68,10 @@ TEST(CmsErosionRefine, BlendReproducesAnAgreedChangeAcrossSeamsAndCorners) {
   auto p = small();
   RefineStats stats;
   const auto base = refine(coarse(), [&] { auto q = p; q.steps = 0; return q; }(),
-                           [](TileBatch&, const TileParams&, u32) {});
+                           [](TileBatch&, const TileParams&, u32) {}).elevation;
   const auto raised = refine(coarse(), p, [](TileBatch& b, const TileParams&, u32) {
     for (float& h : b.terrain) h += 2.0f + 0.01f * h;
-  }, &stats);
+  }, &stats).elevation;
   EXPECT_EQ(stats.tiles, 96u);
   const u32 n = base.intervals();
   double worst = 0;
@@ -88,8 +88,8 @@ TEST(CmsErosionRefine, SeamsAgreeAndTheRunRepeats) {
   const auto p = small();
   const Simulator cpu = [](TileBatch& b, const TileParams& t, u32 steps) { simulate(b, t, steps); };
   RefineStats stats;
-  const auto a = refine(coarse(), p, cpu, &stats);
-  const auto b = refine(coarse(), p, cpu);
+  const auto a = refine(coarse(), p, cpu, &stats).elevation;
+  const auto b = refine(coarse(), p, cpu).elevation;
   const u32 n = a.intervals();
   EXPECT_GT(stats.inflowSites, 0) << "rivers from level 1 enter some tiles";
   EXPECT_GT(stats.maxLowered, 0.0);
@@ -114,14 +114,127 @@ TEST(CmsErosionRefine, PreviewTilesLeaveTheRestAtTheBase) {
   auto p = small();
   p.only = {5};
   const auto base = refine(coarse(), [&] { auto q = p; q.steps = 0; q.only = {}; return q; }(),
-                           [](TileBatch&, const TileParams&, u32) {});
+                           [](TileBatch&, const TileParams&, u32) {}).elevation;
   RefineStats stats;
   const auto preview = refine(coarse(), p, [](TileBatch& b, const TileParams&, u32) {
     for (float& h : b.terrain) h += 1.0f;
-  }, &stats);
+  }, &stats).elevation;
   EXPECT_EQ(stats.tiles, 1u);
   // Tile 5 is face 0, second row, second column: its core is [16, 32]².
   EXPECT_FLOAT_EQ(preview.at(0, 24, 24), base.at(0, 24, 24) + 1.0f);
   EXPECT_FLOAT_EQ(preview.at(0, 56, 56), base.at(0, 56, 56));
   EXPECT_FLOAT_EQ(preview.at(3, 24, 24), base.at(3, 24, 24));
+}
+
+namespace {
+
+// d(direction)/du and /dv on a face, continued past its edge like the tiles.
+std::array<double, 3> unprojected(u32 face, double u, double v) {
+  std::array<double, 3> d;
+  d[face / 2] = face % 2 ? -1 : 1;
+  d[(face / 2 + 1) % 3] = u;
+  d[(face / 2 + 2) % 3] = v;
+  const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  for (double& c : d) c /= l;
+  return d;
+}
+
+// A stored flow direction as a unit vector in space.
+std::array<double, 3> inSpace(u32 face, u32 n, u32 i, u32 j, const PlanetAsset::Flow& f) {
+  const double u = 2.0 * i / n - 1, v = 2.0 * j / n - 1, h = 1e-4;
+  const auto a = unprojected(face, u + h, v), b = unprojected(face, u - h, v);
+  const auto c = unprojected(face, u, v + h), e = unprojected(face, u, v - h);
+  std::array<double, 3> eu, ev, out;
+  for (u32 k = 0; k < 3; ++k) {
+    eu[k] = a[k] - b[k];
+    ev[k] = c[k] - e[k];
+  }
+  const double lu = std::sqrt(eu[0] * eu[0] + eu[1] * eu[1] + eu[2] * eu[2]);
+  const double lv = std::sqrt(ev[0] * ev[0] + ev[1] * ev[1] + ev[2] * ev[2]);
+  for (u32 k = 0; k < 3; ++k) out[k] = f.u * eu[k] / lu + f.v * ev[k] / lv;
+  const double l = std::sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]);
+  for (double& x : out) x = l > 0 ? x / l : 0;
+  return out;
+}
+
+} // namespace
+
+TEST(CmsErosionRefine, FlowRunsDownhillAndAgreesAcrossSeams) {
+  auto p = small();
+  p.steps = 256; // half of it averaged
+  const Simulator cpu = [](TileBatch& b, const TileParams& t, u32 steps) { simulate(b, t, steps); };
+  const auto r = refine(coarse(), p, cpu);
+  const u32 n = r.elevation.intervals();
+  // Downhill wherever water runs: the flow against the ground gradient.
+  u32 running = 0, downhill = 0;
+  for (u32 face = 0; face < 6; ++face)
+    for (u32 j = 1; j < n; ++j)
+      for (u32 i = 1; i < n; ++i) {
+        const auto f = r.flow(face, 0, i, j);
+        // Cells here are about 600 m².
+        if (f.area < 300 || r.elevation.at(face, i, j) <= 0) continue;
+        const double gx = r.elevation.at(face, i + 1, j) - r.elevation.at(face, i - 1, j);
+        const double gy = r.elevation.at(face, i, j + 1) - r.elevation.at(face, i, j - 1);
+        ++running;
+        downhill += f.u * gx + f.v * gy < 0;
+      }
+  ASSERT_GT(running, 1000u);
+  EXPECT_GT(downhill, 0.95 * running) << running;
+  // Both faces of a seam store the same direction in space.
+  u32 pairs = 0, agree = 0;
+  forEachSeamPair(n, [&](u32 f, u32 i, u32 j, u32 g, u32 i2, u32 j2) {
+    const auto a = r.flow(f, 0, i, j), b = r.flow(g, 0, i2, j2);
+    if (a.area < 300) return;
+    ++pairs;
+    const auto x = inSpace(f, n, i, j, a), y = inSpace(g, n, i2, j2, b);
+    agree += x[0] * y[0] + x[1] * y[1] + x[2] * y[2] > 0.98;
+    EXPECT_NEAR(std::log2(a.area), std::log2(b.area), 0.2);
+  });
+  ASSERT_GT(pairs, 20u);
+  EXPECT_EQ(agree, pairs);
+}
+
+TEST(CmsErosionRefine, CoarseFlowKeepsTheLargestRiver) {
+  FlowGrid g(2); // 256 intervals per face edge
+  g.at(3, 101, 57) = PlanetAsset::FlowSample::encode({0, -1, 1e8, 2});
+  g.at(3, 100, 57) = PlanetAsset::FlowSample::encode({1, 0, 1e3, 0});
+  g.summarise();
+  // Level 1 vertex (50, 28) covers fine vertices 99..101 by 55..57.
+  const auto f = g(3, 1, 50, 28);
+  EXPECT_NEAR(std::log2(f.area), std::log2(1e8), 0.1);
+  EXPECT_NEAR(f.v, -1, 0.02) << "the larger river decides the direction";
+  EXPECT_NEAR(f.deposit, 2.0 / 9, 0.02);
+  EXPECT_NEAR(std::log2(g(3, 0, 25, 14).area), std::log2(1e8), 0.1);
+  EXPECT_EQ(g(3, 0, 40, 40).area, 0);
+}
+
+TEST(CmsErosionRefine, LevelOneFlowPointsAtReceivers) {
+  // Planet level 0 is 64 intervals per face edge.
+  const SphereGrid grid(64, 1000);
+  Params p;
+  p.steps = 5;
+  p.relief = 150;
+  p.uplift = 2e-3;
+  const auto level1 = snapshot(grid, p, erode(grid, synthetic(grid, p), p));
+  const auto flow = flowOf(grid, level1, 0);
+  u32 checked = 0;
+  for (u32 face = 0; face < 6; ++face)
+    for (u32 j = 1; j < 64; ++j)
+      for (u32 i = 1; i < 64; ++i) {
+        const u32 v = grid.vertex(face, i, j), r = level1.receiver[v];
+        const auto f = flow(face, 0, i, j);
+        if (r == v) {
+          EXPECT_EQ(f.u, 0);
+          continue;
+        }
+        // The receiver is one of the eight lattice neighbours on this face.
+        for (int dj = -1; dj <= 1; ++dj)
+          for (int di = -1; di <= 1; ++di)
+            if (grid.vertex(face, i + di, j + dj) == r) {
+              EXPECT_GT(f.u * di + f.v * dj, 0.7 * std::hypot(di, dj));
+              ++checked;
+            }
+        EXPECT_NEAR(std::log2(f.area), std::log2(level1.area[v]), 0.1);
+      }
+  EXPECT_GT(checked, 1000u);
 }

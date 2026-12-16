@@ -12,11 +12,11 @@ namespace cms::erosion {
 
 namespace {
 
-constexpr u32 kBindings = 9;
+constexpr u32 kBindings = 10;
 constexpr u32 kGroup = 16;
-// Steps per submission: about 0.45 s of GPU time for a batch of 16 tiles of
-// 609² on a laptop RTX 3060, short enough to share a queue with rendering.
-constexpr u32 kStepsPerSubmit = 64;
+// Steps per submission (kStepsPerSubmit): about 0.45 s of GPU time for a
+// batch of 16 tiles of 609² on a laptop RTX 3060, short enough to share a
+// queue with rendering.
 
 void check(VkResult r, const char* what) {
   if (r != VK_SUCCESS) throw std::runtime_error(std::string("GpuTileEroder: ") + what + " failed (" + std::to_string(r) + ")");
@@ -106,7 +106,7 @@ GpuTileEroder::~GpuTileEroder() {
   if (!ctx_.device) return;
   vkDeviceWaitIdle(ctx_.device);
   for (Buffer* b : {&params_, &terrain_, &water_, &sediment_, &metric_, &inflow_, &flux_, &velocity_, &scratch_,
-                    &staging_, &results_})
+                    &discharge_, &staging_, &results_})
     destroy(*b);
   vkDestroyFence(ctx_.device, fence_, nullptr);
   vkDestroyCommandPool(ctx_.device, cmdPool_, nullptr);
@@ -188,19 +188,22 @@ void GpuTileEroder::simulate(TileBatch& batch, const TileParams& params, u32 ste
   ensure(params_, sizeof(TileParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
   for (Buffer* b : {&terrain_, &water_, &sediment_, &inflow_, &scratch_}) ensure(*b, scalar, storage, Memory::Device);
   for (Buffer* b : {&metric_, &flux_, &velocity_}) ensure(*b, vector, storage, Memory::Device);
+  ensure(discharge_, scalar * 2, storage, Memory::Device);
   ensure(staging_, scalar * 8, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
-  ensure(results_, scalar * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+  ensure(results_, scalar * 6, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
 
   TileParams uniform = params;
   uniform.side = batch.side;
   uniform.tiles = batch.tiles;
   std::memcpy(params_.mapped, &uniform, sizeof uniform);
 
-  Buffer* bound[kBindings] = {&params_, &terrain_, &water_, &sediment_, &metric_, &inflow_, &flux_, &velocity_, &scratch_};
+  Buffer* bound[kBindings] = {&params_, &terrain_, &water_,    &sediment_, &metric_,
+                              &inflow_, &flux_,    &velocity_, &scratch_,  &discharge_};
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet writes[kBindings]{};
   for (u32 i = 0; i < kBindings; ++i) {
-    info[i] = {bound[i]->buffer, 0, i == 0 ? VkDeviceSize(sizeof(TileParams)) : (i == 4 || i == 6 || i == 7 ? vector : scalar)};
+    const VkDeviceSize range = i == 4 || i == 6 || i == 7 ? vector : i == 9 ? scalar * 2 : scalar;
+    info[i] = {bound[i]->buffer, 0, i == 0 ? VkDeviceSize(sizeof(TileParams)) : range};
     writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[i].dstSet = set_;
     writes[i].dstBinding = i;
@@ -230,15 +233,22 @@ void GpuTileEroder::simulate(TileBatch& batch, const TileParams& params, u32 ste
   vkCmdFillBuffer(upload_, flux_.buffer, 0, vector, 0);
   vkCmdFillBuffer(upload_, velocity_.buffer, 0, vector, 0);
   vkCmdFillBuffer(upload_, scratch_.buffer, 0, scalar, 0);
+  vkCmdFillBuffer(upload_, discharge_.buffer, 0, scalar * 2, 0);
   computeBarrier(upload_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   check(vkEndCommandBuffer(upload_), "end");
   submit(upload_);
 
   const u32 groups = (batch.side + kGroup - 1) / kGroup;
+  const u32 from = averageStart(steps);
   u32 recorded = 0;
   for (u32 done = 0; done < steps;) {
     const u32 chunk = std::min(kStepsPerSubmit, steps - done);
+    // Chunks start on multiples of kStepsPerSubmit, as averageStart does, so
+    // the weight is constant within one. The fence has signalled, so the
+    // uniform is free to change.
+    uniform.average = done >= from ? 1.0f / float(steps - from) : 0.0f;
+    std::memcpy(params_.mapped, &uniform, sizeof uniform);
     if (chunk != recorded) {
       // Recorded once per chunk length and resubmitted: the state lives on
       // the device, so every chunk is the same commands.
@@ -269,6 +279,8 @@ void GpuTileEroder::simulate(TileBatch& batch, const TileParams& params, u32 ste
     const VkBufferCopy region{0, i * scalar, scalar};
     vkCmdCopyBuffer(readback_, sources[i], results_.buffer, 1, &region);
   }
+  const VkBufferCopy dischargeRegion{0, 4 * scalar, 2 * scalar};
+  vkCmdCopyBuffer(readback_, discharge_.buffer, results_.buffer, 1, &dischargeRegion);
   computeBarrier(readback_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
                  VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
   check(vkEndCommandBuffer(readback_), "end");
@@ -277,6 +289,8 @@ void GpuTileEroder::simulate(TileBatch& batch, const TileParams& params, u32 ste
   const auto* out = static_cast<const float*>(results_.mapped);
   std::memcpy(batch.water.data(), out + n, scalar);
   std::memcpy(batch.sediment.data(), out + 2 * n, scalar);
+  batch.discharge.resize(n * 2);
+  std::memcpy(batch.discharge.data(), out + 4 * n, 2 * scalar);
   // The last thermal change belongs to the ground, as in simulate().
   for (size_t c = 0; c < n; ++c) batch.terrain[c] = out[c] + out[3 * n + c];
   lastGpuMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
