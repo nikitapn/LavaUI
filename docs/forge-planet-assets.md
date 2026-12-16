@@ -611,10 +611,39 @@ buffer:
   steps toward the eye, so ground a few decimetres under the sea does not
   z-fight it.
 
+Water stands only where the planet's water map says
+(`voxel/cms/water_map.cpp`). The engine floods the planet's elevation at
+level 4, 1,024 cells per face edge or about 15 m, in about a second on a
+background thread. It does so when the ocean is turned on, the sea level
+moves or the planet changes, and keeps drawing the old map until the new
+one lands:
+
+- The sea is all ground at or below sea level, as level 1 erosion counts
+  it. The bake carved no outlets for basins below sea level, so filling
+  them to their rims instead turned 32% of `Refined.planet` into lake,
+  against 0.9% this way.
+- Every other enclosed depression fills to the level it spills at
+  (Priority-Flood without an epsilon, so flats stay dry).
+- A cell is wet where any of its corners is, at its highest corner's level.
+  The shoreline then falls inside wet cells and the terrain's own depth
+  test draws it.
+
+The map reaches the GPU as an RGBA8 atlas of the levels' float bits, read
+with `texelFetch`. The ocean pass draws the sea sphere only over sea cells.
+The voxel shader tints ground only below a wet cell's level, so a pit
+drilled into a mountain below sea level stays dry and lake beds are seen
+through their lakes. A planet from a recipe alone has no elevation to
+flood, and keeps the sea everywhere below its level.
+
 One ocean is drawn per frame, for the first planet with a sea level. The
-grass rule's shoreline is still the datum, not the sea level. Lakes above
-sea level and rivers are not drawn yet; both can come from the bake's flow
-channels and filled depressions.
+grass rule's shoreline is still the datum, not the sea level. Still to
+come:
+
+- Lake surfaces at their own levels.
+- Re-flooding after CSG edits near water.
+- Rivers.
+
+The map is a height per column, so a flooded cave under rock reads as dry.
 
 ## Identity and format policy
 

@@ -147,6 +147,8 @@ struct GpuLightsBuffer {
   float oceanSphere[4];
   float oceanParams[4];
   float oceanColor[4];
+  float oceanMap[4];
+  float oceanLocal[12];
   GpuLight lights[kMaxLights];
 };
 static_assert(offsetof(GpuLightsBuffer, lights) % 16 == 0, "std430 aligns Light to 16");

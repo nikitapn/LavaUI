@@ -80,7 +80,9 @@ final class Engine: @unchecked Sendable {
         var loadFailed = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
-    private final class Planet {
+    /// Sendable because a PlanetAsset answers reads from any thread (its
+    /// tile cache locks), as generation's workers already rely on.
+    private final class Planet: @unchecked Sendable {
         let handle: OpaquePointer
         init(path: String) throws {
             var error = [CChar](repeating: 0, count: 512)
@@ -93,6 +95,83 @@ final class Engine: @unchecked Sendable {
         deinit { lf_cms_planet_destroy(handle) }
     }
     private var planets: [String: Planet] = [:]
+
+    /// Where a planet with an ocean holds water (lf_cms_planet_water_map), by
+    /// node. Built off the loop thread whenever the planet or its sea level
+    /// changes; until the new map lands, the old one keeps drawing.
+    private struct WaterMapKey: Equatable {
+        var planet: String
+        var seaLevel: Float
+    }
+    private struct WaterMap {
+        var key: WaterMapKey
+        var texture: Int32
+        var cells: UInt32
+    }
+    private var waterMaps: [Int32: WaterMap] = [:]
+    /// What lf_cms_planet_water_map returned, freed with the box.
+    private final class WaterMapBytes: @unchecked Sendable {
+        let bytes: UnsafeMutablePointer<UInt8>
+        let cells: UInt32
+        init(_ bytes: UnsafeMutablePointer<UInt8>, cells: UInt32) {
+            self.bytes = bytes
+            self.cells = cells
+        }
+        deinit { lf_cms_free(bytes) }
+    }
+    /// The map each node wants, and the nodes with one being built: one
+    /// build at a time per node, so a dragged slider costs the last value.
+    private var wantedWaterMaps: [Int32: WaterMapKey] = [:]
+    private var buildingWaterMaps: Set<Int32> = []
+    /// 64 << 4 cells per face edge: about 15 m on a 10 km planet, built in
+    /// about a second.
+    private static let waterMapLevel: UInt32 = 4
+
+    private func requestWaterMap(node id: Int32, key: WaterMapKey) {
+        wantedWaterMaps[id] = key
+        guard !buildingWaterMaps.contains(id), let planet = planets[key.planet] else { return }
+        buildingWaterMaps.insert(id)
+        // `planet` stays alive while the closure holds it.
+        DispatchQueue.global(qos: .utility).async { [self] in
+            var cells: UInt32 = 0
+            var error = [CChar](repeating: 0, count: 256)
+            let built = lf_cms_planet_water_map(planet.handle, Double(key.seaLevel), Self.waterMapLevel,
+                                                &cells, &error, error.count)
+                .map { WaterMapBytes($0, cells: cells) }
+            let message = built == nil ? cText(error) : ""
+            loop.post { [self] in
+                buildingWaterMaps.remove(id)
+                guard let wanted = wantedWaterMaps[id] else { return }
+                if wanted != key {
+                    requestWaterMap(node: id, key: wanted)
+                    return
+                }
+                guard let built, let renderer else {
+                    if !message.isEmpty { log("water map: \(message)") }
+                    return
+                }
+                var uploadError = [CChar](repeating: 0, count: 256)
+                let texture = lf_renderer_create_texture_rgba8(renderer, built.bytes, 6 * built.cells, built.cells, 0,
+                                                               &uploadError, uploadError.count)
+                guard texture >= 0 else {
+                    log("water map upload: \(cText(uploadError))")
+                    return
+                }
+                if let old = waterMaps[id] { lf_renderer_destroy_texture(renderer, old.texture) }
+                waterMaps[id] = WaterMap(key: key, texture: texture, cells: built.cells)
+                dirty = true
+            }
+        }
+    }
+
+    /// The node's water map for this frame: asks for a new one when the
+    /// planet or sea level changed, and draws with whatever map it has.
+    private func waterMap(for node: SceneNode, seaLevel: Float) -> WaterMap? {
+        guard let path = node.voxel?.planetFile else { return nil }
+        let key = WaterMapKey(planet: path, seaLevel: seaLevel)
+        if wantedWaterMaps[node.id] != key { requestWaterMap(node: node.id, key: key) }
+        return waterMaps[node.id].flatMap { $0.key.planet == path ? $0 : nil }
+    }
     private final class Recipe {
         let handle: OpaquePointer
 
@@ -319,6 +398,9 @@ final class Engine: @unchecked Sendable {
 
         renderer = fresh
         textures = newTextures
+        // Textures do not survive the old renderer: build the maps again.
+        waterMaps = [:]
+        wantedWaterMaps = [:]
         scripts.renderer = fresh
         scripts.textures.adopt(scriptTextures)
         meshHandles = handles
@@ -2166,6 +2248,7 @@ final class Engine: @unchecked Sendable {
 
         var cmsDebugLines: [LFOverlayVertex] = []
         var ocean: LFOcean?
+        var oceanNode: Int32?
         for (i, node) in scene.nodes.enumerated() {
             let world = renderWorlds[i]
             if node.id == selected || lit.contains(node.parent) { lit.insert(node.id) }
@@ -2271,8 +2354,19 @@ final class Engine: @unchecked Sendable {
                     o.radius = (planetRadius + seaLevel) * scale
                     copy([0.02, 0.085, 0.11], into: &o.color)
                     o.clarity = 1
+                    o.sea_level = seaLevel
+                    // Rows of the world-to-planet rotation: the world
+                    // matrix's columns, unscaled.
+                    let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),
+                                Vec3(w.c2.x, w.c2.y, w.c2.z)].map { $0.normalized }
+                    copy(axes.flatMap { [$0.x, $0.y, $0.z] }, into: &o.to_local)
+                    if let map = waterMap(for: node, seaLevel: seaLevel) {
+                        o.water_map = map.texture
+                        o.water_map_cells = map.cells
+                    }
                     o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
                     ocean = o
+                    oceanNode = node.id
                 }
                 for chunk in chunkHandles {
                     var instance = LFInstance()
@@ -2394,6 +2488,12 @@ final class Engine: @unchecked Sendable {
         if !topLines.isEmpty {
             overlayLines.append(contentsOf: topLines)
         }
+        // Only the drawn ocean keeps its water map; a map is tens of MB.
+        for (id, map) in waterMaps where id != oceanNode {
+            lf_renderer_destroy_texture(renderer, map.texture)
+            waterMaps[id] = nil
+        }
+        for id in wantedWaterMaps.keys where id != oceanNode { wantedWaterMaps[id] = nil }
         if var ocean {
             lf_renderer_set_ocean(renderer, &ocean)
         } else {

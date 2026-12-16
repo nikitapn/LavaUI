@@ -148,6 +148,21 @@ LFCmsPlanet *lf_cms_planet_load(const char *path, char *error, size_t error_capa
 void lf_cms_planet_destroy(LFCmsPlanet *planet);
 double lf_cms_planet_outer_radius(const LFCmsPlanet *planet);
 
+/// Where the planet holds standing water with its sea at `sea_level` above
+/// the datum radius: the sea (the largest connected stretch of ground below
+/// that level) and every enclosed depression filled to where it spills.
+/// Floods the elevation at `level` (clamped to the asset's finest), which
+/// has 64 << level cells per face edge, and returns them as an RGBA8 atlas
+/// of 6 * cells x cells texels, faces side by side in PlanetAsset order:
+/// each texel the little-endian bits of a float water level above the
+/// datum, -infinity where dry. Free it with lf_cms_free. Returns NULL with
+/// a message in `error` on failure. Seconds of work at level 4: call it off
+/// the render thread.
+uint8_t *lf_cms_planet_water_map(const LFCmsPlanet *planet, double sea_level, uint32_t level,
+                                 uint32_t *out_cells, char *error, size_t error_capacity);
+/// Frees what lf_cms_planet_water_map returned.
+void lf_cms_free(void *ptr);
+
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);
 void lf_cms_recipe_destroy(LFCmsRecipe *recipe);

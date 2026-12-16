@@ -426,8 +426,10 @@ void main() {
 
   // Ground under the ocean is seen through the water above it: the surface
   // pass (ocean.frag) only adds what the surface reflects.
+  // Only under a wet cell of the planet's water map: a pit drilled into a
+  // mountain below sea level stays dry. Lakes stand at their own levels.
   if (vWaxParams.z > 0.5 && oceanOn()) {
-    float depth = gPlanetRadius + vWaxParams.y - length(p);
+    float depth = gPlanetRadius + waterLevelAt(p) - length(p);
     if (depth > 0.0) {
       vec3 up = normalize(vWorld - oceanSphere.xyz);
       lit = underOcean(lit, depth, up, pc.eye.xyz - vWorld, ambientScale);

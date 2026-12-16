@@ -11,6 +11,7 @@
 #include "voxel/cms/planet_asset.hpp"
 #include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
+#include "voxel/cms/water_map.hpp"
 #include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -703,6 +704,26 @@ void lf_cms_planet_destroy(LFCmsPlanet* planet) { delete planet; }
 double lf_cms_planet_outer_radius(const LFCmsPlanet* planet) {
   return planet ? planet->asset.outerRadius() : 0;
 }
+
+uint8_t* lf_cms_planet_water_map(const LFCmsPlanet* planet, double sea_level, uint32_t level,
+                                 uint32_t* out_cells, char* error, size_t error_capacity) {
+  try {
+    if (!planet || !out_cells) throw std::invalid_argument("missing planet");
+    if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
+    const cms::WaterMap map = cms::waterMap(planet->asset, sea_level, level);
+    const std::vector<u8> rgba = map.rgba();
+    auto* out = static_cast<uint8_t*>(std::malloc(rgba.size()));
+    if (!out) throw std::bad_alloc();
+    std::memcpy(out, rgba.data(), rgba.size());
+    *out_cells = map.cells;
+    return out;
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+void lf_cms_free(void* ptr) { std::free(ptr); }
 
 LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capacity) {
   try {

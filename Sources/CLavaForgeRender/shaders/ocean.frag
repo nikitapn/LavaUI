@@ -91,6 +91,10 @@ void main() {
   gl_FragDepth = max(depth - 3.0 / 16777216.0, 0.0);
 
   vec3 q = hit - center;
+  // The sea sphere only over the sea's cells of the water map: a hole in a
+  // mountain crosses sea level in open air, and lakes stand at their own
+  // levels (not drawn here yet).
+  if (abs(waterLevelAt(oceanLocalDir(q)) - oceanMap.z) > 1e-3) discard;
   vec3 up = normalize(q);
   float footprint = max(length(dFdx(hit)), length(dFdy(hit)));
   vec3 slope = waveSlope(q, oceanParams.y, footprint);

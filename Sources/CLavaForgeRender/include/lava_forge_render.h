@@ -403,6 +403,17 @@ typedef struct {
   float clarity;
   /// Seconds, for the waves.
   float time;
+  /// Where the planet holds water: a texture from
+  /// lf_renderer_create_texture_rgba8 holding lf_cms_planet_water_map's
+  /// atlas, and its cells per face edge. With `water_map_cells` 0 all ground
+  /// below `radius` is under water.
+  int32_t water_map;
+  uint32_t water_map_cells;
+  /// The sea's height above the planet's datum radius, as the map stores it.
+  float sea_level;
+  /// Rows of the rotation from world to planet-local directions, the frame
+  /// the map is in. All zero means identity.
+  float to_local[9];
 } LFOcean;
 
 /// The ocean for the frames after this, or NULL for none. One ocean at a

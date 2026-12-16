@@ -252,7 +252,8 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
   // takes it as given, since |eye - centre|^2 - r^2 in float at a 10 km
   // radius cancels to metres of error near the surface.
   std::memset(dst->oceanSphere, 0, sizeof dst->oceanSphere + sizeof dst->oceanParams +
-                                   sizeof dst->oceanColor);
+                                   sizeof dst->oceanColor + sizeof dst->oceanMap +
+                                   sizeof dst->oceanLocal);
   if (ocean.radius > 0) {
     double d2 = 0;
     for (int i = 0; i < 3; ++i) {
@@ -268,6 +269,15 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanParams[1] = ocean.time;
     dst->oceanParams[2] = 1.0f;
     dst->oceanParams[3] = ocean.clarity > 0 ? ocean.clarity : 1.0f;
+    const bool mapped = ocean.water_map >= 0 && ocean.water_map_cells > 0;
+    dst->oceanMap[0] = mapped ? float(ocean.water_map) : -1.0f;
+    dst->oceanMap[1] = mapped ? float(ocean.water_map_cells) : 0.0f;
+    dst->oceanMap[2] = ocean.sea_level;
+    bool zero = true;
+    for (float x : ocean.to_local) zero = zero && x == 0;
+    for (int r = 0; r < 3; ++r)
+      for (int c = 0; c < 3; ++c)
+        dst->oceanLocal[4 * r + c] = zero ? float(r == c) : ocean.to_local[3 * r + c];
   }
   dst->envTexIndex = envTexIndex;
   dst->envMaxLod = envMaxLod;

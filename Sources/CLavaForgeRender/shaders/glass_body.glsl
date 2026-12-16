@@ -44,6 +44,11 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   vec4 oceanSphere;
   vec4 oceanParams;
   vec4 oceanColor;
+  // The planet's water map (lf_cms_planet_water_map): bindless texture,
+  // cells per face edge (0: none, everything below sea level is wet), sea
+  // level above the datum. oceanLocal: rows of the world-to-planet rotation.
+  vec4 oceanMap;
+  vec4 oceanLocal[3];
   Light lights[];
 };
 #endif
