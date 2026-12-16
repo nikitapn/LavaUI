@@ -21,7 +21,8 @@ template <class T> bool parse(std::string_view s, T& out) {
 int usage() {
   std::fprintf(stderr,
                "usage: planet_bake output.planet [max-level 0..8] [--erode] [--seed N] [--steps N]\n"
-               "                   [--dt years] [--uplift m/yr] [--k erodibility] [--checkpoint path]\n");
+               "                   [--dt years] [--uplift m/yr] [--k erodibility] [--channel-area m2]\n"
+               "                   [--diffusion m2/yr] [--critical-slope gradient] [--checkpoint path]\n");
   return 2;
 }
 
@@ -44,6 +45,9 @@ int main(int argc, char** argv) {
     else if (arg == "--dt") ok = parse(value(), params.dt);
     else if (arg == "--uplift") ok = parse(value(), params.uplift);
     else if (arg == "--k") ok = parse(value(), params.k);
+    else if (arg == "--channel-area") ok = parse(value(), params.channelArea);
+    else if (arg == "--diffusion") ok = parse(value(), params.diffusion);
+    else if (arg == "--critical-slope") ok = parse(value(), params.criticalSlope);
     else if (arg == "--checkpoint") checkpoint = std::string(value());
     else ok = i == 2 && parse(arg, level);
     if (!ok || level > cms::PlanetAsset::maxLevel) return usage();

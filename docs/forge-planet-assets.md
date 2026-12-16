@@ -356,6 +356,31 @@ build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 4 --erode --seed 1 --s
   upstream, where `base` is the receiver's new height, or its water surface
   in a lake or the sea. Lake beds do not incise. Basins are independent, so
   runs of whole basins go to the worker pool.
+- **Hillslopes.** Three terms shape the ground between channels, in this
+  order after each fluvial pass:
+  - Erodibility is scaled by `A² / (A² + Ac²)`, with a channel area `Ac` of
+    500 m², about two cells. Sheet flow then cuts no gully.
+  - Slopes steeper than 0.75 (37°) fail. Four parallel passes lower each
+    land vertex to at most that gradient above its neighbours. The debris
+    is assumed to leave through the channels.
+  - Soil creep (`D` = 0.004 m²/yr) diffuses land elevation implicitly: eight
+    Jacobi iterations of backward Euler, with weights `1/(2d²)` over the quad
+    neighbours. The sea is a fixed boundary. Creep runs last, so it rounds
+    the creases that the slope limit leaves.
+
+  Without these terms every vertex that collected water cut its own
+  one-cell gully. Single-direction routing then aligned them into parallel
+  rills that the bilinear tiles turned into notches. On a 25 m test grid the
+  terms cut cell-scale roughness from 11.3 m to 2.6 m. The values were tuned
+  at the level-4 spacing (15 m) over 200 steps:
+  - A threshold alone let hillslopes grow to median gradients above 1.
+  - `D` of 0.02 or more blurred every valley, because 4 Myr of creep at that
+    rate spreads about 300 m.
+  - Applying the slope limit after creep left planar facets aligned with
+    the lattice.
+
+  `--channel-area`, `--diffusion` and `--critical-slope` set the terms, and
+  zero disables each one.
 - **Output.** The eroded elevation, with lake beds left as basins, goes
   through `PlanetAsset::bake`. The checkpoint stores elevation, water
   surface, drainage area and receivers per vertex, compressed and
@@ -366,13 +391,12 @@ Known limits:
 
 - Vertices below sea level count as ocean even when enclosed, so inland
   basins become seas instead of dry lows.
-- Single-direction routing leaves straight, parallel gullies along the eight
-  lattice directions. Level 2 is meant to break them up.
-- Each step is serial apart from routing and the basin solve. Most of the
-  rest is the flood's heap. A level-4 bake has 6,291,458 vertices at 15.3 m
-  spacing. Its 200 steps took 282 s at 146% CPU on a Ryzen 7 5800H. The
-  planet file is 30.7 MB and the checkpoint 68 MB. Level 3 runs 100 steps in
-  30 s.
+- Channel heads still follow the eight lattice directions. Routing to
+  several neighbours would remove that bias if it shows.
+- Routing, the basin solve and the hillslope passes run in parallel. The
+  flood's heap is the main serial cost. A level-4 bake has 6,291,458
+  vertices at 15.3 m spacing. Its 200 steps took 311 s at 421% CPU on a
+  Ryzen 7 5800H. The planet file is 30.7 MB and the checkpoint 72 MB.
 
 ### Order of work
 

@@ -300,6 +300,61 @@ Drainage drain(const SphereGrid& grid, const std::vector<double>& h, double seaL
   return d;
 }
 
+// Backward Euler for dh/dt = D ∇²h on land, with the sea as a fixed
+// boundary. Weights 1/(2d²) over the 8 quad neighbours reproduce the
+// Laplacian of any quadratic on a square grid, including the cross term.
+// Jacobi iterations keep it parallel and deterministic; a few suffice
+// because the step only needs to damp the shortest wavelengths.
+static void diffuse(const SphereGrid& grid, std::vector<double>& h, double c, double sea) {
+  const u32 n = grid.size();
+  const std::vector<double> old = h;
+  std::vector<double> next(n);
+  for (int iteration = 0; iteration < 8; ++iteration) {
+    parallelFor((n + 4095) / 4096, [&](size_t chunk) {
+      const u32 end = std::min<u32>(n, u32(chunk + 1) * 4096);
+      for (u32 v = u32(chunk) * 4096; v < end; ++v) {
+        if (old[v] <= sea) {
+          next[v] = old[v];
+          continue;
+        }
+        const auto nb = grid.neighbours(v);
+        const auto dist = grid.spacing(v);
+        double sum = 0, weight = 0;
+        for (size_t k = 0; k < nb.size(); ++k) {
+          const double w = c / (2 * dist[k] * dist[k]);
+          sum += w * h[nb[k]];
+          weight += w;
+        }
+        next[v] = (old[v] + sum) / (1 + weight);
+      }
+    });
+    h.swap(next);
+  }
+}
+
+// Landslides: lower each land vertex to at most `slope` above its lowest
+// neighbour path. Violations move one vertex per pass, and a step creates
+// only small ones, so a few parallel passes keep every slope near the limit.
+static void collapse(const SphereGrid& grid, std::vector<double>& h, double slope, double sea) {
+  const u32 n = grid.size();
+  std::vector<double> next(n);
+  for (int pass = 0; pass < 4; ++pass) {
+    parallelFor((n + 4095) / 4096, [&](size_t chunk) {
+      const u32 end = std::min<u32>(n, u32(chunk + 1) * 4096);
+      for (u32 v = u32(chunk) * 4096; v < end; ++v) {
+        double limit = h[v];
+        if (h[v] > sea) {
+          const auto nb = grid.neighbours(v);
+          const auto dist = grid.spacing(v);
+          for (size_t k = 0; k < nb.size(); ++k) limit = std::min(limit, h[nb[k]] + slope * dist[k]);
+        }
+        next[v] = std::max(limit, std::min(h[v], sea));
+      }
+    });
+    h.swap(next);
+  }
+}
+
 Result erode(const SphereGrid& grid, Terrain terrain, const Params& params, const std::function<void(u32)>& progress) {
   check(terrain.elevation.size() == grid.size() && terrain.uplift.size() == grid.size(), "terrain size mismatch");
   check(params.dt > 0 && params.k >= 0 && params.m > 0, "invalid parameters");
@@ -319,10 +374,15 @@ Result erode(const SphereGrid& grid, Terrain terrain, const Params& params, cons
         const bool wet = h[to] <= sea || d.water[to] > h[to];
         const double base = wet ? d.water[to] : h[to];
         if (h[v] <= base) continue;
-        const double f = params.k * params.dt * std::pow(d.area[v], params.m) / grid.distance(v, to);
+        const double a = d.area[v];
+        const double ramp = params.channelArea > 0 ? a * a / (a * a + params.channelArea * params.channelArea) : 1;
+        const double f = ramp * params.k * params.dt * std::pow(a, params.m) / grid.distance(v, to);
         h[v] = (h[v] + f * base) / (1 + f);
       }
     });
+    // Creep after failure rounds the creases a slope limit leaves.
+    if (params.criticalSlope > 0) collapse(grid, h, params.criticalSlope, sea);
+    if (params.diffusion > 0) diffuse(grid, h, params.diffusion * params.dt, sea);
     if (progress) progress(step + 1);
   }
   Result result;
@@ -360,6 +420,9 @@ void saveCheckpoint(const std::string& path, const SphereGrid& grid, const Param
   w.put(params.uplift);
   w.put(params.seaLevel);
   w.put(params.relief);
+  w.put(params.channelArea);
+  w.put(params.diffusion);
+  w.put(params.criticalSlope);
   w.put(n);
   w.put(u64(raw.bytes.size()));
   w.put(u64(packed.size()));
@@ -396,6 +459,9 @@ Checkpoint loadCheckpoint(const std::string& path) {
   c.params.uplift = r.get<double>();
   c.params.seaLevel = r.get<double>();
   c.params.relief = r.get<double>();
+  c.params.channelArea = r.get<double>();
+  c.params.diffusion = r.get<double>();
+  c.params.criticalSlope = r.get<double>();
   const u32 n = r.get<u32>();
   const u64 rawBytes = r.get<u64>(), packedBytes = r.get<u64>();
   check(rawBytes == u64(n) * 16 && packedBytes == u64(r.end - r.p), "invalid checkpoint sizes");

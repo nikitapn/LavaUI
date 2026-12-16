@@ -11,6 +11,12 @@
 // al. 2014): water spills through the lowest pass, and the cells below the
 // spill level form a lake that does not erode.
 //
+// Three hillslope terms shape the ground between channels. Fluvial erosion
+// fades in only as drainage area passes a channel threshold, so sheet flow
+// cuts no single-cell rills. Linear diffusion (soil creep), solved
+// implicitly, rounds ridges and fills one-cell notches. Slopes above a
+// critical gradient fail, which bounds the relief the first two allow.
+//
 // The lattice is the planet asset's cube projection with n intervals per
 // face edge. Vertices on seams and corners are shared, so routing crosses
 // faces like any other edge and rivers need no stitching.
@@ -69,6 +75,13 @@ struct Params {
   double uplift = 5e-4;    // peak rock uplift, metres per year
   double seaLevel = 0;     // metres relative to the mean radius
   double relief = 600;     // amplitude of the initial continents, metres
+  // Erodibility scales by A² / (A² + Ac²): sheet flow from small areas does
+  // not cut channels. Zero disables the threshold.
+  double channelArea = 500; // m²
+  double diffusion = 0.004; // hillslope diffusivity, m² per year; zero disables
+  // Steeper ground fails: landslides cut it back to this gradient, and the
+  // channels carry the debris away. Zero disables.
+  double criticalSlope = 0.75;
 };
 
 // Elevation in metres above the mean radius and uplift in metres per year.

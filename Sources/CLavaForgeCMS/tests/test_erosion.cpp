@@ -132,8 +132,10 @@ TEST(CmsErosion, ClosedBasinBecomesALakeThatDrains) {
     for (int k = 0; k < 10000 && d.receiver[w] != w; ++k) w = d.receiver[w];
     ASSERT_LE(terrain.elevation[w], 0) << "basin without an outlet";
   }
+  // Rivers end at the lake surface. Soil creep may still round the bed.
   Params p;
   p.steps = 10;
+  p.diffusion = 0;
   const auto before = terrain.elevation[bottom];
   const auto r = erode(grid, terrain, p);
   EXPECT_EQ(r.elevation[bottom], before);
@@ -199,4 +201,38 @@ TEST(CmsErosion, CheckpointAndBakeReproduceTheResult) {
   std::fputc(0x55, f);
   std::fclose(f);
   EXPECT_THROW(loadCheckpoint(checkpoint.path), std::runtime_error);
+}
+
+// Without a channel threshold, soil creep and a slope limit every vertex that collects any
+// water cuts its own one-cell gully, which reads as parallel rills on every
+// slope. Measure the cell-scale roughness: each land vertex's distance from
+// the mean of its neighbours.
+TEST(CmsErosion, HillslopesStaySmoothBetweenChannels) {
+  // A 1 km planet gives the 25 m spacing of a real bake on a small grid.
+  const SphereGrid grid(64, 1000);
+  auto terrain = cone(grid);
+  for (u32 v = 0; v < grid.size(); ++v) terrain.uplift[v] = terrain.elevation[v] > 0 ? 3e-4 : 0;
+  const auto roughness = [&](const Params& p) {
+    const auto r = erode(grid, terrain, p);
+    double sum = 0;
+    u32 count = 0;
+    for (u32 v = 0; v < grid.size(); ++v) {
+      if (r.elevation[v] <= 0 || r.drainage.lake(v, r.elevation, 0)) continue;
+      double mean = 0;
+      for (u32 w : grid.neighbours(v)) mean += r.elevation[w];
+      sum += std::abs(r.elevation[v] - mean / double(grid.neighbours(v).size()));
+      ++count;
+    }
+    return sum / count;
+  };
+  Params rills;
+  rills.steps = 40;
+  rills.channelArea = 0;
+  rills.diffusion = 0;
+  rills.criticalSlope = 0;
+  Params smooth;
+  smooth.steps = rills.steps;
+  const double before = roughness(rills), after = roughness(smooth);
+  std::printf("cell-scale roughness: %.2f m without hillslope terms, %.2f m with\n", before, after);
+  EXPECT_LT(after, 0.5 * before);
 }
