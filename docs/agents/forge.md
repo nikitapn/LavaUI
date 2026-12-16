@@ -168,7 +168,9 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - [ForgeTerrain](../../Examples/ForgeTerrain/scene.json) combines a
   [streamed planet](../forge-planet-assets.md#streamed-terrain) and a
   cave recipe. Build the synthetic baker with
-  `ninja -C build Sources/CLavaForgeCMS/planet_bake`.
+  `ninja -C build Sources/CLavaForgeCMS/planet_bake`. Its `--erode` flag
+  runs [level 1 erosion](../forge-planet-assets.md#level-1-implementation)
+  first. A level-4 bake takes minutes, so try level 2 or 3 while iterating.
 - [ForgeProcedural](../../Examples/ForgeProcedural/scene.json) loads a
   [versioned recipe](../forge-planet-assets.md#procedural-recipes) with
   Glaze. Initialise the headers with `git submodule update --init third-party/glaze`.

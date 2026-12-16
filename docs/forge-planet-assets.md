@@ -326,12 +326,60 @@ Overhangs, arches and karst caves need voxels. Keep them local:
   Store the result as an authored layer with the same addressing as edits.
   Do not run it planet-wide.
 
+### Level 1 implementation
+
+[erosion.cpp](../Sources/CLavaForgeCMS/voxel/cms/erosion.cpp) runs level 1
+on the CPU. `planet_bake --erode` bakes its result.
+
+```sh
+ninja -C build Sources/CLavaForgeCMS/planet_bake
+build/Sources/CLavaForgeCMS/planet_bake /tmp/Aster.planet 4 --erode --seed 1 --steps 200 \
+    --checkpoint /tmp/Aster.lfer
+```
+
+- **Lattice.** The planet's cube projection, with `64 << level` intervals
+  per face edge, so the finest tiles sample it vertex for vertex. Seam and
+  corner vertices are shared. Neighbours are the vertices that share a face
+  quad, giving 8 everywhere except the 8 cube corners, which have 6. A seam
+  is an ordinary edge, so rivers cross it without stitching. Distances are
+  great-circle metres, and each vertex's area is its share of the solid
+  angle of its quads.
+- **Initial terrain.** Seeded 3D gradient noise on the sphere gives
+  continents with shelves. Uplift follows ridged belts and is strongest
+  inland. Each lattice cell's hash includes the seed, so threads cannot
+  change the result.
+- **Step.** Apply uplift, then fill depressions with Priority-Flood+ε from
+  every vertex at or below sea level. Route each land vertex to its steepest
+  lower neighbour on the filled surface, ties to the lower index. Build the
+  stack depth-first from each outlet and accumulate drainage area upstream.
+  Solve `h = (h + F·base) / (1 + F)` with `F = K·dt·A^m / L` from the outlet
+  upstream, where `base` is the receiver's new height, or its water surface
+  in a lake or the sea. Lake beds do not incise. Basins are independent, so
+  runs of whole basins go to the worker pool.
+- **Output.** The eroded elevation, with lake beds left as basins, goes
+  through `PlanetAsset::bake`. The checkpoint stores elevation, water
+  surface, drainage area and receivers per vertex, compressed and
+  checksummed, together with the grid and parameters, so level 2 can start
+  from it.
+
+Known limits:
+
+- Vertices below sea level count as ocean even when enclosed, so inland
+  basins become seas instead of dry lows.
+- Single-direction routing leaves straight, parallel gullies along the eight
+  lattice directions. Level 2 is meant to break them up.
+- Each step is serial apart from routing and the basin solve. Most of the
+  rest is the flood's heap. A level-4 bake has 6,291,458 vertices at 15.3 m
+  spacing. Its 200 steps took 282 s at 146% CPU on a Ryzen 7 5800H. The
+  planet file is 30.7 MB and the checkpoint 68 MB. Level 3 runs 100 steps in
+  30 s.
+
 ### Order of work
 
 1. The synthetic elevation pyramid and streamed `TerrainSource` landed in
    7B.3. The same galleries can operate on either base.
-2. Write the offline baker for levels 1 and 2. It is a CLI tool with
-   checkpoints. Level 1 runs on the CPU. Level 2 may use the GPU.
+2. Level 1 runs on the CPU, with checkpoints, as described above.
+   Level 2 is next and may use the GPU.
 3. Add the level 3 detail operation to the recipe evaluator.
 
 Tests: a river that must cross a cube-face seam, a closed basin that must
