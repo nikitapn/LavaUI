@@ -50,6 +50,9 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   // world-to-planet rotation.
   vec4 oceanMap;
   vec4 oceanLocal[3];
+  // x: how far the water has changed to the map's settled layer, eased, 0 to
+  // 1; below 1 the map has a second layer, where it started.
+  vec4 oceanFlow;
   Light lights[];
 };
 #endif

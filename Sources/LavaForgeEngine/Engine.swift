@@ -125,6 +125,19 @@ final class Engine: @unchecked Sendable {
         var texture: Int32
         var cells: UInt32
         var lakes: UInt32 // 0 without lakes
+        /// Kept for the next change to start from what this one shows.
+        var water: BuiltWater
+        /// When the change began (systemUptime) and how long it takes.
+        var started: Double
+        var seconds: Float
+
+        /// How far the change has gone, eased out: water runs out of a
+        /// breach fastest at first, while the head above it is highest.
+        func progress(at now: Double) -> Float {
+            guard seconds > 0 else { return 1 }
+            let t = Float(min(1, max(0, (now - started) / Double(seconds))))
+            return 1 - (1 - t) * (1 - t)
+        }
     }
     private var waterMaps: [Int32: WaterMap] = [:]
     /// What lf_cms_ground_water returned, destroyed with the box.
@@ -167,10 +180,19 @@ final class Engine: @unchecked Sendable {
               grounds[id]?.planet == key.planet else { return }
         // The job floods a copy: the loop thread keeps following edits.
         guard let copy = lf_cms_ground_copy(ground.handle).map({ Ground($0) }) else { return }
+        // An edit changes the water from what is on screen, over time; a new
+        // planet or sea level replaces it at once.
+        let shown = waterMaps[id].flatMap {
+            $0.key.planet == key.planet && $0.key.seaLevel == key.seaLevel ? $0 : nil
+        }
+        let previous = shown?.water
+        let progress = shown?.progress(at: ProcessInfo.processInfo.systemUptime) ?? 1
         buildingWaterMaps.insert(id)
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
-            let built = lf_cms_ground_water(copy.handle, Double(key.seaLevel), &error, error.count)
+            // `previous` stays alive, and is only read, while the closure holds it.
+            let built = lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress,
+                                            &error, error.count)
                 .map { BuiltWater($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
@@ -186,8 +208,9 @@ final class Engine: @unchecked Sendable {
                 }
                 var uploadError = [CChar](repeating: 0, count: 256)
                 var cells: UInt32 = 0
-                guard let atlas = lf_cms_water_atlas(built.handle, &cells) else { return }
-                let texture = lf_renderer_create_texture_rgba8(renderer, atlas, 6 * cells, cells, 0,
+                var layers: UInt32 = 0
+                guard let atlas = lf_cms_water_atlas(built.handle, &cells, &layers) else { return }
+                let texture = lf_renderer_create_texture_rgba8(renderer, atlas, 6 * cells, layers * cells, 0,
                                                                &uploadError, uploadError.count)
                 guard texture >= 0 else {
                     log("water map upload: \(cText(uploadError))")
@@ -207,8 +230,11 @@ final class Engine: @unchecked Sendable {
                     }
                     if lakes == 0 { log("lake upload: \(cText(uploadError))") }
                 }
+                lf_cms_water_trim(built.handle)
                 if let old = waterMaps[id] { destroyWaterMap(old) }
-                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes)
+                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes, water: built,
+                                         started: ProcessInfo.processInfo.systemUptime,
+                                         seconds: lf_cms_water_seconds(built.handle))
                 dirty = true
             }
         }
@@ -2430,6 +2456,8 @@ final class Engine: @unchecked Sendable {
                         o.water_map = map.texture
                         o.water_map_cells = map.cells
                         o.lakes = map.lakes
+                        o.water_progress = map.progress(at: ProcessInfo.processInfo.systemUptime)
+                        if o.water_progress < 1 { dirty = true }
                     }
                     o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
                     ocean = o

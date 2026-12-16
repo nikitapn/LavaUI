@@ -20,6 +20,10 @@ layout(location = 0) out vec4 outColor;
 
 void main() {
   if (!oceanOn()) discard;
+  // A quad draining away, or one rising into the sea, which the ocean pass
+  // draws once it gets there.
+  float level = waterLevelAt(vLocal);
+  if (level < -1e29 || abs(level - oceanMap.z) <= 1e-3) discard;
   vec3 q = oceanWorldOffset(vLocal);
   vec3 hit = oceanSphere.xyz + q;
   vec3 d = normalize(hit - pc.eye.xyz);

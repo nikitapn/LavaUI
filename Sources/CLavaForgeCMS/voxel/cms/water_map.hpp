@@ -35,10 +35,7 @@ struct WaterMap {
   float at(u32 face, u32 i, u32 j) const { return level[(size_t(face) * cells + j) * cells + i]; }
   // The cell a planet-local direction falls in, as the shaders find it.
   float sample(const vec3& direction) const;
-
-  // As a 6·cells × cells RGBA8 atlas, faces side by side: each texel holds
-  // its level's IEEE bits, little-endian, for a texelFetch to reassemble.
-  std::vector<u8> rgba() const;
+  size_t cell(const vec3& direction) const;
 };
 
 // The flood's ground: heights above the datum at every vertex of a lattice
@@ -100,16 +97,59 @@ WaterMap waterMap(const PlanetAsset& asset, double seaLevel, u32 level);
 // The same flood over any elevation on the lattice, without edits.
 WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height);
 
+// Water changing over time, as the engine shows it after an edit: each
+// cell's level eases from `from` to `to`, kDry for none. It is not a
+// simulation of the flow, only of where it ends. Where a cell dries, its
+// water sinks into `bed`, the lowest ground at its corners, so a breached
+// lake drains into its basin instead of vanishing; where one wets, water
+// rises from it.
+struct WaterChange {
+  // The atlas holds a dry end whose other end is wet as its bed less this,
+  // so the shader knows where the water rises from or sinks to. Anything
+  // below half of it is such a bed: elevations never come near.
+  static constexpr float kBedBias = 1e6f;
+
+  u32 cells = 0;
+  float seaLevel = 0;
+  // Per cell, as WaterMap::level. `from` is empty once settled.
+  std::vector<float> from, to, bed;
+  // How long the change takes, by its largest rise or fall.
+  float seconds = 0;
+
+  bool settled() const { return from.empty(); }
+  // The level shown at `progress`, from 0 at the start to 1 settled, as
+  // the shaders find it; kDry for none.
+  float shown(size_t cell, float progress) const;
+  // As an RGBA8 atlas of 6·cells × layers·cells texels, faces side by side:
+  // `to`'s rows, then `from`'s unless settled. Each texel holds its level's
+  // IEEE bits, little-endian, for a texelFetch to reassemble.
+  u32 layers() const { return settled() ? 1 : 2; }
+  std::vector<u8> rgba() const;
+};
+
+// The water after `now` arrives: from what `before` shows at `progress`
+// (none: `now` appears as it is), easing out over seconds that grow with
+// the square root of the largest change, 1.5 s to 20 s. `bed` per cell, as
+// cellBeds gives it.
+WaterChange changeWater(const WaterChange* before, float progress, WaterMap now,
+                        std::vector<float> bed);
+// The lowest ground at each cell's corners.
+std::vector<float> cellBeds(const WaterGround& ground);
+
 // The lakes' surfaces: a quad over every cell wet above the sea, its
 // corners on the sphere `radius + level` from the planet's centre, in
 // planet space. The sea is the ocean pass's to draw. Corners are found from
 // the lattice's integer cube coordinates, so cells either side of a seam
 // meet exactly, and cells of one lake share their corners. Triangles wind
 // counter-clockwise seen from above; normals point up.
+//
+// While water changes, every changing cell gets a quad too, sea included:
+// it stands at its settled level (or bed) and starts `lift` above it.
 struct LakeMesh {
   std::vector<vec3> positions, normals;
+  std::vector<float> lift;
   std::vector<u32> indices;
 };
-LakeMesh lakeSurfaces(const WaterMap& map, double radius);
+LakeMesh lakeSurfaces(const WaterChange& water, double radius);
 
 } // namespace cms

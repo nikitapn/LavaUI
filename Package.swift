@@ -503,6 +503,11 @@ var targets: [Target] = [
             // Taskflow (header-only, submodule): the worker pool behind
             // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
             .headerSearchPath("../../canvas/third-party/taskflow"),
+            // Optimised in debug too: meshing, erosion and the water flood
+            // are seconds of arithmetic, and unoptimised they took 10-20x
+            // longer (a 1 s flood after an edit took 23 s), too slow to use.
+            // Swift above it stays debuggable.
+            .unsafeFlags(["-O2"], .when(configuration: .debug)),
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan"), .linkedLibrary("zstd"), .linkedLibrary("xxhash")]
     ),

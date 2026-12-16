@@ -173,18 +173,36 @@ int32_t lf_cms_ground_follow(LFCmsGround *ground, LFCmsVolume *volume);
 /// stood on the unedited ground, so a pit dug in dry land stays dry. Seconds
 /// of work at level 4: call it off the render thread. Returns NULL with a
 /// message in `error` on failure.
+///
+/// With `previous`, the water changes from what `previous` shows at
+/// `progress` (0 its start, 1 settled) over lf_cms_water_seconds: a breached
+/// lake drains into its bed, a dammed one fills, rather than jumping. It is
+/// only read, and the caller keeps it. Without, the water appears as it is.
 typedef struct LFCmsWater LFCmsWater;
 LFCmsWater *lf_cms_ground_water(const LFCmsGround *ground, double sea_level,
+                                const LFCmsWater *previous, float progress,
                                 char *error, size_t error_capacity);
+/// How long the change takes, for the caller to ease `progress` over (see
+/// LFOcean::water_progress); 0 when nothing changed or without `previous`.
+float lf_cms_water_seconds(const LFCmsWater *water);
+/// Frees the atlas and lake mesh once uploaded. The water can still be the
+/// next one's `previous`.
+void lf_cms_water_trim(LFCmsWater *water);
 void lf_cms_water_destroy(LFCmsWater *water);
-/// The water levels as an RGBA8 atlas of 6 * cells x cells texels, faces
-/// side by side in PlanetAsset order: each texel the little-endian bits of a
-/// float water level above the datum, -infinity where dry. Borrowed: valid
-/// until the water is destroyed.
-const uint8_t *lf_cms_water_atlas(const LFCmsWater *water, uint32_t *out_cells);
+/// The water levels as an RGBA8 atlas of 6 * cells x layers * cells
+/// texels, faces side by side in PlanetAsset order: each texel the
+/// little-endian bits of a float water level above the datum, -infinity
+/// where dry. Layer 0 is where the water settles; while it changes, layer 1
+/// is where it starts. A dry end of a cell whose other end is wet holds the
+/// cell's bed less 1e6, the ground its water sinks into or rises from.
+/// Borrowed: valid until the water is trimmed or destroyed.
+const uint8_t *lf_cms_water_atlas(const LFCmsWater *water, uint32_t *out_cells,
+                                  uint32_t *out_layers);
 /// The lakes' flat surfaces, a quad per lake cell at its level, in planet
 /// space (the centre at the origin, unscaled) with normals pointing up;
-/// the sea is left to the ocean. Borrowed like the atlas; empty without lakes.
+/// the sea is left to the ocean. While the water changes, every changing
+/// cell has a quad, at its settled level or bed, with `uv[0]` how far above
+/// that it starts. Borrowed like the atlas; empty without lakes.
 void lf_cms_water_lakes(const LFCmsWater *water,
                         const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
                         const uint32_t **out_indices, uint32_t *out_index_count);

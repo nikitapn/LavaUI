@@ -253,7 +253,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
   // radius cancels to metres of error near the surface.
   std::memset(dst->oceanSphere, 0, sizeof dst->oceanSphere + sizeof dst->oceanParams +
                                    sizeof dst->oceanColor + sizeof dst->oceanMap +
-                                   sizeof dst->oceanLocal);
+                                   sizeof dst->oceanLocal + sizeof dst->oceanFlow);
   if (ocean.radius > 0) {
     double d2 = 0;
     for (int i = 0; i < 3; ++i) {
@@ -274,6 +274,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanMap[1] = mapped ? float(ocean.water_map_cells) : 0.0f;
     dst->oceanMap[2] = ocean.sea_level;
     dst->oceanMap[3] = ocean.scale > 0 ? ocean.scale : 1.0f;
+    dst->oceanFlow[0] = mapped && ocean.water_progress < 1 ? std::max(ocean.water_progress, 0.0f) : 1.0f;
     bool zero = true;
     for (float x : ocean.to_local) zero = zero && x == 0;
     for (int r = 0; r < 3; ++r)
@@ -771,6 +772,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
           // again for the glass.
           PushConstants lakePush = push;
           planetClip(lakePush.viewProj);
+          // How far the lakes have changed (lake.vert), as oceanFlow.x.
+          lakePush.debug[2] = ocean.water_progress < 1 ? std::max(ocean.water_progress, 0.0f) : 1.0f;
           vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lakePipeline);
           vkCmdPushConstants(b.cmd, layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,

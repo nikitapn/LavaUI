@@ -4,10 +4,19 @@
 
 bool oceanOn() { return oceanParams.z > 0.5; }
 
+// One texel of the water map: the four bytes of a float level.
+float waterTexel(ivec2 at) {
+  vec4 t = texelFetch(textures[nonuniformEXT(int(oceanMap.x))], at, 0);
+  uvec4 b = uvec4(round(t * 255.0));
+  return uintBitsToFloat(b.r | (b.g << 8) | (b.b << 16) | (b.a << 24));
+}
+
 // The water surface's height above the datum over planet-local direction
 // `d`, from the planet's water map: as WaterMap::sample finds the cell, and
-// the texel's four bytes are that cell's float. -1e30 where dry. Without a
-// map, the sea covers everything.
+// as WaterChange::shown eases it from the map's second layer to its first
+// while oceanFlow.x < 1. A dry end beside a wet one holds the cell's bed
+// less 1e6 (WaterChange::kBedBias): the water sinks into it or rises from
+// it. -1e30 where dry. Without a map, the sea covers everything.
 float waterLevelAt(vec3 d) {
   int cells = int(oceanMap.y);
   if (oceanMap.x < 0.0 || cells <= 0) return oceanMap.z;
@@ -20,10 +29,19 @@ float waterLevelAt(vec3 d) {
   float u = d[(axis + 1) % 3] / m, v = d[(axis + 2) % 3] / m;
   int i = min(cells - 1, int(clamp((u + 1.0) * 0.5, 0.0, 1.0) * float(cells)));
   int j = min(cells - 1, int(clamp((v + 1.0) * 0.5, 0.0, 1.0) * float(cells)));
-  vec4 t = texelFetch(textures[nonuniformEXT(int(oceanMap.x))], ivec2(face * cells + i, j), 0);
-  uvec4 b = uvec4(round(t * 255.0));
-  float level = uintBitsToFloat(b.r | (b.g << 8) | (b.b << 16) | (b.a << 24));
-  return isinf(level) ? -1e30 : level;
+  ivec2 at = ivec2(face * cells + i, j);
+  float to = waterTexel(at);
+  float progress = oceanFlow.x;
+  const float bed = -5e5; // below: a bed, less 1e6
+  if (progress >= 1.0) return to < bed ? -1e30 : to;
+  float from = waterTexel(at + ivec2(0, cells));
+  bool fromWet = !isinf(from), toWet = !isinf(to);
+  if (!fromWet && !toWet) return -1e30;
+  float start = from < bed ? from + 1e6 : from;
+  float end = to < bed ? to + 1e6 : to;
+  if (!fromWet) start = end;
+  if (!toWet) end = start;
+  return mix(start, end, max(progress, 0.0));
 }
 
 // Planet-local direction of a world-space offset from the planet's centre.

@@ -61,6 +61,16 @@ float angle(const vec3& a, const vec3& b) {
   return std::acos(std::clamp(float(hlslpp::dot(a, b)), -1.0f, 1.0f));
 }
 
+// A trench from the crater's middle out past its rim, its floor at 50 m.
+std::optional<double> trench(const vec3& d) {
+  const vec3 out = dir(0, 0, 1);
+  const vec3 normal = hlslpp::normalize(hlslpp::cross(kCrater, out));
+  if (angle(d, kCrater) < 0.32f && std::abs(float(hlslpp::dot(d, normal))) < 0.03f &&
+      float(hlslpp::dot(d, out)) > float(hlslpp::dot(kCrater, out)))
+    return 50.0;
+  return std::nullopt;
+}
+
 } // namespace
 
 TEST(CmsWaterMap, SeaFillsBelowSeaLevelAndLakesFillToTheirSpill) {
@@ -93,7 +103,7 @@ TEST(CmsWaterMap, ADryPlanetDrainsToItsLowestPoint) {
 
 TEST(CmsWaterMap, AtlasHoldsTheLevelsBits) {
   const WaterMap map = flood(32, 0);
-  const auto rgba = map.rgba();
+  const auto rgba = changeWater(nullptr, 1, map, {}).rgba();
   ASSERT_EQ(rgba.size(), size_t(6) * 32 * 32 * 4);
   for (u32 face = 0; face < 6; ++face)
     for (u32 j = 0; j < 32; j += 7)
@@ -107,7 +117,7 @@ TEST(CmsWaterMap, AtlasHoldsTheLevelsBits) {
 TEST(CmsWaterMap, LakeSurfacesStandFlatAtTheirLevelAcrossTheSeam) {
   const double radius = 1000;
   const WaterMap map = flood(128, 0);
-  const LakeMesh lake = lakeSurfaces(map, radius);
+  const LakeMesh lake = lakeSurfaces(changeWater(nullptr, 1, map, {}), radius);
   ASSERT_FALSE(lake.indices.empty()) << "the crater's lake";
   ASSERT_EQ(lake.indices.size() % 6, 0u);
   // Only the crater's lake: the sea is the ocean's.
@@ -145,14 +155,7 @@ TEST(CmsWaterMap, APitDugInDryLandStaysDryEvenBelowSeaLevel) {
 TEST(CmsWaterMap, ATrenchThroughTheRimLowersTheLake) {
   // From the crater's middle out past its rim, 50 m deep: the lake now
   // spills over the land beyond, at 100 m.
-  const vec3 out = dir(0, 0, 1);
-  const vec3 normal = hlslpp::normalize(hlslpp::cross(kCrater, out));
-  const WaterMap map = flood(edited(128, [&](const vec3& d) -> std::optional<double> {
-    if (angle(d, kCrater) < 0.32f && std::abs(float(hlslpp::dot(d, normal))) < 0.03f &&
-        float(hlslpp::dot(d, out)) > float(hlslpp::dot(kCrater, out)))
-      return 50.0;
-    return std::nullopt;
-  }), 0);
+  const WaterMap map = flood(edited(128, trench), 0);
   EXPECT_NEAR(map.sample(kCrater), 100.0f, 0.01f);
   EXPECT_EQ(map.sample(dir(0, 1, 1)), WaterMap::kDry) << "the land beyond stays dry";
 }
@@ -207,10 +210,10 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   ASSERT_TRUE(ground) << error;
 
   const auto lakeLevel = [&] {
-    LFCmsWater* water = lf_cms_ground_water(ground, 0, error, sizeof error);
+    LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
     EXPECT_TRUE(water) << error;
     WaterMap map;
-    const u8* atlas = lf_cms_water_atlas(water, &map.cells);
+    const u8* atlas = lf_cms_water_atlas(water, &map.cells, nullptr);
     map.level.resize(size_t(6) * map.cells * map.cells);
     for (u32 j = 0; j < map.cells; ++j)
       for (u32 face = 0; face < 6; ++face)
@@ -245,4 +248,83 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   lf_cms_destroy(volume);
   lf_cms_planet_destroy(planet);
   std::remove(path);
+}
+
+TEST(CmsWaterMap, ALakeDrainsOverTime) {
+  // The trench lowers the lake from 160 to 100, easing in a straight line
+  // of progress (the engine eases progress itself).
+  const WaterGround before = edited(128, [](const vec3&) { return std::nullopt; });
+  const WaterGround after = edited(128, trench);
+  const WaterChange settled = changeWater(nullptr, 1, flood(before, 0), cellBeds(before));
+  ASSERT_TRUE(settled.settled());
+  const WaterChange drain = changeWater(&settled, 1, flood(after, 0), cellBeds(after));
+  ASSERT_FALSE(drain.settled());
+  EXPECT_GT(drain.seconds, 1.5f);
+  EXPECT_LE(drain.seconds, 20.0f);
+  WaterMap probe;
+  probe.cells = drain.cells;
+  const size_t middle = probe.cell(kCrater);
+  EXPECT_EQ(drain.shown(middle, 0), 160.0f);
+  EXPECT_EQ(drain.shown(middle, 0.5f), 130.0f);
+  EXPECT_EQ(drain.shown(middle, 1), 100.0f);
+}
+
+TEST(CmsWaterMap, ALakeCutToTheSeaSinksIntoItsBed) {
+  // A channel 10 m below sea level from the crater to the south pole: the
+  // lake runs out, and its floor at 20 m is dry ground again.
+  const vec3 south = dir(0, -1, 0);
+  const float arc = angle(kCrater, south);
+  const vec3 normal = hlslpp::normalize(hlslpp::cross(kCrater, south));
+  const WaterGround before = edited(128, [](const vec3&) { return std::nullopt; });
+  const WaterGround after = edited(128, [&](const vec3& d) -> std::optional<double> {
+    if (std::abs(float(hlslpp::dot(d, normal))) < 0.03f && angle(d, kCrater) + angle(d, south) < arc + 0.01f)
+      return -10.0;
+    return std::nullopt;
+  });
+  const WaterChange settled = changeWater(nullptr, 1, flood(before, 0), cellBeds(before));
+  const WaterChange drain = changeWater(&settled, 1, flood(after, 0), cellBeds(after));
+  ASSERT_FALSE(drain.settled());
+  EXPECT_NEAR(drain.seconds, 1.5f * std::sqrt(160.0f), 1e-3f) << "the channel's 160 m fall is the largest";
+
+  // Off the channel, inside the crater.
+  WaterMap probe;
+  probe.cells = drain.cells;
+  const size_t c = probe.cell(hlslpp::normalize(kCrater + normal * 0.08f));
+  ASSERT_EQ(drain.from[c], 160.0f);
+  ASSERT_EQ(drain.to[c], WaterMap::kDry);
+  ASSERT_EQ(drain.bed[c], 20.0f);
+  EXPECT_EQ(drain.shown(c, 0.5f), 90.0f);
+  EXPECT_EQ(drain.shown(c, 1), WaterMap::kDry);
+  EXPECT_EQ(drain.shown(probe.cell(kCrater), 1), 0.0f) << "the channel is sea";
+
+  // The atlas has both layers, the dry end as its bed less the bias.
+  const auto rgba = drain.rgba();
+  const u32 n = drain.cells;
+  ASSERT_EQ(rgba.size(), size_t(6) * n * n * 2 * 4);
+  const u32 face = u32(c / (size_t(n) * n)), j = u32(c / n % n), i = u32(c % n);
+  float to, from;
+  std::memcpy(&to, &rgba[((size_t(j) * 6 * n) + face * n + i) * 4], 4);
+  std::memcpy(&from, &rgba[((size_t(n + j) * 6 * n) + face * n + i) * 4], 4);
+  EXPECT_EQ(to, 20.0f - WaterChange::kBedBias);
+  EXPECT_EQ(from, 160.0f);
+
+  // Its quads settle on the bed and start 140 m above it.
+  const LakeMesh lakes = lakeSurfaces(drain, 1000);
+  EXPECT_TRUE(std::any_of(lakes.lift.begin(), lakes.lift.end(), [](float l) { return l == 140.0f; }));
+}
+
+TEST(CmsWaterMap, AChangeInterruptedStartsFromWhatIsShown) {
+  const WaterGround before = edited(128, [](const vec3&) { return std::nullopt; });
+  const WaterGround after = edited(128, trench);
+  const WaterChange settled = changeWater(nullptr, 1, flood(before, 0), cellBeds(before));
+  const WaterChange drain = changeWater(&settled, 1, flood(after, 0), cellBeds(after));
+  // Halfway down, the trench is filled again: the lake rises from 130.
+  const WaterChange refill = changeWater(&drain, 0.5f, flood(before, 0), cellBeds(before));
+  WaterMap probe;
+  probe.cells = refill.cells;
+  EXPECT_EQ(refill.shown(probe.cell(kCrater), 0), 130.0f);
+  EXPECT_EQ(refill.shown(probe.cell(kCrater), 1), 160.0f);
+  EXPECT_LT(refill.seconds, drain.seconds);
+  // Nothing changing settles at once.
+  EXPECT_TRUE(changeWater(&settled, 1, flood(before, 0), cellBeds(before)).settled());
 }

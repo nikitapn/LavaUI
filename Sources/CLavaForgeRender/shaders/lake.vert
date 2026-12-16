@@ -4,6 +4,8 @@
 // space. For this draw the push's viewProj is the planet's own clip
 // transform (frame.cpp), because the Lights buffer that holds the planet's
 // frame is bound to fragments only; lake.frag rebuilds the world position.
+// While the water changes, a quad starts `inUv.x` above where it settles,
+// along its normal, and eases down (or up) with debug.z, the progress.
 
 layout(location = 0) in vec3 inPosition;
 layout(location = 1) in vec3 inNormal;
@@ -18,6 +20,7 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec3 vLocal;
 
 void main() {
-  vLocal = inPosition;
-  gl_Position = pc.viewProj * vec4(inPosition, 1.0);
+  vec3 p = inPosition + inNormal * (inUv.x * (1.0 - clamp(pc.debug.z, 0.0, 1.0)));
+  vLocal = p;
+  gl_Position = pc.viewProj * vec4(p, 1.0);
 }

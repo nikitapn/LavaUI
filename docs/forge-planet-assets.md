@@ -675,6 +675,30 @@ Following runs on the loop thread, which edits the volume, and waits while
 a generation or cut is in flight. The flood copies the ground, so the next
 edit never waits for it.
 
+When an edit changes the water, the change plays out over time instead of
+jumping (`WaterChange`). It animates where the water ends up rather than
+simulating the flow:
+
+- Each cell eases from the level shown when the new map arrives to its
+  settled level. A cell that dries sinks into its bed, the lowest ground at
+  its corners, and one that wets rises from it. The bed is never above the
+  wet end, so water does not climb into ground an edit raised under it.
+- The ease is out, `1 - (1 - t)^2`: water leaves a breach fastest at first,
+  while the head above it is highest. The change takes 1.5 s times the
+  square root of its largest rise or fall in metres, from 1.5 s to 20 s.
+- An edit during a change starts the next one from what is on screen. A new
+  planet or sea level replaces the water at once.
+- While it runs, the map texture gets a second layer of starting levels, and
+  `oceanFlow.x` in the Lights header carries the eased progress. A dry end
+  beside a wet one holds its bed less 10^6, so the shader knows where the
+  water goes. The lake mesh covers every changing cell, sea included, and
+  each vertex carries how far above its settled level it starts (`uv.x`).
+  The lake pass leaves dry cells and sea cells to the terrain and the
+  ocean.
+
+`CLavaForgeCMS` compiles with `-O2` in debug builds too (`Package.swift`).
+Unoptimised, the flood after an edit took 10–20 s instead of about 1 s.
+
 One ocean is drawn per frame, for the first planet with a sea level. The
 grass rule's shoreline is still the datum, not the sea level. Still to
 come:

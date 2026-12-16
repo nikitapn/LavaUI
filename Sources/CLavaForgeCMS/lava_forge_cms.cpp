@@ -719,7 +719,7 @@ double lf_cms_planet_outer_radius(const LFCmsPlanet* planet) {
 }
 
 struct LFCmsWater {
-  u32 cells = 0;
+  cms::WaterChange change;
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
@@ -837,22 +837,24 @@ int32_t lf_cms_ground_follow(LFCmsGround* ground, LFCmsVolume* vol) try {
   return 0;
 }
 
-LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level, char* error,
+LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
+                                const LFCmsWater* previous, float progress, char* error,
                                 size_t error_capacity) {
   try {
     if (!ground) throw std::invalid_argument("missing ground");
     if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
-    const cms::WaterMap map = cms::flood(ground->ground, sea_level);
-    const cms::LakeMesh lakes = cms::lakeSurfaces(map, ground->ground.radius());
     auto water = std::make_unique<LFCmsWater>();
-    water->cells = map.cells;
-    water->atlas = map.rgba();
+    water->change = cms::changeWater(previous ? &previous->change : nullptr, progress,
+                                     cms::flood(ground->ground, sea_level),
+                                     cms::cellBeds(ground->ground));
+    const cms::LakeMesh lakes = cms::lakeSurfaces(water->change, ground->ground.radius());
+    water->atlas = water->change.rgba();
     water->vertices.resize(lakes.positions.size());
     for (size_t v = 0; v < lakes.positions.size(); ++v) {
       const auto& p = lakes.positions[v];
       const auto& n = lakes.normals[v];
       water->vertices[v] = LFCmsVertex{{float(p.x), float(p.y), float(p.z)},
-                                       {float(n.x), float(n.y), float(n.z)}, {0, 0}};
+                                       {float(n.x), float(n.y), float(n.z)}, {lakes.lift[v], 0}};
     }
     water->indices = lakes.indices;
     return water.release();
@@ -862,10 +864,21 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level, cha
   }
 }
 
+float lf_cms_water_seconds(const LFCmsWater* water) { return water ? water->change.seconds : 0; }
+
+void lf_cms_water_trim(LFCmsWater* water) {
+  if (!water) return;
+  water->atlas = {};
+  water->vertices = {};
+  water->indices = {};
+}
+
 void lf_cms_water_destroy(LFCmsWater* water) { delete water; }
 
-const uint8_t* lf_cms_water_atlas(const LFCmsWater* water, uint32_t* out_cells) {
-  if (out_cells) *out_cells = water ? water->cells : 0;
+const uint8_t* lf_cms_water_atlas(const LFCmsWater* water, uint32_t* out_cells,
+                                  uint32_t* out_layers) {
+  if (out_cells) *out_cells = water ? water->change.cells : 0;
+  if (out_layers) *out_layers = water ? water->change.layers() : 0;
   return water && !water->atlas.empty() ? water->atlas.data() : nullptr;
 }
 
