@@ -118,7 +118,9 @@ Prioritise reducing duplicated vertices while preserving normal and material
 seams, adding hysteresis to cut selection and budgeting asynchronous remesh
 work while the old geometry stays visible. Compare backends on the same
 moving cut and strokes, including thin features, creases, topology, upload
-bytes and frame latency, before committing to a switch.
+bytes and frame latency, before committing to a switch. The
+[Dual Contouring design](forge-dual-contouring.md) traces the slits DC shows
+under view LOD to folded triangles and plans the switch.
 
 ## Original scaling limits
 
