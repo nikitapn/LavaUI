@@ -1,7 +1,9 @@
 // C API wrapper over cms::BrickField + cms::BrickMesher.
 
 #include "lava_forge_cms.h"
+#include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
+#include "voxel/cms/erosion_noise.hpp"
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
 #include "voxel/cms/parallel.hpp"
@@ -22,6 +24,7 @@
 #include <chrono>
 #include <future>
 #include <optional>
+#include <bit>
 #include <utility>
 #include <numeric>
 #include <memory>
@@ -33,22 +36,67 @@ static float smoothstepF(float e0, float e1, float x) {
   return t * t * (3.0f - 2.0f * t);
 }
 
+// What a planet's biome reads at a point besides its normal: the water the
+// bake recorded there and the noise that wanders the climate lines. Flat
+// triangles repeat each point about six times, so callers cache these by
+// exact position; they depend on nothing else, so the cache cannot make the
+// result depend on the order vertices arrive in.
+struct PlanetSite {
+  float area = 0, deposit = 0, jitter = 0;
+};
+struct SiteKey {
+  u32 x, y, z;
+  bool operator==(const SiteKey&) const = default;
+};
+struct SiteKeyHash {
+  using is_avalanching = void;
+  u64 operator()(const SiteKey& k) const {
+    return ankerl::unordered_dense::detail::wyhash::hash(&k, sizeof k);
+  }
+};
+using SiteCache = cms::HashMap<SiteKey, PlanetSite, SiteKeyHash>;
+
+// `tolerance` lets a coarse block read the matching coarse flow level, as
+// its geometry does. `flow` is empty unless the terrain stores channels.
+static PlanetSite planetSite(const vec3& p, const vec3& radial, const cms::FlowFn& flow, float tolerance) {
+  PlanetSite site;
+  // Wanders the climate lines over a few hundred metres on a 10 km planet.
+  site.jitter = float(cms::erosion::noise::fbm({radial.x, radial.y, radial.z}, 24.0, 3, 0x5eed));
+  if (flow) {
+    const cms::TerrainFlow f = flow(p, tolerance);
+    site.area = f.area;
+    site.deposit = f.deposit;
+  }
+  return site;
+}
+
 // Fast procedural fallback weights for unpainted (`LF_CMS_MAT_AUTO`) corners so
 // painted materials blend smoothly into automatic slope/height terrain.
-static void autoMaterialWeights(const vec3 &p, const vec3 &n, const cms::BrickField& field,
-                                float &wRock, float &wDirt, float &wSnow) {
+// A planet follows its climate and, when its terrain stores flow channels,
+// its water (see cms::planetLayers).
+static cms::SurfaceLayers autoMaterialWeights(const vec3 &p, const vec3 &n, const cms::BrickField& field,
+                                              const cms::FlowFn& flow, float tolerance, SiteCache* sites) {
   if (field.isPlanet()) {
-    // Elevation and slope follow radial gravity on both hemispheres.
     const float r = float(field.planetRadius());
     const float d = hlslpp::length(p);
     const vec3 radial = p / std::max(d, 1e-6f);
-    const float slope = smoothstepF(0.45f, 0.88f, hlslpp::dot(n, radial));
-    const float latitude = std::abs(float(radial.y));
-    const float snow = smoothstepF(0.012f, 0.028f, (d - r) / r + 0.05f * latitude * latitude);
-    wSnow = snow * slope;
-    wDirt = (1 - snow) * slope * smoothstepF(-0.035f, -0.005f, (d - r) / r);
-    wRock = 1 - wSnow - wDirt;
-    return;
+    PlanetSite site;
+    if (sites) {
+      const SiteKey key{std::bit_cast<u32>(float(p.x)), std::bit_cast<u32>(float(p.y)), std::bit_cast<u32>(float(p.z))};
+      auto [it, fresh] = sites->try_emplace(key);
+      if (fresh) it->second = planetSite(p, radial, flow, tolerance);
+      site = it->second;
+    } else {
+      site = planetSite(p, radial, flow, tolerance);
+    }
+    cms::BiomeSample s;
+    s.height = d - r;
+    s.latitude = std::abs(float(radial.y));
+    s.up = float(hlslpp::dot(n, radial));
+    s.area = site.area;
+    s.deposit = site.deposit;
+    s.jitter = site.jitter;
+    return cms::planetLayers(s);
   }
   const float up = std::clamp(float(n.y), 0.0f, 1.0f);
   const float macro = noise::perlin(vec2(p.x * 0.045f, p.z * 0.045f));
@@ -58,9 +106,11 @@ static void autoMaterialWeights(const vec3 &p, const vec3 &n, const cms::BrickFi
   const float rawDirt = (1.0f - snowElev * 0.85f) * smoothstepF(0.56f, 0.82f, up);
   const float rawRock = std::clamp(1.0f - std::max(rawSnow, rawDirt) * 0.92f, 0.0f, 1.0f);
   const float sum = std::max(rawRock + rawDirt + rawSnow, 1e-4f);
-  wRock = rawRock / sum;
-  wDirt = rawDirt / sum;
-  wSnow = rawSnow / sum;
+  cms::SurfaceLayers out;
+  out.rock = rawRock / sum;
+  out.dirt = rawDirt / sum;
+  out.snow = rawSnow / sum;
+  return out;
 }
 
 struct LFCmsChunkMesh {
@@ -140,7 +190,8 @@ struct LFCmsVolume {
   // A coarse block then shades from its own (possibly derived) brick and
   // never reads the fine edits beneath it, which an orbital view must not.
   LFCmsVertex makeVertex(const vec3 &p, const vec3 &nm,
-                         float lo, float invCell, i64 maxIdx, i64 stride = 1) const {
+                         float lo, float invCell, i64 maxIdx, i64 stride = 1,
+                         SiteCache* sites = nullptr) const {
     LFCmsVertex v{};
     v.position[0] = p.x; v.position[1] = p.y; v.position[2] = p.z;
     v.normal[0] = nm.x;  v.normal[1] = nm.y;  v.normal[2] = nm.z;
@@ -148,9 +199,9 @@ struct LFCmsVolume {
     const vec3 g = (p - vec3(lo)) * (invCell / float(stride));
     const auto c0 = cms::LatticeIndex::floorClamped(g, (maxIdx + 1) / stride - 1);
     const vec3 f = hlslpp::clamp(g - c0.asFloat(), vec3(0.0f), vec3(1.0f));
-    float aRock = 0.0f, aDirt = 0.0f, aSnow = 0.0f;
+    cms::SurfaceLayers autoW;
     bool computedAuto = false;
-    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f;
+    float wDirt = 0.0f, wSnow = 0.0f, wIce = 0.0f, wGrass = 0.0f;
     for (int k = 0; k < 8; ++k) {
       const cms::ivec3 off = cms::cornerOffset(k);
       const float wt = (off.x ? f.x : 1.0f - f.x) *
@@ -172,16 +223,19 @@ struct LFCmsVolume {
           break;
         default:
           if (!computedAuto) {
-            autoMaterialWeights(p, nm, field, aRock, aDirt, aSnow);
+            autoW = autoMaterialWeights(p, nm, field, flow, field.cellSize() * float(stride), sites);
             computedAuto = true;
           }
-          wDirt += wt * aDirt;
-          wSnow += wt * aSnow;
+          wDirt += wt * autoW.dirt;
+          wSnow += wt * autoW.snow;
+          wIce += wt * autoW.ice;
+          wGrass += wt * autoW.grass;
           break;
       }
     }
+    // Two signed pairs, as cms::packLayers and voxel_body.glsl agree.
     v.uv[0] = wDirt - wIce;
-    v.uv[1] = wSnow;
+    v.uv[1] = wSnow - wGrass;
     return v;
   }
 
@@ -259,8 +313,9 @@ struct LFCmsVolume {
       part.version = v.version;
       const i64 stride = field.generated() ? field.brickStride(nodes[v.node].depth) : 1;
       part.vertices.reserve(v.mesh->indices.size());
+      SiteCache sites;
       for (u32 k : v.mesh->indices)
-        part.vertices.push_back(makeVertex(v.mesh->positions[k], v.mesh->normals[k], lo, invCell, maxIdx, stride));
+        part.vertices.push_back(makeVertex(v.mesh->positions[k], v.mesh->normals[k], lo, invCell, maxIdx, stride, &sites));
       part.hash = triangleSetHash(part.vertices);
     });
 
@@ -334,8 +389,9 @@ struct LFCmsVolume {
     const auto& nodes = field.nodes();
     forEachCachedBrick([&](u32 node, const cms::ShadedMesh& part, uint64_t) {
       const i64 stride = field.generated() ? field.brickStride(nodes[node].depth) : 1;
+      SiteCache sites;
       for (u32 k : part.indices)
-        vertices.push_back(makeVertex(part.positions[k], part.normals[k], lo, invCell, maxIdx, stride));
+        vertices.push_back(makeVertex(part.positions[k], part.normals[k], lo, invCell, maxIdx, stride, &sites));
     });
     flatIndices.resize(vertices.size());
     std::iota(flatIndices.begin(), flatIndices.end(), 0u);
@@ -347,6 +403,15 @@ struct LFCmsVolume {
   // 7D read-ahead. The planet handle may be released by the engine; the
   // asset shares its open file and tile cache with the field's source.
   std::optional<cms::PlanetAsset> terrain;
+  // The terrain's flow query, built once: chunk building asks per vertex.
+  cms::FlowFn flow;
+  void setTerrain(const cms::PlanetAsset* asset) {
+    terrain.reset();
+    flow = {};
+    if (!asset) return;
+    terrain = *asset;
+    flow = terrain->source().flow;
+  }
   size_t readAhead = 32u << 20;
   vec3 velocity{0.0f}, sampleEye{0.0f};
   std::chrono::steady_clock::time_point sampleTime{};
@@ -547,7 +612,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   vol->finish();
   vol->terrainError.clear();
   vol->generated = false;
-  vol->terrain.reset();
+  vol->setTerrain(nullptr);
   vol->schedule([=] {
     vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
     vol->rebuild();
@@ -603,7 +668,7 @@ int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     if (s >= cms::Scene::Count) throw std::invalid_argument("invalid voxel scene");
     auto opened = openEdits(edits, cms::sceneIdentity(s, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
-    vol->terrain.reset();
+    vol->setTerrain(nullptr);
     vol->schedule([=] {
       vol->field.generate(s, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -674,8 +739,7 @@ int32_t lf_cms_generate_sources(LFCmsVolume* vol, const LFCmsPlanet* planet, con
     auto sources = resolveSources(planet, recipe, extent);
     auto opened = openEdits(edits, cms::sourceIdentity(sources, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
-    vol->terrain.reset();
-    if (planet) vol->terrain = planet->asset;
+    vol->setTerrain(planet ? &planet->asset : nullptr);
     vol->schedule([=] {
       vol->field.generate(sources, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);

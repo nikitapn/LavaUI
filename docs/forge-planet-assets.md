@@ -556,6 +556,35 @@ Tests: a river that must cross a cube-face seam, a closed basin that must
 become a lake, tiles that agree along shared edges after level 2, and
 byte-identical output for the same seed and generator revision.
 
+## Biomes
+
+Unpainted ground on a planet takes its surface layers from
+`cms::planetLayers` (`voxel/cms/biome.cpp`). The inputs are the height above
+the datum radius, latitude, the ground normal, and, when the terrain stores
+flow channels, drainage area and deposit. Noise on the sphere wanders the
+climate lines by up to 150 units. A planet without channels gets the climate
+alone, as if no water had run.
+
+| Layer | Where it lies |
+|---|---|
+| Snow | Above a snowline that falls from 700 units at the equator to the datum at the poles, lower in hollows that collected deposit |
+| Ice | In catchments over 2,000 m² near the snowline, reaching up to 240 units further down in the largest |
+| Grass | Warm gentle ground: denser where drainage makes it wet, none below the datum |
+| Dirt | Other gentle ground: dry ridges, the band between grass and snow, and the seabed |
+| Rock | Cliffs, scoured channels and trunk riverbeds |
+
+The vertex carries `dirt - ice` and `snow - grass` in its two UV floats, and
+`voxel_body.glsl` takes rock as the remainder. The rules keep each pair
+apart, with rock or the alpine band between them, so a triangle that
+interpolates across a boundary never cancels one member of a pair against
+the other. Chunk building reads flow at the coarse level matching each
+block's cell size. It caches flow and noise per position within a brick,
+which keeps the cost within run-to-run noise of building without biomes.
+
+Basins below the datum show as dirt until water is rendered. The climate
+lines are tuned for relief of about ±1.5 km on a 10 km planet and are not
+yet configurable.
+
 ## Identity and format policy
 
 The scene paths locate files. Use XXH3-128 content IDs for terrain and

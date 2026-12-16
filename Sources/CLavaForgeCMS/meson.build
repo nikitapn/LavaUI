@@ -34,6 +34,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/compute_device.cpp',
     'voxel/cms/gpu_brick_mesh.cpp',
     'voxel/cms/stamp.cpp',
+    'voxel/cms/biome.cpp',
     'voxel/cms/parallel.cpp',
   ]
 
@@ -54,6 +55,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_erosion_refine.cpp',
       'tests/test_gullies.cpp',
       'tests/test_dual_contour.cpp',
+      'tests/test_biome.cpp',
     ] + cms_sources,
     cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,

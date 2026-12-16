@@ -1,5 +1,5 @@
 // Triplanar voxel terrain shader (body of terrain.frag and terrain_rt.frag).
-// Blends snow, alpine dirt, and stratified cliff rock using slope (N.y),
+// Blends snow, grass, alpine dirt, ice and stratified cliff rock using slope (N.y),
 // noise-perturbed elevation, and crevice height-blending — with triplanar
 // procedural micro-normals so vertical cliffs, overhangs, and CSG caves never
 // stretch UVs.
@@ -177,7 +177,8 @@ float strataAt(vec3 p, float warp) {
 // character per layer), weighted by the layers' blend. Layers with no weight
 // here are not evaluated: most pixels are mostly one material. Ice's
 // sqrt(x^2 + k) keeps its ridges smooth (no C0 kink) for the normals.
-vec3 terrainHeightGrad(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, float wIce) {
+vec3 terrainHeightGrad(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, float wIce,
+                       float wGrass) {
   vec3 g = vec3(0.0);
   if (wRock > 1e-3) {
     vec4 body = triFbmD(p, w, 0.45);
@@ -190,6 +191,10 @@ vec3 terrainHeightGrad(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, fl
   }
   if (wSnow > 1e-3) {
     g += wSnow * (triFbmD(p, w, 0.35).yzw * 0.80 + triNoiseD(p, w, 1.8).yzw * 0.20);
+  }
+  if (wGrass > 1e-3) {
+    // Tussocks: a soft lumpy body with fine blades on top.
+    g += wGrass * (triFbmD(p, w, 1.1).yzw * 0.55 + triNoiseD(p, w, 6.5).yzw * 0.45);
   }
   if (wIce > 1e-3) {
     vec4 crack = triNoiseD(p, w, 2.2);
@@ -243,6 +248,14 @@ void main() {
   dirtCol = mix(dirtCol, mossTint, mossMask * 0.42);
   float dirtH = clamp(midN * 0.65 + fineN * 0.35, 0.0, 1.0);
 
+  // Grass: green where the clumps are thick, drying to straw between them,
+  // with the slope-wide tone drift so a meadow is not one flat colour.
+  vec3 grassLush = vec3(0.045, 0.085, 0.022);
+  vec3 grassDry = vec3(0.115, 0.110, 0.045);
+  vec3 grassCol = mix(grassDry, grassLush, clamp(midN * 0.6 + macroTone * 0.4, 0.0, 1.0));
+  grassCol *= mix(0.80, 1.12, fineN);
+  float grassH = clamp(0.45 + midN * 0.30 + fineN * 0.25, 0.0, 1.0);
+
   vec3 snowBase = vec3(0.76, 0.80, 0.86);
   vec3 snowShade = vec3(0.54, 0.61, 0.72);
   vec3 snowCol = mix(snowShade, snowBase, clamp(0.45 + midN * 0.55, 0.0, 1.0));
@@ -254,13 +267,15 @@ void main() {
   vec3 iceCol = mix(iceDeep, iceRim, clamp(0.35 + iceCrack * 0.45 + fineN * 0.20, 0.0, 1.0));
   float iceH = clamp(0.50 + iceCrack * 0.35 + midN * 0.15, 0.0, 1.0);
 
-  // Per-voxel material weights encoded into vUv by CLavaForgeCMS:
-  //   vUv.x = wDirt - wIce ([-1, +1]), vUv.y = wSnow ([0, 1]),
-  //   wRock = max(0, 1 - wDirt - wIce - wSnow).
-  float rawDirt = clamp(vUv.x, 0.0, 1.0);
-  float rawIce  = clamp(-vUv.x, 0.0, 1.0);
-  float rawSnow = clamp(vUv.y, 0.0, 1.0);
-  float rawRock = clamp(1.0 - rawDirt - rawIce - rawSnow, 0.0, 1.0);
+  // Per-voxel material weights encoded into vUv by CLavaForgeCMS, two pairs
+  // that never share a vertex (cms::packLayers):
+  //   vUv.x = wDirt - wIce, vUv.y = wSnow - wGrass, each in [-1, +1],
+  //   wRock = max(0, 1 - wDirt - wIce - wSnow - wGrass).
+  float rawDirt  = clamp(vUv.x, 0.0, 1.0);
+  float rawIce   = clamp(-vUv.x, 0.0, 1.0);
+  float rawSnow  = clamp(vUv.y, 0.0, 1.0);
+  float rawGrass = clamp(-vUv.y, 0.0, 1.0);
+  float rawRock  = clamp(1.0 - rawDirt - rawIce - rawSnow - rawGrass, 0.0, 1.0);
 
   // Crevice height-blend (sharpens transitions around rock cracks & hollows
   // instead of a soft linear vertex fade).
@@ -269,18 +284,22 @@ void main() {
   float sDirt = rawDirt + dirtH * 0.30 * rawDirt;
   float sSnow = rawSnow + (1.0 - rockH * 0.40 + snowH * 0.25) * 0.35 * rawSnow;
   float sIce  = rawIce  + iceH  * 0.32 * rawIce;
-  float ma = max(max(sRock, sDirt), max(sSnow, sIce)) - kDepth;
+  float sGrass = rawGrass + grassH * 0.30 * rawGrass;
+  float ma = max(max(max(sRock, sDirt), max(sSnow, sIce)), sGrass) - kDepth;
   float bRock = max(sRock - ma, 0.0);
   float bDirt = max(sDirt - ma, 0.0);
   float bSnow = max(sSnow - ma, 0.0);
   float bIce  = max(sIce  - ma, 0.0);
-  float bSum = max(bRock + bDirt + bSnow + bIce, 1e-4);
+  float bGrass = max(sGrass - ma, 0.0);
+  float bSum = max(bRock + bDirt + bSnow + bIce + bGrass, 1e-4);
   float wRock = bRock / bSum;
   float wDirt = bDirt / bSum;
   float wSnow = bSnow / bSum;
   float wIce  = bIce  / bSum;
+  float wGrass = bGrass / bSum;
 
-  vec3 albedo = rockCol * wRock + dirtCol * wDirt + snowCol * wSnow + iceCol * wIce;
+  vec3 albedo = rockCol * wRock + dirtCol * wDirt + snowCol * wSnow + iceCol * wIce
+              + grassCol * wGrass;
   // Optional Inspector colour tint (neutral white 1,1,1 preserves natural palette).
   albedo *= toLinear(mat.color.rgb);
 
@@ -293,16 +312,16 @@ void main() {
   }
 
   // Triplanar bump perturbation in local space, from the analytic gradient.
-  vec3 grad = terrainHeightGrad(p, triW, wRock, wDirt, wSnow, wIce);
+  vec3 grad = terrainHeightGrad(p, triW, wRock, wDirt, wSnow, wIce, wGrass);
   // Project gradient onto the surface tangent plane so it only tilts N.
   vec3 surfGrad = grad - Ngeom * dot(grad, Ngeom);
-  float bumpStrength = 0.28 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce;
+  float bumpStrength = 0.28 * wRock + 0.18 * wDirt + 0.08 * wSnow + 0.10 * wIce + 0.14 * wGrass;
   vec3 N = normalize(Ngeom - surfGrad * (bumpStrength * fineDetail));
 
   // Per-layer PBR roughness (ice is glossy, snow has subtle micro-glint).
   float glint = pow(triNoise(p * 14.0, triW), 6.0) * wSnow * fineDetail;
   float baseRough = 0.88 * wRock + 0.92 * wDirt +
-                    mix(0.44, 0.20, glint) * wSnow + 0.14 * wIce;
+                    mix(0.44, 0.20, glint) * wSnow + 0.14 * wIce + 0.95 * wGrass;
   float roughness = clamp(baseRough * clamp(mat.pbr.y / 0.88, 0.35, 1.4), 0.08, 0.98);
   float metallic = clamp(mat.pbr.x, 0.0, 1.0);
   float alpha = roughness * roughness;
