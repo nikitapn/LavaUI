@@ -507,6 +507,8 @@ struct PlanetAsset::Store : std::enable_shared_from_this<PlanetAsset::Store> {
 PlanetAsset::PlanetAsset(const std::string& path, size_t budget)
     : store_(std::make_shared<Store>(path, budget)) {}
 
+double PlanetAsset::radius() const { return store_->radius; }
+
 TerrainSource PlanetAsset::source() const {
   TerrainSource source{store_->id, store_->radius,
                        [s = store_](const vec3& p) { return s->density(p, -1); }, {},

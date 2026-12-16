@@ -6,6 +6,7 @@
 #include <cmath>
 #include <queue>
 #include <stdexcept>
+#include <unordered_map>
 
 #include "voxel/cms/parallel.hpp"
 
@@ -173,6 +174,53 @@ WaterMap waterMap(const PlanetAsset& asset, double seaLevel, u32 level) {
   return floodLattice(cells, seaLevel, [&](u32 face, u32 i, u32 j) {
     return asset.elevation(face, 2.0 * i / cells - 1, 2.0 * j / cells - 1, l);
   });
+}
+
+LakeMesh lakeSurfaces(const WaterMap& map, double radius) {
+  LakeMesh mesh;
+  const u32 n = map.cells;
+  const Lattice lat{n, n + 1};
+  // One vertex per corner and level: two lakes meeting at a corner (or a
+  // lake beside the sea) stand at different heights there.
+  struct Key {
+    std::array<i32, 3> cube;
+    u32 level;
+    bool operator==(const Key&) const = default;
+  };
+  struct Hash {
+    size_t operator()(const Key& k) const {
+      u64 h = u64(u32(k.cube[0])) * 0x9e3779b97f4a7c15ull;
+      h ^= (u64(u32(k.cube[1])) + 0x632be59bd9b4e019ull + (h << 6) + (h >> 2));
+      h ^= (u64(u32(k.cube[2])) + 0x85ebca6b2c4c2ab7ull + (h << 6) + (h >> 2));
+      h ^= (u64(k.level) + 0xc2b2ae3d27d4eb4full + (h << 6) + (h >> 2));
+      return size_t(h);
+    }
+  };
+  std::unordered_map<Key, u32, Hash> corners;
+  const auto corner = [&](u32 face, u32 i, u32 j, float level) {
+    const Key key{lat.cube(face, i, j), std::bit_cast<u32>(level)};
+    const auto [it, added] = corners.try_emplace(key, u32(mesh.positions.size()));
+    if (added) {
+      const double x = key.cube[0], y = key.cube[1], z = key.cube[2];
+      const double length = std::sqrt(x * x + y * y + z * z);
+      const double r = (radius + double(level)) / length;
+      mesh.positions.emplace_back(float(x * r), float(y * r), float(z * r));
+      mesh.normals.emplace_back(float(x / length), float(y / length), float(z / length));
+    }
+    return it->second;
+  };
+  for (u32 face = 0; face < 6; ++face)
+    for (u32 j = 0; j < n; ++j)
+      for (u32 i = 0; i < n; ++i) {
+        const float level = map.at(face, i, j);
+        if (!(level > map.seaLevel) || std::isinf(level)) continue;
+        // U then V turn counter-clockwise about a positive face's axis.
+        u32 q[4] = {corner(face, i, j, level), corner(face, i + 1, j, level),
+                    corner(face, i + 1, j + 1, level), corner(face, i, j + 1, level)};
+        if (face % 2) std::swap(q[1], q[3]);
+        mesh.indices.insert(mesh.indices.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+      }
+  return mesh;
 }
 
 float WaterMap::sample(const vec3& d) const {

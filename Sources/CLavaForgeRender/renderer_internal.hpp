@@ -413,6 +413,8 @@ enum GraphicsShaderIndex : size_t {
   kVoxelRtFrag,
   kOceanVert,
   kOceanFrag,
+  kLakeVert,
+  kLakeFrag,
   kGraphicsShaderCount,
 };
 
@@ -424,7 +426,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 13;
+constexpr uint32_t kGraphicsPipelines = 14;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -560,6 +562,8 @@ struct LFRenderer {
   VkPipeline wirePipeline = VK_NULL_HANDLE;
   /// The ocean surface (ocean.vert / ocean.frag), drawn in the glass pass.
   VkPipeline oceanPipeline = VK_NULL_HANDLE;
+  /// Lake surfaces (lake.vert / lake.frag), drawn after the ocean.
+  VkPipeline lakePipeline = VK_NULL_HANDLE;
 
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.

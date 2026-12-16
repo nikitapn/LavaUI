@@ -705,25 +705,54 @@ double lf_cms_planet_outer_radius(const LFCmsPlanet* planet) {
   return planet ? planet->asset.outerRadius() : 0;
 }
 
-uint8_t* lf_cms_planet_water_map(const LFCmsPlanet* planet, double sea_level, uint32_t level,
-                                 uint32_t* out_cells, char* error, size_t error_capacity) {
+struct LFCmsWater {
+  u32 cells = 0;
+  std::vector<u8> atlas;
+  std::vector<LFCmsVertex> vertices;
+  std::vector<u32> indices;
+};
+
+LFCmsWater* lf_cms_planet_water(const LFCmsPlanet* planet, double sea_level, uint32_t level,
+                                char* error, size_t error_capacity) {
   try {
-    if (!planet || !out_cells) throw std::invalid_argument("missing planet");
+    if (!planet) throw std::invalid_argument("missing planet");
     if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
     const cms::WaterMap map = cms::waterMap(planet->asset, sea_level, level);
-    const std::vector<u8> rgba = map.rgba();
-    auto* out = static_cast<uint8_t*>(std::malloc(rgba.size()));
-    if (!out) throw std::bad_alloc();
-    std::memcpy(out, rgba.data(), rgba.size());
-    *out_cells = map.cells;
-    return out;
+    const cms::LakeMesh lakes = cms::lakeSurfaces(map, planet->asset.radius());
+    auto water = std::make_unique<LFCmsWater>();
+    water->cells = map.cells;
+    water->atlas = map.rgba();
+    water->vertices.resize(lakes.positions.size());
+    for (size_t v = 0; v < lakes.positions.size(); ++v) {
+      const auto& p = lakes.positions[v];
+      const auto& n = lakes.normals[v];
+      water->vertices[v] = LFCmsVertex{{float(p.x), float(p.y), float(p.z)},
+                                       {float(n.x), float(n.y), float(n.z)}, {0, 0}};
+    }
+    water->indices = lakes.indices;
+    return water.release();
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
     return nullptr;
   }
 }
 
-void lf_cms_free(void* ptr) { std::free(ptr); }
+void lf_cms_water_destroy(LFCmsWater* water) { delete water; }
+
+const uint8_t* lf_cms_water_atlas(const LFCmsWater* water, uint32_t* out_cells) {
+  if (out_cells) *out_cells = water ? water->cells : 0;
+  return water && !water->atlas.empty() ? water->atlas.data() : nullptr;
+}
+
+void lf_cms_water_lakes(const LFCmsWater* water, const LFCmsVertex** out_vertices,
+                        uint32_t* out_vertex_count, const uint32_t** out_indices,
+                        uint32_t* out_index_count) {
+  const bool any = water && !water->indices.empty();
+  if (out_vertices) *out_vertices = any ? water->vertices.data() : nullptr;
+  if (out_vertex_count) *out_vertex_count = any ? u32(water->vertices.size()) : 0;
+  if (out_indices) *out_indices = any ? water->indices.data() : nullptr;
+  if (out_index_count) *out_index_count = any ? u32(water->indices.size()) : 0;
+}
 
 LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capacity) {
   try {

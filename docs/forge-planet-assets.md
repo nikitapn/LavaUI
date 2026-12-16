@@ -635,11 +635,23 @@ drilled into a mountain below sea level stays dry and lake beds are seen
 through their lakes. A planet from a recipe alone has no elevation to
 flood, and keeps the sea everywhere below its level.
 
+Lakes get their own surfaces. The same background job turns every cell
+wet above the sea into a flat quad at its level (`lakeSurfaces`), with
+corners found from the lattice's integer cube coordinates. Cells either
+side of a face seam therefore meet exactly, and a lake's cells share their
+corners: `Refined.planet` has 111,200 lake triangles. The engine uploads
+them as one mesh in planet space. `lake.frag` shades them with the sea's
+`waterSurface` (`water.glsl`), with the waves at half steepness, since a
+lake has less fetch for the wind. For that draw the push constants carry
+the planet's clip transform, multiplied in double, because the Lights
+buffer that holds the planet's frame is bound to fragments only. As with
+the sea, each quad covers a whole cell, and the shore's ground hides the
+rest of it by depth.
+
 One ocean is drawn per frame, for the first planet with a sea level. The
 grass rule's shoreline is still the datum, not the sea level. Still to
 come:
 
-- Lake surfaces at their own levels.
 - Re-flooding after CSG edits near water.
 - Rivers.
 

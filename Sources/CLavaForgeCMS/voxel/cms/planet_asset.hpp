@@ -56,6 +56,7 @@ public:
 
   explicit PlanetAsset(const std::string& path, size_t budget = 64u << 20);
   TerrainSource source() const;
+  double radius() const; // the datum elevations are above
   double outerRadius() const;
   u32 levels() const;
   double elevation(u32 face, double u, double v, u32 level) const;

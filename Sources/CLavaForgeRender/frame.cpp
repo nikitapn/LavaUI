@@ -273,6 +273,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanMap[0] = mapped ? float(ocean.water_map) : -1.0f;
     dst->oceanMap[1] = mapped ? float(ocean.water_map_cells) : 0.0f;
     dst->oceanMap[2] = ocean.sea_level;
+    dst->oceanMap[3] = ocean.scale > 0 ? ocean.scale : 1.0f;
     bool zero = true;
     for (float x : ocean.to_local) zero = zero && x == 0;
     for (int r = 0; r < 3; ++r)
@@ -586,6 +587,26 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   std::memcpy(push.viewProj, camera.view_proj, sizeof push.viewProj);
   std::memcpy(push.eye, camera.eye, sizeof push.eye);
   push.debug[0] = float(debugView);
+  // The camera's clip transform times the planet's frame (the ocean's
+  // centre, rotation and scale), in double: lake vertices are planet-space,
+  // and the product of a 10 km offset with a projection loses metres in float.
+  auto planetClip = [&](float out[16]) {
+    bool zero = true;
+    for (float x : ocean.to_local) zero = zero && x == 0;
+    const double scale = ocean.scale > 0 ? ocean.scale : 1.0;
+    double model[16] = {};
+    for (int k = 0; k < 3; ++k)
+      for (int r = 0; r < 3; ++r)
+        model[4 * k + r] = scale * (zero ? double(k == r) : double(ocean.to_local[3 * k + r]));
+    for (int r = 0; r < 3; ++r) model[12 + r] = ocean.center[r];
+    model[15] = 1;
+    for (int c = 0; c < 4; ++c)
+      for (int r = 0; r < 4; ++r) {
+        double sum = 0;
+        for (int m = 0; m < 4; ++m) sum += double(camera.view_proj[4 * m + r]) * model[4 * c + m];
+        out[4 * c + r] = float(sum);
+      }
+  };
   const bool showNormals = (debugView & LF_DEBUG_NORMALS) != 0;
   const bool showWire = (debugView & LF_DEBUG_WIREFRAME) != 0 && wirePipeline;
 
@@ -744,6 +765,23 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       if (isFirst && !showNormals && ocean.radius > 0 && oceanPipeline) {
         vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, oceanPipeline);
         vkCmdDraw(b.cmd, 3, 1, 0, 0);
+        if (const Mesh *lakes = ocean.lakes && lakePipeline ? meshes.find(ocean.lakes) : nullptr) {
+          // The lakes' vertices are in planet space: the push carries the
+          // planet's clip transform for them (lake.vert), then the camera's
+          // again for the glass.
+          PushConstants lakePush = push;
+          planetClip(lakePush.viewProj);
+          vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lakePipeline);
+          vkCmdPushConstants(b.cmd, layout,
+                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0, sizeof lakePush, &lakePush);
+          vkCmdBindVertexBuffers(b.cmd, 0, 1, &lakes->vertices.buffer, &zero);
+          vkCmdBindIndexBuffer(b.cmd, lakes->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+          vkCmdDrawIndexed(b.cmd, lakes->indexCount, 1, 0, 0, 0);
+          vkCmdPushConstants(b.cmd, layout,
+                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             0, sizeof push, &push);
+        }
       }
       // Normals hide the glass: what is under it is what the view is for.
       if (!showNormals && pass < frame.glassBatches.size()) {

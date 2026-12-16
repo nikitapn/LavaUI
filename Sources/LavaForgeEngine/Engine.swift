@@ -96,9 +96,10 @@ final class Engine: @unchecked Sendable {
     }
     private var planets: [String: Planet] = [:]
 
-    /// Where a planet with an ocean holds water (lf_cms_planet_water_map), by
-    /// node. Built off the loop thread whenever the planet or its sea level
-    /// changes; until the new map lands, the old one keeps drawing.
+    /// Where a planet with an ocean holds water (lf_cms_planet_water), by
+    /// node: the map's texture and the lakes' mesh. Built off the loop thread
+    /// whenever the planet or its sea level changes; until the new map
+    /// lands, the old one keeps drawing.
     private struct WaterMapKey: Equatable {
         var planet: String
         var seaLevel: Float
@@ -107,17 +108,14 @@ final class Engine: @unchecked Sendable {
         var key: WaterMapKey
         var texture: Int32
         var cells: UInt32
+        var lakes: UInt32 // 0 without lakes
     }
     private var waterMaps: [Int32: WaterMap] = [:]
-    /// What lf_cms_planet_water_map returned, freed with the box.
-    private final class WaterMapBytes: @unchecked Sendable {
-        let bytes: UnsafeMutablePointer<UInt8>
-        let cells: UInt32
-        init(_ bytes: UnsafeMutablePointer<UInt8>, cells: UInt32) {
-            self.bytes = bytes
-            self.cells = cells
-        }
-        deinit { lf_cms_free(bytes) }
+    /// What lf_cms_planet_water returned, destroyed with the box.
+    private final class BuiltWater: @unchecked Sendable {
+        let handle: OpaquePointer
+        init(_ handle: OpaquePointer) { self.handle = handle }
+        deinit { lf_cms_water_destroy(handle) }
     }
     /// The map each node wants, and the nodes with one being built: one
     /// build at a time per node, so a dragged slider costs the last value.
@@ -133,11 +131,10 @@ final class Engine: @unchecked Sendable {
         buildingWaterMaps.insert(id)
         // `planet` stays alive while the closure holds it.
         DispatchQueue.global(qos: .utility).async { [self] in
-            var cells: UInt32 = 0
             var error = [CChar](repeating: 0, count: 256)
-            let built = lf_cms_planet_water_map(planet.handle, Double(key.seaLevel), Self.waterMapLevel,
-                                                &cells, &error, error.count)
-                .map { WaterMapBytes($0, cells: cells) }
+            let built = lf_cms_planet_water(planet.handle, Double(key.seaLevel), Self.waterMapLevel,
+                                            &error, error.count)
+                .map { BuiltWater($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
                 buildingWaterMaps.remove(id)
@@ -151,17 +148,39 @@ final class Engine: @unchecked Sendable {
                     return
                 }
                 var uploadError = [CChar](repeating: 0, count: 256)
-                let texture = lf_renderer_create_texture_rgba8(renderer, built.bytes, 6 * built.cells, built.cells, 0,
+                var cells: UInt32 = 0
+                guard let atlas = lf_cms_water_atlas(built.handle, &cells) else { return }
+                let texture = lf_renderer_create_texture_rgba8(renderer, atlas, 6 * cells, cells, 0,
                                                                &uploadError, uploadError.count)
                 guard texture >= 0 else {
                     log("water map upload: \(cText(uploadError))")
                     return
                 }
-                if let old = waterMaps[id] { lf_renderer_destroy_texture(renderer, old.texture) }
-                waterMaps[id] = WaterMap(key: key, texture: texture, cells: built.cells)
+                var vertices: UnsafePointer<LFCmsVertex>?
+                var indices: UnsafePointer<UInt32>?
+                var vertexCount: UInt32 = 0
+                var indexCount: UInt32 = 0
+                lf_cms_water_lakes(built.handle, &vertices, &vertexCount, &indices, &indexCount)
+                var lakes: UInt32 = 0
+                if let vertices, let indices, indexCount > 0 {
+                    // LFCmsVertex is LFVertex byte for byte.
+                    lakes = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
+                        lf_renderer_create_mesh(renderer, $0, vertexCount, indices, indexCount,
+                                                &uploadError, uploadError.count)
+                    }
+                    if lakes == 0 { log("lake upload: \(cText(uploadError))") }
+                }
+                if let old = waterMaps[id] { destroyWaterMap(old) }
+                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes)
                 dirty = true
             }
         }
+    }
+
+    private func destroyWaterMap(_ map: WaterMap) {
+        guard let renderer else { return }
+        lf_renderer_destroy_texture(renderer, map.texture)
+        if map.lakes != 0 { lf_renderer_destroy_mesh(renderer, map.lakes) }
     }
 
     /// The node's water map for this frame: asks for a new one when the
@@ -2355,6 +2374,7 @@ final class Engine: @unchecked Sendable {
                     copy([0.02, 0.085, 0.11], into: &o.color)
                     o.clarity = 1
                     o.sea_level = seaLevel
+                    o.scale = scale
                     // Rows of the world-to-planet rotation: the world
                     // matrix's columns, unscaled.
                     let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),
@@ -2363,6 +2383,7 @@ final class Engine: @unchecked Sendable {
                     if let map = waterMap(for: node, seaLevel: seaLevel) {
                         o.water_map = map.texture
                         o.water_map_cells = map.cells
+                        o.lakes = map.lakes
                     }
                     o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
                     ocean = o
@@ -2490,7 +2511,7 @@ final class Engine: @unchecked Sendable {
         }
         // Only the drawn ocean keeps its water map; a map is tens of MB.
         for (id, map) in waterMaps where id != oceanNode {
-            lf_renderer_destroy_texture(renderer, map.texture)
+            destroyWaterMap(map)
             waterMaps[id] = nil
         }
         for id in wantedWaterMaps.keys where id != oceanNode { wantedWaterMaps[id] = nil }

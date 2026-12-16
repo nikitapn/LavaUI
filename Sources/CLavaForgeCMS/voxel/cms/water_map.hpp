@@ -52,4 +52,16 @@ WaterMap waterMap(const PlanetAsset& asset, double seaLevel, u32 level);
 using LatticeHeight = std::function<double(u32 face, u32 i, u32 j)>;
 WaterMap floodLattice(u32 cells, double seaLevel, const LatticeHeight& height);
 
+// The lakes' surfaces: a quad over every cell wet above the sea, its
+// corners on the sphere `radius + level` from the planet's centre, in
+// planet space. The sea is the ocean pass's to draw. Corners are found from
+// the lattice's integer cube coordinates, so cells either side of a seam
+// meet exactly, and cells of one lake share their corners. Triangles wind
+// counter-clockwise seen from above; normals point up.
+struct LakeMesh {
+  std::vector<vec3> positions, normals;
+  std::vector<u32> indices;
+};
+LakeMesh lakeSurfaces(const WaterMap& map, double radius);
+
 } // namespace cms

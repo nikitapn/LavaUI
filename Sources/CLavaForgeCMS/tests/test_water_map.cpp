@@ -1,5 +1,6 @@
 // Where a planet holds standing water (voxel/cms/water_map.cpp).
 
+#include <algorithm>
 #include <bit>
 #include <cmath>
 
@@ -76,4 +77,32 @@ TEST(CmsWaterMap, AtlasHoldsTheLevelsBits) {
         const u32 bits = u32(t[0]) | u32(t[1]) << 8 | u32(t[2]) << 16 | u32(t[3]) << 24;
         EXPECT_EQ(bits, std::bit_cast<u32>(map.at(face, i, j)));
       }
+}
+
+TEST(CmsWaterMap, LakeSurfacesStandFlatAtTheirLevelAcrossTheSeam) {
+  const double radius = 1000;
+  const WaterMap map = flood(128, 0);
+  const LakeMesh lake = lakeSurfaces(map, radius);
+  ASSERT_FALSE(lake.indices.empty()) << "the crater's lake";
+  ASSERT_EQ(lake.indices.size() % 6, 0u);
+  // Only the crater's lake: the sea is the ocean's.
+  for (size_t v = 0; v < lake.positions.size(); ++v) {
+    const vec3 p = lake.positions[v];
+    EXPECT_NEAR(double(hlslpp::length(p)), radius + 160, 1e-3);
+    EXPECT_GT(float(hlslpp::dot(lake.normals[v], kCrater)), 0.9f);
+  }
+  // Every triangle faces up, and the two faces either side of the seam
+  // share corners: no crack runs through the lake.
+  std::vector<u8> faces(lake.positions.size(), 0);
+  for (size_t t = 0; t < lake.indices.size(); t += 3) {
+    const vec3 a = lake.positions[lake.indices[t]];
+    const vec3 b = lake.positions[lake.indices[t + 1]];
+    const vec3 c = lake.positions[lake.indices[t + 2]];
+    EXPECT_GT(float(hlslpp::dot(hlslpp::cross(b - a, c - a), a)), 0.0f);
+    const vec3 m = (a + b + c) / 3.0f;
+    const u8 face = std::abs(float(m.x)) > std::abs(float(m.y)) ? 1 : 2;
+    for (u32 k = 0; k < 3; ++k) faces[lake.indices[t + k]] |= face;
+  }
+  EXPECT_TRUE(std::count(faces.begin(), faces.end(), u8(3)) > 0) << "corners shared across the seam";
+  EXPECT_LT(lake.positions.size(), lake.indices.size() / 6 * 2) << "a lake's cells share corners";
 }

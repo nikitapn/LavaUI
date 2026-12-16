@@ -149,19 +149,27 @@ void lf_cms_planet_destroy(LFCmsPlanet *planet);
 double lf_cms_planet_outer_radius(const LFCmsPlanet *planet);
 
 /// Where the planet holds standing water with its sea at `sea_level` above
-/// the datum radius: the sea (the largest connected stretch of ground below
-/// that level) and every enclosed depression filled to where it spills.
+/// the datum radius: the sea (all ground at or below that level, as erosion
+/// counts it) and every enclosed depression filled to where it spills.
 /// Floods the elevation at `level` (clamped to the asset's finest), which
-/// has 64 << level cells per face edge, and returns them as an RGBA8 atlas
-/// of 6 * cells x cells texels, faces side by side in PlanetAsset order:
-/// each texel the little-endian bits of a float water level above the
-/// datum, -infinity where dry. Free it with lf_cms_free. Returns NULL with
-/// a message in `error` on failure. Seconds of work at level 4: call it off
-/// the render thread.
-uint8_t *lf_cms_planet_water_map(const LFCmsPlanet *planet, double sea_level, uint32_t level,
-                                 uint32_t *out_cells, char *error, size_t error_capacity);
-/// Frees what lf_cms_planet_water_map returned.
-void lf_cms_free(void *ptr);
+/// has 64 << level cells per face edge. Returns NULL with a message in
+/// `error` on failure. Seconds of work at level 4: call it off the render
+/// thread. The water keeps no reference to the planet.
+typedef struct LFCmsWater LFCmsWater;
+LFCmsWater *lf_cms_planet_water(const LFCmsPlanet *planet, double sea_level, uint32_t level,
+                                char *error, size_t error_capacity);
+void lf_cms_water_destroy(LFCmsWater *water);
+/// The water levels as an RGBA8 atlas of 6 * cells x cells texels, faces
+/// side by side in PlanetAsset order: each texel the little-endian bits of a
+/// float water level above the datum, -infinity where dry. Borrowed: valid
+/// until the water is destroyed.
+const uint8_t *lf_cms_water_atlas(const LFCmsWater *water, uint32_t *out_cells);
+/// The lakes' flat surfaces, a quad per lake cell at its level, in planet
+/// space (the centre at the origin, unscaled) with normals pointing up;
+/// the sea is left to the ocean. Borrowed like the atlas; empty without lakes.
+void lf_cms_water_lakes(const LFCmsWater *water,
+                        const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
+                        const uint32_t **out_indices, uint32_t *out_index_count);
 
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);
