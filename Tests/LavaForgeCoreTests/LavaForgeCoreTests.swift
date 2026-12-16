@@ -46,6 +46,35 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertEqual(summary.selectedVoxel.extent, 16_384)
     }
 
+    func testProceduralPlanetSceneAndSaveAs() throws {
+        let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Examples/ForgeProcedural")
+        let doc = try SceneDocument.decodeJSON(Data(contentsOf: example.appendingPathComponent("scene.json")))
+        var scene = try doc.buildScene { _ in nil }
+        let config = try XCTUnwrap(scene[1]?.voxel)
+        XCTAssertTrue(config.isPlanet)
+        XCTAssertEqual(config.procedural, "Planet.procedural")
+        XCTAssertNil(config.file)
+        let path = example.appendingPathComponent("Planet.procedural").path
+        scene.update(1) { $0.voxel?.procedural = path }
+        for directory in [example.path, "/other/project"] {
+            let saved = SceneDocument(scene: scene, meshes: MeshLibrary(), baseDirectory: directory)
+            let restored = try SceneDocument.decodeJSON(saved.encodeJSON())
+            XCTAssertEqual(restored.nodes.first?.voxel?.procedural,
+                           directory == example.path ? "Planet.procedural" : path)
+        }
+    }
+
+    func testRecipeRejectsLegacyEditsAndConflictingSeeds() {
+        for extra in [#""file":"edits.cms""#, #""seed":2"#] {
+            let data = Data("""
+                {"procedural":"Planet.procedural","extent":16384,"brickDepth":13,\(extra)}
+                """.utf8)
+            XCTAssertThrowsError(try JSONDecoder().decode(VoxelConfig.self, from: data))
+        }
+    }
+
     func testLegacyCameraKeepsItsView() throws {
         let json = #"{"target":[2,3,4],"yaw":0.56,"pitch":0.26,"distance":30}"#
         let camera = try JSONDecoder().decode(SceneDocument.CameraRecord.self, from: Data(json.utf8)).orbitCamera

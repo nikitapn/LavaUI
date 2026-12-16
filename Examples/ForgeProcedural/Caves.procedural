@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "evaluator": 1,
+  "base": "terrain",
+  "seed": 0,
+  "operations": [
+    { "op": "galleries", "orbit": 0.972, "radius": 0.012 }
+  ]
+}

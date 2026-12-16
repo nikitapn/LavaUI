@@ -499,6 +499,7 @@ var targets: [Target] = [
             .headerSearchPath("third-party"),
             .headerSearchPath("../../canvas/third-party/hlslpp/include"),
             .headerSearchPath("../../canvas/third-party/tracy/public"),
+            .headerSearchPath("../../third-party/glaze/include"),
             // Taskflow (header-only, submodule): the worker pool behind
             // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
             .headerSearchPath("../../canvas/third-party/taskflow"),

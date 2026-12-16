@@ -39,17 +39,44 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     /// Optional binary `.cms` snapshot path (relative to `scene.json`) preserving
     /// sculpted CSG edits across saves.
     public var file: String?
+    /// Immutable planet recipe. Paths in scene files are relative to scene.json.
+    public var procedural: String?
 
     public init(
         seed: UInt32 = 7,
         extent: Float = 32.0,
         brickDepth: Int32 = 3,
-        file: String? = nil
+        file: String? = nil,
+        procedural: String? = nil
     ) {
-        self.seed = seed
+        self.seed = procedural == nil ? seed : Self.planet.seed
         self.extent = extent
         self.brickDepth = brickDepth
         self.file = file
+        self.procedural = procedural
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        extent = try c.decode(Float.self, forKey: .extent)
+        brickDepth = try c.decode(Int32.self, forKey: .brickDepth)
+        file = try c.decodeIfPresent(String.self, forKey: .file)
+        procedural = try c.decodeIfPresent(String.self, forKey: .procedural)
+        if let procedural {
+            // V1 standalone recipes use the planet camera, gravity and sparse cut.
+            seed = try c.decodeIfPresent(UInt32.self, forKey: .seed) ?? Self.planet.seed
+            guard seed == Self.planet.seed, !procedural.isEmpty, !procedural.utf8.contains(0),
+                  extent > 0, extent.isFinite, (0...59).contains(brickDepth) else {
+                throw DecodingError.dataCorruptedError(forKey: .procedural, in: c,
+                    debugDescription: "Invalid procedural planet path, seed or domain")
+            }
+            guard file == nil else {
+                throw DecodingError.dataCorruptedError(forKey: .file, in: c,
+                    debugDescription: "CMS v4 cannot bind edits to an external recipe")
+            }
+        } else {
+            seed = try c.decode(UInt32.self, forKey: .seed)
+        }
     }
 }
 

@@ -2,6 +2,13 @@
 
 This directory is for source trees Lava builds but does not vendor.
 
+## glaze
+
+Forge reads procedural voxel recipes with [Glaze](https://github.com/stephenberry/glaze).
+SwiftPM and Meson include the headers directly from the pinned submodule.
+For an existing checkout, run `git submodule update --init third-party/glaze`.
+Forge's standalone mesher tests can build without an NPRPC checkout.
+
 ## nprpc
 
 The compositor control plane and `LavaClient` talk NPRPC over shared memory.

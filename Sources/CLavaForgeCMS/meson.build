@@ -12,6 +12,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     '../../canvas/third-party/hlslpp/include',
     '../../canvas/third-party/tracy/public',
     '../../canvas/third-party/taskflow',
+    '../../third-party/glaze/include',
   )
 
   cms_sources = [
@@ -21,6 +22,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/loops.cpp',
     'voxel/cms/field.cpp',
     'voxel/cms/field_sources.cpp',
+    'voxel/cms/procedural.cpp',
     'voxel/cms/field_io.cpp',
     'voxel/cms/snapshot.cpp',
     'voxel/cms/gpu_brick_mesh.cpp',
@@ -33,9 +35,11 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     [
       'tests/test_main.cpp',
       'tests/test_cms.cpp',
+      'tests/test_procedural.cpp',
       'tests/test_gpu_brick_mesh.cpp',
       'tests/test_stamp.cpp',
     ] + cms_sources,
+    cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, gtest_dep, gmock_dep, dependency('threads')],
     override_options: ['optimization=2'],

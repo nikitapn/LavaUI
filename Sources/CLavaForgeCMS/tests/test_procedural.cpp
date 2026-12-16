@@ -1,0 +1,160 @@
+#include <gtest/gtest.h>
+
+#include "lava_forge_cms.h"
+#include "voxel/cms/field.hpp"
+#include "voxel/cms/procedural.hpp"
+
+#include <cstring>
+#include <sstream>
+
+using namespace cms;
+
+namespace {
+constexpr char planetPath[] = FORGE_RECIPE_DIR "/Planet.procedural";
+constexpr char cavesPath[] = FORGE_RECIPE_DIR "/Caves.procedural";
+constexpr float extent = 16384;
+
+ProceduralSource parse(std::string_view bytes) {
+  return ProceduralRecipe::parse(bytes).source(extent);
+}
+} // namespace
+
+TEST(CmsRecipe, StandaloneAndTerrainModifierMatchPreset) {
+  auto planetRecipe = ProceduralRecipe::load(planetPath);
+  auto caves = ProceduralRecipe::load(cavesPath);
+  ASSERT_FALSE(planetRecipe.needsTerrain());
+  ASSERT_TRUE(caves.needsTerrain());
+  BrickField a, b;
+  a.generate(FieldSources{std::nullopt, planetRecipe.source(extent)}, extent, 13);
+  TerrainSource rock{contentId("noise"), 10000,
+                     [](const vec3& p) { return planet::rock(p, 10000); }};
+  b.generate(FieldSources{rock, caves.source(extent)}, extent, 13);
+  EXPECT_NE(a.sourceIdentity(), b.sourceIdentity());
+  for (int i = -100; i <= 100; ++i) {
+    vec3 p(i * 11.f, i * -2.f, 9870.f + i * 3.f);
+    const auto expected = std::bit_cast<u32>(planet::density(p, extent));
+    ASSERT_EQ(std::bit_cast<u32>(a.sample(p)), expected);
+    ASSERT_EQ(std::bit_cast<u32>(b.sample(p)), expected);
+  }
+  EXPECT_GT(a.sample(vec3(0, 0, 9870)), 0);
+  EXPECT_LT(a.sample(vec3(0, 0, 9600)), 0);
+  std::stringstream out;
+  EXPECT_THROW(a.save(out), std::logic_error);
+  EXPECT_TRUE(out.str().empty());
+}
+
+TEST(CmsRecipe, AsyncLifetimeAndExactPublishedMeshes) {
+  using Volume = std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)>;
+  for (bool dc : {false, true}) {
+    Volume a(lf_cms_create(), lf_cms_destroy), b(lf_cms_create(), lf_cms_destroy);
+    lf_cms_set_dual_contour(a.get(), dc);
+    lf_cms_set_dual_contour(b.get(), dc);
+    char error[256]{};
+    auto* recipe = lf_cms_recipe_load(planetPath, error, sizeof error);
+    ASSERT_NE(recipe, nullptr) << error;
+    lf_cms_set_async(b.get(), 1);
+    lf_cms_generate_recipe(b.get(), recipe, extent, 13, 0, 0, 30000, 360, 32);
+    lf_cms_recipe_destroy(recipe);
+    lf_cms_generate(a.get(), LF_CMS_SCENE_PLANET, extent, 13, 0, 0, 30000, 360, 32);
+    lf_cms_set_async(b.get(), 0); // publish the initial cut
+    for (float z : {30000.f, 9900.f}) {
+      if (z == 9900.f) {
+        lf_cms_refresh_view(a.get(), 0, 0, z, 360, 32);
+        lf_cms_refresh_view(b.get(), 0, 0, z, 360, 32);
+      }
+      const u32 *ids, *other;
+      u32 count, n;
+      lf_cms_chunk_ids(a.get(), &ids, &count);
+      lf_cms_chunk_ids(b.get(), &other, &n);
+      ASSERT_GT(count, 0u);
+      ASSERT_EQ(count, n);
+      for (u32 i = 0; i < count; ++i) {
+        const LFCmsVertex *v, *w;
+        const u32 *ix, *iy;
+        u32 nv, nw, nx, ny;
+        lf_cms_chunk_mesh_data(a.get(), ids[i], &v, &nv, &ix, &nx);
+        lf_cms_chunk_mesh_data(b.get(), ids[i], &w, &nw, &iy, &ny);
+        ASSERT_EQ(nv, nw);
+        ASSERT_EQ(nx, ny);
+        if (nv) { ASSERT_EQ(std::memcmp(v, w, nv * sizeof(*v)), 0); }
+        if (nx) { ASSERT_EQ(std::memcmp(ix, iy, nx * sizeof(*ix)), 0); }
+        float origin[3], otherOrigin[3];
+        lf_cms_chunk_origin(a.get(), ids[i], origin);
+        lf_cms_chunk_origin(b.get(), ids[i], otherOrigin);
+        ASSERT_EQ(std::memcmp(origin, otherOrigin, sizeof origin), 0);
+      }
+    }
+    EXPECT_EQ(lf_cms_has_edits(b.get()), 0);
+    lf_cms_apply_sphere(b.get(), 0, 0, 9870, 15, 1, LF_CMS_MAT_ROCK, 0);
+    EXPECT_EQ(lf_cms_has_edits(b.get()), 1);
+    EXPECT_TRUE(lf_cms_undo(b.get()));
+    EXPECT_EQ(lf_cms_has_edits(b.get()), 0);
+  }
+}
+
+TEST(CmsRecipe, TypedIdentityAndSeed) {
+  const auto original = ProceduralRecipe::load(planetPath).source(extent);
+  const auto same = parse(R"({"seed":0,"base":"planet","evaluator":1,"version":1,
+    "operations":[{"radius":1.2e-2,"orbit":0.9720,"op":"galleries"}]})");
+  EXPECT_EQ(original.id, same.id);
+  const auto changed = parse(R"({"seed":42,"base":"planet","evaluator":1,"version":1,
+    "operations":[{"radius":0.012,"orbit":0.972,"op":"galleries"}]})");
+  EXPECT_NE(original.id, changed.id);
+  const vec3 pole(0, 10000, 0);
+  EXPECT_NE(std::get<Generator>(original.operation).density(pole),
+            std::get<Generator>(changed.operation).density(pole));
+}
+
+TEST(CmsRecipe, OrderedOperationsRespectTerrainAndEdits) {
+  auto recipe = parse(R"({"version":1,"evaluator":1,"base":"terrain","seed":7,
+    "requiresTerrain":"BBA687DB0FCFA3A3BF1BD47173E98B8F","operations":[
+      {"op":"carve","center":[0,0,0],"radius":1},
+      {"op":"fill","center":[0,0,0],"radius":0.25},
+      {"op":"paint","center":[0,0,0],"radius":1,"material":"snow"},
+      {"op":"paint","center":[0,0,0],"radius":0.25,"material":"ice"}]})");
+  TerrainSource terrain{contentId("wrong"), 2, sceneFunction(Scene::Sphere),
+                        [](const vec3&) -> u8 { return LF_CMS_MAT_DIRT; }};
+  BrickField f;
+  EXPECT_THROW(f.generate(FieldSources{terrain, recipe}, 3, 6), std::invalid_argument);
+  terrain.id = contentId("sphere");
+  f.generate(FieldSources{terrain, recipe}, 3, 6);
+  EXPECT_LT(f.sample(vec3(0)), 0);
+  EXPECT_GT(f.sample(vec3(0.5f, 0, 0)), 0);
+  EXPECT_EQ(f.cornerMaterial(f.cellIndexOf(vec3(0))), LF_CMS_MAT_ICE);
+  EXPECT_EQ(f.cornerMaterial(f.cellIndexOf(vec3(0.5f, 0, 0))), LF_CMS_MAT_SNOW);
+  EXPECT_EQ(f.cornerMaterial(f.cellIndexOf(vec3(1.5f, 0, 0))), LF_CMS_MAT_DIRT);
+  Stroke s;
+  s.add = false;
+  s.isBox = false;
+  s.sphere.center = vec3(0);
+  s.sphere.radius = 0.125f;
+  f.applyStroke(s);
+  EXPECT_GT(f.sample(vec3(0)), 0);
+  ASSERT_TRUE(f.undo());
+  EXPECT_LT(f.sample(vec3(0)), 0);
+}
+
+TEST(CmsRecipe, InvalidInputsNeverBecomePresets) {
+  for (const char* bad : {
+      R"({"version":2,"evaluator":1,"base":"planet","seed":0,"operations":[]})",
+      R"({"version":1,"evaluator":2,"base":"planet","seed":0,"operations":[]})",
+      R"({"version":1,"evaluator":1,"base":"planet","operations":[]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":4294967296,"operations":[]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":-1,"operations":[]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"seed":1,"operations":[]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"operations":[]}x)",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"operations":[],"typo":0})",
+      R"({"version":1,"evaluator":1,"base":"terrain","seed":0,"operations":[]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"operations":[{"op":"unknown","radius":1}]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"operations":[{"op":"carve","radius":-1,"center":[0,0,0]}]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"operations":[{"op":"fill","radius":1,"center":[0]}]})",
+      R"({"version":1,"evaluator":1,"base":"planet","seed":0,"operations":[{"op":"galleries","radius":0.1,"orbit":1,"orbit":2}]})"}) {
+    EXPECT_THROW(parse(bad), std::invalid_argument) << bad;
+  }
+  EXPECT_THROW(parse(std::string(65537, ' ')), std::invalid_argument);
+  char error[256]{};
+  EXPECT_EQ(lf_cms_recipe_load(FORGE_RECIPE_DIR "/missing", error, sizeof error), nullptr);
+  EXPECT_STRNE(error, "");
+  EXPECT_EQ(lf_cms_recipe_load(cavesPath, error, sizeof error), nullptr);
+  EXPECT_NE(std::strstr(error, "terrain"), nullptr);
+}

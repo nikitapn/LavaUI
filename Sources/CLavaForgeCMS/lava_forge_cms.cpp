@@ -5,6 +5,7 @@
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
 #include "voxel/cms/parallel.hpp"
+#include "voxel/cms/procedural.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -84,6 +85,10 @@ static uint64_t triangleSetHash(const std::vector<LFCmsVertex>& vertices) {
   }
   return sum;
 }
+
+struct LFCmsRecipe {
+  cms::ProceduralRecipe recipe;
+};
 
 struct LFCmsVolume {
   cms::BrickField field;
@@ -455,10 +460,8 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   });
 }
 
-void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
-                     int32_t max_depth, float eye_x, float eye_y, float eye_z,
-                     float focal_px, float pixel_error) {
-  if (!vol) return;
+static void prepareGeneratedView(LFCmsVolume* vol, float eye_x, float eye_y, float eye_z,
+                                 float focal_px, float pixel_error) {
   vol->finish();
   vol->generated = true;
   vol->viewLodEnabled = true;
@@ -470,10 +473,47 @@ void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     vol->gpuMesher->setUniformLevel(-1);
     vol->gpuMesher->setView(vol->lastCutView);
   }
+}
+
+void lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
+                     int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                     float focal_px, float pixel_error) {
+  if (!vol) return;
+  prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
   vol->schedule([=] {
     vol->field.generate(static_cast<cms::Scene>(scene), extent, max_depth);
     vol->rebuild();
   });
+}
+
+LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capacity) {
+  try {
+    if (!path) throw std::invalid_argument("missing procedural path");
+    auto recipe = cms::ProceduralRecipe::load(path);
+    if (recipe.needsTerrain()) throw std::invalid_argument("recipe requires a separate terrain");
+    return new LFCmsRecipe{std::move(recipe)};
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+void lf_cms_recipe_destroy(LFCmsRecipe* recipe) { delete recipe; }
+
+void lf_cms_generate_recipe(LFCmsVolume* vol, const LFCmsRecipe* recipe, float extent,
+                            int32_t max_depth, float eye_x, float eye_y, float eye_z,
+                            float focal_px, float pixel_error) {
+  if (!vol || !recipe) return;
+  prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
+  vol->schedule([=, program = recipe->recipe] {
+    vol->field.generate(cms::FieldSources{std::nullopt, program.source(extent)}, extent, max_depth);
+    vol->rebuild();
+  });
+}
+
+int32_t lf_cms_has_edits(const LFCmsVolume* vol) {
+  if (vol && vol->pending.valid()) vol->pending.wait();
+  return vol && vol->field.hasEdits();
 }
 
 int32_t lf_cms_is_generated(const LFCmsVolume *vol) {

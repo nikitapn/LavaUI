@@ -1,11 +1,9 @@
 # Forge planet assets
 
-**Design for the next format revision.** Forge currently has a built-in
-[planet generator](../Sources/CLavaForgeCMS/voxel/planet.hpp),
-[in-memory source composition](forge-voxel-paging.md#7b1-composable-field-sources)
-and [paged v4 edits](forge-voxel-paging.md). External `.planet` and
-`.procedural` assets are planned. Bake expensive terrain once, evaluate
-local detail on demand and store each player's changes separately.
+Forge can load [version 1 procedural recipes](#procedural-recipes)
+and compose them with an in-memory terrain. Built-in scenes support
+[paged v4 edits](forge-voxel-paging.md). Streaming `.planet` assets and
+binding saves to external sources are planned for 7B.3 and 7B.4.
 
 ## What ships and what changes
 
@@ -38,7 +36,64 @@ omit the planet when its recipe supplies a complete base field, as the
 current planet preset does. A cave-only recipe requires a base. An omitted
 layer is intentional. A missing referenced file is a load error.
 
-### Layout and ownership
+## Procedural recipes
+
+Open [ForgeProcedural](../Examples/ForgeProcedural/scene.json) to try
+the standalone planet. Its voxel record needs only `procedural`, `extent`
+and `brickDepth`. The editor uses the planet camera and view-dependent cut.
+If present, the scene's legacy `seed` field must be 9. The recipe has its
+own independent noise seed.
+
+The following [Planet.procedural](../Examples/ForgeProcedural/Planet.procedural)
+reproduces the built-in planet, including its two winding galleries.
+
+```json
+{
+  "version": 1,
+  "evaluator": 1,
+  "base": "planet",
+  "seed": 0,
+  "operations": [
+    { "op": "galleries", "orbit": 0.972, "radius": 0.012 }
+  ]
+}
+```
+
+All five fields are required. The format version describes the JSON
+schema. The evaluator revision identifies the code that interprets it.
+The unsigned 32-bit seed varies the rock noise and gallery phase. The
+planet radius is `extent × 10000 / 16384`. With an empty operations array,
+the planet consists of solid noise-displaced rock.
+
+Use `"base": "terrain"` for a modifier such as
+[Caves.procedural](../Examples/ForgeProcedural/Caves.procedural).
+It inherits the supplied terrain's radius, density and materials. An
+optional `requiresTerrain` string pins its 32-hex-digit XXH3-128 ID.
+Modifiers require at least one operation and a terrain source. The C++
+field accepts them now. The editor can open standalone recipes until
+the terrain reader lands.
+
+| Operation | Parameters | Effect |
+|---|---|---|
+| `galleries` | `orbit` in (0, 1.5], `radius` in (0, 1], both fractions of planet radius | Carve two winding tunnels about perpendicular axes. |
+| `carve` | `center` as [x, y, z] and positive `radius` in volume-local units | Subtract a sphere. |
+| `fill` | Same as `carve` | Add a sphere, including inside an earlier cave. |
+| `paint` | Same sphere plus `material` of `auto`, `rock`, `dirt`, `snow` or `ice` | Set the material inside the sphere. The last matching paint wins. |
+
+Geometry and paint are independent. Each channel follows array order.
+Coordinates and sphere radii are limited to a magnitude of 10⁹. V1 accepts
+up to 64 operations and 64 KiB per file. Forge rejects unknown or duplicate
+keys, unsupported revisions and invalid operations during scene load.
+Reload the scene to pick up changes. Paths resolve relative to the scene.
+
+**Persistence until 7B.4.** Sculpt and undo work in memory. V4 cannot
+identify an external recipe. Forge rejects a voxel record that pairs
+`procedural` with `file` and refuses to save a scene with outstanding
+recipe edits before writing any snapshots. The original
+[ForgePlanet](../Examples/ForgePlanet/scene.json) uses the built-in preset
+and retains its saved edits.
+
+## Layout and ownership
 
 - **Terrain.** Store radius, units, coordinate convention, content ID and
   index roots in the planet header. Address independently compressed,

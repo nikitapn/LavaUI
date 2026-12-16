@@ -221,6 +221,10 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 }
             }
             let t = node.transform
+            var voxel = node.voxel
+            if let prefix, let path = voxel?.procedural, path.hasPrefix(prefix) {
+                voxel?.procedural = String(path.dropFirst(prefix.count))
+            }
             return NodeRecord(
                 id: node.id, parent: node.parent, name: node.name,
                 position: [t.position.x, t.position.y, t.position.z],
@@ -237,7 +241,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 volume: node.volume.map(VolumeRecord.init),
                 camera: node.camera,
                 light: node.light,
-                voxel: node.voxel
+                voxel: voxel
             )
         }
     }

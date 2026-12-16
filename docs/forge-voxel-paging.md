@@ -5,7 +5,7 @@ is the authored Hermite brick. Render chunks change with the view and their
 IDs can be recycled. A disk page therefore groups neighbouring edited bricks
 in volume space, independent of the current mesh, renderer or camera.
 
-Phases 7A through 7B.1 are implemented. The remaining phases describe planned work.
+Phases 7A through 7B.2 are implemented. The remaining phases describe planned work.
 The [planet asset design](forge-planet-assets.md) separates the immutable
 `.planet` terrain, the `.procedural` recipe and each world's `.cms` edits.
 The binary layout below documents the current implementation.
@@ -176,6 +176,20 @@ The 31-step [descent benchmark](forge-adaptive-voxels.md#refinement-during-desce
 produced byte-identical chunk origins, vertices and indices before and after
 7B.1 for each CPU mesher. The composed planet test also compares separate
 rock and cave callbacks against the single preset at orbital and cave views.
+
+## 7B.2. Versioned procedural recipes
+
+[ProceduralRecipe](../Sources/CLavaForgeCMS/voxel/cms/procedural.cpp)
+uses Glaze to read a [typed recipe](forge-planet-assets.md#procedural-recipes).
+Hash the compact JSON emitted from the validated fields in schema order.
+This preserves operation order while ignoring whitespace, object key order
+and equivalent spellings of numbers. The engine compiles each distinct
+path once per scene load. Workers retain immutable operations even after
+the scene releases the recipe handle.
+
+The example recipe matched the built-in planet byte for byte for all 31
+descent views with both CPU meshers. Tests also apply the galleries to a
+separate terrain and check ordered fills, paint, edits and undo.
 
 ## 7C–7E. Streaming design
 

@@ -78,6 +78,20 @@ final class Engine: @unchecked Sendable {
         var showContours: Bool = false
     }
     var cmsVolumes: [Int32: CmsEntry] = [:]
+    private final class Recipe {
+        let handle: OpaquePointer
+
+        init(path: String) throws {
+            var error = [CChar](repeating: 0, count: 512)
+            guard let handle = lf_cms_recipe_load(path, &error, error.count) else {
+                throw EngineFailure(message: "\(path): \(cText(error))")
+            }
+            self.handle = handle
+        }
+
+        deinit { lf_cms_recipe_destroy(handle) }
+    }
+    private var recipes: [String: Recipe] = [:]
     /// Volumes a scene load made out of date: same node and config as before,
     /// but their sculpting belongs to the scene that was replaced. The next
     /// draw rebuilds them from the new scene's `.cms` file or seed.
@@ -759,6 +773,7 @@ final class Engine: @unchecked Sendable {
         pruneVolumes()
         pruneCmsVolumes()
         sceneBaseDir = nil
+        recipes.removeAll()
         selected = -1
         hoveredHandle = nil
         activeDrag = nil
@@ -772,13 +787,21 @@ final class Engine: @unchecked Sendable {
     func saveScene(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent()
+        // Fail before any other node writes a snapshot. V4 has no recipe ID.
+        for node in authored.nodes where node.voxel?.procedural != nil {
+            if let entry = cmsVolumes[node.id], entry.config == node.voxel,
+               !staleCmsVolumes.contains(node.id), lf_cms_has_edits(entry.vol) != 0 {
+                throw EngineFailure(message: "Cannot save edits to \(node.name). CMS v4 cannot store a procedural recipe ID.")
+            }
+        }
         sceneBaseDir = baseDir
         // Persist any sculpted CMS voxel snapshots beside `scene.json`.
         for i in authored.nodes.indices {
             let id = authored.nodes[i].id
             // A stale volume still holds the replaced scene's strokes; the
             // loaded scene's own file is already what it should save as.
-            guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id],
+            guard var voxel = authored.nodes[i].voxel, voxel.procedural == nil, let entry = cmsVolumes[id],
+                  entry.config == voxel,
                   !staleCmsVolumes.contains(id) else { continue }
             var st = LFCmsStats()
             lf_cms_stats(entry.vol, &st)
@@ -822,7 +845,7 @@ final class Engine: @unchecked Sendable {
             throw EngineFailure(message: "Could not read \(url.lastPathComponent): \(error)")
         }
 
-        let loaded = try doc.buildScene { source in
+        var loaded = try doc.buildScene { source in
             switch source {
             case .primitive(let kind):
                 switch kind {
@@ -861,6 +884,16 @@ final class Engine: @unchecked Sendable {
             }
         }
 
+        // Validate every reference before replacing the active scene, including
+        // hidden nodes. Reloading the same scene picks up changed recipe bytes.
+        var newRecipes: [String: Recipe] = [:]
+        for i in loaded.nodes.indices {
+            guard let path = loaded.nodes[i].voxel?.procedural else { continue }
+            let absolute = URL(fileURLWithPath: path, relativeTo: baseDir).standardizedFileURL.path
+            if newRecipes[absolute] == nil { newRecipes[absolute] = try Recipe(path: absolute) }
+            loaded.update(at: i) { $0.voxel?.procedural = absolute }
+        }
+        recipes = newRecipes
         authored = loaded
         scene = loaded
         history.clear()
@@ -1342,7 +1375,8 @@ final class Engine: @unchecked Sendable {
         let wasPlanet = scene[nodeID]?.voxel?.isPlanet == true
         let clampedDepth = max(1, min(brickDepth, planet ? 14 : 6))
         let clampedExtent = max(2.0, min(extent, planet ? 32_768 : 1024))
-        let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth, file: nil)
+        let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth,
+                              procedural: planet ? scene[nodeID]?.voxel?.procedural : nil)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
         if planet && !wasPlanet { framePlanet(nodeID) }
@@ -1561,6 +1595,11 @@ final class Engine: @unchecked Sendable {
            !staleCmsVolumes.contains(node.id) {
             return Array(existing.chunkMeshes.values)
         }
+        let recipe = cfg.procedural.flatMap { recipes[$0] }
+        if let path = cfg.procedural, recipe == nil {
+            log("Missing compiled recipe \(path)")
+            return []
+        }
         staleCmsVolumes.remove(node.id)
         // A config change (seed, extent, depth) re-creates the volume. The LOD,
         // mesher and debug choices belong to the node, not to one bake: carry
@@ -1625,8 +1664,14 @@ final class Engine: @unchecked Sendable {
                 let eye = worldMatrix(of: node.id)?.relative(to: camera.preciseEye).inverse?.transformPoint(.zero)
                     ?? Vec3(0, 0, 2 * cfg.extent)
                 let focalPx = Float(height) / (2.0 * tan(0.5 * camera.fovY))
-                lf_cms_generate(vol, seed, cfg.extent, cfg.brickDepth,
-                                eye.x, eye.y, eye.z, entry.lodFocal(focalPx, eye: eye), entry.pixelError)
+                let focal = entry.lodFocal(focalPx, eye: eye)
+                if let recipe {
+                    lf_cms_generate_recipe(vol, recipe.handle, cfg.extent, cfg.brickDepth,
+                                           eye.x, eye.y, eye.z, focal, entry.pixelError)
+                } else {
+                    lf_cms_generate(vol, seed, cfg.extent, cfg.brickDepth,
+                                    eye.x, eye.y, eye.z, focal, entry.pixelError)
+                }
             } else {
                 lf_cms_bake(vol, seed, cfg.extent, cfg.brickDepth)
             }

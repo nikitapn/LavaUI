@@ -22,3 +22,7 @@
 	path = canvas/third-party/taskflow
 	url = https://github.com/taskflow/taskflow.git
 	shallow = true
+[submodule "third-party/glaze"]
+	path = third-party/glaze
+	url = https://github.com/stephenberry/glaze.git
+	shallow = true
