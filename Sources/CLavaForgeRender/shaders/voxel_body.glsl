@@ -28,6 +28,10 @@ layout(location = 6) flat in float vScale;
 layout(location = 7) flat in vec4 vWaxParams;
 layout(location = 0) out vec4 outColor;
 
+// The instance's planet radius (vWaxParams.x), 0 for a flat volume. Set
+// first thing in main, read by strataAtD.
+float gPlanetRadius = 0.0;
+
 vec2 hash22(vec2 p) {
   vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
   p3 += dot(p3, p3.yzx + 33.33);
@@ -150,8 +154,18 @@ vec4 strataAtD(vec3 p, float warp, vec3 warpGrad) {
   vec3 dipN = fbm2d(p.xz * 0.011 + vec2(3.7, 9.1));
   float dip = (dipN.x - 0.5) * 26.0;
   vec3 dipGrad = vec3(dipN.y, 0.0, dipN.z) * (0.011 * 26.0);
-  float y = (p.y + dip) * 0.30 + warp;
-  vec3 gy = (vec3(0.0, 1.0, 0.0) + dipGrad) * 0.30 + warpGrad;
+  // Beds lie level: along y in a flat volume, and on a planet at constant
+  // height above its datum radius, so they wrap the sphere instead of
+  // standing on edge away from the poles.
+  float level = p.y;
+  vec3 up = vec3(0.0, 1.0, 0.0);
+  if (gPlanetRadius > 0.0) {
+    float r = length(p);
+    level = r - gPlanetRadius;
+    up = p / max(r, 1e-6);
+  }
+  float y = (level + dip) * 0.30 + warp;
+  vec3 gy = (up + dipGrad) * 0.30 + warpGrad;
   float dy = 1.0 + 0.45 * 0.31 * cos(y * 0.31) + 0.25 * 0.137 * cos(y * 0.137 + 1.7);
   y += 0.45 * sin(y * 0.31) + 0.25 * sin(y * 0.137 + 1.7);
   float id = floor(y);
@@ -206,6 +220,7 @@ vec3 terrainHeightGrad(vec3 p, vec3 w, float wRock, float wDirt, float wSnow, fl
 
 void main() {
   if (handleDebugViews(vNormal, pc.debug, outColor)) return;
+  gPlanetRadius = vWaxParams.x;
 
   Material mat = materials[vMaterialIndex];
   vec3 Ngeom = normalize(vNormal);
@@ -264,7 +279,10 @@ void main() {
   vec3 mossTint = vec3(0.085, 0.115, 0.055);
   vec3 dirtCol = mix(dirtDark, dirtLight, clamp(midN * 0.7 + fineN * 0.3, 0.0, 1.0));
   // Subtle alpine moss/grass tint in flatter low valleys.
-  float mossMask = smoothstep(0.45, 0.78, macroN) * smoothstep(3.0, -4.0, p.y);
+  // Flat volumes only: on a planet, y is no height, and the grass layer
+  // already greens the valleys.
+  float mossMask = gPlanetRadius > 0.0 ? 0.0
+                 : smoothstep(0.45, 0.78, macroN) * smoothstep(3.0, -4.0, p.y);
   dirtCol = mix(dirtCol, mossTint, mossMask * 0.42);
   float dirtH = clamp(midN * 0.65 + fineN * 0.35, 0.0, 1.0);
 

@@ -2243,6 +2243,8 @@ final class Engine: @unchecked Sendable {
                 guard !chunkHandles.isEmpty else { continue }
                 let matHandle = textures.materialHandle(for: node, renderer: renderer,
                                                    overrides: scripts.textures.overrides(for: node.id))
+                // Rock beds wrap a planet at constant height (voxel_body.glsl).
+                let planetRadius = cmsVolumes[node.id].map { Float(lf_cms_planet_radius($0.vol)) } ?? 0
                 for chunk in chunkHandles {
                     var instance = LFInstance()
                     // Combine the absolute node and chunk translations in
@@ -2252,6 +2254,7 @@ final class Engine: @unchecked Sendable {
                     copy(model.floats, into: &instance.model)
                     copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
                     copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
+                    instance.voxel_planet_radius = planetRadius
                     instance.mesh = chunk.handle
                     instance.checker = node.checker
                     instance.selected = lit.contains(node.id) ? 1 : 0

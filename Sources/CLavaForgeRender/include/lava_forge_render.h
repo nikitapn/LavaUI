@@ -107,6 +107,10 @@ typedef struct {
   /// Offset from chunk-local to volume-local material coordinates. The
   /// voxel model matrix already includes this translation for geometry.
   float voxel_origin[3];
+  /// A planet's datum radius in volume units, centred on the volume's
+  /// origin, or 0. Rock beds then follow the height above it instead of
+  /// the volume's y axis.
+  float voxel_planet_radius;
 } LFInstance;
 
 /// Light kinds for `LFLight::kind`.

@@ -153,7 +153,10 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
     for (const ResolvedInstance &ri : list) {
       const LFInstance &in = instances[ri.srcIndex];
       batchBounds.expand(mesh.bounds.transformed(loadMat4(in.model)));
-      writeInstance(rows[row++], in.model, ri.matIndex, instanceFlags(in), in.voxel_origin);
+      writeInstance(rows[row], in.model, ri.matIndex, instanceFlags(in), in.voxel_origin);
+      // Voxel rows have no wax: its first parameter carries the planet radius.
+      rows[row].waxParams[0] = in.voxel_planet_radius;
+      ++row;
     }
     frame.voxel.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
   }

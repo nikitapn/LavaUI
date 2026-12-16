@@ -19,7 +19,8 @@ struct Instance {
   float scale;     // model uniform scale (for glass thickness in world units)
   float _pad;
   // Wax per-instance bounds & bulb scale: x = box_min.y, y = box_max.y,
-  // z = bulb scale (1 at kReferenceBulb).
+  // z = bulb scale (1 at kReferenceBulb). Voxel terrain: x = planet radius
+  // (0 for a flat volume).
   vec4 waxParams;
 };
 

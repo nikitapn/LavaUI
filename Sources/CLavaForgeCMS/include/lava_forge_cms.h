@@ -173,6 +173,11 @@ int32_t lf_cms_has_edits(const LFCmsVolume *vol);
 /// True for a generated field, with or without sparse edits.
 int32_t lf_cms_is_generated(const LFCmsVolume *vol);
 
+/// The datum radius of a planet volume, in volume units, or 0 for a field
+/// that is not radial. Known as soon as generate or load returns, without
+/// waiting for the worker, so a renderer can read it every frame.
+double lf_cms_planet_radius(const LFCmsVolume *vol);
+
 /// Applies a spherical CSG or paint stroke (`add != 0` = union, `0` = subtract;
 /// `paint_only != 0` paints `material` without changing geometry) and updates
 /// the mesh incrementally.

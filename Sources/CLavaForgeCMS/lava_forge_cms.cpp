@@ -11,6 +11,7 @@
 #include "voxel/cms/planet_asset.hpp"
 #include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
+#include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
 #include <algorithm>
@@ -399,6 +400,10 @@ struct LFCmsVolume {
   }
 
   bool generated = false;
+  // The datum radius of a radial field, 0 otherwise. Set on the calling
+  // thread when generation is requested or a file loads, so the renderer can
+  // read it every frame without waiting for the worker.
+  double planetRadius = 0;
 
   // 7D read-ahead. The planet handle may be released by the engine; the
   // asset shares its open file and tile cache with the field's source.
@@ -612,6 +617,7 @@ void lf_cms_bake(LFCmsVolume *vol, LFCmsScene scene, float extent,
   vol->finish();
   vol->terrainError.clear();
   vol->generated = false;
+  vol->planetRadius = 0; // a baked field is never radial
   vol->setTerrain(nullptr);
   vol->schedule([=] {
     vol->field.bake(static_cast<cms::Scene>(scene), extent, brick_depth);
@@ -669,6 +675,7 @@ int32_t lf_cms_generate(LFCmsVolume *vol, LFCmsScene scene, float extent,
     auto opened = openEdits(edits, cms::sceneIdentity(s, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
     vol->setTerrain(nullptr);
+    vol->planetRadius = s == cms::Scene::Planet ? planet::radius(extent) : 0;
     vol->schedule([=] {
       vol->field.generate(s, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -709,6 +716,14 @@ LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capa
 
 void lf_cms_recipe_destroy(LFCmsRecipe* recipe) { delete recipe; }
 
+// What BrickField::generate will report as planetRadius for these sources.
+static double sourcesRadius(const cms::FieldSources& sources) {
+  if (sources.terrain) return sources.terrain->radius;
+  if (sources.procedural)
+    if (const auto* g = std::get_if<cms::Generator>(&sources.procedural->operation)) return g->planetRadius;
+  return 0;
+}
+
 static cms::FieldSources resolveSources(const LFCmsPlanet* planet, const LFCmsRecipe* recipe, float extent) {
   if (!std::isfinite(extent) || extent <= 0 || (planet && planet->asset.outerRadius() >= extent))
     throw std::invalid_argument("planet must fit inside the voxel extent");
@@ -740,6 +755,7 @@ int32_t lf_cms_generate_sources(LFCmsVolume* vol, const LFCmsPlanet* planet, con
     auto opened = openEdits(edits, cms::sourceIdentity(sources, extent, max_depth));
     prepareGeneratedView(vol, eye_x, eye_y, eye_z, focal_px, pixel_error);
     vol->setTerrain(planet ? &planet->asset : nullptr);
+    vol->planetRadius = sourcesRadius(sources);
     vol->schedule([=] {
       vol->field.generate(sources, extent, max_depth);
       if (opened.index) vol->field.attachFile(opened.file, opened.index);
@@ -779,6 +795,10 @@ int32_t lf_cms_has_edits(const LFCmsVolume* vol) {
 
 int32_t lf_cms_is_generated(const LFCmsVolume *vol) {
   return vol && vol->generated;
+}
+
+double lf_cms_planet_radius(const LFCmsVolume *vol) {
+  return vol ? vol->planetRadius : 0;
 }
 
 // In a generated (adaptive LOD) volume, a large brush placed on a finely
@@ -1217,6 +1237,7 @@ int32_t lf_cms_load(LFCmsVolume *vol, const char *path,
     vol->field.loadFile(path);
     vol->terrainError.clear();
     vol->generated = vol->field.generated();
+    vol->planetRadius = vol->field.planetRadius();
     if (vol->field.generated() && !vol->mesher.cut().view() && vol->mesher.uniformLevel() < 0) {
       // A fresh handle has no camera yet. Avoid a full-depth build on load.
       vol->viewLodEnabled = true;
