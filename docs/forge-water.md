@@ -5,8 +5,8 @@
 [W2 surface flow](#w2-cpu-prototype) is available for testing. The
 [W3 volumetric solver](#w3-cpu-reference) runs in the editor behind a flag,
 [drawn and queried by position](#w4-local-surfaces-and-underwater-queries)
-since W4. It [trades water with lakes and the sea](#w5-exchange-with-lakes)
-since W5; surface flow tiles do not trade yet. W6–W8 are proposed work.
+since W4. It [trades water with lakes, the sea and surface flow](#w5-exchange-with-lakes)
+since W5. W6–W8 are proposed work.
 The existing scene and save formats remain unchanged.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
@@ -370,11 +370,34 @@ The cave fills, the lake loses that much, and a fresh W1 solve keeps
 on ForgeTerrain filled a cave 6 m in radius through a 1.5 m shaft with
 968 m³. It came to rest within seconds, its error at 1e-11 m³.
 
+### Surface flow
+
+With `LAVA_FORGE_SURFACE_FLOW=1` as well, W2's cells own the lakes and
+the solver trades with them the same way. The flood's reservoirs are W2's
+published map, and `lf_cms_water_exchange` takes the ground the next
+surface job reads.
+
+- `SurfaceFlow::exchange` draws from the cells at a map cell's corners, in
+  proportion to what they hold. A sea corner trades with the ocean,
+  whether or not W2 has woken a cell there. A deposit lands on the
+  lowest corner, made on dry ground if needed, and starts the flow.
+  `volumetric()` enters W2's budget.
+- Water resting on open ground leaves the solver for W2. That means rock
+  below it, 32 m of open space above, and no standing water over it. A
+  stream out of a tunnel mouth then runs on as surface flow, instead of
+  a film the solver follows down a valley. Water in a shaft under a lake
+  stays, or the shaft would hand back what it drains.
+- W2 publishes several times a second. Only bricks over map cells whose
+  level or bed changed are classified again.
+
+`CmsWaterFlow.ExchangeWithTheVolumetricSolverKeepsTheBudget` and
+`CmsVolumeExchange.RestingWaterUnderTheSkyRunsOffToTheSurface` cover
+these. The crater test runs once with each owner. In the editor, 64.6 m³
+poured on a mountain slope with both flags passed 62.2 m³ to surface
+flow within seconds, with nothing lost. Spread over a 32 m surface cell
+it is a few centimetres deep, too thin for W2's map to draw.
+
 Still open in W5:
-- Surface flow tiles (W2) do not trade with the solver.
-  `lf_cms_water_exchange` refuses their water.
-- Water leaving the solver over dry land stays volumetric until it
-  reaches a lake or the sea.
 - The lake's surface is redrawn only after its next solve, so it lags
   the trade by up to a few seconds. A basin drained past empty before
   that solve shows its shortfall in `error()`.

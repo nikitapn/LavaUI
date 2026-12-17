@@ -161,9 +161,17 @@ double VolumeFlow::fraction(Ref r) const {
   return cap > 0 ? bricks_[r.brick].water[r.cell] / cap : 0;
 }
 
-void VolumeFlow::setReservoir(Reservoir reservoir) {
+void VolumeFlow::setReservoir(Reservoir reservoir, const Affected& affected) {
   reservoir_ = std::move(reservoir);
-  ++epoch_;
+  const u64 old = epoch_++;
+  if (!affected) return;
+  // Bricks up to date and untouched by the change keep their cells.
+  const double span = side * set_.spacing;
+  for (auto& b : bricks_) {
+    if (b.epoch != old) continue;
+    const d3 lo{b.key[0] * span, b.key[1] * span, b.key[2] * span};
+    if (!affected(lo, {lo[0] + span, lo[1] + span, lo[2] + span})) b.epoch = epoch_;
+  }
 }
 
 void VolumeFlow::activate(const d3& lo, const d3& hi) {
@@ -265,6 +273,44 @@ void VolumeFlow::classify() {
       b.depth[c] = s ? float(s->depth) : 0.0f;
       if (s) b.water[c] = boundaryFill(r);
       else if (was) b.water[c] = 0;
+    }
+  }
+}
+
+// Water resting on open ground (rock, or the edge of the solver, below it
+// along gravity) with open sky above and no standing water over it leaves
+// for the surface solver: a stream out of a tunnel mouth runs on as surface
+// flow instead of a film the solver would follow down the whole valley.
+// Water under a lake stays, or a shaft would hand back what it drains.
+void VolumeFlow::runoff() {
+  if (!runoff_) return;
+  constexpr double sky = 32; // m of open space overhead
+  const double h = set_.spacing;
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    Brick& b = bricks_[id];
+    for (u32 c = 0; c < cells; ++c) {
+      if (b.water[c] <= 0 || b.boundary[c]) continue;
+      const Ref r{id, c};
+      const d3 down = downAt(r);
+      int axis = 0;
+      for (int a = 1; a < 3; ++a)
+        if (std::abs(down[a]) > std::abs(down[axis])) axis = a;
+      const int dir = down[axis] > 0 ? 1 : -1;
+      const Ref below = step(r, axis, dir);
+      if (below.valid() && (dir > 0 ? usable(r, below, axis) : usable(below, r, axis))) continue;
+      if (!b.sky[c]) b.sky[c] = openUp(r, sky) ? 2 : 1;
+      if (b.sky[c] != 2) continue;
+      const auto x = coords(r);
+      const d3 centre{(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h};
+      if (reservoir_) {
+        const auto s = reservoir_(centre);
+        if (s && s->depth > -0.5 * h) continue;
+      }
+      const auto key = runoff_(centre);
+      if (!key) continue;
+      exchange_[*key] -= b.water[c];
+      exchanged_ -= b.water[c];
+      b.water[c] = 0;
     }
   }
 }
@@ -378,6 +424,7 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
       touches = touches && b.key[a] * span <= hi[a] && (b.key[a] + 1) * span >= lo[a];
     if (!touches) continue;
     sample(b);
+    b.sky.fill(0);
     // Boundary cells hold a reservoir's own water: drop it and classify
     // them again against the new rock.
     for (u32 c = 0; c < cells; ++c)
@@ -913,6 +960,7 @@ double VolumeFlow::substep(double dt) {
   project(dt);
   transport(dt);
   exchangeBoundary();
+  runoff();
   ++stats_.substeps;
   return dt;
 }

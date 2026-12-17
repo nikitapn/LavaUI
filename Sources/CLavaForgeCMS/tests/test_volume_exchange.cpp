@@ -160,3 +160,36 @@ TEST(CmsVolumeExchange, WaterFallingIntoTheLakeJoinsIt) {
   EXPECT_LT(flow.stored(), 0.02 * poured) << "the lake took it";
   EXPECT_NEAR(lakeWater.volume, before + poured, 0.02 * poured);
 }
+
+// With surface flow, water resting on open ground leaves for it; water
+// under a roof or under standing water stays.
+TEST(CmsVolumeExchange, RestingWaterUnderTheSkyRunsOffToTheSurface) {
+  const Box cave{vec3(-3, -1.5f, -1), vec3(3, 0.5f, 1)};
+  // Open ground beside the lake, above its surface: a terrace at y = 4.5,
+  // 4 m wide, open above.
+  const Box terrace{vec3(3, 4.5f, -1), vec3(7, 40, 1)};
+  const DensityFn density = [cave, terrace](const vec3& p) {
+    return -std::min({kLake.sdf(p), cave.sdf(p), terrace.sdf(p)});
+  };
+  VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fine());
+  flow.setReservoir(lake(4));
+  u32 calls = 0;
+  flow.setRunoff([&](const d3&) -> std::optional<u32> {
+    ++calls;
+    return 9;
+  });
+  // Into the sealed cave, onto the terrace, and above the lake.
+  const double inCave = flow.fill({-1, -1.5, -0.5}, {1, -1, 0.5});
+  const double onTerrace = flow.fill({4.5, 4.5, -0.5}, {5.5, 5, 0.5});
+  const double aboveLake = flow.fill({-0.5, 5, -0.5}, {0.5, 5.5, 0.5});
+  double surface = 0, lakeWater = 0;
+  for (int i = 0; i < 20; ++i) {
+    flow.advance(5);
+    for (const auto& [key, v] : flow.takeExchange()) (key == 9 ? surface : lakeWater) -= v;
+    checkBalance(flow);
+  }
+  EXPECT_GT(calls, 0u);
+  EXPECT_NEAR(surface, onTerrace, 0.02 * onTerrace) << "the terrace's water ran off";
+  EXPECT_NEAR(lakeWater, aboveLake, 0.02 * aboveLake) << "the lake took what fell in";
+  EXPECT_NEAR(flow.stored(), inCave, 0.02 * inCave) << "the cave kept its own";
+}

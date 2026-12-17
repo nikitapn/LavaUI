@@ -594,8 +594,12 @@ TEST(CmsWaterBasins, DrainingOneArmDoesNotTransferWaterAcrossAnExposedRidge) {
 
 // W5: the crater's lake drains into a cave dug under its floor once a
 // shaft opens the floor, through the volumetric solver, and the two
-// balances agree on every cubic metre.
-TEST(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
+// balances agree on every cubic metre: with W1's basins, and with W2's
+// surface flow owning the lake.
+class CmsWaterExchange : public testing::TestWithParam<bool> {};
+
+TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
+  const bool surface = GetParam();
   char path[] = "/tmp/lava-water-test-XXXXXX";
   const int fd = mkstemp(path);
   ASSERT_GE(fd, 0);
@@ -611,7 +615,8 @@ TEST(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
                                     nullptr, error, sizeof error), 0) << error;
   LFCmsGround* ground = lf_cms_planet_ground(planet, 1, error, sizeof error);
   ASSERT_TRUE(ground) << error;
-  LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
+  LFCmsWater* water = surface ? lf_cms_ground_flow(ground, 0, nullptr, 0, error, sizeof error)
+                               : lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
   ASSERT_TRUE(water) << error;
   const auto initial = lf_cms_water_stats(water);
 
@@ -643,7 +648,7 @@ TEST(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
       const u32* cells = nullptr;
       const double* volumes = nullptr;
       const u32 count = lf_cms_flood_exchange(flood, &cells, &volumes);
-      for (u32 k = 0; k < count; ++k) EXPECT_EQ(lf_cms_water_exchange(water, cells[k], volumes[k]), 1);
+      for (u32 k = 0; k < count; ++k) EXPECT_EQ(lf_cms_water_exchange(water, ground, cells[k], volumes[k]), 1);
     }
   };
   run(10);
@@ -672,12 +677,14 @@ TEST(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   EXPECT_NEAR(drained.volumetric, st.exchanged, 1e-6);
   EXPECT_NEAR(initial.stored - drained.stored, st.exchanged, 1e-6);
   EXPECT_NEAR(drained.error, 0, 1e-6);
-  LFCmsWater* again = lf_cms_ground_water(ground, 0, water, 1, error, sizeof error);
+  LFCmsWater* again = surface ? lf_cms_ground_flow(ground, 0, water, 4, error, sizeof error)
+                               : lf_cms_ground_water(ground, 0, water, 1, error, sizeof error);
   ASSERT_TRUE(again) << error;
   const auto solved = lf_cms_water_stats(again);
   EXPECT_NEAR(solved.volumetric, st.exchanged, 1e-6);
   EXPECT_NEAR(solved.error, 0, 1e-6);
-  EXPECT_NEAR(solved.stored + solved.volumetric, initial.stored, 1e-3 * initial.stored * 1e-6 + 1e-6);
+  EXPECT_NEAR(solved.stored + solved.volumetric + solved.ocean_out - solved.ocean_in + solved.runoff,
+              initial.stored, 1e-6);
 
   lf_cms_flood_destroy(flood);
   lf_cms_water_destroy(again);
@@ -687,3 +694,6 @@ TEST(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   lf_cms_planet_destroy(planet);
   std::remove(path);
 }
+
+INSTANTIATE_TEST_SUITE_P(Owner, CmsWaterExchange, testing::Values(false, true),
+                         [](const auto& info) { return info.param ? "SurfaceFlow" : "Basins"; });

@@ -171,6 +171,47 @@ void SurfaceFlow::step(const WaterGround& ground, double dt) {
   }
 }
 
+bool SurfaceFlow::exchange(const WaterGround* ground, u32 face, u32 i, u32 j, double volume) {
+  if (ground && (ground->cells() != lat_.n || ground->radius() != radius_)) ground = nullptr;
+  u32 corner[4];
+  u32 count = 0;
+  bool sea = false;
+  for (u32 k = 0; k < 4; ++k) {
+    const u32 slot = u32(lat_.slot(face, i + (k & 1), j + (k >> 1)));
+    u32 id = find(slot);
+    // The sea is implicit where the solver has not woken it (map()).
+    if (id == missing && ground && ground->base(slot) <= sea_ && ground->height(slot) <= sea_) {
+      sea = true;
+      continue;
+    }
+    if (id == missing && volume < 0 && ground) id = ensure(*ground, slot);
+    if (id == missing) continue;
+    corner[count++] = id;
+    sea = sea || cells_[id].sea;
+  }
+  if (!count && !sea) return false;
+  volumetric_ += volume;
+  moving_ = true;
+  if (sea) {
+    (volume > 0 ? oceanIn_ : oceanOut_) += std::abs(volume);
+    return true;
+  }
+  if (volume < 0) {
+    u32 low = corner[0];
+    for (u32 k = 1; k < count; ++k)
+      if (cells_[corner[k]].bed < cells_[low].bed) low = corner[k];
+    cells_[low].volume -= volume;
+    return true;
+  }
+  double held = 0;
+  for (u32 k = 0; k < count; ++k) held += cells_[corner[k]].volume;
+  if (held > 0) {
+    const double keep = std::max(0.0, held - volume) / held;
+    for (u32 k = 0; k < count; ++k) cells_[corner[k]].volume *= keep;
+  }
+  return true;
+}
+
 double SurfaceFlow::stored() const {
   double v = 0;
   for (const auto& c : cells_) v += c.volume;

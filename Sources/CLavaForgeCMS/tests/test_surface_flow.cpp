@@ -177,3 +177,37 @@ TEST(CmsWaterFlow, ShallowWaterDoesNotProjectOverACliff) {
   EXPECT_EQ(map.at(0, 13, 16), WaterMap::kDry);
   checkBudget(flow);
 }
+
+// W5: trading with the volumetric solver. A draw comes out of the corners
+// of a map cell in proportion, a deposit lands on its lowest corner (made
+// on dry ground if needed), and the budget counts both.
+TEST(CmsWaterFlow, ExchangeWithTheVolumetricSolverKeepsTheBudget) {
+  const auto ground = channel();
+  SurfaceFlow flow(ground, 0);
+  const auto budget = [&] {
+    return flow.stored() + flow.volumetric() + flow.oceanOut() - flow.oceanIn() - flow.initial();
+  };
+  // Map cell (12, 15) on +X has corners at j = 15 (dry banks, 20 m) and
+  // j = 16 (the reservoir, 4 m water over a 4 m bed).
+  const double before = flow.depth(slot(0, 12, 16)) + flow.depth(slot(0, 13, 16));
+  ASSERT_GT(before, 0);
+  ASSERT_TRUE(flow.exchange(&ground, 0, 12, 15, 5.0));
+  EXPECT_LT(flow.depth(slot(0, 12, 16)) + flow.depth(slot(0, 13, 16)), before);
+  EXPECT_NEAR(budget(), 0, 1e-9);
+
+  // Water arriving on dry ground far from any cell the solver has made.
+  EXPECT_FALSE(flow.exchange(nullptr, 1, 20, 20, -3.0)) << "nothing to put it on";
+  ASSERT_TRUE(flow.exchange(&ground, 1, 20, 20, -3.0));
+  EXPECT_TRUE(flow.moving());
+  EXPECT_NEAR(budget(), 0, 1e-9);
+  flow.advance(ground, 50);
+  EXPECT_NEAR(budget(), 0, 1e-9) << "it runs off, but none is lost";
+
+  // A sea corner trades with the ocean.
+  WaterGround coast(n, 64, [](u32 face, u32, u32) { return face == 3 ? -10.0 : 20.0; });
+  SurfaceFlow sea(coast, 0);
+  sea.advance(coast, 1);
+  ASSERT_TRUE(sea.exchange(&coast, 3, 10, 10, 2.0));
+  EXPECT_EQ(sea.oceanIn(), 2.0);
+  EXPECT_NEAR(sea.stored() + sea.volumetric() + sea.oceanOut() - sea.oceanIn() - sea.initial(), 0, 1e-9);
+}

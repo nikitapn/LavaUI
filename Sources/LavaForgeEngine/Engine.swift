@@ -186,7 +186,9 @@ final class Engine: @unchecked Sendable {
         /// m³ handed over since the lakes were last solved, and when that was.
         var moved: Double = 0
         var solved: Double = 0
-        var warnedSurfaceFlow = false
+        /// m³ the flood traded where no water could stand: it shows in
+        /// neither balance, so it is logged.
+        var lost: Double = 0
     }
     private var floods: [Int32: Flood] = [:]
     // Speed up the clock without increasing the solver step or asking
@@ -372,10 +374,12 @@ final class Engine: @unchecked Sendable {
     /// sees the new levels (lf_cms_flood_set_water on publication).
     private func tradeWithLakes(_ id: Int32, _ flood: inout Flood) {
         guard !buildingWaterMaps.contains(id), let water = grounds[id]?.previous else { return }
+        // Surface flow makes cells on dry ground from the ground its next
+        // job reads; the job is not running, so reading it here is safe.
+        let ground = grounds[id]?.flowGround ?? grounds[id]?.ground
         for (cell, volume) in flood.queued {
-            if lf_cms_water_exchange(water.handle, cell, volume) == -1, !flood.warnedSurfaceFlow {
-                flood.warnedSurfaceFlow = true
-                log("flood: surface flow water (LAVA_FORGE_SURFACE_FLOW) cannot trade with 3D water yet")
+            if lf_cms_water_exchange(water.handle, ground?.handle, cell, volume) == 0 {
+                flood.lost += volume
             }
             flood.moved += abs(volume)
         }
@@ -420,9 +424,9 @@ final class Engine: @unchecked Sendable {
         // About every five seconds of simulation: the balance and the cost.
         if flood.steps % 25 == 1 {
             let st = lf_cms_flood_stats(flood.handle)
-            log(String(format: "flood: %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
-                       st.added, st.exchanged, st.stored, st.pending, st.error, st.bricks, st.substeps,
-                       st.residual, st.max_speed, Double(st.seconds) * 1000))
+            log(String(format: "flood: %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
+                       st.added, st.exchanged, st.stored, st.pending, st.error, flood.lost, st.bricks,
+                       st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
         }
         dirty = true
     }

@@ -74,8 +74,15 @@ public:
     double depth, above;
   };
   using Reservoir = std::function<std::optional<Standing>(const d3& centre)>;
-  // A new reservoir, or new levels: boundary cells are found again.
-  void setReservoir(Reservoir reservoir);
+  // A new reservoir, or new levels: boundary cells are found again, in
+  // the bricks `affected` names by their bounds (all, without it).
+  using Affected = std::function<bool(const d3& lo, const d3& hi)>;
+  void setReservoir(Reservoir reservoir, const Affected& affected = {});
+  // Where water resting on open ground, under the sky and no standing
+  // water, leaves the solver for a surface solver (W2): the key of the
+  // body that takes it there, as an exchange. None: it stays.
+  using Runoff = std::function<std::optional<u32>(const d3& centre)>;
+  void setRunoff(Runoff runoff) { runoff_ = std::move(runoff); }
   // Allocate the bricks touching a box, so a reservoir's boundary exists
   // there before any of the solver's own water arrives: around an edit
   // that may have opened a lake bed.
@@ -130,6 +137,9 @@ private:
     std::array<u32, cells> source{};
     std::array<float, cells> depth{};
     u64 epoch = 0;
+    // Whether a cell is open to the sky (runoff), 0 unknown, 1 no, 2 yes;
+    // geometry only, so cleared when the brick is sampled again.
+    std::array<u8, cells> sky{};
     bool haloed = false;
   };
   struct Ref {
@@ -145,6 +155,7 @@ private:
   HashMap<u64, u32> index_;
   double added_ = 0, pending_ = 0;
   Reservoir reservoir_;
+  Runoff runoff_;
   u64 epoch_ = 1;
   HashMap<u32, double> exchange_;
   double exchanged_ = 0;
@@ -168,6 +179,7 @@ private:
   double boundaryFill(Ref r) const;       // water a boundary cell holds
   double boundaryPressure(Ref r, double dt) const; // its π
   void exchangeBoundary();  // refill boundary cells, counting the change
+  void runoff();            // hand resting water under the sky to the surface
   void spill(Ref lo, Ref hi, int axis, double dt); // a reservoir face outside the solve
   double surface(Ref r, const d3& down) const;
   d3 downAt(Ref r, double* magnitude = nullptr) const;

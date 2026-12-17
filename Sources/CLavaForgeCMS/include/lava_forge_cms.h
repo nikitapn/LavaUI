@@ -294,9 +294,12 @@ uint32_t lf_cms_flood_exchange(const LFCmsFlood *flood, const uint32_t **out_cel
 /// volumetric water, or take it back when negative: from or to the lake's
 /// basin, drawn from the pool there, or the sea, counted as ocean in or
 /// out. The map is not redrawn: solve again with this as `previous` for
-/// the new levels. 1 a lake, 2 the sea, 0 no water there (nothing moved),
-/// -1 surface flow water (W2), which cannot trade yet.
-int32_t lf_cms_water_exchange(LFCmsWater *water, uint32_t cell, double volume);
+/// the new levels. Surface flow water (W2) trades with the cells at the
+/// map cell's corners instead, and can receive water on dry ground there,
+/// made from `ground` (the ground the next job flows over; may be NULL).
+/// 1 a lake or surface water, 2 the sea, 0 no water there (nothing moved).
+int32_t lf_cms_water_exchange(LFCmsWater *water, const LFCmsGround *ground, uint32_t cell,
+                              double volume);
 
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);
