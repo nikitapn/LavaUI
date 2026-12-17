@@ -20,7 +20,8 @@ const uint P_PREV = 0, P_ADVECT = 1, P_CLASSIFY = 2, P_ANCHOR = 3, P_ASSEMBLE = 
 layout(std140, binding = 0) uniform Params {
   uint bricks;
   uint iterations;   // pressure iterations per substep
-  uint pad0, pad1;
+  float dtScale;     // dt / prevDt for rescaling warm-started π on substep 0
+  uint pad1;
   float h, dt, drag, quantum;
   vec4 gravity;      // xyz: acceleration; or, with w > 0, the centre and w = g toward it
   float speedLimit;  // m/s: min of the safety net and what one substep may carry
@@ -201,6 +202,11 @@ float theta(float height, vec3 down, int axis, int dir) {
   if (!(up > 0.0) || !(height < up)) return 1.0;
   return max(thetaMin, height / up);
 }
+float boundaryTheta(float d, float height, vec3 down, int axis, int dir) {
+  float up = -float(dir) * down[axis] * h;
+  if (up > 0.0 && up + d > 0.0) return max(thetaMin, (up + d) / up);
+  return theta(height, down, axis, dir);
+}
 
 // The face of `axis` between `lo` and `hi` (hi stores it) is `face`.
 float faceVolume(int lo, int hi, int axis, float vel) {
@@ -221,6 +227,7 @@ void main() {
 
   if (PASS == P_PREV) {
     prev[i] = u[i];
+    if (pc.slot != 0u) pressure[i] *= dtScale;
     return;
   }
 
@@ -323,10 +330,13 @@ void main() {
         flux += float(dir) * a * h * h * u[hi][axis];
         if (isLiquid(n)) {
           diag += a;
-        } else if (isBoundary(n)) {
+        } else if (isBoundary(n) && depth[n] > 0.0) {
           diag += a;
           known += a * boundaryPressure(n, p + h * vec3(nl - l));
           air = true;
+        } else if (isBoundary(n)) {
+          diag += a / boundaryTheta(depth[n], height, down, axis, dir);
+          air = vented = true;
         } else {
           diag += a / theta(height, down, axis, dir);
           air = vented = true;
@@ -467,15 +477,17 @@ void main() {
       if (!ll && !lh) continue; // spill() or rest
       float pl, ph;
       if (ll) pl = pressure[lo];
-      else if (isBoundary(lo)) pl = boundaryPressure(lo, p - h * vec3(l - dl));
+      else if (isBoundary(lo) && depth[lo] > 0.0) pl = boundaryPressure(lo, p - h * vec3(l - dl));
       else {
-        float t = theta(solve[i].z, down, axis, -1);
+        float t = isBoundary(lo) ? boundaryTheta(depth[lo], solve[i].z, down, axis, -1)
+                                 : theta(solve[i].z, down, axis, -1);
         pl = -pressure[i] * (1.0 - t) / t;
       }
       if (lh) ph = pressure[i];
-      else if (isBoundary(i)) ph = boundaryPressure(i, p);
+      else if (isBoundary(i) && depth[i] > 0.0) ph = boundaryPressure(i, p);
       else {
-        float t = theta(solve[lo].z, down, axis, 1);
+        float t = isBoundary(i) ? boundaryTheta(depth[i], solve[lo].z, down, axis, 1)
+                                : theta(solve[lo].z, down, axis, 1);
         ph = -pressure[lo] * (1.0 - t) / t;
       }
       next[axis] -= (ph - pl) / h;

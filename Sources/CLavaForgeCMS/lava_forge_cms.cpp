@@ -1279,6 +1279,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.iterations = st.iterations;
       out.residual = st.residual;
       out.max_speed = flow.maxSpeed();
+      out.rms_speed = flow.rmsSpeed();
       out.limited = uint32_t(st.limited);
       out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
       out.gpu = flood->gpu ? 1 : 0;

@@ -273,7 +273,7 @@ typedef struct LFCmsFloodStats {
   /// rounding. `exchanged`: net m³ the lakes and sea have given.
   double added, stored, pending, error;
   uint32_t bricks, liquid, substeps, iterations, limited;
-  double residual, max_speed;
+  double residual, max_speed, rms_speed;
   float seconds; /// the last step's wall time
   double exchanged;
   uint32_t gpu; /// 1 when the substeps ran on the GPU

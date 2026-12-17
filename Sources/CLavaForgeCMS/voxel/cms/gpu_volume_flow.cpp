@@ -28,10 +28,10 @@ constexpr u32 kUnanchored = 255u << 16;
 // 2-level Galerkin Multigrid V-cycles per substep (8³ fine + 2³ coarse per brick).
 // Cold-start substeps (freshly uploaded bricks with zero pressure) run extra
 // cycles so hydrostatic equilibrium is reached on the first substep.
-constexpr u32 kMgCycles = 2;
+constexpr u32 kMgCycles = 4;
 constexpr u32 kMgColdCycles = 8;
 constexpr u32 kMgFineSmooth = 4;
-constexpr u32 kMgCoarseSweeps = 12;
+constexpr u32 kMgCoarseSweeps = 24;
 constexpr float kSorOmega = 1.6f;
 
 // Bytes of each binding, per brick: shaders/volume_flow.comp.
@@ -53,7 +53,9 @@ VkDeviceSize perBrick(u32 binding) {
 }
 
 struct Params {
-  u32 bricks, iterations, pad0, pad1;
+  u32 bricks, iterations;
+  float dtScale;
+  u32 pad1;
   float h, dt, drag, quantum;
   float gravity[4];
   float speedLimit, tolerance, thetaMin, omega;
@@ -431,6 +433,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   Params params{};
   params.bricks = activeCount;
   params.iterations = sorIterations;
+  params.dtScale = prevDt_ > 0.0 ? float(dt / prevDt_) : 1.0f;
   params.h = float(h);
   params.dt = float(dt);
   params.drag = float(set.drag);
@@ -489,7 +492,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           after();
         };
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &set_, 0, nullptr);
-        dispatch(P_PREV);
+        dispatch(P_PREV, s == 0 ? 1u : 0u);
         dispatch(P_ADVECT);
         dispatch(P_CLASSIFY);
         const u32 anchorPasses = (!dirty.empty() && s == 0) ? kAnchorPasses : 2u;
@@ -626,6 +629,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       }
   }
   fastest_ = fastest;
+  prevDt_ = dt;
   auto& st = flow.stats_;
   st.substeps += substeps;
   st.limited += stats[0];
@@ -636,6 +640,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   for (u32 id = 0; id < count; ++id)
     for (u32 c = 0; c < kCells; ++c)
       if (bricks[id].water[c] > 0 && !bricks[id].boundary[c]) flow.active_.push_back({id, c});
+  st.liquid = flow.active_.size();
   flow.runoff();
 }
 

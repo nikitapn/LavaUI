@@ -169,3 +169,56 @@ TEST(CmsVolumeGpu, BenchmarkByActiveCells) {
                 cellsWet, bricks, ms[0], ms[1], gpu().deviceBytes() / 1048576.0);
   }
 }
+
+// A long sloped dead-end tunnel carved from a tilted lake fills without
+// pressure/velocity blowup when the water hits the dead end, and settles.
+TEST(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
+  REQUIRE_GPU();
+  const vec3 up = hlslpp::normalize(vec3(0.35f, 0.88f, 0.32f));
+  const vec3 right = hlslpp::normalize(hlslpp::cross(up, vec3(0, 0, 1)));
+  const vec3 fwd = hlslpp::cross(right, up);
+  const auto toWorld = [&](float x, float y, float z) { return right * x + up * y + fwd * z; };
+  const auto heightOf = [&](const vec3& p) { return float(hlslpp::dot(p, up)); };
+  const auto bedOf = [&](const vec3& p) {
+    const float x = float(hlslpp::dot(p, right));
+    const float z = float(hlslpp::dot(p, fwd));
+    return 0.025f * (x * x + z * z) - 4.0f;
+  };
+  const VolumeFlow::Reservoir lake = [=](const d3& pd) -> std::optional<VolumeFlow::Standing> {
+    const vec3 p{float(pd[0]), float(pd[1]), float(pd[2])};
+    const float bed = bedOf(p);
+    if (bed >= 0.0f) return std::nullopt;
+    const float y = heightOf(p);
+    return VolumeFlow::Standing{1, double(0.0f - y), double(y - (bed - 4.0f))};
+  };
+
+  std::vector<vec3> pits;
+  for (int i = 0; i < 6; ++i) pits.push_back(toWorld(12.0f + i * 9.0f, -2.0f - i * 4.5f, 0.0f));
+  const float pitR = 9.0f;
+  const DensityFn density = [=](const vec3& p) {
+    float d = heightOf(p) - bedOf(p);
+    for (const vec3& c : pits) d = std::max(d, pitR - float(hlslpp::length(p - c)));
+    return d;
+  };
+
+  VolumeFlow::Settings set;
+  set.spacing = 1.0;
+  set.drag = 0.2;
+  set.quantum = GpuVolumeFlow::kQuantum;
+  VolumeFlow flow(density, VolumeFlow::uniform({-9.81 * up.x, -9.81 * up.y, -9.81 * up.z}), set);
+  flow.useGpu(&gpu());
+  flow.setReservoir(lake);
+  const vec3 p0 = toWorld(12.0f, -2.0f, 0.0f);
+  flow.activate({p0.x - 12, p0.y - 12, p0.z - 12}, {p0.x + 12, p0.y + 12, p0.z + 12});
+
+  size_t totalLimited = 0;
+  for (int step = 1; step <= 600; ++step) {
+    flow.advance(1);
+    totalLimited += flow.stats().limited;
+  }
+  checkBudget(flow, true);
+  EXPECT_EQ(totalLimited, 0u);
+  EXPECT_GT(flow.stats().liquid, 10000u);
+  EXPECT_GT(flow.stored(), 10000.0);
+  EXPECT_LT(flow.rmsSpeed(), 0.25);
+}

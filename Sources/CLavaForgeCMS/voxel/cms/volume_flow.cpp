@@ -815,11 +815,19 @@ void VolumeFlow::project(double dt) {
   stats_.liquid = rows.size();
   if (rows.empty()) return;
 
-  // θ of the air at `dir` along `axis` from a liquid row.
+  // θ of the air at `dir` along `axis` from a liquid row. For a surface-layer
+  // boundary cell (depth <= 0), the reservoir's own free surface crosses the
+  // segment at (up + depth) / up when the liquid centre lies below it.
   const auto theta = [&](const Row& row, int axis, int dir) {
     const double up = -dir * row.down[axis] * h;
     if (!(up > 0) || !(row.height < up)) return 1.0;
     return std::max(kThetaMin, row.height / up);
+  };
+  const auto bndTheta = [&](const Row& row, Ref n, int axis, int dir) {
+    const double up = -dir * row.down[axis] * h;
+    const double d = bricks_[n.brick].depth[n.cell];
+    if (up > 0 && up + d > 0) return std::max(kThetaMin, (up + d) / up);
+    return theta(row, axis, dir);
   };
   for (auto& row : rows) {
     const Ref r = row.ref;
@@ -829,7 +837,7 @@ void VolumeFlow::project(double dt) {
       for (int dir : {-1, 1}) {
         const Ref n = step(r, axis, dir);
         if (usable(dir < 0 ? n : r, dir < 0 ? r : n, axis) && bricks_[n.brick].row[n.cell] < 0 &&
-            !bricks_[n.brick].boundary[n.cell])
+            !(bricks_[n.brick].boundary[n.cell] && bricks_[n.brick].depth[n.cell] > 0.0f))
           besideAir = true;
       }
     if (besideAir) row.height = surface(r, row.down);
@@ -848,11 +856,18 @@ void VolumeFlow::project(double dt) {
           row.diag += a;
           row.nb[row.count] = u32(other);
           row.w[row.count++] = a;
-        } else if (bricks_[n.brick].boundary[n.cell]) {
-          // A reservoir's water at its known hydrostatic pressure.
+        } else if (bricks_[n.brick].boundary[n.cell] && bricks_[n.brick].depth[n.cell] > 0.0f) {
+          // A submerged reservoir cell at its known hydrostatic pressure.
+          // Boundary cells whose centre lies at or above the free surface
+          // (depth <= 0) fall through to the ghost-fluid air branch so the
+          // pressure zero sits on the actual surface instead of at the cell
+          // centre above it.
           row.diag += a;
           row.known += a * boundaryPressure(n, dt);
           row.air = true;
+        } else if (bricks_[n.brick].boundary[n.cell]) {
+          row.diag += a / bndTheta(row, n, axis, dir);
+          row.air = row.vented = true;
         } else {
           row.diag += a / theta(row, axis, dir);
           row.air = row.vented = true;
@@ -949,13 +964,16 @@ void VolumeFlow::project(double dt) {
         const i32 rl = bricks_[lo.brick].row[lo.cell], rh = bricks_[id].row[c];
         if (rl < 0 && rh < 0) continue; // a reservoir's face is spill()'s
         // An air side takes the ghost value its liquid neighbour sees.
-        const auto ghost = [&](i32 liquid, int dir) {
-          const double t = theta(rows[size_t(liquid)], axis, dir);
+        const auto ghost = [&](i32 liquid, Ref other, int dir) {
+          const double t = bricks_[other.brick].boundary[other.cell]
+                               ? bndTheta(rows[size_t(liquid)], other, axis, dir)
+                               : theta(rows[size_t(liquid)], axis, dir);
           return -x[size_t(liquid)] * (1 - t) / t;
         };
-        const bool bl = bricks_[lo.brick].boundary[lo.cell], bh = bricks_[id].boundary[c];
-        const double pl = rl >= 0 ? x[size_t(rl)] : bl ? boundaryPressure(lo, dt) : ghost(rh, -1);
-        const double ph = rh >= 0 ? x[size_t(rh)] : bh ? boundaryPressure(hi, dt) : ghost(rl, 1);
+        const bool bl = bricks_[lo.brick].boundary[lo.cell] && bricks_[lo.brick].depth[lo.cell] > 0.0f;
+        const bool bh = bricks_[id].boundary[c] && bricks_[id].depth[c] > 0.0f;
+        const double pl = rl >= 0 ? x[size_t(rl)] : bl ? boundaryPressure(lo, dt) : ghost(rh, lo, -1);
+        const double ph = rh >= 0 ? x[size_t(rh)] : bh ? boundaryPressure(hi, dt) : ghost(rl, hi, 1);
         bricks_[id].u[axis][c] -= (ph - pl) / h;
   }
   extrapolate();
@@ -1159,7 +1177,8 @@ double VolumeFlow::rmsSpeed() const {
         const double u = bricks_[id].u[axis][c];
         if (u == 0) continue;
         const Ref lo = step({id, c}, axis, -1);
-        const double w = bricks_[id].water[c] + (lo.valid() ? bricks_[lo.brick].water[lo.cell] : 0);
+        const double w = (bricks_[id].boundary[c] ? 0.0 : bricks_[id].water[c]) +
+                         (lo.valid() && !bricks_[lo.brick].boundary[lo.cell] ? bricks_[lo.brick].water[lo.cell] : 0.0);
         weighted += 0.5 * w * u * u; // each cell owns half of each of its faces
       }
   }

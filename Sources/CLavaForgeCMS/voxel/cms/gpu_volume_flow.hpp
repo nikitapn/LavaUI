@@ -76,6 +76,7 @@ private:
   u32 capacity_ = 0;   // bricks the device buffers hold
   u32 uploaded_ = 0;   // bricks the device has seen
   double fastest_ = 0; // m/s at the end of the last tick
+  double prevDt_ = 0;  // dt of the previous tick, to rescale warm-started π
   float lastGpuMs_ = 0;
   size_t deviceBytes_ = 0;
 };

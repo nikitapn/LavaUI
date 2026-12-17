@@ -413,10 +413,11 @@ final class Engine: @unchecked Sendable {
                     let st = lf_cms_flood_stats(flood.handle)
                     flood.lastStats = st
                     flood.lastStepSeconds = st.seconds
-                    // On a curved planet, sliver cut cells settle around ~0.3 m/s
-                    // with tiny trace exchange; treat the flood as settled once
-                    // net volume and lake exchange stop moving meaningfully.
-                    if st.max_speed < 0.5 &&
+                    // On a curved planet, a single shoreline sliver cut cell can
+                    // keep trading traces around ~1 m/s even after the bulk pool
+                    // is still; treat the flood as settled once either peak or
+                    // mass-weighted RMS speed is calm and volumes stop moving.
+                    if (st.max_speed < 0.5 || st.rms_speed < 0.15) &&
                        abs(st.exchanged - flood.lastExchanged) < 0.05 &&
                        abs(st.stored - flood.lastStored) < 0.05 &&
                        abs(st.pending - flood.lastPending) < 1e-3 {
@@ -424,8 +425,8 @@ final class Engine: @unchecked Sendable {
                         if flood.calmSteps >= 15 {
                             flood.sleeping = true
                             flood.owed = 0
-                            log(String(format: "flood: settled (%.2f m³ held, %.2f m/s), sleeping",
-                                       st.stored, st.max_speed))
+                            log(String(format: "flood: settled (%.2f m³ held, %.2f m/s max, %.2f m/s rms), sleeping",
+                                       st.stored, st.max_speed, st.rms_speed))
                         }
                     } else {
                         flood.calmSteps = 0
