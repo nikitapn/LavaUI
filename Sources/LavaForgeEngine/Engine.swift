@@ -167,7 +167,13 @@ final class Engine: @unchecked Sendable {
     /// lakes can hand theirs over (docs/forge-water.md, W5).
     static let volumeFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1"
     private static let floodTick = 0.05 // the solver's tick (lf_cms_flood_step)
-    private static let floodSpacing = 0.5 // metres per cell, the terrain's finest
+    /// Cell spacing for volumetric water in metres (default 1.0 m: 8× fewer
+    /// cells and 2× larger CFL steps than 0.5 m; set
+    /// LAVA_FORGE_VOLUME_FLOW_SPACING=0.5 for fine caves).
+    private static let floodSpacing: Double = {
+        let v = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_SPACING"].flatMap(Double.init) ?? 1.0
+        return v.isFinite ? min(4.0, max(0.25, v)) : 1.0
+    }()
     /// LAVA_FORGE_VOLUME_FLOW_CPU=1: the reference solver instead of the GPU's.
     private static let floodOnCpu = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_CPU"] == "1"
     /// LAVA_FORGE_VOLUME_FLOW_CUBES=1: draw solver water cells as inset cubes

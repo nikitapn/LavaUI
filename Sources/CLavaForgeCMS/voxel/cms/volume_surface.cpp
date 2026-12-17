@@ -29,130 +29,183 @@ bool wet(const VolumeFlow& flow, size_t brick) {
   return false;
 }
 
-// The fraction meshing sees: rock takes its fullest open neighbour's, and
-// rock with none is unknown, so nothing is drawn inside it.
-class Values {
-public:
-  static constexpr float kUnknown = -2;
-  explicit Values(const VolumeFlow& flow) : flow_(flow) {}
-
-  float operator()(const Cell& c) {
-    const auto [it, added] = cache_.try_emplace(pack(c), kUnknown);
-    if (!added) return it->second;
-    float v = flow_.liquidAt(c[0], c[1], c[2]);
-    if (v == VolumeFlow::kRock) {
-      // The nearest open neighbours: across a face, else an edge, else a
-      // corner. Rock in a tank's corner touches its water only diagonally,
-      // and without it the surface would have a notch there; but a wall
-      // cell just above the waterline must not read the full cell
-      // diagonally below it, or the surface would bulge up the wall.
-      v = kUnknown;
-      for (int ring = 1; ring <= 3 && v == kUnknown; ++ring)
-        for (i64 dz = -1; dz <= 1; ++dz)
-          for (i64 dy = -1; dy <= 1; ++dy)
-            for (i64 dx = -1; dx <= 1; ++dx) {
-              if (std::abs(dx) + std::abs(dy) + std::abs(dz) != ring) continue;
-              const float w = flow_.liquidAt(c[0] + dx, c[1] + dy, c[2] + dz);
-              if (w != VolumeFlow::kRock) v = std::max(v, w);
-            }
-    }
-    // try_emplace's iterator may have moved if a neighbour was cached since.
-    cache_[pack(c)] = v;
-    return v;
-  }
-
-private:
-  const VolumeFlow& flow_;
-  HashMap<u64, float> cache_;
-};
+// Sentinel for rock cells with no open neighbour (nothing is drawn inside).
+constexpr float kUnknown = -2;
 } // namespace
 
 VolumeSurface volumeSurface(const VolumeFlow& flow) {
   ZoneScopedN("VolumeSurface mesh");
   VolumeSurface out;
   const double h = flow.spacing();
-  Values value(flow);
   constexpr u32 none = ~u32(0);
-  HashMap<u64, u32> vertices;
 
-  // The vertex of the dual cube whose lowest corner is cell centre `m`.
-  const auto vertex = [&](const Cell& m) -> u32 {
-    const auto found = vertices.find(pack(m));
-    if (found != vertices.end()) return found->second;
-    float v[8];
-    bool known = true;
-    for (u32 k = 0; k < 8; ++k) {
-      v[k] = value({m[0] + (k & 1), m[1] + (k >> 1 & 1), m[2] + (k >> 2 & 1)});
-      known = known && v[k] != Values::kUnknown;
-    }
-    u32 id = none;
-    if (known) {
-      double sum[3] = {0, 0, 0};
-      u32 crossings = 0;
-      for (u32 a = 0; a < 8; ++a)
-        for (int axis = 0; axis < 3; ++axis) {
-          const u32 b = a | (1u << axis);
-          if (b == a || (v[a] >= 0.5f) == (v[b] >= 0.5f)) continue;
-          const double t = (0.5 - v[a]) / (double(v[b]) - v[a]);
-          for (int i = 0; i < 3; ++i) sum[i] += double(a >> i & 1) + (i == axis ? t : 0.0);
-          ++crossings;
-        }
-      if (crossings) {
-        double g[3] = {0, 0, 0};
-        for (u32 k = 0; k < 8; ++k)
-          for (int i = 0; i < 3; ++i) g[i] += (k >> i & 1 ? 0.25 : -0.25) * v[k];
-        const double gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-        id = u32(out.positions.size());
-        out.positions.emplace_back(float((double(m[0]) + 0.5 + sum[0] / crossings) * h),
-                                   float((double(m[1]) + 0.5 + sum[1] / crossings) * h),
-                                   float((double(m[2]) + 0.5 + sum[2] / crossings) * h));
-        // Down the gradient: from water out into air.
-        out.normals.push_back(gl > 0 ? vec3(float(-g[0] / gl), float(-g[1] / gl), float(-g[2] / gl))
-                                     : vec3(0.0f));
-      }
-    }
-    vertices.emplace(pack(m), id);
-    return id;
-  };
-
-  // Every edge between cell centres that could cross: from each cell of a
-  // wet brick, or one cell short of it on the low side, toward +axis.
-  HashMap<u64, bool> seen;
+  // Every cell (x, y, z) uniquely belongs to brick (x >> 3, y >> 3, z >> 3).
+  // A crossing edge from cell `a` toward +axis can touch a wet cell in `a`'s
+  // brick or in the brick +1 along any axis, so collect every brick that is
+  // wet or immediately below a wet brick along -x, -y, -z (at most 8 keys per
+  // wet brick). Processing each brick's own [0, 8)³ cells guarantees no two
+  // bricks ever emit the same edge.
+  HashMap<u64, std::array<i32, 3>> candidates;
   for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
     if (!wet(flow, brick)) continue;
-    const auto& key = flow.brickKey(brick);
+    const auto& k = flow.brickKey(brick);
+    for (i32 dz = -1; dz <= 0; ++dz)
+      for (i32 dy = -1; dy <= 0; ++dy)
+        for (i32 dx = -1; dx <= 0; ++dx) {
+          const std::array<i32, 3> nk{k[0] + dx, k[1] + dy, k[2] + dz};
+          candidates.try_emplace(pack({nk[0], nk[1], nk[2]}), nk);
+        }
+  }
+  if (candidates.empty()) return out;
+  std::vector<std::array<i32, 3>> brickKeys;
+  brickKeys.reserve(candidates.size());
+  for (const auto& [_, k] : candidates) brickKeys.push_back(k);
+
+  struct LocalVertex {
+    u64 key;
+    vec3 pos, norm;
+  };
+  struct LocalPart {
+    std::vector<LocalVertex> verts;
+    std::vector<u32> quads; // 4 local vertex indices per quad
+  };
+  std::vector<LocalPart> parts(brickKeys.size());
+
+  parallelFor(brickKeys.size(), [&](size_t bi) {
+    const auto& key = brickKeys[bi];
     const Cell base{i64(key[0]) * VolumeFlow::side, i64(key[1]) * VolumeFlow::side,
                     i64(key[2]) * VolumeFlow::side};
-    for (i64 z = -1; z < VolumeFlow::side; ++z)
-      for (i64 y = -1; y < VolumeFlow::side; ++y)
-        for (i64 x = -1; x < VolumeFlow::side; ++x) {
-          const Cell a{base[0] + x, base[1] + y, base[2] + z};
-          if (!seen.try_emplace(pack(a), true).second) continue;
-          const float va = value(a);
-          if (va == Values::kUnknown) continue;
+    // Cache cell values for [-1, 8]³ (10³ cells) in a flat stack array: zero
+    // hash lookups inside the hot loops.
+    constexpr float kUnset = -3.0f;
+    std::array<float, 1000> valCache;
+    valCache.fill(kUnset);
+    const auto valueAt = [&](i64 lx, i64 ly, i64 lz) -> float {
+      const size_t idx = size_t(lx + 1) + 10 * (size_t(ly + 1) + 10 * size_t(lz + 1));
+      float& slot = valCache[idx];
+      if (slot != kUnset) return slot;
+      const i64 gx = base[0] + lx, gy = base[1] + ly, gz = base[2] + lz;
+      float v = flow.liquidAt(gx, gy, gz);
+      if (v == VolumeFlow::kRock) {
+        v = kUnknown;
+        for (int ring = 1; ring <= 3 && v == kUnknown; ++ring)
+          for (i64 dz = -1; dz <= 1; ++dz)
+            for (i64 dy = -1; dy <= 1; ++dy)
+              for (i64 dx = -1; dx <= 1; ++dx) {
+                if (std::abs(dx) + std::abs(dy) + std::abs(dz) != ring) continue;
+                const float w = flow.liquidAt(gx + dx, gy + dy, gz + dz);
+                if (w != VolumeFlow::kRock) v = std::max(v, w);
+              }
+      }
+      slot = v;
+      return v;
+    };
+
+    // Dual cube vertices for m ∈ [-1, 7]³ (9³ entries): none = not computed,
+    // none - 1 = computed & empty.
+    constexpr u32 kEmpty = none - 1;
+    std::array<u32, 729> vertCache;
+    vertCache.fill(none);
+    LocalPart& part = parts[bi];
+    const auto vertexAt = [&](i64 mx, i64 my, i64 mz) -> u32 {
+      const size_t idx = size_t(mx + 1) + 9 * (size_t(my + 1) + 9 * size_t(mz + 1));
+      u32& slot = vertCache[idx];
+      if (slot != none) return slot == kEmpty ? none : slot;
+      float v[8];
+      bool known = true;
+      for (u32 k = 0; k < 8; ++k) {
+        v[k] = valueAt(mx + (k & 1), my + (k >> 1 & 1), mz + (k >> 2 & 1));
+        known = known && v[k] != kUnknown;
+      }
+      u32 id = kEmpty;
+      if (known) {
+        double sum[3] = {0, 0, 0};
+        u32 crossings = 0;
+        for (u32 a = 0; a < 8; ++a)
           for (int axis = 0; axis < 3; ++axis) {
-            const float vb = value(shifted(a, axis, 1));
-            if (vb == Values::kUnknown || (va >= 0.5f) == (vb >= 0.5f)) continue;
-            // The four dual cubes around the edge, counter-clockwise seen
-            // from +axis: their corners s, t run (axis + 1, axis + 2) % 3.
+            const u32 b = a | (1u << axis);
+            if (b == a || (v[a] >= 0.5f) == (v[b] >= 0.5f)) continue;
+            const double t = (0.5 - v[a]) / (double(v[b]) - v[a]);
+            for (int i = 0; i < 3; ++i) sum[i] += double(a >> i & 1) + (i == axis ? t : 0.0);
+            ++crossings;
+          }
+        if (crossings) {
+          double g[3] = {0, 0, 0};
+          for (u32 k = 0; k < 8; ++k)
+            for (int i = 0; i < 3; ++i) g[i] += (k >> i & 1 ? 0.25 : -0.25) * v[k];
+          const double gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+          const Cell m{base[0] + mx, base[1] + my, base[2] + mz};
+          id = u32(part.verts.size());
+          part.verts.push_back({
+            pack(m),
+            vec3(float((double(m[0]) + 0.5 + sum[0] / crossings) * h),
+                 float((double(m[1]) + 0.5 + sum[1] / crossings) * h),
+                 float((double(m[2]) + 0.5 + sum[2] / crossings) * h)),
+            gl > 0 ? vec3(float(-g[0] / gl), float(-g[1] / gl), float(-g[2] / gl)) : vec3(0.0f),
+          });
+        }
+      }
+      slot = id;
+      return id == kEmpty ? none : id;
+    };
+
+    for (i64 z = 0; z < VolumeFlow::side; ++z)
+      for (i64 y = 0; y < VolumeFlow::side; ++y)
+        for (i64 x = 0; x < VolumeFlow::side; ++x) {
+          const float va = valueAt(x, y, z);
+          if (va == kUnknown) continue;
+          const i64 l[3] = {x, y, z};
+          for (int axis = 0; axis < 3; ++axis) {
+            i64 lb[3] = {x, y, z};
+            lb[axis] += 1;
+            const float vb = valueAt(lb[0], lb[1], lb[2]);
+            if (vb == kUnknown || (va >= 0.5f) == (vb >= 0.5f)) continue;
+            // A reservoir's own surface is the reservoir's to draw (the lakes);
+            // its water still meets the solver's without a seam.
+            const Cell a{base[0] + x, base[1] + y, base[2] + z};
+            const Cell wetSide = va >= 0.5f ? a : shifted(a, axis, 1);
+            if (flow.boundaryAt(wetSide[0], wetSide[1], wetSide[2])) continue;
             const int s = (axis + 1) % 3, t = (axis + 2) % 3;
-            u32 q[4];
             const i64 offsets[4][2] = {{1, 1}, {0, 1}, {0, 0}, {1, 0}};
+            u32 q[4];
             bool whole = true;
             for (int k = 0; k < 4 && whole; ++k) {
-              q[k] = vertex(shifted(shifted(a, s, -offsets[k][0]), t, -offsets[k][1]));
+              i64 m[3] = {l[0], l[1], l[2]};
+              m[s] -= offsets[k][0];
+              m[t] -= offsets[k][1];
+              q[k] = vertexAt(m[0], m[1], m[2]);
               whole = q[k] != none;
             }
             if (!whole) continue;
-            // A reservoir's own surface is the reservoir's to draw (the
-            // lakes); its water still meets the solver's without a seam.
-            const Cell wetSide = va >= 0.5f ? a : shifted(a, axis, 1);
-            if (flow.boundaryAt(wetSide[0], wetSide[1], wetSide[2])) continue;
-            // Water on the low side faces +axis; else the other way round.
             if (!(va >= 0.5f)) std::swap(q[1], q[3]);
-            out.indices.insert(out.indices.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
+            part.quads.insert(part.quads.end(), {q[0], q[1], q[2], q[3]});
           }
         }
+  });
+
+  // Merge per-brick parts and deduplicate shared boundary vertices so the
+  // resulting mesh stays watertight across brick seams.
+  HashMap<u64, u32> globalVerts;
+  size_t totalQuads = 0;
+  for (const auto& p : parts) totalQuads += p.quads.size() / 4;
+  out.indices.reserve(totalQuads * 6);
+  std::vector<u32> remap;
+  for (const auto& p : parts) {
+    if (p.quads.empty()) continue;
+    remap.resize(p.verts.size());
+    for (size_t i = 0; i < p.verts.size(); ++i) {
+      const auto [it, added] = globalVerts.try_emplace(p.verts[i].key, u32(out.positions.size()));
+      if (added) {
+        out.positions.push_back(p.verts[i].pos);
+        out.normals.push_back(p.verts[i].norm);
+      }
+      remap[i] = it->second;
+    }
+    for (size_t k = 0; k < p.quads.size(); k += 4) {
+      const u32 q0 = remap[p.quads[k]], q1 = remap[p.quads[k + 1]],
+                q2 = remap[p.quads[k + 2]], q3 = remap[p.quads[k + 3]];
+      out.indices.insert(out.indices.end(), {q0, q1, q2, q0, q2, q3});
+    }
   }
   return out;
 }
