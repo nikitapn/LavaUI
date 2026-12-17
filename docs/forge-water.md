@@ -5,8 +5,9 @@
 [W2 surface flow](#w2-cpu-prototype) is available for testing. The
 [W3 volumetric solver](#w3-cpu-reference) runs in the editor behind a flag,
 [drawn and queried by position](#w4-local-surfaces-and-underwater-queries)
-since W4. W5–W8 are proposed work. The existing scene and save formats
-remain unchanged.
+since W4. It [trades water with lakes and the sea](#w5-exchange-with-lakes)
+since W5; surface flow tiles do not trade yet. W6–W8 are proposed work.
+The existing scene and save formats remain unchanged.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
 bed from below. Water should fall into the cave, run through a tunnel and
@@ -305,6 +306,80 @@ Still open in W4:
   or spray (W8).
 - Nothing masks lake surfaces where 3D water owns the same water, since
   no handover exists before W5.
+
+## W5 exchange with lakes
+
+With `LAVA_FORGE_VOLUME_FLOW=1` and the ocean on, carving or filling where
+water stands above the edit makes the volumetric solver simulate the
+space around it. A cave dug under a lake stays dry. Open a shaft into
+it and the lake drains through.
+
+- `VolumeFlow::setReservoir` describes water standing outside the
+  solver. For each cell centre it gives which body stands over it, how
+  deep under its surface, and how far above its floor. An open cell above
+  the floor and below the surface, with open space straight up to that
+  surface, is a boundary cell. It holds the body's own water, not the
+  solver's.
+- Boundary cells are known pressure, hydrostatic for their depth, in the
+  projection. Into air beside or below them they spill at that pressure:
+  a lake under 2 m of head enters a shaft at Torricelli's 6.3 m/s. Water
+  falling onto a body's surface lands in it. Inside a body, and up out of
+  its surface, faces rest.
+- After every substep each boundary cell returns to the body's level.
+  The difference is traded with that body, by key. The balance becomes
+  `added + exchanged = stored + pending`. Boundary water never halos, so a
+  lake is not simulated brick by brick.
+- Cells below the floor are the solver's, so a shaft through a lake bed
+  costs the lake what fills it. The floor sits 4 m under W1's bed, the
+  lowest lattice corner, as the shaders' water test does. Cut cells along
+  a bed reach below it. Taking them for the solver's let one shaft grow
+  the solver across a whole crater floor.
+- [`lf_cms_flood_set_water`](../Sources/CLavaForgeCMS/include/lava_forge_cms.h)
+  hands the flood a copy of W1's settled levels and beds, keyed by map
+  cell. `lf_cms_flood_exchange` reports each step's trade.
+  `lf_cms_water_exchange` moves it into the basin over that cell, drawn
+  from its pool, or into the sea as ocean in or out.
+  `WaterState::volumetric` carries the net across solves, and `error()`
+  counts it.
+- The engine applies the trade to the last accepted snapshot whenever no
+  solve is reading it. It solves again at most every 2 s while water
+  moves. The new levels then reach the flood.
+
+Two fixes in the solver came out of this. A planet's density is a
+height difference over a Lipschitz bound, not metres. Cut cells read it
+as metres and opened a sheet of rock about 2 m deep under every surface.
+Each cell now rescales its samples by the field's gradient. Also, air is
+vented, so a liquid cell at least half open with no air beside it asks
+for the water it lacks. Otherwise the last air under a cave's roof stayed
+forever.
+
+Run the [solver tests](../Sources/CLavaForgeCMS/tests/test_volume_exchange.cpp)
+under `CmsVolumeExchange*`.
+
+- A sealed cave under a lake stays exactly dry.
+- A shaft fills the cave from a lake at a fixed level.
+- A finite lake loses what the cave gains, to 1e-9 m³. With the shaft
+  plugged, the balance holds while the lake rises and falls over
+  boundary cells.
+- Water poured above a lake joins it.
+
+`CmsWaterExchange*` runs the same exchange end to end through the C API,
+on the 1 km test planet's crater lake, 140 m deep under radial gravity.
+The cave fills, the lake loses that much, and a fresh W1 solve keeps
+`volumetric` and an error under 1e-6 m³. In the editor, a 66 m deep lake
+on ForgeTerrain filled a cave 6 m in radius through a 1.5 m shaft with
+968 m³. It came to rest within seconds, its error at 1e-11 m³.
+
+Still open in W5:
+- Surface flow tiles (W2) do not trade with the solver.
+  `lf_cms_water_exchange` refuses their water.
+- Water leaving the solver over dry land stays volumetric until it
+  reaches a lake or the sea.
+- The lake's surface is redrawn only after its next solve, so it lags
+  the trade by up to a few seconds. A basin drained past empty before
+  that solve shows its shortfall in `error()`.
+- Ground dipping more than 4 m under W1's bed between lattice corners is
+  filled by the solver from the lake, exactly but at a cost.
 
 ## Extending the water map
 

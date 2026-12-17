@@ -154,6 +154,7 @@ struct Drainage {
     state.oceanIn = previous.oceanIn;
     state.oceanOut = previous.oceanOut;
     state.runoff = previous.runoff;
+    state.volumetric = previous.volumetric;
     // Water displaced by a new wall goes to surviving columns of the
     // same pool, in proportion to their old volumes. A parcel exposed by
     // drainage instead follows its own outlet. Neither can cross a ridge.

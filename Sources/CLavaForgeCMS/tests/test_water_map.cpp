@@ -14,6 +14,8 @@
 
 #include <cstring>
 #include <unistd.h>
+#include <chrono>
+#include <thread>
 
 using namespace cms;
 
@@ -588,4 +590,100 @@ TEST(CmsWaterBasins, DrainingOneArmDoesNotTransferWaterAcrossAnExposedRidge) {
   EXPECT_EQ(drained.map.at(0, 6, 8), far);
   EXPECT_GT(drained.state.oceanOut, 0);
   balanced(drained.state);
+}
+
+// W5: the crater's lake drains into a cave dug under its floor once a
+// shaft opens the floor, through the volumetric solver, and the two
+// balances agree on every cubic metre.
+TEST(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
+  char path[] = "/tmp/lava-water-test-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  PlanetAsset::bake(path, 1000, 1, terrain);
+  char error[256]{};
+  LFCmsPlanet* planet = lf_cms_planet_load(path, error, sizeof error);
+  ASSERT_TRUE(planet) << error;
+  LFCmsVolume* volume = lf_cms_create();
+  lf_cms_set_async(volume, 0);
+  // A distant, coarse view, as above: never mesh the whole planet.
+  ASSERT_EQ(lf_cms_generate_sources(volume, planet, nullptr, 2048, 10, 0, 8192, 0, 480, 32,
+                                    nullptr, error, sizeof error), 0) << error;
+  LFCmsGround* ground = lf_cms_planet_ground(planet, 1, error, sizeof error);
+  ASSERT_TRUE(ground) << error;
+  LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
+  ASSERT_TRUE(water) << error;
+  const auto initial = lf_cms_water_stats(water);
+
+  // A cave of radius 5 m, its top 12 m under the crater's floor at 20 m.
+  const vec3 cave = kCrater * 1003.0f;
+  lf_cms_apply_sphere(volume, cave.x, cave.y, cave.z, 5, 0, 0, 0);
+  EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "no column top moved";
+  LFCmsFlood* flood = lf_cms_flood_create(volume, 1.0);
+  ASSERT_TRUE(flood);
+  lf_cms_flood_set_water(flood, water);
+  const auto boxAround = [](const vec3& c, float r, float lo[3], float hi[3]) {
+    for (int a = 0; a < 3; ++a) lo[a] = float(c[a]) - r, hi[a] = float(c[a]) + r;
+  };
+  float lo[3], hi[3];
+  boxAround(cave, 5, lo, hi);
+  EXPECT_EQ(lf_cms_flood_activate(flood, lo, hi), 1) << "under the lake";
+  const vec3 dry = dir(0, 1, 1) * 1090.0f; // 10 m under land at 100 m, no lake
+  boxAround(dry, 5, lo, hi);
+  EXPECT_EQ(lf_cms_flood_activate(flood, lo, hi), 0);
+
+  // Step, handing every exchange to the lake as the engine does.
+  const auto run = [&](u32 steps) {
+    for (u32 s = 0; s < steps; ++s) {
+      ASSERT_EQ(lf_cms_flood_step(flood, 4, cave.x, cave.y, cave.z), 1);
+      int32_t done = 0;
+      for (int i = 0; i < 6000 && !(done = lf_cms_flood_poll(flood, error, sizeof error)); ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+      ASSERT_EQ(done, 1) << error;
+      const u32* cells = nullptr;
+      const double* volumes = nullptr;
+      const u32 count = lf_cms_flood_exchange(flood, &cells, &volumes);
+      for (u32 k = 0; k < count; ++k) EXPECT_EQ(lf_cms_water_exchange(water, cells[k], volumes[k]), 1);
+    }
+  };
+  run(10);
+  auto st = lf_cms_flood_stats(flood);
+  EXPECT_EQ(st.stored, 0) << "sealed: dry";
+  EXPECT_EQ(st.exchanged, 0);
+
+  // A shaft from the cave up through the floor.
+  for (float r = 1006; r <= 1024; r += 1.5f) {
+    const vec3 p = kCrater * r;
+    lf_cms_apply_sphere(volume, p.x, p.y, p.z, 1.5f, 0, 0, 0);
+  }
+  const vec3 top = kCrater * 1024.0f;
+  boxAround((cave + top) * 0.5f, 12, lo, hi);
+  EXPECT_EQ(lf_cms_flood_activate(flood, lo, hi), 1);
+  run(30);
+  st = lf_cms_flood_stats(flood);
+  const double sphere = 4.0 / 3.0 * M_PI * 125;
+  EXPECT_GT(st.stored, 0.8 * sphere) << "the cave filled";
+  EXPECT_NEAR(st.error, 0, 1e-9 * st.stored);
+  EXPECT_NEAR(st.exchanged, st.stored + st.pending, 1e-9 * st.stored);
+  EXPECT_EQ(st.limited, 0u);
+
+  // The lake lost exactly that, and solving it again keeps the balance.
+  auto drained = lf_cms_water_stats(water);
+  EXPECT_NEAR(drained.volumetric, st.exchanged, 1e-6);
+  EXPECT_NEAR(initial.stored - drained.stored, st.exchanged, 1e-6);
+  EXPECT_NEAR(drained.error, 0, 1e-6);
+  LFCmsWater* again = lf_cms_ground_water(ground, 0, water, 1, error, sizeof error);
+  ASSERT_TRUE(again) << error;
+  const auto solved = lf_cms_water_stats(again);
+  EXPECT_NEAR(solved.volumetric, st.exchanged, 1e-6);
+  EXPECT_NEAR(solved.error, 0, 1e-6);
+  EXPECT_NEAR(solved.stored + solved.volumetric, initial.stored, 1e-3 * initial.stored * 1e-6 + 1e-6);
+
+  lf_cms_flood_destroy(flood);
+  lf_cms_water_destroy(again);
+  lf_cms_water_destroy(water);
+  lf_cms_ground_destroy(ground);
+  lf_cms_destroy(volume);
+  lf_cms_planet_destroy(planet);
+  std::remove(path);
 }

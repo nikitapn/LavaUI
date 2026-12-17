@@ -65,6 +65,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_surface_flow.cpp',
       'tests/test_volume_flow.cpp',
       'tests/test_volume_surface.cpp',
+      'tests/test_volume_exchange.cpp',
     ] + cms_sources,
     cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,

@@ -19,9 +19,11 @@ Cell shifted(Cell c, int axis, i64 by) {
   return c;
 }
 
+// Holding the solver's own water: a reservoir's boundary cells are the
+// reservoir's to draw.
 bool wet(const VolumeFlow& flow, size_t brick) {
   for (u32 c = 0; c < VolumeFlow::cells; ++c)
-    if (flow.liquid(brick, c) > 0) return true;
+    if (flow.liquid(brick, c) > 0 && !flow.boundary(brick, c)) return true;
   return false;
 }
 
@@ -139,6 +141,10 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
               whole = q[k] != none;
             }
             if (!whole) continue;
+            // A reservoir's own surface is the reservoir's to draw (the
+            // lakes); its water still meets the solver's without a seam.
+            const Cell wetSide = va >= 0.5f ? a : shifted(a, axis, 1);
+            if (flow.boundaryAt(wetSide[0], wetSide[1], wetSide[2])) continue;
             // Water on the low side faces +axis; else the other way round.
             if (!(va >= 0.5f)) std::swap(q[1], q[3]);
             out.indices.insert(out.indices.end(), {q[0], q[1], q[2], q[0], q[2], q[3]});
@@ -191,7 +197,7 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
     if (!inside) continue;
     for (u32 c = 0; c < VolumeFlow::cells; ++c) {
       const float l = flow.liquid(brick, c);
-      if (!(l > 0)) continue;
+      if (!(l > 0) || flow.boundary(brick, c)) continue; // the reservoir tints its own
       const u32 x = u32(i64(key[0]) * side + c % side - grid.origin[0]);
       const u32 y = u32(i64(key[1]) * side + c / side % side - grid.origin[1]);
       const u32 z = u32(i64(key[2]) * side + c / (side * side) - grid.origin[2]);

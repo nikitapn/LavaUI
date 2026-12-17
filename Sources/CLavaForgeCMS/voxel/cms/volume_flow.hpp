@@ -9,6 +9,7 @@
 
 #include <array>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace cms {
@@ -59,6 +60,33 @@ public:
 
   void advance(u32 ticks);
 
+  // Water standing outside the solver that its water can drain or feed,
+  // such as a lake (W5). For a cell centre: which body (`key`) stands over
+  // it, how deep the centre lies below that body's surface and how high
+  // above its floor, in metres along gravity. An open cell above the floor
+  // and in the water, with open space straight up to its surface, is a
+  // boundary cell: it holds that water at hydrostatic pressure, as the
+  // body's own representation, not the solver's. What flows into or out of
+  // boundary cells is exchanged with the body. Below the floor (a shaft
+  // through the bed) the solver owns the water, and pays for it.
+  struct Standing {
+    u32 key;
+    double depth, above;
+  };
+  using Reservoir = std::function<std::optional<Standing>(const d3& centre)>;
+  // A new reservoir, or new levels: boundary cells are found again.
+  void setReservoir(Reservoir reservoir);
+  // Allocate the bricks touching a box, so a reservoir's boundary exists
+  // there before any of the solver's own water arrives: around an edit
+  // that may have opened a lake bed.
+  void activate(const d3& lo, const d3& hi);
+  // m³ each body has given the solver (negative: received) since the last
+  // call, by key.
+  HashMap<u32, double> takeExchange();
+  double exchanged() const { return exchanged_; } // net m³ given, cumulative
+
+  // Held in cells, boundary cells excluded: added() + exchanged() equals
+  // stored() + pending() to rounding.
   double stored() const;                        // m³ held in cells
   double volume(const d3& lo, const d3& hi, const Region& where = {}) const; // m³ by cell centre
   double added() const { return added_; }
@@ -78,6 +106,10 @@ public:
   static constexpr float kRock = -1;
   float liquid(size_t brick, u32 cell) const;
   float liquidAt(i64 x, i64 y, i64 z) const;
+  // Whether a cell holds a reservoir's water (setReservoir), which the
+  // reservoir draws and tints itself.
+  bool boundary(size_t brick, u32 cell) const { return bricks_[brick].boundary[cell] != 0; }
+  bool boundaryAt(i64 x, i64 y, i64 z) const;
 
 private:
   struct Brick {
@@ -92,6 +124,12 @@ private:
     std::array<i32, cells> row{};                      // pressure row or -1
     std::array<double, cells> out{};                   // transport scratch
     std::array<std::array<u8, cells>, 3> known{};      // extrapolation scratch
+    // Reservoir boundary cells (setReservoir): the body and the centre's
+    // depth below its surface, classified for `epoch`.
+    std::array<u8, cells> boundary{};
+    std::array<u32, cells> source{};
+    std::array<float, cells> depth{};
+    u64 epoch = 0;
     bool haloed = false;
   };
   struct Ref {
@@ -106,6 +144,10 @@ private:
   std::vector<Brick> bricks_;
   HashMap<u64, u32> index_;
   double added_ = 0, pending_ = 0;
+  Reservoir reservoir_;
+  u64 epoch_ = 1;
+  HashMap<u32, double> exchange_;
+  double exchanged_ = 0;
   Stats stats_;
 
   static u64 pack(const std::array<i32, 3>& key);
@@ -121,6 +163,12 @@ private:
   double faceVelocity(bool previous, int axis, i64 x, i64 y, i64 z) const;
   double sampleFace(bool previous, int axis, const d3& p) const;
   void halo();
+  void classify();          // boundary cells of bricks behind epoch_
+  bool openUp(Ref r, double depth) const; // open space up to the surface
+  double boundaryFill(Ref r) const;       // water a boundary cell holds
+  double boundaryPressure(Ref r, double dt) const; // its π
+  void exchangeBoundary();  // refill boundary cells, counting the change
+  void spill(Ref lo, Ref hi, int axis, double dt); // a reservoir face outside the solve
   double surface(Ref r, const d3& down) const;
   d3 downAt(Ref r, double* magnitude = nullptr) const;
   double fastest() const; // m/s over every face, for the CFL limit

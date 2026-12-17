@@ -187,6 +187,10 @@ int32_t lf_cms_water_moving(const LFCmsWater *water);
 typedef struct LFCmsWaterStats {
   uint32_t basin_count;
   double initial, stored, ocean_in, ocean_out, runoff, error;
+  /// Net m³ handed to the volumetric water (lf_cms_water_exchange), part of
+  /// the balance: error is stored + volumetric + runoff + ocean_out -
+  /// ocean_in - initial.
+  double volumetric;
 } LFCmsWaterStats;
 LFCmsWaterStats lf_cms_water_stats(const LFCmsWater *water);
 /// How long the change takes, for the caller to ease `progress` over (see
@@ -261,13 +265,38 @@ typedef struct LFCmsFloodGrid {
 const uint8_t *lf_cms_flood_grid(const LFCmsFlood *flood, LFCmsFloodGrid *out);
 typedef struct LFCmsFloodStats {
   /// m³: poured in, held in cells, displaced by edits with nowhere to go,
-  /// and stored + pending - added, which should stay at rounding.
+  /// and stored + pending - added - exchanged, which should stay at
+  /// rounding. `exchanged`: net m³ the lakes and sea have given.
   double added, stored, pending, error;
   uint32_t bricks, liquid, substeps, iterations, limited;
   double residual, max_speed;
   float seconds; /// the last step's wall time
+  double exchanged;
 } LFCmsFloodStats;
 LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood *flood);
+/// The lakes and sea of `water` (its settled levels and beds, copied) as
+/// reservoirs the volumetric water drains and feeds from the next step on,
+/// where its cells meet them. NULL: none.
+void lf_cms_flood_set_water(LFCmsFlood *flood, const LFCmsWater *water);
+/// After an edit, whose box is `lo`..`hi` in the volume's frame: when water
+/// stands over the box above its lowest point, the next step simulates the
+/// space around it, so a lake bed opened from below drains. 1 when it will;
+/// 0 for dry ground, or a box larger than 96 m along an axis.
+int32_t lf_cms_flood_activate(LFCmsFlood *flood, const float lo[3], const float hi[3]);
+/// What the last step traded with the lakes and sea: per map cell, m³ the
+/// water there gave (negative: received). Pass each to
+/// lf_cms_water_exchange. Borrowed until the next step; 0 for none.
+uint32_t lf_cms_flood_exchange(const LFCmsFlood *flood, const uint32_t **out_cells,
+                               const double **out_volumes);
+
+/// Hand `volume` m³ of the water standing over map cell `cell` (as
+/// lf_cms_water_atlas lays cells out: (face * cells + j) * cells + i) to the
+/// volumetric water, or take it back when negative: from or to the lake's
+/// basin, drawn from the pool there, or the sea, counted as ocean in or
+/// out. The map is not redrawn: solve again with this as `previous` for
+/// the new levels. 1 a lake, 2 the sea, 0 no water there (nothing moved),
+/// -1 surface flow water (W2), which cannot trade yet.
+int32_t lf_cms_water_exchange(LFCmsWater *water, uint32_t cell, double volume);
 
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);

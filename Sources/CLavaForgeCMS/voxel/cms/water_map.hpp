@@ -110,8 +110,10 @@ struct WaterState {
   // can strand this water in a new finite basin.
   HashMap<u32, float> oceanDepth;
   double initial = 0, oceanIn = 0, oceanOut = 0, runoff = 0; // cumulative m³
+  // Net m³ handed to the volumetric solver (W5), which holds it now.
+  double volumetric = 0;
   double stored() const;
-  double error() const { return stored() + runoff + oceanOut - oceanIn - initial; }
+  double error() const { return stored() + volumetric + runoff + oceanOut - oceanIn - initial; }
 };
 
 struct WaterSnapshot {

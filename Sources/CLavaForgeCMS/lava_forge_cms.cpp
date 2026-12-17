@@ -12,6 +12,7 @@
 #include "voxel/cms/planet_asset.hpp"
 #include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
+#include "voxel/cms/water_lattice.hpp"
 #include "voxel/cms/water_map.hpp"
 #include "voxel/cms/surface_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
@@ -745,6 +746,9 @@ struct LFCmsWater {
   std::optional<cms::SurfaceFlow> flow;
   cms::ContentId planet;
   cms::WaterChange change;
+  // Basin and column of each lattice slot, for lf_cms_water_exchange.
+  cms::HashMap<u32, std::pair<u32, u32>> columnOf;
+  bool indexed = false;
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
@@ -932,7 +936,63 @@ LFCmsWaterStats lf_cms_water_stats(const LFCmsWater* water) {
             stored + f.oceanOut() - f.oceanIn() - f.initial()};
   }
   const auto& s = water->state;
-  return {u32(s.basins.size()), s.initial, s.stored(), s.oceanIn, s.oceanOut, s.runoff, s.error()};
+  return {u32(s.basins.size()), s.initial, s.stored(), s.oceanIn, s.oceanOut, s.runoff, s.error(),
+          s.volumetric};
+}
+
+int32_t lf_cms_water_exchange(LFCmsWater* water, uint32_t cell, double volume) {
+  if (!water) return 0;
+  if (water->flow) return -1;
+  const u32 n = water->change.cells;
+  if (!n || cell >= water->change.to.size()) return 0;
+  auto& state = water->state;
+  if (!water->indexed) {
+    for (u32 b = 0; b < state.basins.size(); ++b)
+      for (u32 k = 0; k < state.basins[b].columns.size(); ++k)
+        water->columnOf.emplace(state.basins[b].columns[k].slot, std::pair{b, k});
+    water->indexed = true;
+  }
+  // The cell's water is its wettest corner's (WaterMap::level): the column
+  // standing highest, or any column of a basin to receive water.
+  const cms::water::Lattice lat{n, n + 1};
+  const u32 face = cell / (n * n), j = cell / n % n, i = cell % n;
+  const std::pair<u32, u32>* best = nullptr;
+  double top = -INFINITY;
+  for (u32 c = 0; c < 4; ++c) {
+    const auto it = water->columnOf.find(u32(lat.slot(face, i + (c & 1), j + (c >> 1))));
+    if (it == water->columnOf.end()) continue;
+    const auto& col = state.basins[it->second.first].columns[it->second.second];
+    const double t = col.volume > 0 ? col.bed + col.volume / col.area : -1e30;
+    if (!best || t > top) best = &it->second, top = t;
+  }
+  const float level = water->change.to[cell];
+  if (!best || (top <= -1e30 && volume > 0)) {
+    if (std::isinf(level) || level != state.seaLevel) return 0;
+    (volume > 0 ? state.oceanIn : state.oceanOut) += std::abs(volume);
+    state.volumetric += volume;
+    return 2;
+  }
+  auto& basin = state.basins[best->first];
+  auto& here = basin.columns[best->second];
+  state.volumetric += volume;
+  if (volume < 0) {
+    here.volume -= volume;
+    basin.volume -= volume;
+    return 1;
+  }
+  // Drawn from the whole pool, as its level falls together. More than it
+  // holds (the map lags the solver) leaves the shortfall in error().
+  double pool = 0;
+  for (const auto& c : basin.columns)
+    if (c.pool == here.pool) pool += c.volume;
+  const double take = std::min(volume, pool);
+  if (pool > 0) {
+    const double keep = (pool - take) / pool;
+    for (auto& c : basin.columns)
+      if (c.pool == here.pool) c.volume *= keep;
+  }
+  basin.volume -= take;
+  return 1;
 }
 
 float lf_cms_water_seconds(const LFCmsWater* water) { return water ? water->change.seconds : 0; }
@@ -978,7 +1038,18 @@ struct LFCmsFlood {
     float radius;
   };
   std::vector<Pour> pours;
-  bool wet = false; // whether anything was ever poured: else steps are idle
+  bool wet = false; // whether anything was ever poured or activated: else steps are idle
+
+  // The lakes and sea standing over the volume (lf_cms_flood_set_water),
+  // as the solver's reservoirs: settled level and bed per map cell.
+  struct Lakes {
+    cms::WaterMap map; // its cells and levels
+    std::vector<float> bed;
+    double radius = 0;
+  };
+  std::shared_ptr<const Lakes> lakes;
+  bool lakesChanged = false;
+  std::vector<std::pair<vec3, vec3>> activations;
 
   // A step's results, owned by its worker until lf_cms_flood_poll sees it end.
   std::shared_future<void> job;
@@ -987,6 +1058,8 @@ struct LFCmsFlood {
   std::vector<u32> indices;
   cms::VolumeGrid grid;
   LFCmsFloodStats stats{};
+  std::vector<u32> exchangeCells;
+  std::vector<double> exchangeVolumes;
 
   bool busy() const {
     return job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
@@ -1029,7 +1102,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   if (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
     return -1;
   if (!vol->terrainError.empty() || vol->field.empty()) return 0;
-  if (!flood->wet && flood->pours.empty()) return 0;
+  if (!flood->wet && flood->pours.empty() && flood->activations.empty()) return 0;
 
   // The geometry the edits since the last step changed, read on this
   // thread; a new field changes all of it.
@@ -1044,15 +1117,44 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->edits = vol->editLog.size();
   flood->wet = true;
   auto pours = std::exchange(flood->pours, {});
+  auto activations = std::exchange(flood->activations, {});
+  std::shared_ptr<const LFCmsFlood::Lakes> lakes;
+  if (std::exchange(flood->lakesChanged, false)) lakes = flood->lakes;
 
   const vec3 focus(focus_x, focus_y, focus_z);
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
-                                               pours = std::move(pours), ticks, focus] {
+                                               pours = std::move(pours), ticks, focus,
+                                               activations = std::move(activations),
+                                               lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
     const auto start = std::chrono::steady_clock::now();
     try {
       cms::VolumeFlow& flow = *flood->flow;
       const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
+      if (lakes) {
+        // Water over a cell centre: the map cell's settled level, above its
+        // bed. The sea's cells too. The bed is the lowest lattice corner;
+        // real ground between corners dips below it, and cut cells along
+        // the floor reach below it too. Taking those for the solver's own
+        // water would grow the solver along the whole lake bed, so the
+        // floor sits kBedMargin lower, as the shaders' water test does
+        // (water.glsl): only a shaft or cave deeper than that is the
+        // solver's to fill and pay for.
+        constexpr double kBedMargin = 4;
+        flow.setReservoir([lakes](const cms::VolumeFlow::d3& p) -> std::optional<cms::VolumeFlow::Standing> {
+          const double r = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
+          if (!(r > 0)) return std::nullopt;
+          const size_t cell = lakes->map.cell(vec3(float(p[0] / r), float(p[1] / r), float(p[2] / r)));
+          if (cell == ~size_t(0)) return std::nullopt;
+          const float level = lakes->map.level[cell];
+          if (std::isinf(level)) return std::nullopt;
+          const double height = r - lakes->radius;
+          return cms::VolumeFlow::Standing{u32(cell), double(level) - height,
+                                           height - (double(lakes->bed[cell]) - kBedMargin)};
+        });
+      }
+      for (const auto& [lo, hi] : activations)
+        flow.activate({lo.x, lo.y, lo.z}, {hi.x, hi.y, hi.z});
       const double margin = 2 * flow.spacing();
       for (const auto& r : regions)
         flow.setDensity(density, {double(r.lo.x) - margin, double(r.lo.y) - margin, double(r.lo.z) - margin},
@@ -1067,6 +1169,13 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
                   });
       }
       flow.advance(ticks);
+      flood->exchangeCells.clear();
+      flood->exchangeVolumes.clear();
+      for (const auto& [cell, v] : flow.takeExchange()) {
+        if (v == 0) continue;
+        flood->exchangeCells.push_back(cell);
+        flood->exchangeVolumes.push_back(v);
+      }
 
       const cms::VolumeSurface surface = cms::volumeSurface(flow);
       flood->vertices.resize(surface.positions.size());
@@ -1083,7 +1192,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.added = flow.added();
       out.stored = flow.stored();
       out.pending = flow.pending();
-      out.error = out.stored + out.pending - out.added;
+      out.exchanged = flow.exchanged();
+      out.error = out.stored + out.pending - out.added - out.exchanged;
       out.bricks = uint32_t(st.bricks);
       out.liquid = uint32_t(st.liquid);
       out.substeps = st.substeps;
@@ -1138,6 +1248,54 @@ const uint8_t* lf_cms_flood_grid(const LFCmsFlood* flood, LFCmsFloodGrid* out) {
     out->spacing = float(flood->flow->spacing());
   }
   return flood->grid.rgba.data();
+}
+
+void lf_cms_flood_set_water(LFCmsFlood* flood, const LFCmsWater* water) {
+  if (!flood) return;
+  auto lakes = std::make_shared<LFCmsFlood::Lakes>();
+  if (water && water->change.cells && water->change.bed.size() == water->change.to.size()) {
+    lakes->map.cells = water->change.cells;
+    lakes->map.seaLevel = water->change.seaLevel;
+    lakes->map.level = water->change.to;
+    lakes->bed = water->change.bed;
+    lakes->radius = water->state.radius;
+  }
+  // No map: no water stands anywhere, every boundary cell lets go.
+  if (lakes->map.level.empty()) lakes->map.cells = 0;
+  flood->lakes = std::move(lakes);
+  flood->lakesChanged = true;
+}
+
+int32_t lf_cms_flood_activate(LFCmsFlood* flood, const float lo[3], const float hi[3]) {
+  if (!flood || !flood->lakes || !flood->lakes->map.cells || !lo || !hi) return 0;
+  constexpr float largest = 96; // m along an axis: a stamp of a mountain is not a dig
+  constexpr float margin = 2;   // m, to take in the rock a cut just thinned
+  for (int a = 0; a < 3; ++a)
+    if (!(hi[a] - lo[a] <= largest)) return 0;
+  // Water must stand over the box, above its lowest point.
+  const auto& lakes = *flood->lakes;
+  double lowest = INFINITY;
+  float top = -INFINITY;
+  for (u32 k = 0; k < 9; ++k) {
+    const vec3 p = k == 8 ? vec3(0.5f * (lo[0] + hi[0]), 0.5f * (lo[1] + hi[1]), 0.5f * (lo[2] + hi[2]))
+                          : vec3(k & 1 ? hi[0] : lo[0], k & 2 ? hi[1] : lo[1], k & 4 ? hi[2] : lo[2]);
+    const double r = hlslpp::length(p);
+    if (!(r > 0)) continue;
+    lowest = std::min(lowest, r - lakes.radius);
+    top = std::max(top, lakes.map.sample(p / float(r)));
+  }
+  if (!(double(top) > lowest)) return 0;
+  flood->activations.push_back({vec3(lo[0] - margin, lo[1] - margin, lo[2] - margin),
+                                vec3(hi[0] + margin, hi[1] + margin, hi[2] + margin)});
+  return 1;
+}
+
+uint32_t lf_cms_flood_exchange(const LFCmsFlood* flood, const uint32_t** out_cells,
+                               const double** out_volumes) {
+  const bool ok = flood && !flood->busy() && !flood->exchangeCells.empty();
+  if (out_cells) *out_cells = ok ? flood->exchangeCells.data() : nullptr;
+  if (out_volumes) *out_volumes = ok ? flood->exchangeVolumes.data() : nullptr;
+  return ok ? uint32_t(flood->exchangeCells.size()) : 0;
 }
 
 LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood* flood) {

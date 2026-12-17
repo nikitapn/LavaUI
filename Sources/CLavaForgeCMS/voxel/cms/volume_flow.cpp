@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <utility>
 
 namespace cms {
 namespace {
@@ -82,25 +83,35 @@ u32 VolumeFlow::ensure(const std::array<i32, 3>& key) {
 // Cut-cell geometry from sub-samples half a cell apart: eight per cell for
 // its open volume, four per face for its aperture. A smooth step over a
 // quarter cell on each side of the surface keeps thin openings partial
-// instead of flickering between open and shut.
+// instead of flickering between open and shut. The step needs distances
+// in metres, which a field need not give: a planet's density is its
+// height difference over a Lipschitz bound, up to ten times smaller, and
+// read as metres it opened a sheet of rock under every surface. So each
+// cell rescales its samples by the field's own gradient, taken from its
+// eight sub-samples.
 void VolumeFlow::sample(Brick& b) {
   const double h = set_.spacing;
   const d3 o{b.key[0] * side * h, b.key[1] * side * h, b.key[2] * side * h};
-  const auto openAt = [&](double x, double y, double z) {
-    const float d = density_(vec3(float(x), float(y), float(z)));
-    return std::clamp(0.5 + double(d) / (0.5 * h), 0.0, 1.0);
-  };
+  const auto at = [&](double x, double y, double z) { return double(density_(vec3(float(x), float(y), float(z)))); };
+  const auto open = [&](double d, double scale) { return std::clamp(0.5 + d * scale / (0.5 * h), 0.0, 1.0); };
   constexpr double sub[2] = {0.25, 0.75};
   for (i32 z = 0; z < side; ++z)
     for (i32 y = 0; y < side; ++y)
       for (i32 x = 0; x < side; ++x) {
         const u32 c = local(x, y, z);
+        double v[8];
+        for (u32 k = 0; k < 8; ++k)
+          v[k] = at(o[0] + (x + sub[k & 1]) * h, o[1] + (y + sub[k >> 1 & 1]) * h, o[2] + (z + sub[k >> 2 & 1]) * h);
+        double g[3] = {0, 0, 0};
+        for (u32 k = 0; k < 8; ++k)
+          for (int a = 0; a < 3; ++a) g[a] += (k >> a & 1 ? 0.25 : -0.25) * v[k] / (0.5 * h);
+        const double slope = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+        // Flat or saturated (deep in rock or air): the sign alone decides.
+        const double scale = slope > 1e-6 ? 1 / slope : 1e6;
         double sum = 0;
-        for (double sz : sub)
-          for (double sy : sub)
-            for (double sx : sub) sum += openAt(o[0] + (x + sx) * h, o[1] + (y + sy) * h, o[2] + (z + sz) * h);
-        const float open = float(sum / 8);
-        b.open[c] = open < kClosed ? 0.0f : open;
+        for (double d : v) sum += open(d, scale);
+        const float fraction = float(sum / 8);
+        b.open[c] = fraction < kClosed ? 0.0f : fraction;
         for (int axis = 0; axis < 3; ++axis) {
           const int s = (axis + 1) % 3, t = (axis + 2) % 3;
           const i32 l[3] = {x, y, z};
@@ -111,7 +122,7 @@ void VolumeFlow::sample(Brick& b) {
               p[axis] = o[axis] + l[axis] * h;
               p[s] = o[s] + (l[s] + ss) * h;
               p[t] = o[t] + (l[t] + st) * h;
-              faceSum += openAt(p[0], p[1], p[2]);
+              faceSum += open(at(p[0], p[1], p[2]), scale);
             }
           const float area = float(faceSum / 4);
           b.area[axis][c] = area < kClosed ? 0.0f : area;
@@ -148,6 +159,136 @@ double VolumeFlow::capacity(Ref r) const {
 double VolumeFlow::fraction(Ref r) const {
   const double cap = capacity(r);
   return cap > 0 ? bricks_[r.brick].water[r.cell] / cap : 0;
+}
+
+void VolumeFlow::setReservoir(Reservoir reservoir) {
+  reservoir_ = std::move(reservoir);
+  ++epoch_;
+}
+
+void VolumeFlow::activate(const d3& lo, const d3& hi) {
+  const double span = side * set_.spacing;
+  i32 from[3], to[3];
+  for (int a = 0; a < 3; ++a) {
+    from[a] = i32(std::floor(lo[a] / span));
+    to[a] = i32(std::floor(hi[a] / span));
+  }
+  for (i32 z = from[2]; z <= to[2]; ++z)
+    for (i32 y = from[1]; y <= to[1]; ++y)
+      for (i32 x = from[0]; x <= to[0]; ++x) ensure({x, y, z});
+}
+
+HashMap<u32, double> VolumeFlow::takeExchange() { return std::exchange(exchange_, {}); }
+
+double VolumeFlow::boundaryFill(Ref r) const {
+  const double d = bricks_[r.brick].depth[r.cell];
+  return std::clamp(d / set_.spacing + 0.5, 0.0, 1.0) * capacity(r);
+}
+
+double VolumeFlow::boundaryPressure(Ref r, double dt) const {
+  double g = 0;
+  downAt(r, &g);
+  return g * std::max(0.0, double(bricks_[r.brick].depth[r.cell])) * dt;
+}
+
+// Whether the space straight up from a cell to the surface `depth` above
+// its centre is open: a lake's water reaches down into it, and a cave
+// roofed by rock under the lake stays out. Sampled every half cell from
+// just past the cell's own extent, since a cut cell along a lake bed has
+// its centre in the rock it is cut by; deeper than `reach` the rest is
+// taken as open water.
+bool VolumeFlow::openUp(Ref r, double depth) const {
+  constexpr double reach = 32;
+  const double h = set_.spacing;
+  const auto x = coords(r);
+  const d3 down = downAt(r);
+  const double top = std::min(depth, reach);
+  // Half the cell's width along `down`: as far as its own corners reach.
+  const double own = 0.5 * h * (std::abs(down[0]) + std::abs(down[1]) + std::abs(down[2]));
+  for (double s = own + 0.25 * h; s < top; s += 0.5 * h) {
+    const vec3 p(float((x[0] + 0.5) * h - down[0] * s), float((x[1] + 0.5) * h - down[1] * s),
+                 float((x[2] + 0.5) * h - down[2] * s));
+    if (!(density_(p) > 0)) return false;
+  }
+  return true;
+}
+
+// A face between a reservoir and anything outside the pressure solve.
+// Inside the reservoir, it rests. Into air beside or below, the reservoir
+// spills at its hydrostatic pressure against the atmosphere, as a lake
+// pours into a shaft opened under it, until that air fills and joins the
+// solve. Into the air over its own surface it carries nothing up, or a
+// resting lake would throw spray; water falling onto it still lands.
+void VolumeFlow::spill(Ref lo, Ref hi, int axis, double dt) {
+  double& u = bricks_[hi.brick].u[axis][hi.cell];
+  const bool bl = bricks_[lo.brick].boundary[lo.cell], bh = bricks_[hi.brick].boundary[hi.cell];
+  if (!bl && !bh) return;
+  if (!usable(lo, hi, axis) || (bl && bh)) {
+    u = 0;
+    return;
+  }
+  const Ref b = bl ? lo : hi;
+  const int out = bl ? 1 : -1; // from the reservoir toward the air, along +axis
+  const d3 down = downAt(b);
+  if (-out * down[axis] > 0.5) {
+    // The air is above: only a fall into the reservoir.
+    if (u * out > 0) u = 0;
+    return;
+  }
+  u += out * boundaryPressure(b, dt) / set_.spacing;
+}
+
+// Boundary cells of bricks classified for an older epoch. A cell joining a
+// reservoir hands it the solver's water it held; one leaving drops the
+// reservoir's, which was never the solver's to count.
+void VolumeFlow::classify() {
+  const double h = set_.spacing;
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    Brick& b = bricks_[id];
+    if (b.epoch == epoch_) continue;
+    b.epoch = epoch_;
+    for (u32 c = 0; c < cells; ++c) {
+      const Ref r{id, c};
+      std::optional<Standing> s;
+      if (reservoir_ && b.open[c] > 0) {
+        const auto x = coords(r);
+        s = reservoir_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
+        if (s && !(s->depth > -0.5 * h && s->above >= 0 && openUp(r, s->depth))) s.reset();
+      }
+      const bool was = b.boundary[c];
+      if (s && !was && b.water[c] > 0) {
+        exchange_[s->key] -= b.water[c];
+        exchanged_ -= b.water[c];
+      }
+      b.boundary[c] = s ? 1 : 0;
+      b.source[c] = s ? s->key : 0;
+      b.depth[c] = s ? float(s->depth) : 0.0f;
+      if (s) b.water[c] = boundaryFill(r);
+      else if (was) b.water[c] = 0;
+    }
+  }
+}
+
+// Back to the reservoir's level: what transport took out of a boundary
+// cell the reservoir gave, and what it brought in the reservoir received.
+void VolumeFlow::exchangeBoundary() {
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    Brick& b = bricks_[id];
+    for (u32 c = 0; c < cells; ++c) {
+      if (!b.boundary[c]) continue;
+      const double target = boundaryFill({id, c});
+      const double d = target - b.water[c];
+      if (d == 0) continue;
+      exchange_[b.source[c]] += d;
+      exchanged_ += d;
+      b.water[c] = target;
+    }
+  }
+}
+
+bool VolumeFlow::boundaryAt(i64 x, i64 y, i64 z) const {
+  const Ref r = at(x, y, z);
+  return r.valid() && bricks_[r.brick].boundary[r.cell];
 }
 
 float VolumeFlow::liquid(size_t brick, u32 cell) const {
@@ -213,6 +354,7 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
         if (where && !where({(x + 0.5) * h, (y + 0.5) * h, (z + 0.5) * h})) continue;
         const u32 b = ensure({i32(x >> 3), i32(y >> 3), i32(z >> 3)});
         const Ref r{b, local(x, y, z)};
+        if (bricks_[b].boundary[r.cell]) continue; // a reservoir's water
         const double add = capacity(r) - bricks_[b].water[r.cell];
         if (add <= 0) continue;
         bricks_[b].water[r.cell] += add;
@@ -234,7 +376,13 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
     bool touches = true;
     for (int a = 0; a < 3; ++a)
       touches = touches && b.key[a] * span <= hi[a] && (b.key[a] + 1) * span >= lo[a];
-    if (touches) sample(b);
+    if (!touches) continue;
+    sample(b);
+    // Boundary cells hold a reservoir's own water: drop it and classify
+    // them again against the new rock.
+    for (u32 c = 0; c < cells; ++c)
+      if (b.boundary[c]) b.water[c] = 0, b.boundary[c] = 0;
+    b.epoch = 0;
   }
   // Water in a cell that closed completely moves through the new rock to
   // the nearest open cell, the roomiest at that distance. Cells that merely
@@ -282,8 +430,12 @@ void VolumeFlow::halo() {
   const size_t count = bricks_.size();
   for (u32 id = 0; id < count; ++id) {
     if (bricks_[id].haloed) continue;
-    const auto& water = bricks_[id].water;
-    if (std::none_of(water.begin(), water.end(), [](double w) { return w > 0; })) continue;
+    // Only the solver's own water: a reservoir's would spread its boundary
+    // brick by brick until the whole lake were simulated.
+    bool own = false;
+    for (u32 c = 0; c < cells && !own; ++c)
+      own = bricks_[id].water[c] > 0 && !bricks_[id].boundary[c];
+    if (!own) continue;
     const auto key = bricks_[id].key;
     for (int dz = -1; dz <= 1; ++dz)
       for (int dy = -1; dy <= 1; ++dy)
@@ -304,7 +456,8 @@ void VolumeFlow::velocities(double dt) {
         const Ref hi{id, c}, lo = step(hi, axis, -1);
         double& u = bricks_[id].u[axis][c];
         if (!usable(lo, hi, axis) ||
-            (bricks_[lo.brick].water[lo.cell] <= 0 && bricks_[id].water[c] <= 0)) {
+            (bricks_[lo.brick].water[lo.cell] <= 0 && bricks_[id].water[c] <= 0) ||
+            (bricks_[lo.brick].boundary[lo.cell] && bricks_[id].boundary[c])) {
           u = 0;
           continue;
         }
@@ -394,7 +547,9 @@ void VolumeFlow::project(double dt) {
     u32 count = 0;
     std::array<u32, 6> nb;
     std::array<double, 6> w;
-    bool air = false;
+    bool air = false;  // beside air or a reservoir: not a sealed body
+    bool vented = false; // beside air itself
+    double known = 0;  // a·π of reservoir neighbours, moved to the right
     double height = 0; // of the free surface above the centre, m
     d3 down{};         // unit gravity
     double g = 0;      // its magnitude
@@ -404,7 +559,7 @@ void VolumeFlow::project(double dt) {
     for (u32 c = 0; c < cells; ++c) {
       auto& row = bricks_[id].row[c];
       row = -1;
-      if (bricks_[id].open[c] <= 0) continue;
+      if (bricks_[id].open[c] <= 0 || bricks_[id].boundary[c]) continue;
       // Liquid when the surface over its column lies above its centre: a
       // smeared surface is classified as a whole, not cell by cell, so no
       // cell flickers across a threshold as water settles within it.
@@ -430,7 +585,8 @@ void VolumeFlow::project(double dt) {
     for (int axis = 0; axis < 3 && !besideAir; ++axis)
       for (int dir : {-1, 1}) {
         const Ref n = step(r, axis, dir);
-        if (usable(dir < 0 ? n : r, dir < 0 ? r : n, axis) && bricks_[n.brick].row[n.cell] < 0)
+        if (usable(dir < 0 ? n : r, dir < 0 ? r : n, axis) && bricks_[n.brick].row[n.cell] < 0 &&
+            !bricks_[n.brick].boundary[n.cell])
           besideAir = true;
       }
     if (besideAir) row.height = surface(r, row.down);
@@ -449,13 +605,24 @@ void VolumeFlow::project(double dt) {
           row.diag += a;
           row.nb[row.count] = u32(other);
           row.w[row.count++] = a;
+        } else if (bricks_[n.brick].boundary[n.cell]) {
+          // A reservoir's water at its known hydrostatic pressure.
+          row.diag += a;
+          row.known += a * boundaryPressure(n, dt);
+          row.air = true;
         } else {
           row.diag += a / theta(row, axis, dir);
-          row.air = true;
+          row.air = row.vented = true;
         }
       }
+    // Shed any excess. A cell short of water with no air beside it is an
+    // air pocket under a roof; air is vented in this solver, so the pocket
+    // fills instead of sealing the last of a flooded cave off forever.
+    // Only a cell at least half open, and gently: a sliver cut by an
+    // oblique wall fills through a sliver of a face, which takes a jet.
     const double excess = bricks_[r.brick].water[r.cell] - capacity(r);
-    row.target = excess > 0 ? 0.5 * excess / dt : 0;
+    if (excess > 0) row.target = 0.5 * excess / dt;
+    else if (!row.vented && bricks_[r.brick].open[r.cell] >= 0.5f) row.target = 0.25 * excess / dt;
   }
 
   // A liquid body with no free surface (a full, sealed chamber) is defined
@@ -491,7 +658,7 @@ void VolumeFlow::project(double dt) {
   double norm = 0;
   for (size_t i = 0; i < n; ++i) {
     x[i] = bricks_[rows[i].ref.brick].pressure[rows[i].ref.cell];
-    const double b = (rows[i].target - rows[i].flux) / h;
+    const double b = (rows[i].target - rows[i].flux) / h + rows[i].known;
     norm = std::max(norm, std::abs(b));
     r[i] = b;
   }
@@ -534,17 +701,26 @@ void VolumeFlow::project(double dt) {
         const Ref hi{id, c}, lo = step(hi, axis, -1);
         if (!usable(lo, hi, axis)) continue;
         const i32 rl = bricks_[lo.brick].row[lo.cell], rh = bricks_[id].row[c];
-        if (rl < 0 && rh < 0) continue;
+        if (rl < 0 && rh < 0) continue; // a reservoir's face is spill()'s
         // An air side takes the ghost value its liquid neighbour sees.
         const auto ghost = [&](i32 liquid, int dir) {
           const double t = theta(rows[size_t(liquid)], axis, dir);
           return -x[size_t(liquid)] * (1 - t) / t;
         };
-        const double pl = rl >= 0 ? x[size_t(rl)] : ghost(rh, -1);
-        const double ph = rh >= 0 ? x[size_t(rh)] : ghost(rl, 1);
+        const bool bl = bricks_[lo.brick].boundary[lo.cell], bh = bricks_[id].boundary[c];
+        const double pl = rl >= 0 ? x[size_t(rl)] : bl ? boundaryPressure(lo, dt) : ghost(rh, -1);
+        const double ph = rh >= 0 ? x[size_t(rh)] : bh ? boundaryPressure(hi, dt) : ghost(rl, 1);
         bricks_[id].u[axis][c] -= (ph - pl) / h;
       }
   extrapolate();
+  // Extrapolation must not reach faces spill() owns.
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c)
+      for (int axis = 0; axis < 3; ++axis) {
+        const Ref hi{id, c}, lo = step(hi, axis, -1);
+        if (!lo.valid() || bricks_[lo.brick].row[lo.cell] >= 0 || bricks_[id].row[c] >= 0) continue;
+        if (bricks_[lo.brick].boundary[lo.cell] || bricks_[id].boundary[c]) spill(lo, hi, axis, dt);
+      }
   // A safety net, not physics: one runaway face would otherwise shrink
   // every later substep towards zero. Transport stays bounded and exact.
   for (auto& b : bricks_)
@@ -664,7 +840,7 @@ void VolumeFlow::settle() {
       const Ref r{id, c};
       const double w = bricks_[id].water[c];
       const double f = fraction(r);
-      if (w <= 0 || bricks_[id].row[c] >= 0) continue; // in the pressure solve
+      if (w <= 0 || bricks_[id].row[c] >= 0 || bricks_[id].boundary[c]) continue; // solved, or a reservoir's
       const auto x = coords(r);
       const d3 g = gravity_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
       const double gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
@@ -708,7 +884,8 @@ double VolumeFlow::maxSpeed() const {
 double VolumeFlow::rmsSpeed() const {
   double weighted = 0, mass = 0;
   for (u32 id = 0; id < bricks_.size(); ++id) {
-    for (double w : bricks_[id].water) mass += w;
+    for (u32 c = 0; c < cells; ++c)
+      if (!bricks_[id].boundary[c]) mass += bricks_[id].water[c];
     for (int axis = 0; axis < 3; ++axis)
       for (u32 c = 0; c < cells; ++c) {
         const double u = bricks_[id].u[axis][c];
@@ -731,9 +908,11 @@ double VolumeFlow::fastest() const {
 
 double VolumeFlow::substep(double dt) {
   halo();
+  classify();
   velocities(dt);
   project(dt);
   transport(dt);
+  exchangeBoundary();
   ++stats_.substeps;
   return dt;
 }
@@ -764,7 +943,8 @@ void VolumeFlow::advance(u32 ticks) {
 double VolumeFlow::stored() const {
   double s = 0;
   for (const auto& b : bricks_)
-    for (double w : b.water) s += w;
+    for (u32 c = 0; c < cells; ++c)
+      if (!b.boundary[c]) s += b.water[c];
   return s;
 }
 
@@ -774,7 +954,7 @@ double VolumeFlow::volume(const d3& lo, const d3& hi, const Region& where) const
   for (u32 id = 0; id < bricks_.size(); ++id)
     for (u32 c = 0; c < cells; ++c) {
       const double w = bricks_[id].water[c];
-      if (w == 0) continue;
+      if (w == 0 || bricks_[id].boundary[c]) continue;
       const auto x = coords({id, c});
       d3 centre;
       bool in = true;
