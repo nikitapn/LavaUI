@@ -132,8 +132,9 @@ float floodCell(ivec3 i) {
   ivec3 n = ivec3(floodCells.xyz);
   if (any(lessThan(i, ivec3(0))) || any(greaterThanEqual(i, n))) return 0.0;
   int tiles = int(floodEye.w);
-  ivec2 at = ivec2((i.z % tiles) * (n.x / 4) + i.x / 4, (i.z / tiles) * n.y + i.y);
-  return texelFetch(textures[nonuniformEXT(int(floodCells.w))], at, 0)[i.x % 4];
+  ivec2 at = ivec2((i.z % tiles) * (n.x >> 2) + (i.x >> 2), (i.z / tiles) * n.y + i.y);
+  // floodCells.w is a UBO uniform across the draw (no nonuniformEXT waterfall).
+  return texelFetch(textures[int(floodCells.w)], at, 0)[i.x & 3];
 }
 
 // The liquid fraction at `p`, trilinear between cell centres.
@@ -149,11 +150,11 @@ float floodAt(vec3 p) {
 }
 
 // Metres of water between planet-space points `a` and `b`, marched in
-// steps of half a cell (at most 96) over the part inside the grid's box.
-// `jitter` in [0, 1) offsets the steps per pixel, so their spacing shows
-// as noise, not bands.
+// cell-sized steps (at most 32) over the part inside the grid's box using
+// a single texelFetch per step (jittered per pixel to avoid banding).
 float floodPath(vec3 a, vec3 b, float jitter) {
-  vec3 lo = floodOrigin.xyz, hi = lo + floodCells.xyz * floodOrigin.w;
+  float h = floodOrigin.w;
+  vec3 lo = floodOrigin.xyz, hi = lo + floodCells.xyz * h;
   vec3 d = b - a;
   vec3 inv = 1.0 / mix(d, vec3(1e-9), equal(d, vec3(0.0)));
   vec3 t0 = (lo - a) * inv, t1 = (hi - a) * inv;
@@ -161,11 +162,24 @@ float floodPath(vec3 a, vec3 b, float jitter) {
   float leave = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), min(max(t0.z, t1.z), 1.0));
   if (leave <= enter) return 0.0;
   float len = length(d) * (leave - enter);
-  int steps = clamp(int(ceil(len / (0.5 * floodOrigin.w))), 1, 96);
-  float dt = (leave - enter) / float(steps);
+  int steps = clamp(int(ceil(len / h)), 1, 32);
+  float invH = 1.0 / h;
+  vec3 stepVec = d * ((leave - enter) / float(steps)) * invH;
+  vec3 pos = (a + d * (enter + jitter * (leave - enter) / float(steps)) - lo) * invH;
+  ivec3 n = ivec3(floodCells.xyz);
+  int tiles = int(floodEye.w);
+  int tileW = n.x >> 2;
+  int texIdx = int(floodCells.w);
   float wet = 0.0;
-  for (int k = 0; k < steps; ++k)
-    wet += smoothstep(0.3, 0.7, floodAt(a + d * (enter + (float(k) + jitter) * dt)));
+  for (int k = 0; k < steps; ++k) {
+    ivec3 c = ivec3(floor(pos));
+    if (all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, n))) {
+      ivec2 at = ivec2((c.z % tiles) * tileW + (c.x >> 2), (c.z / tiles) * n.y + c.y);
+      float v = texelFetch(textures[texIdx], at, 0)[c.x & 3];
+      wet += smoothstep(0.3, 0.7, v);
+    }
+    pos += stepVec;
+  }
   return wet * len / float(steps);
 }
 

@@ -482,7 +482,9 @@ struct LFCmsVolume {
   // starts while a cut is in flight.
   std::shared_future<void> floodJob;
   void waitFlood() const {
-    if (floodJob.valid()) floodJob.wait();
+    if (!floodJob.valid()) return;
+    ZoneScopedN("CMS wait flood");
+    floodJob.wait();
   }
   bool floodBusy() const {
     return floodJob.valid() && floodJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
@@ -1047,6 +1049,7 @@ struct LFCmsFlood {
   };
   std::vector<Pour> pours;
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
+  int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
   // The lakes and sea standing over the volume (lf_cms_flood_set_water),
   // as the solver's reservoirs: settled level and bed per map cell.
@@ -1077,6 +1080,7 @@ struct LFCmsFlood {
 };
 
 LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gpu) {
+  ZoneScopedN("CMS flood create");
   if (!vol || !(spacing > 0)) return nullptr;
   vol->finish();
   if (!vol->terrainError.empty() || vol->field.empty()) return nullptr;
@@ -1151,6 +1155,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       cms::VolumeFlow& flow = *flood->flow;
       const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
       if (lakes) {
+        ZoneScopedN("CMS flood lakes");
         // Only bricks over map cells whose water changed are classified
         // again: surface flow publishes several times a second.
         cms::VolumeFlow::Affected affected;
@@ -1204,22 +1209,37 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
                                            height - (double(lakes->bed[cell]) - kBedMargin)};
         }, affected);
       }
-      for (const auto& [lo, hi] : activations)
-        flow.activate({lo.x, lo.y, lo.z}, {hi.x, hi.y, hi.z});
-      const double margin = 2 * flow.spacing();
-      for (const auto& r : regions)
-        flow.setDensity(density, {double(r.lo.x) - margin, double(r.lo.y) - margin, double(r.lo.z) - margin},
-                        {double(r.hi.x) + margin, double(r.hi.y) + margin, double(r.hi.z) + margin});
-      for (const auto& pour : pours) {
-        const double c[3] = {pour.centre.x, pour.centre.y, pour.centre.z};
-        const double r = pour.radius;
-        flow.fill({c[0] - r, c[1] - r, c[2] - r}, {c[0] + r, c[1] + r, c[2] + r},
-                  [c, r](const cms::VolumeFlow::d3& p) {
-                    const double dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
-                    return dx * dx + dy * dy + dz * dz <= r * r;
-                  });
+      // Re-sample existing bricks touched by terrain edits first, then
+      // allocate any newly activated bricks once against the updated density.
+      if (!regions.empty()) {
+        ZoneScopedN("CMS flood setDensity");
+        const double margin = 2 * flow.spacing();
+        for (const auto& r : regions)
+          flow.setDensity(density, {double(r.lo.x) - margin, double(r.lo.y) - margin, double(r.lo.z) - margin},
+                          {double(r.hi.x) + margin, double(r.hi.y) + margin, double(r.hi.z) + margin});
       }
-      flow.advance(ticks);
+      if (!activations.empty()) {
+        ZoneScopedN("CMS flood activate");
+        for (const auto& [lo, hi] : activations)
+          flow.activate({lo.x, lo.y, lo.z}, {hi.x, hi.y, hi.z});
+      }
+      if (!pours.empty()) {
+        ZoneScopedN("CMS flood pour");
+        for (const auto& pour : pours) {
+          const double c[3] = {pour.centre.x, pour.centre.y, pour.centre.z};
+          const double r = pour.radius;
+          flow.fill({c[0] - r, c[1] - r, c[2] - r}, {c[0] + r, c[1] + r, c[2] + r},
+                    [c, r](const cms::VolumeFlow::d3& p) {
+                      const double dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+                      return dx * dx + dy * dy + dz * dz <= r * r;
+                    });
+        }
+      }
+      {
+        ZoneScopedN("CMS flood advance");
+        flow.advance(ticks);
+        ZoneValue(flow.brickCount());
+      }
       flood->exchangeCells.clear();
       flood->exchangeVolumes.clear();
       for (const auto& [cell, v] : flow.takeExchange()) {
@@ -1228,15 +1248,23 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         flood->exchangeVolumes.push_back(v);
       }
 
-      const cms::VolumeSurface surface = cms::volumeSurface(flow);
-      flood->vertices.resize(surface.positions.size());
-      for (size_t v = 0; v < surface.positions.size(); ++v) {
-        const auto& p = surface.positions[v];
-        const auto& n = surface.normals[v];
-        flood->vertices[v] = LFCmsVertex{{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0, 0}};
+      {
+        ZoneScopedN("CMS flood surface");
+        const cms::VolumeSurface surface = flood->debugCubes > 0
+            ? cms::volumeCubes(flow, flood->debugCubes >= 2)
+            : cms::volumeSurface(flow);
+        flood->vertices.resize(surface.positions.size());
+        for (size_t v = 0; v < surface.positions.size(); ++v) {
+          const auto& p = surface.positions[v];
+          const auto& n = surface.normals[v];
+          flood->vertices[v] = LFCmsVertex{{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0, 0}};
+        }
+        flood->indices = surface.indices;
       }
-      flood->indices = surface.indices;
-      flood->grid = cms::volumeGrid(flow, 256, focus);
+      {
+        ZoneScopedN("CMS flood grid");
+        flood->grid = cms::volumeGrid(flow, 256, focus);
+      }
 
       const auto& st = flow.stats();
       LFCmsFloodStats out{};
@@ -1284,6 +1312,10 @@ void lf_cms_flood_mesh(const LFCmsFlood* flood, const LFCmsVertex** out_vertices
   if (out_vertex_count) *out_vertex_count = ok ? uint32_t(flood->vertices.size()) : 0;
   if (out_indices) *out_indices = ok ? flood->indices.data() : nullptr;
   if (out_index_count) *out_index_count = ok ? uint32_t(flood->indices.size()) : 0;
+}
+
+void lf_cms_flood_set_debug_cubes(LFCmsFlood* flood, int32_t mode) {
+  if (flood) flood->debugCubes = mode;
 }
 
 const uint8_t* lf_cms_flood_grid(const LFCmsFlood* flood, LFCmsFloodGrid* out) {

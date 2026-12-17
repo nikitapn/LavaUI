@@ -52,19 +52,20 @@ private:
   enum class Memory { Device, Upload, Readback };
   void make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory);
   void destroy(Buffer& b);
-  void submit();
+  void ensureCmds(u32 count);
+  void submit(u32 count);
   void reserve(u32 bricks);
   void tick(VolumeFlow& flow);
 
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
-  static constexpr u32 kPasses = 21, kBindings = 22;
+  static constexpr u32 kPasses = 21, kBindings = 23;
   VkPipeline passes_[kPasses] = {};
   VkDescriptorPool descPool_ = VK_NULL_HANDLE;
   VkDescriptorSet set_ = VK_NULL_HANDLE;
   VkCommandPool cmdPool_ = VK_NULL_HANDLE;
-  VkCommandBuffer cmd_ = VK_NULL_HANDLE;
+  std::vector<VkCommandBuffer> cmds_;
   VkFence fence_ = VK_NULL_HANDLE;
   u32 maxGroups_ = 65535;
 

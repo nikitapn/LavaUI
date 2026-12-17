@@ -34,7 +34,7 @@ struct MeshStore {
   /// inside one the work waits for endBatch.
   uint32_t add(const LFVertex *vertices, uint32_t vertexCount,
                const uint32_t *indices, uint32_t indexCount,
-               char *error, size_t cap);
+               char *error, size_t cap, bool buildBlas = true);
   /// Forgets a mesh now and frees it once every frame submitted so far has
   /// finished; unknown handles are ignored. Never waits.
   void remove(uint32_t handle);

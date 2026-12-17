@@ -197,7 +197,7 @@ private:
 
   static u64 pack(const std::array<i32, 3>& key);
   u32 find(const std::array<i32, 3>& key) const;
-  u32 ensure(const std::array<i32, 3>& key);
+  u32 ensure(const std::array<i32, 3>& key, bool sampleNow = true);
   void sample(Brick& b);
   Ref at(i64 x, i64 y, i64 z) const;
   Ref step(Ref r, int axis, int dir) const;

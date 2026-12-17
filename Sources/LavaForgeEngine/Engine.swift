@@ -170,6 +170,9 @@ final class Engine: @unchecked Sendable {
     private static let floodSpacing = 0.5 // metres per cell, the terrain's finest
     /// LAVA_FORGE_VOLUME_FLOW_CPU=1: the reference solver instead of the GPU's.
     private static let floodOnCpu = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_CPU"] == "1"
+    /// LAVA_FORGE_VOLUME_FLOW_CUBES=1: draw solver water cells as inset cubes
+    /// (=2 also draws reservoir boundary cells).
+    private static let floodCubes = Int32(ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_CUBES"] ?? "") ?? 0
     /// A volume's 3D water and what its last finished step left on the GPU.
     private struct Flood {
         let handle: OpaquePointer
@@ -191,6 +194,17 @@ final class Engine: @unchecked Sendable {
         /// m³ the flood traded where no water could stand: it shows in
         /// neither balance, so it is logged.
         var lost: Double = 0
+        /// Consecutive calm steps (low speed, negligible exchange/volume change);
+        /// once settled the flood sleeps until an edit, pour or lake update.
+        var calmSteps = 0
+        var sleeping = false
+        var lastStored: Double = 0
+        var lastPending: Double = 0
+        var lastExchanged: Double = 0
+        var lastStepSeconds: Float = 0
+        /// True when the pending water-map rebuild was triggered by this
+        /// flood's own exchange (so its completion need not re-wake a settled flood).
+        var ownWaterRebuild = false
     }
     private var floods: [Int32: Flood] = [:]
     // Speed up the clock without increasing the solver step or asking
@@ -275,11 +289,14 @@ final class Engine: @unchecked Sendable {
                 lf_cms_water_lakes(built.handle, &vertices, &vertexCount, &indices, &indexCount)
                 var lakes: UInt32 = 0
                 if let vertices, let indices, indexCount > 0 {
-                    // LFCmsVertex is LFVertex byte for byte.
+                    // LFCmsVertex is LFVertex byte for byte. Submit asynchronously
+                    // without building a BLAS (lakes are raster-only).
+                    lf_renderer_begin_mesh_batch(renderer)
                     lakes = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
-                        lf_renderer_create_mesh(renderer, $0, vertexCount, indices, indexCount,
-                                                &uploadError, uploadError.count)
+                        lf_renderer_create_raster_mesh(renderer, $0, vertexCount, indices, indexCount,
+                                                       &uploadError, uploadError.count)
                     }
+                    if lf_renderer_submit_mesh_batch(renderer) == 0 { lakes = 0 }
                     if lakes == 0 { log("lake upload: \(cText(uploadError))") }
                 }
                 lf_cms_water_trim(built.handle)
@@ -290,7 +307,15 @@ final class Engine: @unchecked Sendable {
                 }
                 grounds[id]?.previous = built
                 // The flood trades with the lakes as they now stand.
-                if let flood = floods[id] { lf_cms_flood_set_water(flood.handle, built.handle) }
+                if var flood = floods[id] {
+                    lf_cms_flood_set_water(flood.handle, built.handle)
+                    if !flood.ownWaterRebuild {
+                        flood.sleeping = false
+                        flood.calmSteps = 0
+                    }
+                    flood.ownWaterRebuild = false
+                    floods[id] = flood
+                }
                 waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, layers: layers, lakes: lakes,
                                          started: ProcessInfo.processInfo.systemUptime,
                                          seconds: lf_cms_water_seconds(built.handle))
@@ -315,14 +340,21 @@ final class Engine: @unchecked Sendable {
         if let flood = floods[nodeID], flood.vol != entry.vol { dropFlood(nodeID) }
         if let flood = floods[nodeID] { return flood.handle }
         guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing, Self.floodOnCpu ? 0 : 1) else { return nil }
+        if Self.floodCubes > 0 { lf_cms_flood_set_debug_cubes(handle, Self.floodCubes) }
         floods[nodeID] = Flood(handle: handle, vol: entry.vol)
         if let water = grounds[nodeID]?.previous { lf_cms_flood_set_water(handle, water.handle) }
         return handle
     }
 
+    private func wakeFlood(_ id: Int32) {
+        floods[id]?.sleeping = false
+        floods[id]?.calmSteps = 0
+    }
+
     private func pour(nodeID: Int32, at point: Vec3, radius: Float) {
         guard let handle = ensureFlood(nodeID) else { return }
         lf_cms_flood_pour(handle, point.x, point.y, point.z, radius)
+        wakeFlood(nodeID)
         dirty = true
     }
 
@@ -334,40 +366,72 @@ final class Engine: @unchecked Sendable {
               grounds[nodeID]?.previous != nil, let handle = ensureFlood(nodeID) else { return }
         var lo = [point.x - extent, point.y - extent, point.z - extent]
         var hi = [point.x + extent, point.y + extent, point.z + extent]
-        if lf_cms_flood_activate(handle, &lo, &hi) != 0 { dirty = true }
+        if lf_cms_flood_activate(handle, &lo, &hi) != 0 {
+            wakeFlood(nodeID)
+            dirty = true
+        }
     }
 
     /// Publish what each finished step left, then start the next with the
     /// time owed since; `delta` 0 while paused only publishes.
     private func stepFloods(delta: Double) {
-        for id in Array(floods.keys) {
-            guard var flood = floods[id] else { continue }
-            guard cmsVolumes[id]?.vol == flood.vol else {
-                dropFlood(id)
-                continue
-            }
-            var error = [CChar](repeating: 0, count: 256)
-            switch lf_cms_flood_poll(flood.handle, &error, error.count) {
-            case 1:
-                publishFlood(&flood)
-                var cells: UnsafePointer<UInt32>?
-                var volumes: UnsafePointer<Double>?
-                let count = Int(lf_cms_flood_exchange(flood.handle, &cells, &volumes))
-                if let cells, let volumes {
-                    for k in 0..<count { flood.queued[cells[k], default: 0] += volumes[k] }
+        traceZone("Engine: step floods") {
+            for id in Array(floods.keys) {
+                guard var flood = floods[id] else { continue }
+                guard cmsVolumes[id]?.vol == flood.vol else {
+                    dropFlood(id)
+                    continue
                 }
-            case -1: log("flood: \(cText(error))")
-            default: break
+                var error = [CChar](repeating: 0, count: 256)
+                switch lf_cms_flood_poll(flood.handle, &error, error.count) {
+                case 1:
+                    publishFlood(&flood)
+                    var cells: UnsafePointer<UInt32>?
+                    var volumes: UnsafePointer<Double>?
+                    let count = Int(lf_cms_flood_exchange(flood.handle, &cells, &volumes))
+                    if let cells, let volumes {
+                        for k in 0..<count { flood.queued[cells[k], default: 0] += volumes[k] }
+                    }
+                    let st = lf_cms_flood_stats(flood.handle)
+                    flood.lastStepSeconds = st.seconds
+                    // On a curved planet, sliver cut cells settle around ~0.3 m/s
+                    // with tiny trace exchange; treat the flood as settled once
+                    // net volume and lake exchange stop moving meaningfully.
+                    if st.max_speed < 0.5 &&
+                       abs(st.exchanged - flood.lastExchanged) < 0.05 &&
+                       abs(st.stored - flood.lastStored) < 0.05 &&
+                       abs(st.pending - flood.lastPending) < 1e-3 {
+                        flood.calmSteps += 1
+                        if flood.calmSteps >= 15 {
+                            flood.sleeping = true
+                            flood.owed = 0
+                            log(String(format: "flood: settled (%.2f m³ held, %.2f m/s), sleeping",
+                                       st.stored, st.max_speed))
+                        }
+                    } else {
+                        flood.calmSteps = 0
+                    }
+                    flood.lastStored = st.stored
+                    flood.lastPending = st.pending
+                    flood.lastExchanged = st.exchanged
+                case -1: log("flood: \(cText(error))")
+                default: break
+                }
+                tradeWithLakes(id, &flood)
+                if !flood.sleeping {
+                    flood.owed = min(flood.owed + delta, 2 * Self.floodTick)
+                    var ticks = UInt32(flood.owed / Self.floodTick)
+                    if Double(flood.lastStepSeconds) > Self.floodTick {
+                        ticks = min(ticks, 1)
+                    }
+                    // The grid of widespread water is sent around the eye.
+                    let eye = worldMatrix(of: id)?.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
+                    if ticks > 0, lf_cms_flood_step(flood.handle, ticks, eye.x, eye.y, eye.z) == 1 {
+                        flood.owed = max(0, flood.owed - Double(ticks) * Self.floodTick)
+                    }
+                }
+                floods[id] = flood
             }
-            tradeWithLakes(id, &flood)
-            flood.owed = min(flood.owed + delta, 4 * Self.floodTick)
-            let ticks = UInt32(flood.owed / Self.floodTick)
-            // The grid of widespread water is sent around the eye.
-            let eye = worldMatrix(of: id)?.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
-            if ticks > 0, lf_cms_flood_step(flood.handle, ticks, eye.x, eye.y, eye.z) == 1 {
-                flood.owed -= Double(ticks) * Self.floodTick
-            }
-            floods[id] = flood
         }
     }
 
@@ -387,51 +451,60 @@ final class Engine: @unchecked Sendable {
         }
         flood.queued.removeAll()
         let now = ProcessInfo.processInfo.systemUptime
-        if flood.moved > 0, now - flood.solved > 2, let key = wantedWaterMaps[id] {
+        // Only trigger a full basin re-solve when enough water has traded to
+        // visibly move a lake level; trace exchange on resting boundary cells
+        // would otherwise loop settleWater every two seconds forever.
+        if flood.moved >= 1.0, now - flood.solved > 2, let key = wantedWaterMaps[id] {
             flood.moved = 0
             flood.solved = now
+            flood.ownWaterRebuild = true
             requestWaterMap(node: id, key: key)
         }
     }
 
     private func publishFlood(_ flood: inout Flood) {
-        guard let renderer else { return }
-        var error = [CChar](repeating: 0, count: 256)
-        var vertices: UnsafePointer<LFCmsVertex>?
-        var indices: UnsafePointer<UInt32>?
-        var vertexCount: UInt32 = 0
-        var indexCount: UInt32 = 0
-        lf_cms_flood_mesh(flood.handle, &vertices, &vertexCount, &indices, &indexCount)
-        var mesh: UInt32 = 0
-        if let vertices, let indices, indexCount > 0 {
-            // LFCmsVertex is LFVertex byte for byte.
-            mesh = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
-                lf_renderer_create_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
+        traceZone("Engine: publish flood") {
+            guard let renderer else { return }
+            var error = [CChar](repeating: 0, count: 256)
+            var vertices: UnsafePointer<LFCmsVertex>?
+            var indices: UnsafePointer<UInt32>?
+            var vertexCount: UInt32 = 0
+            var indexCount: UInt32 = 0
+            lf_cms_flood_mesh(flood.handle, &vertices, &vertexCount, &indices, &indexCount)
+            var mesh: UInt32 = 0
+            if let vertices, let indices, indexCount > 0 {
+                // LFCmsVertex is LFVertex byte for byte. Submit asynchronously
+                // without building a BLAS (water is raster-only).
+                lf_renderer_begin_mesh_batch(renderer)
+                mesh = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
+                    lf_renderer_create_raster_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
+                }
+                if lf_renderer_submit_mesh_batch(renderer) == 0 { mesh = 0 }
+                if mesh == 0 { log("flood mesh upload: \(cText(error))") }
             }
-            if mesh == 0 { log("flood mesh upload: \(cText(error))") }
+            var info = LFCmsFloodGrid()
+            var grid: Int32 = -1
+            if let bytes = lf_cms_flood_grid(flood.handle, &info) {
+                grid = lf_renderer_create_texture_rgba8(renderer, bytes, info.width, info.height, 0,
+                                                        &error, error.count)
+                if grid < 0 { log("flood grid upload: \(cText(error))") }
+            }
+            if flood.mesh != 0 { lf_renderer_destroy_mesh(renderer, flood.mesh) }
+            if flood.grid >= 0 { lf_renderer_destroy_texture(renderer, flood.grid) }
+            flood.mesh = mesh
+            flood.grid = grid
+            flood.info = info
+            flood.steps += 1
+            // About every five seconds of simulation: the balance and the cost.
+            if flood.steps % 25 == 1 {
+                let st = lf_cms_flood_stats(flood.handle)
+                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
+                           st.gpu != 0 ? "GPU" : "CPU", st.added, st.exchanged, st.stored, st.pending, st.error,
+                           flood.lost, st.bricks,
+                           st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
+            }
+            dirty = true
         }
-        var info = LFCmsFloodGrid()
-        var grid: Int32 = -1
-        if let bytes = lf_cms_flood_grid(flood.handle, &info) {
-            grid = lf_renderer_create_texture_rgba8(renderer, bytes, info.width, info.height, 0,
-                                                    &error, error.count)
-            if grid < 0 { log("flood grid upload: \(cText(error))") }
-        }
-        if flood.mesh != 0 { lf_renderer_destroy_mesh(renderer, flood.mesh) }
-        if flood.grid >= 0 { lf_renderer_destroy_texture(renderer, flood.grid) }
-        flood.mesh = mesh
-        flood.grid = grid
-        flood.info = info
-        flood.steps += 1
-        // About every five seconds of simulation: the balance and the cost.
-        if flood.steps % 25 == 1 {
-            let st = lf_cms_flood_stats(flood.handle)
-            log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
-                       st.gpu != 0 ? "GPU" : "CPU", st.added, st.exchanged, st.stored, st.pending, st.error,
-                       flood.lost, st.bricks,
-                       st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
-        }
-        dirty = true
     }
 
     private func destroyWaterMap(_ map: WaterMap) {
@@ -1781,7 +1854,10 @@ final class Engine: @unchecked Sendable {
         // Even an empty undo can publish a pending view, invalidating
         // the chunk snapshot used by a partial upload.
         invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
-        if lf_cms_undo(entry.vol) != 0 { dirty = true }
+        if lf_cms_undo(entry.vol) != 0 {
+            wakeFlood(nodeID)
+            dirty = true
+        }
     }
 
     func setVoxelConfig(nodeID: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
@@ -2166,33 +2242,36 @@ final class Engine: @unchecked Sendable {
     }
 
     private func applySculptStroke(nodeID: Int32, localPoint: Vec3) {
-        guard let renderer, let entry = cmsVolumes[nodeID] else { return }
-        let r = sculptRadius
-        if sculptOp == 3 {
-            if Self.volumeFlow { pour(nodeID: nodeID, at: localPoint, radius: r) }
-            return
+        traceZone("Engine: sculpt stroke") {
+            guard let renderer, let entry = cmsVolumes[nodeID] else { return }
+            let r = sculptRadius
+            if sculptOp == 3 {
+                if Self.volumeFlow { pour(nodeID: nodeID, at: localPoint, radius: r) }
+                return
+            }
+            let addFlag: Int32 = sculptOp == 1 ? 1 : 0
+            let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
+            if sculptShape == 2 {
+                guard let stamp = sculptStamp else { return }
+                var rot = brushRotation(nodeID: nodeID, localPoint: localPoint)
+                lf_cms_apply_stamp(entry.vol, stamp.handle, localPoint.x, localPoint.y, localPoint.z,
+                                   &rot, r / stamp.halfSize, addFlag, sculptMaterial, paintOnly)
+            } else if sculptShape == 1 {
+                var rot = brushRotation(nodeID: nodeID, localPoint: localPoint)
+                lf_cms_apply_box(entry.vol, localPoint.x, localPoint.y, localPoint.z,
+                                 r, r, r, &rot, addFlag, sculptMaterial, paintOnly)
+            } else {
+                lf_cms_apply_sphere(entry.vol, localPoint.x, localPoint.y, localPoint.z,
+                                    r, addFlag, sculptMaterial, paintOnly)
+            }
+            invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
+            if sculptOp < 2 {
+                wakeFlood(nodeID)
+                // A box or stamp reaches its corners, √3 times its half size.
+                activateFlood(nodeID: nodeID, at: localPoint, extent: sculptShape == 0 ? r : r * 1.7321)
+            }
+            dirty = true
         }
-        let addFlag: Int32 = sculptOp == 1 ? 1 : 0
-        let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
-        if sculptShape == 2 {
-            guard let stamp = sculptStamp else { return }
-            var rot = brushRotation(nodeID: nodeID, localPoint: localPoint)
-            lf_cms_apply_stamp(entry.vol, stamp.handle, localPoint.x, localPoint.y, localPoint.z,
-                               &rot, r / stamp.halfSize, addFlag, sculptMaterial, paintOnly)
-        } else if sculptShape == 1 {
-            var rot = brushRotation(nodeID: nodeID, localPoint: localPoint)
-            lf_cms_apply_box(entry.vol, localPoint.x, localPoint.y, localPoint.z,
-                             r, r, r, &rot, addFlag, sculptMaterial, paintOnly)
-        } else {
-            lf_cms_apply_sphere(entry.vol, localPoint.x, localPoint.y, localPoint.z,
-                                r, addFlag, sculptMaterial, paintOnly)
-        }
-        invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
-        if sculptOp < 2 {
-            // A box or stamp reaches its corners, √3 times its half size.
-            activateFlood(nodeID: nodeID, at: localPoint, extent: sculptShape == 0 ? r : r * 1.7321)
-        }
-        dirty = true
     }
 
     /// Brush orientation as a column-major 3×3 matrix (local -> node), as
@@ -2452,7 +2531,7 @@ final class Engine: @unchecked Sendable {
         }
         if !floods.isEmpty {
             stepFloods(delta: paused ? 0 : delta)
-            dirty = true
+            if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
         }
         if !paused {
             time += delta

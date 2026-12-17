@@ -1,4 +1,6 @@
 #include "voxel/cms/volume_surface.hpp"
+#include "voxel/cms/parallel.hpp"
+#include "tracy/Tracy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -66,6 +68,7 @@ private:
 } // namespace
 
 VolumeSurface volumeSurface(const VolumeFlow& flow) {
+  ZoneScopedN("VolumeSurface mesh");
   VolumeSurface out;
   const double h = flow.spacing();
   Values value(flow);
@@ -154,7 +157,92 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
   return out;
 }
 
+VolumeSurface volumeCubes(const VolumeFlow& flow, bool includeBoundary) {
+  ZoneScopedN("VolumeSurface cubes");
+  VolumeSurface out;
+  const double h = flow.spacing();
+  const auto visible = [&](i64 x, i64 y, i64 z) -> float {
+    if (!includeBoundary && flow.boundaryAt(x, y, z)) return 0.0f;
+    const float f = flow.liquidAt(x, y, z);
+    return f > 1e-3f ? f : 0.0f;
+  };
+  // Six faces of a unit cube [-1, 1]^3, counter-clockwise seen from outside.
+  static constexpr float kNormals[6][3] = {
+    { 1, 0, 0}, {-1, 0, 0}, {0,  1, 0}, {0, -1, 0}, {0, 0,  1}, {0, 0, -1},
+  };
+  static constexpr float kCorners[6][4][3] = {
+    {{ 1, -1, -1}, { 1,  1, -1}, { 1,  1,  1}, { 1, -1,  1}}, // +X
+    {{-1, -1,  1}, {-1,  1,  1}, {-1,  1, -1}, {-1, -1, -1}}, // -X
+    {{-1,  1,  1}, { 1,  1,  1}, { 1,  1, -1}, {-1,  1, -1}}, // +Y
+    {{-1, -1, -1}, { 1, -1, -1}, { 1, -1,  1}, {-1, -1,  1}}, // -Y
+    {{-1, -1,  1}, { 1, -1,  1}, { 1,  1,  1}, {-1,  1,  1}}, // +Z
+    {{ 1, -1, -1}, {-1, -1, -1}, {-1,  1, -1}, { 1,  1, -1}}, // -Z
+  };
+  static constexpr i64 kDir[6][3] = {
+    {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1},
+  };
+  const size_t brickCount = flow.brickCount();
+  std::vector<VolumeSurface> parts(brickCount);
+  parallelFor(brickCount, [&](size_t brick) {
+    VolumeSurface& part = parts[brick];
+    const auto& key = flow.brickKey(brick);
+    const i64 bx = i64(key[0]) * VolumeFlow::side;
+    const i64 by = i64(key[1]) * VolumeFlow::side;
+    const i64 bz = i64(key[2]) * VolumeFlow::side;
+    for (u32 c = 0; c < VolumeFlow::cells; ++c) {
+      if (!includeBoundary && flow.boundary(brick, c)) continue;
+      const float f = flow.liquid(brick, c);
+      if (!(f > 1e-3f)) continue;
+      const i64 x = bx + (c % VolumeFlow::side);
+      const i64 y = by + (c / VolumeFlow::side % VolumeFlow::side);
+      const i64 z = bz + (c / (VolumeFlow::side * VolumeFlow::side));
+      // Skip completely buried full cells whose 6 face neighbours are also full.
+      if (f >= 0.95f) {
+        bool buried = true;
+        for (int d = 0; d < 6; ++d) {
+          if (visible(x + kDir[d][0], y + kDir[d][1], z + kDir[d][2]) < 0.95f) {
+            buried = false;
+            break;
+          }
+        }
+        if (buried) continue;
+      }
+      const float cx = float((double(x) + 0.5) * h);
+      const float cy = float((double(y) + 0.5) * h);
+      const float cz = float((double(z) + 0.5) * h);
+      const float r = float((0.15 + 0.30 * std::cbrt(double(std::clamp(f, 0.0f, 1.0f)))) * h);
+      for (int face = 0; face < 6; ++face) {
+        const u32 base = u32(part.positions.size());
+        const vec3 n(kNormals[face][0], kNormals[face][1], kNormals[face][2]);
+        for (int v = 0; v < 4; ++v) {
+          part.positions.emplace_back(cx + kCorners[face][v][0] * r,
+                                      cy + kCorners[face][v][1] * r,
+                                      cz + kCorners[face][v][2] * r);
+          part.normals.push_back(n);
+        }
+        part.indices.insert(part.indices.end(), {base, base + 1, base + 2, base, base + 2, base + 3});
+      }
+    }
+  });
+  size_t totalVerts = 0, totalIndices = 0;
+  for (const auto& p : parts) {
+    totalVerts += p.positions.size();
+    totalIndices += p.indices.size();
+  }
+  out.positions.reserve(totalVerts);
+  out.normals.reserve(totalVerts);
+  out.indices.reserve(totalIndices);
+  for (const auto& p : parts) {
+    const u32 base = u32(out.positions.size());
+    out.positions.insert(out.positions.end(), p.positions.begin(), p.positions.end());
+    out.normals.insert(out.normals.end(), p.normals.begin(), p.normals.end());
+    for (u32 idx : p.indices) out.indices.push_back(base + idx);
+  }
+  return out;
+}
+
 VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec3>& focus) {
+  ZoneScopedN("VolumeSurface grid");
   VolumeGrid grid;
   std::optional<std::array<i32, 3>> lo, hi;
   for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
@@ -190,11 +278,13 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
   grid.width = grid.tiles * tileWidth;
   grid.height = (nz + grid.tiles - 1) / grid.tiles * grid.cells[1];
   grid.rgba.assign(size_t(grid.width) * grid.height * 4, 0);
-  for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
+  // Each brick is 8 cells along x (a multiple of 4 cells per RGBA texel),
+  // so distinct bricks write disjoint texels and can run in parallel.
+  parallelFor(flow.brickCount(), [&](size_t brick) {
     const auto& key = flow.brickKey(brick);
     bool inside = true;
     for (int i = 0; i < 3; ++i) inside = inside && key[i] >= (*lo)[i] && key[i] <= (*hi)[i];
-    if (!inside) continue;
+    if (!inside) return;
     for (u32 c = 0; c < VolumeFlow::cells; ++c) {
       const float l = flow.liquid(brick, c);
       if (!(l > 0) || flow.boundary(brick, c)) continue; // the reservoir tints its own
@@ -205,7 +295,7 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
                            (z % grid.tiles) * tileWidth + x / 4;
       grid.rgba[texel * 4 + x % 4] = u8(std::lround(std::min(l, 1.0f) * 255));
     }
-  }
+  });
   return grid;
 }
 

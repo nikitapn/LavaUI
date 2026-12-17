@@ -180,9 +180,10 @@ void lf_renderer_get_vulkan_context(LFRenderer *r, LFRenderVulkanContext *out) {
   if (!r) return;
   out->physical_device = reinterpret_cast<void *>(r->gpu.physical);
   out->device = reinterpret_cast<void *>(r->gpu.device);
-  out->queue = reinterpret_cast<void *>(r->gpu.queue);
-  out->queue_family = r->gpu.queueFamily;
-  out->queue_mutex = &r->gpu.queueMutex;
+  const bool dedicated = r->gpu.computeQueue && r->gpu.computeQueue != r->gpu.queue;
+  out->queue = reinterpret_cast<void *>(dedicated ? r->gpu.computeQueue : r->gpu.queue);
+  out->queue_family = dedicated ? r->gpu.computeQueueFamily : r->gpu.queueFamily;
+  out->queue_mutex = dedicated ? &r->gpu.computeQueueMutex : &r->gpu.queueMutex;
 }
 
 int lf_renderer_allocate_target(LFRenderer *r, uint32_t target,
@@ -280,6 +281,7 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
   // Before this frame's submit: the fence it queues covers every frame that
   // could still draw a removed mesh, and none after.
   r->meshes.collectRetired();
+  r->textures.collectRetired();
   RenderTarget &t = r->targets[target];
   if (index >= t.buffers.size()) return -2;
   Buffer &b = t.buffers[index];
@@ -355,6 +357,14 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
                                  size_t error_capacity) {
   return r->meshes.add(vertices, vertex_count, indices, index_count,
                        error, error_capacity);
+}
+
+uint32_t lf_renderer_create_raster_mesh(LFRenderer *r, const LFVertex *vertices,
+                                        uint32_t vertex_count, const uint32_t *indices,
+                                        uint32_t index_count, char *error,
+                                        size_t error_capacity) {
+  return r->meshes.add(vertices, vertex_count, indices, index_count,
+                       error, error_capacity, false);
 }
 
 void lf_renderer_destroy_mesh(LFRenderer *r, uint32_t handle) {

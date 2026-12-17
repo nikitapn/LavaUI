@@ -76,17 +76,30 @@ struct TextureStore {
   /// Clears the active skybox cubemap and rebinds the 1x1 black dummy cubemap.
   void clearSkybox();
 
-  /// Frees a bindless texture slot after the GPU finishes using it.
+  /// Frees a bindless texture slot once every frame submitted so far has
+  /// finished. Never waits.
   void remove(int32_t index);
+  /// Frees removed textures and completed upload staging buffers. Call before each frame.
+  void collectRetired();
 
 private:
+  struct Retired {
+    Allocation staging;
+    std::vector<std::pair<uint32_t, Texture>> textures;
+    VkFence fence = VK_NULL_HANDLE;
+    VkCommandBuffer cmd = VK_NULL_HANDLE;
+  };
+  void freeRetired(Retired &r);
+  Retired unfenced;
+  std::vector<Retired> retired;
+
   int32_t uploadPixels(const void *pixels, VkDeviceSize byteSize,
                        uint32_t width, uint32_t height, VkFormat format,
                        uint32_t *outMipLevels, char *error, size_t cap);
   /// Copies `staging` into mip 0 of `tex`, blits the rest of the chain and
-  /// leaves every level shader-readable. Submits and waits. `rewrite` when
-  /// frames already submitted may be sampling the image.
-  bool copyAndMip(Texture &tex, const Allocation &staging, bool rewrite);
+  /// leaves every level shader-readable. When `wait` is false, takes ownership
+  /// of `staging` and retires it once the upload fence signals.
+  bool copyAndMip(Texture &tex, Allocation &staging, bool rewrite, bool wait = true);
   bool uploadCubemap(const void *facePixels[6], VkDeviceSize faceByteSize,
                      uint32_t size, VkFormat format, Texture &outTex,
                      char *error, size_t cap);

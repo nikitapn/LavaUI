@@ -1,5 +1,7 @@
 #include "voxel/cms/volume_flow.hpp"
 #include "voxel/cms/gpu_volume_flow.hpp"
+#include "voxel/cms/parallel.hpp"
+#include "tracy/Tracy.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -68,7 +70,7 @@ u32 VolumeFlow::find(const std::array<i32, 3>& key) const {
   return it == index_.end() ? none : it->second;
 }
 
-u32 VolumeFlow::ensure(const std::array<i32, 3>& key) {
+u32 VolumeFlow::ensure(const std::array<i32, 3>& key, bool sampleNow) {
   if (const u32 found = find(key); found != none) return found;
   const u32 id = u32(bricks_.size());
   bricks_.emplace_back();
@@ -85,7 +87,7 @@ u32 VolumeFlow::ensure(const std::array<i32, 3>& key) {
         }
       }
   bricks_[id].row.fill(-1);
-  sample(bricks_[id]);
+  if (sampleNow) sample(bricks_[id]);
   return id;
 }
 
@@ -121,6 +123,12 @@ void VolumeFlow::sample(Brick& b) {
         for (double d : v) sum += open(d, scale);
         const float fraction = float(sum / 8);
         b.open[c] = fraction < kClosed ? 0.0f : fraction;
+        // Every read of area[axis][c] is gated by usable(), which requires
+        // open[c] > 0; solid cells need no face sub-samples.
+        if (b.open[c] == 0.0f) {
+          b.area[0][c] = b.area[1][c] = b.area[2][c] = 0.0f;
+          continue;
+        }
         for (int axis = 0; axis < 3; ++axis) {
           const int s = (axis + 1) % 3, t = (axis + 2) % 3;
           const i32 l[3] = {x, y, z};
@@ -184,15 +192,68 @@ void VolumeFlow::setReservoir(Reservoir reservoir, const Affected& affected) {
 }
 
 void VolumeFlow::activate(const d3& lo, const d3& hi) {
+  ZoneScopedN("VolumeFlow activate");
   const double span = side * set_.spacing;
   i32 from[3], to[3];
   for (int a = 0; a < 3; ++a) {
     from[a] = i32(std::floor(lo[a] / span));
     to[a] = i32(std::floor(hi[a] / span));
   }
-  for (i32 z = from[2]; z <= to[2]; ++z)
-    for (i32 y = from[1]; y <= to[1]; ++y)
-      for (i32 x = from[0]; x <= to[0]; ++x) ensure({x, y, z});
+  const size_t before = bricks_.size();
+  std::vector<u32> created;
+  if (reservoir_) {
+    // Only bricks near standing water (and their immediate neighbours, where
+    // spill() can enter) need to be activated; empty air high above a lake or
+    // deep rock far below its bed would otherwise stay allocated forever.
+    const i32 nx = to[0] - from[0] + 1;
+    const i32 ny = to[1] - from[1] + 1;
+    const i32 nz = to[2] - from[2] + 1;
+    if (nx > 0 && ny > 0 && nz > 0) {
+      const auto idx = [&](i32 x, i32 y, i32 z) {
+        return size_t(x) + size_t(nx) * (size_t(y) + size_t(ny) * size_t(z));
+      };
+      std::vector<u8> nearWater(size_t(nx) * size_t(ny) * size_t(nz), 0);
+      for (i32 z = 0; z < nz; ++z)
+        for (i32 y = 0; y < ny; ++y)
+          for (i32 x = 0; x < nx; ++x) {
+            const d3 o{(from[0] + x) * span, (from[1] + y) * span, (from[2] + z) * span};
+            for (u32 k = 0; k < 9; ++k) {
+              const d3 p = k == 8 ? d3{o[0] + 0.5 * span, o[1] + 0.5 * span, o[2] + 0.5 * span}
+                                  : d3{o[0] + (k & 1 ? span : 0.0), o[1] + (k & 2 ? span : 0.0),
+                                       o[2] + (k & 4 ? span : 0.0)};
+              const auto s = reservoir_(p);
+              if (s && s->depth > -span && s->above > -span) {
+                nearWater[idx(x, y, z)] = 1;
+                break;
+              }
+            }
+          }
+      for (i32 z = 0; z < nz; ++z)
+        for (i32 y = 0; y < ny; ++y)
+          for (i32 x = 0; x < nx; ++x) {
+            bool want = false;
+            for (i32 dz = -1; dz <= 1 && !want; ++dz)
+              for (i32 dy = -1; dy <= 1 && !want; ++dy)
+                for (i32 dx = -1; dx <= 1 && !want; ++dx) {
+                  const i32 sx = x + dx, sy = y + dy, sz = z + dz;
+                  if (sx >= 0 && sx < nx && sy >= 0 && sy < ny && sz >= 0 && sz < nz &&
+                      nearWater[idx(sx, sy, sz)])
+                    want = true;
+                }
+            if (!want) continue;
+            const std::array<i32, 3> key{from[0] + x, from[1] + y, from[2] + z};
+            if (find(key) == none) created.push_back(ensure(key, false));
+          }
+    }
+  } else {
+    for (i32 z = from[2]; z <= to[2]; ++z)
+      for (i32 y = from[1]; y <= to[1]; ++y)
+        for (i32 x = from[0]; x <= to[0]; ++x)
+          if (find({x, y, z}) == none) created.push_back(ensure({x, y, z}, false));
+  }
+  parallelFor(created.size(), [&](size_t i) { sample(bricks_[created[i]]); });
+  (void)before;
+  ZoneValue(bricks_.size() - before);
 }
 
 HashMap<u32, double> VolumeFlow::takeExchange() { return std::exchange(exchange_, {}); }
@@ -259,13 +320,23 @@ void VolumeFlow::spill(Ref lo, Ref hi, int axis, double dt) {
 // reservoir hands it the solver's water it held; one leaving drops the
 // reservoir's, which was never the solver's to count.
 void VolumeFlow::classify() {
+  ZoneScopedN("VolumeFlow classify");
   const double h = set_.spacing;
+  std::vector<u32> todo;
   for (u32 id = 0; id < bricks_.size(); ++id) {
+    if (bricks_[id].epoch != epoch_) todo.push_back(id);
+  }
+  if (todo.empty()) {
+    ZoneValue(0);
+    return;
+  }
+  spillDirty_ = true;
+  std::vector<std::vector<std::pair<u32, double>>> deltas(todo.size());
+  parallelFor(todo.size(), [&](size_t i) {
+    const u32 id = todo[i];
     Brick& b = bricks_[id];
-    if (b.epoch == epoch_) continue;
     b.epoch = epoch_;
     b.dirty = true;
-    spillDirty_ = true;
     for (u32 c = 0; c < cells; ++c) {
       const Ref r{id, c};
       std::optional<Standing> s;
@@ -275,17 +346,20 @@ void VolumeFlow::classify() {
         if (s && !(s->depth > -0.5 * h && s->above >= 0 && openUp(r, s->depth))) s.reset();
       }
       const bool was = b.boundary[c];
-      if (s && !was && b.water[c] > 0) {
-        exchange_[s->key] -= b.water[c];
-        exchanged_ -= b.water[c];
-      }
+      if (s && !was && b.water[c] > 0) deltas[i].emplace_back(s->key, -b.water[c]);
       b.boundary[c] = s ? 1 : 0;
       b.source[c] = s ? s->key : 0;
       b.depth[c] = s ? float(s->depth) : 0.0f;
       if (s) b.water[c] = boundaryFill(r);
       else if (was) b.water[c] = 0;
     }
-  }
+  });
+  for (const auto& list : deltas)
+    for (const auto& [key, v] : list) {
+      exchange_[key] += v;
+      exchanged_ += v;
+    }
+  ZoneValue(todo.size());
 }
 
 // Water resting on open ground (rock, or the edge of the solver, below it
@@ -295,6 +369,7 @@ void VolumeFlow::classify() {
 // Water under a lake stays, or a shaft would hand back what it drains.
 void VolumeFlow::runoff() {
   if (!runoff_) return;
+  ZoneScopedN("VolumeFlow runoff");
   constexpr double sky = 32; // m of open space overhead
   const double h = set_.spacing;
   for (const Ref r : active_) {
@@ -430,24 +505,32 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
 }
 
 void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
+  ZoneScopedN("VolumeFlow setDensity");
   if (!density) throw std::invalid_argument("missing density");
   density_ = std::move(density);
   const double span = side * set_.spacing;
+  std::vector<u32> touched;
   for (u32 id = 0; id < bricks_.size(); ++id) {
     auto& b = bricks_[id];
     bool touches = true;
     for (int a = 0; a < 3; ++a)
       touches = touches && b.key[a] * span <= hi[a] && (b.key[a] + 1) * span >= lo[a];
     if (!touches) continue;
-    sample(b);
-    b.sky.fill(0);
-    b.dirty = true;
+    touched.push_back(id);
+  }
+  if (!touched.empty()) {
     spillDirty_ = true;
-    // Boundary cells hold a reservoir's own water: drop it and classify
-    // them again against the new rock.
-    for (u32 c = 0; c < cells; ++c)
-      if (b.boundary[c]) b.water[c] = 0, b.boundary[c] = 0;
-    b.epoch = 0;
+    parallelFor(touched.size(), [&](size_t i) {
+      auto& b = bricks_[touched[i]];
+      sample(b);
+      b.sky.fill(0);
+      b.dirty = true;
+      // Boundary cells hold a reservoir's own water: drop it and classify
+      // them again against the new rock.
+      for (u32 c = 0; c < cells; ++c)
+        if (b.boundary[c]) b.water[c] = 0, b.boundary[c] = 0;
+      b.epoch = 0;
+    });
   }
   // Water in a cell that closed completely moves through the new rock to
   // the nearest open cell, the roomiest at that distance. Cells that merely
@@ -492,12 +575,15 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
       else pending_ += w;
       w = 0;
     }
+  ZoneValue(touched.size());
 }
 
 // The 26 neighbours of every brick holding the solver's own water, once.
 // Only its own: a reservoir's would spread its boundary brick by brick
 // until the whole lake were simulated.
 void VolumeFlow::halo() {
+  ZoneScopedN("VolumeFlow halo");
+  std::vector<u32> created;
   for (size_t k = 0; k < wet_.size(); ++k) {
     const u32 id = wet_[k].brick;
     if (bricks_[id].haloed) continue;
@@ -505,8 +591,12 @@ void VolumeFlow::halo() {
     const auto key = bricks_[id].key;
     for (int dz = -1; dz <= 1; ++dz)
       for (int dy = -1; dy <= 1; ++dy)
-        for (int dx = -1; dx <= 1; ++dx) ensure({key[0] + dx, key[1] + dy, key[2] + dz});
+        for (int dx = -1; dx <= 1; ++dx) {
+          const std::array<i32, 3> nb{key[0] + dx, key[1] + dy, key[2] + dz};
+          if (find(nb) == none) created.push_back(ensure(nb, false));
+        }
   }
+  parallelFor(created.size(), [&](size_t i) { sample(bricks_[created[i]]); });
 }
 
 // The substep's working set. Water moves only through faces of cells
@@ -517,6 +607,7 @@ void VolumeFlow::halo() {
 // The cells holding the solver's own water, with the bricks around them
 // allocated and every brick classified against the reservoirs.
 void VolumeFlow::allocate() {
+  ZoneScopedN("VolumeFlow allocate");
   const auto scan = [&] {
     wet_.clear();
     for (u32 id = 0; id < bricks_.size(); ++id) {
@@ -532,6 +623,7 @@ void VolumeFlow::allocate() {
 }
 
 void VolumeFlow::gather() {
+  ZoneScopedN("VolumeFlow gather");
   allocate();
   if (spillDirty_) {
     spillDirty_ = false;
@@ -576,6 +668,7 @@ void VolumeFlow::gather() {
 // Advect each wet face semi-Lagrangian, then add gravity and drag. A face
 // with no water on either side carries nothing and rests at zero.
 void VolumeFlow::velocities(double dt) {
+  ZoneScopedN("VolumeFlow velocities");
   const double h = set_.spacing;
   for (const Face& f : faces_) bricks_[f.hi.brick].prev[f.axis][f.hi.cell] = bricks_[f.hi.brick].u[f.axis][f.hi.cell];
   const double damp = 1 / (1 + set_.drag * dt);
@@ -687,6 +780,7 @@ VolumeFlow::d3 VolumeFlow::downAt(Ref r, double* magnitude) const {
 // θ multiplies the unknown pressure, which keeps the surface implicit:
 // a fixed ghost value would limit steps by the gravity wave speed.
 void VolumeFlow::project(double dt) {
+  ZoneScopedN("VolumeFlow project");
   const double h = set_.spacing;
   struct Row {
     Ref ref;
@@ -937,6 +1031,7 @@ void VolumeFlow::extrapolate() {
 // transfers scale together so it never gives more than it holds, and
 // each transfer leaves one cell exactly as it enters the other.
 void VolumeFlow::transport(double dt) {
+  ZoneScopedN("VolumeFlow transport");
   const double h = set_.spacing;
   struct Move {
     Ref from, to;
@@ -988,6 +1083,7 @@ void VolumeFlow::transport(double dt) {
 // cell, whose excess the next projection pushes out. Cells are read
 // before any moves, so water falls at most one cell per substep.
 void VolumeFlow::settle() {
+  ZoneScopedN("VolumeFlow settle");
   const double h = set_.spacing;
   struct Drop {
     Ref from, to;
@@ -1077,6 +1173,7 @@ double VolumeFlow::fastest() const {
 }
 
 double VolumeFlow::substep(double dt) {
+  ZoneScopedN("VolumeFlow substep");
   gather();
   velocities(dt);
   project(dt);
@@ -1088,6 +1185,7 @@ double VolumeFlow::substep(double dt) {
 }
 
 void VolumeFlow::advance(u32 ticks) {
+  ZoneScopedN("VolumeFlow advance");
   stats_.substeps = stats_.iterations = 0;
   stats_.limited = 0;
   stats_.residual = 0;

@@ -250,6 +250,9 @@ int32_t lf_cms_flood_poll(LFCmsFlood *flood, char *error, size_t error_capacity)
 void lf_cms_flood_mesh(const LFCmsFlood *flood, const LFCmsVertex **out_vertices,
                        uint32_t *out_vertex_count, const uint32_t **out_indices,
                        uint32_t *out_index_count);
+/// Debug cell cube geometry: 0 = smooth Surface Nets (default), 1 = solver
+/// water cells as inset cubes, 2 = solver water + reservoir boundary cubes.
+void lf_cms_flood_set_debug_cubes(LFCmsFlood *flood, int32_t mode);
 /// Where the water is, for asking whether a point lies in it: the liquid
 /// fraction of each cell of a box of `cells` from cell `origin`, cell
 /// (x, y, z) spanning [x, x + 1] * spacing. One byte per cell, 255 full, four

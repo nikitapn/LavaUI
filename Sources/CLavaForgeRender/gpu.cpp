@@ -111,13 +111,49 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
     say(error, cap, "%s has no graphics queue", name.c_str());
     return false;
   }
-  const float priority = 1.0f;
-  VkDeviceQueueCreateInfo queueInfo{
-    .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
-    .queueFamilyIndex = queueFamily,
-    .queueCount = 1,
-    .pQueuePriorities = &priority,
-  };
+  // Prefer a dedicated async compute family so background CMS compute never
+  // blocks graphics vkQueueSubmit; else a second queue in the graphics family.
+  computeQueueFamily = queueFamily;
+  uint32_t computeQueueIndex = 0;
+  for (uint32_t i = 0; i < n; ++i) {
+    if ((families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) &&
+        !(families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)) {
+      computeQueueFamily = i;
+      computeQueueIndex = 0;
+      break;
+    }
+  }
+  const float priorities[2] = {1.0f, 0.5f};
+  std::vector<VkDeviceQueueCreateInfo> queueInfos;
+  if (computeQueueFamily != queueFamily) {
+    queueInfos.push_back({
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      .queueFamilyIndex = queueFamily,
+      .queueCount = 1,
+      .pQueuePriorities = &priorities[0],
+    });
+    queueInfos.push_back({
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      .queueFamilyIndex = computeQueueFamily,
+      .queueCount = 1,
+      .pQueuePriorities = &priorities[1],
+    });
+  } else if (families[queueFamily].queueCount >= 2) {
+    computeQueueIndex = 1;
+    queueInfos.push_back({
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      .queueFamilyIndex = queueFamily,
+      .queueCount = 2,
+      .pQueuePriorities = priorities,
+    });
+  } else {
+    queueInfos.push_back({
+      .sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO,
+      .queueFamilyIndex = queueFamily,
+      .queueCount = 1,
+      .pQueuePriorities = &priorities[0],
+    });
+  }
   VkPhysicalDeviceFeatures supported{};
   vkGetPhysicalDeviceFeatures(physical, &supported);
   VkPhysicalDeviceFeatures enabled{};
@@ -227,8 +263,8 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
   VkDeviceCreateInfo info{
     .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
     .pNext = &enable13,
-    .queueCreateInfoCount = 1,
-    .pQueueCreateInfos = &queueInfo,
+    .queueCreateInfoCount = uint32_t(queueInfos.size()),
+    .pQueueCreateInfos = queueInfos.data(),
     .enabledExtensionCount = uint32_t(enabledExts.size()),
     .ppEnabledExtensionNames = enabledExts.data(),
     .pEnabledFeatures = &enabled,
@@ -250,6 +286,7 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
     return false;
   }
   vkGetDeviceQueue(device, queueFamily, 0, &queue);
+  vkGetDeviceQueue(device, computeQueueFamily, computeQueueIndex, &computeQueue);
   getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(
     vkGetDeviceProcAddr(device, "vkGetMemoryFdKHR"));
   getSemaphoreFd = reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(

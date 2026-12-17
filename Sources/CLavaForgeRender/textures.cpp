@@ -7,6 +7,10 @@ namespace lf {
 
 TextureStore::~TextureStore() {
   if (!gpu.device) return;
+  gpu.waitForDevice();
+  for (Retired &r : retired) freeRetired(r);
+  retired.clear();
+  freeRetired(unfenced);
   destroyTexture(skyboxCube);
   destroyTexture(dummyCube);
   for (Texture &tex : slots) destroyTexture(tex);
@@ -16,6 +20,41 @@ TextureStore::~TextureStore() {
   if (sampler) vkDestroySampler(gpu.device, sampler, nullptr);
   if (pool) vkDestroyDescriptorPool(gpu.device, pool, nullptr);
   if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
+}
+
+void TextureStore::freeRetired(Retired &r) {
+  if (r.fence) vkDestroyFence(gpu.device, r.fence, nullptr);
+  if (r.cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &r.cmd);
+  gpu.release(r.staging);
+  for (auto &[slot, tex] : r.textures) {
+    destroyTexture(tex);
+    if (slot != UINT32_MAX) freeSlots.push_back(slot);
+  }
+  r = Retired{};
+}
+
+void TextureStore::collectRetired() {
+  if (!unfenced.textures.empty()) {
+    VkFenceCreateInfo fi{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (vkCreateFence(gpu.device, &fi, nullptr, &unfenced.fence) == VK_SUCCESS &&
+        gpu.submitQueue(0, nullptr, unfenced.fence) == VK_SUCCESS) {
+      retired.push_back(std::move(unfenced));
+      unfenced = Retired{};
+    } else {
+      gpu.waitForDevice();
+      freeRetired(unfenced);
+    }
+  }
+  size_t keep = 0;
+  for (size_t i = 0; i < retired.size(); ++i) {
+    if (vkGetFenceStatus(gpu.device, retired[i].fence) == VK_SUCCESS) {
+      freeRetired(retired[i]);
+    } else {
+      if (keep != i) retired[keep] = std::move(retired[i]);
+      ++keep;
+    }
+  }
+  retired.resize(keep);
 }
 
 void TextureStore::destroyTexture(Texture &tex) {
@@ -211,8 +250,8 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
                       width, height, format, nullptr, error, cap);
 }
 
-bool TextureStore::copyAndMip(Texture &tex, const Allocation &staging,
-                              bool rewrite) {
+bool TextureStore::copyAndMip(Texture &tex, Allocation &staging,
+                              bool rewrite, bool wait) {
   VkCommandBufferAllocateInfo cmdInfo{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
     .commandPool = gpu.pool,
@@ -330,8 +369,17 @@ bool TextureStore::copyAndMip(Texture &tex, const Allocation &staging,
       .commandBufferCount = 1,
       .pCommandBuffers = &cmd,
     };
-    ok = gpu.submitQueue(1, &submit, fence) == VK_SUCCESS &&
-         vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
+    ok = gpu.submitQueue(1, &submit, fence) == VK_SUCCESS;
+    if (ok && !wait) {
+      Retired upload;
+      upload.staging = staging;
+      staging = Allocation{};
+      upload.fence = fence;
+      upload.cmd = cmd;
+      retired.push_back(std::move(upload));
+      return true;
+    }
+    if (ok) ok = vkWaitForFences(gpu.device, 1, &fence, VK_TRUE, UINT64_MAX) == VK_SUCCESS;
   }
   if (cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &cmd);
   if (fence) vkDestroyFence(gpu.device, fence, nullptr);
@@ -342,6 +390,7 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
                                    uint32_t width, uint32_t height,
                                    VkFormat format, uint32_t *outMipLevels,
                                    char *error, size_t cap) {
+  collectRetired();
   uint32_t slot = UINT32_MAX;
   if (!freeSlots.empty()) {
     slot = freeSlots.back();
@@ -404,8 +453,8 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
     return -1;
   }
 
-  const bool ok = copyAndMip(tex, staging, false);
-  gpu.release(staging);
+  const bool ok = copyAndMip(tex, staging, false, false);
+  gpu.release(staging); // no-op when async upload took ownership
 
   if (!ok) {
     destroyTexture(tex);
@@ -483,9 +532,8 @@ bool TextureStore::updateRgba8(int32_t index, const uint8_t *rgba,
 void TextureStore::remove(int32_t index) {
   if (index < 0 || size_t(index) >= slots.size()) return;
   if (slots[size_t(index)].image == VK_NULL_HANDLE) return;
-  gpu.waitForDevice();
-  destroyTexture(slots[size_t(index)]);
-  freeSlots.push_back(uint32_t(index));
+  unfenced.textures.emplace_back(uint32_t(index), slots[size_t(index)]);
+  slots[size_t(index)] = Texture{};
 }
 
 void TextureStore::bindSkyboxView(VkImageView view) {

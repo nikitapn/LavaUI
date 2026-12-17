@@ -25,10 +25,15 @@ struct Gpu {
   VmaAllocator allocator = VK_NULL_HANDLE;
   uint32_t queueFamily = 0;
   VkQueue queue = VK_NULL_HANDLE;
-  // The CMS worker owns its command pool and fences but borrows our queue.
-  // Serialise host access to the queue, including whole-device idle waits.
-  // Individual fence waits can run concurrently with the next submission.
+  // Dedicated compute queue for CMS background work (meshing and volumetric
+  // water) when the device exposes a compute-only family or a second queue, so
+  // heavy compute submissions do not contend with the renderer's graphics
+  // queue or queueMutex. Falls back to `queue` on single-queue devices.
+  uint32_t computeQueueFamily = 0;
+  VkQueue computeQueue = VK_NULL_HANDLE;
+  // Serialise host access to each queue. Whole-device idle waits lock both.
   mutable std::mutex queueMutex;
+  mutable std::mutex computeQueueMutex;
   VkResult submitQueue(uint32_t count, const VkSubmitInfo* info, VkFence fence) const {
     std::lock_guard lock(queueMutex);
     return vkQueueSubmit(queue, count, info, fence);
@@ -38,7 +43,7 @@ struct Gpu {
     return vkQueueWaitIdle(queue);
   }
   VkResult waitForDevice() const {
-    std::lock_guard lock(queueMutex);
+    std::scoped_lock lock(queueMutex, computeQueueMutex);
     return vkDeviceWaitIdle(device);
   }
   VkCommandPool pool = VK_NULL_HANDLE;

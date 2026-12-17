@@ -144,7 +144,7 @@ bool MeshStore::endBatch(bool wait) {
 
 uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
                         const uint32_t *indices, uint32_t indexCount,
-                        char *error, size_t cap) {
+                        char *error, size_t cap, bool buildBlas) {
   LF_CPU_ZONE("Mesh add");
   if (vertexCount == 0 || indexCount == 0 || indexCount % 3 != 0) {
     say(error, cap, "a mesh needs vertices and whole triangles");
@@ -169,7 +169,7 @@ uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
 
   Mesh mesh;
   const VkBufferUsageFlags rtFlags =
-    gpu.hasRayQuery
+    (buildBlas && gpu.hasRayQuery)
       ? (VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT |
          VK_BUFFER_USAGE_ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_BIT_KHR)
       : 0;
@@ -198,7 +198,7 @@ uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
     mesh.bounds.expand(float3(p[0], p[1], p[2]));
   }
   const uint32_t handle = next++;
-  if (!prepareBlas(handle, mesh)) {
+  if (buildBlas && !prepareBlas(handle, mesh)) {
     batch.transient.push_back(mesh.vertices);
     batch.transient.push_back(mesh.indices);
     if (own) endBatch();

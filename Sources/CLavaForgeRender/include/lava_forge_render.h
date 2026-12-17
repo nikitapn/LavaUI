@@ -274,6 +274,14 @@ uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
                                  const LFVertex *vertices, uint32_t vertex_count,
                                  const uint32_t *indices, uint32_t index_count,
                                  char *error, size_t error_capacity);
+/// Same as lf_renderer_create_mesh, without building a ray-tracing BLAS (for
+/// raster-only surfaces such as lakes and volumetric water).
+uint32_t lf_renderer_create_raster_mesh(LFRenderer *renderer,
+                                        const LFVertex *vertices,
+                                        uint32_t vertex_count,
+                                        const uint32_t *indices,
+                                        uint32_t index_count,
+                                        char *error, size_t error_capacity);
 
 /// Frees a mesh, after any frame drawing it. Unknown handles are ignored.
 /// Never waits: the mesh is freed once the frames already submitted finish.

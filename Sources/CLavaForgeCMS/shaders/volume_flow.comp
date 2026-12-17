@@ -52,6 +52,9 @@ layout(std430, binding = 20) buffer Stats { uint stats[]; };             // limi
 // Indirect dispatch sizes of the pressure iterations: bricks, then one
 // group for the reductions; zero once the solve has converged.
 layout(std430, binding = 21) buffer Groups { uint groups[]; };
+// Brick indices to simulate this tick (length `bricks`), so dry/solid bricks
+// outside the active water and its halo cost no GPU work.
+layout(std430, binding = 22) readonly buffer Active { uint activeBricks[]; };
 
 // Flags.
 const uint LIQUID = 1u, AIR = 2u, VENTED = 4u, KNOWN = 8u; // KNOWN << axis
@@ -70,7 +73,7 @@ const float INF = 1e30;
 
 shared vec4 reduceBuffer[512];
 
-int brickId() { return int(gl_WorkGroupID.x); }
+int brickId() { return int(activeBricks[gl_WorkGroupID.x]); }
 ivec3 localId() { return ivec3(gl_LocalInvocationID); }
 int cellIndex(int b, ivec3 l) { return b * 512 + l.x + 8 * (l.y + 8 * l.z); }
 
@@ -220,11 +223,8 @@ void reducePartial(vec4 v) {
 }
 
 void main() {
-  const int b = brickId();
-  const ivec3 l = localId();
-  const int i = cellIndex(b, l);
   if (PASS == P_REDUCE) {
-    // One workgroup: every brick's partial into scalars[slot ..].
+    // One workgroup: every active brick's partial into scalars[slot ..].
     uint t = gl_LocalInvocationIndex;
     vec4 acc = vec4(0.0);
     for (uint k = t; k < bricks; k += 512u) {
@@ -249,6 +249,10 @@ void main() {
     }
     return;
   }
+  const int b = brickId();
+  const ivec3 l = localId();
+  const int i = cellIndex(b, l);
+  const bool first = gl_WorkGroupID.x == 0u && gl_LocalInvocationIndex == 0u;
   const vec3 p = centreOf(b, l);
   const vec3 g = gravityAt(p);
   const float gl = length(g);
@@ -405,7 +409,7 @@ void main() {
       cg[i] = vec4(r, z, z, 0.0);
       part = vec4(r * z, abs(solve[i].y), abs(r), 0.0);
     }
-    if (i == 0) {
+    if (first) {
       scalars[S_DONE] = 0.0;
       groups[0] = bricks; groups[1] = 1u; groups[2] = 1u;
       groups[4] = 1u; groups[5] = 1u; groups[6] = 1u;
@@ -423,7 +427,7 @@ void main() {
     if (PASS == P_CG_A) {
       if (k == 0u && scalars[S_INIT + 2u] <= goal) {
         done = true;
-        if (i == 0) {
+        if (first) {
           scalars[S_DONE] = 1.0;
           scalars[S_RESIDUAL] = scalars[S_INIT + 2u] / max(norm, 1e-12);
           groups[0] = 0u;
@@ -467,7 +471,7 @@ void main() {
     // P_CG_C.
     float rz = rzOf(k), next = scalars[s + 4u], worst = scalars[s + 6u];
     bool converged = worst <= goal || !(scalars[s] > 0.0);
-    if (!done && i == 0) {
+    if (!done && first) {
       atomicAdd(stats[1], 1u);
       atomicMax(stats[2], k + 1u);
       scalars[S_RESIDUAL] = worst / max(norm, 1e-12);

@@ -30,6 +30,10 @@ struct VolumeSurface {
   std::vector<u32> indices;
 };
 VolumeSurface volumeSurface(const VolumeFlow& flow);
+// Debug cell visualization: one inset cube per visible wet cell, scaled by
+// fill fraction so individual cells and partial fills are clearly visible.
+// When `includeBoundary` is true, reservoir boundary cells are drawn too.
+VolumeSurface volumeCubes(const VolumeFlow& flow, bool includeBoundary = false);
 
 // The liquid fraction of every cell in the box of bricks holding water, a
 // byte each (255 full; 0 dry, rock or a reservoir's), packed for an RGBA8
