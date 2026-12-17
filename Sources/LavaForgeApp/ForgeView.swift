@@ -600,12 +600,11 @@ private struct Viewport: View {
                     .cornerRadius(7)
                     if session.voxelSelected && session.sculptActive {
                         HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let opLabel = session.sculptOp == 1 ? "Add"
-                                : session.sculptOp == 2 ? "Paint" : "Carve"
+                            let opLabel = ForgeSession.sculptOpLabels[Int(session.sculptOp) % 4]
                             let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
                             let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
                             Button(opLabel, style: gizmoActive) {
-                                session.setSculpt(op: (session.sculptOp + 1) % 3)
+                                session.setSculpt(op: (session.sculptOp + 1) % ForgeSession.sculptOps)
                             }
                             Button(matLabel, style: gizmoBtn) {
                                 session.setSculpt(material: (session.sculptMaterial + 1) % 5)
@@ -1751,9 +1750,8 @@ private struct VoxelSection: View {
                        style: session.sculptActive ? activeBtn : btn) {
                     session.setSculpt(active: !session.sculptActive)
                 }
-                Button(session.sculptOp == 1 ? "Add" : session.sculptOp == 2 ? "Paint" : "Carve",
-                       style: btn) {
-                    session.setSculpt(op: (session.sculptOp + 1) % 3)
+                Button(ForgeSession.sculptOpLabels[Int(session.sculptOp) % 4], style: btn) {
+                    session.setSculpt(op: (session.sculptOp + 1) % ForgeSession.sculptOps)
                 }
                 Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: btn) {
                     session.setSculpt(shape: (session.sculptShape + 1) % 3)

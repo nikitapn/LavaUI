@@ -17,19 +17,27 @@ float waterTexel(ivec2 at) {
 // while oceanFlow.x < 1. A dry end beside a wet one holds the cell's bed
 // less 1e6 (WaterChange::kBedBias): the water sinks into it or rises from
 // it. -1e30 where dry. Without a map, the sea covers everything.
-float waterLevelAt(vec3 d) {
+// The water map's texel for planet-local direction `d` in its first layer,
+// as WaterMap::cell finds it; x < 0 for none.
+ivec2 waterCellAt(vec3 d) {
   int cells = int(oceanMap.y);
-  if (oceanMap.x < 0.0 || cells <= 0) return oceanMap.z;
   vec3 a = abs(d);
   int axis = a.y > a.x ? 1 : 0;
   if (a.z > a[axis]) axis = 2;
   float m = a[axis];
-  if (!(m > 0.0)) return -1e30;
+  if (!(m > 0.0)) return ivec2(-1);
   int face = 2 * axis + (d[axis] < 0.0 ? 1 : 0);
   float u = d[(axis + 1) % 3] / m, v = d[(axis + 2) % 3] / m;
   int i = min(cells - 1, int(clamp((u + 1.0) * 0.5, 0.0, 1.0) * float(cells)));
   int j = min(cells - 1, int(clamp((v + 1.0) * 0.5, 0.0, 1.0) * float(cells)));
-  ivec2 at = ivec2(face * cells + i, j);
+  return ivec2(face * cells + i, j);
+}
+
+float waterLevelAt(vec3 d) {
+  int cells = int(oceanMap.y);
+  if (oceanMap.x < 0.0 || cells <= 0) return oceanMap.z;
+  ivec2 at = waterCellAt(d);
+  if (at.x < 0) return -1e30;
   float to = waterTexel(at);
   float progress = oceanFlow.x;
   const float bed = -5e5; // below: a bed, less 1e6
@@ -42,6 +50,24 @@ float waterLevelAt(vec3 d) {
   if (!fromWet) start = end;
   if (!toWet) end = start;
   return mix(start, end, max(progress, 0.0));
+}
+
+// How deep planet-local point `p` (unscaled, from the planet's centre, whose
+// datum is `datum` from it) lies in the column water of the map: its water level less its height, <= 0
+// where dry. The map's bed layer (oceanFlow.y, its first row; 0 for none)
+// holds the lowest ground at each cell's corners. Ground further below
+// it than kBedMargin is under rock, a cave beneath the lake, not the lake
+// bed: the bed is only sampled at the lattice's corners, so real ground
+// between them dips a little lower.
+float waterDepthAt(vec3 p, float datum) {
+  float height = length(p) - datum;
+  float depth = waterLevelAt(p) - height;
+  int bedRow = int(oceanFlow.y);
+  if (depth <= 0.0 || bedRow <= 0 || oceanMap.x < 0.0 || int(oceanMap.y) <= 0) return depth;
+  ivec2 at = waterCellAt(p);
+  if (at.x < 0) return depth;
+  const float kBedMargin = 4.0;
+  return height < waterTexel(at + ivec2(0, bedRow)) - kBedMargin ? 0.0 : depth;
 }
 
 // Planet-local direction of a world-space offset from the planet's centre.
@@ -75,6 +101,15 @@ vec3 oceanInscatter(vec3 up, float ambientScale) {
   return oceanColor.rgb * light;
 }
 
+// Ground lit through `depth` of water above it, seen through `path` of water
+// on the way to the eye: what both take, and the water's own colour for
+// what the path took.
+vec3 throughWater(vec3 lit, float depth, float path, vec3 up, float ambientScale) {
+  vec3 sigma = oceanExtinction();
+  vec3 back = exp(-sigma * path);
+  return lit * exp(-sigma * depth) * back + oceanInscatter(up, ambientScale) * (1.0 - back);
+}
+
 // Ground `depth` below the surface, seen from the eye through the water:
 // sunlight loses `depth` of water on the way down and the slanted path on
 // the way back up, and the water fills in its own colour for what it took.
@@ -85,9 +120,53 @@ vec3 underOcean(vec3 lit, float depth, vec3 up, vec3 toEye, float ambientScale) 
   // Above the surface, only the part of the ray below it is water; a flat
   // sea is close enough over the few hundred metres light survives.
   float path = oceanParams.x < 0.0 ? dist : min(depth / max(dot(up, v), 0.05), dist);
-  vec3 sigma = oceanExtinction();
-  vec3 back = exp(-sigma * path);
-  return lit * exp(-sigma * depth) * back + oceanInscatter(up, ambientScale) * (1.0 - back);
+  return throughWater(lit, depth, path, up, ambientScale);
+}
+
+// The planet's volumetric water (lf_cms_flood_grid): a box of cells whose
+// liquid fractions are bytes, four along x to a texel, z slices tiled
+// floodEye.w to a texture row. Points are in planet space.
+bool floodOn() { return floodOrigin.w > 0.0; }
+
+float floodCell(ivec3 i) {
+  ivec3 n = ivec3(floodCells.xyz);
+  if (any(lessThan(i, ivec3(0))) || any(greaterThanEqual(i, n))) return 0.0;
+  int tiles = int(floodEye.w);
+  ivec2 at = ivec2((i.z % tiles) * (n.x / 4) + i.x / 4, (i.z / tiles) * n.y + i.y);
+  return texelFetch(textures[nonuniformEXT(int(floodCells.w))], at, 0)[i.x % 4];
+}
+
+// The liquid fraction at `p`, trilinear between cell centres.
+float floodAt(vec3 p) {
+  vec3 c = (p - floodOrigin.xyz) / floodOrigin.w - 0.5;
+  ivec3 i = ivec3(floor(c));
+  vec3 f = c - vec3(i);
+  float x00 = mix(floodCell(i), floodCell(i + ivec3(1, 0, 0)), f.x);
+  float x10 = mix(floodCell(i + ivec3(0, 1, 0)), floodCell(i + ivec3(1, 1, 0)), f.x);
+  float x01 = mix(floodCell(i + ivec3(0, 0, 1)), floodCell(i + ivec3(1, 0, 1)), f.x);
+  float x11 = mix(floodCell(i + ivec3(0, 1, 1)), floodCell(i + ivec3(1, 1, 1)), f.x);
+  return mix(mix(x00, x10, f.y), mix(x01, x11, f.y), f.z);
+}
+
+// Metres of water between planet-space points `a` and `b`, marched in
+// steps of half a cell (at most 96) over the part inside the grid's box.
+// `jitter` in [0, 1) offsets the steps per pixel, so their spacing shows
+// as noise, not bands.
+float floodPath(vec3 a, vec3 b, float jitter) {
+  vec3 lo = floodOrigin.xyz, hi = lo + floodCells.xyz * floodOrigin.w;
+  vec3 d = b - a;
+  vec3 inv = 1.0 / mix(d, vec3(1e-9), equal(d, vec3(0.0)));
+  vec3 t0 = (lo - a) * inv, t1 = (hi - a) * inv;
+  float enter = max(max(min(t0.x, t1.x), min(t0.y, t1.y)), max(min(t0.z, t1.z), 0.0));
+  float leave = min(min(max(t0.x, t1.x), max(t0.y, t1.y)), min(max(t0.z, t1.z), 1.0));
+  if (leave <= enter) return 0.0;
+  float len = length(d) * (leave - enter);
+  int steps = clamp(int(ceil(len / (0.5 * floodOrigin.w))), 1, 96);
+  float dt = (leave - enter) / float(steps);
+  float wet = 0.0;
+  for (int k = 0; k < steps; ++k)
+    wet += smoothstep(0.3, 0.7, floodAt(a + d * (enter + (float(k) + jitter) * dt)));
+  return wet * len / float(steps);
 }
 
 // Travelling waves on the sphere's surface, each with a fixed 3D direction:
@@ -136,13 +215,16 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
 // The colour under the surface is the voxel terrain's, already tinted by
 // the water (underOcean), so from above the surface only adds what it
 // reflects: sky by Fresnel and the sun's glint. `steepness` scales the
-// waves: 1 for the open sea.
-vec4 waterSurface(vec3 hit, vec3 q, vec3 d, bool below, float footprint, float steepness,
-                  float ambientScale) {
+// waves: 1 for the open sea. The surface faces `facing` (unit, world space,
+// out of the water): up for seas and lakes (waterSurface), any way for
+// volumetric water's walls and falls; the sky and the inscatter stay the
+// planet's.
+vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float footprint,
+                       float steepness, float ambientScale) {
   vec3 up = normalize(q);
   vec3 slope = waveSlope(q, oceanParams.y, footprint, 0.045 * steepness);
-  slope -= up * dot(slope, up);
-  vec3 N = normalize(up - slope);
+  slope -= facing * dot(slope, facing);
+  vec3 N = normalize(facing - slope);
   vec3 V = -d;
   if (below) N = -N;
 
@@ -178,4 +260,10 @@ vec4 waterSurface(vec3 hit, vec3 q, vec3 d, bool below, float footprint, float s
   // Premultiplied: the water's own light adds, the scene shows through
   // what the surface does not reflect.
   return vec4(hdrEncode(col), fresnel);
+}
+
+// A sea or lake surface: facing up, away from the planet's centre.
+vec4 waterSurface(vec3 hit, vec3 q, vec3 d, bool below, float footprint, float steepness,
+                  float ambientScale) {
+  return waterSurfaceAlong(hit, q, normalize(q), d, below, footprint, steepness, ambientScale);
 }

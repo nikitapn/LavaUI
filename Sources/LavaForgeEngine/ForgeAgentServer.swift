@@ -360,7 +360,7 @@ extension Engine {
 
         // Sculpting, as the toolbar drives it. Values left out keep the
         // brush's current ones. Shape 0 sphere, 1 box, 2 stamp; op 0 carve,
-        // 1 add, 2 paint.
+        // 1 add, 2 paint, 3 pour water (with LAVA_FORGE_VOLUME_FLOW=1).
         case "set_sculpt_brush":
             let num = { (key: String) in (params[key] as? NSNumber)?.floatValue }
             setSculptBrush(

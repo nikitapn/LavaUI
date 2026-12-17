@@ -230,7 +230,8 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   depthLinePipeline = made[10];
   oceanPipeline = made[11];
   lakePipeline = made[12];
-  wirePipeline = made[13];
+  floodPipeline = made[13];
+  wirePipeline = made[14];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -276,13 +277,15 @@ bool LFRenderer::buildGraphicsPipelines(
   VkShaderModule oceanFrag = module(kOceanFrag);
   VkShaderModule lakeVert = module(kLakeVert);
   VkShaderModule lakeFrag = module(kLakeFrag);
+  VkShaderModule floodFrag = module(kFloodFrag);
   if (!vert || !frag || !waxFrag || !glassFrag || !screenVert || !copyFrag ||
       !overlayVert || !overlayFrag || !shadowVert || !shadowFrag ||
-      !skyboxVert || !skyboxFrag || !voxelFrag || !oceanVert || !oceanFrag || !lakeVert || !lakeFrag) {
+      !skyboxVert || !skyboxFrag || !voxelFrag || !oceanVert || !oceanFrag || !lakeVert || !lakeFrag ||
+      !floodFrag) {
     for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, shadowVert, shadowFrag,
                              skyboxVert, skyboxFrag, voxelFrag, oceanVert, oceanFrag,
-                             lakeVert, lakeFrag}) {
+                             lakeVert, lakeFrag, floodFrag}) {
       if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
     say(error, cap, "vkCreateShaderModule failed");
@@ -495,7 +498,7 @@ bool LFRenderer::buildGraphicsPipelines(
   skyboxDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -587,8 +590,16 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[12].pRasterizationState = &bothFaces;
   infos[12].pDepthStencilState = &seeThroughDepth;
   infos[12].pColorBlendState = &premultiplied;
-  infos[13].pRasterizationState = &wireRaster;
-  infos[13].pDepthStencilState = &wireDepth;
+  // Volumetric water: as the lakes, its own normals and no water map.
+  VkPipelineShaderStageCreateInfo floodStages[2] = {stages[0], stages[1]};
+  floodStages[0].module = lakeVert;
+  floodStages[1].module = floodFrag;
+  infos[13].pStages = floodStages;
+  infos[13].pRasterizationState = &bothFaces;
+  infos[13].pDepthStencilState = &seeThroughDepth;
+  infos[13].pColorBlendState = &premultiplied;
+  infos[14].pRasterizationState = &wireRaster;
+  infos[14].pDepthStencilState = &wireDepth;
   infos[10].pColorBlendState = &over;
   const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
 
@@ -597,7 +608,7 @@ bool LFRenderer::buildGraphicsPipelines(
   for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                            overlayVert, overlayFrag, shadowVert, shadowFrag,
                            skyboxVert, skyboxFrag, voxelFrag, oceanVert, oceanFrag,
-                           lakeVert, lakeFrag}) {
+                           lakeVert, lakeFrag, floodFrag}) {
     vkDestroyShaderModule(gpu.device, m, nullptr);
   }
   if (result != VK_SUCCESS) {

@@ -205,12 +205,18 @@ int LFRenderer::pollShaders() {
   // through it the three above; without this, editing any of them left the
   // voxel terrain on the old SPIR-V until a restart.
   for (const char *dep : {"voxel_body.glsl", "lighting.glsl", "material.glsl",
-                          "hdr_encode.glsl", "rt_shadow.glsl"}) {
+                          "hdr_encode.glsl", "rt_shadow.glsl", "water.glsl"}) {
     if (changed.count(dep)) {
       changed.emplace("voxel.frag");
       changed.emplace("voxel_rt.frag");
       break;
     }
+  }
+  // The water surfaces share water.glsl with the ground under them.
+  if (changed.count("water.glsl") || changed.count("lighting.glsl")) {
+    changed.emplace("ocean.frag");
+    changed.emplace("lake.frag");
+    changed.emplace("flood.frag");
   }
 
   int reloaded = 0;
@@ -251,7 +257,7 @@ int LFRenderer::pollShaders() {
                              copyPipeline, linePipeline, overlayTriPipeline,
                              shadowPipeline, waxPipeline, skyboxPipeline,
                              voxelPipeline, depthLinePipeline, oceanPipeline,
-                             lakePipeline, wirePipeline}) {
+                             lakePipeline, floodPipeline, wirePipeline}) {
           if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
         pipeline = made[0];
@@ -267,8 +273,9 @@ int LFRenderer::pollShaders() {
         depthLinePipeline = made[10];
         oceanPipeline = made[11];
         lakePipeline = made[12];
-        wirePipeline = made[13];
-        reloaded += 13;
+        floodPipeline = made[13];
+        wirePipeline = made[14];
+        reloaded += 14;
         fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
       } else {
         fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",

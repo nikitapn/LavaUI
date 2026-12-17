@@ -29,6 +29,7 @@ LFRenderer::~LFRenderer() {
     if (wirePipeline) vkDestroyPipeline(gpu.device, wirePipeline, nullptr);
     if (oceanPipeline) vkDestroyPipeline(gpu.device, oceanPipeline, nullptr);
     if (lakePipeline) vkDestroyPipeline(gpu.device, lakePipeline, nullptr);
+    if (floodPipeline) vkDestroyPipeline(gpu.device, floodPipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
     if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);

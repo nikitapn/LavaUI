@@ -424,6 +424,29 @@ typedef struct {
   /// 1 or more only the map's first layer is read; below, `water_map` must
   /// hold two (lf_cms_water_atlas's layers).
   float water_progress;
+  /// How many layers `water_map` holds (lf_cms_water_atlas's). One more than
+  /// its levels need means the last holds each cell's bed, so ground well
+  /// below a lake's bed, a cave, is not drawn under its water. 0: unknown,
+  /// no bed.
+  uint32_t water_layers;
+  /// Volumetric water: the surface of lf_cms_flood_mesh, a mesh from
+  /// lf_renderer_create_mesh in planet space with normals out of the water,
+  /// drawn shaded as the lakes; 0 for none.
+  uint32_t flood;
+  /// Where that water is (lf_cms_flood_grid): a texture from
+  /// lf_renderer_create_texture_rgba8 of the grid's bytes, and the grid's
+  /// cells, first cell, z slices per texture row and metres per cell. Ground
+  /// is drawn through the water between it and the eye. `flood_spacing` 0
+  /// for none.
+  int32_t flood_grid;
+  int32_t flood_origin[3];
+  uint32_t flood_cells[3];
+  uint32_t flood_tiles;
+  float flood_spacing;
+  /// Non-zero for a planet without a sea: the ocean only carries its frame,
+  /// centre, rotation and scale, for the volumetric water, and draws no sea
+  /// and no lakes. `radius` is then the datum's.
+  uint32_t no_sea;
 } LFOcean;
 
 /// The ocean for the frames after this, or NULL for none. One ocean at a

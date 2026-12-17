@@ -180,9 +180,10 @@ std::vector<u8> WaterChange::rgba() const {
   // Atlas row j of each layer holds every face's row j, face after face.
   const u32 rows = layers() * cells;
   std::vector<u8> out(size_t(rows) * 6 * cells * 4);
+  const u32 levels = settled() ? 1 : 2;
   for (u32 layer = 0; layer < layers(); ++layer) {
-    const std::vector<float>& level = layer ? from : to;
-    const std::vector<float>* other = settled() ? nullptr : layer ? &to : &from;
+    const std::vector<float>& level = layer == levels ? bed : layer ? from : to;
+    const std::vector<float>* other = settled() || layer == levels ? nullptr : layer ? &to : &from;
     for (u32 j = 0; j < cells; ++j)
       for (u32 face = 0; face < 6; ++face)
         for (u32 i = 0; i < cells; ++i) {

@@ -33,8 +33,16 @@ layout(std430, set = 0, binding = 1) readonly buffer Lights {
   vec4 oceanMap;
   vec4 oceanLocal[3];
   // x: how far the water has changed to the map's settled layer, eased, 0 to
-  // 1; below 1 the map has a second layer, where it started.
+  // 1; below 1 the map has a second layer, where it started. y: the first
+  // row of the map's bed layer, 0 for none (water.glsl's waterDepthAt).
   vec4 oceanFlow;
+  // The planet's volumetric water (water.glsl's floodAt). floodOrigin: its
+  // grid's low corner in planet space, metres per cell (0: none).
+  // floodCells: cells along x, y, z, bindless texture. floodEye: the eye in
+  // planet space, z slices per texture row.
+  vec4 floodOrigin;
+  vec4 floodCells;
+  vec4 floodEye;
   Light lights[];
 };
 

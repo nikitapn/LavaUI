@@ -427,12 +427,27 @@ void main() {
   // Ground under the ocean is seen through the water above it: the surface
   // pass (ocean.frag) only adds what the surface reflects.
   // Only under a wet cell of the planet's water map: a pit drilled into a
-  // mountain below sea level stays dry. Lakes stand at their own levels.
+  // mountain below sea level stays dry. Lakes stand at their own levels,
+  // and a cave under one, below its bed, stays dry too.
   if (vWaxParams.z > 0.5 && oceanOn()) {
-    float depth = gPlanetRadius + waterLevelAt(p) - length(p);
+    float depth = waterDepthAt(p, gPlanetRadius);
     if (depth > 0.0) {
       vec3 up = normalize(vWorld - oceanSphere.xyz);
       lit = underOcean(lit, depth, up, pc.eye.xyz - vWorld, ambientScale);
+    }
+  }
+  // Volumetric water: by position, along the view ray and above the ground,
+  // so a dry chamber beside a flooded one stays dry, and ground behind a
+  // waterfall shows through only its sheet.
+  if (vWaxParams.z > 0.5 && floodOn()) {
+    // Interleaved gradient noise (as lighting.glsl's ray-traced ign).
+    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    float path = floodPath(p, floodEye.xyz, jitter) * oceanMap.w;
+    if (path > 0.0) {
+      vec3 upLocal = p / max(length(p), 1e-6);
+      float above = floodPath(p, p + upLocal * (32.0 * floodOrigin.w), jitter) * oceanMap.w;
+      vec3 up = normalize(vWorld - oceanSphere.xyz);
+      lit = throughWater(lit, above, path, up, ambientScale);
     }
   }
   outColor = vec4(hdrEncode(lit), 1.0);

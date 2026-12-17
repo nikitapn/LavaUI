@@ -14,6 +14,7 @@
 #include "voxel/cms/stamp.hpp"
 #include "voxel/cms/water_map.hpp"
 #include "voxel/cms/surface_flow.hpp"
+#include "voxel/cms/volume_surface.hpp"
 #include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -409,6 +410,7 @@ struct LFCmsVolume {
   u64 fieldEpoch = 0;
   std::vector<cms::BrickField::Bounds> editLog;
   void newField() {
+    waitFlood();
     static std::atomic<u64> epochs{0};
     fieldEpoch = ++epochs;
     editLog.clear();
@@ -470,11 +472,28 @@ struct LFCmsVolume {
   bool asynchronous = false;
   std::future<void> pending;
 
+  // A volumetric water step (lf_cms_flood_step) samples the field on its
+  // own thread. Reads may overlap, writes may not: every writer, on this
+  // thread or the cut worker, waits for the step first, and a step never
+  // starts while a cut is in flight.
+  std::shared_future<void> floodJob;
+  void waitFlood() const {
+    if (floodJob.valid()) floodJob.wait();
+  }
+  bool floodBusy() const {
+    return floodJob.valid() && floodJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+  }
+  // A view refresh backed off for a water step. The next step waits until
+  // it runs: steps follow each other closely, and a slow flood would
+  // otherwise starve the terrain's LOD.
+  bool cutWaiting = false;
+
   // The engine owns the published snapshot. One worker at a time owns the
   // mutable field, mesher and per-brick cache. Explicit edits/configuration
   // synchronise with that owner. A camera refresh never waits.
   template<class Fn> void schedule(Fn fn) {
     if (!terrainError.empty()) return;
+    waitFlood();
     auto work = [this, fn = std::move(fn)] {
       ZoneScopedN("CMS prepare chunks");
       nextChunks.clear();
@@ -521,6 +540,8 @@ struct LFCmsVolume {
   }
 
   int finish(bool wait = true) {
+    // An edit or a new field follows a waited finish on this thread.
+    if (wait) waitFlood();
     if (!pending.valid()) return 0;
     if (!wait && pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return -1;
     try {
@@ -869,7 +890,7 @@ LFCmsWater* lf_cms_ground_flow(const LFCmsGround* ground, double sea_level,
     else
       water->flow.emplace(ground->ground, float(sea_level));
     water->flow->advance(ground->ground, ticks);
-    water->change = cms::changeWater(nullptr, 1, water->flow->map(ground->ground), {});
+    water->change = cms::changeWater(nullptr, 1, water->flow->map(ground->ground), cms::cellBeds(ground->ground));
     return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
@@ -940,6 +961,187 @@ void lf_cms_water_lakes(const LFCmsWater* water, const LFCmsVertex** out_vertice
   if (out_vertex_count) *out_vertex_count = any ? u32(water->vertices.size()) : 0;
   if (out_indices) *out_indices = any ? water->indices.data() : nullptr;
   if (out_index_count) *out_index_count = any ? u32(water->indices.size()) : 0;
+}
+
+// ---------------------------------------------------------------------------
+// Volumetric water (W3's solver in the engine, W4). Until W5 hands water
+// between the lakes and the solver, only pours put water in.
+
+struct LFCmsFlood {
+  LFCmsVolume* vol = nullptr;
+  std::unique_ptr<cms::VolumeFlow> flow;
+  // The field epoch and edit-log entries the solver's geometry has seen.
+  u64 epoch = 0;
+  size_t edits = 0;
+  struct Pour {
+    vec3 centre;
+    float radius;
+  };
+  std::vector<Pour> pours;
+  bool wet = false; // whether anything was ever poured: else steps are idle
+
+  // A step's results, owned by its worker until lf_cms_flood_poll sees it end.
+  std::shared_future<void> job;
+  std::string failure;
+  std::vector<LFCmsVertex> vertices;
+  std::vector<u32> indices;
+  cms::VolumeGrid grid;
+  LFCmsFloodStats stats{};
+
+  bool busy() const {
+    return job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+  }
+};
+
+LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing) {
+  if (!vol || !(spacing > 0)) return nullptr;
+  vol->finish();
+  if (!vol->terrainError.empty() || vol->field.empty()) return nullptr;
+  auto flood = std::make_unique<LFCmsFlood>();
+  flood->vol = vol;
+  flood->epoch = vol->fieldEpoch;
+  flood->edits = vol->editLog.size();
+  cms::VolumeFlow::Settings settings;
+  settings.spacing = spacing;
+  // Toward the planet's centre, the volume's origin; down a flat volume's y.
+  const auto gravity = vol->field.isPlanet() ? cms::VolumeFlow::towards({0, 0, 0})
+                                             : cms::VolumeFlow::uniform({0, -9.81, 0});
+  flood->flow = std::make_unique<cms::VolumeFlow>(
+      [vol](const vec3& p) { return vol->field.sample(p); }, gravity, settings);
+  return flood.release();
+}
+
+void lf_cms_flood_destroy(LFCmsFlood* flood) {
+  if (!flood) return;
+  if (flood->job.valid()) flood->job.wait();
+  delete flood;
+}
+
+void lf_cms_flood_pour(LFCmsFlood* flood, float x, float y, float z, float radius) {
+  if (flood && radius > 0) flood->pours.push_back({vec3(x, y, z), radius});
+}
+
+int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, float focus_y,
+                          float focus_z) {
+  if (!flood) return 0;
+  LFCmsVolume* vol = flood->vol;
+  if (flood->busy() || vol->floodBusy() || vol->cutWaiting) return -1;
+  if (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+    return -1;
+  if (!vol->terrainError.empty() || vol->field.empty()) return 0;
+  if (!flood->wet && flood->pours.empty()) return 0;
+
+  // The geometry the edits since the last step changed, read on this
+  // thread; a new field changes all of it.
+  std::vector<cms::BrickField::Bounds> regions;
+  if (flood->epoch != vol->fieldEpoch) {
+    const vec3 far(1e30f);
+    regions.push_back({-far, far});
+    flood->epoch = vol->fieldEpoch;
+  } else {
+    regions.assign(vol->editLog.begin() + std::min(flood->edits, vol->editLog.size()), vol->editLog.end());
+  }
+  flood->edits = vol->editLog.size();
+  flood->wet = true;
+  auto pours = std::exchange(flood->pours, {});
+
+  const vec3 focus(focus_x, focus_y, focus_z);
+  flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
+                                               pours = std::move(pours), ticks, focus] {
+    ZoneScopedN("CMS flood step");
+    const auto start = std::chrono::steady_clock::now();
+    try {
+      cms::VolumeFlow& flow = *flood->flow;
+      const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
+      const double margin = 2 * flow.spacing();
+      for (const auto& r : regions)
+        flow.setDensity(density, {double(r.lo.x) - margin, double(r.lo.y) - margin, double(r.lo.z) - margin},
+                        {double(r.hi.x) + margin, double(r.hi.y) + margin, double(r.hi.z) + margin});
+      for (const auto& pour : pours) {
+        const double c[3] = {pour.centre.x, pour.centre.y, pour.centre.z};
+        const double r = pour.radius;
+        flow.fill({c[0] - r, c[1] - r, c[2] - r}, {c[0] + r, c[1] + r, c[2] + r},
+                  [c, r](const cms::VolumeFlow::d3& p) {
+                    const double dx = p[0] - c[0], dy = p[1] - c[1], dz = p[2] - c[2];
+                    return dx * dx + dy * dy + dz * dz <= r * r;
+                  });
+      }
+      flow.advance(ticks);
+
+      const cms::VolumeSurface surface = cms::volumeSurface(flow);
+      flood->vertices.resize(surface.positions.size());
+      for (size_t v = 0; v < surface.positions.size(); ++v) {
+        const auto& p = surface.positions[v];
+        const auto& n = surface.normals[v];
+        flood->vertices[v] = LFCmsVertex{{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0, 0}};
+      }
+      flood->indices = surface.indices;
+      flood->grid = cms::volumeGrid(flow, 256, focus);
+
+      const auto& st = flow.stats();
+      LFCmsFloodStats out{};
+      out.added = flow.added();
+      out.stored = flow.stored();
+      out.pending = flow.pending();
+      out.error = out.stored + out.pending - out.added;
+      out.bricks = uint32_t(st.bricks);
+      out.liquid = uint32_t(st.liquid);
+      out.substeps = st.substeps;
+      out.iterations = st.iterations;
+      out.residual = st.residual;
+      out.max_speed = flow.maxSpeed();
+      out.limited = uint32_t(st.limited);
+      out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+      flood->stats = out;
+      flood->failure.clear();
+    } catch (const cms::PlanetAsset::ReadError& error) {
+      flood->failure = error.what();
+    } catch (const std::exception& e) {
+      flood->failure = e.what();
+    }
+  }).share();
+  vol->floodJob = flood->job;
+  return 1;
+}
+
+int32_t lf_cms_flood_poll(LFCmsFlood* flood, char* error, size_t error_capacity) {
+  if (!flood || !flood->job.valid() || flood->busy()) return 0;
+  flood->job = {};
+  if (!flood->failure.empty()) {
+    writeError(error, error_capacity, flood->failure.c_str());
+    return -1;
+  }
+  return 1;
+}
+
+void lf_cms_flood_mesh(const LFCmsFlood* flood, const LFCmsVertex** out_vertices,
+                       uint32_t* out_vertex_count, const uint32_t** out_indices,
+                       uint32_t* out_index_count) {
+  const bool ok = flood && !flood->busy() && !flood->indices.empty();
+  if (out_vertices) *out_vertices = ok ? flood->vertices.data() : nullptr;
+  if (out_vertex_count) *out_vertex_count = ok ? uint32_t(flood->vertices.size()) : 0;
+  if (out_indices) *out_indices = ok ? flood->indices.data() : nullptr;
+  if (out_index_count) *out_index_count = ok ? uint32_t(flood->indices.size()) : 0;
+}
+
+const uint8_t* lf_cms_flood_grid(const LFCmsFlood* flood, LFCmsFloodGrid* out) {
+  if (out) *out = {};
+  if (!flood || flood->busy() || flood->grid.empty()) return nullptr;
+  if (out) {
+    for (int i = 0; i < 3; ++i) {
+      out->origin[i] = int32_t(flood->grid.origin[i]);
+      out->cells[i] = flood->grid.cells[i];
+    }
+    out->tiles = flood->grid.tiles;
+    out->width = flood->grid.width;
+    out->height = flood->grid.height;
+    out->spacing = float(flood->flow->spacing());
+  }
+  return flood->grid.rgba.data();
+}
+
+LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood* flood) {
+  return flood && !flood->busy() ? flood->stats : LFCmsFloodStats{};
 }
 
 LFCmsRecipe* lf_cms_recipe_load(const char* path, char* error, size_t error_capacity) {
@@ -1329,11 +1531,19 @@ int32_t lf_cms_refresh_view(LFCmsVolume *vol,
   if (float(hlslpp::length(v.eye - vol->lastCutView.eye)) < step &&
       std::fabs(v.focalPx - vol->lastCutView.focalPx) < 1.0f &&
       std::fabs(v.pixelError - vol->lastCutView.pixelError) < 1e-3f) {
+    vol->cutWaiting = false; // the view came back: no cut owed
+    return 0;
+  }
+  // Behind a water step the cut would wait for it on this thread: ask the
+  // next step to wait for the cut instead.
+  if (vol->floodBusy()) {
+    vol->cutWaiting = true;
     return 0;
   }
   // Only past the move threshold: an early-out every frame would bury the
   // refreshes that matter under thousands of empty zones.
   ZoneScopedN("CMS refresh view");
+  vol->cutWaiting = false;
   vol->lastCutView = v;
   vol->mesher.setView(v);
   if (vol->gpuMesher) vol->gpuMesher->setView(v);
@@ -1451,6 +1661,7 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
 
 int32_t lf_cms_save(LFCmsVolume *vol, const char *path,
                     char *error, size_t error_capacity) {
+  if (vol) vol->waitFlood(); // saving can reattach the field's pages
   if (vol && vol->pending.valid()) vol->pending.wait();
   if (!vol || !path) {
     writeError(error, error_capacity, "invalid volume or path");

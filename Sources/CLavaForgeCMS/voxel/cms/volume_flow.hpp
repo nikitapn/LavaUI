@@ -54,6 +54,7 @@ public:
 
   // Fill every open cell whose centre lies in the box (and in `where`, if
   // given). This is the only way water enters; it counts towards added().
+  // The neighbouring bricks are sampled too, as an advance would.
   double fill(const d3& lo, const d3& hi, const Region& where = {});
 
   void advance(u32 ticks);
@@ -66,6 +67,17 @@ public:
   double rmsSpeed() const; // m/s, weighted by the water beside each face
   const Stats& stats() const { return stats_; }
   double spacing() const { return set_.spacing; }
+
+  // Read access for drawing and position queries. Cell (x, y, z) spans
+  // [x, x + 1] · spacing on each axis; brick k holds cells k·side to
+  // k·side + side - 1. Bricks are listed in allocation order.
+  size_t brickCount() const { return bricks_.size(); }
+  const std::array<i32, 3>& brickKey(size_t brick) const { return bricks_[brick].key; }
+  // The liquid fraction of a cell's open space, 0 to 1, or kRock where the
+  // cell is closed. A cell of no allocated brick is dry air.
+  static constexpr float kRock = -1;
+  float liquid(size_t brick, u32 cell) const;
+  float liquidAt(i64 x, i64 y, i64 z) const;
 
 private:
   struct Brick {

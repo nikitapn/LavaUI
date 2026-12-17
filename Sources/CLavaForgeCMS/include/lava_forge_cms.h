@@ -201,7 +201,9 @@ void lf_cms_water_destroy(LFCmsWater *water);
 /// little-endian bits of a float water level above the datum, -infinity
 /// where dry. Layer 0 is where the water settles; while it changes, layer 1
 /// is where it starts. A dry end of a cell whose other end is wet holds the
-/// cell's bed less 1e6, the ground its water sinks into or rises from.
+/// cell's bed less 1e6, the ground its water sinks into or rises from. The
+/// last layer holds each cell's bed, the lowest ground at its corners:
+/// ground well below it, a cave under a lake, is not in the water.
 /// Borrowed: valid until the water is trimmed or destroyed.
 const uint8_t *lf_cms_water_atlas(const LFCmsWater *water, uint32_t *out_cells,
                                   uint32_t *out_layers);
@@ -213,6 +215,59 @@ const uint8_t *lf_cms_water_atlas(const LFCmsWater *water, uint32_t *out_cells,
 void lf_cms_water_lakes(const LFCmsWater *water,
                         const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
                         const uint32_t **out_indices, uint32_t *out_index_count);
+
+/// Volumetric water in the volume's caves, tunnels and overhangs: W3's
+/// sparse MAC/VOF solver on cells of `spacing` metres in the volume's own
+/// frame, falling toward a planet's centre or down a flat volume's y. NULL
+/// without terrain. Destroy it before its volume. Water enters only by
+/// lf_cms_flood_pour until the lakes can hand theirs over.
+typedef struct LFCmsFlood LFCmsFlood;
+LFCmsFlood *lf_cms_flood_create(LFCmsVolume *vol, double spacing);
+/// Waits for a step in flight.
+void lf_cms_flood_destroy(LFCmsFlood *flood);
+/// Fill the open space of a ball with water at the next step. The water is
+/// added to the balance as a source.
+void lf_cms_flood_pour(LFCmsFlood *flood, float x, float y, float z, float radius);
+/// Start advancing `ticks` of 0.05 s on a worker thread, first following
+/// the volume's edits since the last step. 1 started; -1 busy (a step or a
+/// terrain cut in flight: try next frame); 0 nothing to do (never wet, or
+/// no terrain). Edits, saves and new fields wait for a step in flight.
+/// `focus` (the eye, in the volume's frame) picks the part of widespread
+/// water lf_cms_flood_grid sends.
+int32_t lf_cms_flood_step(LFCmsFlood *flood, uint32_t ticks, float focus_x, float focus_y,
+                          float focus_z);
+/// 1 once a step has finished, the first time it is asked; its mesh, grid
+/// and stats are then readable until the next step starts. 0 while a step
+/// runs or after nothing; -1 when it failed, the reason in `error`.
+int32_t lf_cms_flood_poll(LFCmsFlood *flood, char *error, size_t error_capacity);
+/// The water's surface after the last step: a mesh in the volume's frame,
+/// normals pointing out of the water. Borrowed until the next step.
+void lf_cms_flood_mesh(const LFCmsFlood *flood, const LFCmsVertex **out_vertices,
+                       uint32_t *out_vertex_count, const uint32_t **out_indices,
+                       uint32_t *out_index_count);
+/// Where the water is, for asking whether a point lies in it: the liquid
+/// fraction of each cell of a box of `cells` from cell `origin`, cell
+/// (x, y, z) spanning [x, x + 1] * spacing. One byte per cell, 255 full, four
+/// cells along x to an RGBA8 texel, the box's z slices tiled `tiles` to a
+/// row of a `width` x `height` texture: at most 256 cells along an axis, the
+/// part around the step's focus. NULL when nothing is wet. Borrowed until
+/// the next step.
+typedef struct LFCmsFloodGrid {
+  int32_t origin[3];
+  uint32_t cells[3];
+  uint32_t tiles, width, height;
+  float spacing;
+} LFCmsFloodGrid;
+const uint8_t *lf_cms_flood_grid(const LFCmsFlood *flood, LFCmsFloodGrid *out);
+typedef struct LFCmsFloodStats {
+  /// m³: poured in, held in cells, displaced by edits with nowhere to go,
+  /// and stored + pending - added, which should stay at rounding.
+  double added, stored, pending, error;
+  uint32_t bricks, liquid, substeps, iterations, limited;
+  double residual, max_speed;
+  float seconds; /// the last step's wall time
+} LFCmsFloodStats;
+LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood *flood);
 
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);

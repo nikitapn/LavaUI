@@ -59,6 +59,11 @@ final class ForgeSession: @unchecked Sendable {
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
+    /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 also Water, which
+    /// pours volumetric water where the brush lands (the engine reads the
+    /// same variable).
+    static let sculptOps: UInt8 = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" ? 4 : 3
+    static let sculptOpLabels = ["Carve", "Add", "Paint", "Water"]
     /// 0 = Sphere, 1 = Box, 2 = Stamp.
     var sculptShape: UInt8 = 0
     /// For a stamp, half its longest side once placed.
@@ -586,7 +591,7 @@ final class ForgeSession: @unchecked Sendable {
         verticalOffset: Float? = nil
     ) {
         if let active { sculptActive = active }
-        if let op { sculptOp = op % 3 }
+        if let op { sculptOp = op % Self.sculptOps }
         if let shape { sculptShape = shape % 3 }
         if let radius { sculptRadius = max(0.25, min(radius, 4096.0)) }
         if let material { sculptMaterial = material % 5 }

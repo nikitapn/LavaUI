@@ -150,6 +150,17 @@ double VolumeFlow::fraction(Ref r) const {
   return cap > 0 ? bricks_[r.brick].water[r.cell] / cap : 0;
 }
 
+float VolumeFlow::liquid(size_t brick, u32 cell) const {
+  const Brick& b = bricks_[brick];
+  if (!(b.open[cell] > 0)) return kRock;
+  return float(std::clamp(fraction({u32(brick), cell}), 0.0, 1.0));
+}
+
+float VolumeFlow::liquidAt(i64 x, i64 y, i64 z) const {
+  const Ref r = at(x, y, z);
+  return r.valid() ? liquid(r.brick, r.cell) : 0.0f;
+}
+
 bool VolumeFlow::usable(Ref lo, Ref hi, int axis) const {
   return lo.valid() && hi.valid() && bricks_[lo.brick].open[lo.cell] > 0 &&
          bricks_[hi.brick].open[hi.cell] > 0 && bricks_[hi.brick].area[axis][hi.cell] > 0;
@@ -208,6 +219,9 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
         poured += add;
       }
   added_ += poured;
+  // The rock around the new water, so a reader sees its walls before the
+  // first advance, not unallocated air.
+  halo();
   return poured;
 }
 

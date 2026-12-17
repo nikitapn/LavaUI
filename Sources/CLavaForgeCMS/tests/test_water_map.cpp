@@ -276,7 +276,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   u32 cells = 0, layers = 0;
   EXPECT_NE(lf_cms_water_atlas(front, &cells, &layers), nullptr);
   EXPECT_EQ(cells, 128u);
-  EXPECT_EQ(layers, 1u);
+  EXPECT_EQ(layers, 2u) << "the levels, then the beds";
   lf_cms_water_destroy(front);
   lf_cms_water_destroy(opened);
 
@@ -352,16 +352,20 @@ TEST(CmsWaterMap, ALakeCutToTheSeaSinksIntoItsBed) {
   EXPECT_EQ(drain.shown(c, 1), WaterMap::kDry);
   EXPECT_EQ(drain.shown(probe.cell(kCrater), 1), 0.0f) << "the channel is sea";
 
-  // The atlas has both layers, the dry end as its bed less the bias.
+  // The atlas has both layers, the dry end as its bed less the bias, then
+  // the beds themselves.
   const auto rgba = drain.rgba();
   const u32 n = drain.cells;
-  ASSERT_EQ(rgba.size(), size_t(6) * n * n * 2 * 4);
+  ASSERT_EQ(drain.layers(), 3u);
+  ASSERT_EQ(rgba.size(), size_t(6) * n * n * 3 * 4);
   const u32 face = u32(c / (size_t(n) * n)), j = u32(c / n % n), i = u32(c % n);
-  float to, from;
+  float to, from, bed;
   std::memcpy(&to, &rgba[((size_t(j) * 6 * n) + face * n + i) * 4], 4);
   std::memcpy(&from, &rgba[((size_t(n + j) * 6 * n) + face * n + i) * 4], 4);
+  std::memcpy(&bed, &rgba[((size_t(2 * n + j) * 6 * n) + face * n + i) * 4], 4);
   EXPECT_EQ(to, 20.0f - WaterChange::kBedBias);
   EXPECT_EQ(from, 160.0f);
+  EXPECT_EQ(bed, 20.0f);
 
   // Its quads settle on the bed and start 140 m above it.
   const LakeMesh lakes = lakeSurfaces(drain, 1000);

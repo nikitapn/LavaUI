@@ -155,9 +155,12 @@ struct WaterChange {
   // the shaders find it; kDry for none.
   float shown(size_t cell, float progress) const;
   // As an RGBA8 atlas of 6·cells × layers·cells texels, faces side by side:
-  // `to`'s rows, then `from`'s unless settled. Each texel holds its level's
-  // IEEE bits, little-endian, for a texelFetch to reassemble.
-  u32 layers() const { return settled() ? 1 : 2; }
+  // `to`'s rows, then `from`'s unless settled, then `bed`'s if known. Each
+  // texel holds its level's IEEE bits, little-endian, for a texelFetch to
+  // reassemble. The bed lets a shader ask whether a point is in the water,
+  // not only whether water stands over its direction: a cave under a lake
+  // lies below its bed and stays dry.
+  u32 layers() const { return (settled() ? 1 : 2) + (bed.empty() ? 0 : 1); }
   std::vector<u8> rgba() const;
 };
 

@@ -150,6 +150,9 @@ struct GpuLightsBuffer {
   float oceanMap[4];
   float oceanLocal[12];
   float oceanFlow[4];
+  float floodOrigin[4];
+  float floodCells[4];
+  float floodEye[4];
   GpuLight lights[kMaxLights];
 };
 static_assert(offsetof(GpuLightsBuffer, lights) % 16 == 0, "std430 aligns Light to 16");
@@ -416,6 +419,7 @@ enum GraphicsShaderIndex : size_t {
   kOceanFrag,
   kLakeVert,
   kLakeFrag,
+  kFloodFrag,
   kGraphicsShaderCount,
 };
 
@@ -427,7 +431,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
 /// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 14;
+constexpr uint32_t kGraphicsPipelines = 15;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -565,6 +569,8 @@ struct LFRenderer {
   VkPipeline oceanPipeline = VK_NULL_HANDLE;
   /// Lake surfaces (lake.vert / lake.frag), drawn after the ocean.
   VkPipeline lakePipeline = VK_NULL_HANDLE;
+  /// Volumetric water's surfaces (lake.vert / flood.frag), after the lakes.
+  VkPipeline floodPipeline = VK_NULL_HANDLE;
 
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.

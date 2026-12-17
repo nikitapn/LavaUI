@@ -133,6 +133,7 @@ final class Engine: @unchecked Sendable {
         var key: WaterMapKey
         var texture: Int32
         var cells: UInt32
+        var layers: UInt32
         var lakes: UInt32 // 0 without lakes
         /// When the change began (systemUptime) and how long it takes.
         var started: Double
@@ -161,6 +162,26 @@ final class Engine: @unchecked Sendable {
     /// about a second.
     private static let waterMapLevel: UInt32 = 4
     private static let surfaceFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_SURFACE_FLOW"] == "1"
+    /// LAVA_FORGE_VOLUME_FLOW=1: the sculpt brush's fourth op pours water
+    /// into the volumetric solver, the only way 3D water appears until the
+    /// lakes can hand theirs over (docs/forge-water.md, W5).
+    static let volumeFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1"
+    private static let floodTick = 0.05 // the solver's tick (lf_cms_flood_step)
+    private static let floodSpacing = 0.5 // metres per cell, the terrain's finest
+    /// A volume's 3D water and what its last finished step left on the GPU.
+    private struct Flood {
+        let handle: OpaquePointer
+        /// The volume it reads: a re-created volume drops it.
+        let vol: OpaquePointer
+        var mesh: UInt32 = 0
+        var grid: Int32 = -1
+        var info = LFCmsFloodGrid()
+        /// Simulated time owed. Capped, so a step slower than real time
+        /// shows as lag instead of a backlog that never clears.
+        var owed: Double = 0
+        var steps = 0
+    }
+    private var floods: [Int32: Flood] = [:]
     // Speed up the clock without increasing the solver step or asking
     // the renderer to publish a full atlas more than once per batch.
     private static let flowSpeed: Double = {
@@ -257,12 +278,100 @@ final class Engine: @unchecked Sendable {
                         ? max(0, pending - Double(ticks) * Self.flowTick) : 0
                 }
                 grounds[id]?.previous = built
-                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes,
+                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, layers: layers, lakes: lakes,
                                          started: ProcessInfo.processInfo.systemUptime,
                                          seconds: lf_cms_water_seconds(built.handle))
                 dirty = true
             }
         }
+    }
+
+    /// Destroy before the volume: a step in flight reads its field.
+    private func dropFlood(_ id: Int32) {
+        guard let flood = floods.removeValue(forKey: id) else { return }
+        lf_cms_flood_destroy(flood.handle)
+        if let renderer {
+            if flood.mesh != 0 { lf_renderer_destroy_mesh(renderer, flood.mesh) }
+            if flood.grid >= 0 { lf_renderer_destroy_texture(renderer, flood.grid) }
+        }
+    }
+
+    private func pour(nodeID: Int32, at point: Vec3, radius: Float) {
+        guard let entry = cmsVolumes[nodeID] else { return }
+        if let flood = floods[nodeID], flood.vol != entry.vol { dropFlood(nodeID) }
+        if floods[nodeID] == nil {
+            guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing) else { return }
+            floods[nodeID] = Flood(handle: handle, vol: entry.vol)
+        }
+        if let handle = floods[nodeID]?.handle {
+            lf_cms_flood_pour(handle, point.x, point.y, point.z, radius)
+        }
+        dirty = true
+    }
+
+    /// Publish what each finished step left, then start the next with the
+    /// time owed since; `delta` 0 while paused only publishes.
+    private func stepFloods(delta: Double) {
+        for id in Array(floods.keys) {
+            guard var flood = floods[id] else { continue }
+            guard cmsVolumes[id]?.vol == flood.vol else {
+                dropFlood(id)
+                continue
+            }
+            var error = [CChar](repeating: 0, count: 256)
+            switch lf_cms_flood_poll(flood.handle, &error, error.count) {
+            case 1: publishFlood(&flood)
+            case -1: log("flood: \(cText(error))")
+            default: break
+            }
+            flood.owed = min(flood.owed + delta, 4 * Self.floodTick)
+            let ticks = UInt32(flood.owed / Self.floodTick)
+            // The grid of widespread water is sent around the eye.
+            let eye = worldMatrix(of: id)?.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
+            if ticks > 0, lf_cms_flood_step(flood.handle, ticks, eye.x, eye.y, eye.z) == 1 {
+                flood.owed -= Double(ticks) * Self.floodTick
+            }
+            floods[id] = flood
+        }
+    }
+
+    private func publishFlood(_ flood: inout Flood) {
+        guard let renderer else { return }
+        var error = [CChar](repeating: 0, count: 256)
+        var vertices: UnsafePointer<LFCmsVertex>?
+        var indices: UnsafePointer<UInt32>?
+        var vertexCount: UInt32 = 0
+        var indexCount: UInt32 = 0
+        lf_cms_flood_mesh(flood.handle, &vertices, &vertexCount, &indices, &indexCount)
+        var mesh: UInt32 = 0
+        if let vertices, let indices, indexCount > 0 {
+            // LFCmsVertex is LFVertex byte for byte.
+            mesh = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
+                lf_renderer_create_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
+            }
+            if mesh == 0 { log("flood mesh upload: \(cText(error))") }
+        }
+        var info = LFCmsFloodGrid()
+        var grid: Int32 = -1
+        if let bytes = lf_cms_flood_grid(flood.handle, &info) {
+            grid = lf_renderer_create_texture_rgba8(renderer, bytes, info.width, info.height, 0,
+                                                    &error, error.count)
+            if grid < 0 { log("flood grid upload: \(cText(error))") }
+        }
+        if flood.mesh != 0 { lf_renderer_destroy_mesh(renderer, flood.mesh) }
+        if flood.grid >= 0 { lf_renderer_destroy_texture(renderer, flood.grid) }
+        flood.mesh = mesh
+        flood.grid = grid
+        flood.info = info
+        flood.steps += 1
+        // About every five seconds of simulation: the balance and the cost.
+        if flood.steps % 25 == 1 {
+            let st = lf_cms_flood_stats(flood.handle)
+            log(String(format: "flood: %.3f m³ poured, %.3f held, %.3f pending, error %.2e; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
+                       st.added, st.stored, st.pending, st.error, st.bricks, st.substeps, st.residual,
+                       st.max_speed, Double(st.seconds) * 1000))
+        }
+        dirty = true
     }
 
     private func destroyWaterMap(_ map: WaterMap) {
@@ -1710,6 +1819,7 @@ final class Engine: @unchecked Sendable {
                     lf_renderer_destroy_mesh(renderer, mesh.handle)
                 }
             }
+            dropFlood(id)
             lf_cms_destroy(entry.vol)
             cmsVolumes.removeValue(forKey: id)
         }
@@ -1877,7 +1987,10 @@ final class Engine: @unchecked Sendable {
         guard let vol = lf_cms_create() else { return [] }
         invalidateCmsUploads(nodeID: node.id, renderer: renderer)
         let previous = cmsVolumes.removeValue(forKey: node.id)
-        if let old = previous { lf_cms_destroy(old.vol) }
+        if let old = previous {
+            dropFlood(node.id)
+            lf_cms_destroy(old.vol)
+        }
         bindCmsDevice(vol, renderer: renderer)
         var entry = CmsEntry(vol: vol, config: cfg)
         if let old = previous {
@@ -1995,6 +2108,10 @@ final class Engine: @unchecked Sendable {
     private func applySculptStroke(nodeID: Int32, localPoint: Vec3) {
         guard let renderer, let entry = cmsVolumes[nodeID] else { return }
         let r = sculptRadius
+        if sculptOp == 3 {
+            if Self.volumeFlow { pour(nodeID: nodeID, at: localPoint, radius: r) }
+            return
+        }
         let addFlag: Int32 = sculptOp == 1 ? 1 : 0
         let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
         if sculptShape == 2 {
@@ -2058,6 +2175,7 @@ final class Engine: @unchecked Sendable {
         switch op {
         case 1: col = (0.25, 0.95, 0.45, 0.95)
         case 2: col = (0.30, 0.80, 1.00, 0.95)
+        case 3: col = (0.20, 0.35, 1.00, 0.95)
         default: col = (1.0, 0.40, 0.25, 0.95)
         }
         let scale = sculptRadius / stamp.halfSize
@@ -2092,6 +2210,7 @@ final class Engine: @unchecked Sendable {
         switch op {
         case 1: col = (0.25, 0.95, 0.45, 0.95) // Add: green
         case 2: col = (0.30, 0.80, 1.00, 0.95) // Paint: cyan
+        case 3: col = (0.20, 0.35, 1.00, 0.95) // Water: blue
         default: col = (1.0, 0.40, 0.25, 0.95) // Carve: orange-red
         }
         func seg(_ a: Vec3, _ b: Vec3) {
@@ -2265,6 +2384,10 @@ final class Engine: @unchecked Sendable {
         }
         if !flyKeys.isEmpty {
             camera.fly(keys: flyKeys, speed: flySpeed, delta: Float(delta))
+            dirty = true
+        }
+        if !floods.isEmpty {
+            stepFloods(delta: paused ? 0 : delta)
             dirty = true
         }
         if !paused {
@@ -2480,25 +2603,39 @@ final class Engine: @unchecked Sendable {
                 let planetRadius = cmsVolumes[node.id].map { Float(lf_cms_planet_radius($0.vol)) } ?? 0
                 // The first planet with a sea level gets the ocean; its centre
                 // is the node's origin in this frame's (eye-relative) space.
+                // A planet with volumetric water and no sea gets its frame
+                // only, for that water.
                 let seaLevel = planetRadius > 0 ? node.voxel?.seaLevel : nil
-                if let seaLevel, ocean == nil {
+                if planetRadius > 0, ocean == nil, seaLevel != nil || floods[node.id] != nil {
                     let w = renderWorlds[i]
                     let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
                     var o = LFOcean()
                     copy([w.c3.x, w.c3.y, w.c3.z], into: &o.center)
-                    o.radius = (planetRadius + seaLevel) * scale
+                    o.radius = (planetRadius + (seaLevel ?? 0)) * scale
+                    o.no_sea = seaLevel == nil ? 1 : 0
                     copy([0.02, 0.085, 0.11], into: &o.color)
                     o.clarity = 1
-                    o.sea_level = seaLevel
+                    o.sea_level = seaLevel ?? 0
                     o.scale = scale
                     // Rows of the world-to-planet rotation: the world
                     // matrix's columns, unscaled.
                     let axes = [Vec3(w.c0.x, w.c0.y, w.c0.z), Vec3(w.c1.x, w.c1.y, w.c1.z),
                                 Vec3(w.c2.x, w.c2.y, w.c2.z)].map { $0.normalized }
                     copy(axes.flatMap { [$0.x, $0.y, $0.z] }, into: &o.to_local)
-                    if let map = waterMap(for: node, seaLevel: seaLevel, volume: cmsVolumes[node.id]?.vol) {
+                    if let flood = floods[node.id] {
+                        o.flood = flood.mesh
+                        if flood.grid >= 0 {
+                            o.flood_grid = flood.grid
+                            o.flood_origin = flood.info.origin
+                            o.flood_cells = flood.info.cells
+                            o.flood_tiles = flood.info.tiles
+                            o.flood_spacing = flood.info.spacing
+                        }
+                    }
+                    if let seaLevel, let map = waterMap(for: node, seaLevel: seaLevel, volume: cmsVolumes[node.id]?.vol) {
                         o.water_map = map.texture
                         o.water_map_cells = map.cells
+                        o.water_layers = map.layers
                         o.lakes = map.lakes
                         o.water_progress = map.progress(at: ProcessInfo.processInfo.systemUptime)
                         if o.water_progress < 1 { dirty = true }
@@ -2517,9 +2654,11 @@ final class Engine: @unchecked Sendable {
                     copy([node.color.x, node.color.y, node.color.z, node.color.w], into: &instance.color)
                     copy([chunk.origin.x, chunk.origin.y, chunk.origin.z], into: &instance.voxel_origin)
                     instance.voxel_planet_radius = planetRadius
-                    if let seaLevel {
+                    // The planet whose frame the ocean carries, sea or not:
+                    // its ground can stand in volumetric water.
+                    if seaLevel != nil || oceanNode == node.id {
                         instance.voxel_ocean = 1
-                        instance.voxel_sea_level = seaLevel
+                        instance.voxel_sea_level = seaLevel ?? 0
                     }
                     instance.mesh = chunk.handle
                     instance.checker = node.checker

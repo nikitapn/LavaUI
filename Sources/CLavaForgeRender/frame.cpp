@@ -253,7 +253,9 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
   // radius cancels to metres of error near the surface.
   std::memset(dst->oceanSphere, 0, sizeof dst->oceanSphere + sizeof dst->oceanParams +
                                    sizeof dst->oceanColor + sizeof dst->oceanMap +
-                                   sizeof dst->oceanLocal + sizeof dst->oceanFlow);
+                                   sizeof dst->oceanLocal + sizeof dst->oceanFlow +
+                                   sizeof dst->floodOrigin + sizeof dst->floodCells +
+                                   sizeof dst->floodEye);
   if (ocean.radius > 0) {
     double d2 = 0;
     for (int i = 0; i < 3; ++i) {
@@ -267,7 +269,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanSphere[3] = ocean.radius;
     dst->oceanParams[0] = float(std::sqrt(d2) - double(ocean.radius));
     dst->oceanParams[1] = ocean.time;
-    dst->oceanParams[2] = 1.0f;
+    dst->oceanParams[2] = ocean.no_sea ? 0.0f : 1.0f; // oceanOn(): a sea to draw
     dst->oceanParams[3] = ocean.clarity > 0 ? ocean.clarity : 1.0f;
     const bool mapped = ocean.water_map >= 0 && ocean.water_map_cells > 0;
     dst->oceanMap[0] = mapped ? float(ocean.water_map) : -1.0f;
@@ -275,11 +277,32 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanMap[2] = ocean.sea_level;
     dst->oceanMap[3] = ocean.scale > 0 ? ocean.scale : 1.0f;
     dst->oceanFlow[0] = mapped && ocean.water_progress < 1 ? std::max(ocean.water_progress, 0.0f) : 1.0f;
+    // The bed layer's first row (water.glsl's waterDepthAt), 0 for none.
+    const uint32_t levels = dst->oceanFlow[0] < 1 ? 2 : 1;
+    dst->oceanFlow[1] = mapped && ocean.water_layers > levels
+                            ? float((ocean.water_layers - 1) * ocean.water_map_cells) : 0.0f;
     bool zero = true;
     for (float x : ocean.to_local) zero = zero && x == 0;
     for (int r = 0; r < 3; ++r)
       for (int c = 0; c < 3; ++c)
         dst->oceanLocal[4 * r + c] = zero ? float(r == c) : ocean.to_local[3 * r + c];
+    if (ocean.flood_spacing > 0 && ocean.flood_grid >= 0 && ocean.flood_tiles > 0) {
+      // The eye in planet space, in double: the inverse of the planet's
+      // frame (oceanWorldOffset) applied to its offset from the centre.
+      const double scale = ocean.scale > 0 ? ocean.scale : 1.0;
+      double eye[3] = {0, 0, 0};
+      for (int r = 0; r < 3; ++r)
+        for (int c = 0; c < 3; ++c)
+          eye[r] += double(dst->oceanLocal[4 * r + c]) * (double(camera.eye[c]) - double(ocean.center[c]));
+      for (int i = 0; i < 3; ++i) {
+        dst->floodOrigin[i] = float(double(ocean.flood_origin[i]) * ocean.flood_spacing);
+        dst->floodCells[i] = float(ocean.flood_cells[i]);
+        dst->floodEye[i] = float(eye[i] / scale);
+      }
+      dst->floodOrigin[3] = ocean.flood_spacing;
+      dst->floodCells[3] = float(ocean.flood_grid);
+      dst->floodEye[3] = float(ocean.flood_tiles);
+    }
   }
   dst->envTexIndex = envTexIndex;
   dst->envMaxLod = envMaxLod;
@@ -766,21 +789,32 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       if (isFirst && !showNormals && ocean.radius > 0 && oceanPipeline) {
         vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, oceanPipeline);
         vkCmdDraw(b.cmd, 3, 1, 0, 0);
-        if (const Mesh *lakes = ocean.lakes && lakePipeline ? meshes.find(ocean.lakes) : nullptr) {
-          // The lakes' vertices are in planet space: the push carries the
-          // planet's clip transform for them (lake.vert), then the camera's
-          // again for the glass.
-          PushConstants lakePush = push;
-          planetClip(lakePush.viewProj);
-          // How far the lakes have changed (lake.vert), as oceanFlow.x.
-          lakePush.debug[2] = ocean.water_progress < 1 ? std::max(ocean.water_progress, 0.0f) : 1.0f;
-          vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, lakePipeline);
+        // The lakes, then volumetric water: planet-space vertices, so the
+        // push carries the planet's clip transform for them (lake.vert),
+        // then the camera's again for the glass.
+        const Mesh *lakes = ocean.lakes && lakePipeline ? meshes.find(ocean.lakes) : nullptr;
+        const Mesh *flood = ocean.flood && floodPipeline ? meshes.find(ocean.flood) : nullptr;
+        PushConstants planetPush = push;
+        if (lakes || flood) planetClip(planetPush.viewProj);
+        const auto drawPlanetMesh = [&](VkPipeline pipe, const Mesh *mesh) {
+          vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
           vkCmdPushConstants(b.cmd, layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-                             0, sizeof lakePush, &lakePush);
-          vkCmdBindVertexBuffers(b.cmd, 0, 1, &lakes->vertices.buffer, &zero);
-          vkCmdBindIndexBuffer(b.cmd, lakes->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-          vkCmdDrawIndexed(b.cmd, lakes->indexCount, 1, 0, 0, 0);
+                             0, sizeof planetPush, &planetPush);
+          vkCmdBindVertexBuffers(b.cmd, 0, 1, &mesh->vertices.buffer, &zero);
+          vkCmdBindIndexBuffer(b.cmd, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+          vkCmdDrawIndexed(b.cmd, mesh->indexCount, 1, 0, 0, 0);
+        };
+        if (lakes) {
+          // How far the lakes have changed (lake.vert), as oceanFlow.x.
+          planetPush.debug[2] = ocean.water_progress < 1 ? std::max(ocean.water_progress, 0.0f) : 1.0f;
+          drawPlanetMesh(lakePipeline, lakes);
+        }
+        if (flood) {
+          planetPush.debug[2] = 1.0f; // settled: no lift (lake.vert)
+          drawPlanetMesh(floodPipeline, flood);
+        }
+        if (lakes || flood) {
           vkCmdPushConstants(b.cmd, layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                              0, sizeof push, &push);

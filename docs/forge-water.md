@@ -3,8 +3,10 @@
 **W1 is the default.** Forge tracks finite lake volumes in memory and
 [draws the resulting water levels](forge-planet-assets.md#ocean).
 [W2 surface flow](#w2-cpu-prototype) is available for testing. The
-[W3 volumetric solver](#w3-cpu-reference) runs in tests only. W4–W8
-are proposed work. The existing scene and save formats remain unchanged.
+[W3 volumetric solver](#w3-cpu-reference) runs in the editor behind a flag,
+[drawn and queried by position](#w4-local-surfaces-and-underwater-queries)
+since W4. W5–W8 are proposed work. The existing scene and save formats
+remain unchanged.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
 bed from below. Water should fall into the cave, run through a tunnel and
@@ -175,8 +177,9 @@ retains water without a volume loss.
 ## W3 CPU reference
 
 [VolumeFlow](../Sources/CLavaForgeCMS/voxel/cms/volume_flow.cpp) is the
-CPU reference for [volumetric flow](#volumetric-flow). Nothing in the
-engine calls it yet. Coupling it to reservoirs and surface tiles is W5.
+CPU reference for [volumetric flow](#volumetric-flow). Since W4 the
+engine runs it for poured water only. Coupling it to reservoirs and
+surface tiles is W5.
 It takes any CMS density function, negative in rock, and a gravity field:
 uniform, or radial toward a planet centre.
 
@@ -243,6 +246,65 @@ optimised Meson objects. Still open:
 - sleeping;
 - a faster preconditioner;
 - the smallest reliable tunnel width.
+
+## W4 local surfaces and underwater queries
+
+Start the editor with volumetric water enabled. The sculpt brush gains a
+fourth operation, Water, which pours a ball of the brush's radius into
+the volumetric solver. Pour above a cliff or a pit to make a waterfall.
+Poured water counts as a source in the balance.
+
+```sh
+./build-debug.sh --product LavaForgeEngine
+LAVA_FORGE_VOLUME_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
+```
+
+- [`lf_cms_flood_*`](../Sources/CLavaForgeCMS/include/lava_forge_cms.h)
+  wraps `VolumeFlow` over the volume's field at 0.5 m cells, falling
+  toward the planet's centre. A step runs on its own thread and first
+  follows the edit log, as `lf_cms_ground_follow` does. Edits, saves and
+  new fields wait for a step in flight. A step never starts while a cut is
+  meshing, and a view refresh that had to back off makes the next step
+  wait for it, so a slow flood cannot starve the terrain's LOD.
+- [Surface Nets](../Sources/CLavaForgeCMS/voxel/cms/volume_surface.cpp)
+  meshes the half-full level of the liquid fraction over cell centres.
+  Rock takes the fullest fraction of its nearest open neighbours, so
+  water against a floor or a wall has no surface there. The free surface
+  runs on into the rock, which hides it. `flood.frag` shades it as the
+  lakes are shaded, facing along the mesh normal.
+- A grid of liquid fractions, a byte per cell and four cells to an RGBA8
+  texel, answers position queries. Ground marches its view ray through
+  it and its column above, so only the water actually in between tints
+  it. The grid covers at most 256 cells along each axis, around the eye
+  when the water spreads wider.
+- The water's far side is discarded unless the eye is in the water. The
+  ground behind already carries that water's tint.
+- A planet without a sea still gets the ocean's frame for this water
+  (`LFOcean::no_sea`), with no sea or lakes drawn.
+
+The lake and sea map now also queries by position. Its atlas gains a
+last layer holding each cell's bed, the lowest ground at its corners.
+Ground more than 4 m below the bed is under rock, so a sealed chamber
+25 m under the sea floor stays dry. The margin covers ground between
+the lattice's corners. Edited ground follows the column tops, as the
+basins do. Chambers closer to the bed than the margin are still tinted.
+
+Run the [tests](../Sources/CLavaForgeCMS/tests/test_volume_surface.cpp)
+under `CmsVolumeSurface*:CmsFlood*`. They cover a pool's flat top with
+no wall faces, a closed hanging block facing out, the grid's packing and
+window, and a pour that settles in a pit and survives filling the pit
+back in.
+
+Still open in W4:
+- Water poured on a slope creeps on as a film. Every brick it reached
+  stays allocated until W7 sleeps it, so steps grow from 30 ms to over a
+  second in a debug build.
+- Discrete pours fall as separate blobs rather than a sheet. Thin films
+  under half full have no surface.
+- A waterfall seen against the sky is only its reflection, with no foam
+  or spray (W8).
+- Nothing masks lake surfaces where 3D water owns the same water, since
+  no handover exists before W5.
 
 ## Extending the water map
 
