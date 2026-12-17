@@ -175,6 +175,13 @@ typedef struct LFCmsWater LFCmsWater;
 LFCmsWater *lf_cms_ground_water(const LFCmsGround *ground, double sea_level,
                                 const LFCmsWater *previous, float progress,
                                 char *error, size_t error_capacity);
+/// Experimental CPU surface solver. Carry volume and momentum forward from
+/// the last accepted flow snapshot. One tick is 50 ms. Zero applies terrain
+/// changes without advancing time. Shares the atlas, mesh and trim API.
+LFCmsWater *lf_cms_ground_flow(const LFCmsGround *ground, double sea_level,
+                               const LFCmsWater *previous, uint32_t ticks,
+                               char *error, size_t error_capacity);
+int32_t lf_cms_water_moving(const LFCmsWater *water);
 /// Cubic metres since seeding. The fixed sea lies outside the balance.
 /// Runoff collects spills on planets with no sea. Includes dry basins.
 typedef struct LFCmsWaterStats {

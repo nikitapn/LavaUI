@@ -120,6 +120,10 @@ final class Engine: @unchecked Sendable {
         // Keep accepted volumes across renderer replacement. Loading a
         // scene creates a new ground even for the same path and node ID.
         var previous: BuiltWater?
+        // Reuse the immutable terrain between batches. The loop only
+        // mutates ground, and invalidates this copy when an edit lands.
+        var flowGround: Ground?
+        var pendingFlowTime = 0.0
         var planet: String
         var ground: Ground?
         var edits = 0
@@ -156,6 +160,14 @@ final class Engine: @unchecked Sendable {
     /// 64 << 4 cells per face edge: about 15 m on a 10 km planet, built in
     /// about a second.
     private static let waterMapLevel: UInt32 = 4
+    private static let surfaceFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_SURFACE_FLOW"] == "1"
+    // Speed up the clock without increasing the solver step or asking
+    // the renderer to publish a full atlas more than once per batch.
+    private static let flowSpeed: Double = {
+        let value = ProcessInfo.processInfo.environment["LAVA_FORGE_FLOW_SPEED"].flatMap(Double.init) ?? 8
+        return value.isFinite ? min(32, max(0.25, value)) : 8
+    }()
+    private static let flowTick = 0.05 / flowSpeed
 
     private func buildGround(node id: Int32, planet path: String) {
         guard let planet = planets[path], let generation = grounds[id]?.generation else { return }
@@ -182,7 +194,11 @@ final class Engine: @unchecked Sendable {
         guard !buildingWaterMaps.contains(id), let ground = grounds[id]?.ground,
               grounds[id]?.planet == key.planet else { return }
         // The job floods a copy: the loop thread keeps following edits.
-        guard let copy = lf_cms_ground_copy(ground.handle).map({ Ground($0) }) else { return }
+        guard let copy = grounds[id]?.flowGround ?? lf_cms_ground_copy(ground.handle).map({ Ground($0) }) else { return }
+        if Self.surfaceFlow { grounds[id]?.flowGround = copy }
+        // Bound a job's work. Debit only accepted ticks so a stale result
+        // discarded after sculpting cannot lose simulation time.
+        let ticks = UInt32(min(128, (grounds[id]?.pendingFlowTime ?? 0) / Self.flowTick))
         // An edit changes the water from what is on screen, over time; a new
         // planet or sea level replaces it at once.
         let shown = waterMaps[id].flatMap {
@@ -194,9 +210,10 @@ final class Engine: @unchecked Sendable {
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
             // `previous` stays alive, and is only read, while the closure holds it.
-            let built = lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress,
-                                            &error, error.count)
-                .map { BuiltWater($0) }
+            let handle = Self.surfaceFlow
+                ? lf_cms_ground_flow(copy.handle, Double(key.seaLevel), previous?.handle, ticks, &error, error.count)
+                : lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress, &error, error.count)
+            let built = handle.map { BuiltWater($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
                 buildingWaterMaps.remove(id)
@@ -235,6 +252,10 @@ final class Engine: @unchecked Sendable {
                 }
                 lf_cms_water_trim(built.handle)
                 if let old = waterMaps[id] { destroyWaterMap(old) }
+                if Self.surfaceFlow, let pending = grounds[id]?.pendingFlowTime {
+                    grounds[id]?.pendingFlowTime = lf_cms_water_moving(built.handle) != 0
+                        ? max(0, pending - Double(ticks) * Self.flowTick) : 0
+                }
                 grounds[id]?.previous = built
                 waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes,
                                          started: ProcessInfo.processInfo.systemUptime,
@@ -261,7 +282,10 @@ final class Engine: @unchecked Sendable {
         }
         if let generation = grounds[node.id]?.generation, let ground = grounds[node.id]?.ground {
             // -1 while the volume generates or cuts: the next frame retries.
-            if let volume, lf_cms_ground_follow(ground.handle, volume) == 1 { grounds[node.id]?.edits += 1 }
+            if let volume, lf_cms_ground_follow(ground.handle, volume) == 1 {
+                grounds[node.id]?.edits += 1
+                grounds[node.id]?.flowGround = nil
+            }
             let key = WaterMapKey(generation: generation, planet: path, seaLevel: seaLevel,
                                   edits: grounds[node.id]?.edits ?? 0)
             if wantedWaterMaps[node.id] != key { requestWaterMap(node: node.id, key: key) }
@@ -2245,6 +2269,17 @@ final class Engine: @unchecked Sendable {
         }
         if !paused {
             time += delta
+            // Drive flow even if the camera is in orbit. Publish at most
+            // five full atlases per second while this path is experimental.
+            if Self.surfaceFlow {
+                for (id, key) in wantedWaterMaps {
+                    guard let previous = grounds[id]?.previous, lf_cms_water_moving(previous.handle) != 0 else { continue }
+                    grounds[id]?.pendingFlowTime += delta
+                    if (grounds[id]?.pendingFlowTime ?? 0) >= max(0.2, Self.flowTick) && !buildingWaterMaps.contains(id) {
+                        requestWaterMap(node: id, key: key)
+                    }
+                }
+            }
             pendingSimDt = min(pendingSimDt + Float(delta), 0.05)
             scripts.run(&scene, authored: authored, time: time, delta: delta)
             dirty = true

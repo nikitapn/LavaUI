@@ -2,6 +2,9 @@
 
 #include "voxel/cms/water_map.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace cms::water {
 
 // The lattice of `n` intervals per face edge, one slot per (face, i, j).
@@ -69,6 +72,25 @@ template <class Visit> void forNeighbours(const Lattice& lat, size_t s, Visit&& 
       if ((!di && !dj) || ni < 0 || nj < 0 || ni > i32(lat.n) || nj > i32(lat.n)) continue;
       visit(lat.slot(face, u32(ni), u32(nj)));
     }
+}
+
+// Solid angle of a rectangle on a unit cube face, integrated between the
+// midpoints to adjacent vertices. Edge and corner vertices own pieces on
+// two or three faces. A partially wet cell contributes only its wet pieces.
+inline double footprint(const Lattice& lat, u32 slot, double radius) {
+  const auto integral = [](double u, double v) {
+    return std::atan2(u * v, std::sqrt(1 + u * u + v * v));
+  };
+  double omega = 0;
+  forTwins(lat, slot, [&](size_t t) {
+    const auto [face, i, j] = water::locate(lat, t);
+    const double step = 1.0 / lat.n;
+    const double u = 2 * i * step - 1, v = 2 * j * step - 1;
+    const double l = std::max(-1.0, u - step), r = std::min(1.0, u + step);
+    const double b = std::max(-1.0, v - step), a = std::min(1.0, v + step);
+    omega += integral(r, a) - integral(l, a) - integral(r, b) + integral(l, b);
+  });
+  return omega * radius * radius;
 }
 
 } // namespace cms::water

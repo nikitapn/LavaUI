@@ -13,6 +13,7 @@
 #include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "voxel/cms/water_map.hpp"
+#include "voxel/cms/surface_flow.hpp"
 #include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -720,6 +721,7 @@ double lf_cms_planet_outer_radius(const LFCmsPlanet* planet) {
 
 struct LFCmsWater {
   cms::WaterState state;
+  std::optional<cms::SurfaceFlow> flow;
   cms::ContentId planet;
   cms::WaterChange change;
   std::vector<u8> atlas;
@@ -840,6 +842,45 @@ int32_t lf_cms_ground_follow(LFCmsGround* ground, LFCmsVolume* vol) try {
   return 0;
 }
 
+static LFCmsWater* publishWater(std::unique_ptr<LFCmsWater> water, double radius) {
+  const cms::LakeMesh lakes = cms::lakeSurfaces(water->change, radius);
+  water->atlas = water->change.rgba();
+  water->vertices.resize(lakes.positions.size());
+  for (size_t v = 0; v < lakes.positions.size(); ++v) {
+    const auto& p = lakes.positions[v];
+    const auto& n = lakes.normals[v];
+    water->vertices[v] = LFCmsVertex{{float(p.x), float(p.y), float(p.z)},
+                                     {float(n.x), float(n.y), float(n.z)}, {lakes.lift[v], 0}};
+  }
+  water->indices = lakes.indices;
+  return water.release();
+}
+
+LFCmsWater* lf_cms_ground_flow(const LFCmsGround* ground, double sea_level,
+                               const LFCmsWater* previous, uint32_t ticks,
+                               char* error, size_t error_capacity) {
+  try {
+    if (!ground || !std::isfinite(float(sea_level))) throw std::invalid_argument("invalid surface flow ground");
+    auto water = std::make_unique<LFCmsWater>();
+    water->planet = ground->planet;
+    if (previous && previous->flow && previous->planet == ground->planet &&
+        previous->change.cells == ground->ground.cells() && previous->change.seaLevel == float(sea_level))
+      water->flow = previous->flow;
+    else
+      water->flow.emplace(ground->ground, float(sea_level));
+    water->flow->advance(ground->ground, ticks);
+    water->change = cms::changeWater(nullptr, 1, water->flow->map(ground->ground), {});
+    return publishWater(std::move(water), ground->ground.radius());
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+int32_t lf_cms_water_moving(const LFCmsWater* water) {
+  return water && water->flow && water->flow->moving();
+}
+
 LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
                                 const LFCmsWater* previous, float progress, char* error,
                                 size_t error_capacity) {
@@ -854,17 +895,7 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     water->state = std::move(snapshot.state);
     water->change = cms::changeWater(previous ? &previous->change : nullptr, progress, std::move(snapshot.map),
                                      cms::cellBeds(ground->ground));
-    const cms::LakeMesh lakes = cms::lakeSurfaces(water->change, ground->ground.radius());
-    water->atlas = water->change.rgba();
-    water->vertices.resize(lakes.positions.size());
-    for (size_t v = 0; v < lakes.positions.size(); ++v) {
-      const auto& p = lakes.positions[v];
-      const auto& n = lakes.normals[v];
-      water->vertices[v] = LFCmsVertex{{float(p.x), float(p.y), float(p.z)},
-                                       {float(n.x), float(n.y), float(n.z)}, {lakes.lift[v], 0}};
-    }
-    water->indices = lakes.indices;
-    return water.release();
+    return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
     return nullptr;
@@ -873,6 +904,12 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
 
 LFCmsWaterStats lf_cms_water_stats(const LFCmsWater* water) {
   if (!water) return {};
+  if (water->flow) {
+    const auto& f = *water->flow;
+    const double stored = f.stored();
+    return {0, f.initial(), stored, f.oceanIn(), f.oceanOut(), 0,
+            stored + f.oceanOut() - f.oceanIn() - f.initial()};
+  }
   const auto& s = water->state;
   return {u32(s.basins.size()), s.initial, s.stored(), s.oceanIn, s.oceanOut, s.runoff, s.error()};
 }

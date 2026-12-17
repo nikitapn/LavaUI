@@ -44,24 +44,7 @@ using water::forTwins;
 using water::forNeighbours;
 constexpr u32 outside = WaterBasin::outside;
 
-// Solid angle of a rectangle on a unit cube face, integrated between the
-// midpoints to adjacent vertices. Edge and corner vertices own pieces on
-// two or three faces. A partially wet cell contributes only its wet pieces.
-double footprint(const Lattice& lat, u32 slot, double radius) {
-  const auto integral = [](double u, double v) {
-    return std::atan2(u * v, std::sqrt(1 + u * u + v * v));
-  };
-  double omega = 0;
-  forTwins(lat, slot, [&](size_t t) {
-    const auto [face, i, j] = water::locate(lat, t);
-    const double step = 1.0 / lat.n;
-    const double u = 2 * i * step - 1, v = 2 * j * step - 1;
-    const double l = std::max(-1.0, u - step), r = std::min(1.0, u + step);
-    const double b = std::max(-1.0, v - step), a = std::min(1.0, v + step);
-    omega += integral(r, a) - integral(l, a) - integral(r, b) + integral(l, b);
-  });
-  return omega * radius * radius;
-}
+using water::footprint;
 
 // Each discovery points back towards an earlier one. Skip dry stretches
 // of the path so the outlet of a depression knows which pool receives it.

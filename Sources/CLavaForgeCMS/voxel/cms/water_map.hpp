@@ -58,6 +58,7 @@ public:
   float base(size_t slot) const { return base_[slot]; }
   float height(size_t slot) const;
   bool edited() const { return !delta_.empty(); }
+  const auto& deltas() const { return delta_; }
 
   // Every slot whose column, the ray from the planet's centre through it,
   // may cross the box, with that ray's unit direction (the same for each

@@ -229,6 +229,11 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
   ASSERT_TRUE(initial) << error;
   lf_cms_water_trim(initial);
+  auto* still = lf_cms_ground_flow(ground, 0, nullptr, 4, error, sizeof error);
+  ASSERT_TRUE(still) << error;
+  EXPECT_FALSE(lf_cms_water_moving(still));
+  EXPECT_NEAR(lf_cms_water_stats(still).stored, lf_cms_water_stats(initial).stored, 1e-6);
+  lf_cms_water_trim(still);
 
   // A trench of spheres from the crater's middle out past its rim, open to
   // the sky above the rim (a buried tunnel would not count) with its floor
@@ -252,6 +257,28 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   EXPECT_GT(drained.stored, 0);
   EXPECT_NEAR(drained.error, 0, 1e-6);
   EXPECT_GT(lf_cms_water_seconds(draining), 0);
+
+  // In W2, the trench receives water over successive snapshots. An
+  // unaccepted job leaves its predecessor unchanged and usable for retry.
+  auto* opened = lf_cms_ground_flow(ground, 0, still, 0, error, sizeof error);
+  ASSERT_TRUE(opened) << error;
+  EXPECT_TRUE(lf_cms_water_moving(opened));
+  EXPECT_FALSE(lf_cms_water_moving(still));
+  lf_cms_water_destroy(still);
+  lf_cms_water_trim(opened);
+  auto* front = lf_cms_ground_flow(ground, 0, opened, 4, error, sizeof error);
+  ASSERT_TRUE(front) << error;
+  const auto active = lf_cms_water_stats(front);
+  EXPECT_TRUE(lf_cms_water_moving(front));
+  EXPECT_EQ(active.ocean_out, 0);
+  EXPECT_NEAR(active.stored, drained.initial, 1e-6);
+  EXPECT_NEAR(active.error, 0, 1e-6);
+  u32 cells = 0, layers = 0;
+  EXPECT_NE(lf_cms_water_atlas(front, &cells, &layers), nullptr);
+  EXPECT_EQ(cells, 128u);
+  EXPECT_EQ(layers, 1u);
+  lf_cms_water_destroy(front);
+  lf_cms_water_destroy(opened);
 
   for (u32 k = 0; k < strokes; ++k) lf_cms_undo(volume);
   EXPECT_EQ(lf_cms_ground_follow(ground, volume), 1);

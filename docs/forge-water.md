@@ -1,7 +1,8 @@
 # Forge planetary water
 
-**W1 implemented.** Forge tracks finite lake volumes in memory and
-[draws the resulting water levels](forge-planet-assets.md#ocean). W2–W8
+**W1 is the default.** Forge tracks finite lake volumes in memory and
+[draws the resulting water levels](forge-planet-assets.md#ocean).
+[W2 surface flow](#w2-cpu-prototype) is available for testing. W3–W8
 are proposed work. The existing scene and save formats remain unchanged.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
@@ -79,7 +80,7 @@ between maps without affecting that state.
 
 W1 computes an equilibrium after each accepted edit batch. A spill
 arrives downstream in that solve. The visible animation shows the change
-in levels. W2 will transport water over time. A buried tunnel still has
+in levels. W2 transports water over time. A buried tunnel still has
 no effect on the surface lattice.
 
 Undo restores terrain and redistributes the current water. It cannot
@@ -95,6 +96,80 @@ from the repository root with a configured Meson build.
 ninja -C build Sources/CLavaForgeCMS/cms_tests
 build/Sources/CLavaForgeCMS/cms_tests --gtest_filter='CmsWater*'
 ```
+
+## W2 CPU prototype
+
+Build the engine, then start the editor in a compositor session with the
+experimental solver enabled.
+
+```sh
+./build-debug.sh --product LavaForgeEngine
+LAVA_FORGE_SURFACE_FLOW=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
+```
+
+Enable Ocean on the planet, unpause, and cut through a lake rim into a
+lower valley. Make the breach several lattice intervals wide. Water
+advances between neighbouring columns, even out of view. Pause stops
+transport. An edit still updates the bed. The same environment variable
+must reach the engine if launching it separately.
+
+The prototype runs at **8× simulated time** by default. Set
+`LAVA_FORGE_FLOW_SPEED=1` for real time or `LAVA_FORGE_FLOW_SPEED=32`
+for a quick drainage test. The engine clamps the multiplier to 0.25–32.
+Leave the solver tick at 50 ms. The multiplier changes the number of
+steps per publication, so increasing speed preserves the integration
+step. Actual speed depends on available worker and rendering time.
+
+[SurfaceFlow](../Sources/CLavaForgeCMS/voxel/cms/surface_flow.cpp) uses
+the original W1 lake volumes before applying terrain edits. The prototype
+promotes all finite lakes to the surface solver once and retains their
+volume and momentum between accepted snapshots. It never runs the W1
+instantaneous spill calculation over a breach. Original ocean samples
+still below sea level provide a fixed boundary. New channels exchange
+water with them through open edges. The balance counts these exchanges.
+
+- A sparse index of 16 × 16 tiles maps physical lattice vertices to
+  columns. A newly wet column creates its neighbouring pipes on the next
+  substep. Seam copies share the same column. Each pair of orthogonal
+  neighbours shares one signed discharge in m³/s, including where U on
+  one cube face meets V on another. The three edges at a cube corner are
+  distinct. The solver uses the same spherical footprints as W1.
+- Each 50 ms tick subdivides for small cell spacing. Accelerate the
+  discharge by the free-surface height difference and apply drag.
+  Limit the cross section to the water above the higher bed and cap
+  its depth at one pipe length. Scale all outgoing transfers together
+  against the volume at the beginning of the step. Apply the same
+  transfer at both endpoints. Keep even sub-threshold residual water
+  in the balance. Drag is 0.10 per second. The map omits films at or
+  below 1 cm so a trace of runoff cannot hold four full quads above
+  the downhill bed. It also skips projecting a corner across a slope
+  if the flat quad would exaggerate its depth more than twentyfold.
+  Both thresholds affect presentation only.
+- `lf_cms_ground_flow` advances a copy of the accepted snapshot on the
+  water worker. The engine targets five publications per second with
+  up to 128 ticks per batch. It debits elapsed time only when accepting
+  a snapshot. An idle map waits for the next terrain change.
+- The prototype uses the resident W1 elevation lattice and rebuilds the
+  entire atlas and flat lake mesh for each publication. Slopes can look
+  stepped. The solver retains visited cells, and the complete terrain
+  lattice must fit in memory. Dirty patch uploads, sloping surfaces,
+  paging, retirement of quiet tiles and GPU acceleration remain open.
+
+On a local level-4 `Refined.planet` run at sea level 0, the solver held
+59,369 columns in 1,662 tiles including dry neighbours. After lowering
+one bed sample in each large lake, copying the state and advancing four
+ticks took 4–6 ms per batch. Generating the full atlas and mesh took
+54–56 ms more on the CPU, excluding GPU upload. These are measurements
+from one machine with the optimised Meson test objects. They make sparse
+updates the next priority before enabling the prototype by default.
+
+The [flow tests](../Sources/CLavaForgeCMS/tests/test_surface_flow.cpp)
+run under the `CmsWater*` filter above. They cover a dry downstream tile,
+a cube-face crossing, a stationary lake, a sealed coastal channel,
+replaying the same ticks in different batches and an axial brush edit
+that must only sample the face it intersects. A drainage regression checks
+that a small lake wets the slope, the trail clears and the receiving pit
+retains water without a volume loss.
 
 ## Extending the water map
 

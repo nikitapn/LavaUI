@@ -1,0 +1,179 @@
+// Runtime surface flow. Beds are in metres, water budgets in m³.
+#include <gtest/gtest.h>
+
+#include "voxel/cms/surface_flow.hpp"
+
+#include <cmath>
+
+using namespace cms;
+namespace {
+constexpr u32 n = 32;
+constexpr water::Lattice grid{n, n + 1};
+
+u32 slot(u32 face, u32 i, u32 j) {
+  return u32(grid.slot(face, i, j));
+}
+
+void checkBudget(const SurfaceFlow& flow) {
+  EXPECT_NEAR(flow.stored() + flow.oceanOut(), flow.initial() + flow.oceanIn(),
+              1e-10 * std::max(1.0, flow.initial() + flow.oceanIn()));
+}
+
+// A 4 m deep reservoir between high banks. The dry bed at its right runs
+// across the +X/+Y seam. On +Y, +X points along V instead of U.
+WaterGround channel() {
+  return WaterGround(n, 64, [](u32 face, u32 i, u32 j) {
+    if (face == 2 && i == 16 && j == 19) return -1;
+    if (face == 0 && j == 16 && i >= 8 && i < 14) return 4;
+    if (face == 0 && j == 16 && i == 14) return 8;
+    if (face == 0 && j == 16 && i > 14) return 2;
+    if (face == 2 && i == 16 && j >= 20) return 2;
+    return 20;
+  });
+}
+} // namespace
+
+TEST(CmsWaterFlow, StillLakePreservesAtlasAndVolume) {
+  const auto ground = channel();
+  SurfaceFlow flow(ground, 0);
+  const auto original = flood(ground, 0);
+  flow.advance(ground, 300);
+  EXPECT_FALSE(flow.moving());
+  EXPECT_EQ(flow.map(ground).level, original.level);
+  EXPECT_NEAR(flow.depth(slot(0, 13, 16)), 4, 1e-12);
+  EXPECT_DOUBLE_EQ(flow.depth(slot(0, 15, 16)), 0);
+  EXPECT_EQ(flow.discharge(slot(0, 13, 16), slot(0, 14, 16)), 0);
+  EXPECT_LT(flow.columns(), 50u);
+  checkBudget(flow);
+}
+
+TEST(CmsWaterFlow, BreachAdvancesAcrossTilesAndChangesAxesAtSeam) {
+  auto ground = channel();
+  SurfaceFlow flow(ground, 0);
+  flow.advance(ground, 1);
+  const auto tiles = flow.tiles();
+  const auto gate = slot(0, 14, 16), up = slot(0, 13, 16);
+  ground.setDelta(gate, -6);
+  flow.advance(ground, 1);
+  EXPECT_TRUE(flow.moving());
+  EXPECT_GT(flow.depth(gate), 0);
+  EXPECT_DOUBLE_EQ(flow.depth(slot(0, 15, 16)), 0) << "no same-step forwarding";
+  EXPECT_GT(flow.discharge(up, gate), 0);
+  EXPECT_DOUBLE_EQ(flow.discharge(up, gate), -flow.discharge(gate, up));
+  const auto seam = slot(0, n, 16), twin = slot(2, 16, n);
+  bool crossed = false;
+  for (int i = 0; i < 120; ++i) {
+    flow.advance(ground, 10);
+    checkBudget(flow);
+    EXPECT_DOUBLE_EQ(flow.depth(seam), flow.depth(twin));
+    EXPECT_DOUBLE_EQ(flow.discharge(seam, slot(2, 16, n - 1)), flow.discharge(twin, slot(2, 16, n - 1)));
+    if (flow.depth(slot(2, 16, n - 3)) > 0.01) {
+      crossed = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(crossed);
+  EXPECT_GT(flow.tiles(), tiles);
+  EXPECT_LT(flow.depth(up), 4);
+  EXPECT_GT(flow.map(ground).at(2, 16, n - 3), 2);
+  EXPECT_EQ(flow.oceanOut(), 0);
+  EXPECT_EQ(flow.oceanIn(), 0);
+}
+
+TEST(CmsWaterFlow, ResealingASeaChannelRetainsWaterAndStopsExchange) {
+  WaterGround ground(n, 64, [](u32 face, u32 i, u32 j) {
+    if (face == 0 && i == 8 && j == 8) return -2;
+    return face == 0 && i >= 9 && i < 19 && j == 8 ? 10 : 20;
+  });
+  SurfaceFlow flow(ground, 0);
+  for (u32 i = 9; i < 19; ++i) ground.setDelta(slot(0, i, 8), -12);
+  flow.advance(ground, 1);
+  EXPECT_GT(flow.oceanIn(), 0);
+  EXPECT_EQ(flow.depth(slot(0, 18, 8)), 0);
+  flow.advance(ground, 400);
+  EXPECT_GT(flow.depth(slot(0, 18, 8)), 0.1);
+  checkBudget(flow);
+  ground.setDelta(slot(0, 9, 8), 0);
+  flow.advance(ground, 200);
+  const double retained = flow.stored();
+  EXPECT_GT(retained, 0);
+  // A film left on the raised gate can still drain in either direction.
+  // Water below the crest on the landward side must stay there.
+  const double film = flow.depth(slot(0, 9, 8)) * water::footprint(grid, slot(0, 9, 8), 64);
+  const double inflow = flow.oceanIn();
+  flow.advance(ground, 100);
+  EXPECT_EQ(flow.oceanIn(), inflow);
+  EXPECT_GE(flow.stored(), retained - film - 1e-8);
+  checkBudget(flow);
+}
+
+TEST(CmsWaterFlow, CopiesPreserveMomentumAndBatchingDoesNotChangeTime) {
+  auto ground = channel();
+  ground.setDelta(slot(0, 14, 16), -5);
+  SurfaceFlow a(ground, 0);
+  a.advance(ground, 10);
+  auto b = a;
+  a.advance(ground, 50);
+  for (int i = 0; i < 50; ++i) b.advance(ground, 1);
+  EXPECT_EQ(a.map(ground).level, b.map(ground).level);
+  EXPECT_DOUBLE_EQ(a.discharge(slot(0, 13, 16), slot(0, 14, 16)),
+                   b.discharge(slot(0, 13, 16), slot(0, 14, 16)));
+  checkBudget(a);
+  checkBudget(b);
+}
+
+TEST(CmsWaterFlow, AxialBreachOnlySamplesTheReachableFace) {
+  const WaterGround ground(512, 1000, [](u32, u32, u32) { return 0; });
+  size_t visits = 0, unreachable = 0;
+  ground.columnsThrough(vec3(-54, -54, 1006), vec3(54, 54, 1114), [&](size_t slot, const vec3&) {
+    ++visits;
+    if (slot / (513 * 513) != 4) ++unreachable;
+  });
+  EXPECT_EQ(unreachable, 0u);
+  EXPECT_GT(visits, 0u);
+  EXPECT_LT(visits, 1000u);
+}
+
+TEST(CmsWaterFlow, DrainedSlopeClearsWithoutLosingWaterInThePit) {
+  // A perched lake spills down a long slope into a newly excavated pit.
+  // The open valley originally ran all the way to the sea.
+  WaterGround ground(n, 320, [](u32 face, u32 i, u32 j) {
+    if (face != 0 || j != 16 || i < 5 || i > 25) return 110;
+    if (i < 9) return 92;
+    if (i == 9) return 100;
+    return 94 - 6 * int(i - 9);
+  });
+  SurfaceFlow flow(ground, 0);
+  ground.setDelta(slot(0, 9, 16), -10);
+  ground.setDelta(slot(0, 22, 16), -80);
+  bool seen = false;
+  for (int i = 0; i < 600; ++i) {
+    flow.advance(ground, 10);
+    seen |= flow.depth(slot(0, 16, 16)) > 0.01;
+  }
+  EXPECT_TRUE(seen);
+  const auto map = flow.map(ground);
+  for (u32 i = 11; i < 21; ++i) {
+    EXPECT_EQ(map.at(0, i, 16), WaterMap::kDry) << i;
+    EXPECT_LT(flow.depth(slot(0, i, 16)), 0.001) << i;
+  }
+  EXPECT_GT(flow.depth(slot(0, 22, 16)), 1);
+  EXPECT_EQ(flow.oceanOut(), 0);
+  checkBudget(flow);
+}
+
+TEST(CmsWaterFlow, ShallowWaterDoesNotProjectOverACliff) {
+  auto ground = channel();
+  SurfaceFlow flow(ground, 0);
+  // The last two lake columns rise with their beds. A 4 m deep pool
+  // remains visible on top, but cannot project 104 m down the drop.
+  ground.setDelta(slot(0, 12, 16), 104);
+  ground.setDelta(slot(0, 13, 16), 104);
+  ground.setDelta(slot(0, 12, 17), 104);
+  ground.setDelta(slot(0, 13, 17), 104);
+  flow.advance(ground, 0);
+  const auto map = flow.map(ground);
+  EXPECT_FLOAT_EQ(map.at(0, 12, 16), 112);
+  EXPECT_EQ(map.at(0, 13, 16), WaterMap::kDry);
+  checkBudget(flow);
+}

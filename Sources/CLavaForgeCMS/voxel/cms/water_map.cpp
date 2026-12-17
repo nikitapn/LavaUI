@@ -70,9 +70,17 @@ bool WaterGround::setDelta(size_t slot, float delta) {
 void WaterGround::columnsThrough(const vec3& lo, const vec3& hi, const Column& visit) const {
   const Lattice lat{cells_, cells_ + 1};
   const double n = cells_;
+  const double lower[3] = {lo.x, lo.y, lo.z}, upper[3] = {hi.x, hi.y, hi.z};
   for (u32 face = 0; face < 6; ++face) {
     const u32 axis = face / 2, a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
     const double sign = face % 2 ? -1 : 1;
+    // A ray on this face has both tangent coordinates bounded by its
+    // forward distance. Reject impossible faces before the full-face
+    // fallback for boxes crossing a coordinate plane. A small edit on
+    // the Z axis would otherwise trace all of ±X and ±Y.
+    const double far = sign > 0 ? upper[axis] : -lower[axis];
+    if (far <= 0 || lower[a1] > far || upper[a1] < -far ||
+        lower[a2] > far || upper[a2] < -far) continue;
     // A convex box wholly in front of the face's plane projects onto it as
     // the hull of its corners' projections (lattice coordinate i is
     // (p[a1] / |p[axis]| + 1) n / 2); one straddling the plane through the
