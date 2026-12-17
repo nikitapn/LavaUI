@@ -38,6 +38,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/water_map.cpp',
     'voxel/cms/water_basins.cpp',
     'voxel/cms/surface_flow.cpp',
+    'voxel/cms/volume_flow.cpp',
     'voxel/cms/parallel.cpp',
   ]
 
@@ -61,6 +62,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_biome.cpp',
       'tests/test_water_map.cpp',
       'tests/test_surface_flow.cpp',
+      'tests/test_volume_flow.cpp',
     ] + cms_sources,
     cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,

@@ -2,7 +2,8 @@
 
 **W1 is the default.** Forge tracks finite lake volumes in memory and
 [draws the resulting water levels](forge-planet-assets.md#ocean).
-[W2 surface flow](#w2-cpu-prototype) is available for testing. W3–W8
+[W2 surface flow](#w2-cpu-prototype) is available for testing. The
+[W3 volumetric solver](#w3-cpu-reference) runs in tests only. W4–W8
 are proposed work. The existing scene and save formats remain unchanged.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
@@ -170,6 +171,78 @@ replaying the same ticks in different batches and an axial brush edit
 that must only sample the face it intersects. A drainage regression checks
 that a small lake wets the slope, the trail clears and the receiving pit
 retains water without a volume loss.
+
+## W3 CPU reference
+
+[VolumeFlow](../Sources/CLavaForgeCMS/voxel/cms/volume_flow.cpp) is the
+CPU reference for [volumetric flow](#volumetric-flow). Nothing in the
+engine calls it yet. Coupling it to reservoirs and surface tiles is W5.
+It takes any CMS density function, negative in rock, and a gravity field:
+uniform, or radial toward a planet centre.
+
+- Bricks of `8³` cells are keyed by integer brick coordinates and
+  allocated on demand. A brick holding water allocates its 26 neighbours,
+  so a front always has open faces to move into. Each brick caches the
+  indices of its neighbours.
+- Geometry is cut-cell. Eight sub-samples give each cell's open volume
+  and four give each face's aperture, through a smooth step a quarter
+  cell either side of the surface. Below 0.1 % open, a cell or face is
+  rock.
+- Each substep advects wet faces semi-Lagrangian, adds gravity and drag,
+  then projects. Pressure is solved by Jacobi-preconditioned conjugate
+  gradients over liquid cells, warm-started from the last substep.
+  Transport then moves each face's upwind share, scaling a donor's
+  transfers so it never gives more than it holds. Every transfer leaves
+  one cell exactly as it enters another. A cell holding more than its
+  open volume asks the projection to push the excess out.
+- The free surface comes from a height function. A cell is liquid when
+  the water in its column, read up the grid axis nearest to "up", reaches
+  past its centre. Air across a face sits at a ghost-fluid distance θ
+  taken from that height and the face's upward component. Air beside or
+  below the water is atmospheric at its own centre. A column that meets
+  rock while full is pressurised.
+- After projection, velocities extend two layers into air from the
+  liquid, so water resting on the surface moves with it rather than
+  sliding down it. Air cells pour into the room below them, and traces
+  under a millionth of a cell drop through.
+- `setDensity` re-samples the bricks in a box and keeps their water.
+  Water in a cell that closes moves through the new rock to the nearest
+  open cell, up to 16 cells away, or into `pending()`.
+- `stats()` reports bricks, liquid cells, substeps, CG iterations, the
+  worst relative residual and how often the 60 m/s safety limit applied.
+  `added()` equals `stored() + pending()` to rounding.
+
+Treat the rejected approaches as findings. Classifying each cell by its
+own fraction made a smeared surface flicker. A ghost distance taken from
+fractions along each face's own axis, or a floor on θ of 0.1, misplaced
+a surface oblique to the grid. Leaving surface air ballistic let it
+slide. Each of these kept a resting lake circulating at 0.2–1 m/s under
+tilted gravity. Fixing the ghost pressure instead of scaling it with the
+unknown made steps unstable at the gravity wave speed. Merging small cut
+cells into the liquid let a nearly empty sliver blow up to 57 m/s.
+
+The [tests](../Sources/CLavaForgeCMS/tests/test_volume_flow.cpp) run under
+the `*CmsVolumeFlow*` filter at 0.25 m cells. Run them with gravity both
+along the grid and tilted 36° off it.
+
+- A U-pipe's arms lie in different bricks. Within 30 s they hold the
+  same water to within 0.1 m³ aligned, or 0.25 m³ tilted.
+- A pool on a 1.5 m slab leaves the cave beneath it exactly dry. Cut a
+  shaft and over 80 % of the water reaches the cave within 17 s.
+- Raising a floor under water displaces all of it upward.
+- A tilted surface between grid walls and a level surface between tilted
+  walls each come to rest.
+
+Every test checks the volume balance to 1e-9 relative. An aligned pool
+rests at about 1e-8 m/s. With tilted walls, cut cells keep trading traces
+of water at around 2 cm/s RMS. Single sliver faces reach 0.5 m/s at the
+default drag of 0.2 per second. The suite takes about 45 s with the
+optimised Meson objects. Still open:
+- trapped air;
+- velocity momentum carried through edits;
+- sleeping;
+- a faster preconditioner;
+- the smallest reliable tunnel width.
 
 ## Extending the water map
 

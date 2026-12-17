@@ -1,0 +1,776 @@
+#include "voxel/cms/volume_flow.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+
+namespace cms {
+namespace {
+constexpr i64 kBias = i64(1) << 20; // brick keys pack into 21 bits per axis
+// Free-surface ghost distance floor, in cells. A side face of a surface
+// oblique to the grid has a small upward component, so θ often falls far
+// below 0.1 there; clamping it higher misplaces the surface and keeps a
+// resting lake stirring. Lower still only makes the pressure system stiffer.
+constexpr double kThetaMin = 0.01;
+// How far up a column surface() looks for the free surface, in cells.
+// A column full for longer is treated as under a roof: pressurised.
+constexpr u32 kColumn = 32;
+// Below this fraction an air cell's water is residue from the pressure
+// tolerance. It would hover over a still surface, so it drops downhill.
+constexpr double kMist = 1e-6;
+// settle() pours only through a face within ~60° of straight down.
+constexpr double kDownhill = 0.5;
+// maxSpeed() ignores faces whose upwind cell is emptier than this: they
+// carry almost nothing, and on a tilted grid the cut cells of a resting
+// surface keep trading such traces.
+constexpr double kWet = 1e-2;
+// A cut cell or face below this fraction of open space counts as rock.
+constexpr float kClosed = 1e-3f;
+
+u32 nearIndex(int dx, int dy, int dz) { return u32((dx + 1) + 3 * ((dy + 1) + 3 * (dz + 1))); }
+u32 local(i64 x, i64 y, i64 z) {
+  return u32((x & 7) + VolumeFlow::side * ((y & 7) + VolumeFlow::side * (z & 7)));
+}
+} // namespace
+
+VolumeFlow::Gravity VolumeFlow::uniform(d3 g) {
+  return [g](const d3&) { return g; };
+}
+
+VolumeFlow::Gravity VolumeFlow::towards(d3 centre, double g) {
+  return [centre, g](const d3& p) {
+    const d3 d{centre[0] - p[0], centre[1] - p[1], centre[2] - p[2]};
+    const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    if (!(l > 0)) return d3{0, 0, 0};
+    return d3{g * d[0] / l, g * d[1] / l, g * d[2] / l};
+  };
+}
+
+VolumeFlow::VolumeFlow(DensityFn density, Gravity gravity, Settings settings)
+    : density_(std::move(density)), gravity_(std::move(gravity)), set_(settings) {
+  if (!density_ || !gravity_ || !(set_.spacing > 0) || !(set_.tick > 0) || !(set_.cfl > 0))
+    throw std::invalid_argument("invalid volume flow settings");
+}
+
+u64 VolumeFlow::pack(const std::array<i32, 3>& k) {
+  return (u64(k[0] + kBias) << 42) | (u64(k[1] + kBias) << 21) | u64(k[2] + kBias);
+}
+
+u32 VolumeFlow::find(const std::array<i32, 3>& key) const {
+  const auto it = index_.find(pack(key));
+  return it == index_.end() ? none : it->second;
+}
+
+u32 VolumeFlow::ensure(const std::array<i32, 3>& key) {
+  if (const u32 found = find(key); found != none) return found;
+  const u32 id = u32(bricks_.size());
+  bricks_.emplace_back();
+  index_[pack(key)] = id;
+  bricks_[id].key = key;
+  for (int dz = -1; dz <= 1; ++dz)
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) {
+        const u32 other = find({key[0] + dx, key[1] + dy, key[2] + dz});
+        bricks_[id].near[nearIndex(dx, dy, dz)] = other;
+        if (other != none) bricks_[other].near[nearIndex(-dx, -dy, -dz)] = id;
+      }
+  bricks_[id].row.fill(-1);
+  sample(bricks_[id]);
+  return id;
+}
+
+// Cut-cell geometry from sub-samples half a cell apart: eight per cell for
+// its open volume, four per face for its aperture. A smooth step over a
+// quarter cell on each side of the surface keeps thin openings partial
+// instead of flickering between open and shut.
+void VolumeFlow::sample(Brick& b) {
+  const double h = set_.spacing;
+  const d3 o{b.key[0] * side * h, b.key[1] * side * h, b.key[2] * side * h};
+  const auto openAt = [&](double x, double y, double z) {
+    const float d = density_(vec3(float(x), float(y), float(z)));
+    return std::clamp(0.5 + double(d) / (0.5 * h), 0.0, 1.0);
+  };
+  constexpr double sub[2] = {0.25, 0.75};
+  for (i32 z = 0; z < side; ++z)
+    for (i32 y = 0; y < side; ++y)
+      for (i32 x = 0; x < side; ++x) {
+        const u32 c = local(x, y, z);
+        double sum = 0;
+        for (double sz : sub)
+          for (double sy : sub)
+            for (double sx : sub) sum += openAt(o[0] + (x + sx) * h, o[1] + (y + sy) * h, o[2] + (z + sz) * h);
+        const float open = float(sum / 8);
+        b.open[c] = open < kClosed ? 0.0f : open;
+        for (int axis = 0; axis < 3; ++axis) {
+          const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+          const i32 l[3] = {x, y, z};
+          double faceSum = 0;
+          for (double st : sub)
+            for (double ss : sub) {
+              d3 p;
+              p[axis] = o[axis] + l[axis] * h;
+              p[s] = o[s] + (l[s] + ss) * h;
+              p[t] = o[t] + (l[t] + st) * h;
+              faceSum += openAt(p[0], p[1], p[2]);
+            }
+          const float area = float(faceSum / 4);
+          b.area[axis][c] = area < kClosed ? 0.0f : area;
+        }
+      }
+}
+
+VolumeFlow::Ref VolumeFlow::at(i64 x, i64 y, i64 z) const {
+  const u32 b = find({i32(x >> 3), i32(y >> 3), i32(z >> 3)});
+  return {b, local(x, y, z)};
+}
+
+VolumeFlow::Ref VolumeFlow::step(Ref r, int axis, int dir) const {
+  i32 l[3] = {i32(r.cell % side), i32(r.cell / side % side), i32(r.cell / (side * side))};
+  l[axis] += dir;
+  if (l[axis] >= 0 && l[axis] < side) return {r.brick, local(l[0], l[1], l[2])};
+  int d[3] = {0, 0, 0};
+  d[axis] = dir;
+  const u32 other = bricks_[r.brick].near[nearIndex(d[0], d[1], d[2])];
+  return {other, local(l[0], l[1], l[2])};
+}
+
+std::array<i64, 3> VolumeFlow::coords(Ref r) const {
+  const auto& k = bricks_[r.brick].key;
+  return {i64(k[0]) * side + r.cell % side, i64(k[1]) * side + r.cell / side % side,
+          i64(k[2]) * side + r.cell / (side * side)};
+}
+
+double VolumeFlow::capacity(Ref r) const {
+  const double h = set_.spacing;
+  return bricks_[r.brick].open[r.cell] * h * h * h;
+}
+
+double VolumeFlow::fraction(Ref r) const {
+  const double cap = capacity(r);
+  return cap > 0 ? bricks_[r.brick].water[r.cell] / cap : 0;
+}
+
+bool VolumeFlow::usable(Ref lo, Ref hi, int axis) const {
+  return lo.valid() && hi.valid() && bricks_[lo.brick].open[lo.cell] > 0 &&
+         bricks_[hi.brick].open[hi.cell] > 0 && bricks_[hi.brick].area[axis][hi.cell] > 0;
+}
+
+double VolumeFlow::faceVelocity(bool previous, int axis, i64 x, i64 y, i64 z) const {
+  const Ref r = at(x, y, z);
+  if (!r.valid()) return 0;
+  const auto& b = bricks_[r.brick];
+  return (previous ? b.prev : b.u)[axis][r.cell];
+}
+
+// Trilinear in the staggered lattice of `axis` faces: face (i, j, k) of
+// axis 0 sits at (i, j + ½, k + ½) cells, and likewise for the others.
+double VolumeFlow::sampleFace(bool previous, int axis, const d3& p) const {
+  double g[3];
+  for (int a = 0; a < 3; ++a) g[a] = p[a] / set_.spacing - (a == axis ? 0 : 0.5);
+  i64 base[3];
+  double f[3];
+  for (int a = 0; a < 3; ++a) {
+    const double fl = std::floor(g[a]);
+    base[a] = i64(fl);
+    f[a] = g[a] - fl;
+  }
+  double sum = 0;
+  for (int corner = 0; corner < 8; ++corner) {
+    double w = 1;
+    i64 c[3];
+    for (int a = 0; a < 3; ++a) {
+      const int bit = (corner >> a) & 1;
+      c[a] = base[a] + bit;
+      w *= bit ? f[a] : 1 - f[a];
+    }
+    if (w > 0) sum += w * faceVelocity(previous, axis, c[0], c[1], c[2]);
+  }
+  return sum;
+}
+
+double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
+  const double h = set_.spacing;
+  i64 from[3], to[3];
+  for (int a = 0; a < 3; ++a) {
+    from[a] = i64(std::ceil(lo[a] / h - 0.5));
+    to[a] = i64(std::floor(hi[a] / h - 0.5));
+  }
+  double poured = 0;
+  for (i64 z = from[2]; z <= to[2]; ++z)
+    for (i64 y = from[1]; y <= to[1]; ++y)
+      for (i64 x = from[0]; x <= to[0]; ++x) {
+        if (where && !where({(x + 0.5) * h, (y + 0.5) * h, (z + 0.5) * h})) continue;
+        const u32 b = ensure({i32(x >> 3), i32(y >> 3), i32(z >> 3)});
+        const Ref r{b, local(x, y, z)};
+        const double add = capacity(r) - bricks_[b].water[r.cell];
+        if (add <= 0) continue;
+        bricks_[b].water[r.cell] += add;
+        poured += add;
+      }
+  added_ += poured;
+  return poured;
+}
+
+void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
+  if (!density) throw std::invalid_argument("missing density");
+  density_ = std::move(density);
+  const double span = side * set_.spacing;
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    auto& b = bricks_[id];
+    bool touches = true;
+    for (int a = 0; a < 3; ++a)
+      touches = touches && b.key[a] * span <= hi[a] && (b.key[a] + 1) * span >= lo[a];
+    if (touches) sample(b);
+  }
+  // Water in a cell that closed completely moves through the new rock to
+  // the nearest open cell, the roomiest at that distance. Cells that merely
+  // shrank stay over-full until the pressure solve pushes the excess out.
+  constexpr u32 reach = 2 * side; // cells; beyond it the water is pending
+  std::vector<std::pair<Ref, u32>> queue;
+  HashMap<u64, char> seen;
+  const auto cellKey = [&](Ref r) {
+    const auto x = coords(r);
+    return pack({i32(x[0]), i32(x[1]), i32(x[2])});
+  };
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c) {
+      if (bricks_[id].water[c] <= 0 || bricks_[id].open[c] > 0) continue;
+      queue.assign(1, {{id, c}, 0});
+      seen.clear();
+      seen[cellKey({id, c})] = 1;
+      Ref best{none, 0};
+      double room = -1;
+      u32 found = reach + 1;
+      for (size_t q = 0; q < queue.size(); ++q) {
+        const auto [r, d] = queue[q];
+        if (d >= found || d >= reach) break;
+        for (int axis = 0; axis < 3; ++axis)
+          for (int dir : {-1, 1}) {
+            const Ref n = step(r, axis, dir);
+            if (!n.valid() || !seen.emplace(cellKey(n), 1).second) continue;
+            if (bricks_[n.brick].open[n.cell] <= 0) {
+              queue.push_back({n, d + 1});
+              continue;
+            }
+            found = d + 1;
+            const double free = capacity(n) - bricks_[n.brick].water[n.cell];
+            if (free > room) room = free, best = n;
+          }
+      }
+      double& w = bricks_[id].water[c];
+      if (best.valid()) bricks_[best.brick].water[best.cell] += w;
+      else pending_ += w;
+      w = 0;
+    }
+}
+
+void VolumeFlow::halo() {
+  const size_t count = bricks_.size();
+  for (u32 id = 0; id < count; ++id) {
+    if (bricks_[id].haloed) continue;
+    const auto& water = bricks_[id].water;
+    if (std::none_of(water.begin(), water.end(), [](double w) { return w > 0; })) continue;
+    const auto key = bricks_[id].key;
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) ensure({key[0] + dx, key[1] + dy, key[2] + dz});
+    bricks_[id].haloed = true;
+  }
+}
+
+// Advect each wet face semi-Lagrangian, then add gravity and drag. A face
+// with no water on either side carries nothing and rests at zero.
+void VolumeFlow::velocities(double dt) {
+  const double h = set_.spacing;
+  for (auto& b : bricks_) b.prev = b.u;
+  const double damp = 1 / (1 + set_.drag * dt);
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c)
+      for (int axis = 0; axis < 3; ++axis) {
+        const Ref hi{id, c}, lo = step(hi, axis, -1);
+        double& u = bricks_[id].u[axis][c];
+        if (!usable(lo, hi, axis) ||
+            (bricks_[lo.brick].water[lo.cell] <= 0 && bricks_[id].water[c] <= 0)) {
+          u = 0;
+          continue;
+        }
+        const auto x = coords(hi);
+        d3 p, v;
+        for (int a = 0; a < 3; ++a) p[a] = (double(x[a]) + (a == axis ? 0 : 0.5)) * h;
+        for (int a = 0; a < 3; ++a) {
+          if (a == axis) {
+            v[a] = bricks_[id].prev[axis][c];
+            continue;
+          }
+          i64 q[3] = {x[0], x[1], x[2]};
+          double sum = faceVelocity(true, a, q[0], q[1], q[2]);
+          q[a] += 1;
+          sum += faceVelocity(true, a, q[0], q[1], q[2]);
+          q[axis] -= 1;
+          sum += faceVelocity(true, a, q[0], q[1], q[2]);
+          q[a] -= 1;
+          sum += faceVelocity(true, a, q[0], q[1], q[2]);
+          v[a] = sum / 4;
+        }
+        const d3 back{p[0] - dt * v[0], p[1] - dt * v[1], p[2] - dt * v[2]};
+        const d3 g = gravity_(p);
+        u = (sampleFace(true, axis, back) + dt * g[axis]) * damp;
+      }
+}
+
+// Height of the free surface above the centre of cell `r`, in metres
+// along −g: a height function summing fractions up the grid axis closest
+// to "up" while the cells stay wet. A surface smeared over several cells
+// reads the same wherever its water sits within the column, so compaction
+// along the column leaves it unchanged. Infinite when the column meets
+// rock or runs out while still full: the water is under a roof,
+// pressurised. (Starting the sum at the first full cell below, as height
+// functions often do, measured worse against cut walls here.)
+double VolumeFlow::surface(Ref r, const d3& down) const {
+  int axis = 0;
+  for (int a = 1; a < 3; ++a)
+    if (std::abs(down[a]) > std::abs(down[axis])) axis = a;
+  const int up = down[axis] > 0 ? -1 : 1;
+  double sum = 0;
+  bool full = true;
+  Ref cur = r;
+  for (u32 k = 0; k < kColumn; ++k) {
+    const double f = std::clamp(fraction(cur), 0.0, 1.0);
+    if (f < kWet) break;
+    sum += f;
+    full = full && f > 1 - 1e-9;
+    const Ref n = step(cur, axis, up);
+    if (!(up < 0 ? usable(n, cur, axis) : usable(cur, n, axis))) {
+      if (full) return INFINITY;
+      break;
+    }
+    cur = n;
+    if (k + 1 == kColumn && full) return INFINITY;
+  }
+  return (sum - 0.5) * set_.spacing * std::abs(down[axis]);
+}
+
+VolumeFlow::d3 VolumeFlow::downAt(Ref r, double* magnitude) const {
+  const double h = set_.spacing;
+  const auto x = coords(r);
+  const d3 g = gravity_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
+  const double l = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+  if (magnitude) *magnitude = l;
+  return l > 0 ? d3{g[0] / l, g[1] / l, g[2] / l} : d3{0, -1, 0};
+}
+
+// Pressure projection over liquid cells. With π = p·dt/ρ a face moves by
+// −Δπ/h; each row asks the net outflow to match its target: zero, or a
+// share of any excess a cell holds beyond its open volume.
+//
+// Air is at atmospheric pressure on the free surface, a ghost-fluid
+// distance θ (in cells) from the liquid centre along the face. θ comes
+// from the liquid cell's surface height and the face's upward component,
+// so the pressure an air face sees balances gravity along every axis and a
+// resting surface stays at rest however the grid is turned. Air that is
+// not above the surface (a breaking dam, the underside of a falling sheet,
+// a dry cave) is atmospheric at its own centre, θ = 1, and water moves in.
+// θ multiplies the unknown pressure, which keeps the surface implicit:
+// a fixed ghost value would limit steps by the gravity wave speed.
+void VolumeFlow::project(double dt) {
+  const double h = set_.spacing;
+  struct Row {
+    Ref ref;
+    double diag = 0, flux = 0, target = 0;
+    u32 count = 0;
+    std::array<u32, 6> nb;
+    std::array<double, 6> w;
+    bool air = false;
+    double height = 0; // of the free surface above the centre, m
+    d3 down{};         // unit gravity
+    double g = 0;      // its magnitude
+  };
+  std::vector<Row> rows;
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c) {
+      auto& row = bricks_[id].row[c];
+      row = -1;
+      if (bricks_[id].open[c] <= 0) continue;
+      // Liquid when the surface over its column lies above its centre: a
+      // smeared surface is classified as a whole, not cell by cell, so no
+      // cell flickers across a threshold as water settles within it.
+      const double f = fraction({id, c});
+      if (f >= 1 - 1e-9 || (f >= kWet && surface({id, c}, downAt({id, c})) >= 0)) {
+        row = i32(rows.size());
+        rows.push_back({{id, c}});
+      }
+    }
+  stats_.liquid = rows.size();
+  if (rows.empty()) return;
+
+  // θ of the air at `dir` along `axis` from a liquid row.
+  const auto theta = [&](const Row& row, int axis, int dir) {
+    const double up = -dir * row.down[axis] * h;
+    if (!(up > 0) || !(row.height < up)) return 1.0;
+    return std::max(kThetaMin, row.height / up);
+  };
+  for (auto& row : rows) {
+    const Ref r = row.ref;
+    row.down = downAt(r, &row.g);
+    bool besideAir = false;
+    for (int axis = 0; axis < 3 && !besideAir; ++axis)
+      for (int dir : {-1, 1}) {
+        const Ref n = step(r, axis, dir);
+        if (usable(dir < 0 ? n : r, dir < 0 ? r : n, axis) && bricks_[n.brick].row[n.cell] < 0)
+          besideAir = true;
+      }
+    if (besideAir) row.height = surface(r, row.down);
+  }
+  for (auto& row : rows) {
+    const Ref r = row.ref;
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir : {-1, 1}) {
+        const Ref n = step(r, axis, dir);
+        const Ref lo = dir < 0 ? n : r, hi = dir < 0 ? r : n;
+        if (!usable(lo, hi, axis)) continue;
+        const double a = bricks_[hi.brick].area[axis][hi.cell];
+        row.flux += dir * a * h * h * bricks_[hi.brick].u[axis][hi.cell];
+        const i32 other = bricks_[n.brick].row[n.cell];
+        if (other >= 0) {
+          row.diag += a;
+          row.nb[row.count] = u32(other);
+          row.w[row.count++] = a;
+        } else {
+          row.diag += a / theta(row, axis, dir);
+          row.air = true;
+        }
+      }
+    const double excess = bricks_[r.brick].water[r.cell] - capacity(r);
+    row.target = excess > 0 ? 0.5 * excess / dt : 0;
+  }
+
+  // A liquid body with no free surface (a full, sealed chamber) is defined
+  // up to a constant and cannot shed excess. Pin one cell and ask for zero
+  // net flow so the solve stays bounded.
+  std::vector<u32> component(rows.size(), none), queue;
+  for (u32 seed = 0; seed < rows.size(); ++seed) {
+    if (component[seed] != none) continue;
+    queue.assign(1, seed);
+    component[seed] = seed;
+    bool air = false;
+    for (size_t q = 0; q < queue.size(); ++q) {
+      const auto& row = rows[queue[q]];
+      air = air || row.air;
+      for (u32 k = 0; k < row.count; ++k)
+        if (component[row.nb[k]] == none) component[row.nb[k]] = seed, queue.push_back(row.nb[k]);
+    }
+    if (air) continue;
+    for (u32 i : queue) rows[i].target = 0;
+    rows[seed].diag += std::max(rows[seed].diag, 1.0);
+  }
+
+  // Jacobi-preconditioned conjugate gradients, warm-started.
+  const size_t n = rows.size();
+  std::vector<double> x(n), r(n), z(n), p(n), ap(n);
+  const auto multiply = [&](const std::vector<double>& in, std::vector<double>& out) {
+    for (size_t i = 0; i < n; ++i) {
+      double s = rows[i].diag * in[i];
+      for (u32 k = 0; k < rows[i].count; ++k) s -= rows[i].w[k] * in[rows[i].nb[k]];
+      out[i] = s;
+    }
+  };
+  double norm = 0;
+  for (size_t i = 0; i < n; ++i) {
+    x[i] = bricks_[rows[i].ref.brick].pressure[rows[i].ref.cell];
+    const double b = (rows[i].target - rows[i].flux) / h;
+    norm = std::max(norm, std::abs(b));
+    r[i] = b;
+  }
+  multiply(x, ap);
+  for (size_t i = 0; i < n; ++i) r[i] -= ap[i];
+  const double goal = set_.tolerance * std::max(norm, 1e-12);
+  const auto worst = [&] {
+    double m = 0;
+    for (double v : r) m = std::max(m, std::abs(v));
+    return m;
+  };
+  u32 it = 0;
+  double res = worst();
+  if (res > goal) {
+    for (size_t i = 0; i < n; ++i) p[i] = z[i] = r[i] / rows[i].diag;
+    double rz = 0;
+    for (size_t i = 0; i < n; ++i) rz += r[i] * z[i];
+    for (; it < set_.iterations && res > goal; ++it) {
+      multiply(p, ap);
+      double pap = 0;
+      for (size_t i = 0; i < n; ++i) pap += p[i] * ap[i];
+      if (!(pap > 0)) break;
+      const double alpha = rz / pap;
+      for (size_t i = 0; i < n; ++i) x[i] += alpha * p[i], r[i] -= alpha * ap[i];
+      res = worst();
+      double next = 0;
+      for (size_t i = 0; i < n; ++i) z[i] = r[i] / rows[i].diag, next += r[i] * z[i];
+      const double beta = next / rz;
+      rz = next;
+      for (size_t i = 0; i < n; ++i) p[i] = z[i] + beta * p[i];
+    }
+  }
+  stats_.iterations += it;
+  stats_.residual = std::max(stats_.residual, norm > 0 ? res / norm : 0);
+  for (size_t i = 0; i < n; ++i) bricks_[rows[i].ref.brick].pressure[rows[i].ref.cell] = x[i];
+
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c)
+      for (int axis = 0; axis < 3; ++axis) {
+        const Ref hi{id, c}, lo = step(hi, axis, -1);
+        if (!usable(lo, hi, axis)) continue;
+        const i32 rl = bricks_[lo.brick].row[lo.cell], rh = bricks_[id].row[c];
+        if (rl < 0 && rh < 0) continue;
+        // An air side takes the ghost value its liquid neighbour sees.
+        const auto ghost = [&](i32 liquid, int dir) {
+          const double t = theta(rows[size_t(liquid)], axis, dir);
+          return -x[size_t(liquid)] * (1 - t) / t;
+        };
+        const double pl = rl >= 0 ? x[size_t(rl)] : ghost(rh, -1);
+        const double ph = rh >= 0 ? x[size_t(rh)] : ghost(rl, 1);
+        bricks_[id].u[axis][c] -= (ph - pl) / h;
+      }
+  extrapolate();
+  // A safety net, not physics: one runaway face would otherwise shrink
+  // every later substep towards zero. Transport stays bounded and exact.
+  for (auto& b : bricks_)
+    for (int axis = 0; axis < 3; ++axis)
+      for (double& u : b.u[axis])
+        if (std::abs(u) > set_.speedLimit) {
+          u = std::copysign(set_.speedLimit, u);
+          ++stats_.limited;
+        }
+}
+
+// Water in air cells just above the liquid rests on it; left ballistic,
+// gravity's tangential part would slide it down any surface oblique to
+// the grid and keep a lake circulating. Faces with no liquid side within
+// a couple of cells of the liquid take the mean velocity of their known
+// same-axis neighbours instead, layer by layer. Further out, falling water
+// stays ballistic.
+void VolumeFlow::extrapolate() {
+  constexpr u32 layers = 2;
+  for (auto& b : bricks_)
+    for (int axis = 0; axis < 3; ++axis) b.known[axis].fill(0);
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c)
+      for (int axis = 0; axis < 3; ++axis) {
+        const Ref hi{id, c}, lo = step(hi, axis, -1);
+        if (!usable(lo, hi, axis)) continue;
+        if (bricks_[id].row[c] >= 0 || bricks_[lo.brick].row[lo.cell] >= 0) bricks_[id].known[axis][c] = 1;
+      }
+  struct Set {
+    Ref ref;
+    int axis;
+    double u;
+  };
+  std::vector<Set> next;
+  for (u32 layer = 0; layer < layers; ++layer) {
+    next.clear();
+    for (u32 id = 0; id < bricks_.size(); ++id)
+      for (u32 c = 0; c < cells; ++c)
+        for (int axis = 0; axis < 3; ++axis) {
+          if (bricks_[id].known[axis][c]) continue;
+          const Ref hi{id, c}, lo = step(hi, axis, -1);
+          if (!usable(lo, hi, axis)) continue;
+          if (bricks_[id].water[c] <= 0 && bricks_[lo.brick].water[lo.cell] <= 0) continue;
+          double sum = 0;
+          u32 count = 0;
+          for (int a = 0; a < 3; ++a)
+            for (int dir : {-1, 1}) {
+              const Ref n = step(hi, a, dir);
+              if (!n.valid() || !bricks_[n.brick].known[axis][n.cell]) continue;
+              sum += bricks_[n.brick].u[axis][n.cell];
+              ++count;
+            }
+          if (count) next.push_back({hi, axis, sum / count});
+        }
+    if (next.empty()) break;
+    for (const auto& n : next) {
+      bricks_[n.ref.brick].u[n.axis][n.ref.cell] = n.u;
+      bricks_[n.ref.brick].known[n.axis][n.ref.cell] = 1;
+    }
+  }
+}
+
+// Upwind volume transfer through each open face. Every donor's outgoing
+// transfers scale together so it never gives more than it holds, and
+// each transfer leaves one cell exactly as it enters the other.
+void VolumeFlow::transport(double dt) {
+  const double h = set_.spacing;
+  struct Move {
+    Ref from, to;
+    double volume;
+  };
+  std::vector<Move> moves;
+  for (auto& b : bricks_) b.out.fill(0);
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c)
+      for (int axis = 0; axis < 3; ++axis) {
+        const double u = bricks_[id].u[axis][c];
+        if (u == 0) continue;
+        const Ref hi{id, c}, lo = step(hi, axis, -1);
+        if (!usable(lo, hi, axis)) continue;
+        const Ref from = u > 0 ? lo : hi, to = u > 0 ? hi : lo;
+        const double f = std::clamp(fraction(from), 0.0, 1.0);
+        const double v = std::abs(u) * bricks_[id].area[axis][c] * h * h * dt * f;
+        if (!(v > 0)) continue;
+        moves.push_back({from, to, v});
+        bricks_[from.brick].out[from.cell] += v;
+      }
+  for (auto& b : bricks_)
+    for (u32 c = 0; c < cells; ++c)
+      b.out[c] = b.out[c] > b.water[c] ? b.water[c] / b.out[c] : 1;
+  for (const auto& m : moves) {
+    const double v = m.volume * bricks_[m.from.brick].out[m.from.cell];
+    bricks_[m.from.brick].water[m.from.cell] -= v;
+    bricks_[m.to.brick].water[m.to.cell] += v;
+  }
+
+  settle();
+}
+
+// Upwind transport smears a free surface over several cells. The column
+// classification and height function already read such a stack as one
+// surface; compacting it keeps the interface sharp for transport. Pour
+// each air cell into the room of the neighbour below it, through the open
+// face most aligned with gravity (the column's own axis, so no height
+// changes). Mist (pressure-solve residue) drops whole, even into a full
+// cell, whose excess the next projection pushes out. Cells are read
+// before any moves, so water falls at most one cell per substep.
+void VolumeFlow::settle() {
+  const double h = set_.spacing;
+  struct Drop {
+    Ref from, to;
+    double volume;
+  };
+  std::vector<Drop> drops;
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c) {
+      const Ref r{id, c};
+      const double w = bricks_[id].water[c];
+      const double f = fraction(r);
+      if (w <= 0 || bricks_[id].row[c] >= 0) continue; // in the pressure solve
+      const auto x = coords(r);
+      const d3 g = gravity_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
+      const double gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+      Ref best{none, 0};
+      double along = kDownhill * gl;
+      for (int axis = 0; axis < 3; ++axis)
+        for (int dir : {-1, 1}) {
+          const Ref n = step(r, axis, dir);
+          if (!usable(dir < 0 ? n : r, dir < 0 ? r : n, axis)) continue;
+          if (dir * g[axis] > along) along = dir * g[axis], best = n;
+        }
+      if (!best.valid()) continue;
+      const double room = capacity(best) - bricks_[best.brick].water[best.cell];
+      const double v = f < kMist ? w : std::min(w, room);
+      if (v > 0) drops.push_back({r, best, v});
+    }
+  // A cell can give to one neighbour and receive from another in the same
+  // pass; limit by what it holds now so it never goes negative.
+  for (const auto& d : drops) {
+    double& from = bricks_[d.from.brick].water[d.from.cell];
+    const double v = std::min(d.volume, from);
+    from -= v;
+    bricks_[d.to.brick].water[d.to.cell] += v;
+  }
+}
+
+double VolumeFlow::maxSpeed() const {
+  double m = 0;
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (int axis = 0; axis < 3; ++axis)
+      for (u32 c = 0; c < cells; ++c) {
+        const double u = bricks_[id].u[axis][c];
+        if (std::abs(u) <= m) continue;
+        const Ref lo = step({id, c}, axis, -1);
+        const Ref from = u > 0 ? lo : Ref{id, c};
+        if (from.valid() && fraction(from) >= kWet) m = std::abs(u);
+      }
+  return m;
+}
+
+double VolumeFlow::rmsSpeed() const {
+  double weighted = 0, mass = 0;
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    for (double w : bricks_[id].water) mass += w;
+    for (int axis = 0; axis < 3; ++axis)
+      for (u32 c = 0; c < cells; ++c) {
+        const double u = bricks_[id].u[axis][c];
+        if (u == 0) continue;
+        const Ref lo = step({id, c}, axis, -1);
+        const double w = bricks_[id].water[c] + (lo.valid() ? bricks_[lo.brick].water[lo.cell] : 0);
+        weighted += 0.5 * w * u * u; // each cell owns half of each of its faces
+      }
+  }
+  return mass > 0 ? std::sqrt(weighted / mass) : 0;
+}
+
+double VolumeFlow::fastest() const {
+  double m = 0;
+  for (const auto& b : bricks_)
+    for (int axis = 0; axis < 3; ++axis)
+      for (double u : b.u[axis]) m = std::max(m, std::abs(u));
+  return m;
+}
+
+double VolumeFlow::substep(double dt) {
+  halo();
+  velocities(dt);
+  project(dt);
+  transport(dt);
+  ++stats_.substeps;
+  return dt;
+}
+
+void VolumeFlow::advance(u32 ticks) {
+  stats_.substeps = stats_.iterations = 0;
+  stats_.limited = 0;
+  stats_.residual = 0;
+  const double h = set_.spacing;
+  // Gravity can add √(g·h) within one substep; leave room for it.
+  double g = 0;
+  for (const auto& b : bricks_) {
+    const d3 p{(b.key[0] + 0.5) * side * h, (b.key[1] + 0.5) * side * h, (b.key[2] + 0.5) * side * h};
+    const d3 a = gravity_(p);
+    g = std::max(g, std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]));
+  }
+  for (u32 t = 0; t < ticks; ++t) {
+    double left = set_.tick;
+    while (left > 1e-12) {
+      double dt = set_.cfl * h / (fastest() + std::sqrt(g * h) + 1e-9);
+      if (dt >= left - 1e-9) dt = left;
+      left -= substep(dt);
+    }
+  }
+  stats_.bricks = bricks_.size();
+}
+
+double VolumeFlow::stored() const {
+  double s = 0;
+  for (const auto& b : bricks_)
+    for (double w : b.water) s += w;
+  return s;
+}
+
+double VolumeFlow::volume(const d3& lo, const d3& hi, const Region& where) const {
+  const double h = set_.spacing;
+  double s = 0;
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    for (u32 c = 0; c < cells; ++c) {
+      const double w = bricks_[id].water[c];
+      if (w == 0) continue;
+      const auto x = coords({id, c});
+      d3 centre;
+      bool in = true;
+      for (int a = 0; a < 3; ++a) {
+        centre[a] = (double(x[a]) + 0.5) * h;
+        in = in && centre[a] >= lo[a] && centre[a] <= hi[a];
+      }
+      if (in && (!where || where(centre))) s += w;
+    }
+  return s;
+}
+
+} // namespace cms

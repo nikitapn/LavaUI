@@ -1,0 +1,123 @@
+#pragma once
+
+// W3 reference solver for water in enclosed and overhanging space: a sparse
+// staggered (MAC) grid with volume-of-fluid transport. CPU only, written for
+// clarity and exact accounting; the Vulkan port (W6) compares against it.
+// See docs/forge-water.md#volumetric-flow.
+
+#include "voxel/cms/types.hpp"
+
+#include <array>
+#include <functional>
+#include <vector>
+
+namespace cms {
+
+class VolumeFlow {
+public:
+  using d3 = std::array<double, 3>;
+  using Gravity = std::function<d3(const d3&)>; // acceleration, m/s²
+  using Region = std::function<bool(const d3&)>; // optional cell-centre filter
+
+  static constexpr i32 side = 8; // cells per brick edge
+  static constexpr u32 cells = side * side * side;
+
+  struct Settings {
+    double spacing = 0.5;  // metres per cell edge
+    double tick = 0.05;    // seconds per publication, subdivided by CFL
+    double drag = 0.2;     // per second; stands in for wall friction
+    double cfl = 0.5;      // fraction of a cell a face may carry per substep
+    double tolerance = 1e-8; // pressure residual relative to the divergence
+    u32 iterations = 400;  // pressure solve cap per substep
+    double speedLimit = 60; // m/s, a safety net: free fall from 180 m
+  };
+
+  struct Stats {
+    size_t bricks = 0, liquid = 0;
+    u32 substeps = 0, iterations = 0; // over the last advance
+    double residual = 0;              // worst relative pressure residual
+    size_t limited = 0;               // face updates cut to the speed limit
+  };
+
+  // Uniform gravity, or radial toward a planet centre. A planet is far
+  // larger than an active region, so a fixed vector suits most tests.
+  static Gravity uniform(d3 g);
+  static Gravity towards(d3 centre, double g = 9.81);
+
+  // `density` is negative in rock, as everywhere in CMS; positive is open.
+  VolumeFlow(DensityFn density, Gravity gravity, Settings settings);
+
+  // Replace the terrain and re-sample allocated bricks touching the box.
+  // Water stays where it is. A cell that closes completely hands its water
+  // to an open neighbour, or to pending() when none is left.
+  void setDensity(DensityFn density, const d3& lo, const d3& hi);
+
+  // Fill every open cell whose centre lies in the box (and in `where`, if
+  // given). This is the only way water enters; it counts towards added().
+  double fill(const d3& lo, const d3& hi, const Region& where = {});
+
+  void advance(u32 ticks);
+
+  double stored() const;                        // m³ held in cells
+  double volume(const d3& lo, const d3& hi, const Region& where = {}) const; // m³ by cell centre
+  double added() const { return added_; }
+  double pending() const { return pending_; }   // displaced with nowhere to go
+  double maxSpeed() const; // m/s over faces whose upwind cell is ≥ 1% full
+  double rmsSpeed() const; // m/s, weighted by the water beside each face
+  const Stats& stats() const { return stats_; }
+  double spacing() const { return set_.spacing; }
+
+private:
+  struct Brick {
+    std::array<i32, 3> key;
+    std::array<u32, 27> near; // neighbour brick indices, `none` if absent
+    std::array<float, cells> open{};                   // open volume fraction
+    std::array<std::array<float, cells>, 3> area{};    // low-face aperture
+    std::array<double, cells> water{};                 // m³
+    std::array<std::array<double, cells>, 3> u{};      // low-face velocity
+    std::array<std::array<double, cells>, 3> prev{};   // u before the substep
+    std::array<double, cells> pressure{};              // warm start
+    std::array<i32, cells> row{};                      // pressure row or -1
+    std::array<double, cells> out{};                   // transport scratch
+    std::array<std::array<u8, cells>, 3> known{};      // extrapolation scratch
+    bool haloed = false;
+  };
+  struct Ref {
+    u32 brick, cell;
+    bool valid() const { return brick != none; }
+  };
+  static constexpr u32 none = ~u32(0);
+
+  DensityFn density_;
+  Gravity gravity_;
+  Settings set_;
+  std::vector<Brick> bricks_;
+  HashMap<u64, u32> index_;
+  double added_ = 0, pending_ = 0;
+  Stats stats_;
+
+  static u64 pack(const std::array<i32, 3>& key);
+  u32 find(const std::array<i32, 3>& key) const;
+  u32 ensure(const std::array<i32, 3>& key);
+  void sample(Brick& b);
+  Ref at(i64 x, i64 y, i64 z) const;
+  Ref step(Ref r, int axis, int dir) const;
+  std::array<i64, 3> coords(Ref r) const;
+  double fraction(Ref r) const;
+  double capacity(Ref r) const;
+  bool usable(Ref lo, Ref hi, int axis) const; // the face between them is open
+  double faceVelocity(bool previous, int axis, i64 x, i64 y, i64 z) const;
+  double sampleFace(bool previous, int axis, const d3& p) const;
+  void halo();
+  double surface(Ref r, const d3& down) const;
+  d3 downAt(Ref r, double* magnitude = nullptr) const;
+  double fastest() const; // m/s over every face, for the CFL limit
+  double substep(double dt);
+  void velocities(double dt);
+  void project(double dt);
+  void extrapolate();
+  void transport(double dt);
+  void settle();
+};
+
+} // namespace cms
