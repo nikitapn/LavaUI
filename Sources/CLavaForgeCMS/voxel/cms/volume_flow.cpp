@@ -1,4 +1,5 @@
 #include "voxel/cms/volume_flow.hpp"
+#include "voxel/cms/gpu_volume_flow.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -35,22 +36,26 @@ u32 local(i64 x, i64 y, i64 z) {
 }
 } // namespace
 
-VolumeFlow::Gravity VolumeFlow::uniform(d3 g) {
-  return [g](const d3&) { return g; };
+VolumeFlow::d3 VolumeFlow::Gravity::operator()(const d3& p) const {
+  if (!(toward > 0)) return vector;
+  const d3 d{vector[0] - p[0], vector[1] - p[1], vector[2] - p[2]};
+  const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  if (!(l > 0)) return d3{0, 0, 0};
+  return d3{toward * d[0] / l, toward * d[1] / l, toward * d[2] / l};
 }
 
-VolumeFlow::Gravity VolumeFlow::towards(d3 centre, double g) {
-  return [centre, g](const d3& p) {
-    const d3 d{centre[0] - p[0], centre[1] - p[1], centre[2] - p[2]};
-    const double l = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-    if (!(l > 0)) return d3{0, 0, 0};
-    return d3{g * d[0] / l, g * d[1] / l, g * d[2] / l};
-  };
+VolumeFlow::Gravity VolumeFlow::uniform(d3 g) { return {g, 0}; }
+
+VolumeFlow::Gravity VolumeFlow::towards(d3 centre, double g) { return {centre, g}; }
+
+void VolumeFlow::useGpu(GpuVolumeFlow* gpu) {
+  gpu_ = gpu;
+  for (auto& b : bricks_) b.dirty = true;
 }
 
 VolumeFlow::VolumeFlow(DensityFn density, Gravity gravity, Settings settings)
     : density_(std::move(density)), gravity_(std::move(gravity)), set_(settings) {
-  if (!density_ || !gravity_ || !(set_.spacing > 0) || !(set_.tick > 0) || !(set_.cfl > 0))
+  if (!density_ || !(set_.spacing > 0) || !(set_.tick > 0) || !(set_.cfl > 0) || !(set_.quantum >= 0))
     throw std::invalid_argument("invalid volume flow settings");
 }
 
@@ -74,7 +79,10 @@ u32 VolumeFlow::ensure(const std::array<i32, 3>& key) {
       for (int dx = -1; dx <= 1; ++dx) {
         const u32 other = find({key[0] + dx, key[1] + dy, key[2] + dz});
         bricks_[id].near[nearIndex(dx, dy, dz)] = other;
-        if (other != none) bricks_[other].near[nearIndex(-dx, -dy, -dz)] = id;
+        if (other != none) {
+          bricks_[other].near[nearIndex(-dx, -dy, -dz)] = id;
+          bricks_[other].dirty = true; // its neighbour table changed
+        }
       }
   bricks_[id].row.fill(-1);
   sample(bricks_[id]);
@@ -191,7 +199,7 @@ HashMap<u32, double> VolumeFlow::takeExchange() { return std::exchange(exchange_
 
 double VolumeFlow::boundaryFill(Ref r) const {
   const double d = bricks_[r.brick].depth[r.cell];
-  return std::clamp(d / set_.spacing + 0.5, 0.0, 1.0) * capacity(r);
+  return quantize(std::clamp(d / set_.spacing + 0.5, 0.0, 1.0) * capacity(r));
 }
 
 double VolumeFlow::boundaryPressure(Ref r, double dt) const {
@@ -256,6 +264,7 @@ void VolumeFlow::classify() {
     Brick& b = bricks_[id];
     if (b.epoch == epoch_) continue;
     b.epoch = epoch_;
+    b.dirty = true;
     spillDirty_ = true;
     for (u32 c = 0; c < cells; ++c) {
       const Ref r{id, c};
@@ -312,6 +321,7 @@ void VolumeFlow::runoff() {
     exchange_[*key] -= b.water[c];
     exchanged_ -= b.water[c];
     b.water[c] = 0;
+    b.dirty = true;
   }
 }
 
@@ -399,9 +409,10 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
         const u32 b = ensure({i32(x >> 3), i32(y >> 3), i32(z >> 3)});
         const Ref r{b, local(x, y, z)};
         if (bricks_[b].boundary[r.cell]) continue; // a reservoir's water
-        const double add = capacity(r) - bricks_[b].water[r.cell];
+        const double add = quantize(capacity(r)) - bricks_[b].water[r.cell];
         if (add <= 0) continue;
         bricks_[b].water[r.cell] += add;
+        bricks_[b].dirty = true;
         poured += add;
       }
   added_ += poured;
@@ -430,6 +441,7 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
     if (!touches) continue;
     sample(b);
     b.sky.fill(0);
+    b.dirty = true;
     spillDirty_ = true;
     // Boundary cells hold a reservoir's own water: drop it and classify
     // them again against the new rock.
@@ -473,7 +485,10 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
           }
       }
       double& w = bricks_[id].water[c];
-      if (best.valid()) bricks_[best.brick].water[best.cell] += w;
+      if (best.valid()) {
+        bricks_[best.brick].water[best.cell] += w;
+        bricks_[best.brick].dirty = true;
+      }
       else pending_ += w;
       w = 0;
     }
@@ -499,7 +514,9 @@ void VolumeFlow::halo() {
 // open space beside it, so every face pass visits those alone; dry bricks
 // around the water, most of the allocation, cost nothing. A face leaving
 // the set comes to rest, which keeps every face outside it at zero.
-void VolumeFlow::gather() {
+// The cells holding the solver's own water, with the bricks around them
+// allocated and every brick classified against the reservoirs.
+void VolumeFlow::allocate() {
   const auto scan = [&] {
     wet_.clear();
     for (u32 id = 0; id < bricks_.size(); ++id) {
@@ -512,6 +529,10 @@ void VolumeFlow::gather() {
   halo();
   classify(); // new bricks, new reservoir levels; may hand water over
   scan();
+}
+
+void VolumeFlow::gather() {
+  allocate();
   if (spillDirty_) {
     spillDirty_ = false;
     spill_.clear();
@@ -1070,6 +1091,11 @@ void VolumeFlow::advance(u32 ticks) {
   stats_.substeps = stats_.iterations = 0;
   stats_.limited = 0;
   stats_.residual = 0;
+  if (gpu_) {
+    gpu_->advance(*this, ticks);
+    stats_.bricks = bricks_.size();
+    return;
+  }
   const double h = set_.spacing;
   // Gravity can add √(g·h) within one substep; leave room for it.
   double g = 0;

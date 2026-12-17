@@ -8,16 +8,25 @@
 #include "voxel/cms/types.hpp"
 
 #include <array>
+#include <cmath>
 #include <functional>
 #include <optional>
 #include <vector>
 
 namespace cms {
 
+class GpuVolumeFlow;
+
 class VolumeFlow {
 public:
   using d3 = std::array<double, 3>;
-  using Gravity = std::function<d3(const d3&)>; // acceleration, m/s²
+  // Acceleration in m/s²: uniform, or of `toward` toward a centre. A struct
+  // rather than any function, so the GPU (GpuVolumeFlow) can evaluate it.
+  struct Gravity {
+    d3 vector{0, -9.81, 0}; // the acceleration, or the centre
+    double toward = 0;      // > 0: this much toward `vector`
+    d3 operator()(const d3& p) const;
+  };
   using Region = std::function<bool(const d3&)>; // optional cell-centre filter
 
   static constexpr i32 side = 8; // cells per brick edge
@@ -31,6 +40,9 @@ public:
     double tolerance = 1e-8; // pressure residual relative to the divergence
     u32 iterations = 400;  // pressure solve cap per substep
     double speedLimit = 60; // m/s, a safety net: free fall from 180 m
+    // Water is kept to whole multiples of this many m³ (0: any): the GPU's
+    // fixed point, so the device and the CPU books agree exactly.
+    double quantum = 0;
   };
 
   struct Stats {
@@ -113,6 +125,10 @@ public:
   static constexpr float kRock = -1;
   float liquid(size_t brick, u32 cell) const;
   float liquidAt(i64 x, i64 y, i64 z) const;
+  // Run the substeps on a GPU (none: on the CPU). Its fixed point needs
+  // Settings::quantum = GpuVolumeFlow::kQuantum from the start.
+  void useGpu(GpuVolumeFlow* gpu);
+
   // Whether a cell holds a reservoir's water (setReservoir), which the
   // reservoir draws and tints itself.
   bool boundary(size_t brick, u32 cell) const { return bricks_[brick].boundary[cell] != 0; }
@@ -143,6 +159,7 @@ private:
     // geometry only, so cleared when the brick is sampled again.
     std::array<u8, cells> sky{};
     bool haloed = false;
+    bool dirty = true; // changed on the CPU since the GPU last had it
   };
   struct Ref {
     u32 brick, cell;
@@ -174,6 +191,8 @@ private:
   std::vector<Face> faces_, spill_;
   bool spillDirty_ = true;
   u32 stamp_ = 0, knownStamp_ = 0;
+  GpuVolumeFlow* gpu_ = nullptr;
+  friend class GpuVolumeFlow;
   Stats stats_;
 
   static u64 pack(const std::array<i32, 3>& key);
@@ -190,6 +209,8 @@ private:
   double sampleFace(bool previous, int axis, const d3& p) const;
   void halo();
   void gather();            // the substep's working set
+  void allocate();          // wet cells, their halo, classification
+  double quantize(double v) const { return set_.quantum > 0 ? std::floor(v / set_.quantum) * set_.quantum : v; }
   void classify();          // boundary cells of bricks behind epoch_
   bool openUp(Ref r, double depth) const; // open space up to the surface
   double boundaryFill(Ref r) const;       // water a boundary cell holds

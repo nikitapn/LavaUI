@@ -168,6 +168,8 @@ final class Engine: @unchecked Sendable {
     static let volumeFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1"
     private static let floodTick = 0.05 // the solver's tick (lf_cms_flood_step)
     private static let floodSpacing = 0.5 // metres per cell, the terrain's finest
+    /// LAVA_FORGE_VOLUME_FLOW_CPU=1: the reference solver instead of the GPU's.
+    private static let floodOnCpu = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_CPU"] == "1"
     /// A volume's 3D water and what its last finished step left on the GPU.
     private struct Flood {
         let handle: OpaquePointer
@@ -312,7 +314,7 @@ final class Engine: @unchecked Sendable {
         guard let entry = cmsVolumes[nodeID] else { return nil }
         if let flood = floods[nodeID], flood.vol != entry.vol { dropFlood(nodeID) }
         if let flood = floods[nodeID] { return flood.handle }
-        guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing) else { return nil }
+        guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing, Self.floodOnCpu ? 0 : 1) else { return nil }
         floods[nodeID] = Flood(handle: handle, vol: entry.vol)
         if let water = grounds[nodeID]?.previous { lf_cms_flood_set_water(handle, water.handle) }
         return handle
@@ -424,8 +426,9 @@ final class Engine: @unchecked Sendable {
         // About every five seconds of simulation: the balance and the cost.
         if flood.steps % 25 == 1 {
             let st = lf_cms_flood_stats(flood.handle)
-            log(String(format: "flood: %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
-                       st.added, st.exchanged, st.stored, st.pending, st.error, flood.lost, st.bricks,
+            log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
+                       st.gpu != 0 ? "GPU" : "CPU", st.added, st.exchanged, st.stored, st.pending, st.error,
+                       flood.lost, st.bricks,
                        st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
         }
         dirty = true

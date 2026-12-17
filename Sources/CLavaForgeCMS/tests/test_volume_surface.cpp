@@ -127,7 +127,7 @@ TEST(CmsFlood, PouredWaterSettlesInAPitAndFollowsEdits) {
   ASSERT_EQ(lf_cms_raycast(vol, 0, 3, 0, 0, -1, 0, 10, top), 1);
   // A pit into the top of the sphere, then water poured above it.
   lf_cms_apply_sphere(vol, 0, top[1], 0, 0.6f, 0, 0, 0);
-  LFCmsFlood* flood = lf_cms_flood_create(vol, 0.1);
+  LFCmsFlood* flood = lf_cms_flood_create(vol, 0.1, 0);
   ASSERT_NE(flood, nullptr);
   EXPECT_EQ(lf_cms_flood_step(flood, 1, 0, 0, 0), 0) << "dry: nothing to do";
   lf_cms_flood_pour(flood, 0, top[1] + 0.1f, 0, 0.25f);

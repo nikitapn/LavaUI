@@ -9,6 +9,7 @@
 
 #include <gtest/gtest.h>
 
+#include "headless_gpu.hpp"
 #include "lava_forge_cms.h"
 #include "voxel/cms/water_map.hpp"
 
@@ -594,12 +595,16 @@ TEST(CmsWaterBasins, DrainingOneArmDoesNotTransferWaterAcrossAnExposedRidge) {
 
 // W5: the crater's lake drains into a cave dug under its floor once a
 // shaft opens the floor, through the volumetric solver, and the two
-// balances agree on every cubic metre: with W1's basins, and with W2's
-// surface flow owning the lake.
-class CmsWaterExchange : public testing::TestWithParam<bool> {};
+// balances agree on every cubic metre: with W1's basins, with W2's surface
+// flow owning the lake, and with the volumetric solver on the GPU (W6).
+enum class Owner { Basins, SurfaceFlow, BasinsOnGpu };
+class CmsWaterExchange : public testing::TestWithParam<Owner> {};
 
 TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
-  const bool surface = GetParam();
+  const bool surface = GetParam() == Owner::SurfaceFlow, onGpu = GetParam() == Owner::BasinsOnGpu;
+  if (onGpu) {
+    REQUIRE_GPU();
+  }
   char path[] = "/tmp/lava-water-test-XXXXXX";
   const int fd = mkstemp(path);
   ASSERT_GE(fd, 0);
@@ -624,7 +629,12 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   const vec3 cave = kCrater * 1003.0f;
   lf_cms_apply_sphere(volume, cave.x, cave.y, cave.z, 5, 0, 0, 0);
   EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "no column top moved";
-  LFCmsFlood* flood = lf_cms_flood_create(volume, 1.0);
+  if (onGpu) {
+    const auto& ctx = test::headless().ctx;
+    ASSERT_EQ(lf_cms_set_shared_gpu_context(volume, ctx.physical, ctx.device, ctx.queue, ctx.queueFamily,
+                                            ctx.queueMutex), 1);
+  }
+  LFCmsFlood* flood = lf_cms_flood_create(volume, 1.0, onGpu);
   ASSERT_TRUE(flood);
   lf_cms_flood_set_water(flood, water);
   const auto boxAround = [](const vec3& c, float r, float lo[3], float hi[3]) {
@@ -664,10 +674,11 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   const vec3 top = kCrater * 1024.0f;
   boxAround((cave + top) * 0.5f, 12, lo, hi);
   EXPECT_EQ(lf_cms_flood_activate(flood, lo, hi), 1);
-  run(30);
+  run(60);
   st = lf_cms_flood_stats(flood);
   const double sphere = 4.0 / 3.0 * M_PI * 125;
   EXPECT_GT(st.stored, 0.8 * sphere) << "the cave filled";
+  EXPECT_EQ(st.gpu, onGpu ? 1u : 0u);
   EXPECT_NEAR(st.error, 0, 1e-9 * st.stored);
   EXPECT_NEAR(st.exchanged, st.stored + st.pending, 1e-9 * st.stored);
   EXPECT_EQ(st.limited, 0u);
@@ -695,5 +706,9 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   std::remove(path);
 }
 
-INSTANTIATE_TEST_SUITE_P(Owner, CmsWaterExchange, testing::Values(false, true),
-                         [](const auto& info) { return info.param ? "SurfaceFlow" : "Basins"; });
+INSTANTIATE_TEST_SUITE_P(Owner, CmsWaterExchange,
+                         testing::Values(Owner::Basins, Owner::SurfaceFlow, Owner::BasinsOnGpu),
+                         [](const auto& info) {
+                           return info.param == Owner::Basins ? "Basins"
+                                  : info.param == Owner::SurfaceFlow ? "SurfaceFlow" : "BasinsOnGpu";
+                         });

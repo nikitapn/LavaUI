@@ -439,9 +439,72 @@ Reordered sums exposed a flaw in W5's air-pocket rule. A surface smeared
 over two cells read as a pocket and sucked the upper cell down at 70 m/s.
 A pocket now also needs rock above its column of liquid (`roofed()`).
 
-The port itself comes next. Cell water on the GPU will be 32-bit fixed
-point in units of 2⁻²⁴ m³, up to 128 m³ a cell, so every transfer is
-exact and the balance with the lakes stays exact.
+### The port
+
+[`GpuVolumeFlow`](../Sources/CLavaForgeCMS/voxel/cms/gpu_volume_flow.hpp)
+runs the substeps on a Vulkan compute queue. It uses the device the
+editor already shares with the GPU mesher. Set
+`LAVA_FORGE_VOLUME_FLOW_CPU=1` to run the reference instead. The CPU keeps
+everything between ticks: bricks, halos, reservoir classification, edits,
+pours, runoff and the trade with the lakes. Each tick uploads the bricks
+it changed, records the tick's substeps, and reads water, velocity,
+pressure and the trade back.
+
+- [`volume_flow.comp`](../Sources/CLavaForgeCMS/shaders/volume_flow.comp)
+  holds every pass, one workgroup per brick. The passes are advection,
+  liquid classification, anchoring, assembly, the pressure solve,
+  correction, two layers of extrapolation, spill and the speed limit,
+  transport, settling and reservoir exchange.
+- Water is a whole number of 2⁻²⁴ m³ on the device, and on the CPU through
+  `Settings::quantum`. Transport and settling are gathers: each cell
+  computes every face's amount exactly as its neighbour does, so a
+  transfer leaves one cell as it enters the other. The GPU's books balance
+  exactly, not to rounding.
+- The pressure solve is Jacobi-preconditioned conjugate gradients, with
+  per-brick partial sums reduced by one workgroup. Converged iterations
+  dispatch nothing through indirect sizes. A substep records up to twice
+  what the last tick's hardest substep needed, at most 400.
+- The CPU pins one cell of a sealed body. The GPU relaxes each liquid
+  cell's distance to air or a reservoir eight steps a substep instead,
+  and a body that never reaches either is solved as sealed.
+- A tick's substeps are counted at its start, from its fastest face, and
+  faces are held under a cell per substep.
+
+[`CmsVolumeGpu*`](../Sources/CLavaForgeCMS/tests/test_volume_gpu.cpp)
+runs each check on both solvers:
+
+- A pool stays at rest.
+- The U-pipe's arms agree with the reference within 0.15 m³.
+- A falling block lands as on the reference.
+- A shaft drains a fixed-level lake within 5 % of the reference.
+
+`CmsWaterExchange*/BasinsOnGpu` repeats the crater drain through the C
+API on the GPU. In the editor, the 66 m deep lake filled the same cave
+with 967.8 m³ on the GPU, against 968 on the CPU, and came to rest at
+0.3 m/s with an error of exactly zero.
+
+The first benchmark at 0.25 m cells, while the GPU was otherwise idle:
+
+| Wet cells | Bricks | CPU | GPU |
+|---:|---:|---:|---:|
+| 1,024 | 48 | 4.9 ms | 6.1 ms |
+| 4,096 | 108 | 23.4 ms | 7.5 ms |
+| 16,384 | 270 | 108 ms | 17.7 ms |
+
+`CmsVolumeGpu.BenchmarkByActiveCells` prints the same per tick, up to
+65,536 wet cells. Later runs shared the GPU with another editor and
+varied tenfold between identical runs. Repeat them on an idle GPU before
+reading anything into them.
+
+Still open in W6:
+- A substep dispatches about 28 passes plus five per pressure iteration,
+  each small. The cost is dispatch count, not arithmetic. Folding the
+  reductions into the passes that produce them, and a stronger
+  preconditioner, are next.
+- Every brick is read back every tick, to keep the CPU's copy for
+  meshing and edits.
+- Device memory is about 164 bytes a cell, 84 KiB a brick, against the
+  32 bytes the storage table assumes.
 
 ## Extending the water map
 

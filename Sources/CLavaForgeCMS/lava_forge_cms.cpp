@@ -16,6 +16,7 @@
 #include "voxel/cms/water_map.hpp"
 #include "voxel/cms/surface_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
+#include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -161,6 +162,8 @@ struct LFCmsVolume {
   cms::BrickMesher mesher;
   std::unique_ptr<cms::GpuBrickMesher> gpuMesher;
   bool useGpu = false;
+  // The device the mesher was given, for the volumetric water's GPU solver.
+  std::optional<cms::ComputeContext> compute;
 
   mutable std::vector<LFCmsVertex> vertices;
   mutable std::vector<u32> flatIndices;
@@ -1033,6 +1036,7 @@ void lf_cms_water_lakes(const LFCmsWater* water, const LFCmsVertex** out_vertice
 
 struct LFCmsFlood {
   LFCmsVolume* vol = nullptr;
+  std::unique_ptr<cms::GpuVolumeFlow> gpu; // before flow: the flow uses it
   std::unique_ptr<cms::VolumeFlow> flow;
   // The field epoch and edit-log entries the solver's geometry has seen.
   u64 epoch = 0;
@@ -1072,7 +1076,7 @@ struct LFCmsFlood {
   }
 };
 
-LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing) {
+LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gpu) {
   if (!vol || !(spacing > 0)) return nullptr;
   vol->finish();
   if (!vol->terrainError.empty() || vol->field.empty()) return nullptr;
@@ -1082,11 +1086,20 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing) {
   flood->edits = vol->editLog.size();
   cms::VolumeFlow::Settings settings;
   settings.spacing = spacing;
+  if (use_gpu && vol->compute) {
+    try {
+      flood->gpu = std::make_unique<cms::GpuVolumeFlow>(*vol->compute);
+      settings.quantum = cms::GpuVolumeFlow::kQuantum;
+    } catch (const std::exception& e) {
+      std::fprintf(stderr, "[cms] volumetric water on the CPU: %s\n", e.what());
+    }
+  }
   // Toward the planet's centre, the volume's origin; down a flat volume's y.
   const auto gravity = vol->field.isPlanet() ? cms::VolumeFlow::towards({0, 0, 0})
                                              : cms::VolumeFlow::uniform({0, -9.81, 0});
   flood->flow = std::make_unique<cms::VolumeFlow>(
       [vol](const vec3& p) { return vol->field.sample(p); }, gravity, settings);
+  if (flood->gpu) flood->flow->useGpu(flood->gpu.get());
   return flood.release();
 }
 
@@ -1240,6 +1253,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.max_speed = flow.maxSpeed();
       out.limited = uint32_t(st.limited);
       out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+      out.gpu = flood->gpu ? 1 : 0;
       flood->stats = out;
       flood->failure.clear();
     } catch (const cms::PlanetAsset::ReadError& error) {
@@ -1642,6 +1656,7 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
     ctx.queue = static_cast<VkQueue>(queue);
     ctx.queueFamily = queue_family;
     ctx.queueMutex = static_cast<std::mutex*>(queue_mutex);
+    vol->compute = ctx;
     vol->gpuMesher = std::make_unique<cms::GpuBrickMesher>(ctx);
     vol->gpuMesher->setUniformLevel(vol->mesher.uniformLevel());
     vol->gpuMesher->setLod(vol->adaptiveLod, vol->normalAngleDeg);
@@ -1654,6 +1669,7 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
   } catch (const std::exception &e) {
     std::fprintf(stderr, "[cms] GPU mesher init failed (falling back to CPU): %s\n", e.what());
     vol->gpuMesher.reset();
+    vol->compute.reset();
     vol->useGpu = false;
     if (rebuild) vol->rebuildAll();
     return 0;

@@ -223,10 +223,11 @@ void lf_cms_water_lakes(const LFCmsWater *water,
 /// Volumetric water in the volume's caves, tunnels and overhangs: W3's
 /// sparse MAC/VOF solver on cells of `spacing` metres in the volume's own
 /// frame, falling toward a planet's centre or down a flat volume's y. NULL
-/// without terrain. Destroy it before its volume. Water enters only by
-/// lf_cms_flood_pour until the lakes can hand theirs over.
+/// without terrain. Destroy it before its volume. With `use_gpu` its
+/// substeps run on the device lf_cms_set_shared_gpu_context gave the volume,
+/// if it has one (W6), else on the CPU.
 typedef struct LFCmsFlood LFCmsFlood;
-LFCmsFlood *lf_cms_flood_create(LFCmsVolume *vol, double spacing);
+LFCmsFlood *lf_cms_flood_create(LFCmsVolume *vol, double spacing, int32_t use_gpu);
 /// Waits for a step in flight.
 void lf_cms_flood_destroy(LFCmsFlood *flood);
 /// Fill the open space of a ball with water at the next step. The water is
@@ -272,6 +273,7 @@ typedef struct LFCmsFloodStats {
   double residual, max_speed;
   float seconds; /// the last step's wall time
   double exchanged;
+  uint32_t gpu; /// 1 when the substeps ran on the GPU
 } LFCmsFloodStats;
 LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood *flood);
 /// The lakes and sea of `water` (its settled levels and beds, copied) as
