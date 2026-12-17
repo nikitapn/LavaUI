@@ -37,6 +37,7 @@
 
 #include "voxel/cms/brick_cut.hpp"
 #include "voxel/cms/compute_context.hpp"
+#include "voxel/cms/gpu_buffer.hpp"
 #include "voxel/cms/brick_mesh.hpp"
 #include "voxel/cms/loops.hpp"
 #include "voxel/cms/field.hpp"
@@ -107,13 +108,8 @@ public:
   float lastGpuMs() const { return lastGpuMs_; }       // copies + both passes, to the fence
 
 private:
-  enum class Memory { Device, Upload, Readback };
-  struct Buffer {
-    VkBuffer       buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    void*          mapped = nullptr;
-    VkDeviceSize   size = 0;
-  };
+  using Memory = GpuMemory;
+  using Buffer = GpuBuffer;
   struct Copy {
     VkBuffer     dst;
     VkBufferCopy region;

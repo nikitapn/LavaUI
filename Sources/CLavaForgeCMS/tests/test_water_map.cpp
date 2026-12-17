@@ -632,7 +632,7 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   if (onGpu) {
     const auto& ctx = test::headless().ctx;
     ASSERT_EQ(lf_cms_set_shared_gpu_context(volume, ctx.physical, ctx.device, ctx.queue, ctx.queueFamily,
-                                            ctx.queueMutex), 1);
+                                            ctx.queueMutex, ctx.allocator), 1);
   }
   LFCmsFlood* flood = lf_cms_flood_create(volume, 1.0, onGpu);
   ASSERT_TRUE(flood);

@@ -457,6 +457,13 @@ var targets: [Target] = [
     // The queue and the clock: what plays next, and how a time is written.
     // No mpv — what a player *decides* is a test, not a screenshot.
     .target(name: "LavaPlayerCore"),
+    // VMA's implementation, once for the engine: the renderer owns the
+    // allocator and CLavaForgeCMS allocates its compute buffers from it.
+    .target(
+        name: "CLavaVma",
+        cxxSettings: [.headerSearchPath("../../canvas/third-party/vma/include")],
+        linkerSettings: [.linkedLibrary("vulkan")]
+    ),
     // LavaForge: a 3D engine's editor (prototype). The engine is a process of
     // its own that renders with Vulkan into dma-bufs on the compositor's GPU;
     // the app attaches them and draws the rest. The two talk over NPRPC
@@ -467,6 +474,7 @@ var targets: [Target] = [
     .target(
         name: "CLavaForgeRender",
         dependencies: [
+            "CLavaVma",
             .product(
                 name: "CTracy",
                 package: "canvas",
@@ -487,6 +495,7 @@ var targets: [Target] = [
     .target(
         name: "CLavaForgeCMS",
         dependencies: [
+            "CLavaVma",
             .product(
                 name: "CTracy",
                 package: "canvas",
@@ -497,6 +506,7 @@ var targets: [Target] = [
         cxxSettings: [
             .headerSearchPath("."),
             .headerSearchPath("third-party"),
+            .headerSearchPath("../../canvas/third-party/vma/include"),
             .headerSearchPath("../../canvas/third-party/hlslpp/include"),
             .headerSearchPath("../../canvas/third-party/tracy/public"),
             .headerSearchPath("../../third-party/glaze/include"),

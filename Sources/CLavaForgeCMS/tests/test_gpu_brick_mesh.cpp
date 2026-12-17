@@ -354,7 +354,8 @@ TEST(CmsGpuBrickMesh, ViewRefreshThroughTheCApiRedoesOnlyChangedChunks) {
   gValidationErrors = 0;
   const ComputeContext& ctx = headless().ctx;
   LFCmsVolume* vol = lf_cms_create();
-  ASSERT_EQ(lf_cms_set_gpu_context(vol, ctx.physical, ctx.device, ctx.queue, ctx.queueFamily), 1);
+  ASSERT_EQ(lf_cms_set_gpu_context(vol, ctx.physical, ctx.device, ctx.queue, ctx.queueFamily,
+                                   ctx.allocator), 1);
   lf_cms_set_use_gpu(vol, 1);
   lf_cms_bake(vol, LF_CMS_SCENE_TERRAIN, 256.0f, 4);
   lf_cms_set_lod(vol, -1, 0, 70.0f, 1, 4.0f);
@@ -413,7 +414,7 @@ TEST(CmsGpuBrickMesh, AsyncSharedQueueAndDeviceRebind) {
   LFCmsVolume* vol = lf_cms_create();
   const auto bind = [&] {
     return lf_cms_set_shared_gpu_context(vol, ctx.physical, ctx.device, ctx.queue,
-                                         ctx.queueFamily, &queueMutex);
+                                         ctx.queueFamily, &queueMutex, ctx.allocator);
   };
   ASSERT_EQ(bind(), 1);
   lf_cms_set_use_gpu(vol, 1);

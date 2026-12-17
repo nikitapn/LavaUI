@@ -2317,7 +2317,8 @@ final class Engine: @unchecked Sendable {
         var context = LFRenderVulkanContext()
         lf_renderer_get_vulkan_context(renderer, &context)
         _ = lf_cms_set_shared_gpu_context(volume, context.physical_device, context.device,
-                                          context.queue, context.queue_family, context.queue_mutex)
+                                          context.queue, context.queue_family, context.queue_mutex,
+                                          context.allocator)
     }
 
     private func ensureCmsChunks(for node: SceneNode, renderer: OpaquePointer) -> [CmsMesh] {

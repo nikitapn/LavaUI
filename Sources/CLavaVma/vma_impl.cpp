@@ -1,4 +1,6 @@
-// VMA single-header implementation unit for CLavaForgeRender.
+// The one VMA implementation in the Forge engine, shared by CLavaForgeRender
+// and CLavaForgeCMS: CMS allocates from the renderer's VmaAllocator, and two
+// copies of the amalgamation in one binary would clash.
 // Kept separate so the amalgamation compiles once and stays isolated.
 
 #define VMA_IMPLEMENTATION

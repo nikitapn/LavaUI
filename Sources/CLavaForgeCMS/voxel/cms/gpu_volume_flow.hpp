@@ -19,6 +19,7 @@
 //   to be held as one.
 
 #include "voxel/cms/compute_context.hpp"
+#include "voxel/cms/gpu_buffer.hpp"
 #include "voxel/cms/volume_surface.hpp"
 #include <memory>
 
@@ -28,12 +29,13 @@ namespace cms {
 // reading it, then retains the allocation through the last draw fence.
 struct GpuFloodDraw {
   VkDevice device;
+  VmaAllocator allocator; // the renderer's: it releases this draw
   VkBuffer buffer = VK_NULL_HANDLE;
-  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VmaAllocation allocation = VK_NULL_HANDLE;
   VkSemaphore ready = VK_NULL_HANDLE;
   VolumeGrid grid;
   u32 indexOffset = 0, gridOffset = 0;
-  explicit GpuFloodDraw(VkDevice d) : device(d) {}
+  GpuFloodDraw(VkDevice d, VmaAllocator a) : device(d), allocator(a) {}
   GpuFloodDraw(const GpuFloodDraw&) = delete;
   ~GpuFloodDraw();
 };
@@ -58,13 +60,8 @@ public:
   size_t deviceBytes() const { return deviceBytes_; }
 
 private:
-  struct Buffer {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    void* mapped = nullptr;
-    VkDeviceSize size = 0;
-  };
-  enum class Memory { Device, Upload, Readback };
+  using Buffer = GpuBuffer;
+  using Memory = GpuMemory;
   void make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory,
             u32 otherFamily = VK_QUEUE_FAMILY_IGNORED);
   void destroy(Buffer& b);

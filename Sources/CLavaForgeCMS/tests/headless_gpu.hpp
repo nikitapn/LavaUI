@@ -11,7 +11,7 @@
 
 #include <vulkan/vulkan.h>
 
-#include "voxel/cms/compute_context.hpp"
+#include "voxel/cms/gpu_buffer.hpp"
 
 namespace cms::test {
 
@@ -102,10 +102,12 @@ struct Headless {
     if (vkCreateDevice(ctx.physical, &di, nullptr, &ctx.device) != VK_SUCCESS) return;
     vkGetDeviceQueue(ctx.device, family, 0, &ctx.queue);
     ctx.queueFamily = family;
-    ok = true;
+    ctx.allocator = createAllocator(instance, ctx.physical, ctx.device, VK_API_VERSION_1_4);
+    ok = ctx.allocator != VK_NULL_HANDLE;
   }
 
   ~Headless() {
+    if (ctx.allocator) vmaDestroyAllocator(ctx.allocator);
     if (ctx.device) vkDestroyDevice(ctx.device, nullptr);
     if (messenger) {
       auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(

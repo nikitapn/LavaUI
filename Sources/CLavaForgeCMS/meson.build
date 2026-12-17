@@ -9,6 +9,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     '.',
     'include',
     'third-party',
+    '../../canvas/third-party/vma/include',
     '../../canvas/third-party/hlslpp/include',
     '../../canvas/third-party/tracy/public',
     '../../canvas/third-party/taskflow',
@@ -42,7 +43,10 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/volume_flow.cpp',
     'voxel/cms/volume_surface.cpp',
     'voxel/cms/gpu_volume_flow.cpp',
+    'voxel/cms/gpu_buffer.cpp',
     'voxel/cms/parallel.cpp',
+    # The renderer's copy, for the tests and tools (CLavaVma in SwiftPM).
+    '../CLavaVma/vma_impl.cpp',
   ]
 
   cms_test_exe = executable(
@@ -93,6 +97,8 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
                                           'voxel/cms/erosion.cpp', 'voxel/cms/parallel.cpp',
                                           'voxel/cms/erosion_tile.cpp', 'voxel/cms/erosion_refine.cpp',
                                           'voxel/cms/gpu_erosion.cpp',
+                                          'voxel/cms/gpu_buffer.cpp',
+                                          '../CLavaVma/vma_impl.cpp',
                                           'voxel/cms/compute_device.cpp'),
     include_directories: cms_inc,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],

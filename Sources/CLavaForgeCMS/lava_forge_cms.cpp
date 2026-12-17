@@ -1910,15 +1910,17 @@ int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *physical_device,
                                void *device,
                                void *queue,
-                               uint32_t queue_family) {
-  return lf_cms_set_shared_gpu_context(vol, physical_device, device, queue, queue_family, nullptr);
+                               uint32_t queue_family,
+                               void *allocator) {
+  return lf_cms_set_shared_gpu_context(vol, physical_device, device, queue, queue_family, nullptr,
+                                       allocator);
 }
 
 int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
                                        void *device, void *queue, uint32_t queue_family,
-                                       void *queue_mutex) {
+                                       void *queue_mutex, void *allocator) {
   if (vol) vol->finish();
-  if (!vol || !physical_device || !device || !queue) return 0;
+  if (!vol || !physical_device || !device || !queue || !allocator) return 0;
   // A replacement Vulkan device has no cached brick meshes. Rebuild from
   // the live field while the old device still exists to destroy its mesher.
   const bool rebuild = vol->gpuActive() && !vol->field.empty();
@@ -1929,6 +1931,7 @@ int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
     ctx.queue = static_cast<VkQueue>(queue);
     ctx.queueFamily = queue_family;
     ctx.queueMutex = static_cast<std::mutex*>(queue_mutex);
+    ctx.allocator = static_cast<VmaAllocator>(allocator);
     vol->compute = ctx;
     vol->gpuMesher = std::make_unique<cms::GpuBrickMesher>(ctx);
     vol->gpuMesher->setUniformLevel(vol->mesher.uniformLevel());

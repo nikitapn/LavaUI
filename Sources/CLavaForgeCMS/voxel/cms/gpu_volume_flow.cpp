@@ -10,6 +10,7 @@
 #include <array>
 #include <bit>
 #include <chrono>
+#include <cstdio>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -218,54 +219,13 @@ GpuVolumeFlow::~GpuVolumeFlow() {
   vkDestroyDescriptorSetLayout(ctx_.device, setLayout_, nullptr);
 }
 
-// As GpuTileEroder::ensure: host reads prefer HOST_CACHED memory.
+// While growing (reserve), the old buffers stay alive until the new ones
+// hold their copy: the error names what was asked for and what is in use.
 void GpuVolumeFlow::make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory, u32 otherFamily) {
-  destroy(b);
-  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  bi.size = bytes;
-  bi.usage = usage;
-  const u32 families[] = {ctx_.queueFamily, otherFamily};
-  if (otherFamily != VK_QUEUE_FAMILY_IGNORED && otherFamily != ctx_.queueFamily) {
-    bi.sharingMode = VK_SHARING_MODE_CONCURRENT;
-    bi.queueFamilyIndexCount = 2;
-    bi.pQueueFamilyIndices = families;
-  }
-  check(vkCreateBuffer(ctx_.device, &bi, nullptr, &b.buffer), "buffer");
-  VkMemoryRequirements req;
-  vkGetBufferMemoryRequirements(ctx_.device, b.buffer, &req);
-  VkPhysicalDeviceMemoryProperties props;
-  vkGetPhysicalDeviceMemoryProperties(ctx_.physical, &props);
-  const auto pick = [&](VkMemoryPropertyFlags flags) {
-    for (u32 i = 0; i < props.memoryTypeCount; ++i)
-      if ((req.memoryTypeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & flags) == flags) return i;
-    return ~0u;
-  };
-  const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-  u32 type = ~0u;
-  switch (memory) {
-    case Memory::Device: type = pick(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT); break;
-    case Memory::Upload: type = pick(host); break;
-    case Memory::Readback:
-      type = pick(host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-      if (type == ~0u) type = pick(host);
-      break;
-  }
-  if (type == ~0u) throw std::runtime_error("GpuVolumeFlow: no suitable memory type");
-  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  ai.allocationSize = req.size;
-  ai.memoryTypeIndex = type;
-  check(vkAllocateMemory(ctx_.device, &ai, nullptr, &b.memory), "memory");
-  check(vkBindBufferMemory(ctx_.device, b.buffer, b.memory, 0), "bind");
-  if (memory != Memory::Device) check(vkMapMemory(ctx_.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "map");
-  b.size = bytes;
+  createBuffer(ctx_, b, bytes, usage, memory, "GpuVolumeFlow", otherFamily);
 }
 
-void GpuVolumeFlow::destroy(Buffer& b) {
-  if (b.mapped) vkUnmapMemory(ctx_.device, b.memory);
-  if (b.buffer) vkDestroyBuffer(ctx_.device, b.buffer, nullptr);
-  if (b.memory) vkFreeMemory(ctx_.device, b.memory, nullptr);
-  b = Buffer{};
-}
+void GpuVolumeFlow::destroy(Buffer& b) { destroyBuffer(ctx_, b); }
 
 void GpuVolumeFlow::ensureCmds(u32 count) {
   if (count <= cmds_.size()) return;
@@ -376,15 +336,14 @@ void GpuVolumeFlow::reserve(u32 bricks) {
 
 GpuFloodDraw::~GpuFloodDraw() {
   vkDestroySemaphore(device, ready, nullptr);
-  vkDestroyBuffer(device, buffer, nullptr);
-  vkFreeMemory(device, memory, nullptr);
+  destroyBuffer(allocator, buffer, allocation);
 }
 
 std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 focus, u32 graphicsFamily) {
   ZoneScopedN("GpuVolumeFlow surface");
   const u32 count = u32(flow.brickCount());
   if (!count || flow.gpu_ != this || count != uploaded_) return {};
-  auto out = std::make_unique<GpuFloodDraw>(ctx_.device);
+  auto out = std::make_unique<GpuFloodDraw>(ctx_.device, ctx_.allocator);
   out->grid = volumeGridLayout(flow, 256, focus);
   const auto& grid = out->grid;
   if (!grid.width) return {};
@@ -441,7 +400,7 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
     return {};
   }
   out->buffer = storage.buffer;
-  out->memory = storage.memory;
+  out->allocation = storage.allocation;
   VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
   check(vkCreateSemaphore(ctx_.device, &sem, nullptr, &out->ready), "surface semaphore");
   VkDescriptorBufferInfo info{out->buffer, 0, size};

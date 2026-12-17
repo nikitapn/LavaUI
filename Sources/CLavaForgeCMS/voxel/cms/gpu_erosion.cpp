@@ -120,47 +120,10 @@ GpuTileEroder::~GpuTileEroder() {
 // CPU reads crawl (see GpuBrickMesher::ensure).
 void GpuTileEroder::ensure(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory) {
   if (b.size >= bytes) return;
-  destroy(b);
-  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-  bi.size = bytes;
-  bi.usage = usage;
-  bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-  check(vkCreateBuffer(ctx_.device, &bi, nullptr, &b.buffer), "buffer");
-  VkMemoryRequirements req;
-  vkGetBufferMemoryRequirements(ctx_.device, b.buffer, &req);
-  VkPhysicalDeviceMemoryProperties props;
-  vkGetPhysicalDeviceMemoryProperties(ctx_.physical, &props);
-  const auto pick = [&](VkMemoryPropertyFlags flags) {
-    for (u32 i = 0; i < props.memoryTypeCount; ++i)
-      if ((req.memoryTypeBits & (1u << i)) && (props.memoryTypes[i].propertyFlags & flags) == flags) return i;
-    return ~0u;
-  };
-  const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-  u32 type = ~0u;
-  switch (memory) {
-    case Memory::Device: type = pick(VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT); break;
-    case Memory::Upload: type = pick(host); break;
-    case Memory::Readback:
-      type = pick(host | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
-      if (type == ~0u) type = pick(host);
-      break;
-  }
-  if (type == ~0u) throw std::runtime_error("GpuTileEroder: no suitable memory type");
-  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-  ai.allocationSize = req.size;
-  ai.memoryTypeIndex = type;
-  check(vkAllocateMemory(ctx_.device, &ai, nullptr, &b.memory), "memory");
-  check(vkBindBufferMemory(ctx_.device, b.buffer, b.memory, 0), "bind");
-  if (memory != Memory::Device) check(vkMapMemory(ctx_.device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped), "map");
-  b.size = bytes;
+  createBuffer(ctx_, b, bytes, usage, memory, "GpuTileEroder");
 }
 
-void GpuTileEroder::destroy(Buffer& b) {
-  if (b.mapped) vkUnmapMemory(ctx_.device, b.memory);
-  if (b.buffer) vkDestroyBuffer(ctx_.device, b.buffer, nullptr);
-  if (b.memory) vkFreeMemory(ctx_.device, b.memory, nullptr);
-  b = Buffer{};
-}
+void GpuTileEroder::destroy(Buffer& b) { destroyBuffer(ctx_, b); }
 
 void GpuTileEroder::submit(VkCommandBuffer cmd) {
   check(vkResetFences(ctx_.device, 1, &fence_), "reset fence");

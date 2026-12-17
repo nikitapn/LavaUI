@@ -8,6 +8,7 @@
 // rounding, not bit for bit: the device may fuse and round differently.
 
 #include "voxel/cms/compute_context.hpp"
+#include "voxel/cms/gpu_buffer.hpp"
 #include "voxel/cms/erosion_tile.hpp"
 
 namespace cms::erosion {
@@ -24,13 +25,8 @@ public:
   float lastGpuMs() const { return lastGpuMs_; }
 
 private:
-  struct Buffer {
-    VkBuffer buffer = VK_NULL_HANDLE;
-    VkDeviceMemory memory = VK_NULL_HANDLE;
-    void* mapped = nullptr;
-    VkDeviceSize size = 0;
-  };
-  enum class Memory { Device, Upload, Readback };
+  using Buffer = GpuBuffer;
+  using Memory = GpuMemory;
   void ensure(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory);
   void destroy(Buffer& b);
   void submit(VkCommandBuffer cmd);

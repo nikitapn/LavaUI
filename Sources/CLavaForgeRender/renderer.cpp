@@ -186,6 +186,7 @@ void lf_renderer_get_vulkan_context(LFRenderer *r, LFRenderVulkanContext *out) {
   out->graphics_family = r->gpu.queueFamily;
   out->queue_family = dedicated ? r->gpu.computeQueueFamily : r->gpu.queueFamily;
   out->queue_mutex = dedicated ? &r->gpu.computeQueueMutex : &r->gpu.queueMutex;
+  out->allocator = reinterpret_cast<void *>(r->gpu.allocator);
 }
 
 int lf_renderer_allocate_target(LFRenderer *r, uint32_t target,

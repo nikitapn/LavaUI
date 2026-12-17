@@ -247,6 +247,7 @@ typedef struct LFRenderVulkanContext {
   uint32_t queue_family;
   uint32_t graphics_family;
   void *queue_mutex; // borrowed by lf_cms_set_shared_gpu_context
+  void *allocator;   // the renderer's VmaAllocator, likewise borrowed
 } LFRenderVulkanContext;
 
 void lf_renderer_get_vulkan_context(LFRenderer *renderer,

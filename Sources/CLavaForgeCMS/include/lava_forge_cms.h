@@ -483,19 +483,22 @@ void lf_cms_mesh_data(const LFCmsVolume *vol,
                       uint32_t *out_index_count);
 
 /// Provides borrowed Vulkan handles so `vol` can run `GpuBrickMesher`.
-/// Enable shaderInt64 at device creation when supported.
+/// Enable shaderInt64 at device creation when supported. `allocator` is a
+/// VmaAllocator on that device: every CMS GPU buffer comes from it.
 /// Returns 1 on success, 0 on failure (keeps CPU fallback).
 int32_t lf_cms_set_gpu_context(LFCmsVolume *vol,
                                void *physical_device,
                                void *device,
                                void *queue,
-                               uint32_t queue_family);
+                               uint32_t queue_family,
+                               void *allocator);
 
-/// As above, with the borrowed queue mutex from LFRenderVulkanContext.
-/// The renderer must outlive the binding and any work in flight.
+/// As above, with the borrowed queue mutex and allocator from
+/// LFRenderVulkanContext. The renderer must outlive the binding and any
+/// work in flight.
 int32_t lf_cms_set_shared_gpu_context(LFCmsVolume *vol, void *physical_device,
                                        void *device, void *queue, uint32_t queue_family,
-                                       void *queue_mutex);
+                                       void *queue_mutex, void *allocator);
 
 /// Switches between CPU `BrickMesher` (`0`) and Vulkan compute `GpuBrickMesher`
 /// (`1`). Falls back to CPU if no Vulkan context has been provided.

@@ -1,4 +1,5 @@
 #include "voxel/cms/compute_device.hpp"
+#include "voxel/cms/gpu_buffer.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -114,9 +115,15 @@ HeadlessDevice::HeadlessDevice(const Options& options) {
   context_.physical = best;
   context_.queueFamily = family;
   vkGetDeviceQueue(context_.device, family, 0, &context_.queue);
+  context_.allocator = createAllocator(instance_, best, context_.device, VK_API_VERSION_1_3);
+  if (!context_.allocator) {
+    vkDestroyDevice(context_.device, nullptr);
+    context_.device = VK_NULL_HANDLE;
+  }
 }
 
 HeadlessDevice::~HeadlessDevice() {
+  if (context_.allocator) vmaDestroyAllocator(context_.allocator);
   if (context_.device) vkDestroyDevice(context_.device, nullptr);
   if (messenger_) {
     auto destroy = reinterpret_cast<PFN_vkDestroyDebugUtilsMessengerEXT>(
