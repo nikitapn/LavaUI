@@ -649,7 +649,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
             bound[2 * c + 1] = 1;
           }
         }
-        if (set.filmLifetime > 0 && !b.boundary[c] && b.open[c] > 0 && !bound[2 * c + 1] &&
+        if (flow.filmLifetime() > 0 && !b.boundary[c] && b.open[c] > 0 && !bound[2 * c + 1] &&
             flow.exposedFilm({dirty[k], c}))
           bound[2 * c + 1] = -1;
         depth[c] = b.depth[c];
@@ -730,7 +730,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   params.bricks = activeCount;
   params.iterations = warmCycles * (2 * kMgFineSmooth);
   params.dtScale = flow.previousDt_ > 0.0 ? float(dt / flow.previousDt_) : 1.0f;
-  params.lifetime = float(set.filmLifetime);
+  params.lifetime = float(flow.filmLifetime());
   params.h = float(h);
   params.dt = float(dt);
   params.drag = float(set.drag);
@@ -840,7 +840,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         dispatch(P_EXCHANGE);
         if (s + 1 == cmdCount) {
           dispatch(P_MEASURE);
-          if (flow.runoff_ || set.filmLifetime > 0) dispatch(P_EXCHANGE, substeps);
+          if (flow.runoff_ || flow.filmLifetime() > 0) dispatch(P_EXCHANGE, substeps);
           dispatch(P_SUMMARY);
           barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                   VK_ACCESS_TRANSFER_READ_BIT);

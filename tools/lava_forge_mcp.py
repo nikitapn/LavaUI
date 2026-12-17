@@ -141,6 +141,8 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             r = engine_call("set_paused", {"paused": bool(arguments["paused"])})
         elif name in ("get_settings", "reset_scene", "undo", "redo", "frame_selected", "sculpt_status"):
             r = engine_call(name)
+        elif name == "set_water_aging":
+            r = engine_call(name, {"enabled": arguments["enabled"]})
         elif name == "set_ray_tracing":
             r = engine_call("set_ray_tracing", {"enabled": bool(arguments["enabled"])}, timeout=120.0)
         elif name == "set_script":
@@ -385,12 +387,21 @@ TOOLS = [
     {
         "name": "get_settings",
         "description": (
-            "Engine settings and state: device, ray_tracing, paused, studio_light, debug_view, "
+            "Engine settings and state: device, ray_tracing, water_aging, paused, studio_light, debug_view, "
             "preview_camera, environment, play time, loaded script names and binding problems, each "
             "script's @Param fields (script_fields: name, kind, default, range, logarithmic, options), "
             "undo/redo labels."
         ),
         "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "set_water_aging",
+        "description": "Toggle aging of exposed water films for the current engine session.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"enabled": {"type": "boolean"}},
+            "required": ["enabled"],
+        },
     },
     {
         "name": "set_ray_tracing",

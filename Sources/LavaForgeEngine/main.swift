@@ -97,6 +97,8 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
         try engine.start(renderNode: renderNode, modifiers: modifiers)
     }
 
+    override func setWaterAging(enabled: Bool) { engine.setWaterAging(enabled) }
+
     override func setRayTracing(enabled: Bool) throws {
         try engine.setRayTracing(enabled)
     }

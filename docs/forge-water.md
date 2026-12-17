@@ -470,6 +470,13 @@ summary sent back to the worker.
   then settling reads that snapshot and writes back to `water`. Exchange
   and readback always see the same buffer bindings. This removes three
   copy dispatches and their barriers per substep.
+- The CPU and GPU pressure rows correct overfill at up to 2.5 per
+  second and trapped air under a roof at up to 1.25 per second. Scaling
+  these rates by the inverse substep length made deep, full columns
+  oscillate harder as CFL shortened the step. The correction time now
+  has a 0.2 s floor. `CmsVolumeGpu.DeepTunnelStaysCalmAfterFilling`
+  checks the bulk speed and safety limiter after a tilted, lake-fed
+  tunnel fills with roughly 40,000 m³.
 - **2-level Galerkin Multigrid pressure solve.** Replaced the initial
   Jacobi-preconditioned CG solve (which required 5 dispatches + 2 global
   reductions per iteration, up to 2,000 dispatches/substep) with a 2-level
@@ -864,9 +871,18 @@ evict moving water as though it had settled.
 
 ### Moving films on slopes
 
+Use **Engine → Water Aging** to toggle cleanup during a flood.
+The setting applies to all floods starting with the next simulation
+batch. Turning it off clears age as water advances and preserves the
+volume still present. The switch lasts for the engine session, including
+scene reloads. Sleeping floods pick it up on wake. The agent command
+`set_water_aging` accepts a boolean `enabled` and `get_settings` returns
+`water_aging`.
+
 Forge gives shallow moving water three simulated seconds before it
 starts fading. Set `LAVA_FORGE_FILM_SECONDS` to change the grace period,
-or to `0` for conservative transport. Standalone solvers default to zero.
+or to `0` to start with aging off. Enabling it then uses three seconds.
+Standalone solvers default to zero.
 The clock follows water through transport and settling. Incoming amounts
 mix by volume. Full cut cells preserve that history, so crossing a ridge
 doesn’t restart the clock. Slow water loses age. Reservoirs, stationary
@@ -911,8 +927,16 @@ storage for a smaller allocation at the next step. CPU brick storage
 grows in blocks. Transfers for CPU snapshots use batches of at most
 1,024 bricks (12 MiB).
 
-After 15 calm publications the worker writes compressed brick pages
-to an unlinked temporary file and releases CPU and GPU solver storage.
+The normal sleep path requires 15 calm publications. A large pool can
+also settle when small lake exchanges keep reversing direction. Over
+60 consecutive intervals, RMS speed must stay below 0.08 m/s and peak
+speed below 4 m/s. Stored and exchanged volumes must stay within 0.05%
+of the initial pool volume (at most 20 m³), end within 0.75 m³ of their
+starting values and show both directions of exchange. Active dispersion
+or displacement resets this check.
+
+On sleep the worker writes compressed brick pages to an unlinked
+temporary file and releases CPU and GPU solver storage.
 The renderer keeps the last mesh and optical grid. A pour, terrain edit
 or lake change wakes the flood. The worker restores the domain and
 rebuilds geometry and pressure. Sleeping is currently per flood, so two

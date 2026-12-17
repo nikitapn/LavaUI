@@ -127,6 +127,13 @@ extension Engine {
         case "get_settings":
             return agentSettings()
 
+        case "set_water_aging":
+            guard let enabled = params["enabled"] as? Bool else {
+                return ["ok": false, "error": "missing enabled"]
+            }
+            setWaterAging(enabled)
+            return agentSettings()
+
         // Rebuilds the renderer (like the editor's Engine ▸ Ray Tracing); the
         // editor adopts the change as its saved setting. Takes a second or two.
         case "set_ray_tracing":
@@ -435,6 +442,7 @@ extension Engine {
             "ok": true,
             "device": renderer.map { String(cString: lf_renderer_device_name($0)) } ?? "none",
             "ray_tracing": rayTracingEnabled,
+            "water_aging": waterAging,
             "paused": paused,
             "studio_light": studioLight,
             "debug_view": Int(debugView),
@@ -496,6 +504,7 @@ extension Engine {
             "selected": selected,
             "paused": paused,
             "ray_tracing": rayTracingEnabled,
+            "water_aging": waterAging,
             "time": time,
             "studio_light": studioLight,
             "debug_view": Int(debugView),

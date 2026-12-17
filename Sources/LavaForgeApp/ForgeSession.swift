@@ -523,6 +523,11 @@ final class ForgeSession: @unchecked Sendable {
         link.send("PointerUp") { try await $0.pointerUp(x: x, y: y, moved: moved) }
     }
 
+    func toggleWaterAging() {
+        let enabled = !scene.waterAging
+        link.send("SetWaterAging") { $0.setWaterAging(enabled: enabled) }
+    }
+
     func togglePaused() {
         let paused = !scene.paused
         link.send("SetPaused") { try await $0.setPaused(paused: paused) }

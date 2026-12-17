@@ -112,6 +112,10 @@ struct LavaForgeApp {
                             isEnabled: session.isRunning && !session.isSwitchingRayTracing,
                             isChecked: session.rayTracingEnabled
                         ) { session.toggleRayTracing() }
+                        MenuItem(
+                            "Water Aging", id: "engine.waterAging",
+                            isEnabled: session.isRunning, isChecked: session.scene.waterAging
+                        ) { session.toggleWaterAging() }
                         Menu("GPU", id: "engine.gpu") {
                             for gpu in session.availableGPUs {
                                 MenuItem(

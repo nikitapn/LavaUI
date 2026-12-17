@@ -1052,6 +1052,7 @@ struct LFCmsFlood {
   std::optional<cms::WaterPages> cold;
   cms::HashMap<u32,double> restored;
   u64 tick = 0;
+  bool aging = false; // engine thread only, copied into each job
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
@@ -1103,7 +1104,14 @@ LFCmsWater* lf_cms_checkpoint_take_water(LFCmsCheckpoint* save) {
 int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint* save) { return save && save->flood; }
 
 void lf_cms_flood_set_lifetime(LFCmsFlood* f, double seconds) {
-  if (f && !f->wet && std::isfinite(seconds) && seconds >= 0) f->flow->setFilmLifetime(seconds);
+  if (f && !f->wet && std::isfinite(seconds) && seconds >= 0) {
+    f->flow->setFilmLifetime(seconds);
+    f->aging = seconds > 0;
+  }
+}
+
+void lf_cms_flood_set_aging(LFCmsFlood* f, int32_t enabled) {
+  if (f) f->aging = enabled != 0;
 }
 
 int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
@@ -1353,7 +1361,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
 
   const vec3 focus(focus_x, focus_y, focus_z);
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
-                                               pours = std::move(pours), ticks, focus,
+                                               pours = std::move(pours), ticks, focus, aging = flood->aging,
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
@@ -1452,6 +1460,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       }
       {
         ZoneScopedN("CMS flood advance");
+        flow.setFilmAging(aging);
         flow.advance(ticks);
         flood->tick += ticks;
         if (ticks) flow.reclaimDry();

@@ -144,6 +144,7 @@ message ForgeScene {
   /// The app owns the setting, but agents switch it in the engine too
   /// (`set_ray_tracing`), so the app adopts what this says.
   rayTracing: boolean;
+  waterAging: boolean;
   /// `selected`'s script parameters (`name = value; …`); empty for none.
   selectedScriptParameters: string;
   /// Why `selected`'s script binding did not take; empty when it did.
@@ -491,6 +492,8 @@ interface ForgeEngine {
 
   /// Rebuilds the Vulkan renderer while keeping the scene and engine alive.
   void SetRayTracing(enabled: in boolean) raises(EngineFailure);
+  /// Switch exposed film cleanup at the next flood batch.
+  [unreliable] void SetWaterAging(enabled: in boolean);
 }
 
 // ─── Embeddable Scene Player (`BakedScene` ↔ `LavaForgeEngine --play`) ──────

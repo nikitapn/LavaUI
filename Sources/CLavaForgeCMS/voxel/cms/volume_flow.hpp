@@ -116,7 +116,14 @@ public:
   double dispersed() const { return dispersed_; }
   void reclaimDry();
   void evict();
-  void setFilmLifetime(double seconds) { set_.filmLifetime = seconds; }
+  void setFilmLifetime(double seconds) { set_.filmLifetime = seconds; setFilmAging(seconds > 0); }
+  // Keep the checkpoint configuration stable across live switches. Zero at
+  // launch means off initially, with the normal grace period when enabled.
+  void setFilmAging(bool enabled) {
+    if (enabled && !aging_ && gpu_) for (auto& b : bricks_) b.dirty = true;
+    aging_ = enabled;
+  }
+  double filmLifetime() const { return aging_ ? (set_.filmLifetime > 0 ? set_.filmLifetime : 3) : 0; }
   double added() const { return added_; }
   double pending() const { return pending_; }   // displaced with nowhere to go
   double maxSpeed() const; // m/s over faces whose upwind cell is ≥ 1% full
@@ -195,6 +202,7 @@ private:
   DensityFn density_;
   Gravity gravity_;
   Settings set_;
+  bool aging_ = set_.filmLifetime > 0;
   // A brick is tens of KiB. Grow without relocating the entire domain,
   // and return trailing allocations on retirement without a second copy.
   mutable std::deque<Brick> bricks_;

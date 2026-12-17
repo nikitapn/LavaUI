@@ -139,6 +139,15 @@ final class Engine: @unchecked Sendable {
         let v = ProcessInfo.processInfo.environment["LAVA_FORGE_FILM_SECONDS"].flatMap(Double.init) ?? 3
         return v.isFinite && v >= 0 ? v : 3
     }()
+    private(set) var waterAging = Engine.filmLifetime > 0
+
+    func setWaterAging(_ enabled: Bool) {
+        guard waterAging != enabled else { return }
+        waterAging = enabled
+        for flood in floods.values { lf_cms_flood_set_aging(flood.handle, enabled ? 1 : 0) }
+        sendScene()
+    }
+
     private struct WaterMap {
         var key: WaterMapKey
         var texture: Int32
@@ -210,15 +219,10 @@ final class Engine: @unchecked Sendable {
         /// m³ the flood traded where no water could stand: it shows in
         /// neither balance, so it is logged.
         var lost: Double = 0
-        /// Consecutive calm steps (low speed, negligible exchange/volume change);
-        /// once settled the flood sleeps until an edit, pour or lake update.
         var restoreFrame = false
         var waitingForLakes = false
-        var calmSteps = 0
+        var rest = FloodRest()
         var sleeping = false
-        var lastStored: Double = 0
-        var lastPending: Double = 0
-        var lastExchanged: Double = 0
         var lastStepSeconds: Float = 0
         /// Cached snapshot from the last completed step (`lf_cms_flood_stats`
         /// returns zeroes while the background worker is busy).
@@ -342,7 +346,7 @@ final class Engine: @unchecked Sendable {
                     flood.waitingForLakes = false
                     if !flood.ownWaterRebuild {
                         flood.sleeping = false
-                        flood.calmSteps = 0
+                        flood.rest = FloodRest()
                     }
                     flood.ownWaterRebuild = false
                     floods[id] = flood
@@ -372,6 +376,7 @@ final class Engine: @unchecked Sendable {
         if let flood = floods[nodeID] { return flood.handle }
         guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing, Self.floodOnCpu ? 0 : 1) else { return nil }
         lf_cms_flood_set_lifetime(handle, Self.filmLifetime)
+        lf_cms_flood_set_aging(handle, waterAging ? 1 : 0)
         if Self.floodCubes > 0 { lf_cms_flood_set_debug_cubes(handle, Self.floodCubes) }
         if let renderer {
             var context = LFRenderVulkanContext()
@@ -385,7 +390,7 @@ final class Engine: @unchecked Sendable {
 
     private func wakeFlood(_ id: Int32) {
         floods[id]?.sleeping = false
-        floods[id]?.calmSteps = 0
+        floods[id]?.rest = FloodRest()
     }
 
     private func pour(nodeID: Int32, at point: Vec3, radius: Float) {
@@ -432,32 +437,19 @@ final class Engine: @unchecked Sendable {
                     let st = lf_cms_flood_stats(flood.handle)
                     flood.lastStats = st
                     flood.lastStepSeconds = st.seconds
-                    // On a curved planet, a single shoreline sliver cut cell can
-                    // keep trading traces around ~1 m/s even after the bulk pool
-                    // is still; treat the flood as settled once either peak or
-                    // mass-weighted RMS speed is calm and volumes stop moving.
-                    if (st.max_speed < 0.5 || st.rms_speed < 0.15) &&
-                       abs(st.exchanged - flood.lastExchanged) < 0.05 &&
-                       abs(st.stored - flood.lastStored) < 0.05 &&
-                       abs(st.pending - flood.lastPending) < 1e-3 {
-                        flood.calmSteps += 1
-                        if flood.calmSteps >= 15 {
-                            let result = lf_cms_flood_sleep(flood.handle, &error, error.count)
-                            if result < 0 { log("flood sleep: \(cText(error))") }
-                            if result != 0 {
-                                flood.sleeping = true
-                                flood.owed = 0
-                                flood.lastStats.bricks = 0
-                                log(String(format: "flood: settled (%.2f m³ held, %.2f m/s max, %.2f m/s rms), sleeping",
-                                           st.stored, st.max_speed, st.rms_speed))
-                            }
+                    if flood.rest.observe(peak: Double(st.max_speed), rms: Double(st.rms_speed),
+                                          stored: st.stored, exchanged: st.exchanged,
+                                          pending: st.pending, dispersed: st.dispersed) {
+                        let result = lf_cms_flood_sleep(flood.handle, &error, error.count)
+                        if result < 0 { log("flood sleep: \(cText(error))") }
+                        if result != 0 {
+                            flood.sleeping = true
+                            flood.owed = 0
+                            flood.lastStats.bricks = 0
+                            log(String(format: "flood: settled (%.2f m³ held, %.2f m/s max, %.2f m/s rms), sleeping",
+                                       st.stored, st.max_speed, st.rms_speed))
                         }
-                    } else {
-                        flood.calmSteps = 0
                     }
-                    flood.lastStored = st.stored
-                    flood.lastPending = st.pending
-                    flood.lastExchanged = st.exchanged
                 case -1: log("flood: \(cText(error))")
                 default: break
                 }
@@ -557,10 +549,10 @@ final class Engine: @unchecked Sendable {
             // About every five seconds of simulation: the balance and the cost.
             if flood.steps % 25 == 1 {
                 let st = lf_cms_flood_stats(flood.handle)
-                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
+                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s peak, %.3f m/s rms, step %.1f ms",
                            indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.dispersed, st.error,
                            flood.lost, st.bricks,
-                           st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
+                           st.substeps, st.residual, st.max_speed, st.rms_speed, Double(st.seconds) * 1000))
             }
             dirty = true
         }
@@ -2690,7 +2682,7 @@ final class Engine: @unchecked Sendable {
         let scene = ForgeScene(SceneSummary(
             scene, selected: selected, paused: paused,
             gizmoMode: gizmoMode, previewCamera: previewCamera,
-            studioLight: studioLight, rayTracing: rayTracingEnabled,
+            studioLight: studioLight, rayTracing: rayTracingEnabled, waterAging: waterAging,
             scriptProblems: scripts.report.problems,
             selectedScriptProblem: scripts.problem(for: selected) ?? "",
             undoLabel: sentLabels.0, redoLabel: sentLabels.1

@@ -495,8 +495,12 @@ void main() {
     float excess = float(water[i]) * quantum - capacity(i);
     bool anchored = ((fl >> ANCHOR_SHIFT) & 0xFFu) < UNANCHORED;
     float target = 0.0;
-    if (excess > 0.0) target = 0.5 * excess / dt;
-    else if (!vented && geo[i].x >= 0.5 && roofed(b, l, down)) target = 0.25 * excess / dt;
+    // Limit volume feedback per simulated second. A deep column can
+    // take several projections to respond. Boosting the correction on
+    // shorter CFL steps drives oscillations throughout a filled tunnel.
+    float correctionTime = max(dt, 0.2);
+    if (excess > 0.0) target = 0.5 * excess / correctionTime;
+    else if (!vented && geo[i].x >= 0.5 && roofed(b, l, down)) target = 0.25 * excess / correctionTime;
     if (!anchored) {
       // Sealed: defined up to a constant; ask for no net flow and hold it.
       target = 0.0;
@@ -876,7 +880,7 @@ void main() {
       if (pc.slot != 0u && bound[i].y > 0 && water[i] > 0) {
         exch[i] = -water[i];
         water[i] = 0;
-      } else if (pc.slot != 0u && bound[i].y < 0 && u[i].w >= lifetime &&
+      } else if (pc.slot != 0u && lifetime > 0.0 && bound[i].y < 0 && u[i].w >= lifetime &&
                  fraction(i) < 0.5 && (dot(u[i].xyz,u[i].xyz) > 0.01 ||
                  outflow[i].x > 0.01 * dt * float(water[i]))) {
         // Fade over one second. Positive non-reservoir exchange is a

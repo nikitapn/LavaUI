@@ -319,8 +319,7 @@ TEST_F(CmsVolumeGpu, BenchmarkByActiveCells) {
 
 // A long sloped dead-end tunnel carved from a tilted lake fills without
 // pressure/velocity blowup when the water hits the dead end, and settles.
-TEST_F(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
-  REQUIRE_GPU();
+static void checkTunnel(GpuVolumeFlow& device, bool deep) {
   const vec3 up = hlslpp::normalize(vec3(0.35f, 0.88f, 0.32f));
   const vec3 right = hlslpp::normalize(hlslpp::cross(up, vec3(0, 0, 1)));
   const vec3 fwd = hlslpp::cross(right, up);
@@ -340,8 +339,9 @@ TEST_F(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
   };
 
   std::vector<vec3> pits;
-  for (int i = 0; i < 6; ++i) pits.push_back(toWorld(12.0f + i * 9.0f, -2.0f - i * 4.5f, 0.0f));
-  const float pitR = 9.0f;
+  for (int i = 0; i < (deep ? 8 : 6); ++i)
+    pits.push_back(toWorld(12.0f + i * 9.0f, -2.0f - i * (deep ? 9.5f : 4.5f), 0.0f));
+  const float pitR = deep ? 12.0f : 9.0f;
   const DensityFn density = [=](const vec3& p) {
     float d = heightOf(p) - bedOf(p);
     for (const vec3& c : pits) d = std::max(d, pitR - float(hlslpp::length(p - c)));
@@ -353,22 +353,38 @@ TEST_F(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
   set.drag = 0.2;
   set.quantum = GpuVolumeFlow::kQuantum;
   VolumeFlow flow(density, VolumeFlow::uniform({-9.81 * up.x, -9.81 * up.y, -9.81 * up.z}), set);
-  flow.useGpu(&gpu(), true);
+  flow.useGpu(&device, true);
   flow.setReservoir(lake);
   const vec3 p0 = toWorld(12.0f, -2.0f, 0.0f);
   flow.activate({p0.x - 12, p0.y - 12, p0.z - 12}, {p0.x + 12, p0.y + 12, p0.z + 12});
 
-  size_t totalLimited = 0;
-  for (int step = 1; step <= 600; ++step) {
+  // A deeper column can hit the safety cap during the initial impact.
+  // Once full it used to repeatedly accelerate back to 60 m/s.
+  size_t limited = 0;
+  double peakRms = 0;
+  for (int step = 1; step <= (deep ? 1200 : 600); ++step) {
     flow.advance(1);
-    totalLimited += flow.stats().limited;
+    if (!deep || step > 900) limited += flow.stats().limited;
+    if (deep && step > 900) peakRms = std::max(peakRms, flow.rmsSpeed());
   }
   checkBudget(flow, true);
-  EXPECT_EQ(totalLimited, 0u);
+  EXPECT_EQ(limited, 0u);
   EXPECT_GT(flow.stats().liquid, 10000u);
-  EXPECT_GT(flow.stored(), 10000.0);
+  EXPECT_GT(flow.stored(), deep ? 39000.0 : 10000.0);
   EXPECT_LT(flow.rmsSpeed(), 0.25);
+  if (deep) { EXPECT_LT(peakRms, 0.15); }
 }
+
+TEST_F(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
+  REQUIRE_GPU();
+  checkTunnel(gpu(), false);
+}
+
+TEST_F(CmsVolumeGpu, DeepTunnelStaysCalmAfterFilling) {
+  REQUIRE_GPU();
+  checkTunnel(gpu(), true);
+}
+
 // Exercise the same semaphore handoff as the renderer, but inspect the
 // generated indirect command, vertex/index ranges and texels on the host.
 TEST_F(CmsVolumeGpu, SurfaceAndGridMatchAcrossBrickSeams) {
@@ -492,6 +508,32 @@ TEST_F(CmsVolumeGpu, OnlyExposedGroundFilmsDisperse) {
     still.advance(30);
     EXPECT_EQ(still.dispersed(),0);
     checkBudget(still,onGpu);
+  }
+}
+
+TEST_F(CmsVolumeGpu, SwitchFilmAgingDuringFlow) {
+  REQUIRE_GPU();
+  for (bool onGpu : {false, true}) {
+    auto settings = fixedPoint(1);
+    settings.filmLifetime = 0.2;
+    VolumeFlow flow([](const vec3& p) { return float((p.y + 0.6f*p.x)*0.85f); },
+                    VolumeFlow::uniform({0,-9.81,0}), settings);
+    if (onGpu) flow.useGpu(&gpu(), true);
+    flow.fill({-1,1,-1},{1,3,1});
+    flow.advance(2);
+    flow.setFilmAging(false);
+    flow.advance(30);
+    EXPECT_EQ(flow.dispersed(), 0);
+    checkBudget(flow, onGpu);
+    flow.setFilmAging(true);
+    flow.advance(12);
+    const double loss = flow.dispersed();
+    EXPECT_GT(loss, 0);
+    EXPECT_GT(flow.stored(), 0);
+    flow.setFilmAging(false);
+    flow.advance(10);
+    EXPECT_EQ(flow.dispersed(), loss);
+    EXPECT_NEAR(flow.stored()+loss, flow.added(), 1e-8);
   }
 }
 

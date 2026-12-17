@@ -41,6 +41,7 @@ public struct SceneSummary: Equatable, Sendable {
     public var studioLight: Bool
     /// Whether the engine's renderer asked for hardware ray tracing.
     public var rayTracing: Bool
+    public var waterAging: Bool
     /// `selected`'s script parameters; empty for none.
     public var selectedScriptParameters: String
     /// Why `selected`'s binding did not take; empty when it did.
@@ -74,7 +75,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedLight: LightConfig = LightConfig(),
         selectedVoxel: VoxelConfig = VoxelConfig(),
         studioLight: Bool = true,
-        rayTracing: Bool = true,
+        rayTracing: Bool = true, waterAging: Bool = true,
         selectedScriptParameters: String = "",
         selectedScriptProblem: String = "",
         scriptProblems: [String] = [],
@@ -100,6 +101,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedVoxel = selectedVoxel
         self.studioLight = studioLight
         self.rayTracing = rayTracing
+        self.waterAging = waterAging
         self.selectedScriptParameters = selectedScriptParameters
         self.selectedScriptProblem = selectedScriptProblem
         self.scriptProblems = scriptProblems
@@ -115,7 +117,7 @@ public struct SceneSummary: Equatable, Sendable {
     public init(
         _ scene: Scene, selected: Int32, paused: Bool,
         gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
-        studioLight: Bool = true, rayTracing: Bool = true,
+        studioLight: Bool = true, rayTracing: Bool = true, waterAging: Bool = true,
         scriptProblems: [String] = [], selectedScriptProblem: String = "",
         undoLabel: String = "", redoLabel: String = ""
     ) {
@@ -135,7 +137,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedLight: sel?.light ?? LightConfig(),
             selectedVoxel: sel?.voxel ?? VoxelConfig(),
             studioLight: studioLight,
-            rayTracing: rayTracing,
+            rayTracing: rayTracing, waterAging: waterAging,
             selectedScriptParameters: sel?.script?.parameters ?? "",
             selectedScriptProblem: selectedScriptProblem,
             scriptProblems: scriptProblems,

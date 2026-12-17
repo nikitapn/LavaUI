@@ -245,6 +245,8 @@ int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint *save);
 void lf_cms_checkpoint_attach(LFCmsCheckpoint *save, LFCmsFlood *flood);
 /// Set before the first step. Zero disables removal of moving films.
 void lf_cms_flood_set_lifetime(LFCmsFlood *flood, double seconds);
+/// Applies at the next batch, including after wakeup. Safe while a worker runs.
+void lf_cms_flood_set_aging(LFCmsFlood *flood, int32_t enabled);
 /// Release solver allocations between steps. The next step restores them.
 int32_t lf_cms_flood_sleep(LFCmsFlood *flood, char *error, size_t capacity);
 /// Waits for a step in flight.

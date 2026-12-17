@@ -963,9 +963,11 @@ void VolumeFlow::project(double dt) {
     // Only a cell at least half open, and gently: a sliver cut by an
     // oblique wall fills through a sliver of a face, which takes a jet.
     const double excess = bricks_[r.brick].water[r.cell] - capacity(r);
-    if (excess > 0) row.target = 0.5 * excess / dt;
+    // Match the GPU's time-based correction even when CFL subdivides a tick.
+    const double correctionTime = std::max(dt, 0.2);
+    if (excess > 0) row.target = 0.5 * excess / correctionTime;
     else if (!row.vented && bricks_[r.brick].open[r.cell] >= 0.5f && roofed(r, row.down))
-      row.target = 0.25 * excess / dt;
+      row.target = 0.25 * excess / correctionTime;
   }
 
   // A liquid body with no free surface (a full, sealed chamber) is defined
@@ -1303,18 +1305,19 @@ double VolumeFlow::substep(double dt) {
   transport(dt);
   exchangeBoundary();
   runoff();
-  if (set_.filmLifetime > 0) for (const Ref r : active_) {
+  const double lifetime = filmLifetime();
+  for (const Ref r : active_) {
     auto& b = bricks_[r.brick];
     const u32 i = r.cell;
     double speed2 = 0;
     for (auto& u : b.u) speed2 += u[i]*u[i];
-    if (b.boundary[i] || b.water[i] <= 0) {
+    if (!lifetime || b.boundary[i] || b.water[i] <= 0) {
       b.age[i] = 0;
       continue;
     }
-    b.age[i] = float(std::clamp(b.age[i] + (speed2 > 0.01 ? dt : -dt*0.25), 0.0, set_.filmLifetime+1));
-    if (b.age[i] >= set_.filmLifetime && fraction(r) < 0.5 && speed2 > 0.01 && exposedFilm(r)) {
-      const double v = b.age[i] >= set_.filmLifetime + 1 ? b.water[i] :
+    b.age[i] = float(std::clamp(b.age[i] + (speed2 > 0.01 ? dt : -dt*0.25), 0.0, lifetime+1));
+    if (b.age[i] >= lifetime && fraction(r) < 0.5 && speed2 > 0.01 && exposedFilm(r)) {
+      const double v = b.age[i] >= lifetime + 1 ? b.water[i] :
           std::min(b.water[i], quantize(b.water[i]*dt*4 + set_.quantum));
       b.water[i] -= v;
       dispersed_ += v;
@@ -1326,6 +1329,7 @@ double VolumeFlow::substep(double dt) {
 
 void VolumeFlow::evict() {
   VolumeFlow empty(density_,gravity_,set_);
+  empty.aging_ = aging_;
   empty.reservoir_ = reservoir_;
   empty.runoff_ = runoff_;
   empty.useGpu(gpu_,resident_);
