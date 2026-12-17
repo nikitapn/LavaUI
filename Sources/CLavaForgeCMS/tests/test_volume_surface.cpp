@@ -171,6 +171,9 @@ TEST(CmsFlood, PouredWaterSettlesInAPitAndFollowsEdits) {
   EXPECT_FLOAT_EQ(grid.spacing, 0.1f);
   EXPECT_EQ(grid.width, grid.tiles * grid.cells[0] / 4);
 
+  // Release both the solver and its device storage. Editing waits for
+  // eviction, then the next step must recover the quiet pool.
+  ASSERT_EQ(lf_cms_flood_sleep(flood,error,sizeof error),1) << error;
   // Filling the pit back in displaces the water; none is lost.
   lf_cms_apply_sphere(vol, 0, top[1], 0, 0.6f, 1, 0, 0);
   run(4);

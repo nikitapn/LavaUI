@@ -1,3 +1,7 @@
+#include "voxel/cms/water_pages.hpp"
+#include <filesystem>
+#include <fstream>
+#include <unistd.h>
 // Runtime surface flow. Beds are in metres, water budgets in m³.
 #include <gtest/gtest.h>
 
@@ -210,4 +214,55 @@ TEST(CmsWaterFlow, ExchangeWithTheVolumetricSolverKeepsTheBudget) {
   ASSERT_TRUE(sea.exchange(&coast, 3, 10, 10, 2.0));
   EXPECT_EQ(sea.oceanIn(), 2.0);
   EXPECT_NEAR(sea.stored() + sea.volumetric() + sea.oceanOut() - sea.oceanIn() - sea.initial(), 0, 1e-9);
+}
+
+TEST(CmsWaterPages, MidBreachResumeAndInterruptedCommit) {
+  auto ground = channel();
+  std::optional<SurfaceFlow> live(std::in_place,ground,0);
+  ground.setDelta(slot(0,14,16),-6);
+  live->advance(ground,7);
+  WaterPages archive;
+  archive.capture({},live);
+  char folder[] = "/tmp/forge-water-XXXXXX";
+  ASSERT_TRUE(mkdtemp(folder));
+  const std::string path = std::string(folder)+"/state.water", edits = std::string(folder)+"/terrain.cms";
+  std::ofstream(edits) << "first terrain";
+  const auto first = archive.commit(path,0,edits);
+  const auto second = archive.commit(path,first,edits);
+  EXPECT_LT(second-first,first);
+  std::filesystem::resize_file(path,second-5);
+  EXPECT_THROW(WaterPages::open(path,second,edits),std::runtime_error);
+  auto saved = WaterPages::open(path,first,edits);
+  WaterState state;
+  std::optional<SurfaceFlow> resumed;
+  saved.restore(state,resumed);
+  ASSERT_TRUE(resumed);
+  live->advance(ground,21);
+  resumed->advance(ground,21);
+  EXPECT_EQ(live->stored(),resumed->stored());
+  EXPECT_EQ(live->discharge(slot(0,13,16),slot(0,14,16)),resumed->discharge(slot(0,13,16),slot(0,14,16)));
+  EXPECT_EQ(live->map(ground).level,resumed->map(ground).level);
+  std::ofstream(edits) << "second terrain";
+  EXPECT_THROW(WaterPages::open(path,first,edits),std::runtime_error);
+  std::ofstream(edits) << "first terrain";
+  std::fstream file(path,std::ios::binary|std::ios::out|std::ios::in);
+  char byte;
+  file.read(&byte,1);
+  file.seekp(0).put(byte^1).flush();
+  EXPECT_THROW(WaterPages::open(path,first,edits),std::runtime_error);
+  std::filesystem::remove_all(folder);
+}
+
+TEST(CmsWaterPages, BasinConnectivityAndTotals) {
+  auto ground = channel();
+  const auto old = settleWater(ground,0).state;
+  WaterPages archive;
+  archive.capture(old,{});
+  WaterState saved;
+  std::optional<SurfaceFlow> surface;
+  archive.restore(saved,surface);
+  EXPECT_EQ(saved.stored(),old.stored());
+  ASSERT_EQ(saved.basins.size(),old.basins.size());
+  ground.setDelta(slot(0,14,16),-6);
+  EXPECT_EQ(settleWater(ground,0,&saved).map.level,settleWater(ground,0,&old).map.level);
 }

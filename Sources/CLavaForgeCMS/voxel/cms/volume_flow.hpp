@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <optional>
 #include <vector>
@@ -43,6 +44,7 @@ public:
     // Water is kept to whole multiples of this many m³ (0: any): the GPU's
     // fixed point, so the device and the CPU books agree exactly.
     double quantum = 0;
+    double filmLifetime = 0; // seconds of shallow motion, zero conserves all water
   };
 
   struct Stats {
@@ -108,9 +110,13 @@ public:
   double exchanged() const { return exchanged_; } // net m³ given, cumulative
 
   // Held in cells, boundary cells excluded: added() + exchanged() equals
-  // stored() + pending() to rounding.
+  // stored() + pending() + dispersed() to rounding.
   double stored() const;                        // m³ held in cells
   double volume(const d3& lo, const d3& hi, const Region& where = {}) const; // m³ by cell centre
+  double dispersed() const { return dispersed_; }
+  void reclaimDry();
+  void evict();
+  void setFilmLifetime(double seconds) { set_.filmLifetime = seconds; }
   double added() const { return added_; }
   double pending() const { return pending_; }   // displaced with nowhere to go
   double maxSpeed() const; // m/s over faces whose upwind cell is ≥ 1% full
@@ -144,11 +150,13 @@ public:
   bool boundaryAt(i64 x, i64 y, i64 z) const;
 
 private:
+  friend struct WaterPages;
   struct Brick {
     std::array<i32, 3> key;
     std::array<u32, 27> near; // neighbour brick indices, `none` if absent
     std::array<float, cells> open{};                   // open volume fraction
     std::array<std::array<float, cells>, 3> area{};    // low-face aperture
+    std::array<float, cells> age{}; // transported with shallow water
     std::array<double, cells> water{};                 // m³
     std::array<std::array<double, cells>, 3> u{};      // low-face velocity
     std::array<std::array<double, cells>, 3> prev{};   // u before the substep
@@ -187,9 +195,12 @@ private:
   DensityFn density_;
   Gravity gravity_;
   Settings set_;
-  mutable std::vector<Brick> bricks_;
+  // A brick is tens of KiB. Grow without relocating the entire domain,
+  // and return trailing allocations on retirement without a second copy.
+  mutable std::deque<Brick> bricks_;
   HashMap<u64, u32> index_;
-  double added_ = 0, pending_ = 0;
+  double added_ = 0, pending_ = 0, dispersed_ = 0;
+  u32 reclaimTicks_ = 0;
   Reservoir reservoir_;
   Runoff runoff_;
   u64 epoch_ = 1;
@@ -207,6 +218,7 @@ private:
   bool resident_ = false;
   mutable bool summarized_ = false;
   double gpuStored_ = 0, gpuMax_ = 0, gpuRms_ = 0;
+  bool exposedFilm(Ref r);
   std::optional<u32> runoffKey(Ref r);
   // Pressure history belongs to this flow, even when tests share a device.
   bool coldPressure_ = true;

@@ -6,8 +6,9 @@
 [W3 volumetric solver](#w3-cpu-reference) runs in the editor behind a flag,
 [drawn and queried by position](#w4-local-surfaces-and-underwater-queries)
 since W4. It [trades water with lakes, the sea and surface flow](#w5-exchange-with-lakes)
-since W5. W6 is under way; W7–W8 are proposed work.
-The existing scene and save formats remain unchanged.
+since W5. W6 runs the solver and surface extraction on Vulkan.
+[W7](#w7-sleeping-paging-and-coordinated-saves) saves accepted water
+alongside the terrain and pages out quiet floods. W8 is proposed work.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
 bed from below. Water should fall into the cave, run through a tunnel and
@@ -89,9 +90,8 @@ no effect on the surface lattice.
 
 Undo restores terrain and redistributes the current water. It cannot
 recover water already lost downstream. Renderer replacement retains the
-snapshot. Loading a scene, disabling and re-enabling the ocean or
-changing sea level starts a new water state. Saving water history awaits
-W7.
+snapshot. Changing sea level starts a new water state. A scene with a
+water checkpoint restores its last accepted state.
 
 Run the [water tests](../Sources/CLavaForgeCMS/tests/test_water_map.cpp)
 from the repository root with a configured Meson build.
@@ -297,9 +297,6 @@ window, and a pour that settles in a pit and survives filling the pit
 back in.
 
 Still open in W4:
-- Water poured on a slope creeps on as a film. Every brick it reached
-  stays allocated until W7 sleeps it, so steps grow from 30 ms to over a
-  second in a debug build.
 - Discrete pours fall as separate blobs rather than a sheet. Thin films
   under half full have no surface.
 - A waterfall seen against the sky is only its reflection, with no foam
@@ -632,9 +629,10 @@ height, normals and winding against a level pool across brick boundaries.
 
 The engine gives each flood exclusive use of its GPU solver. An 8×8
 workgroup reduces the eight Z layers of each active brick after the last
-substep. The normal transfer is **20 bytes per tick plus 88 bytes per
+substep. The normal transfer is **28 bytes per tick plus 88 bytes per
 active brick**, down from 16 bytes plus 14,336 bytes per active brick.
-The separate indirect draw header remains 32 bytes per publication.
+The tick header includes eight bytes for W7 dispersion. The separate
+indirect draw header remains 32 bytes per publication.
 
 - Six words per brick give the exact water total, wet cell count, motion
   flag, maximum wet donor speed and mass-weighted squared speed. Two
@@ -862,28 +860,100 @@ distant surface flow conservatively when necessary. If the work still
 exceeds budget, expose simulation lag and carry time forward. Never
 evict moving water as though it had settled.
 
-### Proposed save layout
+## W7 Sleeping, paging and coordinated saves
+
+### Moving films on slopes
+
+Forge gives shallow moving water three simulated seconds before it
+starts fading. Set `LAVA_FORGE_FILM_SECONDS` to change the grace period,
+or to `0` for conservative transport. Standalone solvers default to zero.
+The clock follows water through transport and settling. Incoming amounts
+mix by volume. Full cut cells preserve that history, so crossing a ridge
+doesn’t restart the clock. Slow water loses age. Reservoirs, stationary
+pools and cells at least half full do not disperse.
+
+Only films near exposed ground can fade. A cut cell or a cell with
+rock 1.5 cell widths down must have clear sky along the local up
+direction for 32 m. Where a planet water map exists, the solver also
+protects water below the mapped bed margin and under standing water.
+This keeps thin streams flowing through tunnels and down shafts.
+Terrain edits invalidate nearby sky probes, including in adjacent bricks.
+The GPU reads the result from the existing boundary target word.
+
+Eligible films lose
+a fraction proportional to elapsed simulation time and clear after one
+further second of motion. This is an artistic sink.
+
+The GPU carries age in the fourth velocity component. A two-word
+fixed-point counter records the exact amount removed. The editor logs
+`dispersed` separately from the trade with lakes. The local balance is
+
+```text
+added + exchanged = stored + pending + dispersed
+```
+
+In `CmsVolumeGpu.DownhillFilmReleasesItsTrail`, a 280 m³ pour travels
+down a 0.6 gradient at 1 m cell spacing. After eight simulated seconds
+the conservative run held 1,780 wet cells in 262 bricks. The default
+run held 87 wet cells in 143 bricks, with 0.354 m³ remaining and
+279.646 m³ dispersed. The test checks exact balance on every tick.
+`CmsVolumeGpu.CoveredSlopeFeedsDistantSump` puts a roof over the same
+gradient and runs with the engine’s default drag for 20 simulated seconds.
+The stream reaches the far end of the tunnel with zero dispersion.
+
+### Residency and wakeup
+
+Every 40 completed flood batches, domains of at least 64 bricks check
+whether at least a fifth of the bricks lie outside wet and reservoir
+bricks and their complete neighbour halos. If so the worker compacts
+brick IDs, repairs neighbour and face references and releases device
+storage for a smaller allocation at the next step. CPU brick storage
+grows in blocks. Transfers for CPU snapshots use batches of at most
+1,024 bricks (12 MiB).
+
+After 15 calm publications the worker writes compressed brick pages
+to an unlinked temporary file and releases CPU and GPU solver storage.
+The renderer keeps the last mesh and optical grid. A pour, terrain edit
+or lake change wakes the flood. The worker restores the domain and
+rebuilds geometry and pressure. Sleeping is currently per flood, so two
+pools on the same node stay resident while one is moving. This keeps
+a continuous pressure path through a motionless pipe. Surface-flow
+tiles are paged in the save file but remain resident during simulation.
+
+### Save and recovery
 
 | File | Role |
 |---|---|
 | `.planet` | Shared baked elevation and erosion channels |
 | `.procedural` | Shared generation rules, including caves |
-| `.cms` | Authored terrain edits |
-| `.water` | Per-world water state at a completed simulation tick |
+| `.cms` | Authored terrain edits and source identity |
+| `.water` | Water pages and immutable checkpoint directories |
 
-Follow the [voxel paging design](forge-voxel-paging.md) for spatial page
-indexes, raw or Zstd payloads, XXH3 checksums and incremental commits.
-Save basin volumes and connectivity, changed surface tiles and discharges,
-sleeping pools, active liquid fractions and velocities, pending displacement
-and the conservation totals. Rebuild pressure, geometry caches and meshes.
+The scene records `file`, `waterFile` and `waterEnd` together. A paired
+save writes a new terrain file, waits for the current flood worker and
+captures the accepted lake snapshot. The worker’s unpolled exchange
+or the engine’s queued trades travel with the save, along with pending
+pours and activations. An in-flight surface solve is speculative until
+the engine accepts its result.
 
-Bind the water snapshot to the source identities, simulation settings
-and exact terrain edit revision. A source ID alone cannot distinguish
-two different tunnels dug into the same planet. Commit both snapshots
-before publishing the scene's reference to the pair. Retain the previous
-complete pair through recovery. A missing referenced save or a mismatch
-must be reported before attaching water. Initialise from Priority-Flood
-only for a new water state.
+[`WaterPages`](../Sources/CLavaForgeCMS/voxel/cms/water_pages.cpp)
+stores a page per basin, surface tile and populated 3D brick. Dry halo
+keys preserve allocation order. Payloads use Zstd when smaller than raw
+and XXH3 checksums over stored bytes. Each 40-byte directory entry gives
+the kind, spatial key, sizes, checksum and offset. The 32-byte footer
+binds the directory to a digest of the exact terrain file. The engine
+reuses identical pages, appends changed pages and the new directory,
+syncs the file, then atomically replaces the scene JSON. A torn append
+cannot invalidate an earlier scene’s offset. Old terrain generations
+and obsolete water pages are retained. Automatic compaction is pending.
+
+Load checks terrain sources, file digests, page checksums, lattice,
+sea level, surface solver, spacing, film lifetime and solver precision
+before replacing the scene. Use the same simulation settings on reload.
+The first publication rebuilds the water surface without advancing time,
+including when paused. Pressure is rebuilt, so continued motion can
+differ slightly from an uninterrupted solve. Scenes without a checkpoint
+retain the original Priority-Flood initialization.
 
 ## Rendering
 

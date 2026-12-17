@@ -79,6 +79,19 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertThrowsError(try decode(#""seed":2"#))
     }
 
+    func testWaterCheckpointRequiresBothFilesAndCommitOffset() throws {
+        func decode(_ fields: String) throws -> VoxelConfig {
+            try JSONDecoder().decode(VoxelConfig.self, from: Data("""
+                {"planet":"Dam.planet","extent":2048,"brickDepth":10,\(fields)}
+                """.utf8))
+        }
+        let cfg = try decode(#""file":"a.cms","waterFile":"a.water","waterEnd":1234"#)
+        XCTAssertEqual(try JSONDecoder().decode(VoxelConfig.self, from: JSONEncoder().encode(cfg)), cfg)
+        XCTAssertThrowsError(try decode(#""file":"a.cms","waterFile":"a.water""#))
+        XCTAssertThrowsError(try decode(#""waterFile":"a.water","waterEnd":1234"#))
+        XCTAssertThrowsError(try decode(#""file":"a.cms","waterFile":"a.water","waterEnd":0"#))
+    }
+
     func testSeaLevelIsSavedButNeverRegeneratesTheVolume() throws {
         let config = try JSONDecoder().decode(VoxelConfig.self, from: Data("""
             {"procedural":"Planet.procedural","extent":16384,"brickDepth":13,"seaLevel":-12.5}

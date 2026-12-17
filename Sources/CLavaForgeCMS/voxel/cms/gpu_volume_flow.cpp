@@ -27,9 +27,9 @@ enum Pass : u32 {
   P_SETTLE_FIND, P_SETTLE_MOVE, P_EXCHANGE, P_MEASURE, P_SUMMARY,
 };
 constexpr u32 kCells = VolumeFlow::cells;
-// Four solver counters, event count, six summary words per active
+// Four solver counters, event count, dispersed low/high, six words per active
 // brick, then room for eight (cell, amount) trades per brick on average.
-constexpr VkDeviceSize summaryBytes(u32 count) { return (5 + 22 * count) * sizeof(u32); }
+constexpr VkDeviceSize summaryBytes(u32 count) { return (7 + 22 * count) * sizeof(u32); }
 constexpr u32 kAnchorPasses = 8;
 constexpr u32 kUnanchored = 255u << 16;
 // 2-level Galerkin Multigrid V-cycles per substep (8³ fine + 2³ coarse per brick).
@@ -62,7 +62,7 @@ VkDeviceSize perBrick(u32 binding) {
 struct Params {
   u32 bricks, iterations;
   float dtScale;
-  u32 pad1;
+  float lifetime;
   float h, dt, drag, quantum;
   float gravity[4];
   float speedLimit, tolerance, thetaMin, omega;
@@ -498,6 +498,15 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   return out;
 }
 
+void GpuVolumeFlow::releaseStorage() {
+  // Called between synchronous submissions, with a complete CPU snapshot.
+  for (auto& b : device_) destroy(b);
+  destroy(staging_);
+  destroy(readback_);
+  capacity_ = uploaded_ = 0;
+  deviceBytes_ = 0;
+}
+
 void GpuVolumeFlow::ensureReadback(VkDeviceSize bytes) {
   if (readback_.size < bytes)
     make(readback_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
@@ -505,6 +514,14 @@ void GpuVolumeFlow::ensureReadback(VkDeviceSize bytes) {
 
 void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids) {
   if (ids.empty()) return;
+  // Cap mapped scratch at 12 MiB even when evicting a mountain-sized
+  // flood. The previous publication already owns its own immutable copy.
+  constexpr size_t batch = 1024;
+  if (ids.size() > batch) {
+    for (size_t k = 0; k < ids.size(); k += batch)
+      download(flow, {ids.begin()+k, ids.begin()+std::min(ids.size(), k+batch)});
+    return;
+  }
   ZoneScopedN("GpuVolumeFlow snapshot");
   ensureReadback((perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE)) * ids.size());
   const auto cmd = cmds_.front();
@@ -541,6 +558,7 @@ void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids
       const auto i = k*kCells + c;
       b.water[c] = double(water[i]) * kQuantum;
       for (int a = 0; a < 3; ++a) b.u[a][c] = velocity[4*i+a];
+      b.age[c] = velocity[4*i+3];
       b.pressure[c] = pressure[i];
     }
     b.deviceOnly = false;
@@ -631,12 +649,15 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
             bound[2 * c + 1] = 1;
           }
         }
+        if (set.filmLifetime > 0 && !b.boundary[c] && b.open[c] > 0 && !bound[2 * c + 1] &&
+            flow.exposedFilm({dirty[k], c}))
+          bound[2 * c + 1] = -1;
         depth[c] = b.depth[c];
         flags[c] = kUnanchored;
         if (b.deviceOnly) continue;
         water[c] = units;
         for (int a = 0; a < 3; ++a) u[4 * c + a] = float(b.u[a][c]);
-        u[4 * c + 3] = 0;
+        u[4 * c + 3] = b.age[c];
         pressure[c] = float(b.pressure[c]);
       }
     });
@@ -709,6 +730,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   params.bricks = activeCount;
   params.iterations = warmCycles * (2 * kMgFineSmooth);
   params.dtScale = flow.previousDt_ > 0.0 ? float(dt / flow.previousDt_) : 1.0f;
+  params.lifetime = float(set.filmLifetime);
   params.h = float(h);
   params.dt = float(dt);
   params.drag = float(set.drag);
@@ -756,7 +778,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         // never run SETTLE_FIND and may still hold a previous transfer.
         vkCmdFillBuffer(cmd, device_[B_DROP].buffer, 0, perBrick(B_DROP) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_EXCH].buffer, 0, perBrick(B_EXCH) * count, 0);
-        vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, 20, 0);
+        vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, 28, 0);
         vkCmdFillBuffer(cmd, device_[B_CMAT].buffer, 0, perBrick(B_CMAT) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_CVEC].buffer, 0, perBrick(B_CVEC) * count, 0);
         barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -818,7 +840,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         dispatch(P_EXCHANGE);
         if (s + 1 == cmdCount) {
           dispatch(P_MEASURE);
-          if (flow.runoff_) dispatch(P_EXCHANGE, 1);
+          if (flow.runoff_ || set.filmLifetime > 0) dispatch(P_EXCHANGE, substeps);
           dispatch(P_SUMMARY);
           barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                   VK_ACCESS_TRANSFER_READ_BIT);
@@ -843,11 +865,12 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   lastReadbackBytes_ += summaryBytes(activeCount);
   const auto* stats = static_cast<const u32*>(readback_.mapped);
   const u32 events = stats[4];
+  flow.dispersed_ += double((u64(stats[6]) << 32) | stats[5]) * q;
   double mass = 0, energy = 0;
   flow.gpuMax_ = 0;
   for (u32 k = 0; k < activeCount; ++k) {
     Brick& b = bricks[active[k]];
-    const auto* row = stats + 5 + 6*k;
+    const auto* row = stats + 7 + 6*k;
     mass += double((u64(row[1]) << 32) | row[0]);
     b.wetCount = row[2];
     b.moving = row[3] != 0;
@@ -881,7 +904,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     flow.exchanged_ += amount;
   };
   if (events <= activeCount * 8) {
-    const auto* list = stats + 5 + 6*activeCount;
+    const auto* list = stats + 7 + 6*activeCount;
     for (u32 i = 0; i < events; ++i) trade(list[2*i], std::bit_cast<i32>(list[2*i+1]));
   } else {
     // A broad spill may exceed the compact list. Recover every trade
@@ -901,7 +924,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     lastReadbackBytes_ += copy.size;
     const auto* amounts = static_cast<const i32*>(readback_.mapped);
     for (u32 i = 0; i < count*kCells; ++i)
-      if (amounts[i]) trade(i, amounts[i]);
+      if (amounts[i] < 0 || (amounts[i] && bricks[i/kCells].boundary[i%kCells])) trade(i, amounts[i]);
   }
 }
 

@@ -40,6 +40,9 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     /// sculpted CSG edits across saves. It is bound to the seed or external
     /// sources, extent and depth, and fails to load against any others.
     public var file: String?
+    /// The committed water directory ends at this byte in the append-only file.
+    public var waterFile: String?
+    public var waterEnd: UInt64?
     /// Streamed elevation pyramid. Kept independent of the optional recipe.
     public var planetFile: String?
     /// Immutable planet recipe. Paths in scene files are relative to scene.json.
@@ -61,7 +64,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     public var hasExternalSource: Bool { planetFile != nil || procedural != nil }
 
     private enum CodingKeys: String, CodingKey {
-        case seed, extent, brickDepth, file, procedural, seaLevel
+        case seed, extent, brickDepth, file, procedural, seaLevel, waterFile, waterEnd
         case planetFile = "planet"
     }
 
@@ -88,6 +91,15 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         extent = try c.decode(Float.self, forKey: .extent)
         brickDepth = try c.decode(Int32.self, forKey: .brickDepth)
         file = try c.decodeIfPresent(String.self, forKey: .file)
+        waterFile = try c.decodeIfPresent(String.self, forKey: .waterFile)
+        waterEnd = try c.decodeIfPresent(UInt64.self, forKey: .waterEnd)
+        if waterFile != nil || waterEnd != nil {
+            guard let waterFile, !waterFile.isEmpty, !waterFile.utf8.contains(0),
+                  let waterEnd, waterEnd > 0, let file, !file.isEmpty, !file.utf8.contains(0) else {
+                throw DecodingError.dataCorruptedError(forKey: .waterFile, in: c,
+                    debugDescription: "Water requires an edit snapshot, water file and committed offset")
+            }
+        }
         procedural = try c.decodeIfPresent(String.self, forKey: .procedural)
         planetFile = try c.decodeIfPresent(String.self, forKey: .planetFile)
         seaLevel = try c.decodeIfPresent(Float.self, forKey: .seaLevel)

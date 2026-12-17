@@ -228,6 +228,25 @@ void lf_cms_water_lakes(const LFCmsWater *water,
 /// if it has one (W6), else on the CPU.
 typedef struct LFCmsFlood LFCmsFlood;
 LFCmsFlood *lf_cms_flood_create(LFCmsVolume *vol, double spacing, int32_t use_gpu);
+/// W7. The scene publishes the edit path, water path and returned end
+/// offset together. Zero means the append failed. A previous root remains
+/// readable even after a later append or interrupted scene publication.
+typedef struct LFCmsCheckpoint LFCmsCheckpoint;
+uint64_t lf_cms_checkpoint_save(const char *path, uint64_t previous_end, const char *edits,
+    const LFCmsWater *water, LFCmsFlood *flood, const uint32_t *cells, const double *amounts,
+    uint32_t count, char *error, size_t capacity);
+LFCmsCheckpoint *lf_cms_checkpoint_open(const char *path, uint64_t end, const char *edits,
+    const LFCmsPlanet *planet, double sea, int32_t surface, double spacing, double lifetime,
+    int32_t gpu, char *error, size_t capacity);
+void lf_cms_checkpoint_destroy(LFCmsCheckpoint *save);
+/// Owner transfer. Use as the previous state for the first ground solve.
+LFCmsWater *lf_cms_checkpoint_take_water(LFCmsCheckpoint *save);
+int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint *save);
+void lf_cms_checkpoint_attach(LFCmsCheckpoint *save, LFCmsFlood *flood);
+/// Set before the first step. Zero disables removal of moving films.
+void lf_cms_flood_set_lifetime(LFCmsFlood *flood, double seconds);
+/// Release solver allocations between steps. The next step restores them.
+int32_t lf_cms_flood_sleep(LFCmsFlood *flood, char *error, size_t capacity);
 /// Waits for a step in flight.
 void lf_cms_flood_destroy(LFCmsFlood *flood);
 /// Fill the open space of a ball with water at the next step. The water is
@@ -282,13 +301,14 @@ void lf_cms_flood_release_draw(void *owner);
 
 typedef struct LFCmsFloodStats {
   /// m³: poured in, held in cells, displaced by edits with nowhere to go,
-  /// and stored + pending - added - exchanged, which should stay at
+  /// and stored + pending + dispersed - added - exchanged, which should stay at
   /// rounding. `exchanged`: net m³ the lakes and sea have given.
   double added, stored, pending, error;
   uint32_t bricks, liquid, substeps, iterations, limited;
   double residual, max_speed, rms_speed;
   float seconds; /// the last step's wall time
   double exchanged;
+  double dispersed; /// m³ removed by the moving film lifetime
   uint32_t gpu; /// 1 when the substeps ran on the GPU
 } LFCmsFloodStats;
 LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood *flood);

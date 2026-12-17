@@ -129,6 +129,16 @@ final class Engine: @unchecked Sendable {
         var edits = 0
     }
     private var grounds: [Int32: NodeGround] = [:]
+    private final class WaterCheckpoint {
+        let handle: OpaquePointer
+        init(_ handle: OpaquePointer) { self.handle = handle }
+        deinit { lf_cms_checkpoint_destroy(handle) }
+    }
+    private var checkpoints: [Int32: WaterCheckpoint] = [:]
+    private static let filmLifetime: Double = {
+        let v = ProcessInfo.processInfo.environment["LAVA_FORGE_FILM_SECONDS"].flatMap(Double.init) ?? 3
+        return v.isFinite && v >= 0 ? v : 3
+    }()
     private struct WaterMap {
         var key: WaterMapKey
         var texture: Int32
@@ -202,6 +212,8 @@ final class Engine: @unchecked Sendable {
         var lost: Double = 0
         /// Consecutive calm steps (low speed, negligible exchange/volume change);
         /// once settled the flood sleeps until an edit, pour or lake update.
+        var restoreFrame = false
+        var waitingForLakes = false
         var calmSteps = 0
         var sleeping = false
         var lastStored: Double = 0
@@ -327,6 +339,7 @@ final class Engine: @unchecked Sendable {
                 // The flood trades with the lakes as they now stand.
                 if var flood = floods[id] {
                     lf_cms_flood_set_water(flood.handle, built.handle)
+                    flood.waitingForLakes = false
                     if !flood.ownWaterRebuild {
                         flood.sleeping = false
                         flood.calmSteps = 0
@@ -358,6 +371,7 @@ final class Engine: @unchecked Sendable {
         if let flood = floods[nodeID], flood.vol != entry.vol { dropFlood(nodeID) }
         if let flood = floods[nodeID] { return flood.handle }
         guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing, Self.floodOnCpu ? 0 : 1) else { return nil }
+        lf_cms_flood_set_lifetime(handle, Self.filmLifetime)
         if Self.floodCubes > 0 { lf_cms_flood_set_debug_cubes(handle, Self.floodCubes) }
         if let renderer {
             var context = LFRenderVulkanContext()
@@ -428,10 +442,15 @@ final class Engine: @unchecked Sendable {
                        abs(st.pending - flood.lastPending) < 1e-3 {
                         flood.calmSteps += 1
                         if flood.calmSteps >= 15 {
-                            flood.sleeping = true
-                            flood.owed = 0
-                            log(String(format: "flood: settled (%.2f m³ held, %.2f m/s max, %.2f m/s rms), sleeping",
-                                       st.stored, st.max_speed, st.rms_speed))
+                            let result = lf_cms_flood_sleep(flood.handle, &error, error.count)
+                            if result < 0 { log("flood sleep: \(cText(error))") }
+                            if result != 0 {
+                                flood.sleeping = true
+                                flood.owed = 0
+                                flood.lastStats.bricks = 0
+                                log(String(format: "flood: settled (%.2f m³ held, %.2f m/s max, %.2f m/s rms), sleeping",
+                                           st.stored, st.max_speed, st.rms_speed))
+                            }
                         }
                     } else {
                         flood.calmSteps = 0
@@ -443,7 +462,7 @@ final class Engine: @unchecked Sendable {
                 default: break
                 }
                 tradeWithLakes(id, &flood)
-                if !flood.sleeping {
+                if !flood.sleeping && !flood.waitingForLakes {
                     flood.owed = min(flood.owed + delta, 2 * Self.floodTick)
                     var ticks = UInt32(flood.owed / Self.floodTick)
                     if Double(flood.lastStepSeconds) > Self.floodTick {
@@ -451,7 +470,9 @@ final class Engine: @unchecked Sendable {
                     }
                     // The grid of widespread water is sent around the eye.
                     let eye = worldMatrix(of: id)?.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
-                    if ticks > 0, lf_cms_flood_step(flood.handle, ticks, eye.x, eye.y, eye.z) == 1 {
+                    if flood.restoreFrame { ticks = 0 }
+                    if ticks > 0 || flood.restoreFrame, lf_cms_flood_step(flood.handle, ticks, eye.x, eye.y, eye.z) == 1 {
+                        flood.restoreFrame = false
                         flood.owed = max(0, flood.owed - Double(ticks) * Self.floodTick)
                     }
                 }
@@ -536,8 +557,8 @@ final class Engine: @unchecked Sendable {
             // About every five seconds of simulation: the balance and the cost.
             if flood.steps % 25 == 1 {
                 let st = lf_cms_flood_stats(flood.handle)
-                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
-                           indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.error,
+                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
+                           indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.dispersed, st.error,
                            flood.lost, st.bricks,
                            st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
             }
@@ -1279,6 +1300,8 @@ final class Engine: @unchecked Sendable {
         pruneVolumes()
         pruneCmsVolumes()
         sceneBaseDir = nil
+        checkpoints.removeAll()
+        grounds.removeAll()
         planets.removeAll()
         recipes.removeAll()
         selected = -1
@@ -1294,40 +1317,61 @@ final class Engine: @unchecked Sendable {
     func saveScene(_ path: String) throws {
         let url = URL(fileURLWithPath: path).standardizedFileURL
         let baseDir = url.deletingLastPathComponent()
-        sceneBaseDir = baseDir
-        // Persist any sculpted CMS voxel snapshots beside `scene.json`.
-        for i in authored.nodes.indices {
-            let id = authored.nodes[i].id
-            // A stale volume still holds the replaced scene's strokes; the
-            // loaded scene's own file is already what it should save as.
-            guard var voxel = authored.nodes[i].voxel, let entry = cmsVolumes[id],
+        var saved = authored
+        var updates: [(Int32, VoxelConfig)] = []
+        for node in authored.nodes {
+            let id = node.id
+            guard var voxel = node.voxel, let entry = cmsVolumes[id],
                   entry.config.sameVolume(as: voxel), !entry.loadFailed,
                   !staleCmsVolumes.contains(id) else { continue }
+            let flood = floods[id]
+            let lakes = voxel.seaLevel == nil ? nil : grounds[id]?.previous
+            let paired = flood != nil || lakes != nil
             var st = LFCmsStats()
             lf_cms_stats(entry.vol, &st)
-            if st.edit_count > 0 {
-                let safeName = authored.nodes[i].name.replacingOccurrences(of: "/", with: "_")
-                let relFile = voxel.file ?? "\(safeName)_\(id).cms"
-                let fullPath = relFile.hasPrefix("/")
-                    ? relFile
-                    : baseDir.appendingPathComponent(relFile).path
-                var err = [CChar](repeating: 0, count: 256)
-                if lf_cms_save(entry.vol, fullPath, &err, err.count) == 0 {
-                    voxel.file = relFile
-                    let updated = voxel
-                    authored.update(id) { $0.voxel = updated }
-                    scene.update(id) { $0.voxel = updated }
-                    cmsVolumes[id]?.config.file = relFile
-                } else {
-                    log("CMS save failed for \(safeName): \(cText(err))")
-                }
+            guard paired || st.edit_count > 0 else { continue }
+            let name = node.name.replacingOccurrences(of: "/", with: "_")
+            let stem = "\(name)_\(id)"
+            // Never append terrain edits to a file named by an older pair.
+            // The scene rename below is the only publication point.
+            let generation = UUID().uuidString
+            let rel = paired || voxel.waterFile != nil ? "\(stem)-\(generation).cms" : voxel.file ?? "\(stem).cms"
+            let edits = URL(fileURLWithPath: rel, relativeTo: baseDir).standardizedFileURL.path
+            var error = [CChar](repeating: 0, count: 512)
+            guard lf_cms_save(entry.vol, edits, &error, error.count) == 0 else {
+                throw EngineFailure(message: "\(name) terrain save: \(cText(error))")
             }
+            voxel.file = rel
+            if paired {
+                let reuse = sceneBaseDir?.standardizedFileURL.path == baseDir.path && voxel.waterFile != nil
+                let water = reuse ? voxel.waterFile! : "\(stem)-\(generation).water"
+                let file = URL(fileURLWithPath: water, relativeTo: baseDir).standardizedFileURL.path
+                let queue = flood?.queued.map { ($0.key, $0.value) } ?? []
+                let end = lf_cms_checkpoint_save(file, reuse ? voxel.waterEnd ?? 0 : 0, edits,
+                    lakes?.handle, flood?.handle, queue.map { $0.0 }, queue.map { $0.1 },
+                    UInt32(queue.count), &error, error.count)
+                guard end != 0 else { throw EngineFailure(message: "\(name) water save: \(cText(error))") }
+                voxel.waterFile = water
+                voxel.waterEnd = end
+            } else {
+                voxel.waterFile = nil
+                voxel.waterEnd = nil
+            }
+            let updated = voxel
+            saved.update(id) { $0.voxel = updated }
+            updates.append((id, updated))
         }
-        let doc = SceneDocument(scene: authored, meshes: meshes, camera: camera,
+        let doc = SceneDocument(scene: saved, meshes: meshes, camera: camera,
                                 environment: environmentPath, baseDirectory: baseDir.path)
         do {
             let data = try doc.encodeJSON()
             try data.write(to: url, options: .atomic)
+            sceneBaseDir = baseDir
+            authored = saved
+            for (id, config) in updates {
+                scene.update(id) { $0.voxel = config }
+                cmsVolumes[id]?.config = config
+            }
             log("saved scene to \(url.path) (\(authored.nodes.count) node(s))")
         } catch {
             throw EngineFailure(message: "Could not save \(url.lastPathComponent): \(error)")
@@ -1386,6 +1430,7 @@ final class Engine: @unchecked Sendable {
 
         // Validate every reference before replacing the active scene, including
         // hidden nodes. Reloading the same scene picks up changed recipe bytes.
+        var restored: [Int32: WaterCheckpoint] = [:]
         var newPlanets: [String: Planet] = [:]
         var newRecipes: [String: Recipe] = [:]
         func resolve(_ path: String) -> String {
@@ -1420,12 +1465,22 @@ final class Engine: @unchecked Sendable {
                                          config.extent, config.brickDepth, &error, error.count) == 0 else {
                     throw EngineFailure(message: "\(loaded.nodes[i].name): \(rel): \(cText(error))")
                 }
+                if let water = config.waterFile, let end = config.waterEnd {
+                    guard let save = lf_cms_checkpoint_open(resolve(water), end, resolve(rel), terrain,
+                        Double(config.seaLevel ?? .nan), Self.surfaceFlow ? 1 : 0, Self.floodSpacing,
+                        Self.filmLifetime, Self.floodOnCpu ? 0 : 1, &error, error.count) else {
+                        throw EngineFailure(message: "\(loaded.nodes[i].name): \(water): \(cText(error))")
+                    }
+                    restored[loaded.nodes[i].id] = WaterCheckpoint(save)
+                }
             }
         }
         for map in waterMaps.values { destroyWaterMap(map) }
         waterMaps.removeAll()
         wantedWaterMaps.removeAll()
         grounds.removeAll()
+        checkpoints = restored
+        for id in Array(floods.keys) { dropFlood(id) }
         planets = newPlanets
         recipes = newRecipes
         authored = loaded
@@ -2367,6 +2422,17 @@ final class Engine: @unchecked Sendable {
             log("loaded CMS voxel \(rel)")
         }
         cmsVolumes[node.id] = entry
+        if status == 0, let save = checkpoints.removeValue(forKey: node.id) {
+            if let water = lf_cms_checkpoint_take_water(save.handle), let path = cfg.planetFile {
+                grounds[node.id] = NodeGround(previous: BuiltWater(water), planet: path)
+                buildGround(node: node.id, planet: path)
+            }
+            if lf_cms_checkpoint_has_flood(save.handle) != 0, let handle = ensureFlood(node.id) {
+                lf_cms_checkpoint_attach(save.handle, handle)
+                floods[node.id]?.restoreFrame = true
+                floods[node.id]?.waitingForLakes = grounds[node.id]?.previous != nil
+            }
+        }
         return Array(entry.chunkMeshes.values)
     }
 

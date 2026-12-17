@@ -36,6 +36,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/stamp.cpp',
     'voxel/cms/biome.cpp',
     'voxel/cms/water_map.cpp',
+    'voxel/cms/water_pages.cpp',
     'voxel/cms/water_basins.cpp',
     'voxel/cms/surface_flow.cpp',
     'voxel/cms/volume_flow.cpp',

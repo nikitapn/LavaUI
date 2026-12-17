@@ -49,6 +49,7 @@ public:
 
   // VolumeFlow::advance with useGpu(this).
   void advance(VolumeFlow& flow, u32 ticks);
+  void releaseStorage();
   // Immediately after advance, on the solver worker. Null selects CPU
   // publication when the current sparse domain or output budget is insufficient.
   std::unique_ptr<GpuFloodDraw> draw(const VolumeFlow& flow, vec3 focus, u32 graphicsFamily);

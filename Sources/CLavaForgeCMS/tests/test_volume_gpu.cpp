@@ -1,3 +1,4 @@
+#include "voxel/cms/water_pages.hpp"
 // W6: VolumeFlow's substeps on the GPU against the CPU reference. Lengths
 // in metres, volumes in m³.
 #include "headless_gpu.hpp"
@@ -71,9 +72,9 @@ TEST_F(CmsVolumeGpu, ResidentGrowthAndSnapshotPreserveState) {
   EXPECT_EQ(mass, 512);
   EXPECT_GT(peak, 0);
   EXPECT_GT(rms, 0);
-  EXPECT_LE(device.lastReadbackBytes(), 2 * (20 + 88 * flow.brickCount()));
+  EXPECT_LE(device.lastReadbackBytes(), 2 * (28 + 88 * flow.brickCount()));
   flow.syncCells();
-  EXPECT_GT(device.lastReadbackBytes(), 2 * (20 + 88 * flow.brickCount()));
+  EXPECT_GT(device.lastReadbackBytes(), 2 * (28 + 88 * flow.brickCount()));
   EXPECT_EQ(flow.stored(), mass);
   EXPECT_NEAR(flow.maxSpeed(), peak, 1e-5);
   EXPECT_NEAR(flow.rmsSpeed(), rms, 1e-5);
@@ -119,7 +120,7 @@ TEST_F(CmsVolumeGpu, DenseRunoffPreservesEveryTrade) {
   const auto trades = flow.takeExchange();
   EXPECT_EQ(trades.at(3), -poured/2);
   EXPECT_EQ(trades.at(4), -poured/2);
-  EXPECT_GT(gpu().lastReadbackBytes(), 20 + 88 * flow.brickCount());
+  EXPECT_GT(gpu().lastReadbackBytes(), 28 + 88 * flow.brickCount());
   checkBudget(flow, true);
 }
 
@@ -464,4 +465,118 @@ TEST_F(CmsVolumeGpu, SurfaceAndGridMatchAcrossBrickSeams) {
   flow.advance(1);
   checkBudget(flow, true);
   EXPECT_EQ(test::gValidationErrors, errors);
+}
+
+TEST_F(CmsVolumeGpu, OnlyExposedGroundFilmsDisperse) {
+  REQUIRE_GPU();
+  for (bool onGpu : {false,true}) {
+    auto settings = fixedPoint(1);
+    settings.filmLifetime = 0.2;
+    const auto gravity = VolumeFlow::uniform({0,-9.81,0});
+    const auto density = carve({{vec3(-4,-128,-4),vec3(4,24,4)}});
+    VolumeFlow falling(density,gravity,settings);
+    if (onGpu) falling.useGpu(&gpu(),true);
+    falling.fill({0,3,0},{1,4,1});
+    falling.advance(25);
+    EXPECT_EQ(falling.dispersed(),0) << onGpu;
+    EXPECT_NEAR(falling.stored()+falling.dispersed(),falling.added(),1e-8);
+    VolumeFlow slope([](const vec3& p) { return float((p.y + 0.6f*p.x)*0.85f); },gravity,settings);
+    if (onGpu) slope.useGpu(&gpu(),true);
+    slope.fill({-1,1,-1},{1,3,1});
+    slope.advance(35);
+    EXPECT_GT(slope.dispersed(),0) << onGpu;
+    EXPECT_NEAR(slope.stored()+slope.dispersed(),slope.added(),1e-8);
+    VolumeFlow still(carve({{vec3(-2,0,-2),vec3(2,8,2)}}),gravity,settings);
+    if (onGpu) still.useGpu(&gpu(),true);
+    still.fill({-2,0,-2},{2,2,2});
+    still.advance(30);
+    EXPECT_EQ(still.dispersed(),0);
+    checkBudget(still,onGpu);
+  }
+}
+
+TEST_F(CmsVolumeGpu, EvictRestoreAndContinue) {
+  REQUIRE_GPU();
+  const auto g = VolumeFlow::uniform({0,-9.81,0});
+  const auto density = carve({{vec3(-5,-10,-5),vec3(5,16,5)}});
+  VolumeFlow flow(density,g,fixedPoint(1));
+  flow.useGpu(&gpu(),true);
+  flow.fill({-2,3,-2},{2,7,2});
+  flow.advance(6);
+  WaterPages snapshot;
+  snapshot.capture(flow);
+  snapshot.park();
+  for (const auto& page : snapshot.pages) EXPECT_TRUE(page.bytes.empty());
+  const double before = flow.stored();
+  flow.advance(5);
+  const double reference = flow.volume({-5,-10,-5},{5,4,5});
+  flow.evict();
+  gpu().releaseStorage();
+  EXPECT_EQ(flow.brickCount(),0u);
+  EXPECT_EQ(gpu().deviceBytes(),0u);
+  snapshot.restore(flow);
+  EXPECT_EQ(flow.stored(),before);
+  flow.advance(5);
+  checkBudget(flow,true);
+  EXPECT_NEAR(flow.volume({-5,-10,-5},{5,4,5}),reference,0.01);
+  flow.activate({40,40,40},{88,88,88});
+  flow.advance(1);
+  const auto allocated = flow.brickCount();
+  for (int i=0; i<40; ++i) flow.reclaimDry();
+  EXPECT_LT(flow.brickCount(),allocated/2);
+  flow.advance(1);
+  checkBudget(flow,true);
+}
+
+TEST_F(CmsVolumeGpu, DownhillFilmReleasesItsTrail) {
+  REQUIRE_GPU();
+  for (double lifetime : {0., 3.}) {
+    auto settings = fixedPoint(1);
+    settings.filmLifetime = lifetime;
+    VolumeFlow flow([](const vec3& p) { return float((p.y + 0.6f*p.x)*0.85f); },
+                    VolumeFlow::uniform({0,-9.81,0}),settings);
+    flow.useGpu(&gpu(),true);
+    flow.fill({-4,2,-4},{4,10,4},[](const d3& p){
+      return p[0]*p[0]+(p[1]-6)*(p[1]-6)+p[2]*p[2] < 16;
+    });
+    for (int t=1; t<=160; ++t) {
+      flow.advance(1);
+      flow.reclaimDry();
+      if (t%40 == 0)
+        std::printf("slope %.1f s tick %d: %zu bricks, %zu wet, %.3f held, %.3f dispersed, %.2f ms\n",
+                    lifetime,t,flow.brickCount(),flow.stats().liquid,flow.stored(),flow.dispersed(),gpu().lastGpuMs());
+      ASSERT_EQ(flow.stored()+flow.dispersed(),flow.added());
+    }
+    if (lifetime) EXPECT_GT(flow.dispersed(),0.5*flow.added());
+    else EXPECT_EQ(flow.dispersed(),0);
+  }
+}
+
+// Same gradient and pour as the exposed hillside, under a tunnel ceiling.
+// The stream must reach the sump even if the trip takes longer than the film lifetime.
+TEST_F(CmsVolumeGpu, CoveredSlopeFeedsDistantSump) {
+  REQUIRE_GPU();
+  auto settings = fixedPoint(1);
+  settings.drag = 0.2;
+  settings.filmLifetime = 3;
+  VolumeFlow flow([](const vec3& p) {
+    const float height = p.y + 0.6f*p.x;
+    return std::min({height*0.85f, (14-height)*0.85f, 6-std::abs(float(p.z)), 65-float(p.x)});
+  }, VolumeFlow::uniform({0,-9.81,0}),settings);
+  flow.useGpu(&gpu(),true);
+  flow.fill({-4,2,-4},{4,10,4},[](const d3& p){
+    return p[0]*p[0]+(p[1]-6)*(p[1]-6)+p[2]*p[2] < 16;
+  });
+  for (int t=0; t<400; ++t) {
+    flow.advance(1);
+    flow.reclaimDry();
+  }
+  flow.syncCells();
+  EXPECT_EQ(flow.dispersed(),0);
+  checkBudget(flow,true);
+  double sump = 0;
+  for (int x=55; x<65; ++x)
+    for (int y=-40; y<-20; ++y)
+      for (int z=-6; z<6; ++z) sump += std::max(0.0f, flow.liquidAt(x,y,z));
+  EXPECT_GT(sump,100);
 }

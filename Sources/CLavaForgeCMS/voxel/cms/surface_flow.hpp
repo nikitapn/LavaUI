@@ -42,6 +42,8 @@ public:
   bool exchange(const WaterGround* ground, u32 face, u32 i, u32 j, double volume);
 
 private:
+  friend struct WaterPages;
+  SurfaceFlow() = default;
   struct Cell {
     u32 slot;
     double area, bed, volume = 0;

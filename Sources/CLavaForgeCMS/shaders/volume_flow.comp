@@ -30,7 +30,7 @@ layout(std140, binding = 0) uniform Params {
   uint bricks;
   uint iterations;   // pressure iterations per substep
   float dtScale;     // dt / prevDt for rescaling warm-started π on substep 0
-  uint pad1;
+  float lifetime;
   float h, dt, drag, quantum;
   vec4 gravity;      // xyz: acceleration; or, with w > 0, the centre and w = g toward it
   float speedLimit;  // m/s: min of the safety net and what one substep may carry
@@ -257,6 +257,7 @@ float pressureSum(int b, ivec3 l, int i) {
 // One 64-lane group per brick. A full brick can exceed 32 bits of
 // fixed-point water even when each cell fits comfortably in an int.
 shared uvec4 totals[64]; // water low/high, solver wet count, moving
+shared uvec2 removed[64];
 shared vec2 speeds[64];  // maximum wet donor speed, weighted square sum
 uvec4 combine(uvec4 a, uvec4 b) {
   uint carry;
@@ -270,6 +271,7 @@ void summarize() {
   int b = int(activeBricks[index]);
   uvec4 total = uvec4(0);
   vec2 speed = vec2(0);
+  uvec4 loss = uvec4(0);
   for (int z=0; z<8; ++z) {
     ivec3 l = ivec3(gl_LocalInvocationID.xy, z);
     int i = cellIndex(b,l);
@@ -287,30 +289,41 @@ void summarize() {
       float other = n >= 0 && !isBoundary(n) ? float(water[n]) : 0.0;
       speed.y += 0.5 * (float(mass) + other) * v * v;
     }
-    if (exch[i] != 0) {
+    if (exch[i] > 0 && !isBoundary(i)) {
+      loss = combine(loss, uvec4(exch[i],0,0,0));
+    } else if (exch[i] != 0) {
       // On overflow the host fetches the exchange field alone.
       uint event = atomicAdd(stats[4],1u);
       if (event < bricks*8u) {
-        uint at = 5u + 6u*bricks + 2u*event;
+        uint at = 7u + 6u*bricks + 2u*event;
         stats[at] = uint(i);
         stats[at+1] = uint(exch[i]);
       }
     }
   }
+  removed[lane] = loss.xy;
   totals[lane] = total;
   speeds[lane] = speed;
   for (uint step=32u; step>0u; step>>=1) {
     barrier();
     if (lane < step) {
+      removed[lane] = combine(uvec4(removed[lane],0,0), uvec4(removed[lane+step],0,0)).xy;
       totals[lane] = combine(totals[lane], totals[lane+step]);
       speeds[lane] = vec2(max(speeds[lane].x,speeds[lane+step].x), speeds[lane].y+speeds[lane+step].y);
     }
   }
   if (lane == 0u) {
-    uint at = 5u + 6u*index;
+    uint at = 7u + 6u*index;
     for (uint j=0; j<4; ++j) stats[at+j] = totals[0][j];
     stats[at+4] = floatBitsToUint(speeds[0].x);
     stats[at+5] = floatBitsToUint(speeds[0].y);
+    // One low-word atomic per dispersing brick. Its returned value
+    // identifies the workgroup that must propagate a carry.
+    if (any(notEqual(removed[0],uvec2(0)))) {
+      uint old = atomicAdd(stats[5],removed[0].x);
+      uint high = removed[0].y + uint(old+removed[0].x < old);
+      if (high != 0u) atomicAdd(stats[6],high);
+    }
   }
 }
 
@@ -758,7 +771,10 @@ void main() {
   if (PASS == P_MOVE) {
     // Gather: what this cell pays out and is paid, each amount computed
     // exactly as the other side computes it.
+    // Transport the volume-weighted age with the actual paid flux.
+    // W rides in the unused fourth velocity lane, including on readback.
     int next = water[i];
+    float incoming = 0.0;
     for (int axis = 0; axis < 3; ++axis) {
       ivec3 dl = l;
       dl[axis] -= 1;
@@ -766,7 +782,11 @@ void main() {
       float vl = u[i][axis];
       if (vl != 0.0 && usable(lo, i, axis)) {
         float units = faceVolume(lo, i, axis, vl);
-        if (vl > 0.0) next += paid(units, outflow[lo].y);
+        if (vl > 0.0) {
+          int amount = paid(units, outflow[lo].y);
+          next += amount;
+          incoming += float(amount) * (u[lo].w - u[i].w);
+        }
         else next -= paid(units, outflow[i].y);
       }
       ivec3 hl = l;
@@ -777,10 +797,15 @@ void main() {
         if (vh != 0.0 && usable(i, hi, axis)) {
           float units = faceVolume(i, hi, axis, vh);
           if (vh > 0.0) next -= paid(units, outflow[i].y);
-          else next += paid(units, outflow[hi].y);
+          else {
+            int amount = paid(units, outflow[hi].y);
+            next += amount;
+            incoming += float(amount) * (u[hi].w - u[i].w);
+          }
         }
       }
     }
+    advected[i].w = next > 0 ? max(0.0, u[i].w + incoming / float(next)) : 0.0;
     waterNext[i] = next;
     return;
   }
@@ -818,14 +843,27 @@ void main() {
   if (PASS == P_SETTLE_MOVE) {
     int next = waterNext[i];
     if (drop[i].x >= 0) next -= drop[i].y;
+    float age = float(next) * advected[i].w;
     for (int axis = 0; axis < 3; ++axis)
       for (int dir = -1; dir <= 1; dir += 2) {
         ivec3 nl = l;
         nl[axis] += dir;
         int n = cellAt(b, nl);
         // The neighbour pours toward us when its direction points back.
-        if (n >= 0 && drop[n].x == axis * 2 + (dir > 0 ? 0 : 1)) next += drop[n].y;
+        if (n >= 0 && drop[n].x == axis * 2 + (dir > 0 ? 0 : 1)) {
+          next += drop[n].y;
+          age += float(drop[n].y) * advected[n].w;
+        }
       }
+    // A parcel alternates between thin films and full cut cells on a
+    // slope. Keep its history through those cells and brief pauses.
+    float clock = 0.0;
+    if (lifetime > 0.0 && next > 0 && !isBoundary(i)) {
+      bool moving = outflow[i].x > 0.01 * dt * float(next) ||
+                    dot(u[i].xyz,u[i].xyz) > 0.01 || next != water[i];
+      clock = clamp(age / float(next) + (moving ? dt : -dt*0.25), 0.0, lifetime+1.0);
+    }
+    u[i].w = clock;
     water[i] = next;
     return;
   }
@@ -833,11 +871,20 @@ void main() {
   if (PASS == P_EXCHANGE) {
     // A reservoir cell back to its level; the difference is traded.
     // Only the final substep hands resting water to surface flow.
-    // Non-reservoir cells use the spare target word as a runoff flag.
+    // Non-reservoir cells use the spare target word for runoff (+1) or exposed film (-1).
     if (!isBoundary(i)) {
-      if (pc.slot != 0u && bound[i].y != 0 && water[i] > 0) {
+      if (pc.slot != 0u && bound[i].y > 0 && water[i] > 0) {
         exch[i] = -water[i];
         water[i] = 0;
+      } else if (pc.slot != 0u && bound[i].y < 0 && u[i].w >= lifetime &&
+                 fraction(i) < 0.5 && (dot(u[i].xyz,u[i].xyz) > 0.01 ||
+                 outflow[i].x > 0.01 * dt * float(water[i]))) {
+        // Fade over one second. Positive non-reservoir exchange is a
+        // separate sink, never a transfer from a lake.
+        int amount = min(water[i], max(1, int(ceil(float(water[i]) * min(1.0, dt * float(pc.slot) * 4.0)))));
+        if (u[i].w >= lifetime + 1.0) amount = water[i];
+        exch[i] = amount;
+        water[i] -= amount;
       }
       return;
     }

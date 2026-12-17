@@ -14,6 +14,7 @@
 #include "voxel/cms/stamp.hpp"
 #include "voxel/cms/water_lattice.hpp"
 #include "voxel/cms/water_map.hpp"
+#include "voxel/cms/water_pages.hpp"
 #include "voxel/cms/surface_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
 #include "voxel/cms/gpu_volume_flow.hpp"
@@ -923,7 +924,7 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
                      previous->state.cells != ground->ground.cells())) previous = nullptr;
     auto snapshot = cms::settleWater(ground->ground, sea_level, previous ? &previous->state : nullptr);
     water->state = std::move(snapshot.state);
-    water->change = cms::changeWater(previous ? &previous->change : nullptr, progress, std::move(snapshot.map),
+    water->change = cms::changeWater(previous && !previous->change.to.empty() ? &previous->change : nullptr, progress, std::move(snapshot.map),
                                      cms::cellBeds(ground->ground));
     return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
@@ -1048,6 +1049,9 @@ struct LFCmsFlood {
     float radius;
   };
   std::vector<Pour> pours;
+  std::optional<cms::WaterPages> cold;
+  cms::HashMap<u32,double> restored;
+  u64 tick = 0;
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
@@ -1065,7 +1069,7 @@ struct LFCmsFlood {
   std::vector<std::pair<vec3, vec3>> activations;
 
   // A step's results, owned by its worker until lf_cms_flood_poll sees it end.
-  std::shared_future<void> job;
+  std::shared_future<void> job, sleepJob;
   std::string failure;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
@@ -1077,9 +1081,167 @@ struct LFCmsFlood {
   std::vector<double> exchangeVolumes;
 
   bool busy() const {
-    return job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    return (job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) ||
+           (sleepJob.valid() && sleepJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready);
   }
 };
+
+struct LFCmsCheckpoint {
+  cms::WaterPages archive;
+  std::unique_ptr<LFCmsWater> water;
+  bool flood = false;
+  u64 tick = 0;
+  std::vector<LFCmsFlood::Pour> pours;
+  std::vector<std::pair<vec3,vec3>> activations;
+  cms::HashMap<u32,double> queued;
+};
+
+void lf_cms_checkpoint_destroy(LFCmsCheckpoint* save) { delete save; }
+LFCmsWater* lf_cms_checkpoint_take_water(LFCmsCheckpoint* save) {
+  return save ? save->water.release() : nullptr;
+}
+int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint* save) { return save && save->flood; }
+
+void lf_cms_flood_set_lifetime(LFCmsFlood* f, double seconds) {
+  if (f && !f->wet && std::isfinite(seconds) && seconds >= 0) f->flow->setFilmLifetime(seconds);
+}
+
+int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
+  if (!f || f->busy() || f->job.valid() || !f->pours.empty() || !f->activations.empty() || f->cold) return 0;
+  try {
+    f->sleepJob = std::async(std::launch::async,[f] {
+      try {
+        cms::WaterPages archive;
+        archive.capture(*f->flow);
+        archive.park();
+        f->flow->evict();
+        if (f->gpu) f->gpu->releaseStorage();
+        f->cold = std::move(archive);
+      } catch (const std::exception& e) {
+        std::fprintf(stderr,"[cms] sleeping flood kept resident: %s\n",e.what());
+      }
+    }).share();
+    f->vol->floodJob = f->sleepJob;
+    return 1;
+  } catch (const std::exception& e) {
+    writeError(error,capacity,e.what());
+    return -1;
+  }
+}
+
+void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
+  if (!save || !save->flood || !f || f->wet) return;
+  f->cold = std::move(save->archive);
+  f->tick = save->tick;
+  f->pours = std::move(save->pours);
+  f->activations = std::move(save->activations);
+  f->restored = std::move(save->queued);
+  f->wet = true;
+  // The last terrain edit can be newer than the last completed tick.
+  f->epoch = ~u64(0);
+  save->flood = false;
+}
+
+uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* edits,
+    const LFCmsWater* water, LFCmsFlood* f, const u32* cells, const double* amounts,
+    u32 count, char* error, size_t capacity) {
+  try {
+    if (!path || !edits || (!water && !f) || (count && (!cells || !amounts)))
+      throw std::invalid_argument("incomplete water save arguments");
+    if (f && f->job.valid()) f->job.wait();
+    if (f && f->sleepJob.valid()) f->sleepJob.wait();
+    if (f && !f->failure.empty()) throw std::runtime_error(f->failure);
+    cms::WaterPages archive;
+    cms::page::Writer w;
+    w.put(u8(bool(water)));
+    w.put(u8(bool(f)));
+    if (water) {
+      w.put(water->planet);
+      w.put(water->change.cells);
+      w.put(water->change.seaLevel);
+      w.put(u8(bool(water->flow)));
+    }
+    if (f) {
+      w.put(f->tick);
+      w.put(u32(f->pours.size()));
+      const auto point = [&](vec3 p){w.put(float(p.x)); w.put(float(p.y)); w.put(float(p.z));};
+      for (const auto& p : f->pours) { point(p.centre); w.put(p.radius); }
+      w.put(u32(f->activations.size()));
+      for (const auto& [lo,hi] : f->activations) { point(lo); point(hi); }
+      auto trade = f->restored;
+      for (u32 i=0; i<count; ++i) trade[cells[i]] += amounts[i];
+      // A finished but unpolled step still owns its trades. Once polled
+      // the engine owns them until it updates the accepted lake snapshot.
+      if (f->job.valid())
+        for (size_t i=0; i<f->exchangeCells.size(); ++i) trade[f->exchangeCells[i]] += f->exchangeVolumes[i];
+      w.put(u32(trade.size()));
+      for (auto [cell,v] : trade) { w.put(cell); w.put(v); }
+    }
+    archive.add(0,{},w);
+    if (water) archive.capture(water->state,water->flow);
+    if (f) {
+      if (f->cold) archive.pages.insert(archive.pages.end(),f->cold->pages.begin(),f->cold->pages.end());
+      else archive.capture(*f->flow);
+    }
+    return archive.commit(path,previousEnd,edits);
+  } catch (const std::exception& e) {
+    writeError(error,capacity,e.what());
+    return 0;
+  }
+}
+
+LFCmsCheckpoint* lf_cms_checkpoint_open(const char* path, u64 end, const char* edits,
+    const LFCmsPlanet* planet, double sea, int32_t surface, double spacing, double lifetime,
+    int32_t gpu, char* error, size_t capacity) {
+  try {
+    if (!path || !edits) throw std::invalid_argument("missing checkpoint path");
+    auto save = std::make_unique<LFCmsCheckpoint>();
+    auto& archive = save->archive;
+    archive = cms::WaterPages::open(path,end,edits);
+    if (archive.pages.front().kind != 0) throw std::runtime_error("missing water metadata");
+    const auto data = archive.pages.front().decode();
+    cms::page::Reader r{data.data(),data.data()+data.size()};
+    const bool lakes = r.get<u8>();
+    save->flood = r.get<u8>();
+    if (lakes) {
+      auto& w = save->water;
+      w = std::make_unique<LFCmsWater>();
+      w->planet = r.get<cms::ContentId>();
+      w->change.cells = r.get<u32>();
+      w->change.seaLevel = r.get<float>();
+      const bool pipes = r.get<u8>();
+      if (!planet || planet->asset.source().id != w->planet || float(sea) != w->change.seaLevel ||
+          pipes != bool(surface) || w->change.cells != (64u << std::min(4u,planet->asset.levels()-1)))
+        throw std::runtime_error("water planet, sea level, lattice or surface solver mismatch");
+      archive.restore(w->state,w->flow);
+      if (pipes != bool(w->flow) || (!pipes && (w->state.cells != w->change.cells ||
+          w->state.seaLevel != w->change.seaLevel))) throw std::runtime_error("invalid water map state");
+    }
+    if (save->flood) {
+      save->tick = r.get<u64>();
+      const auto point = [&]() {
+        const auto p = r.get<std::array<float,3>>();
+        return vec3(p[0],p[1],p[2]);
+      };
+      for (u32 n=r.get<u32>(); n; --n) save->pours.push_back({point(),r.get<float>()});
+      for (u32 n=r.get<u32>(); n; --n) {
+        const auto lo = point();
+        save->activations.emplace_back(lo,point());
+      }
+      for (u32 n=r.get<u32>(); n; --n) {
+        const auto cell = r.get<u32>();
+        save->queued.emplace(cell,r.get<double>());
+      }
+      archive.checkVolume(spacing,gpu ? cms::GpuVolumeFlow::kQuantum : 0,lifetime);
+    }
+    if (r.p != r.end || (!lakes && !save->flood)) throw std::runtime_error("invalid water metadata");
+    std::erase_if(archive.pages,[](const auto& p){return p.kind != 1 && p.kind != 2;});
+    return save.release();
+  } catch (const std::exception& e) {
+    writeError(error,capacity,e.what());
+    return nullptr;
+  }
+}
 
 LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gpu) {
   ZoneScopedN("CMS flood create");
@@ -1112,6 +1274,7 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
 void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
   if (!flood || !flood->gpu) return;
   if (flood->job.valid()) flood->job.wait();
+  if (flood->sleepJob.valid()) flood->sleepJob.wait();
   if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED) {
     // Detach while the old device is alive so useGpu can snapshot the cells.
     flood->draw.reset();
@@ -1153,6 +1316,7 @@ void lf_cms_flood_release_draw(void* owner) { delete static_cast<cms::GpuFloodDr
 void lf_cms_flood_destroy(LFCmsFlood* flood) {
   if (!flood) return;
   if (flood->job.valid()) flood->job.wait();
+  if (flood->sleepJob.valid()) flood->sleepJob.wait();
   delete flood;
 }
 
@@ -1196,6 +1360,10 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
     const auto start = std::chrono::steady_clock::now();
     try {
       cms::VolumeFlow& flow = *flood->flow;
+      if (flood->cold) {
+        flood->cold->restore(flow);
+        flood->cold.reset();
+      }
       const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
       if (lakes) {
         ZoneScopedN("CMS flood lakes");
@@ -1249,7 +1417,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           const size_t cell = lakes->map.cell(vec3(float(p[0] / r), float(p[1] / r), float(p[2] / r)));
           if (cell == ~size_t(0)) return std::nullopt;
           const float level = lakes->map.level[cell];
-          if (std::isinf(level)) return std::nullopt;
+          // Dry columns still carry the bed for cave protection. Their
+          // negative infinite depth excludes them from reservoir exchange.
           const double height = r - lakes->radius;
           return cms::VolumeFlow::Standing{u32(cell), double(level) - height,
                                            height - (double(lakes->bed[cell]) - kBedMargin)};
@@ -1284,11 +1453,16 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       {
         ZoneScopedN("CMS flood advance");
         flow.advance(ticks);
+        flood->tick += ticks;
+        if (ticks) flow.reclaimDry();
         ZoneValue(flow.brickCount());
       }
       flood->exchangeCells.clear();
       flood->exchangeVolumes.clear();
-      for (const auto& [cell, v] : flow.takeExchange()) {
+      auto trades = flow.takeExchange();
+      for (auto [cell,v] : flood->restored) trades[cell] += v;
+      flood->restored.clear();
+      for (const auto& [cell, v] : trades) {
         if (v == 0) continue;
         flood->exchangeCells.push_back(cell);
         flood->exchangeVolumes.push_back(v);
@@ -1325,7 +1499,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.stored = flow.stored();
       out.pending = flow.pending();
       out.exchanged = flow.exchanged();
-      out.error = out.stored + out.pending - out.added - out.exchanged;
+      out.dispersed = flow.dispersed();
+      out.error = out.stored + out.pending + out.dispersed - out.added - out.exchanged;
       out.bricks = uint32_t(st.bricks);
       out.liquid = uint32_t(st.liquid);
       out.substeps = st.substeps;

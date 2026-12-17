@@ -384,8 +384,31 @@ void VolumeFlow::classify() {
   ZoneValue(todo.size());
 }
 
+static constexpr double sky = 32;
+
+// Only disperse water skimming exposed ground. A thin stream can be the
+// entire supply to a cave, and a long fall is not a hillside film.
+bool VolumeFlow::exposedFilm(Ref r) {
+  const double h = set_.spacing;
+  const auto x = coords(r);
+  const d3 centre{(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h};
+  if (reservoir_) {
+    // The planet bed also catches chambers taller than the local sky probe.
+    const auto s = reservoir_(centre);
+    if (s && (s->above < 0 || s->depth > -0.5 * h)) return false;
+  }
+  auto& b = bricks_[r.brick];
+  if (b.open[r.cell] == 1) {
+    const auto down = downAt(r);
+    if (density_(vec3(float(centre[0] + 1.5*h*down[0]), float(centre[1] + 1.5*h*down[1]),
+                      float(centre[2] + 1.5*h*down[2]))) > 0) return false;
+  }
+  auto& visible = b.sky[r.cell];
+  if (!visible) visible = openUp(r, sky) ? 2 : 1;
+  return visible == 2;
+}
+
 std::optional<u32> VolumeFlow::runoffKey(Ref r) {
-  constexpr double sky = 32;
   const double h = set_.spacing;
   Brick& b = bricks_[r.brick];
   const u32 c = r.cell;
@@ -537,6 +560,7 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
         if (bricks_[b].boundary[r.cell]) continue; // a reservoir's water
         const double add = quantize(capacity(r)) - bricks_[b].water[r.cell];
         if (add <= 0) continue;
+        bricks_[b].age[r.cell] *= bricks_[b].water[r.cell] / (bricks_[b].water[r.cell] + add);
         bricks_[b].water[r.cell] += add;
         bricks_[b].dirty = true;
         poured += add;
@@ -561,7 +585,18 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
     bool touches = true;
     for (int a = 0; a < 3; ++a)
       touches = touches && b.key[a] * span <= hi[a] && (b.key[a] + 1) * span >= lo[a];
-    if (!touches) continue;
+    if (!touches) {
+      // An edit can open or cover the sky of a different brick.
+      bool nearby = true;
+      const double margin = std::max(sky, 1.5 * set_.spacing);
+      for (int a = 0; a < 3; ++a)
+        nearby = nearby && b.key[a] * span <= hi[a] + margin && (b.key[a] + 1) * span >= lo[a] - margin;
+      if (nearby) {
+        b.sky.fill(0);
+        b.dirty = true;
+      }
+      continue;
+    }
     touched.push_back(id);
   }
   if (!touched.empty()) {
@@ -632,7 +667,7 @@ void VolumeFlow::halo() {
   ZoneScopedN("VolumeFlow halo");
   std::vector<u32> created;
   // Newly created neighbours start dry. Only the first wet cell of an
-  // unexpanded brick matters, and ensure() may relocate the brick array.
+  // unexpanded brick matters.
   const size_t count = bricks_.size();
   for (u32 id = 0; id < count; ++id) {
     if (bricks_[id].haloed) continue;
@@ -1128,12 +1163,26 @@ void VolumeFlow::transport(double dt) {
     const double w = bricks_[m.from.brick].water[m.from.cell];
     out = out > w ? w / out : 1;
   }
-  for (const auto& m : moves) {
-    const double v = m.volume * bricks_[m.from.brick].out[m.from.cell];
-    bricks_[m.from.brick].water[m.from.cell] -= v;
-    bricks_[m.to.brick].water[m.to.cell] += v;
+  // Apply all debits before credits so water crossing two faces in
+  // one step cannot carry the age of an incoming parcel out again.
+  for (auto& m : moves) {
+    m.volume *= bricks_[m.from.brick].out[m.from.cell];
+    bricks_[m.from.brick].water[m.from.cell] -= m.volume;
     touched_.push_back(m.from);
+  }
+  for (const auto& m : moves) {
+    auto& b = bricks_[m.to.brick];
+    b.out[m.to.cell] = b.water[m.to.cell] * b.age[m.to.cell];
+  }
+  for (const auto& m : moves) {
+    auto& b = bricks_[m.to.brick];
+    b.out[m.to.cell] += m.volume * bricks_[m.from.brick].age[m.from.cell];
+    b.water[m.to.cell] += m.volume;
     touched_.push_back(m.to);
+  }
+  for (const auto& m : moves) {
+    auto& b = bricks_[m.to.brick];
+    if (b.water[m.to.cell] > 0) b.age[m.to.cell] = float(b.out[m.to.cell] / b.water[m.to.cell]);
   }
 
   settle();
@@ -1190,11 +1239,17 @@ void VolumeFlow::settle() {
   }
   // A cell can give to one neighbour and receive from another in the same
   // pass; limit by what it holds now so it never goes negative.
+  for (const auto& d : drops)
+    bricks_[d.from.brick].out[d.from.cell] = bricks_[d.from.brick].age[d.from.cell];
   for (const auto& d : drops) {
     double& from = bricks_[d.from.brick].water[d.from.cell];
     const double v = std::min(d.volume, from);
     from -= v;
-    bricks_[d.to.brick].water[d.to.cell] += v;
+    auto& to = bricks_[d.to.brick];
+    const auto i = d.to.cell;
+    if (v > 0) to.age[i] = float((to.age[i]*to.water[i] + v*bricks_[d.from.brick].out[d.from.cell]) /
+                                 (to.water[i]+v));
+    to.water[i] += v;
     touched_.push_back(d.to);
     consider(d.to);
   }
@@ -1248,12 +1303,82 @@ double VolumeFlow::substep(double dt) {
   transport(dt);
   exchangeBoundary();
   runoff();
+  if (set_.filmLifetime > 0) for (const Ref r : active_) {
+    auto& b = bricks_[r.brick];
+    const u32 i = r.cell;
+    double speed2 = 0;
+    for (auto& u : b.u) speed2 += u[i]*u[i];
+    if (b.boundary[i] || b.water[i] <= 0) {
+      b.age[i] = 0;
+      continue;
+    }
+    b.age[i] = float(std::clamp(b.age[i] + (speed2 > 0.01 ? dt : -dt*0.25), 0.0, set_.filmLifetime+1));
+    if (b.age[i] >= set_.filmLifetime && fraction(r) < 0.5 && speed2 > 0.01 && exposedFilm(r)) {
+      const double v = b.age[i] >= set_.filmLifetime + 1 ? b.water[i] :
+          std::min(b.water[i], quantize(b.water[i]*dt*4 + set_.quantum));
+      b.water[i] -= v;
+      dispersed_ += v;
+    }
+  }
   ++stats_.substeps;
   return dt;
 }
 
+void VolumeFlow::evict() {
+  VolumeFlow empty(density_,gravity_,set_);
+  empty.reservoir_ = reservoir_;
+  empty.runoff_ = runoff_;
+  empty.useGpu(gpu_,resident_);
+  *this = std::move(empty);
+}
+
+// Compact only after the front has left a substantial dry trail.
+// Preserve all wet and reservoir bricks, plus their complete pressure
+// halo. IDs change, so retire the old device allocation as a unit.
+void VolumeFlow::reclaimDry() {
+  if (++reclaimTicks_ < 40 || bricks_.size() < 64) return;
+  reclaimTicks_ = 0;
+  std::vector<u8> keep(bricks_.size());
+  for (u32 id=0; id<bricks_.size(); ++id) {
+    const auto& b = bricks_[id];
+    if (!hasWater(id) && !std::any_of(b.boundary.begin(),b.boundary.end(),[](u8 v){return v != 0;})) continue;
+    for (u32 n : b.near) if (n != none) keep[n] = 1;
+  }
+  const size_t live = std::count(keep.begin(),keep.end(),u8(1));
+  if (live*5 > bricks_.size()*4) return;
+  syncCells();
+  std::vector<u32> remap(bricks_.size(),none);
+  u32 dst = 0;
+  for (u32 i=0; i<bricks_.size(); ++i) if (keep[i]) {
+    remap[i] = dst;
+    if (i != dst) bricks_[dst] = std::move(bricks_[i]);
+    ++dst;
+  }
+  std::erase_if(faces_,[&](Face& f){
+    f.hi.brick = remap[f.hi.brick];
+    return !f.hi.valid();
+  });
+  bricks_.resize(live);
+  index_.clear();
+  for (u32 i=0; i<bricks_.size(); ++i) {
+    auto& b = bricks_[i];
+    index_[pack(b.key)] = i;
+    for (auto& n : b.near) if (n != none) n = remap[n];
+    b.haloed = false;
+    b.dirty = true;
+  }
+  spillDirty_ = true;
+  if (gpu_) gpu_->releaseStorage();
+  stats_.bricks = live;
+}
+
 void VolumeFlow::advance(u32 ticks) {
   ZoneScopedN("VolumeFlow advance");
+  if (!ticks) {
+    allocate();
+    stats_.bricks = bricks_.size();
+    return;
+  }
   stats_.substeps = stats_.iterations = 0;
   stats_.limited = 0;
   stats_.residual = 0;
