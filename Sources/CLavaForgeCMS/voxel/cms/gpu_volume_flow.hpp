@@ -60,7 +60,7 @@ private:
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
-  static constexpr u32 kPasses = 21, kBindings = 23;
+  static constexpr u32 kPasses = 20, kBindings = 21;
   VkPipeline passes_[kPasses] = {};
   VkDescriptorPool descPool_ = VK_NULL_HANDLE;
   VkDescriptorSet set_ = VK_NULL_HANDLE;
@@ -76,7 +76,6 @@ private:
   u32 capacity_ = 0;   // bricks the device buffers hold
   u32 uploaded_ = 0;   // bricks the device has seen
   double fastest_ = 0; // m/s at the end of the last tick
-  u32 cap_ = 32;       // pressure iterations recorded per substep
   float lastGpuMs_ = 0;
   size_t deviceBytes_ = 0;
 };

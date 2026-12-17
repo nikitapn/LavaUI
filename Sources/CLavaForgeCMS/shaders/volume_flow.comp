@@ -11,22 +11,23 @@
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 layout(constant_id = 0) const uint PASS = 0;
 
-const uint P_PREV = 0, P_ADVECT = 1, P_CLASSIFY = 2, P_ANCHOR = 3, P_ASSEMBLE = 4, P_CG_INIT = 5,
-           P_REDUCE = 6, P_CG_A = 7, P_CG_B = 8, P_CG_C = 9, P_CORRECT = 10, P_EXTRAP_INIT = 11,
-           P_EXTRAP_FIND = 12, P_EXTRAP_SET = 13, P_SPILL = 14, P_OUT = 15, P_MOVE = 16, P_COMMIT = 17,
-           P_SETTLE_FIND = 18, P_SETTLE_MOVE = 19, P_EXCHANGE = 20;
+const uint P_PREV = 0, P_ADVECT = 1, P_CLASSIFY = 2, P_ANCHOR = 3, P_ASSEMBLE = 4, P_SOR = 5,
+           P_MG_RESTRICT = 6, P_MG_COARSE = 7, P_MG_PROLONG = 8,
+           P_CORRECT = 9, P_EXTRAP_INIT = 10, P_EXTRAP_FIND = 11, P_EXTRAP_SET = 12, P_SPILL = 13,
+           P_OUT = 14, P_MOVE = 15, P_COMMIT = 16, P_SETTLE_FIND = 17, P_SETTLE_MOVE = 18,
+           P_EXCHANGE = 19;
 
 layout(std140, binding = 0) uniform Params {
   uint bricks;
-  uint iterations;   // pressure iteration slots recorded
+  uint iterations;   // pressure iterations per substep
   uint pad0, pad1;
   float h, dt, drag, quantum;
   vec4 gravity;      // xyz: acceleration; or, with w > 0, the centre and w = g toward it
   float speedLimit;  // m/s: min of the safety net and what one substep may carry
-  float tolerance, thetaMin, pad2;
+  float tolerance, thetaMin, omega;
 };
 layout(push_constant) uniform Push {
-  uint slot;         // scalars slot of this pass (pressure iterations, reductions)
+  uint slot;         // bit 0: red/black parity; >= 2: use SOR omega (else Gauss-Seidel 1.0)
 } pc;
 
 layout(std430, binding = 1) readonly buffer Near { int near[]; };        // 27 per brick, -1 none
@@ -41,37 +42,29 @@ layout(std430, binding = 9) buffer Prev { vec4 prev[]; };
 layout(std430, binding = 10) buffer Tmp { vec4 tmp[]; };
 layout(std430, binding = 11) buffer Flags { uint flags[]; };
 layout(std430, binding = 12) buffer Solve { vec4 solve[]; };             // diag, rhs, height, -
-layout(std430, binding = 13) buffer Cg { vec4 cg[]; };                   // r, z, p, Ap
-layout(std430, binding = 14) buffer Pressure { float pressure[]; };      // π, warm start
-layout(std430, binding = 15) buffer Out { vec2 outflow[]; };             // total, scale
-layout(std430, binding = 16) buffer Exch { int exch[]; };                // traded this tick
-layout(std430, binding = 17) buffer Drop { ivec2 drop[]; };              // direction, amount
-layout(std430, binding = 18) buffer Partial { vec4 partial[]; };         // per brick
-layout(std430, binding = 19) buffer Scalars { float scalars[]; };
-layout(std430, binding = 20) buffer Stats { uint stats[]; };             // limited, iterations, most, capped
-// Indirect dispatch sizes of the pressure iterations: bricks, then one
-// group for the reductions; zero once the solve has converged.
-layout(std430, binding = 21) buffer Groups { uint groups[]; };
+layout(std430, binding = 13) buffer Pressure { float pressure[]; };      // π, warm start
+layout(std430, binding = 14) buffer Out { vec2 outflow[]; };             // total, scale
+layout(std430, binding = 15) buffer Exch { int exch[]; };                // traded this tick
+layout(std430, binding = 16) buffer Drop { ivec2 drop[]; };              // direction, amount
+layout(std430, binding = 17) buffer Stats { uint stats[]; };             // limited
 // Brick indices to simulate this tick (length `bricks`), so dry/solid bricks
 // outside the active water and its halo cost no GPU work.
-layout(std430, binding = 22) readonly buffer Active { uint activeBricks[]; };
+layout(std430, binding = 18) readonly buffer Active { uint activeBricks[]; };
+// 2×2×2 Galerkin coarse grid per brick (4×4×4 fine cells per coarse cell):
+// cMat = (cDiag, cFaceX, cFaceY, cFaceZ), cVec = (cRhs, cErr).
+layout(std430, binding = 19) buffer CoarseMat { vec4 cMat[]; };
+layout(std430, binding = 20) buffer CoarseVec { vec2 cVec[]; };
+
+shared vec4 sMgMat[8][64];
+shared float sMgRhs[8][64];
 
 // Flags.
 const uint LIQUID = 1u, AIR = 2u, VENTED = 4u, KNOWN = 8u; // KNOWN << axis
 const uint ANCHOR_SHIFT = 16u, UNANCHORED = 255u;
 
-// Scalars: S_DONE, S_RESIDUAL; the start's reduction at S_INIT (rz, the
-// right side's norm, max |r|); then eight per pressure iteration k from
-// iterBase(k): pAp, then the step's reduction at + 4 (rz next, -, max |r|).
-const uint S_DONE = 0, S_RESIDUAL = 1, S_INIT = 8;
-uint iterBase(uint k) { return 16u + 8u * k; }
-float rzOf(uint k) { return k == 0u ? scalars[S_INIT] : scalars[iterBase(k - 1u) + 4u]; }
-
 const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
 const uint kColumn = 32u;
 const float INF = 1e30;
-
-shared vec4 reduceBuffer[512];
 
 int brickId() { return int(activeBricks[gl_WorkGroupID.x]); }
 ivec3 localId() { return ivec3(gl_LocalInvocationID); }
@@ -88,6 +81,16 @@ int cellAt(int b, ivec3 l) {
     l -= d * 8;
   }
   return cellIndex(b, l);
+}
+int coarseAt(int b, ivec3 cl) {
+  ivec3 d = ivec3(cl.x < 0 ? -1 : cl.x >= 2 ? 1 : 0, cl.y < 0 ? -1 : cl.y >= 2 ? 1 : 0,
+                  cl.z < 0 ? -1 : cl.z >= 2 ? 1 : 0);
+  if (d != ivec3(0)) {
+    b = near[b * 27 + (d.x + 1) + 3 * ((d.y + 1) + 3 * (d.z + 1))];
+    if (b < 0) return -1;
+    cl -= d * 2;
+  }
+  return b * 8 + cl.x + 2 * (cl.y + 2 * cl.z);
 }
 // Steps a (brick, local) cursor by one cell; false at the solver's edge.
 bool stepCursor(inout int b, inout ivec3 l, int axis, int dir) {
@@ -207,52 +210,10 @@ float faceVolume(int lo, int hi, int axis, float vel) {
 }
 int paid(float units, float scale) { return int(floor(units * scale)); }
 
-// Workgroup sums and maxima of four values, written as this brick's partial.
-void reducePartial(vec4 v) {
-  uint t = gl_LocalInvocationIndex;
-  reduceBuffer[t] = v;
-  barrier();
-  for (uint s = 256u; s > 0u; s >>= 1) {
-    if (t < s) {
-      vec4 a = reduceBuffer[t], c = reduceBuffer[t + s];
-      reduceBuffer[t] = vec4(a.x + c.x, max(a.y, c.y), max(a.z, c.z), a.w + c.w);
-    }
-    barrier();
-  }
-  if (t == 0u) partial[gl_WorkGroupID.x] = reduceBuffer[0];
-}
-
 void main() {
-  if (PASS == P_REDUCE) {
-    // One workgroup: every active brick's partial into scalars[slot ..].
-    uint t = gl_LocalInvocationIndex;
-    vec4 acc = vec4(0.0);
-    for (uint k = t; k < bricks; k += 512u) {
-      vec4 v = partial[k];
-      acc = vec4(acc.x + v.x, max(acc.y, v.y), max(acc.z, v.z), acc.w + v.w);
-    }
-    reduceBuffer[t] = acc;
-    barrier();
-    for (uint s = 256u; s > 0u; s >>= 1) {
-      if (t < s) {
-        vec4 a = reduceBuffer[t], c = reduceBuffer[t + s];
-        reduceBuffer[t] = vec4(a.x + c.x, max(a.y, c.y), max(a.z, c.z), a.w + c.w);
-      }
-      barrier();
-    }
-    if (t == 0u) {
-      vec4 r = reduceBuffer[0];
-      scalars[pc.slot] = r.x;
-      scalars[pc.slot + 1u] = r.y;
-      scalars[pc.slot + 2u] = r.z;
-      scalars[pc.slot + 3u] = r.w;
-    }
-    return;
-  }
   const int b = brickId();
   const ivec3 l = localId();
   const int i = cellIndex(b, l);
-  const bool first = gl_WorkGroupID.x == 0u && gl_LocalInvocationIndex == 0u;
   const vec3 p = centreOf(b, l);
   const vec3 g = gravityAt(p);
   const float gl = length(g);
@@ -388,13 +349,42 @@ void main() {
     return;
   }
 
-  // Matrix-free products over liquid neighbours.
   bool liquid = isLiquid(i);
-  if (PASS == P_CG_INIT) {
-    vec4 part = vec4(0.0);
+  if (PASS == P_SOR) {
+    // Red-Black Successive Over-Relaxation: brick size 8 is even, so global
+    // and local checkerboard parity match across brick boundaries.
+    if (!liquid) return;
+    if (((l.x + l.y + l.z) & 1) != int(pc.slot & 1u)) return;
+    float sum = solve[i].y;
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        ivec3 nl = l;
+        nl[axis] += dir;
+        int n = cellAt(b, nl);
+        int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
+        if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
+        sum += geo[hi][1 + axis] * pressure[n];
+      }
+    float diag = solve[i].x;
+    if (diag > 0.0) {
+      float gs = sum / diag;
+      float w = (pc.slot >= 2u) ? omega : 1.0;
+      pressure[i] = mix(pressure[i], gs, w);
+    }
+    return;
+  }
+  if (PASS == P_MG_RESTRICT) {
+    // Exact piecewise-constant Galerkin R A P restriction from 8³ fine cells
+    // to 2³ coarse cells per brick (64 fine cells per coarse cell).
+    ivec3 cl = l >> 2;
+    ivec3 sub = l & 3;
+    int cIdx = cl.x + 2 * (cl.y + 2 * cl.z);
+    int subIdx = sub.x + 4 * (sub.y + 4 * sub.z);
+    float r = 0.0, dOut = 0.0, fx = 0.0, fy = 0.0, fz = 0.0;
     if (liquid) {
-      float x = pressure[i];
-      float ax = solve[i].x * x;
+      float diag = solve[i].x;
+      float ax = diag * pressure[i];
+      dOut = diag;
       for (int axis = 0; axis < 3; ++axis)
         for (int dir = -1; dir <= 1; dir += 2) {
           ivec3 nl = l;
@@ -402,93 +392,67 @@ void main() {
           int n = cellAt(b, nl);
           int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
           if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
-          ax -= geo[hi][1 + axis] * pressure[n];
+          float a = geo[hi][1 + axis];
+          ax -= a * pressure[n];
+          bool sameBlock = (dir < 0) ? (sub[axis] > 0) : (sub[axis] < 3);
+          if (sameBlock) {
+            dOut -= a;
+          } else if (dir < 0) {
+            if (axis == 0) fx = a;
+            else if (axis == 1) fy = a;
+            else fz = a;
+          }
         }
-      float r = solve[i].y - ax;
-      float z = r / solve[i].x;
-      cg[i] = vec4(r, z, z, 0.0);
-      part = vec4(r * z, abs(solve[i].y), abs(r), 0.0);
+      r = solve[i].y - ax;
     }
-    if (first) {
-      scalars[S_DONE] = 0.0;
-      groups[0] = bricks; groups[1] = 1u; groups[2] = 1u;
-      groups[4] = 1u; groups[5] = 1u; groups[6] = 1u;
+    sMgMat[cIdx][subIdx] = vec4(dOut, fx, fy, fz);
+    sMgRhs[cIdx][subIdx] = r;
+    barrier();
+    for (int s = 32; s > 0; s >>= 1) {
+      if (subIdx < s) {
+        sMgMat[cIdx][subIdx] += sMgMat[cIdx][subIdx + s];
+        sMgRhs[cIdx][subIdx] += sMgRhs[cIdx][subIdx + s];
+      }
+      barrier();
     }
-    reducePartial(part);
+    if (subIdx == 0) {
+      int ci = b * 8 + cIdx;
+      cMat[ci] = sMgMat[cIdx][0];
+      cVec[ci] = vec2(sMgRhs[cIdx][0], 0.0);
+    }
     return;
   }
-  if (PASS == P_CG_A || PASS == P_CG_B || PASS == P_CG_C) {
-    // Iteration k = slot: A finds Ap and pAp, B steps x and r, C the
-    // direction. Converged iterations leave everything as it is.
-    uint k = pc.slot, s = iterBase(k);
-    float norm = scalars[S_INIT + 1u];
-    float goal = tolerance * max(norm, 1e-12);
-    bool done = scalars[S_DONE] != 0.0;
-    if (PASS == P_CG_A) {
-      if (k == 0u && scalars[S_INIT + 2u] <= goal) {
-        done = true;
-        if (first) {
-          scalars[S_DONE] = 1.0;
-          scalars[S_RESIDUAL] = scalars[S_INIT + 2u] / max(norm, 1e-12);
-          groups[0] = 0u;
-          groups[4] = 0u;
-        }
-      }
-      vec4 part = vec4(0.0);
-      if (liquid && !done) {
-        vec4 c = cg[i];
-        float ap = solve[i].x * c.z;
-        for (int axis = 0; axis < 3; ++axis)
-          for (int dir = -1; dir <= 1; dir += 2) {
-            ivec3 nl = l;
-            nl[axis] += dir;
-            int n = cellAt(b, nl);
-            int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
-            if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
-            ap -= geo[hi][1 + axis] * cg[n].z;
-          }
-        cg[i].w = ap;
-        part = vec4(c.z * ap, 0.0, 0.0, 0.0);
-      }
-      reducePartial(part);
-      return;
-    }
-    if (PASS == P_CG_B) {
-      vec4 part = vec4(0.0);
-      float rz = rzOf(k), pap = scalars[s];
-      if (liquid && !done && pap > 0.0) {
-        float alpha = rz / pap;
-        vec4 c = cg[i];
-        pressure[i] += alpha * c.z;
-        float r = c.x - alpha * c.w;
-        float z = r / solve[i].x;
-        cg[i].xy = vec2(r, z);
-        part = vec4(r * z, 0.0, abs(r), 0.0);
-      }
-      reducePartial(part);
-      return;
-    }
-    // P_CG_C.
-    float rz = rzOf(k), next = scalars[s + 4u], worst = scalars[s + 6u];
-    bool converged = worst <= goal || !(scalars[s] > 0.0);
-    if (!done && first) {
-      atomicAdd(stats[1], 1u);
-      atomicMax(stats[2], k + 1u);
-      scalars[S_RESIDUAL] = worst / max(norm, 1e-12);
-      if (converged) {
-        scalars[S_DONE] = 1.0;
-        // The rest of this substep's iterations dispatch nothing.
-        groups[0] = 0u;
-        groups[4] = 0u;
-      } else if (k + 1u == iterations) {
-        atomicAdd(stats[3], 1u); // stopped at the cap
+  if (PASS == P_MG_COARSE) {
+    // Red-Black SOR on the 2³ coarse grid per brick.
+    if (l.x >= 2 || l.y >= 2 || l.z >= 2) return;
+    if (((l.x + l.y + l.z) & 1) != int(pc.slot & 1u)) return;
+    int ci = b * 8 + l.x + 2 * (l.y + 2 * l.z);
+    vec4 m = cMat[ci];
+    if (!(m.x > 0.0)) return;
+    float sum = cVec[ci].x;
+    for (int axis = 0; axis < 3; ++axis) {
+      ivec3 nl = l;
+      nl[axis] -= 1;
+      int lo = coarseAt(b, nl);
+      if (lo >= 0 && m[1 + axis] > 0.0) sum += m[1 + axis] * cVec[lo].y;
+      ivec3 nh = l;
+      nh[axis] += 1;
+      int hi = coarseAt(b, nh);
+      if (hi >= 0) {
+        float ah = cMat[hi][1 + axis];
+        if (ah > 0.0) sum += ah * cVec[hi].y;
       }
     }
-    if (liquid && !done && !converged) {
-      float beta = rz > 0.0 ? next / rz : 0.0;
-      vec4 c = cg[i];
-      cg[i].z = c.y + beta * c.z;
-    }
+    float gs = sum / m.x;
+    float w = (pc.slot >= 2u) ? omega : 1.0;
+    cVec[ci].y = mix(cVec[ci].y, gs, w);
+    return;
+  }
+  if (PASS == P_MG_PROLONG) {
+    if (!liquid) return;
+    ivec3 cl = l >> 2;
+    int ci = b * 8 + cl.x + 2 * (cl.y + 2 * cl.z);
+    pressure[i] += cVec[ci].y;
     return;
   }
 

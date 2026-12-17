@@ -16,30 +16,36 @@ namespace {
 
 // Pass ids, as shaders/volume_flow.comp numbers them.
 enum Pass : u32 {
-  P_PREV, P_ADVECT, P_CLASSIFY, P_ANCHOR, P_ASSEMBLE, P_CG_INIT, P_REDUCE, P_CG_A, P_CG_B, P_CG_C,
+  P_PREV, P_ADVECT, P_CLASSIFY, P_ANCHOR, P_ASSEMBLE, P_SOR,
+  P_MG_RESTRICT, P_MG_COARSE, P_MG_PROLONG,
   P_CORRECT, P_EXTRAP_INIT, P_EXTRAP_FIND, P_EXTRAP_SET, P_SPILL, P_OUT, P_MOVE, P_COMMIT,
   P_SETTLE_FIND, P_SETTLE_MOVE, P_EXCHANGE,
 };
 constexpr u32 kCells = VolumeFlow::cells;
 constexpr u32 kAnchorPasses = 8;
 constexpr u32 kUnanchored = 255u << 16;
-// Scalar slots, as the shader lays them out.
-constexpr u32 S_RESIDUAL = 1, S_INIT = 8;
-constexpr u32 iterBase(u32 k) { return 16 + 8 * k; }
-constexpr u32 kScalars = iterBase(GpuVolumeFlow::kIterations) + 8;
+// 2-level Galerkin Multigrid V-cycles per substep (8³ fine + 2³ coarse per brick).
+// Cold-start substeps (freshly uploaded bricks with zero pressure) run extra
+// cycles so hydrostatic equilibrium is reached on the first substep.
+constexpr u32 kMgCycles = 2;
+constexpr u32 kMgColdCycles = 8;
+constexpr u32 kMgFineSmooth = 4;
+constexpr u32 kMgCoarseSweeps = 12;
+constexpr float kSorOmega = 1.6f;
 
 // Bytes of each binding, per brick: shaders/volume_flow.comp.
 enum Binding : u32 {
   B_NEAR = 1, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_WATER_NEXT, B_U, B_PREV, B_TMP, B_FLAGS,
-  B_SOLVE, B_CG, B_PRESSURE, B_OUT, B_EXCH, B_DROP, B_PARTIAL, B_SCALARS, B_STATS, B_GROUPS, B_ACTIVE,
+  B_SOLVE, B_PRESSURE, B_OUT, B_EXCH, B_DROP, B_STATS, B_ACTIVE, B_CMAT, B_CVEC,
 };
 VkDeviceSize perBrick(u32 binding) {
   switch (binding) {
     case B_NEAR: return 27 * 4;
     case B_KEYS: return 16;
-    case B_PARTIAL: return 16;
     case B_ACTIVE: return 4;
-    case B_GEO: case B_U: case B_PREV: case B_TMP: case B_SOLVE: case B_CG: return kCells * 16;
+    case B_CMAT: return 8 * 16;
+    case B_CVEC: return 8 * 8;
+    case B_GEO: case B_U: case B_PREV: case B_TMP: case B_SOLVE: return kCells * 16;
     case B_BOUND: case B_OUT: case B_DROP: return kCells * 8;
     default: return kCells * 4;
   }
@@ -49,7 +55,7 @@ struct Params {
   u32 bricks, iterations, pad0, pad1;
   float h, dt, drag, quantum;
   float gravity[4];
-  float speedLimit, tolerance, thetaMin, pad2;
+  float speedLimit, tolerance, thetaMin, omega;
 };
 
 void check(VkResult r, const char* what) {
@@ -245,18 +251,17 @@ void GpuVolumeFlow::reserve(u32 bricks) {
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   deviceBytes_ = 0;
   for (u32 i = 1; i < kBindings; ++i) {
-    const VkDeviceSize bytes = i == B_SCALARS ? kScalars * 4 : i == B_STATS ? 16 : i == B_GROUPS ? 32
-                             : perBrick(i) * capacity;
-    make(device_[i], bytes, i == B_GROUPS ? storage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT : storage, Memory::Device);
+    const VkDeviceSize bytes = i == B_STATS ? 16 : perBrick(i) * capacity;
+    make(device_[i], bytes, storage, Memory::Device);
     deviceBytes_ += bytes;
   }
   // Uploads: near, keys, geo, bound, depth, water, u, pressure, flags, active list.
   VkDeviceSize up = 0;
   for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_ACTIVE}) up += perBrick(i);
   make(staging_, up * capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
-  // Readback: water, u, pressure, exchange; stats and scalars.
+  // Readback: water, u, pressure, exchange, stats.
   const VkDeviceSize down = (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE) + perBrick(B_EXCH)) * capacity;
-  make(readback_, down + 16 + kScalars * 4, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+  make(readback_, down + 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
   capacity_ = capacity;
   uploaded_ = 0;
 
@@ -421,10 +426,10 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   const VkDeviceSize activeOffset = offset;
   if (activeCount > 0) std::memcpy(staged + activeOffset, active.data(), sizeof(u32) * activeCount);
 
-  const u32 iterations = std::min(set.iterations, kIterations);
+  const u32 sorIterations = kMgCycles * (2 * kMgFineSmooth);
   Params params{};
   params.bricks = activeCount;
-  params.iterations = std::min(iterations, cap_);
+  params.iterations = sorIterations;
   params.h = float(h);
   params.dt = float(dt);
   params.drag = float(set.drag);
@@ -435,6 +440,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   params.speedLimit = float(std::min(set.speedLimit, h / dt));
   params.tolerance = float(std::max(set.tolerance, 1e-6));
   params.thetaMin = 0.01f;
+  params.omega = kSorOmega;
   std::memcpy(params_.mapped, &params, sizeof params);
 
   const u32 cmdCount = activeCount > 0 ? substeps : 1u;
@@ -444,7 +450,6 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     ZoneValue(substeps);
     const VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr,
                                          VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
-    const u32 cap = std::min(iterations, cap_);
     for (u32 s = 0; s < cmdCount; ++s) {
       VkCommandBuffer cmd = cmds_[s];
       check(vkResetCommandBuffer(cmd, 0), "reset");
@@ -465,29 +470,21 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         }
         vkCmdFillBuffer(cmd, device_[B_EXCH].buffer, 0, VK_WHOLE_SIZE, 0);
         vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, VK_WHOLE_SIZE, 0);
+        vkCmdFillBuffer(cmd, device_[B_CMAT].buffer, 0, VK_WHOLE_SIZE, 0);
+        vkCmdFillBuffer(cmd, device_[B_CVEC].buffer, 0, VK_WHOLE_SIZE, 0);
         barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
       }
       if (activeCount > 0) {
-        // After every dispatch: its writes are seen by the next, including the
-        // indirect sizes the pressure solve writes for itself.
         const auto after = [&] {
           barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
-                  VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+                  VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                  VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
         };
         const auto dispatch = [&](u32 pass, u32 slot = 0) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[pass]);
           vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof slot, &slot);
-          vkCmdDispatch(cmd, pass == P_REDUCE ? 1 : activeCount, 1, 1);
-          after();
-        };
-        // A pressure iteration's pass: sized by the solve itself, nothing once
-        // it has converged.
-        const auto iterate = [&](u32 pass, u32 slot) {
-          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[pass]);
-          vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof slot, &slot);
-          vkCmdDispatchIndirect(cmd, device_[B_GROUPS].buffer, pass == P_REDUCE ? 16 : 0);
+          vkCmdDispatch(cmd, activeCount, 1, 1);
           after();
         };
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &set_, 0, nullptr);
@@ -496,14 +493,30 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         dispatch(P_CLASSIFY);
         for (u32 k = 0; k < kAnchorPasses; ++k) dispatch(P_ANCHOR);
         dispatch(P_ASSEMBLE);
-        dispatch(P_CG_INIT);
-        dispatch(P_REDUCE, S_INIT);
-        for (u32 k = 0; k < cap; ++k) {
-          iterate(P_CG_A, k);
-          iterate(P_REDUCE, iterBase(k));
-          iterate(P_CG_B, k);
-          iterate(P_REDUCE, iterBase(k) + 4);
-          iterate(P_CG_C, k);
+        // 2-level Galerkin Multigrid V-cycles: fine 8³ Red-Black Gauss-Seidel
+        // pre-smooth (ω = 1 is optimal for high-frequency smoothing), exact
+        // R A P restriction to 2³ coarse cells/brick, coarse RB-SOR (ω = 1.5),
+        // prolongation, and fine RB-GS post-smooth.
+        const auto rbSweep = [&](u32 pass, u32 sweeps, bool pureFirst, bool pureLast) {
+          vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[pass]);
+          for (u32 k = 0; k < sweeps; ++k) {
+            const bool pure = (pureFirst && k == 0) || (pureLast && k + 1 == sweeps);
+            const u32 base = pure ? 0u : 2u;
+            for (u32 color = 0; color < 2; ++color) {
+              const u32 slot = base | color;
+              vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof slot, &slot);
+              vkCmdDispatch(cmd, activeCount, 1, 1);
+              after();
+            }
+          }
+        };
+        const u32 cycles = (!dirty.empty() && s == 0) ? kMgColdCycles : kMgCycles;
+        for (u32 cyc = 0; cyc < cycles; ++cyc) {
+          rbSweep(P_SOR, kMgFineSmooth, cyc == 0, false);
+          dispatch(P_MG_RESTRICT);
+          rbSweep(P_MG_COARSE, kMgCoarseSweeps, true, true);
+          dispatch(P_MG_PROLONG);
+          rbSweep(P_SOR, kMgFineSmooth, false, cyc + 1 == cycles);
         }
         dispatch(P_CORRECT);
         dispatch(P_EXTRAP_INIT);
@@ -534,7 +547,6 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           fetch(B_PRESSURE, perBrick(B_PRESSURE) * n);
           fetch(B_EXCH, perBrick(B_EXCH) * n);
           fetch(B_STATS, 16);
-          fetch(B_SCALARS, kScalars * 4);
           barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                   VK_ACCESS_HOST_READ_BIT);
         }
@@ -555,7 +567,6 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   const VkDeviceSize n = count;
   double fastest = 0;
   const u32* stats = nullptr;
-  const float* scalars = nullptr;
   {
     ZoneScopedN("GpuVolumeFlow readback");
     ZoneValue(activeCount);
@@ -567,7 +578,6 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       reinterpret_cast<const i32*>(bytes + (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE)) * n);
     stats = reinterpret_cast<const u32*>(bytes + (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE) +
                                                   perBrick(B_EXCH)) * n);
-    scalars = reinterpret_cast<const float*>(stats + 4);
     for (const u32 id : active) {
       Brick& b = bricks[id];
       for (u32 c = 0; c < kCells; ++c) {
@@ -590,11 +600,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   auto& st = flow.stats_;
   st.substeps += substeps;
   st.limited += stats[0];
-  st.iterations += stats[1];
-  // Next tick's cap: twice what the hardest substep needed, doubled again
-  // if one stopped at the cap.
-  cap_ = std::clamp(stats[3] ? cap_ * 2 : stats[2] * 2 + 8, 16u, kIterations);
-  st.residual = std::max(st.residual, double(scalars[S_RESIDUAL]));
+  st.iterations += sorIterations * substeps;
 
   // Runoff, on the CPU: it needs the terrain above each cell.
   flow.active_.clear();
