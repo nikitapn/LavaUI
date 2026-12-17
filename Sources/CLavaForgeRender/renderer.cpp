@@ -298,6 +298,33 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
     LF_CPU_ZONE("prepare");
     frame = r->prepare(b, *camera, instances, count, volumes, volume_count);
   }
+  if (target == 0) {
+    uint64_t tris = 0;
+    uint32_t calls = 0;
+    auto tally = [&](const std::vector<Draw> &list) {
+      for (const Draw &d : list) {
+        if (d.mesh) tris += uint64_t(d.mesh->indexCount / 3) * d.count;
+        calls += 1;
+      }
+    };
+    tally(frame.opaque);
+    tally(frame.wax);
+    tally(frame.voxel);
+    tally(frame.glass);
+    tally(frame.seeThrough);
+    if (r->ocean.radius > 0) {
+      if (const Mesh *m = r->ocean.lakes ? r->meshes.find(r->ocean.lakes) : nullptr) {
+        tris += m->indexCount / 3;
+        calls += 1;
+      }
+      if (const Mesh *m = r->ocean.flood ? r->meshes.find(r->ocean.flood) : nullptr) {
+        tris += m->indexCount / 3;
+        calls += 1;
+      }
+    }
+    r->lastTriangles = uint32_t(std::min<uint64_t>(tris, UINT32_MAX));
+    r->lastDrawCalls = calls;
+  }
   {
     LF_CPU_ZONE("record");
     const uint32_t depthLines = std::min(depth_line_vertices, lineCount);
@@ -537,6 +564,33 @@ void lf_free(void *ptr) { std::free(ptr); }
 
 const char *lf_renderer_device_name(const LFRenderer *renderer) {
   return renderer->gpu.name.c_str();
+}
+
+void lf_renderer_stats(const LFRenderer *r, LFRendererStats *out) {
+  if (!out) return;
+  *out = LFRendererStats{};
+  if (!r) return;
+  out->triangles = r->lastTriangles;
+  out->draw_calls = r->lastDrawCalls;
+  out->width = r->targets[0].width;
+  out->height = r->targets[0].height;
+  out->ray_tracing = r->gpu.hasRayQuery ? 1u : 0u;
+  if (r->gpu.allocator && r->gpu.physical) {
+    VkPhysicalDeviceMemoryProperties memProps{};
+    vkGetPhysicalDeviceMemoryProperties(r->gpu.physical, &memProps);
+    VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+    vmaGetHeapBudgets(r->gpu.allocator, budgets);
+    uint64_t used = 0, budget = 0;
+    for (uint32_t i = 0; i < memProps.memoryHeapCount; ++i) {
+      if (memProps.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) {
+        used += budgets[i].usage;
+        budget += budgets[i].budget;
+      }
+    }
+    constexpr double kMiB = 1024.0 * 1024.0;
+    out->vram_used_mb = float(double(used) / kMiB);
+    out->vram_budget_mb = float(double(budget) / kMiB);
+  }
 }
 
 int lf_renderer_watch_shaders(LFRenderer *renderer, const char *dir) {

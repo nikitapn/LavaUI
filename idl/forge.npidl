@@ -218,6 +218,45 @@ message ForgeVoxelStats {
   reasonCounts: vector<u32>;
 }
 
+/// Periodic performance telemetry for the viewport HUD overlay.
+message ForgePerfStats {
+  /// Wall-clock frame interval and CPU time spent in lf_renderer_draw_target (ms).
+  frameMs: f32;
+  drawCpuMs: f32;
+  fps: f32;
+  /// Engine process CPU usage (%, 100% = 1 full core) and resident memory (MiB).
+  cpuPercent: f32;
+  ramMb: f32;
+  /// Device-local Vulkan VRAM usage and budget (MiB).
+  vramUsedMb: f32;
+  vramBudgetMb: f32;
+  /// Main viewport renderer counters.
+  triangles: u32;
+  drawCalls: u32;
+  viewportW: u32;
+  viewportH: u32;
+  rayTracing: boolean;
+  /// Latest voxel mesher timing & mode (from the active planet/voxel node, if any).
+  hasVoxel: boolean;
+  cmsRemeshMs: f32;
+  cmsAssembleMs: f32;
+  cmsGpuMs: f32;
+  cmsUsingGpu: boolean;
+  cmsDualContour: boolean;
+  cmsTriangles: u32;
+  cmsLiveBricks: u32;
+  cmsCachedBricks: u32;
+  /// Volumetric water simulation tick timing & budget.
+  waterActive: boolean;
+  waterSleeping: boolean;
+  waterTickMs: f32;
+  waterBudgetMs: f32;
+  waterBricks: u32;
+  waterWetCells: u32;
+  waterStoredM3: f32;
+  waterMaxSpeed: f32;
+}
+
 /// Hosted by the app. Every call comes from the engine.
 interface ForgeViewport {
   /// The engine is up. `engine` is its `ForgeEngine`, as a reference string.
@@ -254,6 +293,8 @@ interface ForgeViewport {
 
   /// Live CMS mesher stats for a Voxel node after bake, sculpt, undo, or LOD update.
   [unreliable] void VoxelStats(node: in i32, stats: in ForgeVoxelStats);
+  /// Periodic renderer / CPU / memory / CMS / water telemetry for the HUD overlay.
+  [unreliable] void PerfStats(stats: in ForgePerfStats);
   /// A LoadSculptStamp finished: `error` is empty on success, and `size` is
   /// half the model's longest side in its own units (what radius 1 scales).
   void SculptStampLoaded(path: in string, error: in string, size: in f32);

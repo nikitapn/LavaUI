@@ -568,6 +568,9 @@ struct LFRenderer {
   uint32_t shadowSize = kShadowSize;
   /// Counts recorded frames, for the shadow rays' per-frame rotation.
   uint32_t frameCounter = 0;
+  /// Last target-0 frame's drawn triangle and draw-call counts (for HUD stats).
+  uint32_t lastTriangles = 0;
+  uint32_t lastDrawCalls = 0;
   /// Active equirectangular HDRI bindless texture slot (-1 = procedural studio).
   int32_t envTexIndex = -1;
   float envMaxLod = 0.0f;

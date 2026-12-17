@@ -208,11 +208,23 @@ final class Engine: @unchecked Sendable {
         var lastPending: Double = 0
         var lastExchanged: Double = 0
         var lastStepSeconds: Float = 0
+        /// Cached snapshot from the last completed step (`lf_cms_flood_stats`
+        /// returns zeroes while the background worker is busy).
+        var lastStats = LFCmsFloodStats()
         /// True when the pending water-map rebuild was triggered by this
         /// flood's own exchange (so its completion need not re-wake a settled flood).
         var ownWaterRebuild = false
     }
     private var floods: [Int32: Flood] = [:]
+    // Periodic HUD telemetry sampler (sent unreliable at ~12.5 Hz).
+    private var lastPerfFrameTime: Double = 0
+    private var lastPerfSendTime: Double = 0
+    private var perfPeakFrameMs: Float = 0
+    private var perfSmoothedFps: Float = 0
+    private var lastCpuUsageSeconds: Double = 0
+    private var lastCpuSampleWall: Double = 0
+    private var cachedCpuPercent: Float = 0
+    private var cachedRamMb: Float = 0
     // Speed up the clock without increasing the solver step or asking
     // the renderer to publish a full atlas more than once per batch.
     private static let flowSpeed: Double = {
@@ -399,6 +411,7 @@ final class Engine: @unchecked Sendable {
                         for k in 0..<count { flood.queued[cells[k], default: 0] += volumes[k] }
                     }
                     let st = lf_cms_flood_stats(flood.handle)
+                    flood.lastStats = st
                     flood.lastStepSeconds = st.seconds
                     // On a curved planet, sliver cut cells settle around ~0.3 m/s
                     // with tiny trace exchange; treat the flood as settled once
@@ -1967,6 +1980,130 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    private func reportPerfStats(now: Double, drawCpuMs: Float, outbox: Outbox) {
+        let frameMs: Float
+        if lastPerfFrameTime > 0 {
+            frameMs = Float(min(1000.0, max(0.0, (now - lastPerfFrameTime) * 1000.0)))
+            let instFps = frameMs > 0.01 ? 1000.0 / frameMs : 0
+            perfSmoothedFps = perfSmoothedFps > 0 ? perfSmoothedFps * 0.85 + instFps * 0.15 : instFps
+        } else {
+            frameMs = drawCpuMs
+        }
+        lastPerfFrameTime = now
+        perfPeakFrameMs = max(perfPeakFrameMs, frameMs)
+
+        guard now - lastPerfSendTime >= 0.08 else { return }
+        lastPerfSendTime = now
+        let reportedFrameMs = perfPeakFrameMs
+        perfPeakFrameMs = 0
+
+        // Sample process CPU% via getrusage and RSS via /proc/self/statm (~2 Hz).
+        if now - lastCpuSampleWall >= 0.5 || lastCpuSampleWall == 0 {
+            var ru = rusage()
+            if getrusage(Int32(RUSAGE_SELF.rawValue), &ru) == 0 {
+                let cpuSec = Double(ru.ru_utime.tv_sec) + Double(ru.ru_utime.tv_usec) * 1e-6 +
+                             Double(ru.ru_stime.tv_sec) + Double(ru.ru_stime.tv_usec) * 1e-6
+                if lastCpuSampleWall > 0 {
+                    let dt = now - lastCpuSampleWall
+                    if dt > 0.01 {
+                        cachedCpuPercent = Float(max(0.0, (cpuSec - lastCpuUsageSeconds) / dt * 100.0))
+                    }
+                }
+                lastCpuUsageSeconds = cpuSec
+                lastCpuSampleWall = now
+            }
+            if let text = try? String(contentsOfFile: "/proc/self/statm", encoding: .ascii) {
+                let parts = text.split(separator: " ")
+                if parts.count >= 2, let pages = UInt64(parts[1]) {
+                    let pageSize = UInt64(max(1, sysconf(Int32(_SC_PAGESIZE))))
+                    cachedRamMb = Float(Double(pages * pageSize) / (1024.0 * 1024.0))
+                }
+            }
+        }
+
+        var rStats = LFRendererStats()
+        lf_renderer_stats(renderer, &rStats)
+
+        // Pick the selected voxel node if any, otherwise the first active voxel node.
+        let voxelID: Int32? = (selected >= 0 && cmsVolumes[selected] != nil)
+            ? selected
+            : cmsVolumes.keys.sorted().first
+        var hasVoxel = false
+        var cmsRemeshMs: Float = 0
+        var cmsAssembleMs: Float = 0
+        var cmsGpuMs: Float = 0
+        var cmsUsingGpu = false
+        var cmsDualContour = false
+        var cmsTriangles: UInt32 = 0
+        var cmsLiveBricks: UInt32 = 0
+        var cmsCachedBricks: UInt32 = 0
+        if let vid = voxelID, let entry = cmsVolumes[vid] {
+            var st = LFCmsStats()
+            lf_cms_stats(entry.vol, &st)
+            hasVoxel = true
+            cmsRemeshMs = st.last_remesh_ms
+            cmsAssembleMs = st.last_assemble_ms
+            cmsGpuMs = st.last_gpu_ms
+            cmsUsingGpu = st.using_gpu != 0
+            cmsDualContour = entry.dualContour
+            cmsTriangles = st.triangles
+            cmsLiveBricks = st.live_bricks
+            cmsCachedBricks = st.cached_bricks
+        }
+
+        let floodEntry: Flood? = (voxelID.flatMap { floods[$0] }) ?? floods.values.first
+        var waterActive = false
+        var waterSleeping = false
+        var waterTickMs: Float = 0
+        var waterBricks: UInt32 = 0
+        var waterWetCells: UInt32 = 0
+        var waterStoredM3: Float = 0
+        var waterMaxSpeed: Float = 0
+        if let flood = floodEntry {
+            let st = flood.lastStats
+            waterActive = true
+            waterSleeping = flood.sleeping
+            waterTickMs = flood.lastStepSeconds * 1000.0
+            waterBricks = st.bricks
+            waterWetCells = st.liquid
+            waterStoredM3 = Float(st.stored)
+            waterMaxSpeed = Float(st.max_speed)
+        }
+
+        let msg = ForgePerfStats(
+            frameMs: reportedFrameMs,
+            drawCpuMs: drawCpuMs,
+            fps: perfSmoothedFps,
+            cpuPercent: cachedCpuPercent,
+            ramMb: cachedRamMb,
+            vramUsedMb: rStats.vram_used_mb,
+            vramBudgetMb: rStats.vram_budget_mb,
+            triangles: rStats.triangles,
+            drawCalls: rStats.draw_calls,
+            viewportW: rStats.width,
+            viewportH: rStats.height,
+            rayTracing: rStats.ray_tracing != 0,
+            hasVoxel: hasVoxel,
+            cmsRemeshMs: cmsRemeshMs,
+            cmsAssembleMs: cmsAssembleMs,
+            cmsGpuMs: cmsGpuMs,
+            cmsUsingGpu: cmsUsingGpu,
+            cmsDualContour: cmsDualContour,
+            cmsTriangles: cmsTriangles,
+            cmsLiveBricks: cmsLiveBricks,
+            cmsCachedBricks: cmsCachedBricks,
+            waterActive: waterActive,
+            waterSleeping: waterSleeping,
+            waterTickMs: waterTickMs,
+            waterBudgetMs: Float(Self.floodTick * 1000.0),
+            waterBricks: waterBricks,
+            waterWetCells: waterWetCells,
+            waterStoredM3: waterStoredM3,
+            waterMaxSpeed: waterMaxSpeed
+        )
+        outbox.sendUnreliable { $0.perfStats(stats: msg) }
+    }
+
     private func reportVoxelStats(nodeID: Int32, _ st: LFCmsStats) {
         let reasons: [UInt32] = [
             st.reason_counts.0, st.reason_counts.1, st.reason_counts.2,
@@ -2931,6 +3068,7 @@ final class Engine: @unchecked Sendable {
         lights.withUnsafeBufferPointer { buf in
             lf_renderer_set_lights(renderer, buf.baseAddress, UInt32(buf.count))
         }
+        let drawStart = ProcessInfo.processInfo.systemUptime
         let fence = blobs.withUnsafeBufferPointer { blobBuffer in
             for (i, range) in blobRanges.enumerated() {
                 volumes[i].blobs = blobBuffer.baseAddress.map { UnsafePointer($0 + range.lowerBound) }
@@ -2951,6 +3089,8 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
+        let drawEnd = ProcessInfo.processInfo.systemUptime
+        let drawCpuMs = Float((drawEnd - drawStart) * 1000.0)
         guard fence != -2, let outbox else {
             log("a frame could not be drawn")
             return
@@ -2958,6 +3098,7 @@ final class Engine: @unchecked Sendable {
         frameNumber += 1
         lastDrawn = index
         free.remove(index)
+        reportPerfStats(now: drawEnd, drawCpuMs: drawCpuMs, outbox: outbox)
         let generation = generation
         let released: @Sendable () -> Void = { [loop] in
             loop.post { [self] in

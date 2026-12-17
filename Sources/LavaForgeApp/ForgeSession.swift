@@ -21,6 +21,12 @@ final class ForgeSession: @unchecked Sendable {
     var notice: String?
     var framesPerSecond = 0
     var fullscreen = false
+    /// Top-right viewport performance HUD overlay (stats + live graphs).
+    var showsPerfOverlay = true
+    var perfStats: ForgePerfStats?
+    var frameTimeHistory: [Float] = []
+    var waterTickHistory: [Float] = []
+    static let perfHistoryLimit = 96
 
     /// The project's folder; nil when LavaForge was started without one.
     let project: String?
@@ -206,6 +212,19 @@ final class ForgeSession: @unchecked Sendable {
         }
         link.onVoxelStats = { [unowned self] node, stats in
             voxelStats[node] = stats
+        }
+        link.onPerfStats = { [unowned self] stats in
+            perfStats = stats
+            frameTimeHistory.append(stats.frameMs)
+            if frameTimeHistory.count > Self.perfHistoryLimit {
+                frameTimeHistory.removeFirst(frameTimeHistory.count - Self.perfHistoryLimit)
+            }
+            if stats.waterActive {
+                waterTickHistory.append(stats.waterSleeping ? 0 : stats.waterTickMs)
+                if waterTickHistory.count > Self.perfHistoryLimit {
+                    waterTickHistory.removeFirst(waterTickHistory.count - Self.perfHistoryLimit)
+                }
+            }
         }
         link.onSculptStamp = { [unowned self] path, error, size in
             stampLoaded(path: path, error: error, size: size)

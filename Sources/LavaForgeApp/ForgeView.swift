@@ -665,18 +665,29 @@ private struct Viewport: View {
         }
         .overlay(alignment: .topTrailing, inset: 10) {
             if !session.fullscreen {
-                ComboBox(
-                    selection: shadingSelection,
-                    items: [
-                        ComboBoxItem("Studio", tag: .studio),
-                        ComboBoxItem("Lit", tag: .lit),
-                        ComboBoxItem("Normals", tag: .normals),
-                        ComboBoxItem("Wireframe", tag: .wireframe),
-                        ComboBoxItem("Normals + Wire", tag: .normalsWire),
-                    ],
-                    width: .pt(136)
-                )
-                .agentId("shading-mode")
+                VStack(alignment: .end, spacing: 6) {
+                    HStack(alignment: .center, spacing: 6) {
+                        Button("Stats", style: session.showsPerfOverlay ? gizmoActive : gizmoBtn) {
+                            session.showsPerfOverlay.toggle()
+                        }
+                        .agentId("toggle-perf-overlay")
+                        ComboBox(
+                            selection: shadingSelection,
+                            items: [
+                                ComboBoxItem("Studio", tag: .studio),
+                                ComboBoxItem("Lit", tag: .lit),
+                                ComboBoxItem("Normals", tag: .normals),
+                                ComboBoxItem("Wireframe", tag: .wireframe),
+                                ComboBoxItem("Normals + Wire", tag: .normalsWire),
+                            ],
+                            width: .pt(136)
+                        )
+                        .agentId("shading-mode")
+                    }
+                    if session.showsPerfOverlay {
+                        PerfOverlay(session: session)
+                    }
+                }
             }
         }
     }

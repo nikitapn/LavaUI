@@ -71,6 +71,8 @@ final class EngineLink: @unchecked Sendable {
     var onClipPlayback: ((Int32, String, Float) -> Void)?
     /// Live CMS mesher stats for a Voxel node.
     var onVoxelStats: ((Int32, ForgeVoxelStats) -> Void)?
+    /// Periodic renderer / CPU / memory / CMS / water telemetry for the HUD overlay.
+    var onPerfStats: ((ForgePerfStats) -> Void)?
     /// A stamp bake finished: path, error (empty on success), half-size.
     var onSculptStamp: ((String, String, Float) -> Void)?
     var onNotice: ((String) -> Void)?
@@ -575,6 +577,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onVoxelStats?(node, stats) }
     }
 
+    fileprivate func perfStats(_ stats: ForgePerfStats, instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onPerfStats?(stats) }
+    }
+
     fileprivate func sculptStampLoaded(path: String, error: String, size: Float, instance: Int) {
         guard isCurrent(instance) else { return }
         MainQueue.async { [self] in onSculptStamp?(path, error, size) }
@@ -721,6 +728,10 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func voxelStats(node: Int32, stats: ForgeVoxelStats) {
         link?.voxelStats(node: node, stats, instance: epoch)
+    }
+
+    override func perfStats(stats: ForgePerfStats) {
+        link?.perfStats(stats, instance: epoch)
     }
 
     override func sculptStampLoaded(path: String, error: String, size: Float) {

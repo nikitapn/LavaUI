@@ -501,6 +501,19 @@ int lf_renderer_draw(LFRenderer *renderer, uint32_t index,
 /// The device's name, for the log.
 const char *lf_renderer_device_name(const LFRenderer *renderer);
 
+/// Live renderer diagnostics for target 0 (main viewport).
+typedef struct LFRendererStats {
+  uint32_t triangles;
+  uint32_t draw_calls;
+  uint32_t width;
+  uint32_t height;
+  uint32_t ray_tracing;
+  float vram_used_mb;
+  float vram_budget_mb;
+} LFRendererStats;
+
+void lf_renderer_stats(const LFRenderer *renderer, LFRendererStats *out_stats);
+
 /// Watches `dir` with inotify for GLSL edits (`.vert`, `.frag`, `.comp`,
 /// `.glsl`). Passing NULL or "" disables watching. By default `lf_renderer_create`
 /// watches `LAVA_FORGE_SHADERS` if set, otherwise the source tree's shaders
