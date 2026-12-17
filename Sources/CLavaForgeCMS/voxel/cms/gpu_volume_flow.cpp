@@ -5,6 +5,8 @@
 #include "tracy/Tracy.hpp"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -20,18 +22,18 @@ enum Pass : u32 {
   P_PREV, P_ADVECT, P_CLASSIFY, P_ANCHOR, P_ASSEMBLE, P_SOR,
   P_MG_RESTRICT, P_MG_COARSE, P_MG_PROLONG,
   P_CORRECT, P_EXTRAP_INIT, P_EXTRAP_FIND, P_EXTRAP_SET, P_SPILL, P_OUT, P_MOVE, P_COMMIT,
-  P_SETTLE_FIND, P_SETTLE_MOVE, P_EXCHANGE,
+  P_SETTLE_FIND, P_SETTLE_MOVE, P_EXCHANGE, P_MEASURE,
 };
 constexpr u32 kCells = VolumeFlow::cells;
 constexpr u32 kAnchorPasses = 8;
 constexpr u32 kUnanchored = 255u << 16;
 // 2-level Galerkin Multigrid V-cycles per substep (8³ fine + 2³ coarse per brick).
-// Cold-start substeps (freshly uploaded bricks with zero pressure) run extra
-// cycles so hydrostatic equilibrium is reached on the first substep.
+constexpr u32 kMgConvergedCycles = 2;
 constexpr u32 kMgCycles = 4;
 constexpr u32 kMgColdCycles = 8;
 constexpr u32 kMgFineSmooth = 4;
 constexpr u32 kMgCoarseSweeps = 24;
+constexpr u32 kCoarseBricksPerGroup = 16; // four cells per brick per colour
 constexpr float kSorOmega = 1.6f;
 
 // Bytes of each binding, per brick: shaders/volume_flow.comp.
@@ -101,9 +103,16 @@ GpuVolumeFlow::GpuVolumeFlow(const ComputeContext& ctx) : ctx_(ctx) {
   mi.pCode = cms_volume_flow_spv;
   VkShaderModule module = VK_NULL_HANDLE;
   check(vkCreateShaderModule(ctx_.device, &mi, nullptr, &module), "shader module");
+  // PASS and local_size_{x,y,z}. Fine SOR covers half the x coordinates
+  // per colour. Coarse SOR packs several bricks into one linear group.
+  constexpr VkSpecializationMapEntry entries[] = {
+    {0, 0, 4}, {1, 4, 4}, {2, 8, 4}, {3, 12, 4},
+  };
   for (u32 pass = 0; pass < kPasses; ++pass) {
-    const VkSpecializationMapEntry entry{0, 0, sizeof(u32)};
-    VkSpecializationInfo spec{1, &entry, sizeof(u32), &pass};
+    std::array<u32, 4> values{pass, 8, 8, 8};
+    if (pass == P_SOR) values = {pass, 4, 8, 8};
+    if (pass == P_MG_COARSE) values = {pass, 4 * kCoarseBricksPerGroup, 1, 1};
+    VkSpecializationInfo spec{4, entries, sizeof(values), values.data()};
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -299,6 +308,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   const double h = set.spacing, q = kQuantum;
 
   // The CPU's part first: halos, new bricks, classification.
+  flow.stats_.liquid = 0; // also reset when no active bricks remain
   flow.allocate();
   const u32 count = u32(bricks.size());
   ZoneValue(count);
@@ -357,11 +367,11 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     });
   }
 
-  // Substeps for this tick, from the fastest face at its start.
+  // Use the fastest face with a nonempty donor at the last exchange.
   const auto& gv = flow.gravity_.vector;
   const double g = flow.gravity_.toward > 0 ? flow.gravity_.toward
                                             : std::sqrt(gv[0] * gv[0] + gv[1] * gv[1] + gv[2] * gv[2]);
-  const double dtMax = set.cfl * h / (fastest_ * 1.25 + std::sqrt(g * h) + 1e-9);
+  const double dtMax = set.cfl * h / (flow.transportSpeed_ * 1.25 + std::sqrt(g * h) + 1e-9);
   const u32 substeps = std::max(1u, u32(std::ceil(set.tick / dtMax - 1e-9)));
   const double dt = set.tick / substeps;
 
@@ -422,18 +432,25 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   const u32 activeCount = u32(active.size());
   ZoneValue(activeCount);
   if (activeCount == 0 && dirty.empty()) {
-    fastest_ = 0;
+    flow.transportSpeed_ = 0;
     return;
   }
 
   const VkDeviceSize activeOffset = offset;
   if (activeCount > 0) std::memcpy(staged + activeOffset, active.data(), sizeof(u32) * activeCount);
 
-  const u32 sorIterations = kMgCycles * (2 * kMgFineSmooth);
+  // A fresh upload can be just a new dry neighbour. Only an actual
+  // pressure invalidation pays for a cold start. Keep the full warm
+  // budget when dt changes or when the previous solve was difficult.
+  const bool cold = flow.coldPressure_;
+  const u32 warmCycles = !cold && flow.convergedTicks_ >= 2 && dt == flow.previousDt_
+      ? kMgConvergedCycles : kMgCycles;
+  const u32 firstCycles = cold ? kMgColdCycles : warmCycles;
+  const u32 sorIterations = (firstCycles + (substeps - 1) * warmCycles) * (2 * kMgFineSmooth);
   Params params{};
   params.bricks = activeCount;
-  params.iterations = sorIterations;
-  params.dtScale = prevDt_ > 0.0 ? float(dt / prevDt_) : 1.0f;
+  params.iterations = warmCycles * (2 * kMgFineSmooth);
+  params.dtScale = flow.previousDt_ > 0.0 ? float(dt / flow.previousDt_) : 1.0f;
   params.h = float(h);
   params.dt = float(dt);
   params.drag = float(set.drag);
@@ -498,24 +515,23 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         const u32 anchorPasses = (!dirty.empty() && s == 0) ? kAnchorPasses : 2u;
         for (u32 k = 0; k < anchorPasses; ++k) dispatch(P_ANCHOR);
         dispatch(P_ASSEMBLE);
-        // 2-level Galerkin Multigrid V-cycles: fine 8³ Red-Black Gauss-Seidel
-        // pre-smooth (ω = 1 is optimal for high-frequency smoothing), exact
-        // R A P restriction to 2³ coarse cells/brick, coarse RB-SOR (ω = 1.5),
-        // prolongation, and fine RB-GS post-smooth.
+        // Keep the first and last sweeps pure Gauss-Seidel to damp overshoot.
         const auto rbSweep = [&](u32 pass, u32 sweeps, bool pureFirst, bool pureLast) {
           vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[pass]);
+          const u32 groups = pass == P_MG_COARSE
+              ? (activeCount + kCoarseBricksPerGroup - 1) / kCoarseBricksPerGroup : activeCount;
           for (u32 k = 0; k < sweeps; ++k) {
             const bool pure = (pureFirst && k == 0) || (pureLast && k + 1 == sweeps);
             const u32 base = pure ? 0u : 2u;
             for (u32 color = 0; color < 2; ++color) {
               const u32 slot = base | color;
               vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof slot, &slot);
-              vkCmdDispatch(cmd, activeCount, 1, 1);
+              vkCmdDispatch(cmd, groups, 1, 1);
               after();
             }
           }
         };
-        const u32 cycles = (!dirty.empty() && s == 0) ? kMgColdCycles : kMgCycles;
+        const u32 cycles = s == 0 ? firstCycles : warmCycles;
         for (u32 cyc = 0; cyc < cycles; ++cyc) {
           rbSweep(P_SOR, kMgFineSmooth, cyc == 0, false);
           dispatch(P_MG_RESTRICT);
@@ -538,6 +554,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         dispatch(P_COMMIT);
         dispatch(P_EXCHANGE);
         if (s + 1 == cmdCount) {
+          dispatch(P_MEASURE);
           barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                   VK_ACCESS_TRANSFER_READ_BIT);
           // Coalesce active brick IDs into contiguous DMA runs so inactive
@@ -582,14 +599,14 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   for (u32 id : dirty) bricks[id].dirty = false;
   uploaded_ = count;
   if (activeCount == 0) {
-    fastest_ = 0;
+    flow.transportSpeed_ = 0;
     return;
   }
 
   // Back to the CPU's copy (packed for active bricks only), and the trade
   // with the reservoirs into its books.
   const VkDeviceSize nActive = activeCount;
-  double fastest = 0;
+  std::vector<u32> wetCounts(activeCount);
   const u32* stats = nullptr;
   {
     ZoneScopedN("GpuVolumeFlow readback");
@@ -602,45 +619,54 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       reinterpret_cast<const i32*>(bytes + (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE)) * nActive);
     stats = reinterpret_cast<const u32*>(bytes + (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE) +
                                                   perBrick(B_EXCH)) * nActive);
-    std::vector<double> localFastest(activeCount, 0.0);
     std::vector<std::vector<std::pair<u32, double>>> localExch(activeCount);
     parallelFor(activeCount, [&](size_t idx) {
       const u32 id = active[idx];
       Brick& b = bricks[id];
-      double f = 0.0;
+      u32 wet = 0;
       auto& ex = localExch[idx];
       for (u32 c = 0; c < kCells; ++c) {
         const size_t k = idx * kCells + c;
         b.water[c] = double(water[k]) * q;
-        for (int a = 0; a < 3; ++a) {
-          b.u[a][c] = u[4 * k + a];
-          f = std::max(f, std::abs(b.u[a][c]));
-        }
+        wet += water[k] > 0 && !b.boundary[c];
+        for (int a = 0; a < 3; ++a) b.u[a][c] = u[4 * k + a];
         b.pressure[c] = pressure[k];
         if (exch[k] && b.boundary[c]) ex.emplace_back(b.source[c], double(exch[k]) * q);
       }
-      localFastest[idx] = f;
+      wetCounts[idx] = wet;
     });
-    for (double f : localFastest) fastest = std::max(fastest, f);
     for (const auto& ex : localExch)
       for (const auto& [src, v] : ex) {
         flow.exchange_[src] += v;
         flow.exchanged_ += v;
       }
   }
-  fastest_ = fastest;
-  prevDt_ = dt;
+  flow.transportSpeed_ = std::bit_cast<float>(stats[3]);
+  const double error = std::bit_cast<float>(stats[1]);
+  const double rhs = std::bit_cast<float>(stats[2]);
+  const double residual = error / std::max(rhs, 1e-12);
+  // Require both relative convergence and a small absolute flux error.
+  // A single large RHS at a reservoir must not mask a poor local solve.
+  const bool converged = residual < 1e-4 && error < 1e-3 * h && !stats[0];
+  flow.convergedTicks_ = converged ? (cold ? 1u : std::min(flow.convergedTicks_ + 1, 2u)) : 0u;
+  flow.coldPressure_ = false;
+  flow.previousDt_ = dt;
   auto& st = flow.stats_;
   st.substeps += substeps;
   st.limited += stats[0];
-  st.iterations += sorIterations * substeps;
+  st.iterations += sorIterations;
+  st.residual = std::max(st.residual, residual);
 
-  // Runoff, on the CPU: it needs the terrain above each cell.
+  // Every brick holding solver water seeds the active list. Runoff
+  // needs its cells in allocation order only when surface flow is on.
   flow.active_.clear();
-  for (u32 id = 0; id < count; ++id)
+  for (size_t idx = 0; idx < active.size(); ++idx) {
+    st.liquid += wetCounts[idx];
+    if (!flow.runoff_ || !wetCounts[idx]) continue;
+    const u32 id = active[idx];
     for (u32 c = 0; c < kCells; ++c)
       if (bricks[id].water[c] > 0 && !bricks[id].boundary[c]) flow.active_.push_back({id, c});
-  st.liquid = flow.active_.size();
+  }
   flow.runoff();
 }
 

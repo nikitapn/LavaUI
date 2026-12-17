@@ -52,6 +52,8 @@ VolumeFlow::Gravity VolumeFlow::towards(d3 centre, double g) { return {centre, g
 
 void VolumeFlow::useGpu(GpuVolumeFlow* gpu) {
   gpu_ = gpu;
+  coldPressure_ = true;
+  previousDt_ = transportSpeed_ = 0;
   for (auto& b : bricks_) b.dirty = true;
 }
 
@@ -332,6 +334,7 @@ void VolumeFlow::classify() {
   }
   spillDirty_ = true;
   std::vector<std::vector<std::pair<u32, double>>> deltas(todo.size());
+  std::vector<u8> changed(todo.size());
   parallelFor(todo.size(), [&](size_t i) {
     const u32 id = todo[i];
     Brick& b = bricks_[id];
@@ -346,6 +349,7 @@ void VolumeFlow::classify() {
         if (s && !(s->depth > -0.5 * h && s->above >= 0 && openUp(r, s->depth))) s.reset();
       }
       const bool was = b.boundary[c];
+      if (was != bool(s) || (s && b.depth[c] != float(s->depth))) changed[i] = 1;
       if (s && !was && b.water[c] > 0) deltas[i].emplace_back(s->key, -b.water[c]);
       b.boundary[c] = s ? 1 : 0;
       b.source[c] = s ? s->key : 0;
@@ -354,6 +358,7 @@ void VolumeFlow::classify() {
       else if (was) b.water[c] = 0;
     }
   });
+  if (std::any_of(changed.begin(), changed.end(), [](u8 v) { return v != 0; })) coldPressure_ = true;
   for (const auto& list : deltas)
     for (const auto& [key, v] : list) {
       exchange_[key] += v;
@@ -426,6 +431,25 @@ float VolumeFlow::liquid(size_t brick, u32 cell) const {
   return float(std::clamp(fraction({u32(brick), cell}), 0.0, 1.0));
 }
 
+bool VolumeFlow::hasWater(size_t brick) const {
+  const auto& b = bricks_[brick];
+  for (u32 c = 0; c < cells; ++c)
+    if (b.water[c] > 0 && !b.boundary[c] && liquid(brick, c) > 0) return true;
+  return false;
+}
+
+std::array<u32, 27> VolumeFlow::neighbourhood(const std::array<i32, 3>& key) const {
+  const u32 id = find(key);
+  if (id != none) return bricks_[id].near;
+  // Surface Nets can own an edge just outside the allocated domain.
+  std::array<u32, 27> ids;
+  for (int z = -1; z <= 1; ++z)
+    for (int y = -1; y <= 1; ++y)
+      for (int x = -1; x <= 1; ++x)
+        ids[nearIndex(x, y, z)] = find({key[0] + x, key[1] + y, key[2] + z});
+  return ids;
+}
+
 float VolumeFlow::liquidAt(i64 x, i64 y, i64 z) const {
   const Ref r = at(x, y, z);
   return r.valid() ? liquid(r.brick, r.cell) : 0.0f;
@@ -491,15 +515,9 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
         poured += add;
       }
   added_ += poured;
+  if (poured > 0) coldPressure_ = true;
   // The rock around the new water, so a reader sees its walls before the
   // first advance, not unallocated air.
-  wet_.clear();
-  for (u32 id = 0; id < bricks_.size(); ++id)
-    for (u32 c = 0; c < cells; ++c)
-      if (bricks_[id].water[c] > 0 && !bricks_[id].boundary[c] && !bricks_[id].haloed) {
-        wet_.push_back({id, c});
-        break;
-      }
   halo();
   return poured;
 }
@@ -519,6 +537,7 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
     touched.push_back(id);
   }
   if (!touched.empty()) {
+    coldPressure_ = true;
     spillDirty_ = true;
     parallelFor(touched.size(), [&](size_t i) {
       auto& b = bricks_[touched[i]];
@@ -584,9 +603,14 @@ void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
 void VolumeFlow::halo() {
   ZoneScopedN("VolumeFlow halo");
   std::vector<u32> created;
-  for (size_t k = 0; k < wet_.size(); ++k) {
-    const u32 id = wet_[k].brick;
+  // Newly created neighbours start dry. Only the first wet cell of an
+  // unexpanded brick matters, and ensure() may relocate the brick array.
+  const size_t count = bricks_.size();
+  for (u32 id = 0; id < count; ++id) {
     if (bricks_[id].haloed) continue;
+    u32 c = 0;
+    while (c < cells && !(bricks_[id].water[c] > 0 && !bricks_[id].boundary[c])) ++c;
+    if (c == cells) continue;
     bricks_[id].haloed = true;
     const auto key = bricks_[id].key;
     for (int dz = -1; dz <= 1; ++dz)
@@ -608,23 +632,20 @@ void VolumeFlow::halo() {
 // allocated and every brick classified against the reservoirs.
 void VolumeFlow::allocate() {
   ZoneScopedN("VolumeFlow allocate");
-  const auto scan = [&] {
-    wet_.clear();
-    for (u32 id = 0; id < bricks_.size(); ++id) {
-      const Brick& b = bricks_[id];
-      for (u32 c = 0; c < cells; ++c)
-        if (b.water[c] > 0 && !b.boundary[c]) wet_.push_back({id, c});
-    }
-  };
-  scan();
   halo();
   classify(); // new bricks, new reservoir levels; may hand water over
-  scan();
 }
 
 void VolumeFlow::gather() {
   ZoneScopedN("VolumeFlow gather");
   allocate();
+  // Only the CPU pressure solve needs an explicit list of wet cells.
+  wet_.clear();
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    const Brick& b = bricks_[id];
+    for (u32 c = 0; c < cells; ++c)
+      if (b.water[c] > 0 && !b.boundary[c]) wet_.push_back({id, c});
+  }
   if (spillDirty_) {
     spillDirty_ = false;
     spill_.clear();

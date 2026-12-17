@@ -21,14 +21,6 @@ Cell shifted(Cell c, int axis, i64 by) {
   return c;
 }
 
-// Holding the solver's own water: a reservoir's boundary cells are the
-// reservoir's to draw.
-bool wet(const VolumeFlow& flow, size_t brick) {
-  for (u32 c = 0; c < VolumeFlow::cells; ++c)
-    if (flow.liquid(brick, c) > 0 && !flow.boundary(brick, c)) return true;
-  return false;
-}
-
 // Sentinel for rock cells with no open neighbour (nothing is drawn inside).
 constexpr float kUnknown = -2;
 } // namespace
@@ -47,7 +39,7 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
   // bricks ever emit the same edge.
   HashMap<u64, std::array<i32, 3>> candidates;
   for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
-    if (!wet(flow, brick)) continue;
+    if (!flow.hasWater(brick)) continue;
     const auto& k = flow.brickKey(brick);
     for (i32 dz = -1; dz <= 0; ++dz)
       for (i32 dy = -1; dy <= 0; ++dy)
@@ -75,17 +67,29 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
     const auto& key = brickKeys[bi];
     const Cell base{i64(key[0]) * VolumeFlow::side, i64(key[1]) * VolumeFlow::side,
                     i64(key[2]) * VolumeFlow::side};
-    // Cache cell values for [-1, 8]³ (10³ cells) in a flat stack array: zero
-    // hash lookups inside the hot loops.
+    // A dual cube needs [-1,8]³. Rock extrapolation reaches one more
+    // cell in every direction. Keep raw samples separate so extrapolated
+    // water never propagates through a second layer of rock.
     constexpr float kUnset = -3.0f;
+    const auto ids = flow.neighbourhood(key);
+    std::array<float, 12 * 12 * 12> raw;
+    raw.fill(kUnset);
+    const auto sample = [&](int x, int y, int z) {
+      float& v = raw[(x + 2) + 12 * ((y + 2) + 12 * (z + 2))];
+      if (v == kUnset) {
+        const u32 id = ids[(1 + (x >> 3)) + 3 * ((1 + (y >> 3)) + 3 * (1 + (z >> 3)))];
+        const u32 cell = (x & 7) + 8 * ((y & 7) + 8 * (z & 7));
+        v = id == none ? 0.0f : flow.liquid(id, cell);
+      }
+      return v;
+    };
     std::array<float, 1000> valCache;
     valCache.fill(kUnset);
     const auto valueAt = [&](i64 lx, i64 ly, i64 lz) -> float {
       const size_t idx = size_t(lx + 1) + 10 * (size_t(ly + 1) + 10 * size_t(lz + 1));
       float& slot = valCache[idx];
       if (slot != kUnset) return slot;
-      const i64 gx = base[0] + lx, gy = base[1] + ly, gz = base[2] + lz;
-      float v = flow.liquidAt(gx, gy, gz);
+      float v = sample(lx, ly, lz);
       if (v == VolumeFlow::kRock) {
         v = kUnknown;
         for (int ring = 1; ring <= 3 && v == kUnknown; ++ring)
@@ -93,7 +97,7 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
             for (i64 dy = -1; dy <= 1; ++dy)
               for (i64 dx = -1; dx <= 1; ++dx) {
                 if (std::abs(dx) + std::abs(dy) + std::abs(dz) != ring) continue;
-                const float w = flow.liquidAt(gx + dx, gy + dy, gz + dz);
+                const float w = sample(lx + dx, ly + dy, lz + dz);
                 if (w != VolumeFlow::kRock) v = std::max(v, w);
               }
       }
@@ -299,7 +303,7 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
   VolumeGrid grid;
   std::optional<std::array<i32, 3>> lo, hi;
   for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
-    if (!wet(flow, brick)) continue;
+    if (!flow.hasWater(brick)) continue;
     const auto& key = flow.brickKey(brick);
     if (!lo) lo = hi = key;
     for (int i = 0; i < 3; ++i) {

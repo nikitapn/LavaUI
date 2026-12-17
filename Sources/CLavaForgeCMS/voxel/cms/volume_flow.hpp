@@ -125,6 +125,9 @@ public:
   static constexpr float kRock = -1;
   float liquid(size_t brick, u32 cell) const;
   float liquidAt(i64 x, i64 y, i64 z) const;
+  bool hasWater(size_t brick) const; // solver water only
+  // 3³ brick IDs in x-fastest order, ~0u for missing neighbours.
+  std::array<u32, 27> neighbourhood(const std::array<i32, 3>& key) const;
   // Run the substeps on a GPU (none: on the CPU). Its fixed point needs
   // Settings::quantum = GpuVolumeFlow::kQuantum from the start.
   void useGpu(GpuVolumeFlow* gpu);
@@ -192,6 +195,10 @@ private:
   bool spillDirty_ = true;
   u32 stamp_ = 0, knownStamp_ = 0;
   GpuVolumeFlow* gpu_ = nullptr;
+  // Pressure history belongs to this flow, even when tests share a device.
+  bool coldPressure_ = true;
+  u32 convergedTicks_ = 0;
+  double previousDt_ = 0, transportSpeed_ = 0;
   friend class GpuVolumeFlow;
   Stats stats_;
 
@@ -209,7 +216,7 @@ private:
   double sampleFace(bool previous, int axis, const d3& p) const;
   void halo();
   void gather();            // the substep's working set
-  void allocate();          // wet cells, their halo, classification
+  void allocate();          // wet brick halo and classification
   double quantize(double v) const { return set_.quantum > 0 ? std::floor(v / set_.quantum) * set_.quantum : v; }
   void classify();          // boundary cells of bricks behind epoch_
   bool openUp(Ref r, double depth) const; // open space up to the surface

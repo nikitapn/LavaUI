@@ -49,6 +49,54 @@ void checkBudget(const VolumeFlow& flow, bool exact) {
 
 } // namespace
 
+TEST(CmsVolumeGpu, RunoffVisitsWetCellsAcrossBrickBoundaries) {
+  REQUIRE_GPU();
+  // A single layer across four bricks. Turning on runoff after the
+  // first tick must drain all four even when the halo is already dry.
+  VolumeFlow flow(carve({{vec3(-1, 0, -1), vec3(1, 40, 1)}}),
+                  VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(1));
+  flow.useGpu(&gpu());
+  const double poured = flow.fill({-1, 0, -1}, {1, 1, 1});
+  ASSERT_GT(poured, 0);
+  flow.advance(1);
+  EXPECT_EQ(flow.stats().liquid, 4u);
+  EXPECT_EQ(flow.stored(), poured);
+  flow.setRunoff([](const d3&) -> std::optional<u32> { return 7; });
+  flow.advance(1);
+  EXPECT_EQ(flow.takeExchange().at(7), -poured);
+  EXPECT_EQ(flow.stored(), 0);
+  flow.advance(1);
+  EXPECT_EQ(flow.stats().liquid, 0u);
+  checkBudget(flow, true);
+}
+
+TEST(CmsVolumeGpu, DryGrowthKeepsConvergedPressureAndPourRestartsIt) {
+  REQUIRE_GPU();
+  VolumeFlow flow(carve({{vec3(0.0f), vec3(2, 4, 2)}}),
+                  VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
+  flow.useGpu(&gpu());
+  flow.fill({0, 0, 0}, {2, 1.5, 2});
+  flow.advance(1);
+  ASSERT_EQ(flow.stats().substeps, 1u);
+  const auto cold = flow.stats().iterations;
+  flow.advance(1);
+  const auto warm = flow.stats().iterations;
+  EXPECT_LT(warm, cold);
+  flow.advance(20);
+  const auto before = flow.brickCount();
+  flow.activate({20, 20, 20}, {22, 22, 22});
+  ASSERT_GT(flow.brickCount(), before);
+  flow.advance(1);
+  EXPECT_LT(flow.stats().iterations, warm);
+  EXPECT_LT(flow.stats().residual, 1e-4);
+  EXPECT_LT(flow.maxSpeed(), 1e-3);
+
+  ASSERT_GT(flow.fill({0, 1.5, 0}, {2, 2, 2}), 0);
+  flow.advance(1);
+  EXPECT_EQ(flow.stats().iterations, cold);
+  checkBudget(flow, true);
+}
+
 TEST(CmsVolumeGpu, APoolStaysAtRest) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;
@@ -152,6 +200,7 @@ TEST(CmsVolumeGpu, BenchmarkByActiveCells) {
     const auto density = carve({{vec3(-half, 0, -half), vec3(half, 4, half)}});
     double ms[2] = {0, 0};
     size_t cellsWet = 0, bricks = 0;
+    u32 substeps = 0, sweeps = 0;
     for (int onGpu = 0; onGpu < 2; ++onGpu) {
       VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
       if (onGpu) flow.useGpu(&gpu());
@@ -163,10 +212,12 @@ TEST(CmsVolumeGpu, BenchmarkByActiveCells) {
       ms[onGpu] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count() / 20;
       cellsWet = size_t(flow.stored() / (0.25 * 0.25 * 0.25));
       bricks = flow.stats().bricks;
+      substeps = flow.stats().substeps;
+      sweeps = flow.stats().iterations;
       checkBudget(flow, onGpu);
     }
-    std::printf("volume flow: %zu wet cells, %zu bricks: CPU %.1f ms/tick, GPU %.1f ms/tick (%.1f MiB on device)\n",
-                cellsWet, bricks, ms[0], ms[1], gpu().deviceBytes() / 1048576.0);
+    std::printf("volume flow: %zu wet cells, %zu bricks: CPU %.1f ms/tick, GPU %.1f ms/tick (%u substeps, %u fine sweeps over 20 ticks, %.1f MiB on device)\n",
+                cellsWet, bricks, ms[0], ms[1], substeps, sweeps, gpu().deviceBytes() / 1048576.0);
   }
 }
 

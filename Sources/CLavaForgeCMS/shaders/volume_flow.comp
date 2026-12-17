@@ -1,6 +1,6 @@
 #version 450
 // One substep of VolumeFlow (voxel/cms/volume_flow.cpp) on the GPU, pass by
-// pass, selected by PASS. A workgroup is one brick of 8³ cells, invocation
+// pass, selected by PASS. Outside SOR a workgroup is one brick of 8³ cells, invocation
 // (x, y, z) its cell x + 8 (y + 8 z), as the CPU lays them out. Each cell
 // owns the velocities of its three low faces. Water is fixed point, an
 // integer count of `quantum` m³, so every transfer moves an exact amount
@@ -8,14 +8,15 @@
 // pressures are float: results match the CPU reference to rounding, not
 // bit for bit. See gpu_volume_flow.cpp for the order of the passes.
 
-layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+// GpuVolumeFlow specializes the dimensions along with PASS.
+layout(local_size_x_id = 1, local_size_y_id = 2, local_size_z_id = 3) in;
 layout(constant_id = 0) const uint PASS = 0;
 
 const uint P_PREV = 0, P_ADVECT = 1, P_CLASSIFY = 2, P_ANCHOR = 3, P_ASSEMBLE = 4, P_SOR = 5,
            P_MG_RESTRICT = 6, P_MG_COARSE = 7, P_MG_PROLONG = 8,
            P_CORRECT = 9, P_EXTRAP_INIT = 10, P_EXTRAP_FIND = 11, P_EXTRAP_SET = 12, P_SPILL = 13,
            P_OUT = 14, P_MOVE = 15, P_COMMIT = 16, P_SETTLE_FIND = 17, P_SETTLE_MOVE = 18,
-           P_EXCHANGE = 19;
+           P_EXCHANGE = 19, P_MEASURE = 20;
 
 layout(std140, binding = 0) uniform Params {
   uint bricks;
@@ -56,6 +57,7 @@ layout(std430, binding = 18) readonly buffer Active { uint activeBricks[]; };
 layout(std430, binding = 19) buffer CoarseMat { vec4 cMat[]; };
 layout(std430, binding = 20) buffer CoarseVec { vec2 cVec[]; };
 
+shared uint maxima[3];
 shared vec4 sMgMat[8][64];
 shared float sMgRhs[8][64];
 
@@ -67,8 +69,13 @@ const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
 const uint kColumn = 32u;
 const float INF = 1e30;
 
-int brickId() { return int(activeBricks[gl_WorkGroupID.x]); }
-ivec3 localId() { return ivec3(gl_LocalInvocationID); }
+// Both brick widths are even. Choosing x from y, z and the sweep colour
+// gives the global checkerboard parity even across brick boundaries.
+ivec3 checkerboard(ivec3 halfGrid) {
+  int parity = (halfGrid.y ^ halfGrid.z ^ int(pc.slot)) & 1;
+  return ivec3(2 * halfGrid.x + parity, halfGrid.yz);
+}
+
 int cellIndex(int b, ivec3 l) { return b * 512 + l.x + 8 * (l.y + 8 * l.z); }
 
 // The cell at local coordinates `l` of brick `b`, at most a brick away;
@@ -216,9 +223,55 @@ float faceVolume(int lo, int hi, int axis, float vel) {
 }
 int paid(float units, float scale) { return int(floor(units * scale)); }
 
+float pressureSum(int b, ivec3 l, int i) {
+  float sum = solve[i].y;
+  for (int axis = 0; axis < 3; ++axis)
+    for (int dir = -1; dir <= 1; dir += 2) {
+      ivec3 nl = l;
+      nl[axis] += dir;
+      int n = cellAt(b, nl);
+      int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
+      if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
+      sum += geo[hi][1 + axis] * pressure[n];
+    }
+  return sum;
+}
+
 void main() {
-  const int b = brickId();
-  const ivec3 l = localId();
+  if (PASS == P_MG_COARSE) {
+    // One lane per (y,z) pair, four lanes per brick. Guard the last
+    // partial group before reading the packed list of active bricks.
+    uint lane = gl_GlobalInvocationID.x;
+    uint index = lane >> 2;
+    if (index >= bricks) return;
+    int b = int(activeBricks[index]);
+    ivec3 l = checkerboard(ivec3(0, lane & 1u, (lane >> 1) & 1u));
+    int ci = b * 8 + l.x + 2 * (l.y + 2 * l.z);
+    vec4 m = cMat[ci];
+    if (!(m.x > 0.0)) return;
+    float sum = cVec[ci].x;
+    for (int axis = 0; axis < 3; ++axis) {
+      ivec3 nl = l;
+      nl[axis] -= 1;
+      int lo = coarseAt(b, nl);
+      if (lo >= 0 && m[1 + axis] > 0.0) sum += m[1 + axis] * cVec[lo].y;
+      ivec3 nh = l;
+      nh[axis] += 1;
+      int hi = coarseAt(b, nh);
+      if (hi >= 0) {
+        float ah = cMat[hi][1 + axis];
+        if (ah > 0.0) sum += ah * cVec[hi].y;
+      }
+    }
+    float gs = sum / m.x;
+    float w = (pc.slot >= 2u) ? omega : 1.0;
+    cVec[ci].y = mix(cVec[ci].y, gs, w);
+    return;
+  }
+
+  const int b = int(activeBricks[gl_WorkGroupID.x]);
+  ivec3 l = ivec3(gl_LocalInvocationID);
+  if (PASS == P_SOR) l = checkerboard(l);
   const int i = cellIndex(b, l);
   const vec3 p = centreOf(b, l);
   const vec3 g = gravityAt(p);
@@ -263,7 +316,9 @@ void main() {
         sum += faceAt(b, q, a);
         v[a] = sum / 4.0;
       }
-      vec3 back = pf - dt * v / h;
+      // Dry extrapolated velocities can outlive their water. Keep backtraces
+      // within cellAt's one-brick neighbourhood even if CFL ignores them.
+      vec3 back = pf - clamp(dt * v / h, vec3(-7.0), vec3(7.0));
       // Into the face lattice of `axis`: (i, j + ½, k + ½) for axis 0.
       vec3 lattice = back - 0.5;
       lattice[axis] += 0.5;
@@ -360,21 +415,35 @@ void main() {
   }
 
   bool liquid = isLiquid(i);
+  if (PASS == P_MEASURE) {
+    // The pressure matrix and LIQUID bits still describe the last solve.
+    // Sample after exchange so CFL sees the new donor volumes. Float bits
+    // preserve ordering for these nonnegative maxima.
+    if (gl_LocalInvocationIndex < 3u) maxima[gl_LocalInvocationIndex] = 0u;
+    barrier();
+    if (liquid) {
+      float error = abs(pressureSum(b, l, i) - solve[i].x * pressure[i]);
+      atomicMax(maxima[0], floatBitsToUint(error));
+      atomicMax(maxima[1], floatBitsToUint(abs(solve[i].y)));
+    }
+    float speed = 0.0;
+    for (int axis = 0; axis < 3; ++axis) {
+      float v = u[i][axis];
+      if (abs(v) <= speed) continue;
+      ivec3 low = l;
+      low[axis] -= 1;
+      int donor = v > 0.0 ? cellAt(b, low) : i;
+      if (donor >= 0 && water[donor] > 0) speed = abs(v);
+    }
+    if (speed > 0.0) atomicMax(maxima[2], floatBitsToUint(speed));
+    barrier();
+    uint k = gl_LocalInvocationIndex;
+    if (k < 3u) atomicMax(stats[k + 1u], maxima[k]);
+    return;
+  }
   if (PASS == P_SOR) {
-    // Red-Black Successive Over-Relaxation: brick size 8 is even, so global
-    // and local checkerboard parity match across brick boundaries.
     if (!liquid) return;
-    if (((l.x + l.y + l.z) & 1) != int(pc.slot & 1u)) return;
-    float sum = solve[i].y;
-    for (int axis = 0; axis < 3; ++axis)
-      for (int dir = -1; dir <= 1; dir += 2) {
-        ivec3 nl = l;
-        nl[axis] += dir;
-        int n = cellAt(b, nl);
-        int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
-        if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
-        sum += geo[hi][1 + axis] * pressure[n];
-      }
+    float sum = pressureSum(b, l, i);
     float diag = solve[i].x;
     if (diag > 0.0) {
       float gs = sum / diag;
@@ -430,32 +499,6 @@ void main() {
       cMat[ci] = sMgMat[cIdx][0];
       cVec[ci] = vec2(sMgRhs[cIdx][0], 0.0);
     }
-    return;
-  }
-  if (PASS == P_MG_COARSE) {
-    // Red-Black SOR on the 2³ coarse grid per brick.
-    if (l.x >= 2 || l.y >= 2 || l.z >= 2) return;
-    if (((l.x + l.y + l.z) & 1) != int(pc.slot & 1u)) return;
-    int ci = b * 8 + l.x + 2 * (l.y + 2 * l.z);
-    vec4 m = cMat[ci];
-    if (!(m.x > 0.0)) return;
-    float sum = cVec[ci].x;
-    for (int axis = 0; axis < 3; ++axis) {
-      ivec3 nl = l;
-      nl[axis] -= 1;
-      int lo = coarseAt(b, nl);
-      if (lo >= 0 && m[1 + axis] > 0.0) sum += m[1 + axis] * cVec[lo].y;
-      ivec3 nh = l;
-      nh[axis] += 1;
-      int hi = coarseAt(b, nh);
-      if (hi >= 0) {
-        float ah = cMat[hi][1 + axis];
-        if (ah > 0.0) sum += ah * cVec[hi].y;
-      }
-    }
-    float gs = sum / m.x;
-    float w = (pc.slot >= 2u) ? omega : 1.0;
-    cVec[ci].y = mix(cVec[ci].y, gs, w);
     return;
   }
   if (PASS == P_MG_PROLONG) {

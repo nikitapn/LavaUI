@@ -459,7 +459,7 @@ tick uploads only changed bricks, records one command buffer per substep
 reads back only active bricks in coalesced DMA runs.
 
 - [`volume_flow.comp`](../Sources/CLavaForgeCMS/shaders/volume_flow.comp)
-  holds every pass, one workgroup per active brick via an `activeBricks[]`
+  holds every pass. Each pass uses the same packed `activeBricks[]`
   indirection buffer (open bricks holding solver water, velocity, or
   reservoir spill faces plus a 1–2 brick open halo; dry/solid bricks
   outside the halo are skipped).
@@ -477,17 +477,34 @@ reads back only active bricks in coalesced DMA runs.
     sweeps to damp boundary overshoot, `ω = 1.6` in between).
   - Coarse level (`2³` cells/brick, 64× fewer cells): exact
     piecewise-constant Galerkin `R A P` restriction (`P_MG_RESTRICT` in
-    shared memory), 12 coarse Red-Black SOR sweeps (`P_MG_COARSE`), and
+    shared memory), 24 coarse Red-Black SOR sweeps (`P_MG_COARSE`), and
     prolongation (`P_MG_PROLONG`).
-  - Warm-started substeps run 2 V-cycles; cold-start substeps (freshly
-    uploaded bricks with zero initial pressure) run 8 V-cycles so
-    hydrostatic equilibrium is reached on substep 0. Zero global
-    reductions, zero indirect dispatches, and ~8 KiB/brick less VRAM.
-- Anchoring relaxes each liquid cell's distance to air or a reservoir 8
-  steps on cold starts and 2 steps on warm substeps; bodies that never
-  reach either are solved as sealed.
-- A tick's substeps are counted at its start, from its fastest face, and
-  faces are held under a cell per substep.
+  - Both smoothers compute x from y, z and the requested colour. Fine
+    SOR uses one 4×8×8 group per brick. Coarse SOR packs 16 bricks into
+    64 lanes and checks the final partial group before reading the list.
+    Other passes use one 8×8×8 group per brick.
+  - The first substep after GPU attachment, a pour, terrain resampling
+    or a change in reservoir membership or depth runs 8 V-cycles. Uploading
+    new dry neighbours, growing buffers and ordinary runoff preserve the
+    warm pressure budget of 4 cycles.
+  - After two converged ticks with no speed limiting, a tick with unchanged
+    substep duration can use 2 cycles. A failed check restores 4 on the next
+    tick. The iteration counter reports actual fine sweeps across all ticks.
+  - Once per tick, `P_MEASURE` evaluates the last substep's pressure system
+    using the same stencil as SOR. The largest absolute row error must be
+    below `1e-3 * spacing` and its ratio to the largest absolute right-hand
+    side below `1e-4` (denominator floor `1e-12`). These are scheduling
+    thresholds. The reported GPU residual is the worst of the sampled
+    ratios over an advance, not a guarantee for every substep.
+- Uploads reset anchor flags. The first substep after an upload still runs
+  8 anchor passes and subsequent substeps run 2. Bodies that never reach
+  air or a reservoir are solved as sealed.
+- The same measurement pass finds the fastest face with water in its
+  upstream cell after reservoir exchange. Even a single quantum counts.
+  These three maxima travel with the speed-limit counter in the existing
+  16-byte readback. The next tick uses that speed for CFL subdivision.
+  Each substep still limits transport to one cell. Backtraces through dry
+  extrapolated velocities stay inside the one-brick sampling halo.
 
 [`CmsVolumeGpu*`](../Sources/CLavaForgeCMS/tests/test_volume_gpu.cpp)
 runs each check on both solvers:
@@ -500,7 +517,8 @@ runs each check on both solvers:
 `CmsWaterExchange*/BasinsOnGpu` repeats the crater drain through the C
 API on the GPU.
 
-`CmsVolumeGpu.BenchmarkByActiveCells` at 0.25 m cells (RTX 3060 Laptop):
+`CmsVolumeGpu.BenchmarkByActiveCells` at 0.25 m cells (RTX 3060 Laptop,
+historical measurements before the 4-cycle solver and compact workgroups):
 
 | Wet cells | Bricks | CPU | GPU (Jacobi CG) | GPU (2-level MG + packed readback) |
 |---:|---:|---:|---:|---:|

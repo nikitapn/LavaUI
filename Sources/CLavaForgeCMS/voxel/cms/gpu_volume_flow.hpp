@@ -13,11 +13,8 @@
 // reference to rounding, not bit for bit.
 //
 // Differences from the CPU reference, by design:
-// - A tick's substeps are counted before it starts, from the fastest face
-//   at its start, and faces are held under a cell per substep.
-// - Pressure iterations are recorded per substep up to a cap that follows
-//   what the last tick needed (at most kIterations); once converged the
-//   rest dispatch nothing, through indirect dispatch sizes.
+// - Transport speed and the final pressure residual feed the next tick's
+//   CFL and multigrid budgets without waiting between substeps.
 // - Sealed bodies are found by relaxing a distance to air or a reservoir a
 //   few steps per substep, so a newly sealed chamber takes some substeps
 //   to be held as one.
@@ -30,7 +27,6 @@ namespace cms {
 class GpuVolumeFlow {
 public:
   static constexpr double kQuantum = 1.0 / (1 << 24); // m³
-  static constexpr u32 kIterations = 400; // as Settings::iterations
 
   explicit GpuVolumeFlow(const ComputeContext& ctx);
   ~GpuVolumeFlow();
@@ -60,7 +56,7 @@ private:
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
-  static constexpr u32 kPasses = 20, kBindings = 21;
+  static constexpr u32 kPasses = 21, kBindings = 21;
   VkPipeline passes_[kPasses] = {};
   VkDescriptorPool descPool_ = VK_NULL_HANDLE;
   VkDescriptorSet set_ = VK_NULL_HANDLE;
@@ -75,8 +71,6 @@ private:
   Buffer staging_, readback_;
   u32 capacity_ = 0;   // bricks the device buffers hold
   u32 uploaded_ = 0;   // bricks the device has seen
-  double fastest_ = 0; // m/s at the end of the last tick
-  double prevDt_ = 0;  // dt of the previous tick, to rescale warm-started π
   float lastGpuMs_ = 0;
   size_t deviceBytes_ = 0;
 };
