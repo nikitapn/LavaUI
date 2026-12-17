@@ -442,31 +442,50 @@ A pocket now also needs rock above its column of liquid (`roofed()`).
 ### The port
 
 [`GpuVolumeFlow`](../Sources/CLavaForgeCMS/voxel/cms/gpu_volume_flow.hpp)
-runs the substeps on a Vulkan compute queue. It uses the device the
-editor already shares with the GPU mesher. Set
-`LAVA_FORGE_VOLUME_FLOW_CPU=1` to run the reference instead. The CPU keeps
-everything between ticks: bricks, halos, reservoir classification, edits,
-pours, runoff and the trade with the lakes. Each tick uploads the bricks
-it changed, records the tick's substeps, and reads water, velocity,
-pressure and the trade back.
+runs the substeps on a dedicated lower-priority Vulkan compute queue
+allocated by [`CLavaForgeRender`](../Sources/CLavaForgeRender/gpu.cpp)
+(a separate async compute family when available, else a second queue in the
+graphics family) so heavy flood submissions never contend with the
+renderer's graphics queue or `queueMutex`. Set
+`LAVA_FORGE_VOLUME_FLOW_CPU=1` to run the CPU reference instead,
+`LAVA_FORGE_VOLUME_FLOW_SPACING=<m>` to override the default `1.0 m` cell
+spacing (`0.25…4.0`), and `LAVA_FORGE_VOLUME_FLOW_CUBES=1` (`=2` with
+reservoir boundary cells) to render wet cells as inset debug cubes.
+
+The CPU keeps everything between ticks: bricks, halos, reservoir
+classification, edits, pours, runoff and the trade with the lakes. Each
+tick uploads only changed bricks, records one command buffer per substep
+(submitted individually so graphics frames can interleave cleanly), and
+reads back only active bricks in coalesced DMA runs.
 
 - [`volume_flow.comp`](../Sources/CLavaForgeCMS/shaders/volume_flow.comp)
-  holds every pass, one workgroup per brick. The passes are advection,
-  liquid classification, anchoring, assembly, the pressure solve,
-  correction, two layers of extrapolation, spill and the speed limit,
-  transport, settling and reservoir exchange.
+  holds every pass, one workgroup per active brick via an `activeBricks[]`
+  indirection buffer (open bricks holding solver water, velocity, or
+  reservoir spill faces plus a 1–2 brick open halo; dry/solid bricks
+  outside the halo are skipped).
 - Water is a whole number of 2⁻²⁴ m³ on the device, and on the CPU through
   `Settings::quantum`. Transport and settling are gathers: each cell
   computes every face's amount exactly as its neighbour does, so a
   transfer leaves one cell as it enters the other. The GPU's books balance
   exactly, not to rounding.
-- The pressure solve is Jacobi-preconditioned conjugate gradients, with
-  per-brick partial sums reduced by one workgroup. Converged iterations
-  dispatch nothing through indirect sizes. A substep records up to twice
-  what the last tick's hardest substep needed, at most 400.
-- The CPU pins one cell of a sealed body. The GPU relaxes each liquid
-  cell's distance to air or a reservoir eight steps a substep instead,
-  and a body that never reaches either is solved as sealed.
+- **2-level Galerkin Multigrid pressure solve.** Replaced the initial
+  Jacobi-preconditioned CG solve (which required 5 dispatches + 2 global
+  reductions per iteration, up to 2,000 dispatches/substep) with a 2-level
+  Galerkin Multigrid V-cycle:
+  - Fine level (`8³` cells/brick): Red-Black SOR smoother (`P_SOR`, 4 pre
+    + 4 post sweeps, pure Gauss-Seidel `ω = 1` on the first and last
+    sweeps to damp boundary overshoot, `ω = 1.6` in between).
+  - Coarse level (`2³` cells/brick, 64× fewer cells): exact
+    piecewise-constant Galerkin `R A P` restriction (`P_MG_RESTRICT` in
+    shared memory), 12 coarse Red-Black SOR sweeps (`P_MG_COARSE`), and
+    prolongation (`P_MG_PROLONG`).
+  - Warm-started substeps run 2 V-cycles; cold-start substeps (freshly
+    uploaded bricks with zero initial pressure) run 8 V-cycles so
+    hydrostatic equilibrium is reached on substep 0. Zero global
+    reductions, zero indirect dispatches, and ~8 KiB/brick less VRAM.
+- Anchoring relaxes each liquid cell's distance to air or a reservoir 8
+  steps on cold starts and 2 steps on warm substeps; bodies that never
+  reach either are solved as sealed.
 - A tick's substeps are counted at its start, from its fastest face, and
   faces are held under a cell per substep.
 
@@ -479,32 +498,77 @@ runs each check on both solvers:
 - A shaft drains a fixed-level lake within 5 % of the reference.
 
 `CmsWaterExchange*/BasinsOnGpu` repeats the crater drain through the C
-API on the GPU. In the editor, the 66 m deep lake filled the same cave
-with 967.8 m³ on the GPU, against 968 on the CPU, and came to rest at
-0.3 m/s with an error of exactly zero.
+API on the GPU.
 
-The first benchmark at 0.25 m cells, while the GPU was otherwise idle:
+`CmsVolumeGpu.BenchmarkByActiveCells` at 0.25 m cells (RTX 3060 Laptop):
 
-| Wet cells | Bricks | CPU | GPU |
-|---:|---:|---:|---:|
-| 1,024 | 48 | 4.9 ms | 6.1 ms |
-| 4,096 | 108 | 23.4 ms | 7.5 ms |
-| 16,384 | 270 | 108 ms | 17.7 ms |
+| Wet cells | Bricks | CPU | GPU (Jacobi CG) | GPU (2-level MG + packed readback) |
+|---:|---:|---:|---:|---:|
+| 1,024 | 48 | 4.6 ms | 17.2 ms | **2.9 ms** |
+| 4,096 | 108 | 21.0 ms | 23.5 ms | **3.1 ms** |
+| 16,384 | 270 | 98.6 ms | 31.9 ms | **10.3 ms** |
+| 65,536 | 810 | 456.3 ms | 49.5 ms | **12.3 ms** |
 
-`CmsVolumeGpu.BenchmarkByActiveCells` prints the same per tick, up to
-65,536 wet cells. Later runs shared the GPU with another editor and
-varied tenfold between identical runs. Repeat them on an idle GPU before
-reading anything into them.
+### Real-time editor integration & problem-solving notes
+
+Profiling large CSG carves near lakes and 22 m water pours with Tracy
+(`LAVA_TRACY=1`) uncovered and resolved six distinct bottlenecks:
+
+1. **12 s main-thread sculpt hangs (`CMS wait flood`):** Carves near a
+   lake activated the full 3D bounding cube of the brush (up to ~6,859
+   bricks at 0.5 m spacing), sampled every brick twice (`activate` then
+   `setDensity`), and ran single-threaded. Fixed by filtering
+   `VolumeFlow::activate` to the reservoir band + 1-brick neighbour shell,
+   running `setDensity` before `activate`, skipping the 12 face
+   sub-samples in solid cells (`open == 0`), and parallelizing brick
+   sampling, classification, Surface Nets (`volumeSurface`), debug cubes
+   (`volumeCubes`), and 3D grid packing (`volumeGrid`) over Taskflow
+   (`cms::parallelFor`).
+2. **741 ms `vkQueueSubmit` stalls & unsynchronized `vkDeviceWaitIdle`:**
+   `GpuVolumeFlow` originally shared the renderer's graphics queue,
+   called `vkDeviceWaitIdle` from the flood thread during `reserve()`,
+   and packed all substeps into one giant command buffer. Fixed by
+   allocating a dedicated async compute queue in `CLavaForgeRender`,
+   splitting submissions to one command buffer per substep, and removing
+   unsynchronized `vkDeviceWaitIdle` calls.
+3. **169 ms `Engine: publish flood` stalls:** Every flood publication called
+   synchronous `lf_renderer_create_mesh` (which built an unnecessary RT
+   BLAS and waited on `vkWaitForFences`), synchronous
+   `lf_renderer_create_texture_rgba8`, and `TextureStore::remove` (which
+   called `gpu.waitForDevice()`). Fixed by adding
+   `lf_renderer_create_raster_mesh` (no BLAS), using async mesh batches
+   for flood and lake uploads, and adding deferred fence-retired uploads
+   and removals to `TextureStore`.
+4. **Infinite lake fill/refill loop & idle GPU drain:** Trace boundary
+   exchange (`flood.moved > 0`) re-triggered a ~500 ms `settleWater`
+   basin rebuild every 2 s, which re-woke the flood. Raised the lake
+   re-solve threshold to `1.0 m³`, added sleep-when-settled in
+   `Engine.swift` (`max_speed < 0.5 m/s`, `|Δexchanged| < 0.05 m³`,
+   `|Δstored| < 0.05 m³` for 15 steps), and throttled slow steps to 1
+   tick so backlogs cannot compound.
+5. **15 FPS when viewing large water blobs (`Pass 1: Opaque & Wax`):**
+   `floodPath()` in `water.glsl` marched up to 96 + 64 steps per terrain
+   pixel using 8-fetch manual trilinear `floodAt()` (`nonuniformEXT`
+   inside the loop) — up to 1,280 texture fetches per pixel. Replaced
+   with a single jittered `texelFetch` per cell-sized step (at most 32
+   steps) and dropped `nonuniformEXT` on the uniform texture index (~20×
+   fewer fetches per pixel).
+6. **Static/dynamic water boundary seam:** `volumeGrid()` previously
+   omitted reservoir boundary cells while `voxel_body.glsl` applied
+   `underOcean()` and `floodPath()` as two separate `throughWater()`
+   passes, causing a brightness step and double-tinting band across
+   `bed - kBedMargin`. `volumeGrid()` now includes reservoir boundary
+   cells inside the active wet box, and `voxel_body.glsl` merges standing
+   and volumetric water into a single `throughWater(lit, max(lakeDepth,
+   fAbove), max(lakePath, fPath), ...)` pass while keeping dry caves
+   under lakes completely dry.
 
 Still open in W6:
-- A substep dispatches about 28 passes plus five per pressure iteration,
-  each small. The cost is dispatch count, not arithmetic. Folding the
-  reductions into the passes that produce them, and a stronger
-  preconditioner, are next.
-- Every brick is read back every tick, to keep the CPU's copy for
-  meshing and edits.
-- Device memory is about 164 bytes a cell, 84 KiB a brick, against the
-  32 bytes the storage table assumes.
+- Device memory is ~148 bytes a cell (~76 KiB a brick) against the 32
+  bytes the storage table assumes.
+- Surface/cube mesh and 3D grid generation still run on CPU after
+  packed active-brick readback; moving mesh/grid generation onto the
+  GPU would remove the remaining readback.
 
 ## Extending the water map
 

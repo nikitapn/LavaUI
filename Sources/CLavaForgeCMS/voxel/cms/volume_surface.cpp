@@ -340,7 +340,10 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
     if (!inside) return;
     for (u32 c = 0; c < VolumeFlow::cells; ++c) {
       const float l = flow.liquid(brick, c);
-      if (!(l > 0) || flow.boundary(brick, c)) continue; // the reservoir tints its own
+      // Include reservoir boundary cells inside the active wet box so
+      // floodPath() marches continuously across the lake-to-tunnel seam;
+      // voxel_body.glsl combines lake and flood with max() to avoid double tint.
+      if (!(l > 0)) continue;
       const u32 x = u32(i64(key[0]) * side + c % side - grid.origin[0]);
       const u32 y = u32(i64(key[1]) * side + c / side % side - grid.origin[1]);
       const u32 z = u32(i64(key[2]) * side + c / (side * side) - grid.origin[2]);

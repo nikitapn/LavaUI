@@ -424,30 +424,43 @@ void main() {
                          radiance, shadow, 1.0);
   }
 
-  // Ground under the ocean is seen through the water above it: the surface
-  // pass (ocean.frag) only adds what the surface reflects.
-  // Only under a wet cell of the planet's water map: a pit drilled into a
-  // mountain below sea level stays dry. Lakes stand at their own levels,
-  // and a cave under one, below its bed, stays dry too.
-  if (vWaxParams.z > 0.5 && oceanOn()) {
-    float depth = waterDepthAt(p, gPlanetRadius);
-    if (depth > 0.0) {
-      vec3 up = normalize(vWorld - oceanSphere.xyz);
-      lit = underOcean(lit, depth, up, pc.eye.xyz - vWorld, ambientScale);
+  // Combine standing water (ocean / lakes) and volumetric water (flood) into
+  // a single Beer-Lambert pass so ground across the static/dynamic boundary
+  // (bed - kBedMargin) is never double-tinted or stepped in brightness, while
+  // dry caves under a lake still stay dry.
+  if (vWaxParams.z > 0.5 && (oceanOn() || floodOn())) {
+    vec3 up = normalize(vWorld - oceanSphere.xyz);
+    float rawLakeDepth = 0.0;
+    float lakeDepth = 0.0;
+    float lakePath = 0.0;
+    if (oceanOn()) {
+      rawLakeDepth = max(waterLevelAt(p) - (length(p) - gPlanetRadius), 0.0);
+      lakeDepth = waterDepthAt(p, gPlanetRadius);
+      if (lakeDepth > 0.0) {
+        vec3 toEye = pc.eye.xyz - vWorld;
+        float dist = length(toEye);
+        vec3 v = toEye / max(dist, 1e-6);
+        lakePath = oceanParams.x < 0.0 ? dist : min(lakeDepth / max(dot(up, v), 0.05), dist);
+      }
     }
-  }
-  // Volumetric water: by position, along the view ray and above the ground,
-  // so a dry chamber beside a flooded one stays dry, and ground behind a
-  // waterfall shows through only its sheet.
-  if (vWaxParams.z > 0.5 && floodOn()) {
-    // Interleaved gradient noise (as lighting.glsl's ray-traced ign).
-    float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
-    float path = floodPath(p, floodEye.xyz, jitter) * oceanMap.w;
-    if (path > 0.0) {
-      vec3 upLocal = p / max(length(p), 1e-6);
-      float above = floodPath(p, p + upLocal * (32.0 * floodOrigin.w), jitter) * oceanMap.w;
-      vec3 up = normalize(vWorld - oceanSphere.xyz);
-      lit = throughWater(lit, above, path, up, ambientScale);
+    float fPath = 0.0;
+    float fAbove = 0.0;
+    if (floodOn()) {
+      // Interleaved gradient noise (as lighting.glsl's ray-traced ign).
+      float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+      fPath = floodPath(p, floodEye.xyz, jitter) * oceanMap.w;
+      if (fPath > 0.0) {
+        vec3 upLocal = p / max(length(p), 1e-6);
+        fAbove = floodPath(p, p + upLocal * (32.0 * floodOrigin.w), jitter) * oceanMap.w;
+        // Under a standing lake, sunlight also traversed the lake column above
+        // the volumetric grid.
+        if (rawLakeDepth > 0.0) fAbove = max(fAbove, rawLakeDepth);
+      }
+    }
+    float totalPath = max(lakePath, fPath);
+    if (totalPath > 0.0) {
+      float totalDepth = max(lakeDepth, fAbove);
+      lit = throughWater(lit, totalDepth, totalPath, up, ambientScale);
     }
   }
   outColor = vec4(hdrEncode(lit), 1.0);
