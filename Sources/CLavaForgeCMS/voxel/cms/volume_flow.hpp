@@ -130,7 +130,9 @@ private:
     std::array<double, cells> pressure{};              // warm start
     std::array<i32, cells> row{};                      // pressure row or -1
     std::array<double, cells> out{};                   // transport scratch
-    std::array<std::array<u8, cells>, 3> known{};      // extrapolation scratch
+    std::array<std::array<u32, cells>, 3> known{};     // extrapolation: known at this stamp
+    std::array<u32, 3 * cells> faceMark{};             // in faces_ at this stamp
+    std::array<u32, cells> cellMark{};                 // listed at this stamp
     // Reservoir boundary cells (setReservoir): the body and the centre's
     // depth below its surface, classified for `epoch`.
     std::array<u8, cells> boundary{};
@@ -146,6 +148,11 @@ private:
     u32 brick, cell;
     bool valid() const { return brick != none; }
   };
+  // The face stored at `hi`: between step(hi, axis, -1) and hi.
+  struct Face {
+    Ref hi;
+    u8 axis;
+  };
   static constexpr u32 none = ~u32(0);
 
   DensityFn density_;
@@ -159,6 +166,14 @@ private:
   u64 epoch_ = 1;
   HashMap<u32, double> exchange_;
   double exchanged_ = 0;
+  // A substep's working set (gather()): cells holding the solver's own
+  // water, the faces they touch with a reservoir's spill faces, the cells
+  // given pressure rows, the cells transport changed, and every cell that
+  // may hold the solver's water after it.
+  std::vector<Ref> wet_, rowsHeld_, touched_, active_;
+  std::vector<Face> faces_, spill_;
+  bool spillDirty_ = true;
+  u32 stamp_ = 0, knownStamp_ = 0;
   Stats stats_;
 
   static u64 pack(const std::array<i32, 3>& key);
@@ -174,6 +189,7 @@ private:
   double faceVelocity(bool previous, int axis, i64 x, i64 y, i64 z) const;
   double sampleFace(bool previous, int axis, const d3& p) const;
   void halo();
+  void gather();            // the substep's working set
   void classify();          // boundary cells of bricks behind epoch_
   bool openUp(Ref r, double depth) const; // open space up to the surface
   double boundaryFill(Ref r) const;       // water a boundary cell holds
@@ -183,6 +199,7 @@ private:
   void spill(Ref lo, Ref hi, int axis, double dt); // a reservoir face outside the solve
   double surface(Ref r, const d3& down) const;
   d3 downAt(Ref r, double* magnitude = nullptr) const;
+  bool roofed(Ref r, const d3& down) const; // liquid up to rock above
   double fastest() const; // m/s over every face, for the CFL limit
   double substep(double dt);
   void velocities(double dt);

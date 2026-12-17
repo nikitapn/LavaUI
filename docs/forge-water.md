@@ -6,7 +6,7 @@
 [W3 volumetric solver](#w3-cpu-reference) runs in the editor behind a flag,
 [drawn and queried by position](#w4-local-surfaces-and-underwater-queries)
 since W4. It [trades water with lakes, the sea and surface flow](#w5-exchange-with-lakes)
-since W5. W6–W8 are proposed work.
+since W5. W6 is under way; W7–W8 are proposed work.
 The existing scene and save formats remain unchanged.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
@@ -403,6 +403,45 @@ Still open in W5:
   that solve shows its shortfall in `error()`.
 - Ground dipping more than 4 m under W1's bed between lattice corners is
   filled by the solver from the lake, exactly but at a cost.
+
+## W6 Vulkan acceleration
+
+W6 starts on the CPU. A profile of the reference showed the pressure
+solve was cheap: 0.7 s of 26 s across the solver tests. Most of the
+time went to passes over every face of every allocated brick, most of
+them dry halo:
+
+| Pass | Time |
+|---|---:|
+| Extrapolation and reservoir faces | 15 s |
+| Advection | 5 s |
+| Correction | 3 s |
+
+The GPU port will be organised around the same active lists, so the CPU
+reference now uses them too.
+
+- Each substep's `gather()` lists the cells holding the solver's own
+  water, then the faces they touch. It adds the reservoir faces that can
+  spill into open space, rebuilt only when classification changes.
+  Advection, projection, extrapolation, the speed limit, transport,
+  settling, boundary exchange and runoff visit those alone.
+- A face leaving the list comes to rest, so every face outside it stays
+  at zero. Advection reads zero there, as it did.
+- Marks stamped per pass replace per-pass clears of whole arrays.
+
+| Test | Before | After |
+|---|---:|---:|
+| Tilted U-pipe | 14.1 s | 1.4 s |
+| Tilted sealed cave | 16.4 s | 2.9 s |
+| Crater lake drain | 8.0 s | 1.1 s |
+
+Reordered sums exposed a flaw in W5's air-pocket rule. A surface smeared
+over two cells read as a pocket and sucked the upper cell down at 70 m/s.
+A pocket now also needs rock above its column of liquid (`roofed()`).
+
+The port itself comes next. Cell water on the GPU will be 32-bit fixed
+point in units of 2⁻²⁴ m³, up to 128 m³ a cell, so every transfer is
+exact and the balance with the lakes stays exact.
 
 ## Extending the water map
 
