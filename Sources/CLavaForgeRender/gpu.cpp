@@ -185,12 +185,20 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
     kDeviceExtensions + (sizeof kDeviceExtensions / sizeof kDeviceExtensions[0]));
   hasRayQuery = false;
   calibratedTimestampsSuffix = nullptr;
+  // Without it VMA's usage counts only VMA's own blocks, and CMS (water,
+  // GPU meshing) allocates on this device directly: the HUD read a few
+  // hundred MiB while the flood ran out of device memory.
+  bool memoryBudget = false;
   {
     uint32_t extCount = 0;
     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extCount, nullptr);
     std::vector<VkExtensionProperties> available(extCount);
     vkEnumerateDeviceExtensionProperties(physical, nullptr, &extCount,
                                          available.data());
+    if (hasExtension(available, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
+      memoryBudget = true;
+      enabledExts.push_back(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    }
 #ifdef TRACY_ENABLE
     if (hasExtension(available, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME)) {
       calibratedTimestampsSuffix = "KHR";
@@ -280,7 +288,10 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
   vmaInfo.device = device;
   vmaInfo.instance = instance;
   if (hasRayQuery) {
-    vmaInfo.flags = VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+    vmaInfo.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+  }
+  if (memoryBudget) {
+    vmaInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
   }
   if (vmaCreateAllocator(&vmaInfo, &allocator) != VK_SUCCESS) {
     say(error, cap, "vmaCreateAllocator failed on %s", name.c_str());

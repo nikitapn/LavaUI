@@ -3,6 +3,8 @@
 // renderer_internal.hpp says which.
 
 #include "renderer_internal.hpp"
+
+#include <atomic>
 #include "stb_image_write.h"
 
 LFRenderer::~LFRenderer() {
@@ -607,6 +609,10 @@ void lf_renderer_stats(const LFRenderer *r, LFRendererStats *out) {
   if (r->gpu.allocator && r->gpu.physical) {
     VkPhysicalDeviceMemoryProperties memProps{};
     vkGetPhysicalDeviceMemoryProperties(r->gpu.physical, &memProps);
+    // With VK_EXT_memory_budget, VMA re-reads the driver's per-process
+    // usage only when the frame index moves.
+    static std::atomic<uint32_t> statsFrame{0};
+    vmaSetCurrentFrameIndex(r->gpu.allocator, ++statsFrame);
     VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
     vmaGetHeapBudgets(r->gpu.allocator, budgets);
     uint64_t used = 0, budget = 0;
