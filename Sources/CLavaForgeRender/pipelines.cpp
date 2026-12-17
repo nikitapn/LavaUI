@@ -22,26 +22,29 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   VmaAllocationCreateInfo shadowAllocInfo{};
   shadowAllocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   shadowAllocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-  if (vmaCreateImage(gpu.allocator, &shadowImgInfo, &shadowAllocInfo, &shadowCube,
-                     &shadowCubeAlloc, nullptr) != VK_SUCCESS) {
+  shadowCube = {};
+  shadowCube.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+  shadowCube.layerCount = kShadowLayers;
+  if (vmaCreateImage(gpu.allocator, &shadowImgInfo, &shadowAllocInfo, &shadowCube.image,
+                     &shadowCube.alloc, nullptr) != VK_SUCCESS) {
     say(error, cap, "shadow cubemap array image failed");
     return false;
   }
   VkImageViewCreateInfo cubeViewInfo{
     .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    .image = shadowCube,
+    .image = shadowCube.image,
     .viewType = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY,
     .format = kDepthFormat,
     .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, kShadowLayers},
   };
-  if (vkCreateImageView(gpu.device, &cubeViewInfo, nullptr, &shadowCubeView) != VK_SUCCESS) {
+  if (vkCreateImageView(gpu.device, &cubeViewInfo, nullptr, &shadowCube.view) != VK_SUCCESS) {
     say(error, cap, "shadow cubemap array view failed");
     return false;
   }
   for (uint32_t layer = 0; layer < kShadowLayers; ++layer) {
     VkImageViewCreateInfo faceViewInfo{
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = shadowCube,
+      .image = shadowCube.image,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = kDepthFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, layer, 1},

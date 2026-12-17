@@ -407,12 +407,14 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   }
   if (volumesDrawn && stepVolumes) {
     LF_GPU_ZONE(gpu.trace, b.cmd, "Wax: Compute + BLAS");
-    // Last frame's BLAS build read the surface too.
+    // Last frame's BLAS build and countReadback copy read the surface/command too.
     const VkPipelineStageFlags rtStage =
       gpu.hasRayQuery ? VK_PIPELINE_STAGE_ACCELERATION_STRUCTURE_BUILD_BIT_KHR : 0;
+    const VkPipelineStageFlags prevReadback =
+      gpu.hasRayQuery ? VK_PIPELINE_STAGE_TRANSFER_BIT : 0;
     barrier(b.cmd,
             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT |
-              VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | rtStage,
+              VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | rtStage | prevReadback,
             VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT |
@@ -445,8 +447,10 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     }
   } else if (volumesDrawn) {
     // Update each volume's firstInstance to match this target's instance table row.
-    // The main viewport may still be reading the shared indirect command.
-    barrier(b.cmd, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
+    // The main viewport may still be reading the shared indirect command (draw or readback copy).
+    barrier(b.cmd,
+            VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+            VK_ACCESS_INDIRECT_COMMAND_READ_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT);
     for (const auto &v : frame.volumes) {
       vkCmdUpdateBuffer(b.cmd, v.volume->command.buffer,
@@ -485,12 +489,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     VkViewport svp{0, 0, float(shadowSize), float(shadowSize), 0, 1};
     VkRect2D ssc{{0, 0}, {shadowSize, shadowSize}};
     const uint32_t slotsToVisit = shadowCubeInitialized ? activeShadowCount : kMaxShadowCubes;
-    imageBarrier(b.cmd, shadowCube, VK_IMAGE_LAYOUT_UNDEFINED,
-                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
-                 VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                 VK_IMAGE_ASPECT_DEPTH_BIT, 0, slotsToVisit * 6);
+    transitionImage(b.cmd, shadowCube, ImageUsage::DepthWrite, /*discard=*/true,
+                    slotsToVisit * 6);
     for (uint32_t slot = 0; slot < slotsToVisit; ++slot) {
       const bool drawSlot = runShadowPass && (slot < activeShadowCount);
       for (uint32_t face = 0; face < 6; ++face) {
@@ -531,14 +531,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
         vkCmdEndRendering(b.cmd);
       }
     }
-    imageBarrier(b.cmd, shadowCube,
-                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-                 VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
-                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                 VK_ACCESS_SHADER_READ_BIT,
-                 VK_IMAGE_ASPECT_DEPTH_BIT, 0, slotsToVisit * 6);
+    transitionImage(b.cmd, shadowCube, ImageUsage::FragmentSample, /*discard=*/false,
+                    slotsToVisit * 6);
     shadowCubeInitialized = true;
   }
 
@@ -555,35 +549,20 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   }
   colorClear.color.float32[3] = camera.clear[3];
 
-  if (hasMsaa()) {
-    imageBarrier(b.cmd, t.msaaColor, VK_IMAGE_LAYOUT_UNDEFINED,
-                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  {
+    ImageBarrierBatch barriers;
+    if (hasMsaa()) barriers.transition(t.msaaColor, ImageUsage::ColorWrite, /*discard=*/true);
+    barriers.transition(t.scene, ImageUsage::ColorWrite, /*discard=*/true);
+    barriers.transition(t.depth, ImageUsage::DepthWrite, /*discard=*/true);
+    barriers.flush(b.cmd);
   }
-  imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_UNDEFINED,
-               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
-               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-  imageBarrier(b.cmd, t.depth, VK_IMAGE_LAYOUT_UNDEFINED,
-               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
-                 VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-               VK_IMAGE_ASPECT_DEPTH_BIT);
 
   VkRenderingAttachmentInfo sceneColor{
     .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-    .imageView = hasMsaa() ? t.msaaColorView : t.sceneView,
+    .imageView = hasMsaa() ? t.msaaColor.view : t.scene.view,
     .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     .resolveMode = hasMsaa() ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
-    .resolveImageView = hasMsaa() ? t.sceneView : VK_NULL_HANDLE,
+    .resolveImageView = hasMsaa() ? t.scene.view : VK_NULL_HANDLE,
     .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
     .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -591,7 +570,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   };
   VkRenderingAttachmentInfo sceneDepth{
     .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-    .imageView = t.depthView,
+    .imageView = t.depth.view,
     .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
     .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR,
     .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
@@ -710,33 +689,14 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   vkCmdEndRendering(b.cmd);
   }
 
-  imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-               VK_ACCESS_SHADER_READ_BIT);
-  if (hasMsaa()) {
-    imageBarrier(b.cmd, t.msaaColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+  {
+    ImageBarrierBatch barriers;
+    barriers.transition(t.scene, ImageUsage::FragmentSample);
+    if (hasMsaa()) barriers.transition(t.msaaColor, ImageUsage::ColorReadWrite);
+    barriers.transition(t.depth, ImageUsage::DepthWrite);
+    barriers.transition(t.hdrResolved, ImageUsage::ColorWrite, /*discard=*/true);
+    barriers.flush(b.cmd);
   }
-  imageBarrier(b.cmd, t.depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT,
-               VK_IMAGE_ASPECT_DEPTH_BIT);
-  imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_UNDEFINED,
-               VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
-               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
 
   // ── Pass 2: glass and see-through geometry into linear HDR (`hdrResolved`) ──
   // Glass is partitioned on the CPU into non-overlapping screen-space batches
@@ -750,10 +710,10 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     const bool isLast = (pass + 1 == glassPassCount);
     VkRenderingAttachmentInfo presentColor{
       .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-      .imageView = hasMsaa() ? t.msaaColorView : t.hdrResolvedView,
+      .imageView = hasMsaa() ? t.msaaColor.view : t.hdrResolved.view,
       .imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       .resolveMode = hasMsaa() ? VK_RESOLVE_MODE_AVERAGE_BIT : VK_RESOLVE_MODE_NONE,
-      .resolveImageView = hasMsaa() ? t.hdrResolvedView : VK_NULL_HANDLE,
+      .resolveImageView = hasMsaa() ? t.hdrResolved.view : VK_NULL_HANDLE,
       .resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
       .loadOp = (hasMsaa() || !isFirst) ? VK_ATTACHMENT_LOAD_OP_LOAD
                                         : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -762,7 +722,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     };
     VkRenderingAttachmentInfo presentDepth{
       .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
-      .imageView = t.depthView,
+      .imageView = t.depth.view,
       .imageLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
       .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
       .storeOp = isLast ? VK_ATTACHMENT_STORE_OP_DONT_CARE
@@ -846,60 +806,33 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
       LF_GPU_ZONE(gpu.trace, b.cmd, "Pass 2: Glass Snapshot");
       // Snapshot the resolved HDR image (now including this glass batch) into
       // `t.scene` so the next overlapping closer glass refracts it.
-      imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                   VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                   VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                   VK_PIPELINE_STAGE_TRANSFER_BIT,
-                   VK_ACCESS_TRANSFER_READ_BIT);
-      imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                   VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                   VK_ACCESS_SHADER_READ_BIT,
-                   VK_PIPELINE_STAGE_TRANSFER_BIT,
-                   VK_ACCESS_TRANSFER_WRITE_BIT);
+      {
+        ImageBarrierBatch pre;
+        pre.transition(t.hdrResolved, ImageUsage::TransferSrc);
+        pre.transition(t.scene, ImageUsage::TransferDst, /*discard=*/true);
+        pre.flush(b.cmd);
+      }
       VkImageCopy region{
         .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
         .extent = {t.width, t.height, 1},
       };
-      vkCmdCopyImage(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                     t.scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-      imageBarrier(b.cmd, t.scene, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                   VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                   VK_PIPELINE_STAGE_TRANSFER_BIT,
-                   VK_ACCESS_TRANSFER_WRITE_BIT,
-                   VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                   VK_ACCESS_SHADER_READ_BIT);
-      imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                   VK_PIPELINE_STAGE_TRANSFER_BIT,
-                   VK_ACCESS_TRANSFER_READ_BIT,
-                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                   VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-      if (hasMsaa()) {
-        imageBarrier(b.cmd, t.msaaColor, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                     VK_ACCESS_COLOR_ATTACHMENT_READ_BIT |
-                       VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
+      vkCmdCopyImage(b.cmd, t.hdrResolved.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     t.scene.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+      {
+        ImageBarrierBatch postSnap;
+        postSnap.transition(t.scene, ImageUsage::FragmentSample);
+        postSnap.transition(t.hdrResolved, ImageUsage::ColorReadWrite);
+        if (hasMsaa()) postSnap.transition(t.msaaColor, ImageUsage::ColorReadWrite);
+        postSnap.flush(b.cmd);
       }
     }
   }
-  imageBarrier(b.cmd, t.hdrResolved, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-               VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-               VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-               VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-               VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-               VK_ACCESS_SHADER_READ_BIT);
+  transitionImage(b.cmd, t.hdrResolved, ImageUsage::FragmentSample);
 
   // ── Passes 3 & 4: HDR bloom + AgX tonemap composite + crisp sRGB 3D overlays ──
   post.record(b.cmd, t.post,
-              exportViaCopy ? t.composite : b.image,
-              exportViaCopy ? t.compositeView : b.view,
+              exportViaCopy ? t.composite : b.exported,
               showNormals, [&] {
     const uint32_t topLineVertices = overlayLineVertices > depthLineVertices
                                          ? overlayLineVertices - depthLineVertices : 0;
@@ -923,69 +856,24 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   // Handed to the compositor's device: GENERAL, released to EXTERNAL —
   // the pair its importer acquires from.
   if (exportViaCopy) {
-    VkImageMemoryBarrier preCopy[2] = {
-      {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = t.composite,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-      },
-      {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .srcAccessMask = 0,
-        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = b.image,
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-      },
-    };
-    vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
-                         nullptr, 2, preCopy);
+    {
+      ImageBarrierBatch preCopy;
+      preCopy.transition(t.composite, ImageUsage::TransferSrc);
+      preCopy.transition(b.exported, ImageUsage::TransferDst, /*discard=*/true);
+      preCopy.flush(b.cmd);
+    }
     VkImageCopy region{
       .srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
       .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
       .extent = {t.width, t.height, 1},
     };
-    vkCmdCopyImage(b.cmd, t.composite, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                   b.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-    VkImageMemoryBarrier release{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-      .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
-      .dstAccessMask = 0,
-      .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-      .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-      .srcQueueFamilyIndex = gpu.queueFamily,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
-      .image = b.image,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-    };
-    vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &release);
-  } else {
-    VkImageMemoryBarrier release{
-      .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-      .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-      .dstAccessMask = 0,
-      .oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-      .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-      .srcQueueFamilyIndex = gpu.queueFamily,
-      .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
-      .image = b.image,
-      .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-    };
-    vkCmdPipelineBarrier(b.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                         VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, nullptr, 0,
-                         nullptr, 1, &release);
+    vkCmdCopyImage(b.cmd, t.composite.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                   b.exported.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
+  }
+  {
+    ImageBarrierBatch release;
+    release.releaseToExternal(b.exported, gpu.queueFamily);
+    release.flush(b.cmd);
   }
   vkEndCommandBuffer(b.cmd);
 }

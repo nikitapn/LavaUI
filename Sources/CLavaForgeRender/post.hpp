@@ -10,9 +10,7 @@ namespace lf {
 
 /// One render target's bloom pyramid and post-processing descriptor sets.
 struct PostTarget {
-  VkImage bloom[kBloomMips] = {};
-  VmaAllocation bloomAlloc[kBloomMips] = {};
-  VkImageView bloomView[kBloomMips] = {};
+  TrackedImage bloom[kBloomMips];
   /// Samples `hdrResolved` for bloom mip 0.
   VkDescriptorSet hdrSet = VK_NULL_HANDLE;
   VkDescriptorSet bloomSet[kBloomMips] = {};
@@ -70,11 +68,10 @@ struct PostProcess {
   void destroyTarget(PostTarget &p);
 
   /// Bloom downsample + additive tent upsample, then the composite pass
-  /// (AgX tonemap into `targetImage`/`targetView`, followed by `drawOverlays`
-  /// if provided). Leaves `targetImage` in COLOR_ATTACHMENT_OPTIMAL.
-  void record(VkCommandBuffer cmd, const PostTarget &p, VkImage targetImage,
-              VkImageView targetView, bool showNormals,
-              const std::function<void()> &drawOverlays);
+  /// (AgX tonemap into `target`, followed by `drawOverlays` if provided).
+  /// Leaves `target` in COLOR_ATTACHMENT_OPTIMAL.
+  void record(VkCommandBuffer cmd, PostTarget &p, TrackedImage &target,
+              bool showNormals, const std::function<void()> &drawOverlays);
 };
 
 }  // namespace lf

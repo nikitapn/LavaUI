@@ -285,6 +285,8 @@ bool ShadowDenoiser::makeImage(ShadowImage &img, const ShadowTarget &s, VkFormat
   };
   VmaAllocationCreateInfo allocInfo{};
   allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+  img = {};
+  img.aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
   if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &img.image, &img.alloc,
                      nullptr) != VK_SUCCESS) {
     return false;
@@ -302,9 +304,7 @@ bool ShadowDenoiser::makeImage(ShadowImage &img, const ShadowTarget &s, VkFormat
 }
 
 void ShadowDenoiser::freeImage(ShadowImage &img) {
-  if (img.view) vkDestroyImageView(gpu.device, img.view, nullptr);
-  if (img.image) vmaDestroyImage(gpu.allocator, img.image, img.alloc);
-  img = {};
+  destroyTrackedImage(gpu, img);
 }
 
 void ShadowDenoiser::bindScene(const ShadowTarget &s, VkDescriptorSet set) {
@@ -371,28 +371,13 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   // Everything the temporal pass may read as last frame's is in a defined
   // layout before there was a last frame.
   if (!s.ready) {
-    const VkImage images[] = {
-      s.raw.image, s.normal.image, s.filtered.image,
-      s.pos[0].image, s.pos[1].image, s.accum[0].image,
-      s.accum[1].image, s.length[0].image, s.length[1].image,
-    };
-    VkImageMemoryBarrier barriers[std::size(images)];
-    for (size_t i = 0; i < std::size(images); ++i) {
-      barriers[i] = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-        .srcAccessMask = 0,
-        .dstAccessMask = VK_ACCESS_SHADER_READ_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-        .newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = images[i],
-        .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
-      };
+    ImageBarrierBatch init;
+    for (TrackedImage *img : {&s.raw, &s.normal, &s.filtered,
+                              &s.pos[0], &s.pos[1], &s.accum[0],
+                              &s.accum[1], &s.length[0], &s.length[1]}) {
+      init.transition(*img, ImageUsage::FragmentSample, /*discard=*/true);
     }
-    vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr, 0,
-                         nullptr, uint32_t(std::size(images)), barriers);
+    init.flush(cmd);
     s.ready = true;
     s.hasPrevious = false;
   }
@@ -409,21 +394,6 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   VkViewport viewport{0, 0, float(s.width), float(s.height), 0, 1};
   VkRect2D scissor{{0, 0}, {s.width, s.height}};
 
-  auto toColorAtt = [&](VkImage img) {
-    imageBarrier(cmd, img, VK_IMAGE_LAYOUT_UNDEFINED,
-                 VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
-  };
-  auto toShaderRead = [&](VkImage img) {
-    imageBarrier(cmd, img, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
-                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                 VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                 VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
-                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                 VK_ACCESS_SHADER_READ_BIT);
-  };
   auto clearAtt = [](VkImageView view, VkClearValue clear) {
     return VkRenderingAttachmentInfo{
       .sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO,
@@ -436,17 +406,14 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
   };
 
   // 1. Visibility: this frame's rays, and the surface they were traced from.
-  toColorAtt(s.raw.image);
-  toColorAtt(s.pos[cur].image);
-  toColorAtt(s.normal.image);
-  imageBarrier(cmd, s.depth.image, VK_IMAGE_LAYOUT_UNDEFINED,
-               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
-               VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
-               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-               VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT,
-               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
-                 VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
-               VK_IMAGE_ASPECT_DEPTH_BIT);
+  {
+    ImageBarrierBatch visPre;
+    visPre.transition(s.raw, ImageUsage::ColorWrite, /*discard=*/true);
+    visPre.transition(s.pos[cur], ImageUsage::ColorWrite, /*discard=*/true);
+    visPre.transition(s.normal, ImageUsage::ColorWrite, /*discard=*/true);
+    visPre.transition(s.depth, ImageUsage::DepthWrite, /*discard=*/true);
+    visPre.flush(cmd);
+  }
 
   VkClearValue whiteClear{};
   for (float &c : whiteClear.color.float32) c = 1.0f;
@@ -488,13 +455,16 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
     drawScene();
     vkCmdEndRendering(cmd);
   }
-  toShaderRead(s.raw.image);
-  toShaderRead(s.pos[cur].image);
-  toShaderRead(s.normal.image);
-
   // 2. Temporal: into accum[cur] from accum[prev] where the surface held.
-  toColorAtt(s.accum[cur].image);
-  toColorAtt(s.length[cur].image);
+  {
+    ImageBarrierBatch tempPre;
+    tempPre.transition(s.raw, ImageUsage::FragmentSample);
+    tempPre.transition(s.pos[cur], ImageUsage::FragmentSample);
+    tempPre.transition(s.normal, ImageUsage::FragmentSample);
+    tempPre.transition(s.accum[cur], ImageUsage::ColorWrite, /*discard=*/true);
+    tempPre.transition(s.length[cur], ImageUsage::ColorWrite, /*discard=*/true);
+    tempPre.flush(cmd);
+  }
   ShadowPush shadowPush{};
   std::memcpy(shadowPush.prevViewProj, s.prevViewProj,
               sizeof shadowPush.prevViewProj);
@@ -525,11 +495,14 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
   }
-  toShaderRead(s.accum[cur].image);
-  toShaderRead(s.length[cur].image);
-
   // 3. Spatial: what the scene pass reads.
-  toColorAtt(s.filtered.image);
+  {
+    ImageBarrierBatch filterPre;
+    filterPre.transition(s.accum[cur], ImageUsage::FragmentSample);
+    filterPre.transition(s.length[cur], ImageUsage::FragmentSample);
+    filterPre.transition(s.filtered, ImageUsage::ColorWrite, /*discard=*/true);
+    filterPre.flush(cmd);
+  }
   VkRenderingAttachmentInfo filterColor = clearAtt(s.filtered.view, zeroClear);
   VkRenderingInfo filterRendering{
     .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
@@ -549,7 +522,7 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
     vkCmdDraw(cmd, 3, 1, 0, 0);
     vkCmdEndRendering(cmd);
   }
-  toShaderRead(s.filtered.image);
+  transitionImage(cmd, s.filtered, ImageUsage::FragmentSample);
 
   std::memcpy(s.prevViewProj, camera.view_proj, sizeof s.prevViewProj);
   s.hasPrevious = true;

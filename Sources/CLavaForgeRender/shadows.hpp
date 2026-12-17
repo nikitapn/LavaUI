@@ -18,11 +18,7 @@
 
 namespace lf {
 
-struct ShadowImage {
-  VkImage image = VK_NULL_HANDLE;
-  VmaAllocation alloc = VK_NULL_HANDLE;
-  VkImageView view = VK_NULL_HANDLE;
-};
+using ShadowImage = TrackedImage;
 
 /// One render target's denoised shadows. Two of what the temporal pass reads
 /// back a frame later — the surface each pixel saw, the accumulated

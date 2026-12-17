@@ -21,8 +21,7 @@ LFRenderer::~LFRenderer() {
     for (uint32_t f = 0; f < kMaxShadowCubes * 6; ++f) {
       if (shadowFaceViews[f]) vkDestroyImageView(gpu.device, shadowFaceViews[f], nullptr);
     }
-    if (shadowCubeView) vkDestroyImageView(gpu.device, shadowCubeView, nullptr);
-    if (shadowCube) vmaDestroyImage(gpu.allocator, shadowCube, shadowCubeAlloc);
+    destroyTrackedImage(gpu, shadowCube);
     if (shadowSampler) vkDestroySampler(gpu.device, shadowSampler, nullptr);
     if (pipeline) vkDestroyPipeline(gpu.device, pipeline, nullptr);
     if (depthLinePipeline) vkDestroyPipeline(gpu.device, depthLinePipeline, nullptr);

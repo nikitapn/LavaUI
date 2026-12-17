@@ -11,8 +11,9 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
     if (b.cmd) vkFreeCommandBuffers(gpu.device, gpu.pool, 1, &b.cmd);
     if (b.fence) vkDestroyFence(gpu.device, b.fence, nullptr);
     if (b.done) vkDestroySemaphore(gpu.device, b.done, nullptr);
-    if (b.view) vkDestroyImageView(gpu.device, b.view, nullptr);
-    if (b.image) vkDestroyImage(gpu.device, b.image, nullptr);
+    if (b.exported.view) vkDestroyImageView(gpu.device, b.exported.view, nullptr);
+    if (b.exported.image) vkDestroyImage(gpu.device, b.exported.image, nullptr);
+    b.exported = {};
     if (b.memory) vkFreeMemory(gpu.device, b.memory, nullptr);
     gpu.release(b.instances);
     gpu.release(b.materials);
@@ -26,31 +27,11 @@ void LFRenderer::destroyTarget(RenderTarget &t) {
   t.buffers.clear();
   shadows.destroyTarget(t.shadow);
   post.destroyTarget(t.post);
-  if (t.compositeView) vkDestroyImageView(gpu.device, t.compositeView, nullptr);
-  if (t.composite) vmaDestroyImage(gpu.allocator, t.composite, t.compositeAlloc);
-  t.compositeView = VK_NULL_HANDLE;
-  t.composite = VK_NULL_HANDLE;
-  t.compositeAlloc = VK_NULL_HANDLE;
-  if (t.hdrResolvedView) vkDestroyImageView(gpu.device, t.hdrResolvedView, nullptr);
-  if (t.hdrResolved) vmaDestroyImage(gpu.allocator, t.hdrResolved, t.hdrResolvedAlloc);
-  t.hdrResolvedView = VK_NULL_HANDLE;
-  t.hdrResolved = VK_NULL_HANDLE;
-  t.hdrResolvedAlloc = VK_NULL_HANDLE;
-  if (t.sceneView) vkDestroyImageView(gpu.device, t.sceneView, nullptr);
-  if (t.scene) vmaDestroyImage(gpu.allocator, t.scene, t.sceneAlloc);
-  t.sceneView = VK_NULL_HANDLE;
-  t.scene = VK_NULL_HANDLE;
-  t.sceneAlloc = VK_NULL_HANDLE;
-  if (t.msaaColorView) vkDestroyImageView(gpu.device, t.msaaColorView, nullptr);
-  if (t.msaaColor) vmaDestroyImage(gpu.allocator, t.msaaColor, t.msaaColorAlloc);
-  t.msaaColorView = VK_NULL_HANDLE;
-  t.msaaColor = VK_NULL_HANDLE;
-  t.msaaColorAlloc = VK_NULL_HANDLE;
-  if (t.depthView) vkDestroyImageView(gpu.device, t.depthView, nullptr);
-  if (t.depth) vmaDestroyImage(gpu.allocator, t.depth, t.depthAlloc);
-  t.depthView = VK_NULL_HANDLE;
-  t.depth = VK_NULL_HANDLE;
-  t.depthAlloc = VK_NULL_HANDLE;
+  destroyTrackedImage(gpu, t.composite);
+  destroyTrackedImage(gpu, t.hdrResolved);
+  destroyTrackedImage(gpu, t.scene);
+  destroyTrackedImage(gpu, t.msaaColor);
+  destroyTrackedImage(gpu, t.depth);
   t.width = 0;
   t.height = 0;
 }
@@ -75,19 +56,21 @@ bool LFRenderer::createDepth(RenderTarget &t, char *error, size_t cap) {
   VmaAllocationCreateInfo allocInfo{};
   allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.depth, &t.depthAlloc,
+  t.depth.aspect = VK_IMAGE_ASPECT_DEPTH_BIT;
+  t.depth.resetSync();
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.depth.image, &t.depth.alloc,
                      nullptr) != VK_SUCCESS) {
     say(error, cap, "depth image failed");
     return false;
   }
   VkImageViewCreateInfo viewInfo{
     .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    .image = t.depth,
+    .image = t.depth.image,
     .viewType = VK_IMAGE_VIEW_TYPE_2D,
     .format = kDepthFormat,
     .subresourceRange = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1},
   };
-  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.depthView) !=
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.depth.view) !=
       VK_SUCCESS) {
     say(error, cap, "depth view failed");
     return false;
@@ -112,29 +95,31 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
   VmaAllocationCreateInfo allocInfo{};
   allocInfo.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
   allocInfo.flags = VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT;
-  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.scene, &t.sceneAlloc,
+  t.scene.resetSync();
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.scene.image, &t.scene.alloc,
                      nullptr) != VK_SUCCESS) {
     say(error, cap, "scene image failed");
     return false;
   }
   VkImageViewCreateInfo viewInfo{
     .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-    .image = t.scene,
+    .image = t.scene.image,
     .viewType = VK_IMAGE_VIEW_TYPE_2D,
     .format = kHdrFormat,
     .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
   };
-  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.sceneView) != VK_SUCCESS) {
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.scene.view) != VK_SUCCESS) {
     say(error, cap, "scene view failed");
     return false;
   }
-  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.hdrResolved,
-                     &t.hdrResolvedAlloc, nullptr) != VK_SUCCESS) {
+  t.hdrResolved.resetSync();
+  if (vmaCreateImage(gpu.allocator, &info, &allocInfo, &t.hdrResolved.image,
+                     &t.hdrResolved.alloc, nullptr) != VK_SUCCESS) {
     say(error, cap, "HDR resolved image failed");
     return false;
   }
-  viewInfo.image = t.hdrResolved;
-  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.hdrResolvedView) != VK_SUCCESS) {
+  viewInfo.image = t.hdrResolved.image;
+  if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &t.hdrResolved.view) != VK_SUCCESS) {
     say(error, cap, "HDR resolved view failed");
     return false;
   }
@@ -151,25 +136,26 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
       .usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
       .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
     };
-    if (vmaCreateImage(gpu.allocator, &msaaInfo, &allocInfo, &t.msaaColor,
-                       &t.msaaColorAlloc, nullptr) != VK_SUCCESS) {
+    t.msaaColor.resetSync();
+    if (vmaCreateImage(gpu.allocator, &msaaInfo, &allocInfo, &t.msaaColor.image,
+                       &t.msaaColor.alloc, nullptr) != VK_SUCCESS) {
       say(error, cap, "MSAA color image failed");
       return false;
     }
     VkImageViewCreateInfo msaaViewInfo{
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = t.msaaColor,
+      .image = t.msaaColor.image,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = kHdrFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    if (vkCreateImageView(gpu.device, &msaaViewInfo, nullptr, &t.msaaColorView) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &msaaViewInfo, nullptr, &t.msaaColor.view) != VK_SUCCESS) {
       say(error, cap, "MSAA color view failed");
       return false;
     }
   }
-  gpu.writeSampler(t.sceneSet, 0, sampler, t.sceneView);
-  if (!post.createTarget(t.post, t.width, t.height, t.hdrResolvedView, error, cap)) {
+  gpu.writeSampler(t.sceneSet, 0, sampler, t.scene.view);
+  if (!post.createTarget(t.post, t.width, t.height, t.hdrResolved.view, error, cap)) {
     return false;
   }
   if (shadows.built()) {
@@ -182,15 +168,16 @@ bool LFRenderer::createScene(RenderTarget &t, char *error, size_t cap) {
     compImgInfo.format = kColorFormat;
     compImgInfo.usage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
-    if (vmaCreateImage(gpu.allocator, &compImgInfo, &allocInfo, &t.composite,
-                       &t.compositeAlloc, nullptr) != VK_SUCCESS) {
+    t.composite.resetSync();
+    if (vmaCreateImage(gpu.allocator, &compImgInfo, &allocInfo, &t.composite.image,
+                       &t.composite.alloc, nullptr) != VK_SUCCESS) {
       say(error, cap, "composite image failed");
       return false;
     }
     VkImageViewCreateInfo compViewInfo = viewInfo;
-    compViewInfo.image = t.composite;
+    compViewInfo.image = t.composite.image;
     compViewInfo.format = kColorFormat;
-    if (vkCreateImageView(gpu.device, &compViewInfo, nullptr, &t.compositeView) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &compViewInfo, nullptr, &t.composite.view) != VK_SUCCESS) {
       say(error, cap, "composite view failed");
       return false;
     }
@@ -243,17 +230,18 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
     .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
     .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
   };
-  if (vkCreateImage(gpu.device, &info, nullptr, &b.image) != VK_SUCCESS) {
+  b.exported = {};
+  if (vkCreateImage(gpu.device, &info, nullptr, &b.exported.image) != VK_SUCCESS) {
     say(error, cap, "vkCreateImage (exportable) failed");
     return false;
   }
   VkMemoryRequirements reqs{};
-  vkGetImageMemoryRequirements(gpu.device, b.image, &reqs);
+  vkGetImageMemoryRequirements(gpu.device, b.exported.image, &reqs);
   // Dedicated: the memory leaves the process, and a suballocated block
   // would export the whole block.
   VkMemoryDedicatedAllocateInfo dedicated{
     .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
-    .image = b.image,
+    .image = b.exported.image,
   };
   VkExportMemoryAllocateInfo exportInfo{
     .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
@@ -282,7 +270,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   };
   if (alloc.memoryTypeIndex == UINT32_MAX ||
       vkAllocateMemory(gpu.device, &alloc, nullptr, &b.memory) != VK_SUCCESS ||
-      vkBindImageMemory(gpu.device, b.image, b.memory, 0) != VK_SUCCESS) {
+      vkBindImageMemory(gpu.device, b.exported.image, b.memory, 0) != VK_SUCCESS) {
     say(error, cap, "exportable memory failed");
     return false;
   }
@@ -291,13 +279,13 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   VkImageDrmFormatModifierPropertiesEXT chosen{
     .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_PROPERTIES_EXT,
   };
-  if (gpu.getModifier(gpu.device, b.image, &chosen) != VK_SUCCESS) {
+  if (gpu.getModifier(gpu.device, b.exported.image, &chosen) != VK_SUCCESS) {
     say(error, cap, "could not read back the modifier");
     return false;
   }
   VkImageSubresource plane{.aspectMask = VK_IMAGE_ASPECT_MEMORY_PLANE_0_BIT_EXT};
   VkSubresourceLayout planeLayout{};
-  vkGetImageSubresourceLayout(gpu.device, b.image, &plane, &planeLayout);
+  vkGetImageSubresourceLayout(gpu.device, b.exported.image, &plane, &planeLayout);
 
   VkMemoryGetFdInfoKHR fdInfo{
     .sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
@@ -322,12 +310,12 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   if (!exportViaCopy) {
     VkImageViewCreateInfo viewInfo{
       .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-      .image = b.image,
+      .image = b.exported.image,
       .viewType = VK_IMAGE_VIEW_TYPE_2D,
       .format = kColorFormat,
       .subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1},
     };
-    if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &b.view) != VK_SUCCESS) {
+    if (vkCreateImageView(gpu.device, &viewInfo, nullptr, &b.exported.view) != VK_SUCCESS) {
       say(error, cap, "image view failed");
       return false;
     }
@@ -361,7 +349,7 @@ bool LFRenderer::createBuffer(RenderTarget &t, Buffer &b, LFBufferInfo &out, cha
   }
   VkDescriptorBufferInfo lightsInfo{b.lightsBuffer.buffer, 0, sizeof(GpuLightsBuffer)};
   VkDescriptorImageInfo shadowInfo{
-    shadowSampler, shadowCubeView, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+    shadowSampler, shadowCube.view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
   };
   VkWriteDescriptorSet bufferWrites[2] = {
     {
@@ -480,7 +468,7 @@ bool LFRenderer::readbackTarget(RenderTarget &t, Buffer &b,
     say(error, cap, "render target is not allocated");
     return false;
   }
-  const VkImage srcImage = exportViaCopy ? t.composite : b.image;
+  const VkImage srcImage = exportViaCopy ? t.composite.image : b.exported.image;
   if (srcImage == VK_NULL_HANDLE) {
     say(error, cap, "render target image is null");
     return false;

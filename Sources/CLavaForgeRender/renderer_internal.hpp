@@ -220,27 +220,6 @@ inline void barrier(VkCommandBuffer cmd, VkPipelineStageFlags srcStage,
   vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 1, &memory, 0, nullptr, 0, nullptr);
 }
 
-/// Transitions an image subresource range between layouts with a pipeline barrier.
-inline void imageBarrier(VkCommandBuffer cmd, VkImage image,
-                         VkImageLayout oldLayout, VkImageLayout newLayout,
-                         VkPipelineStageFlags srcStage, VkAccessFlags srcAccess,
-                         VkPipelineStageFlags dstStage, VkAccessFlags dstAccess,
-                         VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT,
-                         uint32_t baseLayer = 0, uint32_t layerCount = 1) {
-  VkImageMemoryBarrier b{
-    .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-    .srcAccessMask = srcAccess,
-    .dstAccessMask = dstAccess,
-    .oldLayout = oldLayout,
-    .newLayout = newLayout,
-    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-    .image = image,
-    .subresourceRange = {aspect, 0, 1, baseLayer, layerCount},
-  };
-  vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
-}
-
 struct Volume {
   uint32_t res[3] = {0, 0, 0};
   Allocation particles;
@@ -447,6 +426,7 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 }  // namespace lf
 
 #include "gpu.hpp"
+#include "image_sync.hpp"
 #include "materials.hpp"
 #include "meshes.hpp"
 #include "post.hpp"
@@ -457,9 +437,8 @@ bool compileShaderToSpv(const std::string &path, std::vector<uint32_t> &outSpv,
 namespace lf {
 
 struct Buffer {
-  VkImage image = VK_NULL_HANDLE;
+  TrackedImage exported;
   VkDeviceMemory memory = VK_NULL_HANDLE;
-  VkImageView view = VK_NULL_HANDLE;
   VkCommandBuffer cmd = VK_NULL_HANDLE;
   VkFence fence = VK_NULL_HANDLE;
   VkSemaphore done = VK_NULL_HANDLE;
@@ -480,24 +459,15 @@ struct Buffer {
 };
 
 struct RenderTarget {
-  VkImage scene = VK_NULL_HANDLE;
-  VmaAllocation sceneAlloc = VK_NULL_HANDLE;
-  VkImageView sceneView = VK_NULL_HANDLE;
+  TrackedImage scene;
   VkDescriptorSet sceneSet = VK_NULL_HANDLE;
 
-  VkImage depth = VK_NULL_HANDLE;
-  VmaAllocation depthAlloc = VK_NULL_HANDLE;
-  VkImageView depthView = VK_NULL_HANDLE;
-
-  VkImage msaaColor = VK_NULL_HANDLE;
-  VmaAllocation msaaColorAlloc = VK_NULL_HANDLE;
-  VkImageView msaaColorView = VK_NULL_HANDLE;
+  TrackedImage depth;
+  TrackedImage msaaColor;
 
   /// Single-sample linear HDR picture after glass + see-through, fed into
   /// bloom and the final AgX tonemap composite pass.
-  VkImage hdrResolved = VK_NULL_HANDLE;
-  VmaAllocation hdrResolvedAlloc = VK_NULL_HANDLE;
-  VkImageView hdrResolvedView = VK_NULL_HANDLE;
+  TrackedImage hdrResolved;
 
   /// Bloom pyramid and post-processing descriptor sets (post.hpp).
   PostTarget post;
@@ -505,9 +475,7 @@ struct RenderTarget {
   /// Only used when the exported dma-buf modifier supports TRANSFER_DST but
   /// not COLOR_ATTACHMENT (e.g. NVIDIA DRM_FORMAT_MOD_LINEAR): the composite
   /// pass renders here and copies into the exported buffer.
-  VkImage composite = VK_NULL_HANDLE;
-  VmaAllocation compositeAlloc = VK_NULL_HANDLE;
-  VkImageView compositeView = VK_NULL_HANDLE;
+  TrackedImage composite;
 
   /// Denoised ray-traced shadows (RT GPUs only; shadows.hpp).
   ShadowTarget shadow;
@@ -545,9 +513,7 @@ struct LFRenderer {
 
   /// Omnidirectional point-light shadow cubemap array (up to kMaxShadowCubes
   /// simultaneous shadow-casting point lights, shared across render targets).
-  VkImage shadowCube = VK_NULL_HANDLE;
-  VmaAllocation shadowCubeAlloc = VK_NULL_HANDLE;
-  VkImageView shadowCubeView = VK_NULL_HANDLE;
+  TrackedImage shadowCube;
   VkImageView shadowFaceViews[kMaxShadowCubes * 6] = {};
   bool shadowCubeInitialized = false;
   uint32_t activeShadowCount = 0;
