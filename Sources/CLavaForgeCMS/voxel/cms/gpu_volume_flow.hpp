@@ -20,21 +20,39 @@
 //   to be held as one.
 
 #include "voxel/cms/compute_context.hpp"
-#include "voxel/cms/volume_flow.hpp"
+#include "voxel/cms/volume_surface.hpp"
+#include <memory>
 
 namespace cms {
+
+// An immutable publication. The graphics queue waits on ready before
+// reading it, then retains the allocation through the last draw fence.
+struct GpuFloodDraw {
+  VkDevice device;
+  VkBuffer buffer = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkSemaphore ready = VK_NULL_HANDLE;
+  VolumeGrid grid;
+  u32 indexOffset = 0, gridOffset = 0;
+  explicit GpuFloodDraw(VkDevice d) : device(d) {}
+  GpuFloodDraw(const GpuFloodDraw&) = delete;
+  ~GpuFloodDraw();
+};
 
 class GpuVolumeFlow {
 public:
   static constexpr double kQuantum = 1.0 / (1 << 24); // m³
 
-  explicit GpuVolumeFlow(const ComputeContext& ctx);
+  explicit GpuVolumeFlow(const ComputeContext& ctx, bool allowSubgroups = true);
   ~GpuVolumeFlow();
   GpuVolumeFlow(const GpuVolumeFlow&) = delete;
   GpuVolumeFlow& operator=(const GpuVolumeFlow&) = delete;
 
   // VolumeFlow::advance with useGpu(this).
   void advance(VolumeFlow& flow, u32 ticks);
+  // Immediately after advance, on the solver worker. Null selects CPU
+  // publication when the current sparse domain or output budget is insufficient.
+  std::unique_ptr<GpuFloodDraw> draw(const VolumeFlow& flow, vec3 focus, u32 graphicsFamily);
   float lastGpuMs() const { return lastGpuMs_; }
   size_t deviceBytes() const { return deviceBytes_; }
 
@@ -46,17 +64,21 @@ private:
     VkDeviceSize size = 0;
   };
   enum class Memory { Device, Upload, Readback };
-  void make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory);
+  void make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory memory,
+            u32 otherFamily = VK_QUEUE_FAMILY_IGNORED);
   void destroy(Buffer& b);
   void ensureCmds(u32 count);
-  void submit(u32 count);
+  void submit(u32 count, VkSemaphore signal = VK_NULL_HANDLE);
   void reserve(u32 bricks);
   void tick(VolumeFlow& flow);
 
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
-  static constexpr u32 kPasses = 21, kBindings = 21;
+  static constexpr u32 kPasses = 19, kBindings = 21; // plus one transient draw binding
+  VkPipeline surface_[3] = {};
+  u32 maxRange_ = 0;
+  u32 vertexBudget_ = 32768, indexBudget_ = 196608;
   VkPipeline passes_[kPasses] = {};
   VkDescriptorPool descPool_ = VK_NULL_HANDLE;
   VkDescriptorSet set_ = VK_NULL_HANDLE;

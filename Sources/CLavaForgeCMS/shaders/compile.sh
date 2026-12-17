@@ -10,3 +10,7 @@ done
 # SPIR-V 1.5 expresses specialized workgroup sizes via WorkgroupSize.
 # LocalSizeId in SPIR-V 1.6 requires maintenance4 on standalone CMS devices.
 glslangValidator --target-env vulkan1.2 -V --vn cms_volume_flow_spv -o ../spv/volume_flow.h volume_flow.comp
+# Only the restriction pipeline needs subgroup arithmetic. Fold away the
+# other passes to keep this optional module small.
+glslangValidator --target-env vulkan1.2 -V -Os -DSUBGROUP_RESTRICT --vn cms_volume_restrict_spv -o ../spv/volume_restrict.h volume_flow.comp
+glslangValidator --target-env vulkan1.2 -V --vn cms_volume_surface_spv -o ../spv/volume_surface.h volume_surface.comp

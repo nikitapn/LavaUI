@@ -468,6 +468,11 @@ reads back only active bricks in coalesced DMA runs.
   computes every face's amount exactly as its neighbour does, so a
   transfer leaves one cell as it enters the other. The GPU's books balance
   exactly, not to rounding.
+- Advection reads the previous velocities from `u` and writes `advected`.
+  Pressure correction writes back to `u`. Transport writes `waterNext`,
+  then settling reads that snapshot and writes back to `water`. Exchange
+  and readback always see the same buffer bindings. This removes three
+  copy dispatches and their barriers per substep.
 - **2-level Galerkin Multigrid pressure solve.** Replaced the initial
   Jacobi-preconditioned CG solve (which required 5 dispatches + 2 global
   reductions per iteration, up to 2,000 dispatches/substep) with a 2-level
@@ -476,13 +481,19 @@ reads back only active bricks in coalesced DMA runs.
     + 4 post sweeps, pure Gauss-Seidel `ω = 1` on the first and last
     sweeps to damp boundary overshoot, `ω = 1.6` in between).
   - Coarse level (`2³` cells/brick, 64× fewer cells): exact
-    piecewise-constant Galerkin `R A P` restriction (`P_MG_RESTRICT` in
-    shared memory), 24 coarse Red-Black SOR sweeps (`P_MG_COARSE`), and
-    prolongation (`P_MG_PROLONG`).
+    piecewise-constant Galerkin `R A P` restriction, 24 coarse Red-Black
+    SOR sweeps (`P_MG_COARSE`), and prolongation (`P_MG_PROLONG`).
+  - Assembly stores six liquid neighbour bits in `solve.w`. Smoothing,
+    restriction and residual measurement reuse this stencil until the
+    next classification. Off-brick faces use the brick neighbour table.
+  - Restriction uses one 4×4×4 group per coarse cell. Devices with
+    compute subgroup arithmetic sum each subgroup's contributions and
+    combine the partial sums after one barrier. Other devices use a
+    shared-memory tree. Both paths keep water transport in fixed point.
   - Both smoothers compute x from y, z and the requested colour. Fine
     SOR uses one 4×8×8 group per brick. Coarse SOR packs 16 bricks into
     64 lanes and checks the final partial group before reading the list.
-    Other passes use one 8×8×8 group per brick.
+    All remaining passes use one 8×8×8 group per brick.
   - The first substep after GPU attachment, a pour, terrain resampling
     or a change in reservoir membership or depth runs 8 V-cycles. Uploading
     new dry neighbours, growing buffers and ordinary runoff preserve the
@@ -581,12 +592,48 @@ Profiling large CSG carves near lakes and 22 m water pours with Tracy
    fAbove), max(lakePath, fPath), ...)` pass while keeping dry caves
    under lakes completely dry.
 
+### W6.5 — GPU flood surface and optical grid
+
+With a shared graphics device, the worker runs three compute passes after
+the last substep and any CPU runoff adjustments. Each workgroup owns one
+8³ brick. The passes reuse solver scratch until the next tick.
+
+1. Pack raw fill fractions into the camera-cropped RGBA grid, four cells
+   per texel, including reservoirs. Extend the mesh field into rock using
+   face, edge and corner neighbours in that order.
+2. Generate one Surface Nets vertex per crossing cube of sample centres.
+   The minimum corner owns the vertex, so adjacent bricks share its ID.
+3. Emit two triangles per crossing edge with outward winding. Skip faces
+   owned by a standing reservoir. Atomic allocation makes vertex and
+   triangle order variable. Interpolation uses single precision.
+   At the sparse boundary, an allocated neighbour emits crossing edges
+   owned by virtual air and reconstructs missing vertices on demand.
+
+One device-local buffer holds the indexed indirect command, counters,
+vertices, indices and grid. The worker reads back a 32-byte header to
+check capacity. On overflow it grows the budget
+for the next tick and publishes the CPU result for this one. Device size
+limits, debug cubes and CPU-only callers also use the CPU extractor.
+
+Graphics waits on a semaphore before copying the grid into the sampled
+texture and drawing directly from the buffer. Mesh retirement keeps the
+buffer alive through the last frame that references it. The periodic
+engine log reports `GPU, indirect` when this path is active.
+
+A local 100-tick comparison on the same falling sphere (22 m radius,
+1 m cells, 436–1,232 bricks at the first and last ticks) averaged
+**2.32 ms GPU vs 3.19 ms CPU** for mesh and grid generation. All 100
+ticks used GPU extraction. This includes GPU allocation and the header
+wait, and excludes simulation, CPU mesh conversion, renderer uploads
+and drawing. The seam test compares grid bytes, index count, surface
+height, normals and winding against a level pool across brick boundaries.
+
 Still open in W6:
 - Device memory is ~148 bytes a cell (~76 KiB a brick) against the 32
   bytes the storage table assumes.
-- Surface/cube mesh and 3D grid generation still run on CPU after
-  packed active-brick readback; moving mesh/grid generation onto the
-  GPU would remove the remaining readback.
+- W6.6 still needs to remove the solver's packed active-brick readback.
+  The CPU uses that state for allocation, runoff, accounting and selecting
+  surface candidates. The mesh and grid themselves stay on the device.
 
 ## Extending the water map
 

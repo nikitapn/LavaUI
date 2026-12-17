@@ -181,6 +181,7 @@ void lf_renderer_get_vulkan_context(LFRenderer *r, LFRenderVulkanContext *out) {
   out->device = reinterpret_cast<void *>(r->gpu.device);
   const bool dedicated = r->gpu.computeQueue && r->gpu.computeQueue != r->gpu.queue;
   out->queue = reinterpret_cast<void *>(dedicated ? r->gpu.computeQueue : r->gpu.queue);
+  out->graphics_family = r->gpu.queueFamily;
   out->queue_family = dedicated ? r->gpu.computeQueueFamily : r->gpu.queueFamily;
   out->queue_mutex = dedicated ? &r->gpu.computeQueueMutex : &r->gpu.queueMutex;
 }
@@ -383,6 +384,34 @@ uint32_t lf_renderer_create_mesh(LFRenderer *r, const LFVertex *vertices,
                                  size_t error_capacity) {
   return r->meshes.add(vertices, vertex_count, indices, index_count,
                        error, error_capacity);
+}
+
+uint32_t lf_renderer_import_flood(LFRenderer *r, void *owner, void (*release)(void *),
+                                  void *buffer, void *ready, uint32_t indexOffset,
+                                  uint32_t gridOffset, uint32_t width, uint32_t height,
+                                  int32_t *grid, char *error, size_t cap) {
+  lf::Mesh mesh;
+  mesh.floodOwner = std::shared_ptr<void>(owner, release);
+  mesh.floodBuffer = static_cast<VkBuffer>(buffer);
+  mesh.floodIndexOffset = indexOffset;
+  // One queue wait covers both the texture copy and every subsequent
+  // indirect draw. CMS created the buffer for both queue families.
+  const VkSemaphore signal = static_cast<VkSemaphore>(ready);
+  const VkPipelineStageFlags stages = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+  VkSubmitInfo wait{.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .waitSemaphoreCount = 1,
+                    .pWaitSemaphores = &signal, .pWaitDstStageMask = &stages};
+  if (r->gpu.submitQueue(1, &wait, VK_NULL_HANDLE) != VK_SUCCESS) {
+    lf::say(error, cap, "water queue handoff failed");
+    return 0;
+  }
+  const uint32_t handle = r->meshes.next++;
+  r->meshes.meshes.emplace(handle, std::move(mesh));
+  *grid = r->textures.addFloodGrid(static_cast<VkBuffer>(buffer), gridOffset, width, height, error, cap);
+  if (*grid < 0) {
+    r->meshes.remove(handle);
+    return 0;
+  }
+  return handle;
 }
 
 uint32_t lf_renderer_create_raster_mesh(LFRenderer *r, const LFVertex *vertices,

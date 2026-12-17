@@ -215,6 +215,10 @@ uint32_t MeshStore::add(const LFVertex *vertices, uint32_t vertexCount,
 }
 
 void MeshStore::retire(Mesh &mesh) {
+  if (mesh.floodOwner) {
+    unfenced.floodOwners.push_back(std::move(mesh.floodOwner));
+    return;
+  }
   unfenced.buffers.push_back(mesh.vertices);
   unfenced.buffers.push_back(mesh.indices);
   unfenced.buffers.push_back(mesh.blasBuffer);
@@ -244,7 +248,7 @@ void MeshStore::remove(uint32_t handle) {
 }
 
 void MeshStore::collectRetired() {
-  if (!unfenced.buffers.empty() || !unfenced.structures.empty()) {
+  if (!unfenced.buffers.empty() || !unfenced.structures.empty() || !unfenced.floodOwners.empty()) {
     // A submit of no work still signals its fence only once everything
     // submitted before it has finished: every frame that drew these meshes.
     VkFenceCreateInfo fenceInfo{.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};

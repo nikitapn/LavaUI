@@ -298,7 +298,7 @@ VolumeSurface volumeCubes(const VolumeFlow& flow, bool includeBoundary) {
   return out;
 }
 
-VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec3>& focus) {
+VolumeGrid volumeGridLayout(const VolumeFlow& flow, u32 limit, const std::optional<vec3>& focus) {
   ZoneScopedN("VolumeSurface grid");
   VolumeGrid grid;
   std::optional<std::array<i32, 3>> lo, hi;
@@ -334,14 +334,23 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
   const u32 tileWidth = grid.cells[0] / 4;
   grid.width = grid.tiles * tileWidth;
   grid.height = (nz + grid.tiles - 1) / grid.tiles * grid.cells[1];
+  return grid;
+}
+
+VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec3>& focus) {
+  VolumeGrid grid = volumeGridLayout(flow, limit, focus);
+  if (!grid.width) return grid;
+  constexpr i64 side = VolumeFlow::side;
+  const u32 tileWidth = grid.cells[0] / 4;
   grid.rgba.assign(size_t(grid.width) * grid.height * 4, 0);
   // Each brick is 8 cells along x (a multiple of 4 cells per RGBA texel),
   // so distinct bricks write disjoint texels and can run in parallel.
   parallelFor(flow.brickCount(), [&](size_t brick) {
     const auto& key = flow.brickKey(brick);
-    bool inside = true;
-    for (int i = 0; i < 3; ++i) inside = inside && key[i] >= (*lo)[i] && key[i] <= (*hi)[i];
-    if (!inside) return;
+    for (int i = 0; i < 3; ++i) {
+      const i64 start = i64(key[i]) * side - grid.origin[i];
+      if (start < 0 || start >= grid.cells[i]) return;
+    }
     for (u32 c = 0; c < VolumeFlow::cells; ++c) {
       const float l = flow.liquid(brick, c);
       // Include reservoir boundary cells inside the active wet box so

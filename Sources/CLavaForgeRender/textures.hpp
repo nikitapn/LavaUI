@@ -53,6 +53,13 @@ struct TextureStore {
   int32_t addRgba8(const uint8_t *rgba, uint32_t width, uint32_t height,
                    bool srgb, char *error, size_t cap);
 
+  // The caller retains the source through its mesh retirement fence.
+  int32_t addFloodGrid(VkBuffer source, VkDeviceSize offset, uint32_t width, uint32_t height,
+                       char *error, size_t cap) {
+    return uploadPixels(nullptr, 0, width, height, VK_FORMAT_R8G8B8A8_UNORM, nullptr,
+                        error, cap, source, offset);
+  }
+
   /// Rewrites an RGBA8 texture made by `addRgba8` (or `addEncoded`) with
   /// pixels of the same size, mips included, in its existing slot. Waits
   /// for the upload; frames already submitted finish reading the old
@@ -95,11 +102,13 @@ private:
 
   int32_t uploadPixels(const void *pixels, VkDeviceSize byteSize,
                        uint32_t width, uint32_t height, VkFormat format,
-                       uint32_t *outMipLevels, char *error, size_t cap);
+                       uint32_t *outMipLevels, char *error, size_t cap,
+                       VkBuffer source = VK_NULL_HANDLE, VkDeviceSize offset = 0);
   /// Copies `staging` into mip 0 of `tex`, blits the rest of the chain and
   /// leaves every level shader-readable. When `wait` is false, takes ownership
   /// of `staging` and retires it once the upload fence signals.
-  bool copyAndMip(Texture &tex, Allocation &staging, bool rewrite, bool wait = true);
+  bool copyAndMip(Texture &tex, Allocation &staging, bool rewrite, bool wait = true,
+                  VkBuffer source = VK_NULL_HANDLE, VkDeviceSize offset = 0);
   bool uploadCubemap(const void *facePixels[6], VkDeviceSize faceByteSize,
                      uint32_t size, VkFormat format, Texture &outTex,
                      char *error, size_t cap);

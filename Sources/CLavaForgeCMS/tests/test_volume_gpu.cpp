@@ -97,6 +97,27 @@ TEST(CmsVolumeGpu, DryGrowthKeepsConvergedPressureAndPourRestartsIt) {
   checkBudget(flow, true);
 }
 
+TEST(CmsVolumeGpu, RestrictionPathsAgreeAcrossBrickBoundaries) {
+  REQUIRE_GPU();
+  // A dam at x=0 with water spanning negative and positive y and z.
+  // Exercise all six stencil directions and both buffer swaps repeatedly.
+  const auto density = carve({{vec3(-3, -1, -2), vec3(3, 3, 2)}});
+  const auto discharge = [&](GpuVolumeFlow& device) {
+    VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
+    flow.useGpu(&device);
+    flow.fill({-3, -1, -2}, {0, 1, 2});
+    flow.advance(10);
+    checkBudget(flow, true);
+    EXPECT_GT(flow.stats().substeps, 10u);
+    return flow.volume({0, -1, -2}, {3, 3, 2});
+  };
+  GpuVolumeFlow shared(test::headless().ctx, false);
+  const double reference = discharge(shared);
+  EXPECT_GT(reference, 0.0);
+  // Subgroup arithmetic may sum the fine residuals in a different order.
+  EXPECT_NEAR(discharge(gpu()), reference, 0.01 * reference);
+}
+
 TEST(CmsVolumeGpu, APoolStaysAtRest) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;
@@ -272,4 +293,101 @@ TEST(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
   EXPECT_GT(flow.stats().liquid, 10000u);
   EXPECT_GT(flow.stored(), 10000.0);
   EXPECT_LT(flow.rmsSpeed(), 0.25);
+}
+// Exercise the same semaphore handoff as the renderer, but inspect the
+// generated indirect command, vertex/index ranges and texels on the host.
+TEST(CmsVolumeGpu, SurfaceAndGridMatchAcrossBrickSeams) {
+  REQUIRE_GPU();
+  const auto& ctx = test::headless().ctx;
+  const int errors = test::gValidationErrors;
+  VolumeFlow flow(carve({{vec3(-3,-2,-3),vec3(3,4,3)}}), VolumeFlow::uniform({0,-9.81,0}), fixedPoint(0.5));
+  flow.useGpu(&gpu());
+  flow.fill({-3,-2,-3}, {3,1,3});
+  flow.advance(2);
+  auto draw = gpu().draw(flow, vec3(0), ctx.queueFamily);
+  ASSERT_TRUE(draw);
+  const auto mesh = volumeSurface(flow);
+  const auto grid = volumeGrid(flow);
+  ASSERT_EQ(draw->grid.cells, grid.cells);
+  ASSERT_EQ(draw->grid.origin, grid.origin);
+  ASSERT_EQ(draw->grid.tiles, grid.tiles);
+  const VkDeviceSize bytes = draw->gridOffset + grid.rgba.size();
+  VkBufferCreateInfo bi{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+  bi.size = bytes;
+  bi.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+  VkBuffer buffer;
+  ASSERT_EQ(vkCreateBuffer(ctx.device, &bi, nullptr, &buffer), VK_SUCCESS);
+  VkMemoryRequirements req;
+  vkGetBufferMemoryRequirements(ctx.device, buffer, &req);
+  VkPhysicalDeviceMemoryProperties props;
+  vkGetPhysicalDeviceMemoryProperties(ctx.physical, &props);
+  constexpr auto host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+  ai.allocationSize = req.size;
+  for (; ai.memoryTypeIndex < props.memoryTypeCount; ++ai.memoryTypeIndex)
+    if ((req.memoryTypeBits & (1u << ai.memoryTypeIndex)) &&
+        (props.memoryTypes[ai.memoryTypeIndex].propertyFlags & host) == host) break;
+  VkDeviceMemory mem;
+  ASSERT_EQ(vkAllocateMemory(ctx.device, &ai, nullptr, &mem), VK_SUCCESS);
+  ASSERT_EQ(vkBindBufferMemory(ctx.device, buffer, mem, 0), VK_SUCCESS);
+  VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  pi.queueFamilyIndex = ctx.queueFamily;
+  VkCommandPool pool;
+  ASSERT_EQ(vkCreateCommandPool(ctx.device, &pi, nullptr, &pool), VK_SUCCESS);
+  VkCommandBufferAllocateInfo alloc{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  alloc.commandPool = pool;
+  alloc.commandBufferCount = 1;
+  VkCommandBuffer cmd;
+  ASSERT_EQ(vkAllocateCommandBuffers(ctx.device, &alloc, &cmd), VK_SUCCESS);
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  ASSERT_EQ(vkBeginCommandBuffer(cmd, &begin), VK_SUCCESS);
+  VkBufferCopy copy{0,0,bytes};
+  vkCmdCopyBuffer(cmd, draw->buffer, buffer, 1, &copy);
+  VkMemoryBarrier hostRead{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  hostRead.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+  hostRead.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+  vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                       1, &hostRead, 0, nullptr, 0, nullptr);
+  ASSERT_EQ(vkEndCommandBuffer(cmd), VK_SUCCESS);
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  VkPipelineStageFlags wait = VK_PIPELINE_STAGE_TRANSFER_BIT;
+  si.waitSemaphoreCount = si.commandBufferCount = 1;
+  si.pWaitSemaphores = &draw->ready;
+  si.pWaitDstStageMask = &wait;
+  si.pCommandBuffers = &cmd;
+  ASSERT_EQ(vkQueueSubmit(ctx.queue, 1, &si, VK_NULL_HANDLE), VK_SUCCESS);
+  ASSERT_EQ(vkQueueWaitIdle(ctx.queue), VK_SUCCESS);
+  void* mapped;
+  ASSERT_EQ(vkMapMemory(ctx.device, mem, 0, bytes, 0, &mapped), VK_SUCCESS);
+  const auto* words = static_cast<const u32*>(mapped);
+  const auto* vertices = reinterpret_cast<const float*>(words + 8);
+  const auto* indices = words + draw->indexOffset / 4;
+  EXPECT_EQ(words[0], mesh.indices.size());
+  EXPECT_EQ(words[1], 1u);
+  EXPECT_EQ(words[2] | words[3] | words[4], 0u);
+  EXPECT_EQ(std::memcmp(words + draw->gridOffset / 4, grid.rgba.data(), grid.rgba.size()), 0);
+  double area = 0;
+  for (u32 k = 0; k < words[0]; k += 3) {
+    vec3 p[3];
+    for (u32 j = 0; j < 3; ++j) {
+      const u32 id = indices[k+j];
+      ASSERT_LT(id, words[5]);
+      const auto* v = vertices + id*8;
+      p[j] = vec3(v[0], v[1], v[2]);
+      EXPECT_NEAR(v[1], 1, 1e-4);
+      EXPECT_NEAR(v[4], 1, 1e-4);
+    }
+    const vec3 n = hlslpp::cross(p[1]-p[0], p[2]-p[0]);
+    EXPECT_GT(float(n.y), 0);
+    area += float(n.y) * 0.5;
+  }
+  EXPECT_GE(area, 36);
+  vkUnmapMemory(ctx.device, mem);
+  vkDestroyCommandPool(ctx.device, pool, nullptr);
+  vkDestroyBuffer(ctx.device, buffer, nullptr);
+  vkFreeMemory(ctx.device, mem, nullptr);
+  draw.reset();
+  flow.advance(1);
+  checkBudget(flow, true);
+  EXPECT_EQ(test::gValidationErrors, errors);
 }

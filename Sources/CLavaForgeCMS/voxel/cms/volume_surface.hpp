@@ -51,6 +51,8 @@ struct VolumeGrid {
   std::vector<u8> rgba;
   bool empty() const { return rgba.empty(); }
 };
+// Shared brick-aligned crop and tile layout, without pixel allocation.
+VolumeGrid volumeGridLayout(const VolumeFlow& flow, u32 limit, const std::optional<vec3>& focus);
 VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit = 256,
                       const std::optional<vec3>& focus = std::nullopt);
 

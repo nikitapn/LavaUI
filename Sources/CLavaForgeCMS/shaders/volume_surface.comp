@@ -1,0 +1,153 @@
+#version 450
+// One invocation per solver cell. A dual cube is owned by its minimum
+// corner, including when a quad straddles a brick boundary.
+layout(local_size_x=8, local_size_y=8, local_size_z=8) in;
+layout(constant_id=0) const uint PASS = 0;
+layout(push_constant) uniform Surface {
+  ivec3 origin;
+  float h;
+  uvec3 cells;
+  uint tiles;
+  uint width, maxVertices, maxIndices, gridOffset;
+};
+layout(std430,binding=1) readonly buffer Near { int near[]; };
+layout(std430,binding=2) readonly buffer Keys { ivec4 keys[]; };
+layout(std430,binding=3) readonly buffer Geo { vec4 geo[]; };
+layout(std430,binding=4) readonly buffer Bound { ivec2 bound[]; };
+layout(std430,binding=6) readonly buffer Water { int water[]; };
+// Reuse solver scratch after the final substep.
+layout(std430,binding=10) buffer Samples { vec4 samples[]; };
+layout(std430,binding=18) readonly buffer Candidates { uint candidate[]; };
+// VkDrawIndexedIndirectCommand followed by counters and LFVertex data.
+// The index and RGBA arrays follow at the offsets supplied by the host.
+layout(std430,binding=21) buffer Output {
+  uint indexCount, instanceCount, firstIndex, vertexOffset, firstInstance;
+  uint vertexCount, reserved0, reserved1;
+  uint data[];
+};
+
+int cell(int b, ivec3 l) {
+  ivec3 d = l >> 3;
+  if (any(notEqual(d, ivec3(0)))) {
+    b = near[27*b + 13 + d.x + 3*d.y + 9*d.z];
+    if (b < 0) return -1;
+  }
+  l &= 7;
+  return b*512 + l.x + 8*l.y + 64*l.z;
+}
+float raw(int i) {
+  if (i < 0) return 0.0;
+  float capacity = geo[i].x * h * h * h;
+  return capacity > 0.0 ? clamp(float(water[i]) * exp2(-24.0) / capacity, 0.0, 1.0) : -1.0;
+}
+float sampleAt(int i) { return i < 0 ? 0.0 : samples[i].x; }
+ivec3 corner(int k) { return ivec3(k, k >> 1, k >> 2) & 1; }
+
+uint vertexAt(int b, ivec3 l, ivec3 pos) {
+  float v[8];
+  uint mask = 0u;
+  for (int k=0; k<8; ++k) {
+    v[k] = sampleAt(cell(b,l+corner(k)));
+    if (v[k] < 0.0) return 0u;
+    if (v[k] >= 0.5) mask |= 1u << k;
+  }
+  if (mask == 0u || mask == 255u) return 0u;
+  vec3 sum = vec3(0), g = vec3(0);
+  int count = 0;
+  for (int a=0; a<8; ++a) {
+    vec3 start = vec3(corner(a));
+    g += (start - 0.5) * v[a];
+    for (int axis=0; axis<3; ++axis) {
+      int end = a | (1 << axis);
+      if ((v[a] >= 0.5) == (v[end] >= 0.5)) continue;
+      sum += start;
+      sum[axis] += (0.5 - v[a]) / (v[end] - v[a]);
+      ++count;
+    }
+  }
+  uint id = atomicAdd(vertexCount, 1u);
+  if (id >= maxVertices) return 0u;
+  vec3 position = (vec3(pos) + (0.5 + sum/float(count))) * h;
+  vec3 normal = dot(g,g) > 0.0 ? -normalize(g) : vec3(0);
+  for (uint j=0; j<3; ++j) {
+    data[id*8+j] = floatBitsToUint(position[j]);
+    data[id*8+3+j] = floatBitsToUint(normal[j]);
+  }
+  data[id*8+6] = data[id*8+7] = 0;
+  return id+1;
+}
+
+void emitQuad(int b, ivec3 l, int axis, float a) {
+  uint q[4];
+  bool whole = true;
+  for (int k=0; k<4; ++k) {
+    ivec3 m = l;
+    if (k == 0 || k == 3) --m[(axis+1)%3];
+    if (k == 0 || k == 1) --m[(axis+2)%3];
+    int id = cell(b,m);
+    // Virtual air bricks have no scratch slot. Reconstruct only
+    // the boundary vertices touched by a crossing edge there.
+    uint vertex = id < 0 ? vertexAt(b,m,keys[b].xyz*8+m) : uint(samples[id].y);
+    if (vertex == 0u) { whole=false; break; }
+    q[a >= 0.5 ? k : (4-k)%4] = vertex-1u;
+  }
+  if (!whole) return;
+  uint base = atomicAdd(indexCount, 6u);
+  if (base+6 > maxIndices) return;
+  base += maxVertices*8;
+  for (uint k=0; k<6; ++k) data[base+k] = q[k<3 ? k : (k==3 ? 0 : k-2)];
+}
+
+void main() {
+  int b = int(gl_WorkGroupID.x);
+  ivec3 l = ivec3(gl_LocalInvocationID);
+  int i = b*512 + int(gl_LocalInvocationIndex);
+  ivec3 pos = keys[b].xyz * 8 + l;
+  if (PASS == 0) {
+    // Raw fractions, including reservoir cells, go to the optical grid.
+    // One invocation owns each RGBA texel. Rock extension is mesh-only.
+    uvec3 p = uvec3(pos - origin);
+    if ((l.x & 3) == 0 && all(lessThan(p, cells))) {
+      uint x = (p.z % tiles) * (cells.x / 4) + p.x / 4;
+      uint y = (p.z / tiles) * cells.y + p.y;
+      vec4 f = vec4(raw(i), raw(i+1), raw(i+2), raw(i+3));
+      data[gridOffset + y*width + x] = packUnorm4x8(max(f, vec4(0.0)));
+    }
+    float v = raw(i);
+    if (v < 0.0) {
+      // Use the fullest open neighbour in the first nonempty ring.
+      for (int ring = 1; ring <= 3 && v < 0.0; ++ring)
+        for (int z=-1; z<=1; ++z)
+          for (int y=-1; y<=1; ++y)
+            for (int x=-1; x<=1; ++x)
+              if (abs(x)+abs(y)+abs(z) == ring)
+                v = max(v, raw(cell(b, l+ivec3(x,y,z))));
+    }
+    samples[i] = vec4(v, 0, 0, 0);
+    return;
+  }
+  if (PASS == 1) {
+    if ((candidate[b] & 2u) == 0u) return;
+    samples[i].y = float(vertexAt(b,l,pos));
+    return;
+  }
+  if ((candidate[b] & ~2u) == 0u) return;
+  float a = samples[i].x;
+  if (a < 0.0) return;
+  for (int axis=0; axis<3; ++axis) {
+    if ((candidate[b] & 1u) != 0u) {
+      ivec3 high = l;
+      ++high[axis];
+      int n = cell(b,high);
+      float v = sampleAt(n);
+      if (v >= 0.0 && (a >= 0.5) != (v >= 0.5) && bound[a >= 0.5 ? i : n].x == 0)
+        emitQuad(b,l,axis,a);
+    }
+    // A missing negative neighbour cannot dispatch its own edges.
+    if ((candidate[b] & (4u << axis)) != 0u && l[axis] == 0 && a >= 0.5 && bound[i].x == 0) {
+      ivec3 low = l;
+      --low[axis];
+      emitQuad(b,low,axis,0.0);
+    }
+  }
+}

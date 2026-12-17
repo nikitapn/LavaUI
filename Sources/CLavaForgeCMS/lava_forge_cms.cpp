@@ -1071,6 +1071,8 @@ struct LFCmsFlood {
   std::vector<u32> indices;
   cms::VolumeGrid grid;
   LFCmsFloodStats stats{};
+  u32 graphicsFamily = VK_QUEUE_FAMILY_IGNORED;
+  std::unique_ptr<cms::GpuFloodDraw> draw;
   std::vector<u32> exchangeCells;
   std::vector<double> exchangeVolumes;
 
@@ -1106,6 +1108,48 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
   if (flood->gpu) flood->flow->useGpu(flood->gpu.get());
   return flood.release();
 }
+
+void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
+  if (!flood || !flood->gpu) return;
+  if (flood->job.valid()) flood->job.wait();
+  if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED) {
+    // All persistent simulation state has a CPU mirror. Release any
+    // unclaimed output and the old compute resources before device loss.
+    flood->draw.reset();
+    flood->flow->useGpu(nullptr);
+    flood->gpu.reset();
+    if (flood->vol->compute) {
+      try {
+        flood->gpu = std::make_unique<cms::GpuVolumeFlow>(*flood->vol->compute);
+        flood->flow->useGpu(flood->gpu.get());
+      } catch (const std::exception& e) {
+        std::fprintf(stderr, "[cms] flood device switch: %s\n", e.what());
+      }
+    }
+  }
+  flood->graphicsFamily = family;
+}
+
+int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
+  if (!out || !flood || flood->busy() || !flood->draw) return 0;
+  auto& draw = *flood->draw;
+  out->buffer = draw.buffer;
+  out->ready = draw.ready;
+  out->index_offset = draw.indexOffset;
+  out->grid_offset = draw.gridOffset;
+  for (int a = 0; a < 3; ++a) {
+    out->grid.origin[a] = i32(draw.grid.origin[a]);
+    out->grid.cells[a] = draw.grid.cells[a];
+  }
+  out->grid.tiles = draw.grid.tiles;
+  out->grid.width = draw.grid.width;
+  out->grid.height = draw.grid.height;
+  out->grid.spacing = float(flood->flow->spacing());
+  out->owner = flood->draw.release();
+  return 1;
+}
+
+void lf_cms_flood_release_draw(void* owner) { delete static_cast<cms::GpuFloodDraw*>(owner); }
 
 void lf_cms_flood_destroy(LFCmsFlood* flood) {
   if (!flood) return;
@@ -1248,7 +1292,14 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         flood->exchangeVolumes.push_back(v);
       }
 
-      {
+      flood->draw.reset();
+      if (flood->gpu && !flood->debugCubes && flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
+        flood->draw = flood->gpu->draw(flow, focus, flood->graphicsFamily);
+      if (flood->draw) {
+        flood->vertices.clear();
+        flood->indices.clear();
+        flood->grid = {};
+      } else {
         ZoneScopedN("CMS flood surface");
         const cms::VolumeSurface surface = flood->debugCubes > 0
             ? cms::volumeCubes(flow, flood->debugCubes >= 2)
@@ -1261,7 +1312,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         }
         flood->indices = surface.indices;
       }
-      {
+      if (!flood->draw) {
         ZoneScopedN("CMS flood grid");
         flood->grid = cms::volumeGrid(flow, 256, focus);
       }

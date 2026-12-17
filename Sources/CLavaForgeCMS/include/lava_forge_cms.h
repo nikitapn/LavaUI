@@ -267,6 +267,19 @@ typedef struct LFCmsFloodGrid {
   float spacing;
 } LFCmsFloodGrid;
 const uint8_t *lf_cms_flood_grid(const LFCmsFlood *flood, LFCmsFloodGrid *out);
+/// Opt in to indirect drawing on the solver device. Call again after a
+/// device switch while the old device is still alive.
+void lf_cms_flood_bind_graphics(LFCmsFlood *flood, uint32_t family);
+typedef struct LFCmsFloodDraw {
+  void *owner, *buffer, *ready;
+  uint32_t index_offset, grid_offset;
+  LFCmsFloodGrid grid;
+} LFCmsFloodDraw;
+/// Take once after poll. On success the caller owns the buffer and semaphore
+/// until release after graphics retirement. Otherwise use the CPU getters.
+int32_t lf_cms_flood_take_draw(LFCmsFlood *flood, LFCmsFloodDraw *out);
+void lf_cms_flood_release_draw(void *owner);
+
 typedef struct LFCmsFloodStats {
   /// m³: poured in, held in cells, displaced by edits with nowhere to go,
   /// and stored + pending - added - exchanged, which should stay at

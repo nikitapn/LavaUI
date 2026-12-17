@@ -251,7 +251,7 @@ int32_t TextureStore::addRgba8(const uint8_t *rgba, uint32_t width,
 }
 
 bool TextureStore::copyAndMip(Texture &tex, Allocation &staging,
-                              bool rewrite, bool wait) {
+                              bool rewrite, bool wait, VkBuffer source, VkDeviceSize offset) {
   VkCommandBufferAllocateInfo cmdInfo{
     .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
     .commandPool = gpu.pool,
@@ -294,10 +294,11 @@ bool TextureStore::copyAndMip(Texture &tex, Allocation &staging,
                          nullptr, 1, &toDst);
 
     VkBufferImageCopy copyRegion{
+      .bufferOffset = offset,
       .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
       .imageExtent = {tex.width, tex.height, 1},
     };
-    vkCmdCopyBufferToImage(cmd, staging.buffer, tex.image,
+    vkCmdCopyBufferToImage(cmd, source ? source : staging.buffer, tex.image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copyRegion);
 
     int32_t mipW = int32_t(tex.width);
@@ -389,7 +390,7 @@ bool TextureStore::copyAndMip(Texture &tex, Allocation &staging,
 int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
                                    uint32_t width, uint32_t height,
                                    VkFormat format, uint32_t *outMipLevels,
-                                   char *error, size_t cap) {
+                                   char *error, size_t cap, VkBuffer source, VkDeviceSize offset) {
   collectRetired();
   uint32_t slot = UINT32_MAX;
   if (!freeSlots.empty()) {
@@ -413,7 +414,7 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
     (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0 &&
     (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) != 0 &&
     (fmtProps.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT) != 0;
-  if (!canBlit) mipLevels = 1;
+  if (!canBlit || source) mipLevels = 1; // Flood shaders fetch level zero only.
 
   Texture tex;
   tex.width = width;
@@ -422,12 +423,12 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
   tex.format = format;
 
   Allocation staging;
-  if (!gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
+  if (!source && !gpu.allocateShared(staging, byteSize, VK_BUFFER_USAGE_TRANSFER_SRC_BIT)) {
     freeSlots.push_back(slot);
     say(error, cap, "texture staging buffer failed");
     return -1;
   }
-  std::memcpy(staging.mapped, pixels, size_t(byteSize));
+  if (!source) std::memcpy(staging.mapped, pixels, size_t(byteSize));
 
   VkImageCreateInfo imgInfo{
     .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -453,7 +454,7 @@ int32_t TextureStore::uploadPixels(const void *pixels, VkDeviceSize byteSize,
     return -1;
   }
 
-  const bool ok = copyAndMip(tex, staging, false, false);
+  const bool ok = copyAndMip(tex, staging, false, false, source, offset);
   gpu.release(staging); // no-op when async upload took ownership
 
   if (!ok) {

@@ -761,9 +761,16 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
           vkCmdPushConstants(b.cmd, layout,
                              VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                              0, sizeof planetPush, &planetPush);
-          vkCmdBindVertexBuffers(b.cmd, 0, 1, &mesh->vertices.buffer, &zero);
-          vkCmdBindIndexBuffer(b.cmd, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
-          vkCmdDrawIndexed(b.cmd, mesh->indexCount, 1, 0, 0, 0);
+          if (mesh->floodBuffer) {
+            constexpr VkDeviceSize vertices = 32;
+            vkCmdBindVertexBuffers(b.cmd, 0, 1, &mesh->floodBuffer, &vertices);
+            vkCmdBindIndexBuffer(b.cmd, mesh->floodBuffer, mesh->floodIndexOffset, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexedIndirect(b.cmd, mesh->floodBuffer, 0, 1, sizeof(VkDrawIndexedIndirectCommand));
+          } else {
+            vkCmdBindVertexBuffers(b.cmd, 0, 1, &mesh->vertices.buffer, &zero);
+            vkCmdBindIndexBuffer(b.cmd, mesh->indices.buffer, 0, VK_INDEX_TYPE_UINT32);
+            vkCmdDrawIndexed(b.cmd, mesh->indexCount, 1, 0, 0, 0);
+          }
         };
         if (lakes) {
           // How far the lakes have changed (lake.vert), as oceanFlow.x.

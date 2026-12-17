@@ -245,6 +245,7 @@ typedef struct LFRenderVulkanContext {
   void *device;
   void *queue;
   uint32_t queue_family;
+  uint32_t graphics_family;
   void *queue_mutex; // borrowed by lf_cms_set_shared_gpu_context
 } LFRenderVulkanContext;
 
@@ -274,6 +275,13 @@ uint32_t lf_renderer_create_mesh(LFRenderer *renderer,
                                  const LFVertex *vertices, uint32_t vertex_count,
                                  const uint32_t *indices, uint32_t index_count,
                                  char *error, size_t error_capacity);
+/// Consumes a CMS flood publication, even on failure. The buffer contains
+/// an indirect draw, vertices at byte 32, indices and a tiled RGBA grid.
+uint32_t lf_renderer_import_flood(LFRenderer *renderer, void *owner, void (*release)(void *),
+                                  void *buffer, void *ready, uint32_t index_offset,
+                                  uint32_t grid_offset, uint32_t width, uint32_t height,
+                                  int32_t *grid, char *error, size_t error_capacity);
+
 /// Same as lf_renderer_create_mesh, without building a ray-tracing BLAS (for
 /// raster-only surfaces such as lakes and volumetric water).
 uint32_t lf_renderer_create_raster_mesh(LFRenderer *renderer,

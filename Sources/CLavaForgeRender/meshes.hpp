@@ -62,6 +62,7 @@ private:
   /// Removed meshes or upload resources, held until their fence signals.
   struct Retired {
     std::vector<Allocation> buffers;
+    std::vector<std::shared_ptr<void>> floodOwners;
     std::vector<VkAccelerationStructureKHR> structures;
     VkFence fence = VK_NULL_HANDLE;
     VkCommandBuffer cmd = VK_NULL_HANDLE;

@@ -359,6 +359,11 @@ final class Engine: @unchecked Sendable {
         if let flood = floods[nodeID] { return flood.handle }
         guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing, Self.floodOnCpu ? 0 : 1) else { return nil }
         if Self.floodCubes > 0 { lf_cms_flood_set_debug_cubes(handle, Self.floodCubes) }
+        if let renderer {
+            var context = LFRenderVulkanContext()
+            lf_renderer_get_vulkan_context(renderer, &context)
+            lf_cms_flood_bind_graphics(handle, context.graphics_family)
+        }
         floods[nodeID] = Flood(handle: handle, vol: entry.vol)
         if let water = grounds[nodeID]?.previous { lf_cms_flood_set_water(handle, water.handle) }
         return handle
@@ -486,28 +491,41 @@ final class Engine: @unchecked Sendable {
         traceZone("Engine: publish flood") {
             guard let renderer else { return }
             var error = [CChar](repeating: 0, count: 256)
-            var vertices: UnsafePointer<LFCmsVertex>?
-            var indices: UnsafePointer<UInt32>?
-            var vertexCount: UInt32 = 0
-            var indexCount: UInt32 = 0
-            lf_cms_flood_mesh(flood.handle, &vertices, &vertexCount, &indices, &indexCount)
             var mesh: UInt32 = 0
-            if let vertices, let indices, indexCount > 0 {
-                // LFCmsVertex is LFVertex byte for byte. Submit asynchronously
-                // without building a BLAS (water is raster-only).
-                lf_renderer_begin_mesh_batch(renderer)
-                mesh = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
-                    lf_renderer_create_raster_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
-                }
-                if lf_renderer_submit_mesh_batch(renderer) == 0 { mesh = 0 }
-                if mesh == 0 { log("flood mesh upload: \(cText(error))") }
-            }
             var info = LFCmsFloodGrid()
             var grid: Int32 = -1
-            if let bytes = lf_cms_flood_grid(flood.handle, &info) {
-                grid = lf_renderer_create_texture_rgba8(renderer, bytes, info.width, info.height, 0,
-                                                        &error, error.count)
-                if grid < 0 { log("flood grid upload: \(cText(error))") }
+            var draw = LFCmsFloodDraw()
+            let indirect = lf_cms_flood_take_draw(flood.handle, &draw) != 0
+            if indirect {
+                info = draw.grid
+                mesh = lf_renderer_import_flood(renderer, draw.owner, lf_cms_flood_release_draw,
+                                                draw.buffer, draw.ready, draw.index_offset, draw.grid_offset,
+                                                info.width, info.height, &grid, &error, error.count)
+                if mesh == 0 {
+                    log("flood GPU publication: \(cText(error))")
+                    return
+                }
+            } else {
+                var vertices: UnsafePointer<LFCmsVertex>?
+                var indices: UnsafePointer<UInt32>?
+                var vertexCount: UInt32 = 0
+                var indexCount: UInt32 = 0
+                lf_cms_flood_mesh(flood.handle, &vertices, &vertexCount, &indices, &indexCount)
+                if let vertices, let indices, indexCount > 0 {
+                    // LFCmsVertex is LFVertex byte for byte. Submit asynchronously
+                    // without building a BLAS (water is raster-only).
+                    lf_renderer_begin_mesh_batch(renderer)
+                    mesh = vertices.withMemoryRebound(to: LFVertex.self, capacity: Int(vertexCount)) {
+                        lf_renderer_create_raster_mesh(renderer, $0, vertexCount, indices, indexCount, &error, error.count)
+                    }
+                    if lf_renderer_submit_mesh_batch(renderer) == 0 { mesh = 0 }
+                    if mesh == 0 { log("flood mesh upload: \(cText(error))") }
+                }
+                if let bytes = lf_cms_flood_grid(flood.handle, &info) {
+                    grid = lf_renderer_create_texture_rgba8(renderer, bytes, info.width, info.height, 0,
+                                                            &error, error.count)
+                    if grid < 0 { log("flood grid upload: \(cText(error))") }
+                }
             }
             if flood.mesh != 0 { lf_renderer_destroy_mesh(renderer, flood.mesh) }
             if flood.grid >= 0 { lf_renderer_destroy_texture(renderer, flood.grid) }
@@ -519,7 +537,7 @@ final class Engine: @unchecked Sendable {
             if flood.steps % 25 == 1 {
                 let st = lf_cms_flood_stats(flood.handle)
                 log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s, step %.1f ms",
-                           st.gpu != 0 ? "GPU" : "CPU", st.added, st.exchanged, st.stored, st.pending, st.error,
+                           indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.error,
                            flood.lost, st.bricks,
                            st.substeps, st.residual, st.max_speed, Double(st.seconds) * 1000))
             }
@@ -796,6 +814,15 @@ final class Engine: @unchecked Sendable {
             entry.replaceAll = false
             lf_cms_clear_dirty_chunks(entry.vol)
             bindCmsDevice(entry.vol, renderer: fresh)
+            if var flood = floods[id] {
+                var context = LFRenderVulkanContext()
+                lf_renderer_get_vulkan_context(fresh, &context)
+                lf_cms_flood_bind_graphics(flood.handle, context.graphics_family)
+                flood.mesh = 0
+                flood.grid = -1
+                flood.sleeping = false
+                floods[id] = flood
+            }
             cmsVolumes[id] = entry
         }
         for target in targets {

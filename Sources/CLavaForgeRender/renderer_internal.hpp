@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <functional>
@@ -181,6 +182,11 @@ struct Allocation {
 };
 
 struct Mesh {
+  // External flood publications own their combined allocation through a
+  // deleter supplied by CMS. The renderer never frees it through VMA.
+  std::shared_ptr<void> floodOwner;
+  VkBuffer floodBuffer = VK_NULL_HANDLE;
+  VkDeviceSize floodIndexOffset = 0;
   Allocation vertices;
   Allocation indices;
   uint32_t vertexCount = 0;

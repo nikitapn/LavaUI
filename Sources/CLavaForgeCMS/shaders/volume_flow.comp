@@ -1,6 +1,6 @@
 #version 450
 // One substep of VolumeFlow (voxel/cms/volume_flow.cpp) on the GPU, pass by
-// pass, selected by PASS. Outside SOR a workgroup is one brick of 8³ cells, invocation
+// pass, selected by PASS. Most passes use one group per brick of 8³ cells, invocation
 // (x, y, z) its cell x + 8 (y + 8 z), as the CPU lays them out. Each cell
 // owns the velocities of its three low faces. Water is fixed point, an
 // integer count of `quantum` m³, so every transfer moves an exact amount
@@ -9,14 +9,22 @@
 // bit for bit. See gpu_volume_flow.cpp for the order of the passes.
 
 // GpuVolumeFlow specializes the dimensions along with PASS.
+#ifdef SUBGROUP_RESTRICT
+#extension GL_KHR_shader_subgroup_arithmetic : require
+layout(local_size_x = 4, local_size_y = 4, local_size_z = 4) in;
+#else
 layout(local_size_x_id = 1, local_size_y_id = 2, local_size_z_id = 3) in;
 layout(constant_id = 0) const uint PASS = 0;
+#endif
 
-const uint P_PREV = 0, P_ADVECT = 1, P_CLASSIFY = 2, P_ANCHOR = 3, P_ASSEMBLE = 4, P_SOR = 5,
-           P_MG_RESTRICT = 6, P_MG_COARSE = 7, P_MG_PROLONG = 8,
-           P_CORRECT = 9, P_EXTRAP_INIT = 10, P_EXTRAP_FIND = 11, P_EXTRAP_SET = 12, P_SPILL = 13,
-           P_OUT = 14, P_MOVE = 15, P_COMMIT = 16, P_SETTLE_FIND = 17, P_SETTLE_MOVE = 18,
-           P_EXCHANGE = 19, P_MEASURE = 20;
+const uint P_ADVECT = 0, P_CLASSIFY = 1, P_ANCHOR = 2, P_ASSEMBLE = 3, P_SOR = 4,
+           P_MG_RESTRICT = 5, P_MG_COARSE = 6, P_MG_PROLONG = 7,
+           P_CORRECT = 8, P_EXTRAP_INIT = 9, P_EXTRAP_FIND = 10, P_EXTRAP_SET = 11, P_SPILL = 12,
+           P_OUT = 13, P_MOVE = 14, P_SETTLE_FIND = 15, P_SETTLE_MOVE = 16,
+           P_EXCHANGE = 17, P_MEASURE = 18;
+#ifdef SUBGROUP_RESTRICT
+const uint PASS = P_MG_RESTRICT;
+#endif
 
 layout(std140, binding = 0) uniform Params {
   uint bricks;
@@ -40,10 +48,10 @@ layout(std430, binding = 5) readonly buffer Depth { float depth[]; };    // unde
 layout(std430, binding = 6) buffer Water { int water[]; };
 layout(std430, binding = 7) buffer WaterNext { int waterNext[]; };
 layout(std430, binding = 8) buffer U { vec4 u[]; };
-layout(std430, binding = 9) buffer Prev { vec4 prev[]; };
+layout(std430, binding = 9) buffer Advected { vec4 advected[]; };
 layout(std430, binding = 10) buffer Tmp { vec4 tmp[]; };
 layout(std430, binding = 11) buffer Flags { uint flags[]; };
-layout(std430, binding = 12) buffer Solve { vec4 solve[]; };             // diag, rhs, height, -
+layout(std430, binding = 12) buffer Solve { vec4 solve[]; };             // diag, rhs, height, liquid neighbour mask
 layout(std430, binding = 13) buffer Pressure { float pressure[]; };      // π, warm start
 layout(std430, binding = 14) buffer Out { vec2 outflow[]; };             // total, scale
 layout(std430, binding = 15) buffer Exch { int exch[]; };                // traded this tick
@@ -58,11 +66,11 @@ layout(std430, binding = 19) buffer CoarseMat { vec4 cMat[]; };
 layout(std430, binding = 20) buffer CoarseVec { vec2 cVec[]; };
 
 shared uint maxima[3];
-shared vec4 sMgMat[8][64];
-shared float sMgRhs[8][64];
+shared vec4 sMgMat[64];
+shared float sMgRhs[64];
 
 // Flags.
-const uint LIQUID = 1u, AIR = 2u, VENTED = 4u, KNOWN = 8u; // KNOWN << axis
+const uint LIQUID = 1u, KNOWN = 8u; // KNOWN << axis
 const uint ANCHOR_SHIFT = 16u, UNANCHORED = 255u;
 
 const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
@@ -112,10 +120,11 @@ bool stepCursor(inout int b, inout ivec3 l, int axis, int dir) {
 }
 
 float capacity(int i) { return geo[i].x * h * h * h; }
-float fraction(int i) {
+float fractionOf(int i, int amount) {
   float cap = capacity(i);
-  return cap > 0.0 ? float(water[i]) * quantum / cap : 0.0;
+  return cap > 0.0 ? float(amount) * quantum / cap : 0.0;
 }
+float fraction(int i) { return fractionOf(i, water[i]); }
 bool usable(int lo, int hi, int axis) {
   return lo >= 0 && hi >= 0 && geo[lo].x > 0.0 && geo[hi].x > 0.0 && geo[hi][1 + axis] > 0.0;
 }
@@ -143,7 +152,7 @@ float boundaryPressure(int i, vec3 p) {
 // faces within a brick of `b`.
 float faceAt(int b, ivec3 l, int axis) {
   int i = cellAt(b, l);
-  return i < 0 ? 0.0 : prev[i][axis];
+  return i < 0 ? 0.0 : u[i][axis];
 }
 float sampleFace(int b, int axis, vec3 g) {
   // `g` in face lattice units relative to brick b's origin.
@@ -223,15 +232,23 @@ float faceVolume(int lo, int hi, int axis, float vel) {
 }
 int paid(float units, float scale) { return int(floor(units * scale)); }
 
+// Assembly has already checked the aperture and both cells. Only
+// follow set bits, so a cross-brick neighbour is guaranteed to exist.
+uint faceBit(int axis, int dir) { return 1u << (2 * axis + (dir > 0 ? 1 : 0)); }
+int pressureNeighbour(int b, ivec3 l, int i, int axis, int dir) {
+  int stride = 1 << (3 * axis);
+  if (l[axis] != (dir < 0 ? 0 : 7)) return i + dir * stride;
+  int nb = near[b * 27 + 13 + dir * (axis == 0 ? 1 : axis == 1 ? 3 : 9)];
+  return i + (nb - b) * 512 - dir * 7 * stride;
+}
+
 float pressureSum(int b, ivec3 l, int i) {
   float sum = solve[i].y;
   for (int axis = 0; axis < 3; ++axis)
     for (int dir = -1; dir <= 1; dir += 2) {
-      ivec3 nl = l;
-      nl[axis] += dir;
-      int n = cellAt(b, nl);
-      int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
-      if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
+      if ((uint(solve[i].w) & faceBit(axis, dir)) == 0u) continue;
+      int n = pressureNeighbour(b, l, i, axis, dir);
+      int hi = dir < 0 ? i : n;
       sum += geo[hi][1 + axis] * pressure[n];
     }
   return sum;
@@ -272,17 +289,16 @@ void main() {
   const int b = int(activeBricks[gl_WorkGroupID.x]);
   ivec3 l = ivec3(gl_LocalInvocationID);
   if (PASS == P_SOR) l = checkerboard(l);
+  if (PASS == P_MG_RESTRICT) {
+    // Group y selects one coarse cell, the 4³ lanes cover its fine cells.
+    int c = int(gl_WorkGroupID.y);
+    l += 4 * ivec3(c & 1, (c >> 1) & 1, c >> 2);
+  }
   const int i = cellIndex(b, l);
   const vec3 p = centreOf(b, l);
   const vec3 g = gravityAt(p);
   const float gl = length(g);
   const vec3 down = gl > 0.0 ? g / gl : vec3(0.0, -1.0, 0.0);
-
-  if (PASS == P_PREV) {
-    prev[i] = u[i];
-    if (pc.slot != 0u) pressure[i] *= dtScale;
-    return;
-  }
 
   if (PASS == P_ADVECT) {
     // Advect each wet face semi-Lagrangian, add gravity and drag.
@@ -303,7 +319,7 @@ void main() {
       vec3 v;
       for (int a = 0; a < 3; ++a) {
         if (a == axis) {
-          v[a] = prev[i][axis];
+          v[a] = u[i][axis];
           continue;
         }
         ivec3 q = l;
@@ -325,11 +341,12 @@ void main() {
       vec3 gf = gravityAt((vec3(keys[b].xyz * 8) + pf) * h);
       next[axis] = (sampleFace(b, axis, lattice) + dt * gf[axis]) * damp;
     }
-    u[i] = next;
+    advected[i] = next;
     return;
   }
 
   if (PASS == P_CLASSIFY) {
+    if (pc.slot != 0u) pressure[i] *= dtScale;
     uint fl = flags[i] & (0xFFu << ANCHOR_SHIFT);
     vec4 s = vec4(0.0);
     if (geo[i].x > 0.0 && !isBoundary(i)) {
@@ -372,7 +389,8 @@ void main() {
     uint fl = flags[i];
     if ((fl & LIQUID) == 0u) return;
     float diag = 0.0, flux = 0.0, known = 0.0;
-    bool air = false, vented = false;
+    uint mask = 0u;
+    bool vented = false;
     float height = solve[i].z;
     for (int axis = 0; axis < 3; ++axis)
       for (int dir = -1; dir <= 1; dir += 2) {
@@ -382,19 +400,19 @@ void main() {
         int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
         if (!usable(lo, hi, axis)) continue;
         float a = geo[hi][1 + axis];
-        flux += float(dir) * a * h * h * u[hi][axis];
+        flux += float(dir) * a * h * h * advected[hi][axis];
         if (isLiquid(n)) {
+          mask |= faceBit(axis, dir);
           diag += a;
         } else if (isBoundary(n) && depth[n] > 0.0) {
           diag += a;
           known += a * boundaryPressure(n, p + h * vec3(nl - l));
-          air = true;
         } else if (isBoundary(n)) {
           diag += a / boundaryTheta(depth[n], height, down, axis, dir);
-          air = vented = true;
+          vented = true;
         } else {
           diag += a / theta(height, down, axis, dir);
-          air = vented = true;
+          vented = true;
         }
       }
     float excess = float(water[i]) * quantum - capacity(i);
@@ -407,10 +425,7 @@ void main() {
       target = 0.0;
       diag += max(diag, 1.0) * 1e-3;
     }
-    if (air) fl |= AIR;
-    if (vented) fl |= VENTED;
-    flags[i] = fl;
-    solve[i] = vec4(diag, (target - flux) / h + known, height, 0.0);
+    solve[i] = vec4(diag, (target - flux) / h + known, height, float(mask));
     return;
   }
 
@@ -455,10 +470,8 @@ void main() {
   if (PASS == P_MG_RESTRICT) {
     // Exact piecewise-constant Galerkin R A P restriction from 8³ fine cells
     // to 2³ coarse cells per brick (64 fine cells per coarse cell).
-    ivec3 cl = l >> 2;
     ivec3 sub = l & 3;
-    int cIdx = cl.x + 2 * (cl.y + 2 * cl.z);
-    int subIdx = sub.x + 4 * (sub.y + 4 * sub.z);
+    int ci = b * 8 + int(gl_WorkGroupID.y);
     float r = 0.0, dOut = 0.0, fx = 0.0, fy = 0.0, fz = 0.0;
     if (liquid) {
       float diag = solve[i].x;
@@ -466,11 +479,9 @@ void main() {
       dOut = diag;
       for (int axis = 0; axis < 3; ++axis)
         for (int dir = -1; dir <= 1; dir += 2) {
-          ivec3 nl = l;
-          nl[axis] += dir;
-          int n = cellAt(b, nl);
-          int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
-          if (!usable(lo, hi, axis) || !isLiquid(n)) continue;
+          if ((uint(solve[i].w) & faceBit(axis, dir)) == 0u) continue;
+          int n = pressureNeighbour(b, l, i, axis, dir);
+          int hi = dir < 0 ? i : n;
           float a = geo[hi][1 + axis];
           ax -= a * pressure[n];
           bool sameBlock = (dir < 0) ? (sub[axis] > 0) : (sub[axis] < 3);
@@ -484,21 +495,44 @@ void main() {
         }
       r = solve[i].y - ax;
     }
-    sMgMat[cIdx][subIdx] = vec4(dOut, fx, fy, fz);
-    sMgRhs[cIdx][subIdx] = r;
+    vec4 mat = vec4(dOut, fx, fy, fz);
+#ifdef SUBGROUP_RESTRICT
+    // Subgroup membership need not follow xyz order. Each group reduces
+    // just one coarse cell, so all partial sums belong to the same row.
+    mat = subgroupAdd(mat);
+    r = subgroupAdd(r);
+    if (subgroupElect()) {
+      sMgMat[gl_SubgroupID] = mat;
+      sMgRhs[gl_SubgroupID] = r;
+    }
     barrier();
-    for (int s = 32; s > 0; s >>= 1) {
-      if (subIdx < s) {
-        sMgMat[cIdx][subIdx] += sMgMat[cIdx][subIdx + s];
-        sMgRhs[cIdx][subIdx] += sMgRhs[cIdx][subIdx + s];
+    if (gl_LocalInvocationIndex == 0) {
+      mat = sMgMat[0];
+      r = sMgRhs[0];
+      for (uint k = 1; k < gl_NumSubgroups; ++k) {
+        mat += sMgMat[k];
+        r += sMgRhs[k];
+      }
+      cMat[ci] = mat;
+      cVec[ci] = vec2(r, 0.0);
+    }
+#else
+    uint lane = gl_LocalInvocationIndex;
+    sMgMat[lane] = mat;
+    sMgRhs[lane] = r;
+    barrier();
+    for (uint s = 32; s > 0; s >>= 1) {
+      if (lane < s) {
+        sMgMat[lane] += sMgMat[lane + s];
+        sMgRhs[lane] += sMgRhs[lane + s];
       }
       barrier();
     }
-    if (subIdx == 0) {
-      int ci = b * 8 + cIdx;
-      cMat[ci] = sMgMat[cIdx][0];
-      cVec[ci] = vec2(sMgRhs[cIdx][0], 0.0);
+    if (lane == 0) {
+      cMat[ci] = sMgMat[0];
+      cVec[ci] = vec2(sMgRhs[0], 0.0);
     }
+#endif
     return;
   }
   if (PASS == P_MG_PROLONG) {
@@ -510,7 +544,7 @@ void main() {
   }
 
   if (PASS == P_CORRECT) {
-    vec4 next = u[i];
+    vec4 next = advected[i];
     for (int axis = 0; axis < 3; ++axis) {
       ivec3 dl = l;
       dl[axis] -= 1;
@@ -686,15 +720,13 @@ void main() {
     waterNext[i] = next;
     return;
   }
-  if (PASS == P_COMMIT) {
-    water[i] = waterNext[i];
-    return;
-  }
 
+  // Transport wrote waterNext. Settling gathers from that snapshot
+  // and restores the canonical water buffer for exchange and readback.
   if (PASS == P_SETTLE_FIND) {
     // VolumeFlow::settle: an air cell pours into the room below it.
     ivec2 d = ivec2(-1, 0);
-    int w = water[i];
+    int w = waterNext[i];
     if (w > 0 && !liquid && !isBoundary(i)) {
       float along = kDownhill * gl;
       int bestDir = -1, best = -1;
@@ -711,8 +743,8 @@ void main() {
           }
         }
       if (best >= 0) {
-        float room = capacity(best) / quantum - float(water[best]);
-        int v = fraction(i) < kMist ? w : min(w, int(max(room, 0.0)));
+        float room = capacity(best) / quantum - float(waterNext[best]);
+        int v = fractionOf(i, w) < kMist ? w : min(w, int(max(room, 0.0)));
         if (v > 0) d = ivec2(bestDir, v);
       }
     }
@@ -720,7 +752,7 @@ void main() {
     return;
   }
   if (PASS == P_SETTLE_MOVE) {
-    int next = water[i];
+    int next = waterNext[i];
     if (drop[i].x >= 0) next -= drop[i].y;
     for (int axis = 0; axis < 3; ++axis)
       for (int dir = -1; dir <= 1; dir += 2) {
@@ -730,7 +762,7 @@ void main() {
         // The neighbour pours toward us when its direction points back.
         if (n >= 0 && drop[n].x == axis * 2 + (dir > 0 ? 0 : 1)) next += drop[n].y;
       }
-    waterNext[i] = next;
+    water[i] = next;
     return;
   }
 
