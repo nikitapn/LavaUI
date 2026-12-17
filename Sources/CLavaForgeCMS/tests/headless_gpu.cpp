@@ -4,6 +4,7 @@
 
 #include "headless_gpu.hpp"
 
+#include <memory>
 #include <cstdio>
 #include <cstring>
 #include <vector>
@@ -23,10 +24,15 @@ VKAPI_ATTR VkBool32 VKAPI_CALL onValidation(VkDebugUtilsMessageSeverityFlagBitsE
   return VK_FALSE;
 }
 
-// One device for the whole binary; created on first use.
+// Tear down Vulkan before static destruction. The driver can still have
+// shader compiler threads running when the last test returns.
+static std::unique_ptr<Headless> device;
+
+void releaseHeadless() { device.reset(); }
+
 Headless& headless() {
-  static Headless h;
-  return h;
+  if (!device) device = std::make_unique<Headless>();
+  return *device;
 }
 
 } // namespace cms::test

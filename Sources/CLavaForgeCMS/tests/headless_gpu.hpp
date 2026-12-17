@@ -117,6 +117,7 @@ struct Headless {
 };
 
 Headless& headless();
+void releaseHeadless();
 
 } // namespace cms::test
 

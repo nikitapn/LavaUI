@@ -26,6 +26,7 @@ constexpr float kUnknown = -2;
 } // namespace
 
 VolumeSurface volumeSurface(const VolumeFlow& flow) {
+  flow.syncCells();
   ZoneScopedN("VolumeSurface mesh");
   VolumeSurface out;
   const double h = flow.spacing();
@@ -215,6 +216,7 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
 }
 
 VolumeSurface volumeCubes(const VolumeFlow& flow, bool includeBoundary) {
+  flow.syncCells();
   ZoneScopedN("VolumeSurface cubes");
   VolumeSurface out;
   const double h = flow.spacing();
@@ -338,6 +340,7 @@ VolumeGrid volumeGridLayout(const VolumeFlow& flow, u32 limit, const std::option
 }
 
 VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec3>& focus) {
+  flow.syncCells();
   VolumeGrid grid = volumeGridLayout(flow, limit, focus);
   if (!grid.width) return grid;
   constexpr i64 side = VolumeFlow::side;

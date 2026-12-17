@@ -94,7 +94,10 @@ public:
   // water, leaves the solver for a surface solver (W2): the key of the
   // body that takes it there, as an exchange. None: it stays.
   using Runoff = std::function<std::optional<u32>(const d3& centre)>;
-  void setRunoff(Runoff runoff) { runoff_ = std::move(runoff); }
+  void setRunoff(Runoff runoff) {
+    if (gpu_) for (auto& b : bricks_) b.dirty = true;
+    runoff_ = std::move(runoff);
+  }
   // Allocate the bricks touching a box, so a reservoir's boundary exists
   // there before any of the solver's own water arrives: around an edit
   // that may have opened a lake bed.
@@ -130,7 +133,10 @@ public:
   std::array<u32, 27> neighbourhood(const std::array<i32, 3>& key) const;
   // Run the substeps on a GPU (none: on the CPU). Its fixed point needs
   // Settings::quantum = GpuVolumeFlow::kQuantum from the start.
-  void useGpu(GpuVolumeFlow* gpu);
+  // A resident flow needs exclusive use of its GPU solver until detached.
+  void useGpu(GpuVolumeFlow* gpu, bool resident = false);
+  // Materialize the CPU cache before parallel mesh/position reads.
+  void syncCells() const;
 
   // Whether a cell holds a reservoir's water (setReservoir), which the
   // reservoir draws and tints itself.
@@ -161,6 +167,9 @@ private:
     // Whether a cell is open to the sky (runoff), 0 unknown, 1 no, 2 yes;
     // geometry only, so cleared when the brick is sampled again.
     std::array<u8, cells> sky{};
+    bool deviceOnly = false; // water, u and pressure are newer on the GPU
+    bool moving = false, hasBound = false, hasOpenNonBound = false;
+    u32 wetCount = 0;
     bool haloed = false;
     bool dirty = true; // changed on the CPU since the GPU last had it
   };
@@ -178,7 +187,7 @@ private:
   DensityFn density_;
   Gravity gravity_;
   Settings set_;
-  std::vector<Brick> bricks_;
+  mutable std::vector<Brick> bricks_;
   HashMap<u64, u32> index_;
   double added_ = 0, pending_ = 0;
   Reservoir reservoir_;
@@ -195,6 +204,10 @@ private:
   bool spillDirty_ = true;
   u32 stamp_ = 0, knownStamp_ = 0;
   GpuVolumeFlow* gpu_ = nullptr;
+  bool resident_ = false;
+  mutable bool summarized_ = false;
+  double gpuStored_ = 0, gpuMax_ = 0, gpuRms_ = 0;
+  std::optional<u32> runoffKey(Ref r);
   // Pressure history belongs to this flow, even when tests share a device.
   bool coldPressure_ = true;
   u32 convergedTicks_ = 0;

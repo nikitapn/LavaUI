@@ -1105,7 +1105,7 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
                                              : cms::VolumeFlow::uniform({0, -9.81, 0});
   flood->flow = std::make_unique<cms::VolumeFlow>(
       [vol](const vec3& p) { return vol->field.sample(p); }, gravity, settings);
-  if (flood->gpu) flood->flow->useGpu(flood->gpu.get());
+  if (flood->gpu) flood->flow->useGpu(flood->gpu.get(), true);
   return flood.release();
 }
 
@@ -1113,15 +1113,14 @@ void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
   if (!flood || !flood->gpu) return;
   if (flood->job.valid()) flood->job.wait();
   if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED) {
-    // All persistent simulation state has a CPU mirror. Release any
-    // unclaimed output and the old compute resources before device loss.
+    // Detach while the old device is alive so useGpu can snapshot the cells.
     flood->draw.reset();
     flood->flow->useGpu(nullptr);
     flood->gpu.reset();
     if (flood->vol->compute) {
       try {
         flood->gpu = std::make_unique<cms::GpuVolumeFlow>(*flood->vol->compute);
-        flood->flow->useGpu(flood->gpu.get());
+        flood->flow->useGpu(flood->gpu.get(), true);
       } catch (const std::exception& e) {
         std::fprintf(stderr, "[cms] flood device switch: %s\n", e.what());
       }
@@ -1222,6 +1221,9 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           };
           if (!count) affected = [](const cms::VolumeFlow::d3&, const cms::VolumeFlow::d3&) { return false; };
         }
+        // The cubemap lookup depends only on resolution. Level changes
+        // already invalidate the affected bricks through setReservoir.
+        const bool remap = !before || before->surface != lakes->surface || before->map.cells != lakes->map.cells;
         flood->applied = lakes;
         // Water over a cell centre: the map cell's settled level, above its
         // bed. The sea's cells too. The bed is the lowest lattice corner;
@@ -1232,11 +1234,11 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         // (water.glsl): only a shaft or cave deeper than that is the
         // solver's to fill and pay for.
         constexpr double kBedMargin = 4;
-        flow.setRunoff(lakes->surface && lakes->map.cells
-            ? cms::VolumeFlow::Runoff([lakes](const cms::VolumeFlow::d3& p) -> std::optional<u32> {
+        if (remap) flow.setRunoff(lakes->surface && lakes->map.cells
+            ? cms::VolumeFlow::Runoff([map = cms::WaterMap{.cells = lakes->map.cells}](const cms::VolumeFlow::d3& p) -> std::optional<u32> {
                 const double r = std::sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]);
                 if (!(r > 0)) return std::nullopt;
-                const size_t cell = lakes->map.cell(vec3(float(p[0] / r), float(p[1] / r), float(p[2] / r)));
+                const size_t cell = map.cell(vec3(float(p[0] / r), float(p[1] / r), float(p[2] / r)));
                 if (cell == ~size_t(0)) return std::nullopt;
                 return u32(cell);
               })

@@ -1,10 +1,9 @@
 #pragma once
 
 // VolumeFlow's substeps on a Vulkan compute queue (W6), pass by pass as
-// shaders/volume_flow.comp lays them out. The CPU keeps everything between
-// ticks: bricks, halos, reservoir classification, edits, pours, runoff and
-// the trade with the lakes. Each tick uploads the bricks it changed, runs
-// the tick's substeps on the device and reads the state back.
+// shaders/volume_flow.comp lays them out. The device retains cell water,
+// velocity and pressure. Per-brick summaries drive CPU halo expansion,
+// statistics and surface selection. Sparse trades feed the lakes.
 //
 // Water is fixed point on the device, a whole number of kQuantum m³, and
 // the CPU keeps it so too (VolumeFlow::Settings::quantum), so every
@@ -54,6 +53,7 @@ public:
   // publication when the current sparse domain or output budget is insufficient.
   std::unique_ptr<GpuFloodDraw> draw(const VolumeFlow& flow, vec3 focus, u32 graphicsFamily);
   float lastGpuMs() const { return lastGpuMs_; }
+  size_t lastReadbackBytes() const { return lastReadbackBytes_; }
   size_t deviceBytes() const { return deviceBytes_; }
 
 private:
@@ -69,13 +69,16 @@ private:
   void destroy(Buffer& b);
   void ensureCmds(u32 count);
   void submit(u32 count, VkSemaphore signal = VK_NULL_HANDLE);
+  friend class VolumeFlow;
+  void ensureReadback(VkDeviceSize bytes);
+  void download(const VolumeFlow& flow, const std::vector<u32>& ids);
   void reserve(u32 bricks);
   void tick(VolumeFlow& flow);
 
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
-  static constexpr u32 kPasses = 19, kBindings = 21; // plus one transient draw binding
+  static constexpr u32 kPasses = 20, kBindings = 21; // plus one transient draw binding
   VkPipeline surface_[3] = {};
   u32 maxRange_ = 0;
   u32 vertexBudget_ = 32768, indexBudget_ = 196608;
@@ -94,7 +97,7 @@ private:
   u32 capacity_ = 0;   // bricks the device buffers hold
   u32 uploaded_ = 0;   // bricks the device has seen
   float lastGpuMs_ = 0;
-  size_t deviceBytes_ = 0;
+  size_t deviceBytes_ = 0, lastReadbackBytes_ = 0;
 };
 
 } // namespace cms

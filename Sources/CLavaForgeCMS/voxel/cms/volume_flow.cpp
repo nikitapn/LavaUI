@@ -50,7 +50,18 @@ VolumeFlow::Gravity VolumeFlow::uniform(d3 g) { return {g, 0}; }
 
 VolumeFlow::Gravity VolumeFlow::towards(d3 centre, double g) { return {centre, g}; }
 
-void VolumeFlow::useGpu(GpuVolumeFlow* gpu) {
+void VolumeFlow::syncCells() const {
+  if (!summarized_) return;
+  std::vector<u32> ids;
+  for (u32 id = 0; id < bricks_.size(); ++id)
+    if (bricks_[id].deviceOnly) ids.push_back(id);
+  gpu_->download(*this, ids);
+  summarized_ = false;
+}
+
+void VolumeFlow::useGpu(GpuVolumeFlow* gpu, bool resident) {
+  syncCells();
+  resident_ = gpu && resident;
   gpu_ = gpu;
   coldPressure_ = true;
   previousDt_ = transportSpeed_ = 0;
@@ -332,6 +343,12 @@ void VolumeFlow::classify() {
     ZoneValue(0);
     return;
   }
+  if (summarized_) {
+    std::vector<u32> changedBricks;
+    for (u32 id : todo)
+      if (bricks_[id].deviceOnly) changedBricks.push_back(id);
+    gpu_->download(*this, changedBricks);
+  }
   spillDirty_ = true;
   std::vector<std::vector<std::pair<u32, double>>> deltas(todo.size());
   std::vector<u8> changed(todo.size());
@@ -367,6 +384,29 @@ void VolumeFlow::classify() {
   ZoneValue(todo.size());
 }
 
+std::optional<u32> VolumeFlow::runoffKey(Ref r) {
+  constexpr double sky = 32;
+  const double h = set_.spacing;
+  Brick& b = bricks_[r.brick];
+  const u32 c = r.cell;
+  const d3 down = downAt(r);
+  int axis = 0;
+  for (int a = 1; a < 3; ++a)
+    if (std::abs(down[a]) > std::abs(down[axis])) axis = a;
+  const int dir = down[axis] > 0 ? 1 : -1;
+  const Ref below = step(r, axis, dir);
+  if (below.valid() && (dir > 0 ? usable(r, below, axis) : usable(below, r, axis))) return std::nullopt;
+  if (!b.sky[c]) b.sky[c] = openUp(r, sky) ? 2 : 1;
+  if (b.sky[c] != 2) return std::nullopt;
+  const auto x = coords(r);
+  const d3 centre{(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h};
+  if (reservoir_) {
+    const auto s = reservoir_(centre);
+    if (s && s->depth > -0.5 * h) return std::nullopt;
+  }
+  return runoff_(centre);
+}
+
 // Water resting on open ground (rock, or the edge of the solver, below it
 // along gravity) with open sky above and no standing water over it leaves
 // for the surface solver: a stream out of a tunnel mouth runs on as surface
@@ -375,28 +415,11 @@ void VolumeFlow::classify() {
 void VolumeFlow::runoff() {
   if (!runoff_) return;
   ZoneScopedN("VolumeFlow runoff");
-  constexpr double sky = 32; // m of open space overhead
-  const double h = set_.spacing;
   for (const Ref r : active_) {
     Brick& b = bricks_[r.brick];
     const u32 c = r.cell;
     if (b.water[c] <= 0 || b.boundary[c]) continue;
-    const d3 down = downAt(r);
-    int axis = 0;
-    for (int a = 1; a < 3; ++a)
-      if (std::abs(down[a]) > std::abs(down[axis])) axis = a;
-    const int dir = down[axis] > 0 ? 1 : -1;
-    const Ref below = step(r, axis, dir);
-    if (below.valid() && (dir > 0 ? usable(r, below, axis) : usable(below, r, axis))) continue;
-    if (!b.sky[c]) b.sky[c] = openUp(r, sky) ? 2 : 1;
-    if (b.sky[c] != 2) continue;
-    const auto x = coords(r);
-    const d3 centre{(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h};
-    if (reservoir_) {
-      const auto s = reservoir_(centre);
-      if (s && s->depth > -0.5 * h) continue;
-    }
-    const auto key = runoff_(centre);
+    const auto key = runoffKey(r);
     if (!key) continue;
     exchange_[*key] -= b.water[c];
     exchanged_ -= b.water[c];
@@ -426,6 +449,7 @@ bool VolumeFlow::boundaryAt(i64 x, i64 y, i64 z) const {
 }
 
 float VolumeFlow::liquid(size_t brick, u32 cell) const {
+  if (bricks_[brick].deviceOnly) syncCells();
   const Brick& b = bricks_[brick];
   if (!(b.open[cell] > 0)) return kRock;
   return float(std::clamp(fraction({u32(brick), cell}), 0.0, 1.0));
@@ -433,6 +457,7 @@ float VolumeFlow::liquid(size_t brick, u32 cell) const {
 
 bool VolumeFlow::hasWater(size_t brick) const {
   const auto& b = bricks_[brick];
+  if (b.deviceOnly) return b.wetCount != 0;
   for (u32 c = 0; c < cells; ++c)
     if (b.water[c] > 0 && !b.boundary[c] && liquid(brick, c) > 0) return true;
   return false;
@@ -451,6 +476,7 @@ std::array<u32, 27> VolumeFlow::neighbourhood(const std::array<i32, 3>& key) con
 }
 
 float VolumeFlow::liquidAt(i64 x, i64 y, i64 z) const {
+  syncCells();
   const Ref r = at(x, y, z);
   return r.valid() ? liquid(r.brick, r.cell) : 0.0f;
 }
@@ -494,6 +520,7 @@ double VolumeFlow::sampleFace(bool previous, int axis, const d3& p) const {
 }
 
 double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
+  syncCells();
   const double h = set_.spacing;
   i64 from[3], to[3];
   for (int a = 0; a < 3; ++a) {
@@ -523,6 +550,7 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
 }
 
 void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
+  syncCells();
   ZoneScopedN("VolumeFlow setDensity");
   if (!density) throw std::invalid_argument("missing density");
   density_ = std::move(density);
@@ -608,9 +636,7 @@ void VolumeFlow::halo() {
   const size_t count = bricks_.size();
   for (u32 id = 0; id < count; ++id) {
     if (bricks_[id].haloed) continue;
-    u32 c = 0;
-    while (c < cells && !(bricks_[id].water[c] > 0 && !bricks_[id].boundary[c])) ++c;
-    if (c == cells) continue;
+    if (!hasWater(id)) continue;
     bricks_[id].haloed = true;
     const auto key = bricks_[id].key;
     for (int dz = -1; dz <= 1; ++dz)
@@ -1175,6 +1201,7 @@ void VolumeFlow::settle() {
 }
 
 double VolumeFlow::maxSpeed() const {
+  if (summarized_) return gpuMax_;
   double m = 0;
   for (u32 id = 0; id < bricks_.size(); ++id)
     for (int axis = 0; axis < 3; ++axis)
@@ -1189,6 +1216,7 @@ double VolumeFlow::maxSpeed() const {
 }
 
 double VolumeFlow::rmsSpeed() const {
+  if (summarized_) return gpuRms_;
   double weighted = 0, mass = 0;
   for (u32 id = 0; id < bricks_.size(); ++id) {
     for (u32 c = 0; c < cells; ++c)
@@ -1254,6 +1282,7 @@ void VolumeFlow::advance(u32 ticks) {
 }
 
 double VolumeFlow::stored() const {
+  if (summarized_) return gpuStored_;
   double s = 0;
   for (const auto& b : bricks_)
     for (u32 c = 0; c < cells; ++c)
@@ -1262,6 +1291,7 @@ double VolumeFlow::stored() const {
 }
 
 double VolumeFlow::volume(const d3& lo, const d3& hi, const Region& where) const {
+  syncCells();
   const double h = set_.spacing;
   double s = 0;
   for (u32 id = 0; id < bricks_.size(); ++id)

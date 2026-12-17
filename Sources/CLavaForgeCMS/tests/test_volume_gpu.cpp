@@ -35,10 +35,15 @@ VolumeFlow::Settings fixedPoint(double h) {
   return s;
 }
 
-GpuVolumeFlow& gpu() {
-  static GpuVolumeFlow device(test::headless().ctx);
-  return device;
-}
+class CmsVolumeGpu : public ::testing::Test {
+protected:
+  static inline std::unique_ptr<GpuVolumeFlow> solver;
+  static GpuVolumeFlow& gpu() {
+    if (!solver) solver = std::make_unique<GpuVolumeFlow>(test::headless().ctx);
+    return *solver;
+  }
+  static void TearDownTestSuite() { solver.reset(); }
+};
 
 // On the GPU every amount is a whole number of quanta: the books balance
 // exactly. The CPU reference moves any amount, and balances to rounding.
@@ -49,13 +54,82 @@ void checkBudget(const VolumeFlow& flow, bool exact) {
 
 } // namespace
 
-TEST(CmsVolumeGpu, RunoffVisitsWetCellsAcrossBrickBoundaries) {
+TEST_F(CmsVolumeGpu, ResidentGrowthAndSnapshotPreserveState) {
+  REQUIRE_GPU();
+  GpuVolumeFlow device(test::headless().ctx);
+  VolumeFlow flow(carve({{vec3(-16, -12, -16), vec3(16, 24, 16)}}),
+                  VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(1));
+  flow.useGpu(&device, true);
+  // A full 8³ brick holds 2^33 quanta, beyond a single uint.
+  ASSERT_EQ(flow.fill({0,0,0}, {8,8,8}), 512);
+  flow.advance(3);
+  const auto before = device.deviceBytes();
+  flow.activate({30,30,30}, {56,56,56});
+  flow.advance(2);
+  ASSERT_GT(device.deviceBytes(), before);
+  const double mass = flow.stored(), peak = flow.maxSpeed(), rms = flow.rmsSpeed();
+  EXPECT_EQ(mass, 512);
+  EXPECT_GT(peak, 0);
+  EXPECT_GT(rms, 0);
+  EXPECT_LE(device.lastReadbackBytes(), 2 * (20 + 88 * flow.brickCount()));
+  flow.syncCells();
+  EXPECT_GT(device.lastReadbackBytes(), 2 * (20 + 88 * flow.brickCount()));
+  EXPECT_EQ(flow.stored(), mass);
+  EXPECT_NEAR(flow.maxSpeed(), peak, 1e-5);
+  EXPECT_NEAR(flow.rmsSpeed(), rms, 1e-5);
+  flow.advance(2);
+  flow.setDensity(carve({{vec3(-16,-12,-16), vec3(16,24,16)}, {vec3(25), vec3(35)}}),
+                  {25,25,25}, {35,35,35});
+  flow.advance(1);
+  checkBudget(flow, true);
+  flow.useGpu(nullptr);
+  EXPECT_EQ(flow.stored(), mass);
+}
+
+TEST_F(CmsVolumeGpu, ReclassifyingOneResidentBrickBooksItsWaterOnce) {
+  REQUIRE_GPU();
+  VolumeFlow flow(carve({{vec3(-8,0,0), vec3(8,40,8)}}),
+                  VolumeFlow::uniform({0,-9.81,0}), fixedPoint(1));
+  flow.useGpu(&gpu(), true);
+  ASSERT_GT(flow.fill({-8,0,0}, {8,4,8}), 0);
+  flow.advance(3);
+  flow.setReservoir([](const d3& p) -> std::optional<VolumeFlow::Standing> {
+    if (p[0] < 0) return std::nullopt;
+    return VolumeFlow::Standing{12, 4 - p[1], p[1]};
+  }, [](const d3& lo, const d3&) { return lo[0] >= 0 && lo[1] == 0 && lo[2] == 0; });
+  flow.advance(1);
+  EXPECT_LT(flow.takeExchange().at(12), -200);
+  EXPECT_LT(gpu().lastReadbackBytes(), 2 * 512 * 24);
+  checkBudget(flow, true);
+  flow.advance(1);
+  checkBudget(flow, true);
+  const auto held = flow.stored();
+  flow.syncCells();
+  EXPECT_EQ(flow.stored(), held);
+}
+
+TEST_F(CmsVolumeGpu, DenseRunoffPreservesEveryTrade) {
+  REQUIRE_GPU();
+  VolumeFlow flow(carve({{vec3(-16,0,-16), vec3(16,48,16)}}),
+                  VolumeFlow::uniform({0,-9.81,0}), fixedPoint(1));
+  flow.useGpu(&gpu(), true);
+  const double poured = flow.fill({-16,0,-16}, {16,1,16});
+  flow.setRunoff([](const d3& p) -> std::optional<u32> { return p[0] < 0 ? 3 : 4; });
+  flow.advance(1);
+  const auto trades = flow.takeExchange();
+  EXPECT_EQ(trades.at(3), -poured/2);
+  EXPECT_EQ(trades.at(4), -poured/2);
+  EXPECT_GT(gpu().lastReadbackBytes(), 20 + 88 * flow.brickCount());
+  checkBudget(flow, true);
+}
+
+TEST_F(CmsVolumeGpu, RunoffVisitsWetCellsAcrossBrickBoundaries) {
   REQUIRE_GPU();
   // A single layer across four bricks. Turning on runoff after the
   // first tick must drain all four even when the halo is already dry.
   VolumeFlow flow(carve({{vec3(-1, 0, -1), vec3(1, 40, 1)}}),
                   VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(1));
-  flow.useGpu(&gpu());
+  flow.useGpu(&gpu(), true);
   const double poured = flow.fill({-1, 0, -1}, {1, 1, 1});
   ASSERT_GT(poured, 0);
   flow.advance(1);
@@ -70,11 +144,11 @@ TEST(CmsVolumeGpu, RunoffVisitsWetCellsAcrossBrickBoundaries) {
   checkBudget(flow, true);
 }
 
-TEST(CmsVolumeGpu, DryGrowthKeepsConvergedPressureAndPourRestartsIt) {
+TEST_F(CmsVolumeGpu, DryGrowthKeepsConvergedPressureAndPourRestartsIt) {
   REQUIRE_GPU();
   VolumeFlow flow(carve({{vec3(0.0f), vec3(2, 4, 2)}}),
                   VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
-  flow.useGpu(&gpu());
+  flow.useGpu(&gpu(), true);
   flow.fill({0, 0, 0}, {2, 1.5, 2});
   flow.advance(1);
   ASSERT_EQ(flow.stats().substeps, 1u);
@@ -97,7 +171,7 @@ TEST(CmsVolumeGpu, DryGrowthKeepsConvergedPressureAndPourRestartsIt) {
   checkBudget(flow, true);
 }
 
-TEST(CmsVolumeGpu, RestrictionPathsAgreeAcrossBrickBoundaries) {
+TEST_F(CmsVolumeGpu, RestrictionPathsAgreeAcrossBrickBoundaries) {
   REQUIRE_GPU();
   // A dam at x=0 with water spanning negative and positive y and z.
   // Exercise all six stencil directions and both buffer swaps repeatedly.
@@ -118,12 +192,12 @@ TEST(CmsVolumeGpu, RestrictionPathsAgreeAcrossBrickBoundaries) {
   EXPECT_NEAR(discharge(gpu()), reference, 0.01 * reference);
 }
 
-TEST(CmsVolumeGpu, APoolStaysAtRest) {
+TEST_F(CmsVolumeGpu, APoolStaysAtRest) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;
   const auto density = carve({{vec3(0.0f), vec3(2.0f, 3.0f, 2.0f)}});
   VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
-  flow.useGpu(&gpu());
+  flow.useGpu(&gpu(), true);
   const double water = flow.fill({0, 0, 0}, {2, 1.5, 2});
   ASSERT_GT(water, 5.9);
   flow.advance(40); // 2 s
@@ -136,14 +210,14 @@ TEST(CmsVolumeGpu, APoolStaysAtRest) {
 
 // The U-pipe of test_volume_flow.cpp: the far arm rises to the near one's
 // level on the GPU as on the CPU.
-TEST(CmsVolumeGpu, UPipeLevelsMatchTheReference) {
+TEST_F(CmsVolumeGpu, UPipeLevelsMatchTheReference) {
   REQUIRE_GPU();
   const auto density = carve({{vec3(-2, 0, -0.5f), vec3(-1, 4.5f, 0.5f)},
                               {vec3(1, 0, -0.5f), vec3(2, 4.5f, 0.5f)},
                               {vec3(-2, 0, -0.5f), vec3(2, 0.75f, 0.5f)}});
   const auto run = [&](bool onGpu) {
     VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
-    if (onGpu) flow.useGpu(&gpu());
+    if (onGpu) flow.useGpu(&gpu(), true);
     flow.fill({-2, 0, -0.5}, {-1, 3.5, 0.5});
     flow.fill({-1, 0, -0.5}, {2, 0.75, 0.5});
     flow.advance(400); // 20 s
@@ -160,12 +234,12 @@ TEST(CmsVolumeGpu, UPipeLevelsMatchTheReference) {
 
 // A block of water dropped into a basin: transport and settling move it
 // all down, exactly, on both.
-TEST(CmsVolumeGpu, AFallingBlockLandsAsOnTheReference) {
+TEST_F(CmsVolumeGpu, AFallingBlockLandsAsOnTheReference) {
   REQUIRE_GPU();
   const auto density = carve({{vec3(-2, 0, -2), vec3(2, 6, 2)}});
   const auto run = [&](bool onGpu) {
     VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
-    if (onGpu) flow.useGpu(&gpu());
+    if (onGpu) flow.useGpu(&gpu(), true);
     flow.fill({-0.5, 4, -0.5}, {0.5, 5, 0.5});
     flow.advance(60); // 3 s
     checkBudget(flow, onGpu);
@@ -179,7 +253,7 @@ TEST(CmsVolumeGpu, AFallingBlockLandsAsOnTheReference) {
 
 // test_volume_exchange.cpp's shaft: a lake at a fixed level fills the cave
 // through the reservoir's boundary cells, spill and exchange.
-TEST(CmsVolumeGpu, AShaftDrainsALakeAsOnTheReference) {
+TEST_F(CmsVolumeGpu, AShaftDrainsALakeAsOnTheReference) {
   REQUIRE_GPU();
   const Box lakeBox{vec3(-3, 2, -1), vec3(3, 6, 1)}, cave{vec3(-3, -1.5f, -1), vec3(3, 0.5f, 1)},
             shaft{vec3(-0.5f, 0, -0.5f), vec3(0.5f, 2.5f, 0.5f)};
@@ -192,7 +266,7 @@ TEST(CmsVolumeGpu, AShaftDrainsALakeAsOnTheReference) {
   };
   const auto run = [&](bool onGpu) {
     VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
-    if (onGpu) flow.useGpu(&gpu());
+    if (onGpu) flow.useGpu(&gpu(), true);
     flow.setReservoir(lake);
     flow.activate({-3, -1.5, -1}, {3, 3, 1});
     double given = 0;
@@ -215,7 +289,7 @@ TEST(CmsVolumeGpu, AShaftDrainsALakeAsOnTheReference) {
 }
 
 // Not a check: wall time per tick against active cells, CPU and GPU.
-TEST(CmsVolumeGpu, BenchmarkByActiveCells) {
+TEST_F(CmsVolumeGpu, BenchmarkByActiveCells) {
   REQUIRE_GPU();
   for (float half : {2.0f, 4.0f, 8.0f, 16.0f}) {
     const auto density = carve({{vec3(-half, 0, -half), vec3(half, 4, half)}});
@@ -224,7 +298,7 @@ TEST(CmsVolumeGpu, BenchmarkByActiveCells) {
     u32 substeps = 0, sweeps = 0;
     for (int onGpu = 0; onGpu < 2; ++onGpu) {
       VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), fixedPoint(0.25));
-      if (onGpu) flow.useGpu(&gpu());
+      if (onGpu) flow.useGpu(&gpu(), true);
       // A dam break: half the tank full, 2 m deep.
       flow.fill({-half, 0, -half}, {0, 2, half});
       flow.advance(2); // warm up and allocate
@@ -237,14 +311,14 @@ TEST(CmsVolumeGpu, BenchmarkByActiveCells) {
       sweeps = flow.stats().iterations;
       checkBudget(flow, onGpu);
     }
-    std::printf("volume flow: %zu wet cells, %zu bricks: CPU %.1f ms/tick, GPU %.1f ms/tick (%u substeps, %u fine sweeps over 20 ticks, %.1f MiB on device)\n",
-                cellsWet, bricks, ms[0], ms[1], substeps, sweeps, gpu().deviceBytes() / 1048576.0);
+    std::printf("volume flow: %zu wet cells, %zu bricks: CPU %.1f ms/tick, GPU %.1f ms/tick (%u substeps, %u fine sweeps over 20 ticks, %.1f MiB on device, %.1f KiB/tick readback)\n",
+                cellsWet, bricks, ms[0], ms[1], substeps, sweeps, gpu().deviceBytes() / 1048576.0, gpu().lastReadbackBytes() / (20.0 * 1024));
   }
 }
 
 // A long sloped dead-end tunnel carved from a tilted lake fills without
 // pressure/velocity blowup when the water hits the dead end, and settles.
-TEST(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
+TEST_F(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
   REQUIRE_GPU();
   const vec3 up = hlslpp::normalize(vec3(0.35f, 0.88f, 0.32f));
   const vec3 right = hlslpp::normalize(hlslpp::cross(up, vec3(0, 0, 1)));
@@ -278,7 +352,7 @@ TEST(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
   set.drag = 0.2;
   set.quantum = GpuVolumeFlow::kQuantum;
   VolumeFlow flow(density, VolumeFlow::uniform({-9.81 * up.x, -9.81 * up.y, -9.81 * up.z}), set);
-  flow.useGpu(&gpu());
+  flow.useGpu(&gpu(), true);
   flow.setReservoir(lake);
   const vec3 p0 = toWorld(12.0f, -2.0f, 0.0f);
   flow.activate({p0.x - 12, p0.y - 12, p0.z - 12}, {p0.x + 12, p0.y + 12, p0.z + 12});
@@ -296,12 +370,12 @@ TEST(CmsVolumeGpu, SlopedTunnelFillsAndSettlesWithoutBlowup) {
 }
 // Exercise the same semaphore handoff as the renderer, but inspect the
 // generated indirect command, vertex/index ranges and texels on the host.
-TEST(CmsVolumeGpu, SurfaceAndGridMatchAcrossBrickSeams) {
+TEST_F(CmsVolumeGpu, SurfaceAndGridMatchAcrossBrickSeams) {
   REQUIRE_GPU();
   const auto& ctx = test::headless().ctx;
   const int errors = test::gValidationErrors;
   VolumeFlow flow(carve({{vec3(-3,-2,-3),vec3(3,4,3)}}), VolumeFlow::uniform({0,-9.81,0}), fixedPoint(0.5));
-  flow.useGpu(&gpu());
+  flow.useGpu(&gpu(), true);
   flow.fill({-3,-2,-3}, {3,1,3});
   flow.advance(2);
   auto draw = gpu().draw(flow, vec3(0), ctx.queueFamily);

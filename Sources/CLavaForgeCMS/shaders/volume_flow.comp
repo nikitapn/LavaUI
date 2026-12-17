@@ -21,7 +21,7 @@ const uint P_ADVECT = 0, P_CLASSIFY = 1, P_ANCHOR = 2, P_ASSEMBLE = 3, P_SOR = 4
            P_MG_RESTRICT = 5, P_MG_COARSE = 6, P_MG_PROLONG = 7,
            P_CORRECT = 8, P_EXTRAP_INIT = 9, P_EXTRAP_FIND = 10, P_EXTRAP_SET = 11, P_SPILL = 12,
            P_OUT = 13, P_MOVE = 14, P_SETTLE_FIND = 15, P_SETTLE_MOVE = 16,
-           P_EXCHANGE = 17, P_MEASURE = 18;
+           P_EXCHANGE = 17, P_MEASURE = 18, P_SUMMARY = 19;
 #ifdef SUBGROUP_RESTRICT
 const uint PASS = P_MG_RESTRICT;
 #endif
@@ -254,7 +254,71 @@ float pressureSum(int b, ivec3 l, int i) {
   return sum;
 }
 
+// One 64-lane group per brick. A full brick can exceed 32 bits of
+// fixed-point water even when each cell fits comfortably in an int.
+shared uvec4 totals[64]; // water low/high, solver wet count, moving
+shared vec2 speeds[64];  // maximum wet donor speed, weighted square sum
+uvec4 combine(uvec4 a, uvec4 b) {
+  uint carry;
+  uint lo = uaddCarry(a.x, b.x, carry);
+  return uvec4(lo, a.y+b.y+carry, a.z+b.z, a.w|b.w);
+}
+
+void summarize() {
+  uint lane = gl_LocalInvocationIndex;
+  uint index = gl_WorkGroupID.x;
+  int b = int(activeBricks[index]);
+  uvec4 total = uvec4(0);
+  vec2 speed = vec2(0);
+  for (int z=0; z<8; ++z) {
+    ivec3 l = ivec3(gl_LocalInvocationID.xy, z);
+    int i = cellIndex(b,l);
+    uint mass = isBoundary(i) ? 0u : uint(water[i]);
+    bool moving = geo[i].x > 0.0 && any(notEqual(u[i].xyz,vec3(0)));
+    total = combine(total, uvec4(mass, 0, uint(mass > 0u), uint(moving)));
+    for (int axis=0; axis<3; ++axis) {
+      float v = u[i][axis];
+      if (v == 0.0) continue;
+      ivec3 low = l;
+      --low[axis];
+      int n = cellAt(b,low);
+      int donor = v > 0.0 ? n : i;
+      if (donor >= 0 && fraction(donor) >= kWet) speed.x = max(speed.x,abs(v));
+      float other = n >= 0 && !isBoundary(n) ? float(water[n]) : 0.0;
+      speed.y += 0.5 * (float(mass) + other) * v * v;
+    }
+    if (exch[i] != 0) {
+      // On overflow the host fetches the exchange field alone.
+      uint event = atomicAdd(stats[4],1u);
+      if (event < bricks*8u) {
+        uint at = 5u + 6u*bricks + 2u*event;
+        stats[at] = uint(i);
+        stats[at+1] = uint(exch[i]);
+      }
+    }
+  }
+  totals[lane] = total;
+  speeds[lane] = speed;
+  for (uint step=32u; step>0u; step>>=1) {
+    barrier();
+    if (lane < step) {
+      totals[lane] = combine(totals[lane], totals[lane+step]);
+      speeds[lane] = vec2(max(speeds[lane].x,speeds[lane+step].x), speeds[lane].y+speeds[lane+step].y);
+    }
+  }
+  if (lane == 0u) {
+    uint at = 5u + 6u*index;
+    for (uint j=0; j<4; ++j) stats[at+j] = totals[0][j];
+    stats[at+4] = floatBitsToUint(speeds[0].x);
+    stats[at+5] = floatBitsToUint(speeds[0].y);
+  }
+}
+
 void main() {
+  if (PASS == P_SUMMARY) {
+    summarize();
+    return;
+  }
   if (PASS == P_MG_COARSE) {
     // One lane per (y,z) pair, four lanes per brick. Guard the last
     // partial group before reading the packed list of active bricks.
@@ -768,7 +832,15 @@ void main() {
 
   if (PASS == P_EXCHANGE) {
     // A reservoir cell back to its level; the difference is traded.
-    if (!isBoundary(i)) return;
+    // Only the final substep hands resting water to surface flow.
+    // Non-reservoir cells use the spare target word as a runoff flag.
+    if (!isBoundary(i)) {
+      if (pc.slot != 0u && bound[i].y != 0 && water[i] > 0) {
+        exch[i] = -water[i];
+        water[i] = 0;
+      }
+      return;
+    }
     int target = bound[i].y;
     exch[i] += target - water[i];
     water[i] = target;

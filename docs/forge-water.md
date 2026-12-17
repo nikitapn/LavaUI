@@ -452,11 +452,11 @@ renderer's graphics queue or `queueMutex`. Set
 spacing (`0.25…4.0`), and `LAVA_FORGE_VOLUME_FLOW_CUBES=1` (`=2` with
 reservoir boundary cells) to render wet cells as inset debug cubes.
 
-The CPU keeps everything between ticks: bricks, halos, reservoir
-classification, edits, pours, runoff and the trade with the lakes. Each
-tick uploads only changed bricks, records one command buffer per substep
-(submitted individually so graphics frames can interleave cleanly), and
-reads back only active bricks in coalesced DMA runs.
+The worker keeps water, velocities and pressure on the device across
+ticks. The CPU owns brick topology, reservoir classification and edits.
+Each tick uploads changed bricks and submits one command buffer per
+substep so graphics frames can interleave. W6.6 below describes the
+summary sent back to the worker.
 
 - [`volume_flow.comp`](../Sources/CLavaForgeCMS/shaders/volume_flow.comp)
   holds every pass. Each pass uses the same packed `activeBricks[]`
@@ -512,8 +512,8 @@ reads back only active bricks in coalesced DMA runs.
   air or a reservoir are solved as sealed.
 - The same measurement pass finds the fastest face with water in its
   upstream cell after reservoir exchange. Even a single quantum counts.
-  These three maxima travel with the speed-limit counter in the existing
-  16-byte readback. The next tick uses that speed for CFL subdivision.
+  These three maxima travel with the speed-limit counter in the first
+  16 bytes of the tick summary. The next tick uses that speed for CFL subdivision.
   Each substep still limits transport to one cell. Backtraces through dry
   extrapolated velocities stay inside the one-brick sampling halo.
 
@@ -628,12 +628,58 @@ wait, and excludes simulation, CPU mesh conversion, renderer uploads
 and drawing. The seam test compares grid bytes, index count, surface
 height, normals and winding against a level pool across brick boundaries.
 
-Still open in W6:
-- Device memory is ~148 bytes a cell (~76 KiB a brick) against the 32
-  bytes the storage table assumes.
-- W6.6 still needs to remove the solver's packed active-brick readback.
-  The CPU uses that state for allocation, runoff, accounting and selecting
-  surface candidates. The mesh and grid themselves stay on the device.
+### W6.6 — GPU-resident simulation state
+
+The engine gives each flood exclusive use of its GPU solver. An 8×8
+workgroup reduces the eight Z layers of each active brick after the last
+substep. The normal transfer is **20 bytes per tick plus 88 bytes per
+active brick**, down from 16 bytes plus 14,336 bytes per active brick.
+The separate indirect draw header remains 32 bytes per publication.
+
+- Six words per brick give the exact water total, wet cell count, motion
+  flag, maximum wet donor speed and mass-weighted squared speed. Two
+  words with explicit carry hold the total in 2⁻²⁴ m³ units. The CPU uses
+  these summaries to expand halos, select active bricks, choose surface
+  candidates and report mass and speeds. RMS uses single-precision
+  partial sums.
+- When uploading geometry, the CPU identifies open ground with sky
+  above it and records the receiving surface cell. After measuring the
+  CFL speed, the GPU removes runoff once per tick. Runoff and reservoir
+  exchange share a signed list of cell IDs and amounts with capacity
+  for eight transfers per active brick on average. If it overflows,
+  the worker reads just the exchange field and accounts for it once.
+- Growing the allocation copies persistent buffers on the GPU. A new
+  neighbour can change a brick's topology while its CPU water is stale.
+  Such uploads skip water, velocity and pressure.
+- Changing reservoir levels downloads only resident bricks needing
+  reclassification. Pours, terrain edits, CPU mesh or grid fallback,
+  cell queries and device switches request a CPU snapshot. The worker
+  coalesces adjacent brick ranges and grows host readback storage on
+  demand. Standalone callers can retain an eager CPU mirror by using
+  the default `useGpu(device)` mode.
+
+Local RTX 3060 Laptop measurements with `CmsVolumeGpu.BenchmarkByActiveCells`
+at 0.25 m spacing, two warmup ticks followed by 20 timed ticks. Times
+cover simulation alone. Small cases varied between runs.
+
+| Wet cells | W6.5 ms/tick | W6.6 ms/tick | W6.6 KiB/tick | Substeps | Fine sweeps |
+|---:|---:|---:|---:|---:|---:|
+| 1,024 | 6.5 | 5.2 | 0.7 | 57 | 1,552 |
+| 4,096 | 5.3 | 5.6 | 2.8 | 56 | 1,648 |
+| 16,384 | 11.4 | 12.4 | 9.3 | 56 | 1,744 |
+| 65,536 | 17.9 | 14.8 | 29.6 | 56 | 1,648 |
+
+The 22 m falling sphere at 1 m spacing averaged **19.46 → 10.40 ms
+per tick** across two runs of 100 ticks per revision. This includes
+simulation (12.64 → 8.51 ms), GPU surface generation (2.48 → 1.89 ms)
+and CPU balance and speed queries (4.35 → 0.002 ms). It excludes rendering.
+Both versions took 221 substeps per run and ended at 1,232 bricks with
+exact volume balance. Fine sweeps changed from 6,688 to 6,736. The
+adaptive solve and floating-point speed measurements can differ slightly.
+
+Device storage remains above the proposed 32 bytes per cell. The solver
+reserves about 129 bytes per cell including scratch, plus the published
+mesh and optical grid. CPU brick arrays still reserve space for snapshots.
 
 ## Extending the water map
 

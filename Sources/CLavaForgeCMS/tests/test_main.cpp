@@ -1,3 +1,4 @@
+#include "headless_gpu.hpp"
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
 
@@ -9,5 +10,7 @@ int main(int argc, char **argv) {
     std::cout << "Running Voxel System Unit Tests...\n";
     std::cout << "=================================\n";
     
-    return RUN_ALL_TESTS();
+    const int result = RUN_ALL_TESTS();
+    cms::test::releaseHeadless();
+    return result;
 }

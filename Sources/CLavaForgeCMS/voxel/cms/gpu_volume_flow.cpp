@@ -24,9 +24,12 @@ enum Pass : u32 {
   P_ADVECT, P_CLASSIFY, P_ANCHOR, P_ASSEMBLE, P_SOR,
   P_MG_RESTRICT, P_MG_COARSE, P_MG_PROLONG,
   P_CORRECT, P_EXTRAP_INIT, P_EXTRAP_FIND, P_EXTRAP_SET, P_SPILL, P_OUT, P_MOVE,
-  P_SETTLE_FIND, P_SETTLE_MOVE, P_EXCHANGE, P_MEASURE,
+  P_SETTLE_FIND, P_SETTLE_MOVE, P_EXCHANGE, P_MEASURE, P_SUMMARY,
 };
 constexpr u32 kCells = VolumeFlow::cells;
+// Four solver counters, event count, six summary words per active
+// brick, then room for eight (cell, amount) trades per brick on average.
+constexpr VkDeviceSize summaryBytes(u32 count) { return (5 + 22 * count) * sizeof(u32); }
 constexpr u32 kAnchorPasses = 8;
 constexpr u32 kUnanchored = 255u << 16;
 // 2-level Galerkin Multigrid V-cycles per substep (8³ fine + 2³ coarse per brick).
@@ -131,6 +134,7 @@ GpuVolumeFlow::GpuVolumeFlow(const ComputeContext& ctx, bool allowSubgroups) : c
   for (u32 pass = 0; pass < kPasses; ++pass) {
     std::array<u32, 4> values{pass, 8, 8, 8};
     if (pass == P_MG_RESTRICT) values = {pass, 4, 4, 4};
+    if (pass == P_SUMMARY) values = {pass, 8, 8, 1};
     if (pass == P_SOR) values = {pass, 4, 8, 8};
     if (pass == P_MG_COARSE) values = {pass, 4 * kCoarseBricksPerGroup, 1, 1};
     VkSpecializationInfo spec{4, entries, sizeof(values), values.data()};
@@ -299,8 +303,7 @@ void GpuVolumeFlow::submit(u32 count, VkSemaphore signal) {
   }
 }
 
-// Device buffers for `bricks`, growing by half again; everything is sent
-// again after growing, from the CPU's copy.
+// Grow on the device. CPU mirrors can be many ticks behind.
 void GpuVolumeFlow::reserve(u32 bricks) {
   if (bricks <= capacity_) return;
   ZoneScopedN("GpuVolumeFlow reserve");
@@ -313,20 +316,48 @@ void GpuVolumeFlow::reserve(u32 bricks) {
   constexpr VkBufferUsageFlags storage =
     VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
   deviceBytes_ = 0;
-  for (u32 i = 1; i < kBindings; ++i) {
-    const VkDeviceSize bytes = i == B_STATS ? 16 : perBrick(i) * capacity;
-    make(device_[i], bytes, storage, Memory::Device);
-    deviceBytes_ += bytes;
+  Buffer previous[kBindings]{};
+  try {
+    for (u32 i = 1; i < kBindings; ++i) {
+      const VkDeviceSize bytes = i == B_STATS ? summaryBytes(capacity) : perBrick(i) * capacity;
+      switch (i) {
+        case B_NEAR: case B_KEYS: case B_GEO: case B_BOUND: case B_DEPTH:
+        case B_WATER: case B_U: case B_PRESSURE: case B_FLAGS:
+          std::swap(previous[i], device_[i]);
+          break;
+      }
+      make(device_[i], bytes, storage, Memory::Device);
+      deviceBytes_ += bytes;
+    }
+    if (uploaded_) {
+      const auto cmd = cmds_.front();
+      check(vkResetCommandBuffer(cmd, 0), "resize reset");
+      VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      check(vkBeginCommandBuffer(cmd, &begin), "resize begin");
+      barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+      for (u32 i = 1; i < kBindings; ++i) {
+        if (!previous[i].buffer) continue;
+        const VkBufferCopy copy{0, 0, perBrick(i) * uploaded_};
+        vkCmdCopyBuffer(cmd, previous[i].buffer, device_[i].buffer, 1, &copy);
+      }
+      check(vkEndCommandBuffer(cmd), "resize end");
+      submit(1);
+    }
+  } catch (...) {
+    for (auto& buf : previous) destroy(buf);
+    throw;
   }
+  for (auto& buf : previous) destroy(buf);
   // Uploads: near, keys, geo, bound, depth, water, u, pressure, flags, active list.
   VkDeviceSize up = 0;
   for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_ACTIVE}) up += perBrick(i);
   make(staging_, up * capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
-  // Readback: water, u, pressure, exchange (active bricks packed), plus stats.
-  const VkDeviceSize down = (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE) + perBrick(B_EXCH)) * capacity;
-  make(readback_, down + 16, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+  // Reserve just the compact transfer. Only CPU access or a dense
+  // exchange warrants a larger host allocation.
+  ensureReadback(summaryBytes(capacity));
   capacity_ = capacity;
-  uploaded_ = 0;
 
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet writes[kBindings]{};
@@ -394,18 +425,6 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   for (u32 id = 0; id < count; ++id)
     if (marks[id] & 1) below(id, 2);
 
-  // CPU runoff may have emptied cells since the final GPU exchange.
-  // Patch just their water. Keep dirty set for the next simulation tick.
-  std::vector<VkBufferCopy> patches;
-  auto* units = reinterpret_cast<i32*>(marks + count);
-  for (u32 id = 0; id < count; ++id) {
-    const auto& b = flow.bricks_[id];
-    if (!b.dirty) continue;
-    const auto stride = perBrick(B_WATER);
-    patches.push_back({count * sizeof(u32) + patches.size() * stride, id * stride, stride});
-    for (double v : b.water) *units++ = i32(std::llround(v / kQuantum));
-  }
-
   // The indirect command begins at byte zero. Only the 32-byte header
   // comes back to the worker to reject overflow before publication.
   out->indexOffset = 32 + vertexBudget_ * 32;
@@ -452,8 +471,6 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   vkCmdFillBuffer(cmd, out->buffer, out->gridOffset, VK_WHOLE_SIZE, 0);
   const VkBufferCopy ids{0, 0, count * sizeof(u32)};
   vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_ACTIVE].buffer, 1, &ids);
-  if (!patches.empty())
-    vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_WATER].buffer, u32(patches.size()), patches.data());
   barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
@@ -481,11 +498,62 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   return out;
 }
 
+void GpuVolumeFlow::ensureReadback(VkDeviceSize bytes) {
+  if (readback_.size < bytes)
+    make(readback_, bytes, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+}
+
+void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids) {
+  if (ids.empty()) return;
+  ZoneScopedN("GpuVolumeFlow snapshot");
+  ensureReadback((perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE)) * ids.size());
+  const auto cmd = cmds_.front();
+  check(vkResetCommandBuffer(cmd, 0), "snapshot reset");
+  VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd, &begin), "snapshot begin");
+  barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  VkDeviceSize offset = 0;
+  for (u32 binding : {B_WATER, B_U, B_PRESSURE}) {
+    const auto stride = perBrick(binding);
+    std::vector<VkBufferCopy> regions;
+    for (u32 id : ids) {
+      if (!regions.empty() && regions.back().srcOffset + regions.back().size == stride * id)
+        regions.back().size += stride;
+      else
+        regions.push_back({stride * id, offset, stride});
+      offset += stride;
+    }
+    vkCmdCopyBuffer(cmd, device_[binding].buffer, readback_.buffer, u32(regions.size()), regions.data());
+  }
+  barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  check(vkEndCommandBuffer(cmd), "snapshot end");
+  submit(1);
+  lastReadbackBytes_ += offset;
+  const auto* water = static_cast<const i32*>(readback_.mapped);
+  const auto* velocity = reinterpret_cast<const float*>(water + ids.size()*kCells);
+  const auto* pressure = velocity + 4*ids.size()*kCells;
+  parallelFor(ids.size(), [&](size_t k) {
+    auto& b = flow.bricks_[ids[k]];
+    for (u32 c = 0; c < kCells; ++c) {
+      const auto i = k*kCells + c;
+      b.water[c] = double(water[i]) * kQuantum;
+      for (int a = 0; a < 3; ++a) b.u[a][c] = velocity[4*i+a];
+      b.pressure[c] = pressure[i];
+    }
+    b.deviceOnly = false;
+  });
+}
+
 void GpuVolumeFlow::advance(VolumeFlow& flow, u32 ticks) {
   if (flow.set_.quantum != kQuantum)
     throw std::invalid_argument("GpuVolumeFlow needs Settings::quantum = GpuVolumeFlow::kQuantum");
+  lastReadbackBytes_ = 0;
   const auto start = std::chrono::steady_clock::now();
   for (u32 t = 0; t < ticks; ++t) tick(flow);
+  if (!flow.resident_) flow.syncCells();
   lastGpuMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
 
@@ -502,10 +570,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   const u32 count = u32(bricks.size());
   ZoneValue(count);
   if (!count) return;
-  if (count > capacity_) {
-    reserve(count);
-    for (auto& b : bricks) b.dirty = true;
-  }
+  reserve(count);
   for (u32 id = uploaded_; id < count; ++id) bricks[id].dirty = true;
 
   // Upload the changed bricks.
@@ -528,7 +593,12 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     ZoneScopedN("GpuVolumeFlow stage");
     ZoneValue(dirty.size());
     parallelFor(dirty.size(), [&](size_t k) {
-      const Brick& b = bricks[dirty[k]];
+      Brick& b = bricks[dirty[k]];
+      b.hasBound = b.hasOpenNonBound = false;
+      if (!b.deviceOnly) {
+        b.wetCount = 0;
+        b.moving = false;
+      }
       auto* near = reinterpret_cast<i32*>(at(0, k));
       for (u32 n = 0; n < 27; ++n) near[n] = b.near[n] == VolumeFlow::none ? -1 : i32(b.near[n]);
       auto* key = reinterpret_cast<i32*>(at(1, k));
@@ -541,17 +611,33 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       auto* pressure = reinterpret_cast<float*>(at(7, k));
       auto* flags = reinterpret_cast<u32*>(at(8, k));
       for (u32 c = 0; c < kCells; ++c) {
+        if (b.open[c] > 0) {
+          b.hasBound |= b.boundary[c] != 0;
+          b.hasOpenNonBound |= !b.boundary[c];
+          if (!b.deviceOnly) {
+            b.wetCount += b.water[c] > 0 && !b.boundary[c];
+            b.moving |= b.u[0][c] != 0 || b.u[1][c] != 0 || b.u[2][c] != 0;
+          }
+        }
         geo[4 * c] = b.open[c];
         for (int a = 0; a < 3; ++a) geo[4 * c + 1 + a] = b.area[a][c];
-        const i32 units = i32(std::llround(b.water[c] / q));
+        // Boundary targets are fixed between reclassifications.
+        const i32 units = !b.deviceOnly || b.boundary[c] ? i32(std::llround(b.water[c] / q)) : 0;
         bound[2 * c] = b.boundary[c];
         bound[2 * c + 1] = b.boundary[c] ? units : 0;
+        if (flow.runoff_ && !b.boundary[c] && b.open[c] > 0) {
+          if (auto key = flow.runoffKey({dirty[k], c})) {
+            b.source[c] = *key;
+            bound[2 * c + 1] = 1;
+          }
+        }
         depth[c] = b.depth[c];
+        flags[c] = kUnanchored;
+        if (b.deviceOnly) continue;
         water[c] = units;
         for (int a = 0; a < 3; ++a) u[4 * c + a] = float(b.u[a][c]);
         u[4 * c + 3] = 0;
         pressure[c] = float(b.pressure[c]);
-        flags[c] = kUnanchored;
       }
     });
   }
@@ -568,37 +654,17 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   // holding solver water, velocity, or reservoir cells adjacent to open
   // non-reservoir space, plus a halo of open neighbours wide enough for the
   // tick's substeps. Completely solid or dry bricks outside the halo stay idle.
-  std::vector<u8> hasOpen(count, 0), hasOpenNonBound(count, 0), hasBound(count, 0), mark(count, 0);
-  parallelFor(count, [&](size_t id) {
-    const Brick& b = bricks[id];
-    bool open = false, openNonBound = false, bound = false, activeSeed = false;
-    for (u32 c = 0; c < kCells; ++c) {
-      if (!(b.open[c] > 0.0f)) continue;
-      open = true;
-      if (b.boundary[c]) {
-        bound = true;
-      } else {
-        openNonBound = true;
-        if (b.water[c] > 0.0) activeSeed = true;
-      }
-      if (b.u[0][c] != 0.0 || b.u[1][c] != 0.0 || b.u[2][c] != 0.0) activeSeed = true;
-    }
-    hasOpen[id] = open ? 1 : 0;
-    hasOpenNonBound[id] = openNonBound ? 1 : 0;
-    hasBound[id] = bound ? 1 : 0;
-    if (activeSeed) mark[id] = 1;
-  });
+  std::vector<u8> mark(count, 0);
   for (u32 id = 0; id < count; ++id) {
-    if (!hasBound[id] || mark[id]) continue;
-    if (hasOpenNonBound[id]) {
+    const auto& b = bricks[id];
+    if (b.wetCount || b.moving || (b.hasBound && b.hasOpenNonBound)) {
       mark[id] = 1;
-      continue;
-    }
-    for (u32 n = 0; n < 27; ++n) {
-      const u32 nb = bricks[id].near[n];
-      if (nb != VolumeFlow::none && hasOpenNonBound[nb]) {
-        mark[id] = 1;
-        break;
+    } else if (b.hasBound) {
+      for (u32 nb : b.near) {
+        if (nb != VolumeFlow::none && bricks[nb].hasOpenNonBound) {
+          mark[id] = 1;
+          break;
+        }
       }
     }
   }
@@ -609,7 +675,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       if (!mark[id]) continue;
       for (u32 n = 0; n < 27; ++n) {
         const u32 nb = bricks[id].near[n];
-        if (nb != VolumeFlow::none && hasOpen[nb]) next[nb] = 1;
+        if (nb != VolumeFlow::none && (bricks[nb].hasOpenNonBound || bricks[nb].hasBound)) next[nb] = 1;
       }
     }
     mark = std::move(next);
@@ -620,6 +686,9 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     if (mark[id]) active.push_back(id);
   const u32 activeCount = u32(active.size());
   ZoneValue(activeCount);
+  if (!activeCount) {
+    flow.gpuStored_ = flow.gpuMax_ = flow.gpuRms_ = 0;
+  }
   if (activeCount == 0 && dirty.empty()) {
     flow.transportSpeed_ = 0;
     return;
@@ -669,8 +738,13 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           const u32 binding = sections[sec].binding;
           std::vector<VkBufferCopy> regions;
           regions.reserve(dirty.size());
-          for (size_t k = 0; k < dirty.size(); ++k)
+          for (size_t k = 0; k < dirty.size(); ++k) {
+            // Halo growth dirties neighbours' topology without changing
+            // their water or warm start. Never upload a stale CPU cache.
+            if (bricks[dirty[k]].deviceOnly &&
+                (binding == B_WATER || binding == B_U || binding == B_PRESSURE)) continue;
             regions.push_back({sections[sec].offset + perBrick(binding) * k, perBrick(binding) * dirty[k], perBrick(binding)});
+          }
           if (!regions.empty())
             vkCmdCopyBuffer(cmd, staging_.buffer, device_[binding].buffer, u32(regions.size()), regions.data());
         }
@@ -682,7 +756,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         // never run SETTLE_FIND and may still hold a previous transfer.
         vkCmdFillBuffer(cmd, device_[B_DROP].buffer, 0, perBrick(B_DROP) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_EXCH].buffer, 0, perBrick(B_EXCH) * count, 0);
-        vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, 16, 0);
+        vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, 20, 0);
         vkCmdFillBuffer(cmd, device_[B_CMAT].buffer, 0, perBrick(B_CMAT) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_CVEC].buffer, 0, perBrick(B_CVEC) * count, 0);
         barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -744,38 +818,11 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         dispatch(P_EXCHANGE);
         if (s + 1 == cmdCount) {
           dispatch(P_MEASURE);
+          if (flow.runoff_) dispatch(P_EXCHANGE, 1);
+          dispatch(P_SUMMARY);
           barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                   VK_ACCESS_TRANSFER_READ_BIT);
-          // Coalesce active brick IDs into contiguous DMA runs so inactive
-          // bricks are never copied across PCIe.
-          std::vector<std::pair<u32, u32>> runs; // (startBrick, runLength)
-          for (size_t k = 0; k < active.size();) {
-            const u32 start = active[k];
-            u32 len = 1;
-            while (k + len < active.size() && active[k + len] == start + len) ++len;
-            runs.emplace_back(start, len);
-            k += len;
-          }
-          VkDeviceSize down = 0;
-          const auto fetchActive = [&](u32 binding) {
-            const VkDeviceSize stride = perBrick(binding);
-            std::vector<VkBufferCopy> regions;
-            regions.reserve(runs.size());
-            VkDeviceSize dst = down;
-            for (const auto& [start, len] : runs) {
-              const VkDeviceSize bytes = stride * len;
-              regions.push_back({stride * start, dst, bytes});
-              dst += bytes;
-            }
-            if (!regions.empty())
-              vkCmdCopyBuffer(cmd, device_[binding].buffer, readback_.buffer, u32(regions.size()), regions.data());
-            down = dst;
-          };
-          fetchActive(B_WATER);
-          fetchActive(B_U);
-          fetchActive(B_PRESSURE);
-          fetchActive(B_EXCH);
-          const VkBufferCopy statCopy{0, down, 16};
+          const VkBufferCopy statCopy{0, 0, summaryBytes(activeCount)};
           vkCmdCopyBuffer(cmd, device_[B_STATS].buffer, readback_.buffer, 1, &statCopy);
           barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
                   VK_ACCESS_HOST_READ_BIT);
@@ -792,44 +839,26 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     return;
   }
 
-  // Back to the CPU's copy (packed for active bricks only), and the trade
-  // with the reservoirs into its books.
-  const VkDeviceSize nActive = activeCount;
-  std::vector<u32> wetCounts(activeCount);
-  const u32* stats = nullptr;
-  {
-    ZoneScopedN("GpuVolumeFlow readback");
-    ZoneValue(activeCount);
-    const auto* bytes = static_cast<const u8*>(readback_.mapped);
-    const auto* water = reinterpret_cast<const i32*>(bytes);
-    const auto* u = reinterpret_cast<const float*>(bytes + perBrick(B_WATER) * nActive);
-    const auto* pressure = reinterpret_cast<const float*>(bytes + (perBrick(B_WATER) + perBrick(B_U)) * nActive);
-    const auto* exch =
-      reinterpret_cast<const i32*>(bytes + (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE)) * nActive);
-    stats = reinterpret_cast<const u32*>(bytes + (perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE) +
-                                                  perBrick(B_EXCH)) * nActive);
-    std::vector<std::vector<std::pair<u32, double>>> localExch(activeCount);
-    parallelFor(activeCount, [&](size_t idx) {
-      const u32 id = active[idx];
-      Brick& b = bricks[id];
-      u32 wet = 0;
-      auto& ex = localExch[idx];
-      for (u32 c = 0; c < kCells; ++c) {
-        const size_t k = idx * kCells + c;
-        b.water[c] = double(water[k]) * q;
-        wet += water[k] > 0 && !b.boundary[c];
-        for (int a = 0; a < 3; ++a) b.u[a][c] = u[4 * k + a];
-        b.pressure[c] = pressure[k];
-        if (exch[k] && b.boundary[c]) ex.emplace_back(b.source[c], double(exch[k]) * q);
-      }
-      wetCounts[idx] = wet;
-    });
-    for (const auto& ex : localExch)
-      for (const auto& [src, v] : ex) {
-        flow.exchange_[src] += v;
-        flow.exchanged_ += v;
-      }
+  ZoneNamedN(summaryZone, "GpuVolumeFlow summaries", true);
+  lastReadbackBytes_ += summaryBytes(activeCount);
+  const auto* stats = static_cast<const u32*>(readback_.mapped);
+  const u32 events = stats[4];
+  double mass = 0, energy = 0;
+  flow.gpuMax_ = 0;
+  for (u32 k = 0; k < activeCount; ++k) {
+    Brick& b = bricks[active[k]];
+    const auto* row = stats + 5 + 6*k;
+    mass += double((u64(row[1]) << 32) | row[0]);
+    b.wetCount = row[2];
+    b.moving = row[3] != 0;
+    b.deviceOnly = true;
+    flow.stats_.liquid += b.wetCount;
+    flow.gpuMax_ = std::max(flow.gpuMax_, double(std::bit_cast<float>(row[4])));
+    energy += std::bit_cast<float>(row[5]);
   }
+  flow.gpuStored_ = mass * q;
+  flow.gpuRms_ = mass > 0 ? std::sqrt(energy / mass) : 0;
+  flow.summarized_ = true;
   flow.transportSpeed_ = std::bit_cast<float>(stats[3]);
   const double error = std::bit_cast<float>(stats[1]);
   const double rhs = std::bit_cast<float>(stats[2]);
@@ -846,17 +875,34 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   st.iterations += sorIterations;
   st.residual = std::max(st.residual, residual);
 
-  // Every brick holding solver water seeds the active list. Runoff
-  // needs its cells in allocation order only when surface flow is on.
-  flow.active_.clear();
-  for (size_t idx = 0; idx < active.size(); ++idx) {
-    st.liquid += wetCounts[idx];
-    if (!flow.runoff_ || !wetCounts[idx]) continue;
-    const u32 id = active[idx];
-    for (u32 c = 0; c < kCells; ++c)
-      if (bricks[id].water[c] > 0 && !bricks[id].boundary[c]) flow.active_.push_back({id, c});
+  const auto trade = [&](u32 i, i32 units) {
+    const double amount = double(units) * q;
+    flow.exchange_[bricks[i / kCells].source[i % kCells]] += amount;
+    flow.exchanged_ += amount;
+  };
+  if (events <= activeCount * 8) {
+    const auto* list = stats + 5 + 6*activeCount;
+    for (u32 i = 0; i < events; ++i) trade(list[2*i], std::bit_cast<i32>(list[2*i+1]));
+  } else {
+    // A broad spill may exceed the compact list. Recover every trade
+    // from the original signed field without downloading the solver.
+    ensureReadback(perBrick(B_EXCH) * count);
+    const auto cmd = cmds_.front();
+    check(vkResetCommandBuffer(cmd, 0), "exchange reset");
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(vkBeginCommandBuffer(cmd, &begin), "exchange begin");
+    const VkBufferCopy copy{0, 0, perBrick(B_EXCH)*count};
+    vkCmdCopyBuffer(cmd, device_[B_EXCH].buffer, readback_.buffer, 1, &copy);
+    barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    check(vkEndCommandBuffer(cmd), "exchange end");
+    submit(1);
+    lastReadbackBytes_ += copy.size;
+    const auto* amounts = static_cast<const i32*>(readback_.mapped);
+    for (u32 i = 0; i < count*kCells; ++i)
+      if (amounts[i]) trade(i, amounts[i]);
   }
-  flow.runoff();
 }
 
 } // namespace cms
