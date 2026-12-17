@@ -5,11 +5,8 @@
 // wet cell can be under water, so a hole drilled into a mountain below sea
 // level stays dry, as a sealed pit would.
 //
-// The flood (Priority-Flood, Barnes et al. 2014) runs on the planet asset's
-// own lattice, with seam vertices shared like SphereGrid's, but keeps only
-// a few bytes per vertex so a load can afford it. Water is a still
-// equilibrium, not a simulation: after an edit the whole lattice floods
-// again, in about a second at level 4.
+// Priority-Flood supplies the spill graph. Only the first flood fills the
+// lakes to their rims. Subsequent edits redistribute finite volumes.
 
 #include "voxel/cms/planet_asset.hpp"
 
@@ -67,7 +64,7 @@ public:
   // slot of a seam vertex). Conservative: a few miss the box.
   using Column = std::function<void(size_t slot, const vec3& direction)>;
   void columnsThrough(const vec3& lo, const vec3& hi, const Column& visit) const;
-  // How far edits moved the top of a slot's column; within a centimetre of
+  // Change all slots of a shared vertex together. Within a centimetre of
   // zero is none. Returns whether that changed anything.
   bool setDelta(size_t slot, float delta);
   void clearDeltas() { delta_.clear(); }
@@ -79,15 +76,51 @@ private:
   HashMap<u32, float> delta_;
 };
 
-// Where water stands on the ground with the sea at `seaLevel`. On unedited
-// ground: the sea is all ground at or below sea level, as level 1 erosion
-// counts it (erosion.cpp, drain()), and every enclosed depression above it
-// fills to the level it spills at. Edits move water but never make it: a
-// stretch flooded on the edited ground stays wet only if it reaches the
-// sea or water that stood on the unedited ground, so a trench through a
-// lake's rim lowers the lake and a dam raises it, a channel from the shore
-// lets the sea in, and a pit dug in dry land, below sea level or not,
-// stays dry.
+// One sample per physical vertex, including at cube seams. Its footprint
+// is the part of each touching cell nearest this corner in cube coordinates.
+struct WaterColumn {
+  u32 slot;
+  float bed;
+  double area; // m² at the datum
+  double volume = 0; // m³ held here when the next edit splits the basin
+  u32 pool = 0; // disconnected pools below an internal saddle have distinct IDs
+};
+
+struct WaterBasin {
+  // A basin drains through outlet to an earlier basin, or off the graph.
+  // Basin IDs are local to this flood. Lattice slots survive a reflood.
+  static constexpr u32 outside = ~u32(0);
+  u32 outlet = outside, downstream = outside;
+  float spill = 0;
+  double volume = 0, overflow = 0;
+  std::vector<WaterColumn> columns; // ascending bed height
+
+  // Capacity in m³ and its inverse for a connected pool, capped at spill.
+  double capacity(double elevation) const;
+  double elevation(double cubicMetres) const;
+};
+
+struct WaterState {
+  u32 cells = 0;
+  float seaLevel = 0;
+  double radius = 0;
+  std::vector<WaterBasin> basins;
+  // Ocean depths that differ from the original planet. Closing a channel
+  // can strand this water in a new finite basin.
+  HashMap<u32, float> oceanDepth;
+  double initial = 0, oceanIn = 0, oceanOut = 0, runoff = 0; // cumulative m³
+  double stored() const;
+  double error() const { return stored() + runoff + oceanOut - oceanIn - initial; }
+};
+
+struct WaterSnapshot {
+  WaterMap map;
+  WaterState state;
+};
+
+// With no previous state seed from the unedited terrain, then account for
+// any saved edits. A new sea level starts a fresh water state.
+WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const WaterState* previous = nullptr);
 WaterMap flood(const WaterGround& ground, double seaLevel);
 
 // The asset's elevation at `level` (or its finest, if coarser) flooded,
@@ -136,7 +169,7 @@ WaterChange changeWater(const WaterChange* before, float progress, WaterMap now,
 // The lowest ground at each cell's corners.
 std::vector<float> cellBeds(const WaterGround& ground);
 
-// The lakes' surfaces: a quad over every cell wet above the sea, its
+// One quad for each wet cell at a level different from the sea, its
 // corners on the sphere `radius + level` from the planet's centre, in
 // planet space. The sea is the ocean pass's to draw. Corners are found from
 // the lattice's integer cube coordinates, so cells either side of a seam

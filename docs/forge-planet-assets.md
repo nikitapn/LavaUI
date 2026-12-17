@@ -611,8 +611,8 @@ buffer:
   steps toward the eye, so ground a few decimetres under the sea does not
   z-fight it.
 
-Water stands only where the planet's water map says
-(`voxel/cms/water_map.cpp`). The engine floods the planet's elevation at
+The [basin solver](../Sources/CLavaForgeCMS/voxel/cms/water_basins.cpp)
+determines where water stands. The engine floods the planet's elevation at
 level 4, 1,024 cells per face edge or about 15 m, in about a second on a
 background thread. It does so when the ocean is turned on, the sea level
 moves or the planet changes, and keeps drawing the old map until the new
@@ -622,7 +622,7 @@ one lands:
   it. The bake carved no outlets for basins below sea level, so filling
   them to their rims instead turned 32% of `Refined.planet` into lake,
   against 0.9% this way.
-- Every other enclosed depression fills to the level it spills at
+- On the first flood every other enclosed depression fills to its spill level
   (Priority-Flood without an epsilon, so flats stay dry).
 - A cell is wet where any of its corners is, at its highest corner's level.
   The shoreline then falls inside wet cells and the terrain's own depth
@@ -635,9 +635,9 @@ drilled into a mountain below sea level stays dry and lake beds are seen
 through their lakes. A planet from a recipe alone has no elevation to
 flood, and keeps the sea everywhere below its level.
 
-Lakes get their own surfaces. The same background job turns every cell
-wet above the sea into a flat quad at its level (`lakeSurfaces`), with
-corners found from the lattice's integer cube coordinates. Cells either
+Lakes get their own surfaces. For each wet cell at a different level from
+the sea, `lakeSurfaces` builds a flat quad at that level. The corners
+come from the lattice's integer cube coordinates. Cells either
 side of a face seam therefore meet exactly, and a lake's cells share their
 corners: `Refined.planet` has 111,200 lake triangles. The engine uploads
 them as one mesh in planet space. `lake.frag` shades them with the sea's
@@ -648,11 +648,11 @@ buffer that holds the planet's frame is bound to fragments only. As with
 the sea, each quad covers a whole cell, and the shore's ground hides the
 rest of it by depth.
 
-Water follows voxel edits. It is a still equilibrium, not a fluid
-simulation: after an edit the whole lattice floods again in the background,
-and a breached lake jumps to its new level rather than flowing out. The
-flood's ground (`WaterGround`) is built once per planet from the asset's
-elevation, then the engine calls `lf_cms_ground_follow` each frame:
+Water follows voxel edits. After an edit the whole lattice floods again
+in the background to find the new equilibrium. The engine tracks finite
+lake volumes and animates the change in level after redistribution. The
+engine builds the flood's ground (`WaterGround`) once per planet from the
+asset's elevation and calls `lf_cms_ground_follow` each frame.
 
 - The volume logs the bounds of every geometry edit and undo, and takes a
   new epoch, unique across volumes, whenever its field is replaced. A new
@@ -664,12 +664,12 @@ elevation, then the engine calls `lf_cms_ground_follow` each frame:
   lattice never sees, and an absolute height would step by that much at
   every edit's rim. The fall starts above both the box and the unedited
   ground, so an edit under the surface, a cave, changes nothing.
-- Edits move water but never make it. The edited ground floods from what
-  is still sea, and each stretch it wets stays wet only if it reaches that
-  sea or water that stood on the unedited ground. A trench through a
-  lake's rim lowers the lake, and a dam raises it. A cut into the shore
-  fills at the water's level, and a channel from the coast lets the sea
-  in. A pit dug in dry land stays dry, even below sea level.
+- The [W1 basin graph](forge-water.md#w1-implementation) transfers spills
+  to lower lakes and ultimately the sea. Raising a rim increases capacity.
+  Digging a dry pit adds no water. A dam across a lake displaces water
+  and can split it. Undo restores the terrain with the remaining water.
+  A channel from the coast lets the sea in. Closing it leaves a finite
+  pool that can subsequently drop below sea level.
 
 Following runs on the loop thread, which edits the volume, and waits while
 a generation or cut is in flight. The flood copies the ground, so the next
@@ -700,12 +700,10 @@ simulating the flow:
 Unoptimised, the flood after an edit took 10–20 s instead of about 1 s.
 
 One ocean is drawn per frame, for the first planet with a sea level. The
-grass rule's shoreline is still the datum, not the sea level. Still to
-come:
-
-- Rivers.
-
-The map is a height per column, so a flooded cave under rock reads as dry.
+grass rule still uses the datum for its shoreline. A single height per
+column cannot distinguish a lake from a cave beneath it. The
+[planetary water roadmap](forge-water.md) covers rivers, underground
+flow and saving water volumes to disk.
 
 ## Identity and format policy
 

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <functional>
 #include <optional>
+#include <random>
 
 #include <gtest/gtest.h>
 
@@ -225,6 +226,9 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   };
   EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "nothing edited yet";
   EXPECT_NEAR(lakeLevel(), 160.0f, 0.5f);
+  auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
+  ASSERT_TRUE(initial) << error;
+  lf_cms_water_trim(initial);
 
   // A trench of spheres from the crater's middle out past its rim, open to
   // the sky above the rim (a buried tunnel would not count) with its floor
@@ -239,11 +243,35 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   EXPECT_EQ(lf_cms_ground_follow(ground, volume), 1);
   EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "read once";
   EXPECT_NEAR(lakeLevel(), 100.0f, 0.5f);
+  auto* draining = lf_cms_ground_water(ground, 0, initial, 1, error, sizeof error);
+  ASSERT_TRUE(draining) << error;
+  lf_cms_water_destroy(initial);
+  lf_cms_water_trim(draining);
+  const auto drained = lf_cms_water_stats(draining);
+  EXPECT_GT(drained.ocean_out, 0);
+  EXPECT_GT(drained.stored, 0);
+  EXPECT_NEAR(drained.error, 0, 1e-6);
+  EXPECT_GT(lf_cms_water_seconds(draining), 0);
 
   for (u32 k = 0; k < strokes; ++k) lf_cms_undo(volume);
   EXPECT_EQ(lf_cms_ground_follow(ground, volume), 1);
   EXPECT_NEAR(lakeLevel(), 160.0f, 0.5f) << "the rim is back";
 
+  // Undo restores the rim and displaces any water left in the trench.
+  // The result must be independent of how far the animation progressed.
+  auto* restored = lf_cms_ground_water(ground, 0, draining, 0, error, sizeof error);
+  ASSERT_TRUE(restored) << error;
+  const auto stats = lf_cms_water_stats(restored);
+  auto* settled = lf_cms_ground_water(ground, 0, draining, 1, error, sizeof error);
+  ASSERT_TRUE(settled) << error;
+  EXPECT_DOUBLE_EQ(stats.stored, lf_cms_water_stats(settled).stored);
+  EXPECT_DOUBLE_EQ(stats.ocean_out, lf_cms_water_stats(settled).ocean_out);
+  EXPECT_LE(stats.stored, drained.stored + 1e-6);
+  EXPECT_GT(stats.stored, 0);
+  EXPECT_NEAR(stats.error, 0, 1e-6);
+  lf_cms_water_destroy(settled);
+  lf_cms_water_destroy(draining);
+  lf_cms_water_destroy(restored);
   lf_cms_ground_destroy(ground);
   lf_cms_destroy(volume);
   lf_cms_planet_destroy(planet);
@@ -327,4 +355,206 @@ TEST(CmsWaterMap, AChangeInterruptedStartsFromWhatIsShown) {
   EXPECT_LT(refill.seconds, drain.seconds);
   // Nothing changing settles at once.
   EXPECT_TRUE(changeWater(&settled, 1, flood(before, 0), cellBeds(before)).settled());
+}
+
+namespace {
+// A horizontal section across the middle of +X. High ground surrounds
+// the profile. Its first vertex is the only sea outlet.
+WaterGround section(std::vector<float> beds) {
+  return WaterGround(16, 1000, [&](u32 face, u32 i, u32 j) {
+    return face == 0 && j == 8 && i >= 1 && i <= beds.size() ? beds[i - 1] : 100.0f;
+  });
+}
+
+void raise(WaterGround& ground, u32 i, float amount) {
+  ground.setDelta(8 * 17 + i, amount);
+}
+
+void balanced(const WaterState& state) {
+  EXPECT_NEAR(state.error(), 0, 1e-9 * std::max(1.0, state.initial + state.oceanIn));
+  for (const auto& basin : state.basins) {
+    double sum = 0;
+    for (const auto& c : basin.columns) {
+      EXPECT_GE(c.volume, 0);
+      sum += c.volume;
+    }
+    EXPECT_NEAR(sum, basin.volume, 1e-9 * std::max(1.0, basin.volume));
+  }
+}
+} // namespace
+
+TEST(CmsWaterBasins, CapacityUsesTheWetPartOfEachCell) {
+  const auto lake = settleWater(section({-1, 10, 10, 10, 10, 10, 10, 2}), 0);
+  ASSERT_EQ(lake.state.basins.size(), 1u);
+  const auto& basin = lake.state.basins[0];
+  // One vertex at the centre of +X. Its four quarter cells span
+  // [-1/16, 1/16]² on the unit cube face.
+  const double area = 4e6 * std::atan(1.0 / (16 * std::sqrt(258.0)));
+  EXPECT_NEAR(basin.volume, 8 * area, 1e-8);
+  EXPECT_EQ(basin.capacity(1), 0);
+  EXPECT_NEAR(basin.capacity(5), 3 * area, 1e-8);
+  EXPECT_NEAR(basin.elevation(3 * area), 5, 1e-10);
+  EXPECT_EQ(basin.elevation(10 * area), 10);
+  EXPECT_EQ(basin.capacity(20), basin.volume);
+  balanced(lake.state);
+}
+
+TEST(CmsWaterBasins, ADeeperBedAndHigherRimDoNotCreateWater) {
+  auto ground = section({-1, 10, 2, 5});
+  auto lake = settleWater(ground, 0);
+  const double initial = lake.state.stored();
+  raise(ground, 2, 20);
+  raise(ground, 3, -3);
+  raise(ground, 4, -3);
+  const auto after = settleWater(ground, 0, &lake.state);
+  ASSERT_EQ(after.state.basins.size(), 1u);
+  const auto& basin = after.state.basins.front();
+  EXPECT_EQ(basin.spill, 30);
+  EXPECT_NEAR(basin.volume, initial, 1e-8);
+  EXPECT_NEAR(basin.elevation(basin.volume), 7, 1e-8);
+  EXPECT_EQ(after.map.at(0, 3, 8), 7);
+  EXPECT_EQ(settleWater(ground, 0).map.level, after.map.level) << "saved edits on first load";
+  balanced(after.state);
+}
+
+TEST(CmsWaterBasins, DamSplitsAndRejoinsWithoutRefilling) {
+  auto ground = section({-1, 10, 2, 2, 2, 2, 2, 2, 2, 2, 2});
+  auto lake = settleWater(ground, 0);
+  const double initial = lake.state.stored();
+  raise(ground, 2, 25);
+  raise(ground, 7, 40);
+  const auto split = settleWater(ground, 0, &lake.state);
+  ASSERT_EQ(split.state.basins.size(), 2u);
+  EXPECT_GT(split.state.basins[0].volume, 0);
+  EXPECT_GT(split.state.basins[1].volume, 0);
+  EXPECT_NEAR(split.state.stored(), initial, 1e-8);
+  balanced(split.state);
+  raise(ground, 7, 0);
+  const auto joined = settleWater(ground, 0, &split.state);
+  ASSERT_EQ(joined.state.basins.size(), 1u);
+  EXPECT_NEAR(joined.state.stored(), initial, 1e-8);
+  EXPECT_FLOAT_EQ(joined.map.at(0, 7, 8), 10);
+  balanced(joined.state);
+}
+
+TEST(CmsWaterBasins, OverflowFillsTheDownstreamLakeBeforeReachingTheOcean) {
+  auto ground = section({-1, 15, 4, 4, 25, 3, 3});
+  const auto seed = settleWater(ground, 0);
+  ASSERT_EQ(seed.state.basins.size(), 2u);
+  EXPECT_EQ(seed.state.basins[1].downstream, 0u);
+  EXPECT_EQ(seed.state.basins[1].outlet, 8 * 17 + 5);
+  raise(ground, 2, 3);
+  raise(ground, 5, -5);
+  const auto spill = settleWater(ground, 0, &seed.state);
+  ASSERT_EQ(spill.state.basins.size(), 2u);
+  const auto& lower = spill.state.basins[0];
+  EXPECT_GT(lower.volume, seed.state.basins[0].volume);
+  EXPECT_EQ(lower.elevation(lower.volume), 18);
+  EXPECT_GT(spill.state.oceanOut, 0);
+  EXPECT_NEAR(spill.state.oceanOut, lower.overflow, 1e-8);
+  balanced(spill.state);
+  ground.clearDeltas();
+  const auto restored = settleWater(ground, 0, &spill.state);
+  EXPECT_EQ(restored.map.at(0, 6, 8), 20) << "restoring the upper rim cannot undo discharge";
+  balanced(restored.state);
+}
+
+TEST(CmsWaterBasins, ClosingASeaChannelStrandsItsWater) {
+  auto ground = section({-1, 10, 10, 10, 10});
+  raise(ground, 2, -15);
+  raise(ground, 3, -15);
+  raise(ground, 4, -15);
+  auto open = settleWater(ground, 0);
+  EXPECT_EQ(open.map.at(0, 3, 8), 0);
+  raise(ground, 2, 0);
+  const auto closed = settleWater(ground, 0, &open.state);
+  EXPECT_GT(closed.state.oceanIn, 0);
+  EXPECT_NEAR(closed.map.at(0, 3, 8), 0, 1e-6);
+  balanced(closed.state);
+  raise(ground, 3, -17);
+  raise(ground, 4, -17);
+  auto deeper = settleWater(ground, 0, &closed.state);
+  EXPECT_FLOAT_EQ(deeper.map.at(0, 3, 8), -2);
+  EXPECT_FALSE(lakeSurfaces(changeWater(nullptr, 1, deeper.map, {}), 1000).indices.empty());
+  balanced(deeper.state);
+  raise(ground, 2, -15);
+  const auto reopened = settleWater(ground, 0, &deeper.state);
+  EXPECT_EQ(reopened.state.stored(), 0);
+  EXPECT_NEAR(reopened.state.oceanOut, closed.state.oceanIn, 1e-8);
+  balanced(reopened.state);
+}
+
+TEST(CmsWaterBasins, SeamAndDryPlanetRunoffAreCountedOnce) {
+  const auto before = edited(128, [](const vec3&) { return std::nullopt; });
+  const auto lake = settleWater(before, -1000);
+  ASSERT_EQ(lake.state.basins.size(), 1u);
+  const double area = 2 * std::acos(-1.0) * 1e6 * (1 - std::cos(0.15));
+  EXPECT_NEAR(lake.state.stored(), area * 140, area * 140 * 0.02);
+  const auto cut = settleWater(edited(128, trench), -1000, &lake.state);
+  EXPECT_GT(cut.state.runoff, 0);
+  EXPECT_EQ(cut.state.oceanOut, 0);
+  balanced(cut.state);
+}
+
+TEST(CmsWaterBasins, AnInternalRidgeKeepsANewPitDryUntilWaterReachesIt) {
+  auto ground = section({-1, 10, 3, 15, 20, 20});
+  const auto lake = settleWater(ground, 0);
+  raise(ground, 2, 15);
+  raise(ground, 5, -19);
+  raise(ground, 6, -19);
+  auto isolated = settleWater(ground, 0, &lake.state);
+  ASSERT_EQ(isolated.state.basins.size(), 1u) << "the ridge is below the outer spill";
+  EXPECT_EQ(isolated.map.at(0, 2, 8), 10);
+  EXPECT_EQ(isolated.map.at(0, 5, 8), WaterMap::kDry);
+  balanced(isolated.state);
+  raise(ground, 4, -7);
+  auto spilling = settleWater(ground, 0, &isolated.state);
+  EXPECT_EQ(spilling.map.at(0, 2, 8), 8);
+  EXPECT_GT(spilling.map.at(0, 5, 8), 1);
+  EXPECT_LT(spilling.map.at(0, 5, 8), 8);
+  balanced(spilling.state);
+  raise(ground, 4, -14);
+  auto joined = settleWater(ground, 0, &spilling.state);
+  EXPECT_EQ(joined.map.at(0, 3, 8), joined.map.at(0, 5, 8));
+  EXPECT_GT(joined.map.at(0, 5, 8), 1);
+  balanced(joined.state);
+}
+
+TEST(CmsWaterBasins, RepeatedEditsPreserveVolumeAndDrainDownstream) {
+  std::mt19937 random(14);
+  WaterGround ground(16, 1500, [](u32 face, u32 i, u32 j) {
+    return face == 0 && i == 1 && j == 1 ? -1 : 1 + int((face * 557 + i * 71 + j * j) % 21);
+  });
+  auto snapshot = settleWater(ground, 0);
+  for (u32 step = 0; step < 100; ++step) {
+    SCOPED_TRACE(step);
+    for (u32 k = 0; k < 24; ++k) {
+      const u32 face = random() % 6, i = 1 + random() % 15, j = 1 + random() % 15;
+      if (face == 0 && i == 1 && j == 1) continue;
+      ground.setDelta((face * 17 + j) * 17 + i, float(int(random() % 31) - 15));
+    }
+    snapshot = settleWater(ground, 0, &snapshot.state);
+    balanced(snapshot.state);
+    for (size_t i = 0; i < snapshot.state.basins.size(); ++i) {
+      const auto& b = snapshot.state.basins[i];
+      EXPECT_TRUE(b.downstream == WaterBasin::outside || b.downstream < i);
+      EXPECT_LE(b.volume, b.capacity(b.spill));
+    }
+  }
+}
+
+TEST(CmsWaterBasins, DrainingOneArmDoesNotTransferWaterAcrossAnExposedRidge) {
+  auto ground = section({-1, 10, 3, 3, 6, 3, 3});
+  auto lake = settleWater(ground, 0);
+  raise(ground, 2, 15);
+  raise(ground, 5, 9);
+  const auto separated = settleWater(ground, 0, &lake.state);
+  const auto far = separated.map.at(0, 6, 8);
+  EXPECT_LT(far, 15);
+  raise(ground, 2, -10);
+  const auto drained = settleWater(ground, 0, &separated.state);
+  EXPECT_EQ(drained.map.at(0, 3, 8), WaterMap::kDry);
+  EXPECT_EQ(drained.map.at(0, 6, 8), far);
+  EXPECT_GT(drained.state.oceanOut, 0);
+  balanced(drained.state);
 }

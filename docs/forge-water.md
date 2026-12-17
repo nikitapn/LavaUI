@@ -1,0 +1,340 @@
+# Forge planetary water
+
+**W1 implemented.** Forge tracks finite lake volumes in memory and
+[draws the resulting water levels](forge-planet-assets.md#ocean). W2–W8
+are proposed work. The existing scene and save formats remain unchanged.
+
+The first end-to-end test is a lake above a dry cave. Dig through the lake
+bed from below. Water should fall into the cave, run through a tunnel and
+emerge in a lower valley. Fly into orbit, save, reload and come back. The
+upper lake should have lost exactly the water now in transit and downstream,
+within a measured numerical tolerance. Plug the tunnel and the remaining
+water should back up.
+
+Two rules guide the design.
+
+1. **Every cubic metre has one owner.** A change in level follows from a
+   change in volume or available space. Moving between representations
+   transfers ownership once.
+2. **Activity drives simulation.** The camera selects rendering detail.
+   A moving flood keeps advancing out of view. A quiet lake costs little
+   even when the camera is on its shore.
+
+## Three ways to represent water
+
+| Region | Authoritative state | Initial resolution target | Update target |
+|---|---|---|---|
+| Ocean and settled lakes | Fixed ocean level, finite basin volumes and outlets | 15–60 m basin lattice | On topology changes and exchanges |
+| Rivers and overland floods | Water depth and discharge across cell edges | 2–15 m surface cells | 5–30 Hz |
+| Tunnels, overhangs and waterfalls | Liquid fraction and face velocities in sparse 3D bricks | 0.5–2 m cells | 30–60 Hz |
+
+These are starting points for benchmarks. The solvers share a simulation
+clock and can take smaller steps for stability. A lake can use all three
+representations at once in disjoint regions.
+
+```text
+ Upper lake  ⇄  Shoreline breach  ⇄  Tunnel       Valley  ⇄  Lower lake
+ Reservoir      Surface tiles       3D bricks    Tiles      Reservoir
+                                        └─ Fall ──▲
+```
+
+For background on coupling local 3D flow to large expanses of surface
+water, see [Chentanez, Müller and Kim](https://diglib.eg.org/items/e8fb33da-d8a6-4b58-bc8d-87a65e2a42f4).
+Forge also needs to preserve connections under solid terrain and across
+unloaded regions.
+
+## W1 implementation
+
+[Water basins](../Sources/CLavaForgeCMS/voxel/cms/water_basins.cpp) run on
+the existing water worker for planets backed by a `.planet` asset. The
+first solve fills natural depressions on the original terrain to their
+spill elevations, then applies any saved terrain edits. Later solves
+start from the last accepted `WaterState`. The renderer can interpolate
+between maps without affecting that state.
+
+- Priority-Flood records the first entry to each depression and follows
+  the drainage path across dry ground to a downstream basin or the ocean.
+  Process basins upstream first so a spill can fill a lower lake before
+  leaving the graph. Ties use lattice order. Each solve rebuilds the whole
+  graph. Basin IDs are local to that solve.
+- Each physical vertex owns the adjacent quarter cells up to their
+  midpoints in cube coordinates. Compute each footprint from its solid
+  angle times the squared datum radius. Sum the pieces across seams once.
+  This approximates a sloping shoreline with columns of constant bed
+  height. A wet corner only contributes its own footprint.
+- Sort columns by bed elevation. The capacity at level `h` is the sum of
+  `area × max(0, h − bed)` up to the spill. Below the rim, neighbouring
+  pools may still be separated by a ridge. Sweep the beds from low to
+  high to find where pools join. Only excess above a saddle can reach
+  the other side. Once submerged, the pools share a level.
+- Carry water forward by column. A new wall displaces water into the
+  surviving parts of its old pool in proportion to their old volumes.
+  Exposed water follows its drainage path. A channel open to the sea
+  stays at the sea level. Cutting it off leaves finite water behind.
+- `lf_cms_water_stats` reports the basin count and the balance in m³.
+  Initial volume plus water received from the fixed sea should equal
+  stored volume plus water returned to the sea and runoff through the
+  lowest outlet on planets without a sea. The fixed sea itself lies
+  outside this accounting.
+
+W1 computes an equilibrium after each accepted edit batch. A spill
+arrives downstream in that solve. The visible animation shows the change
+in levels. W2 will transport water over time. A buried tunnel still has
+no effect on the surface lattice.
+
+Undo restores terrain and redistributes the current water. It cannot
+recover water already lost downstream. Renderer replacement retains the
+snapshot. Loading a scene, disabling and re-enabling the ocean or
+changing sea level starts a new water state. Saving water history awaits
+W7.
+
+Run the [water tests](../Sources/CLavaForgeCMS/tests/test_water_map.cpp)
+from the repository root with a configured Meson build.
+
+```sh
+ninja -C build Sources/CLavaForgeCMS/cms_tests
+build/Sources/CLavaForgeCMS/cms_tests --gtest_filter='CmsWater*'
+```
+
+## Extending the water map
+
+Keep the geometry edit log and field epoch used by
+[`lf_cms_ground_follow`](../Sources/CLavaForgeCMS/lava_forge_cms.cpp).
+Give the simulation its own cursor over the original 3D edit bounds,
+including undo. Today's column-top comparison can miss a tunnel entirely.
+Wake intersecting water and inspect adjacent openings even when every
+column top is unchanged. Ignore paint-only edits. Sample the composed
+[`BrickField`](../Sources/CLavaForgeCMS/voxel/cms/field.hpp) under its
+existing access rules and pass immutable geometry updates to the worker.
+Both CMS and Dual Contouring should give the same fluid boundaries.
+
+## Reservoirs and outlets
+
+Store each settled lake's volume in double precision, together with a
+monotone capacity curve giving volume below each elevation. Invert the
+curve to recover the current surface elevation. Exclude space owned by
+active tiles and bricks. Recompute affected portions when terrain changes.
+
+An outlet records which regions it connects, the height and open area
+of its entrance, and the discharge through it. Surface flow begins when
+the lake rises above a spill point. A submerged tunnel can drain a lake
+well below that point. Keep the 3D solver responsible for a new tunnel
+until its connectivity and pressure response are known.
+
+When a dam splits a basin, assign the existing water on each side using
+the old wetted geometry. When basins connect, let them exchange water
+through the opening. Merge them only once they settle at a common level.
+This preserves the time it takes to drain through a narrow passage.
+
+Treat the ocean as a fixed-level boundary initially. Record every cubic
+metre it supplies or receives. Only a connected opening can admit seawater
+into a newly excavated cavity. The sea-level control changes this boundary
+and wakes affected shores.
+
+## Surface flow
+
+Extract the water and flux passes from the CPU
+[erosion solver](../Sources/CLavaForgeCMS/voxel/cms/erosion_tile.cpp)
+and its [Vulkan counterpart](../Sources/CLavaForgeCMS/shaders/erosion_tile.comp).
+Start with their virtual-pipe model. Keep the terrain fixed and disable
+the baker's rain, evaporation, sediment exchange and imposed inflows.
+
+Use the difference in free-surface elevation to accelerate flow. Carry
+discharge forward between steps so water has momentum. Limit total outflow
+to the volume available upstream. Update each cell using its local area.
+
+```text
+volume       = depth × area
+volume_next  = volume + dt × (sum_incoming_discharge − sum_outgoing_discharge)
+depth_next   = volume_next / area
+```
+
+The baker lets water drain off a tile. At runtime each shared edge has one
+signed discharge, including across cube faces. Map edge orientation and
+tangent directions through the seam. Wake a dry neighbour before the
+front crosses it. If its terrain page is still loading, retain the water
+upstream and defer the exchange. A missing page must never drain a river.
+
+Promote a region to 3D where a single free surface fails, for example at
+a shaft, a waterfall lip or two vertically separated channels. Use the
+actual terrain near narrow cuts. A 15 m surface cell can hide a 1 m trench.
+
+## Volumetric flow
+
+Use a sparse staggered grid (MAC) with volume-of-fluid transport (VOF).
+The [MAC formulation](https://basilisk.fr/src/navier-stokes/mac.h) places
+pressure at cell centres and normal velocities on faces.
+[Geometric VOF transport](https://basilisk.fr/src/vof.h) tracks how much
+liquid crosses each face while keeping a sharp water-air interface.
+
+Use planet-local Cartesian coordinates and `8³` cells per brick. Align
+bricks to the terrain lattice, with independent allocation and resolution.
+Start with uniform spacing in each connected active region. Address bricks
+by stable spatial coordinates and spacing, independent of render chunk IDs.
+
+| Quantity | Location | Lifetime |
+|---|---|---|
+| Fraction of open space filled by liquid | Cell centre | Persistent |
+| Normal velocity | One owner per shared face | Persistent while moving |
+| Open volume and open area | Cell and face | Derived from terrain, cached |
+| Pressure, divergence and transport buffers | Solver workspace | Rebuilt as needed |
+
+Cell water volume is the liquid fraction times the open volume. A rock
+wall closes faces to flow. Newly excavated space starts empty. Adding rock
+displaces existing water into connected open space. If an edit seals a
+completely full chamber with nowhere to displace the water, preserve the
+excess explicitly until the editor's policy for such edits is settled.
+
+### One substep
+
+1. Refresh dirty geometry and neighbour data. Include a halo around the
+   wet front so flow can enter previously dry bricks.
+2. Advect velocity and apply gravity toward the planet centre. Use
+   `-g * normalize(p)` for planet-local position `p` near the surface.
+3. Solve pressure across connected liquid cells, including brick seams.
+   Enforce zero normal flow through stationary rock, atmospheric pressure
+   at exposed water and hydrostatic pressure at reservoir boundaries.
+4. Correct face velocities to remove divergence. Record the residual.
+5. Transport liquid with those velocities. Use one bounded volume transfer
+   per face and update both cells. Choose substeps from speed, cell size
+   and open capacity so a thin cut cell cannot empty beyond its contents.
+6. Wake newly reached regions, evaluate sleep criteria and publish dirty
+   surfaces at the end of a complete tick.
+
+A U-shaped pipe is the first pressure test. Water must rise in the far
+arm and settle at equal levels under equal air pressure. Initially treat
+air as vented. Trapped air pockets, compressibility and cavitation are
+outside the first solver.
+
+Forge's existing [wax solver](../Sources/CLavaForgeRender/volumes.cpp)
+provides compute and surface extraction examples. Its particle density
+constraint, bottle walls and thermal forces are specific to the lamp.
+Build a CPU water reference before porting the expensive passes to Vulkan.
+
+## Exchange between solvers
+
+At each shared boundary, agree on orientation, opening area and a common
+time interval. Exchange water height or pressure and normal velocity.
+Choose one solver to compute the signed discharge. Integrate it over its
+substeps, limit the transfer by available water and receiving capacity,
+then apply equal and opposite volume changes. Carry the corresponding
+momentum into the receiving solver. A coarse edge receives the sum of
+the transfers on the fine faces covering it.
+
+For example, a tunnel carrying 3 m³/s for 0.2 s takes 0.6 m³ from the
+lake. If 0.4 m³ exits into the valley during that interval, the tunnel
+holds an extra 0.2 m³. The downstream solver must receive only the 0.4 m³
+that actually reached the exit.
+
+Change ownership at tick boundaries. To promote a patch, measure its
+water, remove that capacity and volume from its old owner, and initialise
+the new cells with the same volume and compatible velocities. Fill only
+connected open space. A sealed cave under a lake stays dry. Reverse the
+transfer when the patch settles and the simpler representation can
+preserve its topology. Keep separate pools under the same roof distinct.
+
+Track the following balance in double precision after every tick and
+across save boundaries. Count sleeping and paged-out water under its owner.
+
+```text
+expected = initial finite volume + net ocean inflow + sources − sinks
+held     = reservoirs + surface tiles + 3D bricks + pending displacement
+error    = held − expected
+```
+
+Report absolute and relative error, pressure residual, active cells,
+substeps and solve time. Test small local exchanges separately so an
+error in a cave cannot disappear into a planet-wide relative tolerance.
+
+## Scheduling and storage
+
+Run a fixed simulation clock per planet, independently of viewport
+refresh. The engine queues edits and consumes complete snapshots tagged
+with field epoch and simulation tick. Discard obsolete publications after
+field replacement. Keep simulation state separate from renderer resources
+so changing the view or recreating the device cannot reset a flood.
+
+Dry regions need no liquid payload. Active regions include moving water
+and its neighbours. Sleep a region after sustained low velocity and low
+boundary exchange, then wake it on edits, inflow or changes in neighbouring
+pressure. A motionless full pipe can still transmit pressure. Retain its
+connection when simplifying it, or keep it in the pressure solve.
+
+At 16,384 m half-extent and brick depth 13 the terrain's finest cell is
+0.5 m. A dense grid would contain 65,536³ cells and consume 4 PiB at
+16 bytes per cell. The following estimates assume 32 bytes per active
+cell and exclude halos, additional solver buffers, indexes and meshes.
+
+| Active bricks | Cells | Raw storage |
+|---:|---:|---:|
+| 1,000 | 512,000 | 15.6 MiB |
+| 5,000 | 2,560,000 | 78.1 MiB |
+| 10,000 | 5,120,000 | 156.3 MiB |
+| 50,000 | 25,600,000 | 781.3 MiB |
+
+Budget active simulation separately from terrain residency. Coarsen
+distant surface flow conservatively when necessary. If the work still
+exceeds budget, expose simulation lag and carry time forward. Never
+evict moving water as though it had settled.
+
+### Proposed save layout
+
+| File | Role |
+|---|---|
+| `.planet` | Shared baked elevation and erosion channels |
+| `.procedural` | Shared generation rules, including caves |
+| `.cms` | Authored terrain edits |
+| `.water` | Per-world water state at a completed simulation tick |
+
+Follow the [voxel paging design](forge-voxel-paging.md) for spatial page
+indexes, raw or Zstd payloads, XXH3 checksums and incremental commits.
+Save basin volumes and connectivity, changed surface tiles and discharges,
+sleeping pools, active liquid fractions and velocities, pending displacement
+and the conservation totals. Rebuild pressure, geometry caches and meshes.
+
+Bind the water snapshot to the source identities, simulation settings
+and exact terrain edit revision. A source ID alone cannot distinguish
+two different tunnels dug into the same planet. Commit both snapshots
+before publishing the scene's reference to the pair. Retain the previous
+complete pair through recovery. A missing referenced save or a mismatch
+must be reported before attaching water. Initialise from Priority-Flood
+only for a new water state.
+
+## Rendering
+
+Keep the analytic ocean, lake meshes and [shared water shading](../Sources/CLavaForgeRender/shaders/water.glsl).
+Draw moving surface tiles as patches and extract local 3D water surfaces
+with Surface Nets. Mask coarse surfaces where finer geometry owns the
+same water. Match water heights at patch borders and suppress interfaces
+against solid rock. Use visual interpolation between simulation snapshots
+without feeding interpolated levels back into physics.
+
+Replace the direction-only underwater query in volumetric regions with
+a position query. For attenuation, measure the water traversed along the
+view ray. A camera in a dry cave beneath a lake should see dry rock, while
+a submerged camera in the same tunnel should see through water up to the
+exit surface. Drive foam and spray from fast flow and impacts later.
+
+## Implementation sequence
+
+| Phase | Deliverable | Acceptance check |
+|---|---|---|
+| W1 | Basin graph, capacity curves and volume accounting | A dam changes capacity. Digging a dry pit adds no water. Splitting and rejoining a lake preserves volume. |
+| W2 | Persistent surface flow and shared tile edges | A dam-break front crosses a cube seam, wets dry tiles and continues off-screen. A lake at rest stays still. |
+| W3 | CPU sparse MAC and VOF reference | A U-pipe equalises across bricks. A sealed cave stays dry until opened. Repeat under rotated gravity. |
+| W4 | Local water surfaces and underwater queries | View a waterfall from above and below. A dry chamber under a lake receives no underwater tint. |
+| W5 | Two-way reservoir, surface and 3D exchange | Run the lake-to-cave test. Reverse flow, close the outlet and compare the volume balance through repeated ownership changes. |
+| W6 | Vulkan acceleration | Compare discharge, volume error, pressure residual and wet fronts against the CPU reference. Benchmark time and memory by active cell count. |
+| W7 | Sleeping, paging and coordinated saves | Evict quiet regions, save mid-flood, interrupt a commit and recover a consistent pair. Compare continued flow with an uninterrupted run. |
+| W8 | Weather, springs and visual detail | Account for rain and evaporation. Visual spray must not duplicate simulated water. |
+
+Use the W1 synthetic basins and prototype the W3 U-pipe before fixing the
+surface solver's boundary API. These tests establish how the reservoir
+and pressure solver exchange water. Keep the current ocean path available
+throughout development.
+
+Before fixing the file format, decide whether editor undo should also rewind
+simulation time, how to handle edits that displace more water than a
+sealed cavity can accept, and how to identify a terrain revision across
+save compaction. Benchmark the pressure solve and the smallest reliable
+tunnel width before choosing default brick budgets and cell sizes.

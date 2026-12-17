@@ -101,6 +101,7 @@ final class Engine: @unchecked Sendable {
     /// whenever the planet, its sea level or its ground changes; until the
     /// new map lands, the old one keeps drawing.
     private struct WaterMapKey: Equatable {
+        var generation: UUID
         var planet: String
         var seaLevel: Float
         /// How many times edits have changed the node's ground.
@@ -115,6 +116,10 @@ final class Engine: @unchecked Sendable {
         deinit { lf_cms_ground_destroy(handle) }
     }
     private struct NodeGround {
+        let generation = UUID()
+        // Keep accepted volumes across renderer replacement. Loading a
+        // scene creates a new ground even for the same path and node ID.
+        var previous: BuiltWater?
         var planet: String
         var ground: Ground?
         var edits = 0
@@ -125,8 +130,6 @@ final class Engine: @unchecked Sendable {
         var texture: Int32
         var cells: UInt32
         var lakes: UInt32 // 0 without lakes
-        /// Kept for the next change to start from what this one shows.
-        var water: BuiltWater
         /// When the change began (systemUptime) and how long it takes.
         var started: Double
         var seconds: Float
@@ -155,7 +158,7 @@ final class Engine: @unchecked Sendable {
     private static let waterMapLevel: UInt32 = 4
 
     private func buildGround(node id: Int32, planet path: String) {
-        guard let planet = planets[path] else { return }
+        guard let planet = planets[path], let generation = grounds[id]?.generation else { return }
         // `planet` stays alive while the closure holds it.
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
@@ -163,7 +166,7 @@ final class Engine: @unchecked Sendable {
                 .map { Ground($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
-                guard grounds[id]?.planet == path else { return }
+                guard grounds[id]?.generation == generation else { return }
                 guard let built else {
                     log("water ground: \(message)")
                     return
@@ -185,7 +188,7 @@ final class Engine: @unchecked Sendable {
         let shown = waterMaps[id].flatMap {
             $0.key.planet == key.planet && $0.key.seaLevel == key.seaLevel ? $0 : nil
         }
-        let previous = shown?.water
+        let previous = grounds[id]?.previous
         let progress = shown?.progress(at: ProcessInfo.processInfo.systemUptime) ?? 1
         buildingWaterMaps.insert(id)
         DispatchQueue.global(qos: .utility).async { [self] in
@@ -197,7 +200,7 @@ final class Engine: @unchecked Sendable {
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
                 buildingWaterMaps.remove(id)
-                guard let wanted = wantedWaterMaps[id] else { return }
+                guard let wanted = wantedWaterMaps[id], grounds[id]?.generation == wanted.generation else { return }
                 if wanted != key {
                     requestWaterMap(node: id, key: wanted)
                     return
@@ -232,7 +235,8 @@ final class Engine: @unchecked Sendable {
                 }
                 lf_cms_water_trim(built.handle)
                 if let old = waterMaps[id] { destroyWaterMap(old) }
-                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes, water: built,
+                grounds[id]?.previous = built
+                waterMaps[id] = WaterMap(key: key, texture: texture, cells: cells, lakes: lakes,
                                          started: ProcessInfo.processInfo.systemUptime,
                                          seconds: lf_cms_water_seconds(built.handle))
                 dirty = true
@@ -255,10 +259,11 @@ final class Engine: @unchecked Sendable {
             grounds[node.id] = NodeGround(planet: path)
             buildGround(node: node.id, planet: path)
         }
-        if let ground = grounds[node.id]?.ground {
+        if let generation = grounds[node.id]?.generation, let ground = grounds[node.id]?.ground {
             // -1 while the volume generates or cuts: the next frame retries.
             if let volume, lf_cms_ground_follow(ground.handle, volume) == 1 { grounds[node.id]?.edits += 1 }
-            let key = WaterMapKey(planet: path, seaLevel: seaLevel, edits: grounds[node.id]?.edits ?? 0)
+            let key = WaterMapKey(generation: generation, planet: path, seaLevel: seaLevel,
+                                  edits: grounds[node.id]?.edits ?? 0)
             if wantedWaterMaps[node.id] != key { requestWaterMap(node: node.id, key: key) }
         }
         return waterMaps[node.id].flatMap { $0.key.planet == path ? $0 : nil }
@@ -1104,6 +1109,10 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
+        for map in waterMaps.values { destroyWaterMap(map) }
+        waterMaps.removeAll()
+        wantedWaterMaps.removeAll()
+        grounds.removeAll()
         planets = newPlanets
         recipes = newRecipes
         authored = loaded

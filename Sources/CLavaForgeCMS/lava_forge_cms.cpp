@@ -719,6 +719,8 @@ double lf_cms_planet_outer_radius(const LFCmsPlanet* planet) {
 }
 
 struct LFCmsWater {
+  cms::WaterState state;
+  cms::ContentId planet;
   cms::WaterChange change;
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
@@ -727,6 +729,7 @@ struct LFCmsWater {
 
 struct LFCmsGround {
   cms::WaterGround ground;
+  cms::ContentId planet;
   // The volume and field epoch the edits were last read from, and how
   // many of its log's entries.
   const LFCmsVolume* volume = nullptr;
@@ -738,7 +741,7 @@ LFCmsGround* lf_cms_planet_ground(const LFCmsPlanet* planet, uint32_t level, cha
                                   size_t error_capacity) {
   try {
     if (!planet) throw std::invalid_argument("missing planet");
-    return new LFCmsGround{cms::WaterGround::ofPlanet(planet->asset, level)};
+    return new LFCmsGround{cms::WaterGround::ofPlanet(planet->asset, level), planet->asset.source().id};
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
     return nullptr;
@@ -844,8 +847,12 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     if (!ground) throw std::invalid_argument("missing ground");
     if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
     auto water = std::make_unique<LFCmsWater>();
-    water->change = cms::changeWater(previous ? &previous->change : nullptr, progress,
-                                     cms::flood(ground->ground, sea_level),
+    water->planet = ground->planet;
+    if (previous && (previous->planet != ground->planet || previous->state.seaLevel != float(sea_level) ||
+                     previous->state.cells != ground->ground.cells())) previous = nullptr;
+    auto snapshot = cms::settleWater(ground->ground, sea_level, previous ? &previous->state : nullptr);
+    water->state = std::move(snapshot.state);
+    water->change = cms::changeWater(previous ? &previous->change : nullptr, progress, std::move(snapshot.map),
                                      cms::cellBeds(ground->ground));
     const cms::LakeMesh lakes = cms::lakeSurfaces(water->change, ground->ground.radius());
     water->atlas = water->change.rgba();
@@ -862,6 +869,12 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     writeError(error, error_capacity, e.what());
     return nullptr;
   }
+}
+
+LFCmsWaterStats lf_cms_water_stats(const LFCmsWater* water) {
+  if (!water) return {};
+  const auto& s = water->state;
+  return {u32(s.basins.size()), s.initial, s.stored(), s.oceanIn, s.oceanOut, s.runoff, s.error()};
 }
 
 float lf_cms_water_seconds(const LFCmsWater* water) { return water ? water->change.seconds : 0; }
