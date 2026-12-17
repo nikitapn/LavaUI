@@ -530,6 +530,7 @@ void GpuBrickMesher::submit(const std::function<void(VkCommandBuffer)>& record) 
     if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
     check(vkQueueSubmit(ctx_.queue, 1, &si, fence_), "submit");
   }
+  ZoneScopedN("GPU brick mesh wait fence");
   check(vkWaitForFences(ctx_.device, 1, &fence_, VK_TRUE, ~0ull), "wait");
 }
 

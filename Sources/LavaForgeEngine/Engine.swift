@@ -58,6 +58,10 @@ final class Engine: @unchecked Sendable {
         var chunkMeshes: [UInt32: CmsMesh] = [:]
         var upload: CmsUpload?
         var replaceAll = true
+        /// Stats captured when the last cut was published. lf_cms_stats
+        /// waits for a cut in flight, so per-frame readers (the HUD) use
+        /// these instead of asking: a remesh takes hundreds of milliseconds.
+        var publishedStats: LFCmsStats?
         var config: VoxelConfig
         var useGpu: Bool = false
         var dualContour: Bool = false
@@ -453,7 +457,7 @@ final class Engine: @unchecked Sendable {
                 case -1: log("flood: \(cText(error))")
                 default: break
                 }
-                tradeWithLakes(id, &flood)
+                traceZone("Engine: trade with lakes") { tradeWithLakes(id, &flood) }
                 if !flood.sleeping && !flood.waitingForLakes {
                     flood.owed = min(flood.owed + delta, 2 * Self.floodTick)
                     var ticks = UInt32(flood.owed / Self.floodTick)
@@ -2112,9 +2116,7 @@ final class Engine: @unchecked Sendable {
         var cmsTriangles: UInt32 = 0
         var cmsLiveBricks: UInt32 = 0
         var cmsCachedBricks: UInt32 = 0
-        if let vid = voxelID, let entry = cmsVolumes[vid] {
-            var st = LFCmsStats()
-            lf_cms_stats(entry.vol, &st)
+        if let vid = voxelID, let entry = cmsVolumes[vid], let st = entry.publishedStats {
             hasVoxel = true
             cmsRemeshMs = st.last_remesh_ms
             cmsAssembleMs = st.last_assemble_ms
@@ -2180,6 +2182,7 @@ final class Engine: @unchecked Sendable {
     }
 
     private func reportVoxelStats(nodeID: Int32, _ st: LFCmsStats) {
+        cmsVolumes[nodeID]?.publishedStats = st
         let reasons: [UInt32] = [
             st.reason_counts.0, st.reason_counts.1, st.reason_counts.2,
             st.reason_counts.3, st.reason_counts.4, st.reason_counts.5,
@@ -2217,7 +2220,7 @@ final class Engine: @unchecked Sendable {
         for id in Array(cmsVolumes.keys) {
             guard var entry = cmsVolumes[id] else { continue }
             if entry.upload == nil {
-                let status = lf_cms_poll(entry.vol)
+                let status = traceZone("Engine: CMS poll") { lf_cms_poll(entry.vol) }
                 if status == -1 { continue }
                 if status == -2 {
                     log("CMS remesh failed for node \(id)")
@@ -2750,7 +2753,13 @@ final class Engine: @unchecked Sendable {
     }
 
     func tick(delta: Double) {
-        if let renderer, !cmsVolumes.isEmpty { advanceCmsChunks(renderer: renderer) }
+        traceZone("Engine: tick") { tickTraced(delta: delta) }
+    }
+
+    private func tickTraced(delta: Double) {
+        if let renderer, !cmsVolumes.isEmpty {
+            traceZone("Engine: advance CMS chunks") { advanceCmsChunks(renderer: renderer) }
+        }
         if let renderer, lf_renderer_poll_shaders(renderer) > 0 {
             dirty = true
         }
@@ -2767,11 +2776,13 @@ final class Engine: @unchecked Sendable {
             // Drive flow even if the camera is in orbit. Publish at most
             // five full atlases per second while this path is experimental.
             if Self.surfaceFlow {
-                for (id, key) in wantedWaterMaps {
-                    guard let previous = grounds[id]?.previous, lf_cms_water_moving(previous.handle) != 0 else { continue }
-                    grounds[id]?.pendingFlowTime += delta
-                    if (grounds[id]?.pendingFlowTime ?? 0) >= max(0.2, Self.flowTick) && !buildingWaterMaps.contains(id) {
-                        requestWaterMap(node: id, key: key)
+                traceZone("Engine: surface flow") {
+                    for (id, key) in wantedWaterMaps {
+                        guard let previous = grounds[id]?.previous, lf_cms_water_moving(previous.handle) != 0 else { continue }
+                        grounds[id]?.pendingFlowTime += delta
+                        if (grounds[id]?.pendingFlowTime ?? 0) >= max(0.2, Self.flowTick) && !buildingWaterMaps.contains(id) {
+                            requestWaterMap(node: id, key: key)
+                        }
                     }
                 }
             }
@@ -2787,7 +2798,7 @@ final class Engine: @unchecked Sendable {
             }
         }
         guard dirty, let renderer, outbox != nil, let index = nextBuffer() else { return }
-        draw(renderer, into: index)
+        traceZone("Engine: draw") { draw(renderer, into: index) }
         dirty = false
     }
 

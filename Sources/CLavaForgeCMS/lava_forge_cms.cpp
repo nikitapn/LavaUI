@@ -381,6 +381,7 @@ struct LFCmsVolume {
   // Publication is the only handoff to the renderer. The old snapshot stays
   // readable while a worker builds the next one. Free it on the next worker.
   void publish() {
+    ZoneScopedN("CMS publish");
     chunks.swap(nextChunks);
     chunkIds.swap(nextIds);
     dirtyList.insert(dirtyList.end(), nextDirty.begin(), nextDirty.end());
@@ -1118,6 +1119,7 @@ int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
   if (!f || f->busy() || f->job.valid() || !f->pours.empty() || !f->activations.empty() || f->cold) return 0;
   try {
     f->sleepJob = std::async(std::launch::async,[f] {
+      ZoneScopedN("CMS flood sleep");
       try {
         cms::WaterPages archive;
         archive.capture(*f->flow);
@@ -1534,6 +1536,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
 
 int32_t lf_cms_flood_poll(LFCmsFlood* flood, char* error, size_t error_capacity) {
   if (!flood || !flood->job.valid() || flood->busy()) return 0;
+  ZoneScopedN("CMS flood poll");
   flood->job = {};
   if (!flood->failure.empty()) {
     writeError(error, error_capacity, flood->failure.c_str());
@@ -2259,6 +2262,7 @@ void lf_cms_clear_dirty_chunks(LFCmsVolume *vol) {
 }
 
 void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
+  ZoneScopedN("CMS stats");
   if (vol && vol->pending.valid()) vol->pending.wait();
   if (!out_stats) return;
   std::memset(out_stats, 0, sizeof *out_stats);
