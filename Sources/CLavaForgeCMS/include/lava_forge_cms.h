@@ -323,6 +323,9 @@ typedef struct LFCmsFloodStats {
   uint32_t level_bricks[4]; /// bricks by level, 0 the finest
   /// Bricks' host memory, and the GPU solver's buffers (0 on the CPU).
   uint64_t host_bytes, device_bytes;
+  /// Separate bodies of water, and the bricks of those asleep (GPU only):
+  /// a calm island leaves the solve until water or an edit reaches it.
+  uint32_t islands, sleeping_bricks;
 } LFCmsFloodStats;
 LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood *flood);
 /// The lakes and sea of `water` (its settled levels and beds, copied) as

@@ -581,10 +581,10 @@ final class Engine: @unchecked Sendable {
             if flood.steps % 25 == 1 {
                 let st = lf_cms_flood_stats(flood.handle)
                 let levels = st.level_bricks
-                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks (%u/%u/%u/%u by level), %u substeps, residual %.1e, %.2f m/s peak, %.3f m/s rms, step %.1f ms, %.1f KiB per wet cell",
+                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks (%u/%u/%u/%u by level, %u asleep in %u islands), %u substeps, residual %.1e, %.2f m/s peak, %.3f m/s rms, step %.1f ms, %.1f KiB per wet cell",
                            indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.dispersed, st.error,
                            flood.lost, st.bricks, levels.0, levels.1, levels.2, levels.3,
-                           st.substeps, st.residual, st.max_speed, st.rms_speed, Double(st.seconds) * 1000,
+                           st.sleeping_bricks, st.islands, st.substeps, st.residual, st.max_speed, st.rms_speed, Double(st.seconds) * 1000,
                            Self.kibPerCell(st)))
             }
             dirty = true

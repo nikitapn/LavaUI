@@ -109,6 +109,18 @@ private:
   std::vector<i32> slotOf_, freeSlots_;
   std::vector<u8> reservoir_;
   void ensurePool(u32 slots);
+  // Islands (Settings::islandTicks), by brick id: this tick's island, or
+  // none for bricks with neither water nor reservoir cells; whether its
+  // island is asleep; calm ticks in a row; its water at its last summary,
+  // in quanta, which an asleep brick still holds.
+  std::vector<u32> islandOf_;
+  std::vector<u8> asleep_;
+  std::vector<u16> calm_;
+  std::vector<u64> mass_;
+  u32 islandCount_ = 0;
+  struct IslandMotion {
+    double peak = 0, energy = 0, mass = 0, drift = 0;
+  };
 };
 
 } // namespace cms

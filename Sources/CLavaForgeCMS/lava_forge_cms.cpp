@@ -1357,6 +1357,8 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
     try {
       flood->gpu = std::make_unique<cms::GpuVolumeFlow>(*vol->compute);
       settings.quantum = cms::GpuVolumeFlow::kQuantum;
+      // A second of calm puts a body of water to sleep while others move.
+      settings.islandTicks = 20;
     } catch (const std::exception& e) {
       std::fprintf(stderr, "[cms] volumetric water on the CPU: %s\n", e.what());
     }
@@ -1615,6 +1617,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
       out.gpu = flood->gpu ? 1 : 0;
       for (int l = 0; l < 4; ++l) out.level_bricks[l] = uint32_t(st.levels[l]);
+      out.islands = uint32_t(st.islands);
+      out.sleeping_bricks = uint32_t(st.sleeping);
       out.host_bytes = flow.hostBytes();
       out.device_bytes = flood->gpu ? flood->gpu->deviceBytes() : 0;
       flood->stats = out;

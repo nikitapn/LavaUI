@@ -955,10 +955,36 @@ On sleep the worker writes compressed brick pages to an unlinked
 temporary file and releases CPU and GPU solver storage.
 The renderer keeps the last mesh and optical grid. A pour, terrain edit
 or lake change wakes the flood. The worker restores the domain and
-rebuilds geometry and pressure. Sleeping is currently per flood, so two
-pools on the same node stay resident while one is moving. This keeps
-a continuous pressure path through a motionless pipe. Surface-flow
-tiles are paged in the save file but remain resident during simulation.
+rebuilds geometry and pressure. This whole-flood sleep pages everything
+out. Within an awake flood, [islands](#islands) sleep one body of water
+at a time. Surface-flow tiles are paged in the save file but remain
+resident during simulation.
+
+### Islands
+
+On the GPU, each tick joins the bricks that hold water or reservoir
+cells into islands: union-find over their 26 neighbours, and across
+level changes. A physics engine sleeps its rigid-body islands the same
+way. An island is calm in a tick when its peak speed is under 0.1 m/s,
+its RMS speed under 0.02 m/s, and its volume within 1e-5 of itself. The
+volume test allows 64 quanta besides. These are
+`Settings::islandPeak`, `islandRms` and `islandDrift`. After
+`islandTicks` calm ticks in a row it falls asleep: its bricks leave the
+active list. Their state stays on the GPU, and their water still counts
+in the stored volume and the wet cells, as their last summary had it.
+The engine uses 20 ticks, a second. The CPU reference never sleeps an
+island.
+
+An island wakes when any brick of it is uploaded again: a pour, an edit
+or a regrid. It also wakes when an awake island's halo would take in
+one of its bricks. The halo is as far as awake water reaches in a tick,
+so sleeping water never borders moving water. Idle bricks' outflow and
+drop are zeroed each tick, so an idle neighbour neither sends nor takes
+water. A calm lake therefore sleeps while a pour runs elsewhere, and
+water running toward it wakes it before it arrives. The tests compare
+that against the same run with islands off. When every island sleeps,
+nothing is dispatched. The whole-flood sleep above then sees a still
+flood and pages it out.
 
 ### Save and recovery
 

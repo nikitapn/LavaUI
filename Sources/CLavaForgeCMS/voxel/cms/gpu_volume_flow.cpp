@@ -618,8 +618,18 @@ void GpuVolumeFlow::releaseStorage() {
   for (auto& b : device_) destroy(b);
   destroy(staging_);
   destroy(readback_);
+  destroy(pool_);
   capacity_ = uploaded_ = 0;
   deviceBytes_ = 0;
+  // Every brick comes back as an upload: no slot, island or calm survives.
+  poolSlots_ = slotsUsed_ = 0;
+  slotOf_.clear();
+  freeSlots_.clear();
+  reservoir_.clear();
+  islandOf_.clear();
+  asleep_.clear();
+  calm_.clear();
+  mass_.clear();
 }
 
 void GpuVolumeFlow::ensureReadback(VkDeviceSize bytes) {
@@ -932,29 +942,103 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         }
   };
   const bool leveled = flow.leveled();
-  for (u32 ring = 0; ring < haloRings; ++ring) {
-    std::vector<u8> next = mark;
+  const auto neighbours = [&](u32 id, auto&& visit) {
+    for (u32 n = 0; n < 27; ++n)
+      if (const u32 nb = bricks[id].near[n]; nb != VolumeFlow::none && nb != id) visit(nb);
+    if (leveled) acrossLevels(id, visit);
+  };
+
+  // Islands (docs/forge-water.md#islands): bodies of water, joined through
+  // neighbouring bricks, each asleep or awake as a whole. An asleep island
+  // leaves the active list; its water and summary stay as its last tick
+  // left them.
+  const u32 sleepAfter = set.islandTicks;
+  islandOf_.assign(count, VolumeFlow::none);
+  asleep_.resize(count, 0);
+  calm_.resize(count, 0);
+  mass_.resize(count, 0);
+  islandCount_ = 0;
+  {
+    ZoneScopedN("GpuVolumeFlow islands");
+    // Union-find over bricks holding water or reservoir cells.
+    std::vector<u32> parent(count);
+    const auto root = [&](u32 x) {
+      while (parent[x] != x) x = parent[x] = parent[parent[x]];
+      return x;
+    };
+    const auto held = [&](u32 id) { return bricks[id].wetCount > 0 || bricks[id].hasBound; };
+    for (u32 id = 0; id < count; ++id) parent[id] = id;
     for (u32 id = 0; id < count; ++id) {
-      if (!mark[id]) continue;
-      for (u32 n = 0; n < 27; ++n) {
-        const u32 nb = bricks[id].near[n];
-        if (nb != VolumeFlow::none && (bricks[nb].hasOpenNonBound || bricks[nb].hasBound)) next[nb] = 1;
-      }
-      if (leveled)
-        acrossLevels(id, [&](u32 nb) {
+      if (!held(id)) continue;
+      neighbours(id, [&](u32 nb) {
+        if (!held(nb)) return;
+        const u32 a = root(id), b = root(nb);
+        if (a != b) parent[std::max(a, b)] = std::min(a, b);
+      });
+    }
+    std::vector<u32> label(count, VolumeFlow::none);
+    for (u32 id = 0; id < count; ++id) {
+      if (!held(id)) continue;
+      u32& l = label[root(id)];
+      if (l == VolumeFlow::none) l = islandCount_++;
+      islandOf_[id] = l;
+    }
+    // An island sleeps when every brick of it has been calm long enough
+    // and none changed on the host (a pour, an edit, a regrid).
+    std::vector<u8> sleepy(islandCount_, sleepAfter > 0 ? 1 : 0);
+    for (u32 id = 0; id < count; ++id)
+      if (const u32 l = islandOf_[id]; l != VolumeFlow::none && (calm_[id] < sleepAfter || bricks[id].dirty)) sleepy[l] = 0;
+    for (u32 id : dirty) calm_[id] = 0;
+    for (u32 id = 0; id < count; ++id) {
+      const u32 l = islandOf_[id];
+      asleep_[id] = l != VolumeFlow::none && sleepy[l];
+      if (asleep_[id]) mark[id] = 0;
+    }
+  }
+  const auto wakeIsland = [&](u32 island, std::vector<u8>& sources) {
+    for (u32 id = 0; id < count; ++id)
+      if (islandOf_[id] == island) asleep_[id] = 0, calm_[id] = 0, sources[id] = 1;
+  };
+  // The halo is as far as awake water can reach in a tick, so an island it
+  // would take in wakes first: sleeping water never borders moving water.
+  std::vector<u8> sources = mark;
+  for (bool woke = true; woke;) {
+    woke = false;
+    mark = sources;
+    for (u32 ring = 0; ring < haloRings; ++ring) {
+      std::vector<u8> next = mark;
+      for (u32 id = 0; id < count; ++id) {
+        if (!mark[id]) continue;
+        neighbours(id, [&](u32 nb) {
           if (bricks[nb].hasOpenNonBound || bricks[nb].hasBound) next[nb] = 1;
         });
+      }
+      mark = std::move(next);
     }
-    mark = std::move(next);
+    for (u32 id = 0; id < count; ++id) {
+      if (!mark[id] || !asleep_[id]) continue;
+      woke = true;
+      wakeIsland(islandOf_[id], sources);
+    }
   }
+  flow.stats_.islands = islandCount_;
+  flow.stats_.sleeping = 0;
+  for (u32 id = 0; id < count; ++id) flow.stats_.sleeping += asleep_[id];
   std::vector<u32> active;
   active.reserve(count);
   for (u32 id = 0; id < count; ++id)
     if (mark[id]) active.push_back(id);
   const u32 activeCount = u32(active.size());
   ZoneValue(activeCount);
+  // Asleep bricks' water, as their last summary had it.
+  u64 asleepMass = 0;
+  size_t asleepWet = 0;
+  for (u32 id = 0; id < count; ++id)
+    if (asleep_[id]) asleepMass += mass_[id], asleepWet += bricks[id].wetCount;
   if (!activeCount) {
-    flow.gpuStored_ = flow.gpuMax_ = flow.gpuRms_ = 0;
+    flow.gpuStored_ = double(asleepMass) * q;
+    flow.gpuMax_ = flow.gpuRms_ = 0;
+    flow.stats_.liquid = asleepWet;
   }
   if (activeCount == 0 && dirty.empty()) {
     flow.transportSpeed_ = 0;
@@ -1124,10 +1208,21 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   flow.dispersed_ += double((u64(stats[6]) << 32) | stats[5]) * q;
   double mass = 0, energy = 0;
   flow.gpuMax_ = 0;
+  // Each awake island's motion this tick (Settings::islandTicks).
+  std::vector<IslandMotion> motion(islandCount_);
   for (u32 k = 0; k < activeCount; ++k) {
     Brick& b = bricks[active[k]];
     const auto* row = stats + 7 + 6*k;
-    mass += double((u64(row[1]) << 32) | row[0]);
+    const u64 units = (u64(row[1]) << 32) | row[0];
+    mass += double(units);
+    if (const u32 island = islandOf_[active[k]]; island != VolumeFlow::none) {
+      auto& m = motion[island];
+      m.peak = std::max(m.peak, double(std::bit_cast<float>(row[4])));
+      m.energy += std::bit_cast<float>(row[5]);
+      m.mass += double(units);
+      m.drift += double(units) - double(mass_[active[k]]);
+    }
+    mass_[active[k]] = units;
     b.wetCount = row[2];
     b.moving = (row[3] & 1u) != 0;
     b.gpuSettled = (row[3] & 2u) == 0;
@@ -1137,8 +1232,18 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     flow.gpuMax_ = std::max(flow.gpuMax_, double(std::bit_cast<float>(row[4])));
     energy += std::bit_cast<float>(row[5]);
   }
-  flow.gpuStored_ = mass * q;
   flow.gpuRms_ = mass > 0 ? std::sqrt(energy / mass) : 0;
+  flow.gpuStored_ = (mass + double(asleepMass)) * q;
+  flow.stats_.liquid += asleepWet;
+  // Calm awake islands count up; any motion starts them over.
+  for (u32 id = 0; id < count; ++id) {
+    const u32 l = islandOf_[id];
+    if (l == VolumeFlow::none || asleep_[id]) continue;
+    const auto& m = motion[l];
+    const bool still = m.peak < set.islandPeak && (m.mass <= 0 || std::sqrt(m.energy / m.mass) < set.islandRms) &&
+                       std::abs(m.drift) <= set.islandDrift * m.mass + 64;
+    calm_[id] = still ? u16(std::min<u32>(calm_[id] + 1u, 0xFFFFu)) : u16(0);
+  }
   flow.summarized_ = true;
   flow.transportSpeed_ = std::bit_cast<float>(stats[3]);
   const double error = std::bit_cast<float>(stats[1]);

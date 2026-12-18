@@ -55,6 +55,14 @@ public:
     // allows: a one-brick shell and no wait. Surface, wall and reservoir
     // bricks never qualify, so they stay fine whatever the budget.
     size_t brickBudget = 0;
+    // Islands (docs/forge-water.md#islands), on the GPU: a connected body
+    // of water that stays calm this many ticks leaves the active list until
+    // a pour, an edit or awake water's halo reaches it (0: never). Calm is
+    // peak and RMS speed under these, and its volume steady within
+    // islandDrift of itself.
+    u32 islandTicks = 0;
+    double islandPeak = 0.1, islandRms = 0.02; // m/s
+    double islandDrift = 1e-5;
   };
 
   struct Stats {
@@ -64,6 +72,7 @@ public:
     size_t limited = 0;               // face updates cut to the speed limit
     size_t coarse = 0;                // bricks above level 0
     std::array<size_t, 4> levels{};   // bricks by level, 0 to kMaxLevel
+    size_t islands = 0, sleeping = 0; // wet islands, and bricks of the asleep ones (GPU)
   };
 
   // Uniform gravity, or radial toward a planet centre. A planet is far

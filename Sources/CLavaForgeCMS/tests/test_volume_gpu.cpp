@@ -681,3 +681,82 @@ TEST_F(CmsVolumeGpu, CoveredSlopeFeedsDistantSump) {
       for (int z=-6; z<6; ++z) sump += std::max(0.0f, flow.liquidAt(x,y,z));
   EXPECT_GT(sump,100);
 }
+
+// Islands (docs/forge-water.md#islands): a calm pool sleeps while a block
+// of water falls in a separate shaft, its water stays exactly where it
+// was, and a pour into it wakes it.
+TEST_F(CmsVolumeGpu, ACalmPoolSleepsWhileAnotherMoves) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Two shafts, 4 m of rock between them: no brick of one borders the other.
+  const auto density = carve({{vec3(0.0f), vec3(2.0f, 4.0f, 2.0f)}, {vec3(6.0f, 0.0f, 0.0f), vec3(8.0f, 4.0f, 2.0f)}});
+  auto settings = fixedPoint(0.25);
+  settings.islandTicks = 10;
+  VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), settings);
+  flow.useGpu(&gpu(), true);
+  const double pool = flow.fill({0, 0, 0}, {2, 1.5, 2});
+  for (int t = 0; t < 40 && flow.stats().sleeping == 0; ++t) flow.advance(1);
+  const size_t asleep = flow.stats().sleeping;
+  ASSERT_GT(asleep, 0u) << "the pool settles and sleeps";
+
+  // A block falls in the other shaft: the pool sleeps on.
+  const double block = flow.fill({6, 2.5, 0}, {8, 3.5, 2});
+  double fastest = 0;
+  for (int t = 0; t < 20; ++t) {
+    flow.advance(1);
+    ASSERT_EQ(flow.stats().sleeping, asleep) << "tick " << t;
+    ASSERT_EQ(flow.stats().islands, 2u) << "tick " << t;
+    fastest = std::max(fastest, flow.maxSpeed());
+  }
+  EXPECT_GT(fastest, 1.0) << "the block fell";
+  checkBudget(flow, true);
+  EXPECT_EQ(flow.volume({0, 0, 0}, {2, 4, 2}), pool) << "the asleep pool kept every quantum";
+  EXPECT_NEAR(flow.volume({6, 0, 0}, {8, 4, 2}), block, 1e-9);
+
+  // Water poured over the pool wakes it.
+  flow.fill({0, 3, 0}, {2, 3.5, 2});
+  flow.advance(1);
+  EXPECT_EQ(flow.stats().sleeping, 0u);
+  flow.advance(10);
+  checkBudget(flow, true);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// Water running down a channel into an asleep pool wakes it before it
+// arrives (the halo reaches it first): no quantum goes missing at the
+// meeting, and the water ends where it does with islands off.
+TEST_F(CmsVolumeGpu, WaterReachingAnAsleepPoolWakesIt) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // A basin under the near end of a channel, which steps down to it.
+  const auto density = carve({{vec3(0.0f), vec3(2.0f, 3.0f, 2.0f)},
+                              {vec3(2.0f, 1.5f, 0.0f), vec3(5.0f, 3.0f, 2.0f)},
+                              {vec3(5.0f, 2.0f, 0.0f), vec3(10.0f, 3.5f, 2.0f)}});
+  const auto run = [&](u32 islandTicks, u32 restTicks, bool& slept, bool& woke) {
+    auto settings = fixedPoint(0.25);
+    settings.islandTicks = islandTicks;
+    auto flow = std::make_unique<VolumeFlow>(density, VolumeFlow::uniform({0, -9.81, 0}), settings);
+    flow->useGpu(&gpu(), true);
+    flow->fill({0, 0, 0}, {2, 1, 2});
+    flow->advance(restTicks);
+    slept = flow->stats().sleeping > 0;
+    flow->fill({8, 2, 0}, {10, 3, 2});
+    woke = false;
+    for (int t = 0; t < 120; ++t) {
+      flow->advance(1);
+      woke = woke || flow->stats().sleeping == 0;
+      checkBudget(*flow, true);
+    }
+    return flow;
+  };
+  bool slept = false, woke = false;
+  const auto with = run(10, 12, slept, woke);
+  EXPECT_TRUE(slept) << "the pool settled and slept";
+  EXPECT_TRUE(woke) << "the running water woke it";
+  bool unused = false;
+  const auto without = run(0, 12, unused, unused);
+  for (const auto& [lo, hi] : {std::pair<d3, d3>{{0, 0, 0}, {2, 3, 2}}, {{2, 1.5, 0}, {5, 3, 2}}, {{5, 2, 0}, {10, 3.5, 2}}})
+    EXPECT_NEAR(with->volume(lo, hi), without->volume(lo, hi), 1e-6);
+  EXPECT_GT(with->volume({0, 0, 0}, {2, 3, 2}), 4.5) << "some of the block reached the basin";
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
