@@ -203,6 +203,8 @@ WaterPages WaterPages::open(const std::string& path, u64 end, const std::string&
 }
 
 void WaterPages::capture(const VolumeFlow& f) {
+  // Pages keep the format of level-0 bricks: refineAll() first.
+  if (f.leveled()) throw std::logic_error("water pages: refine the flow before capturing it");
   f.syncCells();
   Writer head;
   head.put(f.set_.spacing);

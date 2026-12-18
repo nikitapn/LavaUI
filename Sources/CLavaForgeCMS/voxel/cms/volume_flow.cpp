@@ -222,7 +222,7 @@ void VolumeFlow::setReservoir(Reservoir reservoir, const Affected& affected) {
 
 void VolumeFlow::activate(const d3& lo, const d3& hi) {
   ZoneScopedN("VolumeFlow activate");
-  refineAll();
+  refineIn(lo, hi);
   const double span = side * set_.spacing;
   i32 from[3], to[3];
   for (int a = 0; a < 3; ++a) {
@@ -368,18 +368,28 @@ void VolumeFlow::classify() {
   }
   spillDirty_ = true;
   std::vector<std::vector<std::pair<u32, double>>> deltas(todo.size());
-  std::vector<u8> changed(todo.size());
+  std::vector<u8> changed(todo.size()), split(todo.size());
   parallelFor(todo.size(), [&](size_t i) {
     const u32 id = todo[i];
     Brick& b = bricks_[id];
+    const double hb = cellSize(b);
+    // A coarse brick holds no reservoir: one that would claim any of its
+    // cells refines first, and its children are classified instead.
+    if (b.level > 0) {
+      for (u32 c = 0; c < cells && reservoir_ && !split[i]; ++c) {
+        const auto s = reservoir_(centre({id, c}));
+        split[i] = s && s->depth > -0.5 * hb && s->above >= 0;
+      }
+      if (!split[i]) b.epoch = epoch_;
+      return;
+    }
     b.epoch = epoch_;
     b.dirty = true;
     for (u32 c = 0; c < cells; ++c) {
       const Ref r{id, c};
       std::optional<Standing> s;
       if (reservoir_ && b.open[c] > 0) {
-        const auto x = coords(r);
-        s = reservoir_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
+        s = reservoir_(centre(r));
         if (s && !(s->depth > -0.5 * h && s->above >= 0 && openUp(r, s->depth))) s.reset();
       }
       const bool was = b.boundary[c];
@@ -399,6 +409,15 @@ void VolumeFlow::classify() {
       exchanged_ += v;
     }
   ZoneValue(todo.size());
+  if (std::any_of(split.begin(), split.end(), [](u8 v) { return v != 0; })) {
+    std::vector<u8> keep(bricks_.size(), 1);
+    for (size_t i = 0; i < todo.size(); ++i)
+      if (split[i]) this->split(todo[i]), keep[todo[i]] = 0;
+    keep.resize(bricks_.size(), 1);
+    compact(keep);
+    coldPressure_ = true;
+    classify(); // the children, behind the epoch
+  }
 }
 
 static constexpr double sky = 32;
@@ -458,7 +477,7 @@ void VolumeFlow::runoff() {
   for (const Ref r : active_) {
     Brick& b = bricks_[r.brick];
     const u32 c = r.cell;
-    if (b.water[c] <= 0 || b.boundary[c]) continue;
+    if (b.water[c] <= 0 || b.boundary[c] || b.level > 0) continue; // coarse water lies deep
     const auto key = runoffKey(r);
     if (!key) continue;
     exchange_[*key] -= b.water[c];
@@ -570,7 +589,7 @@ double VolumeFlow::sampleFace(bool previous, int axis, const d3& p) const {
 }
 
 double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
-  refineAll(); // A1: new water and new rock land on level 0
+  refineIn(lo, hi); // new water lands on level 0
   syncCells();
   const double h = set_.spacing;
   i64 from[3], to[3];
@@ -624,7 +643,7 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
 }
 
 void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
-  refineAll();
+  refineIn(lo, hi); // new rock and new openings too
   syncCells();
   ZoneScopedN("VolumeFlow setDensity");
   if (!density) throw std::invalid_argument("missing density");
@@ -974,7 +993,9 @@ void VolumeFlow::project(double dt) {
       // smeared surface is classified as a whole, not cell by cell, so no
       // cell flickers across a threshold as water settles within it.
       const double f = fraction({id, c});
-      if (f >= 1 - 1e-9 || (f >= kWet && surface({id, c}, downAt({id, c})) >= 0)) {
+      // A coarse cell is liquid by construction: a slight deficit fills
+      // (the roofed rule below) instead of reading as a surface.
+      if (f >= 1 - 1e-9 || bricks_[id].level > 0 || (f >= kWet && surface({id, c}, downAt({id, c})) >= 0)) {
         row = i32(rows.size());
         rows.push_back({{id, c}});
         rowsHeld_.push_back({id, c});
@@ -1652,7 +1673,7 @@ bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
     if (key[a] & (span - 1)) return false;
   if (findAt(level, key) != none) return false;
   syncCells();
-  constexpr double full = 1 - 1e-9;
+  constexpr double full = 1 - 1e-4; // as regrid() asks: settled, not exact
   constexpr float open = 1 - 1e-6f;
   std::array<u32, 8> child;
   for (u32 k = 0; k < 8; ++k) {
@@ -1880,6 +1901,133 @@ void VolumeFlow::split(u32 id) {
   for (u32 k : child) bricks_[k].dirty = true;
 }
 
+// Coarse bricks touching the box, and a brick beyond, back to level 0.
+void VolumeFlow::refineIn(const d3& lo, const d3& hi) {
+  if (!leveled()) return;
+  const double span = side * set_.spacing;
+  for (bool any = true; any;) {
+    any = false;
+    std::vector<u8> keep(bricks_.size(), 1);
+    const size_t count = bricks_.size();
+    syncCells();
+    for (u32 id = 0; id < count; ++id) {
+      const Brick& b = bricks_[id];
+      if (b.level == 0) continue;
+      const double extent = span * (1 << b.level);
+      bool touches = true;
+      for (int a = 0; a < 3; ++a)
+        touches = touches && b.key[a] * span <= hi[a] + span && b.key[a] * span + extent >= lo[a] - span;
+      if (!touches) continue;
+      split(id);
+      keep.resize(bricks_.size(), 1);
+      keep[id] = 0;
+      any = true;
+    }
+    if (any) {
+      keep.resize(bricks_.size(), 1);
+      compact(keep);
+      coldPressure_ = true;
+    }
+  }
+}
+
+// Once a tick. Settled: every cell rock, or full of the solver's own
+// water. A coarse brick stays while it and a shell of bricks around it
+// stay settled; a group of eight coarsens after qualifying for
+// coarsenAfter ticks in a row. The shell is `margin` bricks, plus the
+// bricks the fastest water crosses in a tick, so the surface cannot reach
+// a coarse brick before the next regrid refines it.
+void VolumeFlow::regrid() {
+  // Off, coarse bricks made by hand (coarsen()) stay: tests of the solver.
+  if (set_.maxLevel == 0) return;
+  ZoneScopedN("VolumeFlow regrid");
+  syncCells();
+  constexpr double full = 1 - 1e-4;
+  const auto settledBrick = [&](u32 id, bool core) {
+    const Brick& b = bricks_[id];
+    for (u32 c = 0; c < cells; ++c) {
+      if (b.boundary[c]) return false;
+      if (b.open[c] <= 0 && !core) continue;
+      if (core && b.open[c] < 1 - 1e-6f) return false;
+      if (b.water[c] < capacity({id, c}) * full) return false;
+    }
+    return true;
+  };
+  std::vector<u8> settled(bricks_.size()), core(bricks_.size());
+  parallelFor(bricks_.size(), [&](size_t id) {
+    settled[id] = settledBrick(u32(id), false);
+    core[id] = settled[id] && settledBrick(u32(id), true);
+  });
+  const double h = set_.spacing;
+  const double speed = set_.marginBySpeed ? fastest() : 0;
+  const i32 m = i32(std::ceil(set_.margin + speed * set_.tick / (side * h) - 1e-9));
+  // Every level-0 position within m bricks of the brick, covered by a
+  // settled brick of any level.
+  const auto shell = [&](const Brick& b) {
+    const i32 span = 1 << b.level;
+    for (i32 z = b.key[2] - m; z < b.key[2] + span + m; ++z)
+      for (i32 y = b.key[1] - m; y < b.key[1] + span + m; ++y)
+        for (i32 x = b.key[0] - m; x < b.key[0] + span + m; ++x) {
+          if (x >= b.key[0] && x < b.key[0] + span && y >= b.key[1] && y < b.key[1] + span &&
+              z >= b.key[2] && z < b.key[2] + span)
+            continue;
+          u32 n = find({x, y, z});
+          if (n == none) n = covering({x, y, z});
+          if (n == none || !settled[n]) return false;
+        }
+    return true;
+  };
+
+  // Refine what no longer qualifies, coarsest first.
+  std::vector<u8> keep(bricks_.size(), 1);
+  bool refined = false;
+  for (u8 level = kMaxLevel; level > 0; --level) {
+    const size_t count = bricks_.size();
+    for (u32 id = 0; id < count; ++id) {
+      const Brick& b = bricks_[id];
+      if (b.level != level || (id < keep.size() && !keep[id])) continue;
+      if (level <= set_.maxLevel && settled[id] && shell(b)) continue;
+      split(id);
+      keep.resize(bricks_.size(), 1);
+      keep[id] = 0;
+      refined = true;
+    }
+  }
+  if (refined) {
+    keep.resize(bricks_.size(), 1);
+    compact(keep);
+    coldPressure_ = true;
+    return; // coarsen again from a settled state next tick
+  }
+
+  // Count each brick's settled ticks, then coarsen the groups whose eight
+  // children all qualify.
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    Brick& b = bricks_[id];
+    const bool deep = b.level < set_.maxLevel && core[id] && shell(b);
+    b.deep = deep ? u16(std::min<u32>(b.deep + 1u, 0xffffu)) : 0;
+  }
+  for (u8 level = 1; level <= set_.maxLevel; ++level) {
+    const i32 span = 1 << level;
+    std::vector<std::array<i32, 3>> groups;
+    for (u32 id = 0; id < bricks_.size(); ++id) {
+      const Brick& b = bricks_[id];
+      if (b.level != level - 1 || b.deep < set_.coarsenAfter) continue;
+      const std::array<i32, 3> key{b.key[0] & ~(span - 1), b.key[1] & ~(span - 1), b.key[2] & ~(span - 1)};
+      if (key != b.key) continue; // each group once, from its lowest child
+      bool all = true;
+      for (u32 k = 0; k < 8 && all; ++k) {
+        const i32 half = span >> 1;
+        const u32 c = findAt(u8(level - 1), {key[0] + (k & 1 ? half : 0), key[1] + (k & 2 ? half : 0),
+                                             key[2] + (k & 4 ? half : 0)});
+        all = c != none && bricks_[c].deep >= set_.coarsenAfter;
+      }
+      if (all) groups.push_back(key);
+    }
+    for (const auto& key : groups) coarsen(level, key);
+  }
+}
+
 void VolumeFlow::refine(size_t brick) {
   if (bricks_[brick].level == 0) return;
   syncCells();
@@ -1913,8 +2061,7 @@ void VolumeFlow::refineAll() {
 
 void VolumeFlow::advance(u32 ticks) {
   ZoneScopedN("VolumeFlow advance");
-  // Reservoirs, runoff and the GPU do not cross levels yet (A1).
-  if (reservoir_ || runoff_ || gpu_) refineAll();
+  if (gpu_) refineAll(); // the GPU does not cross levels yet (A1)
   if (!ticks) {
     allocate();
     stats_.bricks = bricks_.size();
@@ -1938,6 +2085,7 @@ void VolumeFlow::advance(u32 ticks) {
     g = std::max(g, std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]));
   }
   for (u32 t = 0; t < ticks; ++t) {
+    regrid();
     double left = set_.tick;
     while (left > 1e-12) {
       double dt = set_.cfl * h / (fastest() + std::sqrt(g * h) + 1e-9);
@@ -1946,6 +2094,8 @@ void VolumeFlow::advance(u32 ticks) {
     }
   }
   stats_.bricks = bricks_.size();
+  stats_.coarse = 0;
+  for (const auto& level : coarse_) stats_.coarse += level.size();
 }
 
 double VolumeFlow::stored() const {

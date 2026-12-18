@@ -45,6 +45,12 @@ public:
     // fixed point, so the device and the CPU books agree exactly.
     double quantum = 0;
     double filmLifetime = 0; // seconds of shallow motion, zero conserves all water
+    // Adaptive grid (docs/forge-water.md#adaptive-volumetric-grid): full,
+    // deep water coarsens up to this level; 0 keeps every brick fine.
+    u8 maxLevel = 0;
+    double margin = 1;         // bricks of settled water kept around a coarse one
+    bool marginBySpeed = true; // plus the bricks the fastest water crosses in a tick
+    u32 coarsenAfter = 10;     // ticks a group must qualify for first
   };
 
   struct Stats {
@@ -52,6 +58,7 @@ public:
     u32 substeps = 0, iterations = 0; // over the last advance
     double residual = 0;              // worst relative pressure residual
     size_t limited = 0;               // face updates cut to the speed limit
+    size_t coarse = 0;                // bricks above level 0
   };
 
   // Uniform gravity, or radial toward a planet centre. A planet is far
@@ -155,9 +162,9 @@ public:
   // A level-L brick holds side³ cells of spacing · 2^L. Its key is its
   // lowest corner in level-0 brick units, a multiple of 2^L, so keys mean
   // the same lattice at every level. Face neighbours differ by one level
-  // at most. Only coarsen() makes one so far. The CPU passes cross levels;
-  // with a reservoir, runoff or the GPU attached, advance() still refines
-  // every brick first.
+  // at most. With Settings::maxLevel, each CPU tick regrids: coarse where
+  // water has been settled for a while, fine near anything else. The GPU
+  // does not cross levels yet: attached, advance() refines everything.
   static constexpr u8 kMaxLevel = 3;
   // Merge the eight level-`level - 1` bricks under the level-`level` brick
   // at `key`. Only bricks entirely full of the solver's water, open and
@@ -212,6 +219,7 @@ private:
     u32 wetCount = 0;
     bool haloed = false;
     bool dirty = true; // changed on the CPU since the GPU last had it
+    u16 deep = 0;      // ticks in a row this brick could coarsen
   };
   struct Ref {
     u32 brick, cell;
@@ -284,6 +292,8 @@ private:
   double gradedArea(const Graded& g) const;
   bool gradedOpen(const Graded& g) const; // both cells open, the face too
   void gatherGraded();
+  void regrid();                             // per tick, with Settings::maxLevel
+  void refineIn(const d3& lo, const d3& hi); // coarse bricks touching the box
   bool leveled() const; // any brick above level 0
   // Keep the bricks marked, in order; IDs change, as reclaimDry's do.
   void compact(const std::vector<u8>& keep);

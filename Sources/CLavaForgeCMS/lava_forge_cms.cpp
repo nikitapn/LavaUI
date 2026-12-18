@@ -1200,6 +1200,7 @@ int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
       ZoneScopedN("CMS flood sleep");
       try {
         cms::WaterPages archive;
+        f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
         archive.park();
         f->flow->evict();
@@ -1269,7 +1270,10 @@ uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* e
     if (water) archive.capture(water->state,water->flow);
     if (f) {
       if (f->cold) archive.pages.insert(archive.pages.end(),f->cold->pages.begin(),f->cold->pages.end());
-      else archive.capture(*f->flow);
+      else {
+        f->flow->refineAll(); // pages hold level-0 bricks only
+        archive.capture(*f->flow);
+      }
     }
     return archive.commit(path,previousEnd,edits);
   } catch (const std::exception& e) {

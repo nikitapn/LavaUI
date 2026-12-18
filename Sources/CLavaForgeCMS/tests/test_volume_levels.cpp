@@ -214,3 +214,55 @@ TEST(CmsVolumeLevels, ACoarseCubeFallsLikeAFineOne) {
   EXPECT_NEAR(height(coarse), height(fine), 0.1 * (8 - height(fine)) + 0.05)
     << "fine " << height(fine) << " coarse " << height(coarse);
 }
+
+namespace {
+
+// A 32 m square tank, 56 m tall, filled to 48 m, regridding up to level 1.
+VolumeFlow deepTank() {
+  VolumeFlow::Settings set;
+  set.spacing = 1;
+  set.quantum = GpuVolumeFlow::kQuantum;
+  set.maxLevel = 1;
+  set.coarsenAfter = 3;
+  const auto tank = [](const vec3& p) { return -std::max({-p.x, p.x - 32, -p.y, p.y - 56, -p.z, p.z - 32}); };
+  VolumeFlow flow(tank, VolumeFlow::uniform({0, -9.81, 0}), set);
+  flow.fill({0, 0, 0}, {32, 48, 32});
+  return flow;
+}
+
+} // namespace
+
+// Groups of eight bricks coarsen once they and a brick around them are
+// full: those of the lowest 32 m. The top 16 m holds the surface's shell.
+TEST(CmsVolumeLevels, ADeepTankCoarsensByItselfAndRests) {
+  VolumeFlow flow = deepTank();
+  const double before = flow.stored();
+  flow.advance(8);
+  EXPECT_EQ(count(flow, 1), 8u) << "x, z in two groups each, y in 0-16 and 16-32";
+  EXPECT_EQ(flow.stats().coarse, 8u);
+  EXPECT_NEAR(flow.stored(), before, 1e-6);
+  EXPECT_LT(flow.maxSpeed(), 2e-3);
+  EXPECT_NEAR(flow.volume({0, 48.25, 0}, {32, 56, 32}), 0, 1e-3) << "the surface stays at 48 m";
+}
+
+TEST(CmsVolumeLevels, AnEditRefinesTheCoarseBricksItTouches) {
+  VolumeFlow flow = deepTank();
+  flow.advance(8);
+  ASSERT_EQ(count(flow, 1), 8u);
+  const auto tank = [](const vec3& p) { return -std::max({-p.x, p.x - 32, -p.y, p.y - 56, -p.z, p.z - 32}); };
+  // Within a brick of the corner group only.
+  flow.setDensity(tank, {1, 1, 1}, {2, 2, 2});
+  EXPECT_EQ(count(flow, 1), 7u);
+}
+
+TEST(CmsVolumeLevels, AReservoirOverCoarseWaterRefinesIt) {
+  VolumeFlow flow = deepTank();
+  flow.advance(8);
+  ASSERT_EQ(count(flow, 1), 8u);
+  // A lake standing over the whole tank, its surface at 60 m.
+  flow.setReservoir([](const d3& p) -> std::optional<VolumeFlow::Standing> {
+    return VolumeFlow::Standing{1, 60 - p[1], p[1]};
+  });
+  flow.advance(1);
+  EXPECT_EQ(count(flow, 1), 0u);
+}

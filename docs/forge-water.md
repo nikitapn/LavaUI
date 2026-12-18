@@ -1038,6 +1038,20 @@ change of level moves no water between owners and keeps the
 | A4 | Surfaces: Surface Nets and the optical grid read fine bricks. Coarse bricks enter the grid as full water | No seams at level changes |
 | A5 | Engine: bricks per level in the HUD, budget coarsening that spares surface and wall bricks, an optional coarser finest spacing for large pours | Memory per active cell reported |
 
+**A1 status.** The CPU solver regrids each tick when `Settings::maxLevel`
+is set; `regrid()` applies the table above. Reservoirs refine coarse
+bricks they would claim, edits refine the coarse bricks they touch, and
+saved pages hold level-0 bricks only. The GPU still refines everything
+first. A 64 m × 64 m tank filled to 64 m at 1 m spacing, after settling:
+
+| `maxLevel` | Bricks | Coarse | Liquid cells | CPU ms/tick |
+|---:|---:|---:|---:|---:|
+| 0 | 1,000 | 0 | 262,144 | 476 |
+| 1 | 664 | 48 | 90,112 | 146 |
+
+Level 2 needs a ring of level-1 bricks: a body this size, walled by
+fine rock bricks, has none.
+
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.
 Settled deep pools gain roughly in proportion to their depth over two
