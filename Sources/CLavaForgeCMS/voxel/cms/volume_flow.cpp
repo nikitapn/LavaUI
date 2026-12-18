@@ -150,7 +150,7 @@ void VolumeFlow::sample(Brick& b) {
         const double scale = slope > 1e-6 ? 1 / slope : 1e6;
         double sum = 0;
         for (double d : v) sum += open(d, scale);
-        const float fraction = float(sum / 8);
+        const float fraction = geoStep(sum / 8);
         b.open[c] = fraction < kClosed ? 0.0f : fraction;
         // Every read of area[axis][c] is gated by usable(), which requires
         // open[c] > 0; solid cells need no face sub-samples.
@@ -170,7 +170,7 @@ void VolumeFlow::sample(Brick& b) {
               p[t] = o[t] + (l[t] + st) * h;
               faceSum += open(at(p[0], p[1], p[2]), scale);
             }
-          const float area = float(faceSum / 4);
+          const float area = geoStep(faceSum / 4);
           b.area[axis][c] = area < kClosed ? 0.0f : area;
         }
       }
@@ -1916,7 +1916,9 @@ bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
         p.water[pc] = water;
         p.age[pc] = water > 0 ? float(aged / water) : 0.0f;
         p.pressure[pc] = pressure / 8;
-        p.open[pc] = openSum / 8;
+        // Rounded up to the next step: the parent holds what its children
+        // did, and must have room for it.
+        p.open[pc] = float(std::ceil(double(openSum) / 8 * kGeoSteps) / kGeoSteps);
         // The parent's low face is four fine low faces: its flux is theirs.
         for (int axis = 0; axis < 3; ++axis) {
           const int s = (axis + 1) % 3, t = (axis + 2) % 3;
@@ -1932,7 +1934,7 @@ bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
             prev += c.prev[axis][fc.cell] * c.area[axis][fc.cell];
             area += c.area[axis][fc.cell];
           }
-          p.area[axis][pc] = float(area / 4);
+          p.area[axis][pc] = geoStep(area / 4);
           p.u[axis][pc] = area > 0 ? flux / area : 0;
           p.prev[axis][pc] = area > 0 ? prev / area : 0;
         }

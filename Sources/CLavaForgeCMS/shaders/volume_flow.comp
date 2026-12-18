@@ -42,7 +42,13 @@ layout(push_constant) uniform Push {
 
 layout(std430, binding = 1) readonly buffer Near { int near[]; };        // 27 per brick, -1 none
 layout(std430, binding = 2) readonly buffer Keys { ivec4 keys[]; };      // brick coordinates
-layout(std430, binding = 3) readonly buffer Geo { vec4 geo[]; };         // open, area x, y, z
+// Open fraction and x aperture, then y and z: 16 bits each, in steps of
+// 1/32768 (VolumeFlow::geoStep), exact as the CPU's.
+layout(std430, binding = 3) readonly buffer Geo { uvec2 geoBits[]; };
+vec4 geoOf(int i) {
+  uvec2 g = geoBits[i];
+  return vec4(uvec4(g.x & 0xFFFFu, g.x >> 16, g.y & 0xFFFFu, g.y >> 16)) * (1.0 / 32768.0);
+}
 layout(std430, binding = 4) readonly buffer Bound { ivec2 bound[]; };    // reservoir cell, its water
 layout(std430, binding = 5) readonly buffer Depth { float depth[]; };    // under the reservoir, m
 layout(std430, binding = 6) buffer Water { int water[]; };
@@ -157,14 +163,14 @@ bool stepCursor(inout int b, inout ivec3 l, int axis, int dir) {
 // level-0 face weighs its aperture, as before.
 float hOf(int b) { return h * float(1 << keys[b].w); }
 float hCell(int i) { return hOf(i >> 9); }
-float capacity(int i) { float hc = hCell(i); return geo[i].x * hc * hc * hc; }
+float capacity(int i) { float hc = hCell(i); return geoOf(i).x * hc * hc * hc; }
 float fractionOf(int i, int amount) {
   float cap = capacity(i);
   return cap > 0.0 ? float(amount) * quantum / cap : 0.0;
 }
 float fraction(int i) { return fractionOf(i, water[i]); }
 bool usable(int lo, int hi, int axis) {
-  return lo >= 0 && hi >= 0 && geo[lo].x > 0.0 && geo[hi].x > 0.0 && geo[hi][1 + axis] > 0.0;
+  return lo >= 0 && hi >= 0 && geoOf(lo).x > 0.0 && geoOf(hi).x > 0.0 && geoOf(hi)[1 + axis] > 0.0;
 }
 bool isBoundary(int i) { return i >= 0 && bound[i].x != 0; }
 bool isLiquid(int i) { return i >= 0 && (flags[i] & LIQUID) != 0u; }
@@ -213,8 +219,8 @@ int edgeOf(int fine, int axis) {
 }
 // The coarse side's aperture is its whole face's; coarse bricks are open
 // throughout, so the fine side's is the one that closes (gradedArea).
-float gArea(GFace g, int axis) { return g.coarseHigh ? geo[g.coarse][1 + axis] : geo[g.fine][1 + axis]; }
-bool gOpen(GFace g, int axis) { return gArea(g, axis) > 0.0 && geo[g.fine].x > 0.0 && geo[g.coarse].x > 0.0; }
+float gArea(GFace g, int axis) { return g.coarseHigh ? geoOf(g.coarse)[1 + axis] : geoOf(g.fine)[1 + axis]; }
+bool gOpen(GFace g, int axis) { return gArea(g, axis) > 0.0 && geoOf(g.fine).x > 0.0 && geoOf(g.coarse).x > 0.0; }
 float gVel(GFace g, int axis, bool advectedOne) {
   if (g.coarseHigh) { vec2 e = edge[edgeOf(g.fine, axis)]; return advectedOne ? e.y : e.x; }
   return advectedOne ? advected[g.fine][axis] : u[g.fine][axis];
@@ -322,7 +328,7 @@ bool submerged(int b, ivec3 l, vec3 down) {
     ivec3 hl = l;
     hl[a] += 1;
     int hi = cellAt(b, hl);
-    if (geo[cur][1 + a] < 0.5 || hi < 0 || geo[hi][1 + a] < 0.5) return false;
+    if (geoOf(cur)[1 + a] < 0.5 || hi < 0 || geoOf(hi)[1 + a] < 0.5) return false;
   }
   int cb = b;
   ivec3 cl = l;
@@ -349,7 +355,7 @@ float faceVolume(int lo, int hi, int axis, float vel) {
   int from = vel > 0.0 ? lo : hi;
   float f = clamp(fraction(from), 0.0, 1.0);
   float hc = hCell(hi);
-  return abs(vel) * geo[hi][1 + axis] * hc * hc * dt * f / quantum; // in quanta
+  return abs(vel) * geoOf(hi)[1 + axis] * hc * hc * dt * f / quantum; // in quanta
 }
 int paid(float units, float scale) { return int(floor(units * scale)); }
 
@@ -439,7 +445,7 @@ float pressureSum(int b, ivec3 l, int i) {
       if ((uint(solve[i].w) & faceBit(axis, dir)) == 0u) continue;
       int n = pressureNeighbour(b, l, i, axis, dir);
       int hi = dir < 0 ? i : n;
-      sum += geo[hi][1 + axis] * scale * pressure[n];
+      sum += geoOf(hi)[1 + axis] * scale * pressure[n];
     }
   if ((uint(solve[i].w) & GRADED) != 0u) sum += gradedSum(b, l, i);
   return sum;
@@ -467,12 +473,12 @@ void summarize() {
     ivec3 l = ivec3(gl_LocalInvocationID.xy, z);
     int i = cellIndex(b,l);
     uint mass = isBoundary(i) ? 0u : uint(water[i]);
-    bool moving = geo[i].x > 0.0 && any(notEqual(u[i].xyz,vec3(0)));
+    bool moving = geoOf(i).x > 0.0 && any(notEqual(u[i].xyz,vec3(0)));
     // What regrid asks of a brick (VolumeFlow::regrid), so it needs no
     // download: no reservoir cell, every cell at least half open full
     // within kSettled, and for a coarse core no rock at all.
-    bool unsettled = isBoundary(i) || (geo[i].x >= 0.5 && float(water[i]) * quantum < capacity(i) * kSettled);
-    uint state = uint(moving) | (unsettled ? 2u : 0u) | (geo[i].x < 1.0 - 1e-6 ? 4u : 0u);
+    bool unsettled = isBoundary(i) || (geoOf(i).x >= 0.5 && float(water[i]) * quantum < capacity(i) * kSettled);
+    uint state = uint(moving) | (unsettled ? 2u : 0u) | (geoOf(i).x < 1.0 - 1e-6 ? 4u : 0u);
     total = combine(total, uvec4(mass, 0, uint(mass > 0u), state));
     for (int axis=0; axis<3; ++axis) {
       float v = u[i][axis];
@@ -656,7 +662,7 @@ void main() {
     if (pc.slot != 0u) pressure[i] *= dtScale;
     uint fl = flags[i] & (0xFFu << ANCHOR_SHIFT);
     vec4 s = vec4(0.0);
-    if (geo[i].x > 0.0 && !isBoundary(i)) {
+    if (geoOf(i).x > 0.0 && !isBoundary(i)) {
       float f = fraction(i);
       // A coarse cell is liquid by construction (VolumeFlow::project).
       bool coarse = keys[b].w > 0;
@@ -748,7 +754,7 @@ void main() {
         int n = cellAt(b, nl);
         int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
         if (!usable(lo, hi, axis)) continue;
-        float area = geo[hi][1 + axis];
+        float area = geoOf(hi)[1 + axis];
         flux += float(dir) * area * hb * hb * advected[hi][axis];
         float a = area * scale;
         if (isLiquid(n)) {
@@ -788,7 +794,7 @@ void main() {
     // shorter CFL steps drives oscillations throughout a filled tunnel.
     float correctionTime = max(dt, 0.2);
     if (excess > 0.0) target = 0.5 * excess / correctionTime;
-    else if (!vented && geo[i].x >= 0.5 && (submerged(b, l, down) || roofed(b, l, down)))
+    else if (!vented && geoOf(i).x >= 0.5 && (submerged(b, l, down) || roofed(b, l, down)))
       target = 0.25 * excess / correctionTime;
     if (!anchored) {
       // Sealed: defined up to a constant; ask for no net flow and hold it.
@@ -864,7 +870,7 @@ void main() {
           if ((uint(solve[i].w) & faceBit(axis, dir)) == 0u) continue;
           int n = pressureNeighbour(b, l, i, axis, dir);
           int hi = dir < 0 ? i : n;
-          float a = geo[hi][1 + axis] * scale;
+          float a = geoOf(hi)[1 + axis] * scale;
           ax -= a * pressure[n];
           bool sameBlock = (dir < 0) ? (sub[axis] > 0) : (sub[axis] < 3);
           if (sameBlock) {

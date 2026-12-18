@@ -13,7 +13,13 @@ layout(push_constant) uniform Surface {
 };
 layout(std430,binding=1) readonly buffer Near { int near[]; };
 layout(std430,binding=2) readonly buffer Keys { ivec4 keys[]; };
-layout(std430,binding=3) readonly buffer Geo { vec4 geo[]; };
+// Open fraction and x aperture, then y and z: 16 bits each, in steps of
+// 1/32768 (VolumeFlow::geoStep), exact as the CPU's.
+layout(std430, binding = 3) readonly buffer Geo { uvec2 geoBits[]; };
+vec4 geoOf(int i) {
+  uvec2 g = geoBits[i];
+  return vec4(uvec4(g.x & 0xFFFFu, g.x >> 16, g.y & 0xFFFFu, g.y >> 16)) * (1.0 / 32768.0);
+}
 layout(std430,binding=4) readonly buffer Bound { ivec2 bound[]; };
 layout(std430,binding=6) readonly buffer Water { int water[]; };
 // The solver's exchange field, idle between ticks and zeroed at the next:
@@ -53,7 +59,7 @@ int cell(int b, ivec3 l) {
 float raw(int i) {
   if (i < 0) return 0.0;
   float hc = h * float(1 << keys[i >> 9].w);
-  float capacity = geo[i].x * hc * hc * hc;
+  float capacity = geoOf(i).x * hc * hc * hc;
   return capacity > 0.0 ? clamp(float(water[i]) * exp2(-24.0) / capacity, 0.0, 1.0) : -1.0;
 }
 float sampleAt(int i) { return i < 0 ? 0.0 : samples[i].x; }

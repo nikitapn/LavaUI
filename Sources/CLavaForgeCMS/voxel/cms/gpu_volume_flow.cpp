@@ -65,8 +65,8 @@ VkDeviceSize perBrick(u32 binding) {
     case B_CROSS: return 6 * 16;     // ivec4 per side
     case B_EDGE: return 3 * 64 * 8;  // vec2 per axis and tangential cell
     case B_CGRADED: return 8 * 3 * 16; // vec4 per coarse cell and axis
-    case B_GEO: case B_U: case B_ADVECTED: case B_SOLVE: return kCells * 16;
-    case B_BOUND: return kCells * 8;
+    case B_U: case B_ADVECTED: case B_SOLVE: return kCells * 16;
+    case B_GEO: case B_BOUND: return kCells * 8;
     case B_TMP: case B_OUT: case B_DROP: return 0; // in B_SOLVE's (aliased)
     default: return kCells * 4;
   }
@@ -733,7 +733,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       for (u32 n = 0; n < 27; ++n) near[n] = b.near[n] == VolumeFlow::none ? -1 : i32(b.near[n]);
       auto* key = reinterpret_cast<i32*>(at(1, k));
       key[0] = b.key[0], key[1] = b.key[1], key[2] = b.key[2], key[3] = b.level;
-      auto* geo = reinterpret_cast<float*>(at(2, k));
+      auto* geo = reinterpret_cast<u32*>(at(2, k));
       auto* bound = reinterpret_cast<i32*>(at(3, k));
       auto* depth = reinterpret_cast<float*>(at(4, k));
       auto* water = reinterpret_cast<i32*>(at(5, k));
@@ -782,8 +782,9 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
             b.moving |= b.u[0][c] != 0 || b.u[1][c] != 0 || b.u[2][c] != 0;
           }
         }
-        geo[4 * c] = b.open[c];
-        for (int a = 0; a < 3; ++a) geo[4 * c + 1 + a] = b.area[a][c];
+        // VolumeFlow::geoStep values: open and x aperture, then y and z.
+        geo[2 * c] = VolumeFlow::geoBits(b.open[c]) | VolumeFlow::geoBits(b.area[0][c]) << 16;
+        geo[2 * c + 1] = VolumeFlow::geoBits(b.area[1][c]) | VolumeFlow::geoBits(b.area[2][c]) << 16;
         // Boundary targets are fixed between reclassifications.
         const i32 units = !b.deviceOnly || b.boundary[c] ? i32(std::llround(b.water[c] / q)) : 0;
         bound[2 * c] = b.boundary[c];

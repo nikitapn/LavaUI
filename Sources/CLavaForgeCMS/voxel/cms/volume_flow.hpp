@@ -259,6 +259,13 @@ private:
   // overfills. The refill ends between the two, which counts as settled.
   static constexpr double kSettled = 0.98; // volume_flow.comp too
   static constexpr double kRefill = 0.985; // volume_flow.comp too
+  // Open fractions and apertures come in steps of 1/32768, as the GPU packs
+  // them two to a word: exact in float both ways, so the CPU and the GPU see
+  // the same capacities (a full cut cell stays full within 1e-6), and
+  // halves, quarters and 1 are exact.
+  static constexpr double kGeoSteps = 32768;
+  static float geoStep(double v) { return float(double(std::lround(v * kGeoSteps)) / kGeoSteps); }
+  static u32 geoBits(float v) { return u32(std::lround(double(v) * kGeoSteps)); }
 
   DensityFn density_;
   Gravity gravity_;
