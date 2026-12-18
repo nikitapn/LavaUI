@@ -51,9 +51,17 @@ enum Binding : u32 {
 };
 // Tmp, Out and Drop have no buffer of their own: each is only live while
 // Solve is not, so all four bind one scratch buffer (volume_flow.comp's
-// Tmp), which cut 32 of the solver's ~130 bytes a cell.
+// Tmp), which cut 32 of the solver's ~130 bytes a cell. Bound and Depth
+// bind the reservoir pool (pool_), sized by bricks that have reservoir
+// cells rather than by all of them.
 bool aliased(u32 binding) { return binding == B_TMP || binding == B_OUT || binding == B_DROP; }
+bool pooled(u32 binding) { return binding == B_BOUND || binding == B_DEPTH; }
+bool shared(u32 binding) { return aliased(binding) || pooled(binding); }
 constexpr u32 B_SCRATCH = B_SOLVE;
+// One reservoir slot: (target water, depth bits) per cell.
+constexpr VkDeviceSize kSlotBytes = VkDeviceSize(VolumeFlow::cells) * 8;
+// The host's flag bits (volume_flow.comp): reservoir, runoff, film.
+constexpr u32 kBound = 1u << 24, kRunoff = 1u << 25, kFilm = 1u << 26;
 
 VkDeviceSize perBrick(u32 binding) {
   switch (binding) {
@@ -66,8 +74,9 @@ VkDeviceSize perBrick(u32 binding) {
     case B_EDGE: return 3 * 64 * 8;  // vec2 per axis and tangential cell
     case B_CGRADED: return 8 * 3 * 16; // vec4 per coarse cell and axis
     case B_U: case B_ADVECTED: case B_SOLVE: return kCells * 16;
-    case B_GEO: case B_BOUND: return kCells * 8;
+    case B_GEO: return kCells * 8;
     case B_TMP: case B_OUT: case B_DROP: return 0; // in B_SOLVE's (aliased)
+    case B_BOUND: case B_DEPTH: return 0;          // in pool_ (pooled)
     default: return kCells * 4;
   }
 }
@@ -221,7 +230,7 @@ GpuVolumeFlow::~GpuVolumeFlow() {
     vkQueueWaitIdle(ctx_.queue);
   }
   for (auto& b : device_) destroy(b);
-  for (Buffer* b : {&params_, &staging_, &readback_}) destroy(*b);
+  for (Buffer* b : {&params_, &staging_, &readback_, &pool_}) destroy(*b);
   vkDestroyFence(ctx_.device, fence_, nullptr);
   vkDestroyCommandPool(ctx_.device, cmdPool_, nullptr);
   vkDestroyDescriptorPool(ctx_.device, descPool_, nullptr);
@@ -281,7 +290,7 @@ namespace {
 // rest is scratch, rebuilt every substep.
 bool preserved(u32 binding) {
   switch (binding) {
-    case B_NEAR: case B_KEYS: case B_GEO: case B_BOUND: case B_DEPTH: case B_CROSS: case B_EDGE:
+    case B_NEAR: case B_KEYS: case B_GEO: case B_CROSS: case B_EDGE:
     case B_WATER: case B_U: case B_PRESSURE: case B_FLAGS:
       return true;
     default:
@@ -313,11 +322,25 @@ constexpr VkDeviceSize kRendererHeadroom = VkDeviceSize(384) << 20;
 
 } // namespace
 
+// Room for `slots` reservoir slots. A new pool starts empty: the caller
+// stages every slot again (tick).
+void GpuVolumeFlow::ensurePool(u32 slots) {
+  if (slots <= poolSlots_ && pool_.buffer) return;
+  const u32 want = std::max(slots, poolSlots_ + poolSlots_ / 2);
+  const VkDeviceSize before = pool_.size;
+  destroy(pool_);
+  make(pool_, kSlotBytes * want, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+       Memory::Resident);
+  poolSlots_ = want;
+  deviceBytes_ = deviceBytes_ - before + pool_.size;
+  bindAll();
+}
+
 void GpuVolumeFlow::bindAll() {
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet writes[kBindings]{};
   for (u32 i = 0; i < kBindings; ++i) {
-    const Buffer& buf = i == 0 ? params_ : device_[aliased(i) ? B_SCRATCH : i];
+    const Buffer& buf = i == 0 ? params_ : pooled(i) ? pool_ : device_[aliased(i) ? B_SCRATCH : i];
     info[i] = {buf.buffer, 0, buf.size};
     writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[i].dstSet = set_;
@@ -374,6 +397,7 @@ void GpuVolumeFlow::reserve(u32 bricks) {
   const auto count = [&] {
     deviceBytes_ = 0;
     for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
+    deviceBytes_ += pool_.size;
   };
   const u32 copied = uploaded_;
   try {
@@ -411,14 +435,14 @@ void GpuVolumeFlow::reserve(u32 bricks) {
       destroy(old);
     }
     for (u32 i = 1; i < kBindings; ++i)
-      if (!preserved(i) && !aliased(i)) make(device_[i], bindingBytes(i, capacity), storage, Memory::Resident);
+      if (!preserved(i) && !shared(i)) make(device_[i], bindingBytes(i, capacity), storage, Memory::Resident);
   } catch (...) {
     // The budget moved under us (the renderer allocated meanwhile). Kept
     // buffers hold their data at either size; scratch comes back at the
     // old capacity, so the flood stays usable at the size it had.
     try {
       for (u32 i = 1; i < kBindings; ++i)
-        if (!device_[i].buffer && !aliased(i) && capacity_)
+        if (!device_[i].buffer && !shared(i) && capacity_)
           make(device_[i], bindingBytes(i, capacity_), storage, Memory::Device);
     } catch (...) {
     }
@@ -427,10 +451,12 @@ void GpuVolumeFlow::reserve(u32 bricks) {
     throw;
   }
   count();
+  ensurePool(std::max(poolSlots_, 1u)); // bound even with no reservoir
   // Uploads: near, keys, geo, bound, depth, water, u, pressure, flags, active list.
   VkDeviceSize up = 0;
-  for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE, B_ACTIVE})
+  for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE, B_ACTIVE})
     up += perBrick(i);
+  up += kSlotBytes; // at most a reservoir slot each
   make(staging_, up * capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
   // Reserve just the compact transfer. Only CPU access or a dense
   // exchange warrants a larger host allocation.
@@ -707,6 +733,41 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     flow.seedPressure(fresh, flow.previousDt_ > 0.0 ? flow.previousDt_ : dt);
   }
 
+  // Reservoir slots. Only an upload changes whether a brick has reservoir
+  // cells, so only dirty bricks gain or lose one; bricks past the end
+  // (removed) give theirs back.
+  for (u32 id = count; id < slotOf_.size(); ++id)
+    if (slotOf_[id] >= 0) freeSlots_.push_back(slotOf_[id]);
+  slotOf_.resize(count, -1);
+  reservoir_.resize(count, 0);
+  for (u32 id : dirty) {
+    const auto& boundary = bricks[id].boundary;
+    reservoir_[id] = std::any_of(boundary.begin(), boundary.end(), [](auto x) { return x != 0; });
+    i32& slot = slotOf_[id];
+    if (reservoir_[id] && slot < 0) {
+      if (!freeSlots_.empty()) {
+        slot = freeSlots_.back();
+        freeSlots_.pop_back();
+      } else {
+        slot = i32(slotsUsed_++);
+      }
+    } else if (!reservoir_[id] && slot >= 0) {
+      freeSlots_.push_back(slot);
+      slot = -1;
+    }
+  }
+  // A grown pool starts empty: every slot is staged again.
+  const bool regrown = slotsUsed_ > poolSlots_;
+  ensurePool(std::max(slotsUsed_, 1u));
+  std::vector<u32> pooledIds;
+  if (regrown) {
+    for (u32 id = 0; id < count; ++id)
+      if (slotOf_[id] >= 0) pooledIds.push_back(id);
+  } else {
+    for (u32 id : dirty)
+      if (slotOf_[id] >= 0) pooledIds.push_back(id);
+  }
+
   auto* staged = static_cast<u8*>(staging_.mapped);
   struct Section {
     u32 binding;
@@ -714,10 +775,12 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   };
   std::vector<Section> sections;
   VkDeviceSize offset = 0;
-  for (u32 binding : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE}) {
+  for (u32 binding : {B_NEAR, B_KEYS, B_GEO, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE}) {
     sections.push_back({binding, offset});
     offset += perBrick(binding) * dirty.size();
   }
+  const VkDeviceSize poolOffset = offset;
+  offset += kSlotBytes * pooledIds.size();
   const auto at = [&](u32 section, size_t k) { return staged + sections[section].offset + perBrick(sections[section].binding) * k; };
   {
     ZoneScopedN("GpuVolumeFlow stage");
@@ -731,19 +794,19 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       }
       auto* near = reinterpret_cast<i32*>(at(0, k));
       for (u32 n = 0; n < 27; ++n) near[n] = b.near[n] == VolumeFlow::none ? -1 : i32(b.near[n]);
+      // The brick itself, which no lookup needs: its reservoir slot.
+      near[13] = slotOf_[dirty[k]];
       auto* key = reinterpret_cast<i32*>(at(1, k));
       key[0] = b.key[0], key[1] = b.key[1], key[2] = b.key[2], key[3] = b.level;
       auto* geo = reinterpret_cast<u32*>(at(2, k));
-      auto* bound = reinterpret_cast<i32*>(at(3, k));
-      auto* depth = reinterpret_cast<float*>(at(4, k));
-      auto* water = reinterpret_cast<i32*>(at(5, k));
-      auto* u = reinterpret_cast<float*>(at(6, k));
-      auto* pressure = reinterpret_cast<float*>(at(7, k));
-      auto* flags = reinterpret_cast<u32*>(at(8, k));
+      auto* water = reinterpret_cast<i32*>(at(3, k));
+      auto* u = reinterpret_cast<float*>(at(4, k));
+      auto* pressure = reinterpret_cast<float*>(at(5, k));
+      auto* flags = reinterpret_cast<u32*>(at(6, k));
       // Sides with no same-level brick (volume_flow.comp, Cross): finer
       // bricks by tangential halves, or the coarser brick and the quarter
       // of its side this one faces.
-      auto* cross = reinterpret_cast<i32*>(at(9, k));
+      auto* cross = reinterpret_cast<i32*>(at(7, k));
       for (int axis = 0; axis < 3; ++axis)
         for (int dir : {-1, 1}) {
           i32* side = cross + 4 * (axis * 2 + (dir > 0 ? 1 : 0));
@@ -772,7 +835,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           side[0] = -2 - i32(c);
           side[1] = (b.key[s] - ckey[s] >= span ? 1 : 0) | (b.key[t] - ckey[t] >= span ? 2 : 0);
         }
-      auto* edges = reinterpret_cast<float*>(at(10, k));
+      auto* edges = reinterpret_cast<float*>(at(8, k));
       for (u32 c = 0; c < kCells; ++c) {
         if (b.open[c] > 0) {
           b.hasBound |= b.boundary[c] != 0;
@@ -785,21 +848,20 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         // VolumeFlow::geoStep values: open and x aperture, then y and z.
         geo[2 * c] = VolumeFlow::geoBits(b.open[c]) | VolumeFlow::geoBits(b.area[0][c]) << 16;
         geo[2 * c + 1] = VolumeFlow::geoBits(b.area[1][c]) | VolumeFlow::geoBits(b.area[2][c]) << 16;
-        // Boundary targets are fixed between reclassifications.
+        // Boundary targets are fixed between reclassifications (the
+        // reservoir slot, staged below).
         const i32 units = !b.deviceOnly || b.boundary[c] ? i32(std::llround(b.water[c] / q)) : 0;
-        bound[2 * c] = b.boundary[c];
-        bound[2 * c + 1] = b.boundary[c] ? units : 0;
+        u32 host = b.boundary[c] ? kBound : 0;
         if (flow.runoff_ && !b.boundary[c] && b.open[c] > 0 && b.level == 0) {
           if (auto key = flow.runoffKey({dirty[k], c})) {
             b.source[c] = *key;
-            bound[2 * c + 1] = 1;
+            host |= kRunoff;
           }
         }
-        if (flow.filmLifetime() > 0 && !b.boundary[c] && b.open[c] > 0 && !bound[2 * c + 1] && b.level == 0 &&
+        if (flow.filmLifetime() > 0 && !b.boundary[c] && b.open[c] > 0 && !host && b.level == 0 &&
             flow.exposedFilm({dirty[k], c}))
-          bound[2 * c + 1] = -1;
-        depth[c] = b.depth[c];
-        flags[c] = kUnanchored;
+          host |= kFilm;
+        flags[c] = kUnanchored | host;
         if (b.deviceOnly) continue;
         water[c] = units;
         if (c < 64)
@@ -810,6 +872,15 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       }
     });
   }
+  // Reservoir cells' targets and depths, by slot.
+  parallelFor(pooledIds.size(), [&](size_t j) {
+    const Brick& b = bricks[pooledIds[j]];
+    auto* slot = reinterpret_cast<i32*>(staged + poolOffset + kSlotBytes * j);
+    for (u32 c = 0; c < kCells; ++c) {
+      slot[2 * c] = b.boundary[c] ? i32(std::llround(b.water[c] / q)) : 0;
+      slot[2 * c + 1] = std::bit_cast<i32>(b.boundary[c] ? b.depth[c] : 0.0f);
+    }
+  });
 
 
   // Dispatch only bricks that can participate in flow this tick: open bricks
@@ -944,6 +1015,12 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           }
           if (!regions.empty())
             vkCmdCopyBuffer(cmd, staging_.buffer, device_[binding].buffer, u32(regions.size()), regions.data());
+        }
+        if (!pooledIds.empty()) {
+          std::vector<VkBufferCopy> regions(pooledIds.size());
+          for (size_t j = 0; j < pooledIds.size(); ++j)
+            regions[j] = {poolOffset + kSlotBytes * j, kSlotBytes * VkDeviceSize(slotOf_[pooledIds[j]]), kSlotBytes};
+          vkCmdCopyBuffer(cmd, staging_.buffer, pool_.buffer, u32(regions.size()), regions.data());
         }
         if (activeCount > 0) {
           const VkBufferCopy activeCopy{activeOffset, 0, sizeof(u32) * activeCount};

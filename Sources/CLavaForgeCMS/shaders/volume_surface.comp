@@ -20,7 +20,9 @@ vec4 geoOf(int i) {
   uvec2 g = geoBits[i];
   return vec4(uvec4(g.x & 0xFFFFu, g.x >> 16, g.y & 0xFFFFu, g.y >> 16)) * (1.0 / 32768.0);
 }
-layout(std430,binding=4) readonly buffer Bound { ivec2 bound[]; };
+// Its BOUND bit (volume_flow.comp): a reservoir cell.
+layout(std430,binding=11) readonly buffer Flags { uint flags[]; };
+const uint BOUND = 1u << 24;
 layout(std430,binding=6) readonly buffer Water { int water[]; };
 // The solver's exchange field, idle between ticks and zeroed at the next:
 // 27 per level-0 brick, the coarser brick over each neighbour position it
@@ -183,11 +185,11 @@ void main() {
       ++high[axis];
       int n = cell(b,high);
       float v = sampleAt(n);
-      if (v >= 0.0 && (a >= 0.5) != (v >= 0.5) && bound[a >= 0.5 ? i : n].x == 0)
+      if (v >= 0.0 && (a >= 0.5) != (v >= 0.5) && (flags[a >= 0.5 ? i : n] & BOUND) == 0u)
         emitQuad(b,l,axis,a);
     }
     // A missing negative neighbour cannot dispatch its own edges.
-    if ((candidate[b] & (4u << axis)) != 0u && l[axis] == 0 && a >= 0.5 && bound[i].x == 0) {
+    if ((candidate[b] & (4u << axis)) != 0u && l[axis] == 0 && a >= 0.5 && (flags[i] & BOUND) == 0u) {
       ivec3 low = l;
       --low[axis];
       emitQuad(b,low,axis,0.0);

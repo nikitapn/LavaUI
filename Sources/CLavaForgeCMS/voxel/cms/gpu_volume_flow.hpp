@@ -99,6 +99,16 @@ private:
   u32 uploaded_ = 0;   // bricks the device has seen
   float lastGpuMs_ = 0;
   size_t deviceBytes_ = 0, lastReadbackBytes_ = 0, downloadedBricks_ = 0;
+  // Reservoir cells' targets and depths (volume_flow.comp's Reservoir): one
+  // slot of 512 per brick that has any, held while it does, so a flood
+  // with no lake under it pays nothing for them. By brick id: the slot, -1
+  // for none, and whether its last upload had reservoir cells.
+  Buffer pool_;
+  u32 poolSlots_ = 0; // slots pool_ holds
+  u32 slotsUsed_ = 0; // high-water mark of handed-out slots
+  std::vector<i32> slotOf_, freeSlots_;
+  std::vector<u8> reservoir_;
+  void ensurePool(u32 slots);
 };
 
 } // namespace cms

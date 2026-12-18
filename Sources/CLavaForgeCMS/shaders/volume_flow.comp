@@ -49,8 +49,10 @@ vec4 geoOf(int i) {
   uvec2 g = geoBits[i];
   return vec4(uvec4(g.x & 0xFFFFu, g.x >> 16, g.y & 0xFFFFu, g.y >> 16)) * (1.0 / 32768.0);
 }
-layout(std430, binding = 4) readonly buffer Bound { ivec2 bound[]; };    // reservoir cell, its water
-layout(std430, binding = 5) readonly buffer Depth { float depth[]; };    // under the reservoir, m
+// Reservoir cells' target water and depth under the reservoir (float bits),
+// for bricks that have any: 512 per slot, the brick's slot in its own
+// `near` entry, which no lookup needs (reservoirOf). Binding 5 is unused.
+layout(std430, binding = 4) readonly buffer Reservoir { ivec2 reservoir[]; };
 layout(std430, binding = 6) buffer Water { int water[]; };
 layout(std430, binding = 7) buffer WaterNext { int waterNext[]; };
 layout(std430, binding = 8) buffer U { vec4 u[]; };
@@ -105,6 +107,11 @@ shared float sMgRhs[64];
 const uint LIQUID = 1u, KNOWN = 8u; // KNOWN << axis
 const uint GRADED = 64u; // in a row's mask: liquid neighbours across a level change
 const uint ANCHOR_SHIFT = 16u, UNANCHORED = 255u;
+// Set by the host with each upload (GpuVolumeFlow::tick) and kept by every
+// pass: a reservoir cell, one that hands resting water to runoff, and one
+// whose thin film ages away.
+const uint BOUND = 1u << 24, RUNOFF = 1u << 25, FILM = 1u << 26;
+const uint HOST_FLAGS = BOUND | RUNOFF | FILM;
 
 const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
 const float kSettled = 0.98, kRefill = 0.985; // VolumeFlow::kSettled, kRefill
@@ -172,7 +179,10 @@ float fraction(int i) { return fractionOf(i, water[i]); }
 bool usable(int lo, int hi, int axis) {
   return lo >= 0 && hi >= 0 && geoOf(lo).x > 0.0 && geoOf(hi).x > 0.0 && geoOf(hi)[1 + axis] > 0.0;
 }
-bool isBoundary(int i) { return i >= 0 && bound[i].x != 0; }
+bool isBoundary(int i) { return i >= 0 && (flags[i] & BOUND) != 0u; }
+// A reservoir cell's (target water, depth bits): its brick has a slot.
+ivec2 reservoirOf(int i) { return reservoir[near[(i >> 9) * 27 + 13] * 512 + (i & 511)]; }
+float depthOf(int i) { return intBitsToFloat(reservoirOf(i).y); }
 bool isLiquid(int i) { return i >= 0 && (flags[i] & LIQUID) != 0u; }
 
 vec3 centreOf(int b, ivec3 l) { return vec3(keys[b].xyz * 8) * h + (vec3(l) + 0.5) * hOf(b); }
@@ -248,7 +258,7 @@ int majorAxis(vec3 v) {
 
 // π of a reservoir cell: hydrostatic for its depth.
 float boundaryPressure(int i, vec3 p) {
-  return length(gravityAt(p)) * max(0.0, depth[i]) * dt;
+  return length(gravityAt(p)) * max(0.0, depthOf(i)) * dt;
 }
 
 // VolumeFlow::faceVelocity / sampleFace on the previous velocities, for
@@ -660,7 +670,7 @@ void main() {
 
   if (PASS == P_CLASSIFY) {
     if (pc.slot != 0u) pressure[i] *= dtScale;
-    uint fl = flags[i] & (0xFFu << ANCHOR_SHIFT);
+    uint fl = flags[i] & ((0xFFu << ANCHOR_SHIFT) | HOST_FLAGS);
     vec4 s = vec4(0.0);
     if (geoOf(i).x > 0.0 && !isBoundary(i)) {
       float f = fraction(i);
@@ -760,11 +770,11 @@ void main() {
         if (isLiquid(n)) {
           mask |= faceBit(axis, dir);
           diag += a;
-        } else if (isBoundary(n) && depth[n] > 0.0) {
+        } else if (isBoundary(n) && depthOf(n) > 0.0) {
           diag += a;
           known += a * boundaryPressure(n, p + hb * vec3(nl - l));
         } else if (isBoundary(n)) {
-          diag += a / boundaryTheta(hb, depth[n], height, down, axis, dir);
+          diag += a / boundaryTheta(hb, depthOf(n), height, down, axis, dir);
           vented = true;
         } else {
           diag += a / theta(hb, height, down, axis, dir);
@@ -944,16 +954,16 @@ void main() {
       if (!ll && !lh) continue; // spill() or rest
       float pl, ph;
       if (ll) pl = pressure[lo];
-      else if (isBoundary(lo) && depth[lo] > 0.0) pl = boundaryPressure(lo, p - hb * vec3(l - dl));
+      else if (isBoundary(lo) && depthOf(lo) > 0.0) pl = boundaryPressure(lo, p - hb * vec3(l - dl));
       else {
-        float t = isBoundary(lo) ? boundaryTheta(hb, depth[lo], solve[i].z, down, axis, -1)
+        float t = isBoundary(lo) ? boundaryTheta(hb, depthOf(lo), solve[i].z, down, axis, -1)
                                  : theta(hb, solve[i].z, down, axis, -1);
         pl = -pressure[i] * (1.0 - t) / t;
       }
       if (lh) ph = pressure[i];
-      else if (isBoundary(i) && depth[i] > 0.0) ph = boundaryPressure(i, p);
+      else if (isBoundary(i) && depthOf(i) > 0.0) ph = boundaryPressure(i, p);
       else {
-        float t = isBoundary(i) ? boundaryTheta(hb, depth[i], solve[lo].z, down, axis, 1)
+        float t = isBoundary(i) ? boundaryTheta(hb, depthOf(i), solve[lo].z, down, axis, 1)
                                 : theta(hb, solve[lo].z, down, axis, 1);
         ph = -pressure[lo] * (1.0 - t) / t;
       }
@@ -1235,12 +1245,11 @@ void main() {
   if (PASS == P_EXCHANGE) {
     // A reservoir cell back to its level; the difference is traded.
     // Only the final substep hands resting water to surface flow.
-    // Non-reservoir cells use the spare target word for runoff (+1) or exposed film (-1).
     if (!isBoundary(i)) {
-      if (pc.slot != 0u && bound[i].y > 0 && water[i] > 0) {
+      if (pc.slot != 0u && (flags[i] & RUNOFF) != 0u && water[i] > 0) {
         exch[i] = -water[i];
         water[i] = 0;
-      } else if (pc.slot != 0u && lifetime > 0.0 && bound[i].y < 0 && u[i].w >= lifetime &&
+      } else if (pc.slot != 0u && lifetime > 0.0 && (flags[i] & FILM) != 0u && u[i].w >= lifetime &&
                  fraction(i) < 0.5 && (dot(u[i].xyz,u[i].xyz) > 0.01 ||
                  outflow[outAt(i)].x > 0.01 * dt * float(water[i]))) {
         // Fade over one second. Positive non-reservoir exchange is a
@@ -1252,7 +1261,7 @@ void main() {
       }
       return;
     }
-    int target = bound[i].y;
+    int target = reservoirOf(i).x;
     exch[i] += target - water[i];
     water[i] = target;
     return;
