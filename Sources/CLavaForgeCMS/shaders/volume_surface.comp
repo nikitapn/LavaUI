@@ -16,10 +16,11 @@ layout(std430,binding=2) readonly buffer Keys { ivec4 keys[]; };
 layout(std430,binding=3) readonly buffer Geo { vec4 geo[]; };
 layout(std430,binding=4) readonly buffer Bound { ivec2 bound[]; };
 layout(std430,binding=6) readonly buffer Water { int water[]; };
-// Solver scratch (outflow) again: 27 per level-0 brick, the coarser brick
-// over each neighbour position it has no brick at, or -1 (draw()).
-layout(std430,binding=14) readonly buffer Cover { int cover[]; };
-// Reuse solver scratch after the final substep.
+// The solver's exchange field, idle between ticks and zeroed at the next:
+// 27 per level-0 brick, the coarser brick over each neighbour position it
+// has no brick at, or -1 (draw()).
+layout(std430,binding=15) readonly buffer Cover { int cover[]; };
+// The solver's scratch (volume_flow.comp's Tmp), idle between ticks.
 layout(std430,binding=10) buffer Samples { vec4 samples[]; };
 layout(std430,binding=18) readonly buffer Candidates { uint candidate[]; };
 // VkDrawIndexedIndirectCommand followed by counters and LFVertex data.

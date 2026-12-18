@@ -49,6 +49,13 @@ layout(std430, binding = 6) buffer Water { int water[]; };
 layout(std430, binding = 7) buffer WaterNext { int waterNext[]; };
 layout(std430, binding = 8) buffer U { vec4 u[]; };
 layout(std430, binding = 9) buffer Advected { vec4 advected[]; };
+// Tmp, Solve, Out and Drop are one buffer, 16 bytes a cell (GpuVolumeFlow's
+// B_SCRATCH): each holds something only between passes the others do not
+// run in. Solve lives from CLASSIFY to CORRECT (and the residual's MEASURE
+// right after the last solve), tmp through extrapolation, outflow and drop
+// from OUT to the tick's end, each in half of the brick's own 8 KiB (outAt,
+// dropAt), so an idle brick keeps what its last tick left. The host zeroes
+// it at each tick's start; between ticks the surface pass samples into it.
 layout(std430, binding = 10) buffer Tmp { vec4 tmp[]; };
 layout(std430, binding = 11) buffer Flags { uint flags[]; };
 layout(std430, binding = 12) buffer Solve { vec4 solve[]; };             // diag, rhs, height, liquid neighbour mask
@@ -106,6 +113,11 @@ ivec3 checkerboard(ivec3 halfGrid) {
 }
 
 int cellIndex(int b, ivec3 l) { return b * 512 + l.x + 8 * (l.y + 8 * l.z); }
+
+// Cell i's outflow and drop in the shared scratch (Tmp above): the first and
+// second half of its brick's 16 bytes a cell.
+int outAt(int i) { return i + (i & ~511); }
+int dropAt(int i) { return i + (i & ~511) + 512; }
 
 // The cell at local coordinates `l` of brick `b`, at most a brick away;
 // -1 where no brick is allocated.
@@ -789,26 +801,30 @@ void main() {
 
   bool liquid = isLiquid(i);
   if (PASS == P_MEASURE) {
-    // The pressure matrix and LIQUID bits still describe the last solve.
-    // Sample after exchange so CFL sees the new donor volumes. Float bits
-    // preserve ordering for these nonnegative maxima.
+    // Slot 1, right after the last solve: its residual, while the scratch
+    // still holds the solve's matrix. Slot 0, after exchange, so CFL sees
+    // the new donor volumes: the speed. Float bits preserve ordering for
+    // these nonnegative maxima.
     if (gl_LocalInvocationIndex < 3u) maxima[gl_LocalInvocationIndex] = 0u;
     barrier();
-    if (liquid) {
-      float error = abs(pressureSum(b, l, i) - solve[i].x * pressure[i]);
-      atomicMax(maxima[0], floatBitsToUint(error));
-      atomicMax(maxima[1], floatBitsToUint(abs(solve[i].y)));
+    if (pc.slot != 0u) {
+      if (liquid) {
+        float error = abs(pressureSum(b, l, i) - solve[i].x * pressure[i]);
+        atomicMax(maxima[0], floatBitsToUint(error));
+        atomicMax(maxima[1], floatBitsToUint(abs(solve[i].y)));
+      }
+    } else {
+      float speed = 0.0;
+      for (int axis = 0; axis < 3; ++axis) {
+        float v = u[i][axis];
+        if (abs(v) <= speed) continue;
+        ivec3 low = l;
+        low[axis] -= 1;
+        int donor = v > 0.0 ? cellAt(b, low) : i;
+        if (donor >= 0 && water[donor] > 0) speed = abs(v);
+      }
+      if (speed > 0.0) atomicMax(maxima[2], floatBitsToUint(speed));
     }
-    float speed = 0.0;
-    for (int axis = 0; axis < 3; ++axis) {
-      float v = u[i][axis];
-      if (abs(v) <= speed) continue;
-      ivec3 low = l;
-      low[axis] -= 1;
-      int donor = v > 0.0 ? cellAt(b, low) : i;
-      if (donor >= 0 && water[donor] > 0) speed = abs(v);
-    }
-    if (speed > 0.0) atomicMax(maxima[2], floatBitsToUint(speed));
     barrier();
     uint k = gl_LocalInvocationIndex;
     if (k < 3u) atomicMax(stats[k + 1u], maxima[k]);
@@ -1089,7 +1105,7 @@ void main() {
     // A hair under the exact share: floors of products rounded up must not
     // add to more than the cell holds.
     float w = float(water[i]);
-    outflow[i] = vec2(total, total > w ? w / total * (1.0 - 1e-6) : 1.0);
+    outflow[outAt(i)] = vec2(total, total > w ? w / total * (1.0 - 1e-6) : 1.0);
     return;
   }
   if (PASS == P_MOVE) {
@@ -1107,11 +1123,11 @@ void main() {
       if (vl != 0.0 && usable(lo, i, axis)) {
         float units = faceVolume(lo, i, axis, vl);
         if (vl > 0.0) {
-          int amount = paid(units, outflow[lo].y);
+          int amount = paid(units, outflow[outAt(lo)].y);
           next += amount;
           incoming += float(amount) * (u[lo].w - u[i].w);
         }
-        else next -= paid(units, outflow[i].y);
+        else next -= paid(units, outflow[outAt(i)].y);
       }
       ivec3 hl = l;
       hl[axis] += 1;
@@ -1120,9 +1136,9 @@ void main() {
         float vh = u[hi][axis];
         if (vh != 0.0 && usable(i, hi, axis)) {
           float units = faceVolume(i, hi, axis, vh);
-          if (vh > 0.0) next -= paid(units, outflow[i].y);
+          if (vh > 0.0) next -= paid(units, outflow[outAt(i)].y);
           else {
-            int amount = paid(units, outflow[hi].y);
+            int amount = paid(units, outflow[outAt(hi)].y);
             next += amount;
             incoming += float(amount) * (u[hi].w - u[i].w);
           }
@@ -1139,9 +1155,9 @@ void main() {
           float v = gVel(g, axis, false);
           if (v == 0.0) continue;
           float units = gUnits(g, axis, v);
-          if (float(dir) * v > 0.0) next -= paid(units, outflow[i].y);
+          if (float(dir) * v > 0.0) next -= paid(units, outflow[outAt(i)].y);
           else {
-            int amount = paid(units, outflow[cs[k]].y);
+            int amount = paid(units, outflow[outAt(cs[k])].y);
             next += amount;
             incoming += float(amount) * (u[cs[k]].w - u[i].w);
           }
@@ -1179,12 +1195,12 @@ void main() {
         if (v > 0) d = ivec2(bestDir, v);
       }
     }
-    drop[i] = d;
+    drop[dropAt(i)] = d;
     return;
   }
   if (PASS == P_SETTLE_MOVE) {
     int next = waterNext[i];
-    if (drop[i].x >= 0) next -= drop[i].y;
+    if (drop[dropAt(i)].x >= 0) next -= drop[dropAt(i)].y;
     float age = float(next) * advected[i].w;
     for (int axis = 0; axis < 3; ++axis)
       for (int dir = -1; dir <= 1; dir += 2) {
@@ -1192,16 +1208,16 @@ void main() {
         nl[axis] += dir;
         int n = cellAt(b, nl);
         // The neighbour pours toward us when its direction points back.
-        if (n >= 0 && drop[n].x == axis * 2 + (dir > 0 ? 0 : 1)) {
-          next += drop[n].y;
-          age += float(drop[n].y) * advected[n].w;
+        if (n >= 0 && drop[dropAt(n)].x == axis * 2 + (dir > 0 ? 0 : 1)) {
+          next += drop[dropAt(n)].y;
+          age += float(drop[dropAt(n)].y) * advected[n].w;
         }
       }
     // A parcel alternates between thin films and full cut cells on a
     // slope. Keep its history through those cells and brief pauses.
     float clock = 0.0;
     if (lifetime > 0.0 && next > 0 && !isBoundary(i)) {
-      bool moving = outflow[i].x > 0.01 * dt * float(next) ||
+      bool moving = outflow[outAt(i)].x > 0.01 * dt * float(next) ||
                     dot(u[i].xyz,u[i].xyz) > 0.01 || next != water[i];
       clock = clamp(age / float(next) + (moving ? dt : -dt*0.25), 0.0, lifetime+1.0);
     }
@@ -1220,7 +1236,7 @@ void main() {
         water[i] = 0;
       } else if (pc.slot != 0u && lifetime > 0.0 && bound[i].y < 0 && u[i].w >= lifetime &&
                  fraction(i) < 0.5 && (dot(u[i].xyz,u[i].xyz) > 0.01 ||
-                 outflow[i].x > 0.01 * dt * float(water[i]))) {
+                 outflow[outAt(i)].x > 0.01 * dt * float(water[i]))) {
         // Fade over one second. Positive non-reservoir exchange is a
         // separate sink, never a transfer from a lake.
         int amount = min(water[i], max(1, int(ceil(float(water[i]) * min(1.0, dt * float(pc.slot) * 4.0)))));

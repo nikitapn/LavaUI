@@ -49,6 +49,12 @@ enum Binding : u32 {
   B_SOLVE, B_PRESSURE, B_OUT, B_EXCH, B_DROP, B_STATS, B_ACTIVE, B_CMAT, B_CVEC, B_CROSS, B_EDGE,
   B_CGRADED,
 };
+// Tmp, Out and Drop have no buffer of their own: each is only live while
+// Solve is not, so all four bind one scratch buffer (volume_flow.comp's
+// Tmp), which cut 32 of the solver's ~130 bytes a cell.
+bool aliased(u32 binding) { return binding == B_TMP || binding == B_OUT || binding == B_DROP; }
+constexpr u32 B_SCRATCH = B_SOLVE;
+
 VkDeviceSize perBrick(u32 binding) {
   switch (binding) {
     case B_NEAR: return 27 * 4;
@@ -59,8 +65,9 @@ VkDeviceSize perBrick(u32 binding) {
     case B_CROSS: return 6 * 16;     // ivec4 per side
     case B_EDGE: return 3 * 64 * 8;  // vec2 per axis and tangential cell
     case B_CGRADED: return 8 * 3 * 16; // vec4 per coarse cell and axis
-    case B_GEO: case B_U: case B_ADVECTED: case B_TMP: case B_SOLVE: return kCells * 16;
-    case B_BOUND: case B_OUT: case B_DROP: return kCells * 8;
+    case B_GEO: case B_U: case B_ADVECTED: case B_SOLVE: return kCells * 16;
+    case B_BOUND: return kCells * 8;
+    case B_TMP: case B_OUT: case B_DROP: return 0; // in B_SOLVE's (aliased)
     default: return kCells * 4;
   }
 }
@@ -310,7 +317,7 @@ void GpuVolumeFlow::bindAll() {
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet writes[kBindings]{};
   for (u32 i = 0; i < kBindings; ++i) {
-    const Buffer& buf = i == 0 ? params_ : device_[i];
+    const Buffer& buf = i == 0 ? params_ : device_[aliased(i) ? B_SCRATCH : i];
     info[i] = {buf.buffer, 0, buf.size};
     writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
     writes[i].dstSet = set_;
@@ -371,7 +378,7 @@ void GpuVolumeFlow::reserve(u32 bricks) {
   const u32 copied = uploaded_;
   try {
     for (u32 i = 1; i < kBindings; ++i)
-      if (!preserved(i)) destroy(device_[i]);
+      if (!preserved(i)) destroy(device_[i]);  // aliased ones hold none
     for (u32 i = 1; i < kBindings; ++i) {
       if (!preserved(i)) continue;
       Buffer old;
@@ -404,14 +411,15 @@ void GpuVolumeFlow::reserve(u32 bricks) {
       destroy(old);
     }
     for (u32 i = 1; i < kBindings; ++i)
-      if (!preserved(i)) make(device_[i], bindingBytes(i, capacity), storage, Memory::Resident);
+      if (!preserved(i) && !aliased(i)) make(device_[i], bindingBytes(i, capacity), storage, Memory::Resident);
   } catch (...) {
     // The budget moved under us (the renderer allocated meanwhile). Kept
     // buffers hold their data at either size; scratch comes back at the
     // old capacity, so the flood stays usable at the size it had.
     try {
       for (u32 i = 1; i < kBindings; ++i)
-        if (!device_[i].buffer && capacity_) make(device_[i], bindingBytes(i, capacity_), storage, Memory::Device);
+        if (!device_[i].buffer && !aliased(i) && capacity_)
+          make(device_[i], bindingBytes(i, capacity_), storage, Memory::Device);
     } catch (...) {
     }
     count();
@@ -550,7 +558,7 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_ACTIVE].buffer, 1, &ids);
   if (leveled) {
     const VkBufferCopy cover{coverOffset, 0, VkDeviceSize(count) * 27 * sizeof(i32)};
-    vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_OUT].buffer, 1, &cover);
+    vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_EXCH].buffer, 1, &cover);
   }
   barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
@@ -940,9 +948,10 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           const VkBufferCopy activeCopy{activeOffset, 0, sizeof(u32) * activeCount};
           vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_ACTIVE].buffer, 1, &activeCopy);
         }
-        // Settling gathers from all six neighbours. Inactive bricks
-        // never run SETTLE_FIND and may still hold a previous transfer.
-        vkCmdFillBuffer(cmd, device_[B_DROP].buffer, 0, perBrick(B_DROP) * count, 0);
+        // Settling gathers from all six neighbours, and moving from their
+        // outflow. Inactive bricks never run SETTLE_FIND or OUT, and the
+        // scratch holds the last surface pass's samples.
+        vkCmdFillBuffer(cmd, device_[B_SCRATCH].buffer, 0, perBrick(B_SCRATCH) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_EXCH].buffer, 0, perBrick(B_EXCH) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, 28, 0);
         vkCmdFillBuffer(cmd, device_[B_CMAT].buffer, 0, perBrick(B_CMAT) * count, 0);
@@ -993,6 +1002,8 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
           dispatch(P_MG_PROLONG);
           rbSweep(P_SOR, kMgFineSmooth, false, cyc + 1 == cycles);
         }
+        // The residual before extrapolation reuses the solve's scratch.
+        if (s + 1 == cmdCount) dispatch(P_MEASURE, 1);
         dispatch(P_CORRECT);
         dispatch(P_EXTRAP_INIT);
         for (u32 layer = 0; layer < 2; ++layer) {
