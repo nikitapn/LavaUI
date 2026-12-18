@@ -41,6 +41,12 @@ public:
     double tolerance = 1e-8; // pressure residual relative to the divergence
     u32 iterations = 400;  // pressure solve cap per substep
     double speedLimit = 60; // m/s, a safety net: free fall from 180 m
+    // Air drag (0: none): water in air tends to this speed, as spray and
+    // broken streams do, instead of falling ever faster. A quadratic drag
+    // of g / terminalSpeed² per metre on every face: a hundredth of g at a
+    // tenth of this speed, so standing and slow water barely feel it. It
+    // also bounds the substeps a long fall costs (Settings::cfl).
+    double terminalSpeed = 0;
     // Water is kept to whole multiples of this many m³ (0: any): the GPU's
     // fixed point, so the device and the CPU books agree exactly.
     double quantum = 0;
@@ -148,6 +154,10 @@ public:
     if (enabled && !aging_ && gpu_) for (auto& b : bricks_) b.dirty = true;
     aging_ = enabled;
   }
+  // Settings::terminalSpeed as a drag coefficient, 1/m, and its implicit
+  // step on a face velocity `v` over `dt` (the GPU's AIR).
+  double airDrag() const;
+  double airDragged(double v, double dt) const { return v / (1 + dt * airDrag() * std::abs(v)); }
   double filmLifetime() const { return aging_ ? (set_.filmLifetime > 0 ? set_.filmLifetime : 3) : 0; }
   double added() const { return added_; }
   double pending() const { return pending_; }   // displaced with nowhere to go

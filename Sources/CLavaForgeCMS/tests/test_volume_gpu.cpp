@@ -760,3 +760,43 @@ TEST_F(CmsVolumeGpu, WaterReachingAnAsleepPoolWakesIt) {
   EXPECT_GT(with->volume({0, 0, 0}, {2, 3, 2}), 4.5) << "some of the block reached the basin";
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+// Air drag (Settings::terminalSpeed): a block falling down a deep shaft
+// levels off near the terminal speed instead of accelerating towards the
+// speed limit, on the GPU as on the CPU, and the fall costs fewer substeps.
+TEST_F(CmsVolumeGpu, FallingWaterLevelsOffAtItsTerminalSpeed) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  const auto density = carve({{vec3(0.0f), vec3(2.0f, 128.0f, 2.0f)}});
+  // The median of the last second's peak speeds: breakup spikes aside.
+  const auto fall = [&](double terminal, bool onGpu, u32& substeps) {
+    auto settings = fixedPoint(0.5);
+    settings.terminalSpeed = terminal;
+    settings.drag = 0;
+    VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), settings);
+    if (onGpu) flow.useGpu(&gpu(), true);
+    flow.fill({0, 124, 0}, {2, 126, 2});
+    std::vector<double> last;
+    substeps = 0;
+    for (int t = 0; t < 80; ++t) { // 4 s: 39 m/s in free fall
+      flow.advance(1);
+      substeps += flow.stats().substeps;
+      if (t >= 60) last.push_back(flow.maxSpeed());
+    }
+    checkBudget(flow, onGpu);
+    std::nth_element(last.begin(), last.begin() + last.size() / 2, last.end());
+    return last[last.size() / 2];
+  };
+  u32 free = 0, braked = 0, cpu = 0;
+  const double unbraked = fall(0, true, free);
+  const double terminal = fall(10, true, braked);
+  const double reference = fall(10, false, cpu);
+  std::printf("the last second of a 4 s fall: %.1f m/s, %u substeps in all; with a 10 m/s terminal speed "
+              "%.1f m/s, %u (CPU %.1f m/s, %u)\n", unbraked, free, terminal, braked, reference, cpu);
+  EXPECT_GT(unbraked, 18.0);
+  EXPECT_GT(terminal, 8.0) << "the drag brakes, it does not stop the water";
+  EXPECT_LT(terminal, 12.0);
+  EXPECT_NEAR(terminal, reference, 2.0);
+  EXPECT_LT(braked, free * 0.85);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

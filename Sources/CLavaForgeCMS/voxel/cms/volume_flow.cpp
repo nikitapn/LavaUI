@@ -956,6 +956,13 @@ void VolumeFlow::gather() {
 
 // Advect each wet face semi-Lagrangian, then add gravity and drag. A face
 // with no water on either side carries nothing and rests at zero.
+double VolumeFlow::airDrag() const {
+  if (!(set_.terminalSpeed > 0)) return 0;
+  const auto& v = gravity_.vector;
+  const double g = gravity_.toward > 0 ? gravity_.toward : std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+  return g / (set_.terminalSpeed * set_.terminalSpeed);
+}
+
 void VolumeFlow::velocities(double dt) {
   ZoneScopedN("VolumeFlow velocities");
   const double h = set_.spacing;
@@ -966,7 +973,7 @@ void VolumeFlow::velocities(double dt) {
   // without advection, speed before fidelity
   // (docs/forge-water.md#adaptive-volumetric-grid).
   const auto ballistic = [&](double& u, double previous, int axis, const d3& at) {
-    u = (previous + dt * gravity_(at)[axis]) * damp;
+    u = airDragged((previous + dt * gravity_(at)[axis]) * damp, dt);
   };
   // A graded face joins centres offset across it too: gravity acts along
   // that line, over the distance along the face's axis, which balances a
@@ -986,7 +993,7 @@ void VolumeFlow::velocities(double dt) {
     const d3 acc = gravity_(mid);
     const double along = (acc[0] * (b[0] - a[0]) + acc[1] * (b[1] - a[1]) + acc[2] * (b[2] - a[2])) /
                          (b[g.axis] - a[g.axis]);
-    u = (gradedU(g, true) + dt * along) * damp;
+    u = airDragged((gradedU(g, true) + dt * along) * damp, dt);
   }
   for (const Face& f : faces_) {
     const int axis = f.axis;
@@ -1025,7 +1032,7 @@ void VolumeFlow::velocities(double dt) {
     }
     const d3 back{p[0] - dt * v[0], p[1] - dt * v[1], p[2] - dt * v[2]};
     const d3 g = gravity_(p);
-    u = (sampleFace(true, axis, back) + dt * g[axis]) * damp;
+    u = airDragged((sampleFace(true, axis, back) + dt * g[axis]) * damp, dt);
   }
 }
 

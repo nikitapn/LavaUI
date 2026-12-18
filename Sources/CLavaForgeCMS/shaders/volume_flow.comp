@@ -35,6 +35,7 @@ layout(std140, binding = 0) uniform Params {
   vec4 gravity;      // xyz: acceleration; or, with w > 0, the centre and w = g toward it
   float speedLimit;  // m/s: min of the safety net and what one substep may carry
   float tolerance, thetaMin, omega;
+  float airDrag;     // 1/m: g / terminal speed², 0 for none (VolumeFlow::airDrag)
 };
 layout(push_constant) uniform Push {
   uint slot;         // bit 0: red/black parity; >= 2: use SOR omega (else Gauss-Seidel 1.0)
@@ -604,6 +605,8 @@ void main() {
     vec4 next = u[i];
     float damp = 1.0 / (1.0 + drag * dt);
     float hb = hOf(b);
+    // Air drag, implicit: VolumeFlow::airDragged.
+    #define AIR(v) ((v) / (1.0 + dt * airDrag * abs(v)))
     for (int axis = 0; axis < 3; ++axis) {
       ivec3 dl = l;
       dl[axis] -= 1;
@@ -615,7 +618,7 @@ void main() {
       if (keys[b].w > 0) {
         vec3 at = p;
         at[axis] -= 0.5 * hb;
-        next[axis] = (u[i][axis] + dt * gravityAt(at)[axis]) * damp;
+        next[axis] = AIR((u[i][axis] + dt * gravityAt(at)[axis]) * damp);
         continue;
       }
       // Face position in cells relative to the brick: the face's own axis
@@ -645,7 +648,7 @@ void main() {
       vec3 lattice = back - 0.5;
       lattice[axis] += 0.5;
       vec3 gf = gravityAt(vec3(keys[b].xyz * 8) * h + pf * hb);
-      next[axis] = (sampleFace(b, axis, lattice) + dt * gf[axis]) * damp;
+      next[axis] = AIR((sampleFace(b, axis, lattice) + dt * gf[axis]) * damp);
     }
     // A fine cell's faces on a coarser one: gravity along the line between
     // the two centres, over their distance along the axis, which balances
@@ -659,11 +662,12 @@ void main() {
         if (gOpen(g, axis) && (water[i] > 0 || water[cs[0]] > 0)) {
           vec3 lo = cellCentre(dir < 0 ? cs[0] : i), hi = cellCentre(dir < 0 ? i : cs[0]);
           vec3 acc = gravityAt(0.5 * (lo + hi));
-          v = (gVel(g, axis, false) + dt * dot(acc, hi - lo) / (hi[axis] - lo[axis])) * damp;
+          v = AIR((gVel(g, axis, false) + dt * dot(acc, hi - lo) / (hi[axis] - lo[axis])) * damp);
         }
         if (dir < 0) next[axis] = v;
         else edge[edgeOf(i, axis)].y = v;
       }
+    #undef AIR
     advected[i] = next;
     return;
   }

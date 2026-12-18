@@ -88,6 +88,7 @@ struct Params {
   float h, dt, drag, quantum;
   float gravity[4];
   float speedLimit, tolerance, thetaMin, omega;
+  float airDrag, pad[3]; // std140: the block rounds up to 16 bytes
 };
 
 void check(VkResult r, const char* what) {
@@ -1072,6 +1073,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   params.tolerance = float(std::max(set.tolerance, 1e-6));
   params.thetaMin = 0.01f;
   params.omega = kSorOmega;
+  params.airDrag = float(flow.airDrag());
   std::memcpy(params_.mapped, &params, sizeof params);
 
   const u32 cmdCount = activeCount > 0 ? substeps : 1u;

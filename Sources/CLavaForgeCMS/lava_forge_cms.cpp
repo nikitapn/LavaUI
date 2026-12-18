@@ -1353,6 +1353,9 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
   flood->edits = vol->editLog.size();
   cms::VolumeFlow::Settings settings;
   settings.spacing = spacing;
+  // Water falling down a deep shaft arrives as fast spray, not a 60 m/s
+  // slug that would cost eight substeps a tick for everything awake.
+  settings.terminalSpeed = 20;
   if (use_gpu && vol->compute) {
     try {
       flood->gpu = std::make_unique<cms::GpuVolumeFlow>(*vol->compute);

@@ -194,7 +194,13 @@ uniform, or radial toward a planet centre.
   cell either side of the surface. Below 0.1 % open, a cell or face is
   rock.
 - Each substep advects wet faces semi-Lagrangian, adds gravity and drag,
-  then projects. Pressure is solved by Jacobi-preconditioned conjugate
+  then projects. Air drag is quadratic, g / v_t² per metre of speed
+  (`Settings::terminalSpeed` v_t; the engine uses 20 m/s), so water
+  falling down a deep shaft arrives near v_t as spray does. Without it a
+  150 m fall reached the 60 m/s speed limit, and the CFL step put every
+  awake brick through eight substeps a tick. Slow water barely feels it:
+  at a tenth of v_t it is a hundredth of g. Pressure is solved by
+  Jacobi-preconditioned conjugate
   gradients over liquid cells, warm-started from the last substep.
   Transport then moves each face's upwind share, scaling a donor's
   transfers so it never gives more than it holds. Every transfer leaves
