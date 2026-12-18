@@ -190,6 +190,7 @@ using namespace recipe;
 struct ProceduralRecipe::Program {
   ContentId id;
   bool terrain;
+  bool flat = false; // ground at y = 0, open above, gravity down -y
   std::optional<ContentId> required;
   u32 seed;
   std::vector<std::variant<Galleries, Brush, Gullies>> geometry;
@@ -240,13 +241,14 @@ ProceduralRecipe ProceduralRecipe::parse(std::string_view bytes) {
   auto doc = decode<Document>(bytes);
   require(doc.version == kRecipeVersion, "unsupported format version");
   require(doc.evaluator == kGeneratorRevision, "unsupported evaluator revision");
-  require(doc.base == "planet" || doc.base == "terrain", "unknown base " + doc.base);
+  require(doc.base == "planet" || doc.base == "terrain" || doc.base == "flat", "unknown base " + doc.base);
   require(doc.operations.size() <= kMaxOperations, "too many operations");
   uniqueKeys(bytes);
 
   auto program = std::make_shared<Program>();
   program->seed = doc.seed;
   program->terrain = doc.base == "terrain";
+  program->flat = doc.base == "flat";
   if (doc.requiresTerrain) {
     require(program->terrain, "requiresTerrain needs a terrain base");
     program->required = terrainId(*doc.requiresTerrain);
@@ -264,6 +266,7 @@ ProceduralRecipe ProceduralRecipe::parse(std::string_view bytes) {
     }
     require(op.radius && *op.radius > 0 && *op.radius <= 1e9 && !op.depth && !op.spacing, "invalid radius");
     if (op.op == "galleries") {
+      require(!program->flat, "galleries orbit a planet, not a flat base");
       require(op.orbit && *op.orbit > 0 && *op.orbit <= 1.5 && *op.radius <= 1 &&
               !op.center && !op.material, "invalid galleries parameters");
       // A phase shift changes placement without increasing the slope bound.
@@ -309,6 +312,15 @@ ProceduralSource ProceduralRecipe::source(float extent) const {
     if (!code->paint.empty())
       modifier.material = [code](const vec3& p, u8 base) { return code->material(p, base); };
     return {code->id, kGeneratorRevision, std::move(modifier)};
+  }
+  if (code->flat) {
+    // Rock below y = 0: the distance to the plane, a Lipschitz-1 bound
+    // like the brushes. No planet radius, so water falls down -y.
+    Generator base;
+    base.density = [code](const vec3& p) { return float(code->apply(p, 0, double(p.y))); };
+    if (!code->paint.empty())
+      base.material = [code](const vec3& p) { return code->material(p, LF_CMS_MAT_AUTO); };
+    return {code->id, kGeneratorRevision, std::move(base)};
   }
   const double r = planet::radius(extent);
   Generator base;

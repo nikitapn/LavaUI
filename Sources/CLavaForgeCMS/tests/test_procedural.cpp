@@ -10,6 +10,8 @@
 #include <iterator>
 #include <memory>
 #include <unistd.h>
+#include <chrono>
+#include <thread>
 #include <sstream>
 
 using namespace cms;
@@ -152,6 +154,56 @@ TEST(CmsRecipe, OrderedOperationsRespectTerrainAndEdits) {
   EXPECT_GT(f.sample(vec3(0)), 0);
   ASSERT_TRUE(f.undo());
   EXPECT_LT(f.sample(vec3(0)), 0);
+}
+
+// A flat world for water experiments: ground at y = 0, no planet radius,
+// so the volumetric water falls down -y. Brushes still cut it; galleries,
+// which orbit a planet, are refused.
+TEST(CmsRecipe, AFlatBaseIsAPlaneAtZero) {
+  const auto flat = parse(R"({"version":1,"evaluator":1,"base":"flat","seed":0,"operations":[
+      {"op":"carve","center":[0,0,0],"radius":8}]})");
+  const auto& g = std::get<Generator>(flat.operation);
+  EXPECT_EQ(g.planetRadius, 0);
+  EXPECT_FLOAT_EQ(g.density(vec3(100, 3, -40)), 3);
+  EXPECT_FLOAT_EQ(g.density(vec3(100, -3, -40)), -3);
+  EXPECT_GT(g.density(vec3(0, -4, 0)), 0) << "carved";
+  EXPECT_THROW(parse(R"({"version":1,"evaluator":1,"base":"flat","seed":0,
+    "operations":[{"op":"galleries","orbit":0.97,"radius":0.01}]})"), std::exception);
+}
+
+// Examples/ForgeWater, the flat world for water experiments, through the
+// engine's own calls: a pit cut in the plane catches a ball poured over it,
+// falling down -y.
+TEST(CmsRecipe, TheFlatWaterExampleHoldsAPour) {
+  char error[256]{};
+  auto* recipe = lf_cms_recipe_load(FORGE_RECIPE_DIR "/../ForgeWater/Flat.procedural", error, sizeof error);
+  ASSERT_NE(recipe, nullptr) << error;
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  LFCmsVolume* vol = owner.get();
+  ASSERT_EQ(lf_cms_generate_sources(vol, nullptr, recipe, 16384, 13, 0, 40, 0, 360, 32, nullptr, error, sizeof error), 0)
+      << error;
+  lf_cms_recipe_destroy(recipe);
+  lf_cms_apply_sphere(vol, 0, 0, 0, 6, 0, 0, 0);
+  LFCmsFlood* flood = lf_cms_flood_create(vol, 1, 0);
+  ASSERT_NE(flood, nullptr);
+  lf_cms_flood_pour(flood, 0, 4, 0, 2.5f);
+  for (int k = 0; k < 10; ++k) {
+    ASSERT_EQ(lf_cms_flood_step(flood, 10, 0, 40, 0), 1);
+    int32_t done = 0;
+    for (int i = 0; i < 6000 && !(done = lf_cms_flood_poll(flood, error, sizeof error)); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_EQ(done, 1) << error;
+  }
+  const LFCmsFloodStats st = lf_cms_flood_stats(flood);
+  EXPECT_GT(st.added, 30);
+  EXPECT_NEAR(st.stored + st.pending, st.added, 1e-9 * st.added);
+  const LFCmsVertex* vertices = nullptr;
+  const uint32_t* indices = nullptr;
+  uint32_t vertexCount = 0, indexCount = 0;
+  lf_cms_flood_mesh(flood, &vertices, &vertexCount, &indices, &indexCount);
+  ASSERT_GT(indexCount, 0u);
+  for (uint32_t v = 0; v < vertexCount; ++v) EXPECT_LT(vertices[v].position[1], 0.5f) << "in the pit";
+  lf_cms_flood_destroy(flood);
 }
 
 TEST(CmsRecipe, InvalidInputsNeverBecomePresets) {

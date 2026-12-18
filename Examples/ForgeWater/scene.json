@@ -1,0 +1,55 @@
+{
+  "camera" : {
+    "distance" : 34406.4,
+    "pitch" : 0.32245633,
+    "rotation" : [
+      -0.15484166,
+      0.3089099,
+      0.04304759,
+      0.93741435
+    ],
+    "target" : [
+      -14331.00859425217,
+      -10709.604225775227,
+      -24662.27076307079
+    ],
+    "yaw" : 0.6392196
+  },
+  "nodes" : [
+    {
+      "color" : [
+        1,
+        1,
+        1,
+        1
+      ],
+      "id" : 1,
+      "name" : "Flat Ground",
+      "parent" : -1,
+      "position" : [
+        0,
+        0,
+        0
+      ],
+      "rotation" : [
+        0,
+        0,
+        0,
+        1
+      ],
+      "roughness" : 0.88,
+      "scale" : [
+        1,
+        1,
+        1
+      ],
+      "voxel" : {
+        "brickDepth" : 13,
+        "extent" : 16384,
+        "procedural" : "Flat.procedural",
+        "seed" : 9
+      }
+    }
+  ],
+  "version" : 1
+}
