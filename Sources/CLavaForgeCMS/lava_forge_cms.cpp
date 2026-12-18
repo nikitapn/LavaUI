@@ -1,6 +1,7 @@
 // C API wrapper over cms::BrickField + cms::BrickMesher.
 
 #include <atomic>
+#include <mutex>
 #include "lava_forge_cms.h"
 #include "voxel/cms/biome.hpp"
 #include "voxel/cms/brick_mesh.hpp"
@@ -1133,6 +1134,19 @@ struct LFCmsFlood {
   u64 tick = 0;
   bool aging = false; // engine thread only, copied into each job
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
+  // Where the water is, for lf_cms_flood_edits_reach_water: boxes of the
+  // bricks holding it, in the volume's metres, from the last completed
+  // step or a saved archive. Written on the worker, read on the engine
+  // thread. `checked`: edit-log entries already compared with it.
+  std::mutex wetMutex;
+  std::vector<std::array<float, 6>> wetBoxes;
+  bool wetKnown = false;
+  size_t checkedEdits = 0;
+  void setWetBoxes(std::vector<std::array<float, 6>> boxes) {
+    std::lock_guard lock(wetMutex);
+    wetBoxes = std::move(boxes);
+    wetKnown = true;
+  }
   int32_t debugCubes = 0; // 0 = Surface Nets, 1 = solver cell cubes, 2 = + boundary cubes
 
   // The lakes and sea standing over the volume (lf_cms_flood_set_water),
@@ -1235,7 +1249,36 @@ void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
   f->wet = true;
   // The last terrain edit can be newer than the last completed tick.
   f->epoch = ~u64(0);
+  // Where the saved water stands, before any step has run.
+  std::vector<std::array<float, 6>> boxes;
+  const float side = float(cms::VolumeFlow::side * f->flow->spacing());
+  for (const auto& k : f->cold->brickKeys())
+    boxes.push_back({k[0] * side, k[1] * side, k[2] * side, (k[0] + 1) * side, (k[1] + 1) * side, (k[2] + 1) * side});
+  f->setWetBoxes(std::move(boxes));
+  f->checkedEdits = f->vol->editLog.size();
   save->flood = false;
+}
+
+int32_t lf_cms_flood_edits_reach_water(LFCmsFlood* f) {
+  if (!f) return 0;
+  const auto& log = f->vol->editLog;
+  if (f->checkedEdits > log.size()) f->checkedEdits = 0; // a new field
+  if (f->checkedEdits == log.size()) return 0;
+  const size_t from = std::exchange(f->checkedEdits, log.size());
+  std::lock_guard lock(f->wetMutex);
+  if (!f->wetKnown) return f->wet ? 1 : 0;
+  // A brick of margin: water reaches across a changed face into the
+  // brick beside it, never further in one step.
+  const float margin = float(cms::VolumeFlow::side * f->flow->spacing());
+  for (size_t e = from; e < log.size(); ++e) {
+    const auto& edit = log[e];
+    const float lo[3] = {float(edit.lo.x) - margin, float(edit.lo.y) - margin, float(edit.lo.z) - margin};
+    const float hi[3] = {float(edit.hi.x) + margin, float(edit.hi.y) + margin, float(edit.hi.z) + margin};
+    for (const auto& b : f->wetBoxes)
+      if (b[0] <= hi[0] && b[3] >= lo[0] && b[1] <= hi[1] && b[4] >= lo[1] && b[2] <= hi[2] && b[5] >= lo[2])
+        return 1;
+  }
+  return 0;
 }
 
 uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* edits,
@@ -1627,6 +1670,18 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.host_bytes = flow.hostBytes();
       out.device_bytes = flood->gpu ? flood->gpu->deviceBytes() : 0;
       flood->stats = out;
+      {
+        std::vector<std::array<float, 6>> boxes;
+        const float side = float(cms::VolumeFlow::side * flow.spacing());
+        for (size_t b = 0; b < flow.brickCount(); ++b) {
+          if (!flow.hasWater(b)) continue;
+          const auto& k = flow.brickKey(b);
+          const float span = float(1 << flow.brickLevel(b));
+          boxes.push_back({k[0] * side, k[1] * side, k[2] * side, (k[0] + span) * side, (k[1] + span) * side,
+                           (k[2] + span) * side});
+        }
+        flood->setWetBoxes(std::move(boxes));
+      }
       flood->failure.clear();
     } catch (const cms::PlanetAsset::ReadError& error) {
       flood->failure = error.what();

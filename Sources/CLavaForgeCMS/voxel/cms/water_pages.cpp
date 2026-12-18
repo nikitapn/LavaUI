@@ -202,6 +202,13 @@ WaterPages WaterPages::open(const std::string& path, u64 end, const std::string&
   return result;
 }
 
+std::vector<WaterPages::Key> WaterPages::brickKeys() const {
+  std::vector<Key> keys;
+  for (const auto& p : pages)
+    if (p.kind == brick) keys.push_back(p.key);
+  return keys;
+}
+
 void WaterPages::capture(const VolumeFlow& f) {
   // Pages keep the format of level-0 bricks: refineAll() first.
   if (f.leveled()) throw std::logic_error("water pages: refine the flow before capturing it");

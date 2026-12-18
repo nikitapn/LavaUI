@@ -206,6 +206,48 @@ TEST(CmsRecipe, TheFlatWaterExampleHoldsAPour) {
   lf_cms_flood_destroy(flood);
 }
 
+// An edit far from the water must not wake a sleeping flood: waking pages
+// all of it back in and uploads it. One within a brick of it must.
+TEST(CmsRecipe, OnlyEditsNearTheWaterReachIt) {
+  char error[256]{};
+  auto* recipe = lf_cms_recipe_load(FORGE_RECIPE_DIR "/../ForgeWater/Flat.procedural", error, sizeof error);
+  ASSERT_NE(recipe, nullptr) << error;
+  std::unique_ptr<LFCmsVolume, decltype(&lf_cms_destroy)> owner(lf_cms_create(), lf_cms_destroy);
+  LFCmsVolume* vol = owner.get();
+  ASSERT_EQ(lf_cms_generate_sources(vol, nullptr, recipe, 16384, 13, 0, 40, 0, 360, 32, nullptr, error, sizeof error), 0)
+      << error;
+  lf_cms_recipe_destroy(recipe);
+  lf_cms_apply_sphere(vol, 0, 0, 0, 6, 0, 0, 0);
+  LFCmsFlood* flood = lf_cms_flood_create(vol, 1, 0);
+  ASSERT_NE(flood, nullptr);
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 0) << "no water yet";
+  lf_cms_flood_pour(flood, 0, 4, 0, 2.5f);
+  const auto step = [&] {
+    ASSERT_EQ(lf_cms_flood_step(flood, 10, 0, 40, 0), 1);
+    int32_t done = 0;
+    for (int i = 0; i < 6000 && !(done = lf_cms_flood_poll(flood, error, sizeof error)); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    ASSERT_EQ(done, 1) << error;
+  };
+  for (int k = 0; k < 4; ++k) step();
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 0) << "nothing new since";
+
+  lf_cms_apply_sphere(vol, 120, 0, 40, 4, 0, 0, 0); // a pit 120 m away
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 0);
+  lf_cms_apply_sphere(vol, 7, -2, 0, 2, 0, 0, 0); // opening the pit's wall
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 1);
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 0) << "each edit is answered once";
+
+  // Asleep, its water paged out: the same answers.
+  step();
+  ASSERT_EQ(lf_cms_flood_sleep(flood, error, sizeof error), 1) << error;
+  lf_cms_apply_sphere(vol, -150, 0, -30, 4, 1, 0, 0);
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 0);
+  lf_cms_apply_sphere(vol, 0, 6, 0, 2, 1, 0, 0); // a lid over the pit
+  EXPECT_EQ(lf_cms_flood_edits_reach_water(flood), 1);
+  lf_cms_flood_destroy(flood);
+}
+
 TEST(CmsRecipe, InvalidInputsNeverBecomePresets) {
   for (const char* bad : {
       R"({"version":2,"evaluator":1,"base":"planet","seed":0,"operations":[]})",

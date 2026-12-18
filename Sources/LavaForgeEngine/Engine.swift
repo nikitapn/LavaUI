@@ -415,6 +415,15 @@ final class Engine: @unchecked Sendable {
         return handle
     }
 
+    /// After a terrain edit: wake the flood only when the edit reaches its
+    /// water. Waking a sleeping flood restores and uploads all of it, and
+    /// it then pages out again: an edit anywhere in the world froze the
+    /// editor for that. A flood woken later samples the terrain afresh.
+    private func wakeFloodForEdit(_ id: Int32) {
+        guard let flood = floods[id] else { return }
+        if lf_cms_flood_edits_reach_water(flood.handle) != 0 { wakeFlood(id) }
+    }
+
     private func wakeFlood(_ id: Int32) {
         floods[id]?.sleeping = false
         floods[id]?.failed = false
@@ -1990,7 +1999,7 @@ final class Engine: @unchecked Sendable {
         // the chunk snapshot used by a partial upload.
         invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
         if lf_cms_undo(entry.vol) != 0 {
-            wakeFlood(nodeID)
+            wakeFloodForEdit(nodeID)
             dirty = true
         }
     }
@@ -2542,7 +2551,7 @@ final class Engine: @unchecked Sendable {
             }
             invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
             if sculptOp < 2 {
-                wakeFlood(nodeID)
+                wakeFloodForEdit(nodeID)
                 // A box or stamp reaches its corners, √3 times its half size.
                 activateFlood(nodeID: nodeID, at: localPoint, extent: sculptShape == 0 ? r : r * 1.7321)
             }

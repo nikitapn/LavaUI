@@ -24,6 +24,7 @@ struct WaterPages {
   std::vector<Page> pages;
   void add(u32 kind, Key key, const page::Writer& data);
   void capture(const VolumeFlow& flow);
+  std::vector<Key> brickKeys() const; // level-0 bricks holding water or motion
   void park();
   void restore(VolumeFlow& flow) const;
   void checkVolume(double spacing, double quantum, double lifetime) const;
