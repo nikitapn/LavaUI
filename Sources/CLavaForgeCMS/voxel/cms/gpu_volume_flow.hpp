@@ -73,6 +73,7 @@ private:
   void ensureReadback(VkDeviceSize bytes);
   void download(const VolumeFlow& flow, const std::vector<u32>& ids);
   void reserve(u32 bricks);
+  void bindAll(); // every binding's buffer into the descriptor set
   void tick(VolumeFlow& flow);
 
   ComputeContext ctx_;

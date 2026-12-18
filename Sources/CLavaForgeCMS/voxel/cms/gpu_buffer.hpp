@@ -11,6 +11,9 @@ namespace cms {
 
 enum class GpuMemory {
   Device,   // device local, never mapped
+  Resident, // device local and within the heap's budget, or the allocation
+            // fails: VMA would otherwise place it in system memory, where
+            // a solver reading every cell runs over PCIe, 15-28x slower
   Upload,   // host visible and coherent, written sequentially by the CPU
   Readback, // host visible and coherent, cached where possible: CPU reads
             // from write-combined memory crawl

@@ -268,63 +268,45 @@ void GpuVolumeFlow::submit(u32 count, VkSemaphore signal) {
   }
 }
 
-// Grow on the device. CPU mirrors can be many ticks behind.
-void GpuVolumeFlow::reserve(u32 bricks) {
-  if (bricks <= capacity_) return;
-  ZoneScopedN("GpuVolumeFlow reserve");
-  ZoneValue(bricks);
-  if (bricks > maxGroups_) throw std::runtime_error("GpuVolumeFlow: too many bricks for one dispatch");
-  // submit() waits synchronously on fence_ before returning, so our own
-  // buffers and descriptor set are already idle here; do not call
-  // vkDeviceWaitIdle() on the shared device from the flood worker thread.
-  const u32 capacity = std::min(maxGroups_, std::max(bricks, capacity_ + capacity_ / 2));
-  constexpr VkBufferUsageFlags storage =
-    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-  deviceBytes_ = 0;
-  Buffer previous[kBindings]{};
-  try {
-    for (u32 i = 1; i < kBindings; ++i) {
-      const VkDeviceSize bytes = i == B_STATS ? summaryBytes(capacity) : perBrick(i) * capacity;
-      switch (i) {
-        case B_NEAR: case B_KEYS: case B_GEO: case B_BOUND: case B_DEPTH: case B_CROSS: case B_EDGE:
-        case B_WATER: case B_U: case B_PRESSURE: case B_FLAGS:
-          std::swap(previous[i], device_[i]);
-          break;
-      }
-      make(device_[i], bytes, storage, Memory::Device);
-      deviceBytes_ += bytes;
-    }
-    if (uploaded_) {
-      const auto cmd = cmds_.front();
-      check(vkResetCommandBuffer(cmd, 0), "resize reset");
-      VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-      begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-      check(vkBeginCommandBuffer(cmd, &begin), "resize begin");
-      barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
-              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-      for (u32 i = 1; i < kBindings; ++i) {
-        if (!previous[i].buffer) continue;
-        const VkBufferCopy copy{0, 0, perBrick(i) * uploaded_};
-        vkCmdCopyBuffer(cmd, previous[i].buffer, device_[i].buffer, 1, &copy);
-      }
-      check(vkEndCommandBuffer(cmd), "resize end");
-      submit(1);
-    }
-  } catch (...) {
-    for (auto& buf : previous) destroy(buf);
-    throw;
-  }
-  for (auto& buf : previous) destroy(buf);
-  // Uploads: near, keys, geo, bound, depth, water, u, pressure, flags, active list.
-  VkDeviceSize up = 0;
-  for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE, B_ACTIVE})
-    up += perBrick(i);
-  make(staging_, up * capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
-  // Reserve just the compact transfer. Only CPU access or a dense
-  // exchange warrants a larger host allocation.
-  ensureReadback(summaryBytes(capacity));
-  capacity_ = capacity;
+namespace {
 
+// What a solve keeps between substeps: copied when the buffers grow. The
+// rest is scratch, rebuilt every substep.
+bool preserved(u32 binding) {
+  switch (binding) {
+    case B_NEAR: case B_KEYS: case B_GEO: case B_BOUND: case B_DEPTH: case B_CROSS: case B_EDGE:
+    case B_WATER: case B_U: case B_PRESSURE: case B_FLAGS:
+      return true;
+    default:
+      return false;
+  }
+}
+
+VkDeviceSize bindingBytes(u32 binding, u32 capacity) {
+  return binding == B_STATS ? summaryBytes(capacity) : perBrick(binding) * capacity;
+}
+
+// Device-local memory the process may still take, by VK_EXT_memory_budget
+// where the device has it (the renderer's allocator asks for it), else
+// VMA's own estimate. The renderer's meshes and textures come out of it too.
+VkDeviceSize deviceRoom(VmaAllocator allocator) {
+  const VkPhysicalDeviceMemoryProperties* props = nullptr;
+  vmaGetMemoryProperties(allocator, &props);
+  VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
+  vmaGetHeapBudgets(allocator, budgets);
+  VkDeviceSize room = 0;
+  for (u32 h = 0; props && h < props->memoryHeapCount; ++h)
+    if (props->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT && budgets[h].budget > budgets[h].usage)
+      room += budgets[h].budget - budgets[h].usage;
+  return room;
+}
+
+// Left for the renderer, whose meshes grow as the camera moves.
+constexpr VkDeviceSize kRendererHeadroom = VkDeviceSize(384) << 20;
+
+} // namespace
+
+void GpuVolumeFlow::bindAll() {
   VkDescriptorBufferInfo info[kBindings];
   VkWriteDescriptorSet writes[kBindings]{};
   for (u32 i = 0; i < kBindings; ++i) {
@@ -338,6 +320,115 @@ void GpuVolumeFlow::reserve(u32 bricks) {
     writes[i].pBufferInfo = &info[i];
   }
   vkUpdateDescriptorSets(ctx_.device, kBindings, writes, 0, nullptr);
+}
+
+// Grow on the device. CPU mirrors can be many ticks behind.
+//
+// Every buffer stays in VRAM (GpuMemory::Resident). Past the budget VMA
+// would place them in system memory, and the solver reads every cell each
+// substep: a 23 M-cell pour on a 6 GB card went from 0.75 s a tick to
+// 10-21 s that way. So the growth is sized to what fits, and a flood that
+// cannot fit stops with an error instead of crawling.
+void GpuVolumeFlow::reserve(u32 bricks) {
+  if (bricks <= capacity_) return;
+  ZoneScopedN("GpuVolumeFlow reserve");
+  ZoneValue(bricks);
+  if (bricks > maxGroups_) throw std::runtime_error("GpuVolumeFlow: too many bricks for one dispatch");
+  // submit() waits synchronously on fence_ before returning, so our own
+  // buffers and descriptor set are already idle here; do not call
+  // vkDeviceWaitIdle() on the shared device from the flood worker thread.
+  const auto total = [](u32 capacity) {
+    VkDeviceSize bytes = 0;
+    for (u32 i = 1; i < kBindings; ++i) bytes += bindingBytes(i, capacity);
+    return bytes;
+  };
+  // Scratch goes first and each kept buffer is replaced on its own, so the
+  // peak is the new set plus the largest old buffer still to copy, not
+  // both sets at once.
+  VkDeviceSize largestKept = 0;
+  for (u32 i = 1; i < kBindings; ++i)
+    if (preserved(i)) largestKept = std::max(largestKept, device_[i].size);
+  const VkDeviceSize room = deviceRoom(ctx_.allocator) + deviceBytes_;
+  const VkDeviceSize usable = room > kRendererHeadroom + largestKept ? room - kRendererHeadroom - largestKept : 0;
+  u32 capacity = std::min(maxGroups_, std::max(bricks, capacity_ + capacity_ / 2));
+  // Near the budget, grow only as far as fits.
+  if (total(capacity) > usable) capacity = std::max(bricks, u32(std::min<VkDeviceSize>(capacity, usable / total(1))));
+  if (total(capacity) > usable) {
+    constexpr double kMiB = 1024.0 * 1024.0;
+    char text[256];
+    std::snprintf(text, sizeof text,
+                  "GpuVolumeFlow: %u bricks need %.0f MiB of VRAM and %.0f MiB is free; the flood stops "
+                  "rather than run from system memory",
+                  bricks, double(total(bricks) + largestKept + kRendererHeadroom) / kMiB, double(room) / kMiB);
+    throw std::runtime_error(text);
+  }
+  constexpr VkBufferUsageFlags storage =
+    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+  const auto count = [&] {
+    deviceBytes_ = 0;
+    for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
+  };
+  const u32 copied = uploaded_;
+  try {
+    for (u32 i = 1; i < kBindings; ++i)
+      if (!preserved(i)) destroy(device_[i]);
+    for (u32 i = 1; i < kBindings; ++i) {
+      if (!preserved(i)) continue;
+      Buffer old;
+      std::swap(old, device_[i]);
+      try {
+        make(device_[i], bindingBytes(i, capacity), storage, Memory::Resident);
+      } catch (...) {
+        std::swap(old, device_[i]);
+        throw;
+      }
+      if (copied && old.buffer) {
+        const auto cmd = cmds_.front();
+        check(vkResetCommandBuffer(cmd, 0), "resize reset");
+        VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        check(vkBeginCommandBuffer(cmd, &begin), "resize begin");
+        barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+        const VkBufferCopy copy{0, 0, perBrick(i) * copied};
+        vkCmdCopyBuffer(cmd, old.buffer, device_[i].buffer, 1, &copy);
+        check(vkEndCommandBuffer(cmd), "resize end");
+        try {
+          submit(1);
+        } catch (...) {
+          std::swap(old, device_[i]);
+          destroy(old);
+          throw;
+        }
+      }
+      destroy(old);
+    }
+    for (u32 i = 1; i < kBindings; ++i)
+      if (!preserved(i)) make(device_[i], bindingBytes(i, capacity), storage, Memory::Resident);
+  } catch (...) {
+    // The budget moved under us (the renderer allocated meanwhile). Kept
+    // buffers hold their data at either size; scratch comes back at the
+    // old capacity, so the flood stays usable at the size it had.
+    try {
+      for (u32 i = 1; i < kBindings; ++i)
+        if (!device_[i].buffer && capacity_) make(device_[i], bindingBytes(i, capacity_), storage, Memory::Device);
+    } catch (...) {
+    }
+    count();
+    bindAll();
+    throw;
+  }
+  count();
+  // Uploads: near, keys, geo, bound, depth, water, u, pressure, flags, active list.
+  VkDeviceSize up = 0;
+  for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE, B_ACTIVE})
+    up += perBrick(i);
+  make(staging_, up * capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
+  // Reserve just the compact transfer. Only CPU access or a dense
+  // exchange warrants a larger host allocation.
+  ensureReadback(summaryBytes(capacity));
+  capacity_ = capacity;
+  bindAll();
 }
 
 GpuFloodDraw::~GpuFloodDraw() {

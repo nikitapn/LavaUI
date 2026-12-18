@@ -24,6 +24,11 @@ void createBuffer(const ComputeContext& ctx, GpuBuffer& out, VkDeviceSize bytes,
     case GpuMemory::Device:
       ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
       break;
+    case GpuMemory::Resident:
+      ai.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
+      ai.flags = VMA_ALLOCATION_CREATE_WITHIN_BUDGET_BIT;
+      ai.requiredFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+      break;
     case GpuMemory::Upload:
       // Staging stays in system memory: a host-visible device heap (BAR)
       // is small and the renderer's.
@@ -49,7 +54,7 @@ void createBuffer(const ComputeContext& ctx, GpuBuffer& out, VkDeviceSize bytes,
     vmaGetMemoryProperties(ctx.allocator, &props);
     VmaBudget budgets[VK_MAX_MEMORY_HEAPS]{};
     vmaGetHeapBudgets(ctx.allocator, budgets);
-    const bool device = memory == GpuMemory::Device;
+    const bool device = memory == GpuMemory::Device || memory == GpuMemory::Resident;
     VkDeviceSize used = 0, budget = 0;
     for (u32 h = 0; props && h < props->memoryHeapCount; ++h) {
       if (bool(props->memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) != device) continue;

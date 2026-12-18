@@ -238,6 +238,9 @@ final class Engine: @unchecked Sendable {
         var waitingForLakes = false
         var rest = FloodRest()
         var sleeping = false
+        /// A step failed (lf_cms_flood_poll): out of VRAM, say. Stepping
+        /// would fail the same way every tick, so it waits for a pour.
+        var failed = false
         var lastStepSeconds: Float = 0
         /// Cached snapshot from the last completed step (`lf_cms_flood_stats`
         /// returns zeroes while the background worker is busy).
@@ -414,6 +417,7 @@ final class Engine: @unchecked Sendable {
 
     private func wakeFlood(_ id: Int32) {
         floods[id]?.sleeping = false
+        floods[id]?.failed = false
         floods[id]?.rest = FloodRest()
     }
 
@@ -474,11 +478,14 @@ final class Engine: @unchecked Sendable {
                                        st.stored, st.max_speed, st.rms_speed))
                         }
                     }
-                case -1: log("flood: \(cText(error))")
+                case -1:
+                    log("flood: \(cText(error)); stopped until the next pour")
+                    flood.failed = true
+                    flood.owed = 0
                 default: break
                 }
                 traceZone("Engine: trade with lakes") { tradeWithLakes(id, &flood) }
-                if !flood.sleeping && !flood.waitingForLakes {
+                if !flood.sleeping && !flood.failed && !flood.waitingForLakes {
                     flood.owed = min(flood.owed + delta, 2 * Self.floodTick)
                     var ticks = UInt32(flood.owed / Self.floodTick)
                     if Double(flood.lastStepSeconds) > Self.floodTick {
