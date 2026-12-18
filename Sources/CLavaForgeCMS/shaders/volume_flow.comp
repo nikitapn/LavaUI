@@ -962,14 +962,16 @@ void main() {
       else {
         float t = isBoundary(lo) ? boundaryTheta(hb, depthOf(lo), solve[i].z, down, axis, -1)
                                  : theta(hb, solve[i].z, down, axis, -1);
-        pl = -pressure[i] * (1.0 - t) / t;
+        // Water in tension does not pull through a free surface
+        // (VolumeFlow::project's ghost).
+        pl = pressure[i] < 0.0 ? 0.0 : -pressure[i] * (1.0 - t) / t;
       }
       if (lh) ph = pressure[i];
       else if (isBoundary(i) && depthOf(i) > 0.0) ph = boundaryPressure(i, p);
       else {
         float t = isBoundary(i) ? boundaryTheta(hb, depthOf(i), solve[lo].z, down, axis, 1)
                                 : theta(hb, solve[lo].z, down, axis, 1);
-        ph = -pressure[lo] * (1.0 - t) / t;
+        ph = pressure[lo] < 0.0 ? 0.0 : -pressure[lo] * (1.0 - t) / t;
       }
       next[axis] -= (ph - pl) / hb;
     }

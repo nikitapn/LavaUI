@@ -163,6 +163,9 @@ public:
   double pending() const { return pending_; }   // displaced with nowhere to go
   double maxSpeed() const; // m/s over faces whose upwind cell is ≥ 1% full
   double rmsSpeed() const; // m/s, weighted by the water beside each face
+  // Where maxSpeed() was found, in metres: the face on the CPU, the
+  // centre of its brick on the GPU. For the log, to find runaway water.
+  d3 fastestAt() const { maxSpeed(); return fastestAt_; }
   const Stats& stats() const { return stats_; }
   double spacing() const { return set_.spacing; }
 
@@ -317,6 +320,7 @@ private:
   bool resident_ = false;
   mutable bool summarized_ = false;
   double gpuStored_ = 0, gpuMax_ = 0, gpuRms_ = 0;
+  mutable d3 fastestAt_{};
   bool exposedFilm(Ref r);
   std::optional<u32> runoffKey(Ref r);
   // Pressure history belongs to this flow, even when tests share a device.

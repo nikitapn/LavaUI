@@ -1615,6 +1615,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.iterations = st.iterations;
       out.residual = st.residual;
       out.max_speed = flow.maxSpeed();
+      const auto at = flow.fastestAt();
+      for (int a = 0; a < 3; ++a) out.fastest_at[a] = float(at[size_t(a)]);
       out.rms_speed = flow.rmsSpeed();
       out.limited = uint32_t(st.limited);
       out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();

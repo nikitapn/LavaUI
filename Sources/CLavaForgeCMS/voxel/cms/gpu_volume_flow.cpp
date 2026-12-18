@@ -1231,7 +1231,11 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     b.gpuCore = (row[3] & 6u) == 0;
     b.deviceOnly = true;
     flow.stats_.liquid += b.wetCount;
-    flow.gpuMax_ = std::max(flow.gpuMax_, double(std::bit_cast<float>(row[4])));
+    if (const double peak = std::bit_cast<float>(row[4]); peak > flow.gpuMax_) {
+      flow.gpuMax_ = peak;
+      const double side = VolumeFlow::side * h * double(1 << b.level);
+      for (int a = 0; a < 3; ++a) flow.fastestAt_[size_t(a)] = (b.key[size_t(a)] * VolumeFlow::side * h) + 0.5 * side;
+    }
     energy += std::bit_cast<float>(row[5]);
   }
   flow.gpuRms_ = mass > 0 ? std::sqrt(energy / mass) : 0;

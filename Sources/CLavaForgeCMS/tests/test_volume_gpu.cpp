@@ -800,3 +800,35 @@ TEST_F(CmsVolumeGpu, FallingWaterLevelsOffAtItsTerminalSpeed) {
   EXPECT_LT(braked, free * 0.85);
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+// A plug of water falling 200 m down a round shaft leaves a thin film on
+// its cut walls. The film stretches as it falls, and its tension once
+// pulled through its free surface at 1/θ (up to 100×): 40-60 m/s faces
+// beside 15 m/s water, and twice the substeps. Under a 20 m/s terminal
+// speed nothing may run far past it, on either device.
+TEST_F(CmsVolumeGpu, AFilmDownAShaftStaysNearItsTerminalSpeed) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  const auto density = [](const vec3& p) {
+    const float x = float(p.x), y = float(p.y), z = float(p.z);
+    return std::min(5.0f - std::sqrt(x * x + z * z), std::min(y, 230.0f - y));
+  };
+  for (const bool onGpu : {false, true}) {
+    auto settings = fixedPoint(1.0);
+    settings.terminalSpeed = 20;
+    settings.drag = 0.2;
+    VolumeFlow flow(density, VolumeFlow::uniform({0, -9.81, 0}), settings);
+    if (onGpu) flow.useGpu(&gpu(), true);
+    flow.fill({-5, 200, -5}, {5, 225, 5});
+    double fastest = 0;
+    for (int t = 0; t < 120; ++t) { // 6 s: the plug falls about 90 m
+      flow.advance(1);
+      fastest = std::max(fastest, flow.maxSpeed());
+    }
+    std::printf("%s: %.1f m/s at most\n", onGpu ? "GPU" : "CPU", fastest);
+    EXPECT_LT(fastest, 24.0) << (onGpu ? "GPU" : "CPU");
+    EXPECT_GT(fastest, 12.0) << "it fell";
+    checkBudget(flow, onGpu);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

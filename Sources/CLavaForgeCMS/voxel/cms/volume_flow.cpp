@@ -1355,8 +1355,13 @@ void VolumeFlow::project(double dt) {
         if (!usable(lo, hi, axis)) continue;
         const i32 rl = bricks_[lo.brick].row[lo.cell], rh = bricks_[id].row[c];
         if (rl < 0 && rh < 0) continue; // a reservoir's face is spill()'s
-        // An air side takes the ghost value its liquid neighbour sees.
+        // An air side takes the ghost value its liquid neighbour sees. Water
+        // in tension at a free surface (a stretching film down a wall) does
+        // not pull through it: the ghost stands at the air's centre. With a
+        // surface a hundredth of a cell away, 1/θ made a film's slight
+        // suction a 300 m/s² pull, and kept falling water at 40-60 m/s.
         const auto ghost = [&](i32 liquid, Ref other, int dir) {
+          if (x[size_t(liquid)] < 0) return 0.0;
           const double t = bricks_[other.brick].boundary[other.cell]
                                ? bndTheta(rows[size_t(liquid)], other, axis, dir)
                                : theta(rows[size_t(liquid)], axis, dir);
@@ -1591,7 +1596,11 @@ double VolumeFlow::maxSpeed() const {
         if (std::abs(u) <= m) continue;
         const Ref lo = step({id, c}, axis, -1);
         const Ref from = u > 0 ? lo : Ref{id, c};
-        if (from.valid() && fraction(from) >= kWet) m = std::abs(u);
+        if (from.valid() && fraction(from) >= kWet) {
+          m = std::abs(u);
+          fastestAt_ = centre({id, c});
+          fastestAt_[size_t(axis)] -= 0.5 * cellSize(bricks_[id]);
+        }
       }
   return m;
 }
