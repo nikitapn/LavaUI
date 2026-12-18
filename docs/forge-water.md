@@ -1110,6 +1110,21 @@ holds newer. Cells come down only when a brick is about to split
 deep tank used to download its 112 bricks at every regrid and now
 downloads none (`CmsVolumeLevelsGpu.RegridAtRestDownloadsNothing`).
 
+**A4 status.** Surfaces and the optical grid read across level changes.
+A coarser brick is full water with full fine bricks around it, so it is
+never meshed. Where a fine brick has no level-0 neighbour, Surface Nets
+read the coarser cell over the position (`VolumeFlow::atAnyLevel`), not
+air. On the GPU, `draw()` uploads a table of covering coarser bricks per
+level-0 brick for the 27 neighbour positions into solver scratch
+(binding 14). It is filled only when any brick is coarse. The surface pass
+computes fractions at each brick's own spacing. A coarse cell fills the
+span³ level-0 cells of the grid it covers: with its neighbour along x, an
+invocation owns whole texels. The debug cubes draw coarse cells at their
+size. `CmsVolumeGpu.ACoarseCoreDrawsAsAFineOne` meshes a 28 m tank with
+two coarse groups. Its mesh and grid match the all-fine tank exactly, on
+the CPU and the GPU. Read as air, the coarse bricks added 9,216 seam
+indices to its 6,144 on the CPU and 3,072 on the GPU.
+
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.
 Settled deep pools gain roughly in proportion to their depth over two

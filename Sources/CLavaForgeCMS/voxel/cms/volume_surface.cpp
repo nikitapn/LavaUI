@@ -38,9 +38,13 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
   // wet or immediately below a wet brick along -x, -y, -z (at most 8 keys per
   // wet brick). Processing each brick's own [0, 8)³ cells guarantees no two
   // bricks ever emit the same edge.
+  //
+  // A coarser brick (A1) is full water by construction, with a margin of
+  // full fine bricks around it, so it holds no surface: it is only read,
+  // as the water beside the fine bricks next to it.
   HashMap<u64, std::array<i32, 3>> candidates;
   for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
-    if (!flow.hasWater(brick)) continue;
+    if (flow.brickLevel(brick) > 0 || !flow.hasWater(brick)) continue;
     const auto& k = flow.brickKey(brick);
     for (i32 dz = -1; dz <= 0; ++dz)
       for (i32 dy = -1; dy <= 0; ++dy)
@@ -80,7 +84,8 @@ VolumeSurface volumeSurface(const VolumeFlow& flow) {
       if (v == kUnset) {
         const u32 id = ids[(1 + (x >> 3)) + 3 * ((1 + (y >> 3)) + 3 * (1 + (z >> 3)))];
         const u32 cell = (x & 7) + 8 * ((y & 7) + 8 * (z & 7));
-        v = id == none ? 0.0f : flow.liquid(id, cell);
+        // No level-0 brick: a coarser one may hold the cell, else air.
+        v = id != none ? flow.liquid(id, cell) : flow.liquidAt(base[0] + x, base[1] + y, base[2] + z);
       }
       return v;
     };
@@ -245,6 +250,8 @@ VolumeSurface volumeCubes(const VolumeFlow& flow, bool includeBoundary) {
   parallelFor(brickCount, [&](size_t brick) {
     VolumeSurface& part = parts[brick];
     const auto& key = flow.brickKey(brick);
+    // A coarser brick's cells span `span` level-0 cells: drawn at their size.
+    const i64 span = i64(1) << flow.brickLevel(brick);
     const i64 bx = i64(key[0]) * VolumeFlow::side;
     const i64 by = i64(key[1]) * VolumeFlow::side;
     const i64 bz = i64(key[2]) * VolumeFlow::side;
@@ -252,24 +259,27 @@ VolumeSurface volumeCubes(const VolumeFlow& flow, bool includeBoundary) {
       if (!includeBoundary && flow.boundary(brick, c)) continue;
       const float f = flow.liquid(brick, c);
       if (!(f > 1e-3f)) continue;
-      const i64 x = bx + (c % VolumeFlow::side);
-      const i64 y = by + (c / VolumeFlow::side % VolumeFlow::side);
-      const i64 z = bz + (c / (VolumeFlow::side * VolumeFlow::side));
+      const i64 x = bx + (c % VolumeFlow::side) * span;
+      const i64 y = by + (c / VolumeFlow::side % VolumeFlow::side) * span;
+      const i64 z = bz + (c / (VolumeFlow::side * VolumeFlow::side)) * span;
       // Skip completely buried full cells whose 6 face neighbours are also full.
       if (f >= 0.95f) {
         bool buried = true;
         for (int d = 0; d < 6; ++d) {
-          if (visible(x + kDir[d][0], y + kDir[d][1], z + kDir[d][2]) < 0.95f) {
+          const i64 step[3] = {kDir[d][0] > 0 ? span : kDir[d][0], kDir[d][1] > 0 ? span : kDir[d][1],
+                               kDir[d][2] > 0 ? span : kDir[d][2]};
+          if (visible(x + step[0], y + step[1], z + step[2]) < 0.95f) {
             buried = false;
             break;
           }
         }
         if (buried) continue;
       }
-      const float cx = float((double(x) + 0.5) * h);
-      const float cy = float((double(y) + 0.5) * h);
-      const float cz = float((double(z) + 0.5) * h);
-      const float r = float((0.15 + 0.30 * std::cbrt(double(std::clamp(f, 0.0f, 1.0f)))) * h);
+      const double half = 0.5 * double(span);
+      const float cx = float((double(x) + half) * h);
+      const float cy = float((double(y) + half) * h);
+      const float cz = float((double(z) + half) * h);
+      const float r = float((0.15 + 0.30 * std::cbrt(double(std::clamp(f, 0.0f, 1.0f)))) * h * double(span));
       for (int face = 0; face < 6; ++face) {
         const u32 base = u32(part.positions.size());
         const vec3 n(kNormals[face][0], kNormals[face][1], kNormals[face][2]);
@@ -307,10 +317,11 @@ VolumeGrid volumeGridLayout(const VolumeFlow& flow, u32 limit, const std::option
   for (size_t brick = 0; brick < flow.brickCount(); ++brick) {
     if (!flow.hasWater(brick)) continue;
     const auto& key = flow.brickKey(brick);
+    const i32 last = (1 << flow.brickLevel(brick)) - 1; // a coarser brick spans more
     if (!lo) lo = hi = key;
     for (int i = 0; i < 3; ++i) {
       (*lo)[i] = std::min((*lo)[i], key[i]);
-      (*hi)[i] = std::max((*hi)[i], key[i]);
+      (*hi)[i] = std::max((*hi)[i], key[i] + last);
     }
   }
   if (!lo) return grid;
@@ -348,11 +359,15 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
   grid.rgba.assign(size_t(grid.width) * grid.height * 4, 0);
   // Each brick is 8 cells along x (a multiple of 4 cells per RGBA texel),
   // so distinct bricks write disjoint texels and can run in parallel.
+  // A coarser brick spans a multiple of 8 cells too, so the same holds;
+  // each of its cells fills the span³ level-0 cells it covers. The crop is
+  // in whole level-0 bricks and may cut through a coarser one.
   parallelFor(flow.brickCount(), [&](size_t brick) {
     const auto& key = flow.brickKey(brick);
+    const i64 span = i64(1) << flow.brickLevel(brick);
     for (int i = 0; i < 3; ++i) {
       const i64 start = i64(key[i]) * side - grid.origin[i];
-      if (start < 0 || start >= grid.cells[i]) return;
+      if (start + side * span <= 0 || start >= grid.cells[i]) return;
     }
     for (u32 c = 0; c < VolumeFlow::cells; ++c) {
       const float l = flow.liquid(brick, c);
@@ -360,12 +375,17 @@ VolumeGrid volumeGrid(const VolumeFlow& flow, u32 limit, const std::optional<vec
       // floodPath() marches continuously across the lake-to-tunnel seam;
       // voxel_body.glsl combines lake and flood with max() to avoid double tint.
       if (!(l > 0)) continue;
-      const u32 x = u32(i64(key[0]) * side + c % side - grid.origin[0]);
-      const u32 y = u32(i64(key[1]) * side + c / side % side - grid.origin[1]);
-      const u32 z = u32(i64(key[2]) * side + c / (side * side) - grid.origin[2]);
-      const size_t texel = size_t(z / grid.tiles * grid.cells[1] + y) * grid.width +
-                           (z % grid.tiles) * tileWidth + x / 4;
-      grid.rgba[texel * 4 + x % 4] = u8(std::lround(std::min(l, 1.0f) * 255));
+      const u8 value = u8(std::lround(std::min(l, 1.0f) * 255));
+      const i64 x0 = i64(key[0]) * side + (c % side) * span - grid.origin[0];
+      const i64 y0 = i64(key[1]) * side + (c / side % side) * span - grid.origin[1];
+      const i64 z0 = i64(key[2]) * side + (c / (side * side)) * span - grid.origin[2];
+      for (i64 z = std::max<i64>(z0, 0); z < std::min<i64>(z0 + span, grid.cells[2]); ++z)
+        for (i64 y = std::max<i64>(y0, 0); y < std::min<i64>(y0 + span, grid.cells[1]); ++y)
+          for (i64 x = std::max<i64>(x0, 0); x < std::min<i64>(x0 + span, grid.cells[0]); ++x) {
+            const size_t texel = size_t(z / grid.tiles * grid.cells[1] + y) * grid.width +
+                                 (z % grid.tiles) * tileWidth + x / 4;
+            grid.rgba[texel * 4 + x % 4] = value;
+          }
     }
   });
   return grid;

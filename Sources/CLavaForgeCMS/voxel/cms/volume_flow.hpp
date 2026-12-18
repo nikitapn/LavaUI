@@ -147,6 +147,7 @@ public:
   // cell is closed. A cell of no allocated brick is dry air.
   static constexpr float kRock = -1;
   float liquid(size_t brick, u32 cell) const;
+  // At level-0 cell (x, y, z): of the cell holding it, whatever its level.
   float liquidAt(i64 x, i64 y, i64 z) const;
   bool hasWater(size_t brick) const; // solver water only
   // 3³ brick IDs in x-fastest order, ~0u for missing neighbours.
@@ -307,7 +308,8 @@ private:
   // Keep the bricks marked, in order; IDs change, as reclaimDry's do.
   void compact(const std::vector<u8>& keep);
   void sample(Brick& b);
-  Ref at(i64 x, i64 y, i64 z) const;
+  Ref at(i64 x, i64 y, i64 z) const;      // level 0 only
+  Ref atAnyLevel(i64 x, i64 y, i64 z) const; // or the coarser cell over it
   Ref step(Ref r, int axis, int dir) const;
   std::array<i64, 3> coords(Ref r) const;
   double fraction(Ref r) const;

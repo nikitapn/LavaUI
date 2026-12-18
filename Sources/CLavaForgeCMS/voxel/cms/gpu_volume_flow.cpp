@@ -108,7 +108,7 @@ GpuVolumeFlow::GpuVolumeFlow(const ComputeContext& ctx, bool allowSubgroups) : c
   li.bindingCount = kBindings + 1;
   li.pBindings = b;
   check(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_), "set layout");
-  const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 48};
+  const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, 52};
   VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   pl.setLayoutCount = 1;
   pl.pSetLayouts = &setLayout_;
@@ -367,8 +367,15 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
           if (n != VolumeFlow::none) marks[n] |= flag;
         }
   };
+  // A coarser brick is never meshed (volume_surface.comp, cell()): what
+  // a fine brick has no neighbour for, a coarser one may still cover.
+  const bool leveled = flow.leveled();
+  const auto covered = [&](u32 id, int x, int y, int z) {
+    const auto& k = flow.bricks_[id].key;
+    return leveled && flow.covering({k[0] + x, k[1] + y, k[2] + z}) != VolumeFlow::none;
+  };
   for (u32 id = 0; id < count; ++id) {
-    if (!flow.hasWater(id)) continue;
+    if (flow.bricks_[id].level > 0 || !flow.hasWater(id)) continue;
     below(id, 1);
     // An unallocated edge owner is virtual air. Its only possible
     // crossing is into an allocated positive neighbour. Delegate the
@@ -378,7 +385,7 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
       for (int z = -1; z <= 0; ++z)
         for (int y = -1; y <= 0; ++y)
           for (int x = -1; x <= 0; ++x) {
-            if (b.near[13+x+3*y+9*z] != VolumeFlow::none) continue;
+            if (b.near[13+x+3*y+9*z] != VolumeFlow::none || covered(id, x, y, z)) continue;
             for (int axis = 0; axis < 3; ++axis) {
               constexpr int stride[] = {1, 3, 9};
               const u32 n = b.near[13 + x + 3*y + 9*z + stride[axis]];
@@ -389,6 +396,20 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   }
   for (u32 id = 0; id < count; ++id)
     if (marks[id] & 1) below(id, 2);
+  // Per level-0 brick, the coarser brick over each missing neighbour.
+  const VkDeviceSize coverOffset = (VkDeviceSize(count) * 4 + 15) & ~VkDeviceSize(15);
+  if (leveled) {
+    auto* cover = reinterpret_cast<i32*>(static_cast<u8*>(staging_.mapped) + coverOffset);
+    parallelFor(count, [&](size_t id) {
+      const auto& b = flow.bricks_[id];
+      for (int n = 0; n < 27; ++n) {
+        const int x = n % 3 - 1, y = n / 3 % 3 - 1, z = n / 9 - 1;
+        u32 c = VolumeFlow::none;
+        if (b.level == 0 && b.near[n] == VolumeFlow::none) c = flow.covering({b.key[0] + x, b.key[1] + y, b.key[2] + z});
+        cover[27 * id + n] = c == VolumeFlow::none ? -1 : i32(c);
+      }
+    });
+  }
 
   // The indirect command begins at byte zero. Only the 32-byte header
   // comes back to the worker to reject overflow before publication.
@@ -421,11 +442,11 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   struct Push {
     i32 origin[3];
     float h;
-    u32 cells[3], tiles, width, vertices, indices, gridWord;
+    u32 cells[3], tiles, width, vertices, indices, gridWord, leveled;
   };
   const Push push{{i32(grid.origin[0]), i32(grid.origin[1]), i32(grid.origin[2])}, float(flow.spacing()),
                   {grid.cells[0], grid.cells[1], grid.cells[2]}, grid.tiles, grid.width,
-                  vertexBudget_, indexBudget_, (out->gridOffset - 32) / 4};
+                  vertexBudget_, indexBudget_, (out->gridOffset - 32) / 4, leveled ? 1u : 0u};
   const auto cmd = cmds_.front();
   check(vkResetCommandBuffer(cmd, 0), "surface reset");
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -436,6 +457,10 @@ std::unique_ptr<GpuFloodDraw> GpuVolumeFlow::draw(const VolumeFlow& flow, vec3 f
   vkCmdFillBuffer(cmd, out->buffer, out->gridOffset, VK_WHOLE_SIZE, 0);
   const VkBufferCopy ids{0, 0, count * sizeof(u32)};
   vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_ACTIVE].buffer, 1, &ids);
+  if (leveled) {
+    const VkBufferCopy cover{coverOffset, 0, VkDeviceSize(count) * 27 * sizeof(i32)};
+    vkCmdCopyBuffer(cmd, staging_.buffer, device_[B_OUT].buffer, 1, &cover);
+  }
   barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);

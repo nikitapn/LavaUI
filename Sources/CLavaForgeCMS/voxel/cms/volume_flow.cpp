@@ -659,9 +659,19 @@ std::array<u32, 27> VolumeFlow::neighbourhood(const std::array<i32, 3>& key) con
   return ids;
 }
 
+VolumeFlow::Ref VolumeFlow::atAnyLevel(i64 x, i64 y, i64 z) const {
+  if (const Ref r = at(x, y, z); r.valid() || !leveled()) return r;
+  const u32 c = covering({i32(x >> 3), i32(y >> 3), i32(z >> 3)});
+  if (c == none) return {none, 0};
+  const Brick& b = bricks_[c];
+  const i64 l[3] = {(x - i64(b.key[0]) * side) >> b.level, (y - i64(b.key[1]) * side) >> b.level,
+                    (z - i64(b.key[2]) * side) >> b.level};
+  return {c, local(l[0], l[1], l[2])};
+}
+
 float VolumeFlow::liquidAt(i64 x, i64 y, i64 z) const {
   syncCells();
-  const Ref r = at(x, y, z);
+  const Ref r = atAnyLevel(x, y, z);
   return r.valid() ? liquid(r.brick, r.cell) : 0.0f;
 }
 

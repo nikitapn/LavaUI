@@ -9,12 +9,16 @@ layout(push_constant) uniform Surface {
   uvec3 cells;
   uint tiles;
   uint width, maxVertices, maxIndices, gridOffset;
+  uint leveled; // any brick above level 0: Cover is filled
 };
 layout(std430,binding=1) readonly buffer Near { int near[]; };
 layout(std430,binding=2) readonly buffer Keys { ivec4 keys[]; };
 layout(std430,binding=3) readonly buffer Geo { vec4 geo[]; };
 layout(std430,binding=4) readonly buffer Bound { ivec2 bound[]; };
 layout(std430,binding=6) readonly buffer Water { int water[]; };
+// Solver scratch (outflow) again: 27 per level-0 brick, the coarser brick
+// over each neighbour position it has no brick at, or -1 (draw()).
+layout(std430,binding=14) readonly buffer Cover { int cover[]; };
 // Reuse solver scratch after the final substep.
 layout(std430,binding=10) buffer Samples { vec4 samples[]; };
 layout(std430,binding=18) readonly buffer Candidates { uint candidate[]; };
@@ -26,18 +30,29 @@ layout(std430,binding=24) buffer Output {
   uint data[];
 };
 
+// Coarser bricks are full water with full fine bricks around them: never
+// meshed, only read across from the fine bricks beside them, so there is
+// no seam where the level changes.
 int cell(int b, ivec3 l) {
   ivec3 d = l >> 3;
   if (any(notEqual(d, ivec3(0)))) {
-    b = near[27*b + 13 + d.x + 3*d.y + 9*d.z];
-    if (b < 0) return -1;
+    int slot = 13 + d.x + 3*d.y + 9*d.z;
+    int n = near[27*b + slot];
+    if (n < 0) {
+      int c = leveled != 0u ? cover[27*b + slot] : -1;
+      if (c < 0) return -1;
+      ivec3 cl = (keys[b].xyz*8 + l - keys[c].xyz*8) >> keys[c].w;
+      return c*512 + cl.x + 8*cl.y + 64*cl.z;
+    }
+    b = n;
   }
   l &= 7;
   return b*512 + l.x + 8*l.y + 64*l.z;
 }
 float raw(int i) {
   if (i < 0) return 0.0;
-  float capacity = geo[i].x * h * h * h;
+  float hc = h * float(1 << keys[i >> 9].w);
+  float capacity = geo[i].x * hc * hc * hc;
   return capacity > 0.0 ? clamp(float(water[i]) * exp2(-24.0) / capacity, 0.0, 1.0) : -1.0;
 }
 float sampleAt(int i) { return i < 0 ? 0.0 : samples[i].x; }
@@ -87,7 +102,8 @@ void emitQuad(int b, ivec3 l, int axis, float a) {
     int id = cell(b,m);
     // Virtual air bricks have no scratch slot. Reconstruct only
     // the boundary vertices touched by a crossing edge there.
-    uint vertex = id < 0 ? vertexAt(b,m,keys[b].xyz*8+m) : uint(samples[id].y);
+    // Nor do coarser bricks, which are never meshed.
+    uint vertex = id < 0 || keys[id >> 9].w != 0 ? vertexAt(b,m,keys[b].xyz*8+m) : uint(samples[id].y);
     if (vertex == 0u) { whole=false; break; }
     q[a >= 0.5 ? k : (4-k)%4] = vertex-1u;
   }
@@ -106,12 +122,31 @@ void main() {
   if (PASS == 0) {
     // Raw fractions, including reservoir cells, go to the optical grid.
     // One invocation owns each RGBA texel. Rock extension is mesh-only.
+    int level = keys[b].w;
     uvec3 p = uvec3(pos - origin);
-    if ((l.x & 3) == 0 && all(lessThan(p, cells))) {
+    if (level == 0 && (l.x & 3) == 0 && all(lessThan(p, cells))) {
       uint x = (p.z % tiles) * (cells.x / 4) + p.x / 4;
       uint y = (p.z / tiles) * cells.y + p.y;
       vec4 f = vec4(raw(i), raw(i+1), raw(i+2), raw(i+3));
       data[gridOffset + y*width + x] = packUnorm4x8(max(f, vec4(0.0)));
+    }
+    if (level > 0 && (l.x & 1) == 0) {
+      // A coarser cell fills the span³ level-0 cells it covers. With the
+      // next cell along x that is 2·span ≥ 4 cells: whole texels, which
+      // this invocation owns. The crop may cut through the brick.
+      int span = 1 << level;
+      float f0 = max(raw(i), 0.0), f1 = max(raw(i+1), 0.0);
+      ivec3 low = keys[b].xyz*8 + l*span - origin;
+      for (int z=0; z<span; ++z)
+        for (int y=0; y<span; ++y)
+          for (int t=0; t<span/2; ++t) {
+            ivec3 q = low + ivec3(4*t, y, z);
+            if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(uvec3(q), cells))) continue;
+            uvec3 u = uvec3(q);
+            vec4 f = span == 2 ? vec4(f0, f0, f1, f1) : vec4(4*t < span ? f0 : f1);
+            data[gridOffset + ((u.z / tiles) * cells.y + u.y)*width + (u.z % tiles) * (cells.x / 4) + u.x / 4] =
+                packUnorm4x8(f);
+          }
     }
     float v = raw(i);
     if (v < 0.0) {
@@ -126,6 +161,7 @@ void main() {
     samples[i] = vec4(v, 0, 0, 0);
     return;
   }
+  if (keys[b].w != 0) return;
   if (PASS == 1) {
     if ((candidate[b] & 2u) == 0u) return;
     samples[i].y = float(vertexAt(b,l,pos));
