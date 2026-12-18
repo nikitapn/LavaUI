@@ -1,5 +1,6 @@
 #include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/cms/parallel.hpp"
+#include "voxel/cms/trace_memory.hpp"
 
 #include "spv/volume_flow.h"
 #include "spv/volume_surface.h"
@@ -544,10 +545,12 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   // The CPU's part first: halos, new bricks, classification.
   flow.stats_.liquid = 0; // also reset when no active bricks remain
   flow.allocate();
+  traceResident("flood allocate");
   const u32 count = u32(bricks.size());
   ZoneValue(count);
   if (!count) return;
   reserve(count);
+  traceResident("flood reserve");
   for (u32 id = uploaded_; id < count; ++id) bricks[id].dirty = true;
 
   // Upload the changed bricks.

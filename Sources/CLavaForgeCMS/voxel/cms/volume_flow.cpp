@@ -2,6 +2,7 @@
 #include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/cms/parallel.hpp"
 #include "tracy/Tracy.hpp"
+#include "voxel/cms/trace_memory.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -119,10 +120,34 @@ void VolumeFlow::sample(Brick& b) {
   const auto at = [&](double x, double y, double z) { return double(density_(vec3(float(x), float(y), float(z)))); };
   const auto open = [&](double d, double scale) { return std::clamp(0.5 + d * scale / (0.5 * h), 0.0, 1.0); };
   constexpr double sub[2] = {0.25, 0.75};
+  // Far from any surface every sample has the same sign: one read decides.
+  // A density changes by at most a metre per metre along each axis (it is
+  // a distance, or a planet's height over its Lipschitz bound, which only
+  // understates one), so within a box of half side s it stays within 3s
+  // of its centre's value. Most of a ball poured in the open is air, and
+  // a brick costs thousands of reads otherwise. Past 1.5 h from a cell's
+  // centre, its sub-samples' smooth step saturates too: the result is
+  // what all twenty reads would give.
+  const auto uniform = [&](u32 c, bool open) {
+    const float v = open ? 1.0f : 0.0f;
+    b.open[c] = v;
+    b.area[0][c] = b.area[1][c] = b.area[2][c] = v;
+  };
+  // Every cell centre is then over 1.5 h out, as the cell test below asks.
+  const double half = 0.5 * side * h;
+  if (const double d = at(o[0] + half, o[1] + half, o[2] + half); std::abs(d) > 3 * half) {
+    for (u32 c = 0; c < cells; ++c) uniform(c, d > 0);
+    return;
+  }
   for (i32 z = 0; z < side; ++z)
     for (i32 y = 0; y < side; ++y)
       for (i32 x = 0; x < side; ++x) {
         const u32 c = local(x, y, z);
+        if (const double d = at(o[0] + (x + 0.5) * h, o[1] + (y + 0.5) * h, o[2] + (z + 0.5) * h);
+            std::abs(d) > 3 * 0.5 * h) {
+          uniform(c, d > 0);
+          continue;
+        }
         double v[8];
         for (u32 k = 0; k < 8; ++k)
           v[k] = at(o[0] + (x + sub[k & 1]) * h, o[1] + (y + sub[k >> 1 & 1]) * h, o[2] + (z + sub[k >> 2 & 1]) * h);
@@ -549,6 +574,28 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
   for (int a = 0; a < 3; ++a) {
     from[a] = i64(std::ceil(lo[a] / h - 0.5));
     to[a] = i64(std::floor(hi[a] / h - 0.5));
+  }
+  // Every brick the water reaches first, sampled together: a brick takes
+  // thousands of density reads (sample), a procedural planet's are slow,
+  // and one at a time a 124 m ball took a minute on one core.
+  {
+    ZoneScopedN("VolumeFlow fill bricks");
+    std::vector<u32> created;
+    u32 last = none;
+    std::array<i32, 3> lastKey{};
+    for (i64 z = from[2]; z <= to[2]; ++z)
+      for (i64 y = from[1]; y <= to[1]; ++y)
+        for (i64 x = from[0]; x <= to[0]; ++x) {
+          const std::array<i32, 3> key{i32(x >> 3), i32(y >> 3), i32(z >> 3)};
+          if (last != none && key == lastKey) continue;
+          if (where && !where({(x + 0.5) * h, (y + 0.5) * h, (z + 0.5) * h})) continue;
+          last = find(key);
+          if (last == none) created.push_back(last = ensure(key, false));
+          lastKey = key;
+        }
+    ZoneValue(created.size());
+    parallelFor(created.size(), [&](size_t i) { sample(bricks_[created[i]]); });
+    traceResident("flood fill bricks");
   }
   double poured = 0;
   for (i64 z = from[2]; z <= to[2]; ++z)

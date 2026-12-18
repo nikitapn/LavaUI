@@ -8,6 +8,7 @@
 #include "voxel/cms/field.hpp"
 #include "voxel/cms/gpu_brick_mesh.hpp"
 #include "voxel/cms/parallel.hpp"
+#include "voxel/cms/trace_memory.hpp"
 #include "voxel/cms/procedural.hpp"
 #include "voxel/cms/planet_asset.hpp"
 #include "voxel/cms/snapshot.hpp"
@@ -1536,6 +1537,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
                       return dx * dx + dy * dy + dz * dz <= r * r;
                     });
         }
+        cms::traceResident("flood pour");
       }
       {
         ZoneScopedN("CMS flood advance");
@@ -1544,6 +1546,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         flood->tick += ticks;
         if (ticks) flow.reclaimDry();
         ZoneValue(flow.brickCount());
+        cms::traceResident("flood advance");
       }
       flood->exchangeCells.clear();
       flood->exchangeVolumes.clear();
@@ -1559,6 +1562,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       flood->draw.reset();
       if (flood->gpu && !flood->debugCubes && flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
         flood->draw = flood->gpu->draw(flow, focus, flood->graphicsFamily);
+      cms::traceResident("flood surface");
       if (flood->draw) {
         flood->vertices.clear();
         flood->indices.clear();
