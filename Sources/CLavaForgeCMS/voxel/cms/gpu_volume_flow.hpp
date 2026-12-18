@@ -76,7 +76,7 @@ private:
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
-  static constexpr u32 kPasses = 20, kBindings = 21; // plus one transient draw binding
+  static constexpr u32 kPasses = 20, kBindings = 23; // plus one transient draw binding
   VkPipeline surface_[3] = {};
   u32 maxRange_ = 0;
   u32 vertexBudget_ = 32768, indexBudget_ = 196608;

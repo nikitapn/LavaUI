@@ -49,7 +49,7 @@ public:
     // deep water coarsens up to this level; 0 keeps every brick fine.
     u8 maxLevel = 0;
     double margin = 1;         // bricks of settled water kept around a coarse one
-    bool marginBySpeed = true; // plus the bricks the fastest water crosses in a tick
+    bool marginBySpeed = true; // plus the bricks the fastest water crosses before the next regrid
     u32 coarsenAfter = 10;     // ticks a group must qualify for first
   };
 
@@ -163,8 +163,8 @@ public:
   // lowest corner in level-0 brick units, a multiple of 2^L, so keys mean
   // the same lattice at every level. Face neighbours differ by one level
   // at most. With Settings::maxLevel, each CPU tick regrids: coarse where
-  // water has been settled for a while, fine near anything else. The GPU
-  // does not cross levels yet: attached, advance() refines everything.
+  // water has been settled for a while, fine near anything else. On the
+  // GPU, regridding runs every kGpuRegridTicks ticks.
   static constexpr u8 kMaxLevel = 3;
   // Merge the eight level-`level - 1` bricks under the level-`level` brick
   // at `key`. Only bricks entirely full of the solver's water, open and
@@ -252,6 +252,8 @@ private:
   std::array<HashMap<u64, u32>, kMaxLevel> coarse_; // levels 1.., keyed in their own units
   double added_ = 0, pending_ = 0, dispersed_ = 0;
   u32 reclaimTicks_ = 0;
+  static constexpr u32 kGpuRegridTicks = 20;
+  u32 regridTicks_ = 0;
   Reservoir reservoir_;
   Runoff runoff_;
   u64 epoch_ = 1;

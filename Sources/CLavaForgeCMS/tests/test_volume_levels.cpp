@@ -2,6 +2,7 @@
 // between levels (docs/forge-water.md#adaptive-volumetric-grid).
 #include <gtest/gtest.h>
 
+#include "headless_gpu.hpp"
 #include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/cms/volume_flow.hpp"
 
@@ -359,4 +360,82 @@ TEST(CmsVolumeLevelsA2, ATiltedSurfaceSettlesLikeAFineOne) {
     const double c = coarse.volume({x0, 0, 0}, {x0 + 16, 48, 16});
     EXPECT_NEAR(c, f, 0.03 * f) << "x " << x0;
   }
+}
+
+// A3: the same on the GPU.
+namespace {
+
+// One solver for the suite, released before the test device is.
+class CmsVolumeLevelsGpu : public ::testing::Test {
+protected:
+  static inline std::unique_ptr<GpuVolumeFlow> solver;
+  static GpuVolumeFlow& gpu() {
+    if (!solver) solver = std::make_unique<GpuVolumeFlow>(test::headless().ctx);
+    return *solver;
+  }
+  static void TearDownTestSuite() { solver.reset(); }
+};
+
+void expectExact(const VolumeFlow& f) {
+  EXPECT_EQ(f.stored() + f.pending() + f.dispersed(), f.added() + f.exchanged());
+}
+
+float tank40(const vec3& p) { return -std::max({-p.x, p.x - 32, -p.y, p.y - 40, -p.z, p.z - 32}); }
+
+} // namespace
+
+TEST_F(CmsVolumeLevelsGpu, ATankWithACoarseCoreRests) {
+  REQUIRE_GPU();
+  VolumeFlow::Settings set = adaptive(0);
+  VolumeFlow flow(tank40, VolumeFlow::uniform({0, -9.81, 0}), set);
+  flow.fill({0, 0, 0}, {32, 28, 32});
+  flow.advance(1);
+  ASSERT_TRUE(flow.coarsen(1, {0, 0, 0}));
+  flow.useGpu(&gpu());
+  // A cold GPU solve of 28 m of water starts at about 0.7 m/s, uniform
+  // or not, and decays over 3 s. Uniform, it then rests at 2 mm/s; with
+  // a coarse core at about 2 cm/s: the multigrid's coarse level leaves out
+  // faces across levels, and the capped solves converge less there.
+  flow.advance(80);
+  flow.useGpu(nullptr);
+  EXPECT_EQ(count(flow, 1), 1u);
+  expectExact(flow);
+  EXPECT_LT(flow.maxSpeed(), 0.05) << "rms " << flow.rmsSpeed();
+  // One cell layer of the tank holds 1024 m³.
+  EXPECT_NEAR(flow.volume({0, 28.25, 0}, {32, 40, 32}), 0, 50) << "the surface holds within a twentieth of a layer";
+}
+
+TEST_F(CmsVolumeLevelsGpu, ACoarseCubeFallsAsOnTheCpu) {
+  REQUIRE_GPU();
+  VolumeFlow cpu = fullCube(), dev = fullCube();
+  ASSERT_TRUE(cpu.coarsen(1, {0, 0, 0}));
+  ASSERT_TRUE(dev.coarsen(1, {0, 0, 0}));
+  dev.useGpu(&gpu());
+  cpu.advance(4);
+  dev.advance(4);
+  dev.useGpu(nullptr);
+  expectExact(dev);
+  const auto height = [](const VolumeFlow& f) {
+    double sum = 0;
+    for (int k = -80; k < 40; ++k)
+      sum += 0.5 * k * f.volume({-50, 0.5 * k - 0.2, -50}, {50, 0.5 * k + 0.2, 50});
+    return sum / f.stored();
+  };
+  EXPECT_NEAR(height(dev), height(cpu), 0.05) << "gpu " << height(dev) << " cpu " << height(cpu);
+}
+
+TEST_F(CmsVolumeLevelsGpu, ADeepTankCoarsensByItselfAndRests) {
+  REQUIRE_GPU();
+  VolumeFlow::Settings set = adaptive(1);
+  const auto tank = [](const vec3& p) { return -std::max({-p.x, p.x - 32, -p.y, p.y - 56, -p.z, p.z - 32}); };
+  VolumeFlow flow(tank, VolumeFlow::uniform({0, -9.81, 0}), set);
+  flow.fill({0, 0, 0}, {32, 48, 32});
+  flow.useGpu(&gpu(), true);
+  // Regrids every 20 ticks; the cold start's motion widens the shell
+  // until it has decayed.
+  flow.advance(120);
+  EXPECT_EQ(flow.stats().coarse, 8u);
+  flow.useGpu(nullptr);
+  expectExact(flow);
+  EXPECT_LT(flow.maxSpeed(), 0.05) << "rms " << flow.rmsSpeed();
 }

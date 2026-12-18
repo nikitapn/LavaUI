@@ -1061,6 +1061,24 @@ surface tilted 15° against gravity spreads its water across the tank
 within 3% of the uniform solver's, third by third. Every case keeps the
 volume balance.
 
+**A3 status.** The GPU crosses levels: `keys[b].w` carries each brick's
+level, every pass scales by its own spacing, and a `Cross` table names the
+coarser brick or the four finer ones on each side without a same-level
+neighbour. A fine cell's high face on a coarser cell keeps its velocity
+in an `Edge` buffer. Anchoring, assembly, the smoother, the residual,
+correction and transport visit those faces from both sides with the same
+arithmetic, so water stays exact to the quantum. Activity crosses levels
+through all 26 neighbouring positions; across faces alone, water moved
+into a brick diagonal to a coarse one was paid but never received.
+`CmsVolumeLevelsGpu` checks a coarse core in a tank, a coarse cube falling
+within 5 cm of the CPU's, and a deep tank that coarsens by itself.
+
+Two gaps remain. The multigrid's coarse level leaves out faces across
+levels, so a tank with a coarse core rests at about 2 cm/s where the
+uniform GPU solver reaches 2 mm/s. Regridding runs on the CPU every 20
+ticks from a full download. Separately, a cold GPU solve of deep water
+starts at about 0.7 m/s and takes 3 s to decay, uniform or not.
+
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.
 Settled deep pools gain roughly in proportion to their depth over two

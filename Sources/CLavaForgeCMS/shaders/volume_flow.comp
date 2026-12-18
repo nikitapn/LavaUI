@@ -64,6 +64,15 @@ layout(std430, binding = 18) readonly buffer Active { uint activeBricks[]; };
 // cMat = (cDiag, cFaceX, cFaceY, cFaceZ), cVec = (cRhs, cErr).
 layout(std430, binding = 19) buffer CoarseMat { vec4 cMat[]; };
 layout(std430, binding = 20) buffer CoarseVec { vec2 cVec[]; };
+// Faces across a level change (VolumeFlow::Graded). Per brick and side
+// (axis · 2 + (dir > 0)), where it has no same-level neighbour: its four
+// finer bricks by the side's tangential halves (s + 2 t), or x = -2 - the
+// coarser brick and y the quarter of its side this brick faces; -1 none.
+layout(std430, binding = 21) readonly buffer Cross { ivec4 cross[]; };
+// A fine cell's high face on a coarser cell, which keeps no fine faces:
+// x the velocity, y the advected one. By brick, axis and the cell's two
+// tangential coordinates.
+layout(std430, binding = 22) buffer Edge { vec2 edge[]; };
 
 shared uint maxima[3];
 shared vec4 sMgMat[64];
@@ -71,6 +80,7 @@ shared float sMgRhs[64];
 
 // Flags.
 const uint LIQUID = 1u, KNOWN = 8u; // KNOWN << axis
+const uint GRADED = 64u; // in a row's mask: liquid neighbours across a level change
 const uint ANCHOR_SHIFT = 16u, UNANCHORED = 255u;
 
 const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
@@ -119,7 +129,12 @@ bool stepCursor(inout int b, inout ivec3 l, int axis, int dir) {
   return b >= 0;
 }
 
-float capacity(int i) { return geo[i].x * h * h * h; }
+// Adaptive grid: a brick's level is keys[b].w, its cells h · 2^level.
+// Pressure weights are face area over centre distance in units of h, so a
+// level-0 face weighs its aperture, as before.
+float hOf(int b) { return h * float(1 << keys[b].w); }
+float hCell(int i) { return hOf(i >> 9); }
+float capacity(int i) { float hc = hCell(i); return geo[i].x * hc * hc * hc; }
 float fractionOf(int i, int amount) {
   float cap = capacity(i);
   return cap > 0.0 ? float(amount) * quantum / cap : 0.0;
@@ -131,7 +146,66 @@ bool usable(int lo, int hi, int axis) {
 bool isBoundary(int i) { return i >= 0 && bound[i].x != 0; }
 bool isLiquid(int i) { return i >= 0 && (flags[i] & LIQUID) != 0u; }
 
-vec3 centreOf(int b, ivec3 l) { return (vec3(keys[b].xyz * 8 + l) + 0.5) * h; }
+vec3 centreOf(int b, ivec3 l) { return vec3(keys[b].xyz * 8) * h + (vec3(l) + 0.5) * hOf(b); }
+ivec3 localOf(int i) { int c = i & 511; return ivec3(c & 7, (c >> 3) & 7, c >> 6); }
+vec3 cellCentre(int i) { return centreOf(i >> 9, localOf(i)); }
+
+// The neighbours of cell (b, l) across its brick's side (axis, dir) where
+// that side has no same-level brick: one coarser cell, or the four finer
+// cells facing it. Returns how many.
+int graded(int b, ivec3 l, int axis, int dir, out int cells[4]) {
+  if (l[axis] != (dir < 0 ? 0 : 7)) return 0;
+  if (near[b * 27 + 13 + dir * (axis == 0 ? 1 : axis == 1 ? 3 : 9)] >= 0) return 0;
+  ivec4 c = cross[b * 6 + axis * 2 + (dir > 0 ? 1 : 0)];
+  int s = (axis + 1) % 3, t = (axis + 2) % 3;
+  if (c.x <= -2) {
+    ivec3 cl = ivec3(0);
+    cl[axis] = dir > 0 ? 0 : 7;
+    cl[s] = ((c.y & 1) != 0 ? 4 : 0) + (l[s] >> 1);
+    cl[t] = ((c.y & 2) != 0 ? 4 : 0) + (l[t] >> 1);
+    cells[0] = cellIndex(-2 - c.x, cl);
+    return 1;
+  }
+  int q = (l[s] >= 4 ? 1 : 0) + (l[t] >= 4 ? 2 : 0);
+  int fb = c[q];
+  if (fb < 0) return 0;
+  ivec3 fl = ivec3(0);
+  fl[axis] = dir > 0 ? 0 : 7;
+  for (int k = 0; k < 4; ++k) {
+    fl[s] = (l[s] & 3) * 2 + (k & 1);
+    fl[t] = (l[t] & 3) * 2 + (k >> 1);
+    cells[k] = cellIndex(fb, fl);
+  }
+  return 4;
+}
+// A graded face seen from one of its cells: `count` from graded().
+struct GFace { int fine, coarse; bool coarseHigh; };
+GFace gface(int i, int n, int count, int dir) {
+  bool fine = count == 1;
+  return GFace(fine ? i : n, fine ? n : i, fine ? dir > 0 : dir < 0);
+}
+int edgeOf(int fine, int axis) {
+  ivec3 l = localOf(fine);
+  return ((fine >> 9) * 3 + axis) * 64 + l[(axis + 1) % 3] + 8 * l[(axis + 2) % 3];
+}
+// The coarse side's aperture is its whole face's; coarse bricks are open
+// throughout, so the fine side's is the one that closes (gradedArea).
+float gArea(GFace g, int axis) { return g.coarseHigh ? geo[g.coarse][1 + axis] : geo[g.fine][1 + axis]; }
+bool gOpen(GFace g, int axis) { return gArea(g, axis) > 0.0 && geo[g.fine].x > 0.0 && geo[g.coarse].x > 0.0; }
+float gVel(GFace g, int axis, bool advectedOne) {
+  if (g.coarseHigh) { vec2 e = edge[edgeOf(g.fine, axis)]; return advectedOne ? e.y : e.x; }
+  return advectedOne ? advected[g.fine][axis] : u[g.fine][axis];
+}
+// Pressure weight: area over 1.5 fine cells between centres, in units of h.
+float gWeight(GFace g, int axis) { return gArea(g, axis) * hCell(g.fine) / (1.5 * h); }
+// Quanta a graded face carries this substep, computed identically from
+// either side so both sides agree to the quantum.
+float gUnits(GFace g, int axis, float vel) {
+  int lo = g.coarseHigh ? g.fine : g.coarse, hi = g.coarseHigh ? g.coarse : g.fine;
+  int from = vel > 0.0 ? lo : hi;
+  float hf = hCell(g.fine);
+  return abs(vel) * gArea(g, axis) * hf * hf * dt * clamp(fraction(from), 0.0, 1.0) / quantum;
+}
 vec3 gravityAt(vec3 p) {
   if (gravity.w <= 0.0) return gravity.xyz;
   vec3 d = gravity.xyz - p;
@@ -213,22 +287,23 @@ bool roofed(int b, ivec3 l, vec3 down) {
   return true;
 }
 
-float theta(float height, vec3 down, int axis, int dir) {
-  float up = -float(dir) * down[axis] * h;
+float theta(float hc, float height, vec3 down, int axis, int dir) {
+  float up = -float(dir) * down[axis] * hc;
   if (!(up > 0.0) || !(height < up)) return 1.0;
   return max(thetaMin, height / up);
 }
-float boundaryTheta(float d, float height, vec3 down, int axis, int dir) {
-  float up = -float(dir) * down[axis] * h;
+float boundaryTheta(float hc, float d, float height, vec3 down, int axis, int dir) {
+  float up = -float(dir) * down[axis] * hc;
   if (up > 0.0 && up + d > 0.0) return max(thetaMin, (up + d) / up);
-  return theta(height, down, axis, dir);
+  return theta(hc, height, down, axis, dir);
 }
 
 // The face of `axis` between `lo` and `hi` (hi stores it) is `face`.
 float faceVolume(int lo, int hi, int axis, float vel) {
   int from = vel > 0.0 ? lo : hi;
   float f = clamp(fraction(from), 0.0, 1.0);
-  return abs(vel) * geo[hi][1 + axis] * h * h * dt * f / quantum; // in quanta
+  float hc = hCell(hi);
+  return abs(vel) * geo[hi][1 + axis] * hc * hc * dt * f / quantum; // in quanta
 }
 int paid(float units, float scale) { return int(floor(units * scale)); }
 
@@ -242,15 +317,32 @@ int pressureNeighbour(int b, ivec3 l, int i, int axis, int dir) {
   return i + (nb - b) * 512 - dir * 7 * stride;
 }
 
+// Σ w π over liquid neighbours across a level change.
+float gradedSum(int b, ivec3 l, int i) {
+  float sum = 0.0;
+  for (int axis = 0; axis < 3; ++axis)
+    for (int dir = -1; dir <= 1; dir += 2) {
+      int cs[4];
+      int count = graded(b, l, axis, dir, cs);
+      for (int k = 0; k < count; ++k) {
+        GFace g = gface(i, cs[k], count, dir);
+        if (gOpen(g, axis) && isLiquid(cs[k])) sum += gWeight(g, axis) * pressure[cs[k]];
+      }
+    }
+  return sum;
+}
+
 float pressureSum(int b, ivec3 l, int i) {
   float sum = solve[i].y;
+  float scale = hOf(b) / h;
   for (int axis = 0; axis < 3; ++axis)
     for (int dir = -1; dir <= 1; dir += 2) {
       if ((uint(solve[i].w) & faceBit(axis, dir)) == 0u) continue;
       int n = pressureNeighbour(b, l, i, axis, dir);
       int hi = dir < 0 ? i : n;
-      sum += geo[hi][1 + axis] * pressure[n];
+      sum += geo[hi][1 + axis] * scale * pressure[n];
     }
+  if ((uint(solve[i].w) & GRADED) != 0u) sum += gradedSum(b, l, i);
   return sum;
 }
 
@@ -378,15 +470,24 @@ void main() {
   const vec3 down = gl > 0.0 ? g / gl : vec3(0.0, -1.0, 0.0);
 
   if (PASS == P_ADVECT) {
-    // Advect each wet face semi-Lagrangian, add gravity and drag.
+    // Advect each wet face semi-Lagrangian, add gravity and drag. Inside
+    // a coarse brick the water is full and deep: gravity and drag alone,
+    // as on the CPU.
     vec4 next = u[i];
     float damp = 1.0 / (1.0 + drag * dt);
+    float hb = hOf(b);
     for (int axis = 0; axis < 3; ++axis) {
       ivec3 dl = l;
       dl[axis] -= 1;
       int lo = cellAt(b, dl);
       if (!usable(lo, i, axis) || (water[lo] <= 0 && water[i] <= 0) || (isBoundary(lo) && isBoundary(i))) {
         next[axis] = 0.0;
+        continue;
+      }
+      if (keys[b].w > 0) {
+        vec3 at = p;
+        at[axis] -= 0.5 * hb;
+        next[axis] = (u[i][axis] + dt * gravityAt(at)[axis]) * damp;
         continue;
       }
       // Face position in cells relative to the brick: the face's own axis
@@ -411,13 +512,30 @@ void main() {
       }
       // Dry extrapolated velocities can outlive their water. Keep backtraces
       // within cellAt's one-brick neighbourhood even if CFL ignores them.
-      vec3 back = pf - clamp(dt * v / h, vec3(-7.0), vec3(7.0));
+      vec3 back = pf - clamp(dt * v / hb, vec3(-7.0), vec3(7.0));
       // Into the face lattice of `axis`: (i, j + ½, k + ½) for axis 0.
       vec3 lattice = back - 0.5;
       lattice[axis] += 0.5;
-      vec3 gf = gravityAt((vec3(keys[b].xyz * 8) + pf) * h);
+      vec3 gf = gravityAt(vec3(keys[b].xyz * 8) * h + pf * hb);
       next[axis] = (sampleFace(b, axis, lattice) + dt * gf[axis]) * damp;
     }
+    // A fine cell's faces on a coarser one: gravity along the line between
+    // the two centres, over their distance along the axis, which balances
+    // hydrostatic pressure across the offset (VolumeFlow::velocities).
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        int cs[4];
+        if (graded(b, l, axis, dir, cs) != 1) continue;
+        GFace g = gface(i, cs[0], 1, dir);
+        float v = 0.0;
+        if (gOpen(g, axis) && (water[i] > 0 || water[cs[0]] > 0)) {
+          vec3 lo = cellCentre(dir < 0 ? cs[0] : i), hi = cellCentre(dir < 0 ? i : cs[0]);
+          vec3 acc = gravityAt(0.5 * (lo + hi));
+          v = (gVel(g, axis, false) + dt * dot(acc, hi - lo) / (hi[axis] - lo[axis])) * damp;
+        }
+        if (dir < 0) next[axis] = v;
+        else edge[edgeOf(i, axis)].y = v;
+      }
     advected[i] = next;
     return;
   }
@@ -428,8 +546,10 @@ void main() {
     vec4 s = vec4(0.0);
     if (geo[i].x > 0.0 && !isBoundary(i)) {
       float f = fraction(i);
-      float height = f >= kWet ? surfaceHeight(b, l, down) : -INF;
-      if (f >= 1.0 - 1e-6 || (f >= kWet && height >= 0.0)) {
+      // A coarse cell is liquid by construction (VolumeFlow::project).
+      bool coarse = keys[b].w > 0;
+      float height = coarse ? INF : f >= kWet ? surfaceHeight(b, l, down) : -INF;
+      if (coarse || f >= 1.0 - 1e-6 || (f >= kWet && height >= 0.0)) {
         fl |= LIQUID;
         s.z = height;
       }
@@ -457,6 +577,16 @@ void main() {
         if (!isLiquid(n)) best = 0u;
         else best = min(best, ((flags[n] >> ANCHOR_SHIFT) & 0xFFu) + 1u);
       }
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        int cs[4];
+        int count = graded(b, l, axis, dir, cs);
+        for (int k = 0; k < count; ++k) {
+          if (!gOpen(gface(i, cs[k], count, dir), axis)) continue;
+          if (!isLiquid(cs[k])) best = 0u;
+          else best = min(best, ((flags[cs[k]] >> ANCHOR_SHIFT) & 0xFFu) + 1u);
+        }
+      }
     best = min(best, UNANCHORED);
     flags[i] = (fl & ~(0xFFu << ANCHOR_SHIFT)) | (best << ANCHOR_SHIFT);
     return;
@@ -469,6 +599,7 @@ void main() {
     uint mask = 0u;
     bool vented = false;
     float height = solve[i].z;
+    float hb = hOf(b), scale = hb / h;
     for (int axis = 0; axis < 3; ++axis)
       for (int dir = -1; dir <= 1; dir += 2) {
         ivec3 nl = l;
@@ -476,20 +607,36 @@ void main() {
         int n = cellAt(b, nl);
         int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
         if (!usable(lo, hi, axis)) continue;
-        float a = geo[hi][1 + axis];
-        flux += float(dir) * a * h * h * advected[hi][axis];
+        float area = geo[hi][1 + axis];
+        flux += float(dir) * area * hb * hb * advected[hi][axis];
+        float a = area * scale;
         if (isLiquid(n)) {
           mask |= faceBit(axis, dir);
           diag += a;
         } else if (isBoundary(n) && depth[n] > 0.0) {
           diag += a;
-          known += a * boundaryPressure(n, p + h * vec3(nl - l));
+          known += a * boundaryPressure(n, p + hb * vec3(nl - l));
         } else if (isBoundary(n)) {
-          diag += a / boundaryTheta(depth[n], height, down, axis, dir);
+          diag += a / boundaryTheta(hb, depth[n], height, down, axis, dir);
           vented = true;
         } else {
-          diag += a / theta(height, down, axis, dir);
+          diag += a / theta(hb, height, down, axis, dir);
           vented = true;
+        }
+      }
+    // Across a level change: the air beside is atmospheric at its centre.
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        int cs[4];
+        int count = graded(b, l, axis, dir, cs);
+        for (int k = 0; k < count; ++k) {
+          GFace g = gface(i, cs[k], count, dir);
+          if (!gOpen(g, axis)) continue;
+          float hf = hCell(g.fine);
+          flux += float(dir) * gArea(g, axis) * hf * hf * gVel(g, axis, true);
+          diag += gWeight(g, axis);
+          if (isLiquid(cs[k])) mask |= GRADED;
+          else vented = true;
         }
       }
     float excess = float(water[i]) * quantum - capacity(i);
@@ -557,15 +704,18 @@ void main() {
     if (liquid) {
       float diag = solve[i].x;
       float ax = diag * pressure[i];
+      float scale = hOf(b) / h;
       dOut = diag;
       for (int axis = 0; axis < 3; ++axis)
         for (int dir = -1; dir <= 1; dir += 2) {
           if ((uint(solve[i].w) & faceBit(axis, dir)) == 0u) continue;
           int n = pressureNeighbour(b, l, i, axis, dir);
           int hi = dir < 0 ? i : n;
-          float a = geo[hi][1 + axis];
+          float a = geo[hi][1 + axis] * scale;
           ax -= a * pressure[n];
           bool sameBlock = (dir < 0) ? (sub[axis] > 0) : (sub[axis] < 3);
+          // (Faces across a level change are added below; the coarse grid
+          // leaves them out, which only slows it.)
           if (sameBlock) {
             dOut -= a;
           } else if (dir < 0) {
@@ -574,6 +724,7 @@ void main() {
             else fz = a;
           }
         }
+      if ((uint(solve[i].w) & GRADED) != 0u) ax -= gradedSum(b, l, i);
       r = solve[i].y - ax;
     }
     vec4 mat = vec4(dOut, fx, fy, fz);
@@ -626,6 +777,7 @@ void main() {
 
   if (PASS == P_CORRECT) {
     vec4 next = advected[i];
+    float hb = hOf(b);
     for (int axis = 0; axis < 3; ++axis) {
       ivec3 dl = l;
       dl[axis] -= 1;
@@ -635,21 +787,35 @@ void main() {
       if (!ll && !lh) continue; // spill() or rest
       float pl, ph;
       if (ll) pl = pressure[lo];
-      else if (isBoundary(lo) && depth[lo] > 0.0) pl = boundaryPressure(lo, p - h * vec3(l - dl));
+      else if (isBoundary(lo) && depth[lo] > 0.0) pl = boundaryPressure(lo, p - hb * vec3(l - dl));
       else {
-        float t = isBoundary(lo) ? boundaryTheta(depth[lo], solve[i].z, down, axis, -1)
-                                 : theta(solve[i].z, down, axis, -1);
+        float t = isBoundary(lo) ? boundaryTheta(hb, depth[lo], solve[i].z, down, axis, -1)
+                                 : theta(hb, solve[i].z, down, axis, -1);
         pl = -pressure[i] * (1.0 - t) / t;
       }
       if (lh) ph = pressure[i];
       else if (isBoundary(i) && depth[i] > 0.0) ph = boundaryPressure(i, p);
       else {
-        float t = isBoundary(i) ? boundaryTheta(depth[i], solve[lo].z, down, axis, 1)
-                                : theta(solve[lo].z, down, axis, 1);
+        float t = isBoundary(i) ? boundaryTheta(hb, depth[i], solve[lo].z, down, axis, 1)
+                                : theta(hb, solve[lo].z, down, axis, 1);
         ph = -pressure[lo] * (1.0 - t) / t;
       }
-      next[axis] -= (ph - pl) / h;
+      next[axis] -= (ph - pl) / hb;
     }
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        int cs[4];
+        if (graded(b, l, axis, dir, cs) != 1) continue;
+        GFace g = gface(i, cs[0], 1, dir);
+        float v = gVel(g, axis, true);
+        bool lc = isLiquid(cs[0]);
+        if (gOpen(g, axis) && (liquid || lc)) {
+          float pf = liquid ? pressure[i] : 0.0, pc = lc ? pressure[cs[0]] : 0.0;
+          v -= (dir > 0 ? pc - pf : pf - pc) / (1.5 * hb);
+        }
+        if (dir < 0) next[axis] = v;
+        else edge[edgeOf(i, axis)].x = v;
+      }
     u[i] = next;
     return;
   }
@@ -743,6 +909,14 @@ void main() {
         next[axis] = sign(next[axis]) * speedLimit;
         atomicAdd(stats[0], 1u);
       }
+      int cs[4];
+      if (graded(b, l, axis, 1, cs) == 1) {
+        int e = edgeOf(i, axis);
+        if (abs(edge[e].x) > speedLimit) {
+          edge[e].x = sign(edge[e].x) * speedLimit;
+          atomicAdd(stats[0], 1u);
+        }
+      }
     }
     u[i] = next;
     return;
@@ -766,6 +940,17 @@ void main() {
         if (vh > 0.0 && usable(i, hi, axis)) total += faceVolume(i, hi, axis, vh);
       }
     }
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        int cs[4];
+        int count = graded(b, l, axis, dir, cs);
+        for (int k = 0; k < count; ++k) {
+          GFace g = gface(i, cs[k], count, dir);
+          if (!gOpen(g, axis)) continue;
+          float v = gVel(g, axis, false);
+          if (float(dir) * v > 0.0) total += gUnits(g, axis, v);
+        }
+      }
     // A hair under the exact share: floors of products rounded up must not
     // add to more than the cell holds.
     float w = float(water[i]);
@@ -809,6 +994,24 @@ void main() {
         }
       }
     }
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir = -1; dir <= 1; dir += 2) {
+        int cs[4];
+        int count = graded(b, l, axis, dir, cs);
+        for (int k = 0; k < count; ++k) {
+          GFace g = gface(i, cs[k], count, dir);
+          if (!gOpen(g, axis)) continue;
+          float v = gVel(g, axis, false);
+          if (v == 0.0) continue;
+          float units = gUnits(g, axis, v);
+          if (float(dir) * v > 0.0) next -= paid(units, outflow[i].y);
+          else {
+            int amount = paid(units, outflow[cs[k]].y);
+            next += amount;
+            incoming += float(amount) * (u[cs[k]].w - u[i].w);
+          }
+        }
+      }
     advected[i].w = next > 0 ? max(0.0, u[i].w + incoming / float(next)) : 0.0;
     waterNext[i] = next;
     return;

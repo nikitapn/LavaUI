@@ -20,7 +20,7 @@ layout(std430,binding=10) buffer Samples { vec4 samples[]; };
 layout(std430,binding=18) readonly buffer Candidates { uint candidate[]; };
 // VkDrawIndexedIndirectCommand followed by counters and LFVertex data.
 // The index and RGBA arrays follow at the offsets supplied by the host.
-layout(std430,binding=21) buffer Output {
+layout(std430,binding=23) buffer Output {
   uint indexCount, instanceCount, firstIndex, vertexOffset, firstInstance;
   uint vertexCount, reserved0, reserved1;
   uint data[];

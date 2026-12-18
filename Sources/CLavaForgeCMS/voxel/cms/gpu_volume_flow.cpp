@@ -46,7 +46,7 @@ constexpr float kSorOmega = 1.6f;
 // Bytes of each binding, per brick: shaders/volume_flow.comp.
 enum Binding : u32 {
   B_NEAR = 1, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_WATER_NEXT, B_U, B_ADVECTED, B_TMP, B_FLAGS,
-  B_SOLVE, B_PRESSURE, B_OUT, B_EXCH, B_DROP, B_STATS, B_ACTIVE, B_CMAT, B_CVEC,
+  B_SOLVE, B_PRESSURE, B_OUT, B_EXCH, B_DROP, B_STATS, B_ACTIVE, B_CMAT, B_CVEC, B_CROSS, B_EDGE,
 };
 VkDeviceSize perBrick(u32 binding) {
   switch (binding) {
@@ -55,6 +55,8 @@ VkDeviceSize perBrick(u32 binding) {
     case B_ACTIVE: return 4;
     case B_CMAT: return 8 * 16;
     case B_CVEC: return 8 * 8;
+    case B_CROSS: return 6 * 16;     // ivec4 per side
+    case B_EDGE: return 3 * 64 * 8;  // vec2 per axis and tangential cell
     case B_GEO: case B_U: case B_ADVECTED: case B_TMP: case B_SOLVE: return kCells * 16;
     case B_BOUND: case B_OUT: case B_DROP: return kCells * 8;
     default: return kCells * 4;
@@ -282,7 +284,7 @@ void GpuVolumeFlow::reserve(u32 bricks) {
     for (u32 i = 1; i < kBindings; ++i) {
       const VkDeviceSize bytes = i == B_STATS ? summaryBytes(capacity) : perBrick(i) * capacity;
       switch (i) {
-        case B_NEAR: case B_KEYS: case B_GEO: case B_BOUND: case B_DEPTH:
+        case B_NEAR: case B_KEYS: case B_GEO: case B_BOUND: case B_DEPTH: case B_CROSS: case B_EDGE:
         case B_WATER: case B_U: case B_PRESSURE: case B_FLAGS:
           std::swap(previous[i], device_[i]);
           break;
@@ -313,7 +315,8 @@ void GpuVolumeFlow::reserve(u32 bricks) {
   for (auto& buf : previous) destroy(buf);
   // Uploads: near, keys, geo, bound, depth, water, u, pressure, flags, active list.
   VkDeviceSize up = 0;
-  for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_ACTIVE}) up += perBrick(i);
+  for (u32 i : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE, B_ACTIVE})
+    up += perBrick(i);
   make(staging_, up * capacity, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
   // Reserve just the compact transfer. Only CPU access or a dense
   // exchange warrants a larger host allocation.
@@ -483,7 +486,7 @@ void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids
     return;
   }
   ZoneScopedN("GpuVolumeFlow snapshot");
-  ensureReadback((perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE)) * ids.size());
+  ensureReadback((perBrick(B_WATER) + perBrick(B_U) + perBrick(B_PRESSURE) + perBrick(B_EDGE)) * ids.size());
   const auto cmd = cmds_.front();
   check(vkResetCommandBuffer(cmd, 0), "snapshot reset");
   VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -492,7 +495,7 @@ void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids
   barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
           VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
   VkDeviceSize offset = 0;
-  for (u32 binding : {B_WATER, B_U, B_PRESSURE}) {
+  for (u32 binding : {B_WATER, B_U, B_PRESSURE, B_EDGE}) {
     const auto stride = perBrick(binding);
     std::vector<VkBufferCopy> regions;
     for (u32 id : ids) {
@@ -512,6 +515,7 @@ void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids
   const auto* water = static_cast<const i32*>(readback_.mapped);
   const auto* velocity = reinterpret_cast<const float*>(water + ids.size()*kCells);
   const auto* pressure = velocity + 4*ids.size()*kCells;
+  const auto* edges = pressure + ids.size()*kCells;
   parallelFor(ids.size(), [&](size_t k) {
     auto& b = flow.bricks_[ids[k]];
     for (u32 c = 0; c < kCells; ++c) {
@@ -521,6 +525,8 @@ void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids
       b.age[c] = velocity[4*i+3];
       b.pressure[c] = pressure[i];
     }
+    for (int a = 0; a < 3; ++a)
+      for (u32 e = 0; e < 64; ++e) b.edge[a][e] = edges[k * 3 * 64 * 2 + 2 * (a * 64 + e)];
     b.deviceOnly = false;
   });
 }
@@ -564,7 +570,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   };
   std::vector<Section> sections;
   VkDeviceSize offset = 0;
-  for (u32 binding : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS}) {
+  for (u32 binding : {B_NEAR, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_U, B_PRESSURE, B_FLAGS, B_CROSS, B_EDGE}) {
     sections.push_back({binding, offset});
     offset += perBrick(binding) * dirty.size();
   }
@@ -582,7 +588,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       auto* near = reinterpret_cast<i32*>(at(0, k));
       for (u32 n = 0; n < 27; ++n) near[n] = b.near[n] == VolumeFlow::none ? -1 : i32(b.near[n]);
       auto* key = reinterpret_cast<i32*>(at(1, k));
-      key[0] = b.key[0], key[1] = b.key[1], key[2] = b.key[2], key[3] = 0;
+      key[0] = b.key[0], key[1] = b.key[1], key[2] = b.key[2], key[3] = b.level;
       auto* geo = reinterpret_cast<float*>(at(2, k));
       auto* bound = reinterpret_cast<i32*>(at(3, k));
       auto* depth = reinterpret_cast<float*>(at(4, k));
@@ -590,6 +596,39 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
       auto* u = reinterpret_cast<float*>(at(6, k));
       auto* pressure = reinterpret_cast<float*>(at(7, k));
       auto* flags = reinterpret_cast<u32*>(at(8, k));
+      // Sides with no same-level brick (volume_flow.comp, Cross): finer
+      // bricks by tangential halves, or the coarser brick and the quarter
+      // of its side this one faces.
+      auto* cross = reinterpret_cast<i32*>(at(9, k));
+      for (int axis = 0; axis < 3; ++axis)
+        for (int dir : {-1, 1}) {
+          i32* side = cross + 4 * (axis * 2 + (dir > 0 ? 1 : 0));
+          side[0] = side[1] = side[2] = side[3] = -1;
+          const int ni = 13 + dir * (axis == 0 ? 1 : axis == 1 ? 3 : 9);
+          if (b.near[ni] != VolumeFlow::none) continue;
+          const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+          const i32 span = 1 << b.level, half = span >> 1;
+          bool finer = false;
+          if (b.level > 0)
+            for (u32 q = 0; q < 4; ++q) {
+              std::array<i32, 3> key = b.key;
+              key[axis] += dir > 0 ? span : -half;
+              key[s] += q & 1 ? half : 0;
+              key[t] += q & 2 ? half : 0;
+              const u32 f = flow.findAt(u8(b.level - 1), key);
+              side[q] = f == VolumeFlow::none ? -1 : i32(f);
+              finer = finer || f != VolumeFlow::none;
+            }
+          if (finer || b.level >= VolumeFlow::kMaxLevel) continue;
+          std::array<i32, 3> at = b.key, ckey;
+          at[axis] += dir > 0 ? span : -1;
+          for (int a = 0; a < 3; ++a) ckey[a] = at[a] & ~(2 * span - 1);
+          const u32 c = flow.findAt(u8(b.level + 1), ckey);
+          if (c == VolumeFlow::none) continue;
+          side[0] = -2 - i32(c);
+          side[1] = (b.key[s] - ckey[s] >= span ? 1 : 0) | (b.key[t] - ckey[t] >= span ? 2 : 0);
+        }
+      auto* edges = reinterpret_cast<float*>(at(10, k));
       for (u32 c = 0; c < kCells; ++c) {
         if (b.open[c] > 0) {
           b.hasBound |= b.boundary[c] != 0;
@@ -605,19 +644,21 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         const i32 units = !b.deviceOnly || b.boundary[c] ? i32(std::llround(b.water[c] / q)) : 0;
         bound[2 * c] = b.boundary[c];
         bound[2 * c + 1] = b.boundary[c] ? units : 0;
-        if (flow.runoff_ && !b.boundary[c] && b.open[c] > 0) {
+        if (flow.runoff_ && !b.boundary[c] && b.open[c] > 0 && b.level == 0) {
           if (auto key = flow.runoffKey({dirty[k], c})) {
             b.source[c] = *key;
             bound[2 * c + 1] = 1;
           }
         }
-        if (flow.filmLifetime() > 0 && !b.boundary[c] && b.open[c] > 0 && !bound[2 * c + 1] &&
+        if (flow.filmLifetime() > 0 && !b.boundary[c] && b.open[c] > 0 && !bound[2 * c + 1] && b.level == 0 &&
             flow.exposedFilm({dirty[k], c}))
           bound[2 * c + 1] = -1;
         depth[c] = b.depth[c];
         flags[c] = kUnanchored;
         if (b.deviceOnly) continue;
         water[c] = units;
+        if (c < 64)
+          for (int a = 0; a < 3; ++a) edges[2 * (a * 64 + c)] = float(b.edge[a][c]), edges[2 * (a * 64 + c) + 1] = 0;
         for (int a = 0; a < 3; ++a) u[4 * c + a] = float(b.u[a][c]);
         u[4 * c + 3] = b.age[c];
         pressure[c] = float(b.pressure[c]);
@@ -652,6 +693,36 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     }
   }
   const u32 haloRings = substeps > 6 ? 2u : 1u;
+  // Bricks across a level change, which `near` does not list: over each
+  // of the 26 neighbouring positions, the coarser brick, or the finer ones
+  // in it. Edges and corners too, as `near` has them: water crosses a
+  // brick beside a coarse one into the brick diagonal to it.
+  const auto acrossLevels = [&](u32 id, auto&& visit) {
+    const Brick& b = bricks[id];
+    const i32 span = 1 << b.level, half = span >> 1;
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dy = -1; dy <= 1; ++dy)
+        for (int dx = -1; dx <= 1; ++dx) {
+          if ((dx | dy | dz) == 0) continue;
+          if (b.near[u32((dx + 1) + 3 * ((dy + 1) + 3 * (dz + 1)))] != VolumeFlow::none) continue;
+          const std::array<i32, 3> at{b.key[0] + dx * span, b.key[1] + dy * span, b.key[2] + dz * span};
+          if (b.level > 0)
+            for (u32 q = 0; q < 8; ++q) {
+              const std::array<i32, 3> key{at[0] + (q & 1 ? half : 0), at[1] + (q & 2 ? half : 0), at[2] + (q & 4 ? half : 0)};
+              if (const u32 f = flow.findAt(u8(b.level - 1), key); f != VolumeFlow::none) visit(f);
+            }
+          if (b.level < VolumeFlow::kMaxLevel) {
+            std::array<i32, 3> probe = at, ckey;
+            for (int a = 0; a < 3; ++a) {
+              const int d = a == 0 ? dx : a == 1 ? dy : dz;
+              if (d < 0) probe[a] = b.key[a] - 1; // the nearest level-0 brick on that side
+              ckey[a] = probe[a] & ~(2 * span - 1);
+            }
+            if (const u32 c = flow.findAt(u8(b.level + 1), ckey); c != VolumeFlow::none) visit(c);
+          }
+        }
+  };
+  const bool leveled = flow.leveled();
   for (u32 ring = 0; ring < haloRings; ++ring) {
     std::vector<u8> next = mark;
     for (u32 id = 0; id < count; ++id) {
@@ -660,6 +731,10 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         const u32 nb = bricks[id].near[n];
         if (nb != VolumeFlow::none && (bricks[nb].hasOpenNonBound || bricks[nb].hasBound)) next[nb] = 1;
       }
+      if (leveled)
+        acrossLevels(id, [&](u32 nb) {
+          if (bricks[nb].hasOpenNonBound || bricks[nb].hasBound) next[nb] = 1;
+        });
     }
     mark = std::move(next);
   }
@@ -726,7 +801,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
             // Halo growth dirties neighbours' topology without changing
             // their water or warm start. Never upload a stale CPU cache.
             if (bricks[dirty[k]].deviceOnly &&
-                (binding == B_WATER || binding == B_U || binding == B_PRESSURE)) continue;
+                (binding == B_WATER || binding == B_U || binding == B_PRESSURE || binding == B_EDGE)) continue;
             regions.push_back({sections[sec].offset + perBrick(binding) * k, perBrick(binding) * dirty[k], perBrick(binding)});
           }
           if (!regions.empty())

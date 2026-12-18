@@ -1513,6 +1513,11 @@ void VolumeFlow::reclaimDry() {
 
 void VolumeFlow::compact(const std::vector<u8>& keep) {
   syncCells();
+  // The last solve's rows name cells by brick: release them while those
+  // IDs still mean what they did.
+  for (const Ref r : rowsHeld_)
+    if (r.brick < bricks_.size()) bricks_[r.brick].row[r.cell] = -1;
+  rowsHeld_.clear();
   std::vector<u32> remap(bricks_.size(),none);
   u32 dst = 0;
   for (u32 i=0; i<bricks_.size(); ++i) if (keep[i]) {
@@ -1651,7 +1656,28 @@ u32 VolumeFlow::makeAt(u8 level, const std::array<i32, 3>& key) {
           bricks_[other].dirty = true; // its neighbour table changed
         }
       }
-  b.row.fill(-1);
+  // Bricks a level apart across a side list this one too (the GPU's Cross
+  // table): the coarser brick over each side, the finer ones beside it.
+  if (leveled())
+    for (int axis = 0; axis < 3; ++axis)
+      for (int dir : {-1, 1}) {
+        const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+        if (level < kMaxLevel) {
+          std::array<i32, 3> at = key, ckey;
+          at[axis] += dir > 0 ? span : -1;
+          for (int a = 0; a < 3; ++a) ckey[a] = at[a] & ~(2 * span - 1);
+          if (const u32 c = findAt(u8(level + 1), ckey); c != none) bricks_[c].dirty = true;
+        }
+        if (level > 0)
+          for (u32 q = 0; q < 4; ++q) {
+            std::array<i32, 3> f = key;
+            f[axis] += dir > 0 ? span : -(span >> 1);
+            f[s] += q & 1 ? span >> 1 : 0;
+            f[t] += q & 2 ? span >> 1 : 0;
+            if (const u32 n = findAt(u8(level - 1), f); n != none) bricks_[n].dirty = true;
+          }
+      }
+  bricks_[id].row.fill(-1);
   return id;
 }
 
@@ -1673,7 +1699,7 @@ bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
     if (key[a] & (span - 1)) return false;
   if (findAt(level, key) != none) return false;
   syncCells();
-  constexpr double full = 1 - 1e-4; // as regrid() asks: settled, not exact
+  constexpr double full = 1 - 1e-2; // as regrid() asks: settled, not exact
   constexpr float open = 1 - 1e-6f;
   std::array<u32, 8> child;
   for (u32 k = 0; k < 8; ++k) {
@@ -1816,17 +1842,18 @@ void VolumeFlow::split(u32 id) {
       for (i32 x = 0; x < side; ++x) {
         const u32 pc = local(x, y, z);
         // Equal shares in whole quanta; the remainder to the first children.
+        // On the CPU water need not be whole quanta: then the first child
+        // takes what is left over exactly.
         const double w = p.water[pc];
-        i64 units = 0, base = 0, extra = 0;
-        if (q > 0) {
-          units = i64(std::llround(w / q));
-          base = units / 8;
-          extra = units % 8;
-        }
+        const double units = q > 0 ? w / q : 0;
+        const bool whole = q > 0 && units == std::floor(units) && units < 9e15;
+        const i64 base = whole ? i64(units) / 8 : 0, extra = whole ? i64(units) % 8 : 0;
+        const double share = q > 0 ? std::floor(w / 8 / q) * q : w / 8;
         for (u32 k = 0; k < 8; ++k) {
           const Fine f = fineCell(2 * x + (k & 1), 2 * y + (k >> 1 & 1), 2 * z + (k >> 2 & 1));
           Brick& c = bricks_[child[f.child]];
-          c.water[f.cell] = q > 0 ? double(base + (i64(k) < extra ? 1 : 0)) * q : w / 8;
+          c.water[f.cell] = whole ? double(base + (i64(k) < extra ? 1 : 0)) * q
+                                  : k == 0 ? w - 7 * share : share;
           c.age[f.cell] = p.age[pc];
           c.pressure[f.cell] = p.pressure[pc];
         }
@@ -1942,7 +1969,10 @@ void VolumeFlow::regrid() {
   if (set_.maxLevel == 0) return;
   ZoneScopedN("VolumeFlow regrid");
   syncCells();
-  constexpr double full = 1 - 1e-4;
+  // Full within a percent. Deep water can keep a small deficit for good:
+  // the solver refills one only under a roof, and a refined coarse cell
+  // hands its own to all eight children. A surface cell is further off.
+  constexpr double full = 1 - 1e-2;
   const auto settledBrick = [&](u32 id, bool core) {
     const Brick& b = bricks_[id];
     for (u32 c = 0; c < cells; ++c) {
@@ -1959,8 +1989,11 @@ void VolumeFlow::regrid() {
     core[id] = settled[id] && settledBrick(u32(id), true);
   });
   const double h = set_.spacing;
-  const double speed = set_.marginBySpeed ? fastest() : 0;
-  const i32 m = i32(std::ceil(set_.margin + speed * set_.tick / (side * h) - 1e-9));
+  const double speed = !set_.marginBySpeed ? 0 : gpu_ ? gpuMax_ : fastest();
+  // The distance water can cover before the next regrid adds a brick once
+  // it passes half of one: jitter of a few cm/s must not widen the shell.
+  const double reach = speed * set_.tick * (gpu_ ? kGpuRegridTicks : 1) / (side * h);
+  const i32 m = i32(std::ceil(set_.margin - 1e-9)) + i32(std::ceil(std::max(0.0, reach - 0.5)));
   // Every level-0 position within m bricks of the brick, covered by a
   // settled brick of any level.
   const auto shell = [&](const Brick& b) {
@@ -2063,7 +2096,6 @@ void VolumeFlow::refineAll() {
 
 void VolumeFlow::advance(u32 ticks) {
   ZoneScopedN("VolumeFlow advance");
-  if (gpu_) refineAll(); // the GPU does not cross levels yet (A1)
   if (!ticks) {
     allocate();
     stats_.bricks = bricks_.size();
@@ -2073,8 +2105,22 @@ void VolumeFlow::advance(u32 ticks) {
   stats_.limited = 0;
   stats_.residual = 0;
   if (gpu_) {
-    gpu_->advance(*this, ticks);
+    // Regridding reads every brick on the CPU: on the GPU, every
+    // kGpuRegridTicks ticks from a full download, between advances.
+    for (u32 done = 0; done < ticks;) {
+      if (set_.maxLevel > 0 && regridTicks_ >= kGpuRegridTicks) {
+        regridTicks_ = 0;
+        syncCells();
+        regrid();
+      }
+      const u32 run = set_.maxLevel > 0 ? std::min(ticks - done, kGpuRegridTicks - regridTicks_) : ticks - done;
+      gpu_->advance(*this, run);
+      regridTicks_ += run;
+      done += run;
+    }
     stats_.bricks = bricks_.size();
+    stats_.coarse = 0;
+    for (const auto& level : coarse_) stats_.coarse += level.size();
     return;
   }
   const double h = set_.spacing;
