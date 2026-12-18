@@ -2093,11 +2093,9 @@ void VolumeFlow::regrid() {
   // Off, coarse bricks made by hand (coarsen()) stay: tests of the solver.
   if (set_.maxLevel == 0) return;
   ZoneScopedN("VolumeFlow regrid");
-  syncCells();
-  // Full within a percent. Deep water can keep a small deficit for good:
-  // the solver refills one only under a roof, and a refined coarse cell
-  // hands its own to all eight children. A surface cell is further off.
-  constexpr double full = 1 - 1e-2;
+  // On the GPU, bricks it holds newer are judged by its summary, and the
+  // cells come down only once the grid is about to change.
+  constexpr double full = kSettled;
   const auto settledBrick = [&](u32 id, bool core) {
     const Brick& b = bricks_[id];
     for (u32 c = 0; c < cells; ++c) {
@@ -2110,6 +2108,12 @@ void VolumeFlow::regrid() {
   };
   std::vector<u8> settled(bricks_.size()), core(bricks_.size());
   parallelFor(bricks_.size(), [&](size_t id) {
+    const Brick& b = bricks_[id];
+    if (summarized_ && b.deviceOnly) {
+      settled[id] = b.gpuSettled;
+      core[id] = b.gpuCore;
+      return;
+    }
     settled[id] = settledBrick(u32(id), false);
     core[id] = settled[id] && settledBrick(u32(id), true);
   });
@@ -2147,6 +2151,7 @@ void VolumeFlow::regrid() {
       if (b.level != level || (id < keep.size() && !keep[id])) continue;
       const bool measured = id < settled.size(); // not a child split this tick
       if (level <= set_.maxLevel && measured && settled[id] && shell(b)) continue;
+      syncCells(); // split() reads the cells; once, then a no-op
       split(id);
       keep.resize(bricks_.size(), 1);
       keep[id] = 0;
@@ -2230,12 +2235,11 @@ void VolumeFlow::advance(u32 ticks) {
   stats_.limited = 0;
   stats_.residual = 0;
   if (gpu_) {
-    // Regridding reads every brick on the CPU: on the GPU, every
-    // kGpuRegridTicks ticks from a full download, between advances.
+    // Regridding runs on the CPU between advances, every kGpuRegridTicks
+    // ticks, from the GPU's per-brick summaries (Brick::gpuSettled).
     for (u32 done = 0; done < ticks;) {
       if (set_.maxLevel > 0 && regridTicks_ >= kGpuRegridTicks) {
         regridTicks_ = 0;
-        syncCells();
         regrid();
       }
       const u32 run = set_.maxLevel > 0 ? std::min(ticks - done, kGpuRegridTicks - regridTicks_) : ticks - done;

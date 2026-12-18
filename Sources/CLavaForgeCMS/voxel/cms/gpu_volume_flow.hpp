@@ -57,6 +57,8 @@ public:
   std::unique_ptr<GpuFloodDraw> draw(const VolumeFlow& flow, vec3 focus, u32 graphicsFamily);
   float lastGpuMs() const { return lastGpuMs_; }
   size_t lastReadbackBytes() const { return lastReadbackBytes_; }
+  // Bricks whose cells came back to the CPU, ever: summaries excluded.
+  size_t downloadedBricks() const { return downloadedBricks_; }
   size_t deviceBytes() const { return deviceBytes_; }
 
 private:
@@ -95,7 +97,7 @@ private:
   u32 capacity_ = 0;   // bricks the device buffers hold
   u32 uploaded_ = 0;   // bricks the device has seen
   float lastGpuMs_ = 0;
-  size_t deviceBytes_ = 0, lastReadbackBytes_ = 0;
+  size_t deviceBytes_ = 0, lastReadbackBytes_ = 0, downloadedBricks_ = 0;
 };
 
 } // namespace cms

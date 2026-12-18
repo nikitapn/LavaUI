@@ -94,6 +94,7 @@ const uint GRADED = 64u; // in a row's mask: liquid neighbours across a level ch
 const uint ANCHOR_SHIFT = 16u, UNANCHORED = 255u;
 
 const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
+const float kSettled = 0.99; // VolumeFlow::kSettled
 const uint kColumn = 32u;
 const float INF = 1e30;
 
@@ -432,7 +433,12 @@ void summarize() {
     int i = cellIndex(b,l);
     uint mass = isBoundary(i) ? 0u : uint(water[i]);
     bool moving = geo[i].x > 0.0 && any(notEqual(u[i].xyz,vec3(0)));
-    total = combine(total, uvec4(mass, 0, uint(mass > 0u), uint(moving)));
+    // What regrid asks of a brick (VolumeFlow::regrid), so it needs no
+    // download: no reservoir cell, every open cell full within kSettled,
+    // and for a coarse core no rock at all.
+    bool unsettled = isBoundary(i) || (geo[i].x > 0.0 && float(water[i]) * quantum < capacity(i) * kSettled);
+    uint state = uint(moving) | (unsettled ? 2u : 0u) | (geo[i].x < 1.0 - 1e-6 ? 4u : 0u);
+    total = combine(total, uvec4(mass, 0, uint(mass > 0u), state));
     for (int axis=0; axis<3; ++axis) {
       float v = u[i][axis];
       if (v == 0.0) continue;

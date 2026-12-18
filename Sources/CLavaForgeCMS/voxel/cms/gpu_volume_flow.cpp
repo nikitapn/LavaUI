@@ -514,6 +514,7 @@ void GpuVolumeFlow::download(const VolumeFlow& flow, const std::vector<u32>& ids
   check(vkEndCommandBuffer(cmd), "snapshot end");
   submit(1);
   lastReadbackBytes_ += offset;
+  downloadedBricks_ += ids.size();
   const auto* water = static_cast<const i32*>(readback_.mapped);
   const auto* velocity = reinterpret_cast<const float*>(water + ids.size()*kCells);
   const auto* pressure = velocity + 4*ids.size()*kCells;
@@ -923,7 +924,9 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     const auto* row = stats + 7 + 6*k;
     mass += double((u64(row[1]) << 32) | row[0]);
     b.wetCount = row[2];
-    b.moving = row[3] != 0;
+    b.moving = (row[3] & 1u) != 0;
+    b.gpuSettled = (row[3] & 2u) == 0;
+    b.gpuCore = (row[3] & 6u) == 0;
     b.deviceOnly = true;
     flow.stats_.liquid += b.wetCount;
     flow.gpuMax_ = std::max(flow.gpuMax_, double(std::bit_cast<float>(row[4])));

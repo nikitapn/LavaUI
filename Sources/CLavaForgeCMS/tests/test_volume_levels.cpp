@@ -470,3 +470,24 @@ TEST_F(CmsVolumeLevelsGpu, AColdCoarseCoreConvergesAcrossLevels) {
   EXPECT_EQ(count(flow, 1), 1u);
   expectExact(flow);
 }
+
+// Regrid judges bricks the GPU holds by its per-tick summary: once the
+// grid stops changing, regridding downloads nothing. It downloaded every
+// brick every 20 ticks.
+TEST_F(CmsVolumeLevelsGpu, RegridAtRestDownloadsNothing) {
+  REQUIRE_GPU();
+  VolumeFlow::Settings set = adaptive(1);
+  const auto tank = [](const vec3& p) { return -std::max({-p.x, p.x - 32, -p.y, p.y - 56, -p.z, p.z - 32}); };
+  VolumeFlow flow(tank, VolumeFlow::uniform({0, -9.81, 0}), set);
+  flow.fill({0, 0, 0}, {32, 48, 32});
+  flow.useGpu(&gpu(), true);
+  flow.advance(40);
+  ASSERT_EQ(flow.stats().coarse, 8u);
+  const size_t before = gpu().downloadedBricks();
+  flow.advance(40); // two regrids
+  EXPECT_EQ(gpu().downloadedBricks(), before);
+  EXPECT_EQ(flow.stats().coarse, 8u);
+  flow.useGpu(nullptr);
+  expectExact(flow);
+  EXPECT_LT(flow.maxSpeed(), 0.005) << "rms " << flow.rmsSpeed();
+}

@@ -215,6 +215,9 @@ private:
     // geometry only, so cleared when the brick is sampled again.
     std::array<u8, cells> sky{};
     bool deviceOnly = false; // water, u and pressure are newer on the GPU
+    // regrid()'s settled and core tests, from the GPU's last summary of
+    // the brick; they stand for a deviceOnly brick's stale CPU cells.
+    bool gpuSettled = false, gpuCore = false;
     bool moving = false, hasBound = false, hasOpenNonBound = false;
     u32 wetCount = 0;
     bool haloed = false;
@@ -240,6 +243,10 @@ private:
     bool coarseHigh;
   };
   static constexpr u32 none = ~u32(0);
+  // Full within a percent, for regrid. Deep water can keep a small
+  // deficit for good: the solver refills one only under a roof, and a
+  // refined coarse cell hands its own to all eight children.
+  static constexpr double kSettled = 1 - 1e-2; // volume_flow.comp too
 
   DensityFn density_;
   Gravity gravity_;

@@ -1098,8 +1098,17 @@ over a coarse core sees its worst residual fall from 4.4e-3 to 8e-4.
 
 The cold start of deep water, which once moved it at up to 1 m/s for
 3 s, is fixed (anchor passes and the pressure seed above); a deep tank
-now coarsens within 40 ticks. One gap remains: regridding runs on the
-CPU every 20 ticks from a full download.
+now coarsens within 40 ticks.
+
+Regridding still runs on the CPU every 20 ticks, but no longer from a full
+download. The per-tick summary ORs two more bits per brick beside
+"moving": a cell that is a reservoir cell or open and short of
+`kSettled` (99 %) full, and a cell not wholly open. They become
+`Brick::gpuSettled` and `gpuCore`, which regrid reads for bricks the GPU
+holds newer. Cells come down only when a brick is about to split
+(coarsening syncs by itself), and compaction re-uploads anyway. A resting
+deep tank used to download its 112 bricks at every regrid and now
+downloads none (`CmsVolumeLevelsGpu.RegridAtRestDownloadsNothing`).
 
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.
