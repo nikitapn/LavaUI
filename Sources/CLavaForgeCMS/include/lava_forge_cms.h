@@ -159,10 +159,13 @@ LFCmsGround *lf_cms_planet_ground(const LFCmsPlanet *planet, uint32_t level,
 LFCmsGround *lf_cms_ground_copy(const LFCmsGround *ground);
 void lf_cms_ground_destroy(LFCmsGround *ground);
 /// Brings the ground up to date with the volume's edits: every edit a newly
-/// generated or loaded volume holds, then each edit and undo since. Reads
-/// the volume, so call it on the thread that edits it. Returns 1 when the
-/// ground changed, 0 when not, and -1 while the volume is busy generating
-/// or cutting (try again on a later frame).
+/// generated or loaded volume holds, then each edit and undo since. Call
+/// it on the thread that edits the volume, every frame while it answers
+/// -1: the columns are measured on a job of their own (seconds after a
+/// large brush), during which edits and cuts of the volume wait for it,
+/// and a later call sets the result on the ground. Returns 1 when the
+/// ground changed, 0 when not, and -1 while that job runs or the volume
+/// is busy generating or cutting.
 int32_t lf_cms_ground_follow(LFCmsGround *ground, LFCmsVolume *volume);
 
 /// Seed lakes up to their spill elevations on the original terrain, then

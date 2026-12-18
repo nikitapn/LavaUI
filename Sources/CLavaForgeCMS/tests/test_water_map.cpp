@@ -22,6 +22,17 @@ using namespace cms;
 
 namespace {
 
+// lf_cms_ground_follow measures columns on a job and answers -1 until its
+// result is applied: poll as the engine does every frame.
+int32_t follow(LFCmsGround* ground, LFCmsVolume* volume) {
+  for (int k = 0; k < 6000; ++k) {
+    const int32_t result = lf_cms_ground_follow(ground, volume);
+    if (result != -1) return result;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  return -1;
+}
+
 vec3 dir(double x, double y, double z) {
   const double l = std::sqrt(x * x + y * y + z * z);
   return vec3(float(x / l), float(y / l), float(z / l));
@@ -44,6 +55,26 @@ WaterMap flood(u32 cells, double seaLevel) {
   return floodLattice(cells, seaLevel, [cells](u32 face, u32 i, u32 j) {
     return terrain(PlanetAsset::direction(face, 2.0 * i / cells - 1, 2.0 * j / cells - 1));
   });
+}
+
+// A box more than a planet's radius across, over the middle of +X,
+// straddles the planes through the centre that bound ±Y and ±Z and comes
+// within their faces' reach. Only its part in front of each plane can
+// reach a face: a strip along the seam with +X, not the whole face.
+TEST(CmsWaterMap, ColumnsThroughAHugeBoxTakeOnlyTheStripsItReaches) {
+  const WaterGround ground(256, 1000, [](u32, u32, u32) { return 0.0; });
+  const vec3 site(1000.0f, 0.0f, 0.0f);
+  size_t perFace[6] = {};
+  ground.columnsThrough(site - vec3(600.0f), site + vec3(600.0f), [&](size_t slot, const vec3&) {
+    ++perFace[slot / (257 * 257)];
+  });
+  EXPECT_GT(perFace[0], 0u);
+  EXPECT_EQ(perFace[1], 0u) << "-X is behind the box";
+  // Within +Y, x / y >= 400 / 600 keeps j above (2/3 + 1) / 2 of the face.
+  for (u32 face = 2; face < 6; ++face) {
+    EXPECT_GT(perFace[face], 0u) << face;
+    EXPECT_LT(perFace[face], size_t(257 * 257) / 5) << face;
+  }
 }
 
 // The flood's ground over the same terrain, 1 km datum, with `edit` giving
@@ -227,7 +258,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
     lf_cms_water_destroy(water);
     return map.sample(kCrater);
   };
-  EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "nothing edited yet";
+  EXPECT_EQ(follow(ground, volume), 0) << "nothing edited yet";
   EXPECT_NEAR(lakeLevel(), 160.0f, 0.5f);
   auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
   ASSERT_TRUE(initial) << error;
@@ -248,8 +279,8 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
     const vec3 p = (kCrater * std::cos(a) + tangent * std::sin(a)) * 1120.0f;
     lf_cms_apply_sphere(volume, p.x, p.y, p.z, 90, 0, 0, 0);
   }
-  EXPECT_EQ(lf_cms_ground_follow(ground, volume), 1);
-  EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "read once";
+  EXPECT_EQ(follow(ground, volume), 1);
+  EXPECT_EQ(follow(ground, volume), 0) << "read once";
   EXPECT_NEAR(lakeLevel(), 100.0f, 0.5f);
   auto* draining = lf_cms_ground_water(ground, 0, initial, 1, error, sizeof error);
   ASSERT_TRUE(draining) << error;
@@ -284,7 +315,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   lf_cms_water_destroy(opened);
 
   for (u32 k = 0; k < strokes; ++k) lf_cms_undo(volume);
-  EXPECT_EQ(lf_cms_ground_follow(ground, volume), 1);
+  EXPECT_EQ(follow(ground, volume), 1);
   EXPECT_NEAR(lakeLevel(), 160.0f, 0.5f) << "the rim is back";
 
   // Undo restores the rim and displaces any water left in the trench.
@@ -628,7 +659,7 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   // A cave of radius 5 m, its top 12 m under the crater's floor at 20 m.
   const vec3 cave = kCrater * 1003.0f;
   lf_cms_apply_sphere(volume, cave.x, cave.y, cave.z, 5, 0, 0, 0);
-  EXPECT_EQ(lf_cms_ground_follow(ground, volume), 0) << "no column top moved";
+  EXPECT_EQ(follow(ground, volume), 0) << "no column top moved";
   if (onGpu) {
     const auto& ctx = test::headless().ctx;
     ASSERT_EQ(lf_cms_set_shared_gpu_context(volume, ctx.physical, ctx.device, ctx.queue, ctx.queueFamily,

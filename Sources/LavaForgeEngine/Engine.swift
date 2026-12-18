@@ -278,7 +278,9 @@ final class Engine: @unchecked Sendable {
         guard !buildingWaterMaps.contains(id), let ground = grounds[id]?.ground,
               grounds[id]?.planet == key.planet else { return }
         // The job floods a copy: the loop thread keeps following edits.
-        guard let copy = grounds[id]?.flowGround ?? lf_cms_ground_copy(ground.handle).map({ Ground($0) }) else { return }
+        guard let copy = grounds[id]?.flowGround
+                ?? traceZone("Engine: ground copy", { lf_cms_ground_copy(ground.handle).map({ Ground($0) }) })
+        else { return }
         if Self.surfaceFlow { grounds[id]?.flowGround = copy }
         // Bound a job's work. Debit only accepted ticks so a stale result
         // discarded after sculpting cannot lose simulation time.
@@ -579,9 +581,14 @@ final class Engine: @unchecked Sendable {
         }
         if let generation = grounds[node.id]?.generation, let ground = grounds[node.id]?.ground {
             // -1 while the volume generates or cuts: the next frame retries.
-            if let volume, lf_cms_ground_follow(ground.handle, volume) == 1 {
+            switch volume.map({ v in traceZone("Engine: ground follow") { lf_cms_ground_follow(ground.handle, v) } }) {
+            case 1:
                 grounds[node.id]?.edits += 1
                 grounds[node.id]?.flowGround = nil
+            case -1:
+                pollGroundFollow = true
+            default:
+                break
             }
             let key = WaterMapKey(generation: generation, planet: path, seaLevel: seaLevel,
                                   edits: grounds[node.id]?.edits ?? 0)
@@ -603,6 +610,9 @@ final class Engine: @unchecked Sendable {
         deinit { lf_cms_recipe_destroy(handle) }
     }
     private var recipes: [String: Recipe] = [:]
+    /// A ground follow (lf_cms_ground_follow) answered -1 while drawing:
+    /// its job is measuring columns, so the next frame must poll it.
+    private var pollGroundFollow = false
     /// Volumes a scene load made out of date: same node and config as before,
     /// but their sculpting belongs to the scene that was replaced. The next
     /// draw rebuilds them from the new scene's `.cms` file or seed.
@@ -2797,6 +2807,12 @@ final class Engine: @unchecked Sendable {
                 lastTransformSentAt = time
                 sendTransform(selected, transform)
             }
+        }
+        // Drawing is what polls a ground follow (waterMap), and it clears
+        // `dirty` once it returns: ask for the next frame here.
+        if pollGroundFollow {
+            pollGroundFollow = false
+            dirty = true
         }
         guard dirty, let renderer, outbox != nil, let index = nextBuffer() else { return }
         traceZone("Engine: draw") { draw(renderer, into: index) }

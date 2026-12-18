@@ -75,31 +75,31 @@ void WaterGround::columnsThrough(const vec3& lo, const vec3& hi, const Column& v
     const u32 axis = face / 2, a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
     const double sign = face % 2 ? -1 : 1;
     // A ray on this face has both tangent coordinates bounded by its
-    // forward distance. Reject impossible faces before the full-face
-    // fallback for boxes crossing a coordinate plane. A small edit on
-    // the Z axis would otherwise trace all of ±X and ±Y.
+    // forward distance: reject faces the box cannot reach at all.
     const double far = sign > 0 ? upper[axis] : -lower[axis];
     if (far <= 0 || lower[a1] > far || upper[a1] < -far ||
         lower[a2] > far || upper[a2] < -far) continue;
     // A convex box wholly in front of the face's plane projects onto it as
     // the hull of its corners' projections (lattice coordinate i is
-    // (p[a1] / |p[axis]| + 1) n / 2); one straddling the plane through the
-    // centre may reach anywhere on the face.
+    // (p[a1] / |p[axis]| + 1) n / 2). Only the part in front can reach
+    // the face, so a box straddling the plane through the centre is clipped
+    // to it first: an axis-aligned box stays a box. Taking the whole face
+    // instead made one big edit near a face's middle cost the four
+    // neighbouring faces, millions of columns.
+    double l[3] = {lower[0], lower[1], lower[2]}, u[3] = {upper[0], upper[1], upper[2]};
+    constexpr double ahead = 1e-3; // m: projections of nearer points only grow
+    if (sign > 0) l[axis] = std::max(l[axis], ahead);
+    else u[axis] = std::min(u[axis], -ahead);
+    if (!(l[axis] <= u[axis])) continue;
     constexpr double inf = std::numeric_limits<double>::infinity();
     double iLo = inf, iHi = -inf, jLo = inf, jHi = -inf;
-    u32 front = 0;
     for (u32 k = 0; k < 8; ++k) {
-      const double p[3] = {double(k & 1 ? hi.x : lo.x), double(k & 2 ? hi.y : lo.y),
-                           double(k & 4 ? hi.z : lo.z)};
+      const double p[3] = {k & 1 ? u[0] : l[0], k & 2 ? u[1] : l[1], k & 4 ? u[2] : l[2]};
       const double w = sign * p[axis];
-      if (!(w > 0)) continue;
-      ++front;
       const double i = (p[a1] / w + 1) * n / 2, j = (p[a2] / w + 1) * n / 2;
       iLo = std::min(iLo, i), iHi = std::max(iHi, i);
       jLo = std::min(jLo, j), jHi = std::max(jHi, j);
     }
-    if (!front) continue;
-    if (front < 8) iLo = jLo = 0, iHi = jHi = n;
     // Beyond the face's square: its columns belong to a neighbour face.
     if (iLo > n || jLo > n || iHi < 0 || jHi < 0) continue;
     const u32 i0 = u32(std::clamp(std::floor(iLo), 0.0, n)), i1 = u32(std::clamp(std::ceil(iHi), 0.0, n));

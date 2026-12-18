@@ -483,13 +483,20 @@ struct LFCmsVolume {
   // thread or the cut worker, waits for the step first, and a step never
   // starts while a cut is in flight.
   std::shared_future<void> floodJob;
+  // A ground follow (lf_cms_ground_follow) reads the field the same way,
+  // on its own thread, under the same rules.
+  std::shared_future<void> groundJob;
   void waitFlood() const {
-    if (!floodJob.valid()) return;
+    if (!floodJob.valid() && !groundJob.valid()) return;
     ZoneScopedN("CMS wait flood");
-    floodJob.wait();
+    if (floodJob.valid()) floodJob.wait();
+    if (groundJob.valid()) groundJob.wait();
   }
   bool floodBusy() const {
-    return floodJob.valid() && floodJob.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    const auto busy = [](const std::shared_future<void>& job) {
+      return job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
+    };
+    return busy(floodJob) || busy(groundJob);
   }
   // A view refresh backed off for a water step. The next step waits until
   // it runs: steps follow each other closely, and a slow flood would
@@ -761,6 +768,17 @@ struct LFCmsWater {
   std::vector<u32> indices;
 };
 
+// A follow in flight: the new deltas of the columns it measured, set on
+// the ground when the engine polls. A copy of the ground follows nothing.
+struct GroundFollow {
+  std::shared_future<void> job;
+  std::shared_ptr<std::vector<std::pair<size_t, float>>> deltas;
+  bool cleared = false; // a new field dropped the old deltas
+  GroundFollow() = default;
+  GroundFollow(const GroundFollow&) {}
+  GroundFollow& operator=(const GroundFollow&) = delete;
+};
+
 struct LFCmsGround {
   cms::WaterGround ground;
   cms::ContentId planet;
@@ -769,6 +787,10 @@ struct LFCmsGround {
   const LFCmsVolume* volume = nullptr;
   u64 epoch = 0;
   size_t edits = 0;
+  GroundFollow follow;
+  ~LFCmsGround() {
+    if (follow.job.valid()) follow.job.wait(); // it reads `ground`
+  }
 };
 
 LFCmsGround* lf_cms_planet_ground(const LFCmsPlanet* planet, uint32_t level, char* error,
@@ -814,8 +836,40 @@ static double columnTop(const std::function<double(const vec3&)>& density, const
   return bottom;
 }
 
+// Overlapping boxes, merged where the union costs no more columns than
+// the pair: a stroke of a large brush logs dozens of nearly equal boxes.
+static void mergeBoxes(std::vector<cms::BrickField::Bounds>& boxes) {
+  const auto volume = [](const vec3& lo, const vec3& hi) {
+    const vec3 s = hlslpp::max(hi - lo, vec3(0.0f));
+    return double(s.x) * s.y * s.z;
+  };
+  for (bool merged = true; merged;) {
+    merged = false;
+    for (size_t a = 0; a < boxes.size(); ++a)
+      for (size_t b = a + 1; b < boxes.size(); ++b) {
+        const vec3 lo = hlslpp::min(boxes[a].lo, boxes[b].lo), hi = hlslpp::max(boxes[a].hi, boxes[b].hi);
+        if (volume(lo, hi) > volume(boxes[a].lo, boxes[a].hi) + volume(boxes[b].lo, boxes[b].hi)) continue;
+        boxes[a] = {lo, hi};
+        boxes[b] = boxes.back();
+        boxes.pop_back();
+        --b;
+        merged = true;
+      }
+  }
+}
+
 int32_t lf_cms_ground_follow(LFCmsGround* ground, LFCmsVolume* vol) try {
   if (!ground || !vol) return 0;
+  GroundFollow& follow = ground->follow;
+  if (follow.job.valid()) {
+    if (follow.job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return -1;
+    const auto job = std::exchange(follow.job, {});
+    const auto deltas = std::exchange(follow.deltas, nullptr);
+    bool changed = std::exchange(follow.cleared, false);
+    job.get(); // a failed tile read lands in the catch below
+    for (const auto& [slot, delta] : *deltas) changed = ground->ground.setDelta(slot, delta) || changed;
+    return changed;
+  }
   // A cut or generation in flight may be reading or replacing the field.
   if (vol->pending.valid() &&
       vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
@@ -823,11 +877,10 @@ int32_t lf_cms_ground_follow(LFCmsGround* ground, LFCmsVolume* vol) try {
   if (!vol->terrainError.empty() || vol->field.empty() || !vol->field.generated() ||
       !vol->field.isPlanet())
     return 0;
-  bool changed = false;
   std::vector<cms::BrickField::Bounds> regions;
   if (ground->volume != vol || ground->epoch != vol->fieldEpoch) {
     // Another field: every edit it holds, saved ones included.
-    changed = ground->ground.edited();
+    follow.cleared = ground->ground.edited();
     ground->ground.clearDeltas();
     regions = vol->field.editedRegions();
     ground->volume = vol;
@@ -837,38 +890,62 @@ int32_t lf_cms_ground_follow(LFCmsGround* ground, LFCmsVolume* vol) try {
                    vol->editLog.end());
   }
   ground->edits = vol->editLog.size();
-  if (regions.empty()) return changed;
+  if (regions.empty()) return std::exchange(follow.cleared, false);
 
-  // Each column once, measured from above the highest box over it and
-  // above its unedited ground (a box under the surface, a cave, must not
-  // read as the column's top) down past the lowest.
-  const double radius = ground->ground.radius();
-  struct Span { vec3 d; double top, bottom; };
-  cms::HashMap<size_t, Span> columns;
-  for (const auto& b : regions) {
-    double near = std::numeric_limits<double>::infinity(), far = 0;
-    for (u32 k = 0; k < 8; ++k) {
-      const vec3 p(k & 1 ? b.hi.x : b.lo.x, k & 2 ? b.hi.y : b.lo.y, k & 4 ? b.hi.z : b.lo.z);
-      const double r = hlslpp::length(p);
-      near = std::min(near, r), far = std::max(far, r);
-    }
-    ground->ground.columnsThrough(b.lo, b.hi, [&](size_t slot, const vec3& d) {
-      const double base = radius + ground->ground.base(slot);
-      const double top = std::max(far, base) + 4, bottom = std::min(near, base) - 4;
-      const auto [it, added] = columns.try_emplace(slot, Span{d, top, bottom});
-      if (!added) {
-        it->second.top = std::max(it->second.top, top);
-        it->second.bottom = std::min(it->second.bottom, bottom);
+  // Measuring a big edit's columns takes seconds: never on the engine's
+  // frame. The job reads the field as a flood step does, so writers and
+  // cuts wait for it (waitFlood, floodBusy), and reads `ground` only:
+  // nothing changes it until this call applies the result.
+  follow.deltas = std::make_shared<std::vector<std::pair<size_t, float>>>();
+  follow.job = std::async(std::launch::async, [wg = &ground->ground, field = &vol->field,
+                                               regions = std::move(regions), out = follow.deltas]() mutable {
+    ZoneScopedN("CMS ground follow");
+    ZoneValue(regions.size());
+    mergeBoxes(regions);
+    // Each column once, measured from above the highest box over it and
+    // above its unedited ground (a box under the surface, a cave, must not
+    // read as the column's top) down past the lowest.
+    const double radius = wg->radius();
+    struct Span { size_t slot; vec3 d; double top, bottom; };
+    std::vector<Span> columns;
+    std::vector<u32> index(wg->slots(), ~0u);
+    {
+      ZoneScopedN("CMS ground follow gather");
+      for (const auto& b : regions) {
+        double near = std::numeric_limits<double>::infinity(), far = 0;
+        for (u32 k = 0; k < 8; ++k) {
+          const vec3 p(k & 1 ? b.hi.x : b.lo.x, k & 2 ? b.hi.y : b.lo.y, k & 4 ? b.hi.z : b.lo.z);
+          const double r = hlslpp::length(p);
+          near = std::min(near, r), far = std::max(far, r);
+        }
+        wg->columnsThrough(b.lo, b.hi, [&](size_t slot, const vec3& d) {
+          const double base = radius + wg->base(slot);
+          const double top = std::max(far, base) + 4, bottom = std::min(near, base) - 4;
+          u32& at = index[slot];
+          if (at == ~0u) {
+            at = u32(columns.size());
+            columns.push_back({slot, d, top, bottom});
+          } else {
+            columns[at].top = std::max(columns[at].top, top);
+            columns[at].bottom = std::min(columns[at].bottom, bottom);
+          }
+        });
       }
-    });
-  }
-  const cms::BrickField& field = vol->field;
-  for (const auto& [slot, c] : columns) {
-    const double now = columnTop([&](const vec3& p) { return double(field.sample(p)); }, c.d, c.top, c.bottom);
-    const double was = columnTop([&](const vec3& p) { return double(field.sourceSample(p)); }, c.d, c.top, c.bottom);
-    changed = ground->ground.setDelta(slot, float(now - was)) || changed;
-  }
-  return changed;
+    }
+    {
+      ZoneScopedN("CMS ground follow columns");
+      ZoneValue(columns.size());
+      out->resize(columns.size());
+      cms::parallelFor(columns.size(), [&](size_t k) {
+        const Span& c = columns[k];
+        const double now = columnTop([&](const vec3& p) { return double(field->sample(p)); }, c.d, c.top, c.bottom);
+        const double was = columnTop([&](const vec3& p) { return double(field->sourceSample(p)); }, c.d, c.top, c.bottom);
+        (*out)[k] = {c.slot, float(now - was)};
+      });
+    }
+  }).share();
+  vol->groundJob = follow.job;
+  return -1;
 } catch (const cms::PlanetAsset::ReadError& error) {
   vol->failTerrain(error);
   return 0;
