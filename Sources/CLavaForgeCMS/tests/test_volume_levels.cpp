@@ -266,3 +266,97 @@ TEST(CmsVolumeLevels, AReservoirOverCoarseWaterRefinesIt) {
   flow.advance(1);
   EXPECT_EQ(count(flow, 1), 0u);
 }
+
+// A2: the adaptive solver against the uniform one.
+namespace {
+
+VolumeFlow::Settings adaptive(u8 maxLevel) {
+  VolumeFlow::Settings set;
+  set.spacing = 1;
+  set.quantum = GpuVolumeFlow::kQuantum;
+  set.maxLevel = maxLevel;
+  set.coarsenAfter = 1;
+  set.drag = 0.5;
+  return set;
+}
+
+void expectBudget(const VolumeFlow& f) {
+  EXPECT_NEAR(f.stored() + f.pending() + f.dispersed(), f.added() + f.exchanged(), 1e-6);
+}
+
+// A U-pipe on its side: an 80 m channel, 16 m square, and 8 m arms at
+// each end rising to 48 m. The channel's middle stays coarse while water
+// flows through it.
+float uPipe(const vec3& p) {
+  const float channel = std::max({-p.x, p.x - 80, -p.y, p.y - 16, -p.z, p.z - 16});
+  const float left = std::max({-p.x, p.x - 8, -p.y, p.y - 48, -p.z, p.z - 16});
+  const float right = std::max({p.x - 80, 72 - p.x, -p.y, p.y - 48, -p.z, p.z - 16});
+  return -std::min({channel, left, right});
+}
+
+} // namespace
+
+TEST(CmsVolumeLevelsA2, AUPipeWithACoarseChannelEqualisesLikeAFineOne) {
+  VolumeFlow fine(uPipe, VolumeFlow::uniform({0, -9.81, 0}), adaptive(0));
+  VolumeFlow coarse(uPipe, VolumeFlow::uniform({0, -9.81, 0}), adaptive(1));
+  for (VolumeFlow* f : {&fine, &coarse}) {
+    f->fill({0, 0, 0}, {80, 16, 16});
+    f->fill({0, 16, 0}, {8, 40, 16});
+  }
+  size_t most = 0;
+  for (int t = 0; t < 120; ++t) { // 6 s: the far arm fills
+    fine.advance(1);
+    coarse.advance(1);
+    most = std::max(most, coarse.stats().coarse);
+  }
+  EXPECT_GE(most, 2u) << "the channel's middle went coarse";
+  expectBudget(fine);
+  expectBudget(coarse);
+  const auto arm = [](const VolumeFlow& f, double x0) { return f.volume({x0, 16.25, 0}, {x0 + 8, 48, 16}); };
+  const double fl = arm(fine, 0), fr = arm(fine, 72), cl = arm(coarse, 0), cr = arm(coarse, 72);
+  ASSERT_GT(fr, 500) << "the far arm rose";
+  // One cell layer of an arm holds 8 × 16 = 128 m³: within one of the
+  // uniform solver's level in each arm, and moving as fast.
+  EXPECT_NEAR(cl, fl, 128) << "left " << cl << " / " << fl;
+  EXPECT_NEAR(cr, fr, 128) << "right " << cr << " / " << fr;
+  EXPECT_NEAR(coarse.rmsSpeed(), fine.rmsSpeed(), 0.2 * fine.rmsSpeed() + 1e-3);
+}
+
+// A sealed chamber, full, under gravity tilted 25° off the grid: seams
+// between levels in every direction must still balance the pressure.
+TEST(CmsVolumeLevelsA2, AFullChamberRestsUnderTiltedGravity) {
+  const double a = 25 * M_PI / 180;
+  const auto gravity = VolumeFlow::uniform({9.81 * std::sin(a), -9.81 * std::cos(a), 0});
+  const auto box = [](const vec3& p) { return -std::max({-p.x, p.x - 48, -p.y, p.y - 48, -p.z, p.z - 48}); };
+  VolumeFlow flow(box, gravity, adaptive(1));
+  flow.fill({0, 0, 0}, {48, 48, 48});
+  const double before = flow.stored();
+  flow.advance(10);
+  EXPECT_GE(flow.stats().coarse, 1u);
+  EXPECT_NEAR(flow.stored(), before, 1e-6);
+  EXPECT_LT(flow.maxSpeed(), 2e-3) << "rms " << flow.rmsSpeed();
+}
+
+// A free surface tilted against gravity sloshes back towards level: the
+// water's distribution follows the uniform solver's.
+TEST(CmsVolumeLevelsA2, ATiltedSurfaceSettlesLikeAFineOne) {
+  const double a = 15 * M_PI / 180;
+  const auto gravity = VolumeFlow::uniform({9.81 * std::sin(a), -9.81 * std::cos(a), 0});
+  const auto tank = [](const vec3& p) { return -std::max({-p.x, p.x - 48, -p.y, p.y - 48, -p.z, p.z - 16}); };
+  VolumeFlow fine(tank, gravity, adaptive(0)), coarse(tank, gravity, adaptive(1));
+  for (VolumeFlow* f : {&fine, &coarse}) f->fill({0, 0, 0}, {48, 36, 16});
+  size_t most = 0;
+  for (int t = 0; t < 60; ++t) {
+    fine.advance(1);
+    coarse.advance(1);
+    most = std::max(most, coarse.stats().coarse);
+  }
+  EXPECT_GE(most, 1u);
+  expectBudget(coarse);
+  // Gravity leans towards +x: the water piles up there. Compare thirds.
+  for (double x0 : {0.0, 16.0, 32.0}) {
+    const double f = fine.volume({x0, 0, 0}, {x0 + 16, 48, 16});
+    const double c = coarse.volume({x0, 0, 0}, {x0 + 16, 48, 16});
+    EXPECT_NEAR(c, f, 0.03 * f) << "x " << x0;
+  }
+}

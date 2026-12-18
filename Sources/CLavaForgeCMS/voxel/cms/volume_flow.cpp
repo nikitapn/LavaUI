@@ -1973,7 +1973,8 @@ void VolumeFlow::regrid() {
             continue;
           u32 n = find({x, y, z});
           if (n == none) n = covering({x, y, z});
-          if (n == none || !settled[n]) return false;
+          // A brick split this tick is not measured yet: not settled.
+          if (n == none || n >= settled.size() || !settled[n]) return false;
         }
     return true;
   };
@@ -1986,7 +1987,8 @@ void VolumeFlow::regrid() {
     for (u32 id = 0; id < count; ++id) {
       const Brick& b = bricks_[id];
       if (b.level != level || (id < keep.size() && !keep[id])) continue;
-      if (level <= set_.maxLevel && settled[id] && shell(b)) continue;
+      const bool measured = id < settled.size(); // not a child split this tick
+      if (level <= set_.maxLevel && measured && settled[id] && shell(b)) continue;
       split(id);
       keep.resize(bricks_.size(), 1);
       keep[id] = 0;

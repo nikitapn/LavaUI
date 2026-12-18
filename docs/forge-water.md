@@ -1052,6 +1052,15 @@ first. A 64 m × 64 m tank filled to 64 m at 1 m spacing, after settling:
 Level 2 needs a ring of level-1 bricks: a body this size, walled by
 fine rock bricks, has none.
 
+**A2 status.** `CmsVolumeLevelsA2` runs each case uniform and adaptive.
+An 80 m U-pipe channel stays coarse in its middle while water crosses it.
+After 6 s both arms are within one cell layer of the uniform solver's,
+at the same RMS speed. A full sealed chamber under gravity 25° off the
+grid rests, so graded seams balance pressure in every direction. A free
+surface tilted 15° against gravity spreads its water across the tank
+within 3% of the uniform solver's, third by third. Every case keeps the
+volume balance.
+
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.
 Settled deep pools gain roughly in proportion to their depth over two
