@@ -2121,12 +2121,12 @@ void VolumeFlow::refineIn(const d3& lo, const d3& hi) {
   }
 }
 
-// Once a tick. Settled: every cell rock, or full of the solver's own
-// water. A coarse brick stays while it and a shell of bricks around it
-// stay settled; a group of eight coarsens after qualifying for
-// coarsenAfter ticks in a row. The shell is `margin` bricks, plus the
-// bricks the fastest water crosses in a tick, so the surface cannot reach
-// a coarse brick before the next regrid refines it.
+// Each regrid: every tick on the CPU, every kGpuRegridTicks on the GPU.
+// Settled: every cell rock, or full of the solver's own water. A coarse
+// brick stays while it and a shell of `margin` bricks around it stay
+// settled. A group of eight coarsens after qualifying for coarsenAfter
+// ticks in a row with a shell widened by the bricks the fastest water
+// crosses before the next regrid.
 void VolumeFlow::regrid() {
   // Off, coarse bricks made by hand (coarsen()) stay: tests of the solver.
   if (set_.maxLevel == 0) return;
@@ -2164,11 +2164,18 @@ void VolumeFlow::regrid() {
   const double reach = speed * set_.tick * (gpu_ ? kGpuRegridTicks : 1) / (side * h);
   // Over budget: the thinnest shell grading allows, and no waiting.
   const bool over = set_.brickBudget > 0 && bricks_.size() > set_.brickBudget;
-  const i32 m = over ? 1 : i32(std::ceil(set_.margin - 1e-9)) + i32(std::ceil(std::max(0.0, reach - 0.5)));
+  // The speed term only decides what may coarsen; a coarse brick stays
+  // while the base margin around it is settled. The fastest water anywhere
+  // (a film down a far wall) otherwise refined every deep group whenever it
+  // passed half a brick per regrid, and each refine and coarsen jolted the
+  // water again: a live pour churned and never slept. Water that does come
+  // close unsettles the bricks beside the group first, which refines it.
+  const i32 base = over ? 1 : i32(std::ceil(set_.margin - 1e-9));
+  const i32 grow = over ? 1 : base + i32(std::ceil(std::max(0.0, reach - 0.5)));
   const u32 after = over ? 1 : set_.coarsenAfter;
   // Every level-0 position within m bricks of the brick, covered by a
   // settled brick of any level.
-  const auto shell = [&](const Brick& b) {
+  const auto shell = [&](const Brick& b, i32 m) {
     const i32 span = 1 << b.level;
     for (i32 z = b.key[2] - m; z < b.key[2] + span + m; ++z)
       for (i32 y = b.key[1] - m; y < b.key[1] + span + m; ++y)
@@ -2193,7 +2200,7 @@ void VolumeFlow::regrid() {
       const Brick& b = bricks_[id];
       if (b.level != level || (id < keep.size() && !keep[id])) continue;
       const bool measured = id < settled.size(); // not a child split this tick
-      if (level <= set_.maxLevel && measured && settled[id] && shell(b)) continue;
+      if (level <= set_.maxLevel && measured && settled[id] && shell(b, base)) continue;
       syncCells(); // split() reads the cells; once, then a no-op
       split(id);
       keep.resize(bricks_.size(), 1);
@@ -2213,7 +2220,7 @@ void VolumeFlow::regrid() {
   for (u32 id = 0; id < bricks_.size(); ++id) {
     Brick& b = bricks_[id];
     // In ticks: on the GPU a regrid comes every kGpuRegridTicks.
-    const bool deep = b.level < set_.maxLevel && core[id] && shell(b);
+    const bool deep = b.level < set_.maxLevel && core[id] && shell(b, grow);
     b.deep = deep ? u16(std::min<u32>(b.deep + (gpu_ ? kGpuRegridTicks : 1u), 0xffffu)) : 0;
   }
   for (u8 level = 1; level <= set_.maxLevel; ++level) {

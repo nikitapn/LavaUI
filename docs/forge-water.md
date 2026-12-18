@@ -1165,6 +1165,16 @@ reasons:
 - **`coarsenAfter` counted regrids, not ticks.** On the GPU that is
   10 regrids, or 10 s. It now counts ticks.
 
+A second live pour (a 70 m bowl, aging on) coarsened but never slept.
+Its level-1 count went 0, 3, 2, 0 within seconds, and up to 8 m³ a
+second dispersed as films. The margin's speed term took the fastest
+water anywhere. Whenever a film down the bowl's wall passed 4 m/s (half a
+brick per regrid at 1 m), every deep group refined. When it calmed, they
+coarsened again, and each change jolted the water and kept the films
+moving. The speed term now only decides what may coarsen. A coarse brick
+stays while the base margin around it is settled
+(`CmsVolumeLevelsGpu.FastWaterElsewhereKeepsCoarseWaterCoarse`).
+
 A 40 m bowl still stays uniform: only the brick layers from 8 m to 24 m
 qualify, and aligned 2×2×2 groups straddle them. A group needs about 40 m
 of uninterrupted depth under the fine shell. The same ball in a 100 m

@@ -548,3 +548,33 @@ TEST_F(CmsVolumeLevelsGpu, DeepBubblesCloseAndTheSurfaceDrops) {
     EXPECT_LT(flow.maxSpeed(), 0.05) << (onGpu ? "gpu" : "cpu");
   }
 }
+
+// Water falling fast in a shaft beside a resting tank widens the shell a
+// new coarse group needs, but must not refine the tank's: it once did,
+// whenever anything anywhere passed 4 m/s, and the refine and coarsen
+// after it jolted the water again. A live pour churned and never slept.
+TEST_F(CmsVolumeLevelsGpu, FastWaterElsewhereKeepsCoarseWaterCoarse) {
+  REQUIRE_GPU();
+  VolumeFlow::Settings set = adaptive(1);
+  const auto open = [](const vec3& p) {
+    const float x = p.x, y = p.y, z = p.z;
+    const float tank = -std::max({-x, x - 32, -y, y - 56, -z, z - 32});
+    const float shaft = -std::max({-(x - 64), x - 80, -y, y - 140, -z, z - 16});
+    return std::max(tank, shaft);
+  };
+  VolumeFlow flow(open, VolumeFlow::uniform({0, -9.81, 0}), set);
+  flow.fill({0, 0, 0}, {32, 48, 32});
+  flow.useGpu(&gpu(), true);
+  flow.advance(40);
+  ASSERT_EQ(flow.stats().coarse, 8u);
+  flow.fill({64, 120, 0}, {80, 136, 16});
+  double peak = 0;
+  for (int t = 0; t < 4; ++t) {
+    flow.advance(20);
+    peak = std::max(peak, flow.maxSpeed());
+    EXPECT_EQ(flow.stats().coarse, 8u) << "after " << (t + 1) * 20 << " ticks, peak " << peak;
+  }
+  EXPECT_GT(peak, 20) << "the block fell";
+  flow.useGpu(nullptr);
+  expectExact(flow);
+}
