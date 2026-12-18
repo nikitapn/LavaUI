@@ -47,6 +47,7 @@ constexpr float kSorOmega = 1.6f;
 enum Binding : u32 {
   B_NEAR = 1, B_KEYS, B_GEO, B_BOUND, B_DEPTH, B_WATER, B_WATER_NEXT, B_U, B_ADVECTED, B_TMP, B_FLAGS,
   B_SOLVE, B_PRESSURE, B_OUT, B_EXCH, B_DROP, B_STATS, B_ACTIVE, B_CMAT, B_CVEC, B_CROSS, B_EDGE,
+  B_CGRADED,
 };
 VkDeviceSize perBrick(u32 binding) {
   switch (binding) {
@@ -57,6 +58,7 @@ VkDeviceSize perBrick(u32 binding) {
     case B_CVEC: return 8 * 8;
     case B_CROSS: return 6 * 16;     // ivec4 per side
     case B_EDGE: return 3 * 64 * 8;  // vec2 per axis and tangential cell
+    case B_CGRADED: return 8 * 3 * 16; // vec4 per coarse cell and axis
     case B_GEO: case B_U: case B_ADVECTED: case B_TMP: case B_SOLVE: return kCells * 16;
     case B_BOUND: case B_OUT: case B_DROP: return kCells * 8;
     default: return kCells * 4;
@@ -828,6 +830,7 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
         vkCmdFillBuffer(cmd, device_[B_STATS].buffer, 0, 28, 0);
         vkCmdFillBuffer(cmd, device_[B_CMAT].buffer, 0, perBrick(B_CMAT) * count, 0);
         vkCmdFillBuffer(cmd, device_[B_CVEC].buffer, 0, perBrick(B_CVEC) * count, 0);
+        vkCmdFillBuffer(cmd, device_[B_CGRADED].buffer, 0, perBrick(B_CGRADED) * count, 0);
         barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
       }

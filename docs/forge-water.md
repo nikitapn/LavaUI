@@ -1084,12 +1084,22 @@ into a brick diagonal to a coarse one was paid but never received.
 `CmsVolumeLevelsGpu` checks a coarse core in a tank, a coarse cube falling
 within 5 cm of the CPU's, and a deep tank that coarsens by itself.
 
-Two gaps remain. The multigrid's coarse level leaves out faces across
-levels, so a tank with a coarse core rests at about 2 cm/s where the
-uniform GPU solver reaches 2 mm/s. Regridding runs on the CPU every 20
-ticks from a full download. The cold start of deep water, which once
-moved it at up to 1 m/s for 3 s, is fixed (anchor passes and the
-pressure seed above); a deep tank now coarsens within 40 ticks.
+The multigrid's coarse level couples across level changes too. A fine
+brick faces a quarter of a coarser brick's side, which is exactly one of
+that brick's 2³ coarse cells. So each coarse cell on such a side has one
+neighbour there, or four in one finer brick. Restriction sums the graded
+pressure weights between liquid cells into `CoarseGraded` (a vec4 per
+coarse cell and axis), the same faces from both sides. The coarse sweeps
+add them to the same-level couplings. Without them a cold start over a
+coarse core stalled at a residual of 4e-3 and moved at 7 mm/s for a
+second; with them, 4e-4, and it rests within 7 ticks
+(`CmsVolumeLevelsGpu.AColdCoarseCoreConvergesAcrossLevels`). A dam break
+over a coarse core sees its worst residual fall from 4.4e-3 to 8e-4.
+
+The cold start of deep water, which once moved it at up to 1 m/s for
+3 s, is fixed (anchor passes and the pressure seed above); a deep tank
+now coarsens within 40 ticks. One gap remains: regridding runs on the
+CPU every 20 ticks from a full download.
 
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.

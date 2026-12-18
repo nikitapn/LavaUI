@@ -392,15 +392,11 @@ TEST_F(CmsVolumeLevelsGpu, ATankWithACoarseCoreRests) {
   flow.advance(1);
   ASSERT_TRUE(flow.coarsen(1, {0, 0, 0}));
   flow.useGpu(&gpu());
-  // A cold GPU solve of 28 m of water starts at about 0.7 m/s, uniform
-  // or not, and decays over 3 s. Uniform, it then rests at 2 mm/s; with
-  // a coarse core at about 2 cm/s: the multigrid's coarse level leaves out
-  // faces across levels, and the capped solves converge less there.
   flow.advance(80);
   flow.useGpu(nullptr);
   EXPECT_EQ(count(flow, 1), 1u);
   expectExact(flow);
-  EXPECT_LT(flow.maxSpeed(), 0.05) << "rms " << flow.rmsSpeed();
+  EXPECT_LT(flow.maxSpeed(), 0.005) << "rms " << flow.rmsSpeed();
   // One cell layer of the tank holds 1024 m³.
   EXPECT_NEAR(flow.volume({0, 28.25, 0}, {32, 40, 32}), 0, 50) << "the surface holds within a twentieth of a layer";
 }
@@ -453,5 +449,24 @@ TEST_F(CmsVolumeLevelsGpu, ADeepTankStartsAtRest) {
     ASSERT_LT(flow.maxSpeed(), 0.01) << "tick " << t << " rms " << flow.rmsSpeed();
   }
   flow.useGpu(nullptr);
+  expectExact(flow);
+}
+
+// A cold start over a coarse core leans on the multigrid's coarse level
+// across the level change. Without those couplings the solves stalled at
+// a residual of 4e-3 and the water moved at 7 mm/s for a second.
+TEST_F(CmsVolumeLevelsGpu, AColdCoarseCoreConvergesAcrossLevels) {
+  REQUIRE_GPU();
+  VolumeFlow flow(tank40, VolumeFlow::uniform({0, -9.81, 0}), adaptive(0));
+  flow.fill({0, 0, 0}, {32, 28, 32});
+  ASSERT_TRUE(flow.coarsen(1, {0, 0, 0}));
+  flow.useGpu(&gpu(), true);
+  for (int t = 0; t < 20; ++t) {
+    flow.advance(1);
+    ASSERT_LT(flow.stats().residual, 1e-3) << "tick " << t;
+    ASSERT_LT(flow.maxSpeed(), 0.003) << "tick " << t << " rms " << flow.rmsSpeed();
+  }
+  flow.useGpu(nullptr);
+  EXPECT_EQ(count(flow, 1), 1u);
   expectExact(flow);
 }
