@@ -563,6 +563,23 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
   std::vector<u32> dirty;
   for (u32 id = 0; id < count; ++id)
     if (bricks[id].dirty) dirty.push_back(id);
+  // Use the fastest face with a nonempty donor at the last exchange.
+  const auto& gv = flow.gravity_.vector;
+  const double g = flow.gravity_.toward > 0 ? flow.gravity_.toward
+                                            : std::sqrt(gv[0] * gv[0] + gv[1] * gv[1] + gv[2] * gv[2]);
+  const double dtMax = set.cfl * h / (flow.transportSpeed_ * 1.25 + std::sqrt(g * h) + 1e-9);
+  const u32 substeps = std::max(1u, u32(std::ceil(set.tick / dtMax - 1e-9)));
+  const double dt = set.tick / substeps;
+
+  // A cold solve starts from rest's pressure, not zero (seedPressure).
+  // The first substep rescales what it uploads by dt / previousDt_.
+  if (flow.coldPressure_) {
+    std::vector<u32> fresh;
+    for (u32 id : dirty)
+      if (!bricks[id].deviceOnly) fresh.push_back(id);
+    flow.seedPressure(fresh, flow.previousDt_ > 0.0 ? flow.previousDt_ : dt);
+  }
+
   auto* staged = static_cast<u8*>(staging_.mapped);
   struct Section {
     u32 binding;
@@ -666,13 +683,6 @@ void GpuVolumeFlow::tick(VolumeFlow& flow) {
     });
   }
 
-  // Use the fastest face with a nonempty donor at the last exchange.
-  const auto& gv = flow.gravity_.vector;
-  const double g = flow.gravity_.toward > 0 ? flow.gravity_.toward
-                                            : std::sqrt(gv[0] * gv[0] + gv[1] * gv[1] + gv[2] * gv[2]);
-  const double dtMax = set.cfl * h / (flow.transportSpeed_ * 1.25 + std::sqrt(g * h) + 1e-9);
-  const u32 substeps = std::max(1u, u32(std::ceil(set.tick / dtMax - 1e-9)));
-  const double dt = set.tick / substeps;
 
   // Dispatch only bricks that can participate in flow this tick: open bricks
   // holding solver water, velocity, or reservoir cells adjacent to open

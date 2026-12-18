@@ -316,6 +316,12 @@ private:
   bool openUp(Ref r, double depth) const; // open space up to the surface
   double boundaryFill(Ref r) const;       // water a boundary cell holds
   double boundaryPressure(Ref r, double dt) const; // its π
+  // The neighbour along an axis, whatever its level: the cell just past
+  // this one's face, a coarser cell over it or one finer cell beside it.
+  Ref beside(Ref r, int axis, int dir) const;
+  // A cold start's π for the listed bricks: hydrostatic under the surface
+  // for water standing on rock, zero for water with air under it.
+  void seedPressure(const std::vector<u32>& ids, double dt);
   void exchangeBoundary();  // refill boundary cells, counting the change
   void runoff();            // hand resting water under the sky to the surface
   void spill(Ref lo, Ref hi, int axis, double dt); // a reservoir face outside the solve

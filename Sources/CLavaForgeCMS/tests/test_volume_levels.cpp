@@ -431,11 +431,27 @@ TEST_F(CmsVolumeLevelsGpu, ADeepTankCoarsensByItselfAndRests) {
   VolumeFlow flow(tank, VolumeFlow::uniform({0, -9.81, 0}), set);
   flow.fill({0, 0, 0}, {32, 48, 32});
   flow.useGpu(&gpu(), true);
-  // Regrids every 20 ticks; the cold start's motion widens the shell
-  // until it has decayed.
-  flow.advance(120);
+  // Regrids every 20 ticks. Starting at rest, it takes two (it took six
+  // while the cold start still moved the water).
+  flow.advance(40);
   EXPECT_EQ(flow.stats().coarse, 8u);
   flow.useGpu(nullptr);
   expectExact(flow);
   EXPECT_LT(flow.maxSpeed(), 0.05) << "rms " << flow.rmsSpeed();
+}
+
+// A 36 m column is deeper than the anchor passes of the first substep
+// used to reach, one cell each, and its pressure starts from zero: it fell
+// at a metre a second for the first second. Nothing may move from the start.
+TEST_F(CmsVolumeLevelsGpu, ADeepTankStartsAtRest) {
+  REQUIRE_GPU();
+  VolumeFlow flow(tank40, VolumeFlow::uniform({0, -9.81, 0}), adaptive(0));
+  flow.fill({0, 0, 0}, {32, 36, 32});
+  flow.useGpu(&gpu(), true);
+  for (int t = 0; t < 20; ++t) {
+    flow.advance(1);
+    ASSERT_LT(flow.maxSpeed(), 0.01) << "tick " << t << " rms " << flow.rmsSpeed();
+  }
+  flow.useGpu(nullptr);
+  expectExact(flow);
 }

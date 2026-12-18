@@ -75,6 +75,12 @@ layout(std430, binding = 21) readonly buffer Cross { ivec4 cross[]; };
 layout(std430, binding = 22) buffer Edge { vec2 edge[]; };
 
 shared uint maxima[3];
+shared uint sAnchor[512];
+shared uint sAnchorChanged[2];
+// Jacobi sweeps per anchor pass, ending early once the brick is settled:
+// a straight path across a brick is 21 cells, and a sealed brick climbs
+// to UNANCHORED in about a dozen passes.
+const uint kAnchorSweeps = 24u;
 shared vec4 sMgMat[64];
 shared float sMgRhs[64];
 
@@ -561,34 +567,63 @@ void main() {
   }
 
   if (PASS == P_ANCHOR) {
-    // Distance in cells to air or a reservoir through liquid, relaxed a
-    // step per pass from the last substep's: a body with neither drifts to
-    // UNANCHORED, and is solved as sealed.
+    // Distance in cells to air or a reservoir through liquid, relaxed
+    // from the last substep's: a body with neither climbs to UNANCHORED,
+    // and is solved as sealed. A pass settles its whole brick in shared
+    // memory, so the anchor crosses at least a brick per pass. A step per
+    // pass left water deeper than the first substep's eight passes sealed,
+    // its pressure pulled toward zero, and a deep tank fell for seconds.
     uint fl = flags[i];
-    if ((fl & LIQUID) == 0u) return;
-    uint best = UNANCHORED;
-    for (int axis = 0; axis < 3; ++axis)
-      for (int dir = -1; dir <= 1; dir += 2) {
-        ivec3 nl = l;
-        nl[axis] += dir;
-        int n = cellAt(b, nl);
-        int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
-        if (!usable(lo, hi, axis)) continue;
-        if (!isLiquid(n)) best = 0u;
-        else best = min(best, ((flags[n] >> ANCHOR_SHIFT) & 0xFFu) + 1u);
-      }
-    for (int axis = 0; axis < 3; ++axis)
-      for (int dir = -1; dir <= 1; dir += 2) {
-        int cs[4];
-        int count = graded(b, l, axis, dir, cs);
-        for (int k = 0; k < count; ++k) {
-          if (!gOpen(gface(i, cs[k], count, dir), axis)) continue;
-          if (!isLiquid(cs[k])) best = 0u;
-          else best = min(best, ((flags[cs[k]] >> ANCHOR_SHIFT) & 0xFFu) + 1u);
+    bool here = (fl & LIQUID) != 0u;
+    uint outside = UNANCHORED; // through air, other bricks and level changes
+    uint inner = 0u;           // open liquid faces inside the brick
+    uint at = uint(l.x + 8 * (l.y + 8 * l.z));
+    if (here) {
+      for (int axis = 0; axis < 3; ++axis)
+        for (int dir = -1; dir <= 1; dir += 2) {
+          ivec3 nl = l;
+          nl[axis] += dir;
+          int n = cellAt(b, nl);
+          int lo = dir < 0 ? n : i, hi = dir < 0 ? i : n;
+          if (!usable(lo, hi, axis)) continue;
+          if (!isLiquid(n)) outside = 0u;
+          else if (nl[axis] >= 0 && nl[axis] < 8) inner |= 1u << uint(2 * axis + (dir > 0 ? 1 : 0));
+          else outside = min(outside, ((flags[n] >> ANCHOR_SHIFT) & 0xFFu) + 1u);
         }
+      for (int axis = 0; axis < 3; ++axis)
+        for (int dir = -1; dir <= 1; dir += 2) {
+          int cs[4];
+          int count = graded(b, l, axis, dir, cs);
+          for (int k = 0; k < count; ++k) {
+            if (!gOpen(gface(i, cs[k], count, dir), axis)) continue;
+            if (!isLiquid(cs[k])) outside = 0u;
+            else outside = min(outside, ((flags[cs[k]] >> ANCHOR_SHIFT) & 0xFFu) + 1u);
+          }
+        }
+    }
+    sAnchor[at] = here ? (fl >> ANCHOR_SHIFT) & 0xFFu : UNANCHORED;
+    if (gl_LocalInvocationIndex == 0u) sAnchorChanged[0] = 0u;
+    barrier();
+    const uint strides[3] = uint[3](1u, 8u, 64u);
+    for (uint it = 0u; it < kAnchorSweeps; ++it) {
+      uint best = outside;
+      for (uint f = 0u; f < 6u; ++f) {
+        if ((inner & (1u << f)) == 0u) continue;
+        uint stride = strides[f >> 1];
+        best = min(best, sAnchor[(f & 1u) != 0u ? at + stride : at - stride] + 1u);
       }
-    best = min(best, UNANCHORED);
-    flags[i] = (fl & ~(0xFFu << ANCHOR_SHIFT)) | (best << ANCHOR_SHIFT);
+      best = min(best, UNANCHORED);
+      barrier();
+      // Clear the next sweep's flag while no one touches it.
+      if (gl_LocalInvocationIndex == 0u) sAnchorChanged[(it + 1u) & 1u] = 0u;
+      if (here && best != sAnchor[at]) {
+        sAnchor[at] = best;
+        sAnchorChanged[it & 1u] = 1u;
+      }
+      barrier();
+      if (sAnchorChanged[it & 1u] == 0u) break;
+    }
+    if (here) flags[i] = (fl & ~(0xFFu << ANCHOR_SHIFT)) | (sAnchor[at] << ANCHOR_SHIFT);
     return;
   }
 

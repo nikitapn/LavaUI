@@ -513,8 +513,19 @@ summary sent back to the worker.
     thresholds. The reported GPU residual is the worst of the sampled
     ratios over an advance, not a guarantee for every substep.
 - Uploads reset anchor flags. The first substep after an upload still runs
-  8 anchor passes and subsequent substeps run 2. Bodies that never reach
-  air or a reservoir are solved as sealed.
+  8 anchor passes and subsequent substeps run 2. Each pass relaxes the
+  distance across its whole brick in shared memory (up to 24 Jacobi
+  sweeps, stopping once nothing changes), so the anchor crosses at least
+  a brick per pass. At one cell per pass, liquid deeper than 8 cells was
+  solved as sealed on the first substep: the regularization pulled its
+  pressure toward zero and a 36 m tank fell at 1 m/s for about a second.
+  Bodies that never reach air or a reservoir are solved as sealed.
+- A cold start seeds the pressure of uploaded cells that have none
+  (`VolumeFlow::seedPressure`): hydrostatic below the surface for water
+  whose column stands on rock, and zero for water with air below it, which
+  is falling. Columns follow the axis nearest to gravity and each cell is
+  walked once. With both changes a 36 m tank's first tick moves 3 mm/s
+  instead of 0.4 m/s (`CmsVolumeLevelsGpu.ADeepTankStartsAtRest`).
 - The same measurement pass finds the fastest face with water in its
   upstream cell after reservoir exchange. Even a single quantum counts.
   These three maxima travel with the speed-limit counter in the first
@@ -1076,8 +1087,9 @@ within 5 cm of the CPU's, and a deep tank that coarsens by itself.
 Two gaps remain. The multigrid's coarse level leaves out faces across
 levels, so a tank with a coarse core rests at about 2 cm/s where the
 uniform GPU solver reaches 2 mm/s. Regridding runs on the CPU every 20
-ticks from a full download. Separately, a cold GPU solve of deep water
-starts at about 0.7 m/s and takes 3 s to decay, uniform or not.
+ticks from a full download. The cold start of deep water, which once
+moved it at up to 1 m/s for 3 s, is fixed (anchor passes and the
+pressure seed above); a deep tank now coarsens within 40 ticks.
 
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.

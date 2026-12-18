@@ -299,6 +299,131 @@ double VolumeFlow::boundaryPressure(Ref r, double dt) const {
   return g * std::max(0.0, double(bricks_[r.brick].depth[r.cell])) * dt;
 }
 
+VolumeFlow::Ref VolumeFlow::beside(Ref r, int axis, int dir) const {
+  const Ref s = step(r, axis, dir);
+  if (s.valid() || !leveled()) return s;
+  const double h = set_.spacing;
+  d3 p = centre(r);
+  p[axis] += dir * (0.5 * cellSize(bricks_[r.brick]) + 0.25 * h);
+  const i64 x[3] = {i64(std::floor(p[0] / h)), i64(std::floor(p[1] / h)), i64(std::floor(p[2] / h))};
+  if (const Ref fine = at(x[0], x[1], x[2]); fine.valid()) return fine;
+  const u32 c = covering({i32(x[0] >> 3), i32(x[1] >> 3), i32(x[2] >> 3)});
+  if (c == none) return {none, 0};
+  const Brick& b = bricks_[c];
+  const double hb = cellSize(b);
+  i64 l[3];
+  for (int a = 0; a < 3; ++a)
+    l[a] = std::clamp<i64>(i64(std::floor((p[a] - double(b.key[a]) * side * h) / hb)), 0, side - 1);
+  return {c, local(l[0], l[1], l[2])};
+}
+
+// From zero, the GPU multigrid's few cycles leave a deep column's pressure
+// short: a 36 m tank moved at 0.1 m/s in its first tick, and kept moving
+// for a second. Start where a resting body would be instead.
+// A column is followed along the axis nearest to gravity, each cell
+// counting its vertical share; a column that ends in air below is
+// falling, and its pressure stays zero. Each cell is walked once.
+void VolumeFlow::seedPressure(const std::vector<u32>& ids, double dt) {
+  ZoneScopedN("VolumeFlow seed pressure");
+  constexpr double full = 0.99;
+  // Per visited brick, so an edit's cold start pays for its columns and
+  // not the whole domain.
+  struct Memo {
+    std::array<float, cells> height; // water from the cell's floor up, m
+    std::array<i8, cells> held;      // 1 standing on rock, 0 falling
+  };
+  std::vector<Memo> memos;
+  HashMap<u32, u32> memoOf;
+  const auto memo = [&](Ref r) -> Memo& {
+    const auto [it, added] = memoOf.try_emplace(r.brick, u32(memos.size()));
+    if (added) {
+      Memo& m = memos.emplace_back();
+      m.height.fill(-1.0f);
+      m.held.fill(-1);
+    }
+    return memos[it->second];
+  };
+  // The CPU's water in a brick newer on the GPU is stale: a column ends
+  // there, its water unknown, and holds nothing up.
+  const auto known = [&](Ref r) { return r.valid() && !bricks_[r.brick].deviceOnly; };
+  const auto column = [&](Ref r, int& axis, int& dir, double& rise) {
+    const d3 down = downAt(r);
+    axis = 0;
+    for (int a = 1; a < 3; ++a)
+      if (std::abs(down[a]) > std::abs(down[axis])) axis = a;
+    dir = down[axis] > 0 ? 1 : -1;
+    rise = cellSize(bricks_[r.brick]) * std::abs(down[axis]);
+  };
+  const auto filled = [&](Ref r) { return std::clamp(fraction(r), 0.0, 1.0); };
+  std::vector<Ref> chain;
+  const auto heightOf = [&](Ref start) {
+    chain.clear();
+    double base = 0;
+    for (Ref r = start; chain.size() < 1u << 16;) {
+      if (const float done = memo(r).height[r.cell]; done >= 0) {
+        base = done;
+        break;
+      }
+      chain.push_back(r);
+      if (filled(r) < full) break;
+      int axis, dir;
+      double rise;
+      column(r, axis, dir, rise);
+      const Ref up = beside(r, axis, -dir);
+      const bool open = dir > 0 ? usable(r, up, axis) : usable(up, r, axis);
+      if (!open || !known(up) || fraction(up) <= 0) break;
+      r = up;
+    }
+    for (size_t i = chain.size(); i-- > 0;) {
+      int axis, dir;
+      double rise;
+      column(chain[i], axis, dir, rise);
+      base += filled(chain[i]) * rise;
+      memo(chain[i]).height[chain[i].cell] = float(base);
+    }
+    return double(memo(start).height[start.cell]);
+  };
+  const auto heldUp = [&](Ref start) {
+    chain.clear();
+    bool result = false;
+    for (Ref r = start; chain.size() < 1u << 16;) {
+      if (const i8 done = memo(r).held[r.cell]; done >= 0) {
+        result = done;
+        break;
+      }
+      chain.push_back(r);
+      int axis, dir;
+      double rise;
+      column(r, axis, dir, rise);
+      const Ref below = beside(r, axis, dir);
+      // Rock, a closed face or the edge of the solver holds it up.
+      const bool open = dir > 0 ? usable(below, r, axis) : usable(r, below, axis);
+      if (!open || bricks_[below.brick].boundary[below.cell]) {
+        result = true;
+        break;
+      }
+      if (!known(below) || filled(below) < full) break;
+      r = below;
+    }
+    for (Ref r : chain) memo(r).held[r.cell] = result ? 1 : 0;
+    return result;
+  };
+  for (u32 id : ids) {
+    for (u32 c = 0; c < cells; ++c) {
+      Brick& b = bricks_[id];
+      if (b.boundary[c] || b.open[c] <= 0 || b.water[c] <= 0 || b.pressure[c] != 0) continue;
+      const Ref r{id, c};
+      if (!heldUp(r)) continue;
+      int axis, dir;
+      double rise, g = 0;
+      column(r, axis, dir, rise);
+      downAt(r, &g);
+      const double depth = heightOf(r) - 0.5 * rise;
+      if (depth > 0) bricks_[id].pressure[c] = g * depth * dt;
+    }
+  }
+}
+
 // Whether the space straight up from a cell to the surface `depth` above
 // its centre is open: a lake's water reaches down into it, and a cave
 // roofed by rock under the lake stays out. Sampled every half cell from
