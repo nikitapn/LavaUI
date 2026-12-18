@@ -158,7 +158,7 @@ auto LFRenderer::prepare(Buffer &b, const LFCamera &camera, const LFInstance *in
       // sea level above it and whether the ocean covers this ground.
       rows[row].waxParams[0] = in.voxel_planet_radius;
       rows[row].waxParams[1] = in.voxel_sea_level;
-      rows[row].waxParams[2] = in.voxel_ocean && ocean.radius > 0 ? 1.0f : 0.0f;
+      rows[row].waxParams[2] = in.voxel_ocean && oceanFramed() ? 1.0f : 0.0f;
       ++row;
     }
     frame.voxel.push_back({&mesh, firstRow, uint32_t(list.size()), batchBounds});
@@ -256,7 +256,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
                                    sizeof dst->oceanLocal + sizeof dst->oceanFlow +
                                    sizeof dst->floodOrigin + sizeof dst->floodCells +
                                    sizeof dst->floodEye);
-  if (ocean.radius > 0) {
+  if (oceanFramed()) {
     double d2 = 0;
     for (int i = 0; i < 3; ++i) {
       const double d = double(camera.eye[i]) - double(ocean.center[i]);
@@ -269,9 +269,9 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     dst->oceanSphere[3] = ocean.radius;
     dst->oceanParams[0] = float(std::sqrt(d2) - double(ocean.radius));
     dst->oceanParams[1] = ocean.time;
-    dst->oceanParams[2] = ocean.no_sea ? 0.0f : 1.0f; // oceanOn(): a sea to draw
+    dst->oceanParams[2] = ocean.no_sea || ocean.flat ? 0.0f : 1.0f; // oceanOn(): a sea to draw
     dst->oceanParams[3] = ocean.clarity > 0 ? ocean.clarity : 1.0f;
-    const bool mapped = ocean.water_map >= 0 && ocean.water_map_cells > 0;
+    const bool mapped = !ocean.flat && ocean.water_map >= 0 && ocean.water_map_cells > 0;
     dst->oceanMap[0] = mapped ? float(ocean.water_map) : -1.0f;
     dst->oceanMap[1] = mapped ? float(ocean.water_map_cells) : 0.0f;
     dst->oceanMap[2] = ocean.sea_level;
@@ -281,6 +281,7 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     const uint32_t levels = dst->oceanFlow[0] < 1 ? 2 : 1;
     dst->oceanFlow[1] = mapped && ocean.water_layers > levels
                             ? float((ocean.water_layers - 1) * ocean.water_map_cells) : 0.0f;
+    dst->oceanFlow[2] = ocean.flat ? 1.0f : 0.0f; // water.glsl's oceanFlat()
     bool zero = true;
     for (float x : ocean.to_local) zero = zero && x == 0;
     for (int r = 0; r < 3; ++r)
@@ -746,7 +747,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
         vkCmdDraw(b.cmd, 3, 1, 0, 0);
       }
       // The ocean before any glass, so glass in front of the sea refracts it.
-      if (isFirst && !showNormals && ocean.radius > 0 && oceanPipeline) {
+      if (isFirst && !showNormals && oceanFramed() && oceanPipeline) {
         vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, oceanPipeline);
         vkCmdDraw(b.cmd, 3, 1, 0, 0);
         // The lakes, then volumetric water: planet-space vertices, so the

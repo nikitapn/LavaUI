@@ -230,7 +230,7 @@ void lf_renderer_set_debug_view(LFRenderer *r, uint32_t flags) {
 
 void lf_renderer_set_ocean(LFRenderer *r, const LFOcean *ocean) {
   if (!r) return;
-  r->ocean = ocean && ocean->radius > 0 ? *ocean : LFOcean{};
+  r->ocean = ocean && (ocean->radius > 0 || ocean->flat) ? *ocean : LFOcean{};
 }
 
 void lf_renderer_set_lights(LFRenderer *r, const LFLight *lights,
@@ -316,7 +316,7 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
     tally(frame.voxel);
     tally(frame.glass);
     tally(frame.seeThrough);
-    if (r->ocean.radius > 0) {
+    if (r->oceanFramed()) {
       if (const Mesh *m = r->ocean.lakes ? r->meshes.find(r->ocean.lakes) : nullptr) {
         tris += m->indexCount / 3;
         calls += 1;

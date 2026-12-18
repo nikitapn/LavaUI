@@ -464,6 +464,10 @@ typedef struct {
   /// centre, rotation and scale, for the volumetric water, and draws no sea
   /// and no lakes. `radius` is then the datum's.
   uint32_t no_sea;
+  /// Non-zero for a flat volume's frame (radius 0, with `no_sea`): up is
+  /// the frame's +y everywhere instead of away from its centre, as the flat
+  /// volume's flood falls along -y.
+  uint32_t flat;
 } LFOcean;
 
 /// The ocean for the frames after this, or NULL for none. One ocean at a

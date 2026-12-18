@@ -568,6 +568,9 @@ struct LFRenderer {
   std::vector<GpuLight> lights;
   /// The ocean, uploaded with the lights; `ocean.radius <= 0` is none.
   LFOcean ocean{};
+  // A planet's frame for its water, or a flat volume's (LFOcean::flat),
+  // which has no radius.
+  bool oceanFramed() const { return ocean.radius > 0 || ocean.flat; }
   /// Side of each shadow cubemap face. On an RT GPU the cubemap is never
   /// drawn or sampled — every shadow is ray-traced — and it exists only so
   /// descriptor binding 2 names a valid image: 1x1, not 24 MiB at 512.

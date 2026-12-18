@@ -3030,15 +3030,17 @@ final class Engine: @unchecked Sendable {
                 // The first planet with a sea level gets the ocean; its centre
                 // is the node's origin in this frame's (eye-relative) space.
                 // A planet with volumetric water and no sea gets its frame
-                // only, for that water.
+                // only, for that water; so does a flat volume's flood, whose
+                // up is the frame's +y (LFOcean.flat).
                 let seaLevel = planetRadius > 0 ? node.voxel?.seaLevel : nil
-                if planetRadius > 0, ocean == nil, seaLevel != nil || floods[node.id] != nil {
+                if ocean == nil, (planetRadius > 0 && seaLevel != nil) || floods[node.id] != nil {
                     let w = renderWorlds[i]
                     let scale = Vec3(w.c0.x, w.c0.y, w.c0.z).length
                     var o = LFOcean()
                     copy([w.c3.x, w.c3.y, w.c3.z], into: &o.center)
                     o.radius = (planetRadius + (seaLevel ?? 0)) * scale
                     o.no_sea = seaLevel == nil ? 1 : 0
+                    o.flat = planetRadius > 0 ? 0 : 1
                     copy([0.02, 0.085, 0.11], into: &o.color)
                     o.clarity = 1
                     o.sea_level = seaLevel ?? 0

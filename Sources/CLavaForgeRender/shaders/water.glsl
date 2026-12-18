@@ -4,6 +4,20 @@
 
 bool oceanOn() { return oceanParams.z > 0.5; }
 
+// A flat volume's frame (LFOcean::flat): no centre to rise from, up is the
+// frame's +y everywhere, as its water falls along -y.
+bool oceanFlat() { return oceanFlow.z > 0.5; }
+
+// Whether there is a frame at all: a planet's radius, or a flat one.
+bool oceanFramed() { return oceanSphere.w > 0.0 || oceanFlat(); }
+
+// Up in world space at world offset `q` from the frame's centre: the
+// frame's +y (the second row of the world-to-planet rotation) when flat.
+vec3 oceanUp(vec3 q) { return oceanFlat() ? normalize(oceanLocal[1].xyz) : normalize(q); }
+
+// Up in planet space at planet-space point `p`.
+vec3 oceanUpLocal(vec3 p) { return oceanFlat() ? vec3(0.0, 1.0, 0.0) : p / max(length(p), 1e-6); }
+
 // One texel of the water map: the four bytes of a float level.
 float waterTexel(ivec2 at) {
   vec4 t = texelFetch(textures[nonuniformEXT(int(oceanMap.x))], at, 0);
@@ -235,7 +249,7 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
 // planet's.
 vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float footprint,
                        float steepness, float ambientScale) {
-  vec3 up = normalize(q);
+  vec3 up = oceanUp(q);
   vec3 slope = waveSlope(q, oceanParams.y, footprint, 0.045 * steepness);
   slope -= facing * dot(slope, facing);
   vec3 N = normalize(facing - slope);
@@ -279,5 +293,5 @@ vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float 
 // A sea or lake surface: facing up, away from the planet's centre.
 vec4 waterSurface(vec3 hit, vec3 q, vec3 d, bool below, float footprint, float steepness,
                   float ambientScale) {
-  return waterSurfaceAlong(hit, q, normalize(q), d, below, footprint, steepness, ambientScale);
+  return waterSurfaceAlong(hit, q, oceanUp(q), d, below, footprint, steepness, ambientScale);
 }

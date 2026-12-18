@@ -429,7 +429,7 @@ void main() {
   // (bed - kBedMargin) is never double-tinted or stepped in brightness, while
   // dry caves under a lake still stay dry.
   if (vWaxParams.z > 0.5 && (oceanOn() || floodOn())) {
-    vec3 up = normalize(vWorld - oceanSphere.xyz);
+    vec3 up = oceanUp(vWorld - oceanSphere.xyz);
     float rawLakeDepth = 0.0;
     float lakeDepth = 0.0;
     float lakePath = 0.0;
@@ -450,7 +450,7 @@ void main() {
       float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
       fPath = floodPath(p, floodEye.xyz, jitter) * oceanMap.w;
       if (fPath > 0.0) {
-        vec3 upLocal = p / max(length(p), 1e-6);
+        vec3 upLocal = oceanUpLocal(p);
         fAbove = floodPath(p, p + upLocal * (32.0 * floodOrigin.w), jitter) * oceanMap.w;
         // Under a standing lake, sunlight also traversed the lake column above
         // the volumetric grid.

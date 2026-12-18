@@ -21,8 +21,9 @@ layout(location = 1) in vec3 vNormal;
 layout(location = 0) out vec4 outColor;
 
 void main() {
-  // The planet's frame, with or without a sea (LFOcean::no_sea).
-  if (!(oceanSphere.w > 0.0)) discard;
+  // The planet's frame, with or without a sea (LFOcean::no_sea), or a flat
+  // volume's (LFOcean::flat).
+  if (!oceanFramed()) discard;
   vec3 q = oceanWorldOffset(vLocal);
   vec3 hit = oceanSphere.xyz + q;
   vec3 d = normalize(hit - pc.eye.xyz);
@@ -30,7 +31,7 @@ void main() {
   // rotation, so its transpose (oceanWorldOffset without the scale) maps back.
   vec3 n = oceanWorldOffset(vNormal) / oceanMap.w;
   float len = length(n);
-  vec3 facing = len > 1e-6 ? n / len : normalize(q);
+  vec3 facing = len > 1e-6 ? n / len : oceanUp(q);
   // A face turned away from the eye is the water's far side. From inside
   // the water it is the surface seen from below; from outside, it is seen
   // through the water, which the ground behind already carries
