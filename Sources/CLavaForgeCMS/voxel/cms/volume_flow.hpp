@@ -154,9 +154,10 @@ public:
   // Adaptive grid, phase A1 (docs/forge-water.md#adaptive-volumetric-grid).
   // A level-L brick holds side³ cells of spacing · 2^L. Its key is its
   // lowest corner in level-0 brick units, a multiple of 2^L, so keys mean
-  // the same lattice at every level. Only coarsen() makes one so far, and
-  // advance() refines every brick back to level 0 before it runs: the
-  // passes do not cross levels yet.
+  // the same lattice at every level. Face neighbours differ by one level
+  // at most. Only coarsen() makes one so far. The CPU passes cross levels;
+  // with a reservoir, runoff or the GPU attached, advance() still refines
+  // every brick first.
   static constexpr u8 kMaxLevel = 3;
   // Merge the eight level-`level - 1` bricks under the level-`level` brick
   // at `key`. Only bricks entirely full of the solver's water, open and
@@ -188,6 +189,9 @@ private:
     std::array<double, cells> water{};                 // m³
     std::array<std::array<double, cells>, 3> u{};      // low-face velocity
     std::array<std::array<double, cells>, 3> prev{};   // u before the substep
+    // A cell's high face toward a coarser neighbour, which keeps no fine
+    // faces: by the two tangential coordinates (graded faces).
+    std::array<std::array<double, side * side>, 3> edge{}, edgePrev{};
     std::array<double, cells> pressure{};              // warm start
     std::array<i32, cells> row{};                      // pressure row or -1
     std::array<double, cells> out{};                   // transport scratch
@@ -218,6 +222,15 @@ private:
     Ref hi;
     u8 axis;
   };
+  // A fine cell's face on a coarser neighbour cell, a quarter of the coarse
+  // face. `coarseHigh`: the coarse cell lies on the fine cell's +axis side,
+  // and the velocity lives in the fine brick's edge array; otherwise in its
+  // own low face. Velocity is along +axis, as on every face.
+  struct Graded {
+    Ref fine, coarse;
+    u8 axis;
+    bool coarseHigh;
+  };
   static constexpr u32 none = ~u32(0);
 
   DensityFn density_;
@@ -242,6 +255,7 @@ private:
   // may hold the solver's water after it.
   std::vector<Ref> wet_, rowsHeld_, touched_, active_;
   std::vector<Face> faces_, spill_;
+  std::vector<Graded> graded_; // faces across a level change, from gather()
   bool spillDirty_ = true;
   u32 stamp_ = 0, knownStamp_ = 0;
   GpuVolumeFlow* gpu_ = nullptr;
@@ -264,6 +278,13 @@ private:
   u32 makeAt(u8 level, const std::array<i32, 3>& key);
   void split(u32 brick); // children appended, parent left for compact()
   double cellSize(const Brick& b) const { return set_.spacing * double(1 << b.level); }
+  d3 centre(Ref r) const; // of the cell, in metres
+  u32 covering(const std::array<i32, 3>& key) const; // a coarser brick over a level-0 key
+  double& gradedU(const Graded& g, bool previous);
+  double gradedArea(const Graded& g) const;
+  bool gradedOpen(const Graded& g) const; // both cells open, the face too
+  void gatherGraded();
+  bool leveled() const; // any brick above level 0
   // Keep the bricks marked, in order; IDs change, as reclaimDry's do.
   void compact(const std::vector<u8>& keep);
   void sample(Brick& b);

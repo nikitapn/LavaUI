@@ -170,10 +170,47 @@ TEST(CmsVolumeLevels, EachCoarseFaceCarriesItsFineFlux) {
         }
 }
 
-TEST(CmsVolumeLevels, AdvanceRefinesFirstAndKeepsTheBalance) {
-  VolumeFlow flow = fullCube();
-  ASSERT_TRUE(flow.coarsen(1, {0, 0, 0}));
+// A 32 m square tank filled to 28 m, its lowest 16 m cube coarse: a
+// fine brick of water stays over the coarse one, and fine bricks beside
+// it. The seams between levels must hold the water still.
+TEST(CmsVolumeLevels, ATankWithACoarseCoreRests) {
+  VolumeFlow::Settings set;
+  set.spacing = 1;
+  set.quantum = GpuVolumeFlow::kQuantum;
+  const auto tank = [](const vec3& p) {
+    const float out = std::max({-p.x, p.x - 32, -p.y, p.y - 40, -p.z, p.z - 32});
+    return -out;
+  };
+  VolumeFlow flow(tank, VolumeFlow::uniform({0, -9.81, 0}), set);
+  flow.fill({0, 0, 0}, {32, 28, 32});
   flow.advance(1);
-  EXPECT_EQ(count(flow, 1), 0u);
-  EXPECT_NEAR(flow.stored() + flow.pending() + flow.dispersed(), flow.added() + flow.exchanged(), 1e-9);
+  ASSERT_TRUE(flow.coarsen(1, {0, 0, 0}));
+  const double before = flow.stored();
+  flow.advance(20);
+  EXPECT_EQ(count(flow, 1), 1u);
+  EXPECT_NEAR(flow.stored(), before, 1e-6);
+  EXPECT_LT(flow.maxSpeed(), 2e-3) << "rms " << flow.rmsSpeed();
+  // The surface stays at 28 m: all the water lies below it.
+  EXPECT_NEAR(flow.volume({0, 28, 0}, {32, 40, 32}), 0, 1e-3);
+}
+
+// A 16 m cube of water falling in open air, coarse or not: the same
+// water falls the same way, and none is lost.
+TEST(CmsVolumeLevels, ACoarseCubeFallsLikeAFineOne) {
+  VolumeFlow fine = fullCube(), coarse = fullCube();
+  ASSERT_TRUE(coarse.coarsen(1, {0, 0, 0}));
+  fine.advance(4);
+  coarse.advance(4);
+  // Of the water's centre. Fine centres lie at half metres, coarse ones at
+  // whole metres: half-metre slabs centred on each count every centre at
+  // its own height, once.
+  const auto height = [](const VolumeFlow& f) {
+    double sum = 0;
+    for (int k = -80; k < 40; ++k)
+      sum += 0.5 * k * f.volume({-50, 0.5 * k - 0.2, -50}, {50, 0.5 * k + 0.2, 50});
+    return sum / f.stored();
+  };
+  EXPECT_NEAR(coarse.stored() + coarse.pending() + coarse.dispersed(), coarse.added() + coarse.exchanged(), 1e-6);
+  EXPECT_NEAR(height(coarse), height(fine), 0.1 * (8 - height(fine)) + 0.05)
+    << "fine " << height(fine) << " coarse " << height(coarse);
 }

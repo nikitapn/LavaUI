@@ -37,6 +37,11 @@ u32 nearIndex(int dx, int dy, int dz) { return u32((dx + 1) + 3 * ((dy + 1) + 3 
 u32 local(i64 x, i64 y, i64 z) {
   return u32((x & 7) + VolumeFlow::side * ((y & 7) + VolumeFlow::side * (z & 7)));
 }
+// A cell's two tangential coordinates for `axis`, as an edge index.
+u32 edgeIndex(u32 cell, int axis) {
+  const u32 l[3] = {cell % 8, cell / 8 % 8, cell / 64};
+  return l[(axis + 1) % 3] + 8 * l[(axis + 2) % 3];
+}
 } // namespace
 
 VolumeFlow::d3 VolumeFlow::Gravity::operator()(const d3& p) const {
@@ -217,6 +222,7 @@ void VolumeFlow::setReservoir(Reservoir reservoir, const Affected& affected) {
 
 void VolumeFlow::activate(const d3& lo, const d3& hi) {
   ZoneScopedN("VolumeFlow activate");
+  refineAll();
   const double span = side * set_.spacing;
   i32 from[3], to[3];
   for (int a = 0; a < 3; ++a) {
@@ -521,8 +527,18 @@ bool VolumeFlow::usable(Ref lo, Ref hi, int axis) const {
 }
 
 double VolumeFlow::faceVelocity(bool previous, int axis, i64 x, i64 y, i64 z) const {
-  const Ref r = at(x, y, z);
-  if (!r.valid()) return 0;
+  Ref r = at(x, y, z);
+  if (!r.valid()) {
+    // Inside a coarse brick: the coarse face the point lies on or above.
+    const u32 c = covering({i32(x >> 3), i32(y >> 3), i32(z >> 3)});
+    if (c == none) return 0;
+    const auto& b = bricks_[c];
+    const i64 o[3] = {i64(b.key[0]) * side, i64(b.key[1]) * side, i64(b.key[2]) * side};
+    const i64 p[3] = {x, y, z};
+    i64 l[3];
+    for (int a = 0; a < 3; ++a) l[a] = (p[a] - o[a]) >> b.level;
+    r = {c, local(l[0], l[1], l[2])};
+  }
   const auto& b = bricks_[r.brick];
   return (previous ? b.prev : b.u)[axis][r.cell];
 }
@@ -554,6 +570,7 @@ double VolumeFlow::sampleFace(bool previous, int axis, const d3& p) const {
 }
 
 double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
+  refineAll(); // A1: new water and new rock land on level 0
   syncCells();
   const double h = set_.spacing;
   i64 from[3], to[3];
@@ -607,6 +624,7 @@ double VolumeFlow::fill(const d3& lo, const d3& hi, const Region& where) {
 }
 
 void VolumeFlow::setDensity(DensityFn density, const d3& lo, const d3& hi) {
+  refineAll();
   syncCells();
   ZoneScopedN("VolumeFlow setDensity");
   if (!density) throw std::invalid_argument("missing density");
@@ -704,6 +722,7 @@ void VolumeFlow::halo() {
   const size_t count = bricks_.size();
   for (u32 id = 0; id < count; ++id) {
     if (bricks_[id].haloed) continue;
+    if (bricks_[id].level > 0) continue; // inside the water: its neighbours exist
     if (!hasWater(id)) continue;
     bricks_[id].haloed = true;
     const auto key = bricks_[id].key;
@@ -711,7 +730,7 @@ void VolumeFlow::halo() {
       for (int dy = -1; dy <= 1; ++dy)
         for (int dx = -1; dx <= 1; ++dx) {
           const std::array<i32, 3> nb{key[0] + dx, key[1] + dy, key[2] + dz};
-          if (find(nb) == none) created.push_back(ensure(nb, false));
+          if (find(nb) == none && covering(nb) == none) created.push_back(ensure(nb, false));
         }
   }
   parallelFor(created.size(), [&](size_t i) { sample(bricks_[created[i]]); });
@@ -778,6 +797,7 @@ void VolumeFlow::gather() {
     b.u[f.axis][f.hi.cell] = 0;
     b.prev[f.axis][f.hi.cell] = 0;
   }
+  gatherGraded();
 }
 
 // Advect each wet face semi-Lagrangian, then add gravity and drag. A face
@@ -786,7 +806,34 @@ void VolumeFlow::velocities(double dt) {
   ZoneScopedN("VolumeFlow velocities");
   const double h = set_.spacing;
   for (const Face& f : faces_) bricks_[f.hi.brick].prev[f.axis][f.hi.cell] = bricks_[f.hi.brick].u[f.axis][f.hi.cell];
+  for (const Graded& g : graded_) gradedU(g, true) = gradedU(g, false);
   const double damp = 1 / (1 + set_.drag * dt);
+  // Inside a coarse region the water is full and deep: gravity and drag
+  // without advection, speed before fidelity
+  // (docs/forge-water.md#adaptive-volumetric-grid).
+  const auto ballistic = [&](double& u, double previous, int axis, const d3& at) {
+    u = (previous + dt * gravity_(at)[axis]) * damp;
+  };
+  // A graded face joins centres offset across it too: gravity acts along
+  // that line, over the distance along the face's axis, which balances a
+  // hydrostatic pressure exactly. Gravity along the axis alone would leave
+  // the offset half a fine cell of head unbalanced, and a vertical seam
+  // between levels would never rest.
+  for (const Graded& g : graded_) {
+    const Ref lo = g.coarseHigh ? g.fine : g.coarse, hi = g.coarseHigh ? g.coarse : g.fine;
+    double& u = gradedU(g, false);
+    if (!gradedOpen(g) ||
+        (bricks_[lo.brick].water[lo.cell] <= 0 && bricks_[hi.brick].water[hi.cell] <= 0)) {
+      u = 0;
+      continue;
+    }
+    const d3 a = centre(lo), b = centre(hi);
+    const d3 mid{0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])};
+    const d3 acc = gravity_(mid);
+    const double along = (acc[0] * (b[0] - a[0]) + acc[1] * (b[1] - a[1]) + acc[2] * (b[2] - a[2])) /
+                         (b[g.axis] - a[g.axis]);
+    u = (gradedU(g, true) + dt * along) * damp;
+  }
   for (const Face& f : faces_) {
     const int axis = f.axis;
     const Ref hi = f.hi, lo = step(hi, axis, -1);
@@ -796,6 +843,12 @@ void VolumeFlow::velocities(double dt) {
         (bricks_[lo.brick].water[lo.cell] <= 0 && bricks_[id].water[c] <= 0) ||
         (bricks_[lo.brick].boundary[lo.cell] && bricks_[id].boundary[c])) {
       u = 0;
+      continue;
+    }
+    if (bricks_[id].level > 0 || bricks_[lo.brick].level > 0) {
+      d3 p = centre(hi);
+      p[axis] -= 0.5 * cellSize(bricks_[id]);
+      ballistic(u, bricks_[id].prev[axis][c], axis, p);
       continue;
     }
     const auto x = coords(hi);
@@ -873,9 +926,7 @@ bool VolumeFlow::roofed(Ref r, const d3& down) const {
 }
 
 VolumeFlow::d3 VolumeFlow::downAt(Ref r, double* magnitude) const {
-  const double h = set_.spacing;
-  const auto x = coords(r);
-  const d3 g = gravity_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
+  const d3 g = gravity_(centre(r));
   const double l = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
   if (magnitude) *magnitude = l;
   return l > 0 ? d3{g[0] / l, g[1] / l, g[2] / l} : d3{0, -1, 0};
@@ -901,8 +952,10 @@ void VolumeFlow::project(double dt) {
     Ref ref;
     double diag = 0, flux = 0, target = 0;
     u32 count = 0;
-    std::array<u32, 6> nb;
-    std::array<double, 6> w;
+    // Six faces, or four fine ones on each side of a coarse cell.
+    std::array<u32, 24> nb;
+    std::array<double, 24> w;
+    double hb = 0;     // the cell's edge, m
     bool air = false;  // beside air or a reservoir: not a sealed body
     bool vented = false; // beside air itself
     double known = 0;  // a·π of reservoir neighbours, moved to the right
@@ -934,18 +987,19 @@ void VolumeFlow::project(double dt) {
   // boundary cell (depth <= 0), the reservoir's own free surface crosses the
   // segment at (up + depth) / up when the liquid centre lies below it.
   const auto theta = [&](const Row& row, int axis, int dir) {
-    const double up = -dir * row.down[axis] * h;
+    const double up = -dir * row.down[axis] * row.hb;
     if (!(up > 0) || !(row.height < up)) return 1.0;
     return std::max(kThetaMin, row.height / up);
   };
   const auto bndTheta = [&](const Row& row, Ref n, int axis, int dir) {
-    const double up = -dir * row.down[axis] * h;
+    const double up = -dir * row.down[axis] * row.hb;
     const double d = bricks_[n.brick].depth[n.cell];
     if (up > 0 && up + d > 0) return std::max(kThetaMin, (up + d) / up);
     return theta(row, axis, dir);
   };
   for (auto& row : rows) {
     const Ref r = row.ref;
+    row.hb = cellSize(bricks_[r.brick]);
     row.down = downAt(r, &row.g);
     bool besideAir = false;
     for (int axis = 0; axis < 3 && !besideAir; ++axis)
@@ -964,8 +1018,11 @@ void VolumeFlow::project(double dt) {
         const Ref n = step(r, axis, dir);
         const Ref lo = dir < 0 ? n : r, hi = dir < 0 ? r : n;
         if (!usable(lo, hi, axis)) continue;
-        const double a = bricks_[hi.brick].area[axis][hi.cell];
-        row.flux += dir * a * h * h * bricks_[hi.brick].u[axis][hi.cell];
+        // Weights are face area over centre distance, in units of the
+        // finest spacing h: 1 per open face at level 0.
+        const double area = bricks_[hi.brick].area[axis][hi.cell];
+        row.flux += dir * area * row.hb * row.hb * bricks_[hi.brick].u[axis][hi.cell];
+        const double a = area * row.hb / h;
         const i32 other = bricks_[n.brick].row[n.cell];
         if (other >= 0) {
           row.diag += a;
@@ -1001,6 +1058,33 @@ void VolumeFlow::project(double dt) {
     if (excess > 0) row.target = 0.5 * excess / correctionTime;
     else if (!row.vented && bricks_[r.brick].open[r.cell] >= 0.5f && roofed(r, row.down))
       row.target = 0.25 * excess / correctionTime;
+  }
+
+  // Faces across a level change: a fine cell's face on a quarter of a
+  // coarse one, its centres 1.5 fine cells apart (Losasso et al. 2004).
+  // Air on either side is atmospheric at its centre.
+  for (const Graded& g : graded_) {
+    if (!gradedOpen(g)) continue;
+    const double hf = cellSize(bricks_[g.fine.brick]);
+    const double area = gradedArea(g);
+    const double a = area * hf / (1.5 * h);
+    const double flux = area * hf * hf * gradedU(g, false);
+    const i32 rf = bricks_[g.fine.brick].row[g.fine.cell], rc = bricks_[g.coarse.brick].row[g.coarse.cell];
+    const double toFine = g.coarseHigh ? 1 : -1; // the face's side, seen from the fine cell
+    const auto side = [&](i32 self, i32 other, double dir) {
+      if (self < 0) return;
+      Row& row = rows[size_t(self)];
+      row.flux += dir * flux;
+      row.diag += a;
+      if (other >= 0) {
+        row.nb[row.count] = u32(other);
+        row.w[row.count++] = a;
+      } else {
+        row.air = row.vented = true;
+      }
+    };
+    side(rf, rc, toFine);
+    side(rc, rf, -toFine);
   }
 
   // A liquid body with no free surface (a full, sealed chamber) is defined
@@ -1091,7 +1175,15 @@ void VolumeFlow::project(double dt) {
         const bool bh = bricks_[id].boundary[c] && bricks_[id].depth[c] > 0.0f;
         const double pl = rl >= 0 ? x[size_t(rl)] : bl ? boundaryPressure(lo, dt) : ghost(rh, lo, -1);
         const double ph = rh >= 0 ? x[size_t(rh)] : bh ? boundaryPressure(hi, dt) : ghost(rl, hi, 1);
-        bricks_[id].u[axis][c] -= (ph - pl) / h;
+        bricks_[id].u[axis][c] -= (ph - pl) / cellSize(bricks_[id]);
+  }
+  for (const Graded& g : graded_) {
+    if (!gradedOpen(g)) continue;
+    const i32 rf = bricks_[g.fine.brick].row[g.fine.cell], rc = bricks_[g.coarse.brick].row[g.coarse.cell];
+    if (rf < 0 && rc < 0) continue;
+    const double pf = rf >= 0 ? x[size_t(rf)] : 0, pc = rc >= 0 ? x[size_t(rc)] : 0;
+    const double d = 1.5 * cellSize(bricks_[g.fine.brick]);
+    gradedU(g, false) -= (g.coarseHigh ? pc - pf : pf - pc) / d;
   }
   extrapolate();
   // Extrapolation must not reach faces spill() owns.
@@ -1102,13 +1194,14 @@ void VolumeFlow::project(double dt) {
   }
   // A safety net, not physics: one runaway face would otherwise shrink
   // every later substep towards zero. Transport stays bounded and exact.
-  for (const Face& f : faces_) {
-    double& u = bricks_[f.hi.brick].u[f.axis][f.hi.cell];
+  const auto limit = [&](double& u) {
     if (std::abs(u) > set_.speedLimit) {
       u = std::copysign(set_.speedLimit, u);
       ++stats_.limited;
     }
-  }
+  };
+  for (const Face& f : faces_) limit(bricks_[f.hi.brick].u[f.axis][f.hi.cell]);
+  for (const Graded& g : graded_) limit(gradedU(g, false));
 }
 
 // Water in air cells just above the liquid rests on it; left ballistic,
@@ -1167,7 +1260,6 @@ void VolumeFlow::extrapolate() {
 // each transfer leaves one cell exactly as it enters the other.
 void VolumeFlow::transport(double dt) {
   ZoneScopedN("VolumeFlow transport");
-  const double h = set_.spacing;
   struct Move {
     Ref from, to;
     double volume;
@@ -1181,9 +1273,19 @@ void VolumeFlow::transport(double dt) {
     if (!usable(lo, hi, f.axis)) continue;
     const Ref from = u > 0 ? lo : hi, to = u > 0 ? hi : lo;
     const double fr = std::clamp(fraction(from), 0.0, 1.0);
-    const double v = std::abs(u) * bricks_[hi.brick].area[f.axis][hi.cell] * h * h * dt * fr;
+    const double hb = cellSize(bricks_[hi.brick]);
+    const double v = std::abs(u) * bricks_[hi.brick].area[f.axis][hi.cell] * hb * hb * dt * fr;
     if (!(v > 0)) continue;
     moves.push_back({from, to, v});
+  }
+  for (const Graded& g : graded_) {
+    const double u = gradedU(g, false), area = gradedArea(g);
+    if (u == 0 || !gradedOpen(g)) continue;
+    const Ref lo = g.coarseHigh ? g.fine : g.coarse, hi = g.coarseHigh ? g.coarse : g.fine;
+    const Ref from = u > 0 ? lo : hi, to = u > 0 ? hi : lo;
+    const double hf = cellSize(bricks_[g.fine.brick]);
+    const double v = std::abs(u) * area * hf * hf * dt * std::clamp(fraction(from), 0.0, 1.0);
+    if (v > 0) moves.push_back({from, to, v});
   }
   // Each donor's outgoing total, then, once per donor, the share of it
   // the donor can pay: `out` holds the total, then that scale.
@@ -1233,7 +1335,6 @@ void VolumeFlow::transport(double dt) {
 // before any moves, so water falls at most one cell per substep.
 void VolumeFlow::settle() {
   ZoneScopedN("VolumeFlow settle");
-  const double h = set_.spacing;
   struct Drop {
     Ref from, to;
     double volume;
@@ -1256,8 +1357,7 @@ void VolumeFlow::settle() {
     const double w = bricks_[id].water[c];
     const double f = fraction(r);
     if (w <= 0 || bricks_[id].row[c] >= 0 || bricks_[id].boundary[c]) continue; // solved, or a reservoir's
-    const auto x = coords(r);
-    const d3 g = gravity_({(x[0] + 0.5) * h, (x[1] + 0.5) * h, (x[2] + 0.5) * h});
+    const d3 g = gravity_(centre(r));
     const double gl = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
     Ref best{none, 0};
     double along = kDownhill * gl;
@@ -1327,6 +1427,10 @@ double VolumeFlow::rmsSpeed() const {
 double VolumeFlow::fastest() const {
   double m = 0;
   for (const Face& f : faces_) m = std::max(m, std::abs(bricks_[f.hi.brick].u[f.axis][f.hi.cell]));
+  for (const Graded& g : graded_) {
+    const Brick& b = bricks_[g.fine.brick];
+    m = std::max(m, std::abs(g.coarseHigh ? b.edge[g.axis][edgeIndex(g.fine.cell, g.axis)] : b.u[g.axis][g.fine.cell]));
+  }
   return m;
 }
 
@@ -1422,6 +1526,88 @@ u32 VolumeFlow::findAt(u8 level, const std::array<i32, 3>& key) const {
   return it == map.end() ? none : it->second;
 }
 
+bool VolumeFlow::leveled() const {
+  for (const auto& level : coarse_)
+    if (!level.empty()) return true;
+  return false;
+}
+
+u32 VolumeFlow::covering(const std::array<i32, 3>& key) const {
+  for (u8 level = 1; level <= kMaxLevel && !coarse_[level - 1].empty(); ++level) {
+    const i32 mask = ~((1 << level) - 1);
+    if (const u32 b = findAt(level, {key[0] & mask, key[1] & mask, key[2] & mask}); b != none) return b;
+  }
+  return none;
+}
+
+VolumeFlow::d3 VolumeFlow::centre(Ref r) const {
+  const Brick& b = bricks_[r.brick];
+  const double h = set_.spacing, hb = cellSize(b);
+  const i64 l[3] = {r.cell % side, r.cell / side % side, r.cell / (side * side)};
+  d3 p;
+  for (int a = 0; a < 3; ++a) p[a] = double(b.key[a]) * side * h + (double(l[a]) + 0.5) * hb;
+  return p;
+}
+
+double& VolumeFlow::gradedU(const Graded& g, bool previous) {
+  Brick& b = bricks_[g.fine.brick];
+  if (g.coarseHigh) return (previous ? b.edgePrev : b.edge)[g.axis][edgeIndex(g.fine.cell, g.axis)];
+  return (previous ? b.prev : b.u)[g.axis][g.fine.cell];
+}
+
+// The open fraction of a graded face. The coarse side's aperture is its
+// whole face's, a mean over the four; coarse bricks are open throughout,
+// so a fine side's own aperture is the one that can close.
+bool VolumeFlow::gradedOpen(const Graded& g) const {
+  return gradedArea(g) > 0 && bricks_[g.fine.brick].open[g.fine.cell] > 0 &&
+         bricks_[g.coarse.brick].open[g.coarse.cell] > 0;
+}
+
+double VolumeFlow::gradedArea(const Graded& g) const {
+  if (!g.coarseHigh) return bricks_[g.fine.brick].area[g.axis][g.fine.cell];
+  return bricks_[g.coarse.brick].area[g.axis][g.coarse.cell];
+}
+
+// Faces between a coarse brick and finer neighbours, found from the
+// coarse side: where it has no same-level neighbour, the four finer
+// bricks covering that side, cell by cell.
+void VolumeFlow::gatherGraded() {
+  graded_.clear();
+  if (!leveled()) return;
+  for (u32 id = 0; id < bricks_.size(); ++id) {
+    const Brick& c = bricks_[id];
+    if (c.level == 0) continue;
+    const i32 span = 1 << c.level, half = span >> 1;
+    for (int axis = 0; axis < 3; ++axis) {
+      const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+      for (int dir : {-1, 1}) {
+        int d[3] = {0, 0, 0};
+        d[axis] = dir;
+        if (c.near[nearIndex(d[0], d[1], d[2])] != none) continue;
+        for (u32 q = 0; q < 4; ++q) {
+          std::array<i32, 3> key = c.key;
+          key[axis] += dir > 0 ? span : -half;
+          key[s] += q & 1 ? half : 0;
+          key[t] += q & 2 ? half : 0;
+          const u32 f = findAt(u8(c.level - 1), key);
+          if (f == none) continue;
+          for (i32 lt = 0; lt < side; ++lt)
+            for (i32 ls = 0; ls < side; ++ls) {
+              i32 fl[3], cl[3];
+              fl[axis] = dir > 0 ? 0 : side - 1;
+              cl[axis] = dir > 0 ? side - 1 : 0;
+              fl[s] = ls, fl[t] = lt;
+              cl[s] = ((q & 1 ? side : 0) + ls) >> 1;
+              cl[t] = ((q & 2 ? side : 0) + lt) >> 1;
+              graded_.push_back({{f, local(fl[0], fl[1], fl[2])}, {id, local(cl[0], cl[1], cl[2])}, u8(axis),
+                                 dir < 0});
+            }
+        }
+      }
+    }
+  }
+}
+
 // A brick of any level at `key` (level-0 units), linked to its same-level
 // neighbours. Unsampled.
 u32 VolumeFlow::makeAt(u8 level, const std::array<i32, 3>& key) {
@@ -1474,10 +1660,32 @@ bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
                                       key[2] + (k & 4 ? half : 0)});
     if (child[k] == none) return false;
     const Brick& c = bricks_[child[k]];
-    for (u32 cell = 0; cell < cells; ++cell)
-      if (c.boundary[cell] || c.open[cell] < open || c.area[0][cell] < open || c.area[1][cell] < open ||
-          c.area[2][cell] < open || c.water[cell] < capacity({child[k], cell}) * full)
+    for (u32 cell = 0; cell < cells; ++cell) {
+      if (c.boundary[cell] || c.open[cell] < open || c.water[cell] < capacity({child[k], cell}) * full)
         return false;
+      // Faces inside the group are open. Those on its low side may meet a
+      // wall: a coarse face keeps the mean aperture of its four.
+      const i32 l[3] = {i32(cell % side), i32(cell / side % side), i32(cell / (side * side))};
+      for (int a = 0; a < 3; ++a) {
+        const bool outer = l[a] == 0 && !(k >> a & 1);
+        if (!outer && c.area[a][cell] < open) return false;
+      }
+    }
+  }
+  // Neighbours stay within one level: no side may meet bricks two finer.
+  for (int axis = 0; axis < 3 && level >= 2; ++axis) {
+    const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+    for (int dir : {-1, 1})
+      for (u32 q = 0; q < 4; ++q) {
+        std::array<i32, 3> quarter = key;
+        quarter[axis] += dir > 0 ? span : -half;
+        quarter[s] += q & 1 ? half : 0;
+        quarter[t] += q & 2 ? half : 0;
+        std::array<i32, 3> whole = key;
+        whole[axis] += dir * span;
+        if (findAt(u8(level - 1), quarter) == none && findAt(level, whole) == none && covering(quarter) == none)
+          return false;
+      }
   }
   const u32 id = makeAt(level, key);
   Brick& p = bricks_[id];
@@ -1519,6 +1727,48 @@ bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
           p.prev[axis][pc] = area > 0 ? prev / area : 0;
         }
       }
+  // Faces that change kind. A finer neighbour below keeps its high faces
+  // on the new coarse brick in its edge array; a same-level neighbour
+  // above, whose low faces were graded, takes their mean flux.
+  for (int axis = 0; axis < 3; ++axis) {
+    const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+    for (u32 q = 0; q < 4; ++q) {
+      std::array<i32, 3> below = key;
+      below[axis] -= half;
+      below[s] += q & 1 ? half : 0;
+      below[t] += q & 2 ? half : 0;
+      const u32 n = findAt(u8(level - 1), below);
+      if (n == none) continue;
+      const u32 k = (q & 1 ? 1u << s : 0) | (q & 2 ? 1u << t : 0); // the child against it
+      for (u32 e = 0; e < side * side; ++e) {
+        i32 l[3];
+        l[axis] = 0, l[s] = i32(e % side), l[t] = i32(e / side);
+        const u32 cell = local(l[0], l[1], l[2]);
+        bricks_[n].edge[axis][e] = bricks_[child[k]].u[axis][cell];
+        bricks_[n].edgePrev[axis][e] = bricks_[child[k]].prev[axis][cell];
+      }
+    }
+    std::array<i32, 3> above = key;
+    above[axis] += span;
+    if (const u32 n = findAt(level, above); n != none)
+      for (u32 e = 0; e < side * side; ++e) {
+        i32 l[3];
+        l[axis] = 0, l[s] = i32(e % side), l[t] = i32(e / side);
+        double sum = 0, sumPrev = 0;
+        for (u32 k4 = 0; k4 < 4; ++k4) {
+          i32 f[3];
+          f[axis] = side - 1;
+          f[s] = 2 * l[s] + i32(k4 & 1);
+          f[t] = 2 * l[t] + i32(k4 >> 1);
+          const u32 k = (1u << axis) | (f[s] >= side ? 1u << s : 0) | (f[t] >= side ? 1u << t : 0);
+          const u32 fc = local(f[0], f[1], f[2]);
+          sum += bricks_[child[k]].edge[axis][edgeIndex(fc, axis)];
+          sumPrev += bricks_[child[k]].edgePrev[axis][edgeIndex(fc, axis)];
+        }
+        bricks_[n].u[axis][local(l[0], l[1], l[2])] = sum / 4;
+        bricks_[n].prev[axis][local(l[0], l[1], l[2])] = sumPrev / 4;
+      }
+  }
   p.dirty = true;
   std::vector<u8> keep(bricks_.size(), 1);
   for (u32 c : child) keep[c] = 0;
@@ -1597,6 +1847,36 @@ void VolumeFlow::split(u32 id) {
           }
         }
       }
+  // Faces that change kind, the reverse of coarsen(): a finer neighbour
+  // below hands its edge faces to the children's low faces; a same-level
+  // neighbour above, now coarser, gives each child edge its low face.
+  for (int axis = 0; axis < 3; ++axis) {
+    const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+    for (u32 k = 0; k < 8; ++k) {
+      Brick& c = bricks_[child[k]];
+      if (!(k >> axis & 1)) {
+        std::array<i32, 3> below = c.key;
+        below[axis] -= half;
+        if (const u32 n = findAt(level, below); n != none)
+          for (u32 e = 0; e < side * side; ++e) {
+            i32 l[3];
+            l[axis] = 0, l[s] = i32(e % side), l[t] = i32(e / side);
+            c.u[axis][local(l[0], l[1], l[2])] = bricks_[n].edge[axis][e];
+            c.prev[axis][local(l[0], l[1], l[2])] = bricks_[n].edgePrev[axis][e];
+          }
+      } else if (const u32 n = p.near[nearIndex(axis == 0, axis == 1, axis == 2)]; n != none) {
+        for (u32 e = 0; e < side * side; ++e) {
+          // The parent cell this child cell lies under, on its high side.
+          const i32 ps = ((k >> s & 1 ? side : 0) + i32(e % side)) >> 1;
+          const i32 pt = ((k >> t & 1 ? side : 0) + i32(e / side)) >> 1;
+          i32 l[3];
+          l[axis] = 0, l[s] = ps, l[t] = pt;
+          c.edge[axis][e] = bricks_[n].u[axis][local(l[0], l[1], l[2])];
+          c.edgePrev[axis][e] = bricks_[n].prev[axis][local(l[0], l[1], l[2])];
+        }
+      }
+    }
+  }
   for (u32 k : child) bricks_[k].dirty = true;
 }
 
@@ -1633,7 +1913,8 @@ void VolumeFlow::refineAll() {
 
 void VolumeFlow::advance(u32 ticks) {
   ZoneScopedN("VolumeFlow advance");
-  refineAll(); // A1: the passes work on one level
+  // Reservoirs, runoff and the GPU do not cross levels yet (A1).
+  if (reservoir_ || runoff_ || gpu_) refineAll();
   if (!ticks) {
     allocate();
     stats_.bricks = bricks_.size();
@@ -1651,7 +1932,8 @@ void VolumeFlow::advance(u32 ticks) {
   // Gravity can add √(g·h) within one substep; leave room for it.
   double g = 0;
   for (const auto& b : bricks_) {
-    const d3 p{(b.key[0] + 0.5) * side * h, (b.key[1] + 0.5) * side * h, (b.key[2] + 0.5) * side * h};
+    const double half = 0.5 * (1 << b.level);
+    const d3 p{(b.key[0] + half) * side * h, (b.key[1] + half) * side * h, (b.key[2] + half) * side * h};
     const d3 a = gravity_(p);
     g = std::max(g, std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]));
   }
@@ -1677,20 +1959,15 @@ double VolumeFlow::stored() const {
 
 double VolumeFlow::volume(const d3& lo, const d3& hi, const Region& where) const {
   syncCells();
-  const double h = set_.spacing;
   double s = 0;
   for (u32 id = 0; id < bricks_.size(); ++id)
     for (u32 c = 0; c < cells; ++c) {
       const double w = bricks_[id].water[c];
       if (w == 0 || bricks_[id].boundary[c]) continue;
-      const auto x = coords({id, c});
-      d3 centre;
+      const d3 p = centre({id, c});
       bool in = true;
-      for (int a = 0; a < 3; ++a) {
-        centre[a] = (double(x[a]) + 0.5) * h;
-        in = in && centre[a] >= lo[a] && centre[a] <= hi[a];
-      }
-      if (in && (!where || where(centre))) s += w;
+      for (int a = 0; a < 3; ++a) in = in && p[a] >= lo[a] && p[a] <= hi[a];
+      if (in && (!where || where(p))) s += w;
     }
   return s;
 }
