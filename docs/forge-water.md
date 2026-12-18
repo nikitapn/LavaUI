@@ -8,7 +8,8 @@
 since W4. It [trades water with lakes, the sea and surface flow](#w5-exchange-with-lakes)
 since W5. W6 runs the solver and surface extraction on Vulkan.
 [W7](#w7-sleeping-paging-and-coordinated-saves) saves accepted water
-alongside the terrain and pages out quiet floods. W8 is proposed work.
+alongside the terrain and pages out quiet floods. W8 and an
+[adaptive volumetric grid](#adaptive-volumetric-grid) are proposed work.
 
 The first end-to-end test is a lake above a dry cave. Dig through the lake
 bed from below. Water should fall into the cave, run through a tunnel and
@@ -978,6 +979,80 @@ The first publication rebuilds the water surface without advancing time,
 including when paused. Pressure is rebuilt, so continued motion can
 differ slightly from an uninterrupted solve. Scenes without a checkpoint
 retain the original Priority-Flood initialization.
+
+## Adaptive volumetric grid
+
+**Proposed.** Bricks are sparse, but each holds 8³ cells at one spacing.
+A 104 m ball at 1 m spacing is 13,091 bricks and 2.27 M wet cells. A
+GPU tick takes 0.6 s against a 50 ms budget. The water owns no octree.
+The octree belongs to the terrain field.
+
+Give each brick a level. A level-L brick holds 8³ cells of spacing
+h·2^L, so the bricks form an octree on the terrain-aligned lattice, as
+[volumetric flow](#volumetric-flow) anticipates. Key bricks by level and
+position. Face neighbours differ by at most one level (2:1 grading), so
+a coarse face meets at most four fine faces.
+
+| Brick | Level |
+|---|---|
+| Free surface, wet front and one brick of margin | 0 |
+| Cut cells against rock | 0 |
+| Reservoir boundary, runoff and film cells | 0 |
+| Recent edit or pour | 0 |
+| Entirely full and open, surface at least one fine brick away | May coarsen |
+
+Coarsening needs the condition to hold for several ticks. Refinement is
+eager. The margin is one brick plus the distance the fastest donor can
+carry water in a tick, so a brick refines before the surface reaches it.
+The margin is a setting. Compare a fixed margin against the velocity
+term on a falling ball and a dam break before choosing the default: which
+looks better is easier to see than to predict. Simulation spacing never
+follows the camera. [Activity drives simulation](#forge-planetary-water).
+
+### Level changes
+
+Regrid at tick boundaries, in the halo and classification step. A
+change of level moves no water between owners and keeps the
+[volume balance](#exchange-between-solvers) exact.
+
+- **Restriction.** A coarse cell holds the sum of its eight children's
+  volume. A coarse face carries the sum of its four fine fluxes.
+- **Prolongation.** Children share their parent's volume equally. Fine
+  faces take the parent face's flux. Interior fine faces interpolate
+  linearly. The next pressure solve removes the divergence this leaves.
+- **Pressure.** Use a finite-volume stencil with a symmetric coarse-fine
+  face, after [Losasso et al. 2004](https://dl.acm.org/doi/10.1145/1015706.1015745).
+  A coarse cell's flux through a graded face is the sum of the fine
+  fluxes on it.
+- **Transport.** Coarse cells are full by construction, so the water-air
+  interface and all partial cells stay fine. A coarse-fine face moves
+  volume as summed fine fluxes.
+
+### Phases
+
+| Phase | Deliverable | Acceptance check |
+|---|---|---|
+| A1 | CPU leveled brick index, cross-level neighbours, grading, conservative regrid, pressure and transport across levels | Regrid round trips preserve every brick's volume exactly |
+| A2 | Tests against the uniform solver | A hydrostatic column with a coarse core rests exactly. A U-pipe with a coarse middle equalises. A falling ball and a filled basin match volume and front positions within tolerance, also under rotated gravity |
+| A3 | GPU: spacing per brick, cross-level neighbour entries, multigrid over the brick octree | A2 on the GPU with exact volume balance |
+| A4 | Surfaces: Surface Nets and the optical grid read fine bricks. Coarse bricks enter the grid as full water | No seams at level changes |
+| A5 | Engine: bricks per level in the HUD, budget coarsening that spares surface and wall bricks, an optional coarser finest spacing for large pours | Memory per active cell reported |
+
+Expected gains follow the ratio of interior to surface. A falling 104 m
+ball is mostly surface and front, so expect 2–4× once its core coarsens.
+Settled deep pools gain roughly in proportion to their depth over two
+fine bricks (16 m). Films and thin channels stay fine and gain nothing.
+
+The targets:
+
+- A 200 m × 200 m × 60 m flooded basin at rest uses at least 5× fewer
+  cells than the uniform grid.
+- A 104 m pour reaches rest at least 3× sooner than the uniform solver,
+  measured with the Tracy flood zones.
+
+Prefer speed to fidelity in the interior. A settled coarse core passes
+to a reservoir where one can hold it, through the
+[W5 exchange](#w5-exchange-with-lakes), and leaves the solver.
 
 ## Rendering
 

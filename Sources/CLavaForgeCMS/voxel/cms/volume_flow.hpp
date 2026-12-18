@@ -151,6 +151,25 @@ public:
   // Materialize the CPU cache before parallel mesh/position reads.
   void syncCells() const;
 
+  // Adaptive grid, phase A1 (docs/forge-water.md#adaptive-volumetric-grid).
+  // A level-L brick holds side³ cells of spacing · 2^L. Its key is its
+  // lowest corner in level-0 brick units, a multiple of 2^L, so keys mean
+  // the same lattice at every level. Only coarsen() makes one so far, and
+  // advance() refines every brick back to level 0 before it runs: the
+  // passes do not cross levels yet.
+  static constexpr u8 kMaxLevel = 3;
+  // Merge the eight level-`level - 1` bricks under the level-`level` brick
+  // at `key`. Only bricks entirely full of the solver's water, open and
+  // off every reservoir qualify; false leaves them as they were. Volume
+  // is summed and face fluxes averaged, so both are kept exactly.
+  bool coarsen(u8 level, const std::array<i32, 3>& key);
+  // Split a coarse brick into its eight children: each cell's water in
+  // equal shares (whole quanta), faces on the parent's planes take its
+  // velocity, faces inside a parent cell interpolate across it.
+  void refine(size_t brick);
+  void refineAll();
+  u8 brickLevel(size_t brick) const { return bricks_[brick].level; }
+
   // Whether a cell holds a reservoir's water (setReservoir), which the
   // reservoir draws and tints itself.
   bool boundary(size_t brick, u32 cell) const { return bricks_[brick].boundary[cell] != 0; }
@@ -158,9 +177,11 @@ public:
 
 private:
   friend struct WaterPages;
+  friend struct VolumeFlowProbe; // tests: cell water and face velocities
   struct Brick {
-    std::array<i32, 3> key;
-    std::array<u32, 27> near; // neighbour brick indices, `none` if absent
+    std::array<i32, 3> key;   // lowest corner, in level-0 brick units
+    u8 level = 0;             // cells of spacing · 2^level
+    std::array<u32, 27> near; // same-level neighbour indices, `none` if absent
     std::array<float, cells> open{};                   // open volume fraction
     std::array<std::array<float, cells>, 3> area{};    // low-face aperture
     std::array<float, cells> age{}; // transported with shallow water
@@ -206,7 +227,8 @@ private:
   // A brick is tens of KiB. Grow without relocating the entire domain,
   // and return trailing allocations on retirement without a second copy.
   mutable std::deque<Brick> bricks_;
-  HashMap<u64, u32> index_;
+  HashMap<u64, u32> index_;                        // level 0
+  std::array<HashMap<u64, u32>, kMaxLevel> coarse_; // levels 1.., keyed in their own units
   double added_ = 0, pending_ = 0, dispersed_ = 0;
   u32 reclaimTicks_ = 0;
   Reservoir reservoir_;
@@ -238,6 +260,12 @@ private:
   static u64 pack(const std::array<i32, 3>& key);
   u32 find(const std::array<i32, 3>& key) const;
   u32 ensure(const std::array<i32, 3>& key, bool sampleNow = true);
+  u32 findAt(u8 level, const std::array<i32, 3>& key) const; // key in level-0 brick units
+  u32 makeAt(u8 level, const std::array<i32, 3>& key);
+  void split(u32 brick); // children appended, parent left for compact()
+  double cellSize(const Brick& b) const { return set_.spacing * double(1 << b.level); }
+  // Keep the bricks marked, in order; IDs change, as reclaimDry's do.
+  void compact(const std::vector<u8>& keep);
   void sample(Brick& b);
   Ref at(i64 x, i64 y, i64 z) const;
   Ref step(Ref r, int axis, int dir) const;

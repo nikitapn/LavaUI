@@ -86,21 +86,7 @@ u32 VolumeFlow::find(const std::array<i32, 3>& key) const {
 
 u32 VolumeFlow::ensure(const std::array<i32, 3>& key, bool sampleNow) {
   if (const u32 found = find(key); found != none) return found;
-  const u32 id = u32(bricks_.size());
-  bricks_.emplace_back();
-  index_[pack(key)] = id;
-  bricks_[id].key = key;
-  for (int dz = -1; dz <= 1; ++dz)
-    for (int dy = -1; dy <= 1; ++dy)
-      for (int dx = -1; dx <= 1; ++dx) {
-        const u32 other = find({key[0] + dx, key[1] + dy, key[2] + dz});
-        bricks_[id].near[nearIndex(dx, dy, dz)] = other;
-        if (other != none) {
-          bricks_[other].near[nearIndex(-dx, -dy, -dz)] = id;
-          bricks_[other].dirty = true; // its neighbour table changed
-        }
-      }
-  bricks_[id].row.fill(-1);
+  const u32 id = makeAt(0, key);
   if (sampleNow) sample(bricks_[id]);
   return id;
 }
@@ -115,7 +101,7 @@ u32 VolumeFlow::ensure(const std::array<i32, 3>& key, bool sampleNow) {
 // cell rescales its samples by the field's own gradient, taken from its
 // eight sub-samples.
 void VolumeFlow::sample(Brick& b) {
-  const double h = set_.spacing;
+  const double h = cellSize(b);
   const d3 o{b.key[0] * side * h, b.key[1] * side * h, b.key[2] * side * h};
   const auto at = [&](double x, double y, double z) { return double(density_(vec3(float(x), float(y), float(z)))); };
   const auto open = [&](double d, double scale) { return std::clamp(0.5 + d * scale / (0.5 * h), 0.0, 1.0); };
@@ -207,7 +193,7 @@ std::array<i64, 3> VolumeFlow::coords(Ref r) const {
 }
 
 double VolumeFlow::capacity(Ref r) const {
-  const double h = set_.spacing;
+  const double h = cellSize(bricks_[r.brick]);
   return bricks_[r.brick].open[r.cell] * h * h * h;
 }
 
@@ -1397,6 +1383,10 @@ void VolumeFlow::reclaimDry() {
   }
   const size_t live = std::count(keep.begin(),keep.end(),u8(1));
   if (live*5 > bricks_.size()*4) return;
+  compact(keep);
+}
+
+void VolumeFlow::compact(const std::vector<u8>& keep) {
   syncCells();
   std::vector<u32> remap(bricks_.size(),none);
   u32 dst = 0;
@@ -1409,22 +1399,241 @@ void VolumeFlow::reclaimDry() {
     f.hi.brick = remap[f.hi.brick];
     return !f.hi.valid();
   });
-  bricks_.resize(live);
+  bricks_.resize(dst);
   index_.clear();
+  for (auto& level : coarse_) level.clear();
   for (u32 i=0; i<bricks_.size(); ++i) {
     auto& b = bricks_[i];
-    index_[pack(b.key)] = i;
+    if (b.level == 0) index_[pack(b.key)] = i;
+    else coarse_[b.level - 1][pack({b.key[0] >> b.level, b.key[1] >> b.level, b.key[2] >> b.level})] = i;
     for (auto& n : b.near) if (n != none) n = remap[n];
     b.haloed = false;
     b.dirty = true;
   }
   spillDirty_ = true;
   if (gpu_) gpu_->releaseStorage();
-  stats_.bricks = live;
+  stats_.bricks = dst;
+}
+
+u32 VolumeFlow::findAt(u8 level, const std::array<i32, 3>& key) const {
+  if (level == 0) return find(key);
+  const auto& map = coarse_[level - 1];
+  const auto it = map.find(pack({key[0] >> level, key[1] >> level, key[2] >> level}));
+  return it == map.end() ? none : it->second;
+}
+
+// A brick of any level at `key` (level-0 units), linked to its same-level
+// neighbours. Unsampled.
+u32 VolumeFlow::makeAt(u8 level, const std::array<i32, 3>& key) {
+  if (const u32 found = findAt(level, key); found != none) return found;
+  const u32 id = u32(bricks_.size());
+  bricks_.emplace_back();
+  Brick& b = bricks_[id];
+  b.key = key;
+  b.level = level;
+  if (level == 0) index_[pack(key)] = id;
+  else coarse_[level - 1][pack({key[0] >> level, key[1] >> level, key[2] >> level})] = id;
+  const i32 span = 1 << level;
+  for (int dz = -1; dz <= 1; ++dz)
+    for (int dy = -1; dy <= 1; ++dy)
+      for (int dx = -1; dx <= 1; ++dx) {
+        const u32 other = findAt(level, {key[0] + dx * span, key[1] + dy * span, key[2] + dz * span});
+        b.near[nearIndex(dx, dy, dz)] = other;
+        if (other != none) {
+          bricks_[other].near[nearIndex(-dx, -dy, -dz)] = id;
+          bricks_[other].dirty = true; // its neighbour table changed
+        }
+      }
+  b.row.fill(-1);
+  return id;
+}
+
+namespace {
+// The eight children of a coarse cell, each a fine cell of one of the
+// eight child bricks: coordinates 0..15 across the parent's span.
+struct Fine {
+  u32 child, cell;
+};
+Fine fineCell(i32 fx, i32 fy, i32 fz) {
+  return {u32((fx >> 3) | ((fy >> 3) << 1) | ((fz >> 3) << 2)), local(fx, fy, fz)};
+}
+} // namespace
+
+bool VolumeFlow::coarsen(u8 level, const std::array<i32, 3>& key) {
+  if (level == 0 || level > kMaxLevel) return false;
+  const i32 span = 1 << level, half = span >> 1;
+  for (int a = 0; a < 3; ++a)
+    if (key[a] & (span - 1)) return false;
+  if (findAt(level, key) != none) return false;
+  syncCells();
+  constexpr double full = 1 - 1e-9;
+  constexpr float open = 1 - 1e-6f;
+  std::array<u32, 8> child;
+  for (u32 k = 0; k < 8; ++k) {
+    child[k] = findAt(u8(level - 1), {key[0] + (k & 1 ? half : 0), key[1] + (k & 2 ? half : 0),
+                                      key[2] + (k & 4 ? half : 0)});
+    if (child[k] == none) return false;
+    const Brick& c = bricks_[child[k]];
+    for (u32 cell = 0; cell < cells; ++cell)
+      if (c.boundary[cell] || c.open[cell] < open || c.area[0][cell] < open || c.area[1][cell] < open ||
+          c.area[2][cell] < open || c.water[cell] < capacity({child[k], cell}) * full)
+        return false;
+  }
+  const u32 id = makeAt(level, key);
+  Brick& p = bricks_[id];
+  for (i32 z = 0; z < side; ++z)
+    for (i32 y = 0; y < side; ++y)
+      for (i32 x = 0; x < side; ++x) {
+        const u32 pc = local(x, y, z);
+        double water = 0, aged = 0, pressure = 0;
+        float openSum = 0;
+        for (u32 k = 0; k < 8; ++k) {
+          const Fine f = fineCell(2 * x + (k & 1), 2 * y + (k >> 1 & 1), 2 * z + (k >> 2 & 1));
+          const Brick& c = bricks_[child[f.child]];
+          water += c.water[f.cell];
+          aged += c.age[f.cell] * c.water[f.cell];
+          pressure += c.pressure[f.cell];
+          openSum += c.open[f.cell];
+        }
+        p.water[pc] = water;
+        p.age[pc] = water > 0 ? float(aged / water) : 0.0f;
+        p.pressure[pc] = pressure / 8;
+        p.open[pc] = openSum / 8;
+        // The parent's low face is four fine low faces: its flux is theirs.
+        for (int axis = 0; axis < 3; ++axis) {
+          const int s = (axis + 1) % 3, t = (axis + 2) % 3;
+          double flux = 0, prev = 0, area = 0;
+          for (u32 k = 0; k < 4; ++k) {
+            i32 f[3];
+            f[axis] = 2 * (axis == 0 ? x : axis == 1 ? y : z);
+            f[s] = 2 * (s == 0 ? x : s == 1 ? y : z) + i32(k & 1);
+            f[t] = 2 * (t == 0 ? x : t == 1 ? y : z) + i32(k >> 1);
+            const Fine fc = fineCell(f[0], f[1], f[2]);
+            const Brick& c = bricks_[child[fc.child]];
+            flux += c.u[axis][fc.cell] * c.area[axis][fc.cell];
+            prev += c.prev[axis][fc.cell] * c.area[axis][fc.cell];
+            area += c.area[axis][fc.cell];
+          }
+          p.area[axis][pc] = float(area / 4);
+          p.u[axis][pc] = area > 0 ? flux / area : 0;
+          p.prev[axis][pc] = area > 0 ? prev / area : 0;
+        }
+      }
+  p.dirty = true;
+  std::vector<u8> keep(bricks_.size(), 1);
+  for (u32 c : child) keep[c] = 0;
+  compact(keep);
+  coldPressure_ = true;
+  return true;
+}
+
+// Children replace the parent; it is dropped by the caller's compact().
+void VolumeFlow::split(u32 id) {
+  const u8 level = u8(bricks_[id].level - 1);
+  const i32 half = 1 << level;
+  const auto key = bricks_[id].key;
+  std::array<u32, 8> child;
+  for (u32 k = 0; k < 8; ++k) {
+    child[k] = makeAt(level, {key[0] + (k & 1 ? half : 0), key[1] + (k & 2 ? half : 0),
+                              key[2] + (k & 4 ? half : 0)});
+    sample(bricks_[child[k]]);
+  }
+  const Brick& p = bricks_[id]; // a deque: appending moved nothing
+  const double q = set_.quantum;
+  for (i32 z = 0; z < side; ++z)
+    for (i32 y = 0; y < side; ++y)
+      for (i32 x = 0; x < side; ++x) {
+        const u32 pc = local(x, y, z);
+        // Equal shares in whole quanta; the remainder to the first children.
+        const double w = p.water[pc];
+        i64 units = 0, base = 0, extra = 0;
+        if (q > 0) {
+          units = i64(std::llround(w / q));
+          base = units / 8;
+          extra = units % 8;
+        }
+        for (u32 k = 0; k < 8; ++k) {
+          const Fine f = fineCell(2 * x + (k & 1), 2 * y + (k >> 1 & 1), 2 * z + (k >> 2 & 1));
+          Brick& c = bricks_[child[f.child]];
+          c.water[f.cell] = q > 0 ? double(base + (i64(k) < extra ? 1 : 0)) * q : w / 8;
+          c.age[f.cell] = p.age[pc];
+          c.pressure[f.cell] = p.pressure[pc];
+        }
+      }
+  // Fine faces on a parent face take its velocity; those halfway through a
+  // parent cell interpolate between its two faces, which keeps every
+  // child exactly as divergent as an eighth of its parent.
+  const auto parentFace = [&](bool previous, int axis, const i32 at[3]) {
+    const auto& u = previous ? p.prev : p.u;
+    if (at[axis] < side) return u[axis][local(at[0], at[1], at[2])];
+    int d[3] = {0, 0, 0};
+    d[axis] = 1;
+    const u32 next = p.near[nearIndex(d[0], d[1], d[2])];
+    i32 wrapped[3] = {at[0], at[1], at[2]};
+    wrapped[axis] = 0;
+    if (next == none) { // no neighbour at this level: the cell's own low face
+      wrapped[axis] = side - 1;
+      return u[axis][local(wrapped[0], wrapped[1], wrapped[2])];
+    }
+    const auto& v = previous ? bricks_[next].prev : bricks_[next].u;
+    return v[axis][local(wrapped[0], wrapped[1], wrapped[2])];
+  };
+  for (i32 fz = 0; fz < 2 * side; ++fz)
+    for (i32 fy = 0; fy < 2 * side; ++fy)
+      for (i32 fx = 0; fx < 2 * side; ++fx) {
+        const Fine f = fineCell(fx, fy, fz);
+        Brick& c = bricks_[child[f.child]];
+        const i32 fine[3] = {fx, fy, fz};
+        for (int axis = 0; axis < 3; ++axis) {
+          i32 lo[3] = {fx >> 1, fy >> 1, fz >> 1};
+          for (bool previous : {false, true}) {
+            double v = parentFace(previous, axis, lo);
+            if (fine[axis] & 1) {
+              i32 hi[3] = {lo[0], lo[1], lo[2]};
+              ++hi[axis];
+              v = 0.5 * (v + parentFace(previous, axis, hi));
+            }
+            (previous ? c.prev : c.u)[axis][f.cell] = v;
+          }
+        }
+      }
+  for (u32 k : child) bricks_[k].dirty = true;
+}
+
+void VolumeFlow::refine(size_t brick) {
+  if (bricks_[brick].level == 0) return;
+  syncCells();
+  split(u32(brick));
+  std::vector<u8> keep(bricks_.size(), 1);
+  keep[brick] = 0;
+  compact(keep);
+  coldPressure_ = true;
+}
+
+void VolumeFlow::refineAll() {
+  bool any = false;
+  for (const auto& level : coarse_) any = any || !level.empty();
+  if (!any) return;
+  syncCells();
+  // Coarsest first, so their children split in the same pass.
+  std::vector<u8> keep;
+  for (u8 level = kMaxLevel; level > 0; --level) {
+    const size_t count = bricks_.size();
+    for (u32 id = 0; id < count; ++id)
+      if (bricks_[id].level == level && (keep.size() <= id || keep[id])) {
+        split(id);
+        keep.resize(bricks_.size(), 1);
+        keep[id] = 0;
+      }
+  }
+  keep.resize(bricks_.size(), 1);
+  compact(keep);
+  coldPressure_ = true;
 }
 
 void VolumeFlow::advance(u32 ticks) {
   ZoneScopedN("VolumeFlow advance");
+  refineAll(); // A1: the passes work on one level
   if (!ticks) {
     allocate();
     stats_.bricks = bricks_.size();
