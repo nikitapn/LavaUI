@@ -1189,6 +1189,13 @@ void lf_cms_flood_set_lifetime(LFCmsFlood* f, double seconds) {
   }
 }
 
+void lf_cms_flood_set_levels(LFCmsFlood* f, uint32_t maxLevel, uint32_t brickBudget) {
+  if (!f) return;
+  if (f->job.valid()) f->job.wait();
+  if (f->sleepJob.valid()) f->sleepJob.wait();
+  f->flow->setLevels(u8(std::min<uint32_t>(maxLevel, cms::VolumeFlow::kMaxLevel)), brickBudget);
+}
+
 void lf_cms_flood_set_aging(LFCmsFlood* f, int32_t enabled) {
   if (f) f->aging = enabled != 0;
 }
@@ -1607,6 +1614,9 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       out.limited = uint32_t(st.limited);
       out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
       out.gpu = flood->gpu ? 1 : 0;
+      for (int l = 0; l < 4; ++l) out.level_bricks[l] = uint32_t(st.levels[l]);
+      out.host_bytes = flow.hostBytes();
+      out.device_bytes = flood->gpu ? flood->gpu->deviceBytes() : 0;
       flood->stats = out;
       flood->failure.clear();
     } catch (const cms::PlanetAsset::ReadError& error) {

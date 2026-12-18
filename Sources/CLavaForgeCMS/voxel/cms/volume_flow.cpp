@@ -1079,6 +1079,31 @@ bool VolumeFlow::roofed(Ref r, const d3& down) const {
   return true;
 }
 
+bool VolumeFlow::submerged(Ref r, const d3& down) const {
+  int axis = 0;
+  for (int a = 1; a < 3; ++a)
+    if (std::abs(down[a]) > std::abs(down[axis])) axis = a;
+  const int up = down[axis] > 0 ? -1 : 1;
+  // Only a real bubble (kRefill), under liquid at least as full with
+  // liquid above that too, so the top two cells of a surface are never in
+  // it: sloshing can leave the lower one emptier than the upper. A column
+  // of bubbles closes at once, not a cell at a time from the top.
+  if (fraction(r) >= kRefill) return false;
+  // Through whole faces only: a cell cut by a wall can be half open yet
+  // meet its neighbours through slivers, and filling it through those
+  // took faces past the speed limit.
+  for (int a = 0; a < 3; ++a) {
+    if (bricks_[r.brick].area[a][r.cell] < 0.5f) return false;
+    const Ref h = step(r, a, 1);
+    if (!h.valid() || bricks_[h.brick].area[a][h.cell] < 0.5f) return false;
+  }
+  const Ref n = step(r, axis, up);
+  if (!(up < 0 ? usable(n, r, axis) : usable(r, n, axis))) return false;
+  if (bricks_[n.brick].row[n.cell] < 0 || fraction(n) < fraction(r)) return false;
+  const Ref m = step(n, axis, up);
+  return (up < 0 ? usable(m, n, axis) : usable(n, m, axis)) && bricks_[m.brick].row[m.cell] >= 0;
+}
+
 VolumeFlow::d3 VolumeFlow::downAt(Ref r, double* magnitude) const {
   const d3 g = gravity_(centre(r));
   const double l = std::sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
@@ -1204,15 +1229,18 @@ void VolumeFlow::project(double dt) {
     // Shed any excess. A cell short of water with no air beside it and
     // rock above its column of liquid is an air pocket under a roof; air
     // is vented in this solver, so the pocket fills instead of sealing the
-    // last of a flooded cave off forever. A surface smeared over two cells
-    // has its air above, not a roof, and must not suck the upper one dry.
-    // Only a cell at least half open, and gently: a sliver cut by an
-    // oblique wall fills through a sliver of a face, which takes a jet.
+    // last of a flooded cave off forever. So is a bubble a splash left
+    // deep in open water (submerged()): it rises and the surface drops,
+    // where it once stayed for good (5 % of a poured ball's volume, and no
+    // brick full enough to coarsen). A surface smeared over two cells must
+    // not suck the upper one dry. Only a cell at least half open, and gently: a sliver
+    // cut by an oblique wall fills through a sliver of a face, which takes
+    // a jet.
     const double excess = bricks_[r.brick].water[r.cell] - capacity(r);
     // Match the GPU's time-based correction even when CFL subdivides a tick.
     const double correctionTime = std::max(dt, 0.2);
     if (excess > 0) row.target = 0.5 * excess / correctionTime;
-    else if (!row.vented && bricks_[r.brick].open[r.cell] >= 0.5f && roofed(r, row.down))
+    else if (!row.vented && bricks_[r.brick].open[r.cell] >= 0.5f && (submerged(r, row.down) || roofed(r, row.down)))
       row.target = 0.25 * excess / correctionTime;
   }
 
@@ -2110,7 +2138,9 @@ void VolumeFlow::regrid() {
     const Brick& b = bricks_[id];
     for (u32 c = 0; c < cells; ++c) {
       if (b.boundary[c]) return false;
-      if (b.open[c] <= 0 && !core) continue;
+      // A sliver cut by a wall never refills (project()), and cannot be
+      // in a coarse brick anyway: it does not keep the brick unsettled.
+      if (b.open[c] < 0.5f && !core) continue;
       if (core && b.open[c] < 1 - 1e-6f) return false;
       if (b.water[c] < capacity({id, c}) * full) return false;
     }
@@ -2132,7 +2162,10 @@ void VolumeFlow::regrid() {
   // The distance water can cover before the next regrid adds a brick once
   // it passes half of one: jitter of a few cm/s must not widen the shell.
   const double reach = speed * set_.tick * (gpu_ ? kGpuRegridTicks : 1) / (side * h);
-  const i32 m = i32(std::ceil(set_.margin - 1e-9)) + i32(std::ceil(std::max(0.0, reach - 0.5)));
+  // Over budget: the thinnest shell grading allows, and no waiting.
+  const bool over = set_.brickBudget > 0 && bricks_.size() > set_.brickBudget;
+  const i32 m = over ? 1 : i32(std::ceil(set_.margin - 1e-9)) + i32(std::ceil(std::max(0.0, reach - 0.5)));
+  const u32 after = over ? 1 : set_.coarsenAfter;
   // Every level-0 position within m bricks of the brick, covered by a
   // settled brick of any level.
   const auto shell = [&](const Brick& b) {
@@ -2179,15 +2212,16 @@ void VolumeFlow::regrid() {
   // children all qualify.
   for (u32 id = 0; id < bricks_.size(); ++id) {
     Brick& b = bricks_[id];
+    // In ticks: on the GPU a regrid comes every kGpuRegridTicks.
     const bool deep = b.level < set_.maxLevel && core[id] && shell(b);
-    b.deep = deep ? u16(std::min<u32>(b.deep + 1u, 0xffffu)) : 0;
+    b.deep = deep ? u16(std::min<u32>(b.deep + (gpu_ ? kGpuRegridTicks : 1u), 0xffffu)) : 0;
   }
   for (u8 level = 1; level <= set_.maxLevel; ++level) {
     const i32 span = 1 << level;
     std::vector<std::array<i32, 3>> groups;
     for (u32 id = 0; id < bricks_.size(); ++id) {
       const Brick& b = bricks_[id];
-      if (b.level != level - 1 || b.deep < set_.coarsenAfter) continue;
+      if (b.level != level - 1 || b.deep < after) continue;
       const std::array<i32, 3> key{b.key[0] & ~(span - 1), b.key[1] & ~(span - 1), b.key[2] & ~(span - 1)};
       if (key != b.key) continue; // each group once, from its lowest child
       bool all = true;
@@ -2195,7 +2229,7 @@ void VolumeFlow::regrid() {
         const i32 half = span >> 1;
         const u32 c = findAt(u8(level - 1), {key[0] + (k & 1 ? half : 0), key[1] + (k & 2 ? half : 0),
                                              key[2] + (k & 4 ? half : 0)});
-        all = c != none && bricks_[c].deep >= set_.coarsenAfter;
+        all = c != none && bricks_[c].deep >= after;
       }
       if (all) groups.push_back(key);
     }
@@ -2257,9 +2291,7 @@ void VolumeFlow::advance(u32 ticks) {
       regridTicks_ += run;
       done += run;
     }
-    stats_.bricks = bricks_.size();
-    stats_.coarse = 0;
-    for (const auto& level : coarse_) stats_.coarse += level.size();
+    countLevels();
     return;
   }
   const double h = set_.spacing;
@@ -2280,9 +2312,25 @@ void VolumeFlow::advance(u32 ticks) {
       left -= substep(dt);
     }
   }
+  countLevels();
+}
+
+void VolumeFlow::countLevels() {
   stats_.bricks = bricks_.size();
   stats_.coarse = 0;
-  for (const auto& level : coarse_) stats_.coarse += level.size();
+  for (u8 l = 1; l <= kMaxLevel; ++l) {
+    stats_.levels[l] = coarse_[l - 1].size();
+    stats_.coarse += stats_.levels[l];
+  }
+  stats_.levels[0] = stats_.bricks - stats_.coarse;
+}
+
+void VolumeFlow::setLevels(u8 maxLevel, size_t brickBudget) {
+  set_.maxLevel = std::min(maxLevel, kMaxLevel);
+  set_.brickBudget = brickBudget;
+  // Off: back to the uniform grid, which regrid() no longer runs to do.
+  if (set_.maxLevel == 0) refineAll();
+  countLevels();
 }
 
 double VolumeFlow::stored() const {

@@ -6,6 +6,7 @@
 #include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/cms/volume_flow.hpp"
 
+#include <chrono>
 #include <cmath>
 
 namespace cms {
@@ -13,6 +14,7 @@ namespace cms {
 struct VolumeFlowProbe {
   static double& water(VolumeFlow& f, size_t brick, u32 cell) { return f.bricks_[brick].water[cell]; }
   static double& u(VolumeFlow& f, size_t brick, int axis, u32 cell) { return f.bricks_[brick].u[axis][cell]; }
+  static VolumeFlow::Settings& settings(VolumeFlow& f) { return f.set_; }
 };
 
 } // namespace cms
@@ -384,6 +386,28 @@ float tank40(const vec3& p) { return -std::max({-p.x, p.x - 32, -p.y, p.y - 40, 
 
 } // namespace
 
+// A margin of eight bricks keeps the 48 m tank fine throughout. Over
+// its brick budget it coarsens with a one-brick shell after one tick, and
+// turning levels off refines it again, water and all.
+TEST(CmsVolumeLevels, OverItsBrickBudgetATankCoarsensAnyway) {
+  VolumeFlow flow = deepTank();
+  flow.setLevels(1, 0);
+  VolumeFlow::Settings& set = VolumeFlowProbe::settings(flow);
+  set.margin = 8;
+  flow.advance(3);
+  EXPECT_EQ(flow.stats().coarse, 0u);
+  flow.setLevels(1, 1);
+  flow.advance(2);
+  EXPECT_EQ(flow.stats().coarse, 8u);
+  EXPECT_EQ(flow.stats().levels[1], 8u);
+  EXPECT_EQ(flow.stats().levels[0] + 8u, flow.stats().bricks);
+  const double before = flow.stored();
+  flow.setLevels(0, 0);
+  EXPECT_EQ(flow.stats().coarse, 0u);
+  EXPECT_NEAR(flow.stored(), before, 1e-9 * before); // summed in another order
+  EXPECT_GT(flow.hostBytes(), 0u);
+}
+
 TEST_F(CmsVolumeLevelsGpu, ATankWithACoarseCoreRests) {
   REQUIRE_GPU();
   VolumeFlow::Settings set = adaptive(0);
@@ -490,4 +514,37 @@ TEST_F(CmsVolumeLevelsGpu, RegridAtRestDownloadsNothing) {
   flow.useGpu(nullptr);
   expectExact(flow);
   EXPECT_LT(flow.maxSpeed(), 0.005) << "rms " << flow.rmsSpeed();
+}
+
+// A splash leaves deficits deep in open water. They used to refill only
+// under rock, so a poured ball kept 5 % of its volume as bubbles for good
+// and no brick was full enough to coarsen. Under liquid a bubble now
+// closes, and the surface drops by its volume, on both solvers.
+TEST_F(CmsVolumeLevelsGpu, DeepBubblesCloseAndTheSurfaceDrops) {
+  REQUIRE_GPU();
+  for (bool onGpu : {false, true}) {
+    VolumeFlow flow(tank40, VolumeFlow::uniform({0, -9.81, 0}), adaptive(0));
+    flow.fill({0, 0, 0}, {32, 20, 32});
+    flow.advance(1);
+    // Take 0.3 m³ from each of 4 × 4 × 4 cells at 6 m to 10 m deep.
+    double taken = 0;
+    for (size_t b = 0; b < flow.brickCount(); ++b) {
+      const auto& k = flow.brickKey(b);
+      for (u32 c = 0; c < VolumeFlow::cells; ++c) {
+        const int x = k[0] * 8 + int(c % 8), y = k[1] * 8 + int(c / 8 % 8), z = k[2] * 8 + int(c / 64);
+        if (x < 12 || x >= 16 || y < 10 || y >= 14 || z < 12 || z >= 16) continue;
+        VolumeFlowProbe::water(flow, b, c) -= 0.3;
+        taken += 0.3;
+      }
+    }
+    ASSERT_NEAR(taken, 19.2, 1e-9);
+    if (onGpu) flow.useGpu(&gpu(), true);
+    flow.advance(60);
+    flow.useGpu(nullptr);
+    // Refilled past VolumeFlow::kSettled: full enough to coarsen.
+    EXPECT_GT(flow.volume({12, 10, 12}, {16, 14, 16}), 64 * 0.98) << (onGpu ? "gpu" : "cpu");
+    // One layer of the tank is 1024 m³: the top layer gave the 19.2.
+    EXPECT_NEAR(flow.volume({0, 19, 0}, {32, 20, 32}), 1024 - 19.2, 2) << (onGpu ? "gpu" : "cpu");
+    EXPECT_LT(flow.maxSpeed(), 0.05) << (onGpu ? "gpu" : "cpu");
+  }
 }

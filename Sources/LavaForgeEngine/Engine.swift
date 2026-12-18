@@ -197,6 +197,17 @@ final class Engine: @unchecked Sendable {
         let v = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_SPACING"].flatMap(Double.init) ?? 1.0
         return v.isFinite ? min(4.0, max(0.25, v)) : 1.0
     }()
+    /// LAVA_FORGE_VOLUME_FLOW_LEVELS=N (1...3): full, settled water coarsens
+    /// up to level N, 2^N times the spacing (docs/forge-water.md, adaptive
+    /// volumetric grid). Off by default.
+    private static let floodLevels: UInt32 = {
+        let v = UInt32(ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_LEVELS"] ?? "") ?? 0
+        return min(v, 3)
+    }()
+    /// LAVA_FORGE_VOLUME_FLOW_BRICK_BUDGET=N: past N bricks, with levels on,
+    /// coarsen as far as grading allows. Surface and wall bricks stay fine.
+    private static let floodBrickBudget =
+        UInt32(ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_BRICK_BUDGET"] ?? "") ?? 0
     /// LAVA_FORGE_VOLUME_FLOW_CPU=1: the reference solver instead of the GPU's.
     private static let floodOnCpu = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_CPU"] == "1"
     /// LAVA_FORGE_VOLUME_FLOW_CUBES=1: draw solver water cells as inset cubes
@@ -375,6 +386,12 @@ final class Engine: @unchecked Sendable {
         }
     }
 
+    /// Host bricks and GPU buffers over the wet cells they serve: what the
+    /// adaptive grid saves (0 with nothing wet).
+    private static func kibPerCell(_ st: LFCmsFloodStats) -> Double {
+        st.liquid > 0 ? Double(st.host_bytes + st.device_bytes) / 1024 / Double(st.liquid) : 0
+    }
+
     /// The node's flood, made on first use with the lakes it trades with.
     private func ensureFlood(_ nodeID: Int32) -> OpaquePointer? {
         guard let entry = cmsVolumes[nodeID] else { return nil }
@@ -383,6 +400,7 @@ final class Engine: @unchecked Sendable {
         guard let handle = lf_cms_flood_create(entry.vol, Self.floodSpacing, Self.floodOnCpu ? 0 : 1) else { return nil }
         lf_cms_flood_set_lifetime(handle, Self.filmLifetime)
         lf_cms_flood_set_aging(handle, waterAging ? 1 : 0)
+        if Self.floodLevels > 0 { lf_cms_flood_set_levels(handle, Self.floodLevels, Self.floodBrickBudget) }
         if Self.floodCubes > 0 { lf_cms_flood_set_debug_cubes(handle, Self.floodCubes) }
         if let renderer {
             var context = LFRenderVulkanContext()
@@ -555,10 +573,12 @@ final class Engine: @unchecked Sendable {
             // About every five seconds of simulation: the balance and the cost.
             if flood.steps % 25 == 1 {
                 let st = lf_cms_flood_stats(flood.handle)
-                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks, %u substeps, residual %.1e, %.2f m/s peak, %.3f m/s rms, step %.1f ms",
+                let levels = st.level_bricks
+                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks (%u/%u/%u/%u by level), %u substeps, residual %.1e, %.2f m/s peak, %.3f m/s rms, step %.1f ms, %.1f KiB per wet cell",
                            indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.dispersed, st.error,
-                           flood.lost, st.bricks,
-                           st.substeps, st.residual, st.max_speed, st.rms_speed, Double(st.seconds) * 1000))
+                           flood.lost, st.bricks, levels.0, levels.1, levels.2, levels.3,
+                           st.substeps, st.residual, st.max_speed, st.rms_speed, Double(st.seconds) * 1000,
+                           Self.kibPerCell(st)))
             }
             dirty = true
         }
@@ -2146,6 +2166,8 @@ final class Engine: @unchecked Sendable {
         var waterWetCells: UInt32 = 0
         var waterStoredM3: Float = 0
         var waterMaxSpeed: Float = 0
+        var waterCoarseBricks: UInt32 = 0
+        var waterKibPerCell: Float = 0
         if let flood = floodEntry {
             let st = flood.lastStats
             waterActive = true
@@ -2155,6 +2177,8 @@ final class Engine: @unchecked Sendable {
             waterWetCells = st.liquid
             waterStoredM3 = Float(st.stored)
             waterMaxSpeed = Float(st.max_speed)
+            waterCoarseBricks = st.level_bricks.1 + st.level_bricks.2 + st.level_bricks.3
+            waterKibPerCell = Float(Self.kibPerCell(st))
         }
 
         let msg = ForgePerfStats(
@@ -2186,7 +2210,9 @@ final class Engine: @unchecked Sendable {
             waterBricks: waterBricks,
             waterWetCells: waterWetCells,
             waterStoredM3: waterStoredM3,
-            waterMaxSpeed: waterMaxSpeed
+            waterMaxSpeed: waterMaxSpeed,
+            waterCoarseBricks: waterCoarseBricks,
+            waterKibPerCell: waterKibPerCell
         )
         outbox.sendUnreliable { $0.perfStats(stats: msg) }
     }

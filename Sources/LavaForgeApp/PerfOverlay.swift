@@ -124,7 +124,10 @@ struct PerfOverlay: View {
                         : (st.waterTickMs <= budget ? ("OK", Self.okColor) : ("OVER", Self.badColor))
                     HStack(alignment: .center, spacing: 6) {
                         Text("WATER", color: dim, font: font, lineLimit: 1)
-                        Text(String(format: "%.1f / %.0f ms", st.waterTickMs, budget), color: fg, font: font, lineLimit: 1)
+                        // Asleep nothing steps: the last step's time would read as live.
+                        Text(st.waterSleeping ? String(format: "— / %.0f ms", budget)
+                                              : String(format: "%.1f / %.0f ms", st.waterTickMs, budget),
+                             color: fg, font: font, lineLimit: 1)
                         Spacer()
                         badge(waterBadge.0, color: waterBadge.1)
                     }
@@ -132,6 +135,14 @@ struct PerfOverlay: View {
                         Text("\(st.waterBricks) br · \(Self.formatCount(st.waterWetCells)) cells", color: muted, font: font, lineLimit: 1)
                         Spacer()
                         Text(String(format: "%.0f m³ · %.1f m/s", st.waterStoredM3, st.waterMaxSpeed), color: muted, font: font, lineLimit: 1)
+                    }
+                    // Adaptive grid: how many bricks are coarse, and the
+                    // memory each wet cell costs (host bricks + GPU buffers).
+                    HStack(alignment: .center, spacing: 6) {
+                        Text(st.waterCoarseBricks > 0 ? "\(st.waterCoarseBricks) coarse" : "uniform",
+                             color: muted, font: font, lineLimit: 1)
+                        Spacer()
+                        Text(String(format: "%.1f KiB/cell", st.waterKibPerCell), color: muted, font: font, lineLimit: 1)
                     }
                     Canvas(label: "perf-water-graph", height: .pt(30)) { list, frame in
                         Self.drawGraph(

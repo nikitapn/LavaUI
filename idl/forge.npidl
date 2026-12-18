@@ -256,6 +256,10 @@ message ForgePerfStats {
   waterWetCells: u32;
   waterStoredM3: f32;
   waterMaxSpeed: f32;
+  /// Adaptive grid: bricks above the finest level, and host plus GPU
+  /// memory per wet cell (KiB), the adaptive grid's cost measure.
+  waterCoarseBricks: u32;
+  waterKibPerCell: f32;
 }
 
 /// Hosted by the app. Every call comes from the engine.

@@ -449,6 +449,10 @@ renderer's graphics queue or `queueMutex`. Set
 `LAVA_FORGE_VOLUME_FLOW_SPACING=<m>` to override the default `1.0 m` cell
 spacing (`0.25…4.0`), and `LAVA_FORGE_VOLUME_FLOW_CUBES=1` (`=2` with
 reservoir boundary cells) to render wet cells as inset debug cubes.
+`LAVA_FORGE_VOLUME_FLOW_LEVELS=<1…3>` turns on the
+[adaptive grid](#adaptive-volumetric-grid), and
+`LAVA_FORGE_VOLUME_FLOW_BRICK_BUDGET=<n>` coarsens as far as grading
+allows past `n` bricks.
 
 The worker keeps water, velocities and pressure on the device across
 ticks. The CPU owns brick topology, reservoir classification and edits.
@@ -1124,6 +1128,47 @@ size. `CmsVolumeGpu.ACoarseCoreDrawsAsAFineOne` meshes a 28 m tank with
 two coarse groups. Its mesh and grid match the all-fine tank exactly, on
 the CPU and the GPU. Read as air, the coarse bricks added 9,216 seam
 indices to its 6,144 on the CPU and 3,072 on the GPU.
+
+**A5 status.** The engine opts in with `LAVA_FORGE_VOLUME_FLOW_LEVELS`
+(off by default), through `lf_cms_flood_set_levels(flood, max_level,
+brick_budget)`. Setting level 0 refines every brick. Flood stats carry
+bricks by level, the bricks' host memory and the GPU solver's buffers.
+The HUD's water section shows the coarse brick count and KiB per wet
+cell, and the periodic flood log line shows both. Past
+`Settings::brickBudget` bricks, regrid uses a one-brick shell, ignores
+the speed term and coarsens after one regrid. Surface, wall and reservoir
+bricks never count as settled, so they stay fine
+(`CmsVolumeLevels.OverItsBrickBudgetATankCoarsensAnyway`). A coarser
+finest spacing for large pours is the existing
+`LAVA_FORGE_VOLUME_FLOW_SPACING`.
+
+The first live pour (a 52 m bowl at 1 m) never coarsened, for three
+reasons:
+
+- **Bubbles never closed.** A splash left about 5 % of the ball's volume
+  as deficits deep in the water. The solver refilled a deficit only under
+  a roof, so they stayed, and no brick reached the settled level. Cells
+  below `kRefill` (98.5 %) now also refill when they are *submerged*: the
+  cell above is liquid and at least as full, with liquid above that, and
+  all six faces are at least half open. The column rule keeps the top two
+  cells of a surface out of it. The face rule stops refills through slivers
+  cut by oblique walls, which drove faces past the 60 m/s limit in the
+  tilted cave test. The dead band below full stops transport's percent-level
+  deficits trading with overfills, which kept the aligned U-pipe rocking at
+  3 cm/s. `kSettled` is now 98 %, so a refilled cell counts. In the bowl
+  every cell below 25 m is settled by tick 600, where 9,900 m³ was short
+  before (`CmsVolumeLevelsGpu.DeepBubblesCloseAndTheSurfaceDrops`).
+- **Slivers kept wall bricks unsettled.** They never refill, and they
+  spoiled the shell of every brick beside a wall. The settled test now
+  skips cells under half open, the same as the refill rule. Coarse bricks
+  still need every cell open.
+- **`coarsenAfter` counted regrids, not ticks.** On the GPU that is
+  10 regrids, or 10 s. It now counts ticks.
+
+A 40 m bowl still stays uniform: only the brick layers from 8 m to 24 m
+qualify, and aligned 2×2×2 groups straddle them. A group needs about 40 m
+of uninterrupted depth under the fine shell. The same ball in a 100 m
+well of radius 30 coarsens four groups.
 
 Expected gains follow the ratio of interior to surface. A falling 104 m
 ball is mostly surface and front, so expect 2–4× once its core coarsens.

@@ -250,6 +250,11 @@ void lf_cms_checkpoint_attach(LFCmsCheckpoint *save, LFCmsFlood *flood);
 void lf_cms_flood_set_lifetime(LFCmsFlood *flood, double seconds);
 /// Applies at the next batch, including after wakeup. Safe while a worker runs.
 void lf_cms_flood_set_aging(LFCmsFlood *flood, int32_t enabled);
+/// Adaptive grid (docs/forge-water.md#adaptive-volumetric-grid): full,
+/// settled water coarsens up to `max_level` (at most 3; 0 refines every
+/// brick and stops). Past `brick_budget` bricks (0: none) it coarsens as far
+/// as grading allows. Waits for a step in flight.
+void lf_cms_flood_set_levels(LFCmsFlood *flood, uint32_t max_level, uint32_t brick_budget);
 /// Release solver allocations between steps. The next step restores them.
 int32_t lf_cms_flood_sleep(LFCmsFlood *flood, char *error, size_t capacity);
 /// Waits for a step in flight.
@@ -315,6 +320,9 @@ typedef struct LFCmsFloodStats {
   double exchanged;
   double dispersed; /// m³ removed by the moving film lifetime
   uint32_t gpu; /// 1 when the substeps ran on the GPU
+  uint32_t level_bricks[4]; /// bricks by level, 0 the finest
+  /// Bricks' host memory, and the GPU solver's buffers (0 on the CPU).
+  uint64_t host_bytes, device_bytes;
 } LFCmsFloodStats;
 LFCmsFloodStats lf_cms_flood_stats(const LFCmsFlood *flood);
 /// The lakes and sea of `water` (its settled levels and beds, copied) as

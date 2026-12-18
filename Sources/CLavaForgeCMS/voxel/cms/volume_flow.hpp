@@ -51,6 +51,10 @@ public:
     double margin = 1;         // bricks of settled water kept around a coarse one
     bool marginBySpeed = true; // plus the bricks the fastest water crosses before the next regrid
     u32 coarsenAfter = 10;     // ticks a group must qualify for first
+    // Past this many bricks (0: no budget), coarsen as far as grading
+    // allows: a one-brick shell and no wait. Surface, wall and reservoir
+    // bricks never qualify, so they stay fine whatever the budget.
+    size_t brickBudget = 0;
   };
 
   struct Stats {
@@ -59,6 +63,7 @@ public:
     double residual = 0;              // worst relative pressure residual
     size_t limited = 0;               // face updates cut to the speed limit
     size_t coarse = 0;                // bricks above level 0
+    std::array<size_t, 4> levels{};   // bricks by level, 0 to kMaxLevel
   };
 
   // Uniform gravity, or radial toward a planet centre. A planet is far
@@ -124,6 +129,10 @@ public:
   void reclaimDry();
   void evict();
   void setFilmLifetime(double seconds) { set_.filmLifetime = seconds; setFilmAging(seconds > 0); }
+  // Adaptive grid on (maxLevel > 0) or off, which refines every brick.
+  void setLevels(u8 maxLevel, size_t brickBudget);
+  // Host memory the bricks hold, whatever their water.
+  size_t hostBytes() const { return bricks_.size() * sizeof(Brick); }
   // Keep the checkpoint configuration stable across live switches. Zero at
   // launch means off initially, with the normal grace period when enabled.
   void setFilmAging(bool enabled) {
@@ -166,7 +175,7 @@ public:
   // at most. With Settings::maxLevel, each CPU tick regrids: coarse where
   // water has been settled for a while, fine near anything else. On the
   // GPU, regridding runs every kGpuRegridTicks ticks.
-  static constexpr u8 kMaxLevel = 3;
+  static constexpr u8 kMaxLevel = 3; // Stats::levels has kMaxLevel + 1
   // Merge the eight level-`level - 1` bricks under the level-`level` brick
   // at `key`. Only bricks entirely full of the solver's water, open and
   // off every reservoir qualify; false leaves them as they were. Volume
@@ -244,10 +253,12 @@ private:
     bool coarseHigh;
   };
   static constexpr u32 none = ~u32(0);
-  // Full within a percent, for regrid. Deep water can keep a small
-  // deficit for good: the solver refills one only under a roof, and a
-  // refined coarse cell hands its own to all eight children.
-  static constexpr double kSettled = 1 - 1e-2; // volume_flow.comp too
+  // Full within 2 %, for regrid. Submerged cells refill only below
+  // kRefill: transport leaves deficits of a percent or so everywhere, and
+  // closing those too kept a U-pipe rocking at 3 cm/s as they traded with
+  // overfills. The refill ends between the two, which counts as settled.
+  static constexpr double kSettled = 0.98; // volume_flow.comp too
+  static constexpr double kRefill = 0.985; // volume_flow.comp too
 
   DensityFn density_;
   Gravity gravity_;
@@ -303,6 +314,7 @@ private:
   bool gradedOpen(const Graded& g) const; // both cells open, the face too
   void gatherGraded();
   void regrid();                             // per tick, with Settings::maxLevel
+  void countLevels();                        // Stats::bricks, coarse and levels
   void refineIn(const d3& lo, const d3& hi); // coarse bricks touching the box
   bool leveled() const; // any brick above level 0
   // Keep the bricks marked, in order; IDs change, as reclaimDry's do.
@@ -337,6 +349,7 @@ private:
   double surface(Ref r, const d3& down) const;
   d3 downAt(Ref r, double* magnitude = nullptr) const;
   bool roofed(Ref r, const d3& down) const; // liquid up to rock above
+  bool submerged(Ref r, const d3& down) const; // liquid at least as full above
   double fastest() const; // m/s over every face, for the CFL limit
   double substep(double dt);
   void velocities(double dt);

@@ -94,7 +94,7 @@ const uint GRADED = 64u; // in a row's mask: liquid neighbours across a level ch
 const uint ANCHOR_SHIFT = 16u, UNANCHORED = 255u;
 
 const float kWet = 1e-2, kMist = 1e-6, kDownhill = 0.5;
-const float kSettled = 0.99; // VolumeFlow::kSettled
+const float kSettled = 0.98, kRefill = 0.985; // VolumeFlow::kSettled, kRefill
 const uint kColumn = 32u;
 const float INF = 1e30;
 
@@ -298,6 +298,29 @@ bool roofed(int b, ivec3 l, vec3 down) {
   return true;
 }
 
+// A bubble under liquid at least as full, with liquid above that
+// (VolumeFlow::submerged).
+bool submerged(int b, ivec3 l, vec3 down) {
+  int axis = majorAxis(down);
+  int up = down[axis] > 0.0 ? -1 : 1;
+  int cur = cellIndex(b, l);
+  if (fraction(cur) >= kRefill) return false;
+  // Through whole faces only, as VolumeFlow::submerged.
+  for (int a = 0; a < 3; ++a) {
+    ivec3 hl = l;
+    hl[a] += 1;
+    int hi = cellAt(b, hl);
+    if (geo[cur][1 + a] < 0.5 || hi < 0 || geo[hi][1 + a] < 0.5) return false;
+  }
+  int cb = b;
+  ivec3 cl = l;
+  int next = stepCursor(cb, cl, axis, up) ? cellIndex(cb, cl) : -1;
+  if (!(up < 0 ? usable(next, cur, axis) : usable(cur, next, axis))) return false;
+  if (!isLiquid(next) || fraction(next) < fraction(cur)) return false;
+  int over = stepCursor(cb, cl, axis, up) ? cellIndex(cb, cl) : -1;
+  return (up < 0 ? usable(over, next, axis) : usable(next, over, axis)) && isLiquid(over);
+}
+
 float theta(float hc, float height, vec3 down, int axis, int dir) {
   float up = -float(dir) * down[axis] * hc;
   if (!(up > 0.0) || !(height < up)) return 1.0;
@@ -434,9 +457,9 @@ void summarize() {
     uint mass = isBoundary(i) ? 0u : uint(water[i]);
     bool moving = geo[i].x > 0.0 && any(notEqual(u[i].xyz,vec3(0)));
     // What regrid asks of a brick (VolumeFlow::regrid), so it needs no
-    // download: no reservoir cell, every open cell full within kSettled,
-    // and for a coarse core no rock at all.
-    bool unsettled = isBoundary(i) || (geo[i].x > 0.0 && float(water[i]) * quantum < capacity(i) * kSettled);
+    // download: no reservoir cell, every cell at least half open full
+    // within kSettled, and for a coarse core no rock at all.
+    bool unsettled = isBoundary(i) || (geo[i].x >= 0.5 && float(water[i]) * quantum < capacity(i) * kSettled);
     uint state = uint(moving) | (unsettled ? 2u : 0u) | (geo[i].x < 1.0 - 1e-6 ? 4u : 0u);
     total = combine(total, uvec4(mass, 0, uint(mass > 0u), state));
     for (int axis=0; axis<3; ++axis) {
@@ -753,7 +776,8 @@ void main() {
     // shorter CFL steps drives oscillations throughout a filled tunnel.
     float correctionTime = max(dt, 0.2);
     if (excess > 0.0) target = 0.5 * excess / correctionTime;
-    else if (!vented && geo[i].x >= 0.5 && roofed(b, l, down)) target = 0.25 * excess / correctionTime;
+    else if (!vented && geo[i].x >= 0.5 && (submerged(b, l, down) || roofed(b, l, down)))
+      target = 0.25 * excess / correctionTime;
     if (!anchored) {
       // Sealed: defined up to a constant; ask for no net flow and hold it.
       target = 0.0;
