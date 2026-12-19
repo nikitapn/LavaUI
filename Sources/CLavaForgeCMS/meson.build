@@ -10,6 +10,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
   # than include_directories() to avoid Meson's subproject sandbox violation.
   cms_third_party = meson.project_source_root() / 'third-party'
   cms_third_party_args = [
+    '-isystem', cms_third_party / 'unordered_dense/include',
     '-isystem', cms_third_party / 'vma/include',
     '-isystem', cms_third_party / 'hlslpp/include',
     '-isystem', cms_third_party / 'tracy/public',
@@ -19,7 +20,6 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
   cms_inc = include_directories(
     '.',
     'include',
-    'third-party',
   )
 
   cms_sources = [

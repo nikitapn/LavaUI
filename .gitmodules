@@ -26,3 +26,7 @@
 	path = third-party/glaze
 	url = git@github.com:stephenberry/glaze.git
 	shallow = true
+[submodule "third-party/unordered_dense"]
+	path = third-party/unordered_dense
+	url = git@github.com:martinus/unordered_dense.git
+	shallow = true

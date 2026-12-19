@@ -15,12 +15,14 @@ command -v cloc >/dev/null || { echo "cloc not found (install the 'cloc' package
 # extension API's, the indexer's — was counted until somebody noticed. Two
 # and a half million lines of other people's code, the last time.
 #
-# What git tracks and is still not ours: the submodules and fetched trees
-# under third-party, and the docs site's minified htmx and highlight.js.
-vendored='^(\./)?(third-party|docs/site/web/vendor)(/|$)'
+# What git tracks and is still not hand-written code: third-party trees,
+# generated SPIR-V hex headers (*/spv), npidl-generated drawlist stubs, and
+# the docs site's minified htmx and highlight.js.
+excluded='(^|/)third-party(/|$)|^(\./)?(docs/site/web/vendor|Sources/CLavaForge(Render|CMS)/spv|canvas/src/render/gen|Sources/LavaUI/Generated)(/|$)'
 
 exec cloc \
   --vcs=git \
   --fullpath \
-  --not-match-d="$vendored" \
+  --timeout=0 \
+  --not-match-d="$excluded" \
   "$@"

@@ -61,7 +61,7 @@ struct SiteKey {
 struct SiteKeyHash {
   using is_avalanching = void;
   u64 operator()(const SiteKey& k) const {
-    return ankerl::unordered_dense::detail::wyhash::hash(&k, sizeof k);
+    return ankerl::unordered_dense::detail::hash_bytes(&k, sizeof k);
   }
 };
 using SiteCache = cms::HashMap<SiteKey, PlanetSite, SiteKeyHash>;

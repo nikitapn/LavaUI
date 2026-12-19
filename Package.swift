@@ -730,7 +730,7 @@ var targets: [Target] = [
         exclude: ["shaders", "tests", "tools", "meson.build"],
         cxxSettings: [
             .headerSearchPath("."),
-            .headerSearchPath("third-party"),
+            .headerSearchPath("../../third-party/unordered_dense/include"),
             .headerSearchPath("../../third-party/vma/include"),
             .headerSearchPath("../../third-party/hlslpp/include"),
             .headerSearchPath("../../third-party/tracy/public"),
