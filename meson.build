@@ -19,7 +19,7 @@ project(
 # is C++ linked against wlroots, and dragging SwiftPM into that link is a much
 # worse trade than compiling the same sources twice.
 #
-# So the engine is described once here and once in canvas/Package.swift, and
+# So the engine is described once here and once in Package.swift, and
 # both build the same source list from the same tree. Two peers, no
 # cross-linking. `canvas/meson.build` names the reason each side needs what it
 # needs, so the lists can be kept in step by reading them.

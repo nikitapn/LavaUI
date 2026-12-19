@@ -44,3 +44,6 @@ build-tracy
 # Resolves with or without WasmKit depending on whether the prebuilt
 # archive exists (third-party/wasmkit-prebuilt/out), so it flips per machine.
 /tools/wasm-guest-parity/host/Package.resolved
+
+# Local test assets and other things
+/scratch

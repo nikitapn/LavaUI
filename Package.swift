@@ -11,8 +11,8 @@ import PackageDescription
 // `.unsafeFlags`, which SwiftPM permits only for path dependencies, and which
 // propagate to anything depending on it. So it is wired in here rather than
 // under LavaUI: LavaUI must stay free of unsafe flags to remain usable as a
-// GitHub dependency (see canvas/Package.swift), and the control plane belongs
-// above the UI framework anyway.
+// GitHub dependency, and the control plane belongs above the UI framework
+// anyway.
 //
 // Detected rather than required, because windowed LavaUI apps do not need it.
 // Same search order as meson and scripts/lib/lava.sh: NPRPC_SWIFT_PATH, then
@@ -92,12 +92,31 @@ let syntaxSettings: [SwiftSetting] = haveSwiftParser ? [.unsafeFlags(["-I", swif
 let syntaxLinker: [LinkerSetting] = haveSwiftParser
     ? [.unsafeFlags(["-L", swiftSyntaxHost, "-Xlinker", "-rpath", "-Xlinker", swiftSyntaxHost])] : []
 
-// ── Tracy ──────────────────────────────────────────────────────────────────
-// `LAVA_TRACY=1 swift build` (or `=full`). canvas/Package.swift reads the
-// same variable and compiles Tracy's client into CTracy; this side only lets
-// `Trace` in LavaUI call it. Without it `Trace.zone` is just its closure.
+// ── Tracy, decided when the package is built ───────────────────────────────
+//
+// `LAVA_TRACY=1 swift build` compiles Tracy's client (the submodule
+// third-party/tracy) in, on demand: it listens for the profiler but records
+// nothing until one connects, so a binary left running all day does not grow
+// a queue nobody reads. `LAVA_TRACY=full` records from the first instruction
+// instead, for startup. Anything else, or unset, leaves Tracy out entirely —
+// the shim in `canvas/trace/` is then empty functions, no thread or socket
+// exists, and `Trace.zone` in LavaUI is just its closure.
 let tracyMode = ProcessInfo.processInfo.environment["LAVA_TRACY"] ?? ""
 let tracyEnabled = tracyMode == "1" || tracyMode == "on" || tracyMode == "full"
+if tracyEnabled {
+    let client = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        .appendingPathComponent("third-party/tracy/public/TracyClient.cpp").path
+    if !FileManager.default.fileExists(atPath: client) {
+        fatalError("LAVA_TRACY needs the Tracy submodule: git submodule update --init third-party/tracy")
+    }
+}
+// Tracy timestamps with `rdtsc` unless told otherwise, which is only right
+// where every core's counter agrees. Where the kernel found they do not, it
+// stops using the TSC itself and says so in its clocksource — and Tracy's
+// zones then jump by the warp whenever a thread changes core. Follow the
+// kernel; `LAVA_TRACY_TIMER=tsc` or `=fallback` overrides. Takes
+// TRACY_DISALLOW_HW_TIMER rather than TRACY_TIMER_FALLBACK because the latter
+// still reads rdtsc whenever CPUID calls the TSC invariant.
 let tracyTimer: String = {
     if let forced = ProcessInfo.processInfo.environment["LAVA_TRACY_TIMER"], !forced.isEmpty {
         return forced
@@ -106,18 +125,83 @@ let tracyTimer: String = {
     guard let source = try? String(contentsOfFile: path, encoding: .utf8) else { return "tsc" }
     return source.trimmingCharacters(in: .whitespacesAndNewlines) == "tsc" ? "tsc" : "fallback"
 }()
-let tracyCxxSettings: [CXXSetting] = !tracyEnabled ? [] : [
-    .headerSearchPath("../../canvas/third-party/tracy/public"),
+// TRACY_ONLY_LOCALHOST: by default the client listens on every interface,
+// serving the process's strings, timings and call sites.
+let tracyDefines: [CXXSetting] = !tracyEnabled ? [] : [
     .define("TRACY_ENABLE"),
     .define("TRACY_ONLY_LOCALHOST"),
 ] + (tracyMode == "full" ? [] : [.define("TRACY_ON_DEMAND")])
   + (tracyTimer == "fallback" ? [.define("TRACY_DISALLOW_HW_TIMER")] : [])
+let tracyCxxSettings: [CXXSetting] = !tracyEnabled ? [] : [
+    .headerSearchPath("../../third-party/tracy/public"),
+] + tracyDefines
 let lavaUISwiftSettings: [SwiftSetting] = [
     .interoperabilityMode(.Cxx, .when(platforms: [.linux])),
 ] + (tracyEnabled ? [.define("LAVA_TRACY", .when(platforms: [.linux]))] : [])
 
+// ── Canvas C++ sources (mirrors canvas/meson.build) ────────────────────────
+let yogaSources: [String] = [
+    "include/yoga/YGConfig.cpp",
+    "include/yoga/YGEnums.cpp",
+    "include/yoga/YGNode.cpp",
+    "include/yoga/YGNodeLayout.cpp",
+    "include/yoga/YGNodeStyle.cpp",
+    "include/yoga/YGPixelGrid.cpp",
+    "include/yoga/YGValue.cpp",
+    "include/yoga/algorithm/AbsoluteLayout.cpp",
+    "include/yoga/algorithm/Baseline.cpp",
+    "include/yoga/algorithm/Cache.cpp",
+    "include/yoga/algorithm/CalculateLayout.cpp",
+    "include/yoga/algorithm/FlexLine.cpp",
+    "include/yoga/algorithm/PixelGrid.cpp",
+    "include/yoga/config/Config.cpp",
+    "include/yoga/debug/AssertFatal.cpp",
+    "include/yoga/debug/Log.cpp",
+    "include/yoga/event/event.cpp",
+    "include/yoga/node/LayoutResults.cpp",
+    "include/yoga/node/Node.cpp",
+]
+
+let canvasEngineSources: [String] = [
+    "application.cpp",
+    "bridge/canvas_engine.cpp",
+    "ipc/draw_arena.cpp",
+    "ipc/pixel_arena.cpp",
+    "menu/app_menu.cpp",
+    "menu/glib_wait.cpp",
+    "menu/menu_import.cpp",
+    "menu/notification.cpp",
+    "menu/status_notifier.cpp",
+    "render/blur_pass.cpp",
+    "render/dmabuf_image.cpp",
+    "render/exif.cpp",
+    "render/imported_dmabuf.cpp",
+    "render/font.cpp",
+    "render/font_key.cpp",
+    "render/frame_damage.cpp",
+    "render/gpu_trace.cpp",
+    "render/gpu_ledger.cpp",
+    "render/gpu_report.cpp",
+    "render/image_atlas.cpp",
+    "render/image_load.cpp",
+    "render/png_encode.cpp",
+    "render/quad_renderer.cpp",
+    "render/raw_preview.cpp",
+    "render/shaders.cpp",
+    "render/svg_image.cpp",
+    "render/text_renderer.cpp",
+    "render/texture_manager.cpp",
+    "render/vma_impl.cpp",
+    "render/render_device.cpp",
+    "render/render_window.cpp",
+    "util/cout_ext.cpp",
+    "util/util.cpp",
+    "window/app_window.cpp",
+    "window/canvas_window.cpp",
+    "window/window_platform.cpp",
+]
+
 var packageDependencies: [Package.Dependency] = [
-    .package(path: "canvas"),
     // LavaForge's script SDK: a package of its own so that a project's
     // scripts build against it alone. The engine takes only its C header.
     .package(path: "ForgeSDK"),
@@ -167,6 +251,10 @@ var products: [Product] = [
     .executable(name: "LavaLock", targets: ["LavaLock"]),
     .executable(name: "LavaChooser", targets: ["LavaChooser"]),
     .executable(name: "lavactl", targets: ["LavaCtl"]),
+    .library(name: "CxxCanvas", targets: ["CxxCanvas"]),
+    .library(name: "CYoga", targets: ["CYoga"]),
+    .library(name: "CTracy", targets: ["CTracy"]),
+    .library(name: "CanvasResources", targets: ["CanvasResources"]),
     .library(name: "LavaUI", targets: ["LavaUI"]),
     .library(name: "LavaBinaryCoding", targets: ["LavaBinaryCoding"]),
     .library(name: "LavaUIGuest", targets: ["LavaUIGuest"]),
@@ -205,6 +293,145 @@ var products: [Product] = [
 ]
 
 var targets: [Target] = [
+    // ── Canvas C++ engine, Yoga layout, Tracy client & SPIR-V resources ────
+    // Checked-in shader bytecode only — no C++. Fonts/images belong on
+    // LavaUI / app targets (user-level), not the engine target.
+    .target(
+        name: "CanvasResources",
+        path: "canvas/Sources/CanvasResources",
+        resources: [
+            .copy("shaders"),
+        ]
+    ),
+    .systemLibrary(
+        name: "CFreeType",
+        path: "canvas/canvas_swift/Sources/CFreeType",
+        pkgConfig: "freetype2",
+        providers: [
+            .apt(["libfreetype-dev"]),
+            .brew(["freetype"]),
+        ]
+    ),
+    .systemLibrary(
+        name: "CHarfBuzz",
+        path: "canvas/canvas_swift/Sources/CHarfBuzz",
+        pkgConfig: "harfbuzz",
+        providers: [
+            .apt(["libharfbuzz-dev"]),
+            .brew(["harfbuzz"]),
+        ]
+    ),
+    .systemLibrary(
+        name: "CGLFW",
+        path: "canvas/canvas_swift/Sources/CGLFW",
+        pkgConfig: "glfw3",
+        providers: [
+            .apt(["libglfw3-dev"]),
+            .brew(["glfw"]),
+        ]
+    ),
+    .systemLibrary(
+        name: "CVulkan",
+        path: "canvas/canvas_swift/Sources/CVulkan",
+        pkgConfig: "vulkan",
+        providers: [
+            .apt(["libvulkan-dev"]),
+            .brew(["vulkan-headers", "vulkan-loader"]),
+        ]
+    ),
+    .systemLibrary(
+        name: "CGIO",
+        path: "canvas/canvas_swift/Sources/CGIO",
+        pkgConfig: "gio-2.0",
+        providers: [
+            .apt(["libglib2.0-dev"]),
+            .brew(["glib"]),
+        ]
+    ),
+    .systemLibrary(
+        name: "CDbusMenu",
+        path: "canvas/canvas_swift/Sources/CDbusMenu",
+        pkgConfig: "dbusmenu-glib-0.4",
+        providers: [
+            .apt(["libdbusmenu-glib-dev"]),
+        ]
+    ),
+    // drm_fourcc.h only — no DRM device ioctls. Used by dmabuf export.
+    .systemLibrary(
+        name: "CDrm",
+        path: "canvas/canvas_swift/Sources/CDrm",
+        pkgConfig: "libdrm",
+        providers: [
+            .apt(["libdrm-dev"]),
+            .brew(["libdrm"]),
+        ]
+    ),
+    // Yoga (C API for LavaUI layout; symbols owned here).
+    .target(
+        name: "CYoga",
+        path: "canvas/canvas_swift/Sources/CYoga",
+        sources: yogaSources,
+        publicHeadersPath: "include",
+        cxxSettings: [
+            .headerSearchPath("include"),
+        ],
+        linkerSettings: [
+            .linkedLibrary("m"),
+        ]
+    ),
+    // Tracy's client, the one copy in the process (canvas/trace/lava_trace.cpp).
+    // Always built: without LAVA_TRACY it is a handful of empty functions.
+    .target(
+        name: "CTracy",
+        path: "canvas/trace",
+        sources: ["lava_trace.cpp"],
+        publicHeadersPath: "include",
+        cxxSettings: [
+            .headerSearchPath("../../third-party/tracy/public"),
+        ] + tracyDefines,
+        linkerSettings: [
+            .linkedLibrary("dl"),
+            .linkedLibrary("pthread"),
+        ]
+    ),
+    // Canvas engine (Vulkan / GLFW / FreeType / HarfBuzz).
+    .target(
+        name: "CxxCanvas",
+        dependencies: [
+            "CFreeType",
+            "CHarfBuzz",
+            "CGLFW",
+            "CVulkan",
+            "CGIO",
+            "CDbusMenu",
+            "CDrm",
+            "CTracy",
+        ],
+        path: "canvas/src",
+        exclude: [
+            "main.cpp",
+            "shaders",
+        ],
+        sources: canvasEngineSources,
+        publicHeadersPath: "swiftpm/include",
+        cxxSettings: [
+            .headerSearchPath("."),
+            .headerSearchPath("bridge"),
+            .headerSearchPath("../../third-party/stb"),
+            .headerSearchPath("../../third-party/vma/include"),
+            // Tracy.hpp / TracyVulkan.hpp, whose macros are empty
+            // without TRACY_ENABLE — see `tracyDefines`.
+            .headerSearchPath("../../third-party/tracy/public"),
+            .define("CANVAS_HAVE_X11", .when(platforms: [.linux])),
+            .define("CANVAS_HAVE_DBUSMENU", .when(platforms: [.linux])),
+        ] + tracyDefines,
+        linkerSettings: [
+            .linkedLibrary("m"),
+            .linkedLibrary("X11", .when(platforms: [.linux])),
+            .linkedLibrary("boost_stacktrace_basic", .when(platforms: [.linux])),
+        ]
+    ),
+
     // Pure text-editing logic: no C++ interop, no Vulkan.
     .target(name: "LavaText"),
     // Application menu IR + DSL. Headless-testable.
@@ -461,7 +688,7 @@ var targets: [Target] = [
     // allocator and CLavaForgeCMS allocates its compute buffers from it.
     .target(
         name: "CLavaVma",
-        cxxSettings: [.headerSearchPath("../../canvas/third-party/vma/include")],
+        cxxSettings: [.headerSearchPath("../../third-party/vma/include")],
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
     // LavaForge: a 3D engine's editor (prototype). The engine is a process of
@@ -475,17 +702,16 @@ var targets: [Target] = [
         name: "CLavaForgeRender",
         dependencies: [
             "CLavaVma",
-            .product(
+            .target(
                 name: "CTracy",
-                package: "canvas",
                 condition: .when(platforms: [.linux])
             ),
         ],
         exclude: ["shaders"],
         cxxSettings: [
-            .headerSearchPath("../../canvas/third-party/vma/include"),
-            .headerSearchPath("../../canvas/third-party/stb"),
-            .headerSearchPath("../../canvas/third-party/hlslpp/include"),
+            .headerSearchPath("../../third-party/vma/include"),
+            .headerSearchPath("../../third-party/stb"),
+            .headerSearchPath("../../third-party/hlslpp/include"),
         ] + tracyCxxSettings,
         linkerSettings: [.linkedLibrary("vulkan")]
     ),
@@ -496,9 +722,8 @@ var targets: [Target] = [
         name: "CLavaForgeCMS",
         dependencies: [
             "CLavaVma",
-            .product(
+            .target(
                 name: "CTracy",
-                package: "canvas",
                 condition: .when(platforms: [.linux])
             ),
         ],
@@ -506,13 +731,13 @@ var targets: [Target] = [
         cxxSettings: [
             .headerSearchPath("."),
             .headerSearchPath("third-party"),
-            .headerSearchPath("../../canvas/third-party/vma/include"),
-            .headerSearchPath("../../canvas/third-party/hlslpp/include"),
-            .headerSearchPath("../../canvas/third-party/tracy/public"),
+            .headerSearchPath("../../third-party/vma/include"),
+            .headerSearchPath("../../third-party/hlslpp/include"),
+            .headerSearchPath("../../third-party/tracy/public"),
             .headerSearchPath("../../third-party/glaze/include"),
             // Taskflow (header-only, submodule): the worker pool behind
             // cms::parallelFor. Included by voxel/cms/parallel.cpp only.
-            .headerSearchPath("../../canvas/third-party/taskflow"),
+            .headerSearchPath("../../third-party/taskflow"),
             // Optimised in debug too: meshing, erosion and the water flood
             // are seconds of arithmetic, and unoptimised they took 10-20x
             // longer (a 1 s flood after an edit took 23 s), too slow to use.
@@ -671,23 +896,17 @@ var targets: [Target] = [
             .target(name: "LavaUIResources", condition: .when(platforms: [.linux])),
             "LavaText",
             "LavaMenu",
-            .product(
+            .target(
                 name: "CxxCanvas",
-                package: "canvas",
                 condition: .when(platforms: [.linux])
             ),
-            .product(
-                name: "CYoga",
-                package: "canvas"
-            ),
-            .product(
+            "CYoga",
+            .target(
                 name: "CanvasResources",
-                package: "canvas",
                 condition: .when(platforms: [.linux])
             ),
-            .product(
+            .target(
                 name: "CTracy",
-                package: "canvas",
                 condition: .when(platforms: [.linux])
             ),
             .target(name: "CLavaUIHost", condition: .when(platforms: [.wasi])),
@@ -757,7 +976,7 @@ var targets: [Target] = [
         name: "LavaGuestHost",
         dependencies: [
             "LavaUI",
-            .product(name: "CxxCanvas", package: "canvas", condition: .when(platforms: [.linux])),
+            .target(name: "CxxCanvas", condition: .when(platforms: [.linux])),
         ],
         swiftSettings: interopCxx
     ),
@@ -1034,8 +1253,8 @@ if haveNprpc {
         Target.executableTarget(name: "LavaForgeEngine",
                                 dependencies: ["LavaForgeCore", "LavaForgeAPI", "CLavaForgeRender",
                                                "CLavaForgeCMS",
-                                               .product(name: "CTracy", package: "canvas",
-                                                        condition: .when(platforms: [.linux])),
+                                               .target(name: "CTracy",
+                                                       condition: .when(platforms: [.linux])),
                                                .product(name: "CLavaForgeScriptABI", package: "ForgeSDK"),
                                                .product(name: "NPRPC", package: "nprpc_swift")],
                                 swiftSettings: interopCxx
@@ -1065,7 +1284,7 @@ if haveNprpc {
 
 // Post-SwiftCrossUI: C++ interop (CxxCanvas). No Gtk.
 // LavaUI = declarative View DSL + Yoga + draw list + engine bridge.
-// Canvas engine is built by SwiftPM via the `canvas` package (CxxCanvas).
+// Canvas engine is built by SwiftPM via the `CxxCanvas` target in this package.
 let package = Package(
     name: "HelloWorld",
     platforms: [.macOS(.v13)],

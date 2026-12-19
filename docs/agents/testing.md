@@ -219,7 +219,7 @@ still compiles
 | Variable | Effect |
 |---|---|
 | `LAVA_AGENT_PORT=9876` | Local agent TCP server (layout / input / screenshots) |
-| `LAVA_TRACY=1` / `=full` (at **build** time) | `swift build` compiles in the Tracy client (submodule [`canvas/third-party/tracy`](../../canvas/third-party/tracy), v0.15.0, `127.0.0.1:8086`): `1` records while a profiler is connected, `full` from launch. Unset, nothing of Tracy is linked. Meson's is `-Dtracy=on/full`. See [`docs/performance.md`](../performance.md) → Tracy |
+| `LAVA_TRACY=1` / `=full` (at **build** time) | `swift build` compiles in the Tracy client (submodule [`third-party/tracy`](../../third-party/tracy), v0.15.0, `127.0.0.1:8086`): `1` records while a profiler is connected, `full` from launch. Unset, nothing of Tracy is linked. Meson's is `-Dtracy=on/full`. See [`docs/performance.md`](../performance.md) → Tracy |
 | `LAVA_TRACY_TIMER=tsc`/`fallback` (build time) | Overrides the clock choice, which otherwise follows the kernel's clocksource: anything but `tsc` means the cores' counters disagree, and Tracy's `rdtsc` timestamps would jump by the warp |
 | `WLR_BACKENDS=headless` `WLR_RENDERER=vulkan` | Compositor with no screen (see below) |
 | `LAVA_BOOT_TRACE=1` | Where the time before a client's first frame went |

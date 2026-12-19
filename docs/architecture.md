@@ -77,7 +77,7 @@ it. The same app code runs both ways; see
 | `LavaPlayerCore` | Playlist and folder order, the clock, media and subtitle formats, track labels (no Vulkan) | nothing |
 | `LavaShot` / `LavaShotApp` | Screenshot tool: freezes the screen, select a region, annotate, copy or save. Client mode only | `LavaUI`, `LavaHost`, `LavaShotCore` |
 | `LavaShotCore` | Selection geometry, the annotation document, toolbar actions (no Vulkan) | nothing |
-| `canvas/` (package) | C++ engine (`CxxCanvas`) + Yoga (`CYoga`), built by SwiftPM | system Vulkan/GLFW/FreeType/HarfBuzz |
+| `canvas/` | C++ engine (`CxxCanvas`) + Yoga (`CYoga`), built by SwiftPM and Meson | system Vulkan/GLFW/FreeType/HarfBuzz |
 | `compositor/` | Wayland compositor and control-plane servant — C++23, built by **meson** rather than SwiftPM | wlroots 0.19, `canvas/`, NPRPC |
 | `LavaPanel` `LavaDock` `LavaLauncher` `LavaSettings` `LavaDebug` | The desktop shell — panel, dock, launcher, settings, GPU inspector. Ordinary LavaUI clients, with no privileges the demo does not have | `LavaUI`, `LavaClient` |
 

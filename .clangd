@@ -1,6 +1,6 @@
-# Vendored submodules (canvas/third-party) are built, not edited: keep
-# clangd's background indexer off them. Several thousand TBB, FreeType and
-# Tracy sources cost minutes of CPU per index rebuild, and their headers
+# Vendored submodules (third-party) are built, not edited: keep
+# clangd's background indexer off them. Several thousand TBB and Tracy
+# sources cost minutes of CPU per index rebuild, and their headers
 # are still indexed through the project files that include them.
 If:
   PathMatch: .*/third-party/.*\.(c|cc|cpp|cxx)

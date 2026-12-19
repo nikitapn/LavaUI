@@ -1,6 +1,15 @@
 # Third-party checkouts
 
-This directory is for source trees Lava builds but does not vendor.
+This directory holds third-party git submodules (`glaze`, `hlslpp`, `stb`,
+`taskflow`, `tracy`, `vma`, `yoga`) as well as source trees Lava builds
+or fetches without vendoring directly into the repo (`nprpc`, `wlroots`,
+`wasmkit-prebuilt`).
+
+To initialize all submodules:
+
+```sh
+git submodule update --init
+```
 
 ## glaze
 

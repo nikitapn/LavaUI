@@ -5,15 +5,21 @@ vulkan_dep = dependency('vulkan', required: false)
 if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
   zstd_dep = dependency('libzstd')
   xxhash_dep = dependency('libxxhash', version: '>=0.8.0')
+  # Root meson.build sets `subproject_dir: 'third-party'` for wlroots.wrap,
+  # so pass header-only submodules under third-party/ via -isystem rather
+  # than include_directories() to avoid Meson's subproject sandbox violation.
+  cms_third_party = meson.project_source_root() / 'third-party'
+  cms_third_party_args = [
+    '-isystem', cms_third_party / 'vma/include',
+    '-isystem', cms_third_party / 'hlslpp/include',
+    '-isystem', cms_third_party / 'tracy/public',
+    '-isystem', cms_third_party / 'taskflow',
+    '-isystem', cms_third_party / 'glaze/include',
+  ]
   cms_inc = include_directories(
     '.',
     'include',
     'third-party',
-    '../../canvas/third-party/vma/include',
-    '../../canvas/third-party/hlslpp/include',
-    '../../canvas/third-party/tracy/public',
-    '../../canvas/third-party/taskflow',
-    '../../third-party/glaze/include',
   )
 
   cms_sources = [
@@ -75,7 +81,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_volume_gpu.cpp',
       'tests/test_volume_levels.cpp',
     ] + cms_sources,
-    cpp_args: ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
+    cpp_args: cms_third_party_args + ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, gtest_dep, gmock_dep, dependency('threads')],
     override_options: ['optimization=2'],
@@ -86,6 +92,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'tests/bench_descent.cpp',
     objects: cms_test_exe.extract_objects(cms_sources),
     include_directories: cms_inc,
+    cpp_args: cms_third_party_args,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
     override_options: ['optimization=2'],
     build_by_default: false,
@@ -102,6 +109,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
                                           '../CLavaVma/vma_impl.cpp',
                                           'voxel/cms/compute_device.cpp'),
     include_directories: cms_inc,
+    cpp_args: cms_third_party_args,
     dependencies: [vulkan_dep, zstd_dep, xxhash_dep, dependency('threads')],
     override_options: ['optimization=2'],
     build_by_default: false,

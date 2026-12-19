@@ -17,7 +17,7 @@ command -v cloc >/dev/null || { echo "cloc not found (install the 'cloc' package
 #
 # What git tracks and is still not ours: the submodules and fetched trees
 # under third-party, and the docs site's minified htmx and highlight.js.
-vendored='^(\./)?(third-party|canvas/third-party|docs/site/web/vendor)(/|$)'
+vendored='^(\./)?(third-party|docs/site/web/vendor)(/|$)'
 
 exec cloc \
   --vcs=git \

@@ -1,28 +1,28 @@
-[submodule "canvas/third-party/freetype"]
-	path = canvas/third-party/freetype
-	url = git@github.com:freetype/freetype.git
-[submodule "canvas/third-party/stb"]
-	path = canvas/third-party/stb
+[submodule "third-party/stb"]
+	path = third-party/stb
 	url = git@github.com:nothings/stb.git
-[submodule "canvas/third-party/vma"]
-	path = canvas/third-party/vma
+	shallow = true
+[submodule "third-party/vma"]
+	path = third-party/vma
 	url = git@github.com:GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator.git
-[submodule "canvas/third-party/yoga"]
-	path = canvas/third-party/yoga
+	shallow = true
+[submodule "third-party/yoga"]
+	path = third-party/yoga
 	url = git@github.com:facebook/yoga.git
-[submodule "canvas/third-party/tracy"]
-	path = canvas/third-party/tracy
-	url = https://github.com/wolfpld/tracy.git
 	shallow = true
-[submodule "canvas/third-party/hlslpp"]
-	path = canvas/third-party/hlslpp
-	url = https://github.com/redorav/hlslpp.git
+[submodule "third-party/tracy"]
+	path = third-party/tracy
+	url = git@github.com:wolfpld/tracy.git
 	shallow = true
-[submodule "canvas/third-party/taskflow"]
-	path = canvas/third-party/taskflow
-	url = https://github.com/taskflow/taskflow.git
+[submodule "third-party/hlslpp"]
+	path = third-party/hlslpp
+	url = git@github.com:redorav/hlslpp.git
+	shallow = true
+[submodule "third-party/taskflow"]
+	path = third-party/taskflow
+	url = git@github.com:taskflow/taskflow.git
 	shallow = true
 [submodule "third-party/glaze"]
 	path = third-party/glaze
-	url = https://github.com/stephenberry/glaze.git
+	url = git@github.com:stephenberry/glaze.git
 	shallow = true

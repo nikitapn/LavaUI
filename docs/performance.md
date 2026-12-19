@@ -547,9 +547,9 @@ LAVA_TRACY=full swift build      # records from launch (startup work)
 meson setup build-tracy -Dtracy=on && ninja -C build-tracy   # the compositor
 ```
 
-The client is the submodule `canvas/third-party/tracy`, pinned to v0.15.0 and
+The client is the submodule `third-party/tracy`, pinned to v0.15.0 and
 needed by a profiling build only (`git submodule update --init
-canvas/third-party/tracy`; a `LAVA_TRACY` build without it stops at the
+third-party/tracy`; a `LAVA_TRACY` build without it stops at the
 manifest and says so). The profiler has to be the same version, or it refuses
 the connection. The engine and the compositor include `util/tracy.hpp`, which
 supplies empty macros when Tracy is off — never Tracy's own headers, which a

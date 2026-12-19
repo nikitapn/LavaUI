@@ -28,8 +28,8 @@ struct ComputeContext {
   VkQueue          queue = VK_NULL_HANDLE;
   u32              queueFamily = 0;
   std::string      shaderDir = "shaders";
-  std::mutex* queueMutex = nullptr;
-  VmaAllocator allocator = VK_NULL_HANDLE; // borrowed
+  std::mutex*      queueMutex = nullptr;
+  VmaAllocator     allocator = VK_NULL_HANDLE; // borrowed
 };
 
 } // namespace cms

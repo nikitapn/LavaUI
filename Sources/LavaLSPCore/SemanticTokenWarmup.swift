@@ -26,7 +26,7 @@ public enum SemanticTokenWarmup {
 extension SemanticTokenWarmup {
     /// Folder names whose contents are someone else's code: built, rarely
     /// opened, and often far larger than the project — this repository's
-    /// `canvas/third-party` is 7 000 files against the project's 1 500.
+    /// `third-party` is 7 000 files against the project's 1 500.
     /// Asking a server about each was minutes of CPU per pass, and a TBB
     /// test header kept sourcekit-lsp's clangd at 100% long after the
     /// request timed out.

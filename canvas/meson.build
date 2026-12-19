@@ -1,6 +1,6 @@
 # The canvas engine, built for C++ consumers.
 #
-# Mirrors `engineSources` in Package.swift — same files, same include paths,
+# Mirrors `canvasEngineSources` in Package.swift — same files, same include paths,
 # same defines. If you add a source there, add it here. The two lists are
 # deliberately not generated from one another: a generator would need a build
 # step SwiftPM has no way to run, and the list changes rarely enough that
@@ -50,13 +50,20 @@ canvas_engine_sources = files(
 # in the engine expand to nothing. See trace/lava_trace.cpp.
 canvas_engine_sources += files('trace/lava_trace.cpp')
 
+# Header-only / submodule trees under third-party/ are passed with -isystem
+# rather than include_directories(): root meson.build sets
+# `subproject_dir: 'third-party'` for wlroots.wrap, so Meson treats direct
+# include_directories() into third-party/ as a subproject sandbox violation.
+third_party_root = meson.project_source_root() / 'third-party'
+canvas_third_party_args = [
+  '-isystem', third_party_root / 'stb',
+  '-isystem', third_party_root / 'vma/include',
+  '-isystem', third_party_root / 'tracy/public',
+]
+
 canvas_includes = include_directories(
   'src',
   'src/bridge',
-  'third-party/stb',
-  'third-party/vma/include',
-  'third-party/freetype/include',
-  'third-party/tracy/public',
   'trace/include',
 )
 
@@ -86,14 +93,14 @@ canvas_deps = [
   meson.get_compiler('cpp').find_library('dl'),
 ]
 
-canvas_defines = [
+canvas_defines = canvas_third_party_args + [
   '-DCANVAS_HAVE_X11',
   '-DCANVAS_HAVE_DBUSMENU',
   '-DCANVAS_HAVE_RSVG',
 ]
 if get_option('tracy') != 'off'
-  if not import('fs').exists('third-party/tracy/public/TracyClient.cpp')
-    error('-Dtracy needs the Tracy submodule: git submodule update --init canvas/third-party/tracy')
+  if not import('fs').exists(meson.project_source_root() / 'third-party/tracy/public/TracyClient.cpp')
+    error('-Dtracy needs the Tracy submodule: git submodule update --init third-party/tracy')
   endif
   # Localhost only: the client otherwise listens on every interface, serving
   # the process's strings and timings to anyone who connects.
@@ -102,7 +109,7 @@ if get_option('tracy') != 'off'
     canvas_defines += ['-DTRACY_ON_DEMAND']
   endif
   # rdtsc only where the kernel trusts the TSC itself; otherwise zones jump by
-  # the warp between cores. See `tracyTimer` in canvas/Package.swift for why
+  # the warp between cores. See `tracyTimer` in Package.swift for why
   # DISALLOW_HW_TIMER and not TIMER_FALLBACK.
   clocksource = run_command('cat',
     '/sys/devices/system/clocksource/clocksource0/current_clocksource',
@@ -137,6 +144,7 @@ draw_arena_test = executable(
   'draw_arena_test',
   ['tests/draw_arena_test.cpp', 'src/ipc/draw_arena.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   build_by_default: false,
 )
 test('draw arena', draw_arena_test)
@@ -145,6 +153,7 @@ pixel_arena_test = executable(
   'pixel_arena_test',
   ['tests/pixel_arena_test.cpp', 'src/ipc/pixel_arena.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   build_by_default: false,
 )
 test('pixel arena', pixel_arena_test)
@@ -153,6 +162,7 @@ font_digest_test = executable(
   'font_digest_test',
   ['tests/font_digest_test.cpp', 'src/render/font_key.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   build_by_default: false,
 )
 test('font digest', font_digest_test)
@@ -161,6 +171,7 @@ exif_test = executable(
   'exif_test',
   ['tests/exif_test.cpp', 'src/render/exif.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   build_by_default: false,
 )
 test('exif', exif_test)
@@ -169,6 +180,7 @@ raw_preview_test = executable(
   'raw_preview_test',
   ['tests/raw_preview_test.cpp', 'src/render/raw_preview.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   build_by_default: false,
 )
 test('raw preview', raw_preview_test)
@@ -177,6 +189,7 @@ frame_damage_test = executable(
   'frame_damage_test',
   ['tests/frame_damage_test.cpp', 'src/render/frame_damage.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   build_by_default: false,
 )
 test('frame damage', frame_damage_test)
@@ -188,6 +201,7 @@ font_hinting_test = executable(
   'font_hinting_test',
   ['tests/font_hinting_test.cpp', 'src/render/font.cpp', 'src/render/font_key.cpp'],
   include_directories: canvas_includes,
+  cpp_args: canvas_third_party_args,
   dependencies: [dependency('freetype2'), dependency('harfbuzz')],
   build_by_default: false,
 )
