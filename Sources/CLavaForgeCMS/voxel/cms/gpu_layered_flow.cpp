@@ -332,6 +332,7 @@ void GpuLayeredFlow::download(const LayeredFlow& flow, const std::vector<u32>& t
     const float* fl = fluxes + idx * kPortals;
     for (u32 i = 0; i < kPortals; ++i) t.portals[i].fluxQ = fl[i];
     t.deviceOnly = false;
+    t.cpuHadWater = t.hasWater;
   });
 }
 
@@ -623,6 +624,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     const float maxDh = std::bit_cast<float>(row[6]);
     const u32 hasTrade = row[7];
 
+    const bool hadWater = t.hasWater;
     awakeMassQ += mass;
     awakeWet += wetCols;
     maxSpeed = std::max(maxSpeed, double(speed));
@@ -630,6 +632,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     t.cachedWetCols = wetCols;
     t.hasWater = mass > 0;
     t.deviceOnly = true;
+    if (t.hasWater || hadWater) ++t.gen;
     if (hasTrade) tradeTiles.push_back(tid);
 
     if (set.sleepTicks > 0 && double(maxFlux) < set.sleepFlux && double(maxDh) < set.sleepHead) {
@@ -655,12 +658,24 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     const auto* ev = static_cast<const GpuDropEvent*>(readback_.mapped);
     flow.drops_.reserve(flow.drops_.size() + dropCount);
     for (u32 i = 0; i < dropCount; ++i) {
-      flow.drops_.push_back({
-          vec3(ev[i].posQ[0], ev[i].posQ[1], ev[i].posQ[2]),
-          vec3(ev[i].velSrc[0], ev[i].velSrc[1], ev[i].velSrc[2]),
-          std::bit_cast<u32>(ev[i].posQ[3]),
-          std::bit_cast<u32>(ev[i].velSrc[3]),
-      });
+      const u32 waterQ = std::bit_cast<u32>(ev[i].posQ[3]);
+      const u32 srcPortal = std::bit_cast<u32>(ev[i].velSrc[3]);
+      vec3 dPos(ev[i].posQ[0], ev[i].posQ[1], ev[i].posQ[2]);
+      vec3 dVel(ev[i].velSrc[0], ev[i].velSrc[1], ev[i].velSrc[2]);
+      if (flow.isPlanet()) {
+        // Transform shader's (axis, col, elev, vTan) drop event into 3D planet space.
+        const u32 edgeSlot = srcPortal / LayeredFlow::kMaxPortals;
+        const u32 ownerTid = edgeSlot / (2u * LayeredFlow::kTileCols);
+        const u32 rem = edgeSlot % (2u * LayeredFlow::kTileCols);
+        const u32 axis = rem / LayeredFlow::kTileCols;
+        const u32 colA = rem % LayeredFlow::kTileCols;
+        const i32 lxA = i32(colA % LayeredFlow::kTileSide);
+        const i32 lzA = i32(colA / LayeredFlow::kTileSide);
+        const float vTan = axis == 0 ? ev[i].velSrc[0] : ev[i].velSrc[2];
+        if (ownerTid < flow.tiles_.size())
+          flow.portalDropPosVel(ownerTid, axis, lxA, lzA, ev[i].posQ[1], vTan, dPos, dVel);
+      }
+      flow.drops_.push_back({dPos, dVel, waterQ, srcPortal});
     }
   }
 

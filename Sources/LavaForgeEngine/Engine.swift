@@ -185,10 +185,13 @@ final class Engine: @unchecked Sendable {
     /// about a second.
     private static let waterMapLevel: UInt32 = 4
     private static let surfaceFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_SURFACE_FLOW"] == "1"
+    /// LAVA_FORGE_HYBRID_WATER=1: Forge Planetary Water v2 (2.5D Multi-Layer
+    /// SWE + Bounded GPU MLS-MPM splashes, docs/forge-water-v2.md).
+    static let hybridWater = ProcessInfo.processInfo.environment["LAVA_FORGE_HYBRID_WATER"] == "1"
     /// LAVA_FORGE_VOLUME_FLOW=1: the sculpt brush's fourth op pours water
     /// into the volumetric solver, the only way 3D water appears until the
     /// lakes can hand theirs over (docs/forge-water.md, W5).
-    static let volumeFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1"
+    static let volumeFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" || hybridWater
     private static let floodTick = 0.05 // the solver's tick (lf_cms_flood_step)
     /// Cell spacing for volumetric water in metres (default 1.0 m: 8× fewer
     /// cells and 2× larger CFL steps than 0.5 m; set

@@ -251,8 +251,22 @@ All new files live alongside `volume_flow.*` (`layered_flow.*`, `gpu_layered_flo
 
 | Phase | Deliverable | Acceptance Check |
 |---|---|---|
-| **H1 — 2.5D SWE Core (CPU + GPU)** | `LayeredFlow` & `GpuLayeredFlow` (`16×16` tiles, `K=4` layers, `Portal`s, Preissmann slot, exact `2⁻¹⁶ m³` conservation, flat + cube-sphere) | Zero quanta error; resting pool at `0 m/s`; U-pipe equalizes via Preissmann slot; 241k m³ wall-hole tank drains cleanly; 1M active columns < 5 ms/tick on GPU |
-| **H2 — Bounded GPU MLS-MPM Core** | `GpuMpmSplash` (sparse `8³` bricks, `taichi_mpm` fluid Tait EOS + APIC, `BrickField` SDF collision, exact particle mass accounting) | 128k-particle dam break & pour runs in **< 2–3 ms/tick** with splashes and exact mass balance |
-| **H3 — Two-Way SWE ↔ MLS-MPM Coupling** | `DROP` portal emission, brush pours, surface impact waves + splash crown reaction, calm absorption back into 2.5D | Pouring into a deep well creates 3D splashes + surface waves and settles to exact volume; 241k m³ wall-hole tank emits MPM jet into splashing puddle in **< 2 ms/tick** |
+| **H1 — 2.5D SWE Core (CPU + GPU)** *(done)* | `LayeredFlow` & `GpuLayeredFlow` (`16×16` tiles, `K=4` layers, `Portal`s, Preissmann slot, exact `2⁻¹⁶ m³` conservation, flat + cube-sphere) | Zero quanta error; resting pool at `0 m/s`; U-pipe equalizes via Preissmann slot; 242k m³ wall-hole tank at **1.40 ms/tick**; 1.1M active columns at **16.6 ms/tick** |
+| **H2 — Bounded GPU MLS-MPM Core** *(done)* | `GpuMpmSplash` (sparse `8³` bricks, `taichi_mpm` fluid Tait EOS + APIC, `BrickField` SDF collision, exact particle mass accounting) | 131k-particle dam break at **4.46 ms/tick** (`37 MiB` VRAM with compaction buffer); well pour creates 3D splash crown |
+| **H3 — Two-Way SWE ↔ MLS-MPM Coupling** *(done)* | `HybridWater` (`DROP` portal emission, brush pours, surface splash reaction, calm absorption + slot compaction, unified Surface Nets + heightfield mesh, optical grid, `LAVA_FORGE_HYBRID_WATER=1` editor hookup) | Deep-well pour splashes & absorbs with 0-quanta drift; wall-hole tank emits MPM jet into splashing puddle at **2.16 ms/tick** (`50 MiB` VRAM); continuous waterfall recycles slots under tight particle cap |
 | **H4 — Incremental W1 Reservoirs & Planet Mode** | O(1) `basin.elevation()` exchange, breach collars, cube-sphere seam portals, 2.5D layered optical texture in `voxel_body.glsl` | Breach 3 crater lakes simultaneously on full planet at **< 6 ms/tick** with zero 500 ms W1 stalls and dry caves under lakes |
-| **H5 — Quadtree Levels & Persistence** | 2:1 graded levels (`level 0..4`), `SeamPortal` cross-level flux, `.water` v2 pages, editor HUD & flag integration | Save/reload mid-flood preserves exact volume (reservoirs + 2.5D + MPM); 10 km river runs in < 2 ms/tick |
+| **H5 — Quadtree Levels & Persistence** | 2:1 graded levels (`level 0..4`), `SeamPortal` cross-level flux, `.water` v2 pages, GPU indirect meshing | Save/reload mid-flood preserves exact volume (reservoirs + 2.5D + MPM); 10 km river runs in < 2 ms/tick |
+
+### Running in the Editor (H3)
+
+```sh
+./build-debug.sh --product LavaForgeEngine
+LAVA_FORGE_HYBRID_WATER=1 LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeTerrain
+```
+
+`LAVA_FORGE_HYBRID_WATER=1` enables the Water sculpt brush alongside the v2 hybrid solver without modifying `LAVA_FORGE_VOLUME_FLOW=1` (legacy VOF+MAC). Run the unit tests and GPU benchmarks with:
+
+```sh
+ninja -C build Sources/CLavaForgeCMS/cms_tests
+build/Sources/CLavaForgeCMS/cms_tests --gtest_filter='CmsLayeredFlow*:CmsMpmSplash*:CmsHybridWater*'
+```

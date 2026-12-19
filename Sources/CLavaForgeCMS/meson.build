@@ -52,6 +52,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
     'voxel/cms/layered_flow.cpp',
     'voxel/cms/gpu_layered_flow.cpp',
     'voxel/cms/gpu_mpm_splash.cpp',
+    'voxel/cms/hybrid_water.cpp',
     'voxel/cms/gpu_buffer.cpp',
     'voxel/cms/parallel.cpp',
     # The renderer's copy, for the tests and tools (CLavaVma in SwiftPM).
@@ -85,6 +86,7 @@ if gtest_dep.found() and gmock_dep.found() and vulkan_dep.found()
       'tests/test_volume_levels.cpp',
       'tests/test_layered_flow.cpp',
       'tests/test_mpm_splash.cpp',
+      'tests/test_hybrid_water.cpp',
     ] + cms_sources,
     cpp_args: cms_third_party_args + ['-DFORGE_RECIPE_DIR="' + (meson.project_source_root() / 'Examples/ForgeProcedural') + '"'],
     include_directories: cms_inc,

@@ -1,0 +1,373 @@
+// Forge Planetary Water v2 (Phase H3): End-to-end two-way SWE <-> MLS-MPM
+// coupling, surface meshing, optical grid, slot recycling, and benchmarks.
+
+#include "headless_gpu.hpp"
+
+#include "voxel/cms/hybrid_water.hpp"
+#include "voxel/sdf.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+
+using namespace cms;
+
+namespace {
+
+struct Box {
+  vec3 lo, hi;
+  float sdf(const vec3& p) const { return sdf::box(p, 0.5f * (lo + hi), 0.5f * (hi - lo)); }
+};
+
+DensityFn terrainWithBlocks(std::vector<Box> solids, std::vector<Box> carves) {
+  return [solids = std::move(solids), carves = std::move(carves)](const vec3& p) {
+    float d = p.y;
+    for (const auto& s : solids) d = std::min(d, s.sdf(p));
+    for (const auto& c : carves) d = std::max(d, -c.sdf(p));
+    return d;
+  };
+}
+
+void checkExactHybridBudget(const HybridWater& hw) {
+  const i64 expected = i64(hw.addedQuanta()) + hw.exchangedQuanta();
+  const i64 held = i64(hw.storedQuanta() + hw.pendingQuanta());
+  EXPECT_EQ(held, expected);
+}
+
+} // namespace
+
+TEST(CmsHybridWater, PourIntoDeepWellSplashesAndAbsorbsExactly) {
+  REQUIRE_GPU();
+  // Deep 20 m stone well [-8..8] x [0..24] x [-8..8] carved into a rock slab.
+  auto well = [](const vec3& p) {
+    return -sdf::box(p, vec3(0.0f, 12.0f, 0.0f), vec3(8.0f, 12.0f, 8.0f));
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 26.0;
+  s.absorbTime = 0.25f;
+
+  HybridWater hw(well, s, &test::headless().ctx);
+  // Deep bulk water sits cheaply in 2.5D SWE (16x16x12 m = 3,072 m^3 in 1 layer/col!).
+  const double baseVol = hw.fillBox({-8, 0, -8}, {8, 12, 8});
+  ASSERT_NEAR(baseVol, 16.0 * 16.0 * 12.0, 2.0);
+  checkExactHybridBudget(hw);
+
+  // Pour a 2.5 m radius sphere into the well from 5 m above its surface -> MLS-MPM!
+  const double pourVol = hw.pourSphere(vec3(0.0f, 17.0f, 0.0f), 2.5f);
+  ASSERT_GT(pourVol, 50.0);
+  ASSERT_GT(hw.mpm()->particleCount(), 1000u);
+  checkExactHybridBudget(hw);
+
+  // Mid-splash (0.6 s): MPM particles are splashing on the 2.5D surface & meshing works!
+  hw.advance(12);
+  checkExactHybridBudget(hw);
+  const auto midMesh = hw.buildSurface();
+  EXPECT_GT(midMesh.indices.size(), 100u);
+  const auto midGrid = hw.buildGrid(vec3(0.0f, 12.0f, 0.0f));
+  EXPECT_FALSE(midGrid.empty());
+
+  // Settle (3.0 s more): calm splash particles absorb back into the 2.5D well!
+  hw.advance(60);
+  checkExactHybridBudget(hw);
+  EXPECT_GT(hw.sweStoredQuanta(), u64(std::llround(baseVol / HybridWater::kQuantum)) + 1000u)
+      << "absorbed MPM pour must raise the 2.5D well volume";
+  EXPECT_LT(hw.stats().mpmParticles, 500u) << "calm splash particles should absorb back into 2.5D SWE";
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, TankWithWallHoleEmitsMpmJetAndFormsPuddle) {
+  REQUIRE_GPU();
+  // Exact Screenshot 2 scenario: raised stone block [0..60] x [0..24] x [0..60],
+  // tank cavity [8..52] x [0..24] x [8..52], submerged wall tunnel [52..60] x [4..7] x [28..32].
+  auto scene = terrainWithBlocks(
+      {{vec3(0, 0, 0), vec3(60, 24, 60)}},
+      {{vec3(8, 0, 8), vec3(52, 30, 52)}, {vec3(51, 4, 28), vec3(61, 7, 32)}});
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 30.0;
+  s.absorbTime = 0.25f;
+
+  HybridWater hw(scene, s, &test::headless().ctx);
+  hw.activateBox(-4, -4, 76, 64);
+  const double filled = hw.fillBox({8, 0, 8}, {52, 18, 52});
+  ASSERT_NEAR(filled, 44.0 * 44.0 * 18.0, 200.0);
+
+  // Advance 5.0 simulated seconds (100 ticks):
+  // Tank -> Preissmann wall tunnel -> DROP portal -> MLS-MPM arcing jet -> splash & absorb -> snow puddle!
+  u32 peakMpmParticles = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int step = 0; step < 20; ++step) {
+    hw.advance(5);
+    checkExactHybridBudget(hw);
+    peakMpmParticles = std::max(peakMpmParticles, hw.stats().mpmParticles);
+  }
+  const double avgMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 100.0;
+
+  const double outsidePuddle = hw.swe().volumeInBox(60.0, 0.0, 96.0, 60.0);
+  const auto surf = hw.buildSurface();
+  const auto grid = hw.buildGrid(vec3(60.0f, 5.0f, 30.0f));
+
+  std::printf("[Bench] Hybrid wall-hole tank (SWE tiles=%zu, peak MPM=%u, puddle=%.1f m^3, mesh=%zu tris): "
+              "%.3f ms/tick (VRAM=%.1f MiB)\n",
+              hw.stats().activeSweTiles, peakMpmParticles, outsidePuddle, surf.indices.size() / 3, avgMs,
+              double(hw.stats().deviceBytes) / (1024.0 * 1024.0));
+
+  EXPECT_GT(peakMpmParticles, 200u) << "wall hole must emit live MLS-MPM jet particles";
+  EXPECT_GT(outsidePuddle, 20.0) << "MPM jet must land and absorb into the outside 2.5D puddle";
+  EXPECT_GT(surf.indices.size(), 1000u);
+  EXPECT_FALSE(grid.empty());
+  EXPECT_LT(avgMs, 15.0);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, ContinuousWaterfallRecyclesMpmSlotsUnderTightCap) {
+  REQUIRE_GPU();
+  // Elevated ledge [8..24] x [6..20] x [8..24] pouring continuously onto y=0 floor
+  // with a tight 2,048-particle MPM cap so slot compaction & overflow fallback are exercised!
+  auto ledge = terrainWithBlocks({{vec3(8, 0, 8), vec3(24, 6, 24)}}, {});
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 2048;
+  s.mpmMaxBricks = 512;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 24.0;
+  s.absorbTime = 0.15f;
+
+  HybridWater hw(ledge, s, &test::headless().ctx);
+  hw.activateBox(0, 0, 32, 32);
+  hw.fillBox({8, 6, 8}, {24, 10, 24});
+
+  hw.advance(80); // 4.0 simulated seconds
+  checkExactHybridBudget(hw);
+  EXPECT_LE(hw.mpm()->particleCount(), s.mpmMaxParticles);
+  EXPECT_GT(hw.swe().volumeInBox(-8.0, -8.0, 8.0, 32.0), 50.0);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, CarveNearDryTerrainIsFastAndLazy) {
+  test::gValidationErrors = 0;
+  std::atomic<u64> samples{0};
+  auto makeDensity = [&](float pitDepth) -> DensityFn {
+    return [&samples, pitDepth](const vec3& p) {
+      samples.fetch_add(1, std::memory_order_relaxed);
+      float d = float(p.y);
+      if (pitDepth > 0.0f) {
+        const float dx = float(p.x) - 16.0f, dz = float(p.z) - 16.0f;
+        const float r = std::hypot(dx, dz);
+        if (r < 6.0f) d = std::max(d, float(p.y) + pitDepth);
+      }
+      return d;
+    };
+  };
+
+  // Large +/-1024 m extent simulating a full world volume.
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -1024.0;
+  s.scanMaxY = 1024.0;
+
+  HybridWater hw(makeDensity(0.0f), s, &test::headless().ctx);
+  hw.activateBox3D({0.0, -8.0, 0.0}, {64.0, 8.0, 64.0});
+  samples.store(0);
+
+  // Simulate a brush stroke logging 15 overlapping 11.6 m edit boxes while dry.
+  std::vector<std::array<double, 6>> stroke;
+  for (int i = 0; i < 15; ++i) {
+    const double cx = 12.0 + double(i) * 0.6;
+    stroke.push_back({cx - 5.8, -6.0, 10.2, cx + 5.8, 5.6, 21.8});
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  hw.setDensity(makeDensity(4.0f), stroke);
+  const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  const u64 carveSamples = samples.load();
+
+  std::printf("[Bench] 15-box brush carve (+/-1024 m world, dry): %.2f ms, %llu density samples, %u MPM SDF bricks\n",
+              ms, static_cast<unsigned long long>(carveSamples), hw.mpm()->sdfBrickCount());
+
+  // Lazy MPM SDF cache must allocate 0 bricks when there are no particles.
+  EXPECT_EQ(hw.mpm()->sdfBrickCount(), 0u);
+  // Band-limited + merged + column-scoped scan must stay far below old millions-of-samples cost.
+  EXPECT_LT(carveSamples, 30000ull);
+  EXPECT_LT(ms, 200.0f);
+
+  // Dry tick outputs must early-out with zero mesh/grid/wetBoxes.
+  hw.advance(2);
+  EXPECT_FALSE(hw.hasAnyWater());
+  EXPECT_TRUE(hw.buildSurface().indices.empty());
+  EXPECT_TRUE(hw.buildGrid(vec3(16.0f, 0.0f, 16.0f)).empty());
+  EXPECT_TRUE(hw.wetBoxes().empty());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, MpmSdfCacheEvictsAndStaysBoundedAcrossManyCarves) {
+  test::gValidationErrors = 0;
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 4096;
+  s.mpmMaxBricks = 256;
+  s.mpmMaxSdfBricks = 64; // tiny 512 KiB SDF brick cap to force heavy eviction
+  s.scanMinY = -8.0;
+  s.scanMaxY = 32.0;
+
+  auto flatFloor = [](const vec3& p) { return float(p.y); };
+  HybridWater hw(flatFloor, s, &test::headless().ctx);
+
+  // Sample > 30 distant regions (well above maxSdfBricks=64) to exercise FIFO eviction.
+  for (int i = 0; i < 30; ++i) {
+    const float ox = float(i) * 32.0f;
+    hw.mpm()->ensureSdf(flatFloor, vec3(ox, -2.0f, 0.0f), vec3(ox + 6.0f, 6.0f, 6.0f));
+    EXPECT_LE(hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks);
+  }
+  EXPECT_EQ(hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks);
+
+  // Now carve a brand-new raised floor at y = 4 at a fresh site, invalidate, pour, and verify
+  // particles collide cleanly with y = 4 (not falling through) and conserve exact mass!
+  auto raisedFloor = [](const vec3& p) { return float(p.y) - 4.0f; };
+  hw.setDensity(raisedFloor, {940.0, -4.0, -8.0}, {980.0, 16.0, 8.0});
+  const double added = hw.pourSphere(vec3(960.0f, 7.0f, 0.0f), 1.5f);
+  EXPECT_GT(added, 10.0);
+  hw.advance(25);
+
+  checkExactHybridBudget(hw);
+  EXPECT_LE(hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks);
+  // All remaining MPM particles should stay above the raised floor y = 4 (within 1.5*dx margin).
+  for (const auto& p : hw.mpm()->downloadParticles()) {
+    EXPECT_GT(float(p.pos.y), 3.0f);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetEquatorRadialDrainageAndLakeReservoir) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 1000.0;
+
+  // Spherical planet of radius 1000 m with a carved pit on the +X equator (y < -2, |z| < 8).
+  // Lake sits on the +X equator for y >= 0 at elevation +2 m above datum.
+  auto planetDensity = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    float elev = r - float(kRadius);
+    // Raised shelf at +2 m outside the pit, carved basin down to -5 m for y in [-14, -2], |z| < 6.
+    const bool inPit = float(p.x) > 900.0f && float(p.y) >= -14.0f && float(p.y) <= -1.0f &&
+                       std::abs(float(p.z)) <= 6.0f;
+    const bool inLake = float(p.x) > 900.0f && float(p.y) >= 0.0f && float(p.y) <= 14.0f &&
+                        std::abs(float(p.z)) <= 6.0f;
+    const float ground = inPit ? -5.0f : (inLake ? -1.0f : 4.0f);
+    // Open channel connecting lake (y >= 0) to pit (y <= -1) at y in [-1, 0], |z| <= 4.
+    const bool inChannel = float(p.x) > 900.0f && float(p.y) >= -1.0f && float(p.y) <= 0.0f &&
+                           std::abs(float(p.z)) <= 4.0f;
+    const float g = inChannel ? -1.0f : ground;
+    return elev - g;
+  };
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.scanMinY = -64.0;
+  s.scanMaxY = 64.0;
+
+  HybridWater hw(planetDensity, s, &test::headless().ctx);
+  EXPECT_TRUE(hw.swe().isPlanet());
+  EXPECT_GT(hw.swe().settings().planetFaceTiles, 0u);
+
+  // Standing lake on the +X equator for upDir.y > 0 at elevation +2 m, bed -4 m.
+  hw.setReservoir3D([](const vec3&, const vec3& upDir) -> std::optional<LayeredFlow::Standing> {
+    if (float(upDir.x) > 0.9f && float(upDir.y) >= 0.0f && float(upDir.y) <= 0.015f &&
+        std::abs(float(upDir.z)) <= 0.008f) {
+      return LayeredFlow::Standing{1u, 2.0, -4.0};
+    }
+    return std::nullopt;
+  });
+
+  // Activate around the +X equator (1000, 0, 0).
+  hw.activateBox3D({985.0, -18.0, -12.0}, {1015.0, 18.0, 12.0});
+  hw.advance(40); // 2.0 simulated seconds
+
+  checkExactHybridBudget(hw);
+  EXPECT_GT(hw.exchanged(), 10.0) << "lake reservoir on planet equator should drain into carved pit";
+  EXPECT_GT(hw.stored(), 10.0);
+
+  // Surface mesh must live on the +X equator (r ~= 1000, x > 980) with radial outward normals!
+  const VolumeSurface surf = hw.buildSurface();
+  EXPECT_GT(surf.indices.size(), 12u);
+  for (size_t i = 0; i < surf.positions.size(); ++i) {
+    const vec3& p = surf.positions[i];
+    const float r = float(hlslpp::length(p));
+    EXPECT_GT(r, 990.0f);
+    EXPECT_LT(r, 1015.0f);
+    EXPECT_GT(float(p.x), 980.0f);
+  }
+  // Second buildSurface() without stepping must hit the tile mesh cache and match identically.
+  const VolumeSurface surf2 = hw.buildSurface();
+  EXPECT_EQ(surf2.positions.size(), surf.positions.size());
+  EXPECT_EQ(surf2.indices.size(), surf.indices.size());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, LargeLakeReservoirDoesNotExpandOrWakeWholeLake) {
+  test::gValidationErrors = 0;
+  // Flat walled shore basin next to a 1 km x 1 km lake reservoir (2 m deep):
+  // Lake sits inside x in [0, 1000], z in [0, 1000] bounded by terrain banks at y = 6 m,
+  // with a small carved shore pocket at x in [-5, 0], z in [0, 5].
+  auto density = [](const vec3& p) {
+    const bool inLake = float(p.x) >= 0.0f && float(p.x) <= 1000.0f &&
+                        float(p.z) >= 0.0f && float(p.z) <= 1000.0f;
+    const bool inPocket = float(p.x) >= -5.0f && float(p.x) <= 0.0f &&
+                          float(p.z) >= 0.0f && float(p.z) <= 5.0f;
+    return (inLake || inPocket) ? float(p.y) : (float(p.y) - 6.0f);
+  };
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 12.0;
+
+  HybridWater hw(density, s, &test::headless().ctx);
+  // 1 km x 1 km standing lake reservoir on x in [0, 1000], z in [0, 1000] at level = 2.0 m.
+  hw.setReservoir([](double x, double z) -> std::optional<LayeredFlow::Standing> {
+    if (x >= 0.0 && x <= 1000.0 && z >= 0.0 && z <= 1000.0)
+      return LayeredFlow::Standing{1u, 2.0, -4.0};
+    return std::nullopt;
+  });
+
+  // Fill the shore pocket to lake level (2.0 m) so it equilibrates with the 1 km reservoir.
+  hw.activateBox(-6.0, -2.0, 6.0, 6.0);
+  hw.fillBox({-5.0, 0.0, 0.0}, {0.0, 2.0, 5.0});
+
+  const auto t0 = std::chrono::steady_clock::now();
+  hw.advance(80); // 4.0 simulated seconds: wet tile sleeps at tick 20, then neighbors sleep at tick 40
+  const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+  std::printf("[Bench] 1km x 1km lake + shore pocket (80 ticks): %.2f ms/tick, tiles=%zu, sleeping=%zu, active=%zu\n",
+              ms / 80.0f, hw.stats().sweTiles, hw.stats().sleepingSweTiles, hw.stats().activeSweTiles);
+
+  checkExactHybridBudget(hw);
+  // Tile count MUST stay tiny around the shore pocket — never expanding across the 1 km lake!
+  EXPECT_LT(hw.stats().sweTiles, 20u);
+  // Tiles must settle and go to sleep!
+  EXPECT_GT(hw.stats().sleepingSweTiles, 0u);
+  EXPECT_EQ(hw.stats().activeSweTiles, 0u);
+  // wetBoxes must cover only the shore solver tiles, NOT the 1 km lake.
+  for (const auto& b : hw.wetBoxes()) {
+    EXPECT_LT(b[3], 64.0f);
+    EXPECT_LT(b[5], 64.0f);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

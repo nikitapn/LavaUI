@@ -24,6 +24,7 @@ enum Pass : u32 {
   P_MPM_GRID = 5,
   P_MPM_G2P = 6,
   P_MPM_SUMMARY = 7,
+  P_MPM_COMPACT = 8,
 };
 
 enum Binding : u32 {
@@ -37,6 +38,9 @@ enum Binding : u32 {
   B_SDF_KEY = 8,
   B_SDF_VAL = 9,
   B_SDF_NODE = 10,
+  B_SURF_MAP = 11,
+  B_ABSORB = 12,
+  B_PARTICLES_TMP = 13,
 };
 
 constexpr u32 kEmptyKey = 0xFFFFFFFFu;
@@ -51,6 +55,12 @@ struct GpuMpmParticle {
 };
 static_assert(sizeof(GpuMpmParticle) == 80);
 
+struct GpuAbsorbEvent {
+  float posQ[4];
+  float velPad[4];
+};
+static_assert(sizeof(GpuAbsorbEvent) == 32);
+
 struct GpuMpmParams {
   u32   particleCount, hashMask, maxBricks, sdfHashMask;
   float dx, invDx, dt, quantum;
@@ -59,8 +69,10 @@ struct GpuMpmParams {
   float eosParams[4];  // x: gamma, y: viscosity, z: airDrag, w: speedLimit
   float boundsMin[4];  // xyz: min, w: enabled (> 0.5)
   float boundsMax[4];  // xyz: max, w: wallFriction
+  float surfOrigin[4]; // x: ox, y: oz, z: spacing, w: enabled (> 0.5)
+  float surfParams[4]; // x: nx, y: nz, z: absorbTime, w: maxAbsorb
 };
-static_assert(sizeof(GpuMpmParams) == 112);
+static_assert(sizeof(GpuMpmParams) == 144);
 
 u32 packBrick(i32 bx, i32 by, i32 bz) {
   const i32 ux = bx + kCoordBias, uy = by + kCoordBias, uz = bz + kCoordBias;
@@ -192,6 +204,9 @@ GpuMpmSplash::GpuMpmSplash(const ComputeContext& ctx, Settings settings) : ctx_(
   make(device_[B_SDF_KEY], VkDeviceSize(sdfHashSize_) * sizeof(u32), storage, Memory::Resident);
   make(device_[B_SDF_VAL], VkDeviceSize(sdfHashSize_) * sizeof(u32), storage, Memory::Resident);
   make(device_[B_SDF_NODE], kBrickCells * 16, storage, Memory::Resident);
+  make(device_[B_SURF_MAP], 64, storage, Memory::Resident);
+  make(device_[B_ABSORB], VkDeviceSize(kMaxAbsorb) * sizeof(GpuAbsorbEvent), storage, Memory::Resident);
+  make(device_[B_PARTICLES_TMP], VkDeviceSize(set_.maxParticles) * sizeof(GpuMpmParticle), storage, Memory::Resident);
   sdfBrickCap_ = 1;
 
   ensureReadback(64);
@@ -273,50 +288,184 @@ void GpuMpmSplash::setBounds(const vec3& lo, const vec3& hi) {
 
 void GpuMpmSplash::clearBounds() { hasBounds_ = false; }
 
-void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi) {
+void GpuMpmSplash::invalidateSdf(const vec3& lo, const vec3& hi) {
+  if (sdfKeyToSlot_.empty()) return;
+  const float span = float(kBrickSide) * set_.dx;
+  const i32 bx0 = i32(std::floor((float(lo.x) - float(set_.gridOrigin.x)) / span)) - 1;
+  const i32 by0 = i32(std::floor((float(lo.y) - float(set_.gridOrigin.y)) / span)) - 1;
+  const i32 bz0 = i32(std::floor((float(lo.z) - float(set_.gridOrigin.z)) / span)) - 1;
+  const i32 bx1 = i32(std::floor((float(hi.x) - float(set_.gridOrigin.x)) / span)) + 1;
+  const i32 by1 = i32(std::floor((float(hi.y) - float(set_.gridOrigin.y)) / span)) + 1;
+  const i32 bz1 = i32(std::floor((float(hi.z) - float(set_.gridOrigin.z)) / span)) + 1;
+
+  // Guard against giant sentinel reset boxes (e.g. +/-1e30 on field reload).
+  const i64 countX = i64(bx1) - i64(bx0) + 1;
+  const i64 countY = i64(by1) - i64(by0) + 1;
+  const i64 countZ = i64(bz1) - i64(bz0) + 1;
+  if (countX <= 0 || countY <= 0 || countZ <= 0) return;
+  if (countX > 256 || countY > 256 || countZ > 256 || countX * countY * countZ > i64(sdfKeyToSlot_.size()) * 4) {
+    // Faster to iterate live bricks or clear everything if huge.
+    if (countX > 100000 || countY > 100000 || countZ > 100000) {
+      clearSdfCache();
+      return;
+    }
+  }
+
+  for (i32 bz = bz0; bz <= bz1; ++bz)
+    for (i32 by = by0; by <= by1; ++by)
+      for (i32 bx = bx0; bx <= bx1; ++bx) {
+        const u32 key = packBrick(bx, by, bz);
+        if (key == kEmptyKey) continue;
+        const auto it = sdfKeyToSlot_.find(key);
+        if (it == sdfKeyToSlot_.end()) continue;
+        const u32 slotId = it->second;
+        sdfKeyToSlot_.erase(it);
+        sdfSlotKey_[slotId] = kEmptyKey;
+        freeSdfSlots_.push_back(slotId);
+        sdfTableDirty_ = true;
+      }
+}
+
+void GpuMpmSplash::clearSdfCache() {
+  if (sdfKeyToSlot_.empty() && freeSdfSlots_.size() == sdfSlotKey_.size()) return;
+  sdfKeyToSlot_.clear();
+  freeSdfSlots_.clear();
+  for (u32 i = 0; i < sdfSlotKey_.size(); ++i) {
+    sdfSlotKey_[i] = kEmptyKey;
+    freeSdfSlots_.push_back(i);
+  }
+  sdfEvictCursor_ = 0;
+  sdfTableDirty_ = true;
+}
+
+void GpuMpmSplash::flushSdfTable() {
+  if (!sdfTableDirty_) return;
+  std::fill(sdfHashKey_.begin(), sdfHashKey_.end(), kEmptyKey);
+  std::fill(sdfHashVal_.begin(), sdfHashVal_.end(), 0u);
+  const u32 mask = sdfHashSize_ - 1;
+  for (const auto& [key, slotId] : sdfKeyToSlot_) {
+    u32 slot = hashOf(key) & mask;
+    for (u32 probe = 0; probe < 64; ++probe) {
+      if (sdfHashKey_[slot] == kEmptyKey) {
+        sdfHashKey_[slot] = key;
+        sdfHashVal_[slot] = slotId;
+        break;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+  const VkDeviceSize tableBytes = VkDeviceSize(sdfHashSize_) * sizeof(u32);
+  ensureStaging(2 * tableBytes);
+  auto* staged = static_cast<u8*>(staging_.mapped);
+  std::memcpy(staged, sdfHashKey_.data(), tableBytes);
+  std::memcpy(staged + tableBytes, sdfHashVal_.data(), tableBytes);
+
+  check(vkResetCommandBuffer(cmd_, 0), "sdf tbl reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "sdf tbl begin");
+  const VkBufferCopy cKey{0, 0, tableBytes};
+  const VkBufferCopy cVal{tableBytes, 0, tableBytes};
+  vkCmdCopyBuffer(cmd_, staging_.buffer, device_[B_SDF_KEY].buffer, 1, &cKey);
+  vkCmdCopyBuffer(cmd_, staging_.buffer, device_[B_SDF_VAL].buffer, 1, &cVal);
+  check(vkEndCommandBuffer(cmd_), "sdf tbl end");
+  submit(cmd_);
+  sdfTableDirty_ = false;
+}
+
+void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi, bool onlyMissing) {
   density_ = std::move(density);
   if (!density_) return;
 
+  const u32 maxSlots = std::max(1u, set_.maxSdfBricks);
   const float span = float(kBrickSide) * set_.dx;
-  const i32 bx0 = i32(std::floor((lo.x - set_.gridOrigin.x) / span)) - 1;
-  const i32 by0 = i32(std::floor((lo.y - set_.gridOrigin.y) / span)) - 1;
-  const i32 bz0 = i32(std::floor((lo.z - set_.gridOrigin.z) / span)) - 1;
-  const i32 bx1 = i32(std::floor((hi.x - set_.gridOrigin.x) / span)) + 1;
-  const i32 by1 = i32(std::floor((hi.y - set_.gridOrigin.y) / span)) + 1;
-  const i32 bz1 = i32(std::floor((hi.z - set_.gridOrigin.z) / span)) + 1;
+  const i32 bx0 = i32(std::floor((float(lo.x) - float(set_.gridOrigin.x)) / span)) - 1;
+  const i32 by0 = i32(std::floor((float(lo.y) - float(set_.gridOrigin.y)) / span)) - 1;
+  const i32 bz0 = i32(std::floor((float(lo.z) - float(set_.gridOrigin.z)) / span)) - 1;
+  const i32 bx1 = i32(std::floor((float(hi.x) - float(set_.gridOrigin.x)) / span)) + 1;
+  const i32 by1 = i32(std::floor((float(hi.y) - float(set_.gridOrigin.y)) / span)) + 1;
+  const i32 bz1 = i32(std::floor((float(hi.z) - float(set_.gridOrigin.z)) / span)) + 1;
+
+  struct Candidate {
+    i32 bx, by, bz;
+    u32 key;
+    float dist2;
+  };
+  const vec3 mid = 0.5f * (lo + hi);
+  std::vector<Candidate> cands;
+  for (i32 bz = bz0; bz <= bz1; ++bz)
+    for (i32 by = by0; by <= by1; ++by)
+      for (i32 bx = bx0; bx <= bx1; ++bx) {
+        const u32 key = packBrick(bx, by, bz);
+        if (key == kEmptyKey) continue;
+        if (onlyMissing && sdfKeyToSlot_.contains(key)) continue;
+        const vec3 c = set_.gridOrigin + vec3(float(bx) + 0.5f, float(by) + 0.5f, float(bz) + 0.5f) * span;
+        const vec3 d = c - mid;
+        cands.push_back({bx, by, bz, key, float(d.x * d.x + d.y * d.y + d.z * d.z)});
+      }
+  if (cands.empty()) return;
+  if (cands.size() > maxSlots) {
+    // Keep the bricks closest to the requested center when the box exceeds the cache cap.
+    std::nth_element(cands.begin(), cands.begin() + maxSlots, cands.end(),
+                     [](const Candidate& a, const Candidate& b) { return a.dist2 < b.dist2; });
+    cands.resize(maxSlots);
+  }
 
   struct Job {
     i32 bx, by, bz;
     u32 slotId;
   };
   std::vector<Job> jobs;
-  const u32 mask = sdfHashSize_ - 1;
-  for (i32 bz = bz0; bz <= bz1; ++bz)
-    for (i32 by = by0; by <= by1; ++by)
-      for (i32 bx = bx0; bx <= bx1; ++bx) {
-        const u32 key = packBrick(bx, by, bz);
-        if (key == kEmptyKey) continue;
-        u32 slot = hashOf(key) & mask;
-        u32 id = kEmptyKey;
-        for (u32 probe = 0; probe < 64; ++probe) {
-          if (sdfHashKey_[slot] == key) {
-            id = sdfHashVal_[slot];
-            break;
-          }
-          if (sdfHashKey_[slot] == kEmptyKey) {
-            id = sdfBrickCount_++;
-            sdfHashKey_[slot] = key;
-            sdfHashVal_[slot] = id;
-            break;
-          }
-          slot = (slot + 1) & mask;
+  jobs.reserve(cands.size());
+  std::vector<u8> usedInBatch(maxSlots, 0u);
+
+  // First pass: bind candidates that already own a slot so eviction never overwrites them.
+  std::vector<size_t> needAlloc;
+  for (size_t i = 0; i < cands.size(); ++i) {
+    if (const auto it = sdfKeyToSlot_.find(cands[i].key); it != sdfKeyToSlot_.end()) {
+      const u32 slotId = it->second;
+      usedInBatch[slotId] = 1u;
+      jobs.push_back({cands[i].bx, cands[i].by, cands[i].bz, slotId});
+    } else {
+      needAlloc.push_back(i);
+    }
+  }
+  for (size_t idx : needAlloc) {
+    const auto& cd = cands[idx];
+    u32 slotId = kEmptyKey;
+    if (!freeSdfSlots_.empty()) {
+      slotId = freeSdfSlots_.back();
+      freeSdfSlots_.pop_back();
+      sdfSlotKey_[slotId] = cd.key;
+      sdfKeyToSlot_.emplace(cd.key, slotId);
+    } else if (sdfSlotKey_.size() < maxSlots) {
+      slotId = u32(sdfSlotKey_.size());
+      sdfSlotKey_.push_back(cd.key);
+      sdfKeyToSlot_.emplace(cd.key, slotId);
+    } else {
+      // Bounded cache full: FIFO-evict an existing slot not already used in this batch.
+      for (u32 step = 0; step < maxSlots; ++step) {
+        const u32 cand = sdfEvictCursor_ % maxSlots;
+        sdfEvictCursor_ = (sdfEvictCursor_ + 1) % maxSlots;
+        if (!usedInBatch[cand]) {
+          slotId = cand;
+          break;
         }
-        if (id != kEmptyKey) jobs.push_back({bx, by, bz, id});
       }
+      if (slotId == kEmptyKey) continue;
+      const u32 oldKey = sdfSlotKey_[slotId];
+      if (oldKey != kEmptyKey) sdfKeyToSlot_.erase(oldKey);
+      sdfSlotKey_[slotId] = cd.key;
+      sdfKeyToSlot_.emplace(cd.key, slotId);
+    }
+    usedInBatch[slotId] = 1u;
+    jobs.push_back({cd.bx, cd.by, cd.bz, slotId});
+  }
   if (jobs.empty()) return;
 
-  if (sdfBrickCount_ > sdfBrickCap_) {
-    const u32 newCap = std::max(sdfBrickCount_, sdfBrickCap_ * 2u);
+  const u32 neededCap = u32(sdfSlotKey_.size());
+  if (neededCap > sdfBrickCap_) {
+    const u32 newCap = std::min(maxSlots, std::max(neededCap, sdfBrickCap_ * 2u));
     constexpr VkBufferUsageFlags storage =
         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
     Buffer old;
@@ -338,6 +487,23 @@ void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi)
     for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
     bindAll();
   }
+
+  // Rebuild clean open-addressing hash table (<= maxSdfBricks live entries, zero tombstones).
+  std::fill(sdfHashKey_.begin(), sdfHashKey_.end(), kEmptyKey);
+  std::fill(sdfHashVal_.begin(), sdfHashVal_.end(), 0u);
+  const u32 mask = sdfHashSize_ - 1;
+  for (const auto& [key, slotId] : sdfKeyToSlot_) {
+    u32 slot = hashOf(key) & mask;
+    for (u32 probe = 0; probe < 64; ++probe) {
+      if (sdfHashKey_[slot] == kEmptyKey) {
+        sdfHashKey_[slot] = key;
+        sdfHashVal_[slot] = slotId;
+        break;
+      }
+      slot = (slot + 1) & mask;
+    }
+  }
+  sdfTableDirty_ = false;
 
   const VkDeviceSize tableBytes = VkDeviceSize(sdfHashSize_) * sizeof(u32);
   const VkDeviceSize nodeBytes = VkDeviceSize(jobs.size()) * kBrickCells * 16;
@@ -450,17 +616,123 @@ double GpuMpmSplash::spawnParticles(const std::vector<Particle>& list) {
 
   particleCount_ += n;
   addedQ_ += addQ;
+  stats_.storedQuanta += addQ;
+  stats_.storedVolume = double(stats_.storedQuanta) * kQuantum;
+  stats_.activeParticles = particleCount_;
   return double(addQ) * kQuantum;
+}
+
+double GpuMpmSplash::spawnSphere(const vec3& center, float radius, const vec3& initialVel) {
+  if (!(radius > 0.0f) || particleCount_ >= set_.maxParticles) return 0.0;
+  const float sub = 0.5f * set_.dx;
+  const double pVol = double(sub) * double(sub) * double(sub);
+  const u32 pQuanta = std::max(1u, u32(std::llround(pVol / kQuantum)));
+  const float r2 = radius * radius;
+
+  std::vector<Particle> list;
+  for (float z = float(center.z) - radius + 0.5f * sub; z <= float(center.z) + radius; z += sub)
+    for (float y = float(center.y) - radius + 0.5f * sub; y <= float(center.y) + radius; y += sub)
+      for (float x = float(center.x) - radius + 0.5f * sub; x <= float(center.x) + radius; x += sub) {
+        if (particleCount_ + list.size() >= set_.maxParticles) break;
+        const float dx = x - float(center.x), dy = y - float(center.y), dz = z - float(center.z);
+        if (dx * dx + dy * dy + dz * dz > r2) continue;
+        const vec3 p(x, y, z);
+        if (density_ && density_(p) <= 0.0f) continue;
+        list.push_back({p, 1.0f, initialVel, 0.0f, pQuanta, 1u});
+      }
+  return spawnParticles(list);
+}
+
+void GpuMpmSplash::setSurfaceMap(float ox, float oz, float spacing, u32 nx, u32 nz,
+                                 const float* dataRgba4, float absorbTime) {
+  if (!nx || !nz || !dataRgba4 || !(spacing > 0.0f)) {
+    clearSurfaceMap();
+    return;
+  }
+  const VkDeviceSize bytes = VkDeviceSize(nx) * VkDeviceSize(nz) * 16;
+  if (device_[B_SURF_MAP].size < bytes) {
+    constexpr VkBufferUsageFlags storage =
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    destroy(device_[B_SURF_MAP]);
+    make(device_[B_SURF_MAP], std::max(bytes, device_[B_SURF_MAP].size * 2), storage, Memory::Resident);
+    deviceBytes_ = 0;
+    for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
+    bindAll();
+  }
+  ensureStaging(bytes);
+  std::memcpy(staging_.mapped, dataRgba4, bytes);
+  check(vkResetCommandBuffer(cmd_, 0), "surf reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "surf begin");
+  const VkBufferCopy cp{0, 0, bytes};
+  vkCmdCopyBuffer(cmd_, staging_.buffer, device_[B_SURF_MAP].buffer, 1, &cp);
+  check(vkEndCommandBuffer(cmd_), "surf end");
+  submit(cmd_);
+
+  hasSurf_ = true;
+  surfOx_ = ox;
+  surfOz_ = oz;
+  surfSpacing_ = spacing;
+  surfNx_ = nx;
+  surfNz_ = nz;
+  absorbTime_ = absorbTime;
+}
+
+void GpuMpmSplash::clearSurfaceMap(float planetAbsorbTime) {
+  hasSurf_ = false;
+  surfNx_ = surfNz_ = 0;
+  absorbTime_ = planetAbsorbTime;
+}
+
+std::vector<GpuMpmSplash::AbsorbEvent> GpuMpmSplash::takeAbsorbed() {
+  return std::exchange(absorbed_, {});
+}
+
+std::vector<GpuMpmSplash::GridBrickMass> GpuMpmSplash::downloadGridMass() {
+  const u32 nb = std::min(stats_.activeBricks, set_.maxBricks);
+  if (!nb || !particleCount_) return {};
+  const VkDeviceSize coordBytes = VkDeviceSize(nb) * 16;
+  const VkDeviceSize velBytes = VkDeviceSize(nb) * kBrickCells * 16;
+  ensureReadback(coordBytes + velBytes);
+
+  check(vkResetCommandBuffer(cmd_, 0), "grid dl reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "grid dl begin");
+  barrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+  const VkBufferCopy cCoord{0, 0, coordBytes};
+  const VkBufferCopy cVel{0, coordBytes, velBytes};
+  vkCmdCopyBuffer(cmd_, device_[B_BRICK_COORD].buffer, readback_.buffer, 1, &cCoord);
+  vkCmdCopyBuffer(cmd_, device_[B_GRID_VEL].buffer, readback_.buffer, 1, &cVel);
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  check(vkEndCommandBuffer(cmd_), "grid dl end");
+  submit(cmd_);
+
+  const auto* base = static_cast<const u8*>(readback_.mapped);
+  const auto* coords = reinterpret_cast<const i32*>(base);
+  const auto* vels = reinterpret_cast<const float*>(base + coordBytes);
+  std::vector<GridBrickMass> out(nb);
+  parallelFor(nb, [&](size_t b) {
+    out[b].coord = {coords[4 * b + 0], coords[4 * b + 1], coords[4 * b + 2]};
+    const float* src = vels + b * kBrickCells * 4;
+    for (u32 c = 0; c < kBrickCells; ++c) out[b].mass[c] = src[4 * c + 3];
+  });
+  return out;
 }
 
 void GpuMpmSplash::clearParticles() {
   particleCount_ = 0;
   addedQ_ = 0;
+  absorbed_.clear();
   stats_ = {};
 }
 
 void GpuMpmSplash::advance(u32 ticks) {
   if (!ticks || !particleCount_) return;
+  if (sdfTableDirty_) flushSdfTable();
   const auto start = std::chrono::steady_clock::now();
 
   const float maxWave = std::max(set_.soundSpeed, stats_.maxSpeed + set_.soundSpeed * 0.5f);
@@ -478,7 +750,7 @@ void GpuMpmSplash::advance(u32 ticks) {
   gp.particleCount = particleCount_;
   gp.hashMask = set_.hashSize - 1u;
   gp.maxBricks = set_.maxBricks;
-  gp.sdfHashMask = sdfBrickCount_ > 0 ? (sdfHashSize_ - 1u) : 0u;
+  gp.sdfHashMask = !sdfKeyToSlot_.empty() ? (sdfHashSize_ - 1u) : 0u;
   gp.dx = set_.dx;
   gp.invDx = 1.0f / set_.dx;
   gp.dt = dt;
@@ -503,6 +775,14 @@ void GpuMpmSplash::advance(u32 ticks) {
   gp.boundsMax[1] = boundsMax_.y;
   gp.boundsMax[2] = boundsMax_.z;
   gp.boundsMax[3] = set_.wallFriction;
+  gp.surfOrigin[0] = surfOx_;
+  gp.surfOrigin[1] = surfOz_;
+  gp.surfOrigin[2] = surfSpacing_;
+  gp.surfOrigin[3] = hasSurf_ ? 1.0f : 0.0f;
+  gp.surfParams[0] = float(surfNx_);
+  gp.surfParams[1] = float(surfNz_);
+  gp.surfParams[2] = absorbTime_;
+  gp.surfParams[3] = float(kMaxAbsorb);
   std::memcpy(params_.mapped, &gp, sizeof(gp));
 
   const u32 hashGroups = (set_.hashSize + 63u) / 64u;
@@ -513,6 +793,13 @@ void GpuMpmSplash::advance(u32 ticks) {
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     check(vkBeginCommandBuffer(cmd_, &bi), "mpm begin");
+
+    if (t == 0) {
+      // Zero absorb counter [9] and compact counter [10] at start of advance().
+      vkCmdFillBuffer(cmd_, device_[B_CTRL].buffer, 9 * sizeof(u32), 2 * sizeof(u32), 0);
+      barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
 
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &descSet_, 0, nullptr);
     const auto computeBarrier = [&] {
@@ -560,7 +847,7 @@ void GpuMpmSplash::advance(u32 ticks) {
       vkCmdDispatch(cmd_, pGroups, 1, 1);
       barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-      const VkBufferCopy cp{0, 0, 9 * sizeof(u32)};
+      const VkBufferCopy cp{0, 0, 11 * sizeof(u32)};
       vkCmdCopyBuffer(cmd_, device_[B_CTRL].buffer, readback_.buffer, 1, &cp);
       barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
@@ -576,7 +863,47 @@ void GpuMpmSplash::advance(u32 ticks) {
   stats_.storedVolume = double(stats_.storedQuanta) * kQuantum;
   stats_.maxSpeed = std::bit_cast<float>(c[7]);
   stats_.activeParticles = c[8];
+  const u32 absorbedCount = std::min(c[9], kMaxAbsorb);
   stats_.substeps = substeps * ticks;
+
+  // Read back absorbed particles and compact live particles so continuous waterfalls
+  // recycle slots indefinitely without hitting maxParticles.
+  if (absorbedCount > 0) {
+    const VkDeviceSize aBytes = VkDeviceSize(absorbedCount) * sizeof(GpuAbsorbEvent);
+    ensureReadback(aBytes);
+    check(vkResetCommandBuffer(cmd_, 0), "abs reset");
+    VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    check(vkBeginCommandBuffer(cmd_, &bi), "abs begin");
+    const VkBufferCopy ac{0, 0, aBytes};
+    vkCmdCopyBuffer(cmd_, device_[B_ABSORB].buffer, readback_.buffer, 1, &ac);
+    barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+
+    if (stats_.activeParticles > 0) {
+      vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &descSet_, 0, nullptr);
+      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[P_MPM_COMPACT]);
+      vkCmdDispatch(cmd_, pGroups, 1, 1);
+      barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+      const VkBufferCopy cc{0, 0, VkDeviceSize(stats_.activeParticles) * sizeof(GpuMpmParticle)};
+      vkCmdCopyBuffer(cmd_, device_[B_PARTICLES_TMP].buffer, device_[B_PARTICLES].buffer, 1, &cc);
+    }
+    check(vkEndCommandBuffer(cmd_), "abs end");
+    submit(cmd_);
+
+    const auto* ev = static_cast<const GpuAbsorbEvent*>(readback_.mapped);
+    absorbed_.reserve(absorbed_.size() + absorbedCount);
+    for (u32 i = 0; i < absorbedCount; ++i) {
+      absorbed_.push_back({
+          vec3(ev[i].posQ[0], ev[i].posQ[1], ev[i].posQ[2]),
+          vec3(ev[i].velPad[0], ev[i].velPad[1], ev[i].velPad[2]),
+          std::bit_cast<u32>(ev[i].posQ[3]),
+      });
+    }
+    particleCount_ = stats_.activeParticles;
+  }
+
   stats_.lastTickMs =
       std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count() / float(ticks);
 }

@@ -67,8 +67,8 @@ public:
     // portals touching a sleeping neighbor in flux/scale/advect, and ensureHalos()
     // wakes neighbors of awake wet tiles before substeps run, so exact volume
     // conservation holds regardless of sleepFlux.
-    double sleepFlux = 1e-4;     // max portal flux (m^3/s) for a calm tile
-    double sleepHead = 1e-4;     // max head change (m) for a calm tile
+    double sleepFlux = 5e-3;     // max portal flux (m^3/s) for a calm tile (~2.5 mm/s at 2 m depth)
+    double sleepHead = 5e-4;     // max head change (m) for a calm tile (0.5 mm)
     bool   emitDrops = false;    // when true, DROP portals export DropEvents instead of teleporting
   };
 
@@ -126,10 +126,12 @@ public:
   // Standing reservoir outside the solver (W1/W5 contract).
   struct Standing {
     u32    key;
-    double level; // water surface elevation (m)
+    double level; // water surface elevation (m, flat Y or above planetRadius)
     double floor; // basin bed floor below which water belongs to the solver (m)
   };
-  using ReservoirFn = std::function<std::optional<Standing>(double x, double z)>;
+  using ReservoirFn   = std::function<std::optional<Standing>(double x, double z)>;
+  using Reservoir3DFn = std::function<std::optional<Standing>(const vec3& datumPos, const vec3& upDir)>;
+  using TileFilter    = std::function<bool(const TileKey&)>;
 
   struct Stats {
     size_t tiles = 0;
@@ -144,21 +146,72 @@ public:
   LayeredFlow(DensityFn density, Settings settings);
   LayeredFlow(ColumnFn columns, Settings settings);
 
+  // Coordinate helpers supporting both flat (+Y up) and cube-sphere planets (radial up).
+  bool isPlanet() const { return set_.planet && set_.planetRadius > 0.0 && set_.planetFaceTiles > 0; }
+  void columnRay(const TileKey& tk, double lxFrac, double lzFrac, vec3& datumPos, vec3& upDir) const;
+  vec3 worldPos(const TileKey& tk, double lxFrac, double lzFrac, double elev) const;
+  bool locateWorld(const vec3& pos, TileKey& tk, i32& lx, i32& lz, double& elev) const;
+  void portalDropPosVel(u32 ownerTileId, u32 axis, i32 lxA, i32 lzA, float elev, float vTan,
+                        vec3& outPos, vec3& outVel) const;
+
   // Fill open space inside [lo, hi] (flat world coords: x, y, z) up to hi[1].
   // Returns exact m^3 added.
   double fillBox(const std::array<double, 3>& lo, const std::array<double, 3>& hi);
 
-  // Add volume directly to a specific tile/column/layer (flat or planet).
+  // Add volume directly to a specific tile/column/layer (flat or planet); counts toward added().
   double addVolume(const TileKey& key, i32 lx, i32 lz, u32 layerIdx, double cubicMetres);
 
-  // Re-extract tiles overlapping [lo, hi] after a terrain edit, preserving water.
+  // Deposit water transferred from Tier 3 (MLS-MPM) into the matching 2.5D layer without
+  // counting as a new source (keeps global hybrid ledger exact). Injects optional momentum.
+  void depositFromMpm(double x, double z, double nearY, u64 quanta,
+                      double impulseVx = 0.0, double impulseVz = 0.0);
+  void depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta);
+
+  // Read-only column surface lookup for MPM two-way surface proxy and meshing.
+  struct ColumnSample {
+    float floorY = 0.0f;
+    float ceilY = kSkyCeil;
+    float depth = 0.0f;
+    float vx = 0.0f, vz = 0.0f;
+    bool  valid = false;
+    bool  boundary = false;
+    bool  roofed = false;
+  };
+  u32 sampleColumn(double x, double z, ColumnSample out[kMaxLayers]) const;
+  // Lock/sync-free column lookup (caller must have called syncWetTiles() or syncToCpu()).
+  u32 sampleColumnFast(double x, double z, ColumnSample out[kMaxLayers]) const;
+  u32 sampleColumnWorldFast(const vec3& pos, ColumnSample out[kMaxLayers], double* outElev = nullptr) const;
+  bool tileBounds(std::array<double, 2>& loXZ, std::array<double, 2>& hiXZ) const;
+  bool hasAnyWater() const;
+  std::vector<std::array<float, 6>> cachedWetBoxes() const;
+
+  // Iterate tiles (for surface meshing and optical grid generation).
+  struct MeshTileView {
+    TileKey key;
+    i32 tx, tz;
+    double spacing;
+    u64 gen;
+    bool hasWater;
+    bool hasBoundary;
+    const std::array<float, kTileCols>* area;
+    const std::array<Layer, kTileCols * kMaxLayers>* layers;
+    const std::array<Portal, 2 * kTileCols * kMaxPortals>* portals;
+    std::array<u32, 4> near;
+  };
+  void forEachTile(const std::function<void(u32 id, const MeshTileView&)>& fn, bool syncAll = true) const;
+
+  // Re-extract columns overlapping edit box(es) after terrain edits, preserving water.
   void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+  void setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions);
 
   // Attach/update external standing reservoirs (O(1) boundary head clamping).
+  // Optional `filter` skips tiles whose lake cells did not change.
   void setReservoir(ReservoirFn reservoir);
+  void setReservoir3D(Reservoir3DFn reservoir, TileFilter filter = {});
 
-  // Pre-allocate tiles covering flat box [loX, hiX] x [loZ, hiZ].
+  // Pre-allocate tiles covering a flat box or 3D world box (works on flat & planets).
   void activateBox(double loX, double loZ, double hiX, double hiZ);
+  void activateBox3D(const std::array<double, 3>& lo, const std::array<double, 3>& hi);
 
   // Advance `ticks` simulation ticks (runs on GPU if attached via useGpu).
   void advance(u32 ticks);
@@ -166,6 +219,8 @@ public:
   // Attach a Vulkan compute backend (nullptr: CPU reference).
   void useGpu(GpuLayeredFlow* gpu, bool resident = true);
   void syncToCpu() const;
+  // Download only deviceOnly tiles that hold water or transitioned dry (skips dry/sleeping).
+  void syncWetTiles() const;
 
   // Accounting: added() + exchanged() == stored() + pending() + dropped() (exact!).
   double added() const { return double(addedQ_) * kQuantum; }
@@ -216,16 +271,20 @@ private:
     bool deviceOnly = false;
     bool awake = true;
     bool hasWater = false;
+    bool cpuHadWater = false;
     bool hasRoofed = false;
     bool hasBoundary = false;
     u32  calmTicks = 0;
+    u64  gen = 1;
     u64  cachedMassQ = 0;
     u32  cachedWetCols = 0;
+    float minFloorY = 0.0f;
+    float maxCeilY = 0.0f;
   };
 
   DensityFn density_;
   ColumnFn  columnFn_;
-  ReservoirFn reservoir_;
+  Reservoir3DFn reservoir3D_;
   Settings set_;
 
   mutable std::deque<Tile> tiles_;
@@ -247,12 +306,24 @@ private:
 
   static u64 packKey(const TileKey& k);
   static u32 colIdx(i32 lx, i32 lz) { return u32(lz * kTileSide + lx); }
+  void initPlanetGrid();
   u32 findTile(const TileKey& k) const;
-  u32 ensureTile(const TileKey& k, bool extractNow = true);
+  u32 ensureTile(const TileKey& k, bool extractNow = true,
+                 double hintLo = -1e30, double hintHi = 1e30);
   void linkNeighbors(u32 id);
-  void extractColumns(Tile& t);
+  void extractColumn(Tile& t, i32 lx, i32 lz, double yLo, double yHi);
+  void extractColumns(Tile& t, double yLo = -1e30, double yHi = 1e30);
+  void updateTileBounds(Tile& t);
+  void rebuildPortalsRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1);
   void rebuildPortals(u32 id);
+  void rebuildBoundaryRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz1,
+                            std::vector<std::pair<u32, i64>>* deferredTrades = nullptr);
   void rebuildBoundary(u32 id);
+  void projectBoxToTiles(const std::array<double, 3>& lo, const std::array<double, 3>& hi, double pad,
+                         const std::function<void(const TileKey&, i32 lx0, i32 lz0, i32 lx1, i32 lz1,
+                                                  double elevLo, double elevHi)>& fn) const;
+  void depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 quanta,
+                       double impulseVx, double impulseVz);
   void ensureHalos();
   void stepCpu(double dt);
   void updateHeads(Tile& t);

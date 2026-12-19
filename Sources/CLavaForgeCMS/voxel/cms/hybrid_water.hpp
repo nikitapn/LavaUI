@@ -1,0 +1,143 @@
+#pragma once
+
+// Forge Planetary Water v2 (Phase H3): Two-way coupled HybridWater combining
+// Tier 2 (2.5D Multi-Layer SWE with Preissmann slot) and Tier 3 (Bounded GPU
+// MLS-MPM splashes/jets), plus unified surface meshing and optical grid export.
+// Built alongside VolumeFlow/GpuVolumeFlow without removing VOF+MAC.
+
+#include "voxel/cms/gpu_layered_flow.hpp"
+#include "voxel/cms/gpu_mpm_splash.hpp"
+#include "voxel/cms/layered_flow.hpp"
+#include "voxel/cms/volume_surface.hpp"
+
+#include <array>
+#include <memory>
+#include <vector>
+
+namespace cms {
+
+class HybridWater {
+public:
+  static constexpr double kQuantum = LayeredFlow::kQuantum; // 2^-16 m^3
+
+  struct Settings {
+    double spacing = 1.0;          // 2.5D SWE base spacing (m)
+    float  mpmDx = 0.5f;           // Tier 3 MLS-MPM splash grid spacing (m)
+    u32    mpmMaxParticles = 131072;
+    u32    mpmMaxBricks = 1024;
+    u32    mpmMaxSdfBricks = 1024; // bounded 8 MiB MPM terrain SDF cache cap
+    float  absorbTime = 0.25f;     // seconds calm MPM particles wait before absorbing into 2.5D
+    double tick = 0.05;            // simulation tick (s)
+    double scanMinY = -64.0;
+    double scanMaxY = 128.0;
+    bool   planet = false;
+    double planetRadius = 0.0;
+    u32    planetFaceTiles = 0;
+  };
+
+  struct Stats {
+    size_t sweTiles = 0;
+    size_t activeSweTiles = 0;
+    size_t sleepingSweTiles = 0;
+    size_t wetColumns = 0;
+    u32    mpmParticles = 0;
+    u32    mpmBricks = 0;
+    u32    substeps = 0;
+    double maxSpeed = 0.0;
+    float  sweMs = 0.0f;
+    float  mpmMs = 0.0f;
+    float  totalMs = 0.0f;
+    size_t deviceBytes = 0;
+  };
+
+  // `ctx` may be null for CPU-only 2.5D fallback (MPM requires Vulkan compute).
+  HybridWater(DensityFn density, Settings settings, const ComputeContext* ctx = nullptr);
+  HybridWater(LayeredFlow::ColumnFn columns, DensityFn sdfForMpm, Settings settings,
+              const ComputeContext* ctx = nullptr);
+
+  // Fill bulk water directly into 2.5D SWE (e.g. tanks, lakes, initial basins).
+  double fillBox(const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+
+  // Pour a 3D sphere of water (sculpt brush): spawns MLS-MPM splash particles
+  // up to budget, spilling excess bulk into 2.5D SWE so huge pours never stall.
+  double pourSphere(const vec3& center, float radius);
+
+  // Update terrain density across edit box(es) in 2.5D SWE and lazily invalidate MLS-MPM SDF cache.
+  void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+  void setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions);
+
+  void setReservoir(LayeredFlow::ReservoirFn reservoir);
+  void setReservoir3D(LayeredFlow::Reservoir3DFn reservoir, LayeredFlow::TileFilter filter = {});
+  void activateBox(double loX, double loZ, double hiX, double hiZ);
+  void activateBox3D(const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+  bool hasAnyWater() const;
+
+  void advance(u32 ticks);
+
+  // Unified exact accounting (0-quanta drift across SWE + MPM + emitters + pending):
+  //   addedQuanta() + exchangedQuanta() == storedQuanta() + pendingQuanta()
+  u64    addedQuanta() const { return swe_->addedQuanta() + mpmAddedQ_; }
+  u64    storedQuanta() const;
+  u64    sweStoredQuanta() const { return swe_->storedQuanta(); }
+  u64    mpmStoredQuanta() const { return mpm_ ? mpm_->stats().storedQuanta : 0; }
+  u64    emitterPendingQuanta() const { return emitterPendingQ_; }
+  u64    pendingQuanta() const { return swe_->pendingQuanta(); }
+  i64    exchangedQuanta() const { return swe_->exchangedQuanta(); }
+
+  double added() const { return double(addedQuanta()) * kQuantum; }
+  double stored() const { return double(storedQuanta()) * kQuantum; }
+  double pending() const { return double(pendingQuanta()) * kQuantum; }
+  double exchanged() const { return double(exchangedQuanta()) * kQuantum; }
+
+  HashMap<u32, double> takeExchange() { return swe_->takeExchange(); }
+
+  // Rendering outputs matching LavaForge's existing flood mesh & optical grid pipeline.
+  VolumeSurface buildSurface() const;
+  VolumeGrid    buildGrid(const vec3& focus, u32 limit = 256) const;
+  std::vector<std::array<float, 6>> wetBoxes() const;
+
+  // Accessors for diagnostics and tests.
+  const Settings& settings() const { return set_; }
+  const Stats& stats() const { return stats_; }
+  double spacing() const { return set_.spacing; }
+  bool hasGpu() const { return gpuSwe_ != nullptr || mpm_ != nullptr; }
+  LayeredFlow& swe() { return *swe_; }
+  const LayeredFlow& swe() const { return *swe_; }
+  GpuMpmSplash* mpm() { return mpm_.get(); }
+  const GpuMpmSplash* mpm() const { return mpm_.get(); }
+
+private:
+  struct Emitter {
+    vec3 posSum{};
+    vec3 velSum{};
+    u64  waterQ = 0;
+  };
+
+  DensityFn density_;
+  Settings set_;
+  std::unique_ptr<LayeredFlow> swe_;
+  std::unique_ptr<GpuLayeredFlow> gpuSwe_;
+  std::unique_ptr<GpuMpmSplash> mpm_;
+
+  HashMap<u32, Emitter> emitters_;
+  u64 emitterPendingQ_ = 0;
+  u64 mpmAddedQ_ = 0;
+  u32 jitterSeq_ = 1;
+  struct CachedTileMesh {
+    u64 gen = 0;
+    std::array<u64, 4> nearGen{};
+    std::vector<vec3> positions;
+    std::vector<vec3> normals;
+    std::vector<u32> indices;
+  };
+  mutable HashMap<u32, CachedTileMesh> meshCache_;
+  Stats stats_{};
+
+  void initGpu(const ComputeContext* ctx);
+  void ensureMpmSdfAround(const vec3& lo, const vec3& hi);
+  void emitDropsToMpm();
+  void updateMpmSurfaceProxy();
+  void absorbMpmToSwe();
+};
+
+} // namespace cms
