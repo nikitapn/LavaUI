@@ -225,6 +225,7 @@ u32 LayeredFlow::ensureTile(const TileKey& k, bool extractNow, double hintLo, do
   const u32 id = u32(tiles_.size());
   auto& t = tiles_.emplace_back();
   t.key = k;
+  if (k.level > 0) hasMultiLevel_ = true;
   t.spacing = set_.spacing * double(1u << k.level);
   if (isPlanet()) {
     const u32 cellsPerEdge = set_.planetFaceTiles * u32(kTileSide);
@@ -256,7 +257,7 @@ u32 LayeredFlow::ensureTile(const TileKey& k, bool extractNow, double hintLo, do
     // Also rebuild neighbor portals on -X and -Z edges pointing into this new tile.
     if (t.near[1] != kNone) rebuildPortalsRange(t.near[1], kTileSide - 1, 0, kTileSide - 1, kTileSide - 1);
     if (t.near[3] != kNone) rebuildPortalsRange(t.near[3], 0, kTileSide - 1, kTileSide - 1, kTileSide - 1);
-    if (isOnFaceBoundary(k)) {
+    if (isOnFaceBoundary(k) || hasMultiLevel_) {
       const std::vector<u32> one{id};
       rebuildSeams(&one);
     }
@@ -753,6 +754,10 @@ void LayeredFlow::activateBox3D(const std::array<double, 3>& lo, const std::arra
 
 void LayeredFlow::activateBox(double loX, double loZ, double hiX, double hiZ) {
   activateBox3D({loX, set_.scanMinY, loZ}, {hiX, set_.scanMaxY, hiZ});
+}
+
+void LayeredFlow::activateTile(const TileKey& key, double hintLo, double hintHi) {
+  ensureTile(key, true, hintLo, hintHi);
 }
 
 double LayeredFlow::fillBox(const std::array<double, 3>& lo, const std::array<double, 3>& hi) {
@@ -1441,7 +1446,7 @@ LayeredFlow::TileKey LayeredFlow::crossFaceTileKey(const TileKey& k, u32 side) c
 }
 
 void LayeredFlow::rebuildSeams(const std::vector<u32>* onlyTiles) {
-  if (!isPlanet()) {
+  if (!isPlanet() && !hasMultiLevel_) {
     seams_.clear();
     seamColorOffsets_.clear();
     dirtySeams_ = false;
@@ -1550,6 +1555,101 @@ void LayeredFlow::rebuildSeams(const std::vector<u32>* onlyTiles) {
     }
   }
 
+  // Phase H5: 2:1 cross-level SeamPortals between coarse tiles (level L) and fine
+  // child tiles (level L - 1) when no same-level neighbor exists on side `s`.
+  if (hasMultiLevel_) {
+    for (u32 id = 0; id < tiles_.size(); ++id) {
+      const auto& tA = tiles_[id];
+      if (tA.key.level == 0) continue;
+      const u8 fineLevel = u8(tA.key.level - 1u);
+      for (u32 s = 0; s < 4; ++s) {
+        if (tA.near[s] != kNone) continue;
+        for (i32 sub = 0; sub < 2; ++sub) {
+          TileKey fk = tA.key;
+          fk.level = fineLevel;
+          if (s == 0) {
+            fk.tx = (tA.key.tx + 1) * 2;
+            fk.tz = tA.key.tz * 2 + sub;
+          } else if (s == 1) {
+            fk.tx = tA.key.tx * 2 - 1;
+            fk.tz = tA.key.tz * 2 + sub;
+          } else if (s == 2) {
+            fk.tx = tA.key.tx * 2 + sub;
+            fk.tz = (tA.key.tz + 1) * 2;
+          } else {
+            fk.tx = tA.key.tx * 2 + sub;
+            fk.tz = tA.key.tz * 2 - 1;
+          }
+          const u32 nbId = findTile(fk);
+          if (nbId == kNone) continue;
+          if (!touched.empty() && !touched[id] && !touched[nbId]) continue;
+
+          const auto& tB = tiles_[nbId];
+          const float fineH = float(tB.spacing);
+          for (i32 kC = 0; kC < kTileSide / 2; ++kC) {
+            const i32 coarseIdx = sub * (kTileSide / 2) + kC;
+            const i32 lxA = (s == 0) ? (kTileSide - 1) : ((s == 1) ? 0 : coarseIdx);
+            const i32 lzA = (s == 2) ? (kTileSide - 1) : ((s == 3) ? 0 : coarseIdx);
+            const u32 cA = colIdx(lxA, lzA);
+            for (i32 subCol = 0; subCol < 2; ++subCol) {
+              const i32 fineIdx = kC * 2 + subCol;
+              const i32 lxB = (s == 0) ? 0 : ((s == 1) ? (kTileSide - 1) : fineIdx);
+              const i32 lzB = (s == 2) ? 0 : ((s == 3) ? (kTileSide - 1) : fineIdx);
+              const u32 cB = colIdx(lxB, lzB);
+
+              u32 ia = 0, ib = 0, pCount = 0;
+              while (ia < kMaxLayers && ib < kMaxLayers && pCount < kMaxPortals) {
+                const Layer& LA = tA.layers[cA * kMaxLayers + ia];
+                const Layer& LB = tB.layers[cB * kMaxLayers + ib];
+                if (!(LA.flags & kLayerValid)) break;
+                if (!(LB.flags & kLayerValid)) break;
+
+                const float sill = std::max(LA.floorY, LB.floorY);
+                const float lintel = std::min(LA.ceilY, LB.ceilY);
+                if (lintel - sill >= float(set_.minOpening)) {
+                  float aperture = 1.0f;
+                  if (density_) {
+                    const float topSample = lintel < kSkyCeil * 0.5f ? lintel : sill + 2.0f * fineH;
+                    const float span = std::max(topSample - sill, float(set_.minOpening));
+                    u32 openHits = 0;
+                    constexpr float yf[2] = {0.25f, 0.75f};
+                    for (float fy : yf) {
+                      const double sy = double(sill + fy * span);
+                      const vec3 pA = worldPos(tA.key, double(lxA) + 0.5, double(lzA) + 0.5, sy);
+                      const vec3 pB = worldPos(tB.key, double(lxB) + 0.5, double(lzB) + 0.5, sy);
+                      if (density_(0.5f * (pA + pB)) > 0.0f) ++openHits;
+                    }
+                    aperture = float(openHits) * 0.5f;
+                  }
+                  if (aperture > 0.0f) {
+                    SeamPortal sp{};
+                    sp.tileA = id;
+                    sp.tileB = nbId;
+                    sp.colA = u16(cA);
+                    sp.colB = u16(cB);
+                    sp.layerA = u8(ia);
+                    sp.layerB = u8(ib);
+                    sp.flags = kPortalValid;
+                    sp.color = 0;
+                    sp.sillY = sill;
+                    sp.lintelY = lintel;
+                    sp.aperture = aperture;
+                    sp.fluxQ = 0.0f;
+                    sp.spacing = fineH;
+                    seams_.push_back(sp);
+                    ++pCount;
+                  }
+                }
+                if (LA.ceilY < LB.ceilY) ++ia;
+                else ++ib;
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
   // Greedy conflict coloring by (tile, col, layer) endpoint so no two same-color
   // seams ever write to the same layerState or boundaryInfo slot concurrently on GPU
   // (even when a tall layer meets cave + open sky across a seam, or at cube corners).
@@ -1603,6 +1703,39 @@ void LayeredFlow::ensureHalos() {
       TileKey nk = t.key;
       nk.tx += dx[s];
       nk.tz += dz[s];
+      if (hasMultiLevel_) {
+        // Check if a coarser parent (level+1) or finer children (level-1) already occupy side `s`.
+        bool covered = false;
+        auto div2 = [](i32 v) { return v >= 0 ? v / 2 : (v - 1) / 2; };
+        if (t.key.level < 4) {
+          const TileKey pk{t.key.face, div2(nk.tx), div2(nk.tz), u8(t.key.level + 1)};
+          if (const u32 pid = findTile(pk); pid != kNone) {
+            if (!tiles_[pid].awake) {
+              tiles_[pid].awake = true;
+              tiles_[pid].calmTicks = 0;
+            }
+            covered = true;
+          }
+        }
+        if (!covered && t.key.level > 0) {
+          for (i32 sub = 0; sub < 2; ++sub) {
+            TileKey fk = t.key;
+            fk.level = u8(t.key.level - 1);
+            if (s == 0) { fk.tx = (t.key.tx + 1) * 2; fk.tz = t.key.tz * 2 + sub; }
+            else if (s == 1) { fk.tx = t.key.tx * 2 - 1; fk.tz = t.key.tz * 2 + sub; }
+            else if (s == 2) { fk.tx = t.key.tx * 2 + sub; fk.tz = (t.key.tz + 1) * 2; }
+            else { fk.tx = t.key.tx * 2 + sub; fk.tz = t.key.tz * 2 - 1; }
+            if (const u32 fid = findTile(fk); fid != kNone) {
+              if (!tiles_[fid].awake) {
+                tiles_[fid].awake = true;
+                tiles_[fid].calmTicks = 0;
+              }
+              covered = true;
+            }
+          }
+        }
+        if (covered) continue;
+      }
       if (isPlanet()) {
         if (nk.tx < 0 || nk.tz < 0 || nk.tx >= i32(set_.planetFaceTiles) || nk.tz >= i32(set_.planetFaceTiles)) {
           nk = crossFaceTileKey(t.key, s);
@@ -2329,6 +2462,130 @@ u32 LayeredFlow::layerCountAt(double x, double z) const {
   for (u32 k = 0; k < kMaxLayers; ++k)
     if (t.layers[c * kMaxLayers + k].flags & kLayerValid) ++n;
   return n;
+}
+
+LayeredFlow::Snapshot LayeredFlow::exportSnapshot() const {
+  syncWetTiles();
+  Snapshot snap;
+  snap.spacing = set_.spacing;
+  snap.planet = set_.planet;
+  snap.planetRadius = set_.planetRadius;
+  snap.planetFaceTiles = set_.planetFaceTiles;
+  snap.addedQ = addedQ_;
+  snap.pendingQ = pendingQ_;
+  snap.droppedQ = droppedQ_;
+  snap.exchangedQ = exchangedQ_;
+  snap.exchangeQ.reserve(exchangeQ_.size());
+  for (const auto& [k, v] : exchangeQ_) snap.exchangeQ.emplace_back(k, v);
+
+  for (const auto& t : tiles_) {
+    if (!t.hasWater) continue;
+    TileSnapshot ts;
+    ts.key = t.key;
+    for (u32 c = 0; c < kTileCols; ++c) {
+      for (u32 k = 0; k < kMaxLayers; ++k) {
+        const auto& L = t.layers[c * kMaxLayers + k];
+        if ((L.flags & kLayerValid) && !(L.flags & kLayerBoundary) && L.waterQ > 0)
+          ts.water.emplace_back(u16(c), u8(k), L.waterQ);
+      }
+      for (u32 axis = 0; axis < 2; ++axis) {
+        const Portal* ps = &t.portals[(axis * kTileCols + c) * kMaxPortals];
+        for (u32 p = 0; p < kMaxPortals; ++p) {
+          if ((ps[p].flags & kPortalValid) && std::abs(ps[p].fluxQ) > 1e-5f)
+            ts.fluxes.emplace_back(u8(axis), u16(c), u8(p), ps[p].fluxQ);
+        }
+      }
+    }
+    if (!ts.water.empty()) snap.tiles.push_back(std::move(ts));
+  }
+  return snap;
+}
+
+void LayeredFlow::importSnapshot(const Snapshot& snap) {
+  if (gpu_) syncToCpu();
+  tiles_.clear();
+  tileIndex_.clear();
+  if (!planetTileDir_.empty()) std::fill(planetTileDir_.begin(), planetTileDir_.end(), kNone);
+  seams_.clear();
+  seamColorOffsets_.clear();
+  drops_.clear();
+
+  addedQ_ = snap.addedQ;
+  pendingQ_ = snap.pendingQ;
+  droppedQ_ = snap.droppedQ;
+  exchangedQ_ = snap.exchangedQ;
+  exchangeQ_.clear();
+  for (const auto& [k, v] : snap.exchangeQ) exchangeQ_.emplace(k, v);
+
+  std::vector<u32> created;
+  created.reserve(snap.tiles.size());
+  for (const auto& ts : snap.tiles) created.push_back(ensureTile(ts.key, false));
+
+  // Extract geometry in parallel for all saved wet tiles.
+  std::vector<std::vector<std::pair<u32, i64>>> trades(created.size());
+  parallelFor(created.size(), [&](size_t i) {
+    extractColumns(tiles_[created[i]]);
+    rebuildBoundaryRange(created[i], 0, 0, kTileSide - 1, kTileSide - 1, &trades[i]);
+  });
+  // Rebuild portals and cross-face seams.
+  parallelFor(created.size(), [&](size_t i) { rebuildPortals(created[i]); });
+  rebuildSeams();
+
+  // Restore exact water quanta & portal fluxes onto each tile.
+  for (size_t i = 0; i < created.size(); ++i) {
+    auto& t = tiles_[created[i]];
+    const auto& ts = snap.tiles[i];
+    u64 massQ = 0;
+    u32 wetCols = 0;
+    std::array<u8, kTileCols> colWet{};
+    for (const auto& [c, k, wq] : ts.water) {
+      if (c >= kTileCols || k >= kMaxLayers) {
+        pendingQ_ += wq;
+        continue;
+      }
+      Layer& L = t.layers[u32(c) * kMaxLayers + u32(k)];
+      if ((L.flags & kLayerValid) && !(L.flags & kLayerBoundary)) {
+        L.waterQ += wq;
+        massQ += wq;
+        colWet[c] = 1;
+      } else {
+        // Terrain shifted since save: place in any valid non-boundary layer in column, else pendingQ_.
+        bool placed = false;
+        for (u32 nk = 0; nk < kMaxLayers; ++nk) {
+          Layer& alt = t.layers[u32(c) * kMaxLayers + nk];
+          if ((alt.flags & kLayerValid) && !(alt.flags & kLayerBoundary)) {
+            alt.waterQ += wq;
+            massQ += wq;
+            colWet[c] = 1;
+            placed = true;
+            break;
+          }
+        }
+        if (!placed) pendingQ_ += wq;
+      }
+    }
+    for (u8 w : colWet) wetCols += w;
+    for (const auto& [axis, c, p, fl] : ts.fluxes) {
+      if (axis < 2 && c < kTileCols && p < kMaxPortals) {
+        Portal& P = t.portals[(u32(axis) * kTileCols + u32(c)) * kMaxPortals + u32(p)];
+        if (P.flags & kPortalValid) P.fluxQ = fl;
+      }
+    }
+    t.hasWater = massQ > 0;
+    t.cpuHadWater = t.hasWater;
+    t.cachedMassQ = massQ;
+    t.cachedWetCols = wetCols;
+    t.awake = true;
+    t.calmTicks = 0;
+    t.deviceOnly = false;
+    t.dirtyGeo = true;
+    t.dirtyState = true;
+    t.dirtyFlux = true;
+    ++t.gen;
+    updateHeads(t);
+  }
+  summarized_ = false;
+  if (gpu_) gpu_->releaseStorage();
 }
 
 } // namespace cms

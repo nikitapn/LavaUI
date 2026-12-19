@@ -1245,7 +1245,10 @@ int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
 }
 
 void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
-  if (!save || !save->flood || !f || f->wet || !f->flow) return;
+  if (!save || !save->flood || !f || f->wet) return;
+  const bool isHybridSave = save->archive.hasHybrid();
+  if (f->hybrid && !isHybridSave) return;
+  if (!f->hybrid && (isHybridSave || !f->flow)) return;
   f->cold = std::move(save->archive);
   f->tick = save->tick;
   f->pours = std::move(save->pours);
@@ -1256,10 +1259,18 @@ void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
   f->epoch = ~u64(0);
   // Where the saved water stands, before any step has run.
   std::vector<std::array<float, 6>> boxes;
-  const float side = float(cms::VolumeFlow::side * f->flow->spacing());
-  for (const auto& k : f->cold->brickKeys())
-    boxes.push_back({k[0] * side, k[1] * side, k[2] * side, (k[0] + 1) * side, (k[1] + 1) * side, (k[2] + 1) * side});
-  f->setWetBoxes(std::move(boxes));
+  if (f->hybrid) {
+    // Hybrid tile boxes are populated once restore() runs on the first step; mark wetKnown false
+    // so any edit before the first step wakes the flood cleanly.
+    std::lock_guard lock(f->wetMutex);
+    f->wetBoxes.clear();
+    f->wetKnown = false;
+  } else {
+    const float side = float(cms::VolumeFlow::side * f->flow->spacing());
+    for (const auto& k : f->cold->brickKeys())
+      boxes.push_back({k[0] * side, k[1] * side, k[2] * side, (k[0] + 1) * side, (k[1] + 1) * side, (k[2] + 1) * side});
+    f->setWetBoxes(std::move(boxes));
+  }
   f->checkedEdits = f->vol->editLog.size();
   save->flood = false;
 }
@@ -1325,9 +1336,10 @@ uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* e
     archive.add(0,{},w);
     if (water) archive.capture(water->state,water->flow);
     if (f) {
-      if (f->hybrid) throw std::runtime_error("hybrid water v2 checkpoint save is pending Phase H5");
       if (f->cold) archive.pages.insert(archive.pages.end(),f->cold->pages.begin(),f->cold->pages.end());
-      else {
+      else if (f->hybrid) {
+        f->hybrid->capture(archive);
+      } else {
         f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
       }
@@ -1381,10 +1393,17 @@ LFCmsCheckpoint* lf_cms_checkpoint_open(const char* path, u64 end, const char* e
         const auto cell = r.get<u32>();
         save->queued.emplace(cell,r.get<double>());
       }
-      archive.checkVolume(spacing,gpu ? cms::GpuVolumeFlow::kQuantum : 0,lifetime);
+      if (archive.hasHybrid()) {
+        archive.checkHybrid(spacing, planet != nullptr);
+      } else {
+        archive.checkVolume(spacing, gpu ? cms::GpuVolumeFlow::kQuantum : 0, lifetime);
+      }
     }
     if (r.p != r.end || (!lakes && !save->flood)) throw std::runtime_error("invalid water metadata");
-    std::erase_if(archive.pages,[](const auto& p){return p.kind != 1 && p.kind != 2;});
+    std::erase_if(archive.pages, [](const auto& p) {
+      return p.kind != 1 && p.kind != 2 && p.kind != cms::WaterPages::kHybridMeta &&
+             p.kind != cms::WaterPages::kHybridTile;
+    });
     return save.release();
   } catch (const std::exception& e) {
     writeError(error,capacity,e.what());
@@ -1540,6 +1559,10 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
       const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
       if (flood->hybrid) {
         cms::HybridWater& hw = *flood->hybrid;
+        if (flood->cold) {
+          hw.restore(*flood->cold);
+          flood->cold.reset();
+        }
         if (lakes) {
           ZoneScopedN("CMS hybrid lakes");
           cms::LayeredFlow::TileFilter filter;

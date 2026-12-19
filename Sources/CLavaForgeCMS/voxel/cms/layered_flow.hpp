@@ -230,12 +230,34 @@ public:
   void setReservoir(ReservoirFn reservoir);
   void setReservoir3D(Reservoir3DFn reservoir, TileFilter filter = {});
 
-  // Pre-allocate tiles covering a flat box or 3D world box (works on flat & planets).
+  // Pre-allocate tiles covering a flat box, 3D world box, or explicit TileKey (level 0..4).
   void activateBox(double loX, double loZ, double hiX, double hiZ);
   void activateBox3D(const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+  void activateTile(const TileKey& key, double hintLo = -1e30, double hintHi = 1e30);
 
   // Advance `ticks` simulation ticks (runs on GPU if attached via useGpu).
   void advance(u32 ticks);
+
+  // Exact snapshot for .water v2 checkpoint persistence (Phase H5).
+  struct TileSnapshot {
+    TileKey key{};
+    std::vector<std::tuple<u16, u8, u64>> water;        // (col, layer, waterQ)
+    std::vector<std::tuple<u8, u16, u8, float>> fluxes; // (axis, col, portal, fluxQ)
+  };
+  struct Snapshot {
+    double spacing = 1.0;
+    bool   planet = false;
+    double planetRadius = 0.0;
+    u32    planetFaceTiles = 0;
+    u64    addedQ = 0;
+    u64    pendingQ = 0;
+    u64    droppedQ = 0;
+    i64    exchangedQ = 0;
+    std::vector<std::pair<u32, i64>> exchangeQ;
+    std::vector<TileSnapshot> tiles;
+  };
+  Snapshot exportSnapshot() const;
+  void     importSnapshot(const Snapshot& snap);
 
   // Attach a Vulkan compute backend (nullptr: CPU reference).
   void useGpu(GpuLayeredFlow* gpu, bool resident = true);
@@ -314,6 +336,7 @@ private:
   std::vector<u32> planetTileDir_; // dense 6*F*F tile lookup on planets (0 hashing!)
   std::vector<SeamPortal> seams_;
   std::vector<u32> seamColorOffsets_; // greedy (tile,col,layer)-conflict-free color ranges
+  bool hasMultiLevel_ = false;
   bool dirtySeams_ = false;
 
   u64 addedQ_ = 0;

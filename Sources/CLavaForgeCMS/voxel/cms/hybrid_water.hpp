@@ -9,6 +9,7 @@
 #include "voxel/cms/gpu_mpm_splash.hpp"
 #include "voxel/cms/layered_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
+#include "voxel/cms/water_pages.hpp"
 
 #include <array>
 #include <memory>
@@ -90,6 +91,10 @@ public:
   double exchanged() const { return double(exchangedQuanta()) * kQuantum; }
 
   HashMap<u32, double> takeExchange() { return swe_->takeExchange(); }
+
+  // .water v2 checkpoint persistence (Phase H5): exact 0-quanta save/restore of SWE + MPM + emitters.
+  void capture(WaterPages& archive) const;
+  void restore(const WaterPages& archive);
 
   // Rendering outputs matching LavaForge's existing flood mesh & optical grid pipeline.
   VolumeSurface buildSurface() const;

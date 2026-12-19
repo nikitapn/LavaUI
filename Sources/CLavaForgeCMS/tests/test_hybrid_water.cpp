@@ -10,6 +10,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <vector>
 
 using namespace cms;
@@ -597,5 +599,161 @@ TEST(CmsHybridWater, PlanetMultiEdgeCaveAndDropSeamGpuAndCpu) {
   EXPECT_GT(cpuDrop, 10.0);
   EXPECT_GT(gpuDrop, 10.0);
   EXPECT_NEAR(cpuDrop, gpuDrop, std::max(5.0, cpuDrop * 0.2));
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, CheckpointSaveAndReloadPreservesExactVolume) {
+  test::gValidationErrors = 0;
+  // Tank with wall hole emitting live MPM splash particles mid-flight when checkpoint is saved!
+  std::vector<Box> solids = {
+      {{-1.0f, 0.0f, -1.0f}, {1.0f, 10.0f, 17.0f}},
+      {{15.0f, 0.0f, -1.0f}, {17.0f, 10.0f, 17.0f}},
+      {{-1.0f, 0.0f, -1.0f}, {17.0f, 10.0f, 1.0f}},
+      {{-1.0f, 0.0f, 15.0f}, {17.0f, 10.0f, 17.0f}},
+  };
+  std::vector<Box> carves = {{{14.0f, 2.0f, 6.0f}, {18.0f, 5.0f, 10.0f}}};
+  auto density = terrainWithBlocks(solids, carves);
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 14.0;
+
+  HybridWater hw1(density, s, &test::headless().ctx);
+  hw1.activateBox(0.0, 0.0, 32.0, 16.0);
+  hw1.fillBox({1.0, 0.0, 1.0}, {15.0, 8.0, 15.0});
+  hw1.pourSphere(vec3(22.0f, 6.0f, 8.0f), 1.5f); // live splash particles in flight!
+  hw1.advance(10);
+  checkExactHybridBudget(hw1);
+
+  const u64 savedAddedQ = hw1.addedQuanta();
+  const u64 savedStoredQ = hw1.storedQuanta();
+  const u64 savedMpmQ = hw1.mpmStoredQuanta();
+  EXPECT_GT(savedMpmQ, 0u);
+
+  const auto tmpDir = std::filesystem::temp_directory_path();
+  const std::string editsPath = (tmpDir / "lava_h5_edits.tmp").string();
+  const std::string waterPath = (tmpDir / "lava_h5_water.tmp").string();
+  std::filesystem::remove(editsPath);
+  std::filesystem::remove(waterPath);
+  {
+    std::ofstream f(editsPath, std::ios::binary);
+    f << "dummy-terrain-edits-v2";
+  }
+
+  WaterPages save;
+  hw1.capture(save);
+  EXPECT_TRUE(save.hasHybrid());
+  const u64 endOffset = save.commit(waterPath, 0, editsPath);
+  EXPECT_GT(endOffset, 0u);
+
+  WaterPages loaded = WaterPages::open(waterPath, endOffset, editsPath);
+  EXPECT_TRUE(loaded.hasHybrid());
+  EXPECT_NO_THROW(loaded.checkHybrid(s.spacing, s.planet));
+
+  HybridWater hw2(density, s, &test::headless().ctx);
+  hw2.restore(loaded);
+  EXPECT_EQ(hw2.addedQuanta(), savedAddedQ);
+  EXPECT_EQ(hw2.storedQuanta(), savedStoredQ);
+  EXPECT_EQ(hw2.mpmStoredQuanta(), savedMpmQ);
+  checkExactHybridBudget(hw2);
+
+  // Advance reloaded solver 20 more ticks and verify exact conservation continues!
+  hw2.advance(20);
+  checkExactHybridBudget(hw2);
+  EXPECT_EQ(test::gValidationErrors, 0);
+
+  std::filesystem::remove(editsPath);
+  std::filesystem::remove(waterPath);
+}
+
+TEST(CmsHybridWater, QuadtreeTwoToOneAnd10KmRiverBenchmark) {
+  test::gValidationErrors = 0;
+  // 1) 2:1 cross-level flow test: level 0 (1 m, x in [0, 16]) flowing into level 1 (2 m, x in [16, 48])
+  auto flatSlope = [](const vec3& p) {
+    if (float(p.z) < 0.0f || float(p.z) > 16.0f) return float(p.y) - 8.0f;
+    return float(p.y) + std::max(0.0f, float(p.x) * 0.05f);
+  };
+
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -8.0;
+  s.scanMaxY = 12.0;
+
+  auto run2to1 = [&](bool useGpu) -> double {
+    LayeredFlow flow(flatSlope, s);
+    std::unique_ptr<GpuLayeredFlow> gpu;
+    if (useGpu) {
+      gpu = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(gpu.get(), true);
+    }
+    // Fine tile at level 0: x in [0, 16), z in [0, 16)
+    flow.activateTile({0, 0, 0, 0});
+    // Coarse neighbor tile at level 1: tx=1 -> x in [32, 64)? Wait: level 1 span is 32 m,
+    // so tx=0 covers [0, 32), tx=1 covers [32, 64)! Place fine tiles at tx=0,1 (x in [0, 32))
+    // bordering coarse tile {0, 1, 0, 1} (x in [32, 64))!
+    flow.activateTile({0, 1, 0, 0});
+    flow.activateTile({0, 1, 0, 1});
+    EXPECT_GT(flow.seamCount(), 0u);
+
+    for (i32 lz = 2; lz < 14; ++lz)
+      for (i32 lx = 8; lx < 16; ++lx)
+        flow.addVolume({0, 1, 0, 0}, lx, lz, 0, 3.0);
+
+    flow.advance(30);
+    EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
+              flow.addedQuanta() + u64(flow.exchangedQuanta()));
+    flow.syncToCpu();
+    u64 coarseQ = 0;
+    flow.forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+      if (v.key.level != 1) return;
+      for (const auto& L : *v.layers)
+        if ((L.flags & LayeredFlow::kLayerValid) && !(L.flags & LayeredFlow::kLayerBoundary))
+          coarseQ += L.waterQ;
+    }, false);
+    return double(coarseQ) * LayeredFlow::kQuantum;
+  };
+
+  const double cpuCoarse = run2to1(false);
+  const double gpuCoarse = run2to1(true);
+  std::printf("[H5] 2:1 cross-level flow (L0 -> L1): CPU=%.2f m^3, GPU=%.2f m^3\n", cpuCoarse, gpuCoarse);
+  EXPECT_GT(cpuCoarse, 40.0);
+  EXPECT_GT(gpuCoarse, 40.0);
+  EXPECT_NEAR(cpuCoarse, gpuCoarse, std::max(5.0, cpuCoarse * 0.15));
+
+  // 2) 10 km river benchmark at level 2 (4 m cells, 64 m tiles -> 160 tiles = 10.24 km long!)
+  auto riverCol = [](const LayeredFlow::TileKey& tk, i32 lx, i32 lz, LayeredFlow::Interval out[4]) -> u32 {
+    const double h = 1.0 * double(1u << tk.level);
+    const double x = (double(tk.tx * LayeredFlow::kTileSide + lx) + 0.5) * h;
+    const double z = (double(tk.tz * LayeredFlow::kTileSide + lz) + 0.5) * h;
+    const float bed = float(50.0 - x * 0.004 + (std::abs(z - 32.0) > 20.0 ? 8.0 : 0.0));
+    out[0] = {bed, LayeredFlow::kSkyCeil};
+    return 1;
+  };
+  LayeredFlow::Settings rs;
+  rs.spacing = 1.0;
+  LayeredFlow river(riverCol, rs);
+  GpuLayeredFlow gpu(test::headless().ctx);
+  river.useGpu(&gpu, true);
+
+  for (i32 tx = 0; tx < 160; ++tx) {
+    river.activateTile({0, tx, 0, 2});
+    for (i32 lz = 4; lz < 12; ++lz)
+      for (i32 lx = 0; lx < 16; ++lx)
+        river.addVolume({0, tx, 0, 2}, lx, lz, 0, 32.0); // 2 m deep across 4x4 m cells
+  }
+  river.advance(2); // warm-up upload
+  const auto t0 = std::chrono::steady_clock::now();
+  river.advance(20);
+  const float riverMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20.0f;
+  std::printf("[Bench] 10.24 km river (160 level-2 tiles, 4 m cells): %.3f ms/tick (substeps=%u, VRAM=%.1f MiB)\n",
+              riverMs, river.stats().substeps, double(gpu.deviceBytes()) / (1024.0 * 1024.0));
+
+  EXPECT_EQ(river.storedQuanta() + river.pendingQuanta() + river.droppedQuanta(),
+            river.addedQuanta() + u64(river.exchangedQuanta()));
+  EXPECT_LT(riverMs, 5.0f);
   EXPECT_EQ(test::gValidationErrors, 0);
 }

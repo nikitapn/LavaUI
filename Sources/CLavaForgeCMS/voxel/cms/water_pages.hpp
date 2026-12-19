@@ -27,6 +27,10 @@ struct WaterPages {
   std::vector<Key> brickKeys() const; // level-0 bricks holding water or motion
   void park();
   void restore(VolumeFlow& flow) const;
+  static constexpr u32 kHybridMeta = 5;
+  static constexpr u32 kHybridTile = 6;
+  bool hasHybrid() const;
+  void checkHybrid(double spacing, bool planet) const;
   void checkVolume(double spacing, double quantum, double lifetime) const;
   void capture(const WaterState& state, const std::optional<SurfaceFlow>& surface);
   void restore(WaterState& state, std::optional<SurfaceFlow>& surface) const;

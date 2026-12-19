@@ -1017,4 +1017,194 @@ std::vector<std::array<float, 6>> HybridWater::wetBoxes() const {
   return swe_->cachedWetBoxes();
 }
 
+void HybridWater::capture(WaterPages& archive) const {
+  const auto snap = swe_->exportSnapshot();
+
+  page::Writer w;
+  w.put(u32(1)); // hybrid v2 checkpoint format version
+  w.put(snap.spacing);
+  w.put(u8(snap.planet ? 1 : 0));
+  w.put(snap.planetRadius);
+  w.put(snap.planetFaceTiles);
+  w.put(snap.addedQ);
+  w.put(snap.pendingQ);
+  w.put(snap.droppedQ);
+  w.put(snap.exchangedQ);
+  w.put(mpmAddedQ_);
+  w.put(emitterPendingQ_);
+
+  w.put(u32(snap.exchangeQ.size()));
+  for (const auto& [cell, q] : snap.exchangeQ) {
+    w.put(cell);
+    w.put(q);
+  }
+  w.put(u32(emitters_.size()));
+  for (const auto& [portalId, em] : emitters_) {
+    w.put(portalId);
+    w.put(float(em.posSum.x));
+    w.put(float(em.posSum.y));
+    w.put(float(em.posSum.z));
+    w.put(float(em.velSum.x));
+    w.put(float(em.velSum.y));
+    w.put(float(em.velSum.z));
+    w.put(em.waterQ);
+  }
+  std::vector<GpuMpmSplash::Particle> parts;
+  if (mpm_ && mpm_->particleCount() > 0) parts = mpm_->downloadParticles();
+  w.put(u32(parts.size()));
+  for (const auto& p : parts) {
+    w.put(float(p.pos.x));
+    w.put(float(p.pos.y));
+    w.put(float(p.pos.z));
+    w.put(p.J);
+    w.put(float(p.vel.x));
+    w.put(float(p.vel.y));
+    w.put(float(p.vel.z));
+    w.put(p.submergeAge);
+    w.put(p.waterQ);
+    w.put(p.flags);
+  }
+  w.put(u32(snap.tiles.size()));
+  archive.add(WaterPages::kHybridMeta, {0, 0, 0}, w);
+
+  for (const auto& ts : snap.tiles) {
+    page::Writer tw;
+    tw.put(ts.key.face);
+    tw.put(ts.key.tx);
+    tw.put(ts.key.tz);
+    tw.put(ts.key.level);
+    tw.put(u32(ts.water.size()));
+    for (const auto& [c, k, wq] : ts.water) {
+      tw.put(c);
+      tw.put(k);
+      tw.put(wq);
+    }
+    tw.put(u32(ts.fluxes.size()));
+    for (const auto& [ax, c, p, fl] : ts.fluxes) {
+      tw.put(ax);
+      tw.put(c);
+      tw.put(p);
+      tw.put(fl);
+    }
+    archive.add(WaterPages::kHybridTile, {ts.key.face | (i32(ts.key.level) << 8), ts.key.tx, ts.key.tz}, tw);
+  }
+}
+
+void HybridWater::restore(const WaterPages& archive) {
+  const WaterPages::Page* header = nullptr;
+  for (const auto& p : archive.pages)
+    if (p.kind == WaterPages::kHybridMeta) {
+      header = &p;
+      break;
+    }
+  if (!header) throw std::runtime_error("HybridWater::restore: missing hybrid metadata page");
+
+  const auto hBytes = header->decode();
+  page::Reader r{hBytes.data(), hBytes.data() + hBytes.size()};
+  const u32 version = r.get<u32>();
+  if (version != 1u) throw std::runtime_error("HybridWater::restore: unsupported version");
+
+  LayeredFlow::Snapshot snap;
+  snap.spacing = r.get<double>();
+  snap.planet = r.get<u8>() != 0;
+  snap.planetRadius = r.get<double>();
+  snap.planetFaceTiles = r.get<u32>();
+  snap.addedQ = r.get<u64>();
+  snap.pendingQ = r.get<u64>();
+  snap.droppedQ = r.get<u64>();
+  snap.exchangedQ = r.get<i64>();
+  mpmAddedQ_ = r.get<u64>();
+  emitterPendingQ_ = r.get<u64>();
+
+  const u32 exCount = r.get<u32>();
+  snap.exchangeQ.reserve(exCount);
+  for (u32 i = 0; i < exCount; ++i) {
+    const u32 cell = r.get<u32>();
+    const i64 q = r.get<i64>();
+    snap.exchangeQ.emplace_back(cell, q);
+  }
+
+  emitters_.clear();
+  const u32 emCount = r.get<u32>();
+  for (u32 i = 0; i < emCount; ++i) {
+    const u32 pid = r.get<u32>();
+    const float px = r.get<float>(), py = r.get<float>(), pz = r.get<float>();
+    const float vx = r.get<float>(), vy = r.get<float>(), vz = r.get<float>();
+    const u64 wq = r.get<u64>();
+    emitters_.emplace(pid, Emitter{vec3(px, py, pz), vec3(vx, vy, vz), wq});
+  }
+
+  std::vector<GpuMpmSplash::Particle> parts;
+  const u32 pCount = r.get<u32>();
+  parts.reserve(pCount);
+  for (u32 i = 0; i < pCount; ++i) {
+    GpuMpmSplash::Particle p{};
+    const float px = r.get<float>(), py = r.get<float>(), pz = r.get<float>();
+    p.pos = vec3(px, py, pz);
+    p.J = r.get<float>();
+    const float vx = r.get<float>(), vy = r.get<float>(), vz = r.get<float>();
+    p.vel = vec3(vx, vy, vz);
+    p.submergeAge = r.get<float>();
+    p.waterQ = r.get<u32>();
+    p.flags = r.get<u32>();
+    parts.push_back(p);
+  }
+  const u32 tileCount = r.get<u32>();
+  snap.tiles.reserve(tileCount);
+
+  for (const auto& pg : archive.pages) {
+    if (pg.kind != WaterPages::kHybridTile) continue;
+    const auto tBytes = pg.decode();
+    page::Reader tr{tBytes.data(), tBytes.data() + tBytes.size()};
+    LayeredFlow::TileSnapshot ts;
+    ts.key.face = tr.get<i32>();
+    ts.key.tx = tr.get<i32>();
+    ts.key.tz = tr.get<i32>();
+    ts.key.level = tr.get<u8>();
+    const u32 wCount = tr.get<u32>();
+    ts.water.reserve(wCount);
+    for (u32 i = 0; i < wCount; ++i) {
+      const u16 c = tr.get<u16>();
+      const u8 k = tr.get<u8>();
+      const u64 wq = tr.get<u64>();
+      ts.water.emplace_back(c, k, wq);
+    }
+    const u32 fCount = tr.get<u32>();
+    ts.fluxes.reserve(fCount);
+    for (u32 i = 0; i < fCount; ++i) {
+      const u8 ax = tr.get<u8>();
+      const u16 c = tr.get<u16>();
+      const u8 p = tr.get<u8>();
+      const float fl = tr.get<float>();
+      ts.fluxes.emplace_back(ax, c, p, fl);
+    }
+    snap.tiles.push_back(std::move(ts));
+  }
+
+  meshCache_.clear();
+  swe_->importSnapshot(snap);
+
+  if (mpm_) {
+    mpm_->clearParticles();
+    if (!parts.empty()) {
+      vec3 lo(1e9f), hi(-1e9f);
+      for (const auto& p : parts) {
+        lo = hlslpp::min(lo, p.pos);
+        hi = hlslpp::max(hi, p.pos);
+      }
+      // Refresh SDF around restored splash particles if within a compact bounding box.
+      const vec3 ext = hi - lo;
+      if (float(ext.x) <= 128.0f && float(ext.y) <= 128.0f && float(ext.z) <= 128.0f) {
+        ensureMpmSdfAround(lo - vec3(6.0f), hi + vec3(6.0f));
+      } else {
+        for (const auto& p : parts) ensureMpmSdfAround(p.pos - vec3(4.0f), p.pos + vec3(4.0f));
+      }
+      mpm_->spawnParticles(parts);
+    }
+  } else if (!parts.empty()) {
+    // CPU-only fallback: deposit restored MPM particles into 2.5D SWE (exact conservation!).
+    for (const auto& p : parts) swe_->depositFromMpm3D(p.pos, p.vel, p.waterQ);
+  }
+}
+
 } // namespace cms
