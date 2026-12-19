@@ -14,7 +14,15 @@
 namespace cms {
 namespace {
 
-enum Pass : u32 { P_HEAD = 0, P_FLUX = 1, P_SCALE = 2, P_ADVECT = 3, P_SUMMARY = 4 };
+enum Pass : u32 {
+  P_HEAD = 0,
+  P_FLUX = 1,
+  P_SCALE = 2,
+  P_ADVECT = 3,
+  P_SUMMARY = 4,
+  P_SEAM_FLUX = 5,
+  P_SEAM_ADVECT = 6,
+};
 
 enum Binding : u32 {
   B_META = 1,
@@ -27,7 +35,22 @@ enum Binding : u32 {
   B_ACTIVE = 8,
   B_SUMMARY = 9,
   B_DROPS = 10,
+  B_SEAMS = 11,
 };
+
+struct GpuSeamPortal {
+  u32 ids[4];   // tileA, tileB, colA | (colB<<16), layerA | (layerB<<4) | (flags<<8) | (color<<16)
+  float geom[4];  // sillY, lintelY, aperture, fluxQ
+  float extra[4]; // spacing, uintBitsToFloat(portalId), 0, 0
+};
+static_assert(sizeof(GpuSeamPortal) == 48);
+
+struct GpuPush {
+  u32 substep;
+  u32 seamStart;
+  u32 seamEnd;
+};
+static_assert(sizeof(GpuPush) == 12);
 
 constexpr u32 kCols = LayeredFlow::kTileCols;
 constexpr u32 kLayers = kCols * LayeredFlow::kMaxLayers;
@@ -106,7 +129,7 @@ GpuLayeredFlow::GpuLayeredFlow(const ComputeContext& ctx, u32 maxDrops)
   li.pBindings = b;
   check(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_), "set layout");
 
-  const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32)};
+  const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(GpuPush)};
   VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
   pl.setLayoutCount = 1;
   pl.pSetLayouts = &setLayout_;
@@ -169,6 +192,9 @@ GpuLayeredFlow::GpuLayeredFlow(const ComputeContext& ctx, u32 maxDrops)
   make(params_, sizeof(GpuParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
   make(device_[B_DROPS], VkDeviceSize(maxDrops_) * sizeof(GpuDropEvent),
        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Resident);
+  make(device_[B_SEAMS], sizeof(GpuSeamPortal),
+       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Resident);
+  seamCapacity_ = 1;
 }
 
 GpuLayeredFlow::~GpuLayeredFlow() {
@@ -179,6 +205,7 @@ GpuLayeredFlow::~GpuLayeredFlow() {
     vkQueueWaitIdle(ctx_.queue);
   }
   releaseStorage();
+  destroy(device_[B_SEAMS]);
   destroy(device_[B_DROPS]);
   destroy(params_);
   vkDestroyFence(ctx_.device, fence_, nullptr);
@@ -200,7 +227,19 @@ void GpuLayeredFlow::releaseStorage() {
   destroy(staging_);
   destroy(readback_);
   capacity_ = uploaded_ = 0;
-  deviceBytes_ = device_[B_DROPS].size;
+  deviceBytes_ = device_[B_DROPS].size + device_[B_SEAMS].size;
+}
+
+void GpuLayeredFlow::ensureSeams(u32 seamCount) {
+  if (seamCount <= seamCapacity_) return;
+  const u32 newCap = std::max(seamCount, seamCapacity_ * 2u);
+  destroy(device_[B_SEAMS]);
+  make(device_[B_SEAMS], VkDeviceSize(newCap) * sizeof(GpuSeamPortal),
+       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Resident);
+  seamCapacity_ = newCap;
+  deviceBytes_ = 0;
+  for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
+  if (capacity_ > 0) bindAll();
 }
 
 void GpuLayeredFlow::ensureStaging(VkDeviceSize bytes) {
@@ -377,8 +416,8 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     if (t.dirtyState && !t.deviceOnly) dirtyState.push_back(id);
     if (t.dirtyFlux) dirtyFlux.push_back(id);
     if (t.awake) {
+      awakeFlags[id] = u32(active.size()) + 1u; // 0 = sleeping, activeIdx+1 = awake slot
       active.push_back(id);
-      awakeFlags[id] = 1u;
     } else {
       ++sleepingCount;
       asleepMassQ += t.cachedMassQ;
@@ -425,14 +464,19 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   const u32 substeps = std::clamp(u32(std::ceil(set.tick / dtMax - 1e-9)), 1u, LayeredFlow::kMaxSubsteps);
   const double dt = set.tick / double(substeps);
 
-  // Stage dirty uploads + active list + per-tile awake flags.
+  const u32 seamCount = u32(flow.seams_.size());
+  const bool uploadSeams = flow.dirtySeams_ && seamCount > 0;
+  if (uploadSeams) ensureSeams(seamCount);
+
+  // Stage dirty uploads + active list + per-tile awake flags + optional dirty cross-face seams.
   const VkDeviceSize geoBytes =
       (perTile(B_META) + perTile(B_AREA) + perTile(B_LAYER_GEO) + perTile(B_PORTAL_GEO) + perTile(B_BOUNDARY)) *
       dirtyGeo.size();
   const VkDeviceSize stateBytes = perTile(B_LAYER_STATE) * dirtyState.size();
   const VkDeviceSize fluxBytes = perTile(B_PORTAL_FLUX) * dirtyFlux.size();
   const VkDeviceSize activeBufBytes = VkDeviceSize(2 * count) * sizeof(u32);
-  ensureStaging(geoBytes + stateBytes + fluxBytes + activeBufBytes + 64);
+  const VkDeviceSize seamBytes = uploadSeams ? VkDeviceSize(seamCount) * sizeof(GpuSeamPortal) : 0;
+  ensureStaging(geoBytes + stateBytes + fluxBytes + activeBufBytes + seamBytes + 64);
 
   auto* staged = static_cast<u8*>(staging_.mapped);
   VkDeviceSize off = 0;
@@ -443,7 +487,8 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   const VkDeviceSize offBound = off;      off += perTile(B_BOUNDARY) * dirtyGeo.size();
   const VkDeviceSize offLState = off;     off += stateBytes;
   const VkDeviceSize offPFlux = off;      off += fluxBytes;
-  const VkDeviceSize offActive = off;
+  const VkDeviceSize offActive = off;     off += activeBufBytes;
+  const VkDeviceSize offSeams = off;
 
   parallelFor(dirtyGeo.size(), [&](size_t idx) {
     const auto& t = flow.tiles_[dirtyGeo[idx]];
@@ -506,6 +551,25 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   if (activeCount) std::memcpy(staged + offActive, active.data(), VkDeviceSize(activeCount) * sizeof(u32));
   std::memcpy(staged + offActive + VkDeviceSize(count) * sizeof(u32), awakeFlags.data(),
               VkDeviceSize(count) * sizeof(u32));
+  if (uploadSeams) {
+    auto* sm = reinterpret_cast<GpuSeamPortal*>(staged + offSeams);
+    for (u32 i = 0; i < seamCount; ++i) {
+      const auto& S = flow.seams_[i];
+      sm[i].ids[0] = S.tileA;
+      sm[i].ids[1] = S.tileB;
+      sm[i].ids[2] = u32(S.colA) | (u32(S.colB) << 16u);
+      sm[i].ids[3] = u32(S.layerA & 0xFu) | (u32(S.layerB & 0xFu) << 4u) |
+                     (u32(S.flags) << 8u) | (u32(S.color) << 16u);
+      sm[i].geom[0] = S.sillY;
+      sm[i].geom[1] = S.lintelY;
+      sm[i].geom[2] = S.aperture;
+      sm[i].geom[3] = S.fluxQ;
+      sm[i].extra[0] = S.spacing;
+      sm[i].extra[1] = std::bit_cast<float>(S.portalId);
+      sm[i].extra[2] = 0.0f;
+      sm[i].extra[3] = 0.0f;
+    }
+  }
 
   GpuParams gp{};
   gp.activeTiles = activeCount;
@@ -561,6 +625,10 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     const VkBufferCopy ac{offActive, 0, activeBufBytes};
     vkCmdCopyBuffer(cmd_, staging_.buffer, device_[B_ACTIVE].buffer, 1, &ac);
   }
+  if (uploadSeams) {
+    const VkBufferCopy smc{offSeams, 0, seamBytes};
+    vkCmdCopyBuffer(cmd_, staging_.buffer, device_[B_SEAMS].buffer, 1, &smc);
+  }
   // Clear only the 32-byte summary header (never inactive tiles!).
   vkCmdFillBuffer(cmd_, device_[B_SUMMARY].buffer, 0, 32, 0);
 
@@ -569,20 +637,31 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
 
   if (activeCount) {
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &set_, 0, nullptr);
-    const auto dispatch = [&](u32 pass, u32 subIdx) {
+    const auto dispatch = [&](u32 pass, u32 subIdx, u32 groups, u32 sStart = 0, u32 sEnd = 0) {
+      const GpuPush pc{subIdx, sStart, sEnd};
       vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[pass]);
-      vkCmdPushConstants(cmd_, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32), &subIdx);
-      vkCmdDispatch(cmd_, activeCount, 1, 1);
+      vkCmdPushConstants(cmd_, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), &pc);
+      vkCmdDispatch(cmd_, groups, 1, 1);
       barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     };
     for (u32 s = 0; s < substeps; ++s) {
-      dispatch(P_HEAD, s);
-      dispatch(P_FLUX, s);
-      dispatch(P_SCALE, s);
-      dispatch(P_ADVECT, s);
+      dispatch(P_HEAD, s, activeCount);
+      dispatch(P_FLUX, s, activeCount);
+      if (seamCount) dispatch(P_SEAM_FLUX, s, (seamCount + 255u) / 256u, 0, seamCount);
+      dispatch(P_SCALE, s, activeCount);
+      dispatch(P_ADVECT, s, activeCount);
+      if (seamCount && flow.seamColorOffsets_.size() > 1) {
+        const u32 numColors = u32(flow.seamColorOffsets_.size()) - 1u;
+        for (u32 color = 0; color < numColors; ++color) {
+          const u32 c0 = flow.seamColorOffsets_[color];
+          const u32 c1 = flow.seamColorOffsets_[color + 1u];
+          if (c1 > c0) dispatch(P_SEAM_ADVECT, s, (c1 - c0 + 255u) / 256u, c0, c1);
+        }
+      }
     }
-    dispatch(P_SUMMARY, 0);
+    dispatch(P_SUMMARY, 0, activeCount);
+    if (seamCount) dispatch(P_SEAM_FLUX, 0xFFFFFFFFu, (seamCount + 255u) / 256u, 0, seamCount);
 
     barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
@@ -597,6 +676,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   for (u32 id : dirtyGeo) flow.tiles_[id].dirtyGeo = false;
   for (u32 id : dirtyState) flow.tiles_[id].dirtyState = false;
   for (u32 id : dirtyFlux) flow.tiles_[id].dirtyFlux = false;
+  if (uploadSeams) flow.dirtySeams_ = false;
   uploaded_ = count;
 
   if (!activeCount) return;
@@ -663,17 +743,37 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
       vec3 dPos(ev[i].posQ[0], ev[i].posQ[1], ev[i].posQ[2]);
       vec3 dVel(ev[i].velSrc[0], ev[i].velSrc[1], ev[i].velSrc[2]);
       if (flow.isPlanet()) {
-        // Transform shader's (axis, col, elev, vTan) drop event into 3D planet space.
-        const u32 edgeSlot = srcPortal / LayeredFlow::kMaxPortals;
-        const u32 ownerTid = edgeSlot / (2u * LayeredFlow::kTileCols);
-        const u32 rem = edgeSlot % (2u * LayeredFlow::kTileCols);
-        const u32 axis = rem / LayeredFlow::kTileCols;
-        const u32 colA = rem % LayeredFlow::kTileCols;
-        const i32 lxA = i32(colA % LayeredFlow::kTileSide);
-        const i32 lzA = i32(colA / LayeredFlow::kTileSide);
-        const float vTan = axis == 0 ? ev[i].velSrc[0] : ev[i].velSrc[2];
-        if (ownerTid < flow.tiles_.size())
-          flow.portalDropPosVel(ownerTid, axis, lxA, lzA, ev[i].posQ[1], vTan, dPos, dVel);
+        if (srcPortal & (1u << 31u)) {
+          // Cross-face seam drop event: locate midpoint and tangent from seams_[].
+          const u32 sIdx = srcPortal & ~(1u << 31u);
+          if (sIdx < flow.seams_.size()) {
+            const auto& S = flow.seams_[sIdx];
+            const auto& tA = flow.tiles_[S.tileA];
+            const auto& tB = flow.tiles_[S.tileB];
+            const double elev = double(ev[i].posQ[1]);
+            const vec3 pA = flow.worldPos(tA.key, double(S.colA % LayeredFlow::kTileSide) + 0.5,
+                                          double(S.colA / LayeredFlow::kTileSide) + 0.5, elev);
+            const vec3 pB = flow.worldPos(tB.key, double(S.colB % LayeredFlow::kTileSide) + 0.5,
+                                          double(S.colB / LayeredFlow::kTileSide) + 0.5, elev);
+            const float v = ev[i].velSrc[0];
+            const vec3 dir = v >= 0.0f ? (pB - pA) : (pA - pB);
+            const float dLen = float(hlslpp::length(dir));
+            dPos = 0.5f * (pA + pB);
+            dVel = dLen > 1e-6f ? (dir / dLen) * std::abs(v) : vec3(0.0f);
+          }
+        } else {
+          // Transform shader's (axis, col, elev, vTan) drop event into 3D planet space.
+          const u32 edgeSlot = srcPortal / LayeredFlow::kMaxPortals;
+          const u32 ownerTid = edgeSlot / (2u * LayeredFlow::kTileCols);
+          const u32 rem = edgeSlot % (2u * LayeredFlow::kTileCols);
+          const u32 axis = rem / LayeredFlow::kTileCols;
+          const u32 colA = rem % LayeredFlow::kTileCols;
+          const i32 lxA = i32(colA % LayeredFlow::kTileSide);
+          const i32 lzA = i32(colA / LayeredFlow::kTileSide);
+          const float vTan = axis == 0 ? ev[i].velSrc[0] : ev[i].velSrc[2];
+          if (ownerTid < flow.tiles_.size())
+            flow.portalDropPosVel(ownerTid, axis, lxA, lzA, ev[i].posQ[1], vTan, dPos, dVel);
+        }
       }
       flow.drops_.push_back({dPos, dVel, waterQ, srcPortal});
     }

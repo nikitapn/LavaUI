@@ -1620,11 +1620,11 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         flood->draw.reset();
         const cms::VolumeSurface surface = hw.buildSurface();
         flood->vertices.resize(surface.positions.size());
-        for (size_t v = 0; v < surface.positions.size(); ++v) {
+        cms::parallelFor(surface.positions.size(), [&](size_t v) {
           const auto& p = surface.positions[v];
           const auto& n = surface.normals[v];
           flood->vertices[v] = LFCmsVertex{{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0, 0}};
-        }
+        });
         flood->indices = surface.indices;
         flood->grid = hw.buildGrid(focus, 256);
 

@@ -6,11 +6,13 @@
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 layout(constant_id = 0) const uint PASS = 0u;
 
-const uint P_HEAD    = 0u;
-const uint P_FLUX    = 1u;
-const uint P_SCALE   = 2u;
-const uint P_ADVECT  = 3u;
-const uint P_SUMMARY = 4u;
+const uint P_HEAD        = 0u;
+const uint P_FLUX        = 1u;
+const uint P_SCALE       = 2u;
+const uint P_ADVECT      = 3u;
+const uint P_SUMMARY     = 4u;
+const uint P_SEAM_FLUX   = 5u;
+const uint P_SEAM_ADVECT = 6u;
 
 const uint kTileSide   = 16u;
 const uint kTileCols   = 256u;
@@ -49,8 +51,16 @@ layout(std140, binding = 0) uniform Params {
 };
 
 layout(push_constant) uniform Push {
-  uint substep; // 0 on first substep of a tick (clears boundary trade accumulators)
+  uint substep;   // 0 on first substep of a tick (clears boundary trade accumulators)
+  uint seamStart; // start index in seams[] for P_SEAM_FLUX / P_SEAM_ADVECT
+  uint seamEnd;   // exclusive end index in seams[]
 } pc;
+
+struct SeamPortal {
+  uvec4 ids;   // tileA, tileB, colA | (colB<<16), layerA | (layerB<<4) | (flags<<8) | (color<<16)
+  vec4  geom;  // sillY, lintelY, aperture, fluxQ
+  vec4  extra; // spacing, uintBitsToFloat(portalId), 0, 0
+};
 
 struct TileMeta {
   ivec4 near;   // +X, -X, +Z, -Z tile IDs (-1 none)
@@ -82,6 +92,7 @@ layout(std430, binding = 8) readonly buffer ActiveBuf   { uint activeList[]; };
 //   [4]=maxFluxBits, [5]=maxSpeedBits, [6]=maxDhBits, [7]=hasBoundaryTrade
 layout(std430, binding = 9) buffer SummaryBuf           { uint summary[]; };
 layout(std430, binding = 10) buffer DropBuf             { DropEvent drops[]; };
+layout(std430, binding = 11) buffer SeamBuf             { SeamPortal seams[]; };
 
 uvec2 u64Add(uvec2 a, uint b) {
   uint c;
@@ -147,6 +158,138 @@ shared uvec4 sMassWet[256];  // x:massLo, y:massHi, z:wetCols, w:borderMask | (t
 shared vec4  sSpeeds[256];   // x:maxFlux, y:maxSpeed, z:maxDh, w:maxWave
 
 void main() {
+  if (PASS == P_SEAM_FLUX) {
+    uint idx = pc.seamStart + gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    if (idx >= pc.seamEnd) return;
+    SeamPortal sp = seams[idx];
+    uint flags = (sp.ids.w >> 8u) & 0xFFu;
+    if ((flags & kPortalValid) == 0u) return;
+    int tA = int(sp.ids.x);
+    int tB = int(sp.ids.y);
+    if (pc.substep == 0xFFFFFFFFu) {
+      // Fold seam flux into per-tile maxFlux in summary[] so GPU sleep matches CPU.
+      uint fluxBits = floatBitsToUint(abs(sp.geom.w));
+      if (fluxBits != 0u) {
+        if (tA >= 0 && uint(tA) < totalTiles) {
+          uint slotA = activeList[totalTiles + uint(tA)];
+          if (slotA != 0u) atomicMax(summary[8u + 8u * (slotA - 1u) + 4u], fluxBits);
+        }
+        if (tB >= 0 && uint(tB) < totalTiles) {
+          uint slotB = activeList[totalTiles + uint(tB)];
+          if (slotB != 0u) atomicMax(summary[8u + 8u * (slotB - 1u) + 4u], fluxBits);
+        }
+      }
+      return;
+    }
+    if (!tileAwake(tA) || !tileAwake(tB)) {
+      seams[idx].geom.w = 0.0;
+      return;
+    }
+    uint colA = sp.ids.z & 0xFFFFu;
+    uint colB = sp.ids.z >> 16u;
+    uint la = sp.ids.w & 0xFu;
+    uint lb = (sp.ids.w >> 4u) & 0xFu;
+    uint liA = layerIndex(uint(tA), colA, la);
+    uint liB = layerIndex(uint(tB), colB, lb);
+    vec4 gA = layerGeo[liA];
+    vec4 gB = layerGeo[liB];
+    uint flA = floatBitsToUint(gA.w);
+    uint flB = floatBitsToUint(gB.w);
+    if (((flA & kLayerBoundary) != 0u) && ((flB & kLayerBoundary) != 0u)) {
+      seams[idx].geom.w = 0.0;
+      return;
+    }
+    float headA = uintBitsToFloat(layerState[liA].z);
+    float headB = uintBitsToFloat(layerState[liB].z);
+    float h = sp.extra.x;
+    float sill = sp.geom.x;
+    float openH = sp.geom.y - sill;
+    bool dropB = gB.x < sill - dropThreshold && headB < sill - 0.5 * dropThreshold;
+    bool dropA = gA.x < sill - dropThreshold && headA < sill - 0.5 * dropThreshold;
+    uint newFlags = kPortalValid | (dropA ? kPortalDropA : 0u) | (dropB ? kPortalDropB : 0u);
+    seams[idx].ids.w = (sp.ids.w & 0xFFFF00FFu) | (newFlags << 8u);
+
+    float hA = dropA ? sill : max(headA, sill);
+    float hB = dropB ? sill : max(headB, sill);
+    float hEff = clamp(max(hA, hB) - sill, 0.0, openH);
+    if (hEff <= 1e-6) {
+      seams[idx].geom.w = 0.0;
+      return;
+    }
+    float Ap = h * hEff * sp.geom.z;
+    float dH = hA - hB;
+    float qStar = sp.geom.w + dt * gravity * Ap * (dH / h);
+    float vEst = abs(qStar) / max(Ap, 1e-6);
+    float quadDrag = manning2 * gravity * vEst / pow(max(hEff, 0.05), 1.3333333);
+    float qNew = qStar / (1.0 + dt * (drag + quadDrag));
+    float vCap = min(speedLimit, orificeCd * sqrt(2.0 * gravity * max(abs(dH), hEff)));
+    float qCap = Ap * vCap;
+    seams[idx].geom.w = clamp(qNew, -qCap, qCap);
+    return;
+  }
+
+  if (PASS == P_SEAM_ADVECT) {
+    uint idx = pc.seamStart + gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    if (idx >= pc.seamEnd) return;
+    SeamPortal sp = seams[idx];
+    uint flags = (sp.ids.w >> 8u) & 0xFFu;
+    float q = sp.geom.w;
+    if ((flags & kPortalValid) == 0u || q == 0.0) return;
+    int tA = int(sp.ids.x);
+    int tB = int(sp.ids.y);
+    if (!tileAwake(tA) || !tileAwake(tB)) return;
+
+    uint colA = sp.ids.z & 0xFFFFu;
+    uint colB = sp.ids.z >> 16u;
+    uint la = sp.ids.w & 0xFu;
+    uint lb = (sp.ids.w >> 4u) & 0xFu;
+    uint liA = layerIndex(uint(tA), colA, la);
+    uint liB = layerIndex(uint(tB), colB, lb);
+    uint want = uint(floor(abs(q) * dt * invQuantum));
+    if (want == 0u) return;
+
+    bool aToB = q > 0.0;
+    uint liDonor = aToB ? liA : liB;
+    uint liRecv = aToB ? liB : liA;
+    uint flDonor = floatBitsToUint(layerGeo[liDonor].w);
+    uint flRecv = floatBitsToUint(layerGeo[liRecv].w);
+    bool isDrop = (emitDrops != 0u) && (aToB ? ((flags & kPortalDropB) != 0u) : ((flags & kPortalDropA) != 0u));
+
+    uint paid = want;
+    if ((flDonor & kLayerBoundary) == 0u) {
+      uvec2 wDonor = layerState[liDonor].xy;
+      if (wDonor.y == 0u && wDonor.x < paid) paid = wDonor.x;
+    }
+    if (paid == 0u) return;
+
+    if (isDrop) {
+      uint didx = atomicAdd(summary[0], 1u);
+      if (didx >= maxDrops) return;
+      uint old = atomicAdd(summary[1], paid);
+      if (old + paid < old) atomicAdd(summary[2], 1u);
+      float openH = min(sp.geom.y - sp.geom.x, 4.0);
+      float v = q / max(sp.extra.x * max(openH, 0.2), 0.1);
+      // Host transforms planet seam DropEvent using idx (sp.extra.y has high bit set).
+      drops[didx].posQ = vec4(0.0, sp.geom.x + 0.5 * min(openH, 1.0), 0.0, uintBitsToFloat(paid));
+      drops[didx].velSrc = vec4(v, 0.0, 0.0, sp.extra.y);
+    }
+
+    // Debit donor and credit receiver (exact 0-quanta conservation).
+    if ((flDonor & kLayerBoundary) != 0u) {
+      boundaryInfo[liDonor].zw = u64Add(boundaryInfo[liDonor].zw, paid);
+    } else {
+      layerState[liDonor].xy = u64SubSat2(layerState[liDonor].xy, uvec2(paid, 0u));
+    }
+    if (!isDrop) {
+      if ((flRecv & kLayerBoundary) != 0u) {
+        boundaryInfo[liRecv].zw = u64Sub2(boundaryInfo[liRecv].zw, uvec2(paid, 0u));
+      } else {
+        layerState[liRecv].xy = u64Add(layerState[liRecv].xy, paid);
+      }
+    }
+    return;
+  }
+
   uint activeIdx = gl_WorkGroupID.x;
   if (activeIdx >= activeTiles) return;
   uint tid = activeList[activeIdx];

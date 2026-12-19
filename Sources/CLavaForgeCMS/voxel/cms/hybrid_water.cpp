@@ -123,14 +123,38 @@ double HybridWater::pourSphere(const vec3& center, float radius) {
     }
   }
   if (swe_->isPlanet()) {
-    LayeredFlow::TileKey tk{};
-    i32 lx = 0, lz = 0;
-    double elev = 0.0;
-    if (swe_->locateWorld(center, tk, lx, lz, elev)) {
-      const double vol = (4.0 / 3.0) * 3.14159265 * double(radius) * double(radius) * double(radius);
-      return swe_->addVolume(tk, lx, lz, 0, vol);
-    }
-    return 0.0;
+    // Distribute the spherical pour across all columns within `radius` of `center`
+    // (weighted by sphere chord height) so large planet pours form a smooth dome.
+    std::vector<std::tuple<LayeredFlow::TileKey, i32, i32, u32, double>> deposits;
+    const double r2Max = double(radius) * double(radius);
+    swe_->forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+      for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
+        for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
+          vec3 datumPos, upDir;
+          swe_->columnRay(v.key, double(lx) + 0.5, double(lz) + 0.5, datumPos, upDir);
+          const vec3 rel = center - datumPos;
+          const double along = double(hlslpp::dot(rel, upDir));
+          const double d2 = double(hlslpp::dot(rel, rel)) - along * along;
+          if (d2 >= r2Max) continue;
+          const double halfChord = std::sqrt(r2Max - d2);
+          const double bot = along - halfChord;
+          const double top = along + halfChord;
+          const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
+          const double area = double((*v.area)[c]);
+          for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+            const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
+            if (!(L.flags & LayeredFlow::kLayerValid) || (L.flags & LayeredFlow::kLayerBoundary)) continue;
+            const double lo = std::max(double(L.floorY), bot);
+            const double hi = std::min(double(L.ceilY), top);
+            if (hi <= lo) continue;
+            deposits.emplace_back(v.key, lx, lz, k, (hi - lo) * area);
+          }
+        }
+      }
+    }, false);
+    double added = 0.0;
+    for (const auto& [tk, lx, lz, k, vol] : deposits) added += swe_->addVolume(tk, lx, lz, k, vol);
+    return added;
   }
   // Bulk pour fallback into 2.5D SWE (exact sphere cross-section volume per column).
   const double h = set_.spacing;
@@ -212,7 +236,8 @@ void HybridWater::emitDropsToMpm() {
   const float sub = 0.5f * set_.mpmDx;
   const u64 targetQ = std::max<u64>(1, u64(std::llround(double(sub) * double(sub) * double(sub) / kQuantum)));
   std::vector<GpuMpmSplash::Particle> toSpawn;
-  vec3 spawnLo(1e9f), spawnHi(-1e9f);
+  // Track per-emitter landing corridors (never merge distant planet waterfalls into one giant AABB!).
+  std::vector<std::pair<vec3, vec3>> emitterBoxes;
 
   for (auto it = emitters_.begin(); it != emitters_.end();) {
     auto& em = it->second;
@@ -223,6 +248,7 @@ void HybridWater::emitDropsToMpm() {
     const float invW = 1.0f / float(em.waterQ);
     const vec3 basePos = em.posSum * invW;
     const vec3 baseVel = em.velSum * invW;
+    bool spawnedAny = false;
 
     while (em.waterQ >= targetQ) {
       const u32 chunk = u32(std::min<u64>(em.waterQ, targetQ * 2));
@@ -233,8 +259,7 @@ void HybridWater::emitDropsToMpm() {
                           randSigned(jitterSeq_) * 0.25f * set_.mpmDx);
         const vec3 p = basePos + jitter + baseVel * (0.25f * float(set_.tick));
         toSpawn.push_back({p, 1.0f, baseVel, 0.0f, chunk, 1u});
-        spawnLo = hlslpp::min(spawnLo, p);
-        spawnHi = hlslpp::max(spawnHi, p);
+        spawnedAny = true;
       } else {
         // MPM particle budget full: fall back to direct SWE landing deposit (exact conservation!).
         vec3 down(0.0f, -1.0f, 0.0f);
@@ -248,6 +273,28 @@ void HybridWater::emitDropsToMpm() {
       em.waterQ -= chunk;
       emitterPendingQ_ -= chunk;
     }
+    if (spawnedAny) {
+      vec3 down(0.0f, -1.0f, 0.0f);
+      if (swe_->isPlanet()) {
+        const float len = float(hlslpp::length(basePos));
+        if (len > 1e-4f) down = -(basePos / len);
+      }
+      const vec3 sLo = hlslpp::min(basePos, basePos + down * 16.0f) - vec3(6.0f);
+      const vec3 sHi = hlslpp::max(basePos, basePos + down * 16.0f) + vec3(6.0f);
+      // Merge only with an existing box if nearby (< 32 m apart).
+      bool merged = false;
+      for (auto& [bLo, bHi] : emitterBoxes) {
+        const vec3 nLo = hlslpp::min(bLo, sLo), nHi = hlslpp::max(bHi, sHi);
+        const vec3 ext = nHi - nLo;
+        if (float(ext.x) <= 48.0f && float(ext.y) <= 48.0f && float(ext.z) <= 48.0f) {
+          bLo = nLo;
+          bHi = nHi;
+          merged = true;
+          break;
+        }
+      }
+      if (!merged) emitterBoxes.emplace_back(sLo, sHi);
+    }
     if (em.waterQ == 0) {
       it = emitters_.erase(it);
     } else {
@@ -259,18 +306,11 @@ void HybridWater::emitDropsToMpm() {
   }
 
   if (!toSpawn.empty() && mpm_) {
-    // Ensure SDF & SWE tiles cover the jet's landing corridor (downward along local gravity).
-    vec3 down(0.0f, -1.0f, 0.0f);
-    if (swe_->isPlanet()) {
-      const vec3 mid = (spawnLo + spawnHi) * 0.5f;
-      const float len = float(hlslpp::length(mid));
-      if (len > 1e-4f) down = -(mid / len);
+    for (const auto& [sLo, sHi] : emitterBoxes) {
+      ensureMpmSdfAround(sLo, sHi);
+      swe_->activateBox3D({double(sLo.x) - 4.0, double(sLo.y) - 4.0, double(sLo.z) - 4.0},
+                          {double(sHi.x) + 4.0, double(sHi.y) + 4.0, double(sHi.z) + 4.0});
     }
-    const vec3 sLo = hlslpp::min(spawnLo, spawnLo + down * 16.0f) - vec3(6.0f);
-    const vec3 sHi = hlslpp::max(spawnHi, spawnHi + down * 16.0f) + vec3(6.0f);
-    ensureMpmSdfAround(sLo, sHi);
-    swe_->activateBox3D({double(sLo.x) - 4.0, double(sLo.y) - 4.0, double(sLo.z) - 4.0},
-                        {double(sHi.x) + 4.0, double(sHi.y) + 4.0, double(sHi.z) + 4.0});
     mpm_->spawnParticles(toSpawn);
   }
 }
@@ -433,184 +473,307 @@ VolumeSurface HybridWater::buildSurface() const {
       return best;
     };
 
+    const auto isRockWall = [&](u32 tid, i32 lx, i32 lz, float refSurf) -> bool {
+      if (lx < 0) {
+        tid = tiles[tid].near[1];
+        lx = LayeredFlow::kTileSide - 1;
+      } else if (lx >= LayeredFlow::kTileSide) {
+        tid = tiles[tid].near[0];
+        lx = 0;
+      }
+      if (tid == LayeredFlow::kNone) return false;
+      if (lz < 0) {
+        tid = tiles[tid].near[3];
+        lz = LayeredFlow::kTileSide - 1;
+      } else if (lz >= LayeredFlow::kTileSide) {
+        tid = tiles[tid].near[2];
+        lz = 0;
+      }
+      if (tid == LayeredFlow::kNone) return false;
+      const auto& v = tiles[tid];
+      const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
+      for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+        const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
+        if (!(L.flags & LayeredFlow::kLayerValid)) continue;
+        if (L.floorY < refSurf + 0.05f && L.ceilY > refSurf - 0.25f) return false;
+      }
+      return true;
+    };
+
+    if (meshCache_.size() < tiles.size()) meshCache_.resize(tiles.size());
+
+    struct DirtyJob {
+      u32 tid;
+      CachedTileMesh* dst;
+    };
+    std::vector<DirtyJob> dirtyJobs;
+    std::vector<const CachedTileMesh*> activeMeshes;
+    activeMeshes.reserve(tiles.size());
+
     for (u32 tid = 0; tid < tiles.size(); ++tid) {
       const auto& v = tiles[tid];
+      auto& cached = meshCache_[tid];
       if (!v.hasWater) {
-        meshCache_.erase(tid);
+        if (!cached.positions.empty()) {
+          cached.gen = 0;
+          cached.positions.clear();
+          cached.normals.clear();
+          cached.indices.clear();
+        }
         continue;
       }
       std::array<u64, 4> nGen{};
       for (u32 s = 0; s < 4; ++s)
         nGen[s] = v.near[s] != LayeredFlow::kNone ? tiles[v.near[s]].gen : 0u;
 
-      auto& cached = meshCache_[tid];
       if (cached.gen != v.gen || cached.nearGen != nGen) {
         cached.gen = v.gen;
         cached.nearGen = nGen;
-        cached.positions.clear();
-        cached.normals.clear();
-        cached.indices.clear();
+        dirtyJobs.push_back({tid, &cached});
+      }
+      activeMeshes.push_back(&cached);
+    }
 
-        const float h = float(v.spacing);
-        const float ox = float(v.tx * LayeredFlow::kTileSide) * h;
-        const float oz = float(v.tz * LayeredFlow::kTileSide) * h;
+    // Mesh all dirty wet tiles in parallel across CPU cores.
+    parallelFor(dirtyJobs.size(), [&](size_t j) {
+      const u32 tid = dirtyJobs[j].tid;
+      auto& cached = *dirtyJobs[j].dst;
+      const auto& v = tiles[tid];
+      cached.positions.clear();
+      cached.normals.clear();
+      cached.indices.clear();
 
-        for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
-          for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
-            const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
-            const double area = double((*v.area)[c]);
-            for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
-              const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
-              if (!(L.flags & LayeredFlow::kLayerValid) || (L.flags & LayeredFlow::kLayerBoundary)) continue;
-              const float d = float(double(L.waterQ) * kQuantum / area);
-              if (d < kVisDepth) continue;
-              const float surf = std::min(L.floorY + d, L.ceilY);
-              // Skip completely roofed full interior cells (water touches solid ceiling).
-              if ((L.flags & LayeredFlow::kLayerRoofed) && surf >= L.ceilY - 0.02f) continue;
+      const float h = float(v.spacing);
+      const float ox = float(v.tx * LayeredFlow::kTileSide) * h;
+      const float oz = float(v.tz * LayeredFlow::kTileSide) * h;
 
-              const float hC = surf;
-              const float hXm = sampleSurf(tid, lx - 1, lz, hC, hC);
-              const float hXp = sampleSurf(tid, lx + 1, lz, hC, hC);
-              const float hZm = sampleSurf(tid, lx, lz - 1, hC, hC);
-              const float hZp = sampleSurf(tid, lx, lz + 1, hC, hC);
+      // Precompute 17x17 corner rays once per tile on planets (4x fewer cube projections).
+      std::array<vec3, 17 * 17> cornerDatum{}, cornerUp{};
+      if (planet) {
+        for (i32 cz = 0; cz <= LayeredFlow::kTileSide; ++cz)
+          for (i32 cx = 0; cx <= LayeredFlow::kTileSide; ++cx)
+            swe_->columnRay(v.key, double(cx), double(cz), cornerDatum[cz * 17 + cx], cornerUp[cz * 17 + cx]);
+      }
 
-              const float y00 = 0.25f * (hC + hXm + hZm + sampleSurf(tid, lx - 1, lz - 1, hC, hC));
-              const float y10 = 0.25f * (hC + hXp + hZm + sampleSurf(tid, lx + 1, lz - 1, hC, hC));
-              const float y01 = 0.25f * (hC + hXm + hZp + sampleSurf(tid, lx - 1, lz + 1, hC, hC));
-              const float y11 = 0.25f * (hC + hXp + hZp + sampleSurf(tid, lx + 1, lz + 1, hC, hC));
+      for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
+        for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
+          const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
+          const double area = double((*v.area)[c]);
+          for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+            const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
+            if (!(L.flags & LayeredFlow::kLayerValid) || (L.flags & LayeredFlow::kLayerBoundary)) continue;
+            const float d = float(double(L.waterQ) * kQuantum / area);
+            if (d < kVisDepth) continue;
+            const float surf = std::min(L.floorY + d, L.ceilY);
+            // Skip completely roofed full interior cells (water touches solid ceiling).
+            if ((L.flags & LayeredFlow::kLayerRoofed) && surf >= L.ceilY - 0.02f) continue;
 
-              vec3 p00, p10, p11, p01, n;
-              bool ccw = false;
-              if (!planet) {
-                const float x0 = ox + float(lx) * h, x1 = x0 + h;
-                const float z0 = oz + float(lz) * h, z1 = z0 + h;
-                p00 = vec3(x0, y00, z0);
-                p10 = vec3(x1, y10, z0);
-                p11 = vec3(x1, y11, z1);
-                p01 = vec3(x0, y01, z1);
-                n = hlslpp::normalize(vec3((hXm - hXp) / (2.0f * h), 1.0f, (hZm - hZp) / (2.0f * h)));
-                ccw = false; // flat (0,3,2),(0,2,1) has +Y normal
+            const float hC = surf;
+            const float hXm = sampleSurf(tid, lx - 1, lz, hC, hC);
+            const float hXp = sampleSurf(tid, lx + 1, lz, hC, hC);
+            const float hZm = sampleSurf(tid, lx, lz - 1, hC, hC);
+            const float hZp = sampleSurf(tid, lx, lz + 1, hC, hC);
+
+            const float y00 = 0.25f * (hC + hXm + hZm + sampleSurf(tid, lx - 1, lz - 1, hC, hC));
+            const float y10 = 0.25f * (hC + hXp + hZm + sampleSurf(tid, lx + 1, lz - 1, hC, hC));
+            const float y01 = 0.25f * (hC + hXm + hZp + sampleSurf(tid, lx - 1, lz + 1, hC, hC));
+            const float y11 = 0.25f * (hC + hXp + hZp + sampleSurf(tid, lx + 1, lz + 1, hC, hC));
+
+            // Extrapolate water quad slightly (0.35 cells) into adjacent solid rock walls
+            // so the terrain depth buffer clips crisp, gap-free shorelines.
+            const float padXm = isRockWall(tid, lx - 1, lz, hC) ? 0.35f : 0.0f;
+            const float padXp = isRockWall(tid, lx + 1, lz, hC) ? 0.35f : 0.0f;
+            const float padZm = isRockWall(tid, lx, lz - 1, hC) ? 0.35f : 0.0f;
+            const float padZp = isRockWall(tid, lx, lz + 1, hC) ? 0.35f : 0.0f;
+
+            vec3 p00, p10, p11, p01, n;
+            bool ccw = false;
+            if (!planet) {
+              const float x0 = ox + (float(lx) - padXm) * h, x1 = ox + (float(lx + 1) + padXp) * h;
+              const float z0 = oz + (float(lz) - padZm) * h, z1 = oz + (float(lz + 1) + padZp) * h;
+              p00 = vec3(x0, y00, z0);
+              p10 = vec3(x1, y10, z0);
+              p11 = vec3(x1, y11, z1);
+              p01 = vec3(x0, y01, z1);
+              n = hlslpp::normalize(vec3((hXm - hXp) / (2.0f * h), 1.0f, (hZm - hZp) / (2.0f * h)));
+              ccw = false; // flat (0,3,2),(0,2,1) has +Y normal
+            } else {
+              if (padXm == 0.0f && padXp == 0.0f && padZm == 0.0f && padZp == 0.0f) {
+                const u32 i00 = u32(lz * 17 + lx);
+                const u32 i10 = u32(lz * 17 + lx + 1);
+                const u32 i11 = u32((lz + 1) * 17 + lx + 1);
+                const u32 i01 = u32((lz + 1) * 17 + lx);
+                p00 = cornerDatum[i00] + cornerUp[i00] * y00;
+                p10 = cornerDatum[i10] + cornerUp[i10] * y10;
+                p11 = cornerDatum[i11] + cornerUp[i11] * y11;
+                p01 = cornerDatum[i01] + cornerUp[i01] * y01;
               } else {
-                p00 = swe_->worldPos(v.key, double(lx), double(lz), double(y00));
-                p10 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y10));
-                p11 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y11));
-                p01 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y01));
-                vec3 datumPos, upDir;
-                swe_->columnRay(v.key, double(lx) + 0.5, double(lz) + 0.5, datumPos, upDir);
-                vec3 gN = hlslpp::cross(p10 - p00, p01 - p00);
-                const float gDot = float(hlslpp::dot(gN, upDir));
-                ccw = gDot >= 0.0f;
-                if (!ccw) gN = -gN;
-                const float gLen = float(hlslpp::length(gN));
-                n = gLen > 1e-6f ? gN / gLen : upDir;
+                const double ux0 = double(lx) - double(padXm), ux1 = double(lx + 1) + double(padXp);
+                const double uz0 = double(lz) - double(padZm), uz1 = double(lz + 1) + double(padZp);
+                p00 = swe_->worldPos(v.key, ux0, uz0, double(y00));
+                p10 = swe_->worldPos(v.key, ux1, uz0, double(y10));
+                p11 = swe_->worldPos(v.key, ux1, uz1, double(y11));
+                p01 = swe_->worldPos(v.key, ux0, uz1, double(y01));
               }
-
-              const u32 base = u32(cached.positions.size());
-              cached.positions.push_back(p00);
-              cached.positions.push_back(p10);
-              cached.positions.push_back(p11);
-              cached.positions.push_back(p01);
-              for (int i = 0; i < 4; ++i) cached.normals.push_back(n);
-              if (ccw) {
-                cached.indices.insert(cached.indices.end(), {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
-              } else {
-                cached.indices.insert(cached.indices.end(), {base + 0, base + 3, base + 2, base + 0, base + 2, base + 1});
-              }
+              const vec3& upDir = cornerUp[lz * 17 + lx];
+              vec3 gN = hlslpp::cross(p10 - p00, p01 - p00);
+              const float gDot = float(hlslpp::dot(gN, upDir));
+              ccw = gDot >= 0.0f;
+              if (!ccw) gN = -gN;
+              const float gLen = float(hlslpp::length(gN));
+              n = gLen > 1e-6f ? gN / gLen : upDir;
             }
 
-            // Emit vertical exit-curtain quads at active DROP portals (e.g. wall tunnel mouth).
-            for (u32 axis = 0; axis < 2; ++axis) {
-              const auto* ps = &(*v.portals)[(axis * LayeredFlow::kTileCols + c) * LayeredFlow::kMaxPortals];
-              for (u32 p = 0; p < LayeredFlow::kMaxPortals; ++p) {
-                const auto& P = ps[p];
-                if (!(P.flags & LayeredFlow::kPortalValid) || std::abs(P.fluxQ) < 1e-3f) continue;
-                const bool dropB = (P.flags & LayeredFlow::kPortalDropB) != 0 && P.fluxQ > 0.0f;
-                const bool dropA = (P.flags & LayeredFlow::kPortalDropA) != 0 && P.fluxQ < 0.0f;
-                if (!dropA && !dropB) continue;
-                const float y0 = P.sillY;
-                const float y1 = std::min(P.lintelY, y0 + std::min(P.lintelY - P.sillY, 2.0f));
-                if (y1 <= y0 + 0.05f) continue;
+            const u32 base = u32(cached.positions.size());
+            cached.positions.push_back(p00);
+            cached.positions.push_back(p10);
+            cached.positions.push_back(p11);
+            cached.positions.push_back(p01);
+            for (int i = 0; i < 4; ++i) cached.normals.push_back(n);
+            if (ccw) {
+              cached.indices.insert(cached.indices.end(), {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
+            } else {
+              cached.indices.insert(cached.indices.end(), {base + 0, base + 3, base + 2, base + 0, base + 2, base + 1});
+            }
+          }
 
-                vec3 q0, q1, q2, q3;
-                if (axis == 0) {
-                  q0 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y0));
-                  q1 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y0));
-                  q2 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y1));
-                  q3 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y1));
-                } else {
-                  q0 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y0));
-                  q1 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y0));
-                  q2 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y1));
-                  q3 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y1));
-                }
-                vec3 n = hlslpp::cross(q1 - q0, q2 - q0);
-                const float nLen = float(hlslpp::length(n));
-                n = nLen > 1e-6f ? n / nLen : vec3(0.0f, 1.0f, 0.0f);
-                if (dropA) n = -n;
-                const u32 base = u32(cached.positions.size());
-                cached.positions.insert(cached.positions.end(), {q0, q1, q2, q3});
-                for (int i = 0; i < 4; ++i) cached.normals.push_back(n);
-                cached.indices.insert(cached.indices.end(), {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
+          // Emit vertical exit-curtain quads at active DROP portals (e.g. wall tunnel mouth).
+          for (u32 axis = 0; axis < 2; ++axis) {
+            const auto* ps = &(*v.portals)[(axis * LayeredFlow::kTileCols + c) * LayeredFlow::kMaxPortals];
+            for (u32 p = 0; p < LayeredFlow::kMaxPortals; ++p) {
+              const auto& P = ps[p];
+              if (!(P.flags & LayeredFlow::kPortalValid) || std::abs(P.fluxQ) < 1e-3f) continue;
+              const bool dropB = (P.flags & LayeredFlow::kPortalDropB) != 0 && P.fluxQ > 0.0f;
+              const bool dropA = (P.flags & LayeredFlow::kPortalDropA) != 0 && P.fluxQ < 0.0f;
+              if (!dropA && !dropB) continue;
+              const float y0 = P.sillY;
+              const float y1 = std::min(P.lintelY, y0 + std::min(P.lintelY - P.sillY, 2.0f));
+              if (y1 <= y0 + 0.05f) continue;
+
+              vec3 q0, q1, q2, q3;
+              if (axis == 0) {
+                q0 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y0));
+                q1 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y0));
+                q2 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y1));
+                q3 = swe_->worldPos(v.key, double(lx + 1), double(lz), double(y1));
+              } else {
+                q0 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y0));
+                q1 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y0));
+                q2 = swe_->worldPos(v.key, double(lx + 1), double(lz + 1), double(y1));
+                q3 = swe_->worldPos(v.key, double(lx), double(lz + 1), double(y1));
               }
+              vec3 n = hlslpp::cross(q1 - q0, q2 - q0);
+              const float nLen = float(hlslpp::length(n));
+              n = nLen > 1e-6f ? n / nLen : vec3(0.0f, 1.0f, 0.0f);
+              if (dropA) n = -n;
+              const u32 base = u32(cached.positions.size());
+              cached.positions.insert(cached.positions.end(), {q0, q1, q2, q3});
+              for (int i = 0; i < 4; ++i) cached.normals.push_back(n);
+              cached.indices.insert(cached.indices.end(), {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
             }
           }
         }
       }
+    });
 
-      if (!cached.positions.empty()) {
-        const u32 base = u32(out.positions.size());
-        out.positions.insert(out.positions.end(), cached.positions.begin(), cached.positions.end());
-        out.normals.insert(out.normals.end(), cached.normals.begin(), cached.normals.end());
-        out.indices.reserve(out.indices.size() + cached.indices.size());
-        for (u32 idx : cached.indices) out.indices.push_back(base + idx);
-      }
+    // Prefix-sum merge all active tile meshes in parallel (zero reallocations).
+    std::vector<size_t> vOff(activeMeshes.size() + 1, 0), iOff(activeMeshes.size() + 1, 0);
+    for (size_t i = 0; i < activeMeshes.size(); ++i) {
+      vOff[i + 1] = vOff[i] + activeMeshes[i]->positions.size();
+      iOff[i + 1] = iOff[i] + activeMeshes[i]->indices.size();
     }
+    out.positions.resize(vOff.back());
+    out.normals.resize(vOff.back());
+    out.indices.resize(iOff.back());
+    parallelFor(activeMeshes.size(), [&](size_t i) {
+      const auto& cm = *activeMeshes[i];
+      if (cm.positions.empty()) return;
+      const size_t vb = vOff[i];
+      const size_t ib = iOff[i];
+      std::copy(cm.positions.begin(), cm.positions.end(), out.positions.begin() + vb);
+      std::copy(cm.normals.begin(), cm.normals.end(), out.normals.begin() + vb);
+      const u32 base = u32(vb);
+      for (size_t k = 0; k < cm.indices.size(); ++k) out.indices[ib + k] = base + cm.indices[k];
+    });
   }
 
   // 2) Tier 3: Surface Nets on active MLS-MPM bricks' quadratic B-spline nodal mass field!
+  // Uses a dense 9^3 padded mass array and dense 8^3 per-brick vertex index array so
+  // brick lookup happens once per brick (~15 lookups) instead of per-cell (~4M lookups).
   if (mpm_ && mpm_->particleCount() > 0) {
     const auto bricks = mpm_->downloadGridMass();
     if (!bricks.empty()) {
       const float dx = set_.mpmDx;
       const vec3 org = mpm_->settings().gridOrigin;
       const float iso = 0.25f * dx * dx * dx;
+      const u32 nb = u32(bricks.size());
 
       HashMap<u64, u32> bMap;
-      bMap.reserve(bricks.size() * 2);
-      for (u32 i = 0; i < bricks.size(); ++i)
+      bMap.reserve(nb * 2);
+      for (u32 i = 0; i < nb; ++i)
         bMap.emplace(packBrick3(bricks[i].coord[0], bricks[i].coord[1], bricks[i].coord[2]), i);
 
-      const auto sampleMass = [&](i32 gx, i32 gy, i32 gz) -> float {
-        const i32 bx = gx >> 3, by = gy >> 3, bz = gz >> 3;
+      auto findBrickIdx = [&](i32 bx, i32 by, i32 bz) -> u32 {
         const auto it = bMap.find(packBrick3(bx, by, bz));
-        if (it == bMap.end()) return 0.0f;
-        const u32 c = u32((gx & 7) + 8 * ((gy & 7) + 8 * (gz & 7)));
-        return bricks[it->second].mass[c];
+        return it == bMap.end() ? ~u32(0) : it->second;
       };
 
-      // Surface Nets: one dual vertex per crossing cube [g, g+1]^3, one quad per crossing edge.
-      HashMap<u64, u32> vertId;
-      vertId.reserve(bricks.size() * 64);
+      struct BrickVerts {
+        std::vector<vec3> pos;
+        std::vector<vec3> norm;
+        std::array<u32, 512> localId;
+        std::array<float, 9 * 9 * 9> padded;
+      };
+      std::vector<BrickVerts> bv(nb);
 
-      for (const auto& br : bricks) {
+      // Parallel per-brick dual vertex extraction using dense 9^3 padded mass arrays.
+      parallelFor(nb, [&](size_t bi) {
+        const auto& br = bricks[bi];
+        auto& dst = bv[bi];
+        dst.localId.fill(~u32(0));
+        dst.padded.fill(0.0f);
+
+        // Fetch the 8 bricks covering [0..8]^3 (self + 7 +X/+Y/+Z neighbors) once!
+        u32 posNb[8];
+        for (u32 k = 0; k < 8; ++k) {
+          posNb[k] = (k == 0) ? u32(bi)
+                              : findBrickIdx(br.coord[0] + i32(k & 1), br.coord[1] + i32((k >> 1) & 1),
+                                             br.coord[2] + i32((k >> 2) & 1));
+        }
+        for (i32 lz = 0; lz < 9; ++lz) {
+          const u32 oz = lz == 8 ? 4u : 0u;
+          const u32 sz = u32(lz & 7);
+          for (i32 ly = 0; ly < 9; ++ly) {
+            const u32 oy = ly == 8 ? 2u : 0u;
+            const u32 sy = u32(ly & 7);
+            for (i32 lx = 0; lx < 9; ++lx) {
+              const u32 nbIdx = posNb[oz | oy | (lx == 8 ? 1u : 0u)];
+              if (nbIdx != ~u32(0))
+                dst.padded[(lz * 9 + ly) * 9 + lx] = bricks[nbIdx].mass[(sz * 8 + sy) * 8 + u32(lx & 7)];
+            }
+          }
+        }
+
         const i32 bx0 = br.coord[0] * 8, by0 = br.coord[1] * 8, bz0 = br.coord[2] * 8;
+        constexpr u8 edges[12][2] = {
+            {0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
+            {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7},
+        };
         for (i32 lz = 0; lz < 8; ++lz)
           for (i32 ly = 0; ly < 8; ++ly)
             for (i32 lx = 0; lx < 8; ++lx) {
-              const i32 gx = bx0 + lx, gy = by0 + ly, gz = bz0 + lz;
-              float v[8];
+              const u32 pBase = u32((lz * 9 + ly) * 9 + lx);
+              float v[8] = {
+                  dst.padded[pBase + 0],          dst.padded[pBase + 1],
+                  dst.padded[pBase + 9],          dst.padded[pBase + 10],
+                  dst.padded[pBase + 81],         dst.padded[pBase + 82],
+                  dst.padded[pBase + 90],         dst.padded[pBase + 91],
+              };
               u32 mask = 0;
-              for (u32 k = 0; k < 8; ++k) {
-                v[k] = sampleMass(gx + i32(k & 1), gy + i32((k >> 1) & 1), gz + i32((k >> 2) & 1));
+              for (u32 k = 0; k < 8; ++k)
                 if (v[k] >= iso) mask |= 1u << k;
-              }
               if (mask == 0 || mask == 255) continue;
 
-              // Average edge crossings inside the cube.
-              constexpr u8 edges[12][2] = {
-                  {0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3},
-                  {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7},
-              };
               vec3 sum(0.0f);
               u32 count = 0;
               for (const auto& e : edges) {
@@ -622,56 +785,86 @@ VolumeSurface HybridWater::buildSurface() const {
                 sum += p0 + (p1 - p0) * std::clamp(t, 0.0f, 1.0f);
                 ++count;
               }
-              const vec3 pos = org + (vec3(float(gx), float(gy), float(gz)) + sum / float(std::max(count, 1u))) * dx;
-              // Normal points out of water (-grad mass).
+              const vec3 pos = org + (vec3(float(bx0 + lx), float(by0 + ly), float(bz0 + lz)) +
+                                      sum / float(std::max(count, 1u))) *
+                                         dx;
               vec3 n((v[0] + v[2] + v[4] + v[6]) - (v[1] + v[3] + v[5] + v[7]),
                      (v[0] + v[1] + v[4] + v[5]) - (v[2] + v[3] + v[6] + v[7]),
                      (v[0] + v[1] + v[2] + v[3]) - (v[4] + v[5] + v[6] + v[7]));
               const float nlen = float(hlslpp::length(n));
               n = nlen > 1e-6f ? n / nlen : vec3(0.0f, 1.0f, 0.0f);
 
-              const u32 id = u32(out.positions.size());
-              out.positions.push_back(pos);
-              out.normals.push_back(n);
-              vertId.emplace(packBrick3(gx, gy, gz), id);
+              dst.localId[(lz * 8 + ly) * 8 + lx] = u32(dst.pos.size());
+              dst.pos.push_back(pos);
+              dst.norm.push_back(n);
             }
-      }
+      });
 
-      // Emit one quad per crossing axis edge whose 4 surrounding cubes have vertices.
-      for (const auto& [key, v0] : vertId) {
-        const i32 gx = i32((key >> 42) - (i64(1) << 20));
-        const i32 gy = i32(((key >> 21) & ((u64(1) << 21) - 1)) - (i64(1) << 20));
-        const i32 gz = i32((key & ((u64(1) << 21) - 1)) - (i64(1) << 20));
-        const bool in0 = sampleMass(gx, gy, gz) >= iso;
+      // Prefix-sum global vertex offsets and append vertices once.
+      const u32 mpmVertBase = u32(out.positions.size());
+      std::vector<u32> vBase(nb + 1, mpmVertBase);
+      for (u32 bi = 0; bi < nb; ++bi) vBase[bi + 1] = vBase[bi] + u32(bv[bi].pos.size());
+      out.positions.resize(vBase.back());
+      out.normals.resize(vBase.back());
+      parallelFor(nb, [&](size_t bi) {
+        if (bv[bi].pos.empty()) return;
+        std::copy(bv[bi].pos.begin(), bv[bi].pos.end(), out.positions.begin() + vBase[bi]);
+        std::copy(bv[bi].norm.begin(), bv[bi].norm.end(), out.normals.begin() + vBase[bi]);
+      });
 
+      // Emit quads in parallel per brick using dense -X/-Y/-Z neighbor brick pointers.
+      std::vector<std::vector<u32>> brickIdx(nb);
+      parallelFor(nb, [&](size_t bi) {
+        if (bv[bi].pos.empty()) return;
+        const auto& br = bricks[bi];
+        const auto& pad = bv[bi].padded;
+        u32 negNb[8];
+        for (u32 k = 0; k < 8; ++k) {
+          negNb[k] = (k == 0) ? u32(bi)
+                              : findBrickIdx(br.coord[0] - i32(k & 1), br.coord[1] - i32((k >> 1) & 1),
+                                             br.coord[2] - i32((k >> 2) & 1));
+        }
+        auto getVert = [&](i32 lx, i32 ly, i32 lz) -> u32 {
+          const u32 k = (lx < 0 ? 1u : 0u) | (ly < 0 ? 2u : 0u) | (lz < 0 ? 4u : 0u);
+          const u32 nbIdx = negNb[k];
+          if (nbIdx == ~u32(0)) return ~u32(0);
+          const u32 lid = bv[nbIdx].localId[((lz & 7) * 8 + (ly & 7)) * 8 + (lx & 7)];
+          return lid == ~u32(0) ? ~u32(0) : (vBase[nbIdx] + lid);
+        };
+        auto& idxOut = brickIdx[bi];
         auto emitQuad = [&](u32 a, u32 b, u32 c, u32 d, bool flip) {
-          if (flip) {
-            out.indices.insert(out.indices.end(), {a, c, b, a, d, c});
-          } else {
-            out.indices.insert(out.indices.end(), {a, b, c, a, c, d});
-          }
-        };
-        auto findV = [&](i32 x, i32 y, i32 z) -> u32 {
-          const auto it = vertId.find(packBrick3(x, y, z));
-          return it == vertId.end() ? ~u32(0) : it->second;
+          if (flip) idxOut.insert(idxOut.end(), {a, c, b, a, d, c});
+          else idxOut.insert(idxOut.end(), {a, b, c, a, c, d});
         };
 
-        // +X edge (gx, gy, gz) -> (gx+1, gy, gz) surrounded by (y, y-1) x (z, z-1).
-        if (in0 != (sampleMass(gx + 1, gy, gz) >= iso)) {
-          const u32 v1 = findV(gx, gy - 1, gz), v2 = findV(gx, gy - 1, gz - 1), v3 = findV(gx, gy, gz - 1);
-          if (v1 != ~u32(0) && v2 != ~u32(0) && v3 != ~u32(0)) emitQuad(v0, v1, v2, v3, !in0);
-        }
-        // +Y edge
-        if (in0 != (sampleMass(gx, gy + 1, gz) >= iso)) {
-          const u32 v1 = findV(gx, gy, gz - 1), v2 = findV(gx - 1, gy, gz - 1), v3 = findV(gx - 1, gy, gz);
-          if (v1 != ~u32(0) && v2 != ~u32(0) && v3 != ~u32(0)) emitQuad(v0, v1, v2, v3, !in0);
-        }
-        // +Z edge
-        if (in0 != (sampleMass(gx, gy, gz + 1) >= iso)) {
-          const u32 v1 = findV(gx - 1, gy, gz), v2 = findV(gx - 1, gy - 1, gz), v3 = findV(gx, gy - 1, gz);
-          if (v1 != ~u32(0) && v2 != ~u32(0) && v3 != ~u32(0)) emitQuad(v0, v1, v2, v3, !in0);
-        }
-      }
+        for (i32 lz = 0; lz < 8; ++lz)
+          for (i32 ly = 0; ly < 8; ++ly)
+            for (i32 lx = 0; lx < 8; ++lx) {
+              const u32 lid = bv[bi].localId[(lz * 8 + ly) * 8 + lx];
+              if (lid == ~u32(0)) continue;
+              const u32 v0 = vBase[bi] + lid;
+              const u32 pBase = u32((lz * 9 + ly) * 9 + lx);
+              const bool in0 = pad[pBase] >= iso;
+
+              if (in0 != (pad[pBase + 1] >= iso)) {
+                const u32 v1 = getVert(lx, ly - 1, lz), v2 = getVert(lx, ly - 1, lz - 1), v3 = getVert(lx, ly, lz - 1);
+                if (v1 != ~u32(0) && v2 != ~u32(0) && v3 != ~u32(0)) emitQuad(v0, v1, v2, v3, !in0);
+              }
+              if (in0 != (pad[pBase + 9] >= iso)) {
+                const u32 v1 = getVert(lx, ly, lz - 1), v2 = getVert(lx - 1, ly, lz - 1), v3 = getVert(lx - 1, ly, lz);
+                if (v1 != ~u32(0) && v2 != ~u32(0) && v3 != ~u32(0)) emitQuad(v0, v1, v2, v3, !in0);
+              }
+              if (in0 != (pad[pBase + 81] >= iso)) {
+                const u32 v1 = getVert(lx - 1, ly, lz), v2 = getVert(lx - 1, ly - 1, lz), v3 = getVert(lx, ly - 1, lz);
+                if (v1 != ~u32(0) && v2 != ~u32(0) && v3 != ~u32(0)) emitQuad(v0, v1, v2, v3, !in0);
+              }
+            }
+      });
+
+      size_t totalNew = 0;
+      for (const auto& v : brickIdx) totalNew += v.size();
+      out.indices.reserve(out.indices.size() + totalNew);
+      for (const auto& v : brickIdx) out.indices.insert(out.indices.end(), v.begin(), v.end());
     }
   }
   return out;
@@ -749,10 +942,28 @@ VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
       }
     });
   } else {
-    // Planet mode: iterate ONLY wet tile columns and stamp radial water spans directly
-    // into the 3D optical grid (O(wetCols * depth/h) instead of a 256^3 world-box loop!).
+    // Planet mode: cull wet tiles outside the camera-centered optical grid box and
+    // stamp radial water spans in parallel across CPU cores.
+    const double gLoX = double(ox) * h, gHiX = double(ox + i64(nx)) * h;
+    const double gLoY = double(oy) * h, gHiY = double(oy + i64(ny)) * h;
+    const double gLoZ = double(oz) * h, gHiZ = double(oz + i64(nz)) * h;
+
+    std::vector<LayeredFlow::MeshTileView> visTiles;
     swe_->forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
       if (!v.hasWater) return;
+      const double midElev = 0.5 * (double(v.minFloorY) + double(v.maxCeilY));
+      const vec3 cPos = swe_->worldPos(v.key, 8.0, 8.0, midElev);
+      const double halfH = 0.5 * std::max(double(v.maxCeilY) - double(v.minFloorY), 0.0);
+      const double rad = double(LayeredFlow::kTileSide) * v.spacing + halfH + 32.0;
+      if (double(cPos.x) + rad < gLoX || double(cPos.x) - rad > gHiX ||
+          double(cPos.y) + rad < gLoY || double(cPos.y) - rad > gHiY ||
+          double(cPos.z) + rad < gLoZ || double(cPos.z) - rad > gHiZ)
+        return;
+      visTiles.push_back(v);
+    }, false);
+
+    parallelFor(visTiles.size(), [&](size_t ti) {
+      const auto& v = visTiles[ti];
       const double step = 0.5 * h;
       for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
         for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
@@ -779,6 +990,7 @@ VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
             const double top = std::min(bot + depth, double(L.ceilY));
             const u32 steps = std::max(1u, u32(std::ceil((top - bot) / step)));
             const double ds = (top - bot) / double(steps);
+            const u8 val = u8(std::clamp(std::lround(std::min(1.0, depth / h) * 255.0), 1l, 255l));
             for (u32 s = 0; s <= steps; ++s) {
               const double elev = bot + ds * double(s);
               const vec3 p = datumPos + upDir * float(elev);
@@ -788,14 +1000,14 @@ VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
               if (ix < 0 || ix >= i64(nx) || iy < 0 || iy >= i64(ny) || iz < 0 || iz >= i64(nz)) continue;
               const size_t tx = (size_t(iz) % g.tiles) * tileW + (size_t(ix) >> 2);
               const size_t ty = (size_t(iz) / g.tiles) * ny + size_t(iy);
-              const u8 val = u8(std::clamp(std::lround(std::min(1.0, depth / h) * 255.0), 1l, 255l));
               u8& dst = g.rgba[(ty * g.width + tx) * 4 + (size_t(ix) & 3)];
-              dst = std::max(dst, val);
+              u8 cur = __atomic_load_n(&dst, __ATOMIC_RELAXED);
+              while (cur < val && !__atomic_compare_exchange_n(&dst, &cur, val, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
             }
           }
         }
       }
-    }, false);
+    });
   }
   return g;
 }

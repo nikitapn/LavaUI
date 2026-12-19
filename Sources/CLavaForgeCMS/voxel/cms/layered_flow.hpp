@@ -99,6 +99,25 @@ public:
     float fluxQ = 0.0f;       // signed volumetric discharge (m^3/s), positive A -> B
   };
 
+  // Explicit cross-face cube-sphere (or 2:1 cross-level) portal. Grouped by
+  // 3-edge-color (X-Y, Y-Z, Z-X) so no two same-color seams share a column.
+  struct SeamPortal {
+    u32   tileA = kNone;
+    u32   tileB = kNone;
+    u16   colA = 0;
+    u16   colB = 0;
+    u8    layerA = 0;
+    u8    layerB = 0;
+    u8    flags = 0;
+    u8    color = 0;
+    float sillY = 0.0f;
+    float lintelY = kSkyCeil;
+    float aperture = 0.0f;
+    float fluxQ = 0.0f;
+    float spacing = 1.0f;
+    u32   portalId = 0;
+  };
+
   // Water detaching from a DROP portal for Tier 3 (Bounded MLS-MPM) emission.
   struct DropEvent {
     vec3  pos{};              // exit point in world/planet space
@@ -193,6 +212,8 @@ public:
     u64 gen;
     bool hasWater;
     bool hasBoundary;
+    float minFloorY;
+    float maxCeilY;
     const std::array<float, kTileCols>* area;
     const std::array<Layer, kTileCols * kMaxLayers>* layers;
     const std::array<Portal, 2 * kTileCols * kMaxPortals>* portals;
@@ -239,6 +260,7 @@ public:
 
   // Queries for testing, diagnostics, and surface/MPM coupling.
   size_t tileCount() const { return tiles_.size(); }
+  size_t seamCount() const { return seams_.size(); }
   const Settings& settings() const { return set_; }
   const Stats& stats() const { return stats_; }
   double volumeInBox(double loX, double loZ, double hiX, double hiZ) const;
@@ -289,6 +311,10 @@ private:
 
   mutable std::deque<Tile> tiles_;
   HashMap<u64, u32> tileIndex_;
+  std::vector<u32> planetTileDir_; // dense 6*F*F tile lookup on planets (0 hashing!)
+  std::vector<SeamPortal> seams_;
+  std::vector<u32> seamColorOffsets_; // greedy (tile,col,layer)-conflict-free color ranges
+  bool dirtySeams_ = false;
 
   u64 addedQ_ = 0;
   u64 pendingQ_ = 0;
@@ -325,11 +351,16 @@ private:
   void depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 quanta,
                        double impulseVx, double impulseVz);
   void ensureHalos();
+  bool isOnFaceBoundary(const TileKey& k) const;
+  TileKey crossFaceTileKey(const TileKey& k, u32 side) const;
+  void rebuildSeams(const std::vector<u32>* onlyTiles = nullptr);
   void stepCpu(double dt);
   void updateHeads(Tile& t);
   void updateFluxes(u32 id, double dt);
+  void updateSeamFluxes(double dt);
   void updateOutScales(u32 id, double dt);
   void advectVolumes(u32 id, double dt);
+  void advectSeamVolumes(double dt);
   void exchangeBoundaries(u32 id);
   void updateSleepAndStats(u32 substeps);
 };

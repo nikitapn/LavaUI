@@ -130,7 +130,7 @@ private:
     std::vector<vec3> normals;
     std::vector<u32> indices;
   };
-  mutable HashMap<u32, CachedTileMesh> meshCache_;
+  mutable std::vector<CachedTileMesh> meshCache_; // dense index by tile ID (zero hashing!)
   Stats stats_{};
 
   void initGpu(const ComputeContext* ctx);

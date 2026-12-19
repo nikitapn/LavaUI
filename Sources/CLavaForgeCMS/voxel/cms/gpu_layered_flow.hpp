@@ -31,13 +31,14 @@ private:
   using Buffer = GpuBuffer;
   using Memory = GpuMemory;
 
-  static constexpr u32 kPasses = 5;
-  static constexpr u32 kBindings = 11; // 0: UBO, 1..10: SSBOs
+  static constexpr u32 kPasses = 7;
+  static constexpr u32 kBindings = 12; // 0: UBO, 1..11: SSBOs (11: cross-face seams)
   static constexpr u32 kMaxDrops = 16384;
 
   void make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory mem);
   void destroy(Buffer& b);
   void reserve(u32 tileCount);
+  void ensureSeams(u32 seamCount);
   void ensureStaging(VkDeviceSize bytes);
   void ensureReadback(VkDeviceSize bytes);
   void bindAll();
@@ -60,6 +61,7 @@ private:
   Buffer readback_;
 
   u32 capacity_ = 0;
+  u32 seamCapacity_ = 0;
   u32 uploaded_ = 0;
   u32 maxDrops_ = kMaxDrops;
   VkDeviceSize deviceBytes_ = 0;

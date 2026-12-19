@@ -371,3 +371,231 @@ TEST(CmsHybridWater, LargeLakeReservoirDoesNotExpandOrWakeWholeLake) {
   }
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+TEST(CmsHybridWater, PlanetCubeFaceSeamFlowCpuAndGpu) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 200.0;
+
+  // Spherical planet with a smooth channel sloping across the +X / +Y cube-sphere seam
+  // (where x == y > 0, z ~= 0): higher on +X (elev = 0), lower on +Y (elev = -2).
+  auto planetSlope = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float elev = r - float(kRadius);
+    const vec3 d = r > 1e-4f ? p / r : vec3(1, 0, 0);
+    // Floor slopes smoothly from 0 m on +X face toward -2 m on +Y face.
+    const float floorY = -2.0f * std::clamp((float(d.y) - float(d.x)) * 3.0f + 0.5f, 0.0f, 1.0f);
+    // Keep channel bounded in z so water stays near the +X/+Y seam.
+    if (std::abs(float(d.z)) > 0.12f) return elev - 8.0f;
+    return elev - floorY;
+  };
+
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.planetFaceTiles = 4; // 64 cells per face edge -> clear, compact seam
+  s.scanMinY = -16.0;
+  s.scanMaxY = 16.0;
+
+  auto runSeam = [&](bool useGpu) -> std::pair<double, size_t> {
+    LayeredFlow flow(planetSlope, s);
+    std::unique_ptr<GpuLayeredFlow> gpu;
+    if (useGpu) {
+      gpu = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(gpu.get(), true);
+    }
+    // Seed ~3 m deep water on face 0 (+X), right next to the +u (+Y) seam (cells are ~20 m^2).
+    const LayeredFlow::TileKey srcTile{0, 3, 2, 0};
+    for (i32 lz = 0; lz < 6; ++lz)
+      for (i32 lx = 12; lx < 16; ++lx)
+        flow.addVolume(srcTile, lx, lz, 0, 60.0);
+
+    flow.advance(40);
+    EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
+              flow.addedQuanta() + u64(flow.exchangedQuanta()));
+    EXPECT_GT(flow.seamCount(), 0u);
+
+    // Measure how much water crossed onto face 2 (+Y)!
+    flow.syncToCpu();
+    u64 faceYQuanta = 0;
+    flow.forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+      if (v.key.face != 2) return;
+      for (const auto& L : *v.layers)
+        if ((L.flags & LayeredFlow::kLayerValid) && !(L.flags & LayeredFlow::kLayerBoundary))
+          faceYQuanta += L.waterQ;
+    }, false);
+    return {double(faceYQuanta) * LayeredFlow::kQuantum, flow.seamCount()};
+  };
+
+  const auto [cpuFaceY, cpuSeams] = runSeam(false);
+  const auto [gpuFaceY, gpuSeams] = runSeam(true);
+  std::printf("[H4] Cube-sphere +X -> +Y seam flow: CPU=%.2f m^3 (%zu seams), GPU=%.2f m^3 (%zu seams)\n",
+              cpuFaceY, cpuSeams, gpuFaceY, gpuSeams);
+
+  EXPECT_GT(cpuFaceY, 15.0) << "water must flow across the +X/+Y cube-sphere seam on CPU";
+  EXPECT_GT(gpuFaceY, 15.0) << "water must flow across the +X/+Y cube-sphere seam on GPU";
+  EXPECT_NEAR(cpuFaceY, gpuFaceY, std::max(5.0, cpuFaceY * 0.15));
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetThreeSimultaneousCraterLakeBreaches) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 1000.0;
+
+  // Three crater lakes on +X, +Y, and +Z faces of a 1 km radius planet, each breached
+  // into a carved downhill pit right beside its rim.
+  auto density = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float elev = r - float(kRadius);
+    const vec3 d = r > 1e-4f ? p / r : vec3(1, 0, 0);
+
+    auto craterFloor = [&](float aAxis, float bTan, float cTan) -> float {
+      if (aAxis < 0.9f) return 6.0f;
+      const float x = bTan * float(kRadius);
+      const float z = cTan * float(kRadius);
+      if (std::abs(z) > 6.0f) return 6.0f;
+      if (x >= 0.0f && x <= 14.0f) return -1.0f;   // lake basin
+      if (x >= -1.0f && x < 0.0f) return -1.0f;    // breach channel
+      if (x >= -14.0f && x < -1.0f) return -5.0f;  // carved downhill pit
+      return 6.0f;
+    };
+
+    float g = 6.0f;
+    g = std::min(g, craterFloor(float(d.x), float(d.y), float(d.z))); // +X crater
+    g = std::min(g, craterFloor(float(d.y), float(d.z), float(d.x))); // +Y crater
+    g = std::min(g, craterFloor(float(d.z), float(d.x), float(d.y))); // +Z crater
+    return elev - g;
+  };
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.scanMinY = -64.0;
+  s.scanMaxY = 64.0;
+
+  HybridWater hw(density, s, &test::headless().ctx);
+  hw.setReservoir3D([](const vec3&, const vec3& upDir) -> std::optional<LayeredFlow::Standing> {
+    const float R = float(kRadius);
+    if (float(upDir.x) > 0.9f && float(upDir.y) * R >= 0.0f && float(upDir.y) * R <= 14.0f &&
+        std::abs(float(upDir.z) * R) <= 6.0f)
+      return LayeredFlow::Standing{1u, 2.0, -4.0};
+    if (float(upDir.y) > 0.9f && float(upDir.z) * R >= 0.0f && float(upDir.z) * R <= 14.0f &&
+        std::abs(float(upDir.x) * R) <= 6.0f)
+      return LayeredFlow::Standing{2u, 2.0, -4.0};
+    if (float(upDir.z) > 0.9f && float(upDir.x) * R >= 0.0f && float(upDir.x) * R <= 14.0f &&
+        std::abs(float(upDir.y) * R) <= 6.0f)
+      return LayeredFlow::Standing{3u, 2.0, -4.0};
+    return std::nullopt;
+  });
+
+  // Activate all 3 crater breaches simultaneously across 3 planet faces.
+  hw.activateBox3D({985.0, -18.0, -10.0}, {1015.0, 18.0, 10.0});   // +X
+  hw.activateBox3D({-10.0, 985.0, -18.0}, {10.0, 1015.0, 18.0});   // +Y
+  hw.activateBox3D({-18.0, -10.0, 985.0}, {18.0, 10.0, 1015.0});   // +Z
+
+  const auto t0 = std::chrono::steady_clock::now();
+  hw.advance(40);
+  const float tickMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() / 40.0f;
+  const auto trades = hw.takeExchange();
+  const VolumeSurface surf = hw.buildSurface();
+  const VolumeGrid grid = hw.buildGrid(vec3(1000.0f, 0.0f, 0.0f), 128);
+
+  std::printf("[Bench] 3 simultaneous planet crater-lake breaches: %.2f ms/tick, tiles=%zu, tris=%zu, exchanged=%.1f m^3\n",
+              tickMs, hw.stats().sweTiles, surf.indices.size() / 3, hw.exchanged());
+
+  checkExactHybridBudget(hw);
+  EXPECT_GT(trades.count(1u) ? trades.at(1u) : 0.0, 10.0);
+  EXPECT_GT(trades.count(2u) ? trades.at(2u) : 0.0, 10.0);
+  EXPECT_GT(trades.count(3u) ? trades.at(3u) : 0.0, 10.0);
+  EXPECT_LT(hw.stats().sweTiles, 60u);
+  EXPECT_GT(surf.indices.size(), 36u);
+  EXPECT_FALSE(grid.empty());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetMultiEdgeCaveAndDropSeamGpuAndCpu) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 200.0;
+
+  // Multi-edge planet scene near the (+X, +Y, +Z) cube corner so seams span ALL 3 cube
+  // edges (forcing sort reordering -> catches stale portalId bugs!), AND on face +Y right
+  // across the +X/+Y seam a rock roof splits the column into a cave + open sky facing a
+  // single tall open layer on face +X (two seams sharing one (tile, col, layer) -> catches
+  // GPU seam write races!). A deep pit on +Z catches cross-face DROP event placement!
+  auto density = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float elev = r - float(kRadius);
+    const vec3 d = r > 1e-4f ? p / r : vec3(1, 0, 0);
+
+    // Base open floor: -2 m on +X, -8 m deep pit on +Z (triggers DROP over +X/+Z seam!),
+    // and on +Y a cave [-2, +1] under a 2 m roof [+1, +3] with open sky above +3.
+    const bool onZ = float(d.z) >= float(d.x) && float(d.z) >= float(d.y);
+    const bool onY = float(d.y) >= float(d.x) && float(d.y) >= float(d.z);
+    if (onZ) return elev - (-8.0f);
+    if (onY) {
+      // Signed distance to solid floor (elev < -2) and solid roof slab (elev in [1, 3]).
+      const float dFloor = elev - (-2.0f);
+      const float dRoof = std::abs(elev - 2.0f) - 1.0f; // negative inside [1, 3]
+      return std::min(dFloor, dRoof);
+    }
+    return elev - (-2.0f); // face +X: single tall open layer [-2, +sky)
+  };
+
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.planetFaceTiles = 4;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 16.0;
+  s.emitDrops = true;
+
+  auto run = [&](bool useGpu) {
+    LayeredFlow flow(density, s);
+    std::unique_ptr<GpuLayeredFlow> gpu;
+    if (useGpu) {
+      gpu = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(gpu.get(), true);
+    }
+    // Activate corner tiles on +X (face 0), +Y (face 2), +Z (face 4) meeting at (+1, +1, +1).
+    const LayeredFlow::TileKey tX{0, 3, 3, 0};
+    const LayeredFlow::TileKey tY{2, 3, 3, 0};
+    const LayeredFlow::TileKey tZ{4, 3, 3, 0};
+    flow.addVolume(tX, 15, 15, 0, 120.0); // corner column touching BOTH +Y and +Z seams!
+    flow.addVolume(tX, 15, 14, 0, 120.0);
+    flow.addVolume(tX, 14, 15, 0, 120.0);
+    // Ensure +Y and +Z corner tiles exist before stepping so all 3 edges + cave seams form.
+    flow.addVolume(tY, 15, 15, 0, 1.0);
+    flow.addVolume(tZ, 15, 15, 0, 1.0);
+
+    flow.advance(20);
+    // Exact 0-quanta conservation (would fail if GPU had any same-color layerState race!).
+    EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
+              flow.addedQuanta() + u64(flow.exchangedQuanta()));
+    EXPECT_GT(flow.seamCount(), 30u);
+
+    auto drops = flow.takeDropEvents();
+    EXPECT_GT(drops.size(), 0u);
+    // Every seam DropEvent must sit near the (+X, +Z) or (+Y, +Z) seam in the (+,+,+) octant!
+    for (const auto& ev : drops) {
+      const float r = float(hlslpp::length(ev.pos));
+      EXPECT_GT(r, float(kRadius) - 12.0f);
+      EXPECT_LT(r, float(kRadius) + 12.0f);
+      EXPECT_GT(float(ev.pos.z), 50.0f) << "seam drop landed on wrong cube edge!";
+    }
+    return flow.dropped();
+  };
+
+  const double cpuDrop = run(false);
+  const double gpuDrop = run(true);
+  std::printf("[H4] Multi-edge cave+drop corner seams: CPU dropped=%.2f m^3, GPU dropped=%.2f m^3\n",
+              cpuDrop, gpuDrop);
+  EXPECT_GT(cpuDrop, 10.0);
+  EXPECT_GT(gpuDrop, 10.0);
+  EXPECT_NEAR(cpuDrop, gpuDrop, std::max(5.0, cpuDrop * 0.2));
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
