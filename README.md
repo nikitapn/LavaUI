@@ -82,6 +82,7 @@ Every one of these is a LavaUI app and runs with `swift run <name>`:
 | `LavaWeather` | Weather |
 | `TraceLoom` | Log viewer with an AI assistant |
 | `LavaShot` | Screenshot and annotation tool *(needs the Lava desktop)* |
+| `LavaForge` | Game engine (in early development) |
 
 The desktop itself — `LavaPanel`, `LavaDock`, `LavaLauncher`, `LavaSwitcher`,
 `LavaSettings` — is made of LavaUI apps as well.

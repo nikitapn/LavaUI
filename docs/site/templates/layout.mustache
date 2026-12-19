@@ -31,7 +31,7 @@
 </head>
 {{! Use the same full document for direct loads and boosted links so both
     can share a cached response. Select only the contents of main for swaps. }}
-<body hx-boost="true" hx-target="#content" hx-select="#content > *" hx-swap="innerHTML show:window:top">
+<body hx-boost="true" hx-target="#content" hx-select="#content > *" hx-swap="innerHTML">
   <header class="topbar">
     {{! Narrow screens only: the sidebar becomes a drawer behind this. }}
     <button class="nav-toggle" type="button" aria-controls="sidebar"
@@ -127,7 +127,9 @@
     addEventListener('popstate', markCurrent);
 
     // After htmx navigation: close the search dropdown, and scroll to the
-    // #anchor a member link points at (a plain swap only scrolls to top).
+    // #anchor a member link points at (or to the top when there is none).
+    // Note: do not use `show:window:top` on hx-swap — htmx runs `show:` after
+    // both `htmx:afterSettle` and its own anchor scroll, resetting scroll to 0.
     document.addEventListener('htmx:afterSettle', (e) => {
       if (e.detail.target.id !== 'content') return;
       markCurrent();
@@ -135,6 +137,7 @@
       const id = decodeURIComponent(location.hash.slice(1));
       const el = id && document.getElementById(id);
       if (el) el.scrollIntoView();
+      else window.scrollTo(0, 0);
     });
   </script>
 </body>

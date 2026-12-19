@@ -187,17 +187,29 @@ struct SymbolPageView {
     }
 }
 
+struct MethodLinkView {
+    let name: String
+    let url: String
+}
+
 struct LangItemView {
     let name: String
     let kind: String
     let summary_html: String?
     let url: String
+    let methods: [MethodLinkView]
+    let has_methods: Bool
+}
+
+struct LangKindGroupView {
+    let group_title: String?
+    let items: [LangItemView]
 }
 
 struct NamespaceView {
     let name: String
     let anchor: String
-    let items: [LangItemView]
+    let groups: [LangKindGroupView]
 }
 
 struct LangView {
@@ -205,6 +217,14 @@ struct LangView {
     let symbols: Int
     let documented: Int
     let namespaces: [NamespaceView]
+
+    private static let idlKindOrder: [(title: String, kinds: Set<String>)] = [
+        ("Interfaces", ["interface"]),
+        ("Messages", ["message", "struct"]),
+        ("Enums", ["enum"]),
+        ("Variants", ["variant"]),
+        ("Exceptions", ["exception"]),
+    ]
 
     /// Every namespace of `language`, or the one named `namespace` (a Swift
     /// module).
@@ -221,19 +241,52 @@ struct LangView {
                 namespace.map { group.namespace == $0 || group.namespace.hasPrefix($0 + language.separator) } ?? true
             }
             .map { group in
-            NamespaceView(
-                name: group.namespace.isEmpty ? "(global)" : group.namespace,
-                anchor: "ns-" + group.namespace.replacingOccurrences(of: language.separator, with: "-"),
-                items: group.pages.compactMap { page in
+                let items: [LangItemView] = group.pages.compactMap { page in
                     guard let first = page.symbolIds.first.flatMap({ index.symbols[$0] }) else { return nil }
                     // Overloads: the first documented one speaks for the page.
                     let summary = page.symbolIds.lazy
                         .compactMap { index.symbols[$0]?.summary_html }
                         .first { !$0.isEmpty } ?? ""
+                    let methods: [MethodLinkView]
+                    if language.id == "idl" && first.kind == "interface" {
+                        methods = page.symbolIds.flatMap { id in
+                            index.members(of: id)
+                                .filter { $0.kind == "method" }
+                                .compactMap { m in
+                                    index.url(of: m.id).map { MethodLinkView(name: m.name, url: $0) }
+                                }
+                        }
+                    } else {
+                        methods = []
+                    }
                     return LangItemView(name: page.title, kind: first.kind,
-                                        summary_html: summary.nonEmpty, url: index.pageURL(page))
-                })
-        }
+                                        summary_html: summary.nonEmpty, url: index.pageURL(page),
+                                        methods: methods, has_methods: !methods.isEmpty)
+                }
+                let groups: [LangKindGroupView]
+                if language.id == "idl" {
+                    var grouped: [LangKindGroupView] = []
+                    var claimed = Set<String>()
+                    for bucket in Self.idlKindOrder {
+                        claimed.formUnion(bucket.kinds)
+                        let matching = items.filter { bucket.kinds.contains($0.kind) }
+                        if !matching.isEmpty {
+                            grouped.append(LangKindGroupView(group_title: bucket.title, items: matching))
+                        }
+                    }
+                    let rest = items.filter { !claimed.contains($0.kind) }
+                    if !rest.isEmpty {
+                        grouped.append(LangKindGroupView(group_title: "Other", items: rest))
+                    }
+                    groups = grouped
+                } else {
+                    groups = items.isEmpty ? [] : [LangKindGroupView(group_title: nil, items: items)]
+                }
+                return NamespaceView(
+                    name: group.namespace.isEmpty ? "(global)" : group.namespace,
+                    anchor: "ns-" + group.namespace.replacingOccurrences(of: language.separator, with: "-"),
+                    groups: groups)
+            }
     }
 }
 

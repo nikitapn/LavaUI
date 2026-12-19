@@ -305,12 +305,43 @@ h1 .kind { font-size: 0.8rem; vertical-align: 0.35em; }
 .undocumented { font-style: italic; font-size: 0.9rem; }
 .summary { margin: 0.2rem 0 0; color: var(--muted); font-size: 0.93rem; }
 
+.kind-group-title {
+  margin: 1.75rem 0 0.35rem;
+  font-size: 0.78rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.namespace .kind-group-title:first-of-type { margin-top: 0.5rem; }
+
 .item-list, .hits, .link-list { list-style: none; margin: 0; padding: 0; }
-.item-list li, .hits li {
+.item-list > li, .hits li {
   padding: 0.55rem 0;
   border-bottom: 1px solid var(--border);
 }
-.item-list li:last-child, .hits li:last-child { border-bottom: 0; }
+.item-list > li:last-child, .hits li:last-child { border-bottom: 0; }
+.method-links {
+  list-style: none;
+  margin: 0.55rem 0 0.15rem;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.45rem;
+}
+.method-links a {
+  display: inline-block;
+  padding: 0.08rem 0.45rem;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  font-size: 0.82rem;
+}
+.method-links a:hover {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  text-decoration: none;
+}
+.method-links code { font-size: inherit; }
 .search-results .hits li { padding: 0.4rem 0.5rem; }
 .link-list li { padding: 0.2rem 0; }
 .no-hits { margin: 0.5rem; }

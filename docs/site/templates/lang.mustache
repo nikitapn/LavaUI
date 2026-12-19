@@ -6,15 +6,23 @@
 {{#namespaces}}
 <section class="namespace" id="{{anchor}}">
   <h2 class="section-title"><code>{{name}}</code></h2>
+  {{#groups}}
+  {{#group_title}}<h3 class="kind-group-title">{{group_title}}</h3>{{/group_title}}
   <ul class="item-list">
     {{#items}}
     <li>
       <a href="{{url}}"><code>{{name}}</code></a>
       <span class="kind">{{kind}}</span>
       {{#summary_html}}<p class="summary">{{{summary_html}}}</p>{{/summary_html}}
+      {{#has_methods}}
+      <ul class="method-links">
+        {{#methods}}<li><a href="{{url}}"><code>{{name}}</code></a></li>{{/methods}}
+      </ul>
+      {{/has_methods}}
     </li>
     {{/items}}
   </ul>
+  {{/groups}}
 </section>
 {{/namespaces}}
 {{^namespaces}}
