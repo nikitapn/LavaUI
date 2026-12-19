@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Build wlroots 0.19 from source into /usr/local. Used when the distro still
-# ships 0.17/0.18 (Debian 13, Ubuntu 24.04). Arch has wlroots0.19 and skips
-# this. Override the tag with LAVA_WLROOTS_VERSION.
+# ships a different version. Override the tag with LAVA_WLROOTS_VERSION.
 #
 # Only `-Dwlroots=system` links what this installs. The default build uses
 # the patched subproject in third-party/wlroots.wrap instead.
@@ -53,13 +52,19 @@ build="$src/build"
 # wayland-protocols newer than Noble's 1.34 and would wrap-fetch it; without
 # this, setup dies at meson.build:96 with "Automatic wrap-based subproject
 # downloading is disabled". A failed setup leaves $build/ without build.ninja.
+# Newer libinput adds switch types that wlroots 0.19 does not handle. Keep
+# warnings visible without failing the build, as in the vendored subproject.
 if [[ ! -f $build/build.ninja ]]; then
   rm -rf "$build"
   meson setup "$build" "$src" \
     --prefix=/usr/local \
     --buildtype=release \
     --wrap-mode=default \
-    -Dexamples=false
+    -Dexamples=false \
+    -Dwerror=false
+else
+  # Apply the same setting when resuming an earlier failed build.
+  meson configure "$build" -Dwerror=false
 fi
 ninja -C "$build"
 lava_as_root ninja -C "$build" install
