@@ -14,3 +14,5 @@ glslangValidator --target-env vulkan1.2 -V --vn cms_volume_flow_spv -o ../spv/vo
 # other passes to keep this optional module small.
 glslangValidator --target-env vulkan1.2 -V -Os -DSUBGROUP_RESTRICT --vn cms_volume_restrict_spv -o ../spv/volume_restrict.h volume_flow.comp
 glslangValidator --target-env vulkan1.2 -V --vn cms_volume_surface_spv -o ../spv/volume_surface.h volume_surface.comp
+glslangValidator --target-env vulkan1.2 -V --vn cms_layered_flow_spv -o ../spv/layered_flow.h layered_flow.comp
+glslangValidator --target-env vulkan1.2 -V --vn cms_mpm_splash_spv -o ../spv/mpm_splash.h mpm_splash.comp

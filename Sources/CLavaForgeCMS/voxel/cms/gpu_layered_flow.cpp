@@ -1,0 +1,710 @@
+#include "voxel/cms/gpu_layered_flow.hpp"
+#include "voxel/cms/parallel.hpp"
+#include "spv/layered_flow.h"
+
+#include <algorithm>
+#include <bit>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+
+namespace cms {
+namespace {
+
+enum Pass : u32 { P_HEAD = 0, P_FLUX = 1, P_SCALE = 2, P_ADVECT = 3, P_SUMMARY = 4 };
+
+enum Binding : u32 {
+  B_META = 1,
+  B_AREA = 2,
+  B_LAYER_GEO = 3,
+  B_LAYER_STATE = 4,
+  B_BOUNDARY = 5,
+  B_PORTAL_GEO = 6,
+  B_PORTAL_FLUX = 7,
+  B_ACTIVE = 8,
+  B_SUMMARY = 9,
+  B_DROPS = 10,
+};
+
+constexpr u32 kCols = LayeredFlow::kTileCols;
+constexpr u32 kLayers = kCols * LayeredFlow::kMaxLayers;
+constexpr u32 kPortals = 2 * kCols * LayeredFlow::kMaxPortals;
+
+struct GpuTileMeta {
+  i32 near[4];
+  i32 key[4];
+  float metric[4]; // spacing, colArea, ox, oz
+};
+static_assert(sizeof(GpuTileMeta) == 48);
+
+struct GpuDropEvent {
+  float posQ[4];
+  float velSrc[4];
+};
+static_assert(sizeof(GpuDropEvent) == 32);
+
+struct GpuParams {
+  u32 activeTiles, substeps, emitDrops, maxDrops;
+  float dt, gravity, drag, manning2;
+  float alpha, delta, dropThreshold, orificeCd;
+  float speedLimit, quantum, invQuantum;
+  u32 totalTiles;
+  float maxWaveBudget, pad0, pad1, pad2;
+};
+static_assert(sizeof(GpuParams) == 80);
+
+VkDeviceSize perTile(u32 b) {
+  switch (b) {
+    case B_META:        return sizeof(GpuTileMeta);
+    case B_AREA:        return VkDeviceSize(kCols) * sizeof(float);
+    case B_LAYER_GEO:   return VkDeviceSize(kLayers) * 16;
+    case B_LAYER_STATE: return VkDeviceSize(kLayers) * 16;
+    case B_BOUNDARY:    return VkDeviceSize(kLayers) * 16;
+    case B_PORTAL_GEO:  return VkDeviceSize(kPortals) * 16;
+    case B_PORTAL_FLUX: return VkDeviceSize(kPortals) * 4;
+    case B_ACTIVE:      return 2 * sizeof(u32); // activeList[] + awakeFlag[]
+    case B_SUMMARY:     return 8 * sizeof(u32);
+    default:            return 0;
+  }
+}
+
+bool preserved(u32 b) {
+  return b >= B_META && b <= B_PORTAL_FLUX;
+}
+
+VkDeviceSize summaryBytes(u32 tiles) { return (8 + 8 * VkDeviceSize(tiles)) * sizeof(u32); }
+
+void check(VkResult r, const char* what) {
+  if (r != VK_SUCCESS)
+    throw std::runtime_error(std::string("GpuLayeredFlow: ") + what + " failed (" + std::to_string(r) + ")");
+}
+
+void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src, VkAccessFlags srcAccess,
+             VkPipelineStageFlags dst, VkAccessFlags dstAccess) {
+  VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+  mb.srcAccessMask = srcAccess;
+  mb.dstAccessMask = dstAccess;
+  vkCmdPipelineBarrier(cmd, src, dst, 0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
+} // namespace
+
+GpuLayeredFlow::GpuLayeredFlow(const ComputeContext& ctx, u32 maxDrops)
+    : ctx_(ctx), maxDrops_(std::max(maxDrops, 1u)) {
+  VkDescriptorSetLayoutBinding b[kBindings]{};
+  for (u32 i = 0; i < kBindings; ++i) {
+    b[i].binding = i;
+    b[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[i].descriptorCount = 1;
+    b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+  }
+  VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  li.bindingCount = kBindings;
+  li.pBindings = b;
+  check(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &setLayout_), "set layout");
+
+  const VkPushConstantRange push{VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32)};
+  VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pl.setLayoutCount = 1;
+  pl.pSetLayouts = &setLayout_;
+  pl.pushConstantRangeCount = 1;
+  pl.pPushConstantRanges = &push;
+  check(vkCreatePipelineLayout(ctx_.device, &pl, nullptr, &pipeLayout_), "pipeline layout");
+
+  VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  mi.codeSize = sizeof(cms_layered_flow_spv);
+  mi.pCode = cms_layered_flow_spv;
+  VkShaderModule mod = VK_NULL_HANDLE;
+  check(vkCreateShaderModule(ctx_.device, &mi, nullptr, &mod), "shader module");
+
+  constexpr VkSpecializationMapEntry entry{0, 0, sizeof(u32)};
+  for (u32 pass = 0; pass < kPasses; ++pass) {
+    VkSpecializationInfo spec{1, &entry, sizeof(pass), &pass};
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.stage.pSpecializationInfo = &spec;
+    ci.layout = pipeLayout_;
+    const VkResult r = vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &passes_[pass]);
+    if (r != VK_SUCCESS) vkDestroyShaderModule(ctx_.device, mod, nullptr);
+    check(r, "pipeline");
+  }
+  vkDestroyShaderModule(ctx_.device, mod, nullptr);
+
+  const VkDescriptorPoolSize sizes[2] = {
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kBindings - 1},
+  };
+  VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  dp.maxSets = 1;
+  dp.poolSizeCount = 2;
+  dp.pPoolSizes = sizes;
+  check(vkCreateDescriptorPool(ctx_.device, &dp, nullptr, &descPool_), "desc pool");
+
+  VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  da.descriptorPool = descPool_;
+  da.descriptorSetCount = 1;
+  da.pSetLayouts = &setLayout_;
+  check(vkAllocateDescriptorSets(ctx_.device, &da, &set_), "alloc desc set");
+
+  VkCommandPoolCreateInfo cp{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+  cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+  cp.queueFamilyIndex = ctx_.queueFamily;
+  check(vkCreateCommandPool(ctx_.device, &cp, nullptr, &cmdPool_), "cmd pool");
+
+  VkCommandBufferAllocateInfo ca{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+  ca.commandPool = cmdPool_;
+  ca.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+  ca.commandBufferCount = 1;
+  check(vkAllocateCommandBuffers(ctx_.device, &ca, &cmd_), "alloc cmd");
+
+  VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+  check(vkCreateFence(ctx_.device, &fi, nullptr, &fence_), "fence");
+
+  make(params_, sizeof(GpuParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
+  make(device_[B_DROPS], VkDeviceSize(maxDrops_) * sizeof(GpuDropEvent),
+       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Resident);
+}
+
+GpuLayeredFlow::~GpuLayeredFlow() {
+  if (!ctx_.device) return;
+  {
+    std::unique_lock<std::mutex> lock;
+    if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
+    vkQueueWaitIdle(ctx_.queue);
+  }
+  releaseStorage();
+  destroy(device_[B_DROPS]);
+  destroy(params_);
+  vkDestroyFence(ctx_.device, fence_, nullptr);
+  vkDestroyCommandPool(ctx_.device, cmdPool_, nullptr);
+  vkDestroyDescriptorPool(ctx_.device, descPool_, nullptr);
+  for (VkPipeline p : passes_) vkDestroyPipeline(ctx_.device, p, nullptr);
+  vkDestroyPipelineLayout(ctx_.device, pipeLayout_, nullptr);
+  vkDestroyDescriptorSetLayout(ctx_.device, setLayout_, nullptr);
+}
+
+void GpuLayeredFlow::make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory mem) {
+  createBuffer(ctx_, b, std::max<VkDeviceSize>(bytes, 64), usage, mem, "GpuLayeredFlow");
+}
+
+void GpuLayeredFlow::destroy(Buffer& b) { destroyBuffer(ctx_, b); }
+
+void GpuLayeredFlow::releaseStorage() {
+  for (u32 i = 1; i < B_DROPS; ++i) destroy(device_[i]);
+  destroy(staging_);
+  destroy(readback_);
+  capacity_ = uploaded_ = 0;
+  deviceBytes_ = device_[B_DROPS].size;
+}
+
+void GpuLayeredFlow::ensureStaging(VkDeviceSize bytes) {
+  if (staging_.size >= bytes) return;
+  const VkDeviceSize want = std::max(bytes, staging_.size + staging_.size / 2);
+  make(staging_, want, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, Memory::Upload);
+}
+
+void GpuLayeredFlow::ensureReadback(VkDeviceSize bytes) {
+  if (readback_.size >= bytes) return;
+  const VkDeviceSize want = std::max(bytes, readback_.size + readback_.size / 2);
+  make(readback_, want, VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Readback);
+}
+
+void GpuLayeredFlow::bindAll() {
+  VkDescriptorBufferInfo info[kBindings]{};
+  VkWriteDescriptorSet writes[kBindings]{};
+  for (u32 i = 0; i < kBindings; ++i) {
+    const Buffer& buf = i == 0 ? params_ : device_[i];
+    info[i] = {buf.buffer, 0, buf.size};
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet = set_;
+    writes[i].dstBinding = i;
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[i].pBufferInfo = &info[i];
+  }
+  vkUpdateDescriptorSets(ctx_.device, kBindings, writes, 0, nullptr);
+}
+
+void GpuLayeredFlow::submit(VkCommandBuffer cmd) {
+  check(vkResetFences(ctx_.device, 1, &fence_), "reset fence");
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  {
+    std::unique_lock<std::mutex> lock;
+    if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
+    check(vkQueueSubmit(ctx_.queue, 1, &si, fence_), "submit");
+  }
+  check(vkWaitForFences(ctx_.device, 1, &fence_, VK_TRUE, ~0ull), "wait fence");
+}
+
+void GpuLayeredFlow::reserve(u32 tileCount) {
+  if (tileCount <= capacity_) return;
+  const u32 cap = std::max(tileCount, capacity_ + capacity_ / 2);
+  constexpr VkBufferUsageFlags storage =
+      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
+
+  const u32 copied = uploaded_;
+  for (u32 i = 1; i < B_DROPS; ++i) {
+    const VkDeviceSize bytes = (i == B_SUMMARY) ? summaryBytes(cap) : perTile(i) * cap;
+    Buffer old;
+    std::swap(old, device_[i]);
+    make(device_[i], bytes, storage, Memory::Resident);
+    if (copied && old.buffer && preserved(i)) {
+      check(vkResetCommandBuffer(cmd_, 0), "resize reset");
+      VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+      bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+      check(vkBeginCommandBuffer(cmd_, &bi), "resize begin");
+      const VkBufferCopy cp{0, 0, perTile(i) * copied};
+      vkCmdCopyBuffer(cmd_, old.buffer, device_[i].buffer, 1, &cp);
+      check(vkEndCommandBuffer(cmd_), "resize end");
+      submit(cmd_);
+    }
+    destroy(old);
+  }
+  capacity_ = cap;
+  deviceBytes_ = 0;
+  for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
+  ensureReadback(summaryBytes(cap));
+  bindAll();
+}
+
+void GpuLayeredFlow::download(const LayeredFlow& flow, const std::vector<u32>& tileIds) {
+  if (tileIds.empty()) return;
+  constexpr size_t kBatch = 512;
+  if (tileIds.size() > kBatch) {
+    for (size_t k = 0; k < tileIds.size(); k += kBatch)
+      download(flow, {tileIds.begin() + k, tileIds.begin() + std::min(tileIds.size(), k + kBatch)});
+    return;
+  }
+
+  const VkDeviceSize sState = perTile(B_LAYER_STATE);
+  const VkDeviceSize sFlux = perTile(B_PORTAL_FLUX);
+  const VkDeviceSize total = (sState + sFlux) * tileIds.size();
+  ensureReadback(total);
+
+  check(vkResetCommandBuffer(cmd_, 0), "dl reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "dl begin");
+
+  barrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+
+  VkDeviceSize off = 0;
+  for (u32 binding : {B_LAYER_STATE, B_PORTAL_FLUX}) {
+    const VkDeviceSize stride = perTile(binding);
+    std::vector<VkBufferCopy> regs;
+    regs.reserve(tileIds.size());
+    for (u32 id : tileIds) {
+      if (!regs.empty() && regs.back().srcOffset + regs.back().size == stride * id)
+        regs.back().size += stride;
+      else
+        regs.push_back({stride * id, off, stride});
+      off += stride;
+    }
+    vkCmdCopyBuffer(cmd_, device_[binding].buffer, readback_.buffer, u32(regs.size()), regs.data());
+  }
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  check(vkEndCommandBuffer(cmd_), "dl end");
+  submit(cmd_);
+  lastReadbackBytes_ += off;
+
+  const auto* base = static_cast<const u8*>(readback_.mapped);
+  const auto* states = reinterpret_cast<const u32*>(base);
+  const auto* fluxes = reinterpret_cast<const float*>(base + sState * tileIds.size());
+
+  parallelFor(tileIds.size(), [&](size_t idx) {
+    auto& t = flow.tiles_[tileIds[idx]];
+    const u32* st = states + idx * kLayers * 4;
+    for (u32 i = 0; i < kLayers; ++i) {
+      t.layers[i].waterQ = (u64(st[4 * i + 1]) << 32) | u64(st[4 * i + 0]);
+      t.layers[i].head = std::bit_cast<float>(st[4 * i + 2]);
+      t.layers[i].outScale = std::bit_cast<float>(st[4 * i + 3]);
+    }
+    const float* fl = fluxes + idx * kPortals;
+    for (u32 i = 0; i < kPortals; ++i) t.portals[i].fluxQ = fl[i];
+    t.deviceOnly = false;
+  });
+}
+
+void GpuLayeredFlow::advance(LayeredFlow& flow, u32 ticks) {
+  lastReadbackBytes_ = 0;
+  const auto start = std::chrono::steady_clock::now();
+  u32 totalSubsteps = 0;
+  for (u32 i = 0; i < ticks; ++i) {
+    tick(flow);
+    totalSubsteps += flow.stats_.substeps;
+  }
+  if (!flow.resident_) flow.syncToCpu();
+  lastGpuMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
+  flow.stats_.substeps = totalSubsteps;
+  flow.stats_.lastTickMs = lastGpuMs_ / float(std::max(ticks, 1u));
+}
+
+void GpuLayeredFlow::tick(LayeredFlow& flow) {
+  flow.ensureHalos();
+  const u32 count = u32(flow.tiles_.size());
+  if (!count) return;
+  reserve(count);
+
+  std::vector<u32> dirtyGeo, dirtyState, dirtyFlux, active;
+  std::vector<u32> awakeFlags(count, 0u);
+  dirtyGeo.reserve(count);
+  dirtyState.reserve(count);
+  dirtyFlux.reserve(count);
+  active.reserve(count);
+
+  u64 asleepMassQ = 0;
+  size_t asleepWet = 0;
+  size_t sleepingCount = 0;
+  for (u32 id = 0; id < count; ++id) {
+    auto& t = flow.tiles_[id];
+    if (id >= uploaded_) {
+      t.dirtyGeo = true;
+      t.dirtyState = true;
+      t.dirtyFlux = true;
+    }
+    if (t.dirtyGeo) dirtyGeo.push_back(id);
+    if (t.dirtyState && !t.deviceOnly) dirtyState.push_back(id);
+    if (t.dirtyFlux) dirtyFlux.push_back(id);
+    if (t.awake) {
+      active.push_back(id);
+      awakeFlags[id] = 1u;
+    } else {
+      ++sleepingCount;
+      asleepMassQ += t.cachedMassQ;
+      asleepWet += t.cachedWetCols;
+    }
+  }
+
+  const u32 activeCount = u32(active.size());
+  if (!activeCount && dirtyGeo.empty() && dirtyState.empty() && dirtyFlux.empty()) {
+    flow.stats_.tiles = count;
+    flow.stats_.activeTiles = 0;
+    flow.stats_.sleepingTiles = sleepingCount;
+    flow.stats_.wetColumns = asleepWet;
+    flow.stats_.substeps = 0;
+    flow.stats_.maxSpeed = 0.0;
+    flow.gpuStoredQ_ = asleepMassQ;
+    flow.summarized_ = true;
+    return;
+  }
+
+  // Compute CFL substeps from last tick's max wave speed (or cold estimate).
+  const auto& set = flow.set_;
+  const double maxWaveBudget = set.cfl * set.spacing / (set.tick / double(LayeredFlow::kMaxSubsteps));
+  double cMax = flow.lastWaveSpeed_;
+  if (cMax <= 0.0) {
+    double maxD = 1.0, maxRoofH = 0.0;
+    for (u32 id : active) {
+      const auto& t = flow.tiles_[id];
+      for (u32 c = 0; c < kCols; ++c)
+        for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+          const auto& L = t.layers[c * LayeredFlow::kMaxLayers + k];
+          if (!(L.flags & LayeredFlow::kLayerValid)) continue;
+          const double d = double(L.waterQ) * LayeredFlow::kQuantum / double(t.area[c]);
+          maxD = std::max(maxD, d);
+          if ((L.flags & LayeredFlow::kLayerRoofed) && (t.hasWater || t.hasBoundary))
+            maxRoofH = std::max(maxRoofH, double(L.ceilY) - double(L.floorY));
+        }
+    }
+    const double aEff = LayeredFlow::effectiveAlpha(maxRoofH, set.preissmannAlpha, set.gravity, maxWaveBudget);
+    cMax = std::max(std::sqrt(set.gravity * maxD),
+                    maxRoofH > 0.0 ? std::sqrt(set.gravity * maxRoofH / aEff) : 0.0);
+  }
+  const double dtMax = set.cfl * set.spacing / std::max(cMax, 1.0);
+  const u32 substeps = std::clamp(u32(std::ceil(set.tick / dtMax - 1e-9)), 1u, LayeredFlow::kMaxSubsteps);
+  const double dt = set.tick / double(substeps);
+
+  // Stage dirty uploads + active list + per-tile awake flags.
+  const VkDeviceSize geoBytes =
+      (perTile(B_META) + perTile(B_AREA) + perTile(B_LAYER_GEO) + perTile(B_PORTAL_GEO) + perTile(B_BOUNDARY)) *
+      dirtyGeo.size();
+  const VkDeviceSize stateBytes = perTile(B_LAYER_STATE) * dirtyState.size();
+  const VkDeviceSize fluxBytes = perTile(B_PORTAL_FLUX) * dirtyFlux.size();
+  const VkDeviceSize activeBufBytes = VkDeviceSize(2 * count) * sizeof(u32);
+  ensureStaging(geoBytes + stateBytes + fluxBytes + activeBufBytes + 64);
+
+  auto* staged = static_cast<u8*>(staging_.mapped);
+  VkDeviceSize off = 0;
+  const VkDeviceSize offMeta = off;       off += perTile(B_META) * dirtyGeo.size();
+  const VkDeviceSize offArea = off;       off += perTile(B_AREA) * dirtyGeo.size();
+  const VkDeviceSize offLGeo = off;       off += perTile(B_LAYER_GEO) * dirtyGeo.size();
+  const VkDeviceSize offPGeo = off;       off += perTile(B_PORTAL_GEO) * dirtyGeo.size();
+  const VkDeviceSize offBound = off;      off += perTile(B_BOUNDARY) * dirtyGeo.size();
+  const VkDeviceSize offLState = off;     off += stateBytes;
+  const VkDeviceSize offPFlux = off;      off += fluxBytes;
+  const VkDeviceSize offActive = off;
+
+  parallelFor(dirtyGeo.size(), [&](size_t idx) {
+    const auto& t = flow.tiles_[dirtyGeo[idx]];
+    auto* m = reinterpret_cast<GpuTileMeta*>(staged + offMeta + idx * sizeof(GpuTileMeta));
+    for (u32 s = 0; s < 4; ++s) m->near[s] = t.near[s] == LayeredFlow::kNone ? -1 : i32(t.near[s]);
+    m->key[0] = t.key.face;
+    m->key[1] = t.key.tx;
+    m->key[2] = t.key.tz;
+    m->key[3] = t.key.level;
+    m->metric[0] = float(t.spacing);
+    m->metric[1] = float(t.colArea);
+    m->metric[2] = float(double(t.key.tx * LayeredFlow::kTileSide) * t.spacing);
+    m->metric[3] = float(double(t.key.tz * LayeredFlow::kTileSide) * t.spacing);
+
+    std::memcpy(staged + offArea + idx * perTile(B_AREA), t.area.data(), perTile(B_AREA));
+
+    auto* lg = reinterpret_cast<float*>(staged + offLGeo + idx * perTile(B_LAYER_GEO));
+    auto* bi = reinterpret_cast<u32*>(staged + offBound + idx * perTile(B_BOUNDARY));
+    for (u32 i = 0; i < kLayers; ++i) {
+      const auto& L = t.layers[i];
+      lg[4 * i + 0] = L.floorY;
+      lg[4 * i + 1] = L.ceilY;
+      lg[4 * i + 2] = L.boundaryHead;
+      lg[4 * i + 3] = std::bit_cast<float>(L.flags);
+      bi[4 * i + 0] = u32(L.boundaryTargetQ & 0xFFFFFFFFull);
+      bi[4 * i + 1] = u32(L.boundaryTargetQ >> 32);
+      bi[4 * i + 2] = 0;
+      bi[4 * i + 3] = 0;
+    }
+
+    auto* pg = reinterpret_cast<float*>(staged + offPGeo + idx * perTile(B_PORTAL_GEO));
+    for (u32 i = 0; i < kPortals; ++i) {
+      const auto& P = t.portals[i];
+      pg[4 * i + 0] = P.sillY;
+      pg[4 * i + 1] = P.lintelY;
+      pg[4 * i + 2] = P.aperture;
+      const u32 packed = u32(P.layerA & 0xFu) | (u32(P.layerB & 0xFu) << 4u) | (u32(P.flags) << 8u);
+      pg[4 * i + 3] = std::bit_cast<float>(packed);
+    }
+  });
+
+  parallelFor(dirtyState.size(), [&](size_t idx) {
+    const auto& t = flow.tiles_[dirtyState[idx]];
+    auto* ls = reinterpret_cast<u32*>(staged + offLState + idx * perTile(B_LAYER_STATE));
+    for (u32 i = 0; i < kLayers; ++i) {
+      const auto& L = t.layers[i];
+      ls[4 * i + 0] = u32(L.waterQ & 0xFFFFFFFFull);
+      ls[4 * i + 1] = u32(L.waterQ >> 32);
+      ls[4 * i + 2] = std::bit_cast<u32>(L.head);
+      ls[4 * i + 3] = std::bit_cast<u32>(L.outScale);
+    }
+  });
+
+  parallelFor(dirtyFlux.size(), [&](size_t idx) {
+    const auto& t = flow.tiles_[dirtyFlux[idx]];
+    auto* pf = reinterpret_cast<float*>(staged + offPFlux + idx * perTile(B_PORTAL_FLUX));
+    for (u32 i = 0; i < kPortals; ++i) pf[i] = t.portals[i].fluxQ;
+  });
+
+  if (activeCount) std::memcpy(staged + offActive, active.data(), VkDeviceSize(activeCount) * sizeof(u32));
+  std::memcpy(staged + offActive + VkDeviceSize(count) * sizeof(u32), awakeFlags.data(),
+              VkDeviceSize(count) * sizeof(u32));
+
+  GpuParams gp{};
+  gp.activeTiles = activeCount;
+  gp.substeps = substeps;
+  gp.emitDrops = set.emitDrops ? 1u : 0u;
+  gp.maxDrops = maxDrops_;
+  gp.dt = float(dt);
+  gp.gravity = float(set.gravity);
+  gp.drag = float(set.drag);
+  gp.manning2 = float(set.manning * set.manning);
+  gp.alpha = float(set.preissmannAlpha);
+  gp.delta = float(set.preissmannDelta);
+  gp.dropThreshold = float(set.dropThreshold);
+  gp.orificeCd = float(set.orificeCd);
+  gp.speedLimit = float(set.speedLimit);
+  gp.quantum = float(LayeredFlow::kQuantum);
+  gp.invQuantum = float(1.0 / LayeredFlow::kQuantum);
+  gp.totalTiles = count;
+  gp.maxWaveBudget = float(maxWaveBudget);
+  std::memcpy(params_.mapped, &gp, sizeof(gp));
+
+  // Record command buffer: sparse uploads -> 4-pass substep loop -> compact summary readback.
+  check(vkResetCommandBuffer(cmd_, 0), "tick reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "tick begin");
+
+  const auto copyDirty = [&](u32 binding, VkDeviceSize srcBase, const std::vector<u32>& ids) {
+    if (ids.empty()) return;
+    const VkDeviceSize stride = perTile(binding);
+    std::vector<VkBufferCopy> regs;
+    regs.reserve(ids.size());
+    for (size_t k = 0; k < ids.size(); ++k) {
+      const VkDeviceSize src = srcBase + stride * k;
+      const VkDeviceSize dst = stride * ids[k];
+      if (!regs.empty() && regs.back().srcOffset + regs.back().size == src &&
+          regs.back().dstOffset + regs.back().size == dst)
+        regs.back().size += stride;
+      else
+        regs.push_back({src, dst, stride});
+    }
+    vkCmdCopyBuffer(cmd_, staging_.buffer, device_[binding].buffer, u32(regs.size()), regs.data());
+  };
+
+  copyDirty(B_META, offMeta, dirtyGeo);
+  copyDirty(B_AREA, offArea, dirtyGeo);
+  copyDirty(B_LAYER_GEO, offLGeo, dirtyGeo);
+  copyDirty(B_PORTAL_GEO, offPGeo, dirtyGeo);
+  copyDirty(B_BOUNDARY, offBound, dirtyGeo);
+  copyDirty(B_LAYER_STATE, offLState, dirtyState);
+  copyDirty(B_PORTAL_FLUX, offPFlux, dirtyFlux);
+  {
+    const VkBufferCopy ac{offActive, 0, activeBufBytes};
+    vkCmdCopyBuffer(cmd_, staging_.buffer, device_[B_ACTIVE].buffer, 1, &ac);
+  }
+  // Clear only the 32-byte summary header (never inactive tiles!).
+  vkCmdFillBuffer(cmd_, device_[B_SUMMARY].buffer, 0, 32, 0);
+
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+
+  if (activeCount) {
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &set_, 0, nullptr);
+    const auto dispatch = [&](u32 pass, u32 subIdx) {
+      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, passes_[pass]);
+      vkCmdPushConstants(cmd_, pipeLayout_, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(u32), &subIdx);
+      vkCmdDispatch(cmd_, activeCount, 1, 1);
+      barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    };
+    for (u32 s = 0; s < substeps; ++s) {
+      dispatch(P_HEAD, s);
+      dispatch(P_FLUX, s);
+      dispatch(P_SCALE, s);
+      dispatch(P_ADVECT, s);
+    }
+    dispatch(P_SUMMARY, 0);
+
+    barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    const VkBufferCopy sc{0, 0, summaryBytes(activeCount)};
+    vkCmdCopyBuffer(cmd_, device_[B_SUMMARY].buffer, readback_.buffer, 1, &sc);
+    barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+  }
+  check(vkEndCommandBuffer(cmd_), "tick end");
+  submit(cmd_);
+
+  for (u32 id : dirtyGeo) flow.tiles_[id].dirtyGeo = false;
+  for (u32 id : dirtyState) flow.tiles_[id].dirtyState = false;
+  for (u32 id : dirtyFlux) flow.tiles_[id].dirtyFlux = false;
+  uploaded_ = count;
+
+  if (!activeCount) return;
+
+  const VkDeviceSize sBytes = summaryBytes(activeCount);
+  lastReadbackBytes_ += sBytes;
+  const auto* sum = static_cast<const u32*>(readback_.mapped);
+  const u32 dropCount = std::min(sum[0], maxDrops_);
+  const u64 droppedThisTick = (u64(sum[2]) << 32) | u64(sum[1]);
+  flow.droppedQ_ += droppedThisTick;
+  flow.lastWaveSpeed_ = double(std::bit_cast<float>(sum[3]));
+
+  u64 awakeMassQ = 0;
+  size_t awakeWet = 0;
+  double maxSpeed = 0.0;
+  std::vector<u32> tradeTiles;
+  for (u32 k = 0; k < activeCount; ++k) {
+    const u32 tid = active[k];
+    auto& t = flow.tiles_[tid];
+    const u32* row = sum + 8 + 8 * k;
+    const u64 mass = (u64(row[1]) << 32) | u64(row[0]);
+    const u32 wetCols = row[2];
+    const float maxFlux = std::bit_cast<float>(row[4]);
+    const float speed = std::bit_cast<float>(row[5]);
+    const float maxDh = std::bit_cast<float>(row[6]);
+    const u32 hasTrade = row[7];
+
+    awakeMassQ += mass;
+    awakeWet += wetCols;
+    maxSpeed = std::max(maxSpeed, double(speed));
+    t.cachedMassQ = mass;
+    t.cachedWetCols = wetCols;
+    t.hasWater = mass > 0;
+    t.deviceOnly = true;
+    if (hasTrade) tradeTiles.push_back(tid);
+
+    if (set.sleepTicks > 0 && double(maxFlux) < set.sleepFlux && double(maxDh) < set.sleepHead) {
+      if (++t.calmTicks >= set.sleepTicks) t.awake = false;
+    } else {
+      t.calmTicks = 0;
+    }
+  }
+
+  // Read back DropEvents only if any were emitted.
+  if (dropCount > 0) {
+    const VkDeviceSize dBytes = VkDeviceSize(dropCount) * sizeof(GpuDropEvent);
+    ensureReadback(dBytes);
+    check(vkResetCommandBuffer(cmd_, 0), "drops reset");
+    check(vkBeginCommandBuffer(cmd_, &bi), "drops begin");
+    const VkBufferCopy dc{0, 0, dBytes};
+    vkCmdCopyBuffer(cmd_, device_[B_DROPS].buffer, readback_.buffer, 1, &dc);
+    barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    check(vkEndCommandBuffer(cmd_), "drops end");
+    submit(cmd_);
+    lastReadbackBytes_ += dBytes;
+    const auto* ev = static_cast<const GpuDropEvent*>(readback_.mapped);
+    flow.drops_.reserve(flow.drops_.size() + dropCount);
+    for (u32 i = 0; i < dropCount; ++i) {
+      flow.drops_.push_back({
+          vec3(ev[i].posQ[0], ev[i].posQ[1], ev[i].posQ[2]),
+          vec3(ev[i].velSrc[0], ev[i].velSrc[1], ev[i].velSrc[2]),
+          std::bit_cast<u32>(ev[i].posQ[3]),
+          std::bit_cast<u32>(ev[i].velSrc[3]),
+      });
+    }
+  }
+
+  // Read back boundary trade counters only for tiles that actually traded with a reservoir.
+  // P_HEAD(substep=0) zeroes boundaryInfo.zw on the GPU on the next tick, so no geometry
+  // re-upload is needed.
+  if (!tradeTiles.empty()) {
+    const VkDeviceSize stride = perTile(B_BOUNDARY);
+    ensureReadback(stride * tradeTiles.size());
+    check(vkResetCommandBuffer(cmd_, 0), "trade reset");
+    check(vkBeginCommandBuffer(cmd_, &bi), "trade begin");
+    std::vector<VkBufferCopy> regs;
+    regs.reserve(tradeTiles.size());
+    for (size_t k = 0; k < tradeTiles.size(); ++k)
+      regs.push_back({stride * tradeTiles[k], stride * k, stride});
+    vkCmdCopyBuffer(cmd_, device_[B_BOUNDARY].buffer, readback_.buffer, u32(regs.size()), regs.data());
+    barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+            VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    check(vkEndCommandBuffer(cmd_), "trade end");
+    submit(cmd_);
+    lastReadbackBytes_ += stride * tradeTiles.size();
+    const auto* biData = static_cast<const u32*>(readback_.mapped);
+    for (size_t k = 0; k < tradeTiles.size(); ++k) {
+      const auto& t = flow.tiles_[tradeTiles[k]];
+      const u32* row = biData + k * kLayers * 4;
+      for (u32 i = 0; i < kLayers; ++i) {
+        if (!(t.layers[i].flags & LayeredFlow::kLayerBoundary)) continue;
+        const i64 tr = i64((u64(row[4 * i + 3]) << 32) | u64(row[4 * i + 2]));
+        if (tr != 0) {
+          flow.exchangeQ_[t.layers[i].reservoirKey] += tr;
+          flow.exchangedQ_ += tr;
+        }
+      }
+    }
+  }
+
+  flow.gpuStoredQ_ = awakeMassQ + asleepMassQ;
+  flow.summarized_ = true;
+  flow.stats_.tiles = count;
+  flow.stats_.activeTiles = activeCount;
+  flow.stats_.sleepingTiles = sleepingCount;
+  flow.stats_.wetColumns = awakeWet + asleepWet;
+  flow.stats_.substeps = substeps;
+  flow.stats_.maxSpeed = maxSpeed;
+}
+
+} // namespace cms

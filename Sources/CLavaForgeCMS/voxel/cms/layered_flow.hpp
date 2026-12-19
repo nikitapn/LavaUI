@@ -1,0 +1,266 @@
+#pragma once
+
+// Forge Planetary Water v2 (Phase H1): 2.5D Multi-Layer Shallow Water solver
+// with Preissmann-slot pressurized tunnels/caves and exact fixed-point volume
+// conservation. Built alongside VolumeFlow without removing VOF+MAC.
+// See docs/forge-water-v2.md.
+
+#include "voxel/cms/types.hpp"
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <deque>
+#include <functional>
+#include <optional>
+#include <vector>
+
+namespace cms {
+
+class GpuLayeredFlow;
+
+class LayeredFlow {
+public:
+  static constexpr i32 kTileSide = 16;
+  static constexpr u32 kTileCols = kTileSide * kTileSide; // 256 columns/tile
+  static constexpr u32 kMaxLayers = 4;                    // vertical open intervals/column
+  static constexpr u32 kMaxPortals = 4;                   // horizontal connections per +X/+Z edge
+  static constexpr u32 kMaxSubsteps = 16;                 // CFL substep cap per tick
+  static constexpr u32 kNone = ~u32(0);
+  static constexpr double kQuantum = 1.0 / double(1u << 16); // 2^-16 m^3 (~15.26 cm^3)
+  static constexpr float kSkyCeil = 1e20f;
+
+  enum LayerFlags : u32 {
+    kLayerValid    = 1u << 0,
+    kLayerOpenSky  = 1u << 1,
+    kLayerBoundary = 1u << 2,
+    kLayerRoofed   = 1u << 3,
+  };
+
+  enum PortalFlags : u32 {
+    kPortalValid = 1u << 0,
+    kPortalDropA = 1u << 1, // A's floor+depth drops below sillY (free overfall into A)
+    kPortalDropB = 1u << 2, // B's floor+depth drops below sillY (free overfall into B)
+  };
+
+  struct Settings {
+    double spacing = 1.0;        // base horizontal column size (m)
+    double tick = 0.05;          // simulation tick duration (s)
+    double gravity = 9.81;       // m/s^2 along column axis (-y flat, radial on planet)
+    double cfl = 0.4;            // symplectic CFL fraction (<= 0.5)
+    double drag = 0.15;          // linear friction (1/s)
+    double manning = 0.025;      // Manning roughness coefficient
+    double preissmannAlpha = 0.02; // virtual roof slot area ratio A_slot / A_col
+    double preissmannDelta = 0.05; // smooth C^1 ceiling transition thickness (m)
+    double dropThreshold = 1.5;  // vertical drop height (m) for free overfall / detachment
+    double minOpening = 0.25;    // ignore cave/portal slivers thinner than this (m)
+    double orificeCd = 0.85;     // Torricelli discharge coefficient cap
+    double speedLimit = 40.0;    // safety cap on portal velocity (m/s)
+    double scanMinY = -64.0;     // vertical SDF scan range (flat or radial above datum)
+    double scanMaxY = 128.0;
+    double scanStep = 0.5;       // vertical SDF sample stride (m)
+    bool   planet = false;       // true: 6-face cube-sphere; false: flat (x, z)
+    double planetRadius = 0.0;   // datum radius (m) when planet == true
+    u32    planetFaceTiles = 0;  // tiles per cube-face edge when planet == true
+    u32    sleepTicks = 20;      // consecutive calm ticks before a tile sleeps (0: never)
+    // Sleeping-tile conservation invariant: both CPU and GPU skip all cross-tile
+    // portals touching a sleeping neighbor in flux/scale/advect, and ensureHalos()
+    // wakes neighbors of awake wet tiles before substeps run, so exact volume
+    // conservation holds regardless of sleepFlux.
+    double sleepFlux = 1e-4;     // max portal flux (m^3/s) for a calm tile
+    double sleepHead = 1e-4;     // max head change (m) for a calm tile
+    bool   emitDrops = false;    // when true, DROP portals export DropEvents instead of teleporting
+  };
+
+  // One vertical open interval inside a column.
+  struct Layer {
+    float floorY = 0.0f;
+    float ceilY = kSkyCeil;
+    u64   waterQ = 0;         // exact fixed-point volume in units of kQuantum m^3
+    float head = 0.0f;        // piezometric head H (m)
+    float prevHead = 0.0f;
+    float outScale = 1.0f;    // donor clamping factor in [0, 1]
+    u32   flags = 0;
+    u32   reservoirKey = 0;
+    u64   boundaryTargetQ = 0;
+    i64   boundaryDeltaQ = 0; // signed net outflow from reservoir during substep (CPU)
+    float boundaryHead = 0.0f;
+  };
+
+  // One horizontal connection across a shared +X or +Z column edge.
+  struct Portal {
+    u8    layerA = 0;
+    u8    layerB = 0;
+    u8    flags = 0;
+    u8    pad = 0;
+    float sillY = 0.0f;
+    float lintelY = kSkyCeil;
+    float aperture = 0.0f;    // [0, 1] open fraction across shared face
+    float fluxQ = 0.0f;       // signed volumetric discharge (m^3/s), positive A -> B
+  };
+
+  // Water detaching from a DROP portal for Tier 3 (Bounded MLS-MPM) emission.
+  struct DropEvent {
+    vec3  pos{};              // exit point in world/planet space
+    vec3  vel{};              // outward exit velocity (m/s)
+    u32   waterQ = 0;         // exact quanta detached (units of kQuantum m^3)
+    u32   sourcePortal = 0;   // stable portal ID
+  };
+
+  struct TileKey {
+    i32 face = 0, tx = 0, tz = 0;
+    u8  level = 0;
+    bool operator==(const TileKey& o) const {
+      return face == o.face && tx == o.tx && tz == o.tz && level == o.level;
+    }
+  };
+
+  // Custom column provider (optional fast path for heightfield/analytic terrain
+  // benchmarks without 3D SDF raymarching). Writes sorted open intervals into
+  // `out` and returns count in [0, kMaxLayers].
+  struct Interval {
+    float floorY, ceilY;
+  };
+  using ColumnFn = std::function<u32(const TileKey& tile, i32 lx, i32 lz, Interval out[kMaxLayers])>;
+
+  // Standing reservoir outside the solver (W1/W5 contract).
+  struct Standing {
+    u32    key;
+    double level; // water surface elevation (m)
+    double floor; // basin bed floor below which water belongs to the solver (m)
+  };
+  using ReservoirFn = std::function<std::optional<Standing>(double x, double z)>;
+
+  struct Stats {
+    size_t tiles = 0;
+    size_t activeTiles = 0;
+    size_t sleepingTiles = 0;
+    size_t wetColumns = 0;
+    u32    substeps = 0;
+    double maxSpeed = 0.0;
+    float  lastTickMs = 0.0f;
+  };
+
+  LayeredFlow(DensityFn density, Settings settings);
+  LayeredFlow(ColumnFn columns, Settings settings);
+
+  // Fill open space inside [lo, hi] (flat world coords: x, y, z) up to hi[1].
+  // Returns exact m^3 added.
+  double fillBox(const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+
+  // Add volume directly to a specific tile/column/layer (flat or planet).
+  double addVolume(const TileKey& key, i32 lx, i32 lz, u32 layerIdx, double cubicMetres);
+
+  // Re-extract tiles overlapping [lo, hi] after a terrain edit, preserving water.
+  void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
+
+  // Attach/update external standing reservoirs (O(1) boundary head clamping).
+  void setReservoir(ReservoirFn reservoir);
+
+  // Pre-allocate tiles covering flat box [loX, hiX] x [loZ, hiZ].
+  void activateBox(double loX, double loZ, double hiX, double hiZ);
+
+  // Advance `ticks` simulation ticks (runs on GPU if attached via useGpu).
+  void advance(u32 ticks);
+
+  // Attach a Vulkan compute backend (nullptr: CPU reference).
+  void useGpu(GpuLayeredFlow* gpu, bool resident = true);
+  void syncToCpu() const;
+
+  // Accounting: added() + exchanged() == stored() + pending() + dropped() (exact!).
+  double added() const { return double(addedQ_) * kQuantum; }
+  double stored() const;
+  double pending() const { return double(pendingQ_) * kQuantum; }
+  double dropped() const { return double(droppedQ_) * kQuantum; }
+  double exchanged() const { return double(exchangedQ_) * kQuantum; }
+  u64    addedQuanta() const { return addedQ_; }
+  u64    storedQuanta() const;
+  u64    pendingQuanta() const { return pendingQ_; }
+  u64    droppedQuanta() const { return droppedQ_; }
+  i64    exchangedQuanta() const { return exchangedQ_; }
+
+  HashMap<u32, double> takeExchange();
+  std::vector<DropEvent> takeDropEvents();
+
+  // Queries for testing, diagnostics, and surface/MPM coupling.
+  size_t tileCount() const { return tiles_.size(); }
+  const Settings& settings() const { return set_; }
+  const Stats& stats() const { return stats_; }
+  double volumeInBox(double loX, double loZ, double hiX, double hiZ) const;
+  double surfaceAt(double x, double z, double nearY = 0.0) const;
+  double depthAt(double x, double z, u32 layerIdx = 0) const;
+  double headAt(double x, double z, u32 layerIdx = 0) const;
+  u32    layerCountAt(double x, double z) const;
+
+  // Pure helpers: per-layer effective Preissmann alpha clamped to keep wave speed
+  // within kMaxSubsteps CFL for tall flooded caves, and C^1 piezometric head H(d).
+  static double effectiveAlpha(double openH, double alpha, double gravity, double maxWaveSpeed);
+  static double computeHead(float floorY, float ceilY, double depth, double alpha, double delta,
+                            double gravity = 9.81, double maxWaveSpeed = 0.0);
+
+private:
+  friend class GpuLayeredFlow;
+
+  struct Tile {
+    TileKey key{};
+    std::array<u32, 4> near{kNone, kNone, kNone, kNone}; // +X, -X, +Z, -Z
+    double spacing = 1.0;
+    double colArea = 1.0; // uniform area (flat) or nominal area (planet)
+    std::array<float, kTileCols> area{}; // exact per-column area (m^2)
+    std::array<Layer, kTileCols * kMaxLayers> layers{};
+    // +X portals (axis 0) then +Z portals (axis 1): [axis][col * kMaxPortals + p]
+    std::array<Portal, 2 * kTileCols * kMaxPortals> portals{};
+    bool dirtyGeo = true;
+    bool dirtyState = true;
+    bool dirtyFlux = true;
+    bool deviceOnly = false;
+    bool awake = true;
+    bool hasWater = false;
+    bool hasRoofed = false;
+    bool hasBoundary = false;
+    u32  calmTicks = 0;
+    u64  cachedMassQ = 0;
+    u32  cachedWetCols = 0;
+  };
+
+  DensityFn density_;
+  ColumnFn  columnFn_;
+  ReservoirFn reservoir_;
+  Settings set_;
+
+  mutable std::deque<Tile> tiles_;
+  HashMap<u64, u32> tileIndex_;
+
+  u64 addedQ_ = 0;
+  u64 pendingQ_ = 0;
+  u64 droppedQ_ = 0;
+  i64 exchangedQ_ = 0;
+  HashMap<u32, i64> exchangeQ_;
+  std::vector<DropEvent> drops_;
+
+  GpuLayeredFlow* gpu_ = nullptr;
+  bool resident_ = true;
+  mutable bool summarized_ = false;
+  u64 gpuStoredQ_ = 0;
+  double lastWaveSpeed_ = 0.0;
+  Stats stats_{};
+
+  static u64 packKey(const TileKey& k);
+  static u32 colIdx(i32 lx, i32 lz) { return u32(lz * kTileSide + lx); }
+  u32 findTile(const TileKey& k) const;
+  u32 ensureTile(const TileKey& k, bool extractNow = true);
+  void linkNeighbors(u32 id);
+  void extractColumns(Tile& t);
+  void rebuildPortals(u32 id);
+  void rebuildBoundary(u32 id);
+  void ensureHalos();
+  void stepCpu(double dt);
+  void updateHeads(Tile& t);
+  void updateFluxes(u32 id, double dt);
+  void updateOutScales(u32 id, double dt);
+  void advectVolumes(u32 id, double dt);
+  void exchangeBoundaries(u32 id);
+  void updateSleepAndStats(u32 substeps);
+};
+
+} // namespace cms

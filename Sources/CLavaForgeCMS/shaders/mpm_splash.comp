@@ -1,0 +1,401 @@
+#version 450
+// Forge Planetary Water v2 (Phase H2): Bounded GPU MLS-MPM fluid splash & jet
+// solver modeled on Hu et al. 2018 (taichi_mpm): scalar volume ratio J + Tait
+// EOS (clamped >= 0) + APIC affine velocity C, on a dynamic sparse 8^3 brick
+// grid with fixed-point integer P2G atomics (portable Vulkan 1.2).
+
+layout(local_size_x_id = 1, local_size_y_id = 2, local_size_z_id = 3) in;
+layout(constant_id = 0) const uint PASS = 0u;
+
+const uint P_MPM_RESET      = 0u; // clear hash table + counters
+const uint P_MPM_ALLOC      = 1u; // register active 8^3 bricks touched by particles
+const uint P_MPM_PREP_IND   = 2u; // write indirect dispatch counts from activeBricks
+const uint P_MPM_CLEAR_GRID = 3u; // zero gridNodes for active bricks (indirect)
+const uint P_MPM_P2G        = 4u; // Tait EOS + APIC quadratic B-spline scatter
+const uint P_MPM_GRID       = 5u; // gravity, air drag, SDF collision (indirect)
+const uint P_MPM_G2P        = 6u; // gather v, C, update J, advect pos
+const uint P_MPM_SUMMARY    = 7u; // total particle mass (64-bit quanta), bounds, max speed
+
+const uint kBrickSide  = 8u;
+const uint kBrickCells = 512u;
+const uint kEmptyKey   = 0xFFFFFFFFu;
+const uint kCoordBias  = 512u; // supports [-512..511] bricks around gridOrigin
+
+layout(std140, binding = 0) uniform MpmParams {
+  uint  particleCount;
+  uint  hashMask;       // hashSize - 1 (power of 2)
+  uint  maxBricks;
+  uint  sdfHashMask;    // persistent SDF brick cache hash mask (0 if none)
+  float dx;
+  float invDx;
+  float dt;
+  float quantum;        // 2^-16 m^3
+  vec4  gravity;        // xyz: uniform g, or w > 0: planet centre with |g| = w
+  vec4  gridOrigin;     // xyz: world origin of brick (0,0,0), w: soundSpeed cs
+  vec4  eosParams;      // x: gamma, y: viscosity nu, z: airDrag, w: speedLimit
+  vec4  boundsMin;      // optional analytic box collider min (w > 0.5 enabled)
+  vec4  boundsMax;      // optional analytic box collider max (w: wall friction)
+};
+
+// Resolution-independent fixed-point scales for portable int32 atomicAdd in P2G:
+// 1 full dx^3 cell maps to 2^17 mass units and 2^16 momentum units per (m/s),
+// giving high precision even at tiny velocities while leaving >16,000x headroom.
+float massScale() { return 131072.0 * invDx * invDx * invDx; }
+float momScale()  { return 65536.0  * invDx * invDx * invDx; }
+
+struct MpmParticle {
+  vec4 posJ;    // xyz: position (m), w: J = det(F)
+  vec4 velAge;  // xyz: velocity (m/s), w: submergeAge (s)
+  vec4 c0;      // APIC C row 0, w: uintBitsToFloat(waterQ)
+  vec4 c1;      // APIC C row 1, w: uintBitsToFloat(flags)
+  vec4 c2;      // APIC C row 2, w: pad
+};
+
+layout(std430, binding = 1) buffer ParticleBuf   { MpmParticle particles[]; };
+layout(std430, binding = 2) buffer HashKeyBuf    { uint hashKeys[]; };
+layout(std430, binding = 3) buffer HashValBuf    { uint hashBrick[]; };
+layout(std430, binding = 4) buffer BrickCoordBuf { ivec4 brickCoord[]; };
+// Fixed-point P2G accumulator: 512 nodes per active brick.
+layout(std430, binding = 5) buffer GridAccBuf    { ivec4 gridAcc[]; };
+// Resolved float grid velocity (xyz) and nodal mass in m^3 (w) — also feeds Surface Nets!
+layout(std430, binding = 6) buffer GridVelBuf    { vec4 gridVel[]; };
+// Indirect dispatch command [0..2] (activeBricks, 1, 1) + counters:
+// [3]=activeBricks, [4]=overflowBricks, [5]=massLo, [6]=massHi, [7]=maxSpeedBits, [8]=activeParticles
+layout(std430, binding = 7) buffer ControlBuf    { uint ctrl[]; };
+// Optional persistent terrain SDF brick cache (uploaded by CPU from BrickField):
+// sdfHashKey[slot] -> key, sdfHashVal[slot] -> sdfBrickId, sdfNodes[id*512+c] = vec4(nx, ny, nz, sdf)
+layout(std430, binding = 8)  readonly buffer SdfHashKeyBuf { uint sdfHashKey[]; };
+layout(std430, binding = 9)  readonly buffer SdfHashValBuf { uint sdfHashVal[]; };
+layout(std430, binding = 10) readonly buffer SdfNodeBuf    { vec4 sdfNodes[]; };
+
+uint packBrick(ivec3 b) {
+  uvec3 u = uvec3(b + ivec3(int(kCoordBias)));
+  if (any(greaterThanEqual(u, uvec3(1024u)))) return kEmptyKey;
+  return u.x | (u.y << 10u) | (u.z << 20u);
+}
+
+uint hashOf(uint key) {
+  key ^= key >> 16u;
+  key *= 0x7feb352du;
+  key ^= key >> 15u;
+  key *= 0x846ca68bu;
+  key ^= key >> 16u;
+  return key;
+}
+
+int findBrick(uint key) {
+  if (key == kEmptyKey) return -1;
+  uint slot = hashOf(key) & hashMask;
+  for (uint probe = 0u; probe < 64u; ++probe) {
+    uint k = hashKeys[slot];
+    if (k == key) return int(hashBrick[slot]);
+    if (k == kEmptyKey) return -1;
+    slot = (slot + 1u) & hashMask;
+  }
+  return -1;
+}
+
+int findSdfBrick(uint key) {
+  if (sdfHashMask == 0u || key == kEmptyKey) return -1;
+  uint slot = hashOf(key) & sdfHashMask;
+  for (uint probe = 0u; probe < 64u; ++probe) {
+    uint k = sdfHashKey[slot];
+    if (k == key) return int(sdfHashVal[slot]);
+    if (k == kEmptyKey) return -1;
+    slot = (slot + 1u) & sdfHashMask;
+  }
+  return -1;
+}
+
+void insertBrick(ivec3 b) {
+  uint key = packBrick(b);
+  if (key == kEmptyKey) return;
+  uint slot = hashOf(key) & hashMask;
+  for (uint probe = 0u; probe < 64u; ++probe) {
+    uint prev = atomicCompSwap(hashKeys[slot], kEmptyKey, key);
+    if (prev == key) return;
+    if (prev == kEmptyKey) {
+      uint id = atomicAdd(ctrl[3], 1u);
+      if (id < maxBricks) {
+        hashBrick[slot] = id;
+        brickCoord[id] = ivec4(b, findSdfBrick(key));
+      } else {
+        hashBrick[slot] = 0xFFFFFFFFu;
+        atomicAdd(ctrl[4], 1u);
+      }
+      return;
+    }
+    slot = (slot + 1u) & hashMask;
+  }
+}
+
+vec3 gravityAt(vec3 p) {
+  if (gravity.w <= 0.0) return gravity.xyz;
+  vec3 d = gravity.xyz - p;
+  float len = length(d);
+  return len > 0.0 ? (d / len) * gravity.w : vec3(0.0);
+}
+
+void quadraticWeights(vec3 fx, out vec3 w[3]) {
+  w[0] = 0.5 * (1.5 - fx) * (1.5 - fx);
+  w[1] = 0.75 - (fx - 1.0) * (fx - 1.0);
+  w[2] = 0.5 * (fx - 0.5) * (fx - 0.5);
+}
+
+void main() {
+  if (PASS == P_MPM_RESET) {
+    uint i = gl_GlobalInvocationID.x;
+    if (i <= hashMask) {
+      hashKeys[i] = kEmptyKey;
+      hashBrick[i] = 0xFFFFFFFFu;
+    }
+    if (i == 0u) {
+      ctrl[0] = 0u; ctrl[1] = 1u; ctrl[2] = 1u;
+      ctrl[3] = 0u; ctrl[4] = 0u;
+    }
+    return;
+  }
+
+  if (PASS == P_MPM_ALLOC) {
+    uint p = gl_GlobalInvocationID.x;
+    if (p >= particleCount) return;
+    uint flags = floatBitsToUint(particles[p].c1.w);
+    if ((flags & 1u) == 0u) return;
+    vec3 rel = (particles[p].posJ.xyz - gridOrigin.xyz) * invDx;
+    ivec3 base = ivec3(floor(rel - 0.5));
+    ivec3 b0 = base >> 3;
+    ivec3 b1 = (base + ivec3(2)) >> 3;
+    for (int bz = b0.z; bz <= b1.z; ++bz)
+      for (int by = b0.y; by <= b1.y; ++by)
+        for (int bx = b0.x; bx <= b1.x; ++bx)
+          insertBrick(ivec3(bx, by, bz));
+    return;
+  }
+
+  if (PASS == P_MPM_PREP_IND) {
+    if (gl_GlobalInvocationID.x == 0u) {
+      uint n = min(ctrl[3], maxBricks);
+      ctrl[0] = n;
+      ctrl[1] = 1u;
+      ctrl[2] = 1u;
+    }
+    return;
+  }
+
+  if (PASS == P_MPM_CLEAR_GRID) {
+    uint b = gl_WorkGroupID.x;
+    if (b >= min(ctrl[3], maxBricks)) return;
+    uint local = gl_LocalInvocationID.x + 8u * (gl_LocalInvocationID.y + 8u * gl_LocalInvocationID.z);
+    uint idx = b * kBrickCells + local;
+    gridAcc[idx] = ivec4(0);
+    gridVel[idx] = vec4(0.0);
+    return;
+  }
+
+  if (PASS == P_MPM_P2G) {
+    uint p = gl_GlobalInvocationID.x;
+    if (p >= particleCount) return;
+    MpmParticle mp = particles[p];
+    uint flags = floatBitsToUint(mp.c1.w);
+    if ((flags & 1u) == 0u) return;
+    uint waterQ = floatBitsToUint(mp.c0.w);
+    if (waterQ == 0u) return;
+
+    float vol0 = float(waterQ) * quantum;
+    float J = clamp(mp.posJ.w, 0.5, 2.0);
+    float cs = gridOrigin.w;
+    float gamma = eosParams.x;
+    float nu = eosParams.y;
+
+    // Clamped Tait EOS (P >= 0): water resists compression without tensile clumping.
+    float pressure = max(0.0, (cs * cs / gamma) * (pow(J, -gamma) - 1.0));
+    mat3 C = mat3(mp.c0.xyz, mp.c1.xyz, mp.c2.xyz);
+    // MLS-MPM affine transfer matrix A = vol0 * (-stress_dt + C), divided by rho0.
+    // Cauchy stress is sigma = -P*I + 2*nu*D, so nodal force uses -sigma = +P*I - nu*(C + C^T).
+    float scale = 4.0 * dt * invDx * invDx;
+    mat3 stress = mat3(scale * J * pressure) - scale * nu * (C + transpose(C));
+    mat3 A = vol0 * (stress + C);
+
+    vec3 rel = (mp.posJ.xyz - gridOrigin.xyz) * invDx;
+    ivec3 base = ivec3(floor(rel - 0.5));
+    vec3 fx = rel - vec3(base);
+    vec3 w[3];
+    quadraticWeights(fx, w);
+
+    // Cache the 2x2x2 bricks touched by the 3x3x3 stencil so we do at most 8 hash lookups.
+    ivec3 b0 = base >> 3;
+    int brickIds[8];
+    for (int k = 0; k < 8; ++k) {
+      ivec3 bo = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+      ivec3 bc = b0 + bo;
+      ivec3 need = (base + ivec3(2)) >> 3;
+      if (any(greaterThan(bc, need))) brickIds[k] = -1;
+      else brickIds[k] = findBrick(packBrick(bc));
+    }
+
+    vec3 mv = vol0 * mp.velAge.xyz;
+    float mScale = massScale();
+    float pScale = momScale();
+    for (int dz = 0; dz < 3; ++dz) {
+      for (int dy = 0; dy < 3; ++dy) {
+        for (int dx_i = 0; dx_i < 3; ++dx_i) {
+          float weight = w[dx_i].x * w[dy].y * w[dz].z;
+          if (weight <= 0.0) continue;
+          ivec3 node = base + ivec3(dx_i, dy, dz);
+          ivec3 bo = (node >> 3) - b0;
+          int bid = brickIds[bo.x + 2 * bo.y + 4 * bo.z];
+          if (bid < 0) continue;
+          ivec3 loc = node & 7;
+          uint idx = uint(bid) * kBrickCells + uint(loc.x + 8 * (loc.y + 8 * loc.z));
+          vec3 dpos = (vec3(dx_i, dy, dz) - fx) * dx;
+          vec3 mom = weight * (mv + A * dpos);
+          int mFP = int(round(weight * vol0 * mScale));
+          ivec3 pFP = ivec3(round(mom * pScale));
+          if (mFP != 0) atomicAdd(gridAcc[idx].x, mFP);
+          if (pFP.x != 0) atomicAdd(gridAcc[idx].y, pFP.x);
+          if (pFP.y != 0) atomicAdd(gridAcc[idx].z, pFP.y);
+          if (pFP.z != 0) atomicAdd(gridAcc[idx].w, pFP.z);
+        }
+      }
+    }
+    return;
+  }
+
+  if (PASS == P_MPM_GRID) {
+    uint b = gl_WorkGroupID.x;
+    if (b >= min(ctrl[3], maxBricks)) return;
+    ivec3 loc = ivec3(gl_LocalInvocationID);
+    uint local = uint(loc.x + 8 * (loc.y + 8 * loc.z));
+    uint idx = b * kBrickCells + local;
+    ivec4 acc = gridAcc[idx];
+    if (acc.x <= 0) {
+      gridVel[idx] = vec4(0.0);
+      return;
+    }
+
+    float mass = float(acc.x) / massScale();
+    vec3 vel = (vec3(acc.yzw) / momScale()) / max(mass, 1e-8);
+    ivec4 bc = brickCoord[b];
+    vec3 pos = gridOrigin.xyz + vec3(bc.xyz * 8 + loc) * dx;
+
+    // Gravity + implicit quadratic air drag.
+    vel += dt * gravityAt(pos);
+    float airDrag = eosParams.z;
+    if (airDrag > 0.0) {
+      float sp = length(vel);
+      vel /= (1.0 + dt * airDrag * sp);
+    }
+
+    // Terrain SDF boundary collision from cached BrickField brick.
+    float friction = boundsMax.w;
+    if (bc.w >= 0) {
+      vec4 sdfN = sdfNodes[uint(bc.w) * kBrickCells + local];
+      if (sdfN.w < 0.25 * dx) {
+        vec3 n = sdfN.xyz;
+        float nlen = length(n);
+        if (nlen > 1e-5) {
+          n /= nlen;
+          float vn = dot(vel, n);
+          if (vn < 0.0) {
+            vec3 vt = vel - vn * n;
+            float vtLen = length(vt);
+            float damp = vtLen > 1e-6 ? max(0.0, 1.0 + friction * vn / vtLen) : 1.0;
+            vel = vt * damp;
+          }
+        }
+      }
+    }
+
+    // Optional analytic bounding box collider (for tests & containment).
+    if (boundsMin.w > 0.5) {
+      vec3 lo = boundsMin.xyz + vec3(dx);
+      vec3 hi = boundsMax.xyz - vec3(dx);
+      if (pos.x < lo.x && vel.x < 0.0) vel.x = 0.0;
+      if (pos.x > hi.x && vel.x > 0.0) vel.x = 0.0;
+      if (pos.y < lo.y && vel.y < 0.0) vel.y = 0.0;
+      if (pos.y > hi.y && vel.y > 0.0) vel.y = 0.0;
+      if (pos.z < lo.z && vel.z < 0.0) vel.z = 0.0;
+      if (pos.z > hi.z && vel.z > 0.0) vel.z = 0.0;
+    }
+
+    float sp = length(vel);
+    float vmax = eosParams.w;
+    if (sp > vmax) vel *= vmax / sp;
+    gridVel[idx] = vec4(vel, mass);
+    return;
+  }
+
+  if (PASS == P_MPM_G2P) {
+    uint p = gl_GlobalInvocationID.x;
+    if (p >= particleCount) return;
+    MpmParticle mp = particles[p];
+    uint flags = floatBitsToUint(mp.c1.w);
+    if ((flags & 1u) == 0u) return;
+
+    vec3 rel = (mp.posJ.xyz - gridOrigin.xyz) * invDx;
+    ivec3 base = ivec3(floor(rel - 0.5));
+    vec3 fx = rel - vec3(base);
+    vec3 w[3];
+    quadraticWeights(fx, w);
+
+    ivec3 b0 = base >> 3;
+    int brickIds[8];
+    for (int k = 0; k < 8; ++k) {
+      ivec3 bo = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
+      ivec3 bc = b0 + bo;
+      ivec3 need = (base + ivec3(2)) >> 3;
+      if (any(greaterThan(bc, need))) brickIds[k] = -1;
+      else brickIds[k] = findBrick(packBrick(bc));
+    }
+
+    vec3 newV = vec3(0.0);
+    mat3 newC = mat3(0.0);
+    float invD = 4.0 * invDx * invDx;
+    for (int dz = 0; dz < 3; ++dz) {
+      for (int dy = 0; dy < 3; ++dy) {
+        for (int dx_i = 0; dx_i < 3; ++dx_i) {
+          float weight = w[dx_i].x * w[dy].y * w[dz].z;
+          if (weight <= 0.0) continue;
+          ivec3 node = base + ivec3(dx_i, dy, dz);
+          ivec3 bo = (node >> 3) - b0;
+          int bid = brickIds[bo.x + 2 * bo.y + 4 * bo.z];
+          if (bid < 0) continue;
+          ivec3 loc = node & 7;
+          uint idx = uint(bid) * kBrickCells + uint(loc.x + 8 * (loc.y + 8 * loc.z));
+          vec3 gv = gridVel[idx].xyz;
+          vec3 dpos = (vec3(dx_i, dy, dz) - fx) * dx;
+          newV += weight * gv;
+          newC += (weight * invD) * outerProduct(gv, dpos);
+        }
+      }
+    }
+
+    float divV = newC[0][0] + newC[1][1] + newC[2][2];
+    float newJ = clamp(mp.posJ.w * (1.0 + dt * divV), 0.6, 1.5);
+    vec3 newPos = mp.posJ.xyz + dt * newV;
+    if (boundsMin.w > 0.5) {
+      newPos = clamp(newPos, boundsMin.xyz + vec3(0.5 * dx), boundsMax.xyz - vec3(0.5 * dx));
+    }
+
+    particles[p].posJ = vec4(newPos, newJ);
+    particles[p].velAge.xyz = newV;
+    particles[p].c0.xyz = newC[0];
+    particles[p].c1.xyz = newC[1];
+    particles[p].c2.xyz = newC[2];
+    return;
+  }
+
+  if (PASS == P_MPM_SUMMARY) {
+    uint p = gl_GlobalInvocationID.x;
+    if (p >= particleCount) return;
+    MpmParticle mp = particles[p];
+    uint flags = floatBitsToUint(mp.c1.w);
+    if ((flags & 1u) == 0u) return;
+    uint wq = floatBitsToUint(mp.c0.w);
+    uint old = atomicAdd(ctrl[5], wq);
+    if (old + wq < old) atomicAdd(ctrl[6], 1u);
+    atomicMax(ctrl[7], floatBitsToUint(length(mp.velAge.xyz)));
+    atomicAdd(ctrl[8], 1u);
+    return;
+  }
+}
