@@ -445,10 +445,44 @@ void LayeredFlow::rebuildBoundaryRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz
         Layer& L = t.layers[c * kMaxLayers + k];
         if (!(L.flags & kLayerValid)) continue;
         const bool wasBoundary = (L.flags & kLayerBoundary) != 0;
-        const bool wantBoundary = st && (L.flags & kLayerOpenSky) &&
-                                  double(L.floorY) >= st->floor && double(L.floorY) < st->level;
+        const bool lakeLayer = st && (L.flags & kLayerOpenSky) &&
+                               double(L.floorY) >= st->floor && double(L.floorY) < st->level;
+        const bool live = lakeLayer && t.liveLake[c] != 0;
+        const bool wantBoundary = lakeLayer && !live;
+
+        if (live) {
+          // The lake lends this column its water at its level: a trade from
+          // the lake, as a boundary's outflow is, so the ledger stays exact.
+          // Taken back by the wantBoundary branch once the zone ends.
+          if (wasBoundary) {
+            const u64 lent = u64(std::llround(std::max(0.0, st->level - double(L.floorY)) *
+                                              double(t.area[c]) / kQuantum));
+            if (deferredTrades) {
+              deferredTrades->emplace_back(st->key, i64(lent));
+            } else {
+              exchangeQ_[st->key] += i64(lent);
+              exchangedQ_ += i64(lent);
+            }
+            L.flags &= ~kLayerBoundary;
+            L.waterQ = lent;
+            L.boundaryTargetQ = 0;
+            L.boundaryDeltaQ = 0;
+            L.head = float(st->level);
+            L.prevHead = L.head;
+            changed = true;
+          }
+          if (!(L.flags & kLayerLive) || L.reservoirKey != st->key) changed = true;
+          L.flags |= kLayerLive;
+          L.reservoirKey = st->key;
+          continue;
+        }
+        if (!lakeLayer && (L.flags & kLayerLive)) {
+          L.flags &= ~kLayerLive; // the lake left: its lent water stays the solver's
+          changed = true;
+        }
 
         if (wantBoundary) {
+          L.flags &= ~kLayerLive;
           // Hand any pre-existing solver water in this layer over to the reservoir
           // so the exact global ledger stays balanced.
           if (!wasBoundary && L.waterQ > 0) {
@@ -2131,6 +2165,8 @@ void LayeredFlow::exchangeBoundaries(u32 id) {
       Layer& L = t.layers[c * kMaxLayers + k];
       if (!(L.flags & kLayerBoundary)) continue;
       // Positive trade: reservoir gave water to the solver.
+      if (L.boundaryDeltaQ < 0 && set_.liveLakeRadius > 0.0)
+        lakeInflow_[(u64(id) << 10) | (u64(c) << 2) | k] += u64(-L.boundaryDeltaQ);
       if (L.boundaryDeltaQ != 0) {
         exchangeQ_[L.reservoirKey] += L.boundaryDeltaQ;
         exchangedQ_ += L.boundaryDeltaQ;
@@ -2319,6 +2355,102 @@ void LayeredFlow::disperseFilms() {
   for (u64 q : lost) dispersedQ_ += q;
 }
 
+void LayeredFlow::updateLiveLakes() {
+  // Calm zones go back to their lakes: rebuilding them takes each live
+  // column's water back as a trade (rebuildBoundaryRange's wantBoundary).
+  std::vector<u32> rebuild;
+  for (u32 id : liveLakeCalm_) {
+    auto& t = tiles_[id];
+    if (!t.hasLiveLake) continue;
+    t.liveLake.fill(0);
+    t.hasLiveLake = false;
+    rebuild.push_back(id);
+  }
+  liveLakeCalm_.clear();
+
+  // This tick's inflows seed zones. Only flood water seeds one: a lake
+  // column fed by a live column is at a zone's edge, and seeding there would
+  // let a zone creep across the whole lake.
+  if (!lakeInflow_.empty() && set_.liveLakeRadius > 0.0 && reservoir3D_) {
+    const u64 minQ = std::max<u64>(1, u64(std::llround(set_.liveLakeInflow / kQuantum)));
+    const double radius = set_.liveLakeRadius;
+    const auto layersOf = [&](u32 id, i32 lx, i32 lz) -> const Layer* {
+      if (lx < 0) id = tiles_[id].near[1], lx += kTileSide;
+      else if (lx >= kTileSide) id = tiles_[id].near[0], lx -= kTileSide;
+      if (id == kNone) return nullptr;
+      if (lz < 0) id = tiles_[id].near[3], lz += kTileSide;
+      else if (lz >= kTileSide) id = tiles_[id].near[2], lz -= kTileSide;
+      if (id == kNone) return nullptr;
+      return &tiles_[id].layers[colIdx(lx, lz) * kMaxLayers];
+    };
+    for (const auto& [key, q] : lakeInflow_) {
+      if (q < minQ) continue;
+      const u32 id = u32(key >> 10), c = u32((key >> 2) & 0xFFu);
+      if (id >= tiles_.size() || tiles_[id].liveLake[c]) continue;
+      const i32 lx = i32(c % kTileSide), lz = i32(c / kTileSide);
+      bool fromLive = false;
+      constexpr i32 dx[4] = {1, -1, 0, 0}, dz[4] = {0, 0, 1, -1};
+      for (u32 s = 0; s < 4 && !fromLive; ++s) {
+        const Layer* ls = layersOf(id, lx + dx[s], lz + dz[s]);
+        for (u32 k = 0; ls && k < kMaxLayers; ++k) fromLive = fromLive || (ls[k].flags & kLayerLive);
+      }
+      if (fromLive) continue;
+      // The lake's columns within the radius, over this tile and the eight
+      // around it (the radius is under a tile's side).
+      const vec3 centre = worldPos(tiles_[id].key, double(lx) + 0.5, double(lz) + 0.5, 0.0);
+      const Tile& t = tiles_[id];
+      std::array<u32, 9> around{id, t.near[0], t.near[1], t.near[2], t.near[3], kNone, kNone, kNone, kNone};
+      for (u32 s = 0; s < 2; ++s) {
+        if (t.near[s] == kNone) continue;
+        around[5 + 2 * s] = tiles_[t.near[s]].near[2];
+        around[6 + 2 * s] = tiles_[t.near[s]].near[3];
+      }
+      for (u32 u : around) {
+        if (u == kNone) continue;
+        auto& tu = tiles_[u];
+        bool marked = false;
+        for (i32 z = 0; z < kTileSide; ++z)
+          for (i32 x = 0; x < kTileSide; ++x) {
+            const u32 uc = colIdx(x, z);
+            if (tu.liveLake[uc]) continue;
+            const vec3 p = worldPos(tu.key, double(x) + 0.5, double(z) + 0.5, 0.0);
+            if (double(hlslpp::length(p - centre)) > radius) continue;
+            tu.liveLake[uc] = 1;
+            marked = true;
+          }
+        if (marked) {
+          tu.hasLiveLake = true;
+          rebuild.push_back(u);
+        }
+      }
+    }
+  }
+  lakeInflow_.clear();
+  if (rebuild.empty()) return;
+  std::sort(rebuild.begin(), rebuild.end());
+  rebuild.erase(std::unique(rebuild.begin(), rebuild.end()), rebuild.end());
+  // As setReservoir3D: the device holds the water, so read it back first.
+  if (gpu_) {
+    std::vector<u32> toDownload;
+    for (u32 id : rebuild) {
+      const auto& t = tiles_[id];
+      if (t.deviceOnly && (t.hasWater || t.cpuHadWater)) toDownload.push_back(id);
+    }
+    if (!toDownload.empty()) gpu_->download(*this, toDownload);
+  }
+  for (u32 id : rebuild) {
+    tiles_[id].deviceOnly = false;
+    rebuildBoundary(id);
+  }
+  summarized_ = false;
+  stats_.liveLakeColumns = 0;
+  for (const auto& t : tiles_) {
+    if (!t.hasLiveLake) continue;
+    for (u32 c = 0; c < kTileCols; ++c)
+      for (u32 k = 0; k < kMaxLayers; ++k) stats_.liveLakeColumns += (t.layers[c * kMaxLayers + k].flags & kLayerLive) != 0;
+  }
+}
+
 void LayeredFlow::updateSleepAndStats(u32 substeps) {
   stats_.tiles = tiles_.size();
   stats_.activeTiles = 0;
@@ -2395,7 +2527,15 @@ void LayeredFlow::updateSleepAndStats(u32 substeps) {
     stats_.wetColumns += wetCols;
 
     if (set_.sleepTicks > 0 && maxFlux < set_.sleepFlux && maxDh < set_.sleepHead) {
-      if (++t.calmTicks >= set_.sleepTicks) t.awake = false;
+      if (++t.calmTicks >= set_.sleepTicks) {
+        // A calm live zone goes back to its lake instead of sleeping.
+        if (t.hasLiveLake) {
+          liveLakeCalm_.push_back(tid);
+          t.calmTicks = 0;
+        } else {
+          t.awake = false;
+        }
+      }
     } else {
       t.calmTicks = 0;
     }
@@ -2407,7 +2547,7 @@ void LayeredFlow::updateSleepAndStats(u32 substeps) {
 void LayeredFlow::advance(u32 ticks) {
   if (!ticks) return;
   if (gpu_) {
-    gpu_->advance(*this, ticks);
+    gpu_->advance(*this, ticks); // updates live lakes after each tick
     return;
   }
   const auto start = std::chrono::steady_clock::now();
@@ -2444,6 +2584,7 @@ void LayeredFlow::advance(u32 ticks) {
     totalSubsteps += substeps;
     disperseFilms();
     updateSleepAndStats(substeps);
+    updateLiveLakes();
   }
   stats_.substeps = totalSubsteps;
   stats_.lastTickMs =

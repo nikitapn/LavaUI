@@ -36,6 +36,9 @@ public:
     kLayerOpenSky  = 1u << 1,
     kLayerBoundary = 1u << 2,
     kLayerRoofed   = 1u << 3,
+    // A lake's water simulated near an inflow (Settings::liveLakeRadius):
+    // still the lake's (reservoirKey), lent to the solver until it is calm.
+    kLayerLive     = 1u << 4,
   };
 
   enum PortalFlags : u32 {
@@ -86,6 +89,14 @@ public:
     // at a face starts from rest there and piles into column-sized slugs on
     // steep ground: chevrons of 3 m ridges with dry columns between them.
     bool   advectMomentum = true;
+    // Where flood water runs into a lake, the lake's columns within this
+    // radius are simulated instead of held at its level, so the inflow
+    // pushes a bulge and a current into the lake. They return to the lake
+    // once their tiles are calm. A column must take liveLakeInflow m^3 in a
+    // tick from flood water (not from live water: the zone does not creep)
+    // to start one. 0: lakes stay fixed boundaries.
+    double liveLakeRadius = 12.0; // m
+    double liveLakeInflow = 0.005; // m^3 per tick
   };
 
   // One vertical open interval inside a column.
@@ -176,6 +187,7 @@ public:
     u32    substeps = 0;
     double maxSpeed = 0.0;
     float  lastTickMs = 0.0f;
+    size_t liveLakeColumns = 0; // lake columns simulated near inflows
   };
 
   LayeredFlow(DensityFn density, Settings settings);
@@ -337,6 +349,9 @@ private:
     // The portals' fluxes at the start of the substep, which advection reads
     // while neighbouring faces are being updated (the GPU's portalPrev).
     std::array<float, 2 * kTileCols * kMaxPortals> prevFlux{};
+    // Lake columns lent to the solver (kLayerLive): 1 in the live zone.
+    std::array<u8, kTileCols> liveLake{};
+    bool hasLiveLake = false;
     bool dirtyGeo = true;
     bool dirtyState = true;
     bool dirtyFlux = true;
@@ -416,6 +431,11 @@ private:
   void exchangeBoundaries(u32 id);
   void updateSleepAndStats(u32 substeps);
   void disperseFilms();
+  // Live lake zones (Settings::liveLakeRadius): seed them from this tick's
+  // inflows, and give calm tiles' columns back to their lakes.
+  void updateLiveLakes();
+  HashMap<u64, u64> lakeInflow_;   // (tile << 10 | col << 2 | layer) -> quanta in this tick
+  std::vector<u32> liveLakeCalm_;  // tiles whose zone ends
 };
 
 } // namespace cms

@@ -552,6 +552,71 @@ TEST_F(CmsLayeredFlow, SheetDownASteepSlopeStaysSmoothCpuAndGpu) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// Water released up a slope runs into a lake held at its level. The lake's
+// columns near the inlet are simulated while it flows (Settings::
+// liveLakeRadius), so the inflow raises a bulge there instead of vanishing
+// into a fixed level; once calm they go back to the lake and sleep.
+TEST_F(CmsLayeredFlow, InflowIntoALakeLivesNearTheInletCpuAndGpu) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto shore = [](const vec3& p) {
+    const float x = float(p.x), z = float(p.z);
+    float bed = x < 0.0f ? -4.0f : 0.1f * x;
+    if (x < -64.0f || std::abs(z - 32.0f) > 40.0f) bed = 20.0f;
+    return float(p.y) - bed;
+  };
+  for (int run = 0; run < 3; ++run) {
+    const bool gpuRun = run > 0, live = run < 2;
+    LayeredFlow::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -8.0;
+    s.scanMaxY = 30.0;
+    s.liveLakeRadius = live ? 12.0 : 0.0;
+    s.filmLifetime = 3.0; // as the engine runs: the slope's tail soaks in and stops feeding the lake
+    LayeredFlow flow(shore, s);
+    if (gpuRun) flow.useGpu(&gpu(), true);
+    flow.activateBox(-80, -16, 80, 80);
+    flow.setReservoir([](double, double) -> std::optional<LayeredFlow::Standing> {
+      return LayeredFlow::Standing{1, 0.0, -10.0};
+    });
+    flow.fillBox({40, 0, 24}, {56, 8, 40});
+    double bulge = 0.0, farthest = 0.0;
+    size_t peakLive = 0;
+    for (int t = 0; t < 400; ++t) {
+      flow.advance(1);
+      if (t % 20 == 19) {
+        flow.syncToCpu();
+        peakLive = std::max(peakLive, flow.stats().liveLakeColumns);
+        for (int x = -12; x < 0; ++x)
+          bulge = std::max(bulge, flow.surfaceAt(x + 0.5, 32.5, 0.0));
+        for (int x = -64; x < 0; ++x)
+          for (int z = -8; z < 72; ++z)
+            if (flow.layerCountAt(x + 0.5, z + 0.5) && flow.depthAt(x + 0.5, z + 0.5, 0) > 0.0 &&
+                std::abs(flow.surfaceAt(x + 0.5, z + 0.5, 0.0)) > 1e-4)
+              farthest = std::max(farthest, double(-x));
+      }
+    }
+    checkExactBudget(flow);
+    const size_t liveLeft = flow.stats().liveLakeColumns;
+    for (int t = 0; t < 2400 && flow.stats().activeTiles; ++t) flow.advance(1);
+    checkExactBudget(flow);
+    std::printf("[lake inlet] %s%s: peak %zu live columns, bulge %.3f m over the lake, moved water up to %.0f m out, "
+                "%zu live at 20 s, %zu after calm, %zu tiles awake, %.1f m^3 traded\n",
+                gpuRun ? "GPU" : "CPU", live ? "" : ", fixed lake", peakLive, bulge, farthest, liveLeft,
+                flow.stats().liveLakeColumns, flow.stats().activeTiles, -flow.exchanged());
+    if (live) {
+      EXPECT_GT(peakLive, 50u);
+      EXPECT_GT(bulge, 0.02);
+      EXPECT_LE(farthest, 12.0 + 16.0); // the zone, plus the tile it rounds up to
+      EXPECT_EQ(flow.stats().liveLakeColumns, 0u);
+    } else {
+      EXPECT_EQ(peakLive, 0u);
+    }
+    EXPECT_EQ(flow.stats().activeTiles, 0u);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 // Still water keeps its film: a bowl filled level loses nothing from its
 // shallow rim, and goes to sleep.
 TEST_F(CmsLayeredFlow, StillPondKeepsItsShallowRim) {

@@ -503,6 +503,7 @@ void GpuLayeredFlow::advance(LayeredFlow& flow, u32 ticks) {
   for (u32 i = 0; i < ticks; ++i) {
     tick(flow);
     totalSubsteps += flow.stats_.substeps;
+    flow.updateLiveLakes();
   }
   if (!flow.resident_) flow.syncToCpu();
   lastGpuMs_ = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - start).count();
@@ -842,7 +843,16 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     if (hasTrade) tradeTiles.push_back(tid);
 
     if (set.sleepTicks > 0 && double(maxFlux) < set.sleepFlux && double(maxDh) < set.sleepHead) {
-      if (++t.calmTicks >= set.sleepTicks) t.awake = false;
+      if (++t.calmTicks >= set.sleepTicks) {
+        // A calm live zone goes back to its lake instead of sleeping
+        // (LayeredFlow::updateSleepAndStats).
+        if (t.hasLiveLake) {
+          flow.liveLakeCalm_.push_back(tid);
+          t.calmTicks = 0;
+        } else {
+          t.awake = false;
+        }
+      }
     } else {
       t.calmTicks = 0;
     }
@@ -934,6 +944,8 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
           flow.exchangeQ_[t.layers[i].reservoirKey] += tr;
           flow.exchangedQ_ += tr;
         }
+        if (tr < 0 && set.liveLakeRadius > 0.0)
+          flow.lakeInflow_[(u64(tradeTiles[k]) << 10) | u64(i)] += u64(-tr); // i = col * 4 + layer
       }
     }
   }

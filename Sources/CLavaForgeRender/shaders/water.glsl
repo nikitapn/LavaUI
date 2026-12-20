@@ -84,6 +84,10 @@ float waterDepthAt(vec3 p, float datum) {
   return height < waterTexel(at + ivec2(0, bedRow)) - kBedMargin ? 0.0 : depth;
 }
 
+// The datum's radius in planet units: the sea's radius is the datum plus
+// the sea level, in world units (LFOcean::radius).
+float oceanDatum() { return oceanSphere.w / oceanMap.w - oceanMap.z; }
+
 // Planet-local direction of a world-space offset from the planet's centre.
 vec3 oceanLocalDir(vec3 q) {
   return vec3(dot(oceanLocal[0].xyz, q), dot(oceanLocal[1].xyz, q), dot(oceanLocal[2].xyz, q));
