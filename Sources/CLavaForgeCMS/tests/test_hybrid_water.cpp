@@ -765,6 +765,7 @@ struct MeshSummary {
   double area = 0.0;
   size_t badIndex = 0;
   size_t downFacing = 0;
+  size_t againstNormals = 0; // winding disagrees with the vertex normals
 };
 
 MeshSummary summarize(const std::vector<SurfaceVertex>& v, const std::vector<u32>& idx, bool flat) {
@@ -779,6 +780,8 @@ MeshSummary summarize(const std::vector<SurfaceVertex>& v, const std::vector<u32
     const vec3 cr = hlslpp::cross(P(idx[i + 1]) - P(idx[i]), P(idx[i + 2]) - P(idx[i]));
     m.area += 0.5 * double(float(hlslpp::length(cr)));
     if (flat && float(cr.y) <= 0.0f) ++m.downFacing;
+    const auto N = [&](u32 k) { return vec3(v[k].normal[0], v[k].normal[1], v[k].normal[2]); };
+    if (float(hlslpp::dot(cr, N(idx[i]) + N(idx[i + 1]) + N(idx[i + 2]))) < 0.0f) ++m.againstNormals;
   }
   return m;
 }
@@ -812,13 +815,14 @@ void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const cha
     cpuWet += cpuGrid.rgba[i] != 0;
     if (std::abs(int(grid[i]) - int(cpuGrid.rgba[i])) > 1) ++gridDiff;
   }
-  std::printf("[GPU mesh] %s: GPU %zu tris %.2f m^2 (%zu verts) | CPU %zu tris %.2f m^2 (%zu verts) | "
-              "grid cells %zu vs %zu, %zu differ by >1\n",
-              name, gpu.triangles, gpu.area, gv.size(), cpu.triangles, cpu.area, cpuMesh.positions.size(), gpuWet,
-              cpuWet, gridDiff);
+  std::printf("[GPU mesh] %s: GPU %zu tris %.2f m^2 (%zu verts, %zu against normals) | CPU %zu tris %.2f m^2 "
+              "(%zu verts, %zu against normals) | grid cells %zu vs %zu, %zu differ by >1\n",
+              name, gpu.triangles, gpu.area, gv.size(), gpu.againstNormals, cpu.triangles, cpu.area,
+              cpuMesh.positions.size(), cpu.againstNormals, gpuWet, cpuWet, gridDiff);
   EXPECT_EQ(gpu.badIndex, 0u) << name;
   EXPECT_EQ(gpu.downFacing, 0u) << name;
   EXPECT_EQ(gpu.triangles, cpu.triangles) << name;
+  EXPECT_EQ(gpu.againstNormals, cpu.againstNormals) << name;
   EXPECT_NEAR(gpu.area, cpu.area, std::max(1e-3 * cpu.area, 0.01)) << name;
   EXPECT_LE(gridDiff, cpuWet / 1000) << name;
   EXPECT_NEAR(double(gpuWet), double(cpuWet), double(cpuWet) / 1000.0 + 1.0) << name;

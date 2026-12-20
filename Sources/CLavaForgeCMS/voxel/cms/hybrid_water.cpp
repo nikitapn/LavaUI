@@ -972,10 +972,14 @@ std::unique_ptr<GpuFloodDraw> HybridWater::buildDraw(const vec3& focus, u32 grap
   if (!gpuSwe_ || !swe_->hasAnyWater()) return {};
   const VolumeGrid layout = gridLayout(focus, gridLimit);
   if (!layout.width) return {};
-  splashVertices_.clear();
-  splashIndices_.clear();
-  appendMpmSurface(splashVertices_, splashIndices_);
-  return gpuSwe_->draw(*swe_, layout, splashVertices_, splashIndices_, graphicsFamily);
+  // The splash surface is meshed on the device too, from the bricks the
+  // last advance left there: nothing is downloaded either way.
+  GpuLayeredFlow::DrawRecorder splash;
+  if (mpm_ && mpm_->hasSurfaceBricks()) {
+    splash = [this](VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize bytes, u32 vertexBudget, u32 indexBudget,
+                    u32 indexWord) { mpm_->recordSurface(cmd, draw, bytes, vertexBudget, indexBudget, indexWord); };
+  }
+  return gpuSwe_->draw(*swe_, layout, splash, graphicsFamily);
 }
 
 VolumeGrid HybridWater::gridLayout(const vec3& focus, u32 limit) const {

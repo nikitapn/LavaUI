@@ -1,6 +1,7 @@
 #include "voxel/cms/gpu_mpm_splash.hpp"
 #include "voxel/cms/parallel.hpp"
 #include "spv/mpm_splash.h"
+#include "spv/mpm_surface.h"
 
 #include <algorithm>
 #include <array>
@@ -213,6 +214,125 @@ GpuMpmSplash::GpuMpmSplash(const ComputeContext& ctx, Settings settings) : ctx_(
   deviceBytes_ = 0;
   for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
   bindAll();
+  initSurface();
+}
+
+namespace {
+// mpm_surface.comp's SurfaceParams (std140).
+struct GpuSurfaceParams {
+  u32 hashMask, maxBricks, vertexBudget, indexBudget;
+  u32 indexWord, pad0, pad1, pad2;
+  float origin[4]; // xyz: grid origin, w: dx
+  float iso[4];    // x: nodal mass of the surface
+};
+static_assert(sizeof(GpuSurfaceParams) == 64);
+constexpr u32 kSurfBindings = 8; // 0: params, 1..5: bricks, 6: vertex index, 7: publication
+} // namespace
+
+void GpuMpmSplash::initSurface() {
+  VkDescriptorSetLayoutBinding b[kSurfBindings]{};
+  for (u32 i = 0; i < kSurfBindings; ++i) {
+    b[i].binding = i;
+    b[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[i].descriptorCount = 1;
+    b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+  }
+  VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  li.bindingCount = kSurfBindings;
+  li.pBindings = b;
+  check(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &surfSetLayout_), "surface set layout");
+  VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pl.setLayoutCount = 1;
+  pl.pSetLayouts = &surfSetLayout_;
+  check(vkCreatePipelineLayout(ctx_.device, &pl, nullptr, &surfPipeLayout_), "surface pipeline layout");
+
+  VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  mi.codeSize = sizeof(cms_mpm_surface_spv);
+  mi.pCode = cms_mpm_surface_spv;
+  VkShaderModule mod = VK_NULL_HANDLE;
+  check(vkCreateShaderModule(ctx_.device, &mi, nullptr, &mod), "surface shader module");
+  constexpr VkSpecializationMapEntry entry{0, 0, sizeof(u32)};
+  for (u32 pass = 0; pass < 2; ++pass) {
+    VkSpecializationInfo spec{1, &entry, sizeof(pass), &pass};
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.stage.pSpecializationInfo = &spec;
+    ci.layout = surfPipeLayout_;
+    const VkResult r = vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &surfPasses_[pass]);
+    if (r != VK_SUCCESS) vkDestroyShaderModule(ctx_.device, mod, nullptr);
+    check(r, "surface pipeline");
+  }
+  vkDestroyShaderModule(ctx_.device, mod, nullptr);
+
+  const VkDescriptorPoolSize sizes[2] = {
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kSurfBindings - 1},
+  };
+  VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  dp.maxSets = 1;
+  dp.poolSizeCount = 2;
+  dp.pPoolSizes = sizes;
+  check(vkCreateDescriptorPool(ctx_.device, &dp, nullptr, &surfPool_), "surface desc pool");
+  VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  da.descriptorPool = surfPool_;
+  da.descriptorSetCount = 1;
+  da.pSetLayouts = &surfSetLayout_;
+  check(vkAllocateDescriptorSets(ctx_.device, &da, &surfSet_), "surface desc set");
+  make(surfParams_, sizeof(GpuSurfaceParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
+  make(vertIdx_, VkDeviceSize(set_.maxBricks) * kBrickCells * sizeof(u32), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+       Memory::Resident);
+  deviceBytes_ += vertIdx_.size;
+}
+
+void GpuMpmSplash::recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize drawBytes, u32 vertexBudget,
+                                 u32 indexBudget, u32 indexWord) {
+  if (!hasSurfaceBricks()) return;
+  GpuSurfaceParams sp{};
+  sp.hashMask = set_.hashSize - 1u;
+  sp.maxBricks = set_.maxBricks;
+  sp.vertexBudget = vertexBudget;
+  sp.indexBudget = indexBudget;
+  sp.indexWord = indexWord;
+  sp.origin[0] = set_.gridOrigin.x;
+  sp.origin[1] = set_.gridOrigin.y;
+  sp.origin[2] = set_.gridOrigin.z;
+  sp.origin[3] = set_.dx;
+  sp.iso[0] = 0.25f * set_.dx * set_.dx * set_.dx; // HybridWater::appendMpmSurface's iso
+  std::memcpy(surfParams_.mapped, &sp, sizeof(sp));
+
+  // The solver's buffers can move (setDensity, surfaceMapTarget): bind each call.
+  VkDescriptorBufferInfo info[kSurfBindings]{};
+  info[0] = {surfParams_.buffer, 0, surfParams_.size};
+  constexpr u32 bricks[5] = {B_HASH_KEY, B_HASH_VAL, B_BRICK_COORD, B_GRID_VEL, B_CTRL};
+  for (u32 i = 0; i < 5; ++i) info[1 + i] = {device_[bricks[i]].buffer, 0, device_[bricks[i]].size};
+  info[6] = {vertIdx_.buffer, 0, vertIdx_.size};
+  info[7] = {draw, 0, drawBytes};
+  VkWriteDescriptorSet writes[kSurfBindings]{};
+  for (u32 i = 0; i < kSurfBindings; ++i) {
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet = surfSet_;
+    writes[i].dstBinding = i;
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[i].pBufferInfo = &info[i];
+  }
+  vkUpdateDescriptorSets(ctx_.device, kSurfBindings, writes, 0, nullptr);
+
+  // The last advance's bricks, from an earlier submission; the publication's
+  // counters, seeded by transfers in this one.
+  barrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+          VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT,
+          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+  vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surfPipeLayout_, 0, 1, &surfSet_, 0, nullptr);
+  for (u32 pass = 0; pass < 2; ++pass) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surfPasses_[pass]);
+    vkCmdDispatchIndirect(cmd, device_[B_CTRL].buffer, 0);
+    barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+  }
 }
 
 GpuMpmSplash::~GpuMpmSplash() {
@@ -223,6 +343,12 @@ GpuMpmSplash::~GpuMpmSplash() {
     vkQueueWaitIdle(ctx_.queue);
   }
   for (u32 i = 1; i < kBindings; ++i) destroy(device_[i]);
+  destroy(surfParams_);
+  destroy(vertIdx_);
+  for (VkPipeline p : surfPasses_) vkDestroyPipeline(ctx_.device, p, nullptr);
+  vkDestroyDescriptorPool(ctx_.device, surfPool_, nullptr);
+  vkDestroyPipelineLayout(ctx_.device, surfPipeLayout_, nullptr);
+  vkDestroyDescriptorSetLayout(ctx_.device, surfSetLayout_, nullptr);
   destroy(params_);
   destroy(staging_);
   destroy(readback_);

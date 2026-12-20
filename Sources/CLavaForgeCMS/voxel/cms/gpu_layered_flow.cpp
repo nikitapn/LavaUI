@@ -937,8 +937,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
 }
 
 std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, const VolumeGrid& grid,
-                                                   const std::vector<SurfaceVertex>& preVertices,
-                                                   const std::vector<u32>& preIndices, u32 graphicsFamily) {
+                                                   const DrawRecorder& splash, u32 graphicsFamily) {
   if (flow.gpu_ != this || !uploaded_ || !grid.width || !grid.height) return {};
   // Tiles made since the last tick are not on the device yet: they show up
   // next step. Dry tiles still feed their wet neighbours' corners.
@@ -946,15 +945,10 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   const u32 resident = std::min<u32>(uploaded_, u32(flow.tiles_.size()));
   for (u32 id = 0; id < resident; ++id)
     if (flow.tiles_[id].hasWater) wet.push_back(id);
-  if (wet.empty() && preIndices.empty()) return {};
+  if (wet.empty() && !splash) return {};
   constexpr u32 kMaxGroups = 65535; // maxComputeWorkGroupCount[0] guaranteed
   constexpr u32 kVertexCap = 4u << 20, kIndexCap = 6u << 20;
   if (wet.size() > kMaxGroups) return {};
-  if (preVertices.size() > vertexBudget_ || preIndices.size() > indexBudget_) {
-    vertexBudget_ = std::min(kVertexCap, std::max(vertexBudget_, u32(preVertices.size()) * 2));
-    indexBudget_ = std::min(kIndexCap, std::max(indexBudget_, u32(preIndices.size()) * 2));
-    return {};
-  }
 
   auto out = std::make_unique<GpuFloodDraw>(ctx_.device, ctx_.allocator);
   out->grid.origin = grid.origin;
@@ -986,15 +980,10 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   if (meshList_.size < listBytes)
     make(meshList_, std::max(listBytes, meshList_.size * 2),
          VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Resident);
-  const VkDeviceSize vBytes = VkDeviceSize(preVertices.size()) * sizeof(SurfaceVertex);
-  const VkDeviceSize iBytes = VkDeviceSize(preIndices.size()) * 4;
   const VkDeviceSize wBytes = VkDeviceSize(wet.size()) * 4;
-  ensureStaging(vBytes + iBytes + wBytes + 64);
+  ensureStaging(wBytes + 64);
   ensureReadback(32);
-  auto* staged = static_cast<u8*>(staging_.mapped);
-  if (vBytes) std::memcpy(staged, preVertices.data(), vBytes);
-  if (iBytes) std::memcpy(staged + vBytes, preIndices.data(), iBytes);
-  if (wBytes) std::memcpy(staged + vBytes + iBytes, wet.data(), wBytes);
+  if (wBytes) std::memcpy(staging_.mapped, wet.data(), wBytes);
 
   const auto& set = flow.set_;
   GpuMeshParams mp{};
@@ -1042,23 +1031,17 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   barrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
           VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
-  const u32 header[8] = {u32(preIndices.size()), 1, 0, 0, 0, u32(preVertices.size()), 0, 0};
+  const u32 header[8] = {0, 1, 0, 0, 0, 0, 0, 0};
   vkCmdUpdateBuffer(cmd_, out->buffer, 0, sizeof(header), header);
-  if (vBytes) {
-    const VkBufferCopy c{0, 32, vBytes};
-    vkCmdCopyBuffer(cmd_, staging_.buffer, out->buffer, 1, &c);
-  }
-  if (iBytes) {
-    const VkBufferCopy c{vBytes, out->indexOffset, iBytes};
-    vkCmdCopyBuffer(cmd_, staging_.buffer, out->buffer, 1, &c);
-  }
   if (wBytes) {
-    const VkBufferCopy c{vBytes + iBytes, 0, wBytes};
+    const VkBufferCopy c{0, 0, wBytes};
     vkCmdCopyBuffer(cmd_, staging_.buffer, meshList_.buffer, 1, &c);
   }
   vkCmdFillBuffer(cmd_, out->buffer, out->gridOffset, VK_WHOLE_SIZE, 0);
   barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+  // The splash first; both append to the same counters.
+  if (splash) splash(cmd_, out->buffer, size, vertexBudget_, indexBudget_, out->indexOffset / 4);
   if (!wet.empty()) {
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, meshPipeLayout_, 0, 1, &meshSet_, 0, nullptr);
     for (u32 pass = 0; pass < 2; ++pass) { // mesh, then optical grid

@@ -17,3 +17,4 @@ glslangValidator --target-env vulkan1.2 -V --vn cms_volume_surface_spv -o ../spv
 glslangValidator --target-env vulkan1.2 -V --vn cms_layered_flow_spv -o ../spv/layered_flow.h layered_flow.comp
 glslangValidator --target-env vulkan1.2 -V --vn cms_mpm_splash_spv -o ../spv/mpm_splash.h mpm_splash.comp
 glslangValidator --target-env vulkan1.2 -V --vn cms_layered_mesh_spv -o ../spv/layered_mesh.h layered_mesh.comp
+glslangValidator --target-env vulkan1.2 -V --vn cms_mpm_surface_spv -o ../spv/mpm_surface.h mpm_surface.comp

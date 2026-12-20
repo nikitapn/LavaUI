@@ -103,8 +103,8 @@ public:
   // them across ticks allocates nothing once the flood stops growing.
   void buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const;
   // The same mesh and buildGrid's optical grid as one GPU publication, meshed
-  // on the device from the resident tiles (GpuLayeredFlow::draw): nothing is
-  // downloaded unless splash particles are in flight. Call after advance.
+  // on the device (GpuLayeredFlow::draw, GpuMpmSplash::recordSurface): nothing
+  // is downloaded. Call after advance.
   // Null without a GPU, with nothing to draw, or when a budget was outgrown:
   // use buildSurfaceInto and buildGrid for that step.
   std::unique_ptr<GpuFloodDraw> buildDraw(const vec3& focus, u32 graphicsFamily, u32 gridLimit = 256) const;
@@ -154,8 +154,6 @@ private:
   void updateMpmSurfaceProxy();
   void appendMpmSurface(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const;
   VolumeGrid gridLayout(const vec3& focus, u32 limit) const;
-  mutable std::vector<SurfaceVertex> splashVertices_; // buildDraw's scratch, kept across steps
-  mutable std::vector<u32> splashIndices_;
   // Where splash particles were spawned since the pool last emptied: the MPM
   // surface proxy is centred there, because particles land near their spawn.
   vec3 splashLo_{1e30f, 1e30f, 1e30f};

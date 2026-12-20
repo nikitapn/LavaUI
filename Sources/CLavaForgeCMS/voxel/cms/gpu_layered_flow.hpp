@@ -10,6 +10,7 @@
 #include "voxel/cms/layered_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -26,16 +27,20 @@ public:
   void download(const LayeredFlow& flow, const std::vector<u32>& tileIds);
   void releaseStorage();
 
+  // Records more meshing into a publication ahead of the 2.5D water's:
+  // (command buffer, publication, its size, vertex budget, index budget,
+  // index region's word offset). GpuMpmSplash::recordSurface fits.
+  using DrawRecorder = std::function<void(VkCommandBuffer, VkBuffer, VkDeviceSize, u32, u32, u32)>;
+
   // The 2.5D water's surface mesh and optical grid, built on the GPU from
   // the resident tiles into a new publication (shaders/layered_mesh.comp),
   // so a flood is drawn without downloading it. Call after advance, on the
   // same thread. `grid` gives the optical grid's layout (its rgba is
-  // ignored); `preVertices` and `preIndices`, the splash mesh, go in first.
+  // ignored); `splash`, if set, records the splash surface first.
   // Null when there is nothing to draw or a budget was outgrown, after which
   // the budgets grow: the caller meshes on the CPU for that step.
-  std::unique_ptr<GpuFloodDraw> draw(const LayeredFlow& flow, const VolumeGrid& grid,
-                                     const std::vector<SurfaceVertex>& preVertices,
-                                     const std::vector<u32>& preIndices, u32 graphicsFamily);
+  std::unique_ptr<GpuFloodDraw> draw(const LayeredFlow& flow, const VolumeGrid& grid, const DrawRecorder& splash,
+                                     u32 graphicsFamily);
   // The splash solver's surface map, written on the device from the resident
   // tiles (layered_mesh.comp's P_SURF) into `target`, a buffer of the same
   // VkDevice (GpuMpmSplash::surfaceMapTarget): nx x nz texels of (floor,

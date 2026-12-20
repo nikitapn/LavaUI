@@ -116,6 +116,16 @@ public:
   // (GpuLayeredFlow::fillSurfaceMap, same VkDevice and queue): sizes the map
   // for nx x nz texels and returns its buffer, filled before the next advance.
   VkBuffer surfaceMapTarget(float ox, float oz, float spacing, u32 nx, u32 nz, float absorbTime);
+
+  // Records the splash surface (Surface Nets over the active bricks,
+  // shaders/mpm_surface.comp) into `cmd`, a command buffer of the same
+  // VkDevice and queue (GpuLayeredFlow::draw's), appending to the
+  // publication `draw`: its counters, a vertex region at byte 32 and an index
+  // region at word `indexWord`. Nothing is written past either budget. Call
+  // after advance, before the next one rebuilds the bricks.
+  void recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize drawBytes, u32 vertexBudget,
+                     u32 indexBudget, u32 indexWord);
+  bool hasSurfaceBricks() const { return particleCount_ > 0 && stats_.activeBricks > 0; }
   void clearSurfaceMap(float planetAbsorbTime = 0.0f);
 
   // Take particles absorbed into 2.5D SWE since the last call (exact waterQ).
@@ -189,6 +199,17 @@ private:
   std::vector<u32> freeSdfSlots_;
   u32 sdfEvictCursor_ = 0;
   bool sdfTableDirty_ = false;
+
+  // mpm_surface.comp: its own descriptor set over the bricks, and the
+  // per-cube vertex index the quad pass looks its neighbours up in.
+  VkDescriptorSetLayout surfSetLayout_ = VK_NULL_HANDLE;
+  VkPipelineLayout surfPipeLayout_ = VK_NULL_HANDLE;
+  VkPipeline surfPasses_[2] = {};
+  VkDescriptorPool surfPool_ = VK_NULL_HANDLE;
+  VkDescriptorSet surfSet_ = VK_NULL_HANDLE;
+  Buffer surfParams_;
+  Buffer vertIdx_;
+  void initSurface();
 
   u32 particleCount_ = 0;
   u64 addedQ_ = 0;
