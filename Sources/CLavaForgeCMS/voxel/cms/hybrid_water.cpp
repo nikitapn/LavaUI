@@ -60,6 +60,7 @@ HybridWater::HybridWater(DensityFn density, Settings settings, const ComputeCont
   ls.planet = set_.planet;
   ls.planetRadius = set_.planetRadius;
   ls.planetFaceTiles = set_.planetFaceTiles;
+  ls.filmLifetime = set_.filmLifetime;
   ls.emitDrops = (ctx != nullptr && ctx->device != VK_NULL_HANDLE);
   swe_ = std::make_unique<LayeredFlow>(density_, ls);
   initGpu(ctx);
@@ -76,6 +77,7 @@ HybridWater::HybridWater(LayeredFlow::ColumnFn columns, DensityFn sdfForMpm, Set
   ls.planet = set_.planet;
   ls.planetRadius = set_.planetRadius;
   ls.planetFaceTiles = set_.planetFaceTiles;
+  ls.filmLifetime = set_.filmLifetime;
   ls.emitDrops = (ctx != nullptr && ctx->device != VK_NULL_HANDLE);
   swe_ = std::make_unique<LayeredFlow>(std::move(columns), ls);
   initGpu(ctx);
@@ -1284,6 +1286,7 @@ void HybridWater::capture(WaterPages& archive) const {
   w.put(snap.addedQ);
   w.put(snap.pendingQ);
   w.put(snap.droppedQ);
+  w.put(snap.dispersedQ);
   w.put(snap.exchangedQ);
   w.put(mpmAddedQ_);
   w.put(emitterPendingQ_);
@@ -1367,6 +1370,7 @@ void HybridWater::restore(const WaterPages& archive) {
   snap.addedQ = r.get<u64>();
   snap.pendingQ = r.get<u64>();
   snap.droppedQ = r.get<u64>();
+  snap.dispersedQ = r.get<u64>();
   snap.exchangedQ = r.get<i64>();
   mpmAddedQ_ = r.get<u64>();
   emitterPendingQ_ = r.get<u64>();

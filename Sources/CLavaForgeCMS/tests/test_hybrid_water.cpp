@@ -35,7 +35,7 @@ DensityFn terrainWithBlocks(std::vector<Box> solids, std::vector<Box> carves) {
 
 void checkExactHybridBudget(const HybridWater& hw) {
   const i64 expected = i64(hw.addedQuanta()) + hw.exchangedQuanta();
-  const i64 held = i64(hw.storedQuanta() + hw.pendingQuanta());
+  const i64 held = i64(hw.storedQuanta() + hw.pendingQuanta() + hw.dispersedQuanta());
   EXPECT_EQ(held, expected);
 }
 

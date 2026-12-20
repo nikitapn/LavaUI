@@ -1138,6 +1138,9 @@ struct LFCmsFlood {
   cms::HashMap<u32,double> restored;
   u64 tick = 0;
   bool aging = false; // engine thread only, copied into each job
+  // A hybrid flood's film lifetime while aging (lf_cms_flood_set_lifetime);
+  // 0 there means VolumeFlow's default of 3 s, as for the volumetric solver.
+  double filmSeconds = 0.0;
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
   // Where the water is, for lf_cms_flood_edits_reach_water: boxes of the
   // bricks holding it, in the volume's metres, from the last completed
@@ -1208,6 +1211,12 @@ int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint* save) { return save &
 void lf_cms_flood_set_lifetime(LFCmsFlood* f, double seconds) {
   if (f && f->flow && !f->wet && std::isfinite(seconds) && seconds >= 0) {
     f->flow->setFilmLifetime(seconds);
+    f->aging = seconds > 0;
+  }
+  // A hybrid flood takes it any time: each job applies it with the aging
+  // switch (the solver only reads it between ticks).
+  if (f && f->hybrid && std::isfinite(seconds) && seconds >= 0) {
+    f->filmSeconds = seconds;
     f->aging = seconds > 0;
   }
 }
@@ -1565,6 +1574,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   const vec3 focus(focus_x, focus_y, focus_z);
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
+                                               filmSeconds = flood->filmSeconds,
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
@@ -1643,6 +1653,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           }
         }
         for (const auto& pour : pours) hw.pourSphere(pour.centre, pour.radius);
+        hw.setFilmLifetime(aging ? (filmSeconds > 0.0 ? filmSeconds : 3.0) : 0.0);
         hw.advance(ticks);
         flood->tick += ticks;
 
@@ -1675,7 +1686,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         out.stored = hw.stored();
         out.pending = hw.pending();
         out.exchanged = hw.exchanged();
-        out.error = out.stored + out.pending - out.added - out.exchanged;
+        out.dispersed = hw.dispersed();
+        out.error = out.stored + out.pending + out.dispersed - out.added - out.exchanged;
         out.bricks = uint32_t(st.sweTiles + st.mpmBricks);
         out.liquid = uint32_t(st.wetColumns + st.mpmParticles);
         out.substeps = st.substeps;

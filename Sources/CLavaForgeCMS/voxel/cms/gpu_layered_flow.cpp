@@ -93,7 +93,7 @@ struct GpuParams {
   float alpha, delta, dropThreshold, orificeCd;
   float speedLimit, quantum, invQuantum;
   u32 totalTiles;
-  float maxWaveBudget, pad0, pad1, pad2;
+  float maxWaveBudget, filmRate, filmDepth, filmSpeed;
 };
 static_assert(sizeof(GpuParams) == 80);
 
@@ -707,6 +707,9 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   gp.invQuantum = float(1.0 / LayeredFlow::kQuantum);
   gp.totalTiles = count;
   gp.maxWaveBudget = float(maxWaveBudget);
+  gp.filmRate = set.filmLifetime > 0.0 ? float(set.tick / set.filmLifetime) : 0.0f;
+  gp.filmDepth = float(set.filmDepth);
+  gp.filmSpeed = float(set.filmSpeed);
   std::memcpy(params_.mapped, &gp, sizeof(gp));
 
   // Record command buffer: sparse uploads -> 4-pass substep loop -> compact summary readback.
@@ -805,6 +808,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   const u32 dropCount = std::min(sum[0], maxDrops_);
   const u64 droppedThisTick = (u64(sum[2]) << 32) | u64(sum[1]);
   flow.droppedQ_ += droppedThisTick;
+  flow.dispersedQ_ += (u64(sum[5]) << 32) | u64(sum[4]);
   flow.lastWaveSpeed_ = double(std::bit_cast<float>(sum[3]));
 
   u64 awakeMassQ = 0;

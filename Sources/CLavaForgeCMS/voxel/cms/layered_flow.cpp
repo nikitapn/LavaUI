@@ -2225,6 +2225,58 @@ void LayeredFlow::stepCpu(double dt) {
   for (u32 id : awake) exchangeBoundaries(id);
 }
 
+void LayeredFlow::disperseFilms() {
+  // Once a tick, after the substeps: the CPU twin of P_SUMMARY's film loss
+  // in layered_flow.comp, in the same float arithmetic. A column's film
+  // moves if any face it shares, its own +X/+Z or its neighbours' toward
+  // it, carries the layer faster than filmSpeed. Cross-face seams are not
+  // looked at: a film creeping over a cube edge waits a few columns.
+  if (!(set_.filmLifetime > 0.0)) return;
+  const float rate = float(set_.tick / set_.filmLifetime);
+  const float filmDepth = float(set_.filmDepth), filmSpeed = float(set_.filmSpeed);
+  const float quantum = float(kQuantum);
+  std::vector<u32> awake;
+  for (u32 id = 0; id < tiles_.size(); ++id)
+    if (tiles_[id].awake && tiles_[id].hasWater) awake.push_back(id);
+  std::vector<u64> lost(awake.size(), 0);
+  parallelFor(awake.size(), [&](size_t i) {
+    auto& t = tiles_[awake[i]];
+    const auto flowOf = [&](const Tile& owner, u32 axis, u32 col, u32 k, bool asB) {
+      float m = 0.0f;
+      for (u32 p = 0; p < kMaxPortals; ++p) {
+        const Portal& P = owner.portals[(axis * kTileCols + col) * kMaxPortals + p];
+        if (!(P.flags & kPortalValid)) break;
+        if ((asB ? P.layerB : P.layerA) == k) m = std::max(m, std::abs(P.fluxQ));
+      }
+      return m;
+    };
+    for (i32 lz = 0; lz < kTileSide; ++lz)
+      for (i32 lx = 0; lx < kTileSide; ++lx) {
+        const u32 c = colIdx(lx, lz);
+        const float area = t.area[c];
+        for (u32 k = 0; k < kMaxLayers; ++k) {
+          Layer& L = t.layers[c * kMaxLayers + k];
+          if (!(L.flags & kLayerValid)) continue;
+          if ((L.flags & (kLayerBoundary | kLayerRoofed)) || L.waterQ == 0 || (L.waterQ >> 32)) continue;
+          const float depth = float(L.waterQ) * quantum / area;
+          if (!(depth < filmDepth)) continue;
+          float flux = std::max(flowOf(t, 0, c, k, false), flowOf(t, 1, c, k, false));
+          const Tile* wx = lx > 0 ? &t : (t.near[1] != kNone ? &tiles_[t.near[1]] : nullptr);
+          const Tile* wz = lz > 0 ? &t : (t.near[3] != kNone ? &tiles_[t.near[3]] : nullptr);
+          if (wx) flux = std::max(flux, flowOf(*wx, 0, colIdx((lx + kTileSide - 1) % kTileSide, lz), k, true));
+          if (wz) flux = std::max(flux, flowOf(*wz, 1, colIdx(lx, (lz + kTileSide - 1) % kTileSide), k, true));
+          const float speed = flux / (float(t.spacing) * std::max(depth, 1e-3f));
+          if (!(speed > filmSpeed)) continue;
+          u64 q = L.waterQ;
+          if (!(depth < 0.05f * filmDepth)) q = std::min<u64>(L.waterQ, std::max<u64>(1, u64(float(L.waterQ) * rate)));
+          L.waterQ -= q;
+          lost[i] += q;
+        }
+      }
+  });
+  for (u64 q : lost) dispersedQ_ += q;
+}
+
 void LayeredFlow::updateSleepAndStats(u32 substeps) {
   stats_.tiles = tiles_.size();
   stats_.activeTiles = 0;
@@ -2348,6 +2400,7 @@ void LayeredFlow::advance(u32 ticks) {
     const double dt = set_.tick / double(substeps);
     for (u32 s = 0; s < substeps; ++s) stepCpu(dt);
     totalSubsteps += substeps;
+    disperseFilms();
     updateSleepAndStats(substeps);
   }
   stats_.substeps = totalSubsteps;
@@ -2492,6 +2545,7 @@ LayeredFlow::Snapshot LayeredFlow::exportSnapshot() const {
   snap.addedQ = addedQ_;
   snap.pendingQ = pendingQ_;
   snap.droppedQ = droppedQ_;
+  snap.dispersedQ = dispersedQ_;
   snap.exchangedQ = exchangedQ_;
   snap.exchangeQ.reserve(exchangeQ_.size());
   for (const auto& [k, v] : exchangeQ_) snap.exchangeQ.emplace_back(k, v);
@@ -2531,6 +2585,7 @@ void LayeredFlow::importSnapshot(const Snapshot& snap) {
   addedQ_ = snap.addedQ;
   pendingQ_ = snap.pendingQ;
   droppedQ_ = snap.droppedQ;
+  dispersedQ_ = snap.dispersedQ;
   exchangedQ_ = snap.exchangedQ;
   exchangeQ_.clear();
   for (const auto& [k, v] : snap.exchangeQ) exchangeQ_.emplace(k, v);

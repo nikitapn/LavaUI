@@ -7,6 +7,7 @@
 
 #include "voxel/cms/types.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -70,6 +71,15 @@ public:
     double sleepFlux = 5e-3;     // max portal flux (m^3/s) for a calm tile (~2.5 mm/s at 2 m depth)
     double sleepHead = 5e-4;     // max head change (m) for a calm tile (0.5 mm)
     bool   emitDrops = false;    // when true, DROP portals export DropEvents instead of teleporting
+    // Moving films soak in: open-sky water shallower than filmDepth that moves
+    // faster than filmSpeed loses tick / filmLifetime of itself each tick, the
+    // last millimetre at once (LayeredFlow::disperseFilms). A sheet left on a
+    // hillside trickles forever otherwise, and keeps every tile under it
+    // awake. Still water keeps its film: a pond's shallow rim is not eaten,
+    // and its tiles sleep. 0 keeps every drop.
+    double filmLifetime = 0.0;   // s
+    double filmDepth = 0.05;     // m: 2 cm left a creeping 2-10 cm tail for minutes
+    double filmSpeed = 0.1;      // m/s
   };
 
   // One vertical open interval inside a column.
@@ -252,6 +262,7 @@ public:
     u64    addedQ = 0;
     u64    pendingQ = 0;
     u64    droppedQ = 0;
+    u64    dispersedQ = 0;
     i64    exchangedQ = 0;
     std::vector<std::pair<u32, i64>> exchangeQ;
     std::vector<TileSnapshot> tiles;
@@ -268,16 +279,21 @@ public:
   // the splash proxy reads a 256 x 256 window, not the whole flood.
   void syncWetTilesInRect(double loX, double loZ, double hiX, double hiZ) const;
 
-  // Accounting: added() + exchanged() == stored() + pending() + dropped() (exact!).
+  // Accounting: added() + exchanged() == stored() + pending() + dropped() +
+  // dispersed() (exact!).
   double added() const { return double(addedQ_) * kQuantum; }
   double stored() const;
   double pending() const { return double(pendingQ_) * kQuantum; }
   double dropped() const { return double(droppedQ_) * kQuantum; }
+  double dispersed() const { return double(dispersedQ_) * kQuantum; }
   double exchanged() const { return double(exchangedQ_) * kQuantum; }
   u64    addedQuanta() const { return addedQ_; }
   u64    storedQuanta() const;
   u64    pendingQuanta() const { return pendingQ_; }
   u64    droppedQuanta() const { return droppedQ_; }
+  u64    dispersedQuanta() const { return dispersedQ_; }
+  // Moving films' lifetime (Settings::filmLifetime): 0 keeps every drop.
+  void   setFilmLifetime(double seconds) { set_.filmLifetime = std::max(0.0, seconds); }
   i64    exchangedQuanta() const { return exchangedQ_; }
 
   HashMap<u32, double> takeExchange();
@@ -345,6 +361,7 @@ private:
   u64 addedQ_ = 0;
   u64 pendingQ_ = 0;
   u64 droppedQ_ = 0;
+  u64 dispersedQ_ = 0;
   i64 exchangedQ_ = 0;
   HashMap<u32, i64> exchangeQ_;
   std::vector<DropEvent> drops_;
@@ -389,6 +406,7 @@ private:
   void advectSeamVolumes(double dt);
   void exchangeBoundaries(u32 id);
   void updateSleepAndStats(u32 substeps);
+  void disperseFilms();
 };
 
 } // namespace cms

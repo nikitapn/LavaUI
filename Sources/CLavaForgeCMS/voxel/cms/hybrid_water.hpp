@@ -37,6 +37,9 @@ public:
     bool   planet = false;
     double planetRadius = 0.0;
     u32    planetFaceTiles = 0;
+    // Seconds a moving film on open ground lasts (LayeredFlow's
+    // filmLifetime): 0 keeps every drop.
+    double filmLifetime = 0.0;
   };
 
   struct Stats {
@@ -79,7 +82,7 @@ public:
   void advance(u32 ticks);
 
   // Unified exact accounting (0-quanta drift across SWE + MPM + emitters + pending):
-  //   addedQuanta() + exchangedQuanta() == storedQuanta() + pendingQuanta()
+  //   addedQuanta() + exchangedQuanta() == storedQuanta() + pendingQuanta() + dispersedQuanta()
   u64    addedQuanta() const { return swe_->addedQuanta() + mpmAddedQ_; }
   u64    storedQuanta() const;
   u64    sweStoredQuanta() const { return swe_->storedQuanta(); }
@@ -87,11 +90,17 @@ public:
   u64    emitterPendingQuanta() const { return emitterPendingQ_; }
   u64    pendingQuanta() const { return swe_->pendingQuanta(); }
   i64    exchangedQuanta() const { return swe_->exchangedQuanta(); }
+  u64    dispersedQuanta() const { return swe_->dispersedQuanta(); }
 
   double added() const { return double(addedQuanta()) * kQuantum; }
   double stored() const { return double(storedQuanta()) * kQuantum; }
   double pending() const { return double(pendingQuanta()) * kQuantum; }
   double exchanged() const { return double(exchangedQuanta()) * kQuantum; }
+  double dispersed() const { return double(dispersedQuanta()) * kQuantum; }
+  void   setFilmLifetime(double seconds) {
+    set_.filmLifetime = std::max(0.0, seconds);
+    swe_->setFilmLifetime(set_.filmLifetime);
+  }
 
   HashMap<u32, double> takeExchange() { return swe_->takeExchange(); }
 

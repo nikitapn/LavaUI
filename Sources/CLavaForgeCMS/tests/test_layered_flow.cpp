@@ -46,7 +46,8 @@ DensityFn terrainWithBlocks(std::vector<Box> solids, std::vector<Box> carves) {
 
 void checkExactBudget(const LayeredFlow& flow) {
   const i64 expected = i64(flow.addedQuanta()) + flow.exchangedQuanta();
-  const i64 held = i64(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta());
+  const i64 held =
+      i64(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta() + flow.dispersedQuanta());
   EXPECT_EQ(held, expected);
 }
 
@@ -442,6 +443,91 @@ TEST_F(CmsLayeredFlow, TallFloodedCaveStaysStableWithinMaxSubsteps) {
     run(true);
     EXPECT_EQ(test::gValidationErrors, 0);
   }
+}
+
+// A hillside above a walled pool: water let go up the slope runs down into
+// the pool and leaves a thin tail behind, which crept for minutes and kept
+// every tile under it awake. CPU and GPU disperse alike; after two minutes
+// the slope is dry and only the settling pool is awake.
+TEST_F(CmsLayeredFlow, MovingFilmSoaksInAndItsTilesSleepCpuAndGpu) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto hill = [](const vec3& p) {
+    const float x = float(p.x), z = float(p.z);
+    float bed = x > 0.0f ? 0.25f * x : (x > -40.0f ? -5.0f : 50.0f);
+    if (std::abs(z - 32.0f) > 40.0f) bed = 50.0f;
+    return float(p.y) - bed;
+  };
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 60.0;
+  struct Run {
+    const char* name;
+    bool gpu;
+    double lifetime;
+    u32 ticks;
+    double added = 0, dispersed = 0, pool = 0, slope = 0;
+    size_t active = 0;
+  };
+  Run runs[] = {{"CPU, 30 s", false, 3.0, 600},
+                {"GPU, 30 s", true, 3.0, 600},
+                {"GPU, 2 min, films kept", true, 0.0, 2400},
+                {"GPU, 2 min", true, 3.0, 2400}};
+  for (Run& run : runs) {
+    LayeredFlow::Settings rs = s;
+    rs.filmLifetime = run.lifetime;
+    LayeredFlow flow(hill, rs);
+    if (run.gpu) flow.useGpu(&gpu(), true);
+    flow.activateBox(-48, -16, 176, 80);
+    run.added = flow.fillBox({112, 0, 16}, {144, 40, 48});
+    for (u32 t = 0; t < run.ticks; ++t) flow.advance(1);
+    checkExactBudget(flow);
+    run.dispersed = flow.dispersed();
+    run.pool = flow.volumeInBox(-40, -8, 0, 72);
+    run.slope = flow.volumeInBox(0, -8, 160, 72);
+    run.active = flow.stats().activeTiles;
+    std::printf("[film] %s: %.0f m^3 let go, %.1f dispersed, %.0f in the pool, %.1f on the slope, %zu of %zu tiles "
+                "awake\n",
+                run.name, run.added, run.dispersed, run.pool, run.slope, run.active, flow.stats().tiles);
+  }
+  const Run &cpu = runs[0], &gpu = runs[1], &kept = runs[2], &soaked = runs[3];
+  EXPECT_GT(cpu.dispersed, 0.0);
+  EXPECT_NEAR(gpu.dispersed, cpu.dispersed, 0.1 * cpu.dispersed);
+  EXPECT_EQ(kept.dispersed, 0.0);
+  EXPECT_GT(kept.slope, 0.02 * kept.added); // still creeping down
+  EXPECT_LT(soaked.slope, 1e-3 * soaked.added);
+  EXPECT_LT(soaked.dispersed, 0.15 * soaked.added); // the tail, not the flood
+  EXPECT_GT(soaked.pool, 0.85 * soaked.added);
+  EXPECT_LE(soaked.active * 2, kept.active);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// Still water keeps its film: a bowl filled level loses nothing from its
+// shallow rim, and goes to sleep.
+TEST_F(CmsLayeredFlow, StillPondKeepsItsShallowRim) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto bowl = [](const vec3& p) {
+    const float dx = float(p.x) - 32.0f, dz = float(p.z) - 32.0f;
+    return float(p.y) - 0.002f * (dx * dx + dz * dz);
+  };
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 16.0;
+  s.filmLifetime = 3.0;
+  LayeredFlow flow(bowl, s);
+  flow.useGpu(&gpu(), true);
+  flow.activateBox(0, 0, 64, 64);
+  const double added = flow.fillBox({0, -4, 0}, {64, 1, 64});
+  flow.advance(400);
+  checkExactBudget(flow);
+  std::printf("[film] still bowl: %.1f m^3, %.4f dispersed, %zu tiles awake\n", added, flow.dispersed(),
+              flow.stats().activeTiles);
+  EXPECT_LT(flow.dispersed(), 1e-3 * added);
+  EXPECT_EQ(flow.stats().activeTiles, 0u);
+  EXPECT_EQ(test::gValidationErrors, 0);
 }
 
 TEST_F(CmsLayeredFlow, BenchmarkScreenshot2AndPlanetaryScaleGpu) {

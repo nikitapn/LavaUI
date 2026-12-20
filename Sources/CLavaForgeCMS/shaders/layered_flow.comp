@@ -47,7 +47,9 @@ layout(std140, binding = 0) uniform Params {
   float invQuantum;
   uint  totalTiles;
   float maxWaveBudget; // cfl * h / (tick / kMaxSubsteps) for effectiveAlpha clamp
-  float pad0, pad1, pad2;
+  float filmRate;      // tick / film lifetime (LayeredFlow::Settings::filmLifetime), 0: off
+  float filmDepth;     // m: shallower open-sky water is a film
+  float filmSpeed;     // m/s: a film moving faster soaks in
 };
 
 layout(push_constant) uniform Push {
@@ -86,7 +88,8 @@ layout(std430, binding = 6) buffer PortalGeoBuf         { vec4 portalGeo[]; };
 layout(std430, binding = 7) buffer PortalFluxBuf        { float portalFlux[]; };
 // [0 .. activeTiles-1]: active tile IDs; [totalTiles .. 2*totalTiles-1]: 1 if tile is awake, 0 if sleeping.
 layout(std430, binding = 8) readonly buffer ActiveBuf   { uint activeList[]; };
-// Header (8 uints): [0]=dropCount, [1]=droppedLo, [2]=droppedHi, [3]=maxWaveBits, [4..7]=pad
+// Header (8 uints): [0]=dropCount, [1]=droppedLo, [2]=droppedHi, [3]=maxWaveBits,
+// [4]=dispersedLo, [5]=dispersedHi, [6..7]=pad
 // Followed by 8 uints per active tile:
 //   [0]=massLo, [1]=massHi, [2]=wetCols, [3]=borderWetMask,
 //   [4]=maxFluxBits, [5]=maxSpeedBits, [6]=maxDhBits, [7]=hasBoundaryTrade
@@ -130,6 +133,20 @@ uint layerIndex(uint tid, uint col, uint k) {
 }
 uint portalIndex(uint tid, uint axis, uint col, uint p) {
   return ((tid * 2u + axis) * kTileCols + col) * kMaxPortals + p;
+}
+
+// LayeredFlow::disperseFilms: the most a face owned by column `c` of tile
+// `owner` carries of layer k, on its A side or its B side.
+float filmFlux(uint owner, uint axis, uint c, uint k, bool asB) {
+  float m = 0.0;
+  for (uint p = 0u; p < kMaxPortals; ++p) {
+    uint pi = portalIndex(owner, axis, c, p);
+    uint packed = floatBitsToUint(portalGeo[pi].w);
+    if (((packed >> 8u) & kPortalValid) == 0u) break;
+    uint layer = asB ? ((packed >> 4u) & 0xFu) : (packed & 0xFu);
+    if (layer == k) m = max(m, abs(portalFlux[pi]));
+  }
+  return m;
 }
 
 float effectiveAlpha(float openH) {
@@ -602,6 +619,7 @@ void main() {
     float maxD = 0.0;
     float maxDh = 0.0;
     float maxRoofH = 0.0;
+    uint film = 0u;
 
     for (uint k = 0u; k < kMaxLayers; ++k) {
       uint li = layerIndex(tid, col, k);
@@ -609,6 +627,25 @@ void main() {
       uint fl = floatBitsToUint(g.w);
       if ((fl & kLayerValid) == 0u) continue;
       uvec4 st = layerState[li];
+      // A moving film soaks in, once a tick (LayeredFlow::disperseFilms, in
+      // the same float arithmetic).
+      if (filmRate > 0.0 && (fl & (kLayerBoundary | kLayerRoofed)) == 0u && st.y == 0u && st.x != 0u) {
+        float depth = float(st.x) * quantum / area;
+        if (depth < filmDepth) {
+          float flux = max(filmFlux(tid, 0u, col, k, false), filmFlux(tid, 1u, col, k, false));
+          int wx = lx > 0u ? int(tid) : tm.near.y;
+          int wz = lz > 0u ? int(tid) : tm.near.w;
+          if (wx >= 0) flux = max(flux, filmFlux(uint(wx), 0u, lz * kTileSide + (lx + kTileSide - 1u) % kTileSide, k, true));
+          if (wz >= 0) flux = max(flux, filmFlux(uint(wz), 1u, ((lz + kTileSide - 1u) % kTileSide) * kTileSide + lx, k, true));
+          float speed = flux / (h * max(depth, 1e-3));
+          if (speed > filmSpeed) {
+            uint q = depth < 0.05 * filmDepth ? st.x : min(st.x, max(1u, uint(float(st.x) * filmRate)));
+            st.x -= q;
+            layerState[li].x = st.x;
+            film += q;
+          }
+        }
+      }
       float oldHead = uintBitsToFloat(st.z);
       float newHead = ((fl & kLayerBoundary) != 0u)
           ? g.z
@@ -631,6 +668,10 @@ void main() {
           if (d > oh * 0.85) maxRoofH = max(maxRoofH, oh);
         }
       }
+    }
+    if (film != 0u) {
+      uint old = atomicAdd(summary[4], film);
+      if (old + film < old) atomicAdd(summary[5], 1u);
     }
     if (wet != 0u) {
       if (lx == kTileSide - 1u) border |= 1u;
