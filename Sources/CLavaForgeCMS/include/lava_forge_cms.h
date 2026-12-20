@@ -318,6 +318,10 @@ typedef struct LFCmsFloodDraw {
 /// until release after graphics retirement. Otherwise use the CPU getters.
 int32_t lf_cms_flood_take_draw(LFCmsFlood *flood, LFCmsFloodDraw *out);
 void lf_cms_flood_release_draw(void *owner);
+/// 0 when the last step left a hybrid flood's surface and optical map as
+/// they were (every tile asleep, nothing splashing, the focus where it was):
+/// keep what was drawn. 1 otherwise, and always for a volumetric flood.
+int32_t lf_cms_flood_republished(const LFCmsFlood *flood);
 
 typedef struct LFCmsFloodStats {
   /// m³: poured in, held in cells, displaced by edits with nowhere to go,

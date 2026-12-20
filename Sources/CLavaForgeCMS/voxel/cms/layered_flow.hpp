@@ -73,6 +73,7 @@ public:
     // conservation holds regardless of sleepFlux.
     double sleepFlux = 5e-3;     // max portal flux (m^3/s) for a calm tile (~2.5 mm/s at 2 m depth)
     double sleepHead = 5e-4;     // max head change (m) for a calm tile (0.5 mm)
+                                 // or four quanta's depth, if more (calmHead)
     bool   emitDrops = false;    // when true, DROP portals export DropEvents instead of teleporting
     // Moving films soak in: open-sky water shallower than filmDepth that moves
     // faster than filmSpeed loses tick / filmLifetime of itself each tick, the
@@ -97,6 +98,11 @@ public:
     // to start one. 0: lakes stay fixed boundaries.
     double liveLakeRadius = 12.0; // m
     double liveLakeInflow = 0.005; // m^3 per tick
+    // Only a lake's shallows go live. Gravity waves run at sqrt(g * depth):
+    // live columns 8 m deep set two substeps for the whole flood (costly
+    // tiles along every inlet), while 2 m of water stays within one at 1 m
+    // spacing. Deeper water stays the lake's and takes what they pass on.
+    double liveLakeDepth = 2.0; // m
   };
 
   // One vertical open interval inside a column.
@@ -336,6 +342,10 @@ public:
   std::vector<Island> islands(std::vector<TileDebug>* tiles = nullptr) const;
   // Substeps a tick needs for waves of this speed (m/s).
   u32 substepsFor(double waveSpeed) const;
+  // The head change a calm tile may still show: settled water trades single
+  // quanta back and forth, a 1.5 mm step on a 0.1 m column, which a fixed
+  // 0.5 mm never let sleep.
+  double calmHead(double colArea) const { return std::max(set_.sleepHead, 4.0 * kQuantum / colArea); }
   std::vector<DropEvent> takeDropEvents();
 
   // Queries for testing, diagnostics, and surface/MPM coupling.

@@ -447,7 +447,7 @@ void LayeredFlow::rebuildBoundaryRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz
         const bool wasBoundary = (L.flags & kLayerBoundary) != 0;
         const bool lakeLayer = st && (L.flags & kLayerOpenSky) &&
                                double(L.floorY) >= st->floor && double(L.floorY) < st->level;
-        const bool live = lakeLayer && t.liveLake[c] != 0;
+        const bool live = lakeLayer && t.liveLake[c] != 0 && st->level - double(L.floorY) <= set_.liveLakeDepth;
         const bool wantBoundary = lakeLayer && !live;
 
         if (live) {
@@ -1735,6 +1735,10 @@ void LayeredFlow::ensureHalos() {
   // Ensure every awake tile holding SOLVER water (`hasWater`) has its 4 cardinal
   // neighbors allocated (including across cube-sphere face seams!), and wake any
   // sleeping neighbor touching it. Boundary-only lake tiles MUST NOT expand halos.
+  // Only water that moved last tick (calmTicks 0) reaches out: an awake but
+  // calm tile has nothing to send its neighbours, and letting it wake them
+  // made two calm wet tiles whose counts were out of step wake each other
+  // forever, one falling asleep just as the other woke it.
   const u32 initial = u32(tiles_.size());
   std::vector<std::tuple<u32, double, double>> created;
   constexpr i32 dx[4] = {1, -1, 0, 0};
@@ -1742,7 +1746,7 @@ void LayeredFlow::ensureHalos() {
 
   for (u32 id = 0; id < initial; ++id) {
     const auto& t = tiles_[id];
-    if (!t.awake || !t.hasWater) continue;
+    if (!t.awake || !t.hasWater || t.calmTicks > 0) continue;
     for (u32 s = 0; s < 4; ++s) {
       if (t.near[s] != kNone) {
         auto& nb = tiles_[t.near[s]];
@@ -2606,7 +2610,7 @@ void LayeredFlow::updateSleepAndStats(u32 substeps) {
     if (t.hasWater || hadWater) ++t.gen;
     stats_.wetColumns += wetCols;
 
-    if (set_.sleepTicks > 0 && maxFlux < set_.sleepFlux && maxDh < set_.sleepHead) {
+    if (set_.sleepTicks > 0 && maxFlux < set_.sleepFlux && maxDh < calmHead(t.colArea)) {
       if (++t.calmTicks >= set_.sleepTicks) {
         // A calm live zone goes back to its lake instead of sleeping.
         if (t.hasLiveLake) {

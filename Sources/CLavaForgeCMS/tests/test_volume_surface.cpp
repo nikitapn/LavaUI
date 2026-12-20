@@ -182,3 +182,49 @@ TEST(CmsFlood, PouredWaterSettlesInAPitAndFollowsEdits) {
   lf_cms_flood_destroy(flood);
   lf_cms_destroy(vol);
 }
+
+// The hybrid solver through the same API: once every tile sleeps, a step
+// leaves the surface as it was (no meshing), until the focus moves away.
+TEST(CmsFlood, StillHybridFloodIsNotMeshedAgain) {
+  setenv("LAVA_FORGE_HYBRID_WATER", "1", 1);
+  LFCmsVolume* vol = lf_cms_create();
+  lf_cms_bake(vol, LF_CMS_SCENE_SPHERE, 3.0f, 3);
+  float top[3];
+  ASSERT_EQ(lf_cms_raycast(vol, 0, 3, 0, 0, -1, 0, 10, top), 1);
+  lf_cms_apply_sphere(vol, 0, top[1], 0, 0.6f, 0, 0, 0);
+  LFCmsFlood* flood = lf_cms_flood_create(vol, 0.1, 0);
+  unsetenv("LAVA_FORGE_HYBRID_WATER");
+  ASSERT_NE(flood, nullptr);
+  lf_cms_flood_pour(flood, 0, top[1] - 0.2f, 0, 0.25f);
+  char error[256] = {};
+  const auto run = [&](float fx) {
+    ASSERT_EQ(lf_cms_flood_step(flood, 1, fx, top[1], 0), 1);
+    int32_t done = 0;
+    for (int i = 0; i < 6000 && !(done = lf_cms_flood_poll(flood, error, sizeof error)); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ASSERT_EQ(done, 1) << error;
+  };
+  run(0);
+  EXPECT_EQ(lf_cms_flood_republished(flood), 1);
+  int still = -1;
+  for (int t = 1; t < 2000 && still < 0; ++t) {
+    run(0);
+    if (lf_cms_flood_stats(flood).sleeping_bricks > 0 && !lf_cms_flood_republished(flood)) still = t;
+  }
+  ASSERT_GE(still, 0) << "the pool never slept";
+  const LFCmsVertex* vertices = nullptr;
+  const u32* indices = nullptr;
+  u32 vertexCount = 0, indexCount = 0;
+  lf_cms_flood_mesh(flood, &vertices, &vertexCount, &indices, &indexCount);
+  EXPECT_GT(indexCount, 0u) << "the last surface is kept";
+  const LFCmsWaterIsland* islands = nullptr;
+  ASSERT_EQ(lf_cms_flood_islands(flood, &islands), 1u);
+  EXPECT_EQ(islands[0].awake, 0u);
+  run(0);
+  EXPECT_EQ(lf_cms_flood_republished(flood), 0);
+  run(20.0f); // the eye moved: the map and level of detail follow it
+  EXPECT_EQ(lf_cms_flood_republished(flood), 1);
+  lf_cms_flood_destroy(flood);
+  lf_cms_destroy(vol);
+}
+

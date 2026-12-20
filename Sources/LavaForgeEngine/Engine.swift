@@ -556,6 +556,16 @@ final class Engine: @unchecked Sendable {
     private func publishFlood(_ flood: inout Flood) {
         traceZone("Engine: publish flood") {
             guard let renderer else { return }
+            // A still hybrid flood is not meshed again: keep what is drawn.
+            // With nothing drawn, rebinding makes its next step publish.
+            if lf_cms_flood_republished(flood.handle) == 0 {
+                if flood.mesh == 0 {
+                    var context = LFRenderVulkanContext()
+                    lf_renderer_get_vulkan_context(renderer, &context)
+                    lf_cms_flood_bind_graphics(flood.handle, context.graphics_family)
+                }
+                return
+            }
             var error = [CChar](repeating: 0, count: 256)
             var mesh: UInt32 = 0
             var info = LFCmsFloodGrid()

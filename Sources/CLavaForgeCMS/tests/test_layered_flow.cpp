@@ -561,7 +561,8 @@ TEST_F(CmsLayeredFlow, InflowIntoALakeLivesNearTheInletCpuAndGpu) {
   test::gValidationErrors = 0;
   auto shore = [](const vec3& p) {
     const float x = float(p.x), z = float(p.z);
-    float bed = x < 0.0f ? -4.0f : 0.1f * x;
+    // Shallows shelving to 8 m deep: only the first 2 m go live.
+    float bed = x < 0.0f ? std::max(-8.0f, 0.25f * x) : 0.1f * x;
     if (x < -64.0f || std::abs(z - 32.0f) > 40.0f) bed = 20.0f;
     return float(p.y) - bed;
   };

@@ -1146,6 +1146,12 @@ struct LFCmsFlood {
   std::vector<LFCmsWaterIsland> islands;
   std::vector<LFCmsDebugLine> tileLines;
   bool debugTiles = false;
+  // Whether the last step published a surface (lf_cms_flood_republished),
+  // and the focus it was made for: a still flood is not meshed again until
+  // something moves or the eye does (the map and the level of detail follow it).
+  bool republished = true;
+  bool published = false;
+  vec3 publishedFocus{};
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
   // Where the water is, for lf_cms_flood_edits_reach_water: boxes of the
   // bricks holding it, in the volume's metres, from the last completed
@@ -1493,6 +1499,7 @@ void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
     // keeps: it only needs the family to share each publication with.
     if (flood->job.valid()) flood->job.wait();
     flood->graphicsFamily = family;
+    flood->published = false; // a new device draws nothing yet: publish next step
     return;
   }
   if (!flood || !flood->gpu) return;
@@ -1537,6 +1544,10 @@ int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
 }
 
 void lf_cms_flood_release_draw(void* owner) { delete static_cast<cms::GpuFloodDraw*>(owner); }
+
+int32_t lf_cms_flood_republished(const LFCmsFlood* flood) {
+  return flood && !flood->busy() && !flood->republished ? 0 : 1;
+}
 
 void lf_cms_flood_destroy(LFCmsFlood* flood) {
   if (!flood) return;
@@ -1675,15 +1686,23 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         // mesh is the fallback (no GPU, no graphics family yet, or a budget
         // outgrown this step) and needs every wet tile downloaded.
         flood->draw.reset();
-        if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
-          flood->draw = hw.buildDraw(focus, flood->graphicsFamily);
-        if (flood->draw) {
-          flood->hybridVertices.clear();
-          flood->indices.clear();
-          flood->grid = {};
-        } else {
-          hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
-          flood->grid = hw.buildGrid(focus, 256);
+        const auto& now = hw.stats();
+        const bool still = now.activeSweTiles == 0 && now.mpmParticles == 0 && flood->published &&
+                           double(hlslpp::length(focus - flood->publishedFocus)) < 8.0;
+        flood->republished = !still;
+        if (!still) {
+          if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
+            flood->draw = hw.buildDraw(focus, flood->graphicsFamily);
+          if (flood->draw) {
+            flood->hybridVertices.clear();
+            flood->indices.clear();
+            flood->grid = {};
+          } else {
+            hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
+            flood->grid = hw.buildGrid(focus, 256);
+          }
+          flood->published = true;
+          flood->publishedFocus = focus;
         }
 
         const auto& st = hw.stats();

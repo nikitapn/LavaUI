@@ -805,7 +805,19 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   if (uploadSeams) flow.dirtySeams_ = false;
   uploaded_ = count;
 
-  if (!activeCount) return;
+  if (!activeCount) {
+    // Everything asleep: nothing ran, and the stats are the sleeping tiles'
+    // (left as they were, they claimed the last awake tick's tiles forever).
+    flow.gpuStoredQ_ = asleepMassQ;
+    flow.summarized_ = true;
+    flow.stats_.tiles = count;
+    flow.stats_.activeTiles = 0;
+    flow.stats_.sleepingTiles = sleepingCount;
+    flow.stats_.wetColumns = asleepWet;
+    flow.stats_.substeps = 0;
+    flow.stats_.maxSpeed = 0.0;
+    return;
+  }
 
   const VkDeviceSize sBytes = summaryBytes(activeCount);
   lastReadbackBytes_ += sBytes;
@@ -843,7 +855,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     if (t.hasWater || hadWater) ++t.gen;
     if (hasTrade) tradeTiles.push_back(tid);
 
-    if (set.sleepTicks > 0 && double(maxFlux) < set.sleepFlux && double(maxDh) < set.sleepHead) {
+    if (set.sleepTicks > 0 && double(maxFlux) < set.sleepFlux && double(maxDh) < flow.calmHead(t.colArea)) {
       if (++t.calmTicks >= set.sleepTicks) {
         // A calm live zone goes back to its lake instead of sleeping
         // (LayeredFlow::updateSleepAndStats).
