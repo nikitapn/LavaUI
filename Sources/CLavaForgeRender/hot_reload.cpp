@@ -205,12 +205,18 @@ int LFRenderer::pollShaders() {
   // through it the three above; without this, editing any of them left the
   // voxel terrain on the old SPIR-V until a restart.
   for (const char *dep : {"voxel_body.glsl", "lighting.glsl", "material.glsl",
-                          "hdr_encode.glsl", "rt_shadow.glsl", "water.glsl"}) {
+                          "hdr_encode.glsl", "rt_shadow.glsl", "water.glsl",
+                          "wave_noise.glsl"}) {
     if (changed.count(dep)) {
       changed.emplace("voxel.frag");
       changed.emplace("voxel_rt.frag");
       break;
     }
+  }
+  // Both wave sets read the same noise and wind.
+  if (changed.count("wave_noise.glsl")) {
+    changed.emplace("water.glsl");
+    changed.emplace("lake_waves.glsl");
   }
   // The water surfaces share water.glsl with the ground under them.
   if (changed.count("water.glsl") || changed.count("lighting.glsl")) {

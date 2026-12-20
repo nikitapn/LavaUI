@@ -2,6 +2,8 @@
 // surface itself (ocean.frag). Include after lighting.glsl, whose Lights
 // header carries oceanSphere, oceanParams and oceanColor.
 
+#include "wave_noise.glsl"
+
 bool oceanOn() { return oceanParams.z > 0.5; }
 
 // A flat volume's frame (LFOcean::flat): no centre to rise from, up is the
@@ -316,24 +318,45 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
 }
 
 // Fine micro-ripples only (wavelengths < 3.5m), used by tessellated lakes
-// whose macro waves are already displaced in geometry (lake.tese).
+// whose macro waves are already displaced in geometry (lake.tese). Like the
+// macro trains they vary in space so they do not tile: a gust field drifting
+// with the wind (kWaveWind) roughens patches and leaves others glassy, as
+// cat's paws do, and each ripple's own strength follows finer noise.
 vec3 waveMicroSlope(vec3 q, float time, float footprint, float steepness) {
-  const vec4 waves[4] = vec4[4](
-    vec4( 0.194,  0.066,  0.979, 3.03),
-    vec4(-0.817, -0.175,  0.550, 2.18),
-    vec4( 0.523,  0.822,  0.227, 1.57),
-    vec4( 0.812, -0.403,  0.422, 1.13)
+  const vec4 waves[6] = vec4[6](
+    // xyz direction (unit, within 95° of the wind), w wavelength (m)
+    vec4( 0.412,  0.208, -0.887, 3.09),
+    vec4( 0.570,  0.287, -0.770, 2.44),
+    vec4( 0.214,  0.676, -0.705, 1.87),
+    vec4( 0.019, -0.811, -0.584, 1.57),
+    vec4( 0.667, -0.610, -0.428, 1.16),
+    vec4(-0.775, -0.218, -0.594, 0.91)
   );
+  // Every ripple has faded by here: skip the noise lookups.
+  if (footprint >= waves[0].w * 0.3) return vec3(0.0);
+
+  vec3 dx, dy, dz;
+  // Gusts 28 m across, blowing downwind at 2.5 m/s; its other two fields
+  // set the first two ripples' strength.
+  vec3 gust = waveNoise3((q - kWaveWind * (2.5 * time)) / 28.0 + vec3(7.3, 1.9, 4.1),
+                         dx, dy, dz);
+  // Finer patches, 9 m, for the next three ripples (and the last one's).
+  vec3 fine = waveNoise3((q - kWaveWind * (0.8 * time)) / 9.0 + vec3(2.2, 8.6, 5.5),
+                         dx, dy, dz);
+  float gustScale = mix(0.25, 1.5, smoothstep(0.2, 0.8, gust.x));
+  float envs[6] = float[6](gust.y, gust.z, fine.x, fine.y, fine.z, 1.0 - fine.x);
+
   vec3 g = vec3(0.0);
-  for (int i = 0; i < 4; ++i) {
+  for (int i = 0; i < 6; ++i) {
     float lambda = waves[i].w;
     float fade = 1.0 - smoothstep(lambda * 0.08, lambda * 0.3, footprint);
     if (fade <= 0.0) continue;
     vec3 dir = waves[i].xyz;
     float wavenumber = 6.2831853 / lambda;
     float speed = sqrt(9.81 / wavenumber);
-    float phase = wavenumber * (dot(dir, q) - speed * time);
-    g += dir * (steepness * cos(phase) * fade);
+    float phase = wavenumber * (dot(dir, q) - speed * time) + float(i) * 2.39996;
+    float env = mix(0.2, 1.6, smoothstep(0.15, 0.85, envs[i]));
+    g += dir * (steepness * gustScale * env * cos(phase) * fade);
   }
   return g;
 }
