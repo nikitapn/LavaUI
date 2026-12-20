@@ -41,6 +41,9 @@
 #include "spv/ocean_vert.h"
 #include "spv/ocean_frag.h"
 #include "spv/lake_vert.h"
+#include "spv/lake_tess_vert.h"
+#include "spv/lake_tesc.h"
+#include "spv/lake_tese.h"
 #include "spv/lake_frag.h"
 #include "spv/flood_frag.h"
 #include "spv/tonemap_frag.h"
@@ -73,6 +76,9 @@ extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"ocean.vert", ocean_vert_spv, sizeof ocean_vert_spv},
   {"ocean.frag", ocean_frag_spv, sizeof ocean_frag_spv},
   {"lake.vert", lake_vert_spv, sizeof lake_vert_spv},
+  {"lake_tess.vert", lake_tess_vert_spv, sizeof lake_tess_vert_spv},
+  {"lake.tesc", lake_tesc_spv, sizeof lake_tesc_spv},
+  {"lake.tese", lake_tese_spv, sizeof lake_tese_spv},
   {"lake.frag", lake_frag_spv, sizeof lake_frag_spv},
   {"flood.frag", flood_frag_spv, sizeof flood_frag_spv},
 };

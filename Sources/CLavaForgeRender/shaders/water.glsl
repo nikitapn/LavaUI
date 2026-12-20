@@ -315,6 +315,29 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
   return g;
 }
 
+// Fine micro-ripples only (wavelengths < 3.5m), used by tessellated lakes
+// whose macro waves are already displaced in geometry (lake.tese).
+vec3 waveMicroSlope(vec3 q, float time, float footprint, float steepness) {
+  const vec4 waves[4] = vec4[4](
+    vec4( 0.194,  0.066,  0.979, 3.03),
+    vec4(-0.817, -0.175,  0.550, 2.18),
+    vec4( 0.523,  0.822,  0.227, 1.57),
+    vec4( 0.812, -0.403,  0.422, 1.13)
+  );
+  vec3 g = vec3(0.0);
+  for (int i = 0; i < 4; ++i) {
+    float lambda = waves[i].w;
+    float fade = 1.0 - smoothstep(lambda * 0.08, lambda * 0.3, footprint);
+    if (fade <= 0.0) continue;
+    vec3 dir = waves[i].xyz;
+    float wavenumber = 6.2831853 / lambda;
+    float speed = sqrt(9.81 / wavenumber);
+    float phase = wavenumber * (dot(dir, q) - speed * time);
+    g += dir * (steepness * cos(phase) * fade);
+  }
+  return g;
+}
+
 // A water surface at `hit`, `q` from the planet's centre, seen along `d`
 // from above (or `below` it): what it adds over the scene, premultiplied.
 // The colour under the surface is the voxel terrain's, already tinted by
@@ -324,12 +347,9 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
 // out of the water): up for seas and lakes (waterSurface), any way for
 // volumetric water's walls and falls; the sky and the inscatter stay the
 // planet's.
-vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float footprint,
-                       float steepness, float ambientScale) {
+vec4 waterShadeNormal(vec3 hit, vec3 q, vec3 N, vec3 d, bool below,
+                      float ambientScale) {
   vec3 up = oceanUp(q);
-  vec3 slope = waveSlope(q, oceanParams.y, footprint, 0.045 * steepness);
-  slope -= facing * dot(slope, facing);
-  vec3 N = normalize(facing - slope);
   vec3 V = -d;
   if (below) N = -N;
 
@@ -365,6 +385,24 @@ vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float 
   // Premultiplied: the water's own light adds, the scene shows through
   // what the surface does not reflect.
   return vec4(hdrEncode(col), fresnel);
+}
+
+vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float footprint,
+                       float steepness, float ambientScale) {
+  vec3 slope = waveSlope(q, oceanParams.y, footprint, 0.045 * steepness);
+  slope -= facing * dot(slope, facing);
+  vec3 N = normalize(facing - slope);
+  return waterShadeNormal(hit, q, N, d, below, ambientScale);
+}
+
+// A tessellated lake surface: `geomNormal` is already the analytical Gerstner
+// normal from lake.tese, so only fine micro-ripples are layered on top.
+vec4 waterSurfaceTessellated(vec3 hit, vec3 q, vec3 geomNormal, vec3 d, bool below,
+                             float footprint, float microSteepness, float ambientScale) {
+  vec3 slope = waveMicroSlope(q, oceanParams.y, footprint, 0.045 * microSteepness);
+  slope -= geomNormal * dot(slope, geomNormal);
+  vec3 N = normalize(geomNormal - slope);
+  return waterShadeNormal(hit, q, N, d, below, ambientScale);
 }
 
 // A sea or lake surface: facing up, away from the planet's centre.

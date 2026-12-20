@@ -66,12 +66,15 @@ void TextureStore::destroyTexture(Texture &tex) {
 bool TextureStore::create(char *error, size_t cap) {
   capacity = std::max<uint32_t>(gpu.maxBindlessTextures, 16u);
 
+  const VkShaderStageFlags texStages =
+    VK_SHADER_STAGE_FRAGMENT_BIT |
+    (gpu.hasTessellation ? VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT : 0u);
   VkDescriptorSetLayoutBinding bindings[2] = {
     {
       .binding = 0,
       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
       .descriptorCount = capacity,
-      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .stageFlags = texStages,
     },
     {
       .binding = 1,

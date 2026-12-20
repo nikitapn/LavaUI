@@ -76,8 +76,13 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
     return false;
   }
 
+  const VkShaderStageFlags tessStages =
+    gpu.hasTessellation
+      ? (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+         VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
+      : 0u;
   VkPushConstantRange range{
-    .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    .stageFlags = gpu.pushStageFlags(),
     .offset = 0,
     .size = sizeof(PushConstants),
   };
@@ -98,7 +103,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
       .binding = 1,
       .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
       .descriptorCount = 1,
-      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT | tessStages,
     },
     {
       .binding = 2,
@@ -235,6 +240,7 @@ bool LFRenderer::createPipeline(char *error, size_t cap) {
   lakePipeline = made[12];
   floodPipeline = made[13];
   wirePipeline = made[14];
+  lakeWirePipeline = made[15];
   if (gpu.hasRayQuery) {
     ShadowTarget *shadowTargets[kMaxTargets];
     for (uint32_t i = 0; i < kMaxTargets; ++i) shadowTargets[i] = &targets[i].shadow;
@@ -279,16 +285,19 @@ bool LFRenderer::buildGraphicsPipelines(
   VkShaderModule oceanVert = module(kOceanVert);
   VkShaderModule oceanFrag = module(kOceanFrag);
   VkShaderModule lakeVert = module(kLakeVert);
+  VkShaderModule lakeTessVert = gpu.hasTessellation ? module(kLakeTessVert) : VK_NULL_HANDLE;
+  VkShaderModule lakeTesc = gpu.hasTessellation ? module(kLakeTesc) : VK_NULL_HANDLE;
+  VkShaderModule lakeTese = gpu.hasTessellation ? module(kLakeTese) : VK_NULL_HANDLE;
   VkShaderModule lakeFrag = module(kLakeFrag);
   VkShaderModule floodFrag = module(kFloodFrag);
   if (!vert || !frag || !waxFrag || !glassFrag || !screenVert || !copyFrag ||
       !overlayVert || !overlayFrag || !shadowVert || !shadowFrag ||
       !skyboxVert || !skyboxFrag || !voxelFrag || !oceanVert || !oceanFrag || !lakeVert || !lakeFrag ||
-      !floodFrag) {
+      !floodFrag || (gpu.hasTessellation && (!lakeTessVert || !lakeTesc || !lakeTese))) {
     for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                              overlayVert, overlayFrag, shadowVert, shadowFrag,
                              skyboxVert, skyboxFrag, voxelFrag, oceanVert, oceanFrag,
-                             lakeVert, lakeFrag, floodFrag}) {
+                             lakeVert, lakeTessVert, lakeTesc, lakeTese, lakeFrag, floodFrag}) {
       if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
     }
     say(error, cap, "vkCreateShaderModule failed");
@@ -501,7 +510,8 @@ bool LFRenderer::buildGraphicsPipelines(
   skyboxDepth.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
 
   VkGraphicsPipelineCreateInfo infos[kGraphicsPipelines] = {
-    info, info, info, info, info, info, info, info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info,
+    info, info, info, info, info, info, info, info,
   };
   infos[1].pDepthStencilState = &seeThroughDepth;
   infos[1].pColorBlendState = &over;
@@ -584,12 +594,54 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[11].pRasterizationState = &bothFaces;
   infos[11].pDepthStencilState = &seeThroughDepth;
   infos[11].pColorBlendState = &premultiplied;
-  // Lakes: the mesh's vertices, both faces (seen from under the water
-  // too), depth as the ocean's, blended alike.
+  // Lakes: hardware-tessellated triangle patches with Gerstner waves when
+  // supported, else flat triangle-list fallback. Both faces (seen from under
+  // the water too), depth as the ocean's, blended alike.
   VkPipelineShaderStageCreateInfo lakeStages[2] = {stages[0], stages[1]};
   lakeStages[0].module = lakeVert;
   lakeStages[1].module = lakeFrag;
-  infos[12].pStages = lakeStages;
+  VkPipelineShaderStageCreateInfo lakeTessStages[4] = {
+    {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_VERTEX_BIT,
+      .module = lakeTessVert,
+      .pName = "main",
+    },
+    {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
+      .module = lakeTesc,
+      .pName = "main",
+    },
+    {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
+      .module = lakeTese,
+      .pName = "main",
+    },
+    {
+      .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
+      .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+      .module = lakeFrag,
+      .pName = "main",
+    },
+  };
+  VkPipelineInputAssemblyStateCreateInfo patchAssembly{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+    .topology = VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
+  };
+  VkPipelineTessellationStateCreateInfo patchTessState{
+    .sType = VK_STRUCTURE_TYPE_PIPELINE_TESSELLATION_STATE_CREATE_INFO,
+    .patchControlPoints = 3,
+  };
+  if (gpu.hasTessellation) {
+    infos[12].stageCount = 4;
+    infos[12].pStages = lakeTessStages;
+    infos[12].pInputAssemblyState = &patchAssembly;
+    infos[12].pTessellationState = &patchTessState;
+  } else {
+    infos[12].pStages = lakeStages;
+  }
   infos[12].pRasterizationState = &bothFaces;
   infos[12].pDepthStencilState = &seeThroughDepth;
   infos[12].pColorBlendState = &premultiplied;
@@ -603,16 +655,21 @@ bool LFRenderer::buildGraphicsPipelines(
   infos[13].pColorBlendState = &premultiplied;
   infos[14].pRasterizationState = &wireRaster;
   infos[14].pDepthStencilState = &wireDepth;
+  // Lake wireframe (debug view): mirrors infos[12] in line mode so adaptive
+  // lake tessellation can be inspected directly.
+  infos[15] = infos[12];
+  infos[15].pRasterizationState = &wireRaster;
+  infos[15].pDepthStencilState = &wireDepth;
   infos[10].pColorBlendState = &over;
-  const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 1;
+  const uint32_t count = gpu.lineFill ? kGraphicsPipelines : kGraphicsPipelines - 2;
 
   const VkResult result = vkCreateGraphicsPipelines(gpu.device, VK_NULL_HANDLE, count,
                                                     infos, nullptr, made);
   for (VkShaderModule m : {vert, frag, waxFrag, glassFrag, screenVert, copyFrag,
                            overlayVert, overlayFrag, shadowVert, shadowFrag,
                            skyboxVert, skyboxFrag, voxelFrag, oceanVert, oceanFrag,
-                           lakeVert, lakeFrag, floodFrag}) {
-    vkDestroyShaderModule(gpu.device, m, nullptr);
+                           lakeVert, lakeTessVert, lakeTesc, lakeTese, lakeFrag, floodFrag}) {
+    if (m) vkDestroyShaderModule(gpu.device, m, nullptr);
   }
   if (result != VK_SUCCESS) {
     say(error, cap, "vkCreateGraphicsPipelines failed");

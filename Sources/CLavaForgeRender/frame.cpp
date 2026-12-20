@@ -527,8 +527,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
           sp.eye[1] = activeShadowPos[slot][1];
           sp.eye[2] = activeShadowPos[slot][2];
           sp.eye[3] = activeShadowRange[slot];
-          vkCmdPushConstants(b.cmd, layout,
-                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                              0, sizeof sp, &sp);
           drawOpaque(b.cmd, b, frame, volumesDrawn);
         }
@@ -628,8 +627,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
                           1, &b.set, 0, nullptr);
   vkCmdBindDescriptorSets(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 2,
                           1, &textures.set, 0, nullptr);
-  vkCmdPushConstants(b.cmd, layout,
-                     VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+  vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                      0, sizeof push, &push);
   auto drawMeshes = [&](const std::vector<Draw> &list, size_t cmdBase) {
     for (size_t i = 0; i < list.size(); ++i) {
@@ -676,13 +674,11 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
   if (showWire) {
     vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, wirePipeline);
     push.debug[1] = 1.0f;
-    vkCmdPushConstants(b.cmd, layout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                        0, sizeof push, &push);
     drawOpaque(b.cmd, b, frame, volumesDrawn);
     push.debug[1] = 0.0f;
-    vkCmdPushConstants(b.cmd, layout,
-                       VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                        0, sizeof push, &push);
   }
   if (depthLineVertices > 0 && depthLinePipeline) {
@@ -760,10 +756,10 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
         const Mesh *flood = ocean.flood && floodPipeline ? meshes.find(ocean.flood) : nullptr;
         PushConstants planetPush = push;
         if (lakes || flood) planetClip(planetPush.viewProj);
+        const VkShaderStageFlags planetPushStages = gpu.pushStageFlags();
         const auto drawPlanetMesh = [&](VkPipeline pipe, const Mesh *mesh) {
           vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-          vkCmdPushConstants(b.cmd, layout,
-                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          vkCmdPushConstants(b.cmd, layout, planetPushStages,
                              0, sizeof planetPush, &planetPush);
           if (mesh->floodBuffer) {
             constexpr VkDeviceSize vertices = 32;
@@ -777,17 +773,21 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
           }
         };
         if (lakes) {
-          // How far the lakes have changed (lake.vert), as oceanFlow.x.
+          // How far the lakes have changed (lake.vert / lake_tess.vert), as oceanFlow.x.
           planetPush.debug[2] = ocean.water_progress < 1 ? std::max(ocean.water_progress, 0.0f) : 1.0f;
           drawPlanetMesh(lakePipeline, lakes);
+          if (showWire && lakeWirePipeline) {
+            planetPush.debug[1] = 1.0f;
+            drawPlanetMesh(lakeWirePipeline, lakes);
+            planetPush.debug[1] = 0.0f;
+          }
         }
         if (flood) {
           planetPush.debug[2] = 1.0f; // settled: no lift (lake.vert)
           drawPlanetMesh(floodPipeline, flood);
         }
         if (lakes || flood) {
-          vkCmdPushConstants(b.cmd, layout,
-                             VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+          vkCmdPushConstants(b.cmd, layout, planetPushStages,
                              0, sizeof push, &push);
         }
       }
@@ -848,8 +848,7 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
     const uint32_t topLineVertices = overlayLineVertices > depthLineVertices
                                          ? overlayLineVertices - depthLineVertices : 0;
     if (overlayTriVertices > 0 || topLineVertices > 0) {
-      vkCmdPushConstants(b.cmd, layout,
-                         VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+      vkCmdPushConstants(b.cmd, layout, gpu.pushStageFlags(),
                          0, sizeof push, &push);
     }
     if (overlayTriVertices > 0) {

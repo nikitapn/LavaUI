@@ -76,6 +76,16 @@ struct Gpu {
   bool lineFill = false;
   /// `sampleRateShading`: per-sample shading on MSAA glass silhouettes.
   bool sampleRateShading = false;
+  /// `tessellationShader`: hardware tessellation for static lake waves.
+  bool hasTessellation = false;
+  uint32_t maxTessellationLevel = 1;
+  VkShaderStageFlags pushStageFlags() const {
+    return VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT |
+           (hasTessellation
+              ? (VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT |
+                 VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT)
+              : 0u);
+  }
   /// A sync_file can be exported per frame for the compositor to wait on.
   bool canExportFence = false;
   /// Max anisotropic filtering level for mipmapped textures (1 if unsupported).
