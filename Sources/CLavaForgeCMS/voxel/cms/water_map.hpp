@@ -169,9 +169,10 @@ struct WaterChange {
 // The water after `now` arrives: from what `before` shows at `progress`
 // (none: `now` appears as it is), easing out over seconds that grow with
 // the square root of the largest change, 1.5 s to 20 s. `bed` per cell, as
-// cellBeds gives it.
+// cellBeds gives it. Without `rise`, a cell the change wets stands at its
+// level from the start: a flood already filled it (LF_CMS_WATER_WET_AT_ONCE).
 WaterChange changeWater(const WaterChange* before, float progress, WaterMap now,
-                        std::vector<float> bed);
+                        std::vector<float> bed, bool rise = true);
 // The lowest ground at each cell's corners.
 std::vector<float> cellBeds(const WaterGround& ground);
 

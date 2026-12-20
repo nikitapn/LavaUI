@@ -193,6 +193,9 @@ final class Engine: @unchecked Sendable {
     /// 64 << 4 cells per face edge: about 15 m on a 10 km planet, built in
     /// about a second.
     private static let waterMapLevel: UInt32 = 4
+    /// How far, in metres, the flood's trades must move a lake's level
+    /// before the lakes are solved again (lf_cms_water_drift).
+    private static let lakeDriftToSolve: Float = 0.02
     private static let surfaceFlow = ProcessInfo.processInfo.environment["LAVA_FORGE_SURFACE_FLOW"] == "1"
     /// LAVA_FORGE_HYBRID_WATER=1: Forge Planetary Water v2 (2.5D Multi-Layer
     /// SWE + Bounded GPU MLS-MPM splashes, docs/forge-water-v2.md).
@@ -326,13 +329,17 @@ final class Engine: @unchecked Sendable {
         let now = ProcessInfo.processInfo.systemUptime
         let progress = shown?.progress(at: now) ?? 1
         if shown != nil, waterMaps[id]?.frozenAt == nil { waterMaps[id]?.frozenAt = now }
+        // With a flood, newly wet cells are already full in its simulation,
+        // as lake water it leaves the lakes to draw: rising from the bed
+        // drew them emptier than they were for seconds.
+        let flags: UInt32 = floods[id] != nil ? UInt32(LF_CMS_WATER_WET_AT_ONCE) : 0
         buildingWaterMaps.insert(id)
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
             // `previous` stays alive, and is only read, while the closure holds it.
             let handle = Self.surfaceFlow
                 ? lf_cms_ground_flow(copy.handle, Double(key.seaLevel), previous?.handle, ticks, &error, error.count)
-                : lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress, &error, error.count)
+                : lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress, flags, &error, error.count)
             let built = handle.map { BuiltWater($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
@@ -558,10 +565,14 @@ final class Engine: @unchecked Sendable {
         }
         flood.queued.removeAll()
         let now = ProcessInfo.processInfo.systemUptime
-        // Only trigger a full basin re-solve when enough water has traded to
-        // visibly move a lake level; trace exchange on resting boundary cells
-        // would otherwise loop settleWater every two seconds forever.
-        if flood.moved >= 1.0, now - flood.solved > 2, let key = wantedWaterMaps[id] {
+        // Solve the lakes again only once the trades have visibly moved a
+        // lake's level. A flood lapping at a shore trades in and out every
+        // step: counted by the cubic metre, that re-solved the whole map
+        // every two seconds for as long as the flood was awake. Surface
+        // flow has no pools to measure, and keeps the volume rule.
+        let drift = lf_cms_water_drift(water.handle)
+        let visible = drift >= 0 ? drift >= Self.lakeDriftToSolve : flood.moved >= 1.0
+        if visible, now - flood.solved > 2, let key = wantedWaterMaps[id] {
             flood.moved = 0
             flood.solved = now
             flood.ownWaterRebuild = true

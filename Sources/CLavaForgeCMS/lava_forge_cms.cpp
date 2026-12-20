@@ -768,6 +768,9 @@ struct LFCmsWater {
   // Basin and column of each lattice slot, for lf_cms_water_exchange.
   cms::HashMap<u32, std::pair<u32, u32>> columnOf;
   bool indexed = false;
+  // Net m³ each pool has traded since this water was solved, keyed by
+  // basin << 32 | pool, for lf_cms_water_drift.
+  cms::HashMap<u64, double> traded;
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
@@ -996,7 +999,7 @@ int32_t lf_cms_water_moving(const LFCmsWater* water) {
 }
 
 LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
-                                const LFCmsWater* previous, float progress, char* error,
+                                const LFCmsWater* previous, float progress, uint32_t flags, char* error,
                                 size_t error_capacity) {
   try {
     if (!ground) throw std::invalid_argument("missing ground");
@@ -1008,7 +1011,7 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     auto snapshot = cms::settleWater(ground->ground, sea_level, previous ? &previous->state : nullptr);
     water->state = std::move(snapshot.state);
     water->change = cms::changeWater(previous && !previous->change.to.empty() ? &previous->change : nullptr, progress, std::move(snapshot.map),
-                                     cms::cellBeds(ground->ground));
+                                     cms::cellBeds(ground->ground), !(flags & LF_CMS_WATER_WET_AT_ONCE));
     return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
@@ -1068,9 +1071,11 @@ int32_t lf_cms_water_exchange(LFCmsWater* water, const LFCmsGround* ground, uint
   auto& basin = state.basins[best->first];
   auto& here = basin.columns[best->second];
   state.volumetric += volume;
+  double& traded = water->traded[u64(best->first) << 32 | here.pool];
   if (volume < 0) {
     here.volume -= volume;
     basin.volume -= volume;
+    traded += volume;
     return 1;
   }
   // Drawn from the whole pool, as its level falls together. More than it
@@ -1085,7 +1090,29 @@ int32_t lf_cms_water_exchange(LFCmsWater* water, const LFCmsGround* ground, uint
       if (c.pool == here.pool) c.volume *= keep;
   }
   basin.volume -= take;
+  traded += take;
   return 1;
+}
+
+float lf_cms_water_drift(const LFCmsWater* water) {
+  if (!water) return 0;
+  if (water->flow) return -1;
+  float most = 0;
+  for (const auto& [key, net] : water->traded) {
+    const auto& basin = water->state.basins[u32(key >> 32)];
+    const u32 pool = u32(key);
+    // The pool's surface: the columns it still wets. One left dry by the
+    // trade has moved as far as can be seen.
+    double area = 0;
+    for (const auto& c : basin.columns)
+      if (c.pool == pool && c.volume > 0) area += c.area;
+    if (!(area > 0)) {
+      if (net != 0) return INFINITY;
+      continue;
+    }
+    most = std::max(most, float(std::abs(net) / area));
+  }
+  return most;
 }
 
 float lf_cms_water_seconds(const LFCmsWater* water) { return water ? water->change.seconds : 0; }
