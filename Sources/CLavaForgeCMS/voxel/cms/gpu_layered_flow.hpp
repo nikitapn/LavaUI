@@ -36,11 +36,13 @@ public:
   // the resident tiles into a new publication (shaders/layered_mesh.comp),
   // so a flood is drawn without downloading it. Call after advance, on the
   // same thread. `grid` gives the optical grid's layout (its rgba is
-  // ignored); `splash`, if set, records the splash surface first.
+  // ignored); `splash`, if set, records the splash surface first. Tiles
+  // further than `lodNear` metres from `eye` draw plain open water with
+  // coarser quads, one level per doubling of distance (0: full detail).
   // Null when there is nothing to draw or a budget was outgrown, after which
   // the budgets grow: the caller meshes on the CPU for that step.
   std::unique_ptr<GpuFloodDraw> draw(const LayeredFlow& flow, const VolumeGrid& grid, const DrawRecorder& splash,
-                                     u32 graphicsFamily);
+                                     u32 graphicsFamily, const vec3& eye = vec3(0.0f), float lodNear = 0.0f);
   // The splash solver's surface map, written on the device from the resident
   // tiles (layered_mesh.comp's P_SURF) into `target`, a buffer of the same
   // VkDevice (GpuMpmSplash::surfaceMapTarget): nx x nz texels of (floor,

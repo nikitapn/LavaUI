@@ -979,7 +979,7 @@ std::unique_ptr<GpuFloodDraw> HybridWater::buildDraw(const vec3& focus, u32 grap
     splash = [this](VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize bytes, u32 vertexBudget, u32 indexBudget,
                     u32 indexWord) { mpm_->recordSurface(cmd, draw, bytes, vertexBudget, indexBudget, indexWord); };
   }
-  return gpuSwe_->draw(*swe_, layout, splash, graphicsFamily);
+  return gpuSwe_->draw(*swe_, layout, splash, graphicsFamily, focus, set_.meshLodNear);
 }
 
 VolumeGrid HybridWater::gridLayout(const vec3& focus, u32 limit) const {

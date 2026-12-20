@@ -840,6 +840,7 @@ TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
     s.spacing = 1.0;
     s.scanMinY = -4.0;
     s.scanMaxY = 16.0;
+    s.meshLodNear = 0.0f; // full detail: compared triangle for triangle
     HybridWater hw(tank, s, &test::headless().ctx);
     hw.fillBox({8, 0, 8}, {40, 3, 40});
     hw.advance(6);
@@ -867,6 +868,7 @@ TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
     s.planetRadius = R;
     s.scanMinY = -32.0;
     s.scanMaxY = 32.0;
+    s.meshLodNear = 0.0f;
     HybridWater hw(planet, s, &test::headless().ctx);
     // Pours this big skip the splash solver and fill the 2.5D water directly,
     // so no absorbed particle lands on the CPU tiles between tick and mesh.
@@ -973,5 +975,43 @@ TEST(CmsHybridWater, GpuSplashSurfaceMapMatchesCpuSampling) {
   EXPECT_GT(wet, 500u);
   EXPECT_LT(covered, size_t(nx) * nz); // some columns have no tile
   EXPECT_EQ(differ, 0u);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, GpuMeshLevelOfDetailKeepsTheSurface) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto valley = [](const vec3& p) {
+    const float bed = 0.01f * std::abs(float(p.z) - 256.0f) + 0.004f * float(p.x);
+    return float(p.y) - bed;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(valley, s, &test::headless().ctx);
+  hw.fillBox({0, 0, 0}, {512, 3, 512});
+  hw.advance(20);
+  const vec3 eye(256, 30, 256); // a camera 30 m over the middle of the flood
+
+  const auto measure = [&](float lodNear) {
+    hw.setMeshLodNear(lodNear);
+    auto draw = hw.buildDraw(eye, VK_QUEUE_FAMILY_IGNORED);
+    EXPECT_TRUE(draw);
+    std::vector<SurfaceVertex> v;
+    std::vector<u32> i;
+    std::vector<u8> grid;
+    if (draw) hw.gpuSwe()->readDraw(*draw, v, i, grid);
+    return summarize(v, i, true);
+  };
+  const MeshSummary full = measure(0.0f);
+  const MeshSummary lod = measure(48.0f);
+  std::printf("[GPU mesh LOD] 512 m flood from 30 m up: full %zu tris %.0f m^2 | LOD %zu tris %.0f m^2 (%.1fx fewer)\n",
+              full.triangles, full.area, lod.triangles, lod.area, double(full.triangles) / double(lod.triangles));
+  EXPECT_LT(lod.triangles * 4, full.triangles);
+  EXPECT_NEAR(lod.area, full.area, 0.01 * full.area);
+  EXPECT_EQ(lod.badIndex, 0u);
+  EXPECT_EQ(lod.downFacing, 0u);
+  EXPECT_EQ(lod.againstNormals, 0u);
   EXPECT_EQ(test::gValidationErrors, 0);
 }

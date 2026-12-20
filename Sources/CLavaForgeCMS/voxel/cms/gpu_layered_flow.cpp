@@ -61,8 +61,9 @@ struct GpuMeshParams {
   u32 gridCells[4];
   float spacing, quantum, radius;
   u32 faceCells;
+  float eye[4]; // xyz: LOD centre, w: full-detail distance (0: no LOD)
 };
-static_assert(sizeof(GpuMeshParams) == 80);
+static_assert(sizeof(GpuMeshParams) == 96);
 
 constexpr u32 kMeshBindings = 9; // 0: params, 1..6: solver buffers, 7: wet list, 8: publication
 
@@ -937,7 +938,8 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
 }
 
 std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, const VolumeGrid& grid,
-                                                   const DrawRecorder& splash, u32 graphicsFamily) {
+                                                   const DrawRecorder& splash, u32 graphicsFamily, const vec3& eye,
+                                                   float lodNear) {
   if (flow.gpu_ != this || !uploaded_ || !grid.width || !grid.height) return {};
   // Tiles made since the last tick are not on the device yet: they show up
   // next step. Dry tiles still feed their wet neighbours' corners.
@@ -1003,6 +1005,10 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   mp.quantum = float(LayeredFlow::kQuantum);
   mp.radius = float(set.planetRadius);
   mp.faceCells = set.planetFaceTiles * u32(LayeredFlow::kTileSide);
+  mp.eye[0] = float(eye.x);
+  mp.eye[1] = float(eye.y);
+  mp.eye[2] = float(eye.z);
+  mp.eye[3] = std::max(lodNear, 0.0f);
   std::memcpy(meshParams_.mapped, &mp, sizeof(mp));
 
   // The solver's buffers move when they grow (reserve), so bind every call.

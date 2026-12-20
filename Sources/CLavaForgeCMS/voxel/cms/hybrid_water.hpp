@@ -29,6 +29,9 @@ public:
     u32    mpmMaxSdfBricks = 1024; // bounded 8 MiB MPM terrain SDF cache cap
     float  absorbTime = 0.25f;     // seconds calm MPM particles wait before absorbing into 2.5D
     double tick = 0.05;            // simulation tick (s)
+    // GPU meshing draws plain open water further than this from the eye with
+    // coarser quads, one level per doubling of distance (0: full detail).
+    float  meshLodNear = 48.0f;
     double scanMinY = -64.0;
     double scanMaxY = 128.0;
     bool   planet = false;
@@ -104,7 +107,8 @@ public:
   void buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const;
   // The same mesh and buildGrid's optical grid as one GPU publication, meshed
   // on the device (GpuLayeredFlow::draw, GpuMpmSplash::recordSurface): nothing
-  // is downloaded. Call after advance.
+  // is downloaded. Call after advance. `focus` is the eye: it centres the
+  // optical grid and the mesh's level of detail (Settings::meshLodNear).
   // Null without a GPU, with nothing to draw, or when a budget was outgrown:
   // use buildSurfaceInto and buildGrid for that step.
   std::unique_ptr<GpuFloodDraw> buildDraw(const vec3& focus, u32 graphicsFamily, u32 gridLimit = 256) const;
@@ -119,6 +123,7 @@ public:
   LayeredFlow& swe() { return *swe_; }
   const LayeredFlow& swe() const { return *swe_; }
   GpuLayeredFlow* gpuSwe() { return gpuSwe_.get(); }
+  void setMeshLodNear(float metres) { set_.meshLodNear = metres; }
   GpuMpmSplash* mpm() { return mpm_.get(); }
   const GpuMpmSplash* mpm() const { return mpm_.get(); }
 

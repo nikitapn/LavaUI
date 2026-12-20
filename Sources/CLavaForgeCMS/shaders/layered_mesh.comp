@@ -55,6 +55,7 @@ layout(std140, binding = 0) uniform MeshParams {
   float quantum;     // m^3 per water quantum
   float radius;      // planet datum radius
   uint  faceCells;   // planet cells per cube-face edge
+  vec4  eye;         // xyz: LOD centre (the camera), w: full-detail distance (0: no LOD)
 };
 
 struct TileMeta {
@@ -235,6 +236,25 @@ shared uint sOffset[256];
 shared uint sTotal;
 shared uint sBaseV;
 shared uint sBaseI;
+shared float sSurf[256];   // a column's surface when it holds exactly one sheet
+shared uint sSimple[256];  // 1: one sheet, no rock wall beside it
+shared uint sBlockOk[64];  // per LOD block: drawn as one quad
+shared uint sBlock;        // LOD block side in columns (1: full detail)
+
+// A corner's normal from the four columns around it (a: -u-v, b: +u-v,
+// c: -u+v, d: +u+v), in the surface's tangent frame there.
+vec3 cornerNormal(ivec4 key, float cx, float cz, float a, float b, float c, float d) {
+  const vec3 cu0 = worldPos(key, cx - 0.5, cz, 0.0);
+  const vec3 cu1 = worldPos(key, cx + 0.5, cz, 0.0);
+  const vec3 cv0 = worldPos(key, cx, cz - 0.5, 0.0);
+  const vec3 cv1 = worldPos(key, cx, cz + 0.5, 0.0);
+  const float lu = max(length(cu1 - cu0), 1e-6), lv = max(length(cv1 - cv0), 1e-6);
+  const float dhdu = ((b + d) - (a + c)) / (2.0 * lu);
+  const float dhdv = ((c + d) - (a + b)) / (2.0 * lv);
+  vec3 up, datum;
+  columnRay(key, cx, cz, datum, up);
+  return normalize(up - ((cu1 - cu0) / lu) * dhdu - ((cv1 - cv0) / lv) * dhdv);
+}
 
 void meshTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
@@ -244,11 +264,71 @@ void meshTile(int tid) {
   const ivec4 key = meta[tid].key;
   const float area = colArea[uint(tid) * kCols + uint(col)];
 
+  // Level of detail. Far from the eye, a block of B x B columns of plain
+  // open water is drawn as one quad: every column holds exactly one surface
+  // sheet with no rock wall beside it, and the surfaces agree within a
+  // tolerance that grows with distance. Shores, layered caves and steep
+  // fronts keep full detail at any distance. Corners are averaged exactly as
+  // at full detail, so blocks meet their neighbours at the corners.
+  {
+    uint sheets = 0u;
+    float hS = 0.0;
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      float h;
+      if (surfaceQuad(tid, col, k, area, h)) {
+        ++sheets;
+        hS = h;
+      }
+    }
+    sSurf[lane] = hS;
+    sSimple[lane] = (sheets == 1u && !isRockWall(tid, lx - 1, lz, hS) && !isRockWall(tid, lx + 1, lz, hS) &&
+                     !isRockWall(tid, lx, lz - 1, hS) && !isRockWall(tid, lx, lz + 1, hS))
+                        ? 1u
+                        : 0u;
+  }
+  barrier();
+  if (lane == 0u) {
+    uint block = 1u;
+    if (eye.w > 0.0) {
+      int first = -1;
+      for (int i = 0; i < 256 && first < 0; ++i)
+        if (sSimple[i] != 0u) first = i;
+      if (first >= 0) {
+        const float dist = length(worldPos(key, 8.0, 8.0, sSurf[first]) - eye.xyz);
+        if (dist >= eye.w) block = 1u << uint(min(4.0, floor(log2(dist / eye.w)) + 1.0));
+        const float tol = 0.05 + 0.002 * dist;
+        const uint perSide = 16u / block;
+        for (uint bi = 0u; block > 1u && bi < perSide * perSide; ++bi) {
+          const uint bx = (bi % perSide) * block, bz = (bi / perSide) * block;
+          bool ok = true;
+          float lo = 1e30, hi = -1e30;
+          for (uint z = bz; ok && z < bz + block; ++z)
+            for (uint x = bx; ok && x < bx + block; ++x) {
+              const uint i = z * 16u + x;
+              ok = sSimple[i] != 0u;
+              lo = min(lo, sSurf[i]);
+              hi = max(hi, sSurf[i]);
+            }
+          sBlockOk[bi] = (ok && hi - lo <= tol) ? 1u : 0u;
+        }
+      }
+    }
+    sBlock = block;
+  }
+  barrier();
+  const uint block = sBlock;
+  const bool coarse = block > 1u && sBlockOk[(uint(lz) / block) * (16u / block) + uint(lx) / block] != 0u;
+  const bool blockOwner = coarse && uint(lx) % block == 0u && uint(lz) % block == 0u;
+
   // Count, reserve the tile's block with one atomic per counter, then emit.
   uint quads = 0u;
   float surfDummy;
-  for (uint k = 0u; k < kMaxLayers; ++k)
-    if (surfaceQuad(tid, col, k, area, surfDummy)) ++quads;
+  if (coarse) {
+    if (blockOwner) ++quads;
+  } else {
+    for (uint k = 0u; k < kMaxLayers; ++k)
+      if (surfaceQuad(tid, col, k, area, surfDummy)) ++quads;
+  }
   float y0, y1;
   bool dropA;
   for (uint axis = 0u; axis < 2u; ++axis)
@@ -274,7 +354,29 @@ void meshTile(int tid) {
   vec3 datumC, upC;
   columnRay(key, float(lx) + 0.5, float(lz) + 0.5, datumC, upC);
 
-  for (uint k = 0u; k < kMaxLayers; ++k) {
+  if (blockOwner) {
+    const float hC = sSurf[lane];
+    const int b = int(block);
+    vec3 p[4];
+    vec3 n[4];
+    const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
+    for (int i = 0; i < 4; ++i) {
+      const int cx = lx + corner[i].x * b, cz = lz + corner[i].y * b;
+      const float a = sampleSurf(tid, cx - 1, cz - 1, hC, hC), bb = sampleSurf(tid, cx, cz - 1, hC, hC);
+      const float c = sampleSurf(tid, cx - 1, cz, hC, hC), d = sampleSurf(tid, cx, cz, hC, hC);
+      p[i] = worldPos(key, float(cx), float(cz), 0.25 * (a + bb + c + d));
+      n[i] = cornerNormal(key, float(cx), float(cz), a, bb, c, d);
+    }
+    vec3 datumB, upB;
+    columnRay(key, float(lx) + 0.5 * float(b), float(lz) + 0.5 * float(b), datumB, upB);
+    const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upB) >= 0.0;
+    const uint v = sBaseV + q * 4u;
+    for (int i = 0; i < 4; ++i) putVertex(v + uint(i), p[i], n[i]);
+    putQuad(sBaseI + q * 6u, v, ccw);
+    ++q;
+  }
+
+  for (uint k = 0u; k < kMaxLayers && !coarse; ++k) {
     float hC;
     if (!surfaceQuad(tid, col, k, area, hC)) continue;
     // s[dz + 1][dx + 1]: this sheet's surface in the 3x3 columns around.
