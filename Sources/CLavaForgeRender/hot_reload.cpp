@@ -226,6 +226,7 @@ int LFRenderer::pollShaders() {
   }
   if (changed.count("lake_waves.glsl")) {
     changed.emplace("lake.tese");
+    changed.emplace("lake.frag");
   }
 
   int reloaded = 0;

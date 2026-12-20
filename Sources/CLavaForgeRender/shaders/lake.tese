@@ -127,13 +127,11 @@ void main() {
   vec3 worldPos = oceanSphere.xyz + q;
 
   float dist = max(length(worldPos - pc.eye.xyz), 1.0);
-  float triSize = max(0.7, dist * 0.014);
+  float triSize = lakeTriSize(dist);
   float shoreDamp = sampleShoreDamp(p);
 
   vec3 dispWorld, normalWorld;
-  // Total steepness over all trains: the longest swell reaches about 0.5 m,
-  // and up to 0.75 m where its groups build.
-  evalLakeGerstner(q, up, oceanParams.y, 0.5, 1.5, shoreDamp, triSize,
+  evalLakeGerstner(q, up, oceanParams.y, kLakeSteepness, kLakeChop, shoreDamp, triSize,
                    dispWorld, normalWorld);
 
   vec3 displacedP = p + worldOffsetToPlanet(dispWorld);

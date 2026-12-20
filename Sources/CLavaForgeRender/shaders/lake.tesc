@@ -46,6 +46,7 @@ float edgeTessLevel(vec3 a, vec3 b) {
   vec3 mid = 0.5 * (a + b);
   float dist = max(length(mid - pc.eye.xyz), 1.0);
   // Target ~0.7m triangle edge up close, growing smoothly with distance.
+  // Keep in step with lakeTriSize (lake_waves.glsl): the waves fade by it.
   float desiredEdge = max(0.7, dist * 0.014);
   return clamp(edgeLen / desiredEdge, 1.0, 32.0);
 }

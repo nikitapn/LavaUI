@@ -8,6 +8,7 @@
 
 #include "lighting.glsl"
 #include "water.glsl"
+#include "lake_waves.glsl"
 
 layout(push_constant) uniform Push {
   mat4 viewProj; // planet space to clip (lake.vert)
@@ -43,10 +44,15 @@ void main() {
   // numbers the planet's size, and its derivatives would be noise.
   float footprint = max(length(dFdx(vLocal)), length(dFdy(vLocal))) * oceanMap.w;
   if (vWaveInfo.y > 0.5) {
-    // Tessellated path: vNormal already carries the analytical Gerstner wave
-    // normal; add only sub-3.5m micro-ripples so macro waves aren't doubled.
+    // Tessellated path: vNormal carries the Gerstner trains the geometry
+    // could hold at this distance; the longer trains it dropped are shaded
+    // here as normals (lakeWaveSlope), and the sub-3.5m micro-ripples on top
+    // (waterSurfaceTessellated), so no train is counted twice.
+    float triSize = lakeTriSize(max(length(hit - pc.eye.xyz), 1.0));
+    vec3 macro = lakeWaveSlope(q, oceanUp(q), oceanParams.y, vWaveInfo.x, triSize, footprint);
+    vec3 N = normalize(normalize(vNormal) - macro);
     float microSteep = 0.5 * mix(0.25, 1.0, vWaveInfo.x);
-    outColor = waterSurfaceTessellated(hit, q, normalize(vNormal), d, below,
+    outColor = waterSurfaceTessellated(hit, q, N, d, below,
                                        footprint, microSteep, max(pc.eye.w, 0.0));
   } else {
     outColor = waterSurface(hit, q, d, below, footprint, 0.5, max(pc.eye.w, 0.0));

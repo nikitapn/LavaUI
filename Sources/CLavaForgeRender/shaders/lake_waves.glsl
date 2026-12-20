@@ -59,6 +59,53 @@ const float kLakeWarpAmp = 2.5;
 const float kLakeWarpScale = 45.0;
 const float kLakeWarpDrift = 0.4;
 
+// The lakes' total steepness (sum of A*k over the trains: the longest swell
+// reaches about 0.5 m, up to 0.75 m where its groups build) and Gerstner
+// chop. lake.tese displaces by them and lake.frag shades the trains the
+// geometry has dropped, so the two must agree.
+const float kLakeSteepness = 0.5;
+const float kLakeChop = 1.5;
+
+// The tessellated triangle size at `dist` metres from the eye (lake.tesc
+// aims for it), which decides which trains the geometry can carry.
+float lakeTriSize(float dist) { return max(0.7, dist * 0.014); }
+
+// How much of a train of `lambda` metres the geometry carries at `triSize`
+// (Nyquist: at least ~2 triangles per wavelength).
+float lakeGeometryFade(float lambda, float triSize) {
+  return 1.0 - smoothstep(lambda * 0.22, lambda * 0.55, triSize);
+}
+
+// The shared domain warp at `q`, and the gradients of its three components.
+vec3 lakeWarp(vec3 q, float time, out vec3 gw0, out vec3 gw1, out vec3 gw2) {
+  vec3 wx, wy, wz;
+  vec3 wn = waveNoise3((q - kWaveWind * (kLakeWarpDrift * time)) / kLakeWarpScale +
+                       vec3(17.1, 3.7, 41.3), wx, wy, wz);
+  float warpGrad = 2.0 * kLakeWarpAmp / kLakeWarpScale;
+  gw0 = vec3(wx.x, wy.x, wz.x) * warpGrad;
+  gw1 = vec3(wx.y, wy.y, wz.y) * warpGrad;
+  gw2 = vec3(wx.z, wy.z, wz.z) * warpGrad;
+  return (wn * 2.0 - 1.0) * kLakeWarpAmp;
+}
+
+// The group noise for triple `g` at `q` (three fields, one per train), with
+// its derivatives, and the groups' feature size in `groupScale`.
+vec3 lakeGroupNoise(int g, vec3 q, float time, out vec3 ex, out vec3 ey, out vec3 ez,
+                    out float groupScale) {
+  float lamMid = kLakeWaves[3 * g + 1].w;
+  groupScale = clamp(5.0 * lamMid, 25.0, 160.0);
+  float groupSpeed = 0.5 * sqrt(9.81 * lamMid / 6.2831853);
+  return waveNoise3((q - kWaveWind * (groupSpeed * time)) / groupScale +
+                    vec3(13.7, 5.3, 29.1) * float(g + 1), ex, ey, ez);
+}
+
+// A train's group envelope from its noise field `n`, and d(envelope)/dn.
+float lakeEnvelope(float n, out float dEnv) {
+  float t = clamp((n - 0.25) * 2.0, 0.0, 1.0);
+  dEnv = (kLakeEnvMax - kLakeEnvMin) * 12.0 * t * (1.0 - t);
+  return mix(kLakeEnvMin, kLakeEnvMax, t * t * (3.0 - 2.0 * t));
+}
+
 // Evaluate 3D Gerstner displacement and analytical surface normal in world
 // space at rest offset `q` from the planet centre, with unit outward `up`,
 // simulation clock `time`, total `steepness` (sum of A*k over the trains),
@@ -86,15 +133,8 @@ void evalLakeGerstner(vec3 q, vec3 up, float time, float steepness, float chop,
 
     // Shared domain warp: phase is read at q + warp(q). Its Jacobian
     // enters every train's phase gradient (below).
-    vec3 wx, wy, wz;
-    vec3 wn = waveNoise3((q - kWaveWind * (kLakeWarpDrift * time)) / kLakeWarpScale +
-                         vec3(17.1, 3.7, 41.3), wx, wy, wz);
-    vec3 warp = (wn * 2.0 - 1.0) * kLakeWarpAmp;
-    float warpGrad = 2.0 * kLakeWarpAmp / kLakeWarpScale;
-    // Gradients of the warp's three components.
-    vec3 gw0 = vec3(wx.x, wy.x, wz.x) * warpGrad;
-    vec3 gw1 = vec3(wx.y, wy.y, wz.y) * warpGrad;
-    vec3 gw2 = vec3(wx.z, wy.z, wz.z) * warpGrad;
+    vec3 gw0, gw1, gw2;
+    vec3 warp = lakeWarp(q, time, gw0, gw1, gw2);
 
     // Trains go in threes, which share one noise lookup for their groups.
     for (int g = 0; g < kLakeWaveCount / 3; ++g) {
@@ -102,19 +142,16 @@ void evalLakeGerstner(vec3 q, vec3 up, float time, float steepness, float chop,
       // triangles, every later one is too.
       if (triSize >= kLakeWaves[3 * g].w * 0.55) break;
 
-      float lamMid = kLakeWaves[3 * g + 1].w;
-      float groupScale = clamp(5.0 * lamMid, 25.0, 160.0);
-      float groupSpeed = 0.5 * sqrt(9.81 * lamMid / 6.2831853);
       vec3 ex, ey, ez;
-      vec3 en = waveNoise3((q - kWaveWind * (groupSpeed * time)) / groupScale +
-                           vec3(13.7, 5.3, 29.1) * float(g + 1), ex, ey, ez);
+      float groupScale;
+      vec3 en = lakeGroupNoise(g, q, time, ex, ey, ez, groupScale);
 
       for (int m = 0; m < 3; ++m) {
         int i = 3 * g + m;
         float lambda = kLakeWaves[i].w;
         // Fade each wave out smoothly before triangles grow too coarse to
-        // sample it (Nyquist: need at least ~2 triangles per wavelength).
-        float lodFade = 1.0 - smoothstep(lambda * 0.22, lambda * 0.55, triSize);
+        // sample it; lake.frag shades what is faded here (lakeWaveSlope).
+        float lodFade = lakeGeometryFade(lambda, triSize);
         if (lodFade <= 0.0) continue;
 
         vec3 dir = kLakeWaves[i].xyz;
@@ -127,9 +164,8 @@ void evalLakeGerstner(vec3 q, vec3 up, float time, float steepness, float chop,
         vec3 kHat = tang / tLen;
 
         // The group envelope and its gradient.
-        float t = clamp((en[m] - 0.25) * 2.0, 0.0, 1.0);
-        float env = mix(kLakeEnvMin, kLakeEnvMax, t * t * (3.0 - 2.0 * t));
-        float dEnv = (kLakeEnvMax - kLakeEnvMin) * 12.0 * t * (1.0 - t);
+        float dEnv;
+        float env = lakeEnvelope(en[m], dEnv);
         vec3 envGrad = vec3(ex[m], ey[m], ez[m]) * (dEnv / groupScale);
 
         float k = 6.2831853 / lambda;
@@ -163,4 +199,60 @@ void evalLakeGerstner(vec3 q, vec3 up, float time, float steepness, float chop,
   if (dot(n, up) < 0.0) n = -n;
   float nLen = length(n);
   normalWorld = nLen > 1e-6 ? (n / nLen) : up;
+}
+
+// The slope (gradient of height, world space) of the trains the geometry
+// has faded out at `triSize`, for lake.frag to shade as normals: without it
+// a lake past a few hundred metres lost its swell and read as glass. Each
+// train fades in here as lakeGeometryFade lets it go, and out again as the
+// pixel `footprint` grows too coarse for it, as waveSlope's trains do. Same
+// groups, warp and phases as evalLakeGerstner, so the shading continues the
+// geometry; the chop's sideways pull is left out, as normal-only waves
+// cannot move the surface.
+vec3 lakeWaveSlope(vec3 q, vec3 up, float time, float shoreDamp, float triSize,
+                   float footprint) {
+  vec3 slope = vec3(0.0);
+  if (shoreDamp <= 1e-4) return slope;
+  bool warped = false;
+  vec3 warp = vec3(0.0), gw0 = vec3(0.0), gw1 = vec3(0.0), gw2 = vec3(0.0);
+  for (int g = 0; g < kLakeWaveCount / 3; ++g) {
+    // Up close the geometry carries the whole triple, and far enough away
+    // every train of it is finer than a pixel: no noise to look up.
+    if (lakeGeometryFade(kLakeWaves[3 * g + 2].w, triSize) >= 1.0) continue;
+    if (footprint >= kLakeWaves[3 * g].w * 0.3) continue;
+    if (!warped) {
+      warp = lakeWarp(q, time, gw0, gw1, gw2);
+      warped = true;
+    }
+    vec3 ex, ey, ez;
+    float groupScale;
+    vec3 en = lakeGroupNoise(g, q, time, ex, ey, ez, groupScale);
+
+    for (int m = 0; m < 3; ++m) {
+      int i = 3 * g + m;
+      float lambda = kLakeWaves[i].w;
+      float rest = (1.0 - lakeGeometryFade(lambda, triSize)) *
+                   (1.0 - smoothstep(lambda * 0.08, lambda * 0.3, footprint));
+      if (rest <= 0.0) continue;
+
+      vec3 dir = kLakeWaves[i].xyz;
+      vec3 tang = dir - up * dot(dir, up);
+      float poleFade = smoothstep(0.05, 0.25, length(tang));
+      if (poleFade <= 0.0) continue;
+
+      float dEnv;
+      float env = lakeEnvelope(en[m], dEnv);
+      vec3 envGrad = vec3(ex[m], ey[m], ez[m]) * (dEnv / groupScale);
+
+      float k = 6.2831853 / lambda;
+      float speed = sqrt(9.81 / k);
+      float phase = k * (dot(dir, q + warp) - speed * time) + kLakeWaveShape[i].y;
+      vec3 phaseGrad = k * (dir + gw0 * dir.x + gw1 * dir.y + gw2 * dir.z);
+
+      // Height base·env·sin(phase): its gradient.
+      float base = kLakeSteepness * kLakeWaveShape[i].x * shoreDamp * rest * poleFade / k;
+      slope += base * (env * cos(phase) * phaseGrad + sin(phase) * envGrad);
+    }
+  }
+  return slope - up * dot(slope, up);
 }
