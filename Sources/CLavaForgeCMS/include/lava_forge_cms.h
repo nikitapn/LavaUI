@@ -294,6 +294,11 @@ void lf_cms_flood_set_debug_cubes(LFCmsFlood *flood, int32_t mode);
 /// row of a `width` x `height` texture: at most 256 cells along an axis, the
 /// part around the step's focus. NULL when nothing is wet. Borrowed until
 /// the next step.
+/// A hybrid flood sends a 2.5D map instead, marked by `tiles` 0 and
+/// `cells[1]` 0: `cells[0]` x `cells[2]` cells from cell `origin` (x, z in
+/// map metres / spacing), each four float texels (the floor and surface of
+/// its top two water layers), under a header row. A planet's map is a
+/// gnomonic projection; the renderer's water.glsl floodMap reads both.
 typedef struct LFCmsFloodGrid {
   int32_t origin[3];
   uint32_t cells[3];

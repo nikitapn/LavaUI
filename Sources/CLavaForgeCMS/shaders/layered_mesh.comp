@@ -1,5 +1,5 @@
 #version 450
-// Forge water v2: the 2.5D layered water's surface mesh and optical grid,
+// Forge water v2: the 2.5D layered water's surface mesh and optical map,
 // written on the GPU straight into a GpuFloodDraw publication, which the
 // renderer draws indirectly; and the splash solver's surface map, which it
 // samples to splash on and be absorbed into the 2.5D water. Meshing on the CPU meant downloading every wet
@@ -45,18 +45,21 @@ layout(std140, binding = 0) uniform MeshParams {
   uint  vertexBudget;
   uint  indexBudget;
   uint  indexWord;   // word offset of the index region
-  uint  gridWord;    // word offset of the RGBA8 optical grid
-  uint  gridWidth;   // texels per grid row
-  uint  gridTiles;   // z slices laid side by side per row of slices
+  uint  gridWord;    // word offset of the optical map (RGBA8 texels)
+  uint  gridWidth;   // texels per map row: 4 per cell
+  uint  gridTiles;   // unused (the 3D grid's slices per row)
   uint  planet;      // 1: cube-sphere columns; 0: flat
-  ivec4 gridOrigin;  // xyz: first grid cell
-  uvec4 gridCells;   // xyz: grid cells (x a multiple of 4)
+  ivec4 gridOrigin;  // xz: the map's first cell
+  uvec4 gridCells;   // xz: the map's cells
   float spacing;     // base column spacing, also the grid's cell
   float quantum;     // m^3 per water quantum
   float radius;      // planet datum radius
   uint  faceCells;   // planet cells per cube-face edge
   vec4  eye;         // xyz: LOD centre (the camera), w: full-detail distance (0: no LOD)
-  vec4  gridCell;    // x: the optical grid's cell size (m), a multiple of the column spacing
+  vec4  gridCell;    // x: the optical map's cell (m), y: its log2 in columns
+  vec4  mapC;        // planet map: xyz the projection's centre, w the datum radius
+  vec4  mapT1;       // xyz: its tangent axes, unit
+  vec4  mapT2;
 };
 
 struct TileMeta {
@@ -213,23 +216,6 @@ void putQuad(uint i, uint v, bool ccw) {
   } else {
     drawWords[w + 0u] = v + 0u; drawWords[w + 1u] = v + 3u; drawWords[w + 2u] = v + 2u;
     drawWords[w + 3u] = v + 0u; drawWords[w + 4u] = v + 2u; drawWords[w + 5u] = v + 1u;
-  }
-}
-
-// Raise one grid cell's byte to at least val. Four cells share a word.
-void gridMax(int ix, int iy, int iz, uint val) {
-  const uint tileW = gridCells.x >> 2u;
-  const uint tx = (uint(iz) % gridTiles) * tileW + (uint(ix) >> 2u);
-  const uint ty = (uint(iz) / gridTiles) * gridCells.y + uint(iy);
-  const uint word = gridWord + ty * gridWidth + tx;
-  const uint shift = (uint(ix) & 3u) * 8u;
-  uint old = drawWords[word];
-  for (int attempt = 0; attempt < 64; ++attempt) {
-    if (((old >> shift) & 0xFFu) >= val) return;
-    const uint next = (old & ~(0xFFu << shift)) | (val << shift);
-    const uint seen = atomicCompSwap(drawWords[word], old, next);
-    if (seen == old) return;
-    old = seen;
   }
 }
 
@@ -446,44 +432,16 @@ void meshTile(int tid) {
   }
 }
 
-// HybridWater::buildGrid, scattered from the columns rather than gathered per
-// cell: at level 0 a flat column falls in one grid column (the CPU samples a
-// coarse cell's centre column; here a coarse cell keeps its wettest).
-void gridTile(int tid) {
-  const int lx = int(gl_LocalInvocationID.x);
-  const int lz = int(gl_LocalInvocationID.y);
-  const int col = lz * kSide + lx;
-  const ivec4 key = meta[tid].key;
-  const float area = colArea[uint(tid) * kCols + uint(col)];
-  const float h = gridCell.x;
+// HybridWater::buildGrid's optical map, scattered from the columns: each
+// writes the cells whose centres its footprint holds, so every cell has one
+// writer and no atomics are needed. Flat: in half columns, exactly, since
+// the cell is the spacing times 2^shift. Planet: the cube-face cell of each
+// candidate cell's centre direction, which every invocation computes alike.
+const float kNoWater = -3.4028234e38;
 
-  if (planet == 0u) {
-    if (key.w != 0) return; // the CPU grid samples level-0 tiles only
-    const int ix = int(floor((float(key.y * kSide + lx) + 0.5) * spacing / h)) - gridOrigin.x;
-    const int iz = int(floor((float(key.z * kSide + lz) + 0.5) * spacing / h)) - gridOrigin.z;
-    if (ix < 0 || ix >= int(gridCells.x) || iz < 0 || iz >= int(gridCells.z)) return;
-    for (uint k = 0u; k < kMaxLayers; ++k) {
-      const uint li = layerIndex(tid, col, k);
-      const vec4 g = layerGeo[li];
-      if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
-      const float depth = u64ToFloat(layerState[li].xy) * quantum / area;
-      if (depth <= 0.005) continue;
-      const float bot = g.x;
-      const float top = min(bot + depth, g.y);
-      const int y0 = max(0, int(floor(bot / h)) - gridOrigin.y);
-      const int y1 = min(int(gridCells.y) - 1, int(floor(top / h)) - gridOrigin.y);
-      for (int y = y0; y <= y1; ++y) {
-        const float cellBot = float(gridOrigin.y + y) * h;
-        const float frac = clamp((min(top, cellBot + h) - max(bot, cellBot)) / h, 0.0, 1.0);
-        gridMax(ix, y, iz, uint(round(frac * 255.0)));
-      }
-    }
-    return;
-  }
-
-  vec3 datum, up;
-  columnRay(key, float(lx) + 0.5, float(lz) + 0.5, datum, up);
-  const float step = 0.5 * h;
+void mapValues(int tid, int col, float area, float lift, out vec4 vals) {
+  vals = vec4(kNoWater);
+  float best0 = kNoWater, best1 = kNoWater;
   for (uint k = 0u; k < kMaxLayers; ++k) {
     const uint li = layerIndex(tid, col, k);
     const vec4 g = layerGeo[li];
@@ -492,20 +450,91 @@ void gridTile(int tid) {
     if ((fl & kLayerBoundary) != 0u) continue;
     const float depth = u64ToFloat(layerState[li].xy) * quantum / area;
     if (depth <= 0.005) continue;
-    const float bot = g.x;
-    const float top = min(bot + depth, g.y);
-    const uint steps = max(1u, uint(ceil((top - bot) / step)));
-    const float ds = (top - bot) / float(steps);
-    const uint val = uint(clamp(round(min(1.0, depth / h) * 255.0), 1.0, 255.0));
-    for (uint s = 0u; s <= steps; ++s) {
-      const vec3 p = datum + up * (bot + ds * float(s));
-      const int ix = int(floor(p.x / h)) - gridOrigin.x;
-      const int iy = int(floor(p.y / h)) - gridOrigin.y;
-      const int iz = int(floor(p.z / h)) - gridOrigin.z;
-      if (ix < 0 || ix >= int(gridCells.x) || iy < 0 || iy >= int(gridCells.y) || iz < 0 ||
-          iz >= int(gridCells.z))
-        continue;
-      gridMax(ix, iy, iz, val);
+    const float f = g.x + lift;
+    const float s = min(g.x + depth, g.y) + lift;
+    if (f > best0) {
+      best1 = best0;
+      vals.zw = vals.xy;
+      best0 = f;
+      vals.xy = vec2(f, s);
+    } else if (f > best1) {
+      best1 = f;
+      vals.zw = vec2(f, s);
+    }
+  }
+}
+
+void putMap(int ix, int iz, vec4 vals) {
+  const uint w = gridWord + gridWidth * uint(iz + 1) + uint(ix) * 4u; // row 0: the header
+  drawWords[w + 0u] = floatBitsToUint(vals.x);
+  drawWords[w + 1u] = floatBitsToUint(vals.y);
+  drawWords[w + 2u] = floatBitsToUint(vals.z);
+  drawWords[w + 3u] = floatBitsToUint(vals.w);
+}
+
+
+void mapTile(int tid) {
+  const int lx = int(gl_LocalInvocationID.x);
+  const int lz = int(gl_LocalInvocationID.y);
+  const int col = lz * kSide + lx;
+  const ivec4 key = meta[tid].key;
+  const float area = colArea[uint(tid) * kCols + uint(col)];
+  vec4 vals;
+  mapValues(tid, col, area, planet != 0u ? radius : 0.0, vals);
+  const int nx = int(gridCells.x), nz = int(gridCells.z);
+
+  if (planet == 0u) {
+    const int shift = int(gridCell.y);
+    const int halfCell = 1 << shift, step = 2 << shift;
+    const int gx = key.y * kSide + lx, gz = key.z * kSide + lz;
+    const int ax = (2 * gx) << key.w, bx = (2 * gx + 2) << key.w;
+    const int az = (2 * gz) << key.w, bz = (2 * gz + 2) << key.w;
+    // ceil(a / step) for either sign: step is a power of two, so the
+    // arithmetic shift floors.
+    const int x0 = max(0, ((ax - halfCell + step - 1) >> (shift + 1)) - gridOrigin.x);
+    const int x1 = min(nx, ((bx - halfCell + step - 1) >> (shift + 1)) - gridOrigin.x);
+    const int z0 = max(0, ((az - halfCell + step - 1) >> (shift + 1)) - gridOrigin.z);
+    const int z1 = min(nz, ((bz - halfCell + step - 1) >> (shift + 1)) - gridOrigin.z);
+    for (int iz = z0; iz < z1; ++iz)
+      for (int ix = x0; ix < x1; ++ix) putMap(ix, iz, vals);
+    return;
+  }
+
+  const vec3 c = mapC.xyz;
+  const float h = gridCell.x;
+  vec2 lo = vec2(1e30), hi = vec2(-1e30);
+  for (int corner = 0; corner < 4; ++corner) {
+    vec3 datum, up;
+    columnRay(key, float(lx + (corner & 1)), float(lz + (corner >> 1)), datum, up);
+    const float w = dot(up, c);
+    if (!(w > 0.5)) return; // past the map's horizon (MapProjection::project)
+    const vec2 uv = mapC.w * vec2(dot(up, mapT1.xyz), dot(up, mapT2.xyz)) / w;
+    lo = min(lo, uv);
+    hi = max(hi, uv);
+  }
+  const int x0 = max(0, int(floor(lo.x / h - 0.5)) - gridOrigin.x);
+  const int x1 = min(nx, int(floor(hi.x / h - 0.5)) + 2 - gridOrigin.x);
+  const int z0 = max(0, int(floor(lo.y / h - 0.5)) - gridOrigin.z);
+  const int z1 = min(nz, int(floor(hi.y / h - 0.5)) + 2 - gridOrigin.z);
+  if (x1 - x0 > 32 || z1 - z0 > 32) return;
+  const int gx = key.y * kSide + lx, gz = key.z * kSide + lz;
+  const int cells = int(faceCells);
+  for (int iz = z0; iz < z1; ++iz) {
+    for (int ix = x0; ix < x1; ++ix) {
+      const float a = (float(gridOrigin.x + ix) + 0.5) * h / mapC.w;
+      const float b = (float(gridOrigin.z + iz) + 0.5) * h / mapC.w;
+      const vec3 d = c + a * mapT1.xyz + b * mapT2.xyz;
+      const vec3 ad = abs(d);
+      int axis = ad.y > ad.x ? 1 : 0;
+      if (ad.z > ad[axis]) axis = 2;
+      const int face = axis * 2 + (d[axis] < 0.0 ? 1 : 0);
+      if (face != key.x) continue;
+      const float m = ad[axis];
+      const float fu = clamp(d[(axis + 1) % 3] / m, -1.0, 1.0);
+      const float fv = clamp(d[(axis + 2) % 3] / m, -1.0, 1.0);
+      const int cx = clamp(int(floor((fu + 1.0) * 0.5 * float(cells))), 0, cells - 1);
+      const int cz = clamp(int(floor((fv + 1.0) * 0.5 * float(cells))), 0, cells - 1);
+      if (cx == gx && cz == gz) putMap(ix, iz, vals);
     }
   }
 }
@@ -565,6 +594,6 @@ void main() {
   if (group >= wetTiles) return;
   const int tid = int(wetList[group]);
   if (PASS == P_MESH) meshTile(tid);
-  else if (PASS == P_GRID) gridTile(tid);
+  else if (PASS == P_GRID) mapTile(tid);
   else surfTile(tid);
 }

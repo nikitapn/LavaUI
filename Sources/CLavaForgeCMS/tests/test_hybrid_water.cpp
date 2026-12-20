@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <vector>
@@ -795,6 +796,108 @@ std::vector<SurfaceVertex> toVertices(const VolumeSurface& s) {
   return out;
 }
 
+// water.glsl's floodMapDepth / floodMapInside on the CPU, over a map's bytes:
+// what the renderer will read from the publication.
+struct MapReader {
+  const VolumeGrid& g;
+  const float* f;
+  MapReader(const VolumeGrid& grid, const std::vector<u8>& bytes)
+      : g(grid), f(reinterpret_cast<const float*>(bytes.data())) {}
+  float texel(u32 x, u32 y) const { return f[size_t(y) * g.width + x]; }
+  bool coord(const vec3& p, double& u, double& v, double& hgt) const {
+    u = p.x, v = p.z, hgt = p.y;
+    if (texel(0, 0) < 1.5f) return true;
+    const vec3 c(texel(1, 0), texel(2, 0), texel(3, 0));
+    const vec3 t1(texel(4, 0), texel(5, 0), texel(6, 0));
+    const vec3 t2(texel(7, 0), texel(8, 0), texel(9, 0));
+    const float w = float(hlslpp::dot(p, c)), len = float(hlslpp::length(p));
+    if (!(w > 0.5f * len)) return false;
+    u = float(hlslpp::dot(p, t1)) / w, v = float(hlslpp::dot(p, t2)) / w, hgt = len;
+    return true;
+  }
+  double cell(i64 ix, i64 iz, double hgt, double margin) const {
+    if (ix < 0 || iz < 0 || ix >= i64(g.cells[0]) || iz >= i64(g.cells[2])) return 0.0;
+    const u32 x = u32(4 * ix), y = u32(iz + 1);
+    const double f0 = texel(x, y), s0 = texel(x + 1, y), f1 = texel(x + 2, y), s1 = texel(x + 3, y);
+    if (hgt < s0 && hgt >= f0) return s0 - hgt;
+    if (hgt < s1 && hgt >= f1) return s1 - hgt;
+    if (hgt < s0 && hgt >= f0 - margin) return s0 - hgt;
+    if (hgt < s1 && hgt >= f1 - margin) return s1 - hgt;
+    return 0.0;
+  }
+  double depth(const vec3& p) const {
+    double u, v, hgt;
+    if (!coord(p, u, v, hgt)) return 0.0;
+    const double h = g.cell;
+    const double cu = (u - double(g.origin[0]) * h) / h - 0.5, cv = (v - double(g.origin[2]) * h) / h - 0.5;
+    const i64 i = i64(std::floor(cu)), j = i64(std::floor(cv));
+    const double fx = cu - double(i), fz = cv - double(j), m = 1.0 + h;
+    const double a = cell(i, j, hgt, m) * (1 - fx) + cell(i + 1, j, hgt, m) * fx;
+    const double b = cell(i, j + 1, hgt, m) * (1 - fx) + cell(i + 1, j + 1, hgt, m) * fx;
+    return a * (1 - fz) + b * fz;
+  }
+  size_t wetCells() const {
+    size_t n = 0;
+    for (u32 z = 0; z < g.cells[2]; ++z)
+      for (u32 x = 0; x < g.cells[0]; ++x) n += texel(4 * x + 1, z + 1) > -1e30f;
+    return n;
+  }
+};
+
+// Every wet column's depth against the map's at its floor, as the renderer
+// samples the ground. The map reads between cells, so where neighbouring
+// surfaces differ (planet cells do not line up with columns) its depth may
+// stray by that much: each column may be off by its own surface's roughness
+// against its eight neighbours, plus 5 cm. Flat cells on columns read exactly.
+void checkMapDepths(HybridWater& hw, const VolumeGrid& g, const std::vector<u8>& bytes, const char* name) {
+  const MapReader map(g, bytes);
+  auto& swe = hw.swe();
+  swe.syncWetTiles();
+  constexpr i32 kSide = LayeredFlow::kTileSide;
+  double errSum = 0.0, roughSum = 0.0;
+  size_t n = 0, off = 0;
+  swe.forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+    if (!v.hasWater) return;
+    // The top water layer of each column: floor and surface.
+    std::array<float, LayeredFlow::kTileCols> floor{}, surf{};
+    surf.fill(-1e30f);
+    for (u32 c = 0; c < LayeredFlow::kTileCols; ++c)
+      for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+        const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
+        if (!(L.flags & LayeredFlow::kLayerValid)) break;
+        if (L.flags & LayeredFlow::kLayerBoundary) continue;
+        const double depth = double(L.waterQ) * HybridWater::kQuantum / double((*v.area)[c]);
+        if (depth <= 0.005 || (L.floorY < floor[c] && surf[c] > -1e30f)) continue;
+        floor[c] = L.floorY;
+        surf[c] = float(std::min(double(L.floorY) + depth, double(L.ceilY)));
+      }
+    for (i32 lz = 1; lz < kSide - 1; ++lz)
+      for (i32 lx = 1; lx < kSide - 1; ++lx) {
+        const u32 c = u32(lz * kSide + lx);
+        if (surf[c] - floor[c] < 0.5f) continue; // thin edges blend with dry neighbours
+        double rough = 0.0;
+        bool inner = true;
+        for (i32 dz = -1; dz <= 1; ++dz)
+          for (i32 dx = -1; dx <= 1; ++dx) {
+            const u32 nc = u32((lz + dz) * kSide + lx + dx);
+            inner = inner && surf[nc] > -1e30f;
+            rough = std::max(rough, std::abs(double(surf[nc]) - double(surf[c])));
+          }
+        if (!inner) continue;
+        const double got = map.depth(swe.worldPos(v.key, lx + 0.5, lz + 0.5, double(floor[c]) + 0.01));
+        const double err = std::abs(got - (double(surf[c]) - double(floor[c]) - 0.01));
+        errSum += err;
+        roughSum += rough;
+        off += err > rough + 0.05;
+        ++n;
+      }
+  }, false);
+  ASSERT_GT(n, 0u) << name;
+  std::printf("[optical map] %s: %zu columns, mean depth error %.3f m (surface roughness %.3f m), %zu beyond it\n",
+              name, n, errSum / double(n), roughSum / double(n), off);
+  EXPECT_LE(off, n / 100) << name;
+}
+
 // The GPU publication against the CPU mesher and grid on the same state.
 void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const char* name) {
   auto draw = hw.buildDraw(focus, VK_QUEUE_FAMILY_IGNORED);
@@ -808,15 +911,21 @@ void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const cha
   const VolumeGrid cpuGrid = hw.buildGrid(focus, 256);
   const auto gpu = summarize(gv, gi, flat);
   const auto cpu = summarize(toVertices(cpuMesh), cpuMesh.indices, flat);
-  size_t gridDiff = 0, gpuWet = 0, cpuWet = 0;
+  // The optical map: the same header, and the same four floats per cell.
   ASSERT_EQ(grid.size(), cpuGrid.rgba.size()) << name;
-  for (size_t i = 0; i < grid.size(); ++i) {
-    gpuWet += grid[i] != 0;
-    cpuWet += cpuGrid.rgba[i] != 0;
-    if (std::abs(int(grid[i]) - int(cpuGrid.rgba[i])) > 1) ++gridDiff;
-  }
+  ASSERT_TRUE(draw->grid.map) << name;
+  const MapReader gpuMap(draw->grid, grid), cpuMap(cpuGrid, cpuGrid.rgba);
+  for (u32 i = 0; i < 10; ++i) EXPECT_EQ(gpuMap.texel(i, 0), cpuMap.texel(i, 0)) << name;
+  size_t gridDiff = 0;
+  const size_t gpuWet = gpuMap.wetCells(), cpuWet = cpuMap.wetCells();
+  for (u32 z = 1; z < cpuGrid.height; ++z)
+    for (u32 x = 0; x < cpuGrid.width; ++x)
+      if (std::abs(double(gpuMap.texel(x, z)) - double(cpuMap.texel(x, z))) > 2e-3) {
+        ++gridDiff;
+        x |= 3; // one per cell
+      }
   std::printf("[GPU mesh] %s: GPU %zu tris %.2f m^2 (%zu verts, %zu against normals) | CPU %zu tris %.2f m^2 "
-              "(%zu verts, %zu against normals) | grid cells %zu vs %zu, %zu differ by >1\n",
+              "(%zu verts, %zu against normals) | map cells %zu vs %zu, %zu differ\n",
               name, gpu.triangles, gpu.area, gv.size(), gpu.againstNormals, cpu.triangles, cpu.area,
               cpuMesh.positions.size(), cpu.againstNormals, gpuWet, cpuWet, gridDiff);
   EXPECT_EQ(gpu.badIndex, 0u) << name;
@@ -826,6 +935,7 @@ void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const cha
   EXPECT_NEAR(gpu.area, cpu.area, std::max(1e-3 * cpu.area, 0.01)) << name;
   EXPECT_LE(gridDiff, cpuWet / 1000) << name;
   EXPECT_NEAR(double(gpuWet), double(cpuWet), double(cpuWet) / 1000.0 + 1.0) << name;
+  checkMapDepths(hw, draw->grid, grid, name);
 }
 
 } // namespace
@@ -879,6 +989,15 @@ TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
     hw.advance(6);
     ASSERT_EQ(hw.stats().mpmParticles, 0u);
     compareDrawWithCpu(hw, vec3(R, 0, 0), false, "planet sea");
+    // Settled, the sea reads its depth from the map as the columns hold it.
+    hw.advance(80);
+    auto draw = hw.buildDraw(vec3(R, 0, 0), VK_QUEUE_FAMILY_IGNORED);
+    ASSERT_TRUE(draw);
+    std::vector<SurfaceVertex> v;
+    std::vector<u32> i;
+    std::vector<u8> bytes;
+    hw.gpuSwe()->readDraw(*draw, v, i, bytes);
+    checkMapDepths(hw, draw->grid, bytes, "planet sea, settled");
   }
   EXPECT_EQ(test::gValidationErrors, 0);
 }
@@ -1016,10 +1135,10 @@ TEST(CmsHybridWater, GpuMeshLevelOfDetailKeepsTheSurface) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
-TEST(CmsHybridWater, OpticalGridCoversAWideFloodFromAnyEye) {
+TEST(CmsHybridWater, OpticalMapCoversAWideFloodFromAnyEye) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;
-  // The renderer tints what lies behind water from this grid; water outside
+  // The renderer tints what lies behind water from this map; water outside
   // it draws clear. A 512 m flood once got a 256 m box around the eye, and a
   // box centred on the eye's height when seen from high up.
   auto valley = [](const vec3& p) {
@@ -1038,36 +1157,75 @@ TEST(CmsHybridWater, OpticalGridCoversAWideFloodFromAnyEye) {
     auto draw = hw.buildDraw(eye, VK_QUEUE_FAMILY_IGNORED);
     ASSERT_TRUE(draw);
     const VolumeGrid& g = draw->grid;
+    ASSERT_TRUE(g.map);
     std::vector<SurfaceVertex> v;
     std::vector<u32> i;
     std::vector<u8> bytes;
     hw.gpuSwe()->readDraw(*draw, v, i, bytes);
     const double h = g.cell;
-    // Columns (x, z) of the grid holding any water.
-    size_t wetColumns = 0;
-    const u32 nx = g.cells[0], ny = g.cells[1], nz = g.cells[2], tileW = nx >> 2;
-    for (u32 z = 0; z < nz; ++z)
-      for (u32 x = 0; x < nx; ++x) {
-        bool wet = false;
-        for (u32 y = 0; y < ny && !wet; ++y) {
-          const size_t tx = (z % g.tiles) * tileW + (x >> 2), ty = (z / g.tiles) * ny + y;
-          wet = bytes[(ty * g.width + tx) * 4 + (x & 3)] != 0;
-        }
-        wetColumns += wet;
-      }
+    const MapReader map(g, bytes);
+    const size_t wet = map.wetCells();
     const double expected = double(hw.stats().wetColumns) / (h * h);
-    std::printf("[optical grid] eye (%.0f, %.0f, %.0f): %u x %u x %u cells of %.0f m, x [%.0f, %.0f] y [%.0f, %.0f] "
-                "z [%.0f, %.0f], %zu wet columns (%.0f expected)\n",
-                float(eye.x), float(eye.y), float(eye.z), nx, ny, nz, h, double(g.origin[0]) * h,
-                double(g.origin[0] + i64(nx)) * h, double(g.origin[1]) * h, double(g.origin[1] + i64(ny)) * h,
-                double(g.origin[2]) * h, double(g.origin[2] + i64(nz)) * h, wetColumns, expected);
+    std::printf("[optical map] eye (%.0f, %.0f, %.0f): %u x %u cells of %.0f m, x [%.0f, %.0f] z [%.0f, %.0f], "
+                "%zu wet (%.0f expected)\n",
+                float(eye.x), float(eye.y), float(eye.z), g.cells[0], g.cells[2], h, double(g.origin[0]) * h,
+                double(g.origin[0] + i64(g.cells[0])) * h, double(g.origin[2]) * h,
+                double(g.origin[2] + i64(g.cells[2])) * h, wet, expected);
+    EXPECT_EQ(g.tiles, 0u);
+    EXPECT_EQ(g.cells[1], 0u);
+    EXPECT_EQ(g.height, g.cells[2] + 1);
+    EXPECT_EQ(h, 1.0); // 512 m of columns fit at full resolution
     EXPECT_LE(double(g.origin[0]) * h, 0.0);
-    EXPECT_GE(double(g.origin[0] + i64(nx)) * h, 512.0);
+    EXPECT_GE(double(g.origin[0] + i64(g.cells[0])) * h, 512.0);
     EXPECT_LE(double(g.origin[2]) * h, 0.0);
-    EXPECT_GE(double(g.origin[2] + i64(nz)) * h, 512.0);
-    EXPECT_LE(double(g.origin[1]) * h, 1.0); // the water, not the eye
-    EXPECT_GE(double(g.origin[1] + i64(ny)) * h, 3.0);
-    EXPECT_GT(double(wetColumns), 0.9 * expected);
+    EXPECT_GE(double(g.origin[2] + i64(g.cells[2])) * h, 512.0);
+    EXPECT_GT(double(wet), 0.98 * expected);
+    EXPECT_LT(double(wet), 1.02 * expected);
+    checkMapDepths(hw, g, bytes, "wide flood");
   }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, OpticalMapKeepsColumnResolutionOverRelief) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Pools on four terraces 30 m apart: a box of cells spanning their 90 m
+  // of relief went coarse and stepped; the map keeps one cell per column
+  // and the depth over each terrace, and leaves the rock under it dry.
+  auto terraces = [](const vec3& p) { return float(p.y) - 30.0f * std::floor(float(p.x) / 128.0f); };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 120.0;
+  HybridWater hw(terraces, s, &test::headless().ctx);
+  for (int t = 0; t < 4; ++t)
+    hw.fillBox({128.0 * t + 8.0, 30.0 * t - 1.0, 0.0}, {128.0 * t + 120.0, 30.0 * t + 2.0, 512.0});
+  hw.advance(2);
+  auto draw = hw.buildDraw(vec3(256, 200, 256), VK_QUEUE_FAMILY_IGNORED);
+  ASSERT_TRUE(draw);
+  std::vector<SurfaceVertex> v;
+  std::vector<u32> i;
+  std::vector<u8> bytes;
+  hw.gpuSwe()->readDraw(*draw, v, i, bytes);
+  const VolumeGrid& g = draw->grid;
+  ASSERT_TRUE(g.map);
+  EXPECT_EQ(g.cell, 1.0);
+  const MapReader map(g, bytes);
+  for (int t = 0; t < 4; ++t) {
+    const float x = 128.0f * float(t) + 64.0f, floor = 30.0f * float(t);
+    EXPECT_NEAR(map.depth(vec3(x, floor + 0.01f, 256.0f)), 1.99, 0.05) << "terrace " << t;
+    EXPECT_EQ(map.depth(vec3(x, floor + 2.5f, 256.0f)), 0.0) << "above terrace " << t;
+    EXPECT_EQ(map.depth(vec3(x, floor - 12.0f, 256.0f)), 0.0) << "under terrace " << t;
+  }
+  checkMapDepths(hw, g, bytes, "terraces");
+  // The CPU fill reads the same, to float rounding.
+  const VolumeGrid cpu = hw.buildGrid(vec3(256, 200, 256));
+  ASSERT_EQ(cpu.rgba.size(), bytes.size());
+  const MapReader cpuMap(cpu, cpu.rgba);
+  double worst = 0.0;
+  for (u32 y = 0; y < g.height; ++y)
+    for (u32 x = 0; x < g.width; ++x)
+      worst = std::max(worst, std::abs(double(cpuMap.texel(x, y)) - double(map.texel(x, y))));
+  EXPECT_LT(worst, 2e-3);
   EXPECT_EQ(test::gValidationErrors, 0);
 }

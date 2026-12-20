@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <unordered_map>
 
@@ -982,195 +983,287 @@ std::unique_ptr<GpuFloodDraw> HybridWater::buildDraw(const vec3& focus, u32 grap
   return gpuSwe_->draw(*swe_, layout, splash, graphicsFamily, focus, set_.meshLodNear);
 }
 
+namespace {
+
+// The optical map's projection (HybridWater::gridLayout). Flat: map metres
+// are x and z. Planet: a gnomonic projection onto the plane tangent at
+// `centre`, scaled to metres at the datum. Gnomonic maps great circles to
+// straight lines, so a cube-face column is a convex quad in the map and the
+// box of its corners holds every cell it can own.
+struct MapProjection {
+  bool planet = false;
+  double radius = 0.0;
+  double c[3] = {0.0, 1.0, 0.0}, t1[3] = {1.0, 0.0, 0.0}, t2[3] = {0.0, 0.0, 1.0};
+
+  static MapProjection around(double x, double y, double z, double radius) {
+    MapProjection p;
+    p.planet = true;
+    p.radius = radius;
+    const double len = std::sqrt(x * x + y * y + z * z);
+    p.c[0] = x / len, p.c[1] = y / len, p.c[2] = z / len;
+    // Any tangent pair: the renderer reads it from the header.
+    const double ref[3] = {std::abs(p.c[1]) < 0.9 ? 0.0 : 1.0, std::abs(p.c[1]) < 0.9 ? 1.0 : 0.0, 0.0};
+    double a[3] = {ref[1] * p.c[2] - ref[2] * p.c[1], ref[2] * p.c[0] - ref[0] * p.c[2],
+                   ref[0] * p.c[1] - ref[1] * p.c[0]};
+    const double al = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    for (double& v : a) v /= al;
+    p.t1[0] = a[0], p.t1[1] = a[1], p.t1[2] = a[2];
+    p.t2[0] = p.c[1] * a[2] - p.c[2] * a[1];
+    p.t2[1] = p.c[2] * a[0] - p.c[0] * a[2];
+    p.t2[2] = p.c[0] * a[1] - p.c[1] * a[0];
+    return p;
+  }
+
+  // Map metres of a point; false past 60 degrees from the centre, where the
+  // projection stretches a column over too many cells.
+  bool project(double x, double y, double z, double& u, double& v) const {
+    if (!planet) {
+      u = x, v = z;
+      return true;
+    }
+    const double w = c[0] * x + c[1] * y + c[2] * z;
+    if (!(w > 0.5 * std::sqrt(x * x + y * y + z * z))) return false;
+    u = radius * (t1[0] * x + t1[1] * y + t1[2] * z) / w;
+    v = radius * (t2[0] * x + t2[1] * y + t2[2] * z) / w;
+    return true;
+  }
+};
+
+i64 floorDiv(i64 a, i64 b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+
+// The map's per-cell values for one column: the floor and surface of its top
+// two water layers, highest first, -FLT_MAX where there is none. Boundary
+// layers are the lakes', which draw themselves (the mesh skips them too).
+template <class Layers>
+void columnMapValues(const Layers& layers, u32 c, double area, double lift, float out[4]) {
+  out[0] = out[1] = out[2] = out[3] = -std::numeric_limits<float>::max();
+  float best[2] = {-std::numeric_limits<float>::max(), -std::numeric_limits<float>::max()};
+  for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+    const auto& L = layers[c * LayeredFlow::kMaxLayers + k];
+    if (!(L.flags & LayeredFlow::kLayerValid)) break;
+    if (L.flags & LayeredFlow::kLayerBoundary) continue;
+    const double depth = double(L.waterQ) * LayeredFlow::kQuantum / area;
+    if (depth <= 0.005) continue;
+    const float floor = float(double(L.floorY) + lift);
+    const float surf = float(std::min(double(L.floorY) + depth, double(L.ceilY)) + lift);
+    if (floor > best[0]) {
+      best[1] = best[0], out[2] = out[0], out[3] = out[1];
+      best[0] = floor, out[0] = floor, out[1] = surf;
+    } else if (floor > best[1]) {
+      best[1] = floor, out[2] = floor, out[3] = surf;
+    }
+  }
+}
+
+} // namespace
+
 VolumeGrid HybridWater::gridLayout(const vec3& focus, u32 limit) const {
-  // The grid is how the renderer tints what lies behind the water (its
-  // floodPath): water outside it draws clear. A 256-cell box of columns
-  // covered only 256 m around the eye, and centred a tall box on the eye's
-  // height, so a wide flood, or one seen from high up, turned transparent
-  // with distance. Coarser cells cover the whole flood instead, up to eight
-  // columns a cell; only past that is the box cropped around the eye.
+  // The map is how the renderer tints what lies behind the water (its
+  // floodPath): water outside it draws clear. A 3D box of cells had to span
+  // the flood's whole elevation range, so a flood over large relief got
+  // cells metres tall and read blocky and dark. Per column, the floor and
+  // surface of its water give the depth over any ground exactly, at a cost
+  // that does not grow with relief. Cells double up to eight columns before
+  // the map is cropped around the eye.
   VolumeGrid g;
   if (!swe_->hasAnyWater()) return g;
   const auto boxes = swe_->cachedWetBoxes();
   if (boxes.empty()) return g;
-  double loX = 1e30, loZ = 1e30, hiX = -1e30, hiZ = -1e30;
-  for (const auto& b : boxes) {
-    loX = std::min(loX, double(b[0]));
-    loZ = std::min(loZ, double(b[2]));
-    hiX = std::max(hiX, double(b[3]));
-    hiZ = std::max(hiZ, double(b[5]));
-  }
-  if (!(hiX > loX && hiZ > loZ)) return g;
+  const bool planet = swe_->isPlanet();
+  const u32 maxAxis = 8 * limit;
+  const u64 maxCells = 16ull * limit * limit; // 16 MiB at the default 256
 
-  // `limit` cubed cells at most, as before, but floods are wide and thin:
-  // a horizontal axis may run to 4 * limit cells, and the texture's sides
-  // stay within 16384 texels.
-  double loYAll = 1e30, hiYAll = -1e30;
-  for (const auto& b : boxes) {
-    loYAll = std::min(loYAll, double(b[1]));
-    hiYAll = std::max(hiYAll, double(b[4]));
-  }
-  const u64 cellBudget = u64(limit) * limit * limit;
-  const u32 axisLimit = 4 * limit;
-  const auto fits = [&](double cell) {
-    const u64 cx = u64(std::ceil((hiX - loX) / cell)) + 1, cz = u64(std::ceil((hiZ - loZ) / cell)) + 1;
-    const u64 cy = std::min<u64>(u64(std::ceil((hiYAll - loYAll) / cell)) + 1, limit);
-    const u64 tiles = u64(std::ceil(std::sqrt(double(cz))));
-    return cx <= axisLimit && cz <= axisLimit && cx * cy * cz <= cellBudget && tiles * ((cx + 3) / 4) <= 16384 &&
-           ((cz + tiles - 1) / tiles) * cy <= 16384;
+  double loU = 1e30, loV = 1e30, hiU = -1e30, hiV = -1e30;
+  const auto extent = [&](const MapProjection& pr) {
+    loU = loV = 1e30, hiU = hiV = -1e30;
+    bool all = true;
+    for (const auto& b : boxes) {
+      for (u32 corner = 0; corner < 8; ++corner) {
+        double u, v;
+        if (!pr.project(b[(corner & 1) ? 3 : 0], b[(corner & 2) ? 4 : 1], b[(corner & 4) ? 5 : 2], u, v)) {
+          all = false;
+          continue;
+        }
+        loU = std::min(loU, u), hiU = std::max(hiU, u);
+        loV = std::min(loV, v), hiV = std::max(hiV, v);
+      }
+    }
+    return all && hiU >= loU && hiV >= loV;
   };
-  double h = set_.spacing;
-  while (!fits(h) && h < 8.0 * set_.spacing) h *= 2.0;
+  const auto fits = [&](double cell) {
+    const u64 cx = u64(std::ceil((hiU - loU) / cell)) + 1, cz = u64(std::ceil((hiV - loV) / cell)) + 1;
+    return cx <= maxAxis && cz <= maxAxis && cx * cz <= maxCells;
+  };
+  const double maxCell = 8.0 * set_.spacing;
 
-  const auto clampAxis = [&](double lo, double hi, double centre, u32 cap) -> std::pair<i64, u32> {
+  MapProjection pr;
+  if (planet) {
+    // Centred on the water when all of it fits, else under the eye.
+    double sx = 0.0, sy = 0.0, sz = 0.0;
+    for (const auto& b : boxes) {
+      const double cx = 0.5 * (b[0] + b[3]), cy = 0.5 * (b[1] + b[4]), cz = 0.5 * (b[2] + b[5]);
+      const double l = std::sqrt(cx * cx + cy * cy + cz * cz);
+      if (l > 0.0) sx += cx / l, sy += cy / l, sz += cz / l;
+    }
+    const double fl = std::sqrt(double(focus.x) * focus.x + double(focus.y) * focus.y + double(focus.z) * focus.z);
+    const bool water = sx * sx + sy * sy + sz * sz > 1e-12;
+    if (!water && !(fl > 0.0)) return g;
+    pr = water ? MapProjection::around(sx, sy, sz, swe_->settings().planetRadius)
+               : MapProjection::around(focus.x, focus.y, focus.z, swe_->settings().planetRadius);
+    if (!extent(pr) || !fits(maxCell)) {
+      if (fl > 0.0) pr = MapProjection::around(focus.x, focus.y, focus.z, swe_->settings().planetRadius);
+      if (!extent(pr)) return g; // nothing within 60 degrees of the eye
+    }
+  } else if (!extent(pr)) {
+    return g;
+  }
+  double fu = 0.0, fv = 0.0;
+  if (!pr.project(focus.x, focus.y, focus.z, fu, fv)) fu = 0.5 * (loU + hiU), fv = 0.5 * (loV + hiV);
+
+  double h = set_.spacing;
+  u32 shift = 0;
+  while (!fits(h) && shift < 3) h *= 2.0, ++shift;
+
+  const auto clampAxis = [&](double lo, double hi, double centre) -> std::pair<i64, u32> {
     i64 c0 = i64(std::floor(lo / h));
-    const i64 c1 = i64(std::ceil(hi / h));
-    u32 n = u32(std::max<i64>(1, c1 - c0));
-    if (n > cap) {
-      c0 = i64(std::floor(centre / h)) - i64(cap / 2);
-      n = cap;
+    const i64 c1 = i64(std::floor(hi / h)) + 1;
+    u32 n = u32(std::max<i64>(4, c1 - c0));
+    if (n > maxAxis) {
+      c0 = i64(std::floor(centre / h)) - i64(maxAxis / 2);
+      n = maxAxis;
     }
     return {c0, n};
   };
-  auto [ox, nx] = clampAxis(loX, hiX, double(focus.x), axisLimit);
-  auto [oz, nz] = clampAxis(loZ, hiZ, double(focus.z), axisLimit);
-
-  // Vertically, only the water under that footprint counts. If it is still
-  // taller than the box, centre on the water nearest the eye.
-  const double fx0 = double(ox) * h, fx1 = double(ox + i64(nx)) * h;
-  const double fz0 = double(oz) * h, fz1 = double(oz + i64(nz)) * h;
-  double loY = 1e30, hiY = -1e30, nearY = 0.0, nearD = 1e300;
-  for (const auto& b : boxes) {
-    if (double(b[3]) <= fx0 || double(b[0]) >= fx1 || double(b[5]) <= fz0 || double(b[2]) >= fz1) continue;
-    loY = std::min(loY, double(b[1]));
-    hiY = std::max(hiY, double(b[4]));
-    const double cx = 0.5 * double(b[0] + b[3]) - double(focus.x), cz = 0.5 * double(b[2] + b[5]) - double(focus.z);
-    const double d2 = cx * cx + cz * cz;
-    if (d2 < nearD) {
-      nearD = d2;
-      nearY = 0.5 * double(b[1] + b[4]);
-    }
+  auto [ox, nx] = clampAxis(loU, hiU, fu);
+  auto [oz, nz] = clampAxis(loV, hiV, fv);
+  // A cropped axis can leave the other too long for the budget.
+  if (u64(nx) * nz > maxCells) {
+    const u32 cap = u32(maxCells / nx);
+    oz = i64(std::floor(fv / h)) - i64(cap / 2);
+    nz = cap;
   }
-  if (!(hiY > loY)) return g;
-  auto [oy, ny] = clampAxis(loY, hiY, nearY, limit);
-  // A cropped footprint can still be too many cells for a tall box.
-  while (u64(nx) * ny * nz > cellBudget && ny > 1) ny = std::max<u32>(1, ny / 2), oy = i64(std::floor(nearY / h)) - i64(ny / 2);
-  nx = (nx + 3u) & ~3u; // 4 cells per RGBA8 texel along x
 
-  g.origin = {ox, oy, oz};
-  g.cells = {nx, ny, nz};
+  g.map = true;
+  g.origin = {ox, 0, oz};
+  g.cells = {nx, 0, nz};
   g.cell = h;
-  g.tiles = std::max(1u, u32(std::ceil(std::sqrt(double(nz)))));
-  const u32 rows = (nz + g.tiles - 1u) / g.tiles;
-  g.width = g.tiles * (nx >> 2);
-  g.height = rows * ny;
+  g.shift = shift;
+  g.tiles = 0;
+  g.width = 4 * nx;
+  g.height = nz + 1;
+  g.header[0] = planet ? 2.0f : 1.0f;
+  for (int i = 0; i < 3; ++i) {
+    g.header[1 + i] = float(pr.c[i]);
+    g.header[4 + i] = float(pr.t1[i] * pr.radius);
+    g.header[7 + i] = float(pr.t2[i] * pr.radius);
+  }
   return g;
 }
 
 VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
+  // The GPU's fill (layered_mesh.comp's mapTile) on the CPU: each column
+  // writes the cells whose centres its footprint holds, so every cell has
+  // one writer, coarse cells and coarse tiles alike.
   VolumeGrid g = gridLayout(focus, limit);
   if (!g.width) return g;
-  g.rgba.assign(size_t(g.width) * size_t(g.height) * 4, 0u);
-  const double h = g.cell > 0.0 ? g.cell : set_.spacing;
-  const i64 ox = g.origin[0], oy = g.origin[1], oz = g.origin[2];
-  const u32 nx = g.cells[0], ny = g.cells[1], nz = g.cells[2];
-  const u32 tileW = nx >> 2;
-  swe_->syncWetTiles();
-  if (!swe_->isPlanet()) {
-    parallelFor(nz, [&](size_t z) {
-      for (u32 x = 0; x < nx; ++x) {
-        const double cx = (double(ox + i64(x)) + 0.5) * h;
-        const double cz = (double(oz + i64(z)) + 0.5) * h;
-        LayeredFlow::ColumnSample cols[LayeredFlow::kMaxLayers];
-        const u32 n = swe_->sampleColumnFast(cx, cz, cols);
-        if (!n) continue;
-        for (u32 k = 0; k < n; ++k) {
-          if (cols[k].depth <= 0.005f) continue;
-          const float bot = cols[k].floorY;
-          const float top = std::min(bot + cols[k].depth, cols[k].ceilY);
-          const i64 y0 = std::max<i64>(0, i64(std::floor(double(bot) / h)) - oy);
-          const i64 y1 = std::min<i64>(i64(ny) - 1, i64(std::floor(double(top) / h)) - oy);
-          for (i64 y = y0; y <= y1; ++y) {
-            const float cellBot = float(double(oy + y) * h);
-            const float cellTop = cellBot + float(h);
-            const float frac = std::clamp((std::min(top, cellTop) - std::max(bot, cellBot)) / float(h), 0.0f, 1.0f);
-            const u8 val = u8(std::lround(frac * 255.0f));
-            const size_t tx = (z % g.tiles) * tileW + (x >> 2);
-            const size_t ty = (z / g.tiles) * ny + size_t(y);
-            u8& dst = g.rgba[(ty * g.width + tx) * 4 + (x & 3)];
-            dst = std::max(dst, val);
-          }
-        }
-      }
-    });
-  } else {
-    // Planet mode: cull wet tiles outside the camera-centered optical grid box and
-    // stamp radial water spans in parallel across CPU cores.
-    const double gLoX = double(ox) * h, gHiX = double(ox + i64(nx)) * h;
-    const double gLoY = double(oy) * h, gHiY = double(oy + i64(ny)) * h;
-    const double gLoZ = double(oz) * h, gHiZ = double(oz + i64(nz)) * h;
-
-    std::vector<LayeredFlow::MeshTileView> visTiles;
-    swe_->forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
-      if (!v.hasWater) return;
-      const double midElev = 0.5 * (double(v.minFloorY) + double(v.maxCeilY));
-      const vec3 cPos = swe_->worldPos(v.key, 8.0, 8.0, midElev);
-      const double halfH = 0.5 * std::max(double(v.maxCeilY) - double(v.minFloorY), 0.0);
-      const double rad = double(LayeredFlow::kTileSide) * v.spacing + halfH + 32.0;
-      if (double(cPos.x) + rad < gLoX || double(cPos.x) - rad > gHiX ||
-          double(cPos.y) + rad < gLoY || double(cPos.y) - rad > gHiY ||
-          double(cPos.z) + rad < gLoZ || double(cPos.z) - rad > gHiZ)
-        return;
-      visTiles.push_back(v);
-    }, false);
-
-    parallelFor(visTiles.size(), [&](size_t ti) {
-      const auto& v = visTiles[ti];
-      const double step = 0.5 * h;
-      for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
-        for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
-          const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
-          const double area = double((*v.area)[c]);
-          bool colHasWater = false;
-          for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
-            const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
-            if ((L.flags & LayeredFlow::kLayerValid) && !(L.flags & LayeredFlow::kLayerBoundary) && L.waterQ > 0) {
-              colHasWater = true;
-              break;
-            }
-          }
-          if (!colHasWater) continue;
-          vec3 datumPos, upDir;
-          swe_->columnRay(v.key, double(lx) + 0.5, double(lz) + 0.5, datumPos, upDir);
-          for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
-            const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
-            if (!(L.flags & LayeredFlow::kLayerValid) || (L.flags & LayeredFlow::kLayerBoundary) || L.waterQ == 0)
-              continue;
-            const double depth = double(L.waterQ) * kQuantum / area;
-            if (depth <= 0.005) continue;
-            const double bot = double(L.floorY);
-            const double top = std::min(bot + depth, double(L.ceilY));
-            const u32 steps = std::max(1u, u32(std::ceil((top - bot) / step)));
-            const double ds = (top - bot) / double(steps);
-            const u8 val = u8(std::clamp(std::lround(std::min(1.0, depth / h) * 255.0), 1l, 255l));
-            for (u32 s = 0; s <= steps; ++s) {
-              const double elev = bot + ds * double(s);
-              const vec3 p = datumPos + upDir * float(elev);
-              const i64 ix = i64(std::floor(double(p.x) / h)) - ox;
-              const i64 iy = i64(std::floor(double(p.y) / h)) - oy;
-              const i64 iz = i64(std::floor(double(p.z) / h)) - oz;
-              if (ix < 0 || ix >= i64(nx) || iy < 0 || iy >= i64(ny) || iz < 0 || iz >= i64(nz)) continue;
-              const size_t tx = (size_t(iz) % g.tiles) * tileW + (size_t(ix) >> 2);
-              const size_t ty = (size_t(iz) / g.tiles) * ny + size_t(iy);
-              u8& dst = g.rgba[(ty * g.width + tx) * 4 + (size_t(ix) & 3)];
-              u8 cur = __atomic_load_n(&dst, __ATOMIC_RELAXED);
-              while (cur < val && !__atomic_compare_exchange_n(&dst, &cur, val, true, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
-            }
-          }
-        }
-      }
-    });
+  g.rgba.resize(size_t(g.width) * size_t(g.height) * 4);
+  float* cells = reinterpret_cast<float*>(g.rgba.data());
+  std::fill(cells, cells + size_t(g.width) * g.height, -std::numeric_limits<float>::max());
+  std::fill(cells, cells + g.width, 0.0f);
+  std::memcpy(cells, g.header.data(), sizeof(g.header));
+  float* data = cells + g.width;
+  const i64 ox = g.origin[0], oz = g.origin[2];
+  const i64 nx = g.cells[0], nz = g.cells[2];
+  const u32 shift = g.shift;
+  const double h = g.cell;
+  const bool planet = swe_->isPlanet();
+  const double radius = swe_->settings().planetRadius;
+  MapProjection pr;
+  if (planet) {
+    pr.planet = true;
+    pr.radius = radius;
+    for (int i = 0; i < 3; ++i) {
+      pr.c[i] = g.header[1 + i];
+      pr.t1[i] = g.header[4 + i] / radius;
+      pr.t2[i] = g.header[7 + i] / radius;
+    }
   }
+  const i32 faceCells = i32(swe_->settings().planetFaceTiles * u32(LayeredFlow::kTileSide));
+
+  swe_->syncWetTiles();
+  std::vector<LayeredFlow::MeshTileView> wet;
+  swe_->forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+    if (v.hasWater) wet.push_back(v);
+  }, false);
+
+  parallelFor(wet.size(), [&](size_t ti) {
+    const auto& v = wet[ti];
+    for (i32 lz = 0; lz < LayeredFlow::kTileSide; ++lz) {
+      for (i32 lx = 0; lx < LayeredFlow::kTileSide; ++lx) {
+        const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
+        float values[4];
+        columnMapValues(*v.layers, c, double((*v.area)[c]), planet ? radius : 0.0, values);
+        const auto put = [&](i64 ix, i64 iz) {
+          std::memcpy(data + size_t(iz) * size_t(4 * nx) + size_t(4 * ix), values, sizeof(values));
+        };
+        if (!planet) {
+          // In half columns: the footprint [a, b) and cell centres, exactly.
+          const i64 gx = i64(v.key.tx) * LayeredFlow::kTileSide + lx;
+          const i64 gz = i64(v.key.tz) * LayeredFlow::kTileSide + lz;
+          const i64 half = i64(1) << shift, step = i64(2) << shift;
+          const i64 ax = (2 * gx) << v.key.level, bx = (2 * gx + 2) << v.key.level;
+          const i64 az = (2 * gz) << v.key.level, bz = (2 * gz + 2) << v.key.level;
+          const i64 x0 = std::max<i64>(0, floorDiv(ax - half + step - 1, step) - ox);
+          const i64 x1 = std::min<i64>(nx, floorDiv(bx - half + step - 1, step) - ox);
+          const i64 z0 = std::max<i64>(0, floorDiv(az - half + step - 1, step) - oz);
+          const i64 z1 = std::min<i64>(nz, floorDiv(bz - half + step - 1, step) - oz);
+          for (i64 iz = z0; iz < z1; ++iz)
+            for (i64 ix = x0; ix < x1; ++ix) put(ix, iz);
+          continue;
+        }
+        // Planet: the cells around the column's corners, each kept if the
+        // cube-face cell its centre lies in is this column.
+        double lo[2] = {1e30, 1e30}, hi[2] = {-1e30, -1e30};
+        bool behind = false;
+        for (u32 corner = 0; corner < 4; ++corner) {
+          vec3 datum, up;
+          swe_->columnRay(v.key, double(lx + i32(corner & 1)), double(lz + i32(corner >> 1)), datum, up);
+          double u, w;
+          if (!pr.project(up.x, up.y, up.z, u, w)) {
+            behind = true;
+            break;
+          }
+          lo[0] = std::min(lo[0], u), hi[0] = std::max(hi[0], u);
+          lo[1] = std::min(lo[1], w), hi[1] = std::max(hi[1], w);
+        }
+        if (behind) continue;
+        const i64 x0 = std::max<i64>(0, i64(std::floor(lo[0] / h - 0.5)) - ox);
+        const i64 x1 = std::min<i64>(nx, i64(std::floor(hi[0] / h - 0.5)) + 2 - ox);
+        const i64 z0 = std::max<i64>(0, i64(std::floor(lo[1] / h - 0.5)) - oz);
+        const i64 z1 = std::min<i64>(nz, i64(std::floor(hi[1] / h - 0.5)) + 2 - oz);
+        if (x1 - x0 > 32 || z1 - z0 > 32) continue; // a column across the horizon
+        const i32 gx = v.key.tx * LayeredFlow::kTileSide + lx, gz = v.key.tz * LayeredFlow::kTileSide + lz;
+        for (i64 iz = z0; iz < z1; ++iz) {
+          for (i64 ix = x0; ix < x1; ++ix) {
+            const double a = (double(ox + ix) + 0.5) * h / radius, b = (double(oz + iz) + 0.5) * h / radius;
+            const double d[3] = {pr.c[0] + a * pr.t1[0] + b * pr.t2[0], pr.c[1] + a * pr.t1[1] + b * pr.t2[1],
+                                 pr.c[2] + a * pr.t1[2] + b * pr.t2[2]};
+            u32 axis = 0;
+            if (std::abs(d[1]) > std::abs(d[axis])) axis = 1;
+            if (std::abs(d[2]) > std::abs(d[axis])) axis = 2;
+            const i32 face = i32(axis * 2u + (d[axis] < 0.0 ? 1u : 0u));
+            if (face != v.key.face) continue;
+            const double m = std::abs(d[axis]);
+            const double fu = std::clamp(d[(axis + 1) % 3] / m, -1.0, 1.0);
+            const double fv = std::clamp(d[(axis + 2) % 3] / m, -1.0, 1.0);
+            const i32 cx = std::clamp(i32(std::floor((fu + 1.0) * 0.5 * double(faceCells))), 0, faceCells - 1);
+            const i32 cz = std::clamp(i32(std::floor((fv + 1.0) * 0.5 * double(faceCells))), 0, faceCells - 1);
+            if (cx == gx && cz == gz) put(ix, iz);
+          }
+        }
+      }
+    }
+  });
   return g;
 }
 

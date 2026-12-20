@@ -62,9 +62,11 @@ struct GpuMeshParams {
   float spacing, quantum, radius;
   u32 faceCells;
   float eye[4]; // xyz: LOD centre, w: full-detail distance (0: no LOD)
-  float gridCell[4]; // x: optical grid cell size (m)
+  float gridCell[4]; // x: optical map cell (m), y: its log2 in columns
+  float mapC[4];     // planet map: centre, datum radius
+  float mapT1[4], mapT2[4]; // its unit tangent axes
 };
-static_assert(sizeof(GpuMeshParams) == 112);
+static_assert(sizeof(GpuMeshParams) == 160);
 
 constexpr u32 kMeshBindings = 9; // 0: params, 1..6: solver buffers, 7: wet list, 8: publication
 
@@ -941,7 +943,8 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
 std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, const VolumeGrid& grid,
                                                    const DrawRecorder& splash, u32 graphicsFamily, const vec3& eye,
                                                    float lodNear) {
-  if (flow.gpu_ != this || !uploaded_ || !grid.width || !grid.height) return {};
+  if (flow.gpu_ != this || !uploaded_ || !grid.map || !grid.width || !grid.height) return {};
+  if (VkDeviceSize(grid.width) * 4 > 65536) return {}; // vkCmdUpdateBuffer's limit for the header row
   // Tiles made since the last tick are not on the device yet: they show up
   // next step. Dry tiles still feed their wet neighbours' corners.
   std::vector<u32> wet;
@@ -960,6 +963,9 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   out->grid.width = grid.width;
   out->grid.height = grid.height;
   out->grid.cell = grid.cell;
+  out->grid.map = grid.map;
+  out->grid.shift = grid.shift;
+  out->grid.header = grid.header;
   out->indexOffset = 32 + vertexBudget_ * 32;
   out->gridOffset = out->indexOffset + indexBudget_ * 4;
   const VkDeviceSize size = VkDeviceSize(out->gridOffset) + VkDeviceSize(grid.width) * grid.height * 4;
@@ -1012,6 +1018,14 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   mp.eye[2] = float(eye.z);
   mp.eye[3] = std::max(lodNear, 0.0f);
   mp.gridCell[0] = float(grid.cell > 0.0 ? grid.cell : set.spacing);
+  mp.gridCell[1] = float(grid.shift);
+  const float radius = float(set.planetRadius);
+  for (int i = 0; i < 3; ++i) {
+    mp.mapC[i] = grid.header[1 + i];
+    mp.mapT1[i] = radius > 0.0f ? grid.header[4 + i] / radius : 0.0f;
+    mp.mapT2[i] = radius > 0.0f ? grid.header[7 + i] / radius : 0.0f;
+  }
+  mp.mapC[3] = radius;
   std::memcpy(meshParams_.mapped, &mp, sizeof(mp));
 
   // The solver's buffers move when they grow (reserve), so bind every call.
@@ -1046,7 +1060,13 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
     const VkBufferCopy c{0, 0, wBytes};
     vkCmdCopyBuffer(cmd_, staging_.buffer, meshList_.buffer, 1, &c);
   }
-  vkCmdFillBuffer(cmd_, out->buffer, out->gridOffset, VK_WHOLE_SIZE, 0);
+  // The map's header row, then every cell dry (-FLT_MAX): cells under no
+  // wet column are written by nobody.
+  const VkDeviceSize rowBytes = VkDeviceSize(grid.width) * 4;
+  std::vector<float> headerRow(grid.width, 0.0f);
+  std::memcpy(headerRow.data(), grid.header.data(), std::min<size_t>(sizeof(grid.header), rowBytes));
+  vkCmdUpdateBuffer(cmd_, out->buffer, out->gridOffset, rowBytes, headerRow.data());
+  vkCmdFillBuffer(cmd_, out->buffer, out->gridOffset + rowBytes, VK_WHOLE_SIZE, 0xFF7FFFFFu);
   barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   // The splash first; both append to the same counters.

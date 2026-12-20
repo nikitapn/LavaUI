@@ -142,6 +142,77 @@ vec3 underOcean(vec3 lit, float depth, vec3 up, vec3 toEye, float ambientScale) 
 // floodEye.w to a texture row. Points are in planet space.
 bool floodOn() { return floodOrigin.w > 0.0; }
 
+// A hybrid flood's 2.5D map instead (floodEye.w 0, HybridWater::gridLayout):
+// per cell the floor and surface of its top two water layers as four float
+// texels, under a header row: mode (1 flat, 2 planet), then for a planet the
+// gnomonic projection's centre and two tangent axes scaled by the datum
+// radius. Flat maps run along x and z with heights in y; a planet's hold
+// radial distances. floodOrigin.xz is the first cell's corner in map metres,
+// floodOrigin.w the cell, floodCells.xz the cells.
+bool floodMap() { return floodEye.w < 0.5; }
+
+float floodTexel(ivec2 at) {
+  vec4 t = texelFetch(textures[int(floodCells.w)], at, 0);
+  uvec4 b = uvec4(round(t * 255.0));
+  return uintBitsToFloat(b.r | (b.g << 8) | (b.b << 16) | (b.a << 24));
+}
+
+// Map metres (xy) and height (z) of planet-space point `p`; false where the
+// map does not reach.
+bool floodMapCoord(vec3 p, out vec3 m) {
+  m = vec3(p.x, p.z, p.y);
+  if (floodTexel(ivec2(0, 0)) < 1.5) return true;
+  vec3 c = vec3(floodTexel(ivec2(1, 0)), floodTexel(ivec2(2, 0)), floodTexel(ivec2(3, 0)));
+  vec3 t1 = vec3(floodTexel(ivec2(4, 0)), floodTexel(ivec2(5, 0)), floodTexel(ivec2(6, 0)));
+  vec3 t2 = vec3(floodTexel(ivec2(7, 0)), floodTexel(ivec2(8, 0)), floodTexel(ivec2(9, 0)));
+  float w = dot(p, c);
+  float len = length(p);
+  if (!(w > 0.5 * len)) return false;
+  m = vec3(dot(p, t1) / w, dot(p, t2) / w, len);
+  return true;
+}
+
+// Water above height `hgt` in map cell `i`: the layer holding it, or one
+// whose floor lies within `margin` above it, since the ground under a coarse
+// cell's column dips below the column's floor on a slope. Ground further
+// down is under rock, a dry cave beneath the water.
+float floodMapCell(ivec2 i, float hgt, float margin) {
+  if (any(lessThan(i, ivec2(0))) || i.x >= int(floodCells.x) || i.y >= int(floodCells.z)) return 0.0;
+  ivec2 at = ivec2(4 * i.x, i.y + 1);
+  float f0 = floodTexel(at), s0 = floodTexel(at + ivec2(1, 0));
+  float f1 = floodTexel(at + ivec2(2, 0)), s1 = floodTexel(at + ivec2(3, 0));
+  if (hgt < s0 && hgt >= f0) return s0 - hgt;
+  if (hgt < s1 && hgt >= f1) return s1 - hgt;
+  if (hgt < s0 && hgt >= f0 - margin) return s0 - hgt;
+  if (hgt < s1 && hgt >= f1 - margin) return s1 - hgt;
+  return 0.0;
+}
+
+// Metres of water above `p` (planet space, unscaled), bilinear between cell
+// centres so shorelines and sloping sheets are smooth.
+float floodMapDepth(vec3 p) {
+  vec3 m;
+  if (!floodMapCoord(p, m)) return 0.0;
+  float h = floodOrigin.w;
+  vec2 c = (m.xy - floodOrigin.xz) / h - 0.5;
+  ivec2 i = ivec2(floor(c));
+  vec2 f = c - vec2(i);
+  float margin = 1.0 + h;
+  float d00 = floodMapCell(i, m.z, margin);
+  float d10 = floodMapCell(i + ivec2(1, 0), m.z, margin);
+  float d01 = floodMapCell(i + ivec2(0, 1), m.z, margin);
+  float d11 = floodMapCell(i + ivec2(1, 1), m.z, margin);
+  return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
+}
+
+// Whether `p` is in the water, from its own cell: the eye's test.
+bool floodMapInside(vec3 p) {
+  vec3 m;
+  if (!floodMapCoord(p, m)) return false;
+  ivec2 i = ivec2(floor((m.xy - floodOrigin.xz) / floodOrigin.w));
+  return floodMapCell(i, m.z, 0.0) > 0.0;
+}
+
 float floodCell(ivec3 i) {
   ivec3 n = ivec3(floodCells.xyz);
   if (any(lessThan(i, ivec3(0))) || any(greaterThanEqual(i, n))) return 0.0;
@@ -151,8 +222,10 @@ float floodCell(ivec3 i) {
   return texelFetch(textures[int(floodCells.w)], at, 0)[i.x & 3];
 }
 
-// The liquid fraction at `p`, trilinear between cell centres.
+// The liquid fraction at `p`, trilinear between cell centres; in a map,
+// 1 inside its water and 0 outside.
 float floodAt(vec3 p) {
+  if (floodMap()) return floodMapInside(p) ? 1.0 : 0.0;
   vec3 c = (p - floodOrigin.xyz) / floodOrigin.w - 0.5;
   ivec3 i = ivec3(floor(c));
   vec3 f = c - vec3(i);

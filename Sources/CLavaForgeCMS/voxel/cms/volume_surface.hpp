@@ -59,6 +59,13 @@ struct VolumeGrid {
   std::array<u32, 3> cells{};
   u32 tiles = 0, width = 0, height = 0; // texels
   double cell = 0.0; // cell size in metres; 0: the solver's spacing
+  // A 2.5D optical map (HybridWater::gridLayout) instead of a box of cells:
+  // tiles 0 and cells[1] 0, so a renderer reading it as a box sees no
+  // texture rows at all. Each cell is four floats as RGBA8 texels, the
+  // floor and surface of the top two water layers; row 0 is `header`.
+  bool map = false;
+  u32 shift = 0;                    // cell = spacing << shift
+  std::array<float, 10> header{};   // mode (1 flat, 2 planet), centre, T1, T2
   std::vector<u8> rgba;
   bool empty() const { return rgba.empty(); }
 };

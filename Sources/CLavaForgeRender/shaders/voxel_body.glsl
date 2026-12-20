@@ -445,7 +445,19 @@ void main() {
     }
     float fPath = 0.0;
     float fAbove = 0.0;
-    if (floodOn()) {
+    if (floodOn() && floodMap()) {
+      // A hybrid flood's map: the water over this ground exactly, seen
+      // along the slant to the eye as the lakes are (no march, no cells
+      // stepping through relief), or all the way from an eye inside it.
+      float depth = floodMapDepth(p) * oceanMap.w;
+      if (depth > 0.0) {
+        vec3 toEye = pc.eye.xyz - vWorld;
+        float dist = length(toEye);
+        vec3 v = toEye / max(dist, 1e-6);
+        fPath = floodMapInside(floodEye.xyz) ? dist : min(depth / max(dot(up, v), 0.05), dist);
+        fAbove = max(depth, rawLakeDepth);
+      }
+    } else if (floodOn()) {
       // Interleaved gradient noise (as lighting.glsl's ray-traced ign).
       float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
       fPath = floodPath(p, floodEye.xyz, jitter) * oceanMap.w;

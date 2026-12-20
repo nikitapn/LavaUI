@@ -287,7 +287,10 @@ void LFRenderer::uploadLights(Buffer &b, const LFCamera &camera) {
     for (int r = 0; r < 3; ++r)
       for (int c = 0; c < 3; ++c)
         dst->oceanLocal[4 * r + c] = zero ? float(r == c) : ocean.to_local[3 * r + c];
-    if (ocean.flood_spacing > 0 && ocean.flood_grid >= 0 && ocean.flood_tiles > 0) {
+    // flood_tiles 0 with flood_cells[1] 0 is a 2.5D map (water.glsl's
+    // floodMap), not a box of cells; anything else without tiles is empty.
+    const bool floodMap = ocean.flood_tiles == 0 && ocean.flood_cells[1] == 0 && ocean.flood_cells[0] > 0;
+    if (ocean.flood_spacing > 0 && ocean.flood_grid >= 0 && (ocean.flood_tiles > 0 || floodMap)) {
       // The eye in planet space, in double: the inverse of the planet's
       // frame (oceanWorldOffset) applied to its offset from the centre.
       const double scale = ocean.scale > 0 ? ocean.scale : 1.0;
