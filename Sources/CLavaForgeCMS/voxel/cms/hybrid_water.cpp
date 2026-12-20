@@ -116,6 +116,7 @@ double HybridWater::pourSphere(const vec3& center, float radius) {
       const vec3 lo = hlslpp::min(center, fallEnd) - vec3(radius + 4.0f);
       const vec3 hi = hlslpp::max(center, fallEnd) + vec3(radius + 4.0f);
       ensureMpmSdfAround(lo, hi);
+      noteSplash(lo, hi);
       const u64 beforeQ = mpm_->addedQuanta();
       const double vol = mpm_->spawnSphere(center, radius);
       mpmAddedQ_ += (mpm_->addedQuanta() - beforeQ);
@@ -310,13 +311,23 @@ void HybridWater::emitDropsToMpm() {
       ensureMpmSdfAround(sLo, sHi);
       swe_->activateBox3D({double(sLo.x) - 4.0, double(sLo.y) - 4.0, double(sLo.z) - 4.0},
                           {double(sHi.x) + 4.0, double(sHi.y) + 4.0, double(sHi.z) + 4.0});
+      noteSplash(sLo, sHi);
     }
     mpm_->spawnParticles(toSpawn);
   }
 }
 
+void HybridWater::noteSplash(const vec3& lo, const vec3& hi) {
+  splashLo_ = hlslpp::min(splashLo_, lo);
+  splashHi_ = hlslpp::max(splashHi_, hi);
+}
+
 void HybridWater::updateMpmSurfaceProxy() {
-  if (!mpm_ || mpm_->particleCount() == 0) return;
+  if (!mpm_ || mpm_->particleCount() == 0) {
+    splashLo_ = vec3(1e30f);
+    splashHi_ = vec3(-1e30f);
+    return;
+  }
 
   // Tighten absorbTime automatically when particle pool exceeds 75% capacity.
   const float fill = float(mpm_->particleCount()) / float(std::max(set_.mpmMaxParticles, 1u));
@@ -336,12 +347,29 @@ void HybridWater::updateMpmSurfaceProxy() {
     return;
   }
   const double h = set_.spacing;
-  const i32 gx0 = i32(std::floor(loXZ[0] / h));
-  const i32 gz0 = i32(std::floor(loXZ[1] / h));
-  const i32 gx1 = i32(std::ceil(hiXZ[0] / h));
-  const i32 gz1 = i32(std::ceil(hiXZ[1] / h));
-  const u32 nx = u32(std::clamp(gx1 - gx0, 1, 256));
-  const u32 nz = u32(std::clamp(gz1 - gz0, 1, 256));
+  i32 gx0 = i32(std::floor(loXZ[0] / h));
+  i32 gz0 = i32(std::floor(loXZ[1] / h));
+  i32 gx1 = i32(std::ceil(hiXZ[0] / h));
+  i32 gz1 = i32(std::ceil(hiXZ[1] / h));
+  constexpr i32 kWindow = 256;
+  if (float(splashLo_.x) <= float(splashHi_.x)) {
+    // Centre the window on the splash. Anchored at the flood's low corner, it
+    // left any particle more than 256 columns from that corner with no water
+    // surface to splash on or be absorbed into.
+    const i32 wx0 = i32(std::floor(0.5 * double(splashLo_.x + splashHi_.x) / h)) - kWindow / 2;
+    const i32 wz0 = i32(std::floor(0.5 * double(splashLo_.z + splashHi_.z) / h)) - kWindow / 2;
+    gx0 = std::max(gx0, wx0);
+    gz0 = std::max(gz0, wz0);
+    gx1 = std::min(gx1, wx0 + kWindow);
+    gz1 = std::min(gz1, wz0 + kWindow);
+    if (gx1 <= gx0 || gz1 <= gz0) {
+      // The splash is clear of the flood: particles settle on the terrain.
+      mpm_->clearSurfaceMap(absorbT);
+      return;
+    }
+  }
+  const u32 nx = u32(std::clamp(gx1 - gx0, 1, kWindow));
+  const u32 nz = u32(std::clamp(gz1 - gz0, 1, kWindow));
 
   // Download ONLY awake wet tiles once on this thread before parallel column sampling.
   swe_->syncWetTiles();
@@ -420,10 +448,27 @@ u64 HybridWater::storedQuanta() const {
 }
 
 VolumeSurface HybridWater::buildSurface() const {
+  std::vector<SurfaceVertex> vertices;
+  std::vector<u32> indices;
+  buildSurfaceInto(vertices, indices);
   VolumeSurface out;
+  out.positions.resize(vertices.size());
+  out.normals.resize(vertices.size());
+  for (size_t i = 0; i < vertices.size(); ++i) {
+    const auto& v = vertices[i];
+    out.positions[i] = vec3(v.position[0], v.position[1], v.position[2]);
+    out.normals[i] = vec3(v.normal[0], v.normal[1], v.normal[2]);
+  }
+  out.indices = std::move(indices);
+  return out;
+}
+
+void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const {
+  vertices.clear();
+  indices.clear();
   if (!hasAnyWater()) {
     meshCache_.clear();
-    return out;
+    return;
   }
   constexpr float kVisDepth = 0.01f;
 
@@ -514,10 +559,9 @@ VolumeSurface HybridWater::buildSurface() const {
       const auto& v = tiles[tid];
       auto& cached = meshCache_[tid];
       if (!v.hasWater) {
-        if (!cached.positions.empty()) {
+        if (!cached.vertices.empty()) {
           cached.gen = 0;
-          cached.positions.clear();
-          cached.normals.clear();
+          cached.vertices.clear();
           cached.indices.clear();
         }
         continue;
@@ -539,9 +583,46 @@ VolumeSurface HybridWater::buildSurface() const {
       const u32 tid = dirtyJobs[j].tid;
       auto& cached = *dirtyJobs[j].dst;
       const auto& v = tiles[tid];
-      cached.positions.clear();
-      cached.normals.clear();
+      cached.vertices.clear();
       cached.indices.clear();
+
+      // Quads share their corner vertices: a wet column used to get 4 of its
+      // own, so a flood carried 4x the vertices through meshing, the copy and
+      // the upload. Each of the 17x17 corners keeps a short chain, one vertex
+      // per water sheet through it (layered columns stack several), matched
+      // by height to the millimetre. Corners pushed into a rock wall, and drop
+      // curtains, keep vertices of their own: their positions are not the
+      // corner's. Normals are summed and normalised once the tile is done, so
+      // shared corners shade smoothly.
+      constexpr u32 kNoVertex = ~u32(0);
+      constexpr u32 kCorners = 17 * 17;
+      std::array<u32, kCorners> chainHead;
+      chainHead.fill(kNoVertex);
+      std::vector<u32> chainNext;
+      std::vector<i32> heightKey;
+      std::vector<vec3> normalSum;
+      const auto newVertex = [&](const vec3& p, const vec3& n) -> u32 {
+        const u32 id = u32(cached.vertices.size());
+        cached.vertices.push_back(SurfaceVertex{{float(p.x), float(p.y), float(p.z)}, {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f}});
+        normalSum.push_back(n);
+        chainNext.push_back(kNoVertex);
+        heightKey.push_back(0);
+        return id;
+      };
+      const auto cornerVertex = [&](u32 corner, float y, const vec3& p, const vec3& n) -> u32 {
+        const i32 key = i32(std::lround(double(y) * 1024.0));
+        for (u32 id = chainHead[corner]; id != kNoVertex; id = chainNext[id]) {
+          if (heightKey[id] == key) {
+            normalSum[id] += n;
+            return id;
+          }
+        }
+        const u32 id = newVertex(p, n);
+        heightKey[id] = key;
+        chainNext[id] = chainHead[corner];
+        chainHead[corner] = id;
+        return id;
+      };
 
       const float h = float(v.spacing);
       const float ox = float(v.tx * LayeredFlow::kTileSide) * h;
@@ -624,16 +705,16 @@ VolumeSurface HybridWater::buildSurface() const {
               n = gLen > 1e-6f ? gN / gLen : upDir;
             }
 
-            const u32 base = u32(cached.positions.size());
-            cached.positions.push_back(p00);
-            cached.positions.push_back(p10);
-            cached.positions.push_back(p11);
-            cached.positions.push_back(p01);
-            for (int i = 0; i < 4; ++i) cached.normals.push_back(n);
+            const u32 c00 = u32(lz * 17 + lx), c10 = u32(lz * 17 + lx + 1);
+            const u32 c11 = u32((lz + 1) * 17 + lx + 1), c01 = u32((lz + 1) * 17 + lx);
+            const u32 v00 = (padXm > 0.0f || padZm > 0.0f) ? newVertex(p00, n) : cornerVertex(c00, y00, p00, n);
+            const u32 v10 = (padXp > 0.0f || padZm > 0.0f) ? newVertex(p10, n) : cornerVertex(c10, y10, p10, n);
+            const u32 v11 = (padXp > 0.0f || padZp > 0.0f) ? newVertex(p11, n) : cornerVertex(c11, y11, p11, n);
+            const u32 v01 = (padXm > 0.0f || padZp > 0.0f) ? newVertex(p01, n) : cornerVertex(c01, y01, p01, n);
             if (ccw) {
-              cached.indices.insert(cached.indices.end(), {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
+              cached.indices.insert(cached.indices.end(), {v00, v10, v11, v00, v11, v01});
             } else {
-              cached.indices.insert(cached.indices.end(), {base + 0, base + 3, base + 2, base + 0, base + 2, base + 1});
+              cached.indices.insert(cached.indices.end(), {v00, v01, v11, v00, v11, v10});
             }
           }
 
@@ -666,34 +747,38 @@ VolumeSurface HybridWater::buildSurface() const {
               const float nLen = float(hlslpp::length(n));
               n = nLen > 1e-6f ? n / nLen : vec3(0.0f, 1.0f, 0.0f);
               if (dropA) n = -n;
-              const u32 base = u32(cached.positions.size());
-              cached.positions.insert(cached.positions.end(), {q0, q1, q2, q3});
-              for (int i = 0; i < 4; ++i) cached.normals.push_back(n);
-              cached.indices.insert(cached.indices.end(), {base + 0, base + 1, base + 2, base + 0, base + 2, base + 3});
+              const u32 a = newVertex(q0, n), b = newVertex(q1, n), c = newVertex(q2, n), d = newVertex(q3, n);
+              cached.indices.insert(cached.indices.end(), {a, b, c, a, c, d});
             }
           }
         }
+      }
+      for (size_t i = 0; i < cached.vertices.size(); ++i) {
+        const vec3 ns = normalSum[i];
+        const float len = float(hlslpp::length(ns));
+        const vec3 nn = len > 1e-6f ? ns / len : vec3(0.0f, 1.0f, 0.0f);
+        cached.vertices[i].normal[0] = float(nn.x);
+        cached.vertices[i].normal[1] = float(nn.y);
+        cached.vertices[i].normal[2] = float(nn.z);
       }
     });
 
     // Prefix-sum merge all active tile meshes in parallel (zero reallocations).
     std::vector<size_t> vOff(activeMeshes.size() + 1, 0), iOff(activeMeshes.size() + 1, 0);
     for (size_t i = 0; i < activeMeshes.size(); ++i) {
-      vOff[i + 1] = vOff[i] + activeMeshes[i]->positions.size();
+      vOff[i + 1] = vOff[i] + activeMeshes[i]->vertices.size();
       iOff[i + 1] = iOff[i] + activeMeshes[i]->indices.size();
     }
-    out.positions.resize(vOff.back());
-    out.normals.resize(vOff.back());
-    out.indices.resize(iOff.back());
+    vertices.resize(vOff.back());
+    indices.resize(iOff.back());
     parallelFor(activeMeshes.size(), [&](size_t i) {
       const auto& cm = *activeMeshes[i];
-      if (cm.positions.empty()) return;
+      if (cm.vertices.empty()) return;
       const size_t vb = vOff[i];
       const size_t ib = iOff[i];
-      std::copy(cm.positions.begin(), cm.positions.end(), out.positions.begin() + vb);
-      std::copy(cm.normals.begin(), cm.normals.end(), out.normals.begin() + vb);
+      std::copy(cm.vertices.begin(), cm.vertices.end(), vertices.begin() + vb);
       const u32 base = u32(vb);
-      for (size_t k = 0; k < cm.indices.size(); ++k) out.indices[ib + k] = base + cm.indices[k];
+      for (size_t k = 0; k < cm.indices.size(); ++k) indices[ib + k] = base + cm.indices[k];
     });
   }
 
@@ -801,15 +886,18 @@ VolumeSurface HybridWater::buildSurface() const {
       });
 
       // Prefix-sum global vertex offsets and append vertices once.
-      const u32 mpmVertBase = u32(out.positions.size());
+      const u32 mpmVertBase = u32(vertices.size());
       std::vector<u32> vBase(nb + 1, mpmVertBase);
       for (u32 bi = 0; bi < nb; ++bi) vBase[bi + 1] = vBase[bi] + u32(bv[bi].pos.size());
-      out.positions.resize(vBase.back());
-      out.normals.resize(vBase.back());
+      vertices.resize(vBase.back());
       parallelFor(nb, [&](size_t bi) {
-        if (bv[bi].pos.empty()) return;
-        std::copy(bv[bi].pos.begin(), bv[bi].pos.end(), out.positions.begin() + vBase[bi]);
-        std::copy(bv[bi].norm.begin(), bv[bi].norm.end(), out.normals.begin() + vBase[bi]);
+        const auto& src = bv[bi];
+        for (size_t k = 0; k < src.pos.size(); ++k) {
+          const vec3& p = src.pos[k];
+          const vec3& n = src.norm[k];
+          vertices[vBase[bi] + k] =
+              SurfaceVertex{{float(p.x), float(p.y), float(p.z)}, {float(n.x), float(n.y), float(n.z)}, {0.0f, 0.0f}};
+        }
       });
 
       // Emit quads in parallel per brick using dense -X/-Y/-Z neighbor brick pointers.
@@ -863,11 +951,10 @@ VolumeSurface HybridWater::buildSurface() const {
 
       size_t totalNew = 0;
       for (const auto& v : brickIdx) totalNew += v.size();
-      out.indices.reserve(out.indices.size() + totalNew);
-      for (const auto& v : brickIdx) out.indices.insert(out.indices.end(), v.begin(), v.end());
+      indices.reserve(indices.size() + totalNew);
+      for (const auto& v : brickIdx) indices.insert(indices.end(), v.begin(), v.end());
     }
   }
-  return out;
 }
 
 VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
@@ -1199,7 +1286,13 @@ void HybridWater::restore(const WaterPages& archive) {
       } else {
         for (const auto& p : parts) ensureMpmSdfAround(p.pos - vec3(4.0f), p.pos + vec3(4.0f));
       }
-      mpm_->spawnParticles(parts);
+      noteSplash(lo, hi);
+      // spawnParticles keeps only what fits under the cap. A save made with a
+      // larger cap would otherwise lose the rest: land it in the 2.5D water.
+      const size_t fits = std::min<size_t>(parts.size(), mpm_->freeSlots());
+      for (size_t i = fits; i < parts.size(); ++i) swe_->depositFromMpm3D(parts[i].pos, parts[i].vel, parts[i].waterQ);
+      parts.resize(fits);
+      if (!parts.empty()) mpm_->spawnParticles(parts);
     }
   } else if (!parts.empty()) {
     // CPU-only fallback: deposit restored MPM particles into 2.5D SWE (exact conservation!).

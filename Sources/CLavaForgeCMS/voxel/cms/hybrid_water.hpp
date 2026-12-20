@@ -98,6 +98,10 @@ public:
 
   // Rendering outputs matching LavaForge's existing flood mesh & optical grid pipeline.
   VolumeSurface buildSurface() const;
+  // The same mesh written into caller-owned vectors in the render vertex
+  // format. Both are cleared but keep their capacity, so a caller that holds
+  // them across ticks allocates nothing once the flood stops growing.
+  void buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const;
   VolumeGrid    buildGrid(const vec3& focus, u32 limit = 256) const;
   std::vector<std::array<float, 6>> wetBoxes() const;
 
@@ -131,8 +135,7 @@ private:
   struct CachedTileMesh {
     u64 gen = 0;
     std::array<u64, 4> nearGen{};
-    std::vector<vec3> positions;
-    std::vector<vec3> normals;
+    std::vector<SurfaceVertex> vertices;
     std::vector<u32> indices;
   };
   mutable std::vector<CachedTileMesh> meshCache_; // dense index by tile ID (zero hashing!)
@@ -142,6 +145,11 @@ private:
   void ensureMpmSdfAround(const vec3& lo, const vec3& hi);
   void emitDropsToMpm();
   void updateMpmSurfaceProxy();
+  // Where splash particles were spawned since the pool last emptied: the MPM
+  // surface proxy is centred there, because particles land near their spawn.
+  vec3 splashLo_{1e30f, 1e30f, 1e30f};
+  vec3 splashHi_{-1e30f, -1e30f, -1e30f};
+  void noteSplash(const vec3& lo, const vec3& hi);
   void absorbMpmToSwe();
 };
 

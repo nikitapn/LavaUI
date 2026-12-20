@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstddef>
 #include <cstring>
 #include <ext/stdio_filebuf.h>
 #include <fstream>
@@ -1170,6 +1171,10 @@ struct LFCmsFlood {
   std::shared_future<void> job, sleepJob;
   std::string failure;
   std::vector<LFCmsVertex> vertices;
+  // Hybrid water meshes straight into these, kept across steps so a flood
+  // that stops growing allocates nothing; lf_cms_flood_mesh hands them out
+  // as LFCmsVertex, whose layout SurfaceVertex matches (asserted below).
+  std::vector<cms::SurfaceVertex> hybridVertices;
   std::vector<u32> indices;
   cms::VolumeGrid grid;
   LFCmsFloodStats stats{};
@@ -1641,14 +1646,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         }
 
         flood->draw.reset();
-        const cms::VolumeSurface surface = hw.buildSurface();
-        flood->vertices.resize(surface.positions.size());
-        cms::parallelFor(surface.positions.size(), [&](size_t v) {
-          const auto& p = surface.positions[v];
-          const auto& n = surface.normals[v];
-          flood->vertices[v] = LFCmsVertex{{p.x, p.y, p.z}, {n.x, n.y, n.z}, {0, 0}};
-        });
-        flood->indices = surface.indices;
+        hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
         flood->grid = hw.buildGrid(focus, 256);
 
         const auto& st = hw.stats();
@@ -1872,8 +1870,15 @@ void lf_cms_flood_mesh(const LFCmsFlood* flood, const LFCmsVertex** out_vertices
                        uint32_t* out_vertex_count, const uint32_t** out_indices,
                        uint32_t* out_index_count) {
   const bool ok = flood && !flood->busy() && !flood->indices.empty();
-  if (out_vertices) *out_vertices = ok ? flood->vertices.data() : nullptr;
-  if (out_vertex_count) *out_vertex_count = ok ? uint32_t(flood->vertices.size()) : 0;
+  static_assert(sizeof(cms::SurfaceVertex) == sizeof(LFCmsVertex));
+  static_assert(offsetof(cms::SurfaceVertex, normal) == offsetof(LFCmsVertex, normal));
+  static_assert(offsetof(cms::SurfaceVertex, uv) == offsetof(LFCmsVertex, uv));
+  const bool hybrid = ok && flood->hybrid;
+  const LFCmsVertex* vertices =
+      hybrid ? reinterpret_cast<const LFCmsVertex*>(flood->hybridVertices.data()) : flood->vertices.data();
+  const size_t vertexCount = hybrid ? flood->hybridVertices.size() : flood->vertices.size();
+  if (out_vertices) *out_vertices = ok ? vertices : nullptr;
+  if (out_vertex_count) *out_vertex_count = ok ? uint32_t(vertexCount) : 0;
   if (out_indices) *out_indices = ok ? flood->indices.data() : nullptr;
   if (out_index_count) *out_index_count = ok ? uint32_t(flood->indices.size()) : 0;
 }

@@ -29,6 +29,16 @@ struct VolumeSurface {
   std::vector<vec3> positions, normals;
   std::vector<u32> indices;
 };
+// Interleaved 32-byte vertex with the C API's LFCmsVertex layout, so a mesher
+// can write what the renderer uploads without a second pass. vec3 is a
+// 16-byte SIMD type, so a VolumeSurface carries 32 bytes of position and
+// normal per vertex before any conversion.
+struct SurfaceVertex {
+  float position[3];
+  float normal[3];
+  float uv[2];
+};
+static_assert(sizeof(SurfaceVertex) == 32);
 VolumeSurface volumeSurface(const VolumeFlow& flow);
 // Debug cell visualization: one inset cube per visible wet cell, scaled by
 // fill fraction so individual cells and partial fills are clearly visible.

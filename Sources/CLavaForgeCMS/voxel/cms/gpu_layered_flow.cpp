@@ -362,14 +362,31 @@ void GpuLayeredFlow::download(const LayeredFlow& flow, const std::vector<u32>& t
 
   parallelFor(tileIds.size(), [&](size_t idx) {
     auto& t = flow.tiles_[tileIds[idx]];
+    // Valid layers and portals fill a prefix of each column's slots
+    // (extractColumn, rebuildPortalsRange), and the GPU leaves the rest
+    // untouched: stop at the first invalid slot. Most columns have one layer
+    // and one portal per axis, and writing all four of each was most of this
+    // copy's cost, being memory-bound on the CPU-side tile structs.
     const u32* st = states + idx * kLayers * 4;
-    for (u32 i = 0; i < kLayers; ++i) {
-      t.layers[i].waterQ = (u64(st[4 * i + 1]) << 32) | u64(st[4 * i + 0]);
-      t.layers[i].head = std::bit_cast<float>(st[4 * i + 2]);
-      t.layers[i].outScale = std::bit_cast<float>(st[4 * i + 3]);
+    for (u32 c = 0; c < kCols; ++c) {
+      for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+        const u32 i = c * LayeredFlow::kMaxLayers + k;
+        auto& L = t.layers[i];
+        if (!(L.flags & LayeredFlow::kLayerValid)) break;
+        L.waterQ = (u64(st[4 * i + 1]) << 32) | u64(st[4 * i + 0]);
+        L.head = std::bit_cast<float>(st[4 * i + 2]);
+        L.outScale = std::bit_cast<float>(st[4 * i + 3]);
+      }
     }
     const float* fl = fluxes + idx * kPortals;
-    for (u32 i = 0; i < kPortals; ++i) t.portals[i].fluxQ = fl[i];
+    for (u32 edge = 0; edge < 2 * kCols; ++edge) {
+      for (u32 p = 0; p < LayeredFlow::kMaxPortals; ++p) {
+        const u32 i = edge * LayeredFlow::kMaxPortals + p;
+        auto& P = t.portals[i];
+        if (!(P.flags & LayeredFlow::kPortalValid)) break;
+        P.fluxQ = fl[i];
+      }
+    }
     t.deviceOnly = false;
     t.cpuHadWater = t.hasWater;
   });

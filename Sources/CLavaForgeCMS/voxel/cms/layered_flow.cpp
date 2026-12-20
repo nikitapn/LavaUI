@@ -2527,6 +2527,14 @@ void LayeredFlow::importSnapshot(const Snapshot& snap) {
     extractColumns(tiles_[created[i]]);
     rebuildBoundaryRange(created[i], 0, 0, kTileSide - 1, kTileSide - 1, &trades[i]);
   });
+  // Freshly extracted tiles are dry, so these are empty today; apply them
+  // anyway so the ledger stays exact if that ever changes.
+  for (const auto& tr : trades) {
+    for (const auto& [key, dq] : tr) {
+      exchangeQ_[key] += dq;
+      exchangedQ_ += dq;
+    }
+  }
   // Rebuild portals and cross-face seams.
   parallelFor(created.size(), [&](size_t i) { rebuildPortals(created[i]); });
   rebuildSeams();

@@ -17,6 +17,12 @@ namespace cms {
 // be worth handing out, inline otherwise.
 void parallelFor(size_t n, const std::function<void(size_t)>& fn);
 
+// Calls fn(begin, end) over [0, n) in chunks of `grain` indices. For cheap,
+// uniform per-index work (copying vertices, filling rows): parallelFor hands
+// out one index at a time through a shared counter, which on a million
+// trivial indices costs more than the work itself.
+void parallelForRange(size_t n, size_t grain, const std::function<void(size_t begin, size_t end)>& fn);
+
 // Workers in the pool (not counting the calling thread, which only waits).
 size_t workerCount();
 

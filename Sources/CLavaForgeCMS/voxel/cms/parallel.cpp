@@ -35,4 +35,11 @@ void parallelFor(size_t n, const std::function<void(size_t)>& fn) {
   executor().run(flow).get();
 }
 
+void parallelForRange(size_t n, size_t grain, const std::function<void(size_t, size_t)>& fn) {
+  if (!n) return;
+  grain = std::max<size_t>(grain, 1);
+  const size_t chunks = (n + grain - 1) / grain;
+  parallelFor(chunks, [&](size_t c) { fn(c * grain, std::min(n, (c + 1) * grain)); });
+}
+
 } // namespace cms
