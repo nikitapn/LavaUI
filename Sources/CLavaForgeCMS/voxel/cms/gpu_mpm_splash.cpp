@@ -679,6 +679,31 @@ void GpuMpmSplash::setSurfaceMap(float ox, float oz, float spacing, u32 nx, u32 
   absorbTime_ = absorbTime;
 }
 
+VkBuffer GpuMpmSplash::surfaceMapTarget(float ox, float oz, float spacing, u32 nx, u32 nz, float absorbTime) {
+  if (!nx || !nz || !(spacing > 0.0f)) {
+    clearSurfaceMap();
+    return VK_NULL_HANDLE;
+  }
+  const VkDeviceSize bytes = VkDeviceSize(nx) * VkDeviceSize(nz) * 16;
+  if (device_[B_SURF_MAP].size < bytes) {
+    constexpr VkBufferUsageFlags storage =
+        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    destroy(device_[B_SURF_MAP]);
+    make(device_[B_SURF_MAP], std::max(bytes, device_[B_SURF_MAP].size * 2), storage, Memory::Resident);
+    deviceBytes_ = 0;
+    for (u32 i = 1; i < kBindings; ++i) deviceBytes_ += device_[i].size;
+    bindAll();
+  }
+  hasSurf_ = true;
+  surfOx_ = ox;
+  surfOz_ = oz;
+  surfSpacing_ = spacing;
+  surfNx_ = nx;
+  surfNz_ = nz;
+  absorbTime_ = absorbTime;
+  return device_[B_SURF_MAP].buffer;
+}
+
 void GpuMpmSplash::clearSurfaceMap(float planetAbsorbTime) {
   hasSurf_ = false;
   surfNx_ = surfNz_ = 0;

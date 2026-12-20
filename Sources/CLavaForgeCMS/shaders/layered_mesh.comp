@@ -1,7 +1,8 @@
 #version 450
 // Forge water v2: the 2.5D layered water's surface mesh and optical grid,
 // written on the GPU straight into a GpuFloodDraw publication, which the
-// renderer draws indirectly. Meshing on the CPU meant downloading every wet
+// renderer draws indirectly; and the splash solver's surface map, which it
+// samples to splash on and be absorbed into the 2.5D water. Meshing on the CPU meant downloading every wet
 // tile every tick and uploading the mesh back; this reads the solver's
 // resident buffers instead (GpuLayeredFlow::draw).
 //
@@ -23,6 +24,7 @@ layout(constant_id = 0) const uint PASS = 0u;
 
 const uint P_MESH = 0u;
 const uint P_GRID = 1u;
+const uint P_SURF = 2u; // the splash solver's surface map (GpuLayeredFlow::fillSurfaceMap)
 
 const int  kSide = 16;
 const uint kCols = 256u;
@@ -404,10 +406,61 @@ void gridTile(int tid) {
   }
 }
 
+// HybridWater::updateMpmSurfaceProxy's map, scattered from level-0 tiles:
+// per column (floor, surface, vx, vz) of the highest open-sky layer (the
+// lowest valid layer when all are roofed). The window is gridOrigin.xz /
+// gridCells.xz in columns; the host prefills it with the CPU path's -1e9
+// so columns without a tile read as no water and no floor.
+void surfTile(int tid) {
+  const int lx = int(gl_LocalInvocationID.x);
+  const int lz = int(gl_LocalInvocationID.y);
+  const int col = lz * kSide + lx;
+  const TileMeta tm = meta[tid];
+  if (tm.key.w != 0) return;
+  const int ix = tm.key.y * kSide + lx - gridOrigin.x;
+  const int iz = tm.key.z * kSide + lz - gridOrigin.z;
+  if (ix < 0 || ix >= int(gridCells.x) || iz < 0 || iz >= int(gridCells.z)) return;
+  const float area = colArea[uint(tid) * kCols + uint(col)];
+  vec4 best = vec4(0.0);
+  bool any = false;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const uint li = layerIndex(tid, col, k);
+    const vec4 g = layerGeo[li];
+    const uint fl = floatBitsToUint(g.w);
+    if ((fl & kLayerValid) == 0u) break;
+    if (any && (fl & kLayerRoofed) != 0u) continue;
+    const float depth = u64ToFloat(layerState[li].xy) * quantum / area;
+    // Velocity from the faces this column owns (LayeredFlow::sampleColumnFast).
+    vec2 vel = vec2(0.0);
+    if (depth > 1e-3) {
+      for (uint axis = 0u; axis < 2u; ++axis) {
+        for (uint p = 0u; p < kMaxPortals; ++p) {
+          const uint pi = portalIndex(tid, axis, col, p);
+          const uint packed = floatBitsToUint(portalGeo[pi].w);
+          if ((((packed >> 8u) & 0xFFu) & kPortalValid) == 0u) break;
+          if ((packed & 0xFu) != k) continue;
+          const float v = portalFlux[pi] / (tm.metric.x * max(depth, 0.1));
+          if (axis == 0u) vel.x += v;
+          else vel.y += v;
+        }
+      }
+    }
+    best = vec4(g.x, min(g.x + depth, g.y), vel.x, vel.y);
+    any = true;
+  }
+  if (!any) return;
+  const uint w = gridWord + (uint(iz) * gridCells.x + uint(ix)) * 4u;
+  drawWords[w + 0u] = floatBitsToUint(best.x);
+  drawWords[w + 1u] = floatBitsToUint(best.y);
+  drawWords[w + 2u] = floatBitsToUint(best.z);
+  drawWords[w + 3u] = floatBitsToUint(best.w);
+}
+
 void main() {
   const uint group = gl_WorkGroupID.x;
   if (group >= wetTiles) return;
   const int tid = int(wetList[group]);
   if (PASS == P_MESH) meshTile(tid);
-  else gridTile(tid);
+  else if (PASS == P_GRID) gridTile(tid);
+  else surfTile(tid);
 }

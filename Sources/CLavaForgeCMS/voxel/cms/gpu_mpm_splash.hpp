@@ -112,6 +112,10 @@ public:
   // for two-way splash reaction and calm absorption back into Tier 2 (LayeredFlow).
   void setSurfaceMap(float ox, float oz, float spacing, u32 nx, u32 nz,
                      const float* dataRgba4, float absorbTime = 0.25f);
+  // setSurfaceMap for a map the caller writes on the device instead
+  // (GpuLayeredFlow::fillSurfaceMap, same VkDevice and queue): sizes the map
+  // for nx x nz texels and returns its buffer, filled before the next advance.
+  VkBuffer surfaceMapTarget(float ox, float oz, float spacing, u32 nx, u32 nz, float absorbTime);
   void clearSurfaceMap(float planetAbsorbTime = 0.0f);
 
   // Take particles absorbed into 2.5D SWE since the last call (exact waterQ).

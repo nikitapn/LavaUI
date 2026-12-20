@@ -914,3 +914,60 @@ TEST(CmsHybridWater, BenchmarkGpuDrawVersusCpuMeshing) {
   EXPECT_LT(gpuMs, cpuMs);
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+TEST(CmsHybridWater, GpuSplashSurfaceMapMatchesCpuSampling) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Water in a walled tank, dry rock around it, and the window reaching past
+  // the last tile so some columns have no tile at all.
+  auto tank = terrainWithBlocks({{vec3(0, 0, 0), vec3(48, 6, 48)}}, {{vec3(8, 0, 8), vec3(40, 8, 40)}});
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 16.0;
+  HybridWater hw(tank, s, &test::headless().ctx);
+  hw.fillBox({8, 0, 8}, {40, 3, 40});
+  hw.advance(6);
+
+  constexpr i32 gx0 = -20, gz0 = -12;
+  constexpr u32 nx = 96, nz = 88;
+  GpuBuffer map;
+  createBuffer(test::headless().ctx, map, VkDeviceSize(nx) * nz * 16,
+               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemory::Readback, "test map");
+  ASSERT_TRUE(hw.gpuSwe()->fillSurfaceMap(hw.swe(), map.buffer, gx0, gz0, nx, nz));
+  const auto* gpu = static_cast<const float*>(map.mapped);
+
+  // The CPU proxy's sampling (HybridWater::updateMpmSurfaceProxy).
+  hw.swe().syncToCpu();
+  size_t differ = 0, wet = 0, covered = 0;
+  for (u32 iz = 0; iz < nz; ++iz)
+    for (u32 ix = 0; ix < nx; ++ix) {
+      float ref[4] = {-1e9f, -1e9f, -1e9f, -1e9f};
+      LayeredFlow::ColumnSample cols[LayeredFlow::kMaxLayers];
+      const u32 n = hw.swe().sampleColumnFast(double(gx0 + i32(ix)) + 0.5, double(gz0 + i32(iz)) + 0.5, cols);
+      if (n) {
+        const LayeredFlow::ColumnSample* best = &cols[0];
+        for (u32 k = 0; k < n; ++k)
+          if (!cols[k].roofed) best = &cols[k];
+        ref[0] = best->floorY;
+        ref[1] = std::min(best->floorY + best->depth, best->ceilY);
+        ref[2] = best->vx;
+        ref[3] = best->vz;
+        ++covered;
+        wet += best->depth > 0.01f;
+      }
+      const float* g = gpu + (size_t(iz) * nx + ix) * 4;
+      for (int c = 0; c < 4; ++c)
+        if (std::abs(g[c] - ref[c]) > 1e-3f * std::max(1.0f, std::abs(ref[c]))) {
+          ++differ;
+          break;
+        }
+    }
+  destroyBuffer(test::headless().ctx, map);
+  std::printf("[GPU proxy] %u x %u window: %zu columns with tiles (%zu wet), %zu differ from the CPU sampling\n", nx,
+              nz, covered, wet, differ);
+  EXPECT_GT(wet, 500u);
+  EXPECT_LT(covered, size_t(nx) * nz); // some columns have no tile
+  EXPECT_EQ(differ, 0u);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

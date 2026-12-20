@@ -371,6 +371,12 @@ void HybridWater::updateMpmSurfaceProxy() {
   const u32 nx = u32(std::clamp(gx1 - gx0, 1, kWindow));
   const u32 nz = u32(std::clamp(gz1 - gz0, 1, kWindow));
 
+  // On the GPU the map is written from the resident tiles, so a splash
+  // downloads nothing.
+  if (gpuSwe_) {
+    const VkBuffer target = mpm_->surfaceMapTarget(float(gx0) * float(h), float(gz0) * float(h), float(h), nx, nz, absorbT);
+    if (gpuSwe_->fillSurfaceMap(*swe_, target, gx0, gz0, nx, nz)) return;
+  }
   // Download, on this thread before the parallel sampling, only the wet tiles
   // under the window: buildDraw meshes the rest on the GPU.
   swe_->syncWetTilesInRect(double(gx0) * h, double(gz0) * h, double(gx0 + i32(nx)) * h, double(gz0 + i32(nz)) * h);

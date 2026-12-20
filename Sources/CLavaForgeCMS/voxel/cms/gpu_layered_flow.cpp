@@ -241,7 +241,7 @@ void GpuLayeredFlow::initMesh() {
   VkShaderModule mod = VK_NULL_HANDLE;
   check(vkCreateShaderModule(ctx_.device, &mi, nullptr, &mod), "mesh shader module");
   constexpr VkSpecializationMapEntry entry{0, 0, sizeof(u32)};
-  for (u32 pass = 0; pass < 2; ++pass) {
+  for (u32 pass = 0; pass < 3; ++pass) {
     VkSpecializationInfo spec{1, &entry, sizeof(pass), &pass};
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1061,8 +1061,8 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
           VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   if (!wet.empty()) {
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, meshPipeLayout_, 0, 1, &meshSet_, 0, nullptr);
-    for (VkPipeline pass : meshPasses_) {
-      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pass);
+    for (u32 pass = 0; pass < 2; ++pass) { // mesh, then optical grid
+      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, meshPasses_[pass]);
       vkCmdDispatch(cmd_, u32(wet.size()), 1, 1);
     }
   }
@@ -1085,6 +1085,89 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
     return {};
   }
   return out;
+}
+
+bool GpuLayeredFlow::fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i32 gx0, i32 gz0, u32 nx, u32 nz) {
+  if (flow.gpu_ != this || !uploaded_ || target == VK_NULL_HANDLE || !nx || !nz || flow.isPlanet()) return false;
+  // Every resident level-0 tile over the window, dry ones too: a dry column
+  // still gives a landing particle its floor.
+  std::vector<u32> tiles;
+  const u32 resident = std::min<u32>(uploaded_, u32(flow.tiles_.size()));
+  const i32 side = LayeredFlow::kTileSide;
+  for (u32 id = 0; id < resident; ++id) {
+    const auto& key = flow.tiles_[id].key;
+    if (key.level != 0) continue;
+    const i32 x0 = key.tx * side, z0 = key.tz * side;
+    if (x0 + side <= gx0 || x0 >= gx0 + i32(nx) || z0 + side <= gz0 || z0 >= gz0 + i32(nz)) continue;
+    tiles.push_back(id);
+  }
+  if (tiles.size() > 65535) return false;
+
+  const VkDeviceSize mapBytes = VkDeviceSize(nx) * nz * 16;
+  const VkDeviceSize listBytes = std::max<VkDeviceSize>(4, VkDeviceSize(tiles.size()) * 4);
+  if (meshList_.size < listBytes)
+    make(meshList_, std::max(listBytes, meshList_.size * 2),
+         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Resident);
+  ensureStaging(listBytes + 64);
+  if (!tiles.empty()) std::memcpy(staging_.mapped, tiles.data(), tiles.size() * 4);
+
+  GpuMeshParams mp{};
+  mp.wetTiles = u32(tiles.size());
+  mp.gridWord = 0;
+  mp.gridOrigin[0] = gx0;
+  mp.gridOrigin[2] = gz0;
+  mp.gridCells[0] = nx;
+  mp.gridCells[2] = nz;
+  mp.spacing = float(flow.set_.spacing);
+  mp.quantum = float(LayeredFlow::kQuantum);
+  std::memcpy(meshParams_.mapped, &mp, sizeof(mp));
+
+  VkDescriptorBufferInfo info[kMeshBindings]{};
+  info[0] = {meshParams_.buffer, 0, meshParams_.size};
+  constexpr u32 solver[6] = {B_META, B_AREA, B_LAYER_GEO, B_LAYER_STATE, B_PORTAL_GEO, B_PORTAL_FLUX};
+  for (u32 i = 0; i < 6; ++i) info[1 + i] = {device_[solver[i]].buffer, 0, device_[solver[i]].size};
+  info[7] = {meshList_.buffer, 0, meshList_.size};
+  info[8] = {target, 0, mapBytes};
+  VkWriteDescriptorSet writes[kMeshBindings]{};
+  for (u32 i = 0; i < kMeshBindings; ++i) {
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet = meshSet_;
+    writes[i].dstBinding = i;
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[i].pBufferInfo = &info[i];
+  }
+  vkUpdateDescriptorSets(ctx_.device, kMeshBindings, writes, 0, nullptr);
+
+  check(vkResetCommandBuffer(cmd_, 0), "surf map reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "surf map begin");
+  // The tick's writes, and the splash solver's reads of the previous map.
+  barrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT | VK_ACCESS_MEMORY_READ_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
+  // Columns no tile covers read as no water and no floor, as on the CPU.
+  constexpr float kNoSurface = -1e9f;
+  vkCmdFillBuffer(cmd_, target, 0, mapBytes, std::bit_cast<u32>(kNoSurface));
+  if (!tiles.empty()) {
+    const VkBufferCopy c{0, 0, tiles.size() * 4};
+    vkCmdCopyBuffer(cmd_, staging_.buffer, meshList_.buffer, 1, &c);
+  }
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+  if (!tiles.empty()) {
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, meshPipeLayout_, 0, 1, &meshSet_, 0, nullptr);
+    vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, meshPasses_[2]);
+    vkCmdDispatch(cmd_, u32(tiles.size()), 1, 1);
+  }
+  // Visible to the splash solver's next submission on this queue.
+  barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+          VK_ACCESS_MEMORY_READ_BIT);
+  check(vkEndCommandBuffer(cmd_), "surf map end");
+  submit(cmd_);
+  return true;
 }
 
 void GpuLayeredFlow::readDraw(const GpuFloodDraw& draw, std::vector<SurfaceVertex>& vertices,

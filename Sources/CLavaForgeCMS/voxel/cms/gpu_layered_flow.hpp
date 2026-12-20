@@ -36,6 +36,12 @@ public:
   std::unique_ptr<GpuFloodDraw> draw(const LayeredFlow& flow, const VolumeGrid& grid,
                                      const std::vector<SurfaceVertex>& preVertices,
                                      const std::vector<u32>& preIndices, u32 graphicsFamily);
+  // The splash solver's surface map, written on the device from the resident
+  // tiles (layered_mesh.comp's P_SURF) into `target`, a buffer of the same
+  // VkDevice (GpuMpmSplash::surfaceMapTarget): nx x nz texels of (floor,
+  // surface, vx, vz) from column (gx0, gz0). False when the tiles are not
+  // resident: the caller samples them on the CPU instead.
+  bool fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i32 gx0, i32 gz0, u32 nx, u32 nz);
   // Copies a publication back to the host, for tests and diagnostics.
   void readDraw(const GpuFloodDraw& draw, std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices,
                 std::vector<u8>& grid);
@@ -82,7 +88,7 @@ private:
   // layered_mesh.comp: its own descriptor set over the solver's buffers.
   VkDescriptorSetLayout meshSetLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout meshPipeLayout_ = VK_NULL_HANDLE;
-  VkPipeline meshPasses_[2] = {};
+  VkPipeline meshPasses_[3] = {}; // mesh, optical grid, splash surface map
   VkDescriptorPool meshPool_ = VK_NULL_HANDLE;
   VkDescriptorSet meshSet_ = VK_NULL_HANDLE;
   Buffer meshParams_;
