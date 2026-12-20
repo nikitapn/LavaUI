@@ -65,6 +65,9 @@ enum DragGestureRouter {
     nonisolated(unsafe) private static var entries: [NodeID: [Int32: DragGestureEntry]] = [:]
     nonisolated(unsafe) private static var pending: Press?
     nonisolated(unsafe) private static var active: Press?
+    /// Where the active gesture last saw the pointer, so `cancel` can end it
+    /// there rather than snapping a divider back to where the press began.
+    nonisolated(unsafe) private static var last: (x: Float, y: Float) = (0, 0)
 
     static func register(_ id: NodeID, _ entry: DragGestureEntry) {
         entries[id, default: [:]][entry.button] = entry
@@ -102,6 +105,7 @@ enum DragGestureRouter {
     /// the gesture never starts: the press already has an owner.
     static func move(x: Float, y: Float, captured: Bool) -> Bool {
         if let active {
+            last = (x, y)
             active.entry.perform(value(.changed, from: active, x: x, y: y))
             return true
         }
@@ -116,6 +120,7 @@ enum DragGestureRouter {
         guard dx * dx + dy * dy >= distance * distance else { return false }
         pending = nil
         active = press
+        last = (x, y)
         // The draw list leaves hover tints out while a gesture is active, and
         // a gesture that changes no state of its own would not repaint.
         ViewInvalidation.markNeedsRedraw()
@@ -131,6 +136,21 @@ enum DragGestureRouter {
         ViewInvalidation.markNeedsRedraw()
         gesture.entry.perform(value(.ended, from: gesture, x: x, y: y))
         return true
+    }
+
+    /// The window lost the pointer without a release, so the press is over.
+    ///
+    /// A pending press is dropped: without this it went on owning the cursor
+    /// (`cursorOwner`), and every hover in the window wore the source's resize
+    /// arrow until the next press. An active gesture is ended where it was
+    /// last seen, because handlers count on `.ended` after `.began` to commit
+    /// what they dragged.
+    static func cancel() {
+        pending = nil
+        guard let gesture = active else { return }
+        active = nil
+        ViewInvalidation.markNeedsRedraw()
+        gesture.entry.perform(value(.ended, from: gesture, x: last.x, y: last.y))
     }
 
     private static func value(

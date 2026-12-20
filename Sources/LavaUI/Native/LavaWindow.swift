@@ -786,6 +786,7 @@ public final class LavaWindow {
             // the last hover it saw stays on until the pointer comes back —
             // which for a dock that hides when the pointer leaves is the
             // difference between working and not.
+            DragGestureRouter.cancel()
             PointerCapture.release()
             PointerRelease.fire()
             HeldModifiers.clear()
