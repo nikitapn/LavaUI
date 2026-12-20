@@ -40,25 +40,62 @@ enum AntigravityCLI {
             return $0.id.uuidString < $1.id.uuidString
         }
     }
+
+    static func openConversations(in panePID: Int32) -> Set<UUID> {
+        // agy holds a presence lock for the conversation shown in its TUI.
+        // The pane's launch metadata has no ID for a new TUI and can be stale
+        // after switching conversations inside it.
+        let process = "/proc/\(panePID)"
+        let descriptors = "\(process)/fd"
+        let files = FileManager.default
+        guard let entries = try? files.contentsOfDirectory(atPath: descriptors) else { return [] }
+        return Set(entries.compactMap { fd in
+            guard let path = try? files.destinationOfSymbolicLink(atPath: "\(descriptors)/\(fd)") else { return nil }
+            let file = URL(fileURLWithPath: path)
+            guard file.deletingLastPathComponent().path.hasSuffix("/antigravity-cli/presence"),
+                  file.pathExtension == "lock",
+                  let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent),
+                  let info = try? String(contentsOfFile: "\(process)/fdinfo/\(fd)", encoding: .utf8),
+                  info.split(whereSeparator: \.isNewline).contains(where: { $0.hasPrefix("lock:") }) else {
+                return nil
+            }
+            return id
+        })
+    }
 }
 
 extension EditorSession {
     func startAntigravity(in directory: URL, resuming conversation: AntigravityConversation? = nil) {
+        if let conversation {
+            let panes = detachedAgents?.sessions().filter { $0.agent.kind == .agy } ?? []
+            var startingPane: RunningDetachedAgent?
+            for pane in panes {
+                let openConversations = AntigravityCLI.openConversations(in: pane.panePID)
+                if openConversations.contains(conversation.id) {
+                    agents.notice = nil
+                    openDetachedAgent(pane)
+                    return
+                }
+                if openConversations.isEmpty,
+                   pane.agent.conversation.flatMap(UUID.init(uuidString:)) == conversation.id {
+                    startingPane = pane
+                }
+            }
+            if let startingPane {
+                agents.notice = nil
+                openDetachedAgent(startingPane)
+                return
+            }
+            if conversation.isActive {
+                agents.notice = "This conversation is already open. For an agent started here, use its terminal row."
+                return
+            }
+        }
         guard let executable = AntigravityCLI.executable else {
             agents.notice = "The agy command was not found."
             return
         }
         let id = conversation?.id.uuidString.lowercased()
-        if let id, let existing = detachedAgents?.sessions().first(where: {
-            $0.agent.kind == .agy && $0.agent.conversation == id
-        }) {
-            openDetachedAgent(existing)
-            return
-        }
-        if conversation?.isActive == true {
-            agents.notice = "This conversation is already open. For an agent started here, use its terminal row."
-            return
-        }
         let resume = id.map { " --conversation " + Self.shellQuoted($0) } ?? ""
         agents.notice = nil
         launchAgentTerminal(kind: .agy, conversation: id, name: conversation?.title ?? directory.lastPathComponent,

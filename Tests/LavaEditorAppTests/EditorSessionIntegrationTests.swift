@@ -172,6 +172,35 @@ final class EditorSessionIntegrationTests: XCTestCase {
         XCTAssertTrue(waitUntil { backend.sessions().isEmpty && reopened.agentTerminals.isEmpty })
     }
 
+    func testAntigravityHistoryReattachesToPaneLaunchedWithoutConversationID() throws {
+        guard let local = DetachedAgents.local else { throw XCTSkip("tmux is not installed") }
+        let backend = DetachedAgents(executable: local.executable,
+                                     socket: ["-S", scratchRoot.appendingPathComponent("tmux").path])
+        let conversation = AntigravityConversation(id: UUID(), title: "Greeting", modified: "", isActive: true)
+        let lock = scratchRoot.appendingPathComponent("antigravity-cli/presence")
+            .appendingPathComponent(conversation.id.uuidString.lowercased() + ".lock")
+        try writeFile(lock, "")
+        let agent = DetachedAgent(id: UUID(), kind: .agy, conversation: nil,
+                                  name: "Test agent", directory: scratchRoot)
+        // Stand in for agy's TUI with a process that owns the same kind of
+        // conversation lock and survives without an editor attached.
+        try backend.launch(agent, command: "/usr/bin/flock --no-fork \(EditorSession.shellQuoted(lock.path)) /bin/sleep 60")
+        defer { try? backend.stop(agent) }
+        let pane = try XCTUnwrap(backend.sessions().first)
+        XCTAssertTrue(waitUntil { AntigravityCLI.openConversations(in: pane.panePID).contains(conversation.id) })
+
+        let reopened = EditorSession(detachedAgents: backend)
+        XCTAssertTrue(reopened.agentTerminals.isEmpty)
+        reopened.startAntigravity(in: scratchRoot, resuming: conversation)
+        XCTAssertEqual(reopened.activeAgentTerminal?.agent, agent, reopened.agents.notice ?? "")
+        FrameTasks.drain()
+        XCTAssertTrue(waitUntil { backend.sessions().first?.isAttached == true })
+        reopened.startAntigravity(in: scratchRoot, resuming: conversation)
+        XCTAssertEqual(reopened.agentTerminals.count, 1)
+        XCTAssertEqual(backend.sessions().map(\.panePID), [pane.panePID])
+        reopened.close(reopened.activeIndex)
+    }
+
     func testPerFolderSessionPersistsAndRestoresAcrossFolderSwitches() throws {
         let folderA = scratchRoot.appendingPathComponent("projectA", isDirectory: true)
         let folderB = scratchRoot.appendingPathComponent("projectB", isDirectory: true)
