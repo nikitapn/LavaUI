@@ -112,6 +112,10 @@ final class ForgeSession: @unchecked Sendable {
     var voxelShowBricks = false
     var voxelShowOctree = false
     var voxelShowContours = false
+    /// Boxes around the water's tiles (blue asleep, green awake, red costly).
+    var voxelShowWater = false
+    /// Each voxel node's bodies of water, largest first (WaterIslands).
+    var waterIslands: [Int32: [ForgeWaterIsland]] = [:]
     var voxelUseGpu = false
     var voxelDualContour = false
     /// Live CMS mesher diagnostics per Voxel node ID.
@@ -214,6 +218,9 @@ final class ForgeSession: @unchecked Sendable {
         }
         link.onVoxelStats = { [unowned self] node, stats in
             voxelStats[node] = stats
+        }
+        link.onWaterIslands = { [unowned self] node, islands in
+            waterIslands[node] = islands.isEmpty ? nil : islands
         }
         link.onPerfStats = { [unowned self] stats in
             perfStats = stats
@@ -508,6 +515,12 @@ final class ForgeSession: @unchecked Sendable {
     func pan(dx: Float, dy: Float) { link.sendUnreliable { $0.pan(dx: dx, dy: dy) } }
     func look(dx: Float, dy: Float) { link.sendUnreliable { $0.look(dx: dx, dy: dy) } }
     func frameSelected() { link.send("FrameSelected") { try await $0.frameSelected() } }
+    /// Takes the camera to a body of water from the list.
+    func focusWaterIsland(_ island: ForgeWaterIsland) {
+        link.send("FocusPoint") {
+            try await $0.focusPoint(x: island.x, y: island.y, z: island.z, radius: island.radius)
+        }
+    }
 
     func hover(x: Float, y: Float) {
         link.sendUnreliable { $0.hover(x: x, y: y) }
@@ -752,17 +765,19 @@ final class ForgeSession: @unchecked Sendable {
     func applyVoxelDebug(
         showBricks: Bool? = nil,
         showOctree: Bool? = nil,
-        showContours: Bool? = nil
+        showContours: Bool? = nil,
+        showWater: Bool? = nil
     ) {
         let id = scene.selected
         guard id >= 0 else { return }
         if let showBricks { voxelShowBricks = showBricks }
         if let showOctree { voxelShowOctree = showOctree }
         if let showContours { voxelShowContours = showContours }
-        let b = voxelShowBricks, o = voxelShowOctree, c = voxelShowContours
+        if let showWater { voxelShowWater = showWater }
+        let b = voxelShowBricks, o = voxelShowOctree, c = voxelShowContours, w = voxelShowWater
         link.send("SetVoxelDebug") { engine in
             try await engine.setVoxelDebug(
-                nodeId: id, showBricks: b, showOctree: o, showContours: c
+                nodeId: id, showBricks: b, showOctree: o, showContours: c, showWater: w
             )
         }
     }

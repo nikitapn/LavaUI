@@ -219,6 +219,21 @@ message ForgeVoxelStats {
   reasonCounts: vector<u32>;
 }
 
+/// A body of a voxel node's simulated water (a hybrid flood's island: wet
+/// tiles joined through their neighbours). World space, for the editor's
+/// list and FocusPoint. `costlyTiles` are awake and alone need as many
+/// substeps as the whole tick takes: what makes the water's tick slow.
+message ForgeWaterIsland {
+  x: f32;
+  y: f32;
+  z: f32;
+  radius: f32;
+  volumeM3: f32;
+  tiles: u32;
+  awakeTiles: u32;
+  costlyTiles: u32;
+}
+
 /// Periodic performance telemetry for the viewport HUD overlay.
 message ForgePerfStats {
   /// Wall-clock frame interval and CPU time spent in lf_renderer_draw_target (ms).
@@ -298,6 +313,9 @@ interface ForgeViewport {
 
   /// Live CMS mesher stats for a Voxel node after bake, sculpt, undo, or LOD update.
   [unreliable] void VoxelStats(node: in i32, stats: in ForgeVoxelStats);
+  /// A voxel node's bodies of water, largest first, about twice a second
+  /// while it has a hybrid flood; empty once it has none.
+  [unreliable] void WaterIslands(node: in i32, islands: in vector<ForgeWaterIsland>);
   /// Periodic renderer / CPU / memory / CMS / water telemetry for the HUD overlay.
   [unreliable] void PerfStats(stats: in ForgePerfStats);
   /// A LoadSculptStamp finished: `error` is empty on success, and `size` is
@@ -333,6 +351,9 @@ interface ForgeEngine {
   /// a lost one would leave the engine at a speed the app no longer shows.
   void SetFlySpeed(speed: in f32);
   void FrameSelected();
+  /// Moves the camera to look at a world point from a distance that fits
+  /// `radius` (a water island from WaterIslands).
+  void FocusPoint(x: in f32, y: in f32, z: in f32, radius: in f32);
   [unreliable] void Zoom(notches: in f32);
 
   /// Gizmo mode: 0 move, 1 rotate, 2 scale.
@@ -476,9 +497,11 @@ interface ForgeEngine {
                    viewLod: in boolean, pixelError: in f32);
 
   /// Toggles CMS debug wireframes (cut bricks coloured by CutReason / 2:1
-  /// balance, octree leaves, and CMS loop contours) for a Voxel node.
+  /// balance, octree leaves, and CMS loop contours) for a Voxel node, and
+  /// boxes around its water's tiles (blue asleep, green awake, red costly).
   void SetVoxelDebug(nodeId: in i32, showBricks: in boolean,
-                     showOctree: in boolean, showContours: in boolean);
+                     showOctree: in boolean, showContours: in boolean,
+                     showWater: in boolean);
 
   /// Switches a Voxel node between the CPU BrickMesher and the Vulkan compute
   /// GpuBrickMesher.

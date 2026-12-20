@@ -115,6 +115,9 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func setFlyKeys(mask: UInt16) { engine.setFlyKeys(mask) }
     override func setFlySpeed(speed: Float) { engine.setFlySpeed(speed) }
     override func frameSelected() { engine.frameSelected() }
+    override func focusPoint(x: Float, y: Float, z: Float, radius: Float) {
+        engine.focusPoint(Vec3(x, y, z), radius: radius)
+    }
     override func zoom(notches: Float) { engine.zoom(notches) }
     override func setGizmoMode(mode: UInt8) { engine.setGizmoMode(mode) }
     override func setTransform(node: Int32, transform: ForgeTransform) {
@@ -202,9 +205,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
         engine.setVoxelLod(nodeID: nodeId, uniformLevel: uniformLevel, adaptive: adaptive,
                            viewLod: viewLod, pixelError: pixelError)
     }
-    override func setVoxelDebug(nodeId: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool) {
+    override func setVoxelDebug(nodeId: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool,
+                                showWater: Bool) {
         engine.setVoxelDebug(nodeID: nodeId, showBricks: showBricks, showOctree: showOctree,
-                             showContours: showContours)
+                             showContours: showContours, showWater: showWater)
     }
     override func setVoxelMesher(nodeId: Int32, useGpu: Bool, dualContour: Bool) {
         engine.setVoxelMesher(nodeID: nodeId, useGpu: useGpu, dualContour: dualContour)

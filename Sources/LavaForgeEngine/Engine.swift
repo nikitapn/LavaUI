@@ -80,6 +80,8 @@ final class Engine: @unchecked Sendable {
         var showBricks: Bool = false
         var showOctree: Bool = false
         var showContours: Bool = false
+        /// Boxes around the flood's tiles, coloured by what they cost.
+        var showWater: Bool = false
         /// The edits could not be attached. Never save this volume over them.
         var loadFailed = false
     }
@@ -251,6 +253,12 @@ final class Engine: @unchecked Sendable {
         /// True when the pending water-map rebuild was triggered by this
         /// flood's own exchange (so its completion need not re-wake a settled flood).
         var ownWaterRebuild = false
+        /// The last step's tile boxes (lf_cms_flood_debug_lines), copied
+        /// because the flood's own are borrowed only until its next step.
+        var tileLines: [LFCmsDebugLine] = []
+        /// When the editor last got this flood's islands, and how many.
+        var islandsSentAt: Double = -1
+        var islandsSent = 0
     }
     private var floods: [Int32: Flood] = [:]
     // Periodic HUD telemetry sampler (sent unreliable at ~12.5 Hz).
@@ -408,6 +416,7 @@ final class Engine: @unchecked Sendable {
         lf_cms_flood_set_aging(handle, waterAging ? 1 : 0)
         if Self.floodLevels > 0 { lf_cms_flood_set_levels(handle, Self.floodLevels, Self.floodBrickBudget) }
         if Self.floodCubes > 0 { lf_cms_flood_set_debug_cubes(handle, Self.floodCubes) }
+        lf_cms_flood_set_debug_tiles(handle, entry.showWater ? 1 : 0)
         if let renderer {
             var context = LFRenderVulkanContext()
             lf_renderer_get_vulkan_context(renderer, &context)
@@ -468,6 +477,7 @@ final class Engine: @unchecked Sendable {
                 switch lf_cms_flood_poll(flood.handle, &error, error.count) {
                 case 1:
                     publishFlood(&flood)
+                    reportWaterIslands(id, &flood)
                     var cells: UnsafePointer<UInt32>?
                     var volumes: UnsafePointer<Double>?
                     let count = Int(lf_cms_flood_exchange(flood.handle, &cells, &volumes))
@@ -991,6 +1001,45 @@ final class Engine: @unchecked Sendable {
             camera.target = .zero
         }
         dirty = true
+    }
+
+    /// Looks at a world point from far enough to see `radius` around it:
+    /// the editor's water island list.
+    func focusPoint(_ point: Vec3, radius: Float) {
+        camera.target = point
+        camera.distance = max(4, 2.5 * radius)
+        dirty = true
+    }
+
+    /// A hybrid flood's bodies of water, to the editor about twice a second
+    /// (and once more when the last goes), and its tile boxes while shown.
+    private func reportWaterIslands(_ id: Int32, _ flood: inout Flood) {
+        if cmsVolumes[id]?.showWater == true {
+            var lines: UnsafePointer<LFCmsDebugLine>?
+            let count = Int(lf_cms_flood_debug_lines(flood.handle, &lines))
+            flood.tileLines = lines.map { Array(UnsafeBufferPointer(start: $0, count: count)) } ?? []
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard now - flood.islandsSentAt >= 0.5, let world = worldMatrix(of: id) else { return }
+        var raw: UnsafePointer<LFCmsWaterIsland>?
+        let count = Int(lf_cms_flood_islands(flood.handle, &raw))
+        guard count > 0 || flood.islandsSent > 0 else { return }
+        var list: [ForgeWaterIsland] = []
+        if let raw {
+            for k in 0..<count {
+                let w = raw[k]
+                let c = world.transformPoint(Vec3(w.centre.0, w.centre.1, w.centre.2))
+                let lo = world.transformPoint(Vec3(w.lo.0, w.lo.1, w.lo.2))
+                let hi = world.transformPoint(Vec3(w.hi.0, w.hi.1, w.hi.2))
+                list.append(ForgeWaterIsland(x: c.x, y: c.y, z: c.z, radius: 0.5 * (hi - lo).length,
+                                             volumeM3: Float(w.volume), tiles: w.tiles,
+                                             awakeTiles: w.awake, costlyTiles: w.costly))
+            }
+        }
+        flood.islandsSentAt = now
+        flood.islandsSent = list.count
+        let islands = list
+        outbox?.sendUnreliable { $0.waterIslands(node: id, islands: islands) }
     }
 
     func zoom(_ notches: Float) {
@@ -2069,13 +2118,20 @@ final class Engine: @unchecked Sendable {
         dirty = true
     }
 
-    func setVoxelDebug(nodeID: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool) {
+    func setVoxelDebug(nodeID: Int32, showBricks: Bool, showOctree: Bool, showContours: Bool, showWater: Bool) {
         guard let renderer, var entry = cmsVolumes[nodeID] else { return }
         let contoursChanged = entry.showContours != showContours
         entry.showBricks = showBricks
         entry.showOctree = showOctree
         entry.showContours = showContours
+        entry.showWater = showWater
         cmsVolumes[nodeID] = entry
+        if var flood = floods[nodeID] {
+            lf_cms_flood_set_debug_tiles(flood.handle, showWater ? 1 : 0)
+            if !showWater { flood.tileLines = [] }
+            floods[nodeID] = flood
+        }
+        dirty = true
         if contoursChanged {
             lf_cms_set_collect_contours(entry.vol, showContours ? 1 : 0)
             invalidateCmsUploads(nodeID: nodeID, renderer: renderer)
@@ -2419,6 +2475,7 @@ final class Engine: @unchecked Sendable {
             entry.showBricks = old.showBricks
             entry.showOctree = old.showOctree
             entry.showContours = old.showContours
+            entry.showWater = old.showWater
         }
         if cfg.isPlanet {
             entry.uniformLevel = -1
@@ -3006,6 +3063,16 @@ final class Engine: @unchecked Sendable {
                 // Collect debug lines before lf_cms_refresh_view starts the next
                 // async worker, so moving the camera doesn't leave debugLines stale
                 // behind vol->pending. `world` is already camera-relative (`renderWorlds[i]`).
+                if let entry = cmsVolumes[node.id], entry.showWater, let lines = floods[node.id]?.tileLines {
+                    cmsDebugLines.reserveCapacity(cmsDebugLines.count + lines.count * 2)
+                    for seg in lines {
+                        let a = world.transformPoint(Vec3(seg.a.0, seg.a.1, seg.a.2))
+                        let b = world.transformPoint(Vec3(seg.b.0, seg.b.1, seg.b.2))
+                        let col = (seg.color.0, seg.color.1, seg.color.2, seg.color.3)
+                        cmsDebugLines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: col))
+                        cmsDebugLines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: col))
+                    }
+                }
                 if let entry = cmsVolumes[node.id],
                    entry.showBricks || entry.showOctree || entry.showContours {
                     var linesPtr: UnsafePointer<LFCmsDebugLine>?

@@ -1932,6 +1932,36 @@ private struct VoxelSection: View {
                        style: session.voxelShowContours ? activeBtn : btn) {
                     session.applyVoxelDebug(showContours: !session.voxelShowContours)
                 }
+                Button("Water",
+                       style: session.voxelShowWater ? activeBtn : btn) {
+                    session.applyVoxelDebug(showWater: !session.voxelShowWater)
+                }
+            }
+            if session.voxelShowWater {
+                VStack(spacing: 2) {
+                    Text("■ Asleep", color: Color(r: 0.30, g: 0.55, b: 1.00))
+                    Text("■ Awake", color: Color(r: 0.30, g: 0.95, b: 0.40))
+                    Text("■ Costly: sets the tick's substeps", color: Color(r: 1.00, g: 0.25, b: 0.20))
+                }
+            }
+            if let islands = session.waterIslands[session.scene.selected] {
+                Divider()
+                Text("WATER ISLANDS (\(islands.count))", color: Theme.current.textDim)
+                // The largest; a pour's spray can leave hundreds of puddles.
+                VStack(spacing: 2) {
+                    ForEach(Array(islands.prefix(12).enumerated()), id: \.offset) { pair in
+                        let k = pair.offset, island = pair.element
+                        let state = island.costlyTiles > 0 ? " · \(island.costlyTiles) costly"
+                            : island.awakeTiles == 0 ? " · asleep" : ""
+                        Button(String(format: "#%d  %.0f m³ · %u tiles (%u awake)", k + 1, island.volumeM3,
+                                      island.tiles, island.awakeTiles) + state, style: btn) {
+                            session.focusWaterIsland(island)
+                        }
+                    }
+                    if islands.count > 12 {
+                        Text("+\(islands.count - 12) smaller", color: Theme.current.textDim)
+                    }
+                }
             }
             if session.voxelShowBricks {
                 let counts = session.voxelStats[session.scene.selected]?.reasonCounts ?? []

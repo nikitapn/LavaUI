@@ -617,6 +617,38 @@ TEST_F(CmsLayeredFlow, InflowIntoALakeLivesNearTheInletCpuAndGpu) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// Two pools far apart are two islands, largest first, each holding what
+// was poured; awake while they settle, asleep after.
+TEST_F(CmsLayeredFlow, IslandsAreSeparateBodiesOfWater) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto pits = terrainWithBlocks({}, {{vec3(0, -4, 0), vec3(24, 0.5f, 24)}, {vec3(80, -4, 0), vec3(96, 0.5f, 16)}});
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -6.0;
+  s.scanMaxY = 8.0;
+  LayeredFlow flow(pits, s);
+  flow.useGpu(&gpu(), true);
+  flow.activateBox(-8, -8, 104, 32);
+  const double big = flow.fillBox({0, -4, 0}, {24, -1, 24});
+  const double small = flow.fillBox({80, -4, 0}, {96, -1, 16});
+  flow.advance(2);
+  std::vector<LayeredFlow::TileDebug> tiles;
+  auto islands = flow.islands(&tiles);
+  ASSERT_EQ(islands.size(), 2u);
+  EXPECT_NEAR(islands[0].volume, big, 1e-3);
+  EXPECT_NEAR(islands[1].volume, small, 1e-3);
+  EXPECT_EQ(islands[0].tiles + islands[1].tiles, tiles.size());
+  EXPECT_GT(islands[0].awake, 0u);
+  EXPECT_GT(islands[1].centre.x, 80.0f);
+  EXPECT_LT(islands[1].centre.x, 96.0f);
+  flow.advance(200);
+  islands = flow.islands();
+  ASSERT_EQ(islands.size(), 2u);
+  EXPECT_EQ(islands[0].awake + islands[1].awake, 0u);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 // Still water keeps its film: a bowl filled level loses nothing from its
 // shallow rim, and goes to sleep.
 TEST_F(CmsLayeredFlow, StillPondKeepsItsShallowRim) {

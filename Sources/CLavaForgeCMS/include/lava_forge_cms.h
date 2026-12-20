@@ -485,6 +485,25 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
                         const LFCmsDebugLine **out_lines,
                         uint32_t *out_count);
 
+/// A body of a hybrid flood's water: its wet tiles joined through their
+/// neighbours and cube-face seams. Positions in the volume's metres.
+/// `costly` tiles are awake and need, alone, as many substeps as the whole
+/// tick takes: the water that makes a tick expensive.
+typedef struct LFCmsWaterIsland {
+  float centre[3];
+  float lo[3], hi[3];
+  double volume; /// m³
+  uint32_t tiles, awake, costly;
+} LFCmsWaterIsland;
+/// The islands of the last step, largest first; borrowed until the next
+/// step. 0 for a volumetric (v1) flood or while a step runs.
+uint32_t lf_cms_flood_islands(const LFCmsFlood *flood, const LFCmsWaterIsland **out);
+/// Whether each step also builds a wire box per wet tile of a hybrid flood
+/// (lf_cms_flood_debug_lines): blue asleep, green awake, red costly.
+void lf_cms_flood_set_debug_tiles(LFCmsFlood *flood, int32_t enabled);
+/// Those boxes, in the volume's metres; borrowed until the next step.
+uint32_t lf_cms_flood_debug_lines(const LFCmsFlood *flood, const LFCmsDebugLine **out);
+
 /// Saves / loads a v5 `.cms` edit overlay. Returns 0 on success, -1 with a
 /// message in `error`. Saving needs a generated field with identified
 /// sources. Saving to the file the volume reads appends only the changed

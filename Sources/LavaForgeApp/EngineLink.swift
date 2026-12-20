@@ -71,6 +71,7 @@ final class EngineLink: @unchecked Sendable {
     var onClipPlayback: ((Int32, String, Float) -> Void)?
     /// Live CMS mesher stats for a Voxel node.
     var onVoxelStats: ((Int32, ForgeVoxelStats) -> Void)?
+    var onWaterIslands: ((Int32, [ForgeWaterIsland]) -> Void)?
     /// Periodic renderer / CPU / memory / CMS / water telemetry for the HUD overlay.
     var onPerfStats: ((ForgePerfStats) -> Void)?
     /// A stamp bake finished: path, error (empty on success), half-size.
@@ -577,6 +578,11 @@ final class EngineLink: @unchecked Sendable {
         MainQueue.async { [self] in onVoxelStats?(node, stats) }
     }
 
+    fileprivate func waterIslands(node: Int32, _ islands: [ForgeWaterIsland], instance: Int) {
+        guard isCurrent(instance) else { return }
+        MainQueue.async { [self] in onWaterIslands?(node, islands) }
+    }
+
     fileprivate func perfStats(_ stats: ForgePerfStats, instance: Int) {
         guard isCurrent(instance) else { return }
         MainQueue.async { [self] in onPerfStats?(stats) }
@@ -728,6 +734,10 @@ private final class ViewportServant: ForgeViewportServant, @unchecked Sendable {
 
     override func voxelStats(node: Int32, stats: ForgeVoxelStats) {
         link?.voxelStats(node: node, stats, instance: epoch)
+    }
+
+    override func waterIslands(node: Int32, islands: [ForgeWaterIsland]) {
+        link?.waterIslands(node: node, islands, instance: epoch)
     }
 
     override func perfStats(stats: ForgePerfStats) {

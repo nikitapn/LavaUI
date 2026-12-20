@@ -93,7 +93,7 @@ layout(std430, binding = 8) readonly buffer ActiveBuf   { uint activeList[]; };
 // Header (8 uints): [0]=dropCount, [1]=droppedLo, [2]=droppedHi, [3]=maxWaveBits,
 // [4]=dispersedLo, [5]=dispersedHi, [6..7]=pad
 // Followed by 8 uints per active tile:
-//   [0]=massLo, [1]=massHi, [2]=wetCols, [3]=borderWetMask,
+//   [0]=massLo, [1]=massHi, [2]=wetCols, [3]=waveSpeedBits,
 //   [4]=maxFluxBits, [5]=maxSpeedBits, [6]=maxDhBits, [7]=hasBoundaryTrade
 layout(std430, binding = 9) buffer SummaryBuf           { uint summary[]; };
 // portalFlux as P_HEAD found it this substep: P_FLUX reads neighbouring faces
@@ -768,7 +768,7 @@ void main() {
       summary[base + 0u] = sMassWet[0].x;
       summary[base + 1u] = sMassWet[0].y;
       summary[base + 2u] = sMassWet[0].z;
-      summary[base + 3u] = sMassWet[0].w & 0xFFu;
+      summary[base + 3u] = floatBitsToUint(wave); // the tile's substep demand (Tile::wave)
       summary[base + 4u] = floatBitsToUint(tMaxFlux);
       summary[base + 5u] = floatBitsToUint(speedEst);
       summary[base + 6u] = floatBitsToUint(tMaxDh);

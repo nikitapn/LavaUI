@@ -829,6 +829,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     const float maxFlux = std::bit_cast<float>(row[4]);
     const float speed = std::bit_cast<float>(row[5]);
     const float maxDh = std::bit_cast<float>(row[6]);
+    t.wave = std::bit_cast<float>(row[3]);
     const u32 hasTrade = row[7];
 
     const bool hadWater = t.hasWater;

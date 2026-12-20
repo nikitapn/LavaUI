@@ -1141,6 +1141,11 @@ struct LFCmsFlood {
   // A hybrid flood's film lifetime while aging (lf_cms_flood_set_lifetime);
   // 0 there means VolumeFlow's default of 3 s, as for the volumetric solver.
   double filmSeconds = 0.0;
+  // Diagnostics of a hybrid flood's last step (lf_cms_flood_islands,
+  // lf_cms_flood_debug_lines); debugTiles is the engine thread's switch.
+  std::vector<LFCmsWaterIsland> islands;
+  std::vector<LFCmsDebugLine> tileLines;
+  bool debugTiles = false;
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
   // Where the water is, for lf_cms_flood_edits_reach_water: boxes of the
   // bricks holding it, in the volume's metres, from the last completed
@@ -1575,6 +1580,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
                                                filmSeconds = flood->filmSeconds,
+                                               debugTiles = flood->debugTiles,
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
@@ -1697,6 +1703,48 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         out.sleeping_bricks = uint32_t(st.sleepingSweTiles);
         out.device_bytes = st.deviceBytes;
         flood->stats = out;
+        {
+          ZoneScopedN("CMS hybrid islands");
+          std::vector<cms::LayeredFlow::TileDebug> tiles;
+          const auto put = [](float* dst, const vec3& v) {
+            dst[0] = float(v.x), dst[1] = float(v.y), dst[2] = float(v.z);
+          };
+          const auto islands = hw.swe().islands(debugTiles ? &tiles : nullptr);
+          flood->islands.clear();
+          for (const auto& is : islands) {
+            LFCmsWaterIsland w{};
+            put(w.centre, is.centre);
+            put(w.lo, is.lo);
+            put(w.hi, is.hi);
+            w.volume = is.volume;
+            w.tiles = is.tiles;
+            w.awake = is.awake;
+            w.costly = is.costly;
+            flood->islands.push_back(w);
+          }
+          // Twelve edges a tile, drawn a little inside it so neighbours'
+          // boxes do not share lines.
+          flood->tileLines.clear();
+          constexpr float kColours[3][4] = {{0.30f, 0.55f, 1.00f, 1.0f},  // asleep
+                                            {0.30f, 0.95f, 0.40f, 1.0f},  // awake
+                                            {1.00f, 0.25f, 0.20f, 1.0f}}; // costly
+          for (const auto& td : tiles) {
+            vec3 mid(0.0f);
+            for (const auto& c : td.corners) mid += c;
+            mid /= 8.0f;
+            std::array<vec3, 8> k;
+            for (int c = 0; c < 8; ++c) k[c] = mid + (td.corners[c] - mid) * 0.96f;
+            for (int a = 0; a < 8; ++a)
+              for (int bit : {1, 2, 4}) {
+                if (a & bit) continue;
+                LFCmsDebugLine line{};
+                put(line.a, k[a]);
+                put(line.b, k[a | bit]);
+                std::copy(kColours[td.activity], kColours[td.activity] + 4, line.color);
+                flood->tileLines.push_back(line);
+              }
+          }
+        }
         flood->setWetBoxes(hw.wetBoxes());
         flood->failure.clear();
         return;
@@ -1913,6 +1961,24 @@ void lf_cms_flood_mesh(const LFCmsFlood* flood, const LFCmsVertex** out_vertices
   if (out_vertex_count) *out_vertex_count = ok ? uint32_t(vertexCount) : 0;
   if (out_indices) *out_indices = ok ? flood->indices.data() : nullptr;
   if (out_index_count) *out_index_count = ok ? uint32_t(flood->indices.size()) : 0;
+}
+
+uint32_t lf_cms_flood_islands(const LFCmsFlood* flood, const LFCmsWaterIsland** out) {
+  if (out) *out = nullptr;
+  if (!flood || flood->busy() || flood->islands.empty()) return 0;
+  if (out) *out = flood->islands.data();
+  return uint32_t(flood->islands.size());
+}
+
+void lf_cms_flood_set_debug_tiles(LFCmsFlood* flood, int32_t enabled) {
+  if (flood) flood->debugTiles = enabled != 0;
+}
+
+uint32_t lf_cms_flood_debug_lines(const LFCmsFlood* flood, const LFCmsDebugLine** out) {
+  if (out) *out = nullptr;
+  if (!flood || flood->busy() || flood->tileLines.empty()) return 0;
+  if (out) *out = flood->tileLines.data();
+  return uint32_t(flood->tileLines.size());
 }
 
 void lf_cms_flood_set_debug_cubes(LFCmsFlood* flood, int32_t mode) {

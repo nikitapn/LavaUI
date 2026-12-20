@@ -315,6 +315,27 @@ public:
   i64    exchangedQuanta() const { return exchangedQ_; }
 
   HashMap<u32, double> takeExchange();
+
+  // Diagnostics: bodies of water (islands: wet tiles joined through their
+  // neighbours and cross-face seams), largest first, and optionally every
+  // wet tile's state and box. A tile is costly when it is awake and its own
+  // waves need as many substeps as the whole tick takes (at least two):
+  // every awake tile pays for those substeps, so these are what make a tick
+  // expensive. Volume, from the last tick's summaries, in m^3.
+  enum TileActivity : u8 { kTileAsleep = 0, kTileAwake = 1, kTileCostly = 2 };
+  struct Island {
+    u32 tiles = 0, awake = 0, costly = 0;
+    double volume = 0.0;
+    vec3 centre{}, lo{}, hi{}; // volume space
+  };
+  struct TileDebug {
+    u32 island = 0;
+    TileActivity activity = kTileAsleep;
+    std::array<vec3, 8> corners{}; // bit 0: +x side, bit 1: +z side, bit 2: top
+  };
+  std::vector<Island> islands(std::vector<TileDebug>* tiles = nullptr) const;
+  // Substeps a tick needs for waves of this speed (m/s).
+  u32 substepsFor(double waveSpeed) const;
   std::vector<DropEvent> takeDropEvents();
 
   // Queries for testing, diagnostics, and surface/MPM coupling.
@@ -352,6 +373,7 @@ private:
     // Lake columns lent to the solver (kLayerLive): 1 in the live zone.
     std::array<u8, kTileCols> liveLake{};
     bool hasLiveLake = false;
+    float wave = 0.0f; // fastest wave the last tick found here (m/s): its substep demand
     bool dirtyGeo = true;
     bool dirtyState = true;
     bool dirtyFlux = true;

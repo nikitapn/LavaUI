@@ -2355,6 +2355,85 @@ void LayeredFlow::disperseFilms() {
   for (u64 q : lost) dispersedQ_ += q;
 }
 
+u32 LayeredFlow::substepsFor(double waveSpeed) const {
+  const double dtMax = set_.cfl * set_.spacing / std::max(waveSpeed, 1.0);
+  return std::clamp(u32(std::ceil(set_.tick / dtMax - 1e-9)), 1u, kMaxSubsteps);
+}
+
+std::vector<LayeredFlow::Island> LayeredFlow::islands(std::vector<TileDebug>* tileOut) const {
+  // Union-find over wet tiles. Boundary-only tiles are the lakes', which
+  // are not the solver's water, so they join nothing.
+  const u32 n = u32(tiles_.size());
+  std::vector<u32> parent(n);
+  for (u32 i = 0; i < n; ++i) parent[i] = i;
+  const auto find = [&](u32 x) {
+    while (parent[x] != x) x = parent[x] = parent[parent[x]];
+    return x;
+  };
+  const auto join = [&](u32 a, u32 b) {
+    a = find(a), b = find(b);
+    if (a != b) parent[std::max(a, b)] = std::min(a, b);
+  };
+  for (u32 id = 0; id < n; ++id) {
+    const auto& t = tiles_[id];
+    if (!t.hasWater) continue;
+    for (u32 s : {0u, 2u})
+      if (t.near[s] != kNone && tiles_[t.near[s]].hasWater) join(id, t.near[s]);
+  }
+  for (const auto& S : seams_)
+    if ((S.flags & kPortalValid) && S.tileA < n && S.tileB < n && tiles_[S.tileA].hasWater && tiles_[S.tileB].hasWater)
+      join(S.tileA, S.tileB);
+
+  const u32 hotSteps = std::max(2u, substepsFor(lastWaveSpeed_));
+  std::vector<Island> out;
+  std::vector<u32> slot(n, kNone);
+  std::vector<double> weight;
+  for (u32 id = 0; id < n; ++id) {
+    const auto& t = tiles_[id];
+    if (!t.hasWater) continue;
+    const u32 root = find(id);
+    if (slot[root] == kNone) {
+      slot[root] = u32(out.size());
+      out.push_back({});
+      out.back().lo = vec3(1e30f);
+      out.back().hi = vec3(-1e30f);
+      weight.push_back(0.0);
+    }
+    Island& is = out[slot[root]];
+    TileDebug td;
+    td.island = slot[root];
+    td.activity = !t.awake ? kTileAsleep : substepsFor(t.wave) >= hotSteps ? kTileCostly : kTileAwake;
+    const double side = double(kTileSide);
+    for (u32 c = 0; c < 8; ++c) {
+      td.corners[c] = worldPos(t.key, (c & 1) ? side : 0.0, (c & 2) ? side : 0.0,
+                               (c & 4) ? double(t.maxCeilY) : double(t.minFloorY));
+      is.lo = hlslpp::min(is.lo, td.corners[c]);
+      is.hi = hlslpp::max(is.hi, td.corners[c]);
+    }
+    const double mass = double(t.cachedMassQ) * kQuantum;
+    const vec3 mid = worldPos(t.key, 0.5 * side, 0.5 * side, 0.5 * (double(t.minFloorY) + double(t.maxCeilY)));
+    is.centre += mid * float(mass);
+    weight[slot[root]] += mass;
+    is.volume += mass;
+    ++is.tiles;
+    is.awake += t.awake;
+    is.costly += td.activity == kTileCostly;
+    if (tileOut) tileOut->push_back(td);
+  }
+  for (size_t i = 0; i < out.size(); ++i)
+    out[i].centre = weight[i] > 0.0 ? out[i].centre / float(weight[i]) : 0.5f * (out[i].lo + out[i].hi);
+  // Largest first; tile records follow their islands' new order.
+  std::vector<u32> order(out.size());
+  for (u32 i = 0; i < order.size(); ++i) order[i] = i;
+  std::sort(order.begin(), order.end(), [&](u32 a, u32 b) { return out[a].volume > out[b].volume; });
+  std::vector<u32> rank(out.size());
+  std::vector<Island> sorted(out.size());
+  for (u32 i = 0; i < order.size(); ++i) rank[order[i]] = i, sorted[i] = out[order[i]];
+  if (tileOut)
+    for (auto& td : *tileOut) td.island = rank[td.island];
+  return sorted;
+}
+
 void LayeredFlow::updateLiveLakes() {
   // Calm zones go back to their lakes: rebuilding them takes each live
   // column's water back as a trade (rebuildBoundaryRange's wantBoundary).
@@ -2516,7 +2595,8 @@ void LayeredFlow::updateSleepAndStats(u32 substeps) {
     const double cFree = std::sqrt(set_.gravity * std::max(maxD, 0.1));
     const double aEff = effectiveAlpha(maxOpenRoof, set_.preissmannAlpha, set_.gravity, maxWaveBudget);
     const double cPress = maxOpenRoof > 0.0 ? std::sqrt(set_.gravity * maxOpenRoof / aEff) : 0.0;
-    maxWave = std::max(maxWave, speedEst + std::max(cFree, cPress));
+    t.wave = float(speedEst + std::max(cFree, cPress));
+    maxWave = std::max(maxWave, double(t.wave));
 
     const bool hadWater = t.hasWater;
     t.hasWater = massQ > 0;
