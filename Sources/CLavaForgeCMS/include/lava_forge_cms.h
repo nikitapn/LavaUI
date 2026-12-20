@@ -256,6 +256,8 @@ void lf_cms_flood_set_aging(LFCmsFlood *flood, int32_t enabled);
 /// as grading allows. Waits for a step in flight.
 void lf_cms_flood_set_levels(LFCmsFlood *flood, uint32_t max_level, uint32_t brick_budget);
 /// Release solver allocations between steps. The next step restores them.
+/// A hybrid flood is paged out only once every tile sleeps and nothing
+/// splashes; 0 until then. Its last surface stays the engine's to draw.
 int32_t lf_cms_flood_sleep(LFCmsFlood *flood, char *error, size_t capacity);
 /// Whether the volume's terrain edits since the last call reach the flood's
 /// water: any within a brick of a brick holding it. Only those need a

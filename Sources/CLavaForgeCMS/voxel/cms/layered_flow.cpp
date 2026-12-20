@@ -2840,6 +2840,22 @@ LayeredFlow::Snapshot LayeredFlow::exportSnapshot() const {
   return snap;
 }
 
+void LayeredFlow::evict() {
+  tiles_.clear();
+  tileIndex_.clear();
+  if (!planetTileDir_.empty()) std::fill(planetTileDir_.begin(), planetTileDir_.end(), kNone);
+  seams_.clear();
+  seamColorOffsets_.clear();
+  drops_.clear();
+  lakeInflow_.clear();
+  liveLakeCalm_.clear();
+  dirtySeams_ = false;
+  summarized_ = false;
+  gpuStoredQ_ = 0;
+  lastWaveSpeed_ = 0.0;
+  stats_ = {};
+}
+
 void LayeredFlow::importSnapshot(const Snapshot& snap) {
   if (gpu_) syncToCpu();
   tiles_.clear();

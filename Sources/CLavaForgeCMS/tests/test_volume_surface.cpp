@@ -224,6 +224,26 @@ TEST(CmsFlood, StillHybridFloodIsNotMeshedAgain) {
   EXPECT_EQ(lf_cms_flood_republished(flood), 0);
   run(20.0f); // the eye moved: the map and level of detail follow it
   EXPECT_EQ(lf_cms_flood_republished(flood), 1);
+
+  // Still again, it pages out (v1's lf_cms_flood_sleep) and the next step
+  // brings back exactly the same water.
+  for (int t = 0; t < 100 && lf_cms_flood_republished(flood); ++t) run(20.0f);
+  const LFCmsFloodStats before = lf_cms_flood_stats(flood);
+  ASSERT_EQ(lf_cms_flood_sleep(flood, error, sizeof error), 1) << error;
+  int32_t started = -1;
+  for (int i = 0; i < 6000 && (started = lf_cms_flood_step(flood, 1, 20.0f, top[1], 0)) == -1; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_EQ(started, 1);
+  int32_t done = 0;
+  for (int i = 0; i < 6000 && !(done = lf_cms_flood_poll(flood, error, sizeof error)); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  ASSERT_EQ(done, 1) << error;
+  const LFCmsFloodStats after = lf_cms_flood_stats(flood);
+  EXPECT_DOUBLE_EQ(after.stored, before.stored);
+  EXPECT_DOUBLE_EQ(after.added, before.added);
+  EXPECT_NEAR(after.error, 0.0, 1e-9);
+  lf_cms_flood_mesh(flood, &vertices, &vertexCount, &indices, &indexCount);
+  EXPECT_GT(indexCount, 0u) << "restored and meshed";
   lf_cms_flood_destroy(flood);
   lf_cms_destroy(vol);
 }

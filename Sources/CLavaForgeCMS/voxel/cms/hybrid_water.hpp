@@ -106,6 +106,9 @@ public:
 
   // .water v2 checkpoint persistence (Phase H5): exact 0-quanta save/restore of SWE + MPM + emitters.
   void capture(WaterPages& archive) const;
+  // After capture, for a flood with nothing splashing (mpm particles 0):
+  // frees its tiles and the GPU's storage. restore builds it again.
+  void evict();
   void restore(const WaterPages& archive);
 
   // Rendering outputs matching LavaForge's existing flood mesh & optical grid pipeline.

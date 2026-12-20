@@ -292,6 +292,10 @@ public:
     std::vector<TileSnapshot> tiles;
   };
   Snapshot exportSnapshot() const;
+  // Drops every tile, seam and pending event, keeping the ledger and the
+  // lakes' callback: a still flood paged out (HybridWater::evict) is built
+  // again from its snapshot by importSnapshot.
+  void evict();
   void     importSnapshot(const Snapshot& snap);
 
   // Attach a Vulkan compute backend (nullptr: CPU reference).

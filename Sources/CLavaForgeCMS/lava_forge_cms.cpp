@@ -1244,13 +1244,26 @@ void lf_cms_flood_set_aging(LFCmsFlood* f, int32_t enabled) {
 }
 
 int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
-  if (!f || !f->flow || f->busy() || f->job.valid() || !f->pours.empty() || !f->activations.empty() || f->cold)
+  if (!f || (!f->flow && !f->hybrid) || f->busy() || f->job.valid() || !f->pours.empty() ||
+      !f->activations.empty() || f->cold)
     return 0;
+  // A hybrid flood pages out only when every tile sleeps and nothing
+  // splashes: until then its own sleep is already cheap, and the engine
+  // asks again next step.
+  if (f->hybrid && (f->hybrid->stats().activeSweTiles > 0 || f->hybrid->stats().mpmParticles > 0)) return 0;
   try {
     f->sleepJob = std::async(std::launch::async,[f] {
       ZoneScopedN("CMS flood sleep");
       try {
         cms::WaterPages archive;
+        if (f->hybrid) {
+          f->hybrid->capture(archive);
+          archive.park();
+          f->hybrid->evict();
+          f->cold = std::move(archive);
+          f->published = true; // the engine keeps drawing the last surface
+          return;
+        }
         f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
         archive.park();

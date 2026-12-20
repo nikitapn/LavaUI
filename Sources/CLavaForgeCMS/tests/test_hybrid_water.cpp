@@ -1135,6 +1135,52 @@ TEST(CmsHybridWater, GpuMeshLevelOfDetailKeepsTheSurface) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// A still flood paged out: capture, evict (tiles and device storage
+// freed), restore. The water and the ledger come back exactly.
+TEST(CmsHybridWater, PagedOutFloodComesBackExactly) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto bowl = [](const vec3& p) {
+    const float dx = float(p.x) - 64.0f, dz = float(p.z) - 64.0f;
+    return float(p.y) - 0.002f * (dx * dx + dz * dz);
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 32.0;
+  HybridWater hw(bowl, s, &test::headless().ctx);
+  hw.fillBox({0, -4, 0}, {128, 2, 128});
+  for (int t = 0; t < 2000 && (t < 2 || hw.stats().activeSweTiles > 0); ++t) hw.advance(1);
+  ASSERT_EQ(hw.stats().activeSweTiles, 0u) << "the pool never slept";
+  checkExactHybridBudget(hw);
+  const u64 stored = hw.storedQuanta(), added = hw.addedQuanta();
+  const size_t tiles = hw.swe().tileCount();
+  std::vector<LayeredFlow::TileDebug> wetBefore;
+  hw.swe().islands(&wetBefore);
+  const u64 before = hw.gpuSwe()->deviceBytes();
+
+  WaterPages archive;
+  hw.capture(archive);
+  archive.park();
+  hw.evict();
+  const u64 evicted = hw.gpuSwe()->deviceBytes();
+  std::printf("[page out] %zu tiles, %.1f MiB on the device, %.1f MiB paged out\n", tiles,
+              double(before) / 1048576.0, double(evicted) / 1048576.0);
+  EXPECT_EQ(hw.swe().tileCount(), 0u);
+  EXPECT_LT(evicted * 4, before);
+
+  hw.restore(archive);
+  hw.advance(1);
+  EXPECT_EQ(hw.storedQuanta(), stored);
+  EXPECT_EQ(hw.addedQuanta(), added);
+  checkExactHybridBudget(hw);
+  // Wet tiles come back; the dry ones around them return as water reaches them.
+  std::vector<LayeredFlow::TileDebug> wetAfter;
+  hw.swe().islands(&wetAfter);
+  EXPECT_EQ(wetAfter.size(), wetBefore.size());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 TEST(CmsHybridWater, OpticalMapCoversAWideFloodFromAnyEye) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;

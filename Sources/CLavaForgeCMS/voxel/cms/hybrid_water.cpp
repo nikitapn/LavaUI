@@ -1274,6 +1274,17 @@ std::vector<std::array<float, 6>> HybridWater::wetBoxes() const {
   return swe_->cachedWetBoxes();
 }
 
+void HybridWater::evict() {
+  // The splash solver is bounded and keeps its storage; with particles in
+  // flight the flood is not still, and the caller does not page it out.
+  swe_->evict();
+  if (gpuSwe_) gpuSwe_->releaseStorage();
+  meshCache_.clear();
+  meshCache_.shrink_to_fit();
+  splashLo_ = vec3(1e30f);
+  splashHi_ = vec3(-1e30f);
+}
+
 void HybridWater::capture(WaterPages& archive) const {
   const auto snap = swe_->exportSnapshot();
 
