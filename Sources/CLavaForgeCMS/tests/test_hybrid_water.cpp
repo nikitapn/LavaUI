@@ -757,3 +757,160 @@ TEST(CmsHybridWater, QuadtreeTwoToOneAnd10KmRiverBenchmark) {
   EXPECT_LT(riverMs, 5.0f);
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+namespace {
+
+struct MeshSummary {
+  size_t triangles = 0;
+  double area = 0.0;
+  size_t badIndex = 0;
+  size_t downFacing = 0;
+};
+
+MeshSummary summarize(const std::vector<SurfaceVertex>& v, const std::vector<u32>& idx, bool flat) {
+  MeshSummary m;
+  m.triangles = idx.size() / 3;
+  for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+    if (idx[i] >= v.size() || idx[i + 1] >= v.size() || idx[i + 2] >= v.size()) {
+      ++m.badIndex;
+      continue;
+    }
+    const auto P = [&](u32 k) { return vec3(v[k].position[0], v[k].position[1], v[k].position[2]); };
+    const vec3 cr = hlslpp::cross(P(idx[i + 1]) - P(idx[i]), P(idx[i + 2]) - P(idx[i]));
+    m.area += 0.5 * double(float(hlslpp::length(cr)));
+    if (flat && float(cr.y) <= 0.0f) ++m.downFacing;
+  }
+  return m;
+}
+
+std::vector<SurfaceVertex> toVertices(const VolumeSurface& s) {
+  std::vector<SurfaceVertex> out(s.positions.size());
+  for (size_t i = 0; i < out.size(); ++i)
+    out[i] = SurfaceVertex{{float(s.positions[i].x), float(s.positions[i].y), float(s.positions[i].z)},
+                           {float(s.normals[i].x), float(s.normals[i].y), float(s.normals[i].z)},
+                           {0.0f, 0.0f}};
+  return out;
+}
+
+// The GPU publication against the CPU mesher and grid on the same state.
+void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const char* name) {
+  auto draw = hw.buildDraw(focus, VK_QUEUE_FAMILY_IGNORED);
+  ASSERT_TRUE(draw) << name;
+  std::vector<SurfaceVertex> gv;
+  std::vector<u32> gi;
+  std::vector<u8> grid;
+  hw.gpuSwe()->readDraw(*draw, gv, gi, grid);
+
+  const VolumeSurface cpuMesh = hw.buildSurface();
+  const VolumeGrid cpuGrid = hw.buildGrid(focus, 256);
+  const auto gpu = summarize(gv, gi, flat);
+  const auto cpu = summarize(toVertices(cpuMesh), cpuMesh.indices, flat);
+  size_t gridDiff = 0, gpuWet = 0, cpuWet = 0;
+  ASSERT_EQ(grid.size(), cpuGrid.rgba.size()) << name;
+  for (size_t i = 0; i < grid.size(); ++i) {
+    gpuWet += grid[i] != 0;
+    cpuWet += cpuGrid.rgba[i] != 0;
+    if (std::abs(int(grid[i]) - int(cpuGrid.rgba[i])) > 1) ++gridDiff;
+  }
+  std::printf("[GPU mesh] %s: GPU %zu tris %.2f m^2 (%zu verts) | CPU %zu tris %.2f m^2 (%zu verts) | "
+              "grid cells %zu vs %zu, %zu differ by >1\n",
+              name, gpu.triangles, gpu.area, gv.size(), cpu.triangles, cpu.area, cpuMesh.positions.size(), gpuWet,
+              cpuWet, gridDiff);
+  EXPECT_EQ(gpu.badIndex, 0u) << name;
+  EXPECT_EQ(gpu.downFacing, 0u) << name;
+  EXPECT_EQ(gpu.triangles, cpu.triangles) << name;
+  EXPECT_NEAR(gpu.area, cpu.area, std::max(1e-3 * cpu.area, 0.01)) << name;
+  EXPECT_LE(gridDiff, cpuWet / 1000) << name;
+  EXPECT_NEAR(double(gpuWet), double(cpuWet), double(cpuWet) / 1000.0 + 1.0) << name;
+}
+
+} // namespace
+
+TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Flat: a walled tank (rock-wall extrapolation on every shore) over a floor.
+  {
+    auto tank = terrainWithBlocks({{vec3(0, 0, 0), vec3(48, 6, 48)}}, {{vec3(8, 0, 8), vec3(40, 8, 40)}});
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -4.0;
+    s.scanMaxY = 16.0;
+    HybridWater hw(tank, s, &test::headless().ctx);
+    hw.fillBox({8, 0, 8}, {40, 3, 40});
+    hw.advance(6);
+    compareDrawWithCpu(hw, vec3(24, 2, 24), true, "flat tank");
+    // A splash still in flight: its CPU-meshed surface goes into the
+    // publication first. Too early for any particle to be absorbed, which
+    // would land on the CPU tiles after the tick and reach the GPU one step
+    // later (a one-tick lag on screen, but not comparable here).
+    hw.pourSphere(vec3(24, 7, 24), 1.5f);
+    hw.advance(2);
+    ASSERT_GT(hw.stats().mpmParticles, 0u);
+    compareDrawWithCpu(hw, vec3(24, 2, 24), false, "flat tank + splash");
+  }
+  // Planet: a sea band poured on face +X.
+  {
+    constexpr float R = 300.0f;
+    auto planet = [](const vec3& p) {
+      const float r = float(hlslpp::length(p));
+      const vec3 d = p / r;
+      return (r - R) - 40.0f * std::abs(float(d.y));
+    };
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.planet = true;
+    s.planetRadius = R;
+    s.scanMinY = -32.0;
+    s.scanMaxY = 32.0;
+    HybridWater hw(planet, s, &test::headless().ctx);
+    // Pours this big skip the splash solver and fill the 2.5D water directly,
+    // so no absorbed particle lands on the CPU tiles between tick and mesh.
+    for (int i = -3; i <= 3; ++i) {
+      const float a = 0.04f * float(i);
+      hw.pourSphere(vec3(R * std::cos(a), 1.0f, R * std::sin(a)), 12.0f);
+    }
+    hw.advance(6);
+    ASSERT_EQ(hw.stats().mpmParticles, 0u);
+    compareDrawWithCpu(hw, vec3(R, 0, 0), false, "planet sea");
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, BenchmarkGpuDrawVersusCpuMeshing) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto valley = [](const vec3& p) {
+    const float bed = 0.01f * std::abs(float(p.z) - 256.0f) + 0.004f * float(p.x);
+    return float(p.y) - bed;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(valley, s, &test::headless().ctx);
+  hw.fillBox({0, 0, 0}, {512, 3, 512});
+  hw.advance(3);
+  constexpr int kTicks = 10;
+  double gpuMs = 0.0, cpuMs = 0.0;
+  std::vector<SurfaceVertex> verts;
+  std::vector<u32> idx;
+  for (int t = 0; t < kTicks; ++t) {
+    hw.advance(1);
+    const auto a = std::chrono::steady_clock::now();
+    auto draw = hw.buildDraw(vec3(256, 2, 256), VK_QUEUE_FAMILY_IGNORED);
+    const auto b = std::chrono::steady_clock::now();
+    ASSERT_TRUE(draw);
+    hw.advance(1);
+    const auto c = std::chrono::steady_clock::now();
+    hw.buildSurfaceInto(verts, idx);
+    const auto grid = hw.buildGrid(vec3(256, 2, 256), 256);
+    const auto d = std::chrono::steady_clock::now();
+    gpuMs += std::chrono::duration<double, std::milli>(b - a).count();
+    cpuMs += std::chrono::duration<double, std::milli>(d - c).count();
+  }
+  std::printf("[Bench] 512 m flood (%zu tiles, %zu wet cols): GPU draw %.2f ms vs CPU mesh+grid %.2f ms per step\n",
+              hw.stats().sweTiles, hw.stats().wetColumns, gpuMs / kTicks, cpuMs / kTicks);
+  EXPECT_LT(gpuMs, cpuMs);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

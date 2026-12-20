@@ -1474,6 +1474,13 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
 }
 
 void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
+  if (flood && flood->hybrid) {
+    // Hybrid water publishes from the volume's compute device, which it
+    // keeps: it only needs the family to share each publication with.
+    if (flood->job.valid()) flood->job.wait();
+    flood->graphicsFamily = family;
+    return;
+  }
   if (!flood || !flood->gpu) return;
   if (flood->job.valid()) flood->job.wait();
   if (flood->sleepJob.valid()) flood->sleepJob.wait();
@@ -1495,7 +1502,7 @@ void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
 }
 
 int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
-  if (!out || !flood || !flood->flow || flood->busy() || !flood->draw) return 0;
+  if (!out || !flood || (!flood->flow && !flood->hybrid) || flood->busy() || !flood->draw) return 0;
   auto& draw = *flood->draw;
   out->buffer = draw.buffer;
   out->ready = draw.ready;
@@ -1508,7 +1515,7 @@ int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
   out->grid.tiles = draw.grid.tiles;
   out->grid.width = draw.grid.width;
   out->grid.height = draw.grid.height;
-  out->grid.spacing = float(flood->flow->spacing());
+  out->grid.spacing = float(flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
   out->owner = flood->draw.release();
   return 1;
 }
@@ -1645,9 +1652,20 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           flood->exchangeVolumes.push_back(v);
         }
 
+        // Mesh on the GPU when the renderer can take a publication; the CPU
+        // mesh is the fallback (no GPU, no graphics family yet, or a budget
+        // outgrown this step) and needs every wet tile downloaded.
         flood->draw.reset();
-        hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
-        flood->grid = hw.buildGrid(focus, 256);
+        if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
+          flood->draw = hw.buildDraw(focus, flood->graphicsFamily);
+        if (flood->draw) {
+          flood->hybridVertices.clear();
+          flood->indices.clear();
+          flood->grid = {};
+        } else {
+          hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
+          flood->grid = hw.buildGrid(focus, 256);
+        }
 
         const auto& st = hw.stats();
         LFCmsFloodStats out{};

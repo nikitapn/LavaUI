@@ -6,8 +6,11 @@
 
 #include "voxel/cms/compute_context.hpp"
 #include "voxel/cms/gpu_buffer.hpp"
+#include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/cms/layered_flow.hpp"
+#include "voxel/cms/volume_surface.hpp"
 
+#include <memory>
 #include <vector>
 
 namespace cms {
@@ -22,6 +25,20 @@ public:
   void advance(LayeredFlow& flow, u32 ticks);
   void download(const LayeredFlow& flow, const std::vector<u32>& tileIds);
   void releaseStorage();
+
+  // The 2.5D water's surface mesh and optical grid, built on the GPU from
+  // the resident tiles into a new publication (shaders/layered_mesh.comp),
+  // so a flood is drawn without downloading it. Call after advance, on the
+  // same thread. `grid` gives the optical grid's layout (its rgba is
+  // ignored); `preVertices` and `preIndices`, the splash mesh, go in first.
+  // Null when there is nothing to draw or a budget was outgrown, after which
+  // the budgets grow: the caller meshes on the CPU for that step.
+  std::unique_ptr<GpuFloodDraw> draw(const LayeredFlow& flow, const VolumeGrid& grid,
+                                     const std::vector<SurfaceVertex>& preVertices,
+                                     const std::vector<u32>& preIndices, u32 graphicsFamily);
+  // Copies a publication back to the host, for tests and diagnostics.
+  void readDraw(const GpuFloodDraw& draw, std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices,
+                std::vector<u8>& grid);
 
   float  lastGpuMs() const { return lastGpuMs_; }
   size_t lastReadbackBytes() const { return lastReadbackBytes_; }
@@ -44,6 +61,8 @@ private:
   void bindAll();
   void submit(VkCommandBuffer cmd);
   void tick(LayeredFlow& flow);
+  void initMesh();
+  void submitSignal(VkCommandBuffer cmd, VkSemaphore signal);
 
   ComputeContext ctx_;
   VkDescriptorSetLayout setLayout_ = VK_NULL_HANDLE;
@@ -59,6 +78,18 @@ private:
   Buffer device_[kBindings]; // indices 1..10 used
   Buffer staging_;
   Buffer readback_;
+
+  // layered_mesh.comp: its own descriptor set over the solver's buffers.
+  VkDescriptorSetLayout meshSetLayout_ = VK_NULL_HANDLE;
+  VkPipelineLayout meshPipeLayout_ = VK_NULL_HANDLE;
+  VkPipeline meshPasses_[2] = {};
+  VkDescriptorPool meshPool_ = VK_NULL_HANDLE;
+  VkDescriptorSet meshSet_ = VK_NULL_HANDLE;
+  Buffer meshParams_;
+  Buffer meshList_;
+  u32 vertexBudget_ = 1u << 20;
+  u32 indexBudget_ = 3u << 19;
+  VkDeviceSize maxRange_ = 0;
 
   u32 capacity_ = 0;
   u32 seamCapacity_ = 0;

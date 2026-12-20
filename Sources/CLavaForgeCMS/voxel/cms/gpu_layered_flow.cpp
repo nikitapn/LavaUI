@@ -1,6 +1,7 @@
 #include "voxel/cms/gpu_layered_flow.hpp"
 #include "voxel/cms/parallel.hpp"
 #include "spv/layered_flow.h"
+#include "spv/layered_mesh.h"
 
 #include <algorithm>
 #include <bit>
@@ -51,6 +52,19 @@ struct GpuPush {
   u32 seamEnd;
 };
 static_assert(sizeof(GpuPush) == 12);
+
+// layered_mesh.comp's MeshParams (std140; all scalars and 4-vectors).
+struct GpuMeshParams {
+  u32 wetTiles, vertexBudget, indexBudget, indexWord;
+  u32 gridWord, gridWidth, gridTiles, planet;
+  i32 gridOrigin[4];
+  u32 gridCells[4];
+  float spacing, quantum, radius;
+  u32 faceCells;
+};
+static_assert(sizeof(GpuMeshParams) == 80);
+
+constexpr u32 kMeshBindings = 9; // 0: params, 1..6: solver buffers, 7: wet list, 8: publication
 
 constexpr u32 kCols = LayeredFlow::kTileCols;
 constexpr u32 kLayers = kCols * LayeredFlow::kMaxLayers;
@@ -195,6 +209,68 @@ GpuLayeredFlow::GpuLayeredFlow(const ComputeContext& ctx, u32 maxDrops)
   make(device_[B_SEAMS], sizeof(GpuSeamPortal),
        VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Resident);
   seamCapacity_ = 1;
+  initMesh();
+}
+
+void GpuLayeredFlow::initMesh() {
+  if (ctx_.physical) {
+    VkPhysicalDeviceProperties props{};
+    vkGetPhysicalDeviceProperties(ctx_.physical, &props);
+    maxRange_ = props.limits.maxStorageBufferRange;
+  }
+  VkDescriptorSetLayoutBinding b[kMeshBindings]{};
+  for (u32 i = 0; i < kMeshBindings; ++i) {
+    b[i].binding = i;
+    b[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    b[i].descriptorCount = 1;
+    b[i].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+  }
+  VkDescriptorSetLayoutCreateInfo li{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+  li.bindingCount = kMeshBindings;
+  li.pBindings = b;
+  check(vkCreateDescriptorSetLayout(ctx_.device, &li, nullptr, &meshSetLayout_), "mesh set layout");
+
+  VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+  pl.setLayoutCount = 1;
+  pl.pSetLayouts = &meshSetLayout_;
+  check(vkCreatePipelineLayout(ctx_.device, &pl, nullptr, &meshPipeLayout_), "mesh pipeline layout");
+
+  VkShaderModuleCreateInfo mi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+  mi.codeSize = sizeof(cms_layered_mesh_spv);
+  mi.pCode = cms_layered_mesh_spv;
+  VkShaderModule mod = VK_NULL_HANDLE;
+  check(vkCreateShaderModule(ctx_.device, &mi, nullptr, &mod), "mesh shader module");
+  constexpr VkSpecializationMapEntry entry{0, 0, sizeof(u32)};
+  for (u32 pass = 0; pass < 2; ++pass) {
+    VkSpecializationInfo spec{1, &entry, sizeof(pass), &pass};
+    VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = mod;
+    ci.stage.pName = "main";
+    ci.stage.pSpecializationInfo = &spec;
+    ci.layout = meshPipeLayout_;
+    const VkResult r = vkCreateComputePipelines(ctx_.device, VK_NULL_HANDLE, 1, &ci, nullptr, &meshPasses_[pass]);
+    if (r != VK_SUCCESS) vkDestroyShaderModule(ctx_.device, mod, nullptr);
+    check(r, "mesh pipeline");
+  }
+  vkDestroyShaderModule(ctx_.device, mod, nullptr);
+
+  const VkDescriptorPoolSize sizes[2] = {
+      {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1},
+      {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kMeshBindings - 1},
+  };
+  VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+  dp.maxSets = 1;
+  dp.poolSizeCount = 2;
+  dp.pPoolSizes = sizes;
+  check(vkCreateDescriptorPool(ctx_.device, &dp, nullptr, &meshPool_), "mesh desc pool");
+  VkDescriptorSetAllocateInfo da{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+  da.descriptorPool = meshPool_;
+  da.descriptorSetCount = 1;
+  da.pSetLayouts = &meshSetLayout_;
+  check(vkAllocateDescriptorSets(ctx_.device, &da, &meshSet_), "mesh desc set");
+  make(meshParams_, sizeof(GpuMeshParams), VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, Memory::Upload);
 }
 
 GpuLayeredFlow::~GpuLayeredFlow() {
@@ -205,6 +281,12 @@ GpuLayeredFlow::~GpuLayeredFlow() {
     vkQueueWaitIdle(ctx_.queue);
   }
   releaseStorage();
+  destroy(meshParams_);
+  destroy(meshList_);
+  for (VkPipeline p : meshPasses_) vkDestroyPipeline(ctx_.device, p, nullptr);
+  vkDestroyDescriptorPool(ctx_.device, meshPool_, nullptr);
+  vkDestroyPipelineLayout(ctx_.device, meshPipeLayout_, nullptr);
+  vkDestroyDescriptorSetLayout(ctx_.device, meshSetLayout_, nullptr);
   destroy(device_[B_SEAMS]);
   destroy(device_[B_DROPS]);
   destroy(params_);
@@ -275,6 +357,21 @@ void GpuLayeredFlow::submit(VkCommandBuffer cmd) {
   VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
   si.commandBufferCount = 1;
   si.pCommandBuffers = &cmd;
+  {
+    std::unique_lock<std::mutex> lock;
+    if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
+    check(vkQueueSubmit(ctx_.queue, 1, &si, fence_), "submit");
+  }
+  check(vkWaitForFences(ctx_.device, 1, &fence_, VK_TRUE, ~0ull), "wait fence");
+}
+
+void GpuLayeredFlow::submitSignal(VkCommandBuffer cmd, VkSemaphore signal) {
+  check(vkResetFences(ctx_.device, 1, &fence_), "reset fence");
+  VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+  si.commandBufferCount = 1;
+  si.pCommandBuffers = &cmd;
+  si.signalSemaphoreCount = 1;
+  si.pSignalSemaphores = &signal;
   {
     std::unique_lock<std::mutex> lock;
     if (ctx_.queueMutex) lock = std::unique_lock(*ctx_.queueMutex);
@@ -837,6 +934,183 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   flow.stats_.wetColumns = awakeWet + asleepWet;
   flow.stats_.substeps = substeps;
   flow.stats_.maxSpeed = maxSpeed;
+}
+
+std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, const VolumeGrid& grid,
+                                                   const std::vector<SurfaceVertex>& preVertices,
+                                                   const std::vector<u32>& preIndices, u32 graphicsFamily) {
+  if (flow.gpu_ != this || !uploaded_ || !grid.width || !grid.height) return {};
+  // Tiles made since the last tick are not on the device yet: they show up
+  // next step. Dry tiles still feed their wet neighbours' corners.
+  std::vector<u32> wet;
+  const u32 resident = std::min<u32>(uploaded_, u32(flow.tiles_.size()));
+  for (u32 id = 0; id < resident; ++id)
+    if (flow.tiles_[id].hasWater) wet.push_back(id);
+  if (wet.empty() && preIndices.empty()) return {};
+  constexpr u32 kMaxGroups = 65535; // maxComputeWorkGroupCount[0] guaranteed
+  constexpr u32 kVertexCap = 4u << 20, kIndexCap = 6u << 20;
+  if (wet.size() > kMaxGroups) return {};
+  if (preVertices.size() > vertexBudget_ || preIndices.size() > indexBudget_) {
+    vertexBudget_ = std::min(kVertexCap, std::max(vertexBudget_, u32(preVertices.size()) * 2));
+    indexBudget_ = std::min(kIndexCap, std::max(indexBudget_, u32(preIndices.size()) * 2));
+    return {};
+  }
+
+  auto out = std::make_unique<GpuFloodDraw>(ctx_.device, ctx_.allocator);
+  out->grid.origin = grid.origin;
+  out->grid.cells = grid.cells;
+  out->grid.tiles = grid.tiles;
+  out->grid.width = grid.width;
+  out->grid.height = grid.height;
+  out->indexOffset = 32 + vertexBudget_ * 32;
+  out->gridOffset = out->indexOffset + indexBudget_ * 4;
+  const VkDeviceSize size = VkDeviceSize(out->gridOffset) + VkDeviceSize(grid.width) * grid.height * 4;
+  if (maxRange_ && size > maxRange_) return {};
+  GpuBuffer storage;
+  try {
+    createBuffer(ctx_, storage, size,
+                 VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT |
+                     VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                     VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+                 Memory::Device, "GpuLayeredFlow draw", graphicsFamily);
+  } catch (const std::runtime_error&) {
+    destroy(storage);
+    return {};
+  }
+  out->buffer = storage.buffer;
+  out->allocation = storage.allocation;
+  VkSemaphoreCreateInfo sem{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+  check(vkCreateSemaphore(ctx_.device, &sem, nullptr, &out->ready), "draw semaphore");
+
+  const VkDeviceSize listBytes = std::max<VkDeviceSize>(4, VkDeviceSize(wet.size()) * 4);
+  if (meshList_.size < listBytes)
+    make(meshList_, std::max(listBytes, meshList_.size * 2),
+         VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, Memory::Resident);
+  const VkDeviceSize vBytes = VkDeviceSize(preVertices.size()) * sizeof(SurfaceVertex);
+  const VkDeviceSize iBytes = VkDeviceSize(preIndices.size()) * 4;
+  const VkDeviceSize wBytes = VkDeviceSize(wet.size()) * 4;
+  ensureStaging(vBytes + iBytes + wBytes + 64);
+  ensureReadback(32);
+  auto* staged = static_cast<u8*>(staging_.mapped);
+  if (vBytes) std::memcpy(staged, preVertices.data(), vBytes);
+  if (iBytes) std::memcpy(staged + vBytes, preIndices.data(), iBytes);
+  if (wBytes) std::memcpy(staged + vBytes + iBytes, wet.data(), wBytes);
+
+  const auto& set = flow.set_;
+  GpuMeshParams mp{};
+  mp.wetTiles = u32(wet.size());
+  mp.vertexBudget = vertexBudget_;
+  mp.indexBudget = indexBudget_;
+  mp.indexWord = out->indexOffset / 4;
+  mp.gridWord = out->gridOffset / 4;
+  mp.gridWidth = grid.width;
+  mp.gridTiles = grid.tiles;
+  mp.planet = flow.isPlanet() ? 1u : 0u;
+  for (int a = 0; a < 3; ++a) {
+    mp.gridOrigin[a] = i32(grid.origin[a]);
+    mp.gridCells[a] = grid.cells[a];
+  }
+  mp.spacing = float(set.spacing);
+  mp.quantum = float(LayeredFlow::kQuantum);
+  mp.radius = float(set.planetRadius);
+  mp.faceCells = set.planetFaceTiles * u32(LayeredFlow::kTileSide);
+  std::memcpy(meshParams_.mapped, &mp, sizeof(mp));
+
+  // The solver's buffers move when they grow (reserve), so bind every call.
+  VkDescriptorBufferInfo info[kMeshBindings]{};
+  info[0] = {meshParams_.buffer, 0, meshParams_.size};
+  constexpr u32 solver[6] = {B_META, B_AREA, B_LAYER_GEO, B_LAYER_STATE, B_PORTAL_GEO, B_PORTAL_FLUX};
+  for (u32 i = 0; i < 6; ++i) info[1 + i] = {device_[solver[i]].buffer, 0, device_[solver[i]].size};
+  info[7] = {meshList_.buffer, 0, meshList_.size};
+  info[8] = {out->buffer, 0, size};
+  VkWriteDescriptorSet writes[kMeshBindings]{};
+  for (u32 i = 0; i < kMeshBindings; ++i) {
+    writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+    writes[i].dstSet = meshSet_;
+    writes[i].dstBinding = i;
+    writes[i].descriptorCount = 1;
+    writes[i].descriptorType = i == 0 ? VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    writes[i].pBufferInfo = &info[i];
+  }
+  vkUpdateDescriptorSets(ctx_.device, kMeshBindings, writes, 0, nullptr);
+
+  check(vkResetCommandBuffer(cmd_, 0), "draw reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "draw begin");
+  // The tick's last writes, from an earlier submission on this queue.
+  barrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT,
+          VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT);
+  const u32 header[8] = {u32(preIndices.size()), 1, 0, 0, 0, u32(preVertices.size()), 0, 0};
+  vkCmdUpdateBuffer(cmd_, out->buffer, 0, sizeof(header), header);
+  if (vBytes) {
+    const VkBufferCopy c{0, 32, vBytes};
+    vkCmdCopyBuffer(cmd_, staging_.buffer, out->buffer, 1, &c);
+  }
+  if (iBytes) {
+    const VkBufferCopy c{vBytes, out->indexOffset, iBytes};
+    vkCmdCopyBuffer(cmd_, staging_.buffer, out->buffer, 1, &c);
+  }
+  if (wBytes) {
+    const VkBufferCopy c{vBytes + iBytes, 0, wBytes};
+    vkCmdCopyBuffer(cmd_, staging_.buffer, meshList_.buffer, 1, &c);
+  }
+  vkCmdFillBuffer(cmd_, out->buffer, out->gridOffset, VK_WHOLE_SIZE, 0);
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+          VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+  if (!wet.empty()) {
+    vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, meshPipeLayout_, 0, 1, &meshSet_, 0, nullptr);
+    for (VkPipeline pass : meshPasses_) {
+      vkCmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pass);
+      vkCmdDispatch(cmd_, u32(wet.size()), 1, 1);
+    }
+  }
+  barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_ACCESS_TRANSFER_READ_BIT);
+  const VkBufferCopy counters{0, 0, 32};
+  vkCmdCopyBuffer(cmd_, out->buffer, readback_.buffer, 1, &counters);
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+          VK_ACCESS_HOST_READ_BIT);
+  check(vkEndCommandBuffer(cmd_), "draw end");
+  submitSignal(cmd_, out->ready);
+  lastReadbackBytes_ += 32;
+
+  const auto* counts = static_cast<const u32*>(readback_.mapped);
+  const u32 indices = counts[0], vertices = counts[5];
+  if (indices > indexBudget_ || vertices > vertexBudget_) {
+    // Too big for this publication: grow for the next and let the CPU mesh this one.
+    indexBudget_ = std::min(kIndexCap, std::max(indexBudget_, indices + indices / 2));
+    vertexBudget_ = std::min(kVertexCap, std::max(vertexBudget_, vertices + vertices / 2));
+    return {};
+  }
+  return out;
+}
+
+void GpuLayeredFlow::readDraw(const GpuFloodDraw& draw, std::vector<SurfaceVertex>& vertices,
+                              std::vector<u32>& indices, std::vector<u8>& grid) {
+  const VkDeviceSize gridBytes = VkDeviceSize(draw.grid.width) * draw.grid.height * 4;
+  const VkDeviceSize size = VkDeviceSize(draw.gridOffset) + gridBytes;
+  ensureReadback(size);
+  check(vkResetCommandBuffer(cmd_, 0), "read draw reset");
+  VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+  bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+  check(vkBeginCommandBuffer(cmd_, &bi), "read draw begin");
+  barrier(cmd_, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_ACCESS_MEMORY_WRITE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+          VK_ACCESS_TRANSFER_READ_BIT);
+  const VkBufferCopy all{0, 0, size};
+  vkCmdCopyBuffer(cmd_, draw.buffer, readback_.buffer, 1, &all);
+  barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_HOST_BIT,
+          VK_ACCESS_HOST_READ_BIT);
+  check(vkEndCommandBuffer(cmd_), "read draw end");
+  submit(cmd_);
+  const auto* bytes = static_cast<const u8*>(readback_.mapped);
+  const auto* header = reinterpret_cast<const u32*>(bytes);
+  vertices.resize(header[5]);
+  indices.resize(header[0]);
+  std::memcpy(vertices.data(), bytes + 32, vertices.size() * sizeof(SurfaceVertex));
+  std::memcpy(indices.data(), bytes + draw.indexOffset, indices.size() * 4);
+  grid.assign(bytes + draw.gridOffset, bytes + draw.gridOffset + gridBytes);
 }
 
 } // namespace cms

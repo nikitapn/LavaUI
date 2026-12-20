@@ -264,6 +264,9 @@ public:
   void syncToCpu() const;
   // Download only deviceOnly tiles that hold water or transitioned dry (skips dry/sleeping).
   void syncWetTiles() const;
+  // The same for flat-world tiles overlapping [loX, hiX] x [loZ, hiZ] only:
+  // the splash proxy reads a 256 x 256 window, not the whole flood.
+  void syncWetTilesInRect(double loX, double loZ, double hiX, double hiZ) const;
 
   // Accounting: added() + exchanged() == stored() + pending() + dropped() (exact!).
   double added() const { return double(addedQ_) * kQuantum; }

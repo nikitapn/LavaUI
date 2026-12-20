@@ -371,8 +371,9 @@ void HybridWater::updateMpmSurfaceProxy() {
   const u32 nx = u32(std::clamp(gx1 - gx0, 1, kWindow));
   const u32 nz = u32(std::clamp(gz1 - gz0, 1, kWindow));
 
-  // Download ONLY awake wet tiles once on this thread before parallel column sampling.
-  swe_->syncWetTiles();
+  // Download, on this thread before the parallel sampling, only the wet tiles
+  // under the window: buildDraw meshes the rest on the GPU.
+  swe_->syncWetTilesInRect(double(gx0) * h, double(gz0) * h, double(gx0 + i32(nx)) * h, double(gz0 + i32(nz)) * h);
   std::vector<float> surf(size_t(nx) * size_t(nz) * 4, -1e9f);
   parallelFor(nz, [&](size_t iz) {
     for (u32 ix = 0; ix < nx; ++ix) {
@@ -782,6 +783,10 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
     });
   }
 
+  appendMpmSurface(vertices, indices);
+}
+
+void HybridWater::appendMpmSurface(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const {
   // 2) Tier 3: Surface Nets on active MLS-MPM bricks' quadratic B-spline nodal mass field!
   // Uses a dense 9^3 padded mass array and dense 8^3 per-brick vertex index array so
   // brick lookup happens once per brick (~15 lookups) instead of per-cell (~4M lookups).
@@ -957,7 +962,17 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
   }
 }
 
-VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
+std::unique_ptr<GpuFloodDraw> HybridWater::buildDraw(const vec3& focus, u32 graphicsFamily, u32 gridLimit) const {
+  if (!gpuSwe_ || !swe_->hasAnyWater()) return {};
+  const VolumeGrid layout = gridLayout(focus, gridLimit);
+  if (!layout.width) return {};
+  splashVertices_.clear();
+  splashIndices_.clear();
+  appendMpmSurface(splashVertices_, splashIndices_);
+  return gpuSwe_->draw(*swe_, layout, splashVertices_, splashIndices_, graphicsFamily);
+}
+
+VolumeGrid HybridWater::gridLayout(const vec3& focus, u32 limit) const {
   VolumeGrid g;
   if (!swe_->hasAnyWater()) return g;
 
@@ -997,8 +1012,16 @@ VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
   const u32 rows = (nz + g.tiles - 1u) / g.tiles;
   g.width = g.tiles * (nx >> 2);
   g.height = rows * ny;
-  g.rgba.assign(size_t(g.width) * size_t(g.height) * 4, 0u);
+  return g;
+}
 
+VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
+  VolumeGrid g = gridLayout(focus, limit);
+  if (!g.width) return g;
+  g.rgba.assign(size_t(g.width) * size_t(g.height) * 4, 0u);
+  const double h = set_.spacing;
+  const i64 ox = g.origin[0], oy = g.origin[1], oz = g.origin[2];
+  const u32 nx = g.cells[0], ny = g.cells[1], nz = g.cells[2];
   const u32 tileW = nx >> 2;
   swe_->syncWetTiles();
   if (!swe_->isPlanet()) {

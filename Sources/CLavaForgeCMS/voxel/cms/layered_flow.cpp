@@ -1429,6 +1429,24 @@ void LayeredFlow::syncWetTiles() const {
   if (!ids.empty()) gpu_->download(*this, ids);
 }
 
+void LayeredFlow::syncWetTilesInRect(double loX, double loZ, double hiX, double hiZ) const {
+  if (!gpu_) return;
+  if (isPlanet()) {
+    syncWetTiles();
+    return;
+  }
+  std::vector<u32> ids;
+  for (u32 id = 0; id < tiles_.size(); ++id) {
+    const auto& t = tiles_[id];
+    if (!t.deviceOnly || !(t.hasWater || t.cpuHadWater)) continue;
+    const double span = double(kTileSide) * t.spacing;
+    const double ox = double(t.key.tx) * span, oz = double(t.key.tz) * span;
+    if (ox + span <= loX || ox >= hiX || oz + span <= loZ || oz >= hiZ) continue;
+    ids.push_back(id);
+  }
+  if (!ids.empty()) gpu_->download(*this, ids);
+}
+
 bool LayeredFlow::isOnFaceBoundary(const TileKey& k) const {
   if (!isPlanet()) return false;
   const i32 n = i32(set_.planetFaceTiles);
