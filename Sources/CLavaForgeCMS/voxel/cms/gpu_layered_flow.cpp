@@ -35,8 +35,9 @@ enum Binding : u32 {
   B_PORTAL_FLUX = 7,
   B_ACTIVE = 8,
   B_SUMMARY = 9,
-  B_DROPS = 10,
-  B_SEAMS = 11,
+  B_PORTAL_PREV = 10, // the fluxes at the start of a substep (momentum advection)
+  B_DROPS = 11,
+  B_SEAMS = 12,
 };
 
 struct GpuSeamPortal {
@@ -94,8 +95,9 @@ struct GpuParams {
   float speedLimit, quantum, invQuantum;
   u32 totalTiles;
   float maxWaveBudget, filmRate, filmDepth, filmSpeed;
+  u32 advect, pad0, pad1, pad2;
 };
-static_assert(sizeof(GpuParams) == 80);
+static_assert(sizeof(GpuParams) == 96);
 
 VkDeviceSize perTile(u32 b) {
   switch (b) {
@@ -108,6 +110,7 @@ VkDeviceSize perTile(u32 b) {
     case B_PORTAL_FLUX: return VkDeviceSize(kPortals) * 4;
     case B_ACTIVE:      return 2 * sizeof(u32); // activeList[] + awakeFlag[]
     case B_SUMMARY:     return 8 * sizeof(u32);
+    case B_PORTAL_PREV: return VkDeviceSize(kPortals) * 4;
     default:            return 0;
   }
 }
@@ -710,6 +713,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   gp.filmRate = set.filmLifetime > 0.0 ? float(set.tick / set.filmLifetime) : 0.0f;
   gp.filmDepth = float(set.filmDepth);
   gp.filmSpeed = float(set.filmSpeed);
+  gp.advect = set.advectMomentum ? 1u : 0u;
   std::memcpy(params_.mapped, &gp, sizeof(gp));
 
   // Record command buffer: sparse uploads -> 4-pass substep loop -> compact summary readback.

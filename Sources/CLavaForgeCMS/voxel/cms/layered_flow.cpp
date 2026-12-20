@@ -1898,7 +1898,43 @@ void LayeredFlow::updateFluxes(u32 id, double dt) {
 
           const double Ap = h * hEff * double(P.aperture);
           const double dH = hA - hB;
-          double qStar = double(P.fluxQ) + dt * g * Ap * (dH / h);
+          double qPrev = double(P.fluxQ);
+          if (set_.advectMomentum) {
+            // The velocity arriving from upstream along this face's axis: the
+            // face behind A when the water moves A -> B, the face beyond B
+            // when it moves back, over the depth of the column between them.
+            // Without such a face (a cube edge, the domain's end) the face
+            // keeps its own. layered_flow.comp's P_FLUX does the same.
+            const double uF = qPrev / Ap;
+            bool found = false;
+            double uUp = 0.0;
+            const auto upstream = [&](const Tile& U, u32 uc, u32 layer, bool matchB, const Tile& mid, u32 mc) {
+              for (u32 q = 0; q < kMaxPortals; ++q) {
+                const u32 qi = (axis * kTileCols + uc) * kMaxPortals + q;
+                const Portal& Q = U.portals[qi];
+                if (!(Q.flags & kPortalValid)) break;
+                if ((matchB ? Q.layerB : Q.layerA) != layer) continue;
+                const double d = double(mid.layers[mc * kMaxLayers + layer].waterQ) * kQuantum / double(mid.area[mc]);
+                uUp = std::clamp(double(U.prevFlux[qi]) / (h * std::max(d, 0.05)), -vmax, vmax);
+                found = true;
+                return;
+              }
+            };
+            if (uF > 0.0) {
+              i32 px = lx - (axis == 0 ? 1 : 0), pz = lz - (axis == 1 ? 1 : 0);
+              u32 ut = id;
+              if (px < 0) ut = t.near[1], px = kTileSide - 1;
+              else if (pz < 0) ut = t.near[3], pz = kTileSide - 1;
+              if (ut != kNone && tiles_[ut].awake) upstream(tiles_[ut], colIdx(px, pz), P.layerA, true, t, cA);
+            } else if (uF < 0.0) {
+              upstream(tB, cB, P.layerB, false, tB, cB);
+            }
+            if (found) {
+              const double a = std::min(std::abs(uF) * dt / h, 1.0);
+              qPrev = (uF - a * (uF - uUp)) * Ap;
+            }
+          }
+          double qStar = qPrev + dt * g * Ap * (dH / h);
           const double vEst = std::abs(qStar) / std::max(Ap, 1e-6);
           const double quadDrag = manning2 * g * vEst / std::pow(std::max(hEff, 0.05), 4.0 / 3.0);
           double qNew = qStar / (1.0 + dt * (drag + quadDrag));
@@ -2213,6 +2249,12 @@ void LayeredFlow::stepCpu(double dt) {
   if (awake.empty()) return;
 
   parallelFor(awake.size(), [&](size_t i) { updateHeads(tiles_[awake[i]]); });
+  if (set_.advectMomentum) {
+    parallelFor(awake.size(), [&](size_t i) {
+      auto& t = tiles_[awake[i]];
+      for (size_t p = 0; p < t.portals.size(); ++p) t.prevFlux[p] = t.portals[p].fluxQ;
+    });
+  }
   parallelFor(awake.size(), [&](size_t i) { updateFluxes(awake[i], dt); });
   updateSeamFluxes(dt);
   parallelFor(awake.size(), [&](size_t i) { updateOutScales(awake[i], dt); });

@@ -80,6 +80,12 @@ public:
     double filmLifetime = 0.0;   // s
     double filmDepth = 0.05;     // m: 2 cm left a creeping 2-10 cm tail for minutes
     double filmSpeed = 0.1;      // m/s
+    // Carry each face's velocity from the face upstream of it before gravity
+    // and friction act (semi-Lagrangian, along the face's axis). Without it
+    // momentum stays on the faces while the water moves on, so water arriving
+    // at a face starts from rest there and piles into column-sized slugs on
+    // steep ground: chevrons of 3 m ridges with dry columns between them.
+    bool   advectMomentum = true;
   };
 
   // One vertical open interval inside a column.
@@ -328,6 +334,9 @@ private:
     std::array<Layer, kTileCols * kMaxLayers> layers{};
     // +X portals (axis 0) then +Z portals (axis 1): [axis][col * kMaxPortals + p]
     std::array<Portal, 2 * kTileCols * kMaxPortals> portals{};
+    // The portals' fluxes at the start of the substep, which advection reads
+    // while neighbouring faces are being updated (the GPU's portalPrev).
+    std::array<float, 2 * kTileCols * kMaxPortals> prevFlux{};
     bool dirtyGeo = true;
     bool dirtyState = true;
     bool dirtyFlux = true;

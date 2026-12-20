@@ -503,6 +503,55 @@ TEST_F(CmsLayeredFlow, MovingFilmSoaksInAndItsTilesSleepCpuAndGpu) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// The same hillside: a sheet running down a 25% slope stays a sheet. Without
+// momentum advection it gathered into chevrons of 3 m ridges, one or two
+// columns wide, with dry columns between them (Settings::advectMomentum).
+TEST_F(CmsLayeredFlow, SheetDownASteepSlopeStaysSmoothCpuAndGpu) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto hill = [](const vec3& p) {
+    const float x = float(p.x), z = float(p.z);
+    float bed = x > 0.0f ? 0.25f * x : (x > -40.0f ? -5.0f : 50.0f);
+    if (std::abs(z - 32.0f) > 40.0f) bed = 50.0f;
+    return float(p.y) - bed;
+  };
+  // Mean |depth - depth one column on| over the slope's wet columns, as a
+  // share of their mean depth.
+  const auto roughness = [](const LayeredFlow& flow) {
+    double diff = 0.0, sum = 0.0;
+    for (int x = 4; x < 100; ++x)
+      for (int z = 0; z < 64; ++z) {
+        const double d = flow.depthAt(x + 0.5, z + 0.5, 0);
+        if (d <= 0.01) continue;
+        diff += std::abs(d - flow.depthAt(x + 1.5, z + 0.5, 0)) + std::abs(d - flow.depthAt(x + 0.5, z + 1.5, 0));
+        sum += d;
+      }
+    return sum > 0.0 ? 0.5 * diff / sum : 0.0;
+  };
+  double rough[3];
+  const char* names[3] = {"CPU", "GPU", "GPU, momentum on the faces"};
+  for (int run = 0; run < 3; ++run) {
+    LayeredFlow::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -16.0;
+    s.scanMaxY = 60.0;
+    s.advectMomentum = run < 2;
+    LayeredFlow flow(hill, s);
+    if (run > 0) flow.useGpu(&gpu(), true);
+    flow.activateBox(-48, -16, 176, 80);
+    flow.fillBox({112, 0, 16}, {144, 40, 48});
+    flow.advance(500);
+    flow.syncToCpu();
+    checkExactBudget(flow);
+    rough[run] = roughness(flow);
+    std::printf("[slope] %s: roughness %.3f of the mean depth\n", names[run], rough[run]);
+  }
+  EXPECT_LT(rough[0], 0.1);
+  EXPECT_LT(rough[1], 0.1);
+  EXPECT_GT(rough[2], 0.5);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 // Still water keeps its film: a bowl filled level loses nothing from its
 // shallow rim, and goes to sleep.
 TEST_F(CmsLayeredFlow, StillPondKeepsItsShallowRim) {

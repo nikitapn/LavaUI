@@ -62,7 +62,7 @@ private:
   using Memory = GpuMemory;
 
   static constexpr u32 kPasses = 7;
-  static constexpr u32 kBindings = 12; // 0: UBO, 1..11: SSBOs (11: cross-face seams)
+  static constexpr u32 kBindings = 13; // 0: UBO, 1..12: SSBOs (12: cross-face seams)
   static constexpr u32 kMaxDrops = 16384;
 
   void make(Buffer& b, VkDeviceSize bytes, VkBufferUsageFlags usage, Memory mem);
@@ -88,7 +88,7 @@ private:
   VkFence fence_ = VK_NULL_HANDLE;
 
   Buffer params_;
-  Buffer device_[kBindings]; // indices 1..10 used
+  Buffer device_[kBindings]; // indices 1..12 used
   Buffer staging_;
   Buffer readback_;
 

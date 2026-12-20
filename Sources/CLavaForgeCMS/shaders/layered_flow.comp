@@ -50,6 +50,8 @@ layout(std140, binding = 0) uniform Params {
   float filmRate;      // tick / film lifetime (LayeredFlow::Settings::filmLifetime), 0: off
   float filmDepth;     // m: shallower open-sky water is a film
   float filmSpeed;     // m/s: a film moving faster soaks in
+  uint  advect;        // 1: carry face velocities from upstream (Settings::advectMomentum)
+  uint  pad0, pad1, pad2;
 };
 
 layout(push_constant) uniform Push {
@@ -94,8 +96,11 @@ layout(std430, binding = 8) readonly buffer ActiveBuf   { uint activeList[]; };
 //   [0]=massLo, [1]=massHi, [2]=wetCols, [3]=borderWetMask,
 //   [4]=maxFluxBits, [5]=maxSpeedBits, [6]=maxDhBits, [7]=hasBoundaryTrade
 layout(std430, binding = 9) buffer SummaryBuf           { uint summary[]; };
-layout(std430, binding = 10) buffer DropBuf             { DropEvent drops[]; };
-layout(std430, binding = 11) buffer SeamBuf             { SeamPortal seams[]; };
+// portalFlux as P_HEAD found it this substep: P_FLUX reads neighbouring faces
+// here while they are being rewritten.
+layout(std430, binding = 10) buffer PortalPrevBuf       { float portalPrev[]; };
+layout(std430, binding = 11) buffer DropBuf             { DropEvent drops[]; };
+layout(std430, binding = 12) buffer SeamBuf             { SeamPortal seams[]; };
 
 uvec2 u64Add(uvec2 a, uint b) {
   uint c;
@@ -331,6 +336,13 @@ void main() {
           : computeHead(g.x, g.y, u64ToFloat(st.xy) * quantum / area);
       layerState[li].z = floatBitsToUint(h);
     }
+    if (advect != 0u) {
+      for (uint axis = 0u; axis < 2u; ++axis)
+        for (uint p = 0u; p < kMaxPortals; ++p) {
+          uint pi = portalIndex(tid, axis, col, p);
+          portalPrev[pi] = portalFlux[pi];
+        }
+    }
     return;
   }
 
@@ -399,7 +411,46 @@ void main() {
 
         float Ap = h * hEff * pg.z;
         float dH = hA - hB;
-        float qStar = portalFlux[pi] + dt * gravity * Ap * (dH / h);
+        float qPrev = portalFlux[pi];
+        if (advect != 0u) {
+          // LayeredFlow::updateFluxes: the velocity arriving from the face
+          // upstream along this axis, over the depth of the column between.
+          float uF = qPrev / Ap;
+          int ut = -1;
+          uint uc = 0u, layer = 0u, mt = 0u, mc = 0u;
+          bool matchB = false;
+          if (uF > 0.0) {
+            int px = int(lx) - (axis == 0u ? 1 : 0), pz = int(lz) - (axis == 1u ? 1 : 0);
+            ut = int(tid);
+            if (px < 0) { ut = tm.near.y; px = int(kTileSide) - 1; }
+            else if (pz < 0) { ut = tm.near.w; pz = int(kTileSide) - 1; }
+            uc = uint(pz) * kTileSide + uint(px);
+            layer = la;
+            matchB = true;
+            mt = tid;
+            mc = col;
+          } else if (uF < 0.0) {
+            ut = nbTile;
+            uc = colB;
+            layer = lb;
+            mt = uint(nbTile);
+            mc = colB;
+          }
+          if (ut >= 0 && tileAwake(ut)) {
+            for (uint q = 0u; q < kMaxPortals; ++q) {
+              uint qi = portalIndex(uint(ut), axis, uc, q);
+              uint qp = floatBitsToUint(portalGeo[qi].w);
+              if (((qp >> 8u) & kPortalValid) == 0u) break;
+              if ((matchB ? ((qp >> 4u) & 0xFu) : (qp & 0xFu)) != layer) continue;
+              float d = u64ToFloat(layerState[layerIndex(mt, mc, layer)].xy) * quantum / colArea[mt * kTileCols + mc];
+              float uUp = clamp(portalPrev[qi] / (h * max(d, 0.05)), -speedLimit, speedLimit);
+              float a = min(abs(uF) * dt / h, 1.0);
+              qPrev = (uF - a * (uF - uUp)) * Ap;
+              break;
+            }
+          }
+        }
+        float qStar = qPrev + dt * gravity * Ap * (dH / h);
         float vEst = abs(qStar) / max(Ap, 1e-6);
         float quadDrag = manning2 * gravity * vEst / pow(max(hEff, 0.05), 4.0 / 3.0);
         float qNew = qStar / (1.0 + dt * (drag + quadDrag));
