@@ -205,12 +205,7 @@ struct LavaEditorView: View {
                 guard let target = session.tabDrag?.target, target.paneID == pane.id, target.caretX == nil else { return }
                 let area = PaneDropZone.preview(for: target.side,
                                                 in: PaneRect(x: frame.x, y: frame.y, w: frame.w, h: frame.h))
-                let inset: Float = 4
-                let w = max(0, area.w - inset * 2), h = max(0, area.h - inset * 2)
-                let accent = appearance.theme.accent
-                list.roundedRect(x: area.x + inset, y: area.y + inset, w: w, h: h, color: accent.opacity(0.16), radius: 8)
-                list.strokedRect(x: area.x + inset, y: area.y + inset, w: w, h: h, color: accent.opacity(0.7),
-                                 radius: 8, width: 2)
+                paintPaneDropPreview(list, in: area, accent: appearance.theme.accent)
             }
         }
         .onFrame { session.paneFrames[pane.id] = $0 }

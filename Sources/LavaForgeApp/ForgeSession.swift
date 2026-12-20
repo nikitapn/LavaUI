@@ -2,8 +2,20 @@ import Foundation
 import LavaClient
 import LavaForgeAPI
 import LavaForgeCore
+import LavaPaneCore
 import LavaUI
 import Observation
+
+enum ForgePanel: String, Codable, CaseIterable {
+    case scene, properties
+
+    var title: String {
+        switch self {
+        case .scene: "Scene"
+        case .properties: "Properties"
+        }
+    }
+}
 
 /// What the window shows about the engine. Written on the main thread only,
 /// by `EngineLink`'s and `ScriptBuilder`'s callbacks.
@@ -21,6 +33,14 @@ final class ForgeSession: @unchecked Sendable {
     var notice: String?
     var framesPerSecond = 0
     var fullscreen = false
+    private static let dockLayoutSettingKey = "workspace.docks"
+    var dockLayout: DockLayout<ForgePanel> {
+        didSet {
+            if dockLayout != oldValue {
+                AppSettings.set(dockLayout, forKey: Self.dockLayoutSettingKey)
+            }
+        }
+    }
     /// Top-right viewport performance HUD overlay (stats + live graphs).
     var showsPerfOverlay = true
     var perfStats: ForgePerfStats?
@@ -175,6 +195,12 @@ final class ForgeSession: @unchecked Sendable {
     init(host: any GPUResourceHost, project: String?) {
         self.project = project
         self.scenePath = project.map { ($0 as NSString).appendingPathComponent("scene.json") }
+        if let saved = AppSettings.value(forKey: Self.dockLayoutSettingKey, as: DockLayout<ForgePanel>.self),
+           Set(saved.groups.values.flatMap(\.panels)) == Set(ForgePanel.allCases) {
+            dockLayout = saved
+        } else {
+            dockLayout = DockLayout([.left: [.scene], .right: [.properties]])
+        }
         let gpus = Self.discoverGPUs()
         self.availableGPUs = gpus
         let envGPU = ProcessInfo.processInfo.environment["LAVA_FORGE_GPU"]
