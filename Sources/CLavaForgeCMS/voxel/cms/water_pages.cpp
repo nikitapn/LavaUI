@@ -74,8 +74,8 @@ std::vector<Entry> index(std::istream& in, u64 end, const std::string* edits) {
   require(!entries.empty());
   std::memcpy(entries.data(), data.data(), footer[2]);
   for (const auto& e : entries)
-    require(e.kind <= pipes && e.raw <= maxPage && e.stored && e.stored <= e.raw && e.offset <= start &&
-            e.stored <= start - e.offset);
+    require(e.kind <= WaterPages::kHybridTile && e.raw <= maxPage && e.stored && e.stored <= e.raw &&
+            e.offset <= start && e.stored <= start - e.offset);
   return entries;
 }
 struct Fd {
@@ -490,5 +490,28 @@ void WaterPages::restore(WaterState& s, std::optional<SurfaceFlow>& surface) con
     r.finish();
   }
   require(s.basins.size() == count);
+}
+
+bool WaterPages::hasHybrid() const {
+  for (const auto& p : pages)
+    if (p.kind == kHybridMeta) return true;
+  return false;
+}
+
+void WaterPages::checkHybrid(double spacing, bool planet) const {
+  const Page* header = nullptr;
+  for (const auto& p : pages)
+    if (p.kind == kHybridMeta) {
+      header = &p;
+      break;
+    }
+  require(header != nullptr);
+  const auto data = header->decode();
+  Input in(data);
+  const u32 version = in.get<u32>();
+  require(version == 1u);
+  const double savedSpacing = in.number();
+  const bool savedPlanet = in.get<u8>() != 0;
+  require(std::abs(savedSpacing - spacing) <= 1e-6 && savedPlanet == planet);
 }
 } // namespace cms

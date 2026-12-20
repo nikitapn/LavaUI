@@ -166,10 +166,15 @@ bool Gpu::createDevice(bool rayTracing, char *error, size_t cap) {
   lineFill = supported.fillModeNonSolid == VK_TRUE;
   enabled.sampleRateShading = supported.sampleRateShading;
   sampleRateShading = supported.sampleRateShading == VK_TRUE;
+  enabled.tessellationShader = supported.tessellationShader;
+  hasTessellation = supported.tessellationShader == VK_TRUE;
   enabled.imageCubeArray = supported.imageCubeArray;
   enabled.samplerAnisotropy = supported.samplerAnisotropy;
   VkPhysicalDeviceProperties devProps{};
   vkGetPhysicalDeviceProperties(physical, &devProps);
+  maxTessellationLevel = hasTessellation
+                           ? devProps.limits.maxTessellationGenerationLevel
+                           : 1u;
   maxAnisotropy = supported.samplerAnisotropy
                     ? std::min(devProps.limits.maxSamplerAnisotropy, 16.0f)
                     : 1.0f;

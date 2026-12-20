@@ -55,9 +55,19 @@ struct DragGestureEntry {
 /// Process-wide rather than per window for the reason `PointerCapture` is:
 /// there is one pointer, and a press belongs to one window at a time.
 enum DragGestureRouter {
+    private struct Press {
+        let source: NodeID
+        let entry: DragGestureEntry
+        let x: Float
+        let y: Float
+    }
+
     nonisolated(unsafe) private static var entries: [NodeID: [Int32: DragGestureEntry]] = [:]
-    nonisolated(unsafe) private static var pending: (entry: DragGestureEntry, x: Float, y: Float)?
-    nonisolated(unsafe) private static var active: (entry: DragGestureEntry, x: Float, y: Float)?
+    nonisolated(unsafe) private static var pending: Press?
+    nonisolated(unsafe) private static var active: Press?
+    /// Where the active gesture last saw the pointer, so `cancel` can end it
+    /// there rather than snapping a divider back to where the press began.
+    nonisolated(unsafe) private static var last: (x: Float, y: Float) = (0, 0)
 
     static func register(_ id: NodeID, _ entry: DragGestureEntry) {
         entries[id, default: [:]][entry.button] = entry
@@ -73,12 +83,18 @@ enum DragGestureRouter {
 
     static var isActive: Bool { active != nil }
 
+    /// Hold the source's cursor from press, since renderer hover can arrive
+    /// before the motion that crosses the drag threshold.
+    static var cursorOwner: NodeID? { active?.source ?? pending?.source }
+
     /// A press went down on `source`, or on nothing that drags.
     static func press(
         source: NodeID?, button: Int32 = PointerButton.left, x: Float, y: Float
     ) {
         active = nil
-        pending = source.flatMap { entries[$0]?[button] }.map { ($0, x, y) }
+        pending = nil
+        guard let source, let entry = entries[source]?[button] else { return }
+        pending = Press(source: source, entry: entry, x: x, y: y)
     }
 
     /// True when this move belongs to a gesture and nothing else should see
@@ -89,6 +105,7 @@ enum DragGestureRouter {
     /// the gesture never starts: the press already has an owner.
     static func move(x: Float, y: Float, captured: Bool) -> Bool {
         if let active {
+            last = (x, y)
             active.entry.perform(value(.changed, from: active, x: x, y: y))
             return true
         }
@@ -103,6 +120,7 @@ enum DragGestureRouter {
         guard dx * dx + dy * dy >= distance * distance else { return false }
         pending = nil
         active = press
+        last = (x, y)
         // The draw list leaves hover tints out while a gesture is active, and
         // a gesture that changes no state of its own would not repaint.
         ViewInvalidation.markNeedsRedraw()
@@ -120,9 +138,24 @@ enum DragGestureRouter {
         return true
     }
 
+    /// The window lost the pointer without a release, so the press is over.
+    ///
+    /// A pending press is dropped: without this it went on owning the cursor
+    /// (`cursorOwner`), and every hover in the window wore the source's resize
+    /// arrow until the next press. An active gesture is ended where it was
+    /// last seen, because handlers count on `.ended` after `.began` to commit
+    /// what they dragged.
+    static func cancel() {
+        pending = nil
+        guard let gesture = active else { return }
+        active = nil
+        ViewInvalidation.markNeedsRedraw()
+        gesture.entry.perform(value(.ended, from: gesture, x: last.x, y: last.y))
+    }
+
     private static func value(
         _ phase: DragGesturePhase,
-        from press: (entry: DragGestureEntry, x: Float, y: Float),
+        from press: Press,
         x: Float, y: Float
     ) -> DragGestureValue {
         DragGestureValue(phase: phase, startX: press.x, startY: press.y, x: x, y: y)

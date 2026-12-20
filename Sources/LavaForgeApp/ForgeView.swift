@@ -2,9 +2,7 @@ import Foundation
 import LavaForgeCore
 import LavaUI
 
-/// The window: the scene tree on the left, the viewport in the middle, and the
-/// object properties panel on the right. In fullscreen, all chrome hides so the
-/// viewport fills the entire output.
+/// The viewport and its dockable scene and properties panels.
 struct ForgeView: View {
     @Bindable var session: ForgeSession
     private let keyTarget = NodeID.generate()
@@ -18,38 +16,36 @@ struct ForgeView: View {
         )
 
         return VStack(flexGrow: 1, spacing: 0) {
-            HStack(flexGrow: 1, spacing: 0) {
-                if !session.fullscreen { SceneTree(session: session) }
-                VStack(flexGrow: 1, spacing: 0) {
-                    if !session.fullscreen { Toolbar(session: session) }
-                    if !session.fullscreen, let notice = session.notice { noticeBar(notice) }
-                    // From the scene, which the engine resends whenever a
-                    // binding changes; the LoadScripts reply goes stale.
-                    if !session.fullscreen, !session.scene.scriptProblems.isEmpty {
-                        ProblemsBar(problems: session.scene.scriptProblems)
-                    }
-                    // The clip editor stays mounted under the viewport and only
-                    // collapses, so opening it does not rebuild the viewport.
-                    VSplitView(
-                        fraction: $session.clipSplit, minTop: 160, minBottom: 220,
-                        collapsesBottom: session.fullscreen || !session.showsClips || !session.lampSelected
-                    ) {
-                        HStack(flexGrow: 1, spacing: 0) {
-                            Viewport(session: session)
-                            if !session.fullscreen { PropertiesPanel(session: session) }
-                        }
-                    } bottom: {
-                        ClipEditor(session: session)
-                    }
-                    if !session.fullscreen, session.showsBuildLog, case .failed(let log) = session.build {
-                        BuildLog(log: log, onClose: { session.showsBuildLog = false })
+            if !session.fullscreen { Toolbar(session: session) }
+            if !session.fullscreen, let notice = session.notice { noticeBar(notice) }
+            // The engine refreshes these when bindings change.
+            if !session.fullscreen, !session.scene.scriptProblems.isEmpty {
+                ProblemsBar(problems: session.scene.scriptProblems)
+            }
+            // Collapsing the clip editor keeps the viewport and docks mounted.
+            VSplitView(
+                fraction: $session.clipSplit, minTop: 160, minBottom: 220,
+                collapsesBottom: session.fullscreen || !session.showsClips || !session.lampSelected
+            ) {
+                DockWorkspace(
+                    layout: $session.dockLayout,
+                    hidesPanels: session.fullscreen, title: { $0.title }
+                ) {
+                    Viewport(session: session)
+                } panel: { id in
+                    switch id {
+                    case .scene: SceneTree(session: session)
+                    case .properties: PropertiesPanel(session: session)
                     }
                 }
-                .flexShrink(1)
-                .frame(minHeight: 0)
+            } bottom: {
+                ClipEditor(session: session)
             }
             .flexShrink(1)
             .frame(minHeight: 0)
+            if !session.fullscreen, session.showsBuildLog, case .failed(let log) = session.build {
+                BuildLog(log: log, onClose: { session.showsBuildLog = false })
+            }
             if !session.fullscreen { StatusBar(session: session) }
         }
         .background(Theme.current.background)
@@ -194,6 +190,9 @@ private struct Toolbar: View {
             Spacer()
         }
         .windowDrag()
+        .overlay(alignment: .topLeading, insets: EdgeInsets(top: 10, leading: 14)) {
+            if WindowBridge.drawsOwnChrome { WindowControls() }
+        }
     }
 }
 
@@ -270,19 +269,7 @@ private struct SceneTree: View {
             background: Theme.current.background, hover: Theme.current.hover,
             cornerRadius: 5, padding: 5
         )
-        return VStack(width: .pt(220), spacing: 0) {
-            // The window's buttons sit at its top-left, over the sidebar, as
-            // LavaDebug's and Settings' do.
-            HStack(height: .pt(40), padding: 14, alignment: .center, spacing: 0) {
-                if WindowBridge.drawsOwnChrome { WindowControls() }
-                Spacer()
-            }
-            .windowDrag()
-            HStack(alignment: .center, spacing: 0) {
-                Text("SCENE", color: Theme.current.textDim)
-                Spacer()
-            }
-            .padding(EdgeInsets(top: 0, leading: 14, bottom: 6, trailing: 12))
+        return VStack(flexGrow: 1, spacing: 0) {
             HStack(alignment: .center, spacing: 4) {
                 Button("+ Add ▾", style: btnStyle) {
                     addMenuOpen.toggle()
@@ -329,6 +316,7 @@ private struct SceneTree: View {
             .flexGrow(1)
         }
         .background(Theme.current.panel)
+        .agentId("scene-tree")
     }
 
     private func addMenuItem(_ title: String, action: @escaping () -> Void) -> some View {
@@ -741,17 +729,13 @@ private struct Viewport: View {
     }
 }
 
-/// Right-hand inspector showing the selected node's transform coordinates and,
+/// Inspector showing the selected node's transform coordinates and,
 /// for a fluid volume, its live physics knobs.
 private struct PropertiesPanel: View {
     let session: ForgeSession
 
     var body: some View {
-        VStack(width: .pt(280), spacing: 0) {
-            HStack(padding: 12, alignment: .center, spacing: 0) {
-                Text("PROPERTIES", color: Theme.current.textDim)
-                Spacer()
-            }
+        VStack(flexGrow: 1, spacing: 0) {
             if let entry = session.selectedEntry {
                 ScrollView(.vertical) {
                     VStack(padding: 12, spacing: 12) {
@@ -1931,6 +1915,36 @@ private struct VoxelSection: View {
                 Button("Contours",
                        style: session.voxelShowContours ? activeBtn : btn) {
                     session.applyVoxelDebug(showContours: !session.voxelShowContours)
+                }
+                Button("Water",
+                       style: session.voxelShowWater ? activeBtn : btn) {
+                    session.applyVoxelDebug(showWater: !session.voxelShowWater)
+                }
+            }
+            if session.voxelShowWater {
+                VStack(spacing: 2) {
+                    Text("■ Asleep", color: Color(r: 0.30, g: 0.55, b: 1.00))
+                    Text("■ Awake", color: Color(r: 0.30, g: 0.95, b: 0.40))
+                    Text("■ Costly: sets the tick's substeps", color: Color(r: 1.00, g: 0.25, b: 0.20))
+                }
+            }
+            if let islands = session.waterIslands[session.scene.selected] {
+                Divider()
+                Text("WATER ISLANDS (\(islands.count))", color: Theme.current.textDim)
+                // The largest; a pour's spray can leave hundreds of puddles.
+                VStack(spacing: 2) {
+                    ForEach(Array(islands.prefix(12).enumerated()), id: \.offset) { pair in
+                        let k = pair.offset, island = pair.element
+                        let state = island.costlyTiles > 0 ? " · \(island.costlyTiles) costly"
+                            : island.awakeTiles == 0 ? " · asleep" : ""
+                        Button(String(format: "#%d  %.0f m³ · %u tiles (%u awake)", k + 1, island.volumeM3,
+                                      island.tiles, island.awakeTiles) + state, style: btn) {
+                            session.focusWaterIsland(island)
+                        }
+                    }
+                    if islands.count > 12 {
+                        Text("+\(islands.count - 12) smaller", color: Theme.current.textDim)
+                    }
                 }
             }
             if session.voxelShowBricks {

@@ -2,8 +2,20 @@ import Foundation
 import LavaClient
 import LavaForgeAPI
 import LavaForgeCore
+import LavaPaneCore
 import LavaUI
 import Observation
+
+enum ForgePanel: String, Codable, CaseIterable {
+    case scene, properties
+
+    var title: String {
+        switch self {
+        case .scene: "Scene"
+        case .properties: "Properties"
+        }
+    }
+}
 
 /// What the window shows about the engine. Written on the main thread only,
 /// by `EngineLink`'s and `ScriptBuilder`'s callbacks.
@@ -21,6 +33,14 @@ final class ForgeSession: @unchecked Sendable {
     var notice: String?
     var framesPerSecond = 0
     var fullscreen = false
+    private static let dockLayoutSettingKey = "workspace.docks"
+    var dockLayout: DockLayout<ForgePanel> {
+        didSet {
+            if dockLayout != oldValue {
+                AppSettings.set(dockLayout, forKey: Self.dockLayoutSettingKey)
+            }
+        }
+    }
     /// Top-right viewport performance HUD overlay (stats + live graphs).
     var showsPerfOverlay = true
     var perfStats: ForgePerfStats?
@@ -65,10 +85,12 @@ final class ForgeSession: @unchecked Sendable {
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
-    /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 also Water, which
-    /// pours volumetric water where the brush lands (the engine reads the
-    /// same variable).
-    static let sculptOps: UInt8 = ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" ? 4 : 3
+    /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
+    /// LAVA_FORGE_HYBRID_WATER=1 also Water, which pours volumetric water where
+    /// the brush lands (the engine reads the same variables).
+    static let sculptOps: UInt8 =
+        (ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" ||
+         ProcessInfo.processInfo.environment["LAVA_FORGE_HYBRID_WATER"] == "1") ? 4 : 3
     static let sculptOpLabels = ["Carve", "Add", "Paint", "Water"]
     /// 0 = Sphere, 1 = Box, 2 = Stamp.
     var sculptShape: UInt8 = 0
@@ -110,6 +132,10 @@ final class ForgeSession: @unchecked Sendable {
     var voxelShowBricks = false
     var voxelShowOctree = false
     var voxelShowContours = false
+    /// Boxes around the water's tiles (blue asleep, green awake, red costly).
+    var voxelShowWater = false
+    /// Each voxel node's bodies of water, largest first (WaterIslands).
+    var waterIslands: [Int32: [ForgeWaterIsland]] = [:]
     var voxelUseGpu = false
     var voxelDualContour = false
     /// Live CMS mesher diagnostics per Voxel node ID.
@@ -169,6 +195,12 @@ final class ForgeSession: @unchecked Sendable {
     init(host: any GPUResourceHost, project: String?) {
         self.project = project
         self.scenePath = project.map { ($0 as NSString).appendingPathComponent("scene.json") }
+        if let saved = AppSettings.value(forKey: Self.dockLayoutSettingKey, as: DockLayout<ForgePanel>.self),
+           Set(saved.groups.values.flatMap(\.panels)) == Set(ForgePanel.allCases) {
+            dockLayout = saved
+        } else {
+            dockLayout = DockLayout([.left: [.scene], .right: [.properties]])
+        }
         let gpus = Self.discoverGPUs()
         self.availableGPUs = gpus
         let envGPU = ProcessInfo.processInfo.environment["LAVA_FORGE_GPU"]
@@ -212,6 +244,9 @@ final class ForgeSession: @unchecked Sendable {
         }
         link.onVoxelStats = { [unowned self] node, stats in
             voxelStats[node] = stats
+        }
+        link.onWaterIslands = { [unowned self] node, islands in
+            waterIslands[node] = islands.isEmpty ? nil : islands
         }
         link.onPerfStats = { [unowned self] stats in
             perfStats = stats
@@ -506,6 +541,12 @@ final class ForgeSession: @unchecked Sendable {
     func pan(dx: Float, dy: Float) { link.sendUnreliable { $0.pan(dx: dx, dy: dy) } }
     func look(dx: Float, dy: Float) { link.sendUnreliable { $0.look(dx: dx, dy: dy) } }
     func frameSelected() { link.send("FrameSelected") { try await $0.frameSelected() } }
+    /// Takes the camera to a body of water from the list.
+    func focusWaterIsland(_ island: ForgeWaterIsland) {
+        link.send("FocusPoint") {
+            try await $0.focusPoint(x: island.x, y: island.y, z: island.z, radius: island.radius)
+        }
+    }
 
     func hover(x: Float, y: Float) {
         link.sendUnreliable { $0.hover(x: x, y: y) }
@@ -750,17 +791,19 @@ final class ForgeSession: @unchecked Sendable {
     func applyVoxelDebug(
         showBricks: Bool? = nil,
         showOctree: Bool? = nil,
-        showContours: Bool? = nil
+        showContours: Bool? = nil,
+        showWater: Bool? = nil
     ) {
         let id = scene.selected
         guard id >= 0 else { return }
         if let showBricks { voxelShowBricks = showBricks }
         if let showOctree { voxelShowOctree = showOctree }
         if let showContours { voxelShowContours = showContours }
-        let b = voxelShowBricks, o = voxelShowOctree, c = voxelShowContours
+        if let showWater { voxelShowWater = showWater }
+        let b = voxelShowBricks, o = voxelShowOctree, c = voxelShowContours, w = voxelShowWater
         link.send("SetVoxelDebug") { engine in
             try await engine.setVoxelDebug(
-                nodeId: id, showBricks: b, showOctree: o, showContours: c
+                nodeId: id, showBricks: b, showOctree: o, showContours: c, showWater: w
             )
         }
     }

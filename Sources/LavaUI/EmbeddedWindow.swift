@@ -193,6 +193,7 @@ public final class EmbeddedWindow {
             // `Button` cancels it rather than firing its click action.
             HoverState.clear()
             HoverRegions.update(hovered: nil, in: host.rootNode)
+            DragGestureRouter.cancel()
             PointerCapture.release()
             PointerRelease.fire()
             PointerState.left()

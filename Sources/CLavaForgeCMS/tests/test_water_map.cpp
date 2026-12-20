@@ -245,7 +245,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   ASSERT_TRUE(ground) << error;
 
   const auto lakeLevel = [&] {
-    LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
+    LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
     EXPECT_TRUE(water) << error;
     WaterMap map;
     const u8* atlas = lf_cms_water_atlas(water, &map.cells, nullptr);
@@ -260,7 +260,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   };
   EXPECT_EQ(follow(ground, volume), 0) << "nothing edited yet";
   EXPECT_NEAR(lakeLevel(), 160.0f, 0.5f);
-  auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
+  auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
   ASSERT_TRUE(initial) << error;
   lf_cms_water_trim(initial);
   auto* still = lf_cms_ground_flow(ground, 0, nullptr, 4, error, sizeof error);
@@ -282,7 +282,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   EXPECT_EQ(follow(ground, volume), 1);
   EXPECT_EQ(follow(ground, volume), 0) << "read once";
   EXPECT_NEAR(lakeLevel(), 100.0f, 0.5f);
-  auto* draining = lf_cms_ground_water(ground, 0, initial, 1, error, sizeof error);
+  auto* draining = lf_cms_ground_water(ground, 0, initial, 1, 0, error, sizeof error);
   ASSERT_TRUE(draining) << error;
   lf_cms_water_destroy(initial);
   lf_cms_water_trim(draining);
@@ -320,10 +320,10 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
 
   // Undo restores the rim and displaces any water left in the trench.
   // The result must be independent of how far the animation progressed.
-  auto* restored = lf_cms_ground_water(ground, 0, draining, 0, error, sizeof error);
+  auto* restored = lf_cms_ground_water(ground, 0, draining, 0, 0, error, sizeof error);
   ASSERT_TRUE(restored) << error;
   const auto stats = lf_cms_water_stats(restored);
-  auto* settled = lf_cms_ground_water(ground, 0, draining, 1, error, sizeof error);
+  auto* settled = lf_cms_ground_water(ground, 0, draining, 1, 0, error, sizeof error);
   ASSERT_TRUE(settled) << error;
   EXPECT_DOUBLE_EQ(stats.stored, lf_cms_water_stats(settled).stored);
   EXPECT_DOUBLE_EQ(stats.ocean_out, lf_cms_water_stats(settled).ocean_out);
@@ -356,6 +356,31 @@ TEST(CmsWaterMap, ALakeDrainsOverTime) {
   EXPECT_EQ(drain.shown(middle, 0), 160.0f);
   EXPECT_EQ(drain.shown(middle, 0.5f), 130.0f);
   EXPECT_EQ(drain.shown(middle, 1), 100.0f);
+}
+
+// Beside a flood (LF_CMS_WATER_WET_AT_ONCE), the trench the lake runs into
+// stands at the new level from the start: the flood holds it full as lake
+// water and draws none of it, so rising from the bed showed its ground dry.
+// The lake's own fall still eases.
+TEST(CmsWaterMap, BesideAFloodNewlyWetCellsStandAtTheirLevelAtOnce) {
+  const WaterGround before = edited(128, [](const vec3&) { return std::nullopt; });
+  const WaterGround after = edited(128, trench);
+  const WaterChange settled = changeWater(nullptr, 1, flood(before, 0), cellBeds(before));
+  const vec3 out = dir(0, 0, 1);
+  const vec3 along = hlslpp::normalize(out - kCrater * hlslpp::dot(out, kCrater));
+  const vec3 inTrench = hlslpp::normalize(kCrater * std::cos(0.29f) + along * std::sin(0.29f));
+  WaterMap probe;
+  probe.cells = settled.cells;
+  const size_t cell = probe.cell(inTrench), middle = probe.cell(kCrater);
+  ASSERT_EQ(settled.to[cell], WaterMap::kDry) << "dry land before the trench";
+
+  const WaterChange rising = changeWater(&settled, 1, flood(after, 0), cellBeds(after));
+  const WaterChange atOnce = changeWater(&settled, 1, flood(after, 0), cellBeds(after), false);
+  ASSERT_EQ(atOnce.to[cell], 100.0f);
+  EXPECT_LT(rising.shown(cell, 0), 100.0f) << "rises from the trench's floor";
+  EXPECT_EQ(atOnce.shown(cell, 0), 100.0f);
+  EXPECT_EQ(atOnce.shown(middle, 0), 160.0f);
+  EXPECT_EQ(atOnce.shown(middle, 0.5f), 130.0f);
 }
 
 TEST(CmsWaterMap, ALakeCutToTheSeaSinksIntoItsBed) {
@@ -404,6 +429,56 @@ TEST(CmsWaterMap, ALakeCutToTheSeaSinksIntoItsBed) {
   // Its quads settle on the bed and start 140 m above it.
   const LakeMesh lakes = lakeSurfaces(drain, 1000);
   EXPECT_TRUE(std::any_of(lakes.lift.begin(), lakes.lift.end(), [](float l) { return l == 140.0f; }));
+}
+
+// The engine solves the lakes again only once trades move a level by
+// sight (lf_cms_water_drift): a flood lapping at a shore trades in and out
+// every step, and counted by the cubic metre it re-solved the whole map
+// every two seconds while it was awake.
+TEST(CmsWaterMap, TradesInAndOutOfALakeCancelInItsDrift) {
+  char path[] = "/tmp/lava-water-test-XXXXXX";
+  const int fd = mkstemp(path);
+  ASSERT_GE(fd, 0);
+  close(fd);
+  PlanetAsset::bake(path, 1000, 1, terrain);
+  char error[256]{};
+  LFCmsPlanet* planet = lf_cms_planet_load(path, error, sizeof error);
+  ASSERT_TRUE(planet) << error;
+  LFCmsGround* ground = lf_cms_planet_ground(planet, 1, error, sizeof error);
+  ASSERT_TRUE(ground) << error;
+  LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
+  ASSERT_TRUE(water) << error;
+  uint32_t cells = 0, layers = 0;
+  ASSERT_TRUE(lf_cms_water_atlas(water, &cells, &layers));
+  WaterMap probe;
+  probe.cells = cells;
+  const u32 lake = u32(probe.cell(kCrater));
+  EXPECT_EQ(lf_cms_water_drift(water), 0.0f);
+
+  // A wave lapping in and out of the shore.
+  for (int k = 0; k < 40; ++k) ASSERT_EQ(lf_cms_water_exchange(water, ground, lake, k % 2 ? -3.0 : 3.0), 1);
+  EXPECT_NEAR(lf_cms_water_drift(water), 0.0f, 1e-9f);
+
+  // Drawn one way, the level falls by the volume over the lake's area:
+  // twice the water, twice as far. The crater's lake is about 0.15 rad of
+  // a 1000 m planet across, some 70 000 m².
+  ASSERT_EQ(lf_cms_water_exchange(water, ground, lake, 700.0), 1);
+  const float once = lf_cms_water_drift(water);
+  EXPECT_GT(once, 0.005f);
+  EXPECT_LT(once, 0.02f);
+  ASSERT_EQ(lf_cms_water_exchange(water, ground, lake, 700.0), 1);
+  EXPECT_NEAR(lf_cms_water_drift(water), 2 * once, 1e-3f * once);
+
+  // Solved again, the new water starts with no drift.
+  LFCmsWater* again = lf_cms_ground_water(ground, 0, water, 1, 0, error, sizeof error);
+  ASSERT_TRUE(again) << error;
+  EXPECT_EQ(lf_cms_water_drift(again), 0.0f);
+
+  lf_cms_water_destroy(again);
+  lf_cms_water_destroy(water);
+  lf_cms_ground_destroy(ground);
+  lf_cms_planet_destroy(planet);
+  std::remove(path);
 }
 
 TEST(CmsWaterMap, AChangeInterruptedStartsFromWhatIsShown) {
@@ -652,7 +727,7 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   LFCmsGround* ground = lf_cms_planet_ground(planet, 1, error, sizeof error);
   ASSERT_TRUE(ground) << error;
   LFCmsWater* water = surface ? lf_cms_ground_flow(ground, 0, nullptr, 0, error, sizeof error)
-                               : lf_cms_ground_water(ground, 0, nullptr, 1, error, sizeof error);
+                               : lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
   ASSERT_TRUE(water) << error;
   const auto initial = lf_cms_water_stats(water);
 
@@ -720,7 +795,7 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   EXPECT_NEAR(initial.stored - drained.stored, st.exchanged, 1e-6);
   EXPECT_NEAR(drained.error, 0, 1e-6);
   LFCmsWater* again = surface ? lf_cms_ground_flow(ground, 0, water, 4, error, sizeof error)
-                               : lf_cms_ground_water(ground, 0, water, 1, error, sizeof error);
+                               : lf_cms_ground_water(ground, 0, water, 1, 0, error, sizeof error);
   ASSERT_TRUE(again) << error;
   const auto solved = lf_cms_water_stats(again);
   EXPECT_NEAR(solved.volumetric, st.exchanged, 1e-6);

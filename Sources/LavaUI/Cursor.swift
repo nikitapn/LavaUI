@@ -103,8 +103,8 @@ public enum CursorBridge {
     /// A report for a removed node can arrive while the renderer is still
     /// showing the previous draw list. Keep the cursor until its next report.
     ///
-    /// While a node holds `PointerCapture` its cursor wins over whatever is
-    /// under the pointer. A drag carries the pointer away from the node that
+    /// A pointer capture or a drag gesture uses its source's cursor. A drag
+    /// carries the pointer away from the node that
     /// started it — a split's divider lags the hand by a frame, a selection
     /// runs off the end of its field — and the renderer goes on reporting
     /// the nodes it crosses, so without this the resize arrow turned into an
@@ -114,47 +114,33 @@ public enum CursorBridge {
         _ hovered: NodeID?, in root: (any AnyViewNode)?,
         window: WindowID, editor: Editor
     ) {
-        // A scrollbar shows the arrow: one under the pointer, or a thumb being
-        // dragged — whose capture holder may be an editor, wearing an I-beam.
-        if overScrollbar || ScrollbarDrag.isActive {
+        // A scrollbar thumb's capture holder may be an editor with an I-beam.
+        if ScrollbarDrag.isActive {
             apply(.arrow, window: window, editor: editor)
             return
         }
-        if let holder = PointerCapture.holder, let root, holds(holder, in: root) {
-            hover(resolving: holder, in: root, window: window, editor: editor)
+        if let holder = PointerCapture.holder ?? DragGestureRouter.cursorOwner,
+           let root, let shape = shape(for: holder, in: root) {
+            apply(shape, window: window, editor: editor)
             return
         }
-        hover(resolving: hovered, in: root, window: window, editor: editor)
-    }
-
-    /// Whether `id` is in `root` or one of its presented overlays.
-    private static func holds(_ id: NodeID, in root: any AnyViewNode) -> Bool {
-        if resolve(id, in: root) != nil { return true }
-        return OverlayScan.presented(in: root).contains { attachment in
-            attachment.root.map { resolve(id, in: $0) != nil } ?? false
-        }
-    }
-
-    private static func hover(
-        resolving id: NodeID?, in root: (any AnyViewNode)?,
-        window: WindowID, editor: Editor
-    ) {
-        guard let id else {
+        if overScrollbar || hovered == nil {
             apply(.arrow, window: window, editor: editor)
-            return
+        } else if let hovered, let root, let shape = shape(for: hovered, in: root) {
+            apply(shape, window: window, editor: editor)
         }
-        guard let root else { return }
-        if let shape = resolve(id, in: root) {
-            apply(shape ?? .arrow, window: window, editor: editor)
-            return
-        }
+    }
+
+    /// Nil means the node is gone. A live node without a cursor uses the arrow.
+    private static func shape(for id: NodeID, in root: any AnyViewNode) -> CursorShape? {
+        if let shape = resolve(id, in: root) { return shape ?? .arrow }
         for attachment in OverlayScan.presented(in: root) {
             guard let overlay = attachment.root, let shape = resolve(id, in: overlay) else {
                 continue
             }
-            apply(shape ?? .arrow, window: window, editor: editor)
-            return
+            return shape ?? .arrow
         }
+        return nil
     }
 
     /// Innermost stated cursor on the path from `node` to `id`, or nil when

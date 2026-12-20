@@ -1,0 +1,1277 @@
+// Forge Planetary Water v2 (Phase H3): End-to-end two-way SWE <-> MLS-MPM
+// coupling, surface meshing, optical grid, slot recycling, and benchmarks.
+
+#include "headless_gpu.hpp"
+
+#include "voxel/cms/hybrid_water.hpp"
+#include "voxel/sdf.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+using namespace cms;
+
+namespace {
+
+struct Box {
+  vec3 lo, hi;
+  float sdf(const vec3& p) const { return sdf::box(p, 0.5f * (lo + hi), 0.5f * (hi - lo)); }
+};
+
+DensityFn terrainWithBlocks(std::vector<Box> solids, std::vector<Box> carves) {
+  return [solids = std::move(solids), carves = std::move(carves)](const vec3& p) {
+    float d = p.y;
+    for (const auto& s : solids) d = std::min(d, s.sdf(p));
+    for (const auto& c : carves) d = std::max(d, -c.sdf(p));
+    return d;
+  };
+}
+
+void checkExactHybridBudget(const HybridWater& hw) {
+  const i64 expected = i64(hw.addedQuanta()) + hw.exchangedQuanta();
+  const i64 held = i64(hw.storedQuanta() + hw.pendingQuanta() + hw.dispersedQuanta());
+  EXPECT_EQ(held, expected);
+}
+
+} // namespace
+
+TEST(CmsHybridWater, PourIntoDeepWellSplashesAndAbsorbsExactly) {
+  REQUIRE_GPU();
+  // Deep 20 m stone well [-8..8] x [0..24] x [-8..8] carved into a rock slab.
+  auto well = [](const vec3& p) {
+    return -sdf::box(p, vec3(0.0f, 12.0f, 0.0f), vec3(8.0f, 12.0f, 8.0f));
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 26.0;
+  s.absorbTime = 0.25f;
+
+  HybridWater hw(well, s, &test::headless().ctx);
+  // Deep bulk water sits cheaply in 2.5D SWE (16x16x12 m = 3,072 m^3 in 1 layer/col!).
+  const double baseVol = hw.fillBox({-8, 0, -8}, {8, 12, 8});
+  ASSERT_NEAR(baseVol, 16.0 * 16.0 * 12.0, 2.0);
+  checkExactHybridBudget(hw);
+
+  // Pour a 2.5 m radius sphere into the well from 5 m above its surface -> MLS-MPM!
+  const double pourVol = hw.pourSphere(vec3(0.0f, 17.0f, 0.0f), 2.5f);
+  ASSERT_GT(pourVol, 50.0);
+  ASSERT_GT(hw.mpm()->particleCount(), 1000u);
+  checkExactHybridBudget(hw);
+
+  // Mid-splash (0.6 s): MPM particles are splashing on the 2.5D surface & meshing works!
+  hw.advance(12);
+  checkExactHybridBudget(hw);
+  const auto midMesh = hw.buildSurface();
+  EXPECT_GT(midMesh.indices.size(), 100u);
+  const auto midGrid = hw.buildGrid(vec3(0.0f, 12.0f, 0.0f));
+  EXPECT_FALSE(midGrid.empty());
+
+  // Settle (3.0 s more): calm splash particles absorb back into the 2.5D well!
+  hw.advance(60);
+  checkExactHybridBudget(hw);
+  EXPECT_GT(hw.sweStoredQuanta(), u64(std::llround(baseVol / HybridWater::kQuantum)) + 1000u)
+      << "absorbed MPM pour must raise the 2.5D well volume";
+  EXPECT_LT(hw.stats().mpmParticles, 500u) << "calm splash particles should absorb back into 2.5D SWE";
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, TankWithWallHoleEmitsMpmJetAndFormsPuddle) {
+  REQUIRE_GPU();
+  // Exact Screenshot 2 scenario: raised stone block [0..60] x [0..24] x [0..60],
+  // tank cavity [8..52] x [0..24] x [8..52], submerged wall tunnel [52..60] x [4..7] x [28..32].
+  auto scene = terrainWithBlocks(
+      {{vec3(0, 0, 0), vec3(60, 24, 60)}},
+      {{vec3(8, 0, 8), vec3(52, 30, 52)}, {vec3(51, 4, 28), vec3(61, 7, 32)}});
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 30.0;
+  s.absorbTime = 0.25f;
+
+  HybridWater hw(scene, s, &test::headless().ctx);
+  hw.activateBox(-4, -4, 76, 64);
+  const double filled = hw.fillBox({8, 0, 8}, {52, 18, 52});
+  ASSERT_NEAR(filled, 44.0 * 44.0 * 18.0, 200.0);
+
+  // Advance 5.0 simulated seconds (100 ticks):
+  // Tank -> Preissmann wall tunnel -> DROP portal -> MLS-MPM arcing jet -> splash & absorb -> snow puddle!
+  u32 peakMpmParticles = 0;
+  const auto t0 = std::chrono::steady_clock::now();
+  for (int step = 0; step < 20; ++step) {
+    hw.advance(5);
+    checkExactHybridBudget(hw);
+    peakMpmParticles = std::max(peakMpmParticles, hw.stats().mpmParticles);
+  }
+  const double avgMs =
+      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 100.0;
+
+  const double outsidePuddle = hw.swe().volumeInBox(60.0, 0.0, 96.0, 60.0);
+  const auto surf = hw.buildSurface();
+  const auto grid = hw.buildGrid(vec3(60.0f, 5.0f, 30.0f));
+
+  std::printf("[Bench] Hybrid wall-hole tank (SWE tiles=%zu, peak MPM=%u, puddle=%.1f m^3, mesh=%zu tris): "
+              "%.3f ms/tick (VRAM=%.1f MiB)\n",
+              hw.stats().activeSweTiles, peakMpmParticles, outsidePuddle, surf.indices.size() / 3, avgMs,
+              double(hw.stats().deviceBytes) / (1024.0 * 1024.0));
+
+  EXPECT_GT(peakMpmParticles, 200u) << "wall hole must emit live MLS-MPM jet particles";
+  EXPECT_GT(outsidePuddle, 20.0) << "MPM jet must land and absorb into the outside 2.5D puddle";
+  EXPECT_GT(surf.indices.size(), 1000u);
+  EXPECT_FALSE(grid.empty());
+  EXPECT_LT(avgMs, 15.0);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, ContinuousWaterfallRecyclesMpmSlotsUnderTightCap) {
+  REQUIRE_GPU();
+  // Elevated ledge [8..24] x [6..20] x [8..24] pouring continuously onto y=0 floor
+  // with a tight 2,048-particle MPM cap so slot compaction & overflow fallback are exercised!
+  auto ledge = terrainWithBlocks({{vec3(8, 0, 8), vec3(24, 6, 24)}}, {});
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 2048;
+  s.mpmMaxBricks = 512;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 24.0;
+  s.absorbTime = 0.15f;
+
+  HybridWater hw(ledge, s, &test::headless().ctx);
+  hw.activateBox(0, 0, 32, 32);
+  hw.fillBox({8, 6, 8}, {24, 10, 24});
+
+  hw.advance(80); // 4.0 simulated seconds
+  checkExactHybridBudget(hw);
+  EXPECT_LE(hw.mpm()->particleCount(), s.mpmMaxParticles);
+  EXPECT_GT(hw.swe().volumeInBox(-8.0, -8.0, 8.0, 32.0), 50.0);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, CarveNearDryTerrainIsFastAndLazy) {
+  test::gValidationErrors = 0;
+  std::atomic<u64> samples{0};
+  auto makeDensity = [&](float pitDepth) -> DensityFn {
+    return [&samples, pitDepth](const vec3& p) {
+      samples.fetch_add(1, std::memory_order_relaxed);
+      float d = float(p.y);
+      if (pitDepth > 0.0f) {
+        const float dx = float(p.x) - 16.0f, dz = float(p.z) - 16.0f;
+        const float r = std::hypot(dx, dz);
+        if (r < 6.0f) d = std::max(d, float(p.y) + pitDepth);
+      }
+      return d;
+    };
+  };
+
+  // Large +/-1024 m extent simulating a full world volume.
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -1024.0;
+  s.scanMaxY = 1024.0;
+
+  HybridWater hw(makeDensity(0.0f), s, &test::headless().ctx);
+  hw.activateBox3D({0.0, -8.0, 0.0}, {64.0, 8.0, 64.0});
+  samples.store(0);
+
+  // Simulate a brush stroke logging 15 overlapping 11.6 m edit boxes while dry.
+  std::vector<std::array<double, 6>> stroke;
+  for (int i = 0; i < 15; ++i) {
+    const double cx = 12.0 + double(i) * 0.6;
+    stroke.push_back({cx - 5.8, -6.0, 10.2, cx + 5.8, 5.6, 21.8});
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  hw.setDensity(makeDensity(4.0f), stroke);
+  const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  const u64 carveSamples = samples.load();
+
+  std::printf("[Bench] 15-box brush carve (+/-1024 m world, dry): %.2f ms, %llu density samples, %u MPM SDF bricks\n",
+              ms, static_cast<unsigned long long>(carveSamples), hw.mpm()->sdfBrickCount());
+
+  // Lazy MPM SDF cache must allocate 0 bricks when there are no particles.
+  EXPECT_EQ(hw.mpm()->sdfBrickCount(), 0u);
+  // Band-limited + merged + column-scoped scan must stay far below old millions-of-samples cost.
+  EXPECT_LT(carveSamples, 30000ull);
+  EXPECT_LT(ms, 200.0f);
+
+  // Dry tick outputs must early-out with zero mesh/grid/wetBoxes.
+  hw.advance(2);
+  EXPECT_FALSE(hw.hasAnyWater());
+  EXPECT_TRUE(hw.buildSurface().indices.empty());
+  EXPECT_TRUE(hw.buildGrid(vec3(16.0f, 0.0f, 16.0f)).empty());
+  EXPECT_TRUE(hw.wetBoxes().empty());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, MpmSdfCacheEvictsAndStaysBoundedAcrossManyCarves) {
+  test::gValidationErrors = 0;
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 4096;
+  s.mpmMaxBricks = 256;
+  s.mpmMaxSdfBricks = 64; // tiny 512 KiB SDF brick cap to force heavy eviction
+  s.scanMinY = -8.0;
+  s.scanMaxY = 32.0;
+
+  auto flatFloor = [](const vec3& p) { return float(p.y); };
+  HybridWater hw(flatFloor, s, &test::headless().ctx);
+
+  // Sample > 30 distant regions (well above maxSdfBricks=64) to exercise FIFO eviction.
+  for (int i = 0; i < 30; ++i) {
+    const float ox = float(i) * 32.0f;
+    hw.mpm()->ensureSdf(flatFloor, vec3(ox, -2.0f, 0.0f), vec3(ox + 6.0f, 6.0f, 6.0f));
+    EXPECT_LE(hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks);
+  }
+  EXPECT_EQ(hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks);
+
+  // Now carve a brand-new raised floor at y = 4 at a fresh site, invalidate, pour, and verify
+  // particles collide cleanly with y = 4 (not falling through) and conserve exact mass!
+  auto raisedFloor = [](const vec3& p) { return float(p.y) - 4.0f; };
+  hw.setDensity(raisedFloor, {940.0, -4.0, -8.0}, {980.0, 16.0, 8.0});
+  const double added = hw.pourSphere(vec3(960.0f, 7.0f, 0.0f), 1.5f);
+  EXPECT_GT(added, 10.0);
+  hw.advance(25);
+
+  checkExactHybridBudget(hw);
+  EXPECT_LE(hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks);
+  // All remaining MPM particles should stay above the raised floor y = 4 (within 1.5*dx margin).
+  for (const auto& p : hw.mpm()->downloadParticles()) {
+    EXPECT_GT(float(p.pos.y), 3.0f);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetEquatorRadialDrainageAndLakeReservoir) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 1000.0;
+
+  // Spherical planet of radius 1000 m with a carved pit on the +X equator (y < -2, |z| < 8).
+  // Lake sits on the +X equator for y >= 0 at elevation +2 m above datum.
+  auto planetDensity = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    float elev = r - float(kRadius);
+    // Raised shelf at +2 m outside the pit, carved basin down to -5 m for y in [-14, -2], |z| < 6.
+    const bool inPit = float(p.x) > 900.0f && float(p.y) >= -14.0f && float(p.y) <= -1.0f &&
+                       std::abs(float(p.z)) <= 6.0f;
+    const bool inLake = float(p.x) > 900.0f && float(p.y) >= 0.0f && float(p.y) <= 14.0f &&
+                        std::abs(float(p.z)) <= 6.0f;
+    const float ground = inPit ? -5.0f : (inLake ? -1.0f : 4.0f);
+    // Open channel connecting lake (y >= 0) to pit (y <= -1) at y in [-1, 0], |z| <= 4.
+    const bool inChannel = float(p.x) > 900.0f && float(p.y) >= -1.0f && float(p.y) <= 0.0f &&
+                           std::abs(float(p.z)) <= 4.0f;
+    const float g = inChannel ? -1.0f : ground;
+    return elev - g;
+  };
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.scanMinY = -64.0;
+  s.scanMaxY = 64.0;
+
+  HybridWater hw(planetDensity, s, &test::headless().ctx);
+  EXPECT_TRUE(hw.swe().isPlanet());
+  EXPECT_GT(hw.swe().settings().planetFaceTiles, 0u);
+
+  // Standing lake on the +X equator for upDir.y > 0 at elevation +2 m, bed -4 m.
+  hw.setReservoir3D([](const vec3&, const vec3& upDir) -> std::optional<LayeredFlow::Standing> {
+    if (float(upDir.x) > 0.9f && float(upDir.y) >= 0.0f && float(upDir.y) <= 0.015f &&
+        std::abs(float(upDir.z)) <= 0.008f) {
+      return LayeredFlow::Standing{1u, 2.0, -4.0};
+    }
+    return std::nullopt;
+  });
+
+  // Activate around the +X equator (1000, 0, 0).
+  hw.activateBox3D({985.0, -18.0, -12.0}, {1015.0, 18.0, 12.0});
+  hw.advance(40); // 2.0 simulated seconds
+
+  checkExactHybridBudget(hw);
+  EXPECT_GT(hw.exchanged(), 10.0) << "lake reservoir on planet equator should drain into carved pit";
+  EXPECT_GT(hw.stored(), 10.0);
+
+  // Surface mesh must live on the +X equator (r ~= 1000, x > 980) with radial outward normals!
+  const VolumeSurface surf = hw.buildSurface();
+  EXPECT_GT(surf.indices.size(), 12u);
+  for (size_t i = 0; i < surf.positions.size(); ++i) {
+    const vec3& p = surf.positions[i];
+    const float r = float(hlslpp::length(p));
+    EXPECT_GT(r, 990.0f);
+    EXPECT_LT(r, 1015.0f);
+    EXPECT_GT(float(p.x), 980.0f);
+  }
+  // Second buildSurface() without stepping must hit the tile mesh cache and match identically.
+  const VolumeSurface surf2 = hw.buildSurface();
+  EXPECT_EQ(surf2.positions.size(), surf.positions.size());
+  EXPECT_EQ(surf2.indices.size(), surf.indices.size());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, LargeLakeReservoirDoesNotExpandOrWakeWholeLake) {
+  test::gValidationErrors = 0;
+  // Flat walled shore basin next to a 1 km x 1 km lake reservoir (2 m deep):
+  // Lake sits inside x in [0, 1000], z in [0, 1000] bounded by terrain banks at y = 6 m,
+  // with a small carved shore pocket at x in [-5, 0], z in [0, 5].
+  auto density = [](const vec3& p) {
+    const bool inLake = float(p.x) >= 0.0f && float(p.x) <= 1000.0f &&
+                        float(p.z) >= 0.0f && float(p.z) <= 1000.0f;
+    const bool inPocket = float(p.x) >= -5.0f && float(p.x) <= 0.0f &&
+                          float(p.z) >= 0.0f && float(p.z) <= 5.0f;
+    return (inLake || inPocket) ? float(p.y) : (float(p.y) - 6.0f);
+  };
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 12.0;
+
+  HybridWater hw(density, s, &test::headless().ctx);
+  // 1 km x 1 km standing lake reservoir on x in [0, 1000], z in [0, 1000] at level = 2.0 m.
+  hw.setReservoir([](double x, double z) -> std::optional<LayeredFlow::Standing> {
+    if (x >= 0.0 && x <= 1000.0 && z >= 0.0 && z <= 1000.0)
+      return LayeredFlow::Standing{1u, 2.0, -4.0};
+    return std::nullopt;
+  });
+
+  // Fill the shore pocket to lake level (2.0 m) so it equilibrates with the 1 km reservoir.
+  hw.activateBox(-6.0, -2.0, 6.0, 6.0);
+  hw.fillBox({-5.0, 0.0, 0.0}, {0.0, 2.0, 5.0});
+
+  const auto t0 = std::chrono::steady_clock::now();
+  hw.advance(80); // 4.0 simulated seconds: wet tile sleeps at tick 20, then neighbors sleep at tick 40
+  const float ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+  std::printf("[Bench] 1km x 1km lake + shore pocket (80 ticks): %.2f ms/tick, tiles=%zu, sleeping=%zu, active=%zu\n",
+              ms / 80.0f, hw.stats().sweTiles, hw.stats().sleepingSweTiles, hw.stats().activeSweTiles);
+
+  checkExactHybridBudget(hw);
+  // Tile count MUST stay tiny around the shore pocket — never expanding across the 1 km lake!
+  EXPECT_LT(hw.stats().sweTiles, 20u);
+  // Tiles must settle and go to sleep!
+  EXPECT_GT(hw.stats().sleepingSweTiles, 0u);
+  EXPECT_EQ(hw.stats().activeSweTiles, 0u);
+  // wetBoxes must cover only the shore solver tiles, NOT the 1 km lake.
+  for (const auto& b : hw.wetBoxes()) {
+    EXPECT_LT(b[3], 64.0f);
+    EXPECT_LT(b[5], 64.0f);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetCubeFaceSeamFlowCpuAndGpu) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 200.0;
+
+  // Spherical planet with a smooth channel sloping across the +X / +Y cube-sphere seam
+  // (where x == y > 0, z ~= 0): higher on +X (elev = 0), lower on +Y (elev = -2).
+  auto planetSlope = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float elev = r - float(kRadius);
+    const vec3 d = r > 1e-4f ? p / r : vec3(1, 0, 0);
+    // Floor slopes smoothly from 0 m on +X face toward -2 m on +Y face.
+    const float floorY = -2.0f * std::clamp((float(d.y) - float(d.x)) * 3.0f + 0.5f, 0.0f, 1.0f);
+    // Keep channel bounded in z so water stays near the +X/+Y seam.
+    if (std::abs(float(d.z)) > 0.12f) return elev - 8.0f;
+    return elev - floorY;
+  };
+
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.planetFaceTiles = 4; // 64 cells per face edge -> clear, compact seam
+  s.scanMinY = -16.0;
+  s.scanMaxY = 16.0;
+
+  auto runSeam = [&](bool useGpu) -> std::pair<double, size_t> {
+    LayeredFlow flow(planetSlope, s);
+    std::unique_ptr<GpuLayeredFlow> gpu;
+    if (useGpu) {
+      gpu = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(gpu.get(), true);
+    }
+    // Seed ~3 m deep water on face 0 (+X), right next to the +u (+Y) seam (cells are ~20 m^2).
+    const LayeredFlow::TileKey srcTile{0, 3, 2, 0};
+    for (i32 lz = 0; lz < 6; ++lz)
+      for (i32 lx = 12; lx < 16; ++lx)
+        flow.addVolume(srcTile, lx, lz, 0, 60.0);
+
+    flow.advance(40);
+    EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
+              flow.addedQuanta() + u64(flow.exchangedQuanta()));
+    EXPECT_GT(flow.seamCount(), 0u);
+
+    // Measure how much water crossed onto face 2 (+Y)!
+    flow.syncToCpu();
+    u64 faceYQuanta = 0;
+    flow.forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+      if (v.key.face != 2) return;
+      for (const auto& L : *v.layers)
+        if ((L.flags & LayeredFlow::kLayerValid) && !(L.flags & LayeredFlow::kLayerBoundary))
+          faceYQuanta += L.waterQ;
+    }, false);
+    return {double(faceYQuanta) * LayeredFlow::kQuantum, flow.seamCount()};
+  };
+
+  const auto [cpuFaceY, cpuSeams] = runSeam(false);
+  const auto [gpuFaceY, gpuSeams] = runSeam(true);
+  std::printf("[H4] Cube-sphere +X -> +Y seam flow: CPU=%.2f m^3 (%zu seams), GPU=%.2f m^3 (%zu seams)\n",
+              cpuFaceY, cpuSeams, gpuFaceY, gpuSeams);
+
+  EXPECT_GT(cpuFaceY, 15.0) << "water must flow across the +X/+Y cube-sphere seam on CPU";
+  EXPECT_GT(gpuFaceY, 15.0) << "water must flow across the +X/+Y cube-sphere seam on GPU";
+  EXPECT_NEAR(cpuFaceY, gpuFaceY, std::max(5.0, cpuFaceY * 0.15));
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetThreeSimultaneousCraterLakeBreaches) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 1000.0;
+
+  // Three crater lakes on +X, +Y, and +Z faces of a 1 km radius planet, each breached
+  // into a carved downhill pit right beside its rim.
+  auto density = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float elev = r - float(kRadius);
+    const vec3 d = r > 1e-4f ? p / r : vec3(1, 0, 0);
+
+    auto craterFloor = [&](float aAxis, float bTan, float cTan) -> float {
+      if (aAxis < 0.9f) return 6.0f;
+      const float x = bTan * float(kRadius);
+      const float z = cTan * float(kRadius);
+      if (std::abs(z) > 6.0f) return 6.0f;
+      if (x >= 0.0f && x <= 14.0f) return -1.0f;   // lake basin
+      if (x >= -1.0f && x < 0.0f) return -1.0f;    // breach channel
+      if (x >= -14.0f && x < -1.0f) return -5.0f;  // carved downhill pit
+      return 6.0f;
+    };
+
+    float g = 6.0f;
+    g = std::min(g, craterFloor(float(d.x), float(d.y), float(d.z))); // +X crater
+    g = std::min(g, craterFloor(float(d.y), float(d.z), float(d.x))); // +Y crater
+    g = std::min(g, craterFloor(float(d.z), float(d.x), float(d.y))); // +Z crater
+    return elev - g;
+  };
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.scanMinY = -64.0;
+  s.scanMaxY = 64.0;
+
+  HybridWater hw(density, s, &test::headless().ctx);
+  hw.setReservoir3D([](const vec3&, const vec3& upDir) -> std::optional<LayeredFlow::Standing> {
+    const float R = float(kRadius);
+    if (float(upDir.x) > 0.9f && float(upDir.y) * R >= 0.0f && float(upDir.y) * R <= 14.0f &&
+        std::abs(float(upDir.z) * R) <= 6.0f)
+      return LayeredFlow::Standing{1u, 2.0, -4.0};
+    if (float(upDir.y) > 0.9f && float(upDir.z) * R >= 0.0f && float(upDir.z) * R <= 14.0f &&
+        std::abs(float(upDir.x) * R) <= 6.0f)
+      return LayeredFlow::Standing{2u, 2.0, -4.0};
+    if (float(upDir.z) > 0.9f && float(upDir.x) * R >= 0.0f && float(upDir.x) * R <= 14.0f &&
+        std::abs(float(upDir.y) * R) <= 6.0f)
+      return LayeredFlow::Standing{3u, 2.0, -4.0};
+    return std::nullopt;
+  });
+
+  // Activate all 3 crater breaches simultaneously across 3 planet faces.
+  hw.activateBox3D({985.0, -18.0, -10.0}, {1015.0, 18.0, 10.0});   // +X
+  hw.activateBox3D({-10.0, 985.0, -18.0}, {10.0, 1015.0, 18.0});   // +Y
+  hw.activateBox3D({-18.0, -10.0, 985.0}, {18.0, 10.0, 1015.0});   // +Z
+
+  const auto t0 = std::chrono::steady_clock::now();
+  hw.advance(40);
+  const float tickMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() / 40.0f;
+  const auto trades = hw.takeExchange();
+  const VolumeSurface surf = hw.buildSurface();
+  const VolumeGrid grid = hw.buildGrid(vec3(1000.0f, 0.0f, 0.0f), 128);
+
+  std::printf("[Bench] 3 simultaneous planet crater-lake breaches: %.2f ms/tick, tiles=%zu, tris=%zu, exchanged=%.1f m^3\n",
+              tickMs, hw.stats().sweTiles, surf.indices.size() / 3, hw.exchanged());
+
+  checkExactHybridBudget(hw);
+  EXPECT_GT(trades.count(1u) ? trades.at(1u) : 0.0, 10.0);
+  EXPECT_GT(trades.count(2u) ? trades.at(2u) : 0.0, 10.0);
+  EXPECT_GT(trades.count(3u) ? trades.at(3u) : 0.0, 10.0);
+  EXPECT_LT(hw.stats().sweTiles, 60u);
+  EXPECT_GT(surf.indices.size(), 36u);
+  EXPECT_FALSE(grid.empty());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, PlanetMultiEdgeCaveAndDropSeamGpuAndCpu) {
+  test::gValidationErrors = 0;
+  constexpr double kRadius = 200.0;
+
+  // Multi-edge planet scene near the (+X, +Y, +Z) cube corner so seams span ALL 3 cube
+  // edges (forcing sort reordering -> catches stale portalId bugs!), AND on face +Y right
+  // across the +X/+Y seam a rock roof splits the column into a cave + open sky facing a
+  // single tall open layer on face +X (two seams sharing one (tile, col, layer) -> catches
+  // GPU seam write races!). A deep pit on +Z catches cross-face DROP event placement!
+  auto density = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float elev = r - float(kRadius);
+    const vec3 d = r > 1e-4f ? p / r : vec3(1, 0, 0);
+
+    // Base open floor: -2 m on +X, -8 m deep pit on +Z (triggers DROP over +X/+Z seam!),
+    // and on +Y a cave [-2, +1] under a 2 m roof [+1, +3] with open sky above +3.
+    const bool onZ = float(d.z) >= float(d.x) && float(d.z) >= float(d.y);
+    const bool onY = float(d.y) >= float(d.x) && float(d.y) >= float(d.z);
+    if (onZ) return elev - (-8.0f);
+    if (onY) {
+      // Signed distance to solid floor (elev < -2) and solid roof slab (elev in [1, 3]).
+      const float dFloor = elev - (-2.0f);
+      const float dRoof = std::abs(elev - 2.0f) - 1.0f; // negative inside [1, 3]
+      return std::min(dFloor, dRoof);
+    }
+    return elev - (-2.0f); // face +X: single tall open layer [-2, +sky)
+  };
+
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.planet = true;
+  s.planetRadius = kRadius;
+  s.planetFaceTiles = 4;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 16.0;
+  s.emitDrops = true;
+
+  auto run = [&](bool useGpu) {
+    LayeredFlow flow(density, s);
+    std::unique_ptr<GpuLayeredFlow> gpu;
+    if (useGpu) {
+      gpu = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(gpu.get(), true);
+    }
+    // Activate corner tiles on +X (face 0), +Y (face 2), +Z (face 4) meeting at (+1, +1, +1).
+    const LayeredFlow::TileKey tX{0, 3, 3, 0};
+    const LayeredFlow::TileKey tY{2, 3, 3, 0};
+    const LayeredFlow::TileKey tZ{4, 3, 3, 0};
+    flow.addVolume(tX, 15, 15, 0, 120.0); // corner column touching BOTH +Y and +Z seams!
+    flow.addVolume(tX, 15, 14, 0, 120.0);
+    flow.addVolume(tX, 14, 15, 0, 120.0);
+    // Ensure +Y and +Z corner tiles exist before stepping so all 3 edges + cave seams form.
+    flow.addVolume(tY, 15, 15, 0, 1.0);
+    flow.addVolume(tZ, 15, 15, 0, 1.0);
+
+    flow.advance(20);
+    // Exact 0-quanta conservation (would fail if GPU had any same-color layerState race!).
+    EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
+              flow.addedQuanta() + u64(flow.exchangedQuanta()));
+    EXPECT_GT(flow.seamCount(), 30u);
+
+    auto drops = flow.takeDropEvents();
+    EXPECT_GT(drops.size(), 0u);
+    // Every seam DropEvent must sit near the (+X, +Z) or (+Y, +Z) seam in the (+,+,+) octant!
+    for (const auto& ev : drops) {
+      const float r = float(hlslpp::length(ev.pos));
+      EXPECT_GT(r, float(kRadius) - 12.0f);
+      EXPECT_LT(r, float(kRadius) + 12.0f);
+      EXPECT_GT(float(ev.pos.z), 50.0f) << "seam drop landed on wrong cube edge!";
+    }
+    return flow.dropped();
+  };
+
+  const double cpuDrop = run(false);
+  const double gpuDrop = run(true);
+  std::printf("[H4] Multi-edge cave+drop corner seams: CPU dropped=%.2f m^3, GPU dropped=%.2f m^3\n",
+              cpuDrop, gpuDrop);
+  EXPECT_GT(cpuDrop, 10.0);
+  EXPECT_GT(gpuDrop, 10.0);
+  EXPECT_NEAR(cpuDrop, gpuDrop, std::max(5.0, cpuDrop * 0.2));
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, CheckpointSaveAndReloadPreservesExactVolume) {
+  test::gValidationErrors = 0;
+  // Tank with wall hole emitting live MPM splash particles mid-flight when checkpoint is saved!
+  std::vector<Box> solids = {
+      {{-1.0f, 0.0f, -1.0f}, {1.0f, 10.0f, 17.0f}},
+      {{15.0f, 0.0f, -1.0f}, {17.0f, 10.0f, 17.0f}},
+      {{-1.0f, 0.0f, -1.0f}, {17.0f, 10.0f, 1.0f}},
+      {{-1.0f, 0.0f, 15.0f}, {17.0f, 10.0f, 17.0f}},
+  };
+  std::vector<Box> carves = {{{14.0f, 2.0f, 6.0f}, {18.0f, 5.0f, 10.0f}}};
+  auto density = terrainWithBlocks(solids, carves);
+
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.mpmMaxParticles = 16384;
+  s.mpmMaxBricks = 512;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 14.0;
+
+  HybridWater hw1(density, s, &test::headless().ctx);
+  hw1.activateBox(0.0, 0.0, 32.0, 16.0);
+  hw1.fillBox({1.0, 0.0, 1.0}, {15.0, 8.0, 15.0});
+  hw1.pourSphere(vec3(22.0f, 6.0f, 8.0f), 1.5f); // live splash particles in flight!
+  hw1.advance(10);
+  checkExactHybridBudget(hw1);
+
+  const u64 savedAddedQ = hw1.addedQuanta();
+  const u64 savedStoredQ = hw1.storedQuanta();
+  const u64 savedMpmQ = hw1.mpmStoredQuanta();
+  EXPECT_GT(savedMpmQ, 0u);
+
+  const auto tmpDir = std::filesystem::temp_directory_path();
+  const std::string editsPath = (tmpDir / "lava_h5_edits.tmp").string();
+  const std::string waterPath = (tmpDir / "lava_h5_water.tmp").string();
+  std::filesystem::remove(editsPath);
+  std::filesystem::remove(waterPath);
+  {
+    std::ofstream f(editsPath, std::ios::binary);
+    f << "dummy-terrain-edits-v2";
+  }
+
+  WaterPages save;
+  hw1.capture(save);
+  EXPECT_TRUE(save.hasHybrid());
+  const u64 endOffset = save.commit(waterPath, 0, editsPath);
+  EXPECT_GT(endOffset, 0u);
+
+  WaterPages loaded = WaterPages::open(waterPath, endOffset, editsPath);
+  EXPECT_TRUE(loaded.hasHybrid());
+  EXPECT_NO_THROW(loaded.checkHybrid(s.spacing, s.planet));
+
+  HybridWater hw2(density, s, &test::headless().ctx);
+  hw2.restore(loaded);
+  EXPECT_EQ(hw2.addedQuanta(), savedAddedQ);
+  EXPECT_EQ(hw2.storedQuanta(), savedStoredQ);
+  EXPECT_EQ(hw2.mpmStoredQuanta(), savedMpmQ);
+  checkExactHybridBudget(hw2);
+
+  // Advance reloaded solver 20 more ticks and verify exact conservation continues!
+  hw2.advance(20);
+  checkExactHybridBudget(hw2);
+  EXPECT_EQ(test::gValidationErrors, 0);
+
+  std::filesystem::remove(editsPath);
+  std::filesystem::remove(waterPath);
+}
+
+TEST(CmsHybridWater, QuadtreeTwoToOneAnd10KmRiverBenchmark) {
+  test::gValidationErrors = 0;
+  // 1) 2:1 cross-level flow test: level 0 (1 m, x in [0, 16]) flowing into level 1 (2 m, x in [16, 48])
+  auto flatSlope = [](const vec3& p) {
+    if (float(p.z) < 0.0f || float(p.z) > 16.0f) return float(p.y) - 8.0f;
+    return float(p.y) + std::max(0.0f, float(p.x) * 0.05f);
+  };
+
+  LayeredFlow::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -8.0;
+  s.scanMaxY = 12.0;
+
+  auto run2to1 = [&](bool useGpu) -> double {
+    LayeredFlow flow(flatSlope, s);
+    std::unique_ptr<GpuLayeredFlow> gpu;
+    if (useGpu) {
+      gpu = std::make_unique<GpuLayeredFlow>(test::headless().ctx);
+      flow.useGpu(gpu.get(), true);
+    }
+    // Fine tile at level 0: x in [0, 16), z in [0, 16)
+    flow.activateTile({0, 0, 0, 0});
+    // Coarse neighbor tile at level 1: tx=1 -> x in [32, 64)? Wait: level 1 span is 32 m,
+    // so tx=0 covers [0, 32), tx=1 covers [32, 64)! Place fine tiles at tx=0,1 (x in [0, 32))
+    // bordering coarse tile {0, 1, 0, 1} (x in [32, 64))!
+    flow.activateTile({0, 1, 0, 0});
+    flow.activateTile({0, 1, 0, 1});
+    EXPECT_GT(flow.seamCount(), 0u);
+
+    for (i32 lz = 2; lz < 14; ++lz)
+      for (i32 lx = 8; lx < 16; ++lx)
+        flow.addVolume({0, 1, 0, 0}, lx, lz, 0, 3.0);
+
+    flow.advance(30);
+    EXPECT_EQ(flow.storedQuanta() + flow.pendingQuanta() + flow.droppedQuanta(),
+              flow.addedQuanta() + u64(flow.exchangedQuanta()));
+    flow.syncToCpu();
+    u64 coarseQ = 0;
+    flow.forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+      if (v.key.level != 1) return;
+      for (const auto& L : *v.layers)
+        if ((L.flags & LayeredFlow::kLayerValid) && !(L.flags & LayeredFlow::kLayerBoundary))
+          coarseQ += L.waterQ;
+    }, false);
+    return double(coarseQ) * LayeredFlow::kQuantum;
+  };
+
+  const double cpuCoarse = run2to1(false);
+  const double gpuCoarse = run2to1(true);
+  std::printf("[H5] 2:1 cross-level flow (L0 -> L1): CPU=%.2f m^3, GPU=%.2f m^3\n", cpuCoarse, gpuCoarse);
+  EXPECT_GT(cpuCoarse, 40.0);
+  EXPECT_GT(gpuCoarse, 40.0);
+  EXPECT_NEAR(cpuCoarse, gpuCoarse, std::max(5.0, cpuCoarse * 0.15));
+
+  // 2) 10 km river benchmark at level 2 (4 m cells, 64 m tiles -> 160 tiles = 10.24 km long!)
+  auto riverCol = [](const LayeredFlow::TileKey& tk, i32 lx, i32 lz, LayeredFlow::Interval out[4]) -> u32 {
+    const double h = 1.0 * double(1u << tk.level);
+    const double x = (double(tk.tx * LayeredFlow::kTileSide + lx) + 0.5) * h;
+    const double z = (double(tk.tz * LayeredFlow::kTileSide + lz) + 0.5) * h;
+    const float bed = float(50.0 - x * 0.004 + (std::abs(z - 32.0) > 20.0 ? 8.0 : 0.0));
+    out[0] = {bed, LayeredFlow::kSkyCeil};
+    return 1;
+  };
+  LayeredFlow::Settings rs;
+  rs.spacing = 1.0;
+  LayeredFlow river(riverCol, rs);
+  GpuLayeredFlow gpu(test::headless().ctx);
+  river.useGpu(&gpu, true);
+
+  for (i32 tx = 0; tx < 160; ++tx) {
+    river.activateTile({0, tx, 0, 2});
+    for (i32 lz = 4; lz < 12; ++lz)
+      for (i32 lx = 0; lx < 16; ++lx)
+        river.addVolume({0, tx, 0, 2}, lx, lz, 0, 32.0); // 2 m deep across 4x4 m cells
+  }
+  river.advance(2); // warm-up upload
+  const auto t0 = std::chrono::steady_clock::now();
+  river.advance(20);
+  const float riverMs = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - t0).count() / 20.0f;
+  std::printf("[Bench] 10.24 km river (160 level-2 tiles, 4 m cells): %.3f ms/tick (substeps=%u, VRAM=%.1f MiB)\n",
+              riverMs, river.stats().substeps, double(gpu.deviceBytes()) / (1024.0 * 1024.0));
+
+  EXPECT_EQ(river.storedQuanta() + river.pendingQuanta() + river.droppedQuanta(),
+            river.addedQuanta() + u64(river.exchangedQuanta()));
+  EXPECT_LT(riverMs, 5.0f);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+namespace {
+
+struct MeshSummary {
+  size_t triangles = 0;
+  double area = 0.0;
+  size_t badIndex = 0;
+  size_t downFacing = 0;
+  size_t againstNormals = 0; // winding disagrees with the vertex normals
+};
+
+MeshSummary summarize(const std::vector<SurfaceVertex>& v, const std::vector<u32>& idx, bool flat) {
+  MeshSummary m;
+  m.triangles = idx.size() / 3;
+  for (size_t i = 0; i + 2 < idx.size(); i += 3) {
+    if (idx[i] >= v.size() || idx[i + 1] >= v.size() || idx[i + 2] >= v.size()) {
+      ++m.badIndex;
+      continue;
+    }
+    const auto P = [&](u32 k) { return vec3(v[k].position[0], v[k].position[1], v[k].position[2]); };
+    const vec3 cr = hlslpp::cross(P(idx[i + 1]) - P(idx[i]), P(idx[i + 2]) - P(idx[i]));
+    m.area += 0.5 * double(float(hlslpp::length(cr)));
+    if (flat && float(cr.y) <= 0.0f) ++m.downFacing;
+    const auto N = [&](u32 k) { return vec3(v[k].normal[0], v[k].normal[1], v[k].normal[2]); };
+    if (float(hlslpp::dot(cr, N(idx[i]) + N(idx[i + 1]) + N(idx[i + 2]))) < 0.0f) ++m.againstNormals;
+  }
+  return m;
+}
+
+std::vector<SurfaceVertex> toVertices(const VolumeSurface& s) {
+  std::vector<SurfaceVertex> out(s.positions.size());
+  for (size_t i = 0; i < out.size(); ++i)
+    out[i] = SurfaceVertex{{float(s.positions[i].x), float(s.positions[i].y), float(s.positions[i].z)},
+                           {float(s.normals[i].x), float(s.normals[i].y), float(s.normals[i].z)},
+                           {0.0f, 0.0f}};
+  return out;
+}
+
+// water.glsl's floodMapDepth / floodMapInside on the CPU, over a map's bytes:
+// what the renderer will read from the publication.
+struct MapReader {
+  const VolumeGrid& g;
+  const float* f;
+  MapReader(const VolumeGrid& grid, const std::vector<u8>& bytes)
+      : g(grid), f(reinterpret_cast<const float*>(bytes.data())) {}
+  float texel(u32 x, u32 y) const { return f[size_t(y) * g.width + x]; }
+  bool coord(const vec3& p, double& u, double& v, double& hgt) const {
+    u = p.x, v = p.z, hgt = p.y;
+    if (texel(0, 0) < 1.5f) return true;
+    const vec3 c(texel(1, 0), texel(2, 0), texel(3, 0));
+    const vec3 t1(texel(4, 0), texel(5, 0), texel(6, 0));
+    const vec3 t2(texel(7, 0), texel(8, 0), texel(9, 0));
+    const float w = float(hlslpp::dot(p, c)), len = float(hlslpp::length(p));
+    if (!(w > 0.5f * len)) return false;
+    u = float(hlslpp::dot(p, t1)) / w, v = float(hlslpp::dot(p, t2)) / w, hgt = len;
+    return true;
+  }
+  double cell(i64 ix, i64 iz, double hgt, double margin) const {
+    if (ix < 0 || iz < 0 || ix >= i64(g.cells[0]) || iz >= i64(g.cells[2])) return 0.0;
+    const u32 x = u32(4 * ix), y = u32(iz + 1);
+    const double f0 = texel(x, y), s0 = texel(x + 1, y), f1 = texel(x + 2, y), s1 = texel(x + 3, y);
+    if (hgt < s0 && hgt >= f0) return s0 - hgt;
+    if (hgt < s1 && hgt >= f1) return s1 - hgt;
+    if (hgt < s0 && hgt >= f0 - margin) return s0 - hgt;
+    if (hgt < s1 && hgt >= f1 - margin) return s1 - hgt;
+    return 0.0;
+  }
+  double depth(const vec3& p) const {
+    double u, v, hgt;
+    if (!coord(p, u, v, hgt)) return 0.0;
+    const double h = g.cell;
+    const double cu = (u - double(g.origin[0]) * h) / h - 0.5, cv = (v - double(g.origin[2]) * h) / h - 0.5;
+    const i64 i = i64(std::floor(cu)), j = i64(std::floor(cv));
+    const double fx = cu - double(i), fz = cv - double(j), m = 1.0 + h;
+    const double a = cell(i, j, hgt, m) * (1 - fx) + cell(i + 1, j, hgt, m) * fx;
+    const double b = cell(i, j + 1, hgt, m) * (1 - fx) + cell(i + 1, j + 1, hgt, m) * fx;
+    return a * (1 - fz) + b * fz;
+  }
+  size_t wetCells() const {
+    size_t n = 0;
+    for (u32 z = 0; z < g.cells[2]; ++z)
+      for (u32 x = 0; x < g.cells[0]; ++x) n += texel(4 * x + 1, z + 1) > -1e30f;
+    return n;
+  }
+};
+
+// Every wet column's depth against the map's at its floor, as the renderer
+// samples the ground. The map reads between cells, so where neighbouring
+// surfaces differ (planet cells do not line up with columns) its depth may
+// stray by that much: each column may be off by its own surface's roughness
+// against its eight neighbours, plus 5 cm. Flat cells on columns read exactly.
+void checkMapDepths(HybridWater& hw, const VolumeGrid& g, const std::vector<u8>& bytes, const char* name) {
+  const MapReader map(g, bytes);
+  auto& swe = hw.swe();
+  swe.syncWetTiles();
+  constexpr i32 kSide = LayeredFlow::kTileSide;
+  double errSum = 0.0, roughSum = 0.0;
+  size_t n = 0, off = 0;
+  swe.forEachTile([&](u32, const LayeredFlow::MeshTileView& v) {
+    if (!v.hasWater) return;
+    // The top water layer of each column: floor and surface.
+    std::array<float, LayeredFlow::kTileCols> floor{}, surf{};
+    surf.fill(-1e30f);
+    for (u32 c = 0; c < LayeredFlow::kTileCols; ++c)
+      for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+        const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
+        if (!(L.flags & LayeredFlow::kLayerValid)) break;
+        if (L.flags & LayeredFlow::kLayerBoundary) continue;
+        const double depth = double(L.waterQ) * HybridWater::kQuantum / double((*v.area)[c]);
+        if (depth <= 0.005 || (L.floorY < floor[c] && surf[c] > -1e30f)) continue;
+        floor[c] = L.floorY;
+        surf[c] = float(std::min(double(L.floorY) + depth, double(L.ceilY)));
+      }
+    for (i32 lz = 1; lz < kSide - 1; ++lz)
+      for (i32 lx = 1; lx < kSide - 1; ++lx) {
+        const u32 c = u32(lz * kSide + lx);
+        if (surf[c] - floor[c] < 0.5f) continue; // thin edges blend with dry neighbours
+        double rough = 0.0;
+        bool inner = true;
+        for (i32 dz = -1; dz <= 1; ++dz)
+          for (i32 dx = -1; dx <= 1; ++dx) {
+            const u32 nc = u32((lz + dz) * kSide + lx + dx);
+            inner = inner && surf[nc] > -1e30f;
+            rough = std::max(rough, std::abs(double(surf[nc]) - double(surf[c])));
+          }
+        if (!inner) continue;
+        const double got = map.depth(swe.worldPos(v.key, lx + 0.5, lz + 0.5, double(floor[c]) + 0.01));
+        const double err = std::abs(got - (double(surf[c]) - double(floor[c]) - 0.01));
+        errSum += err;
+        roughSum += rough;
+        off += err > rough + 0.05;
+        ++n;
+      }
+  }, false);
+  ASSERT_GT(n, 0u) << name;
+  std::printf("[optical map] %s: %zu columns, mean depth error %.3f m (surface roughness %.3f m), %zu beyond it\n",
+              name, n, errSum / double(n), roughSum / double(n), off);
+  EXPECT_LE(off, n / 100) << name;
+}
+
+// The GPU publication against the CPU mesher and grid on the same state.
+void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const char* name) {
+  auto draw = hw.buildDraw(focus, VK_QUEUE_FAMILY_IGNORED);
+  ASSERT_TRUE(draw) << name;
+  std::vector<SurfaceVertex> gv;
+  std::vector<u32> gi;
+  std::vector<u8> grid;
+  hw.gpuSwe()->readDraw(*draw, gv, gi, grid);
+
+  const VolumeSurface cpuMesh = hw.buildSurface();
+  const VolumeGrid cpuGrid = hw.buildGrid(focus, 256);
+  const auto gpu = summarize(gv, gi, flat);
+  const auto cpu = summarize(toVertices(cpuMesh), cpuMesh.indices, flat);
+  // The optical map: the same header, and the same four floats per cell.
+  ASSERT_EQ(grid.size(), cpuGrid.rgba.size()) << name;
+  ASSERT_TRUE(draw->grid.map) << name;
+  const MapReader gpuMap(draw->grid, grid), cpuMap(cpuGrid, cpuGrid.rgba);
+  for (u32 i = 0; i < 10; ++i) EXPECT_EQ(gpuMap.texel(i, 0), cpuMap.texel(i, 0)) << name;
+  size_t gridDiff = 0;
+  const size_t gpuWet = gpuMap.wetCells(), cpuWet = cpuMap.wetCells();
+  for (u32 z = 1; z < cpuGrid.height; ++z)
+    for (u32 x = 0; x < cpuGrid.width; ++x)
+      if (std::abs(double(gpuMap.texel(x, z)) - double(cpuMap.texel(x, z))) > 2e-3) {
+        ++gridDiff;
+        x |= 3; // one per cell
+      }
+  std::printf("[GPU mesh] %s: GPU %zu tris %.2f m^2 (%zu verts, %zu against normals) | CPU %zu tris %.2f m^2 "
+              "(%zu verts, %zu against normals) | map cells %zu vs %zu, %zu differ\n",
+              name, gpu.triangles, gpu.area, gv.size(), gpu.againstNormals, cpu.triangles, cpu.area,
+              cpuMesh.positions.size(), cpu.againstNormals, gpuWet, cpuWet, gridDiff);
+  EXPECT_EQ(gpu.badIndex, 0u) << name;
+  EXPECT_EQ(gpu.downFacing, 0u) << name;
+  EXPECT_EQ(gpu.triangles, cpu.triangles) << name;
+  EXPECT_EQ(gpu.againstNormals, cpu.againstNormals) << name;
+  EXPECT_NEAR(gpu.area, cpu.area, std::max(1e-3 * cpu.area, 0.01)) << name;
+  EXPECT_LE(gridDiff, cpuWet / 1000) << name;
+  EXPECT_NEAR(double(gpuWet), double(cpuWet), double(cpuWet) / 1000.0 + 1.0) << name;
+  checkMapDepths(hw, draw->grid, grid, name);
+}
+
+} // namespace
+
+TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Flat: a walled tank (rock-wall extrapolation on every shore) over a floor.
+  {
+    auto tank = terrainWithBlocks({{vec3(0, 0, 0), vec3(48, 6, 48)}}, {{vec3(8, 0, 8), vec3(40, 8, 40)}});
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -4.0;
+    s.scanMaxY = 16.0;
+    s.meshLodNear = 0.0f; // full detail: compared triangle for triangle
+    HybridWater hw(tank, s, &test::headless().ctx);
+    hw.fillBox({8, 0, 8}, {40, 3, 40});
+    hw.advance(6);
+    compareDrawWithCpu(hw, vec3(24, 2, 24), true, "flat tank");
+    // A splash still in flight: its CPU-meshed surface goes into the
+    // publication first. Too early for any particle to be absorbed, which
+    // would land on the CPU tiles after the tick and reach the GPU one step
+    // later (a one-tick lag on screen, but not comparable here).
+    hw.pourSphere(vec3(24, 7, 24), 1.5f);
+    hw.advance(2);
+    ASSERT_GT(hw.stats().mpmParticles, 0u);
+    compareDrawWithCpu(hw, vec3(24, 2, 24), false, "flat tank + splash");
+  }
+  // Planet: a sea band poured on face +X.
+  {
+    constexpr float R = 300.0f;
+    auto planet = [](const vec3& p) {
+      const float r = float(hlslpp::length(p));
+      const vec3 d = p / r;
+      return (r - R) - 40.0f * std::abs(float(d.y));
+    };
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.planet = true;
+    s.planetRadius = R;
+    s.scanMinY = -32.0;
+    s.scanMaxY = 32.0;
+    s.meshLodNear = 0.0f;
+    HybridWater hw(planet, s, &test::headless().ctx);
+    // Pours this big skip the splash solver and fill the 2.5D water directly,
+    // so no absorbed particle lands on the CPU tiles between tick and mesh.
+    for (int i = -3; i <= 3; ++i) {
+      const float a = 0.04f * float(i);
+      hw.pourSphere(vec3(R * std::cos(a), 1.0f, R * std::sin(a)), 12.0f);
+    }
+    hw.advance(6);
+    ASSERT_EQ(hw.stats().mpmParticles, 0u);
+    compareDrawWithCpu(hw, vec3(R, 0, 0), false, "planet sea");
+    // Settled, the sea reads its depth from the map as the columns hold it.
+    hw.advance(80);
+    auto draw = hw.buildDraw(vec3(R, 0, 0), VK_QUEUE_FAMILY_IGNORED);
+    ASSERT_TRUE(draw);
+    std::vector<SurfaceVertex> v;
+    std::vector<u32> i;
+    std::vector<u8> bytes;
+    hw.gpuSwe()->readDraw(*draw, v, i, bytes);
+    checkMapDepths(hw, draw->grid, bytes, "planet sea, settled");
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, BenchmarkGpuDrawVersusCpuMeshing) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto valley = [](const vec3& p) {
+    const float bed = 0.01f * std::abs(float(p.z) - 256.0f) + 0.004f * float(p.x);
+    return float(p.y) - bed;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(valley, s, &test::headless().ctx);
+  hw.fillBox({0, 0, 0}, {512, 3, 512});
+  hw.advance(3);
+  constexpr int kTicks = 10;
+  double gpuMs = 0.0, cpuMs = 0.0;
+  std::vector<SurfaceVertex> verts;
+  std::vector<u32> idx;
+  for (int t = 0; t < kTicks; ++t) {
+    hw.advance(1);
+    const auto a = std::chrono::steady_clock::now();
+    auto draw = hw.buildDraw(vec3(256, 2, 256), VK_QUEUE_FAMILY_IGNORED);
+    const auto b = std::chrono::steady_clock::now();
+    ASSERT_TRUE(draw);
+    hw.advance(1);
+    const auto c = std::chrono::steady_clock::now();
+    hw.buildSurfaceInto(verts, idx);
+    const auto grid = hw.buildGrid(vec3(256, 2, 256), 256);
+    const auto d = std::chrono::steady_clock::now();
+    gpuMs += std::chrono::duration<double, std::milli>(b - a).count();
+    cpuMs += std::chrono::duration<double, std::milli>(d - c).count();
+  }
+  std::printf("[Bench] 512 m flood (%zu tiles, %zu wet cols): GPU draw %.2f ms vs CPU mesh+grid %.2f ms per step\n",
+              hw.stats().sweTiles, hw.stats().wetColumns, gpuMs / kTicks, cpuMs / kTicks);
+  EXPECT_LT(gpuMs, cpuMs);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, GpuSplashSurfaceMapMatchesCpuSampling) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Water in a walled tank, dry rock around it, and the window reaching past
+  // the last tile so some columns have no tile at all.
+  auto tank = terrainWithBlocks({{vec3(0, 0, 0), vec3(48, 6, 48)}}, {{vec3(8, 0, 8), vec3(40, 8, 40)}});
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 16.0;
+  HybridWater hw(tank, s, &test::headless().ctx);
+  hw.fillBox({8, 0, 8}, {40, 3, 40});
+  hw.advance(6);
+
+  constexpr i32 gx0 = -20, gz0 = -12;
+  constexpr u32 nx = 96, nz = 88;
+  GpuBuffer map;
+  createBuffer(test::headless().ctx, map, VkDeviceSize(nx) * nz * 16,
+               VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, GpuMemory::Readback, "test map");
+  ASSERT_TRUE(hw.gpuSwe()->fillSurfaceMap(hw.swe(), map.buffer, gx0, gz0, nx, nz));
+  const auto* gpu = static_cast<const float*>(map.mapped);
+
+  // The CPU proxy's sampling (HybridWater::updateMpmSurfaceProxy).
+  hw.swe().syncToCpu();
+  size_t differ = 0, wet = 0, covered = 0;
+  for (u32 iz = 0; iz < nz; ++iz)
+    for (u32 ix = 0; ix < nx; ++ix) {
+      float ref[4] = {-1e9f, -1e9f, -1e9f, -1e9f};
+      LayeredFlow::ColumnSample cols[LayeredFlow::kMaxLayers];
+      const u32 n = hw.swe().sampleColumnFast(double(gx0 + i32(ix)) + 0.5, double(gz0 + i32(iz)) + 0.5, cols);
+      if (n) {
+        const LayeredFlow::ColumnSample* best = &cols[0];
+        for (u32 k = 0; k < n; ++k)
+          if (!cols[k].roofed) best = &cols[k];
+        ref[0] = best->floorY;
+        ref[1] = std::min(best->floorY + best->depth, best->ceilY);
+        ref[2] = best->vx;
+        ref[3] = best->vz;
+        ++covered;
+        wet += best->depth > 0.01f;
+      }
+      const float* g = gpu + (size_t(iz) * nx + ix) * 4;
+      for (int c = 0; c < 4; ++c)
+        if (std::abs(g[c] - ref[c]) > 1e-3f * std::max(1.0f, std::abs(ref[c]))) {
+          ++differ;
+          break;
+        }
+    }
+  destroyBuffer(test::headless().ctx, map);
+  std::printf("[GPU proxy] %u x %u window: %zu columns with tiles (%zu wet), %zu differ from the CPU sampling\n", nx,
+              nz, covered, wet, differ);
+  EXPECT_GT(wet, 500u);
+  EXPECT_LT(covered, size_t(nx) * nz); // some columns have no tile
+  EXPECT_EQ(differ, 0u);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, GpuMeshLevelOfDetailKeepsTheSurface) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto valley = [](const vec3& p) {
+    const float bed = 0.01f * std::abs(float(p.z) - 256.0f) + 0.004f * float(p.x);
+    return float(p.y) - bed;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(valley, s, &test::headless().ctx);
+  hw.fillBox({0, 0, 0}, {512, 3, 512});
+  hw.advance(20);
+  const vec3 eye(256, 30, 256); // a camera 30 m over the middle of the flood
+
+  const auto measure = [&](float lodNear) {
+    hw.setMeshLodNear(lodNear);
+    auto draw = hw.buildDraw(eye, VK_QUEUE_FAMILY_IGNORED);
+    EXPECT_TRUE(draw);
+    std::vector<SurfaceVertex> v;
+    std::vector<u32> i;
+    std::vector<u8> grid;
+    if (draw) hw.gpuSwe()->readDraw(*draw, v, i, grid);
+    return summarize(v, i, true);
+  };
+  const MeshSummary full = measure(0.0f);
+  const MeshSummary lod = measure(48.0f);
+  std::printf("[GPU mesh LOD] 512 m flood from 30 m up: full %zu tris %.0f m^2 | LOD %zu tris %.0f m^2 (%.1fx fewer)\n",
+              full.triangles, full.area, lod.triangles, lod.area, double(full.triangles) / double(lod.triangles));
+  EXPECT_LT(lod.triangles * 4, full.triangles);
+  EXPECT_NEAR(lod.area, full.area, 0.01 * full.area);
+  EXPECT_EQ(lod.badIndex, 0u);
+  EXPECT_EQ(lod.downFacing, 0u);
+  EXPECT_EQ(lod.againstNormals, 0u);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// A still flood paged out: capture, evict (tiles and device storage
+// freed), restore. The water and the ledger come back exactly.
+TEST(CmsHybridWater, PagedOutFloodComesBackExactly) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto bowl = [](const vec3& p) {
+    const float dx = float(p.x) - 64.0f, dz = float(p.z) - 64.0f;
+    return float(p.y) - 0.002f * (dx * dx + dz * dz);
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -4.0;
+  s.scanMaxY = 32.0;
+  HybridWater hw(bowl, s, &test::headless().ctx);
+  hw.fillBox({0, -4, 0}, {128, 2, 128});
+  for (int t = 0; t < 2000 && (t < 2 || hw.stats().activeSweTiles > 0); ++t) hw.advance(1);
+  ASSERT_EQ(hw.stats().activeSweTiles, 0u) << "the pool never slept";
+  checkExactHybridBudget(hw);
+  const u64 stored = hw.storedQuanta(), added = hw.addedQuanta();
+  const size_t tiles = hw.swe().tileCount();
+  std::vector<LayeredFlow::TileDebug> wetBefore;
+  hw.swe().islands(&wetBefore);
+  const u64 before = hw.gpuSwe()->deviceBytes();
+
+  WaterPages archive;
+  hw.capture(archive);
+  archive.park();
+  hw.evict();
+  const u64 evicted = hw.gpuSwe()->deviceBytes();
+  std::printf("[page out] %zu tiles, %.1f MiB on the device, %.1f MiB paged out\n", tiles,
+              double(before) / 1048576.0, double(evicted) / 1048576.0);
+  EXPECT_EQ(hw.swe().tileCount(), 0u);
+  EXPECT_LT(evicted * 4, before);
+
+  hw.restore(archive);
+  hw.advance(1);
+  EXPECT_EQ(hw.storedQuanta(), stored);
+  EXPECT_EQ(hw.addedQuanta(), added);
+  checkExactHybridBudget(hw);
+  // Wet tiles come back; the dry ones around them return as water reaches them.
+  std::vector<LayeredFlow::TileDebug> wetAfter;
+  hw.swe().islands(&wetAfter);
+  EXPECT_EQ(wetAfter.size(), wetBefore.size());
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, OpticalMapCoversAWideFloodFromAnyEye) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // The renderer tints what lies behind water from this map; water outside
+  // it draws clear. A 512 m flood once got a 256 m box around the eye, and a
+  // box centred on the eye's height when seen from high up.
+  auto valley = [](const vec3& p) {
+    const float bed = 0.01f * std::abs(float(p.z) - 256.0f) + 0.004f * float(p.x);
+    return float(p.y) - bed;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(valley, s, &test::headless().ctx);
+  hw.fillBox({0, 0, 0}, {512, 3, 512});
+  hw.advance(10);
+
+  for (const vec3 eye : {vec3(256, 300, 256), vec3(-200, 40, -200)}) {
+    auto draw = hw.buildDraw(eye, VK_QUEUE_FAMILY_IGNORED);
+    ASSERT_TRUE(draw);
+    const VolumeGrid& g = draw->grid;
+    ASSERT_TRUE(g.map);
+    std::vector<SurfaceVertex> v;
+    std::vector<u32> i;
+    std::vector<u8> bytes;
+    hw.gpuSwe()->readDraw(*draw, v, i, bytes);
+    const double h = g.cell;
+    const MapReader map(g, bytes);
+    const size_t wet = map.wetCells();
+    const double expected = double(hw.stats().wetColumns) / (h * h);
+    std::printf("[optical map] eye (%.0f, %.0f, %.0f): %u x %u cells of %.0f m, x [%.0f, %.0f] z [%.0f, %.0f], "
+                "%zu wet (%.0f expected)\n",
+                float(eye.x), float(eye.y), float(eye.z), g.cells[0], g.cells[2], h, double(g.origin[0]) * h,
+                double(g.origin[0] + i64(g.cells[0])) * h, double(g.origin[2]) * h,
+                double(g.origin[2] + i64(g.cells[2])) * h, wet, expected);
+    EXPECT_EQ(g.tiles, 0u);
+    EXPECT_EQ(g.cells[1], 0u);
+    EXPECT_EQ(g.height, g.cells[2] + 1);
+    EXPECT_EQ(h, 1.0); // 512 m of columns fit at full resolution
+    EXPECT_LE(double(g.origin[0]) * h, 0.0);
+    EXPECT_GE(double(g.origin[0] + i64(g.cells[0])) * h, 512.0);
+    EXPECT_LE(double(g.origin[2]) * h, 0.0);
+    EXPECT_GE(double(g.origin[2] + i64(g.cells[2])) * h, 512.0);
+    EXPECT_GT(double(wet), 0.98 * expected);
+    EXPECT_LT(double(wet), 1.02 * expected);
+    checkMapDepths(hw, g, bytes, "wide flood");
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+TEST(CmsHybridWater, OpticalMapKeepsColumnResolutionOverRelief) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // Pools on four terraces 30 m apart: a box of cells spanning their 90 m
+  // of relief went coarse and stepped; the map keeps one cell per column
+  // and the depth over each terrace, and leaves the rock under it dry.
+  auto terraces = [](const vec3& p) { return float(p.y) - 30.0f * std::floor(float(p.x) / 128.0f); };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 120.0;
+  HybridWater hw(terraces, s, &test::headless().ctx);
+  for (int t = 0; t < 4; ++t)
+    hw.fillBox({128.0 * t + 8.0, 30.0 * t - 1.0, 0.0}, {128.0 * t + 120.0, 30.0 * t + 2.0, 512.0});
+  hw.advance(2);
+  auto draw = hw.buildDraw(vec3(256, 200, 256), VK_QUEUE_FAMILY_IGNORED);
+  ASSERT_TRUE(draw);
+  std::vector<SurfaceVertex> v;
+  std::vector<u32> i;
+  std::vector<u8> bytes;
+  hw.gpuSwe()->readDraw(*draw, v, i, bytes);
+  const VolumeGrid& g = draw->grid;
+  ASSERT_TRUE(g.map);
+  EXPECT_EQ(g.cell, 1.0);
+  const MapReader map(g, bytes);
+  for (int t = 0; t < 4; ++t) {
+    const float x = 128.0f * float(t) + 64.0f, floor = 30.0f * float(t);
+    EXPECT_NEAR(map.depth(vec3(x, floor + 0.01f, 256.0f)), 1.99, 0.05) << "terrace " << t;
+    EXPECT_EQ(map.depth(vec3(x, floor + 2.5f, 256.0f)), 0.0) << "above terrace " << t;
+    EXPECT_EQ(map.depth(vec3(x, floor - 12.0f, 256.0f)), 0.0) << "under terrace " << t;
+  }
+  checkMapDepths(hw, g, bytes, "terraces");
+  // The CPU fill reads the same, to float rounding.
+  const VolumeGrid cpu = hw.buildGrid(vec3(256, 200, 256));
+  ASSERT_EQ(cpu.rgba.size(), bytes.size());
+  const MapReader cpuMap(cpu, cpu.rgba);
+  double worst = 0.0;
+  for (u32 y = 0; y < g.height; ++y)
+    for (u32 x = 0; x < g.width; ++x)
+      worst = std::max(worst, std::abs(double(cpuMap.texel(x, y)) - double(map.texel(x, y))));
+  EXPECT_LT(worst, 2e-3);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

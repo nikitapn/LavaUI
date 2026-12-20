@@ -1,0 +1,599 @@
+#version 450
+// Forge water v2: the 2.5D layered water's surface mesh and optical map,
+// written on the GPU straight into a GpuFloodDraw publication, which the
+// renderer draws indirectly; and the splash solver's surface map, which it
+// samples to splash on and be absorbed into the 2.5D water. Meshing on the CPU meant downloading every wet
+// tile every tick and uploading the mesh back; this reads the solver's
+// resident buffers instead (GpuLayeredFlow::draw).
+//
+// One 16x16 workgroup per wet tile, one invocation per column. The tile part
+// of HybridWater::buildSurfaceInto is the reference: the same corner heights,
+// rock-wall extrapolation, roofed-layer skip and drop curtains. Two
+// differences, both because the GPU has no reason to share vertices: each
+// quad has four of its own, and their normals come from the four columns
+// around each corner rather than from summing quad normals, which shades the
+// same where the sheet is continuous.
+//
+// The publication's first 32 bytes are a VkDrawIndexedIndirectCommand: word 0
+// counts indices, word 5 (past the command) counts vertices. The host seeds
+// both with whatever it copied in first (the splash mesh) and rejects the
+// publication if either outgrew its budget; nothing is written past one.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(constant_id = 0) const uint PASS = 0u;
+
+const uint P_MESH = 0u;
+const uint P_GRID = 1u;
+const uint P_SURF = 2u; // the splash solver's surface map (GpuLayeredFlow::fillSurfaceMap)
+
+const int  kSide = 16;
+const uint kCols = 256u;
+const uint kMaxLayers = 4u;
+const uint kMaxPortals = 4u;
+const float kSkyCeil = 1e20;
+const float kVisDepth = 0.01;
+
+const uint kLayerValid = 1u << 0;
+const uint kLayerBoundary = 1u << 2;
+const uint kLayerRoofed = 1u << 3;
+const uint kPortalValid = 1u << 0;
+const uint kPortalDropA = 1u << 1;
+const uint kPortalDropB = 1u << 2;
+
+layout(std140, binding = 0) uniform MeshParams {
+  uint  wetTiles;
+  uint  vertexBudget;
+  uint  indexBudget;
+  uint  indexWord;   // word offset of the index region
+  uint  gridWord;    // word offset of the optical map (RGBA8 texels)
+  uint  gridWidth;   // texels per map row: 4 per cell
+  uint  gridTiles;   // unused (the 3D grid's slices per row)
+  uint  planet;      // 1: cube-sphere columns; 0: flat
+  ivec4 gridOrigin;  // xz: the map's first cell
+  uvec4 gridCells;   // xz: the map's cells
+  float spacing;     // base column spacing, also the grid's cell
+  float quantum;     // m^3 per water quantum
+  float radius;      // planet datum radius
+  uint  faceCells;   // planet cells per cube-face edge
+  vec4  eye;         // xyz: LOD centre (the camera), w: full-detail distance (0: no LOD)
+  vec4  gridCell;    // x: the optical map's cell (m), y: its log2 in columns
+  vec4  mapC;        // planet map: xyz the projection's centre, w the datum radius
+  vec4  mapT1;       // xyz: its tangent axes, unit
+  vec4  mapT2;
+};
+
+struct TileMeta {
+  ivec4 near;   // +X, -X, +Z, -Z tile IDs (-1 none)
+  ivec4 key;    // face, tx, tz, level
+  vec4  metric; // spacing, colArea, ox, oz
+};
+
+layout(std430, binding = 1) readonly buffer MetaBuf       { TileMeta meta[]; };
+layout(std430, binding = 2) readonly buffer AreaBuf       { float colArea[]; };
+layout(std430, binding = 3) readonly buffer LayerGeoBuf   { vec4 layerGeo[]; };   // floor, ceil, boundaryHead, flags
+layout(std430, binding = 4) readonly buffer LayerStateBuf { uvec4 layerState[]; }; // waterLo, waterHi, head, outScale
+layout(std430, binding = 5) readonly buffer PortalGeoBuf  { vec4 portalGeo[]; };  // sill, lintel, aperture, packed
+layout(std430, binding = 6) readonly buffer PortalFluxBuf { float portalFlux[]; };
+layout(std430, binding = 7) readonly buffer WetListBuf    { uint wetList[]; };
+layout(std430, binding = 8) buffer DrawBuf                { uint drawWords[]; };
+
+float u64ToFloat(uvec2 a) { return float(a.y) * 4294967296.0 + float(a.x); }
+uint layerIndex(int tid, int col, uint k) { return (uint(tid) * kCols + uint(col)) * kMaxLayers + k; }
+uint portalIndex(int tid, uint axis, int col, uint p) {
+  return ((uint(tid) * 2u + axis) * kCols + uint(col)) * kMaxPortals + p;
+}
+
+// LayeredFlow::columnRay: where a column's datum is and which way is up.
+void columnRay(ivec4 key, float lxF, float lzF, out vec3 datum, out vec3 up) {
+  if (planet == 0u) {
+    const float h = spacing * float(1 << key.w);
+    datum = vec3((float(key.y * kSide) + lxF) * h, 0.0, (float(key.z * kSide) + lzF) * h);
+    up = vec3(0.0, 1.0, 0.0);
+    return;
+  }
+  const float step = 2.0 / float(faceCells);
+  const float u = clamp(-1.0 + (float(key.y * kSide) + lxF) * step, -1.0, 1.0);
+  const float v = clamp(-1.0 + (float(key.z * kSide) + lzF) * step, -1.0, 1.0);
+  const int face = clamp(key.x, 0, 5);
+  vec3 d;
+  d[face / 2] = (face % 2) != 0 ? -1.0 : 1.0;
+  d[(face / 2 + 1) % 3] = u;
+  d[(face / 2 + 2) % 3] = v;
+  up = normalize(d);
+  datum = up * radius;
+}
+
+vec3 worldPos(ivec4 key, float lxF, float lzF, float elev) {
+  vec3 datum, up;
+  columnRay(key, lxF, lzF, datum, up);
+  return datum + up * elev;
+}
+
+// Step across a tile edge the way the CPU mesher does: x first, then z.
+bool resolve(inout int tid, inout int lx, inout int lz) {
+  if (lx < 0) {
+    tid = meta[tid].near.y;
+    lx = kSide - 1;
+  } else if (lx >= kSide) {
+    tid = meta[tid].near.x;
+    lx = 0;
+  }
+  if (tid < 0) return false;
+  if (lz < 0) {
+    tid = meta[tid].near.w;
+    lz = kSide - 1;
+  } else if (lz >= kSide) {
+    tid = meta[tid].near.z;
+    lz = 0;
+  }
+  return tid >= 0;
+}
+
+// The water surface in a neighbouring column nearest refY (within 2 m), or
+// fallback: HybridWater::buildSurfaceInto's sampleSurf.
+float sampleSurf(int tid, int lx, int lz, float refY, float fallback) {
+  if (!resolve(tid, lx, lz)) return fallback;
+  const int c = lz * kSide + lx;
+  const float area = colArea[uint(tid) * kCols + uint(c)];
+  float best = fallback;
+  float bestDist = 2.0;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const uint li = layerIndex(tid, c, k);
+    const vec4 g = layerGeo[li];
+    if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
+    const float d = u64ToFloat(layerState[li].xy) * quantum / area;
+    if (d < kVisDepth) continue;
+    const float s = min(g.x + d, g.y);
+    const float dist = abs(s - refY);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = s;
+    }
+  }
+  return best;
+}
+
+// No open interval of the neighbour reaches the surface: the quad runs on
+// into the rock, so the terrain's depth cuts a clean shoreline.
+bool isRockWall(int tid, int lx, int lz, float refSurf) {
+  if (!resolve(tid, lx, lz)) return false;
+  const int c = lz * kSide + lx;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const vec4 g = layerGeo[layerIndex(tid, c, k)];
+    if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
+    if (g.x < refSurf + 0.05 && g.y > refSurf - 0.25) return false;
+  }
+  return true;
+}
+
+bool surfaceQuad(int tid, int col, uint k, float area, out float surf) {
+  surf = 0.0;
+  const uint li = layerIndex(tid, col, k);
+  const vec4 g = layerGeo[li];
+  const uint fl = floatBitsToUint(g.w);
+  if ((fl & kLayerValid) == 0u || (fl & kLayerBoundary) != 0u) return false;
+  const float d = u64ToFloat(layerState[li].xy) * quantum / area;
+  if (d < kVisDepth) return false;
+  surf = min(g.x + d, g.y);
+  return !((fl & kLayerRoofed) != 0u && surf >= g.y - 0.02);
+}
+
+// A drop portal pouring out of this column's +X or +Z face.
+bool curtain(int tid, int col, uint axis, uint p, out float y0, out float y1, out bool dropA) {
+  y0 = 0.0;
+  y1 = 0.0;
+  dropA = false;
+  const uint pi = portalIndex(tid, axis, col, p);
+  const vec4 pg = portalGeo[pi];
+  const uint flags = (floatBitsToUint(pg.w) >> 8u) & 0xFFu;
+  const float q = portalFlux[pi];
+  if ((flags & kPortalValid) == 0u || abs(q) < 1e-3) return false;
+  const bool dB = (flags & kPortalDropB) != 0u && q > 0.0;
+  dropA = (flags & kPortalDropA) != 0u && q < 0.0;
+  if (!dropA && !dB) return false;
+  y0 = pg.x;
+  y1 = min(pg.y, y0 + min(pg.y - pg.x, 2.0));
+  return y1 > y0 + 0.05;
+}
+
+void putVertex(uint v, vec3 p, vec3 n) {
+  const uint w = 8u + v * 8u;
+  drawWords[w + 0u] = floatBitsToUint(p.x);
+  drawWords[w + 1u] = floatBitsToUint(p.y);
+  drawWords[w + 2u] = floatBitsToUint(p.z);
+  drawWords[w + 3u] = floatBitsToUint(n.x);
+  drawWords[w + 4u] = floatBitsToUint(n.y);
+  drawWords[w + 5u] = floatBitsToUint(n.z);
+  drawWords[w + 6u] = 0u;
+  drawWords[w + 7u] = 0u;
+}
+
+void putQuad(uint i, uint v, bool ccw) {
+  const uint w = indexWord + i;
+  if (ccw) {
+    drawWords[w + 0u] = v + 0u; drawWords[w + 1u] = v + 1u; drawWords[w + 2u] = v + 2u;
+    drawWords[w + 3u] = v + 0u; drawWords[w + 4u] = v + 2u; drawWords[w + 5u] = v + 3u;
+  } else {
+    drawWords[w + 0u] = v + 0u; drawWords[w + 1u] = v + 3u; drawWords[w + 2u] = v + 2u;
+    drawWords[w + 3u] = v + 0u; drawWords[w + 4u] = v + 2u; drawWords[w + 5u] = v + 1u;
+  }
+}
+
+shared uint sOffset[256];
+shared uint sTotal;
+shared uint sBaseV;
+shared uint sBaseI;
+shared float sSurf[256];   // a column's surface when it holds exactly one sheet
+shared uint sSimple[256];  // 1: one sheet, no rock wall beside it
+shared uint sBlockOk[64];  // per LOD block: drawn as one quad
+shared uint sBlock;        // LOD block side in columns (1: full detail)
+
+// A corner's normal from the four columns around it (a: -u-v, b: +u-v,
+// c: -u+v, d: +u+v), in the surface's tangent frame there.
+vec3 cornerNormal(ivec4 key, float cx, float cz, float a, float b, float c, float d) {
+  const vec3 cu0 = worldPos(key, cx - 0.5, cz, 0.0);
+  const vec3 cu1 = worldPos(key, cx + 0.5, cz, 0.0);
+  const vec3 cv0 = worldPos(key, cx, cz - 0.5, 0.0);
+  const vec3 cv1 = worldPos(key, cx, cz + 0.5, 0.0);
+  const float lu = max(length(cu1 - cu0), 1e-6), lv = max(length(cv1 - cv0), 1e-6);
+  const float dhdu = ((b + d) - (a + c)) / (2.0 * lu);
+  const float dhdv = ((c + d) - (a + b)) / (2.0 * lv);
+  vec3 up, datum;
+  columnRay(key, cx, cz, datum, up);
+  return normalize(up - ((cu1 - cu0) / lu) * dhdu - ((cv1 - cv0) / lv) * dhdv);
+}
+
+void meshTile(int tid) {
+  const int lx = int(gl_LocalInvocationID.x);
+  const int lz = int(gl_LocalInvocationID.y);
+  const int col = lz * kSide + lx;
+  const uint lane = gl_LocalInvocationIndex;
+  const ivec4 key = meta[tid].key;
+  const float area = colArea[uint(tid) * kCols + uint(col)];
+
+  // Level of detail. Far from the eye, a block of B x B columns of plain
+  // open water is drawn as one quad: every column holds exactly one surface
+  // sheet with no rock wall beside it, and the surfaces agree within a
+  // tolerance that grows with distance. Shores, layered caves and steep
+  // fronts keep full detail at any distance. Corners are averaged exactly as
+  // at full detail, so blocks meet their neighbours at the corners.
+  {
+    uint sheets = 0u;
+    float hS = 0.0;
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      float h;
+      if (surfaceQuad(tid, col, k, area, h)) {
+        ++sheets;
+        hS = h;
+      }
+    }
+    sSurf[lane] = hS;
+    sSimple[lane] = (sheets == 1u && !isRockWall(tid, lx - 1, lz, hS) && !isRockWall(tid, lx + 1, lz, hS) &&
+                     !isRockWall(tid, lx, lz - 1, hS) && !isRockWall(tid, lx, lz + 1, hS))
+                        ? 1u
+                        : 0u;
+  }
+  barrier();
+  if (lane == 0u) {
+    uint block = 1u;
+    if (eye.w > 0.0) {
+      int first = -1;
+      for (int i = 0; i < 256 && first < 0; ++i)
+        if (sSimple[i] != 0u) first = i;
+      if (first >= 0) {
+        const float dist = length(worldPos(key, 8.0, 8.0, sSurf[first]) - eye.xyz);
+        if (dist >= eye.w) block = 1u << uint(min(4.0, floor(log2(dist / eye.w)) + 1.0));
+        const float tol = 0.05 + 0.002 * dist;
+        const uint perSide = 16u / block;
+        for (uint bi = 0u; block > 1u && bi < perSide * perSide; ++bi) {
+          const uint bx = (bi % perSide) * block, bz = (bi / perSide) * block;
+          bool ok = true;
+          float lo = 1e30, hi = -1e30;
+          for (uint z = bz; ok && z < bz + block; ++z)
+            for (uint x = bx; ok && x < bx + block; ++x) {
+              const uint i = z * 16u + x;
+              ok = sSimple[i] != 0u;
+              lo = min(lo, sSurf[i]);
+              hi = max(hi, sSurf[i]);
+            }
+          sBlockOk[bi] = (ok && hi - lo <= tol) ? 1u : 0u;
+        }
+      }
+    }
+    sBlock = block;
+  }
+  barrier();
+  const uint block = sBlock;
+  const bool coarse = block > 1u && sBlockOk[(uint(lz) / block) * (16u / block) + uint(lx) / block] != 0u;
+  const bool blockOwner = coarse && uint(lx) % block == 0u && uint(lz) % block == 0u;
+
+  // Count, reserve the tile's block with one atomic per counter, then emit.
+  uint quads = 0u;
+  float surfDummy;
+  if (coarse) {
+    if (blockOwner) ++quads;
+  } else {
+    for (uint k = 0u; k < kMaxLayers; ++k)
+      if (surfaceQuad(tid, col, k, area, surfDummy)) ++quads;
+  }
+  float y0, y1;
+  bool dropA;
+  for (uint axis = 0u; axis < 2u; ++axis)
+    for (uint p = 0u; p < kMaxPortals; ++p)
+      if (curtain(tid, col, axis, p, y0, y1, dropA)) ++quads;
+  sOffset[lane] = quads;
+  barrier();
+  if (lane == 0u) {
+    uint run = 0u;
+    for (uint i = 0u; i < 256u; ++i) {
+      const uint c = sOffset[i];
+      sOffset[i] = run;
+      run += c;
+    }
+    sTotal = run;
+    sBaseV = run > 0u ? atomicAdd(drawWords[5], run * 4u) : 0u;
+    sBaseI = run > 0u ? atomicAdd(drawWords[0], run * 6u) : 0u;
+  }
+  barrier();
+  if (sTotal == 0u || sBaseV + sTotal * 4u > vertexBudget || sBaseI + sTotal * 6u > indexBudget) return;
+  uint q = sOffset[lane];
+
+  vec3 datumC, upC;
+  columnRay(key, float(lx) + 0.5, float(lz) + 0.5, datumC, upC);
+
+  if (blockOwner) {
+    const float hC = sSurf[lane];
+    const int b = int(block);
+    vec3 p[4];
+    vec3 n[4];
+    const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
+    for (int i = 0; i < 4; ++i) {
+      const int cx = lx + corner[i].x * b, cz = lz + corner[i].y * b;
+      const float a = sampleSurf(tid, cx - 1, cz - 1, hC, hC), bb = sampleSurf(tid, cx, cz - 1, hC, hC);
+      const float c = sampleSurf(tid, cx - 1, cz, hC, hC), d = sampleSurf(tid, cx, cz, hC, hC);
+      p[i] = worldPos(key, float(cx), float(cz), 0.25 * (a + bb + c + d));
+      n[i] = cornerNormal(key, float(cx), float(cz), a, bb, c, d);
+    }
+    vec3 datumB, upB;
+    columnRay(key, float(lx) + 0.5 * float(b), float(lz) + 0.5 * float(b), datumB, upB);
+    const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upB) >= 0.0;
+    const uint v = sBaseV + q * 4u;
+    for (int i = 0; i < 4; ++i) putVertex(v + uint(i), p[i], n[i]);
+    putQuad(sBaseI + q * 6u, v, ccw);
+    ++q;
+  }
+
+  for (uint k = 0u; k < kMaxLayers && !coarse; ++k) {
+    float hC;
+    if (!surfaceQuad(tid, col, k, area, hC)) continue;
+    // s[dz + 1][dx + 1]: this sheet's surface in the 3x3 columns around.
+    float s[3][3];
+    for (int dz = -1; dz <= 1; ++dz)
+      for (int dx = -1; dx <= 1; ++dx)
+        s[dz + 1][dx + 1] = (dx == 0 && dz == 0) ? hC : sampleSurf(tid, lx + dx, lz + dz, hC, hC);
+    const float padXm = isRockWall(tid, lx - 1, lz, hC) ? 0.35 : 0.0;
+    const float padXp = isRockWall(tid, lx + 1, lz, hC) ? 0.35 : 0.0;
+    const float padZm = isRockWall(tid, lx, lz - 1, hC) ? 0.35 : 0.0;
+    const float padZp = isRockWall(tid, lx, lz + 1, hC) ? 0.35 : 0.0;
+
+    vec3 p[4];
+    vec3 n[4];
+    const ivec2 corner[4] = ivec2[4](ivec2(0, 0), ivec2(1, 0), ivec2(1, 1), ivec2(0, 1));
+    for (int i = 0; i < 4; ++i) {
+      const int cx = corner[i].x, cz = corner[i].y;
+      const float a = s[cz][cx], b = s[cz][cx + 1], c = s[cz + 1][cx], d = s[cz + 1][cx + 1];
+      const float y = 0.25 * (a + b + c + d);
+      const float ux = float(lx + cx) + (cx == 0 ? -padXm : padXp);
+      const float uz = float(lz + cz) + (cz == 0 ? -padZm : padZp);
+      p[i] = worldPos(key, ux, uz, y);
+      // Normal from the corner's four columns, in the surface's tangent frame.
+      const vec3 cu0 = worldPos(key, float(lx + cx) - 0.5, float(lz + cz), 0.0);
+      const vec3 cu1 = worldPos(key, float(lx + cx) + 0.5, float(lz + cz), 0.0);
+      const vec3 cv0 = worldPos(key, float(lx + cx), float(lz + cz) - 0.5, 0.0);
+      const vec3 cv1 = worldPos(key, float(lx + cx), float(lz + cz) + 0.5, 0.0);
+      const float lu = max(length(cu1 - cu0), 1e-6), lv = max(length(cv1 - cv0), 1e-6);
+      const float dhdu = ((b + d) - (a + c)) / (2.0 * lu);
+      const float dhdv = ((c + d) - (a + b)) / (2.0 * lv);
+      vec3 up;
+      vec3 datum;
+      columnRay(key, float(lx + cx), float(lz + cz), datum, up);
+      n[i] = normalize(up - ((cu1 - cu0) / lu) * dhdu - ((cv1 - cv0) / lv) * dhdv);
+    }
+    const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upC) >= 0.0;
+    const uint v = sBaseV + q * 4u;
+    for (int i = 0; i < 4; ++i) putVertex(v + uint(i), p[i], n[i]);
+    putQuad(sBaseI + q * 6u, v, ccw);
+    ++q;
+  }
+
+  for (uint axis = 0u; axis < 2u; ++axis) {
+    for (uint pp = 0u; pp < kMaxPortals; ++pp) {
+      if (!curtain(tid, col, axis, pp, y0, y1, dropA)) continue;
+      vec3 c[4];
+      if (axis == 0u) {
+        c[0] = worldPos(key, float(lx + 1), float(lz), y0);
+        c[1] = worldPos(key, float(lx + 1), float(lz + 1), y0);
+        c[2] = worldPos(key, float(lx + 1), float(lz + 1), y1);
+        c[3] = worldPos(key, float(lx + 1), float(lz), y1);
+      } else {
+        c[0] = worldPos(key, float(lx), float(lz + 1), y0);
+        c[1] = worldPos(key, float(lx + 1), float(lz + 1), y0);
+        c[2] = worldPos(key, float(lx + 1), float(lz + 1), y1);
+        c[3] = worldPos(key, float(lx), float(lz + 1), y1);
+      }
+      vec3 nn = cross(c[1] - c[0], c[2] - c[0]);
+      nn = length(nn) > 1e-6 ? normalize(nn) : vec3(0.0, 1.0, 0.0);
+      if (dropA) nn = -nn;
+      const uint v = sBaseV + q * 4u;
+      for (int i = 0; i < 4; ++i) putVertex(v + uint(i), c[i], nn);
+      putQuad(sBaseI + q * 6u, v, true);
+      ++q;
+    }
+  }
+}
+
+// HybridWater::buildGrid's optical map, scattered from the columns: each
+// writes the cells whose centres its footprint holds, so every cell has one
+// writer and no atomics are needed. Flat: in half columns, exactly, since
+// the cell is the spacing times 2^shift. Planet: the cube-face cell of each
+// candidate cell's centre direction, which every invocation computes alike.
+const float kNoWater = -3.4028234e38;
+
+void mapValues(int tid, int col, float area, float lift, out vec4 vals) {
+  vals = vec4(kNoWater);
+  float best0 = kNoWater, best1 = kNoWater;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const uint li = layerIndex(tid, col, k);
+    const vec4 g = layerGeo[li];
+    const uint fl = floatBitsToUint(g.w);
+    if ((fl & kLayerValid) == 0u) break;
+    if ((fl & kLayerBoundary) != 0u) continue;
+    const float depth = u64ToFloat(layerState[li].xy) * quantum / area;
+    if (depth <= 0.005) continue;
+    const float f = g.x + lift;
+    const float s = min(g.x + depth, g.y) + lift;
+    if (f > best0) {
+      best1 = best0;
+      vals.zw = vals.xy;
+      best0 = f;
+      vals.xy = vec2(f, s);
+    } else if (f > best1) {
+      best1 = f;
+      vals.zw = vec2(f, s);
+    }
+  }
+}
+
+void putMap(int ix, int iz, vec4 vals) {
+  const uint w = gridWord + gridWidth * uint(iz + 1) + uint(ix) * 4u; // row 0: the header
+  drawWords[w + 0u] = floatBitsToUint(vals.x);
+  drawWords[w + 1u] = floatBitsToUint(vals.y);
+  drawWords[w + 2u] = floatBitsToUint(vals.z);
+  drawWords[w + 3u] = floatBitsToUint(vals.w);
+}
+
+
+void mapTile(int tid) {
+  const int lx = int(gl_LocalInvocationID.x);
+  const int lz = int(gl_LocalInvocationID.y);
+  const int col = lz * kSide + lx;
+  const ivec4 key = meta[tid].key;
+  const float area = colArea[uint(tid) * kCols + uint(col)];
+  vec4 vals;
+  mapValues(tid, col, area, planet != 0u ? radius : 0.0, vals);
+  const int nx = int(gridCells.x), nz = int(gridCells.z);
+
+  if (planet == 0u) {
+    const int shift = int(gridCell.y);
+    const int halfCell = 1 << shift, step = 2 << shift;
+    const int gx = key.y * kSide + lx, gz = key.z * kSide + lz;
+    const int ax = (2 * gx) << key.w, bx = (2 * gx + 2) << key.w;
+    const int az = (2 * gz) << key.w, bz = (2 * gz + 2) << key.w;
+    // ceil(a / step) for either sign: step is a power of two, so the
+    // arithmetic shift floors.
+    const int x0 = max(0, ((ax - halfCell + step - 1) >> (shift + 1)) - gridOrigin.x);
+    const int x1 = min(nx, ((bx - halfCell + step - 1) >> (shift + 1)) - gridOrigin.x);
+    const int z0 = max(0, ((az - halfCell + step - 1) >> (shift + 1)) - gridOrigin.z);
+    const int z1 = min(nz, ((bz - halfCell + step - 1) >> (shift + 1)) - gridOrigin.z);
+    for (int iz = z0; iz < z1; ++iz)
+      for (int ix = x0; ix < x1; ++ix) putMap(ix, iz, vals);
+    return;
+  }
+
+  const vec3 c = mapC.xyz;
+  const float h = gridCell.x;
+  vec2 lo = vec2(1e30), hi = vec2(-1e30);
+  for (int corner = 0; corner < 4; ++corner) {
+    vec3 datum, up;
+    columnRay(key, float(lx + (corner & 1)), float(lz + (corner >> 1)), datum, up);
+    const float w = dot(up, c);
+    if (!(w > 0.5)) return; // past the map's horizon (MapProjection::project)
+    const vec2 uv = mapC.w * vec2(dot(up, mapT1.xyz), dot(up, mapT2.xyz)) / w;
+    lo = min(lo, uv);
+    hi = max(hi, uv);
+  }
+  const int x0 = max(0, int(floor(lo.x / h - 0.5)) - gridOrigin.x);
+  const int x1 = min(nx, int(floor(hi.x / h - 0.5)) + 2 - gridOrigin.x);
+  const int z0 = max(0, int(floor(lo.y / h - 0.5)) - gridOrigin.z);
+  const int z1 = min(nz, int(floor(hi.y / h - 0.5)) + 2 - gridOrigin.z);
+  if (x1 - x0 > 32 || z1 - z0 > 32) return;
+  const int gx = key.y * kSide + lx, gz = key.z * kSide + lz;
+  const int cells = int(faceCells);
+  for (int iz = z0; iz < z1; ++iz) {
+    for (int ix = x0; ix < x1; ++ix) {
+      const float a = (float(gridOrigin.x + ix) + 0.5) * h / mapC.w;
+      const float b = (float(gridOrigin.z + iz) + 0.5) * h / mapC.w;
+      const vec3 d = c + a * mapT1.xyz + b * mapT2.xyz;
+      const vec3 ad = abs(d);
+      int axis = ad.y > ad.x ? 1 : 0;
+      if (ad.z > ad[axis]) axis = 2;
+      const int face = axis * 2 + (d[axis] < 0.0 ? 1 : 0);
+      if (face != key.x) continue;
+      const float m = ad[axis];
+      const float fu = clamp(d[(axis + 1) % 3] / m, -1.0, 1.0);
+      const float fv = clamp(d[(axis + 2) % 3] / m, -1.0, 1.0);
+      const int cx = clamp(int(floor((fu + 1.0) * 0.5 * float(cells))), 0, cells - 1);
+      const int cz = clamp(int(floor((fv + 1.0) * 0.5 * float(cells))), 0, cells - 1);
+      if (cx == gx && cz == gz) putMap(ix, iz, vals);
+    }
+  }
+}
+
+// HybridWater::updateMpmSurfaceProxy's map, scattered from level-0 tiles:
+// per column (floor, surface, vx, vz) of the highest open-sky layer (the
+// lowest valid layer when all are roofed). The window is gridOrigin.xz /
+// gridCells.xz in columns; the host prefills it with the CPU path's -1e9
+// so columns without a tile read as no water and no floor.
+void surfTile(int tid) {
+  const int lx = int(gl_LocalInvocationID.x);
+  const int lz = int(gl_LocalInvocationID.y);
+  const int col = lz * kSide + lx;
+  const TileMeta tm = meta[tid];
+  if (tm.key.w != 0) return;
+  const int ix = tm.key.y * kSide + lx - gridOrigin.x;
+  const int iz = tm.key.z * kSide + lz - gridOrigin.z;
+  if (ix < 0 || ix >= int(gridCells.x) || iz < 0 || iz >= int(gridCells.z)) return;
+  const float area = colArea[uint(tid) * kCols + uint(col)];
+  vec4 best = vec4(0.0);
+  bool any = false;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const uint li = layerIndex(tid, col, k);
+    const vec4 g = layerGeo[li];
+    const uint fl = floatBitsToUint(g.w);
+    if ((fl & kLayerValid) == 0u) break;
+    if (any && (fl & kLayerRoofed) != 0u) continue;
+    const float depth = u64ToFloat(layerState[li].xy) * quantum / area;
+    // Velocity from the faces this column owns (LayeredFlow::sampleColumnFast).
+    vec2 vel = vec2(0.0);
+    if (depth > 1e-3) {
+      for (uint axis = 0u; axis < 2u; ++axis) {
+        for (uint p = 0u; p < kMaxPortals; ++p) {
+          const uint pi = portalIndex(tid, axis, col, p);
+          const uint packed = floatBitsToUint(portalGeo[pi].w);
+          if ((((packed >> 8u) & 0xFFu) & kPortalValid) == 0u) break;
+          if ((packed & 0xFu) != k) continue;
+          const float v = portalFlux[pi] / (tm.metric.x * max(depth, 0.1));
+          if (axis == 0u) vel.x += v;
+          else vel.y += v;
+        }
+      }
+    }
+    best = vec4(g.x, min(g.x + depth, g.y), vel.x, vel.y);
+    any = true;
+  }
+  if (!any) return;
+  const uint w = gridWord + (uint(iz) * gridCells.x + uint(ix)) * 4u;
+  drawWords[w + 0u] = floatBitsToUint(best.x);
+  drawWords[w + 1u] = floatBitsToUint(best.y);
+  drawWords[w + 2u] = floatBitsToUint(best.z);
+  drawWords[w + 3u] = floatBitsToUint(best.w);
+}
+
+void main() {
+  const uint group = gl_WorkGroupID.x;
+  if (group >= wetTiles) return;
+  const int tid = int(wetList[group]);
+  if (PASS == P_MESH) meshTile(tid);
+  else if (PASS == P_GRID) mapTile(tid);
+  else surfTile(tid);
+}

@@ -662,6 +662,9 @@ public final class LavaWindow {
                 // tree has already raised `.body` via observation.
                 ViewInvalidation.markNeedsRedraw()
             }
+            if DragGestureRouter.cursorOwner != nil {
+                CursorBridge.hover(HoverState.current, in: host.rootNode, window: id, editor: editor)
+            }
         case .windowState:
             WindowBridge.isMaximized = ev.button != 0
         case .scale:
@@ -783,6 +786,7 @@ public final class LavaWindow {
             // the last hover it saw stays on until the pointer comes back —
             // which for a dock that hides when the pointer leaves is the
             // difference between working and not.
+            DragGestureRouter.cancel()
             PointerCapture.release()
             PointerRelease.fire()
             HeldModifiers.clear()
@@ -793,7 +797,7 @@ public final class LavaWindow {
             // resize cursor after the pointer left would be setting the image
             // for whatever the pointer went on to.
             CursorBridge.overScrollbar = false
-            CursorBridge.hover(nil, in: host.rootNode, window: id, editor: editor)
+            CursorBridge.apply(.arrow, window: id, editor: editor)
             CursorBridge.invalidate()
         case .nodeScroll:
             guard let nodeID = SceneNodeIdentity.node(for: UInt32(bitPattern: ev.button)),

@@ -1,0 +1,222 @@
+#version 450
+// Forge water v2: Surface Nets over the splash solver's sparse bricks,
+// written straight into a GpuFloodDraw publication (GpuMpmSplash::
+// recordSurface, recorded into GpuLayeredFlow::draw's command buffer). The
+// CPU reference is HybridWater::appendMpmSurface, which downloads every
+// active brick's nodal mass to mesh it.
+//
+// Run after an advance: the brick list, the brick hash and the nodal masses
+// (gridVel.w, m^3) are the last substep's. One 8x8x8 workgroup per active
+// brick, one invocation per cube, dispatched from the solver's own indirect
+// arguments (ctrl[0..2]), so the host never learns the brick count.
+//   PASS 0: one dual vertex per cube the iso-surface crosses, at the mean of
+//           its edge crossings; its index goes to vertIdx for PASS 1.
+//   PASS 1: one quad per crossing +x/+y/+z edge, from the vertices of the
+//           four cubes around it (the -x/-y/-z neighbours may be in other
+//           bricks).
+// Both append to the publication's counters (word 0 indices, word 5
+// vertices) with one atomic per brick, and write nothing past a budget: the
+// host rejects an overgrown publication and meshes that step on the CPU.
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
+layout(constant_id = 0) const uint PASS = 0u;
+
+const uint kBrickCells = 512u;
+const uint kEmptyKey = 0xFFFFFFFFu;
+const uint kCoordBias = 512u;
+const uint kNoVertex = 0xFFFFFFFFu;
+
+layout(std140, binding = 0) uniform SurfaceParams {
+  uint hashMask;
+  uint maxBricks;
+  uint vertexBudget;
+  uint indexBudget;
+  uint indexWord;   // word offset of the publication's index region
+  uint pad0, pad1, pad2;
+  vec4 origin;      // xyz: the solver's grid origin, w: dx
+  vec4 isoValue;    // x: nodal mass of the surface (m^3)
+};
+
+layout(std430, binding = 1) readonly buffer HashKeyBuf    { uint hashKeys[]; };
+layout(std430, binding = 2) readonly buffer HashValBuf    { uint hashBrick[]; };
+layout(std430, binding = 3) readonly buffer BrickCoordBuf { ivec4 brickCoord[]; };
+layout(std430, binding = 4) readonly buffer GridVelBuf    { vec4 gridVel[]; };
+layout(std430, binding = 5) readonly buffer ControlBuf    { uint ctrl[]; };
+layout(std430, binding = 6) buffer VertIdxBuf             { uint vertIdx[]; };
+layout(std430, binding = 7) buffer DrawBuf                { uint drawWords[]; };
+
+// mpm_splash.comp's brick hash, read-only here.
+uint packBrick(ivec3 b) {
+  uvec3 u = uvec3(b + ivec3(int(kCoordBias)));
+  if (any(greaterThanEqual(u, uvec3(1024u)))) return kEmptyKey;
+  return u.x | (u.y << 10u) | (u.z << 20u);
+}
+
+uint hashOf(uint key) {
+  key ^= key >> 16u;
+  key *= 0x7feb352du;
+  key ^= key >> 15u;
+  key *= 0x846ca68bu;
+  key ^= key >> 16u;
+  return key;
+}
+
+int findBrick(uint key) {
+  if (key == kEmptyKey) return -1;
+  uint slot = hashOf(key) & hashMask;
+  for (uint probe = 0u; probe < 64u; ++probe) {
+    uint k = hashKeys[slot];
+    if (k == key) return int(hashBrick[slot]);
+    if (k == kEmptyKey) return -1;
+    slot = (slot + 1u) & hashMask;
+  }
+  return -1;
+}
+
+uint cellIndex(ivec3 c) { return uint(((c.z & 7) * 8 + (c.y & 7)) * 8 + (c.x & 7)); }
+
+shared int sPos[8];  // this brick and its +x/+y/+z neighbours (k bits: x, y, z)
+shared int sNeg[8];  // this brick and its -x/-y/-z neighbours
+shared uint sCount;
+shared uint sBase;
+
+// Nodal mass at c in [0, 8]^3 of this brick (8 reaches the + neighbours).
+float massAt(ivec3 c) {
+  const ivec3 bo = c >> 3;
+  const int nb = sPos[bo.x + 2 * bo.y + 4 * bo.z];
+  return nb < 0 ? 0.0 : gridVel[uint(nb) * kBrickCells + cellIndex(c)].w;
+}
+
+// The vertex of cube c in [-1, 7]^3 (-1 reaches the - neighbours).
+uint vertexAt(ivec3 c) {
+  const int k = (c.x < 0 ? 1 : 0) | (c.y < 0 ? 2 : 0) | (c.z < 0 ? 4 : 0);
+  const int nb = sNeg[k];
+  return nb < 0 ? kNoVertex : vertIdx[uint(nb) * kBrickCells + cellIndex(c)];
+}
+
+void main() {
+  const uint b = gl_WorkGroupID.x;
+  if (b >= min(ctrl[3], maxBricks)) return;
+  const ivec3 coord = brickCoord[b].xyz;
+  const ivec3 loc = ivec3(gl_LocalInvocationID);
+  const uint lane = gl_LocalInvocationIndex;
+  const uint self = b * kBrickCells + cellIndex(loc);
+  const float iso = isoValue.x;
+
+  if (lane < 8u) {
+    const ivec3 off = ivec3(int(lane & 1u), int((lane >> 1) & 1u), int((lane >> 2) & 1u));
+    sPos[lane] = lane == 0u ? int(b) : findBrick(packBrick(coord + off));
+    sNeg[lane] = lane == 0u ? int(b) : findBrick(packBrick(coord - off));
+  }
+  if (lane == 0u) sCount = 0u;
+  barrier();
+
+  if (PASS == 0u) {
+    float v[8];
+    uint mask = 0u;
+    for (int k = 0; k < 8; ++k) {
+      v[k] = massAt(loc + ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1));
+      if (v[k] >= iso) mask |= 1u << uint(k);
+    }
+    const bool crossing = mask != 0u && mask != 255u;
+    uint localId = 0u;
+    if (crossing) localId = atomicAdd(sCount, 1u);
+    barrier();
+    if (lane == 0u) sBase = sCount > 0u ? atomicAdd(drawWords[5], sCount) : 0u;
+    barrier();
+    if (!crossing) {
+      vertIdx[self] = kNoVertex;
+      return;
+    }
+    const uint id = sBase + localId;
+    vertIdx[self] = id;
+    if (id >= vertexBudget) return;
+
+    // The mean of the edge crossings, as in HybridWater::appendMpmSurface.
+    const ivec2 edges[12] = ivec2[12](ivec2(0, 1), ivec2(2, 3), ivec2(4, 5), ivec2(6, 7), ivec2(0, 2), ivec2(1, 3),
+                                      ivec2(4, 6), ivec2(5, 7), ivec2(0, 4), ivec2(1, 5), ivec2(2, 6), ivec2(3, 7));
+    vec3 sum = vec3(0.0);
+    uint count = 0u;
+    for (int e = 0; e < 12; ++e) {
+      const int a = edges[e].x, c = edges[e].y;
+      const bool s0 = v[a] >= iso, s1 = v[c] >= iso;
+      if (s0 == s1) continue;
+      const float t = clamp((iso - v[a]) / (v[c] - v[a]), 0.0, 1.0);
+      const vec3 p0 = vec3(float(a & 1), float((a >> 1) & 1), float((a >> 2) & 1));
+      const vec3 p1 = vec3(float(c & 1), float((c >> 1) & 1), float((c >> 2) & 1));
+      sum += p0 + (p1 - p0) * t;
+      ++count;
+    }
+    const float dx = origin.w;
+    const vec3 pos = origin.xyz + (vec3(coord * 8 + loc) + sum / float(max(count, 1u))) * dx;
+    vec3 n = vec3((v[0] + v[2] + v[4] + v[6]) - (v[1] + v[3] + v[5] + v[7]),
+                  (v[0] + v[1] + v[4] + v[5]) - (v[2] + v[3] + v[6] + v[7]),
+                  (v[0] + v[1] + v[2] + v[3]) - (v[4] + v[5] + v[6] + v[7]));
+    n = length(n) > 1e-6 ? normalize(n) : vec3(0.0, 1.0, 0.0);
+    const uint w = 8u + id * 8u;
+    drawWords[w + 0u] = floatBitsToUint(pos.x);
+    drawWords[w + 1u] = floatBitsToUint(pos.y);
+    drawWords[w + 2u] = floatBitsToUint(pos.z);
+    drawWords[w + 3u] = floatBitsToUint(n.x);
+    drawWords[w + 4u] = floatBitsToUint(n.y);
+    drawWords[w + 5u] = floatBitsToUint(n.z);
+    drawWords[w + 6u] = 0u;
+    drawWords[w + 7u] = 0u;
+    return;
+  }
+
+  // PASS 1: quads.
+  uint quad[12];
+  uint quads = 0u;
+  uint flips = 0u; // bit q: quad q winds the other way (this cube is outside)
+  const uint v0 = vertIdx[self];
+  if (v0 != kNoVertex) {
+    const bool in0 = massAt(loc) >= iso;
+    const ivec3 axis[3] = ivec3[3](ivec3(1, 0, 0), ivec3(0, 1, 0), ivec3(0, 0, 1));
+    for (int a = 0; a < 3; ++a) {
+      if (in0 == (massAt(loc + axis[a]) >= iso)) continue;
+      uint v1, v2, v3;
+      if (a == 0) {
+        v1 = vertexAt(loc + ivec3(0, -1, 0));
+        v2 = vertexAt(loc + ivec3(0, -1, -1));
+        v3 = vertexAt(loc + ivec3(0, 0, -1));
+      } else if (a == 1) {
+        v1 = vertexAt(loc + ivec3(0, 0, -1));
+        v2 = vertexAt(loc + ivec3(-1, 0, -1));
+        v3 = vertexAt(loc + ivec3(-1, 0, 0));
+      } else {
+        v1 = vertexAt(loc + ivec3(-1, 0, 0));
+        v2 = vertexAt(loc + ivec3(-1, -1, 0));
+        v3 = vertexAt(loc + ivec3(0, -1, 0));
+      }
+      if (v1 == kNoVertex || v2 == kNoVertex || v3 == kNoVertex) continue;
+      quad[quads * 4u + 0u] = v0;
+      quad[quads * 4u + 1u] = v1;
+      quad[quads * 4u + 2u] = v2;
+      quad[quads * 4u + 3u] = v3;
+      if (!in0) flips |= 1u << quads;
+      ++quads;
+    }
+  }
+  uint localQuad = 0u;
+  if (quads > 0u) localQuad = atomicAdd(sCount, quads);
+  barrier();
+  if (lane == 0u) sBase = sCount > 0u ? atomicAdd(drawWords[0], sCount * 6u) : 0u;
+  barrier();
+  if (quads == 0u) return;
+  const uint first = sBase + localQuad * 6u;
+  if (first + quads * 6u > indexBudget) return;
+  for (uint q = 0u; q < quads; ++q) {
+    // HybridWater::appendMpmSurface's emitQuad: {a, b, c, a, c, d}, or
+    // {a, c, b, a, d, c} flipped, so the faces point out of the water.
+    const uint a = quad[q * 4u + 0u], bb = quad[q * 4u + 1u], c = quad[q * 4u + 2u], d = quad[q * 4u + 3u];
+    const uint w = indexWord + first + q * 6u;
+    const bool flip = ((flips >> q) & 1u) != 0u;
+    drawWords[w + 0u] = a;
+    drawWords[w + 1u] = flip ? c : bb;
+    drawWords[w + 2u] = flip ? bb : c;
+    drawWords[w + 3u] = a;
+    drawWords[w + 4u] = flip ? d : c;
+    drawWords[w + 5u] = flip ? c : d;
+  }
+}

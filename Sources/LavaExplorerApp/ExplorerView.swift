@@ -245,15 +245,7 @@ private struct PaneDropPreview: View {
             let area = PaneDropZone.preview(
                 for: side, in: PaneRect(x: frame.x, y: frame.y, w: frame.w, h: frame.h)
             )
-            let inset: Float = 4
-            let x = area.x + inset
-            let y = area.y + inset
-            let w = max(0, area.w - inset * 2)
-            let h = max(0, area.h - inset * 2)
-            list.roundedRect(x: x, y: y, w: w, h: h, color: theme.accent.opacity(0.16), radius: 8)
-            list.strokedRect(
-                x: x, y: y, w: w, h: h, color: theme.accent.opacity(0.7), radius: 8, width: 2
-            )
+            paintPaneDropPreview(list, in: area, accent: theme.accent)
         }
     }
 }

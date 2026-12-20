@@ -454,7 +454,10 @@ typedef struct {
   /// lf_renderer_create_texture_rgba8 of the grid's bytes, and the grid's
   /// cells, first cell, z slices per texture row and metres per cell. Ground
   /// is drawn through the water between it and the eye. `flood_spacing` 0
-  /// for none.
+  /// for none. `flood_tiles` 0 with `flood_cells[1]` 0 is a 2.5D map
+  /// instead (a hybrid flood's): `flood_cells[0]` by `flood_cells[2]`
+  /// cells of four float texels, the floor and surface of two water layers,
+  /// under a header row (water.glsl's floodMap).
   int32_t flood_grid;
   int32_t flood_origin[3];
   uint32_t flood_cells[3];

@@ -450,7 +450,7 @@ void ShadowDenoiser::record(VkCommandBuffer cmd, ShadowTarget &s, const LFCamera
     vkCmdSetScissor(cmd, 0, 1, &scissor);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, sceneLayout, 0, 1,
                             &sceneSet, 0, nullptr);
-    vkCmdPushConstants(cmd, sceneLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+    vkCmdPushConstants(cmd, sceneLayout, gpu.pushStageFlags(),
                        0, sizeof push, &push);
     drawScene();
     vkCmdEndRendering(cmd);

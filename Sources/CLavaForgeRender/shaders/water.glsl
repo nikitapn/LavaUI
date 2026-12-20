@@ -2,6 +2,8 @@
 // surface itself (ocean.frag). Include after lighting.glsl, whose Lights
 // header carries oceanSphere, oceanParams and oceanColor.
 
+#include "wave_noise.glsl"
+
 bool oceanOn() { return oceanParams.z > 0.5; }
 
 // A flat volume's frame (LFOcean::flat): no centre to rise from, up is the
@@ -84,6 +86,10 @@ float waterDepthAt(vec3 p, float datum) {
   return height < waterTexel(at + ivec2(0, bedRow)) - kBedMargin ? 0.0 : depth;
 }
 
+// The datum's radius in planet units: the sea's radius is the datum plus
+// the sea level, in world units (LFOcean::radius).
+float oceanDatum() { return oceanSphere.w / oceanMap.w - oceanMap.z; }
+
 // Planet-local direction of a world-space offset from the planet's centre.
 vec3 oceanLocalDir(vec3 q) {
   return vec3(dot(oceanLocal[0].xyz, q), dot(oceanLocal[1].xyz, q), dot(oceanLocal[2].xyz, q));
@@ -142,6 +148,77 @@ vec3 underOcean(vec3 lit, float depth, vec3 up, vec3 toEye, float ambientScale) 
 // floodEye.w to a texture row. Points are in planet space.
 bool floodOn() { return floodOrigin.w > 0.0; }
 
+// A hybrid flood's 2.5D map instead (floodEye.w 0, HybridWater::gridLayout):
+// per cell the floor and surface of its top two water layers as four float
+// texels, under a header row: mode (1 flat, 2 planet), then for a planet the
+// gnomonic projection's centre and two tangent axes scaled by the datum
+// radius. Flat maps run along x and z with heights in y; a planet's hold
+// radial distances. floodOrigin.xz is the first cell's corner in map metres,
+// floodOrigin.w the cell, floodCells.xz the cells.
+bool floodMap() { return floodEye.w < 0.5; }
+
+float floodTexel(ivec2 at) {
+  vec4 t = texelFetch(textures[int(floodCells.w)], at, 0);
+  uvec4 b = uvec4(round(t * 255.0));
+  return uintBitsToFloat(b.r | (b.g << 8) | (b.b << 16) | (b.a << 24));
+}
+
+// Map metres (xy) and height (z) of planet-space point `p`; false where the
+// map does not reach.
+bool floodMapCoord(vec3 p, out vec3 m) {
+  m = vec3(p.x, p.z, p.y);
+  if (floodTexel(ivec2(0, 0)) < 1.5) return true;
+  vec3 c = vec3(floodTexel(ivec2(1, 0)), floodTexel(ivec2(2, 0)), floodTexel(ivec2(3, 0)));
+  vec3 t1 = vec3(floodTexel(ivec2(4, 0)), floodTexel(ivec2(5, 0)), floodTexel(ivec2(6, 0)));
+  vec3 t2 = vec3(floodTexel(ivec2(7, 0)), floodTexel(ivec2(8, 0)), floodTexel(ivec2(9, 0)));
+  float w = dot(p, c);
+  float len = length(p);
+  if (!(w > 0.5 * len)) return false;
+  m = vec3(dot(p, t1) / w, dot(p, t2) / w, len);
+  return true;
+}
+
+// Water above height `hgt` in map cell `i`: the layer holding it, or one
+// whose floor lies within `margin` above it, since the ground under a coarse
+// cell's column dips below the column's floor on a slope. Ground further
+// down is under rock, a dry cave beneath the water.
+float floodMapCell(ivec2 i, float hgt, float margin) {
+  if (any(lessThan(i, ivec2(0))) || i.x >= int(floodCells.x) || i.y >= int(floodCells.z)) return 0.0;
+  ivec2 at = ivec2(4 * i.x, i.y + 1);
+  float f0 = floodTexel(at), s0 = floodTexel(at + ivec2(1, 0));
+  float f1 = floodTexel(at + ivec2(2, 0)), s1 = floodTexel(at + ivec2(3, 0));
+  if (hgt < s0 && hgt >= f0) return s0 - hgt;
+  if (hgt < s1 && hgt >= f1) return s1 - hgt;
+  if (hgt < s0 && hgt >= f0 - margin) return s0 - hgt;
+  if (hgt < s1 && hgt >= f1 - margin) return s1 - hgt;
+  return 0.0;
+}
+
+// Metres of water above `p` (planet space, unscaled), bilinear between cell
+// centres so shorelines and sloping sheets are smooth.
+float floodMapDepth(vec3 p) {
+  vec3 m;
+  if (!floodMapCoord(p, m)) return 0.0;
+  float h = floodOrigin.w;
+  vec2 c = (m.xy - floodOrigin.xz) / h - 0.5;
+  ivec2 i = ivec2(floor(c));
+  vec2 f = c - vec2(i);
+  float margin = 1.0 + h;
+  float d00 = floodMapCell(i, m.z, margin);
+  float d10 = floodMapCell(i + ivec2(1, 0), m.z, margin);
+  float d01 = floodMapCell(i + ivec2(0, 1), m.z, margin);
+  float d11 = floodMapCell(i + ivec2(1, 1), m.z, margin);
+  return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
+}
+
+// Whether `p` is in the water, from its own cell: the eye's test.
+bool floodMapInside(vec3 p) {
+  vec3 m;
+  if (!floodMapCoord(p, m)) return false;
+  ivec2 i = ivec2(floor((m.xy - floodOrigin.xz) / floodOrigin.w));
+  return floodMapCell(i, m.z, 0.0) > 0.0;
+}
+
 float floodCell(ivec3 i) {
   ivec3 n = ivec3(floodCells.xyz);
   if (any(lessThan(i, ivec3(0))) || any(greaterThanEqual(i, n))) return 0.0;
@@ -151,8 +228,10 @@ float floodCell(ivec3 i) {
   return texelFetch(textures[int(floodCells.w)], at, 0)[i.x & 3];
 }
 
-// The liquid fraction at `p`, trilinear between cell centres.
+// The liquid fraction at `p`, trilinear between cell centres; in a map,
+// 1 inside its water and 0 outside.
 float floodAt(vec3 p) {
+  if (floodMap()) return floodMapInside(p) ? 1.0 : 0.0;
   vec3 c = (p - floodOrigin.xyz) / floodOrigin.w - 0.5;
   ivec3 i = ivec3(floor(c));
   vec3 f = c - vec3(i);
@@ -238,6 +317,50 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
   return g;
 }
 
+// Fine micro-ripples only (wavelengths < 3.5m), used by tessellated lakes
+// whose macro waves are already displaced in geometry (lake.tese). Like the
+// macro trains they vary in space so they do not tile: a gust field drifting
+// with the wind (kWaveWind) roughens patches and leaves others glassy, as
+// cat's paws do, and each ripple's own strength follows finer noise.
+vec3 waveMicroSlope(vec3 q, float time, float footprint, float steepness) {
+  const vec4 waves[6] = vec4[6](
+    // xyz direction (unit, within 95° of the wind), w wavelength (m)
+    vec4( 0.412,  0.208, -0.887, 3.09),
+    vec4( 0.570,  0.287, -0.770, 2.44),
+    vec4( 0.214,  0.676, -0.705, 1.87),
+    vec4( 0.019, -0.811, -0.584, 1.57),
+    vec4( 0.667, -0.610, -0.428, 1.16),
+    vec4(-0.775, -0.218, -0.594, 0.91)
+  );
+  // Every ripple has faded by here: skip the noise lookups.
+  if (footprint >= waves[0].w * 0.3) return vec3(0.0);
+
+  vec3 dx, dy, dz;
+  // Gusts 28 m across, blowing downwind at 2.5 m/s; its other two fields
+  // set the first two ripples' strength.
+  vec3 gust = waveNoise3((q - kWaveWind * (2.5 * time)) / 28.0 + vec3(7.3, 1.9, 4.1),
+                         dx, dy, dz);
+  // Finer patches, 9 m, for the next three ripples (and the last one's).
+  vec3 fine = waveNoise3((q - kWaveWind * (0.8 * time)) / 9.0 + vec3(2.2, 8.6, 5.5),
+                         dx, dy, dz);
+  float gustScale = mix(0.25, 1.5, smoothstep(0.2, 0.8, gust.x));
+  float envs[6] = float[6](gust.y, gust.z, fine.x, fine.y, fine.z, 1.0 - fine.x);
+
+  vec3 g = vec3(0.0);
+  for (int i = 0; i < 6; ++i) {
+    float lambda = waves[i].w;
+    float fade = 1.0 - smoothstep(lambda * 0.08, lambda * 0.3, footprint);
+    if (fade <= 0.0) continue;
+    vec3 dir = waves[i].xyz;
+    float wavenumber = 6.2831853 / lambda;
+    float speed = sqrt(9.81 / wavenumber);
+    float phase = wavenumber * (dot(dir, q) - speed * time) + float(i) * 2.39996;
+    float env = mix(0.2, 1.6, smoothstep(0.15, 0.85, envs[i]));
+    g += dir * (steepness * gustScale * env * cos(phase) * fade);
+  }
+  return g;
+}
+
 // A water surface at `hit`, `q` from the planet's centre, seen along `d`
 // from above (or `below` it): what it adds over the scene, premultiplied.
 // The colour under the surface is the voxel terrain's, already tinted by
@@ -247,12 +370,9 @@ vec3 waveSlope(vec3 q, float time, float footprint, float steepness) {
 // out of the water): up for seas and lakes (waterSurface), any way for
 // volumetric water's walls and falls; the sky and the inscatter stay the
 // planet's.
-vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float footprint,
-                       float steepness, float ambientScale) {
+vec4 waterShadeNormal(vec3 hit, vec3 q, vec3 N, vec3 d, bool below,
+                      float ambientScale) {
   vec3 up = oceanUp(q);
-  vec3 slope = waveSlope(q, oceanParams.y, footprint, 0.045 * steepness);
-  slope -= facing * dot(slope, facing);
-  vec3 N = normalize(facing - slope);
   vec3 V = -d;
   if (below) N = -N;
 
@@ -288,6 +408,24 @@ vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float 
   // Premultiplied: the water's own light adds, the scene shows through
   // what the surface does not reflect.
   return vec4(hdrEncode(col), fresnel);
+}
+
+vec4 waterSurfaceAlong(vec3 hit, vec3 q, vec3 facing, vec3 d, bool below, float footprint,
+                       float steepness, float ambientScale) {
+  vec3 slope = waveSlope(q, oceanParams.y, footprint, 0.045 * steepness);
+  slope -= facing * dot(slope, facing);
+  vec3 N = normalize(facing - slope);
+  return waterShadeNormal(hit, q, N, d, below, ambientScale);
+}
+
+// A tessellated lake surface: `geomNormal` is already the analytical Gerstner
+// normal from lake.tese, so only fine micro-ripples are layered on top.
+vec4 waterSurfaceTessellated(vec3 hit, vec3 q, vec3 geomNormal, vec3 d, bool below,
+                             float footprint, float microSteepness, float ambientScale) {
+  vec3 slope = waveMicroSlope(q, oceanParams.y, footprint, 0.045 * microSteepness);
+  slope -= geomNormal * dot(slope, geomNormal);
+  vec3 N = normalize(geomNormal - slope);
+  return waterShadeNormal(hit, q, N, d, below, ambientScale);
 }
 
 // A sea or lake surface: facing up, away from the planet's centre.

@@ -1,0 +1,780 @@
+#version 450
+// Forge Planetary Water v2 (Phase H1): GPU 2.5D Multi-Layer Shallow Water
+// with Preissmann-slot pressurized caves/tunnels and exact 64-bit fixed-point
+// volume conservation (2^-16 m^3 quanta). One 16x16 workgroup per active tile.
+
+layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
+layout(constant_id = 0) const uint PASS = 0u;
+
+const uint P_HEAD        = 0u;
+const uint P_FLUX        = 1u;
+const uint P_SCALE       = 2u;
+const uint P_ADVECT      = 3u;
+const uint P_SUMMARY     = 4u;
+const uint P_SEAM_FLUX   = 5u;
+const uint P_SEAM_ADVECT = 6u;
+
+const uint kTileSide   = 16u;
+const uint kTileCols   = 256u;
+const uint kMaxLayers  = 4u;
+const uint kMaxPortals = 4u;
+const float kSkyCeil   = 1e20;
+
+const uint kLayerValid    = 1u << 0;
+const uint kLayerOpenSky  = 1u << 1;
+const uint kLayerBoundary = 1u << 2;
+const uint kLayerRoofed   = 1u << 3;
+
+const uint kPortalValid = 1u << 0;
+const uint kPortalDropA = 1u << 1;
+const uint kPortalDropB = 1u << 2;
+
+layout(std140, binding = 0) uniform Params {
+  uint  activeTiles;
+  uint  substeps;
+  uint  emitDrops;
+  uint  maxDrops;
+  float dt;
+  float gravity;
+  float drag;
+  float manning2;
+  float alpha;
+  float delta;
+  float dropThreshold;
+  float orificeCd;
+  float speedLimit;
+  float quantum;
+  float invQuantum;
+  uint  totalTiles;
+  float maxWaveBudget; // cfl * h / (tick / kMaxSubsteps) for effectiveAlpha clamp
+  float filmRate;      // tick / film lifetime (LayeredFlow::Settings::filmLifetime), 0: off
+  float filmDepth;     // m: shallower open-sky water is a film
+  float filmSpeed;     // m/s: a film moving faster soaks in
+  uint  advect;        // 1: carry face velocities from upstream (Settings::advectMomentum)
+  uint  pad0, pad1, pad2;
+};
+
+layout(push_constant) uniform Push {
+  uint substep;   // 0 on first substep of a tick (clears boundary trade accumulators)
+  uint seamStart; // start index in seams[] for P_SEAM_FLUX / P_SEAM_ADVECT
+  uint seamEnd;   // exclusive end index in seams[]
+} pc;
+
+struct SeamPortal {
+  uvec4 ids;   // tileA, tileB, colA | (colB<<16), layerA | (layerB<<4) | (flags<<8) | (color<<16)
+  vec4  geom;  // sillY, lintelY, aperture, fluxQ
+  vec4  extra; // spacing, uintBitsToFloat(portalId), 0, 0
+};
+
+struct TileMeta {
+  ivec4 near;   // +X, -X, +Z, -Z tile IDs (-1 none)
+  ivec4 key;    // face, tx, tz, level
+  vec4  metric; // spacing, colArea, ox, oz
+};
+
+struct DropEvent {
+  vec4 posQ;    // xyz: world pos, w: uintBitsToFloat(waterQ)
+  vec4 velSrc;  // xyz: velocity,  w: uintBitsToFloat(sourcePortal)
+};
+
+layout(std430, binding = 1) readonly buffer MetaBuf     { TileMeta meta[]; };
+layout(std430, binding = 2) readonly buffer AreaBuf     { float colArea[]; };
+// (floorY, ceilY, boundaryHead, uintBitsToFloat(flags))
+layout(std430, binding = 3) readonly buffer LayerGeoBuf { vec4 layerGeo[]; };
+// (waterLo, waterHi, floatBitsToUint(head), floatBitsToUint(outScale))
+layout(std430, binding = 4) buffer LayerStateBuf        { uvec4 layerState[]; };
+// (targetLo, targetHi, exchLo, exchHi) — signed 64-bit cumulative trade per boundary layer
+layout(std430, binding = 5) buffer BoundaryBuf          { uvec4 boundaryInfo[]; };
+// (sillY, lintelY, aperture, uintBitsToFloat(layerA | (layerB<<4) | (flags<<8)))
+layout(std430, binding = 6) buffer PortalGeoBuf         { vec4 portalGeo[]; };
+layout(std430, binding = 7) buffer PortalFluxBuf        { float portalFlux[]; };
+// [0 .. activeTiles-1]: active tile IDs; [totalTiles .. 2*totalTiles-1]: 1 if tile is awake, 0 if sleeping.
+layout(std430, binding = 8) readonly buffer ActiveBuf   { uint activeList[]; };
+// Header (8 uints): [0]=dropCount, [1]=droppedLo, [2]=droppedHi, [3]=maxWaveBits,
+// [4]=dispersedLo, [5]=dispersedHi, [6..7]=pad
+// Followed by 8 uints per active tile:
+//   [0]=massLo, [1]=massHi, [2]=wetCols, [3]=waveSpeedBits,
+//   [4]=maxFluxBits, [5]=maxSpeedBits, [6]=maxDhBits, [7]=hasBoundaryTrade
+layout(std430, binding = 9) buffer SummaryBuf           { uint summary[]; };
+// portalFlux as P_HEAD found it this substep: P_FLUX reads neighbouring faces
+// here while they are being rewritten.
+layout(std430, binding = 10) buffer PortalPrevBuf       { float portalPrev[]; };
+layout(std430, binding = 11) buffer DropBuf             { DropEvent drops[]; };
+layout(std430, binding = 12) buffer SeamBuf             { SeamPortal seams[]; };
+
+uvec2 u64Add(uvec2 a, uint b) {
+  uint c;
+  uint lo = uaddCarry(a.x, b, c);
+  return uvec2(lo, a.y + c);
+}
+uvec2 u64Add2(uvec2 a, uvec2 b) {
+  uint c;
+  uint lo = uaddCarry(a.x, b.x, c);
+  return uvec2(lo, a.y + b.y + c);
+}
+// Signed subtraction a - b returning two's-complement 64-bit uvec2 (for boundary trades).
+uvec2 u64Sub2(uvec2 a, uvec2 b) {
+  uint br;
+  uint lo = usubBorrow(a.x, b.x, br);
+  return uvec2(lo, a.y - b.y - br);
+}
+// Saturating 64-bit subtraction max(0, a - b) for non-boundary waterQ (never wraps!).
+uvec2 u64SubSat2(uvec2 a, uvec2 b) {
+  if (a.y < b.y || (a.y == b.y && a.x <= b.x)) return uvec2(0u, 0u);
+  uint br;
+  uint lo = usubBorrow(a.x, b.x, br);
+  return uvec2(lo, a.y - b.y - br);
+}
+float u64ToFloat(uvec2 a) {
+  return float(a.y) * 4294967296.0 + float(a.x);
+}
+
+bool tileAwake(int tid) {
+  return tid >= 0 && activeList[totalTiles + uint(tid)] != 0u;
+}
+
+uint layerIndex(uint tid, uint col, uint k) {
+  return (tid * kTileCols + col) * kMaxLayers + k;
+}
+uint portalIndex(uint tid, uint axis, uint col, uint p) {
+  return ((tid * 2u + axis) * kTileCols + col) * kMaxPortals + p;
+}
+
+// LayeredFlow::disperseFilms: the most a face owned by column `c` of tile
+// `owner` carries of layer k, on its A side or its B side.
+float filmFlux(uint owner, uint axis, uint c, uint k, bool asB) {
+  float m = 0.0;
+  for (uint p = 0u; p < kMaxPortals; ++p) {
+    uint pi = portalIndex(owner, axis, c, p);
+    uint packed = floatBitsToUint(portalGeo[pi].w);
+    if (((packed >> 8u) & kPortalValid) == 0u) break;
+    uint layer = asB ? ((packed >> 4u) & 0xFu) : (packed & 0xFu);
+    if (layer == k) m = max(m, abs(portalFlux[pi]));
+  }
+  return m;
+}
+
+float effectiveAlpha(float openH) {
+  float a = max(alpha, 1e-4);
+  if (!(maxWaveBudget > 0.0) || !(openH > 0.0)) return a;
+  float cLimit = 0.85 * maxWaveBudget;
+  float aFloor = (gravity * openH) / (cLimit * cLimit);
+  return max(a, aFloor);
+}
+
+float computeHead(float floorY, float ceilY, float depth) {
+  if (ceilY >= kSkyCeil * 0.5) return floorY + depth;
+  float openH = max(0.0, ceilY - floorY);
+  if (depth <= openH) return floorY + depth;
+  float invA = 1.0 / effectiveAlpha(openH);
+  float d = max(delta, 1e-4);
+  float over = depth - openH;
+  if (over < d) {
+    float t = over / d;
+    return ceilY + d * (t + 0.5 * (invA - 1.0) * t * t);
+  }
+  return ceilY + d * 0.5 * (1.0 + invA) + (over - d) * invA;
+}
+
+shared uvec4 sMassWet[256];  // x:massLo, y:massHi, z:wetCols, w:borderMask | (trade<<8)
+shared vec4  sSpeeds[256];   // x:maxFlux, y:maxSpeed, z:maxDh, w:maxWave
+
+void main() {
+  if (PASS == P_SEAM_FLUX) {
+    uint idx = pc.seamStart + gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    if (idx >= pc.seamEnd) return;
+    SeamPortal sp = seams[idx];
+    uint flags = (sp.ids.w >> 8u) & 0xFFu;
+    if ((flags & kPortalValid) == 0u) return;
+    int tA = int(sp.ids.x);
+    int tB = int(sp.ids.y);
+    if (pc.substep == 0xFFFFFFFFu) {
+      // Fold seam flux into per-tile maxFlux in summary[] so GPU sleep matches CPU.
+      uint fluxBits = floatBitsToUint(abs(sp.geom.w));
+      if (fluxBits != 0u) {
+        if (tA >= 0 && uint(tA) < totalTiles) {
+          uint slotA = activeList[totalTiles + uint(tA)];
+          if (slotA != 0u) atomicMax(summary[8u + 8u * (slotA - 1u) + 4u], fluxBits);
+        }
+        if (tB >= 0 && uint(tB) < totalTiles) {
+          uint slotB = activeList[totalTiles + uint(tB)];
+          if (slotB != 0u) atomicMax(summary[8u + 8u * (slotB - 1u) + 4u], fluxBits);
+        }
+      }
+      return;
+    }
+    if (!tileAwake(tA) || !tileAwake(tB)) {
+      seams[idx].geom.w = 0.0;
+      return;
+    }
+    uint colA = sp.ids.z & 0xFFFFu;
+    uint colB = sp.ids.z >> 16u;
+    uint la = sp.ids.w & 0xFu;
+    uint lb = (sp.ids.w >> 4u) & 0xFu;
+    uint liA = layerIndex(uint(tA), colA, la);
+    uint liB = layerIndex(uint(tB), colB, lb);
+    vec4 gA = layerGeo[liA];
+    vec4 gB = layerGeo[liB];
+    uint flA = floatBitsToUint(gA.w);
+    uint flB = floatBitsToUint(gB.w);
+    if (((flA & kLayerBoundary) != 0u) && ((flB & kLayerBoundary) != 0u)) {
+      seams[idx].geom.w = 0.0;
+      return;
+    }
+    float headA = uintBitsToFloat(layerState[liA].z);
+    float headB = uintBitsToFloat(layerState[liB].z);
+    float h = sp.extra.x;
+    float sill = sp.geom.x;
+    float openH = sp.geom.y - sill;
+    bool dropB = gB.x < sill - dropThreshold && headB < sill - 0.5 * dropThreshold;
+    bool dropA = gA.x < sill - dropThreshold && headA < sill - 0.5 * dropThreshold;
+    uint newFlags = kPortalValid | (dropA ? kPortalDropA : 0u) | (dropB ? kPortalDropB : 0u);
+    seams[idx].ids.w = (sp.ids.w & 0xFFFF00FFu) | (newFlags << 8u);
+
+    float hA = dropA ? sill : max(headA, sill);
+    float hB = dropB ? sill : max(headB, sill);
+    float hEff = clamp(max(hA, hB) - sill, 0.0, openH);
+    if (hEff <= 1e-6) {
+      seams[idx].geom.w = 0.0;
+      return;
+    }
+    float Ap = h * hEff * sp.geom.z;
+    float dH = hA - hB;
+    float qStar = sp.geom.w + dt * gravity * Ap * (dH / h);
+    float vEst = abs(qStar) / max(Ap, 1e-6);
+    float quadDrag = manning2 * gravity * vEst / pow(max(hEff, 0.05), 1.3333333);
+    float qNew = qStar / (1.0 + dt * (drag + quadDrag));
+    float vCap = min(speedLimit, orificeCd * sqrt(2.0 * gravity * max(abs(dH), hEff)));
+    float qCap = Ap * vCap;
+    seams[idx].geom.w = clamp(qNew, -qCap, qCap);
+    return;
+  }
+
+  if (PASS == P_SEAM_ADVECT) {
+    uint idx = pc.seamStart + gl_WorkGroupID.x * 256u + gl_LocalInvocationIndex;
+    if (idx >= pc.seamEnd) return;
+    SeamPortal sp = seams[idx];
+    uint flags = (sp.ids.w >> 8u) & 0xFFu;
+    float q = sp.geom.w;
+    if ((flags & kPortalValid) == 0u || q == 0.0) return;
+    int tA = int(sp.ids.x);
+    int tB = int(sp.ids.y);
+    if (!tileAwake(tA) || !tileAwake(tB)) return;
+
+    uint colA = sp.ids.z & 0xFFFFu;
+    uint colB = sp.ids.z >> 16u;
+    uint la = sp.ids.w & 0xFu;
+    uint lb = (sp.ids.w >> 4u) & 0xFu;
+    uint liA = layerIndex(uint(tA), colA, la);
+    uint liB = layerIndex(uint(tB), colB, lb);
+    uint want = uint(floor(abs(q) * dt * invQuantum));
+    if (want == 0u) return;
+
+    bool aToB = q > 0.0;
+    uint liDonor = aToB ? liA : liB;
+    uint liRecv = aToB ? liB : liA;
+    uint flDonor = floatBitsToUint(layerGeo[liDonor].w);
+    uint flRecv = floatBitsToUint(layerGeo[liRecv].w);
+    bool isDrop = (emitDrops != 0u) && (aToB ? ((flags & kPortalDropB) != 0u) : ((flags & kPortalDropA) != 0u));
+
+    uint paid = want;
+    if ((flDonor & kLayerBoundary) == 0u) {
+      uvec2 wDonor = layerState[liDonor].xy;
+      if (wDonor.y == 0u && wDonor.x < paid) paid = wDonor.x;
+    }
+    if (paid == 0u) return;
+
+    if (isDrop) {
+      uint didx = atomicAdd(summary[0], 1u);
+      if (didx >= maxDrops) return;
+      uint old = atomicAdd(summary[1], paid);
+      if (old + paid < old) atomicAdd(summary[2], 1u);
+      float openH = min(sp.geom.y - sp.geom.x, 4.0);
+      float v = q / max(sp.extra.x * max(openH, 0.2), 0.1);
+      // Host transforms planet seam DropEvent using idx (sp.extra.y has high bit set).
+      drops[didx].posQ = vec4(0.0, sp.geom.x + 0.5 * min(openH, 1.0), 0.0, uintBitsToFloat(paid));
+      drops[didx].velSrc = vec4(v, 0.0, 0.0, sp.extra.y);
+    }
+
+    // Debit donor and credit receiver (exact 0-quanta conservation).
+    if ((flDonor & kLayerBoundary) != 0u) {
+      boundaryInfo[liDonor].zw = u64Add(boundaryInfo[liDonor].zw, paid);
+    } else {
+      layerState[liDonor].xy = u64SubSat2(layerState[liDonor].xy, uvec2(paid, 0u));
+    }
+    if (!isDrop) {
+      if ((flRecv & kLayerBoundary) != 0u) {
+        boundaryInfo[liRecv].zw = u64Sub2(boundaryInfo[liRecv].zw, uvec2(paid, 0u));
+      } else {
+        layerState[liRecv].xy = u64Add(layerState[liRecv].xy, paid);
+      }
+    }
+    return;
+  }
+
+  uint activeIdx = gl_WorkGroupID.x;
+  if (activeIdx >= activeTiles) return;
+  uint tid = activeList[activeIdx];
+  uint lx = gl_LocalInvocationID.x;
+  uint lz = gl_LocalInvocationID.y;
+  uint col = lz * kTileSide + lx;
+
+  if (PASS == P_HEAD) {
+    float area = colArea[tid * kTileCols + col];
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      uint li = layerIndex(tid, col, k);
+      vec4 g = layerGeo[li];
+      uint fl = floatBitsToUint(g.w);
+      if ((fl & kLayerValid) == 0u) continue;
+      if (pc.substep == 0u && ((fl & kLayerBoundary) != 0u)) {
+        // Clear per-tick boundary trade accumulator on the GPU (zero host re-upload).
+        boundaryInfo[li].zw = uvec2(0u);
+      }
+      uvec4 st = layerState[li];
+      float h = ((fl & kLayerBoundary) != 0u)
+          ? g.z
+          : computeHead(g.x, g.y, u64ToFloat(st.xy) * quantum / area);
+      layerState[li].z = floatBitsToUint(h);
+    }
+    if (advect != 0u) {
+      for (uint axis = 0u; axis < 2u; ++axis)
+        for (uint p = 0u; p < kMaxPortals; ++p) {
+          uint pi = portalIndex(tid, axis, col, p);
+          portalPrev[pi] = portalFlux[pi];
+        }
+    }
+    return;
+  }
+
+  if (PASS == P_FLUX) {
+    TileMeta tm = meta[tid];
+    float h = tm.metric.x;
+    for (uint axis = 0u; axis < 2u; ++axis) {
+      int nbTile = int(tid);
+      uint nx = lx + (axis == 0u ? 1u : 0u);
+      uint nz = lz + (axis == 1u ? 1u : 0u);
+      if (nx >= kTileSide) {
+        nbTile = tm.near.x;
+        nx = 0u;
+      } else if (nz >= kTileSide) {
+        nbTile = tm.near.z;
+        nz = 0u;
+      }
+      if (nbTile < 0) continue;
+      if (!tileAwake(nbTile)) {
+        for (uint p = 0u; p < kMaxPortals; ++p)
+          portalFlux[portalIndex(tid, axis, col, p)] = 0.0;
+        continue;
+      }
+      uint colB = nz * kTileSide + nx;
+
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        uint pi = portalIndex(tid, axis, col, p);
+        vec4 pg = portalGeo[pi];
+        uint packed = floatBitsToUint(pg.w);
+        uint pflags = (packed >> 8u) & 0xFFu;
+        if ((pflags & kPortalValid) == 0u) break;
+
+        uint la = packed & 0xFu;
+        uint lb = (packed >> 4u) & 0xFu;
+        uint liA = layerIndex(tid, col, la);
+        uint liB = layerIndex(uint(nbTile), colB, lb);
+
+        vec4 gA = layerGeo[liA];
+        vec4 gB = layerGeo[liB];
+        uint flA = floatBitsToUint(gA.w);
+        uint flB = floatBitsToUint(gB.w);
+
+        if (((flA & kLayerBoundary) != 0u) && ((flB & kLayerBoundary) != 0u)) {
+          portalFlux[pi] = 0.0;
+          continue;
+        }
+
+        float headA = uintBitsToFloat(layerState[liA].z);
+        float headB = uintBitsToFloat(layerState[liB].z);
+        float sill = pg.x;
+        float openH = pg.y - sill;
+        bool dropB = (gB.x < sill - dropThreshold) && (headB < sill - 0.5 * dropThreshold);
+        bool dropA = (gA.x < sill - dropThreshold) && (headA < sill - 0.5 * dropThreshold);
+        uint newFlags = kPortalValid | (dropA ? kPortalDropA : 0u) | (dropB ? kPortalDropB : 0u);
+        portalGeo[pi].w = uintBitsToFloat((packed & 0xFFu) | (newFlags << 8u));
+
+        float hA = dropA ? sill : max(headA, sill);
+        float hB = dropB ? sill : max(headB, sill);
+        float upHead = max(hA, hB);
+        float hEff = clamp(upHead - sill, 0.0, openH);
+
+        if (hEff <= 1e-6) {
+          portalFlux[pi] = 0.0;
+          continue;
+        }
+
+        float Ap = h * hEff * pg.z;
+        float dH = hA - hB;
+        float qPrev = portalFlux[pi];
+        if (advect != 0u) {
+          // LayeredFlow::updateFluxes: the velocity arriving from the face
+          // upstream along this axis, over the depth of the column between.
+          float uF = qPrev / Ap;
+          int ut = -1;
+          uint uc = 0u, layer = 0u, mt = 0u, mc = 0u;
+          bool matchB = false;
+          if (uF > 0.0) {
+            int px = int(lx) - (axis == 0u ? 1 : 0), pz = int(lz) - (axis == 1u ? 1 : 0);
+            ut = int(tid);
+            if (px < 0) { ut = tm.near.y; px = int(kTileSide) - 1; }
+            else if (pz < 0) { ut = tm.near.w; pz = int(kTileSide) - 1; }
+            uc = uint(pz) * kTileSide + uint(px);
+            layer = la;
+            matchB = true;
+            mt = tid;
+            mc = col;
+          } else if (uF < 0.0) {
+            ut = nbTile;
+            uc = colB;
+            layer = lb;
+            mt = uint(nbTile);
+            mc = colB;
+          }
+          if (ut >= 0 && tileAwake(ut)) {
+            for (uint q = 0u; q < kMaxPortals; ++q) {
+              uint qi = portalIndex(uint(ut), axis, uc, q);
+              uint qp = floatBitsToUint(portalGeo[qi].w);
+              if (((qp >> 8u) & kPortalValid) == 0u) break;
+              if ((matchB ? ((qp >> 4u) & 0xFu) : (qp & 0xFu)) != layer) continue;
+              float d = u64ToFloat(layerState[layerIndex(mt, mc, layer)].xy) * quantum / colArea[mt * kTileCols + mc];
+              float uUp = clamp(portalPrev[qi] / (h * max(d, 0.05)), -speedLimit, speedLimit);
+              float a = min(abs(uF) * dt / h, 1.0);
+              qPrev = (uF - a * (uF - uUp)) * Ap;
+              break;
+            }
+          }
+        }
+        float qStar = qPrev + dt * gravity * Ap * (dH / h);
+        float vEst = abs(qStar) / max(Ap, 1e-6);
+        float quadDrag = manning2 * gravity * vEst / pow(max(hEff, 0.05), 4.0 / 3.0);
+        float qNew = qStar / (1.0 + dt * (drag + quadDrag));
+
+        float vCap = min(speedLimit, orificeCd * sqrt(2.0 * gravity * max(abs(dH), hEff)));
+        float qCap = Ap * vCap;
+        portalFlux[pi] = clamp(qNew, -qCap, qCap);
+      }
+    }
+    return;
+  }
+
+  if (PASS == P_SCALE) {
+    TileMeta tm = meta[tid];
+    float totalOut[4] = float[4](0.0, 0.0, 0.0, 0.0);
+
+    // +X and +Z outgoing portals owned by this column.
+    for (uint axis = 0u; axis < 2u; ++axis) {
+      int nbTile = int(tid);
+      if (axis == 0u && lx + 1u >= kTileSide) nbTile = tm.near.x;
+      else if (axis == 1u && lz + 1u >= kTileSide) nbTile = tm.near.z;
+      if (!tileAwake(nbTile)) continue;
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        uint pi = portalIndex(tid, axis, col, p);
+        uint packed = floatBitsToUint(portalGeo[pi].w);
+        if (((packed >> 8u) & kPortalValid) == 0u) break;
+        float q = portalFlux[pi];
+        if (q > 0.0) totalOut[packed & 0xFu] += q * dt * invQuantum;
+      }
+    }
+    // -X and -Z outgoing portals owned by the low neighbor column.
+    for (uint axis = 0u; axis < 2u; ++axis) {
+      int nbTile = int(tid);
+      int px = int(lx) - (axis == 0u ? 1 : 0);
+      int pz = int(lz) - (axis == 1u ? 1 : 0);
+      if (px < 0) {
+        nbTile = tm.near.y;
+        px = int(kTileSide) - 1;
+      } else if (pz < 0) {
+        nbTile = tm.near.w;
+        pz = int(kTileSide) - 1;
+      }
+      if (!tileAwake(nbTile)) continue;
+      uint colLo = uint(pz) * kTileSide + uint(px);
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        uint pi = portalIndex(uint(nbTile), axis, colLo, p);
+        uint packed = floatBitsToUint(portalGeo[pi].w);
+        if (((packed >> 8u) & kPortalValid) == 0u) break;
+        float q = portalFlux[pi];
+        if (q < 0.0) totalOut[(packed >> 4u) & 0xFu] += (-q) * dt * invQuantum;
+      }
+    }
+
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      uint li = layerIndex(tid, col, k);
+      uint fl = floatBitsToUint(layerGeo[li].w);
+      if ((fl & kLayerValid) == 0u) continue;
+      if ((fl & kLayerBoundary) != 0u) {
+        layerState[li].w = floatBitsToUint(1.0);
+        continue;
+      }
+      float avail = u64ToFloat(layerState[li].xy);
+      float margin = avail > 1e7 ? (1.0 - 1e-5) : (1.0 - 1e-6);
+      float sc = totalOut[k] > avail ? (avail / totalOut[k]) * margin : 1.0;
+      layerState[li].w = floatBitsToUint(sc);
+    }
+    return;
+  }
+
+  if (PASS == P_ADVECT) {
+    TileMeta tm = meta[tid];
+    float h = tm.metric.x;
+    uvec2 addQ[4] = uvec2[4](uvec2(0u), uvec2(0u), uvec2(0u), uvec2(0u));
+    uvec2 subQ[4] = uvec2[4](uvec2(0u), uvec2(0u), uvec2(0u), uvec2(0u));
+
+    // +X and +Z portals owned by this column (side A).
+    for (uint axis = 0u; axis < 2u; ++axis) {
+      int nbTile = int(tid);
+      uint nx = lx + (axis == 0u ? 1u : 0u);
+      uint nz = lz + (axis == 1u ? 1u : 0u);
+      if (nx >= kTileSide) {
+        nbTile = tm.near.x;
+        nx = 0u;
+      } else if (nz >= kTileSide) {
+        nbTile = tm.near.z;
+        nz = 0u;
+      }
+      if (!tileAwake(nbTile)) continue;
+      uint colB = nz * kTileSide + nx;
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        uint pi = portalIndex(tid, axis, col, p);
+        vec4 pg = portalGeo[pi];
+        uint packed = floatBitsToUint(pg.w);
+        uint pflags = (packed >> 8u) & 0xFFu;
+        if ((pflags & kPortalValid) == 0u) break;
+        float q = portalFlux[pi];
+        if (q == 0.0) continue;
+        uint la = packed & 0xFu;
+        uint lb = (packed >> 4u) & 0xFu;
+        float units = abs(q) * dt * invQuantum;
+        if (q > 0.0) {
+          float sc = uintBitsToFloat(layerState[layerIndex(tid, col, la)].w);
+          uint paid = uint(floor(units * sc));
+          if (emitDrops != 0u && ((pflags & kPortalDropB) != 0u)) {
+            // Only debit and count droppedQ if the drop event actually fits in drops[].
+            if (paid > 0u) {
+              uint idx = atomicAdd(summary[0], 1u);
+              if (idx < maxDrops) {
+                subQ[la] = u64Add(subQ[la], paid);
+                uint old = atomicAdd(summary[1], paid);
+                if (old + paid < old) atomicAdd(summary[2], 1u);
+                float openH = min(pg.y - pg.x, 4.0);
+                float v = q / max(h * max(openH, 0.2), 0.1);
+                vec3 pos = vec3(tm.metric.z + (float(lx) + (axis == 0u ? 1.0 : 0.5)) * h,
+                                pg.x + 0.5 * min(openH, 1.0),
+                                tm.metric.w + (float(lz) + (axis == 1u ? 1.0 : 0.5)) * h);
+                vec3 vel = vec3(axis == 0u ? v : 0.0, 0.0, axis == 1u ? v : 0.0);
+                drops[idx].posQ = vec4(pos, uintBitsToFloat(paid));
+                drops[idx].velSrc = vec4(vel, uintBitsToFloat(pi));
+              }
+            }
+          } else {
+            subQ[la] = u64Add(subQ[la], paid);
+          }
+        } else {
+          float sc = uintBitsToFloat(layerState[layerIndex(uint(nbTile), colB, lb)].w);
+          uint paid = uint(floor(units * sc));
+          if (!(emitDrops != 0u && ((pflags & kPortalDropA) != 0u)))
+            addQ[la] = u64Add(addQ[la], paid);
+        }
+      }
+    }
+
+    // -X and -Z portals owned by the low neighbor column (side B).
+    for (uint axis = 0u; axis < 2u; ++axis) {
+      int nbTile = int(tid);
+      int px = int(lx) - (axis == 0u ? 1 : 0);
+      int pz = int(lz) - (axis == 1u ? 1 : 0);
+      if (px < 0) {
+        nbTile = tm.near.y;
+        px = int(kTileSide) - 1;
+      } else if (pz < 0) {
+        nbTile = tm.near.w;
+        pz = int(kTileSide) - 1;
+      }
+      if (!tileAwake(nbTile)) continue;
+      uint colA = uint(pz) * kTileSide + uint(px);
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        uint pi = portalIndex(uint(nbTile), axis, colA, p);
+        vec4 pg = portalGeo[pi];
+        uint packed = floatBitsToUint(pg.w);
+        uint pflags = (packed >> 8u) & 0xFFu;
+        if ((pflags & kPortalValid) == 0u) break;
+        float q = portalFlux[pi];
+        if (q == 0.0) continue;
+        uint la = packed & 0xFu;
+        uint lb = (packed >> 4u) & 0xFu;
+        float units = abs(q) * dt * invQuantum;
+        if (q > 0.0) {
+          float sc = uintBitsToFloat(layerState[layerIndex(uint(nbTile), colA, la)].w);
+          uint paid = uint(floor(units * sc));
+          if (!(emitDrops != 0u && ((pflags & kPortalDropB) != 0u)))
+            addQ[lb] = u64Add(addQ[lb], paid);
+        } else {
+          float sc = uintBitsToFloat(layerState[layerIndex(tid, col, lb)].w);
+          uint paid = uint(floor(units * sc));
+          if (emitDrops != 0u && ((pflags & kPortalDropA) != 0u)) {
+            if (paid > 0u) {
+              uint idx = atomicAdd(summary[0], 1u);
+              if (idx < maxDrops) {
+                subQ[lb] = u64Add(subQ[lb], paid);
+                uint old = atomicAdd(summary[1], paid);
+                if (old + paid < old) atomicAdd(summary[2], 1u);
+                float openH = min(pg.y - pg.x, 4.0);
+                float v = q / max(h * max(openH, 0.2), 0.1);
+                vec3 pos = vec3(tm.metric.z + (float(lx) + (axis == 0u ? 0.0 : 0.5)) * h,
+                                pg.x + 0.5 * min(openH, 1.0),
+                                tm.metric.w + (float(lz) + (axis == 1u ? 0.0 : 0.5)) * h);
+                vec3 vel = vec3(axis == 0u ? v : 0.0, 0.0, axis == 1u ? v : 0.0);
+                drops[idx].posQ = vec4(pos, uintBitsToFloat(paid));
+                drops[idx].velSrc = vec4(vel, uintBitsToFloat(pi));
+              }
+            }
+          } else {
+            subQ[lb] = u64Add(subQ[lb], paid);
+          }
+        }
+      }
+    }
+
+    // Write back updated volumes; boundary layers record exact signed outflow.
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      uint li = layerIndex(tid, col, k);
+      uint fl = floatBitsToUint(layerGeo[li].w);
+      if ((fl & kLayerValid) == 0u) continue;
+      if ((fl & kLayerBoundary) != 0u) {
+        uvec4 b = boundaryInfo[li];
+        uvec2 trade = u64Sub2(subQ[k], addQ[k]);
+        boundaryInfo[li].zw = u64Add2(b.zw, trade);
+        layerState[li].xy = b.xy;
+      } else {
+        uvec2 total = u64Add2(layerState[li].xy, addQ[k]);
+        layerState[li].xy = u64SubSat2(total, subQ[k]);
+      }
+    }
+    return;
+  }
+
+  if (PASS == P_SUMMARY) {
+    TileMeta tm = meta[tid];
+    float h = tm.metric.x;
+    float area = colArea[tid * kTileCols + col];
+    uvec2 mass = uvec2(0u);
+    uint wet = 0u;
+    uint border = 0u;
+    uint hasTrade = 0u;
+    float maxD = 0.0;
+    float maxDh = 0.0;
+    float maxRoofH = 0.0;
+    uint film = 0u;
+
+    for (uint k = 0u; k < kMaxLayers; ++k) {
+      uint li = layerIndex(tid, col, k);
+      vec4 g = layerGeo[li];
+      uint fl = floatBitsToUint(g.w);
+      if ((fl & kLayerValid) == 0u) continue;
+      uvec4 st = layerState[li];
+      // A moving film soaks in, once a tick (LayeredFlow::disperseFilms, in
+      // the same float arithmetic).
+      if (filmRate > 0.0 && (fl & (kLayerBoundary | kLayerRoofed)) == 0u && st.y == 0u && st.x != 0u) {
+        float depth = float(st.x) * quantum / area;
+        if (depth < filmDepth) {
+          float flux = max(filmFlux(tid, 0u, col, k, false), filmFlux(tid, 1u, col, k, false));
+          int wx = lx > 0u ? int(tid) : tm.near.y;
+          int wz = lz > 0u ? int(tid) : tm.near.w;
+          if (wx >= 0) flux = max(flux, filmFlux(uint(wx), 0u, lz * kTileSide + (lx + kTileSide - 1u) % kTileSide, k, true));
+          if (wz >= 0) flux = max(flux, filmFlux(uint(wz), 1u, ((lz + kTileSide - 1u) % kTileSide) * kTileSide + lx, k, true));
+          float speed = flux / (h * max(depth, 1e-3));
+          if (speed > filmSpeed) {
+            uint q = depth < 0.05 * filmDepth ? st.x : min(st.x, max(1u, uint(float(st.x) * filmRate)));
+            st.x -= q;
+            layerState[li].x = st.x;
+            film += q;
+          }
+        }
+      }
+      float oldHead = uintBitsToFloat(st.z);
+      float newHead = ((fl & kLayerBoundary) != 0u)
+          ? g.z
+          : computeHead(g.x, g.y, u64ToFloat(st.xy) * quantum / area);
+      layerState[li].z = floatBitsToUint(newHead);
+      maxDh = max(maxDh, abs(newHead - oldHead));
+
+      if ((fl & kLayerBoundary) != 0u) {
+        uvec2 ex = boundaryInfo[li].zw;
+        if ((ex.x | ex.y) != 0u) hasTrade = 1u;
+        continue;
+      }
+      if ((st.x | st.y) != 0u) {
+        mass = u64Add2(mass, st.xy);
+        wet = 1u;
+        float d = u64ToFloat(st.xy) * quantum / area;
+        maxD = max(maxD, d);
+        if ((fl & kLayerRoofed) != 0u) {
+          float oh = g.y - g.x;
+          if (d > oh * 0.85) maxRoofH = max(maxRoofH, oh);
+        }
+      }
+    }
+    if (film != 0u) {
+      uint old = atomicAdd(summary[4], film);
+      if (old + film < old) atomicAdd(summary[5], 1u);
+    }
+    if (wet != 0u) {
+      if (lx == kTileSide - 1u) border |= 1u;
+      if (lx == 0u)             border |= 2u;
+      if (lz == kTileSide - 1u) border |= 4u;
+      if (lz == 0u)             border |= 8u;
+    }
+
+    float maxFlux = 0.0;
+    for (uint axis = 0u; axis < 2u; ++axis) {
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        uint pi = portalIndex(tid, axis, col, p);
+        uint packed = floatBitsToUint(portalGeo[pi].w);
+        if (((packed >> 8u) & kPortalValid) == 0u) break;
+        maxFlux = max(maxFlux, abs(portalFlux[pi]));
+      }
+    }
+
+    uint lane = gl_LocalInvocationIndex;
+    sMassWet[lane] = uvec4(mass, wet, border | (hasTrade << 8u));
+    // Reduce tile-wide maxima first (matches LayeredFlow::updateSleepAndStats exactly
+    // so dry border columns don't inflate speedEst/substeps).
+    sSpeeds[lane] = vec4(maxFlux, maxD, maxDh, maxRoofH);
+    for (uint s = 128u; s > 0u; s >>= 1u) {
+      barrier();
+      if (lane < s) {
+        uvec4 a = sMassWet[lane], b = sMassWet[lane + s];
+        sMassWet[lane] = uvec4(u64Add2(a.xy, b.xy), a.z + b.z, a.w | b.w);
+        sSpeeds[lane] = max(sSpeeds[lane], sSpeeds[lane + s]);
+      }
+    }
+    if (lane == 0u) {
+      float tMaxFlux = sSpeeds[0].x;
+      float tMaxD = sSpeeds[0].y;
+      float tMaxDh = sSpeeds[0].z;
+      float tMaxRoofH = sSpeeds[0].w;
+      float speedEst = tMaxFlux / max(h * max(tMaxD, 0.25), 0.1);
+      float cFree = sqrt(gravity * max(tMaxD, 0.1));
+      float cPress = tMaxRoofH > 0.0 ? sqrt(gravity * tMaxRoofH / effectiveAlpha(tMaxRoofH)) : 0.0;
+      float wave = speedEst + max(cFree, cPress);
+
+      uint base = 8u + 8u * activeIdx;
+      summary[base + 0u] = sMassWet[0].x;
+      summary[base + 1u] = sMassWet[0].y;
+      summary[base + 2u] = sMassWet[0].z;
+      summary[base + 3u] = floatBitsToUint(wave); // the tile's substep demand (Tile::wave)
+      summary[base + 4u] = floatBitsToUint(tMaxFlux);
+      summary[base + 5u] = floatBitsToUint(speedEst);
+      summary[base + 6u] = floatBitsToUint(tMaxDh);
+      summary[base + 7u] = (sMassWet[0].w >> 8u) & 1u;
+      atomicMax(summary[3], floatBitsToUint(wave));
+    }
+    return;
+  }
+}

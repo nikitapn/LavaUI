@@ -172,11 +172,18 @@ int32_t lf_cms_ground_follow(LFCmsGround *ground, LFCmsVolume *volume);
 /// redistribute finite volumes over edits. Pass the last accepted snapshot
 /// for the same planet, resolution and sea level to carry volumes forward.
 /// Only the visual transition starts at the interpolated progress (0..1).
+/// `flags` is 0 or LF_CMS_WATER_WET_AT_ONCE.
 /// Reads both handles without modifying them. Call off the render thread.
 /// Returns NULL with a diagnostic in error on failure.
 typedef struct LFCmsWater LFCmsWater;
+/// Cells the change wets show their new level at once instead of rising
+/// from their bed. Pass it while a flood (lf_cms_flood_set_water) trades
+/// with these lakes: the flood fills such cells itself, as lake water, and
+/// stops drawing its own water there, so a lake rising from the bed left
+/// ground that stood under water looking dry for seconds.
+#define LF_CMS_WATER_WET_AT_ONCE 1u
 LFCmsWater *lf_cms_ground_water(const LFCmsGround *ground, double sea_level,
-                                const LFCmsWater *previous, float progress,
+                                const LFCmsWater *previous, float progress, uint32_t flags,
                                 char *error, size_t error_capacity);
 /// Experimental CPU surface solver. Carry volume and momentum forward from
 /// the last accepted flow snapshot. One tick is 50 ms. Zero applies terrain
@@ -256,6 +263,8 @@ void lf_cms_flood_set_aging(LFCmsFlood *flood, int32_t enabled);
 /// as grading allows. Waits for a step in flight.
 void lf_cms_flood_set_levels(LFCmsFlood *flood, uint32_t max_level, uint32_t brick_budget);
 /// Release solver allocations between steps. The next step restores them.
+/// A hybrid flood is paged out only once every tile sleeps and nothing
+/// splashes; 0 until then. Its last surface stays the engine's to draw.
 int32_t lf_cms_flood_sleep(LFCmsFlood *flood, char *error, size_t capacity);
 /// Whether the volume's terrain edits since the last call reach the flood's
 /// water: any within a brick of a brick holding it. Only those need a
@@ -294,6 +303,11 @@ void lf_cms_flood_set_debug_cubes(LFCmsFlood *flood, int32_t mode);
 /// row of a `width` x `height` texture: at most 256 cells along an axis, the
 /// part around the step's focus. NULL when nothing is wet. Borrowed until
 /// the next step.
+/// A hybrid flood sends a 2.5D map instead, marked by `tiles` 0 and
+/// `cells[1]` 0: `cells[0]` x `cells[2]` cells from cell `origin` (x, z in
+/// map metres / spacing), each four float texels (the floor and surface of
+/// its top two water layers), under a header row. A planet's map is a
+/// gnomonic projection; the renderer's water.glsl floodMap reads both.
 typedef struct LFCmsFloodGrid {
   int32_t origin[3];
   uint32_t cells[3];
@@ -313,6 +327,10 @@ typedef struct LFCmsFloodDraw {
 /// until release after graphics retirement. Otherwise use the CPU getters.
 int32_t lf_cms_flood_take_draw(LFCmsFlood *flood, LFCmsFloodDraw *out);
 void lf_cms_flood_release_draw(void *owner);
+/// 0 when the last step left a hybrid flood's surface and optical map as
+/// they were (every tile asleep, nothing splashing, the focus where it was):
+/// keep what was drawn. 1 otherwise, and always for a volumetric flood.
+int32_t lf_cms_flood_republished(const LFCmsFlood *flood);
 
 typedef struct LFCmsFloodStats {
   /// m³: poured in, held in cells, displaced by edits with nowhere to go,
@@ -362,6 +380,13 @@ uint32_t lf_cms_flood_exchange(const LFCmsFlood *flood, const uint32_t **out_cel
 /// 1 a lake or surface water, 2 the sea, 0 no water there (nothing moved).
 int32_t lf_cms_water_exchange(LFCmsWater *water, const LFCmsGround *ground, uint32_t cell,
                               double volume);
+/// How far the trades handed to lf_cms_water_exchange since `water` was
+/// solved have moved its lakes: the largest change in metres of any pool's
+/// level, by the net volume it traded over the area it covers. Trades in
+/// and out of one pool cancel, so a flood lapping at a shore asks for no
+/// new solve while one draining a pond does. -1 for surface flow (W2),
+/// which has no pools to measure.
+float lf_cms_water_drift(const LFCmsWater *water);
 
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);
@@ -479,6 +504,25 @@ void lf_cms_debug_lines(LFCmsVolume *vol,
                         int32_t show_contours,
                         const LFCmsDebugLine **out_lines,
                         uint32_t *out_count);
+
+/// A body of a hybrid flood's water: its wet tiles joined through their
+/// neighbours and cube-face seams. Positions in the volume's metres.
+/// `costly` tiles are awake and need, alone, as many substeps as the whole
+/// tick takes: the water that makes a tick expensive.
+typedef struct LFCmsWaterIsland {
+  float centre[3];
+  float lo[3], hi[3];
+  double volume; /// m³
+  uint32_t tiles, awake, costly;
+} LFCmsWaterIsland;
+/// The islands of the last step, largest first; borrowed until the next
+/// step. 0 for a volumetric (v1) flood or while a step runs.
+uint32_t lf_cms_flood_islands(const LFCmsFlood *flood, const LFCmsWaterIsland **out);
+/// Whether each step also builds a wire box per wet tile of a hybrid flood
+/// (lf_cms_flood_debug_lines): blue asleep, green awake, red costly.
+void lf_cms_flood_set_debug_tiles(LFCmsFlood *flood, int32_t enabled);
+/// Those boxes, in the volume's metres; borrowed until the next step.
+uint32_t lf_cms_flood_debug_lines(const LFCmsFlood *flood, const LFCmsDebugLine **out);
 
 /// Saves / loads a v5 `.cms` edit overlay. Returns 0 on success, -1 with a
 /// message in `error`. Saving needs a generated field with identified

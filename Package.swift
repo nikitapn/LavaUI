@@ -531,7 +531,8 @@ var targets: [Target] = [
         name: "LavaPassCoreTests", dependencies: ["LavaPassCore", .product(name: "KDBXKit", package: "KDBXKit")],
         resources: [.copy("Resources")]
     ),
-    .target(name: "LavaExplorerCore", dependencies: ["LavaArchive"]),
+    .target(name: "LavaPaneCore"),
+    .target(name: "LavaExplorerCore", dependencies: ["LavaArchive", "LavaPaneCore"]),
     .target(
         name: "CUDisks",
         publicHeadersPath: "include",
@@ -896,6 +897,7 @@ var targets: [Target] = [
             .target(name: "LavaUIResources", condition: .when(platforms: [.linux])),
             "LavaText",
             "LavaMenu",
+            "LavaPaneCore",
             .target(
                 name: "CxxCanvas",
                 condition: .when(platforms: [.linux])
@@ -1201,6 +1203,7 @@ var targets: [Target] = [
     .testTarget(name: "LavaFindCoreTests", dependencies: ["LavaFindCore"]),
     .testTarget(name: "LavaShotCoreTests", dependencies: ["LavaShotCore"]),
     .testTarget(name: "LavaExplorerCoreTests", dependencies: ["LavaExplorerCore"]),
+    .testTarget(name: "LavaPaneCoreTests", dependencies: ["LavaPaneCore"]),
     .testTarget(name: "LavaRemoteTests", dependencies: ["LavaRemote", "LavaExplorerCore"]),
     .testTarget(name: "LavaArchiveTests", dependencies: ["LavaArchive", "CArchive"]),
 ]
@@ -1262,7 +1265,7 @@ if haveNprpc {
         // LavaClient for the process's one NPRPC runtime, which the viewport
         // object is hosted on.
         Target.executableTarget(name: "LavaForgeApp",
-                                dependencies: ["LavaUI", "LavaHost", "LavaClient", "LavaForgeCore",
+                                dependencies: ["LavaUI", "LavaHost", "LavaClient", "LavaForgeCore", "LavaPaneCore",
                                                "LavaForgeAPI",
                                                .product(name: "NPRPC", package: "nprpc_swift")],
                                 swiftSettings: interopCxx),

@@ -147,7 +147,7 @@ float WaterChange::shown(size_t cell, float progress) const {
 }
 
 WaterChange changeWater(const WaterChange* before, float progress, WaterMap now,
-                        std::vector<float> bed) {
+                        std::vector<float> bed, bool rise) {
   WaterChange change;
   change.cells = now.cells;
   change.seaLevel = now.seaLevel;
@@ -158,7 +158,8 @@ WaterChange changeWater(const WaterChange* before, float progress, WaterMap now,
   change.from.resize(count);
   float most = 0;
   for (size_t c = 0; c < count; ++c) {
-    const float f = before->shown(c, progress), t = change.to[c];
+    const float shown = before->shown(c, progress), t = change.to[c];
+    const float f = !rise && std::isinf(shown) && !std::isinf(t) ? t : shown;
     change.from[c] = f;
     if (std::bit_cast<u32>(f) == std::bit_cast<u32>(t)) continue;
     const bool fromWet = !std::isinf(f), toWet = !std::isinf(t);

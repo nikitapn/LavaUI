@@ -20,6 +20,7 @@
 #include "voxel/cms/surface_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
 #include "voxel/cms/gpu_volume_flow.hpp"
+#include "voxel/cms/hybrid_water.hpp"
 #include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -27,6 +28,8 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <cstddef>
 #include <cstring>
 #include <ext/stdio_filebuf.h>
 #include <fstream>
@@ -765,6 +768,9 @@ struct LFCmsWater {
   // Basin and column of each lattice slot, for lf_cms_water_exchange.
   cms::HashMap<u32, std::pair<u32, u32>> columnOf;
   bool indexed = false;
+  // Net m³ each pool has traded since this water was solved, keyed by
+  // basin << 32 | pool, for lf_cms_water_drift.
+  cms::HashMap<u64, double> traded;
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
@@ -993,7 +999,7 @@ int32_t lf_cms_water_moving(const LFCmsWater* water) {
 }
 
 LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
-                                const LFCmsWater* previous, float progress, char* error,
+                                const LFCmsWater* previous, float progress, uint32_t flags, char* error,
                                 size_t error_capacity) {
   try {
     if (!ground) throw std::invalid_argument("missing ground");
@@ -1005,7 +1011,7 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     auto snapshot = cms::settleWater(ground->ground, sea_level, previous ? &previous->state : nullptr);
     water->state = std::move(snapshot.state);
     water->change = cms::changeWater(previous && !previous->change.to.empty() ? &previous->change : nullptr, progress, std::move(snapshot.map),
-                                     cms::cellBeds(ground->ground));
+                                     cms::cellBeds(ground->ground), !(flags & LF_CMS_WATER_WET_AT_ONCE));
     return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
@@ -1065,9 +1071,11 @@ int32_t lf_cms_water_exchange(LFCmsWater* water, const LFCmsGround* ground, uint
   auto& basin = state.basins[best->first];
   auto& here = basin.columns[best->second];
   state.volumetric += volume;
+  double& traded = water->traded[u64(best->first) << 32 | here.pool];
   if (volume < 0) {
     here.volume -= volume;
     basin.volume -= volume;
+    traded += volume;
     return 1;
   }
   // Drawn from the whole pool, as its level falls together. More than it
@@ -1082,7 +1090,29 @@ int32_t lf_cms_water_exchange(LFCmsWater* water, const LFCmsGround* ground, uint
       if (c.pool == here.pool) c.volume *= keep;
   }
   basin.volume -= take;
+  traded += take;
   return 1;
+}
+
+float lf_cms_water_drift(const LFCmsWater* water) {
+  if (!water) return 0;
+  if (water->flow) return -1;
+  float most = 0;
+  for (const auto& [key, net] : water->traded) {
+    const auto& basin = water->state.basins[u32(key >> 32)];
+    const u32 pool = u32(key);
+    // The pool's surface: the columns it still wets. One left dry by the
+    // trade has moved as far as can be seen.
+    double area = 0;
+    for (const auto& c : basin.columns)
+      if (c.pool == pool && c.volume > 0) area += c.area;
+    if (!(area > 0)) {
+      if (net != 0) return INFINITY;
+      continue;
+    }
+    most = std::max(most, float(std::abs(net) / area));
+  }
+  return most;
 }
 
 float lf_cms_water_seconds(const LFCmsWater* water) { return water ? water->change.seconds : 0; }
@@ -1121,6 +1151,8 @@ struct LFCmsFlood {
   LFCmsVolume* vol = nullptr;
   std::unique_ptr<cms::GpuVolumeFlow> gpu; // before flow: the flow uses it
   std::unique_ptr<cms::VolumeFlow> flow;
+  // Forge Planetary Water v2 (LAVA_FORGE_HYBRID_WATER=1): 2.5D SWE + Bounded MLS-MPM.
+  std::unique_ptr<cms::HybridWater> hybrid;
   // The field epoch and edit-log entries the solver's geometry has seen.
   u64 epoch = 0;
   size_t edits = 0;
@@ -1133,6 +1165,20 @@ struct LFCmsFlood {
   cms::HashMap<u32,double> restored;
   u64 tick = 0;
   bool aging = false; // engine thread only, copied into each job
+  // A hybrid flood's film lifetime while aging (lf_cms_flood_set_lifetime);
+  // 0 there means VolumeFlow's default of 3 s, as for the volumetric solver.
+  double filmSeconds = 0.0;
+  // Diagnostics of a hybrid flood's last step (lf_cms_flood_islands,
+  // lf_cms_flood_debug_lines); debugTiles is the engine thread's switch.
+  std::vector<LFCmsWaterIsland> islands;
+  std::vector<LFCmsDebugLine> tileLines;
+  bool debugTiles = false;
+  // Whether the last step published a surface (lf_cms_flood_republished),
+  // and the focus it was made for: a still flood is not meshed again until
+  // something moves or the eye does (the map and the level of detail follow it).
+  bool republished = true;
+  bool published = false;
+  vec3 publishedFocus{};
   bool wet = false; // whether anything was ever poured or activated: else steps are idle
   // Where the water is, for lf_cms_flood_edits_reach_water: boxes of the
   // bricks holding it, in the volume's metres, from the last completed
@@ -1166,6 +1212,10 @@ struct LFCmsFlood {
   std::shared_future<void> job, sleepJob;
   std::string failure;
   std::vector<LFCmsVertex> vertices;
+  // Hybrid water meshes straight into these, kept across steps so a flood
+  // that stops growing allocates nothing; lf_cms_flood_mesh hands them out
+  // as LFCmsVertex, whose layout SurfaceVertex matches (asserted below).
+  std::vector<cms::SurfaceVertex> hybridVertices;
   std::vector<u32> indices;
   cms::VolumeGrid grid;
   LFCmsFloodStats stats{};
@@ -1197,14 +1247,20 @@ LFCmsWater* lf_cms_checkpoint_take_water(LFCmsCheckpoint* save) {
 int32_t lf_cms_checkpoint_has_flood(const LFCmsCheckpoint* save) { return save && save->flood; }
 
 void lf_cms_flood_set_lifetime(LFCmsFlood* f, double seconds) {
-  if (f && !f->wet && std::isfinite(seconds) && seconds >= 0) {
+  if (f && f->flow && !f->wet && std::isfinite(seconds) && seconds >= 0) {
     f->flow->setFilmLifetime(seconds);
+    f->aging = seconds > 0;
+  }
+  // A hybrid flood takes it any time: each job applies it with the aging
+  // switch (the solver only reads it between ticks).
+  if (f && f->hybrid && std::isfinite(seconds) && seconds >= 0) {
+    f->filmSeconds = seconds;
     f->aging = seconds > 0;
   }
 }
 
 void lf_cms_flood_set_levels(LFCmsFlood* f, uint32_t maxLevel, uint32_t brickBudget) {
-  if (!f) return;
+  if (!f || !f->flow) return;
   if (f->job.valid()) f->job.wait();
   if (f->sleepJob.valid()) f->sleepJob.wait();
   f->flow->setLevels(u8(std::min<uint32_t>(maxLevel, cms::VolumeFlow::kMaxLevel)), brickBudget);
@@ -1215,12 +1271,26 @@ void lf_cms_flood_set_aging(LFCmsFlood* f, int32_t enabled) {
 }
 
 int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
-  if (!f || f->busy() || f->job.valid() || !f->pours.empty() || !f->activations.empty() || f->cold) return 0;
+  if (!f || (!f->flow && !f->hybrid) || f->busy() || f->job.valid() || !f->pours.empty() ||
+      !f->activations.empty() || f->cold)
+    return 0;
+  // A hybrid flood pages out only when every tile sleeps and nothing
+  // splashes: until then its own sleep is already cheap, and the engine
+  // asks again next step.
+  if (f->hybrid && (f->hybrid->stats().activeSweTiles > 0 || f->hybrid->stats().mpmParticles > 0)) return 0;
   try {
     f->sleepJob = std::async(std::launch::async,[f] {
       ZoneScopedN("CMS flood sleep");
       try {
         cms::WaterPages archive;
+        if (f->hybrid) {
+          f->hybrid->capture(archive);
+          archive.park();
+          f->hybrid->evict();
+          f->cold = std::move(archive);
+          f->published = true; // the engine keeps drawing the last surface
+          return;
+        }
         f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
         archive.park();
@@ -1241,6 +1311,9 @@ int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
 
 void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
   if (!save || !save->flood || !f || f->wet) return;
+  const bool isHybridSave = save->archive.hasHybrid();
+  if (f->hybrid && !isHybridSave) return;
+  if (!f->hybrid && (isHybridSave || !f->flow)) return;
   f->cold = std::move(save->archive);
   f->tick = save->tick;
   f->pours = std::move(save->pours);
@@ -1251,10 +1324,18 @@ void lf_cms_checkpoint_attach(LFCmsCheckpoint* save, LFCmsFlood* f) {
   f->epoch = ~u64(0);
   // Where the saved water stands, before any step has run.
   std::vector<std::array<float, 6>> boxes;
-  const float side = float(cms::VolumeFlow::side * f->flow->spacing());
-  for (const auto& k : f->cold->brickKeys())
-    boxes.push_back({k[0] * side, k[1] * side, k[2] * side, (k[0] + 1) * side, (k[1] + 1) * side, (k[2] + 1) * side});
-  f->setWetBoxes(std::move(boxes));
+  if (f->hybrid) {
+    // Hybrid tile boxes are populated once restore() runs on the first step; mark wetKnown false
+    // so any edit before the first step wakes the flood cleanly.
+    std::lock_guard lock(f->wetMutex);
+    f->wetBoxes.clear();
+    f->wetKnown = false;
+  } else {
+    const float side = float(cms::VolumeFlow::side * f->flow->spacing());
+    for (const auto& k : f->cold->brickKeys())
+      boxes.push_back({k[0] * side, k[1] * side, k[2] * side, (k[0] + 1) * side, (k[1] + 1) * side, (k[2] + 1) * side});
+    f->setWetBoxes(std::move(boxes));
+  }
   f->checkedEdits = f->vol->editLog.size();
   save->flood = false;
 }
@@ -1269,7 +1350,8 @@ int32_t lf_cms_flood_edits_reach_water(LFCmsFlood* f) {
   if (!f->wetKnown) return f->wet ? 1 : 0;
   // A brick of margin: water reaches across a changed face into the
   // brick beside it, never further in one step.
-  const float margin = float(cms::VolumeFlow::side * f->flow->spacing());
+  const float margin = float(f->hybrid ? (cms::LayeredFlow::kTileSide * f->hybrid->spacing())
+                                       : (cms::VolumeFlow::side * f->flow->spacing()));
   for (size_t e = from; e < log.size(); ++e) {
     const auto& edit = log[e];
     const float lo[3] = {float(edit.lo.x) - margin, float(edit.lo.y) - margin, float(edit.lo.z) - margin};
@@ -1320,7 +1402,9 @@ uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* e
     if (water) archive.capture(water->state,water->flow);
     if (f) {
       if (f->cold) archive.pages.insert(archive.pages.end(),f->cold->pages.begin(),f->cold->pages.end());
-      else {
+      else if (f->hybrid) {
+        f->hybrid->capture(archive);
+      } else {
         f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
       }
@@ -1374,10 +1458,17 @@ LFCmsCheckpoint* lf_cms_checkpoint_open(const char* path, u64 end, const char* e
         const auto cell = r.get<u32>();
         save->queued.emplace(cell,r.get<double>());
       }
-      archive.checkVolume(spacing,gpu ? cms::GpuVolumeFlow::kQuantum : 0,lifetime);
+      if (archive.hasHybrid()) {
+        archive.checkHybrid(spacing, planet != nullptr);
+      } else {
+        archive.checkVolume(spacing, gpu ? cms::GpuVolumeFlow::kQuantum : 0, lifetime);
+      }
     }
     if (r.p != r.end || (!lakes && !save->flood)) throw std::runtime_error("invalid water metadata");
-    std::erase_if(archive.pages,[](const auto& p){return p.kind != 1 && p.kind != 2;});
+    std::erase_if(archive.pages, [](const auto& p) {
+      return p.kind != 1 && p.kind != 2 && p.kind != cms::WaterPages::kHybridMeta &&
+             p.kind != cms::WaterPages::kHybridTile;
+    });
     return save.release();
   } catch (const std::exception& e) {
     writeError(error,capacity,e.what());
@@ -1394,6 +1485,30 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
   flood->vol = vol;
   flood->epoch = vol->fieldEpoch;
   flood->edits = vol->editLog.size();
+  const char* hybridEnv = std::getenv("LAVA_FORGE_HYBRID_WATER");
+  if (hybridEnv && hybridEnv[0] == '1') {
+    cms::HybridWater::Settings hs;
+    hs.spacing = spacing;
+    hs.mpmDx = float(std::clamp(0.5 * spacing, 0.25, 1.0));
+    hs.planet = vol->field.isPlanet();
+    hs.planetRadius = vol->field.planetRadius();
+    const float ext = vol->field.extent();
+    if (hs.planet && hs.planetRadius > 0.0) {
+      // Elevations are metres above datum radius, never +/-extent through the core.
+      hs.scanMinY = std::max(-0.5 * hs.planetRadius, -256.0);
+      hs.scanMaxY = std::max(double(ext) - hs.planetRadius, 256.0);
+    } else {
+      hs.scanMinY = -double(ext);
+      hs.scanMaxY = double(ext);
+    }
+    const cms::ComputeContext* ctx = (use_gpu && vol->compute) ? &*vol->compute : nullptr;
+    flood->hybrid = std::make_unique<cms::HybridWater>(
+        [vol](const vec3& p) { return vol->field.sample(p); }, hs, ctx);
+    std::fprintf(stderr,
+                 "[cms] hybrid water v2 active (2.5D SWE + Bounded MLS-MPM, spacing=%.2f m, %s, %s R=%.0f)\n",
+                 spacing, ctx ? "GPU" : "CPU", hs.planet ? "planet" : "flat", hs.planetRadius);
+    return flood.release();
+  }
   cms::VolumeFlow::Settings settings;
   settings.spacing = spacing;
   // Water falling down a deep shaft arrives as fast spray, not a 60 m/s
@@ -1419,6 +1534,14 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
 }
 
 void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
+  if (flood && flood->hybrid) {
+    // Hybrid water publishes from the volume's compute device, which it
+    // keeps: it only needs the family to share each publication with.
+    if (flood->job.valid()) flood->job.wait();
+    flood->graphicsFamily = family;
+    flood->published = false; // a new device draws nothing yet: publish next step
+    return;
+  }
   if (!flood || !flood->gpu) return;
   if (flood->job.valid()) flood->job.wait();
   if (flood->sleepJob.valid()) flood->sleepJob.wait();
@@ -1440,7 +1563,7 @@ void lf_cms_flood_bind_graphics(LFCmsFlood* flood, u32 family) {
 }
 
 int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
-  if (!out || !flood || flood->busy() || !flood->draw) return 0;
+  if (!out || !flood || (!flood->flow && !flood->hybrid) || flood->busy() || !flood->draw) return 0;
   auto& draw = *flood->draw;
   out->buffer = draw.buffer;
   out->ready = draw.ready;
@@ -1453,12 +1576,18 @@ int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
   out->grid.tiles = draw.grid.tiles;
   out->grid.width = draw.grid.width;
   out->grid.height = draw.grid.height;
-  out->grid.spacing = float(flood->flow->spacing());
+  // A hybrid grid can be coarser than its columns (HybridWater::gridLayout).
+  out->grid.spacing = float(draw.grid.cell > 0.0 ? draw.grid.cell
+                            : flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
   out->owner = flood->draw.release();
   return 1;
 }
 
 void lf_cms_flood_release_draw(void* owner) { delete static_cast<cms::GpuFloodDraw*>(owner); }
+
+int32_t lf_cms_flood_republished(const LFCmsFlood* flood) {
+  return flood && !flood->busy() && !flood->republished ? 0 : 1;
+}
 
 void lf_cms_flood_destroy(LFCmsFlood* flood) {
   if (!flood) return;
@@ -1501,17 +1630,189 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   const vec3 focus(focus_x, focus_y, focus_z);
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
+                                               filmSeconds = flood->filmSeconds,
+                                               debugTiles = flood->debugTiles,
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
     const auto start = std::chrono::steady_clock::now();
     try {
+      const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
+      if (flood->hybrid) {
+        cms::HybridWater& hw = *flood->hybrid;
+        if (flood->cold) {
+          hw.restore(*flood->cold);
+          flood->cold.reset();
+        }
+        if (lakes) {
+          ZoneScopedN("CMS hybrid lakes");
+          cms::LayeredFlow::TileFilter filter;
+          const auto& before = flood->applied;
+          if (before && before->map.cells == lakes->map.cells && before->surface == lakes->surface &&
+              before->radius == lakes->radius && !lakes->map.level.empty()) {
+            auto changed = std::make_shared<std::vector<u8>>(lakes->map.level.size(), 0);
+            size_t count = 0;
+            for (size_t c = 0; c < changed->size(); ++c) {
+              if (std::bit_cast<u32>(before->map.level[c]) != std::bit_cast<u32>(lakes->map.level[c]) ||
+                  before->bed[c] != lakes->bed[c]) {
+                (*changed)[c] = 1;
+                ++count;
+              }
+            }
+            if (!count) {
+              filter = [](const cms::LayeredFlow::TileKey&) { return false; };
+            } else {
+              const cms::LayeredFlow* swePtr = &hw.swe();
+              filter = [changed, lakes, swePtr](const cms::LayeredFlow::TileKey& tk) {
+                constexpr double pts[5][2] = {{0.5, 0.5}, {15.5, 0.5}, {0.5, 15.5}, {15.5, 15.5}, {8.0, 8.0}};
+                for (const auto& pt : pts) {
+                  vec3 datumPos, upDir;
+                  swePtr->columnRay(tk, pt[0], pt[1], datumPos, upDir);
+                  const size_t cell = lakes->map.cell(upDir);
+                  if (cell != ~size_t(0) && (*changed)[cell]) return true;
+                }
+                return false;
+              };
+            }
+          }
+          flood->applied = lakes;
+          constexpr double kBedMargin = 4.0;
+          if (lakes->map.cells && !lakes->map.level.empty()) {
+            hw.setReservoir3D([lakes](const vec3&, const vec3& upDir) -> std::optional<cms::LayeredFlow::Standing> {
+              const size_t cell = lakes->map.cell(upDir);
+              if (cell == ~size_t(0)) return std::nullopt;
+              const float level = lakes->map.level[cell];
+              if (!std::isfinite(level)) return std::nullopt;
+              return cms::LayeredFlow::Standing{u32(cell), double(level), double(lakes->bed[cell]) - kBedMargin};
+            }, std::move(filter));
+          } else {
+            hw.setReservoir3D({});
+          }
+        }
+        if (!regions.empty()) {
+          ZoneScopedN("CMS hybrid setDensity");
+          auto merged = regions;
+          mergeBoxes(merged);
+          const double margin = 2.0 * hw.spacing();
+          std::vector<std::array<double, 6>> boxes;
+          boxes.reserve(merged.size());
+          for (const auto& r : merged) {
+            boxes.push_back({double(r.lo.x) - margin, double(r.lo.y) - margin, double(r.lo.z) - margin,
+                             double(r.hi.x) + margin, double(r.hi.y) + margin, double(r.hi.z) + margin});
+          }
+          hw.setDensity(density, boxes);
+        }
+        if (!activations.empty()) {
+          ZoneScopedN("CMS hybrid activate");
+          for (const auto& [lo, hi] : activations) {
+            hw.activateBox3D({double(lo.x), double(lo.y), double(lo.z)},
+                             {double(hi.x), double(hi.y), double(hi.z)});
+          }
+        }
+        for (const auto& pour : pours) hw.pourSphere(pour.centre, pour.radius);
+        hw.setFilmLifetime(aging ? (filmSeconds > 0.0 ? filmSeconds : 3.0) : 0.0);
+        hw.advance(ticks);
+        flood->tick += ticks;
+
+        flood->exchangeCells.clear();
+        flood->exchangeVolumes.clear();
+        for (const auto& [cell, v] : hw.takeExchange()) {
+          if (v == 0.0) continue;
+          flood->exchangeCells.push_back(cell);
+          flood->exchangeVolumes.push_back(v);
+        }
+
+        // Mesh on the GPU when the renderer can take a publication; the CPU
+        // mesh is the fallback (no GPU, no graphics family yet, or a budget
+        // outgrown this step) and needs every wet tile downloaded.
+        flood->draw.reset();
+        const auto& now = hw.stats();
+        const bool still = now.activeSweTiles == 0 && now.mpmParticles == 0 && flood->published &&
+                           double(hlslpp::length(focus - flood->publishedFocus)) < 8.0;
+        flood->republished = !still;
+        if (!still) {
+          if (flood->graphicsFamily != VK_QUEUE_FAMILY_IGNORED)
+            flood->draw = hw.buildDraw(focus, flood->graphicsFamily);
+          if (flood->draw) {
+            flood->hybridVertices.clear();
+            flood->indices.clear();
+            flood->grid = {};
+          } else {
+            hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
+            flood->grid = hw.buildGrid(focus, 256);
+          }
+          flood->published = true;
+          flood->publishedFocus = focus;
+        }
+
+        const auto& st = hw.stats();
+        LFCmsFloodStats out{};
+        out.added = hw.added();
+        out.stored = hw.stored();
+        out.pending = hw.pending();
+        out.exchanged = hw.exchanged();
+        out.dispersed = hw.dispersed();
+        out.error = out.stored + out.pending + out.dispersed - out.added - out.exchanged;
+        out.bricks = uint32_t(st.sweTiles + st.mpmBricks);
+        out.liquid = uint32_t(st.wetColumns + st.mpmParticles);
+        out.substeps = st.substeps;
+        out.max_speed = st.maxSpeed;
+        out.seconds = std::chrono::duration<float>(std::chrono::steady_clock::now() - start).count();
+        out.gpu = hw.hasGpu() ? 1 : 0;
+        out.sleeping_bricks = uint32_t(st.sleepingSweTiles);
+        out.device_bytes = st.deviceBytes;
+        flood->stats = out;
+        {
+          ZoneScopedN("CMS hybrid islands");
+          std::vector<cms::LayeredFlow::TileDebug> tiles;
+          const auto put = [](float* dst, const vec3& v) {
+            dst[0] = float(v.x), dst[1] = float(v.y), dst[2] = float(v.z);
+          };
+          const auto islands = hw.swe().islands(debugTiles ? &tiles : nullptr);
+          flood->islands.clear();
+          for (const auto& is : islands) {
+            LFCmsWaterIsland w{};
+            put(w.centre, is.centre);
+            put(w.lo, is.lo);
+            put(w.hi, is.hi);
+            w.volume = is.volume;
+            w.tiles = is.tiles;
+            w.awake = is.awake;
+            w.costly = is.costly;
+            flood->islands.push_back(w);
+          }
+          // Twelve edges a tile, drawn a little inside it so neighbours'
+          // boxes do not share lines.
+          flood->tileLines.clear();
+          constexpr float kColours[3][4] = {{0.30f, 0.55f, 1.00f, 1.0f},  // asleep
+                                            {0.30f, 0.95f, 0.40f, 1.0f},  // awake
+                                            {1.00f, 0.25f, 0.20f, 1.0f}}; // costly
+          for (const auto& td : tiles) {
+            vec3 mid(0.0f);
+            for (const auto& c : td.corners) mid += c;
+            mid /= 8.0f;
+            std::array<vec3, 8> k;
+            for (int c = 0; c < 8; ++c) k[c] = mid + (td.corners[c] - mid) * 0.96f;
+            for (int a = 0; a < 8; ++a)
+              for (int bit : {1, 2, 4}) {
+                if (a & bit) continue;
+                LFCmsDebugLine line{};
+                put(line.a, k[a]);
+                put(line.b, k[a | bit]);
+                std::copy(kColours[td.activity], kColours[td.activity] + 4, line.color);
+                flood->tileLines.push_back(line);
+              }
+          }
+        }
+        flood->setWetBoxes(hw.wetBoxes());
+        flood->failure.clear();
+        return;
+      }
       cms::VolumeFlow& flow = *flood->flow;
       if (flood->cold) {
         flood->cold->restore(flow);
         flood->cold.reset();
       }
-      const auto density = [vol](const vec3& p) { return vol->field.sample(p); };
       if (lakes) {
         ZoneScopedN("CMS flood lakes");
         // Only bricks over map cells whose water changed are classified
@@ -1708,10 +2009,35 @@ void lf_cms_flood_mesh(const LFCmsFlood* flood, const LFCmsVertex** out_vertices
                        uint32_t* out_vertex_count, const uint32_t** out_indices,
                        uint32_t* out_index_count) {
   const bool ok = flood && !flood->busy() && !flood->indices.empty();
-  if (out_vertices) *out_vertices = ok ? flood->vertices.data() : nullptr;
-  if (out_vertex_count) *out_vertex_count = ok ? uint32_t(flood->vertices.size()) : 0;
+  static_assert(sizeof(cms::SurfaceVertex) == sizeof(LFCmsVertex));
+  static_assert(offsetof(cms::SurfaceVertex, normal) == offsetof(LFCmsVertex, normal));
+  static_assert(offsetof(cms::SurfaceVertex, uv) == offsetof(LFCmsVertex, uv));
+  const bool hybrid = ok && flood->hybrid;
+  const LFCmsVertex* vertices =
+      hybrid ? reinterpret_cast<const LFCmsVertex*>(flood->hybridVertices.data()) : flood->vertices.data();
+  const size_t vertexCount = hybrid ? flood->hybridVertices.size() : flood->vertices.size();
+  if (out_vertices) *out_vertices = ok ? vertices : nullptr;
+  if (out_vertex_count) *out_vertex_count = ok ? uint32_t(vertexCount) : 0;
   if (out_indices) *out_indices = ok ? flood->indices.data() : nullptr;
   if (out_index_count) *out_index_count = ok ? uint32_t(flood->indices.size()) : 0;
+}
+
+uint32_t lf_cms_flood_islands(const LFCmsFlood* flood, const LFCmsWaterIsland** out) {
+  if (out) *out = nullptr;
+  if (!flood || flood->busy() || flood->islands.empty()) return 0;
+  if (out) *out = flood->islands.data();
+  return uint32_t(flood->islands.size());
+}
+
+void lf_cms_flood_set_debug_tiles(LFCmsFlood* flood, int32_t enabled) {
+  if (flood) flood->debugTiles = enabled != 0;
+}
+
+uint32_t lf_cms_flood_debug_lines(const LFCmsFlood* flood, const LFCmsDebugLine** out) {
+  if (out) *out = nullptr;
+  if (!flood || flood->busy() || flood->tileLines.empty()) return 0;
+  if (out) *out = flood->tileLines.data();
+  return uint32_t(flood->tileLines.size());
 }
 
 void lf_cms_flood_set_debug_cubes(LFCmsFlood* flood, int32_t mode) {
@@ -1729,7 +2055,8 @@ const uint8_t* lf_cms_flood_grid(const LFCmsFlood* flood, LFCmsFloodGrid* out) {
     out->tiles = flood->grid.tiles;
     out->width = flood->grid.width;
     out->height = flood->grid.height;
-    out->spacing = float(flood->flow->spacing());
+    out->spacing = float(flood->grid.cell > 0.0 ? flood->grid.cell
+                         : flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
   }
   return flood->grid.rgba.data();
 }
