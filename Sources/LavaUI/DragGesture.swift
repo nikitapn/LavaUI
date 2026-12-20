@@ -55,9 +55,16 @@ struct DragGestureEntry {
 /// Process-wide rather than per window for the reason `PointerCapture` is:
 /// there is one pointer, and a press belongs to one window at a time.
 enum DragGestureRouter {
+    private struct Press {
+        let source: NodeID
+        let entry: DragGestureEntry
+        let x: Float
+        let y: Float
+    }
+
     nonisolated(unsafe) private static var entries: [NodeID: [Int32: DragGestureEntry]] = [:]
-    nonisolated(unsafe) private static var pending: (entry: DragGestureEntry, x: Float, y: Float)?
-    nonisolated(unsafe) private static var active: (entry: DragGestureEntry, x: Float, y: Float)?
+    nonisolated(unsafe) private static var pending: Press?
+    nonisolated(unsafe) private static var active: Press?
 
     static func register(_ id: NodeID, _ entry: DragGestureEntry) {
         entries[id, default: [:]][entry.button] = entry
@@ -73,12 +80,18 @@ enum DragGestureRouter {
 
     static var isActive: Bool { active != nil }
 
+    /// Hold the source's cursor from press, since renderer hover can arrive
+    /// before the motion that crosses the drag threshold.
+    static var cursorOwner: NodeID? { active?.source ?? pending?.source }
+
     /// A press went down on `source`, or on nothing that drags.
     static func press(
         source: NodeID?, button: Int32 = PointerButton.left, x: Float, y: Float
     ) {
         active = nil
-        pending = source.flatMap { entries[$0]?[button] }.map { ($0, x, y) }
+        pending = nil
+        guard let source, let entry = entries[source]?[button] else { return }
+        pending = Press(source: source, entry: entry, x: x, y: y)
     }
 
     /// True when this move belongs to a gesture and nothing else should see
@@ -122,7 +135,7 @@ enum DragGestureRouter {
 
     private static func value(
         _ phase: DragGesturePhase,
-        from press: (entry: DragGestureEntry, x: Float, y: Float),
+        from press: Press,
         x: Float, y: Float
     ) -> DragGestureValue {
         DragGestureValue(phase: phase, startX: press.x, startY: press.y, x: x, y: y)

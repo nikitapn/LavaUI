@@ -147,6 +147,49 @@ final class CursorTests: XCTestCase {
         ])
     }
 
+    func testDragGestureKeepsItsSourceCursorFromPressThroughRelease() throws {
+        let editor = try XCTUnwrap(Editor.openClient(width: 100, height: 100))
+        let host = LayoutHost()
+        host.setRoot(VStack {
+            Canvas(label: "grip", width: .pt(24), height: .pt(24)) { _, _ in }
+                .cursor(.resizeLeftRight)
+                .onDragGesture { _ in }
+            Text("field").cursor(.text)
+        })
+        _ = host.calculateLayout(width: 200, height: 100)
+        let root = try XCTUnwrap(host.rootNode)
+        let grip = try XCTUnwrap(host.dragGestureSource(x: 8, y: 8))
+        let field = try XCTUnwrap(node(labelled: "Text \"field", in: root)).id
+
+        let requests = CursorRequests()
+        let originalRequest = CursorBridge.request
+        CursorBridge.invalidate()
+        CursorBridge.request = { shape, _ in requests.shapes.withLock { $0.append(shape) } }
+        defer {
+            CursorBridge.request = originalRequest
+            CursorBridge.overScrollbar = false
+            CursorBridge.invalidate()
+            DragGestureRouter.press(source: nil, x: 0, y: 0)
+        }
+
+        CursorBridge.hover(grip, in: root, window: .main, editor: editor)
+        DragGestureRouter.press(source: grip, x: 0, y: 0)
+        // The renderer reports hover before sending the move that starts the drag.
+        CursorBridge.hover(field, in: root, window: .main, editor: editor)
+        XCTAssertTrue(DragGestureRouter.move(x: 30, y: 20, captured: false))
+        CursorBridge.overScrollbar = true
+        CursorBridge.hover(field, in: root, window: .main, editor: editor)
+        CursorBridge.hover(nil, in: root, window: .main, editor: editor)
+        XCTAssertEqual(requests.shapes.withLock { $0 }, [CursorShape.resizeLeftRight.rawValue])
+
+        XCTAssertTrue(DragGestureRouter.release(x: 30, y: 20))
+        CursorBridge.overScrollbar = false
+        CursorBridge.hover(field, in: root, window: .main, editor: editor)
+        XCTAssertEqual(requests.shapes.withLock { $0 }, [
+            CursorShape.resizeLeftRight.rawValue, CursorShape.text.rawValue,
+        ])
+    }
+
     /// A scrollbar is not a node, so the point has to be asked: on the bar of
     /// a `ScrollView` that overflows, yes; on its content, or on one that
     /// fits, no.

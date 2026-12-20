@@ -13210,10 +13210,8 @@ void Server::moveFocusedToWorkspace(uint32_t index) {
 /// The theme's name for a `CursorShape` a client asked for.
 ///
 /// Same family of names as `resize_cursor` below, and for the same reason:
-/// these are what `wlr_xcursor_manager` loads from an X11 cursor theme, and
-/// every theme has had them for decades. The double-headed splitter cursors
-/// (`col-resize`, `row-resize`) would read better and are not universal, so a
-/// divider gets the one-sided arrow every theme can draw.
+/// these are what `wlr_xcursor_manager` loads from an X11 cursor theme. Use
+/// the traditional double arrows for dividers that resize in both directions.
 /// `CursorShape.hidden` in the IDL: no image, so not a name in this table.
 constexpr uint32_t kClientCursorHidden = 6;
 
@@ -13222,8 +13220,8 @@ const char *client_cursor(uint32_t shape) {
     case 1: return "text";
     case 2: return "pointer";
     case 3: return "crosshair";
-    case 4: return "e-resize";
-    case 5: return "s-resize";
+    case 4: return "sb_h_double_arrow";
+    case 5: return "sb_v_double_arrow";
     default: return "default";
   }
 }
@@ -14992,6 +14990,8 @@ void Server::on_cursor_button(wl_listener *listener, void *data) {
     } else if (ClientSurface *target = server->surfaces->find(
                    server->pointerTarget != 0 ? server->pointerTarget
                                               : server->focusedSurface())) {
+      const bool grabEnded =
+          server->pointerTarget != 0 && server->pointerButtonsDown == 0;
       server->pointerTarget = 0;
       // Recomputed against that surface rather than reusing whatever a hit
       // test left behind: the pointer may be outside it, and `at` only fills
@@ -15012,6 +15012,9 @@ void Server::on_cursor_button(wl_listener *listener, void *data) {
           static_cast<float>(server->cursor->y - target->contentY()),
           pointer_mods(server->seat));
       server->surfaces->pump(*target);
+      // The last release ends the implicit grab. Update the cursor and
+      // pointer focus now, even if the pointer stops outside the grab owner.
+      if (grabEnded) server->update_pointer_focus(event->time_msec);
       return;
     }
   }
