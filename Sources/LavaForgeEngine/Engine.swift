@@ -163,11 +163,18 @@ final class Engine: @unchecked Sendable {
         /// When the change began (systemUptime) and how long it takes.
         var started: Double
         var seconds: Float
+        /// When a rebuild started from what this map showed (systemUptime):
+        /// the change holds still there until the new map replaces it. The
+        /// new map starts from that moment's levels, and a change still
+        /// moving on while the job ran would jump back when it arrived, so
+        /// a hole filling from a lake drained and refilled on every rebuild.
+        var frozenAt: Double?
 
         /// How far the change has gone, eased out: water runs out of a
         /// breach fastest at first, while the head above it is highest.
         func progress(at now: Double) -> Float {
             guard seconds > 0 else { return 1 }
+            let now = frozenAt.map { min(now, $0) } ?? now
             let t = Float(min(1, max(0, (now - started) / Double(seconds))))
             return 1 - (1 - t) * (1 - t)
         }
@@ -316,7 +323,9 @@ final class Engine: @unchecked Sendable {
             $0.key.planet == key.planet && $0.key.seaLevel == key.seaLevel ? $0 : nil
         }
         let previous = grounds[id]?.previous
-        let progress = shown?.progress(at: ProcessInfo.processInfo.systemUptime) ?? 1
+        let now = ProcessInfo.processInfo.systemUptime
+        let progress = shown?.progress(at: now) ?? 1
+        if shown != nil, waterMaps[id]?.frozenAt == nil { waterMaps[id]?.frozenAt = now }
         buildingWaterMaps.insert(id)
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
@@ -328,11 +337,18 @@ final class Engine: @unchecked Sendable {
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
                 buildingWaterMaps.remove(id)
-                guard let wanted = wantedWaterMaps[id], grounds[id]?.generation == wanted.generation else { return }
+                guard let wanted = wantedWaterMaps[id], grounds[id]?.generation == wanted.generation else {
+                    waterMaps[id]?.frozenAt = nil
+                    return
+                }
+                // Still frozen: the newer request starts where this one did.
                 if wanted != key {
                     requestWaterMap(node: id, key: wanted)
                     return
                 }
+                // Below, either the new map replaces the shown one or none
+                // comes, and the one shown moves on again.
+                waterMaps[id]?.frozenAt = nil
                 guard let built, let renderer else {
                     if !message.isEmpty { log("water map: \(message)") }
                     return
