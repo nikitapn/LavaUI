@@ -403,6 +403,9 @@ enum GraphicsShaderIndex : size_t {
   kOceanVert,
   kOceanFrag,
   kLakeVert,
+  kLakeTessVert,
+  kLakeTesc,
+  kLakeTese,
   kLakeFrag,
   kFloodFrag,
   kGraphicsShaderCount,
@@ -414,9 +417,9 @@ struct EmbeddedShader {
   size_t bytes;
 };
 
-/// What `buildGraphicsPipelines` makes; the last, the wireframe, only where
-/// the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 15;
+/// What `buildGraphicsPipelines` makes; the last two (mesh wireframe and
+/// lake wireframe) only where the device can draw polygons as lines.
+constexpr uint32_t kGraphicsPipelines = 16;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -539,8 +542,11 @@ struct LFRenderer {
   VkPipeline wirePipeline = VK_NULL_HANDLE;
   /// The ocean surface (ocean.vert / ocean.frag), drawn in the glass pass.
   VkPipeline oceanPipeline = VK_NULL_HANDLE;
-  /// Lake surfaces (lake.vert / lake.frag), drawn after the ocean.
+  /// Lake surfaces (lake_tess.vert / lake.tesc / lake.tese / lake.frag when
+  /// tessellation is supported, else lake.vert / lake.frag), drawn after the ocean.
   VkPipeline lakePipeline = VK_NULL_HANDLE;
+  /// Optional wireframe overlay for tessellated lakes (LF_DEBUG_WIREFRAME).
+  VkPipeline lakeWirePipeline = VK_NULL_HANDLE;
   /// Volumetric water's surfaces (lake.vert / flood.frag), after the lakes.
   VkPipeline floodPipeline = VK_NULL_HANDLE;
 

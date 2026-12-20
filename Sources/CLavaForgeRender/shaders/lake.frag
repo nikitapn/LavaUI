@@ -16,6 +16,8 @@ layout(push_constant) uniform Push {
 } pc;
 
 layout(location = 0) in vec3 vLocal;
+layout(location = 1) in vec3 vNormal;
+layout(location = 2) in vec2 vWaveInfo;
 layout(location = 0) out vec4 outColor;
 
 void main() {
@@ -24,6 +26,11 @@ void main() {
   // draws once it gets there.
   float level = waterLevelAt(vLocal);
   if (level < -1e29 || abs(level - oceanMap.z) <= 1e-3) discard;
+  if (pc.debug.y > 0.5) {
+    // Wireframe overlay for inspecting adaptive lake tessellation.
+    outColor = vec4(hdrEncode(vec3(0.25, 0.85, 1.0)), 0.85);
+    return;
+  }
   vec3 q = oceanWorldOffset(vLocal);
   vec3 hit = oceanSphere.xyz + q;
   vec3 d = normalize(hit - pc.eye.xyz);
@@ -35,5 +42,13 @@ void main() {
   // From the planet-space position: the world one is the difference of two
   // numbers the planet's size, and its derivatives would be noise.
   float footprint = max(length(dFdx(vLocal)), length(dFdy(vLocal))) * oceanMap.w;
-  outColor = waterSurface(hit, q, d, below, footprint, 0.5, max(pc.eye.w, 0.0));
+  if (vWaveInfo.y > 0.5) {
+    // Tessellated path: vNormal already carries the analytical Gerstner wave
+    // normal; add only sub-3.5m micro-ripples so macro waves aren't doubled.
+    float microSteep = 0.5 * mix(0.25, 1.0, vWaveInfo.x);
+    outColor = waterSurfaceTessellated(hit, q, normalize(vNormal), d, below,
+                                       footprint, microSteep, max(pc.eye.w, 0.0));
+  } else {
+    outColor = waterSurface(hit, q, d, below, footprint, 0.5, max(pc.eye.w, 0.0));
+  }
 }
