@@ -983,41 +983,83 @@ std::unique_ptr<GpuFloodDraw> HybridWater::buildDraw(const vec3& focus, u32 grap
 }
 
 VolumeGrid HybridWater::gridLayout(const vec3& focus, u32 limit) const {
+  // The grid is how the renderer tints what lies behind the water (its
+  // floodPath): water outside it draws clear. A 256-cell box of columns
+  // covered only 256 m around the eye, and centred a tall box on the eye's
+  // height, so a wide flood, or one seen from high up, turned transparent
+  // with distance. Coarser cells cover the whole flood instead, up to eight
+  // columns a cell; only past that is the box cropped around the eye.
   VolumeGrid g;
   if (!swe_->hasAnyWater()) return g;
-
   const auto boxes = swe_->cachedWetBoxes();
   if (boxes.empty()) return g;
-  double loX = 1e30, loY = 1e30, loZ = 1e30;
-  double hiX = -1e30, hiY = -1e30, hiZ = -1e30;
+  double loX = 1e30, loZ = 1e30, hiX = -1e30, hiZ = -1e30;
   for (const auto& b : boxes) {
     loX = std::min(loX, double(b[0]));
-    loY = std::min(loY, double(b[1]));
     loZ = std::min(loZ, double(b[2]));
     hiX = std::max(hiX, double(b[3]));
-    hiY = std::max(hiY, double(b[4]));
     hiZ = std::max(hiZ, double(b[5]));
   }
-  if (!(hiX > loX && hiY > loY && hiZ > loZ)) return g;
+  if (!(hiX > loX && hiZ > loZ)) return g;
 
-  const double h = set_.spacing;
-  const auto clampAxis = [&](double lo, double hi, double f) -> std::pair<i64, u32> {
+  // `limit` cubed cells at most, as before, but floods are wide and thin:
+  // a horizontal axis may run to 4 * limit cells, and the texture's sides
+  // stay within 16384 texels.
+  double loYAll = 1e30, hiYAll = -1e30;
+  for (const auto& b : boxes) {
+    loYAll = std::min(loYAll, double(b[1]));
+    hiYAll = std::max(hiYAll, double(b[4]));
+  }
+  const u64 cellBudget = u64(limit) * limit * limit;
+  const u32 axisLimit = 4 * limit;
+  const auto fits = [&](double cell) {
+    const u64 cx = u64(std::ceil((hiX - loX) / cell)) + 1, cz = u64(std::ceil((hiZ - loZ) / cell)) + 1;
+    const u64 cy = std::min<u64>(u64(std::ceil((hiYAll - loYAll) / cell)) + 1, limit);
+    const u64 tiles = u64(std::ceil(std::sqrt(double(cz))));
+    return cx <= axisLimit && cz <= axisLimit && cx * cy * cz <= cellBudget && tiles * ((cx + 3) / 4) <= 16384 &&
+           ((cz + tiles - 1) / tiles) * cy <= 16384;
+  };
+  double h = set_.spacing;
+  while (!fits(h) && h < 8.0 * set_.spacing) h *= 2.0;
+
+  const auto clampAxis = [&](double lo, double hi, double centre, u32 cap) -> std::pair<i64, u32> {
     i64 c0 = i64(std::floor(lo / h));
-    i64 c1 = i64(std::ceil(hi / h));
+    const i64 c1 = i64(std::ceil(hi / h));
     u32 n = u32(std::max<i64>(1, c1 - c0));
-    if (n > limit) {
-      c0 = i64(std::floor(f / h)) - i64(limit / 2);
-      n = limit;
+    if (n > cap) {
+      c0 = i64(std::floor(centre / h)) - i64(cap / 2);
+      n = cap;
     }
     return {c0, n};
   };
-  auto [ox, nx] = clampAxis(loX, hiX, double(focus.x));
-  auto [oy, ny] = clampAxis(loY, hiY, double(focus.y));
-  auto [oz, nz] = clampAxis(loZ, hiZ, double(focus.z));
+  auto [ox, nx] = clampAxis(loX, hiX, double(focus.x), axisLimit);
+  auto [oz, nz] = clampAxis(loZ, hiZ, double(focus.z), axisLimit);
+
+  // Vertically, only the water under that footprint counts. If it is still
+  // taller than the box, centre on the water nearest the eye.
+  const double fx0 = double(ox) * h, fx1 = double(ox + i64(nx)) * h;
+  const double fz0 = double(oz) * h, fz1 = double(oz + i64(nz)) * h;
+  double loY = 1e30, hiY = -1e30, nearY = 0.0, nearD = 1e300;
+  for (const auto& b : boxes) {
+    if (double(b[3]) <= fx0 || double(b[0]) >= fx1 || double(b[5]) <= fz0 || double(b[2]) >= fz1) continue;
+    loY = std::min(loY, double(b[1]));
+    hiY = std::max(hiY, double(b[4]));
+    const double cx = 0.5 * double(b[0] + b[3]) - double(focus.x), cz = 0.5 * double(b[2] + b[5]) - double(focus.z);
+    const double d2 = cx * cx + cz * cz;
+    if (d2 < nearD) {
+      nearD = d2;
+      nearY = 0.5 * double(b[1] + b[4]);
+    }
+  }
+  if (!(hiY > loY)) return g;
+  auto [oy, ny] = clampAxis(loY, hiY, nearY, limit);
+  // A cropped footprint can still be too many cells for a tall box.
+  while (u64(nx) * ny * nz > cellBudget && ny > 1) ny = std::max<u32>(1, ny / 2), oy = i64(std::floor(nearY / h)) - i64(ny / 2);
   nx = (nx + 3u) & ~3u; // 4 cells per RGBA8 texel along x
 
   g.origin = {ox, oy, oz};
   g.cells = {nx, ny, nz};
+  g.cell = h;
   g.tiles = std::max(1u, u32(std::ceil(std::sqrt(double(nz)))));
   const u32 rows = (nz + g.tiles - 1u) / g.tiles;
   g.width = g.tiles * (nx >> 2);
@@ -1029,7 +1071,7 @@ VolumeGrid HybridWater::buildGrid(const vec3& focus, u32 limit) const {
   VolumeGrid g = gridLayout(focus, limit);
   if (!g.width) return g;
   g.rgba.assign(size_t(g.width) * size_t(g.height) * 4, 0u);
-  const double h = set_.spacing;
+  const double h = g.cell > 0.0 ? g.cell : set_.spacing;
   const i64 ox = g.origin[0], oy = g.origin[1], oz = g.origin[2];
   const u32 nx = g.cells[0], ny = g.cells[1], nz = g.cells[2];
   const u32 tileW = nx >> 2;

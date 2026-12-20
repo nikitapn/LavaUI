@@ -62,8 +62,9 @@ struct GpuMeshParams {
   float spacing, quantum, radius;
   u32 faceCells;
   float eye[4]; // xyz: LOD centre, w: full-detail distance (0: no LOD)
+  float gridCell[4]; // x: optical grid cell size (m)
 };
-static_assert(sizeof(GpuMeshParams) == 96);
+static_assert(sizeof(GpuMeshParams) == 112);
 
 constexpr u32 kMeshBindings = 9; // 0: params, 1..6: solver buffers, 7: wet list, 8: publication
 
@@ -958,6 +959,7 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   out->grid.tiles = grid.tiles;
   out->grid.width = grid.width;
   out->grid.height = grid.height;
+  out->grid.cell = grid.cell;
   out->indexOffset = 32 + vertexBudget_ * 32;
   out->gridOffset = out->indexOffset + indexBudget_ * 4;
   const VkDeviceSize size = VkDeviceSize(out->gridOffset) + VkDeviceSize(grid.width) * grid.height * 4;
@@ -1009,6 +1011,7 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   mp.eye[1] = float(eye.y);
   mp.eye[2] = float(eye.z);
   mp.eye[3] = std::max(lodNear, 0.0f);
+  mp.gridCell[0] = float(grid.cell > 0.0 ? grid.cell : set.spacing);
   std::memcpy(meshParams_.mapped, &mp, sizeof(mp));
 
   // The solver's buffers move when they grow (reserve), so bind every call.

@@ -1015,3 +1015,59 @@ TEST(CmsHybridWater, GpuMeshLevelOfDetailKeepsTheSurface) {
   EXPECT_EQ(lod.againstNormals, 0u);
   EXPECT_EQ(test::gValidationErrors, 0);
 }
+
+TEST(CmsHybridWater, OpticalGridCoversAWideFloodFromAnyEye) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  // The renderer tints what lies behind water from this grid; water outside
+  // it draws clear. A 512 m flood once got a 256 m box around the eye, and a
+  // box centred on the eye's height when seen from high up.
+  auto valley = [](const vec3& p) {
+    const float bed = 0.01f * std::abs(float(p.z) - 256.0f) + 0.004f * float(p.x);
+    return float(p.y) - bed;
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.scanMinY = -16.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(valley, s, &test::headless().ctx);
+  hw.fillBox({0, 0, 0}, {512, 3, 512});
+  hw.advance(10);
+
+  for (const vec3 eye : {vec3(256, 300, 256), vec3(-200, 40, -200)}) {
+    auto draw = hw.buildDraw(eye, VK_QUEUE_FAMILY_IGNORED);
+    ASSERT_TRUE(draw);
+    const VolumeGrid& g = draw->grid;
+    std::vector<SurfaceVertex> v;
+    std::vector<u32> i;
+    std::vector<u8> bytes;
+    hw.gpuSwe()->readDraw(*draw, v, i, bytes);
+    const double h = g.cell;
+    // Columns (x, z) of the grid holding any water.
+    size_t wetColumns = 0;
+    const u32 nx = g.cells[0], ny = g.cells[1], nz = g.cells[2], tileW = nx >> 2;
+    for (u32 z = 0; z < nz; ++z)
+      for (u32 x = 0; x < nx; ++x) {
+        bool wet = false;
+        for (u32 y = 0; y < ny && !wet; ++y) {
+          const size_t tx = (z % g.tiles) * tileW + (x >> 2), ty = (z / g.tiles) * ny + y;
+          wet = bytes[(ty * g.width + tx) * 4 + (x & 3)] != 0;
+        }
+        wetColumns += wet;
+      }
+    const double expected = double(hw.stats().wetColumns) / (h * h);
+    std::printf("[optical grid] eye (%.0f, %.0f, %.0f): %u x %u x %u cells of %.0f m, x [%.0f, %.0f] y [%.0f, %.0f] "
+                "z [%.0f, %.0f], %zu wet columns (%.0f expected)\n",
+                float(eye.x), float(eye.y), float(eye.z), nx, ny, nz, h, double(g.origin[0]) * h,
+                double(g.origin[0] + i64(nx)) * h, double(g.origin[1]) * h, double(g.origin[1] + i64(ny)) * h,
+                double(g.origin[2]) * h, double(g.origin[2] + i64(nz)) * h, wetColumns, expected);
+    EXPECT_LE(double(g.origin[0]) * h, 0.0);
+    EXPECT_GE(double(g.origin[0] + i64(nx)) * h, 512.0);
+    EXPECT_LE(double(g.origin[2]) * h, 0.0);
+    EXPECT_GE(double(g.origin[2] + i64(nz)) * h, 512.0);
+    EXPECT_LE(double(g.origin[1]) * h, 1.0); // the water, not the eye
+    EXPECT_GE(double(g.origin[1] + i64(ny)) * h, 3.0);
+    EXPECT_GT(double(wetColumns), 0.9 * expected);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}

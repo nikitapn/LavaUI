@@ -58,6 +58,7 @@ struct VolumeGrid {
   std::array<i64, 3> origin{};
   std::array<u32, 3> cells{};
   u32 tiles = 0, width = 0, height = 0; // texels
+  double cell = 0.0; // cell size in metres; 0: the solver's spacing
   std::vector<u8> rgba;
   bool empty() const { return rgba.empty(); }
 };

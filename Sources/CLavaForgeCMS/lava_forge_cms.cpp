@@ -1515,7 +1515,9 @@ int32_t lf_cms_flood_take_draw(LFCmsFlood* flood, LFCmsFloodDraw* out) {
   out->grid.tiles = draw.grid.tiles;
   out->grid.width = draw.grid.width;
   out->grid.height = draw.grid.height;
-  out->grid.spacing = float(flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
+  // A hybrid grid can be coarser than its columns (HybridWater::gridLayout).
+  out->grid.spacing = float(draw.grid.cell > 0.0 ? draw.grid.cell
+                            : flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
   out->owner = flood->draw.release();
   return 1;
 }
@@ -1916,7 +1918,8 @@ const uint8_t* lf_cms_flood_grid(const LFCmsFlood* flood, LFCmsFloodGrid* out) {
     out->tiles = flood->grid.tiles;
     out->width = flood->grid.width;
     out->height = flood->grid.height;
-    out->spacing = float(flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
+    out->spacing = float(flood->grid.cell > 0.0 ? flood->grid.cell
+                         : flood->hybrid ? flood->hybrid->spacing() : flood->flow->spacing());
   }
   return flood->grid.rgba.data();
 }

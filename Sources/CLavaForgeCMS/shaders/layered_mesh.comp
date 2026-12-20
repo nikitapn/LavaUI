@@ -56,6 +56,7 @@ layout(std140, binding = 0) uniform MeshParams {
   float radius;      // planet datum radius
   uint  faceCells;   // planet cells per cube-face edge
   vec4  eye;         // xyz: LOD centre (the camera), w: full-detail distance (0: no LOD)
+  vec4  gridCell;    // x: the optical grid's cell size (m), a multiple of the column spacing
 };
 
 struct TileMeta {
@@ -446,19 +447,20 @@ void meshTile(int tid) {
 }
 
 // HybridWater::buildGrid, scattered from the columns rather than gathered per
-// cell: at level 0 a flat column is exactly one grid column.
+// cell: at level 0 a flat column falls in one grid column (the CPU samples a
+// coarse cell's centre column; here a coarse cell keeps its wettest).
 void gridTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
   const int col = lz * kSide + lx;
   const ivec4 key = meta[tid].key;
   const float area = colArea[uint(tid) * kCols + uint(col)];
-  const float h = spacing;
+  const float h = gridCell.x;
 
   if (planet == 0u) {
     if (key.w != 0) return; // the CPU grid samples level-0 tiles only
-    const int ix = key.y * kSide + lx - gridOrigin.x;
-    const int iz = key.z * kSide + lz - gridOrigin.z;
+    const int ix = int(floor((float(key.y * kSide + lx) + 0.5) * spacing / h)) - gridOrigin.x;
+    const int iz = int(floor((float(key.z * kSide + lz) + 0.5) * spacing / h)) - gridOrigin.z;
     if (ix < 0 || ix >= int(gridCells.x) || iz < 0 || iz >= int(gridCells.z)) return;
     for (uint k = 0u; k < kMaxLayers; ++k) {
       const uint li = layerIndex(tid, col, k);
