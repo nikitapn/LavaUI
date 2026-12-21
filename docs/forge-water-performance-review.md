@@ -37,6 +37,8 @@ levels without repeatedly reading entire basins or allocating a temporary map.
 | P1 | Heavier particles for heavy spouts | About 5× fewer particles in a big fall | Low | Done |
 | P1 | Sample only the neighbour bricks particles can reach, and never evict bricks in use | About 4× fewer terrain samples in a heavy fall | Low | Done |
 | P1 | Fetch the tiles landing water touches in one download | About 8 GPU round trips a tick down to 1 | Low | Done |
+| P1 | Grow the 2.5D solver's buffers by an eighth, not a half | 601 to 451 MiB for a million columns | Low | Done |
+| P1 | 2,048 splash grid bricks instead of 1,024 | Falls of 40 to 70 m stay on the grid; about 20 MiB more VRAM | Low | Done |
 | P3 | Merge the splash solver's submissions | Fewer GPU waits a tick; gain not measured | Medium | Proposed |
 | P2 | Splash terrain normals from the sampled grid, or sampling on the GPU | Fewer density samples per new brick | Medium to higher | Proposed |
 

@@ -25,7 +25,7 @@ public:
     double spacing = 1.0;          // 2.5D SWE base spacing (m)
     float  mpmDx = 0.5f;           // Tier 3 MLS-MPM splash grid spacing (m)
     u32    mpmMaxParticles = 131072;
-    u32    mpmMaxBricks = 1024;
+    u32    mpmMaxBricks = 2048;  // a 70 m fall reaches ~1,550; past the cap particles lose their grid
     u32    mpmMaxSdfBricks = 4096; // terrain cache cap (8 KiB a brick): a fall and the ring around it
     float  absorbTime = 0.25f;     // seconds calm MPM particles wait before absorbing into 2.5D
     double tick = 0.05;            // simulation tick (s)

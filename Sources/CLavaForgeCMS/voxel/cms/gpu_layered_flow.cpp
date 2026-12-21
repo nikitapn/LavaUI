@@ -389,7 +389,9 @@ void GpuLayeredFlow::submitSignal(VkCommandBuffer cmd, VkSemaphore signal) {
 
 void GpuLayeredFlow::reserve(u32 tileCount) {
   if (tileCount <= capacity_) return;
-  const u32 cap = std::max(tileCount, capacity_ + capacity_ / 2);
+  // An eighth to spare (at least 64 tiles). A tile is about 100 KiB of VRAM,
+  // so growing by half left up to 200 MiB idle on a million columns.
+  const u32 cap = tileCount + std::max(64u, tileCount / 8u);
   constexpr VkBufferUsageFlags storage =
       VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
 
