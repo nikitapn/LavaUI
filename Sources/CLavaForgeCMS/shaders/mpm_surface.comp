@@ -14,9 +14,11 @@
 //   PASS 1: one quad per crossing +x/+y/+z edge, from the vertices of the
 //           four cubes around it (the -x/-y/-z neighbours may be in other
 //           bricks).
-// Both append to the publication's counters (word 0 indices, word 5
-// vertices) with one atomic per brick, and write nothing past a budget: the
-// host rejects an overgrown publication and meshes that step on the CPU.
+//   PASS 2: one streak per falling particle (below), one invocation per
+//           particle, dispatched for the host's particle count.
+// All append to the publication's counters (word 0 indices, word 5
+// vertices) with one atomic per workgroup, and write nothing past a budget:
+// the host rejects an overgrown publication and meshes that step on the CPU.
 
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 8) in;
 layout(constant_id = 0) const uint PASS = 0u;
@@ -32,9 +34,12 @@ layout(std140, binding = 0) uniform SurfaceParams {
   uint vertexBudget;
   uint indexBudget;
   uint indexWord;   // word offset of the publication's index region
-  uint pad0, pad1, pad2;
+  uint particleCount;
+  uint pad1, pad2;
   vec4 origin;      // xyz: the solver's grid origin, w: dx
   vec4 isoValue;    // x: nodal mass of the surface (m^3)
+  vec4 eye;         // xyz: where streaks are seen from (the publication's focus)
+  vec4 streak;      // x: least speed (m/s), y: seconds of travel drawn, z: longest (m), w: m^3 per quantum
 };
 
 layout(std430, binding = 1) readonly buffer HashKeyBuf    { uint hashKeys[]; };
@@ -44,6 +49,7 @@ layout(std430, binding = 4) readonly buffer GridVelBuf    { vec4 gridVel[]; };
 layout(std430, binding = 5) readonly buffer ControlBuf    { uint ctrl[]; };
 layout(std430, binding = 6) buffer VertIdxBuf             { uint vertIdx[]; };
 layout(std430, binding = 7) buffer DrawBuf                { uint drawWords[]; };
+layout(std430, binding = 8) readonly buffer ParticleBuf   { vec4 particles[]; }; // 5 per particle (GpuMpmParticle)
 
 // mpm_splash.comp's brick hash, read-only here.
 uint packBrick(ivec3 b) {
@@ -94,7 +100,99 @@ uint vertexAt(ivec3 c) {
   return nb < 0 ? kNoVertex : vertIdx[uint(nb) * kBrickCells + cellIndex(c)];
 }
 
+// A falling particle drawn as a streak: the Surface Nets above need a cell's
+// worth of mass to show anything, and a stream thinner than a cell (a
+// trickle off a cliff narrows as it falls, A = Q / v) never has it. The
+// streak trails the particle by the distance it travels in streak.y
+// seconds, turned about its axis to face the eye, and is as wide as a
+// cylinder that long holding the particle's water: a particle stands for
+// that much of the stream, so a steady fall reads as a stream about as wide
+// as the real one. Its uv.y runs 1 to 2 across it, which flood.frag shades
+// as falling water rather than a surface. HybridWater::appendStreaks is the
+// CPU reference.
+bool streakOf(uint i, out vec3 head, out vec3 tail, out vec3 side, out vec3 n, out float w, out float wt) {
+  head = vec3(0.0);
+  tail = vec3(0.0);
+  side = vec3(0.0);
+  n = vec3(0.0);
+  w = 0.0;
+  wt = 0.0;
+  const vec4 pj = particles[i * 5u];
+  const vec4 va = particles[i * 5u + 1u];
+  const uint q = floatBitsToUint(particles[i * 5u + 2u].w);
+  const uint fl = floatBitsToUint(particles[i * 5u + 3u].w);
+  if ((fl & 1u) == 0u || va.w > 0.0) return false; // inactive, or settling into water
+  const float speed = length(va.xyz);
+  if (!(speed >= streak.x)) return false;
+  const vec3 a = va.xyz / speed;
+  const float len = min(speed * streak.y, streak.z);
+  const vec3 toEye = eye.xyz - pj.xyz;
+  vec3 s = cross(a, toEye);
+  const float sl = length(s);
+  if (!(sl > 1e-3 * length(toEye))) return false; // seen end-on
+  s /= sl;
+  side = s;
+  n = cross(s, a); // across the axis, toward the eye
+  w = clamp(sqrt(4.0 * float(q) * streak.w / (3.14159265 * len)), 0.02, origin.w);
+  wt = 0.35 * w;
+  head = pj.xyz;
+  tail = pj.xyz - a * len;
+  return true;
+}
+
+void putStreakVertex(uint v, vec3 p, vec3 n, float across) {
+  const uint w = 8u + v * 8u;
+  drawWords[w + 0u] = floatBitsToUint(p.x);
+  drawWords[w + 1u] = floatBitsToUint(p.y);
+  drawWords[w + 2u] = floatBitsToUint(p.z);
+  drawWords[w + 3u] = floatBitsToUint(n.x);
+  drawWords[w + 4u] = floatBitsToUint(n.y);
+  drawWords[w + 5u] = floatBitsToUint(n.z);
+  drawWords[w + 6u] = 0u;
+  drawWords[w + 7u] = floatBitsToUint(across);
+}
+
+shared uint sBaseI;
+
+void streaks() {
+  const uint lane = gl_LocalInvocationIndex;
+  const uint i = gl_WorkGroupID.x * 512u + lane;
+  if (lane == 0u) sCount = 0u;
+  barrier();
+  vec3 head, tail, side, n;
+  float w, wt;
+  const bool drawn = i < particleCount && streakOf(i, head, tail, side, n, w, wt);
+  uint local = 0u;
+  if (drawn) local = atomicAdd(sCount, 1u);
+  barrier();
+  if (lane == 0u && sCount > 0u) {
+    sBase = atomicAdd(drawWords[5], sCount * 4u);
+    sBaseI = atomicAdd(drawWords[0], sCount * 6u);
+  }
+  barrier();
+  if (!drawn) return;
+  const uint v = sBase + local * 4u;
+  const uint first = sBaseI + local * 6u;
+  if (v + 4u > vertexBudget || first + 6u > indexBudget) return;
+  putStreakVertex(v + 0u, head - side * (0.5 * w), n, 1.0);
+  putStreakVertex(v + 1u, head + side * (0.5 * w), n, 2.0);
+  putStreakVertex(v + 2u, tail + side * (0.5 * wt), n, 2.0);
+  putStreakVertex(v + 3u, tail - side * (0.5 * wt), n, 1.0);
+  // {0, 2, 1, 0, 3, 2}: wound to face n.
+  const uint iw = indexWord + first;
+  drawWords[iw + 0u] = v;
+  drawWords[iw + 1u] = v + 2u;
+  drawWords[iw + 2u] = v + 1u;
+  drawWords[iw + 3u] = v;
+  drawWords[iw + 4u] = v + 3u;
+  drawWords[iw + 5u] = v + 2u;
+}
+
 void main() {
+  if (PASS == 2u) {
+    streaks();
+    return;
+  }
   const uint b = gl_WorkGroupID.x;
   if (b >= min(ctrl[3], maxBricks)) return;
   const ivec3 coord = brickCoord[b].xyz;

@@ -3,7 +3,8 @@
 
 // Volumetric water's surface (lf_cms_flood_mesh), drawn with lake.vert: in
 // planet space, shaded as the lakes but facing along its own normal, so a
-// waterfall's sheet and a tunnel's flood are lit as the walls they are.
+// tunnel's flood is lit as the wall it is; a falling particle's streak (uv.y
+// past 0.5) is shaded as white water instead.
 // The ground behind it is already tinted by the water in between
 // (voxel_body.glsl's floodPath).
 
@@ -18,7 +19,31 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec3 vLocal;
 layout(location = 1) in vec3 vNormal;
+layout(location = 3) in vec2 vUv; // y: 0 a surface, 1..2 across a falling streak
 layout(location = 0) out vec4 outColor;
+
+// A falling splash particle's streak (CLavaForgeCMS mpm_surface.comp's
+// streakOf): a thin stream is white, aerated water, so it is lit as a rough,
+// pale body rather than mirrored as a surface, with light wrapped around it
+// the way it scatters through a stream, and fades to its edges, `body`.
+vec4 streakShade(vec3 hit, vec3 N, vec3 V, float body, float ambientScale) {
+  const vec3 albedo = vec3(0.82, 0.88, 0.9);
+  vec3 col = evalEnvironment(N, 1.0) * ambientScale * albedo * 0.5;
+  float NdotV = max(dot(N, V), 1e-4);
+  uint count = min(lightCount, 64u);
+  for (uint i = 0u; i < count; ++i) {
+    int kind;
+    vec3 L;
+    float dist;
+    vec3 radiance;
+    if (!evalLightVectors(lights[i], hit, kind, L, dist, radiance)) continue;
+    float wrap = clamp(dot(N, L) * 0.5 + 0.5, 0.0, 1.0);
+    col += evalDirectPBR(albedo, N, V, L, dist, lights[i].spotRadius.z, NdotV, wrap, 0.0, 0.6, 0.36,
+                         vec3(0.02), radiance, 1.0, 1.0);
+  }
+  float alpha = 0.8 * body;
+  return vec4(hdrEncode(col) * alpha, alpha); // premultiplied, as waterShadeNormal
+}
 
 void main() {
   // The planet's frame, with or without a sea (LFOcean::no_sea), or a flat
@@ -38,7 +63,9 @@ void main() {
   // (voxel_body.glsl's floodPath), and drawing it would darken the water
   // twice.
   bool below = dot(d, facing) > 0.0;
-  if (below && !(floodOn() && floodAt(floodEye.xyz) > 0.5)) discard;
+  // A streak faces the eye it was built for, a step ago: either side is it.
+  bool streak = vUv.y > 0.5;
+  if (below && !streak && !(floodOn() && floodAt(floodEye.xyz) > 0.5)) discard;
   // Where the flood runs into a lake or the sea, the lake's surface is the
   // water's: a flood sheet at or under its level would be blended over it a
   // second time (neither writes depth). Water in a cave under the lake's
@@ -53,6 +80,15 @@ void main() {
       if (above < 0.02 && (above >= 0.0 || waterDepthAt(vLocal, datum) > 0.0)) discard;
       shore = smoothstep(0.02, 1.0, above);
     }
+  }
+  if (streak) {
+    float across = 2.0 * (vUv.y - 1.5);
+    float body = 1.0 - across * across;
+    if (body <= 0.0) discard;
+    if (below) facing = -facing;
+    gl_FragDepth = max(gl_FragCoord.z - 3.0 / 16777216.0, 0.0);
+    outColor = streakShade(hit, facing, -d, body, max(pc.eye.w, 0.0));
+    return;
   }
   facing = normalize(mix(oceanUp(q), facing, shore));
   // As the lakes': three depth steps toward the eye so the floor under a

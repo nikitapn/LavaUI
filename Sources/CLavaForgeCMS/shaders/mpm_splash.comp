@@ -248,6 +248,22 @@ void main() {
     quadraticWeights(fx, w);
 
     ivec3 b0 = base >> 3;
+    // Off the grid (kCoordBias bricks either side of its origin): no brick
+    // will ever hold it, so it would hang where it is, unmoving and never
+    // absorbed, until such particles fill the pool and every new fall
+    // bypasses the solver (a 10 km planet with the origin at its centre).
+    // Hand its water back to the 2.5D water instead; HybridWater moves the
+    // origin to where splashes start, so this is only for strays.
+    if (packBrick(b0) == kEmptyKey || packBrick((base + ivec3(2)) >> 3) == kEmptyKey) {
+      uint idx = atomicAdd(ctrl[9], 1u);
+      if (idx < uint(surfParams.w)) {
+        absorbOut[idx].posQ = vec4(mp.posJ.xyz, mp.c0.w);
+        absorbOut[idx].velPad = vec4(mp.velAge.xyz, 0.0);
+        particles[p].c0.w = uintBitsToFloat(0u);
+        particles[p].c1.w = uintBitsToFloat(0u);
+      }
+      return;
+    }
     int brickIds[8];
     for (int k = 0; k < 8; ++k) {
       ivec3 bo = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);
@@ -381,6 +397,22 @@ void main() {
     quadraticWeights(fx, w);
 
     ivec3 b0 = base >> 3;
+    // Off the grid (kCoordBias bricks either side of its origin): no brick
+    // will ever hold it, so it would hang where it is, unmoving and never
+    // absorbed, until such particles fill the pool and every new fall
+    // bypasses the solver (a 10 km planet with the origin at its centre).
+    // Hand its water back to the 2.5D water instead; HybridWater moves the
+    // origin to where splashes start, so this is only for strays.
+    if (packBrick(b0) == kEmptyKey || packBrick((base + ivec3(2)) >> 3) == kEmptyKey) {
+      uint idx = atomicAdd(ctrl[9], 1u);
+      if (idx < uint(surfParams.w)) {
+        absorbOut[idx].posQ = vec4(mp.posJ.xyz, mp.c0.w);
+        absorbOut[idx].velPad = vec4(mp.velAge.xyz, 0.0);
+        particles[p].c0.w = uintBitsToFloat(0u);
+        particles[p].c1.w = uintBitsToFloat(0u);
+      }
+      return;
+    }
     int brickIds[8];
     for (int k = 0; k < 8; ++k) {
       ivec3 bo = ivec3(k & 1, (k >> 1) & 1, (k >> 2) & 1);

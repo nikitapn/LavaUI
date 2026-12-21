@@ -907,7 +907,7 @@ void compareDrawWithCpu(HybridWater& hw, const vec3& focus, bool flat, const cha
   std::vector<u8> grid;
   hw.gpuSwe()->readDraw(*draw, gv, gi, grid);
 
-  const VolumeSurface cpuMesh = hw.buildSurface();
+  const VolumeSurface cpuMesh = hw.buildSurface(&focus); // streaks face the same eye
   const VolumeGrid cpuGrid = hw.buildGrid(focus, 256);
   const auto gpu = summarize(gv, gi, flat);
   const auto cpu = summarize(toVertices(cpuMesh), cpuMesh.indices, flat);
@@ -999,6 +999,147 @@ TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
     hw.gpuSwe()->readDraw(*draw, v, i, bytes);
     checkMapDepths(hw, draw->grid, bytes, "planet sea, settled");
   }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// Water pouring off a 6 m cliff: the fall is the splash particles', each
+// drawn as a streak facing the eye, since a stream thinner than the splash
+// grid's cells never shows in its surface. The lip keeps only the front of
+// the sheet going over it, which used to stand 2 m tall on open cliffs and
+// face into the rock.
+TEST(CmsHybridWater, WaterGoingOverACliffFallsAsStreaks) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  auto ledge = terrainWithBlocks({{vec3(8, 0, 8), vec3(24, 6, 24)}}, {});
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.scanMinY = -2.0;
+  s.scanMaxY = 24.0;
+  s.meshLodNear = 0.0f;
+  HybridWater hw(ledge, s, &test::headless().ctx);
+  hw.activateBox(0, 0, 32, 32);
+  hw.fillBox({8, 6, 8}, {24, 7, 24});
+  hw.advance(10);
+  ASSERT_GT(hw.stats().mpmParticles, 0u);
+
+  const vec3 eye(16.0f, 3.0f, -20.0f); // in front of the z = 8 face
+  std::vector<SurfaceVertex> verts;
+  std::vector<u32> idx;
+  hw.buildSurfaceInto(verts, idx, &eye);
+  size_t streakVerts = 0, facing = 0, falling = 0;
+  float lipTop = -1e30f;
+  for (const auto& v : verts) {
+    const vec3 p(v.position[0], v.position[1], v.position[2]);
+    const vec3 n(v.normal[0], v.normal[1], v.normal[2]);
+    if (v.uv[1] > 0.5f) {
+      ++streakVerts;
+      facing += float(hlslpp::dot(n, eye - p)) > 0.0f;
+      const bool outside = p.x < 8.0f || p.x > 24.0f || p.z < 8.0f || p.z > 24.0f;
+      falling += outside && p.y > 0.0f && p.y < 7.5f;
+    } else if (std::abs(float(n.y)) < 0.1f) {
+      lipTop = std::max(lipTop, float(p.y)); // a lip curtain
+    }
+  }
+  std::printf("[streaks] %zu particles: %zu streak vertices, %zu facing the eye, %zu over the drop; lip curtains "
+              "reach %.2f m\n",
+              size_t(hw.stats().mpmParticles), streakVerts, facing, falling, lipTop);
+  ASSERT_GT(streakVerts, 0u);
+  EXPECT_EQ(streakVerts % 4, 0u);
+  EXPECT_EQ(facing, streakVerts);
+  EXPECT_GT(falling, streakVerts / 2);
+  EXPECT_LT(lipTop, 6.0f + 1.0f); // the sheet over the lip, not 2 m of wall
+  EXPECT_EQ(hw.buildSurface().indices.size() + streakVerts / 4 * 6, idx.size()); // none without an eye
+
+  // The GPU draws the same. Only the mesh: particles landing reach the CPU
+  // tiles a tick before the GPU's, which the optical map shows.
+  auto draw = hw.buildDraw(eye, VK_QUEUE_FAMILY_IGNORED);
+  ASSERT_TRUE(draw);
+  std::vector<SurfaceVertex> gv;
+  std::vector<u32> gi;
+  std::vector<u8> grid;
+  hw.gpuSwe()->readDraw(*draw, gv, gi, grid);
+  size_t gpuStreakVerts = 0;
+  for (const auto& v : gv) gpuStreakVerts += v.uv[1] > 0.5f;
+  const auto gpu = summarize(gv, gi, false);
+  const auto cpu = summarize(verts, idx, false);
+  EXPECT_EQ(gpuStreakVerts, streakVerts);
+  EXPECT_EQ(gpu.badIndex, 0u);
+  EXPECT_EQ(gpu.triangles, cpu.triangles);
+  EXPECT_EQ(gpu.againstNormals, 0u);
+  EXPECT_EQ(cpu.againstNormals, 0u);
+  EXPECT_NEAR(gpu.area, cpu.area, 1e-3 * cpu.area);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
+// On a 10 km planet every surface is 10 km from the centre, where the
+// splash grid's origin used to stay: it reaches about 2 km, so every
+// particle sat off the grid, frozen and never absorbed, until they filled
+// the pool and every fall went straight into the 2.5D water. The grid now
+// moves to where splashes start, and a particle still off it is handed back.
+TEST(CmsHybridWater, SplashesFallOnABigPlanet) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  constexpr float R = 10000.0f;
+  // A 15 m plateau around +X with a sheer edge 18 m out. Samples are
+  // counted: the splash solver's terrain cache used to be filled from boxes
+  // around every spout, more than it holds, and re-sampled every tick.
+  auto samples = std::make_shared<std::atomic<u64>>(0);
+  DensityFn planet = [samples](const vec3& p) {
+    samples->fetch_add(1, std::memory_order_relaxed);
+    const float r = float(hlslpp::length(p));
+    const float ang = std::acos(std::clamp(float(p.x) / r, -1.0f, 1.0f));
+    return (r - R) - (ang < 18.0f / R ? 15.0f : 0.0f);
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.planet = true;
+  s.planetRadius = R;
+  s.scanMinY = -32.0;
+  s.scanMaxY = 48.0;
+  s.meshLodNear = 0.0f;
+  HybridWater hw(planet, s, &test::headless().ctx);
+  hw.pourSphere(vec3(R + 16.0f, 0.0f, 0.0f), 8.0f);
+  const vec3 eye(R + 8.0f, 0.0f, 40.0f);
+  float fastest = 0.0f;
+  size_t streaks = 0;
+  u64 lateSamples = 0;
+  for (int i = 0; i < 80; ++i) {
+    const u64 before = samples->load();
+    hw.advance(1);
+    if (i >= 60) lateSamples += samples->load() - before;
+    fastest = std::max(fastest, float(hw.mpm()->stats().maxSpeed));
+    if (i % 20 == 19) {
+      std::vector<SurfaceVertex> v;
+      std::vector<u32> idx;
+      hw.buildSurfaceInto(v, idx, &eye);
+      size_t n = 0;
+      for (const auto& x : v) n += x.uv[1] > 0.5f;
+      streaks = std::max(streaks, n / 4);
+    }
+  }
+  std::printf("[big planet] %u particles now, fastest %.1f m/s, up to %zu streaks; %.0f terrain samples a tick "
+              "once falling, %u terrain bricks cached\n",
+              hw.stats().mpmParticles, fastest, streaks, double(lateSamples) / 20.0, hw.mpm()->sdfBrickCount());
+  // Steady: only the bricks the fall newly reaches, a few a tick at most
+  // (512 nodes each, some with a gradient), not the whole corridor.
+  EXPECT_LT(lateSamples / 20, u64(150000)); // ~30k now; ~690k when it thrashed
+  EXPECT_GT(fastest, 10.0f); // falling 15 m, not frozen
+  EXPECT_GT(streaks, 100u);
+  checkExactHybridBudget(hw);
+
+  // A particle that does land off the grid goes back to the 2.5D water.
+  const u32 before = hw.stats().mpmParticles;
+  GpuMpmSplash::Particle stray;
+  stray.pos = vec3(-R - 5.0f, 0.0f, 0.0f); // the far side: 20 km from the grid
+  stray.waterQ = 4096;
+  hw.mpm()->spawnParticles({stray});
+  hw.advance(2);
+  std::vector<GpuMpmSplash::Particle> parts = hw.mpm()->downloadParticles();
+  size_t farAway = 0;
+  for (const auto& p : parts) farAway += (p.flags & 1u) && float(p.pos.x) < 0.0f;
+  EXPECT_EQ(farAway, 0u) << before << " particles before";
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 

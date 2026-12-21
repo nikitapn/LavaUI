@@ -221,12 +221,16 @@ namespace {
 // mpm_surface.comp's SurfaceParams (std140).
 struct GpuSurfaceParams {
   u32 hashMask, maxBricks, vertexBudget, indexBudget;
-  u32 indexWord, pad0, pad1, pad2;
+  u32 indexWord, particleCount, pad1, pad2;
   float origin[4]; // xyz: grid origin, w: dx
   float iso[4];    // x: nodal mass of the surface
+  float eye[4];    // xyz: where streaks are seen from
+  float streak[4]; // least speed, seconds drawn, longest, m^3 per quantum
 };
-static_assert(sizeof(GpuSurfaceParams) == 64);
-constexpr u32 kSurfBindings = 8; // 0: params, 1..5: bricks, 6: vertex index, 7: publication
+static_assert(sizeof(GpuSurfaceParams) == 96);
+// 0: params, 1..5: bricks, 6: vertex index, 7: publication, 8: particles
+constexpr u32 kSurfBindings = 9;
+constexpr u32 kSurfPasses = 3; // dual vertices, quads, streaks
 } // namespace
 
 void GpuMpmSplash::initSurface() {
@@ -252,7 +256,7 @@ void GpuMpmSplash::initSurface() {
   VkShaderModule mod = VK_NULL_HANDLE;
   check(vkCreateShaderModule(ctx_.device, &mi, nullptr, &mod), "surface shader module");
   constexpr VkSpecializationMapEntry entry{0, 0, sizeof(u32)};
-  for (u32 pass = 0; pass < 2; ++pass) {
+  for (u32 pass = 0; pass < kSurfPasses; ++pass) {
     VkSpecializationInfo spec{1, &entry, sizeof(pass), &pass};
     VkComputePipelineCreateInfo ci{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -288,7 +292,7 @@ void GpuMpmSplash::initSurface() {
 }
 
 void GpuMpmSplash::recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize drawBytes, u32 vertexBudget,
-                                 u32 indexBudget, u32 indexWord) {
+                                 u32 indexBudget, u32 indexWord, const vec3* eye) {
   if (!hasSurfaceBricks()) return;
   GpuSurfaceParams sp{};
   sp.hashMask = set_.hashSize - 1u;
@@ -301,6 +305,16 @@ void GpuMpmSplash::recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSiz
   sp.origin[2] = set_.gridOrigin.z;
   sp.origin[3] = set_.dx;
   sp.iso[0] = 0.25f * set_.dx * set_.dx * set_.dx; // HybridWater::appendMpmSurface's iso
+  sp.particleCount = eye ? particleCount_ : 0u;
+  if (eye) {
+    sp.eye[0] = eye->x;
+    sp.eye[1] = eye->y;
+    sp.eye[2] = eye->z;
+  }
+  sp.streak[0] = kStreakMinSpeed;
+  sp.streak[1] = kStreakTime;
+  sp.streak[2] = kStreakMaxLength;
+  sp.streak[3] = float(kQuantum);
   std::memcpy(surfParams_.mapped, &sp, sizeof(sp));
 
   // The solver's buffers can move (setDensity, surfaceMapTarget): bind each call.
@@ -310,6 +324,7 @@ void GpuMpmSplash::recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSiz
   for (u32 i = 0; i < 5; ++i) info[1 + i] = {device_[bricks[i]].buffer, 0, device_[bricks[i]].size};
   info[6] = {vertIdx_.buffer, 0, vertIdx_.size};
   info[7] = {draw, 0, drawBytes};
+  info[8] = {device_[B_PARTICLES].buffer, 0, device_[B_PARTICLES].size};
   VkWriteDescriptorSet writes[kSurfBindings]{};
   for (u32 i = 0; i < kSurfBindings; ++i) {
     writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
@@ -330,6 +345,12 @@ void GpuMpmSplash::recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSiz
   for (u32 pass = 0; pass < 2; ++pass) {
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surfPasses_[pass]);
     vkCmdDispatchIndirect(cmd, device_[B_CTRL].buffer, 0);
+    barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+  }
+  if (sp.particleCount > 0) {
+    vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, surfPasses_[2]);
+    vkCmdDispatch(cmd, (sp.particleCount + 511u) / 512u, 1, 1);
     barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
             VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
   }
@@ -464,6 +485,20 @@ void GpuMpmSplash::clearSdfCache() {
   sdfTableDirty_ = true;
 }
 
+bool GpuMpmSplash::gridNear(const vec3& p, float margin) const {
+  const vec3 d = hlslpp::abs(p - set_.gridOrigin);
+  return float(hlslpp::max(d.x, hlslpp::max(d.y, d.z))) <= margin;
+}
+
+void GpuMpmSplash::moveGridOrigin(const vec3& near) {
+  const float span = float(kBrickSide) * set_.dx;
+  const vec3 origin(std::floor(float(near.x) / span) * span, std::floor(float(near.y) / span) * span,
+                    std::floor(float(near.z) / span) * span);
+  if (float(hlslpp::length(origin - set_.gridOrigin)) == 0.0f) return;
+  set_.gridOrigin = origin;
+  clearSdfCache();
+}
+
 void GpuMpmSplash::flushSdfTable() {
   if (!sdfTableDirty_) return;
   std::fill(sdfHashKey_.begin(), sdfHashKey_.end(), kEmptyKey);
@@ -503,7 +538,6 @@ void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi,
   density_ = std::move(density);
   if (!density_) return;
 
-  const u32 maxSlots = std::max(1u, set_.maxSdfBricks);
   const float span = float(kBrickSide) * set_.dx;
   const i32 bx0 = i32(std::floor((float(lo.x) - float(set_.gridOrigin.x)) / span)) - 1;
   const i32 by0 = i32(std::floor((float(lo.y) - float(set_.gridOrigin.y)) / span)) - 1;
@@ -512,13 +546,8 @@ void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi,
   const i32 by1 = i32(std::floor((float(hi.y) - float(set_.gridOrigin.y)) / span)) + 1;
   const i32 bz1 = i32(std::floor((float(hi.z) - float(set_.gridOrigin.z)) / span)) + 1;
 
-  struct Candidate {
-    i32 bx, by, bz;
-    u32 key;
-    float dist2;
-  };
   const vec3 mid = 0.5f * (lo + hi);
-  std::vector<Candidate> cands;
+  std::vector<SdfCandidate> cands;
   for (i32 bz = bz0; bz <= bz1; ++bz)
     for (i32 by = by0; by <= by1; ++by)
       for (i32 bx = bx0; bx <= bx1; ++bx) {
@@ -529,11 +558,53 @@ void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi,
         const vec3 d = c - mid;
         cands.push_back({bx, by, bz, key, float(d.x * d.x + d.y * d.y + d.z * d.z)});
       }
+  sampleSdf(std::move(cands), {});
+}
+
+void GpuMpmSplash::ensureSdfWhereParticles(DensityFn density) {
+  density_ = std::move(density);
+  if (!density_ || activeBricks_.empty()) return;
+  // The bricks particles stand in, and a ring around them: a particle moves
+  // under a metre a tick and P2G reaches one node past its cell, so the
+  // ring holds whatever it can reach before the next call. Sampling boxes
+  // around each spout instead asked for thousands of bricks of air and
+  // rock, more than the cache holds, so every tick evicted and re-sampled
+  // them (the whole of a 1.5 s step in a cave on a 10 km planet).
+  HashMap<u32, u8> want;
+  want.reserve(activeBricks_.size() * 4);
+  for (const auto& b : activeBricks_) {
+    for (i32 dz = -1; dz <= 1; ++dz)
+      for (i32 dy = -1; dy <= 1; ++dy)
+        for (i32 dx = -1; dx <= 1; ++dx) {
+          const u32 key = packBrick(b[0] + dx, b[1] + dy, b[2] + dz);
+          if (key == kEmptyKey) continue;
+          const u8 ring = (dx | dy | dz) != 0 ? 1u : 0u;
+          auto [it, fresh] = want.emplace(key, ring);
+          if (!fresh) it->second = std::min(it->second, ring);
+        }
+  }
+  std::vector<SdfCandidate> cands;
+  std::vector<u32> keep; // cached and wanted: never evicted for the others
+  for (const auto& [key, ring] : want) {
+    if (const auto it = sdfKeyToSlot_.find(key); it != sdfKeyToSlot_.end()) {
+      keep.push_back(it->second);
+      continue;
+    }
+    const i32 bx = i32(key & 1023u) - kCoordBias, by = i32((key >> 10) & 1023u) - kCoordBias,
+              bz = i32((key >> 20) & 1023u) - kCoordBias;
+    cands.push_back({bx, by, bz, key, float(ring)});
+  }
+  sampleSdf(std::move(cands), keep);
+}
+
+void GpuMpmSplash::sampleSdf(std::vector<SdfCandidate> cands, const std::vector<u32>& keep) {
   if (cands.empty()) return;
+  const u32 maxSlots = std::max(1u, set_.maxSdfBricks);
   if (cands.size() > maxSlots) {
-    // Keep the bricks closest to the requested center when the box exceeds the cache cap.
+    // Keep the bricks closest to the requested center (or the particles' own
+    // bricks before their ring) when the request exceeds the cache cap.
     std::nth_element(cands.begin(), cands.begin() + maxSlots, cands.end(),
-                     [](const Candidate& a, const Candidate& b) { return a.dist2 < b.dist2; });
+                     [](const SdfCandidate& a, const SdfCandidate& b) { return a.dist2 < b.dist2; });
     cands.resize(maxSlots);
   }
 
@@ -544,6 +615,8 @@ void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi,
   std::vector<Job> jobs;
   jobs.reserve(cands.size());
   std::vector<u8> usedInBatch(maxSlots, 0u);
+  for (u32 slot : keep)
+    if (slot < maxSlots) usedInBatch[slot] = 1u;
 
   // First pass: bind candidates that already own a slot so eviction never overwrites them.
   std::vector<size_t> needAlloc;
@@ -882,7 +955,11 @@ void GpuMpmSplash::clearParticles() {
 }
 
 void GpuMpmSplash::advance(u32 ticks) {
-  if (!ticks || !particleCount_) return;
+  if (!ticks || !particleCount_) {
+    activeBricks_.clear();
+    return;
+  }
+  ensureReadback(kCoordsAt + VkDeviceSize(set_.maxBricks) * 16);
   if (sdfTableDirty_) flushSdfTable();
   const auto start = std::chrono::steady_clock::now();
 
@@ -1000,6 +1077,9 @@ void GpuMpmSplash::advance(u32 ticks) {
               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
       const VkBufferCopy cp{0, 0, 11 * sizeof(u32)};
       vkCmdCopyBuffer(cmd_, device_[B_CTRL].buffer, readback_.buffer, 1, &cp);
+      // The bricks particles stand in, for ensureSdfWhereParticles.
+      const VkBufferCopy cc{0, kCoordsAt, VkDeviceSize(set_.maxBricks) * 16};
+      vkCmdCopyBuffer(cmd_, device_[B_BRICK_COORD].buffer, readback_.buffer, 1, &cc);
       barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
               VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
     }
@@ -1008,6 +1088,12 @@ void GpuMpmSplash::advance(u32 ticks) {
   }
 
   const auto* c = static_cast<const u32*>(readback_.mapped);
+  {
+    const u32 n = std::min(c[3], set_.maxBricks);
+    const auto* coords = reinterpret_cast<const i32*>(static_cast<const u8*>(readback_.mapped) + kCoordsAt);
+    activeBricks_.resize(n);
+    for (u32 i = 0; i < n; ++i) activeBricks_[i] = {coords[4 * i], coords[4 * i + 1], coords[4 * i + 2]};
+  }
   stats_.activeBricks = c[3];
   stats_.overflowBricks = c[4];
   stats_.storedQuanta = (u64(c[6]) << 32) | u64(c[5]);

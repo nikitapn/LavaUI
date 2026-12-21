@@ -1822,11 +1822,37 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
             flood->indices.clear();
             flood->grid = {};
           } else {
-            hw.buildSurfaceInto(flood->hybridVertices, flood->indices);
+            hw.buildSurfaceInto(flood->hybridVertices, flood->indices, &focus);
             flood->grid = hw.buildGrid(focus, 256);
           }
           flood->published = true;
           flood->publishedFocus = focus;
+        }
+
+        // LAVA_FORGE_WATER_LOG=1: once a second, what the splash solver
+        // holds and how much of it falls fast enough to draw as streaks,
+        // for telling "nothing falls" from "nothing is drawn" in a scene.
+        static const bool waterLog = [] {
+          const char* e = std::getenv("LAVA_FORGE_WATER_LOG");
+          return e && e[0] == '1';
+        }();
+        if (waterLog && flood->tick % std::max<u64>(1, u64(std::lround(1.0 / hw.settings().tick))) == 0) {
+          size_t fast = 0;
+          float fastest = 0.0f;
+          if (auto* mpm = hw.mpm()) {
+            for (const auto& p : mpm->downloadParticles()) {
+              const float v = float(hlslpp::length(p.vel));
+              fastest = std::max(fastest, v);
+              fast += (p.flags & 1u) && p.submergeAge <= 0.0f && v >= cms::GpuMpmSplash::kStreakMinSpeed;
+            }
+          }
+          std::fprintf(stderr,
+                       "[water] tick %llu: %u particles, %zu fast enough to streak (fastest %.1f m/s); %.3f m^3 "
+                       "handed to particles in all; max speed %.1f m/s; drawn on the %s; eye %.1f %.1f %.1f\n",
+                       static_cast<unsigned long long>(flood->tick), hw.stats().mpmParticles, fast, fastest,
+                       hw.swe().dropped(), hw.stats().maxSpeed,
+                       flood->draw ? "GPU" : (flood->republished ? "CPU" : "last publication"), float(focus.x), float(focus.y),
+                       float(focus.z));
         }
 
         const auto& st = hw.stats();

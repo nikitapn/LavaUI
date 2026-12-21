@@ -89,6 +89,26 @@ void HybridWater::ensureMpmSdfAround(const vec3& lo, const vec3& hi) {
   mpm_->ensureSdf(density_, lo, hi);
 }
 
+// Splashes about to start at `p`: keep them on the splash solver's grid.
+// It reaches about 2 km either side of its origin, which stays where it is
+// while splashes start within half of that (a stream and its landing). On a
+// planet it used to stay at the centre, 10 km from any surface: every
+// particle sat off the grid, frozen, until they filled the pool.
+void HybridWater::centreSplashOn(const vec3& p) {
+  if (!mpm_) return;
+  const float reach = float(GpuMpmSplash::kGridReachBricks) * float(GpuMpmSplash::kBrickSide) * set_.mpmDx;
+  if (mpm_->gridNear(p, 0.5f * reach)) return;
+  mpm_->moveGridOrigin(p);
+  // The terrain cache went with the old origin: sample it again where
+  // splashes still fly, if that is a compact region (pourSphere and
+  // emitDropsToMpm sample around what they spawn next).
+  if (float(splashLo_.x) <= float(splashHi_.x)) {
+    const vec3 ext = splashHi_ - splashLo_;
+    if (float(ext.x) <= 128.0f && float(ext.y) <= 128.0f && float(ext.z) <= 128.0f)
+      ensureMpmSdfAround(splashLo_, splashHi_);
+  }
+}
+
 bool HybridWater::hasAnyWater() const {
   return swe_->hasAnyWater() || (mpm_ && mpm_->particleCount() > 0) || emitterPendingQ_ > 0;
 }
@@ -115,6 +135,7 @@ double HybridWater::pourSphere(const vec3& center, float radius) {
         const float len = float(hlslpp::length(center));
         if (len > 1e-4f) down = -(center / len);
       }
+      centreSplashOn(center);
       const vec3 fallEnd = center + down * 16.0f;
       const vec3 lo = hlslpp::min(center, fallEnd) - vec3(radius + 4.0f);
       const vec3 hi = hlslpp::max(center, fallEnd) + vec3(radius + 4.0f);
@@ -242,6 +263,7 @@ void HybridWater::emitDropsToMpm() {
   std::vector<GpuMpmSplash::Particle> toSpawn;
   // Track per-emitter landing corridors (never merge distant planet waterfalls into one giant AABB!).
   std::vector<std::pair<vec3, vec3>> emitterBoxes;
+  std::vector<vec3> spouts; // where particles start this tick
 
   for (auto it = emitters_.begin(); it != emitters_.end();) {
     auto& em = it->second;
@@ -254,8 +276,20 @@ void HybridWater::emitDropsToMpm() {
     const vec3 baseVel = em.velSum * invW;
     bool spawnedAny = false;
 
+    // A heavy stream in particles of the usual size is tens of thousands in
+    // flight (90 m^3/s off a cave's lip: 60k). Past kSpoutParticles a tick,
+    // a spout's particles carry more each, up to kMaxWeight times the usual,
+    // so their count stops growing with the flow. Mass and volume both come
+    // from a particle's water (mpm_splash.comp's vol0), so the stream keeps
+    // its density, sampled more coarsely, and its streaks grow wider.
+    constexpr u64 kSpoutParticles = 2;
+    constexpr u64 kMaxWeight = 8;
+    const u64 perParticle =
+        std::clamp<u64>((em.waterQ + kSpoutParticles - 1) / kSpoutParticles, targetQ * 2, targetQ * 2 * kMaxWeight);
+
     while (em.waterQ >= targetQ) {
-      const u32 chunk = u32(std::min<u64>(em.waterQ, targetQ * 2));
+      const u32 chunk = u32(std::min<u64>(em.waterQ, perParticle));
+      if (mpm_ && toSpawn.empty()) centreSplashOn(basePos);
       if (mpm_ && toSpawn.size() < mpm_->freeSlots()) {
         // Slight sub-cell jitter spreads a portal spout into a natural stream.
         const vec3 jitter(randSigned(jitterSeq_) * 0.25f * set_.mpmDx,
@@ -283,6 +317,7 @@ void HybridWater::emitDropsToMpm() {
         const float len = float(hlslpp::length(basePos));
         if (len > 1e-4f) down = -(basePos / len);
       }
+      spouts.push_back(basePos);
       const vec3 sLo = hlslpp::min(basePos, basePos + down * 16.0f) - vec3(6.0f);
       const vec3 sHi = hlslpp::max(basePos, basePos + down * 16.0f) + vec3(6.0f);
       // Merge only with an existing box if nearby (< 32 m apart).
@@ -310,8 +345,10 @@ void HybridWater::emitDropsToMpm() {
   }
 
   if (!toSpawn.empty() && mpm_) {
+    // Terrain only around the spouts: where the particles go after that,
+    // advance samples (GpuMpmSplash::ensureSdfWhereParticles).
+    for (const vec3& p : spouts) ensureMpmSdfAround(p - vec3(2.0f), p + vec3(2.0f));
     for (const auto& [sLo, sHi] : emitterBoxes) {
-      ensureMpmSdfAround(sLo, sHi);
       swe_->activateBox3D({double(sLo.x) - 4.0, double(sLo.y) - 4.0, double(sLo.z) - 4.0},
                           {double(sHi.x) + 4.0, double(sHi.y) + 4.0, double(sHi.z) + 4.0});
       noteSplash(sLo, sHi);
@@ -432,6 +469,7 @@ void HybridWater::advance(u32 ticks) {
       const auto tMpm0 = std::chrono::steady_clock::now();
       updateMpmSurfaceProxy();
       mpm_->advance(1);
+      if (density_) mpm_->ensureSdfWhereParticles(density_);
       absorbMpmToSwe();
       mpmMsSum += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tMpm0).count();
     }
@@ -457,10 +495,10 @@ u64 HybridWater::storedQuanta() const {
   return swe_->storedQuanta() + mpmStoredQuanta() + emitterPendingQ_;
 }
 
-VolumeSurface HybridWater::buildSurface() const {
+VolumeSurface HybridWater::buildSurface(const vec3* eye) const {
   std::vector<SurfaceVertex> vertices;
   std::vector<u32> indices;
-  buildSurfaceInto(vertices, indices);
+  buildSurfaceInto(vertices, indices, eye);
   VolumeSurface out;
   out.positions.resize(vertices.size());
   out.normals.resize(vertices.size());
@@ -473,7 +511,8 @@ VolumeSurface HybridWater::buildSurface() const {
   return out;
 }
 
-void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const {
+void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices,
+                                   const vec3* eye) const {
   vertices.clear();
   indices.clear();
   if (!hasAnyWater()) {
@@ -482,7 +521,7 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
   }
   constexpr float kVisDepth = 0.01f;
 
-  // 1) Tier 2: Smooth 2.5D Multi-Layer heightfield quads + vertical DROP exit curtains.
+  // 1) Tier 2: Smooth 2.5D Multi-Layer heightfield quads + vertical drop curtains at the lips.
   // Download ONLY awake wet tiles (never dry or sleeping tiles!), and cache each tile's mesh.
   if (swe_->hasAnyWater()) {
     swe_->syncWetTiles();
@@ -588,6 +627,24 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       activeMeshes.push_back(&cached);
     }
 
+    // A layer's floor in a column that may sit across a +X/+Z tile edge (NaN
+    // with no tile there): where a lip curtain's water lands
+    // (layered_mesh.comp's curtain and kCurtainDrop).
+    constexpr float kCurtainDrop = 1.0f;
+    const auto floorAt = [&](u32 tid, i32 lx, i32 lz, u32 k) -> float {
+      if (lx >= LayeredFlow::kTileSide) {
+        tid = tiles[tid].near[0];
+        lx = 0;
+      }
+      if (tid == LayeredFlow::kNone) return std::numeric_limits<float>::quiet_NaN();
+      if (lz >= LayeredFlow::kTileSide) {
+        tid = tiles[tid].near[2];
+        lz = 0;
+      }
+      if (tid == LayeredFlow::kNone || k >= LayeredFlow::kMaxLayers) return std::numeric_limits<float>::quiet_NaN();
+      return (*tiles[tid].layers)[u32(lz * LayeredFlow::kTileSide + lx) * LayeredFlow::kMaxLayers + k].floorY;
+    };
+
     // Mesh all dirty wet tiles in parallel across CPU cores.
     parallelFor(dirtyJobs.size(), [&](size_t j) {
       const u32 tid = dirtyJobs[j].tid;
@@ -600,8 +657,8 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
       // own, so a flood carried 4x the vertices through meshing, the copy and
       // the upload. Each of the 17x17 corners keeps a short chain, one vertex
       // per water sheet through it (layered columns stack several), matched
-      // by height to the millimetre. Corners pushed into a rock wall, and drop
-      // curtains, keep vertices of their own: their positions are not the
+      // by height to the millimetre. Corners pushed into a rock wall, and
+      // drop curtains, keep vertices of their own: their positions are not the
       // corner's. Normals are summed and normalised once the tile is done, so
       // shared corners shade smoothly.
       constexpr u32 kNoVertex = ~u32(0);
@@ -728,18 +785,22 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
             }
           }
 
-          // Emit vertical exit-curtain quads at active DROP portals (e.g. wall tunnel mouth).
+          // The front of the sheet going over a drop's lip, facing the
+          // lower side: layered_mesh.comp's curtain.
           for (u32 axis = 0; axis < 2; ++axis) {
             const auto* ps = &(*v.portals)[(axis * LayeredFlow::kTileCols + c) * LayeredFlow::kMaxPortals];
             for (u32 p = 0; p < LayeredFlow::kMaxPortals; ++p) {
               const auto& P = ps[p];
               if (!(P.flags & LayeredFlow::kPortalValid) || std::abs(P.fluxQ) < 1e-3f) continue;
-              const bool dropB = (P.flags & LayeredFlow::kPortalDropB) != 0 && P.fluxQ > 0.0f;
-              const bool dropA = (P.flags & LayeredFlow::kPortalDropA) != 0 && P.fluxQ < 0.0f;
-              if (!dropA && !dropB) continue;
+              const bool toB = P.fluxQ > 0.0f;
+              const float below = toB ? floorAt(tid, lx + (axis == 0 ? 1 : 0), lz + (axis == 1 ? 1 : 0), P.layerB)
+                                      : floorAt(tid, lx, lz, P.layerA);
+              if (!(below < P.sillY - kCurtainDrop)) continue;
+              const float qw = std::abs(P.fluxQ) / std::max(h, 1e-3f);
+              const float sheet = std::cbrt(qw * qw / 9.81f);
               const float y0 = P.sillY;
-              const float y1 = std::min(P.lintelY, y0 + std::min(P.lintelY - P.sillY, 2.0f));
-              if (y1 <= y0 + 0.05f) continue;
+              const float y1 = std::min(P.lintelY, y0 + std::min(sheet, 2.0f));
+              if (y1 <= y0 + 0.02f) continue;
 
               vec3 q0, q1, q2, q3;
               if (axis == 0) {
@@ -756,9 +817,14 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
               vec3 n = hlslpp::cross(q1 - q0, q2 - q0);
               const float nLen = float(hlslpp::length(n));
               n = nLen > 1e-6f ? n / nLen : vec3(0.0f, 1.0f, 0.0f);
-              if (dropA) n = -n;
+              // The quad's own normal points back into this column on an X
+              // face and into the neighbour on a Z face; turn it (winding
+              // too) to the lower side.
+              const bool flip = (axis == 0) == toB;
+              if (flip) n = -n;
               const u32 a = newVertex(q0, n), b = newVertex(q1, n), c = newVertex(q2, n), d = newVertex(q3, n);
-              cached.indices.insert(cached.indices.end(), {a, b, c, a, c, d});
+              if (flip) cached.indices.insert(cached.indices.end(), {a, d, c, a, c, b});
+              else cached.indices.insert(cached.indices.end(), {a, b, c, a, c, d});
             }
           }
         }
@@ -793,6 +859,43 @@ void HybridWater::buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::ve
   }
 
   appendMpmSurface(vertices, indices);
+  if (eye) appendStreaks(vertices, indices, *eye);
+}
+
+// mpm_surface.comp's streakOf and streaks: each falling particle as a streak
+// facing the eye. See there for why and how it is sized.
+void HybridWater::appendStreaks(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices,
+                                const vec3& eye) const {
+  if (!mpm_ || mpm_->particleCount() == 0) return;
+  const float dx = set_.mpmDx;
+  for (const auto& p : mpm_->downloadParticles()) {
+    if (!(p.flags & 1u) || p.submergeAge > 0.0f) continue;
+    const float speed = float(hlslpp::length(p.vel));
+    if (!(speed >= GpuMpmSplash::kStreakMinSpeed)) continue;
+    const vec3 a = p.vel / speed;
+    const float len = std::min(speed * GpuMpmSplash::kStreakTime, GpuMpmSplash::kStreakMaxLength);
+    const vec3 toEye = eye - p.pos;
+    vec3 side = hlslpp::cross(a, toEye);
+    const float sl = float(hlslpp::length(side));
+    if (!(sl > 1e-3f * float(hlslpp::length(toEye)))) continue; // seen end-on
+    side = side / sl;
+    const vec3 n = hlslpp::cross(side, a);
+    const float vol = float(double(p.waterQ) * kQuantum);
+    const float w = std::clamp(std::sqrt(4.0f * vol / (3.14159265f * len)), 0.02f, dx);
+    const float wt = 0.35f * w;
+    const vec3 head = p.pos, tail = p.pos - a * len;
+    const u32 v = u32(vertices.size());
+    const auto put = [&](const vec3& q, float across) {
+      vertices.push_back(SurfaceVertex{{float(q.x), float(q.y), float(q.z)},
+                                       {float(n.x), float(n.y), float(n.z)},
+                                       {0.0f, across}});
+    };
+    put(head - side * (0.5f * w), 1.0f);
+    put(head + side * (0.5f * w), 2.0f);
+    put(tail + side * (0.5f * wt), 2.0f);
+    put(tail - side * (0.5f * wt), 1.0f);
+    indices.insert(indices.end(), {v, v + 2, v + 1, v, v + 3, v + 2});
+  }
 }
 
 void HybridWater::appendMpmSurface(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const {
@@ -979,8 +1082,10 @@ std::unique_ptr<GpuFloodDraw> HybridWater::buildDraw(const vec3& focus, u32 grap
   // last advance left there: nothing is downloaded either way.
   GpuLayeredFlow::DrawRecorder splash;
   if (mpm_ && mpm_->hasSurfaceBricks()) {
-    splash = [this](VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize bytes, u32 vertexBudget, u32 indexBudget,
-                    u32 indexWord) { mpm_->recordSurface(cmd, draw, bytes, vertexBudget, indexBudget, indexWord); };
+    splash = [this, focus](VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize bytes, u32 vertexBudget,
+                           u32 indexBudget, u32 indexWord) {
+      mpm_->recordSurface(cmd, draw, bytes, vertexBudget, indexBudget, indexWord, &focus);
+    };
   }
   return gpuSwe_->draw(*swe_, layout, splash, graphicsFamily, focus, set_.meshLodNear);
 }
@@ -1462,6 +1567,7 @@ void HybridWater::restore(const WaterPages& archive) {
         lo = hlslpp::min(lo, p.pos);
         hi = hlslpp::max(hi, p.pos);
       }
+      centreSplashOn(0.5f * (lo + hi));
       // Refresh SDF around restored splash particles if within a compact bounding box.
       const vec3 ext = hi - lo;
       if (float(ext.x) <= 128.0f && float(ext.y) <= 128.0f && float(ext.z) <= 128.0f) {

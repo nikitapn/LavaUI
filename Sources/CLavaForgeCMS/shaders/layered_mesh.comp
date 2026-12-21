@@ -178,22 +178,48 @@ bool surfaceQuad(int tid, int col, uint k, float area, out float surf) {
   return !((fl & kLayerRoofed) != 0u && surf >= g.y - 0.02);
 }
 
-// A drop portal pouring out of this column's +X or +Z face.
-bool curtain(int tid, int col, uint axis, uint p, out float y0, out float y1, out bool dropA) {
+// The front of the sheet going over a drop's lip, on this column's +X or
+// +Z face: as tall as that sheet, the critical depth of the face's
+// discharge per metre of width (what a free overfall settles to at its
+// brink), and facing the lower side, the open air, since flood.frag
+// discards faces turned from the eye. The fall below is the splash
+// particles', drawn as streaks (mpm_surface.comp). The curtain used to be
+// the opening up to 2 m, which on an open cliff (no lintel) stood a 2 m
+// wall on a few centimetres of water, and it faced into the rock.
+float sheetDepth(float q, float width) {
+  const float qw = abs(q) / max(width, 1e-3);
+  return pow(qw * qw / 9.81, 1.0 / 3.0);
+}
+
+// A lip is a face whose downstream floor lies this far under the sill. Not
+// the solver's drop flags: the CPU's copy of those is only as fresh as its
+// last rebuild (a sync brings back fluxes, not flags), and floors are the
+// same on both, so the two meshers agree.
+const float kCurtainDrop = 1.0;
+
+bool curtain(int tid, int lx, int lz, uint axis, uint p, out float y0, out float y1, out bool toB) {
   y0 = 0.0;
   y1 = 0.0;
-  dropA = false;
+  toB = false;
+  const int col = lz * kSide + lx;
   const uint pi = portalIndex(tid, axis, col, p);
   const vec4 pg = portalGeo[pi];
-  const uint flags = (floatBitsToUint(pg.w) >> 8u) & 0xFFu;
+  const uint packed = floatBitsToUint(pg.w);
   const float q = portalFlux[pi];
-  if ((flags & kPortalValid) == 0u || abs(q) < 1e-3) return false;
-  const bool dB = (flags & kPortalDropB) != 0u && q > 0.0;
-  dropA = (flags & kPortalDropA) != 0u && q < 0.0;
-  if (!dropA && !dB) return false;
+  if ((((packed >> 8u) & 0xFFu) & kPortalValid) == 0u || abs(q) < 1e-3) return false;
+  toB = q > 0.0;
+  float below;
+  if (toB) {
+    int nt = tid, nx = lx + (axis == 0u ? 1 : 0), nz = lz + (axis == 1u ? 1 : 0);
+    if (!resolve(nt, nx, nz)) return false;
+    below = layerGeo[layerIndex(nt, nz * kSide + nx, (packed >> 4u) & 0xFu)].x;
+  } else {
+    below = layerGeo[layerIndex(tid, col, packed & 0xFu)].x;
+  }
+  if (!(below < pg.x - kCurtainDrop)) return false;
   y0 = pg.x;
-  y1 = min(pg.y, y0 + min(pg.y - pg.x, 2.0));
-  return y1 > y0 + 0.05;
+  y1 = min(pg.y, y0 + min(sheetDepth(q, meta[tid].metric.x), 2.0));
+  return y1 > y0 + 0.02;
 }
 
 void putVertex(uint v, vec3 p, vec3 n) {
@@ -317,10 +343,10 @@ void meshTile(int tid) {
       if (surfaceQuad(tid, col, k, area, surfDummy)) ++quads;
   }
   float y0, y1;
-  bool dropA;
+  bool toB;
   for (uint axis = 0u; axis < 2u; ++axis)
     for (uint p = 0u; p < kMaxPortals; ++p)
-      if (curtain(tid, col, axis, p, y0, y1, dropA)) ++quads;
+      if (curtain(tid, lx, lz, axis, p, y0, y1, toB)) ++quads;
   sOffset[lane] = quads;
   barrier();
   if (lane == 0u) {
@@ -408,7 +434,7 @@ void meshTile(int tid) {
 
   for (uint axis = 0u; axis < 2u; ++axis) {
     for (uint pp = 0u; pp < kMaxPortals; ++pp) {
-      if (!curtain(tid, col, axis, pp, y0, y1, dropA)) continue;
+      if (!curtain(tid, lx, lz, axis, pp, y0, y1, toB)) continue;
       vec3 c[4];
       if (axis == 0u) {
         c[0] = worldPos(key, float(lx + 1), float(lz), y0);
@@ -423,10 +449,13 @@ void meshTile(int tid) {
       }
       vec3 nn = cross(c[1] - c[0], c[2] - c[0]);
       nn = length(nn) > 1e-6 ? normalize(nn) : vec3(0.0, 1.0, 0.0);
-      if (dropA) nn = -nn;
+      // The quad's own normal points back into this column on an X face and
+      // into the neighbour on a Z face; turn it (winding too) to the lower side.
+      const bool flip = (axis == 0u) == toB;
+      if (flip) nn = -nn;
       const uint v = sBaseV + q * 4u;
       for (int i = 0; i < 4; ++i) putVertex(v + uint(i), c[i], nn);
-      putQuad(sBaseI + q * 6u, v, true);
+      putQuad(sBaseI + q * 6u, v, !flip);
       ++q;
     }
   }

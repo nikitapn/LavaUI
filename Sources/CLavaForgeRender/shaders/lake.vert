@@ -21,11 +21,13 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec3 vLocal;
 layout(location = 1) out vec3 vNormal;   // planet space, for flood.frag
 layout(location = 2) out vec2 vWaveInfo; // fallback for lake.frag (y = 0: non-tessellated)
+layout(location = 3) out vec2 vUv;       // for flood.frag: y > 0.5 marks a falling streak
 
 void main() {
   vec3 p = inPosition + inNormal * (inUv.x * (1.0 - clamp(pc.debug.z, 0.0, 1.0)));
   vLocal = p;
   vNormal = inNormal;
   vWaveInfo = vec2(1.0, 0.0);
+  vUv = inUv;
   gl_Position = pc.viewProj * vec4(p, 1.0);
 }

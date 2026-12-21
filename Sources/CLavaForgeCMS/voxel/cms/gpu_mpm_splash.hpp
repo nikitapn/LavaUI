@@ -19,6 +19,12 @@ public:
   static constexpr u32 kBrickSide = 8;
   static constexpr u32 kBrickCells = kBrickSide * kBrickSide * kBrickSide;
   static constexpr double kQuantum = LayeredFlow::kQuantum; // 2^-16 m^3 (shared with LayeredFlow!)
+  // Falling particles drawn as streaks (mpm_surface.comp's streakOf): only
+  // those this fast, trailing what they travel in kStreakTime, at most
+  // kStreakMaxLength. Slower water is a splash, which the surface shows.
+  static constexpr float kStreakMinSpeed = 2.0f;
+  static constexpr float kStreakTime = 0.25f;
+  static constexpr float kStreakMaxLength = 4.0f;
 
   struct Settings {
     u32    maxParticles = 131072; // hard cap keeps GPU cost <= ~1-5 ms/tick (~10 MiB)
@@ -90,11 +96,26 @@ public:
   void ensureSdf(DensityFn density, const vec3& lo, const vec3& hi) {
     setDensity(std::move(density), lo, hi, true);
   }
+  // Samples the terrain the last advance's particles can reach: the bricks
+  // they stand in and one around them, skipping those cached. Call after
+  // advance, so the next one collides with what is there.
+  void ensureSdfWhereParticles(DensityFn density);
 
   // Lazily invalidate cached SDF bricks overlapping [lo, hi] without resampling
   // or touching Vulkan until particles actually run.
   void invalidateSdf(const vec3& lo, const vec3& hi);
   void clearSdfCache();
+
+  // The grid reaches kGridReachBricks bricks of 8 cells either side of
+  // Settings::gridOrigin, about 2 km at dx 0.5: a particle further out is
+  // handed back to the 2.5D water (mpm_splash.comp's G2P). True when `p`
+  // lies within `margin` m of that reach's middle on every axis.
+  static constexpr i32 kGridReachBricks = 510;
+  bool gridNear(const vec3& p, float margin) const;
+  // Moves the grid's origin to `near`, snapped to whole bricks, and drops
+  // the terrain cache, whose bricks are keyed relative to it. Particles keep
+  // their positions; the caller re-samples the terrain they need.
+  void moveGridOrigin(const vec3& near);
   u32  sdfBrickCount() const { return u32(sdfKeyToSlot_.size()); }
 
   // Spawn particles filling [lo, hi] at ~8 particles per dx^3 cell (respecting density if set).
@@ -123,8 +144,10 @@ public:
   // publication `draw`: its counters, a vertex region at byte 32 and an index
   // region at word `indexWord`. Nothing is written past either budget. Call
   // after advance, before the next one rebuilds the bricks.
+  // With `eye`, it also draws each falling particle as a streak facing it
+  // (mpm_surface.comp's streakOf; HybridWater::appendStreaks on the CPU).
   void recordSurface(VkCommandBuffer cmd, VkBuffer draw, VkDeviceSize drawBytes, u32 vertexBudget,
-                     u32 indexBudget, u32 indexWord);
+                     u32 indexBudget, u32 indexWord, const vec3* eye = nullptr);
   bool hasSurfaceBricks() const { return particleCount_ > 0 && stats_.activeBricks > 0; }
   void clearSurfaceMap(float planetAbsorbTime = 0.0f);
 
@@ -204,12 +227,24 @@ private:
   // per-cube vertex index the quad pass looks its neighbours up in.
   VkDescriptorSetLayout surfSetLayout_ = VK_NULL_HANDLE;
   VkPipelineLayout surfPipeLayout_ = VK_NULL_HANDLE;
-  VkPipeline surfPasses_[2] = {};
+  VkPipeline surfPasses_[3] = {};
   VkDescriptorPool surfPool_ = VK_NULL_HANDLE;
   VkDescriptorSet surfSet_ = VK_NULL_HANDLE;
   Buffer surfParams_;
   Buffer vertIdx_;
   void initSurface();
+
+  struct SdfCandidate {
+    i32 bx, by, bz;
+    u32 key;
+    float dist2; // priority: the lowest are kept when over the cap
+  };
+  // Samples `cands` into the cache, never evicting the slots in `keep`.
+  void sampleSdf(std::vector<SdfCandidate> cands, const std::vector<u32>& keep);
+  // The last advance's active bricks (brick coordinates), read back with
+  // its counters at byte kCoordsAt of the readback buffer.
+  static constexpr VkDeviceSize kCoordsAt = 64;
+  std::vector<std::array<i32, 3>> activeBricks_;
 
   u32 particleCount_ = 0;
   u64 addedQ_ = 0;

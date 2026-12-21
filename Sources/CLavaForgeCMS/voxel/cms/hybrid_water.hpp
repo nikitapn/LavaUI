@@ -26,7 +26,7 @@ public:
     float  mpmDx = 0.5f;           // Tier 3 MLS-MPM splash grid spacing (m)
     u32    mpmMaxParticles = 131072;
     u32    mpmMaxBricks = 1024;
-    u32    mpmMaxSdfBricks = 1024; // bounded 8 MiB MPM terrain SDF cache cap
+    u32    mpmMaxSdfBricks = 4096; // terrain cache cap (8 KiB a brick): a fall and the ring around it
     float  absorbTime = 0.25f;     // seconds calm MPM particles wait before absorbing into 2.5D
     double tick = 0.05;            // simulation tick (s)
     // GPU meshing draws plain open water further than this from the eye with
@@ -112,11 +112,14 @@ public:
   void restore(const WaterPages& archive);
 
   // Rendering outputs matching LavaForge's existing flood mesh & optical grid pipeline.
-  VolumeSurface buildSurface() const;
+  // With `eye`, falling splash particles are drawn as streaks facing it
+  // (appendStreaks), as buildDraw always draws them, facing its focus.
+  VolumeSurface buildSurface(const vec3* eye = nullptr) const;
   // The same mesh written into caller-owned vectors in the render vertex
   // format. Both are cleared but keep their capacity, so a caller that holds
   // them across ticks allocates nothing once the flood stops growing.
-  void buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const;
+  void buildSurfaceInto(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices,
+                        const vec3* eye = nullptr) const;
   // The same mesh and buildGrid's optical grid as one GPU publication, meshed
   // on the device (GpuLayeredFlow::draw, GpuMpmSplash::recordSurface): nothing
   // is downloaded. Call after advance. `focus` is the eye: it centres the
@@ -170,6 +173,8 @@ private:
   void emitDropsToMpm();
   void updateMpmSurfaceProxy();
   void appendMpmSurface(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices) const;
+  void centreSplashOn(const vec3& p);
+  void appendStreaks(std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices, const vec3& eye) const;
   VolumeGrid gridLayout(const vec3& focus, u32 limit) const;
   // Where splash particles were spawned since the pool last emptied: the MPM
   // surface proxy is centred there, because particles land near their spawn.
