@@ -229,7 +229,7 @@ final class Engine: @unchecked Sendable {
     /// (=2 also draws reservoir boundary cells).
     private static let floodCubes = Int32(ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW_CUBES"] ?? "") ?? 0
     /// A volume's 3D water and what its last finished step left on the GPU.
-    private struct Flood {
+    struct Flood {
         let handle: OpaquePointer
         /// The volume it reads: a re-created volume drops it.
         let vol: OpaquePointer
@@ -270,7 +270,7 @@ final class Engine: @unchecked Sendable {
         var islandsSentAt: Double = -1
         var islandsSent = 0
     }
-    private var floods: [Int32: Flood] = [:]
+    var floods: [Int32: Flood] = [:]
     // Periodic HUD telemetry sampler (sent unreliable at ~12.5 Hz).
     private var lastPerfFrameTime: Double = 0
     private var lastPerfSendTime: Double = 0
@@ -3322,6 +3322,7 @@ final class Engine: @unchecked Sendable {
                 )
             }
         }
+        appendBallisticStreamOverlay(into: &depthLines)
         if relative {
             // Gizmo picking and sculpt commands use absolute scene coordinates.
             func rebase(_ vertices: inout [LFOverlayVertex]) {

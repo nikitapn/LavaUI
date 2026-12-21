@@ -299,4 +299,43 @@ final class BuildSystemTests: XCTestCase {
         XCTAssertNotNil(crossUpgrade)
         XCTAssertEqual(crossUpgrade?.replacements.map(\.partId), ["pipe.cross"])
     }
+
+    func testPipeNetworkCompilerFusesPortsAndPropagatesPumpAndValveState() {
+        let catalog = PartCatalog.default
+        var construct = Construct(id: 1, name: "Hydraulics")
+
+        // Intake (z=0..1) -> Pump (z=2..4, head=42m) -> Pipe (z=5..8) -> Valve (z=9, open=0.4) -> Outlet (z=10..11)
+        XCTAssertNotNil(construct.place(partId: "pipe.intake", at: Cell3(0, 0, 0), catalog: catalog))
+        XCTAssertNotNil(construct.place(
+            partId: "pipe.pump",
+            at: Cell3(0, 0, 2),
+            state: PartState(enabled: true, headMeters: 42.0),
+            catalog: catalog
+        ))
+        XCTAssertNotNil(construct.place(partId: "pipe.straight.4", at: Cell3(0, 0, 5), catalog: catalog))
+        XCTAssertNotNil(construct.place(
+            partId: "pipe.valve",
+            at: Cell3(0, 0, 9),
+            state: PartState(openFraction: 0.4, checkValve: true),
+            catalog: catalog
+        ))
+        XCTAssertNotNil(construct.place(partId: "pipe.outlet", at: Cell3(0, 0, 10), catalog: catalog))
+
+        let compiled = PipeNetworkCompiler.compile(constructs: [construct], catalog: catalog)
+        XCTAssertFalse(compiled.isEmpty)
+        // 1 Intake + 1 Outlet + 4 shared junction nodes = 6 nodes, 5 edges (intake stub, pump, pipe, valve, outlet stub).
+        XCTAssertEqual(compiled.nodes.filter { $0.kind == 2 }.count, 1) // Intake
+        XCTAssertEqual(compiled.nodes.filter { $0.kind == 3 }.count, 1) // Outlet
+        XCTAssertEqual(compiled.edges.count, 5)
+
+        let pumpEdge = compiled.edges.first { $0.kind == 2 }
+        XCTAssertNotNil(pumpEdge)
+        XCTAssertEqual(pumpEdge?.pumpMaxHead, 42.0)
+        XCTAssertEqual(pumpEdge?.pumpEnabled, true)
+
+        let valveEdge = compiled.edges.first { $0.kind == 1 }
+        XCTAssertNotNil(valveEdge)
+        XCTAssertEqual(valveEdge?.openFraction ?? 0, 0.4, accuracy: 1e-5)
+        XCTAssertEqual(valveEdge?.checkValve, true)
+    }
 }

@@ -1,3 +1,4 @@
+import CLavaForgeCMS
 import CLavaForgeRender
 import Foundation
 import LavaForgeCore
@@ -18,9 +19,18 @@ extension Engine {
             guard let meshId = try? addMesh("build:\(partId)", data) else { return nil }
             buildPartMeshIDs[partId] = meshId
             return meshHandles[meshId]
-        case .gltf:
-            // External glTF part packs are loaded in Phase B5.
-            return nil
+        case .gltf(let path, let index):
+            let url = path.hasPrefix("/")
+                ? URL(fileURLWithPath: path)
+                : (sceneBaseDir ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath))
+                    .appendingPathComponent("Parts", isDirectory: true)
+                    .appendingPathComponent(path)
+            guard let loaded = try? GLTFModel.load(contentsOf: url),
+                  index >= 0, index < loaded.meshes.count,
+                  let meshId = try? addMesh("build:\(partId)", loaded.meshes[index].data)
+            else { return nil }
+            buildPartMeshIDs[partId] = meshId
+            return meshHandles[meshId]
         }
     }
 
@@ -200,6 +210,7 @@ extension Engine {
                 authored.removeConstruct(hit.constructId)
             }
             scene.constructs = authored.constructs
+            syncConstructPipesToFloods()
             history.record(
                 before: before,
                 after: Authoring(scene: authored, selected: selected),
@@ -232,6 +243,7 @@ extension Engine {
             }
         }
         scene.constructs = authored.constructs
+        syncConstructPipesToFloods()
         history.record(
             before: before,
             after: Authoring(scene: authored, selected: selected),
@@ -443,6 +455,7 @@ extension Engine {
             }
             if applied {
                 scene.constructs = authored.constructs
+                syncConstructPipesToFloods()
                 history.record(
                     before: before,
                     after: Authoring(scene: authored, selected: selected),
@@ -587,5 +600,83 @@ extension Engine {
             goalExitDir: nil,
             catalog: buildCatalog
         )
+    }
+
+    // MARK: - Live PipeNetwork Coupling & Ballistic Stream Overlay
+
+    /// Compile constructs hosted on each active HybridWater flood node and push topology to `CLavaForgeCMS`.
+    func syncConstructPipesToFloods() {
+        for (nodeId, flood) in floods {
+            let hostConstructs = scene.constructs.filter { $0.hostNodeId == nodeId }
+            let isPlanet = scene[nodeId]?.voxel?.isPlanet ?? false
+            let planetRadius: Double = isPlanet ? Double(scene[nodeId]?.voxel?.extent ?? 0) * 0.6103515625 : 0.0
+            let compiled = PipeNetworkCompiler.compile(
+                constructs: hostConstructs,
+                catalog: buildCatalog,
+                isPlanet: isPlanet,
+                planetRadius: planetRadius
+            )
+            let cNodes: [LFCmsPipeNode] = compiled.nodes.map { n in
+                LFCmsPipeNode(
+                    id: n.id,
+                    kind: n.kind,
+                    pos: (n.pos.x, n.pos.y, n.pos.z),
+                    nozzle_dir: (n.nozzleDir.x, n.nozzleDir.y, n.nozzleDir.z),
+                    tank_area: n.tankArea,
+                    tank_base_elev: n.tankBaseElev,
+                    tank_top_elev: n.tankTopElev,
+                    cap_quanta: n.capQuanta,
+                    nozzle_diameter: n.nozzleDiameter
+                )
+            }
+            let cEdges: [LFCmsPipeEdge] = compiled.edges.map { e in
+                LFCmsPipeEdge(
+                    id: e.id,
+                    u: e.u,
+                    v: e.v,
+                    kind: e.kind,
+                    length: e.length,
+                    diameter: e.diameter,
+                    roughness: e.roughness,
+                    minor_loss_k: e.minorLossK,
+                    open_fraction: e.openFraction,
+                    check_valve: e.checkValve ? 1 : 0,
+                    pump_enabled: e.pumpEnabled ? 1 : 0,
+                    pump_max_head: e.pumpMaxHead,
+                    pump_max_flow: e.pumpMaxFlow
+                )
+            }
+            cNodes.withUnsafeBufferPointer { nb in
+                cEdges.withUnsafeBufferPointer { eb in
+                    lf_cms_flood_set_pipes(
+                        flood.handle,
+                        nb.baseAddress, UInt32(nb.count),
+                        eb.baseAddress, UInt32(eb.count)
+                    )
+                }
+            }
+        }
+    }
+
+    /// Render active open-air outlet ballistic water arcs as bright cyan-blue stream lines.
+    func appendBallisticStreamOverlay(into depthLines: inout [LFOverlayVertex]) {
+        let streamColor: (Float, Float, Float, Float) = (0.18, 0.72, 0.98, 0.92)
+        var xyz = [Float](repeating: 0, count: 64 * 3)
+        var rad = [Float](repeating: 0, count: 64)
+        for (nodeId, flood) in floods {
+            let count = lf_cms_flood_pipe_stream_count(flood.handle)
+            guard count > 0 else { continue }
+            let world = worldMatrix(of: nodeId) ?? .identity
+            for i in 0..<count {
+                let n = Int(lf_cms_flood_pipe_stream_points(flood.handle, i, &xyz, &rad, 64))
+                guard n >= 2 else { continue }
+                for k in 0..<(n - 1) {
+                    let a = world.transformPoint(Vec3(xyz[k * 3], xyz[k * 3 + 1], xyz[k * 3 + 2]))
+                    let b = world.transformPoint(Vec3(xyz[(k + 1) * 3], xyz[(k + 1) * 3 + 1], xyz[(k + 1) * 3 + 2]))
+                    depthLines.append(LFOverlayVertex(position: (a.x, a.y, a.z), color: streamColor))
+                    depthLines.append(LFOverlayVertex(position: (b.x, b.y, b.z), color: streamColor))
+                }
+            }
+        }
     }
 }

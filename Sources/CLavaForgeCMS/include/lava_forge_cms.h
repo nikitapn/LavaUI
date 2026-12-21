@@ -651,6 +651,15 @@ void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt);
 /// Reads live hydraulic telemetry from the flood's pipe network.
 void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats);
 
+/// Returns the number of active open-air ballistic water streams.
+uint32_t lf_cms_flood_pipe_stream_count(const LFCmsFlood *flood);
+
+/// Copies polyline points (xyz) and radii for ballistic stream `index`.
+/// Returns number of points written (up to `max_points`).
+uint32_t lf_cms_flood_pipe_stream_points(const LFCmsFlood *flood, uint32_t index,
+                                         float *out_xyz, float *out_radii,
+                                         uint32_t max_points);
+
 #ifdef __cplusplus
 }
 #endif

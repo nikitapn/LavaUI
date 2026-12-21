@@ -1156,6 +1156,7 @@ struct LFCmsFlood {
   std::unique_ptr<cms::HybridWater> hybrid;
   // Forge Build System Phase B4: 1D pressurized pipe network coupled to HybridWater.
   std::unique_ptr<cms::PipeNetwork> pipes;
+  mutable std::mutex pipesMutex;
   // The field epoch and edit-log entries the solver's geometry has seen.
   u64 epoch = 0;
   size_t edits = 0;
@@ -1407,6 +1408,8 @@ uint64_t lf_cms_checkpoint_save(const char* path, u64 previousEnd, const char* e
       if (f->cold) archive.pages.insert(archive.pages.end(),f->cold->pages.begin(),f->cold->pages.end());
       else if (f->hybrid) {
         f->hybrid->capture(archive);
+        std::lock_guard<std::mutex> lock(f->pipesMutex);
+        if (f->pipes) f->pipes->capture(archive);
       } else {
         f->flow->refineAll(); // pages hold level-0 bricks only
         archive.capture(*f->flow);
@@ -1714,6 +1717,16 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         }
         for (const auto& pour : pours) hw.pourSphere(pour.centre, pour.radius);
         hw.setFilmLifetime(aging ? (filmSeconds > 0.0 ? filmSeconds : 3.0) : 0.0);
+        {
+          std::lock_guard<std::mutex> lock(flood->pipesMutex);
+          if (flood->pipes && !flood->pipes->edges().empty()) {
+            const auto& hs = hw.settings();
+            cms::DensityFn dens = [vol](const vec3& p) -> float {
+              return vol ? vol->field.sample(p) : float(p.y);
+            };
+            flood->pipes->step(hs.tick * double(ticks), hw, dens, hs.planet, hs.planetRadius);
+          }
+        }
         hw.advance(ticks);
         flood->tick += ticks;
 
@@ -1751,7 +1764,12 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         const auto& st = hw.stats();
         LFCmsFloodStats out{};
         out.added = hw.added();
-        out.stored = hw.stored();
+        double pipeStored = 0.0;
+        {
+          std::lock_guard<std::mutex> lock(flood->pipesMutex);
+          if (flood->pipes) pipeStored = flood->pipes->stored();
+        }
+        out.stored = hw.stored() + pipeStored;
         out.pending = hw.pending();
         out.exchanged = hw.exchanged();
         out.dispersed = hw.dispersed();
@@ -2789,6 +2807,7 @@ void lf_cms_flood_set_pipes(LFCmsFlood *flood,
                             const LFCmsPipeNode *nodes, uint32_t node_count,
                             const LFCmsPipeEdge *edges, uint32_t edge_count) {
   if (!flood) return;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
   if (!flood->pipes) flood->pipes = std::make_unique<cms::PipeNetwork>();
   std::vector<cms::PipeNetwork::Node> ns;
   ns.reserve(node_count);
@@ -2828,7 +2847,9 @@ void lf_cms_flood_set_pipes(LFCmsFlood *flood,
 }
 
 void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt) {
-  if (!flood || !flood->hybrid || !flood->pipes) return;
+  if (!flood || !flood->hybrid) return;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return;
   const auto& hs = flood->hybrid->settings();
   cms::DensityFn dens = [vol = flood->vol](const vec3& p) -> float {
     return vol ? vol->field.sample(p) : float(p.y);
@@ -2839,7 +2860,9 @@ void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt) {
 void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats) {
   if (!out_stats) return;
   std::memset(out_stats, 0, sizeof *out_stats);
-  if (!flood || !flood->pipes) return;
+  if (!flood) return;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return;
   const auto s = flood->pipes->stats();
   out_stats->node_count = s.nodeCount;
   out_stats->edge_count = s.edgeCount;
@@ -2847,6 +2870,32 @@ void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats)
   out_stats->stored_quanta = s.storedQuanta;
   out_stats->total_flow_m3s = s.totalFlowM3s;
   out_stats->max_head_meters = s.maxHeadMeters;
+}
+
+uint32_t lf_cms_flood_pipe_stream_count(const LFCmsFlood *flood) {
+  if (!flood) return 0;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return 0;
+  return uint32_t(flood->pipes->streams().size());
+}
+
+uint32_t lf_cms_flood_pipe_stream_points(const LFCmsFlood *flood, uint32_t index,
+                                         float *out_xyz, float *out_radii,
+                                         uint32_t max_points) {
+  if (!flood || !out_xyz || max_points == 0) return 0;
+  std::lock_guard<std::mutex> lock(flood->pipesMutex);
+  if (!flood->pipes) return 0;
+  const auto& streams = flood->pipes->streams();
+  if (index >= streams.size()) return 0;
+  const auto& s = streams[index];
+  const uint32_t n = uint32_t(std::min<size_t>(s.points.size(), max_points));
+  for (uint32_t i = 0; i < n; ++i) {
+    out_xyz[i * 3 + 0] = float(s.points[i].x);
+    out_xyz[i * 3 + 1] = float(s.points[i].y);
+    out_xyz[i * 3 + 2] = float(s.points[i].z);
+    if (out_radii) out_radii[i] = i < s.radii.size() ? s.radii[i] : 0.08f;
+  }
+  return n;
 }
 
 }  // extern "C"
