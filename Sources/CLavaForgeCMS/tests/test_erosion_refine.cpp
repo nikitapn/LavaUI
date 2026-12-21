@@ -194,6 +194,40 @@ TEST(CmsErosionRefine, FlowRunsDownhillAndAgreesAcrossSeams) {
   EXPECT_EQ(agree, pairs);
 }
 
+// The storm is far too short to fill a trunk river, so its discharge stored
+// one a fifth of its size. Every river must keep its size down to the sea.
+TEST(CmsErosionRefine, RiversKeepTheirSizeDownToTheSea) {
+  auto p = small();
+  p.steps = 64;
+  const Checkpoint level1 = coarse();
+  const auto r = refine(level1, p, [](TileBatch& b, const TileParams& t, u32 steps) { simulate(b, t, steps); });
+  const u32 n = r.elevation.intervals();
+  const SphereGrid grid(n, level1.radius);
+  std::vector<float> area(grid.size()), height(grid.size());
+  for (u32 face = 0; face < 6; ++face)
+    for (u32 j = 0; j <= n; ++j)
+      for (u32 i = 0; i <= n; ++i) {
+        const u32 v = grid.vertex(face, i, j);
+        area[v] = r.flow(face, 0, i, j).area;
+        height[v] = r.elevation.at(face, i, j);
+      }
+  u32 rivers = 0;
+  float largest = 0, largest1 = 0;
+  for (u32 v = 0; v < grid.size(); ++v) {
+    if (height[v] <= 0) continue;
+    largest = std::max(largest, area[v]);
+    if (area[v] < 2e4f) continue;
+    ++rivers;
+    bool goesOn = false;
+    for (u32 w : grid.neighbours(v)) goesOn |= height[w] <= 0 || area[w] >= area[v];
+    EXPECT_TRUE(goesOn) << "a river ends at vertex " << v;
+  }
+  for (u32 v = 0; v < level1.area.size(); ++v)
+    if (level1.elevation[v] > 0) largest1 = std::max(largest1, level1.area[v]);
+  EXPECT_GT(rivers, 100u);
+  EXPECT_GT(largest, 0.5f * largest1);
+}
+
 TEST(CmsErosionRefine, CoarseFlowKeepsTheLargestRiver) {
   FlowGrid g(2); // 256 intervals per face edge
   g.at(3, 101, 57) = PlanetAsset::FlowSample::encode({0, -1, 1e8, 2, 0.9f});

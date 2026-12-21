@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 
@@ -457,6 +458,44 @@ Refined refine(const Checkpoint& level1, const RefineParams& params, const Simul
         PlanetAsset::FlowSample::encode({float(qu), float(qv), float(q * width / tp.rain), float(change), 1});
     }
   });
+  // The storm ends long before a trunk river runs full, so its discharge
+  // says where streams are but not how much drains through them. Rain routed
+  // over the final ground does, through lakes to the sea. The routing graph
+  // takes about 180 bytes a vertex, 18 GB at level 6; finer planets keep
+  // the storm's areas.
+  std::optional<SphereGrid> grid;
+  std::vector<double> drained;
+  std::vector<u32> receiver;
+  std::vector<u8> reroute; // the direction comes from the routing
+  if (n <= PlanetAsset::cells << 6) {
+    grid.emplace(n, radius);
+    std::vector<double> ground(grid->size());
+    for (u32 face = 0; face < 6; ++face)
+      for (u32 j = 0; j <= n; ++j)
+        for (u32 i = 0; i <= n; ++i) ground[grid->vertex(face, i, j)] = out.elevation.at(face, i, j);
+    auto routed = drain(*grid, ground, level1.params.seaLevel);
+    drained = std::move(routed.area);
+    receiver = std::move(routed.receiver);
+    // The storm's direction is smooth, the routed one a lattice step. The
+    // latter fills in where the storm left the ground dry or ran more than
+    // 60° away from where the rain drains. One face at a time, so that a
+    // vertex on a seam gets one answer.
+    reroute.assign(grid->size(), 0);
+    for (u32 face = 0; face < 6; ++face)
+      parallelFor(n + 1, [&](size_t j) {
+        for (u32 i = 0; i <= n; ++i) {
+          const u32 v = grid->vertex(face, i, u32(j)), r = receiver[v];
+          if (r == v) continue;
+          const auto flow = out.flow.at(face, i, u32(j)).decode();
+          const Direction& d = grid->direction(v);
+          const auto ex = axis(face, i, double(j), false, d).first, ey = axis(face, i, double(j), true, d).first;
+          const auto to = unitAxis(d, grid->direction(r));
+          double along = 0;
+          for (u32 c = 0; c < 3; ++c) along += (flow.u * ex[c] + flow.v * ey[c]) * to[c];
+          reroute[v] = along < 0.5;
+        }
+      });
+  }
   // Slope of the final ground, now that every face is complete: central
   // differences along each lattice axis, one-sided on the face's edge.
   parallelFor(6 * size_t(n + 1), [&](size_t row) {
@@ -470,6 +509,16 @@ Refined refine(const Checkpoint& level1, const RefineParams& params, const Simul
                         (radius * arc(direction(face, i, j0), direction(face, i, j1)));
       auto flow = out.flow.at(face, i, j).decode();
       flow.slope = float(std::hypot(gx, gy));
+      if (const u32 v = grid ? grid->vertex(face, i, j) : 0; grid && receiver[v] != v) {
+        flow.area = float(drained[v]);
+        if (reroute[v]) {
+          const Direction& d = grid->direction(v);
+          const auto [u, w] = alongAxes(unitAxis(d, grid->direction(receiver[v])), axis(face, i, j, false, d).first,
+                                        axis(face, i, j, true, d).first);
+          flow.u = float(u);
+          flow.v = float(w);
+        }
+      }
       out.flow.at(face, i, j) = PlanetAsset::FlowSample::encode(flow);
     }
   });

@@ -309,8 +309,10 @@ reads them. `PlanetAsset::flow` samples them bilinearly. A sample is
 
 Level 2 averages each tile's unit discharge over the second half of the
 storm and blends it like the ground change, as a vector in space because
-tiles from another face measure it along other axes. Discharge across a
-cell's width over the rain rate gives the drainage area. A level 1 bake
+tiles from another face measure it along other axes. That gives the
+direction. The drainage area comes from routing rain over the final ground,
+through lakes to the sea, as level 1 does. That routing also gives the
+direction where the storm left the ground dry or ran against it. A level 1 bake
 without refinement stores the direction to each vertex's receiver and its
 drainage area, with no deposit. Coarse levels summarise their footprint:
 the largest area, so rivers survive coarsening, the area-weighted
@@ -480,9 +482,9 @@ also found:
 
 Known limits:
 
-- Stored drainage area tops out near 2 km² at level 5. Long rivers fed at
-  tile edges have not reached steady flow by the end of the storm, so
-  trunk rivers carry less than level 1 says they drain.
+- Above level 6 the routing graph needs too much memory, so the drainage
+  area is the storm's. Long rivers have not reached steady flow by its end:
+  at level 5 it stored them about five times too small.
 - Level 1 never limits slopes below sea level, so continental shelves end
   in underwater cliffs with gradients up to 3.7. Level 2 relaxes them, and
   the coast retreats a few cells.
@@ -490,6 +492,21 @@ Known limits:
   vertices for 8000 steps. It took 334 s on a laptop RTX 3060, about 55 s
   per batch of 16 tiles, and 350 s with channels. The planet file is
   196 MB, 76 MB of it channels. Level 6 has four times the tiles.
+
+### The river planet
+
+`Examples/ForgeRivers` shows an eroded planet with rivers to follow. Its
+186 MB planet file is not in git. Bake it first; both levels take about 15
+minutes on a laptop RTX 3060:
+
+```sh
+build/Sources/CLavaForgeCMS/planet_bake Examples/ForgeTerrain/Eroded.planet 5 \
+    --erode --erode-level 4 --seed 1 --steps 200 --uplift 2e-4 --refine
+```
+
+Uplift is below the default 5e-4 because river slopes grow with it. At level
+4 the default gave rivers that drain over 1 km² a median gradient of 0.14
+and peaks of 1600 m; this gives 0.07 and 820 m.
 
 ### Level 3: gullies
 
