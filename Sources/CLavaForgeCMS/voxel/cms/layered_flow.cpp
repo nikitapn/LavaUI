@@ -1329,12 +1329,14 @@ void LayeredFlow::setDensity(DensityFn density, const std::vector<std::array<dou
   }
   if (editMap.empty()) return;
 
-  // Only download affected tiles that are deviceOnly AND actually hold water/boundary.
+  // Download the affected tiles whose water is on the GPU, and those that
+  // dried out there while the CPU's copy still holds what they had: it is
+  // carried over to the new columns below, which brought that water back.
   if (gpu_) {
     std::vector<u32> toDownload;
     for (const auto& [id, te] : editMap) {
       const auto& t = tiles_[id];
-      if (t.deviceOnly && (t.hasWater || t.hasBoundary)) toDownload.push_back(id);
+      if (t.deviceOnly && (t.hasWater || t.cpuHadWater || t.hasBoundary)) toDownload.push_back(id);
     }
     if (!toDownload.empty()) {
       gpu_->download(*this, toDownload);

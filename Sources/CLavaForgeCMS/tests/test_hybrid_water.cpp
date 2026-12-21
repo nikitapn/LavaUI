@@ -1278,6 +1278,32 @@ TEST(CmsHybridWater, HeavyFallKeepsItsTerrainCached) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// Water runs off a slope and the last of it soaks in: the ground is dry on
+// the GPU, while the CPU's copy is from when the water was poured. Digging
+// there brought that water back.
+TEST(CmsHybridWater, DiggingWhereWaterDriedUpBringsNoneBack) {
+  REQUIRE_GPU();
+  const auto slope = [](float dug) -> DensityFn {
+    return [dug](const vec3& p) {
+      const float ground = float(p.y) + 0.3f * float(p.x);
+      return std::max(ground, dug - float(hlslpp::length(p - vec3(8.0f, -2.4f, 8.0f))));
+    };
+  };
+  HybridWater::Settings s;
+  s.scanMinY = -64.0;
+  s.scanMaxY = 64.0;
+  s.filmLifetime = 1.0;
+  HybridWater hw(slope(-100.0f), s, &test::headless().ctx);
+  hw.fillBox({2.0, -2.0, 6.0}, {6.0, 1.0, 10.0});
+  hw.advance(400);
+  ASSERT_EQ(hw.storedQuanta(), 0u) << "dry again";
+  checkExactHybridBudget(hw);
+  hw.setDensity(slope(3.0f), {4.0, -6.0, 4.0}, {12.0, 2.0, 12.0});
+  EXPECT_EQ(hw.storedQuanta(), 0u);
+  hw.advance(2);
+  checkExactHybridBudget(hw);
+}
+
 TEST(CmsHybridWater, BenchmarkGpuDrawVersusCpuMeshing) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;
