@@ -225,4 +225,78 @@ final class BuildSystemTests: XCTestCase {
             XCTFail("Expected newConstruct on planet terrain")
         }
     }
+
+    func testPipeRouterPacksStraightAndRoutesAroundObstacleWithZeroOpenInternalPorts() {
+        let catalog = PartCatalog.default
+        var construct = Construct(id: 1, name: "RoutedLine")
+
+        // Place an intake at (0, 0, 0) -> open +Z port at (0, 0, 1) -> neighborCell (0, 0, 2).
+        XCTAssertNotNil(construct.place(partId: "pipe.intake", at: Cell3(0, 0, 0), catalog: catalog))
+
+        // Place a solid obstacle foundation blocking z = 5..8 across x = 0..3.
+        XCTAssertNotNil(construct.place(partId: "struct.foundation", at: Cell3(0, 0, 5), catalog: catalog))
+
+        // Place an outlet at (0, 0, 10) -> open -Z port at (0, 0, 10) -> neighborCell (0, 0, 9), goalExitDir = +Z.
+        XCTAssertNotNil(construct.place(partId: "pipe.outlet", at: Cell3(0, 0, 10), catalog: catalog))
+
+        // Route from intake's +Z neighbor (0, 0, 2) to outlet's -Z neighbor (0, 0, 9), going around the obstacle!
+        let plan = PipeRouter.route(
+            in: construct,
+            startCell: Cell3(0, 0, 2),
+            startDir: .posZ,
+            goalCell: Cell3(0, 0, 9),
+            goalExitDir: .posZ,
+            catalog: catalog
+        )
+        XCTAssertTrue(plan.isValid)
+        XCTAssertGreaterThan(plan.pathCells.count, 8)
+        XCTAssertTrue(construct.applyRoute(plan, catalog: catalog))
+
+        // Every single water port in the entire intake -> routed pipe -> outlet run must be connected (0 open water ports!).
+        let remainingOpen = construct.openPorts(catalog: catalog, kind: .water)
+        XCTAssertEqual(remainingOpen.count, 0, "Expected watertight connection, got open ports: \(remainingOpen)")
+    }
+
+    func testPipeRouterAutoTeeAndAutoCrossUpgrades() {
+        let catalog = PartCatalog.default
+        var construct = Construct(id: 1, name: "Manifold")
+
+        // Place a 1m straight pipe along +Z at (0, 0, 0) -> cells (0,0,0)..(0,0,3).
+        let straight = construct.place(partId: "pipe.straight.4", at: Cell3(0, 0, 0), catalog: catalog)!
+
+        // Tap into cell (0, 0, 2) toward +X -> should split into pipe.straight.2 (z=0..1) + pipe.tee (z=2) + pipe.straight.1 (z=3).
+        let teeUpgrade = PipeRouter.planTapUpgrade(
+            in: construct,
+            partInstanceId: straight.id,
+            tapCell: Cell3(0, 0, 2),
+            branchDir: .posX,
+            catalog: catalog
+        )
+        XCTAssertNotNil(teeUpgrade)
+        XCTAssertEqual(teeUpgrade?.replacements.map(\.partId), ["pipe.straight.2", "pipe.tee", "pipe.straight.1"])
+
+        var plan = PipeRouter.route(
+            in: construct,
+            startCell: Cell3(1, 0, 2),
+            startDir: .posX,
+            goalCell: Cell3(4, 0, 2),
+            goalExitDir: .posX,
+            catalog: catalog
+        )
+        plan.upgrades.append(teeUpgrade!)
+        XCTAssertTrue(construct.applyRoute(plan, catalog: catalog))
+
+        // Find the inserted tee and upgrade it to a cross by tapping toward -X.
+        let teePart = construct.parts.first { $0.partId == "pipe.tee" }
+        XCTAssertNotNil(teePart)
+        let crossUpgrade = PipeRouter.planTapUpgrade(
+            in: construct,
+            partInstanceId: teePart!.id,
+            tapCell: Cell3(0, 0, 2),
+            branchDir: .negX,
+            catalog: catalog
+        )
+        XCTAssertNotNil(crossUpgrade)
+        XCTAssertEqual(crossUpgrade?.replacements.map(\.partId), ["pipe.cross"])
+    }
 }

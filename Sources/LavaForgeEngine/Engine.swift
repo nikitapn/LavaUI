@@ -745,6 +745,8 @@ final class Engine: @unchecked Sendable {
     var buildPortIndex: UInt8 = 0
     var buildPreview: BuildCandidate?
     var buildDeleteHover: ConstructPartHit?
+    var buildRouteStart: (constructId: UInt32, startCell: Cell3, startDir: CardinalDir, upgrade: JunctionUpgrade?)?
+    var buildRoutePlan: PipeRoutePlan?
     var lastBuildCursor: (Float, Float)?
     /// The baked stamp brush, its source, and the model's bounds in its own
     /// units (what the preview outlines).

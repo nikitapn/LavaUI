@@ -238,6 +238,41 @@ extension Engine {
             dirty = true
             return ["ok": true]
 
+        case "route_pipe":
+            guard let cid = params["construct"] as? Int,
+                  let idx = authored.constructIndex(of: UInt32(cid)),
+                  let sx = params["startX"] as? Int, let sy = params["startY"] as? Int, let sz = params["startZ"] as? Int,
+                  let gx = params["goalX"] as? Int, let gy = params["goalY"] as? Int, let gz = params["goalZ"] as? Int
+            else {
+                return ["ok": false, "error": "missing construct/start/goal coordinates"]
+            }
+            let sDir = CardinalDir(rawValue: UInt8(((params["startDir"] as? Int) ?? 4) % 6)) ?? .posZ
+            let gDir = (params["goalDir"] as? Int).flatMap { CardinalDir(rawValue: UInt8($0 % 6)) }
+            let plan = PipeRouter.route(
+                in: authored.constructs[idx],
+                startCell: Cell3(Int32(sx), Int32(sy), Int32(sz)),
+                startDir: sDir,
+                goalCell: Cell3(Int32(gx), Int32(gy), Int32(gz)),
+                goalExitDir: gDir,
+                catalog: buildCatalog
+            )
+            guard plan.isValid else { return ["ok": false, "error": "no valid route found"] }
+            let before = Authoring(scene: authored, selected: selected)
+            var applied = false
+            authored.updateConstruct(UInt32(cid)) { c in
+                applied = c.applyRoute(plan, catalog: buildCatalog)
+            }
+            guard applied else { return ["ok": false, "error": "failed to apply route"] }
+            scene.constructs = authored.constructs
+            history.record(
+                before: before,
+                after: Authoring(scene: authored, selected: selected),
+                label: "Route Pipe",
+                now: ProcessInfo.processInfo.systemUptime
+            )
+            dirty = true
+            return ["ok": true, "segments": plan.placements.count, "cells": plan.pathCells.count]
+
         case "undo", "redo":
             let label = cmd == "undo" ? history.undoLabel : history.redoLabel
             guard let label else { return ["ok": false, "error": "nothing to \(cmd)"] }

@@ -596,9 +596,10 @@ private struct Viewport: View {
                     .cornerRadius(7)
                     if session.buildActive {
                         HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let modeLabel = session.buildMode == 2 ? "Delete" : "Place"
+                            let modeLabels = ["Place", "Route", "Delete"]
+                            let modeLabel = modeLabels[Int(session.buildMode) % 3]
                             Button(modeLabel, style: gizmoActive) {
-                                session.setBuild(mode: session.buildMode == 2 ? 0 : 2)
+                                session.setBuild(mode: (session.buildMode + 1) % 3)
                             }
                             .agentId("build-mode")
                             let cats = PartCategory.allCases

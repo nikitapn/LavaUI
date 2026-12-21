@@ -37,12 +37,18 @@ extension Engine {
         if active {
             sculptActive = false
             sculptDragging = false
+            if buildMode != 1 {
+                buildRouteStart = nil
+                buildRoutePlan = nil
+            }
             if let cursor = lastBuildCursor {
                 updateBuildHover(x: cursor.0, y: cursor.1)
             }
         } else {
             buildPreview = nil
             buildDeleteHover = nil
+            buildRouteStart = nil
+            buildRoutePlan = nil
         }
         dirty = true
     }
@@ -111,6 +117,25 @@ extension Engine {
             return
         }
 
+        if buildMode == 1 {
+            // Auto-Route mode: if a start port is locked, update the live A* route plan.
+            buildPreview = nil
+            buildDeleteHover = nil
+            if let start = buildRouteStart,
+               let construct = scene.constructs.first(where: { $0.id == start.constructId }) {
+                let r = rayInHostSpace(worldRay: worldRay, hostNodeId: construct.hostNodeId)
+                var plan = computeRoutePlan(construct: construct, start: start, ray: r, x: x, y: y)
+                if let up = start.upgrade {
+                    plan.upgrades.insert(up, at: 0)
+                }
+                if plan != buildRoutePlan {
+                    buildRoutePlan = plan
+                    dirty = true
+                }
+            }
+            return
+        }
+
         if buildMode == 2 {
             // Delete mode: raycast placed parts across all constructs.
             buildPreview = nil
@@ -158,6 +183,11 @@ extension Engine {
 
     func buildClick(x: Float, y: Float) {
         updateBuildHover(x: x, y: y)
+
+        if buildMode == 1 {
+            handleRouteClick(x: x, y: y)
+            return
+        }
 
         if buildMode == 2 {
             guard let hit = buildDeleteHover else { return }
@@ -295,6 +325,37 @@ extension Engine {
             inst.roughness = 0.5
             instances.append(inst)
         }
+
+        // Multi-segment ghost preview while Auto-Routing pipes.
+        if buildActive, buildMode == 1, let plan = buildRoutePlan, plan.isValid,
+           let construct = scene.constructs.first(where: { $0.id == plan.constructId }) {
+            let hostMat = construct.hostNodeId >= 0 ? (worldMatrix(of: construct.hostNodeId) ?? .identity) : .identity
+            let hostIsIdentity = construct.hostNodeId < 0 || hostMat == .identity
+            let allPlanned = plan.placements + plan.upgrades.flatMap(\.replacements)
+            for p in allPlanned {
+                guard let handle = ensureBuildPartMeshHandle(p.partId) else { continue }
+                let dummy = PlacedPart(id: 0, partId: p.partId, cell: p.cell, rot: p.rot)
+                let model: Mat4
+                if hostIsIdentity {
+                    model = construct.partMatrixRelative(to: eye, part: dummy)
+                } else {
+                    let localM = construct.partMatrixRelative(to: .zero, part: dummy)
+                    let full = hostMat * localM
+                    model = relative ? full.relative(to: eye) : full
+                }
+                var inst = LFInstance()
+                let floats = model.floats
+                withUnsafeMutableBytes(of: &inst.model) { dst in
+                    floats.withUnsafeBytes { src in dst.copyMemory(from: src) }
+                }
+                inst.color = (0.22, 0.85, 0.95, 0.85)
+                inst.mesh = handle
+                inst.emissive = 0.28
+                inst.metallic = 0.15
+                inst.roughness = 0.45
+                instances.append(inst)
+            }
+        }
     }
 
     /// Append wireframe cell bounds and open-port indicators while Build mode is active.
@@ -366,5 +427,165 @@ extension Engine {
                 }
             }
         }
+    }
+
+    // MARK: - Auto-Route Helpers
+
+    private func handleRouteClick(x: Float, y: Float) {
+        guard let worldRay = buildWorldRay(x: x, y: y) else { return }
+
+        // Second click: commit the active route plan as one atomic Undo step.
+        if let plan = buildRoutePlan, plan.isValid {
+            let before = Authoring(scene: authored, selected: selected)
+            var applied = false
+            authored.updateConstruct(plan.constructId) { c in
+                applied = c.applyRoute(plan, catalog: buildCatalog)
+            }
+            if applied {
+                scene.constructs = authored.constructs
+                history.record(
+                    before: before,
+                    after: Authoring(scene: authored, selected: selected),
+                    label: "Route Pipe",
+                    now: ProcessInfo.processInfo.systemUptime
+                )
+            }
+            buildRouteStart = nil
+            buildRoutePlan = nil
+            dirty = true
+            return
+        }
+
+        // First click: pick an open water port or tap into the side of an existing straight pipe/tee.
+        var bestPort: (construct: Construct, port: WorldPort, dist: Double)?
+        for construct in scene.constructs where !construct.parts.isEmpty {
+            let r = rayInHostSpace(worldRay: worldRay, hostNodeId: construct.hostNodeId)
+            let cs = Double(construct.cellSize)
+            for open in construct.openPorts(catalog: buildCatalog, kind: .water) {
+                let p = construct.cellCenterInHost(open.cell) + construct.rotateToHost(
+                    SIMD3<Double>(Double(open.dir.vector.x), Double(open.dir.vector.y), Double(open.dir.vector.z)) * (cs * 0.5)
+                )
+                let toP = p - r.origin
+                let t = toP.x * r.dir.x + toP.y * r.dir.y + toP.z * r.dir.z
+                guard t > 0.05 && t < 120.0 else { continue }
+                let diff = p - (r.origin + r.dir * t)
+                let d = sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z)
+                guard d <= max(cs * 1.15, t * 0.025) else { continue }
+                if bestPort == nil || d < bestPort!.dist {
+                    bestPort = (construct, open, d)
+                }
+            }
+        }
+        if let bp = bestPort {
+            buildRouteStart = (bp.construct.id, bp.port.neighborCell, bp.port.dir, nil)
+            buildRoutePlan = nil
+            dirty = true
+            return
+        }
+
+        // Otherwise check if clicking the side of an existing straight pipe or tee to branch off.
+        let hostGroups = Dictionary(grouping: scene.constructs, by: \.hostNodeId)
+        for (hostId, group) in hostGroups {
+            let r = rayInHostSpace(worldRay: worldRay, hostNodeId: hostId)
+            if let hit = BuildSnapper.raycastParts(rayOrigin: r.origin, rayDir: r.dir, constructs: group, catalog: buildCatalog),
+               let construct = group.first(where: { $0.id == hit.constructId }),
+               let up = PipeRouter.planTapUpgrade(
+                   in: construct,
+                   partInstanceId: hit.partInstanceId,
+                   tapCell: hit.cell,
+                   branchDir: hit.faceNormal,
+                   catalog: buildCatalog
+               ) {
+                buildRouteStart = (construct.id, hit.cell + hit.faceNormal.delta, hit.faceNormal, up)
+                buildRoutePlan = nil
+                dirty = true
+                return
+            }
+        }
+    }
+
+    private func computeRoutePlan(
+        construct: Construct,
+        start: (constructId: UInt32, startCell: Cell3, startDir: CardinalDir, upgrade: JunctionUpgrade?),
+        ray: (origin: SIMD3<Double>, dir: SIMD3<Double>),
+        x: Float,
+        y: Float
+    ) -> PipeRoutePlan {
+        let cs = Double(construct.cellSize)
+
+        // 1. Check if hovering another open water port on this construct.
+        var bestPort: (port: WorldPort, dist: Double)?
+        for open in construct.openPorts(catalog: buildCatalog, kind: .water) {
+            if open.neighborCell == start.startCell && open.dir == start.startDir { continue }
+            let p = construct.cellCenterInHost(open.cell) + construct.rotateToHost(
+                SIMD3<Double>(Double(open.dir.vector.x), Double(open.dir.vector.y), Double(open.dir.vector.z)) * (cs * 0.5)
+            )
+            let toP = p - ray.origin
+            let t = toP.x * ray.dir.x + toP.y * ray.dir.y + toP.z * ray.dir.z
+            guard t > 0.05 && t < 120.0 else { continue }
+            let diff = p - (ray.origin + ray.dir * t)
+            let d = sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z)
+            guard d <= max(cs * 1.15, t * 0.025) else { continue }
+            if bestPort == nil || d < bestPort!.dist {
+                bestPort = (open, d)
+            }
+        }
+        if let target = bestPort?.port {
+            return PipeRouter.route(
+                in: construct,
+                startCell: start.startCell,
+                startDir: start.startDir,
+                goalCell: target.neighborCell,
+                goalExitDir: target.dir.opposite,
+                catalog: buildCatalog
+            )
+        }
+
+        // 2. Check if hovering the side of a straight pipe/tee to auto-tee into it.
+        if let hit = BuildSnapper.raycastParts(rayOrigin: ray.origin, rayDir: ray.dir, constructs: [construct], catalog: buildCatalog),
+           let goalUp = PipeRouter.planTapUpgrade(
+               in: construct,
+               partInstanceId: hit.partInstanceId,
+               tapCell: hit.cell,
+               branchDir: hit.faceNormal,
+               catalog: buildCatalog
+           ) {
+            var plan = PipeRouter.route(
+                in: construct,
+                startCell: start.startCell,
+                startDir: start.startDir,
+                goalCell: hit.cell + hit.faceNormal.delta,
+                goalExitDir: hit.faceNormal.opposite,
+                catalog: buildCatalog
+            )
+            if plan.isValid {
+                plan.upgrades.append(goalUp)
+            }
+            return plan
+        }
+
+        // 3. Fallback: intersect horizontal plane through `start.startCell` in construct-local space.
+        let startHost = construct.cellCenterInHost(start.startCell)
+        let upHost = construct.rotateToHost(SIMD3<Double>(0, 1, 0))
+        let denom = ray.dir.x * upHost.x + ray.dir.y * upHost.y + ray.dir.z * upHost.z
+        var goalCell = start.startCell
+        if abs(denom) > 1e-4 {
+            let diff = startHost - ray.origin
+            let t = (diff.x * upHost.x + diff.y * upHost.y + diff.z * upHost.z) / denom
+            if t > 0.1 && t < 80.0 {
+                let pt = ray.origin + ray.dir * t
+                goalCell = construct.hostPointToCell(pt)
+                // Keep y locked to startCell.y on the horizontal routing plane.
+                goalCell.y = start.startCell.y
+            }
+        }
+        return PipeRouter.route(
+            in: construct,
+            startCell: start.startCell,
+            startDir: start.startDir,
+            goalCell: goalCell,
+            goalExitDir: nil,
+            catalog: buildCatalog
+        )
     }
 }
