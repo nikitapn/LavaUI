@@ -1014,6 +1014,99 @@ void LayeredFlow::depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta)
   depositToColumn(tid, lx, lz, elev, quanta, vU, vV);
 }
 
+bool LayeredFlow::queryWaterSurface3D(const vec3& pos, double& outSurfaceElev,
+                                      u64& outAvailQuanta, bool& outIsBoundary) const {
+  outSurfaceElev = isPlanet() ? (double(hlslpp::length(pos)) - set_.planetRadius) : double(pos.y);
+  outAvailQuanta = 0;
+  outIsBoundary = false;
+
+  TileKey tk{};
+  i32 lx = 0, lz = 0;
+  double elev = 0.0;
+  if (!locateWorld(pos, tk, lx, lz, elev)) return false;
+  const u32 tid = findTile(tk);
+  if (tid == kNone) return false;
+
+  if (tiles_[tid].deviceOnly) {
+    syncToCpu();
+  }
+  const auto& t = tiles_[tid];
+  const u32 c = colIdx(lx, lz);
+  const double area = double(t.area[c]);
+  if (area <= 0.0) return false;
+
+  for (u32 k = 0; k < kMaxLayers; ++k) {
+    const auto& L = t.layers[c * kMaxLayers + k];
+    if (!(L.flags & kLayerValid)) continue;
+    const double depth = double(L.waterQ) * kQuantum / area;
+    const double surf = double(L.floorY) + depth;
+    const bool isBnd = (L.flags & kLayerBoundary) != 0;
+    if (elev >= double(L.floorY) - 0.5 && elev <= surf + 0.05 && (depth > 0.01 || isBnd)) {
+      outSurfaceElev = surf;
+      outIsBoundary = isBnd;
+      outAvailQuanta = isBnd ? (u64(1) << 40) : L.waterQ;
+      return true;
+    }
+  }
+  return false;
+}
+
+u64 LayeredFlow::withdrawToPipe3D(const vec3& pos, u64 maxQuanta) {
+  if (!maxQuanta) return 0;
+  TileKey tk{};
+  i32 lx = 0, lz = 0;
+  double elev = 0.0;
+  if (!locateWorld(pos, tk, lx, lz, elev)) return 0;
+  const u32 tid = findTile(tk);
+  if (tid == kNone) return 0;
+
+  if (tiles_[tid].deviceOnly) {
+    syncToCpu();
+  }
+  auto& t = tiles_[tid];
+  const u32 c = colIdx(lx, lz);
+  const double area = double(t.area[c]);
+  if (area <= 0.0) return 0;
+
+  for (u32 k = 0; k < kMaxLayers; ++k) {
+    auto& L = t.layers[c * kMaxLayers + k];
+    if (!(L.flags & kLayerValid)) continue;
+    const double depth = double(L.waterQ) * kQuantum / area;
+    const double surf = double(L.floorY) + depth;
+    const bool isBnd = (L.flags & kLayerBoundary) != 0;
+    if (elev >= double(L.floorY) - 0.5 && elev <= surf + 0.05 && (L.waterQ > 0 || isBnd)) {
+      if (isBnd) {
+        // Reservoir boundary supplies water via the exchange ledger (keeps global conservation exact).
+        exchangedQ_ += i64(maxQuanta);
+        exchangeQ_[L.reservoirKey] += i64(maxQuanta);
+        return maxQuanta;
+      }
+      const u64 taken = std::min(L.waterQ, maxQuanta);
+      if (taken > 0) {
+        L.waterQ -= taken;
+        t.dirtyState = true;
+        t.awake = true;
+        t.calmTicks = 0;
+        t.gen++;
+        t.cachedMassQ = t.cachedMassQ >= taken ? (t.cachedMassQ - taken) : 0;
+        // Recompute hasWater if needed.
+        if (t.cachedMassQ == 0) {
+          u64 sum = 0;
+          for (u32 cc = 0; cc < kTileCols; ++cc)
+            for (u32 kk = 0; kk < kMaxLayers; ++kk) {
+              const auto& LL = t.layers[cc * kMaxLayers + kk];
+              if ((LL.flags & kLayerValid) && !(LL.flags & kLayerBoundary)) sum += LL.waterQ;
+            }
+          t.cachedMassQ = sum;
+          t.hasWater = sum > 0;
+        }
+      }
+      return taken;
+    }
+  }
+  return 0;
+}
+
 u32 LayeredFlow::sampleColumnFast(double x, double z, ColumnSample out[kMaxLayers]) const {
   const double h = set_.spacing;
   const i32 gx = i32(std::floor(x / h));

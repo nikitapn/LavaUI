@@ -29,6 +29,7 @@ struct WaterPages {
   void restore(VolumeFlow& flow) const;
   static constexpr u32 kHybridMeta = 5;
   static constexpr u32 kHybridTile = 6;
+  static constexpr u32 kPipeState = 7;
   bool hasHybrid() const;
   void checkHybrid(double spacing, bool planet) const;
   void checkVolume(double spacing, double quantum, double lifetime) const;

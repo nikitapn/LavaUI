@@ -600,6 +600,57 @@ void lf_cms_clear_dirty_chunks(LFCmsVolume *vol);
 
 void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats);
 
+// ── 1D Pressurized Pipe Network (Forge Build System Phase B4) ──────────────
+
+typedef struct LFCmsPipeNode {
+  uint32_t id;
+  uint8_t  kind;          ///< 0 = Junction, 1 = Tank, 2 = Intake, 3 = Outlet
+  float    pos[3];        ///< Host-local position (m)
+  float    nozzle_dir[3]; ///< Outward unit nozzle direction (Outlet)
+  double   tank_area;
+  double   tank_base_elev;
+  double   tank_top_elev;
+  uint64_t cap_quanta;
+  double   nozzle_diameter;
+} LFCmsPipeNode;
+
+typedef struct LFCmsPipeEdge {
+  uint32_t id;
+  uint32_t u;
+  uint32_t v;
+  uint8_t  kind;          ///< 0 = Pipe, 1 = Valve, 2 = Pump
+  double   length;
+  double   diameter;
+  double   roughness;
+  double   minor_loss_k;
+  double   open_fraction;
+  uint8_t  check_valve;
+  uint8_t  pump_enabled;
+  double   pump_max_head;
+  double   pump_max_flow;
+} LFCmsPipeEdge;
+
+typedef struct LFCmsPipeStats {
+  uint32_t node_count;
+  uint32_t edge_count;
+  uint32_t active_streams;
+  uint64_t stored_quanta;
+  double   total_flow_m3s;
+  double   max_head_meters;
+} LFCmsPipeStats;
+
+/// Syncs a compiled 1D pipe network topology onto a HybridWater flood instance.
+void lf_cms_flood_set_pipes(LFCmsFlood *flood,
+                            const LFCmsPipeNode *nodes, uint32_t node_count,
+                            const LFCmsPipeEdge *edges, uint32_t edge_count);
+
+/// Steps the flood's 1D pipe network by `dt` seconds, exchanging exact 2^-16 m^3
+/// quanta with HybridWater and updating open-air ballistic outlet streams.
+void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt);
+
+/// Reads live hydraulic telemetry from the flood's pipe network.
+void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats);
+
 #ifdef __cplusplus
 }
 #endif

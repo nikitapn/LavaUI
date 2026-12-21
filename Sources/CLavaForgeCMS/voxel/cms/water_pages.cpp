@@ -74,7 +74,7 @@ std::vector<Entry> index(std::istream& in, u64 end, const std::string* edits) {
   require(!entries.empty());
   std::memcpy(entries.data(), data.data(), footer[2]);
   for (const auto& e : entries)
-    require(e.kind <= WaterPages::kHybridTile && e.raw <= maxPage && e.stored && e.stored <= e.raw &&
+    require(e.kind <= WaterPages::kPipeState && e.raw <= maxPage && e.stored && e.stored <= e.raw &&
             e.offset <= start && e.stored <= start - e.offset);
   return entries;
 }

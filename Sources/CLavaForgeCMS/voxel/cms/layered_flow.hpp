@@ -220,6 +220,15 @@ public:
                       double impulseVx = 0.0, double impulseVz = 0.0);
   void depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta);
 
+  // Query water surface elevation and available quanta at a 3D world point (flat or planet)
+  // for PipeNetwork intakes/outlets. Returns true if `pos` is submerged in water (depth > 0.01 m).
+  bool queryWaterSurface3D(const vec3& pos, double& outSurfaceElev, u64& outAvailQuanta,
+                           bool& outIsBoundary) const;
+
+  // Withdraw up to `maxQuanta` from the 2.5D layer or reservoir at `pos` into a PipeNetwork
+  // without altering addedQ_ (keeps global hybrid + pipe conservation exact to 0 quanta).
+  u64 withdrawToPipe3D(const vec3& pos, u64 maxQuanta);
+
   // Read-only column surface lookup for MPM two-way surface proxy and meshing.
   struct ColumnSample {
     float floorY = 0.0f;

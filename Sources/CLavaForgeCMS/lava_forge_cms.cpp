@@ -21,6 +21,7 @@
 #include "voxel/cms/volume_surface.hpp"
 #include "voxel/cms/gpu_volume_flow.hpp"
 #include "voxel/cms/hybrid_water.hpp"
+#include "voxel/cms/pipe_network.hpp"
 #include "voxel/planet.hpp"
 #include "tracy/Tracy.hpp"
 
@@ -1153,6 +1154,8 @@ struct LFCmsFlood {
   std::unique_ptr<cms::VolumeFlow> flow;
   // Forge Planetary Water v2 (LAVA_FORGE_HYBRID_WATER=1): 2.5D SWE + Bounded MLS-MPM.
   std::unique_ptr<cms::HybridWater> hybrid;
+  // Forge Build System Phase B4: 1D pressurized pipe network coupled to HybridWater.
+  std::unique_ptr<cms::PipeNetwork> pipes;
   // The field epoch and edit-log entries the solver's geometry has seen.
   u64 epoch = 0;
   size_t edits = 0;
@@ -2780,6 +2783,70 @@ void lf_cms_stats(const LFCmsVolume *vol, LFCmsStats *out_stats) {
       if (idx >= 0 && idx < 6) ++out_stats->reason_counts[idx];
     });
   }
+}
+
+void lf_cms_flood_set_pipes(LFCmsFlood *flood,
+                            const LFCmsPipeNode *nodes, uint32_t node_count,
+                            const LFCmsPipeEdge *edges, uint32_t edge_count) {
+  if (!flood) return;
+  if (!flood->pipes) flood->pipes = std::make_unique<cms::PipeNetwork>();
+  std::vector<cms::PipeNetwork::Node> ns;
+  ns.reserve(node_count);
+  for (uint32_t i = 0; i < node_count; ++i) {
+    cms::PipeNetwork::Node n{};
+    n.id = nodes[i].id;
+    n.kind = static_cast<cms::PipeNetwork::NodeKind>(nodes[i].kind);
+    n.pos = vec3(nodes[i].pos[0], nodes[i].pos[1], nodes[i].pos[2]);
+    n.nozzleDir = vec3(nodes[i].nozzle_dir[0], nodes[i].nozzle_dir[1], nodes[i].nozzle_dir[2]);
+    n.tankArea = nodes[i].tank_area;
+    n.tankBaseElev = nodes[i].tank_base_elev;
+    n.tankTopElev = nodes[i].tank_top_elev;
+    n.capQ = nodes[i].cap_quanta;
+    n.nozzleDiameter = nodes[i].nozzle_diameter;
+    ns.push_back(n);
+  }
+  std::vector<cms::PipeNetwork::Edge> es;
+  es.reserve(edge_count);
+  for (uint32_t i = 0; i < edge_count; ++i) {
+    cms::PipeNetwork::Edge e{};
+    e.id = edges[i].id;
+    e.u = edges[i].u;
+    e.v = edges[i].v;
+    e.kind = static_cast<cms::PipeNetwork::EdgeKind>(edges[i].kind);
+    e.length = edges[i].length;
+    e.diameter = edges[i].diameter;
+    e.roughness = edges[i].roughness;
+    e.minorLossK = edges[i].minor_loss_k;
+    e.openFraction = edges[i].open_fraction;
+    e.checkValve = edges[i].check_valve != 0;
+    e.pumpEnabled = edges[i].pump_enabled != 0;
+    e.pumpMaxHead = edges[i].pump_max_head;
+    e.pumpMaxFlow = edges[i].pump_max_flow;
+    es.push_back(e);
+  }
+  flood->pipes->setTopology(std::move(ns), std::move(es));
+}
+
+void lf_cms_flood_step_pipes(LFCmsFlood *flood, double dt) {
+  if (!flood || !flood->hybrid || !flood->pipes) return;
+  const auto& hs = flood->hybrid->settings();
+  cms::DensityFn dens = [vol = flood->vol](const vec3& p) -> float {
+    return vol ? vol->field.sample(p) : float(p.y);
+  };
+  flood->pipes->step(dt, *flood->hybrid, dens, hs.planet, hs.planetRadius);
+}
+
+void lf_cms_flood_pipe_stats(const LFCmsFlood *flood, LFCmsPipeStats *out_stats) {
+  if (!out_stats) return;
+  std::memset(out_stats, 0, sizeof *out_stats);
+  if (!flood || !flood->pipes) return;
+  const auto s = flood->pipes->stats();
+  out_stats->node_count = s.nodeCount;
+  out_stats->edge_count = s.edgeCount;
+  out_stats->active_streams = s.activeStreams;
+  out_stats->stored_quanta = s.storedQuanta;
+  out_stats->total_flow_m3s = s.totalFlowM3s;
+  out_stats->max_head_meters = s.maxHeadMeters;
 }
 
 }  // extern "C"
