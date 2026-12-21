@@ -181,19 +181,22 @@ public struct SceneDocument: Codable, Equatable, Sendable {
     public var environment: String?
     public var parameters: [ParameterRecord]?
     public var nodes: [NodeRecord]
+    public var constructs: [Construct]?
 
     public init(
         version: Int = 1,
         camera: CameraRecord? = nil,
         environment: String? = nil,
         parameters: [ParameterRecord]? = nil,
-        nodes: [NodeRecord]
+        nodes: [NodeRecord],
+        constructs: [Construct]? = nil
     ) {
         self.version = version
         self.camera = camera
         self.environment = environment
         self.parameters = parameters
         self.nodes = nodes
+        self.constructs = constructs?.isEmpty == false ? constructs : nil
     }
 
     public init(
@@ -208,6 +211,7 @@ public struct SceneDocument: Codable, Equatable, Sendable {
         self.camera = camera.map(CameraRecord.init)
         self.environment = environment
         self.parameters = parameters
+        self.constructs = scene.constructs.isEmpty ? nil : scene.constructs
         let prefix: String? = baseDirectory.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
         self.nodes = scene.nodes.map { node in
             let source: MeshSource? = meshes.source(of: node.mesh).map { src in
@@ -299,6 +303,9 @@ public struct SceneDocument: Codable, Equatable, Sendable {
                 voxel: record.voxel ?? record.terrain
             )
             scene.adopt(node)
+        }
+        for construct in constructs ?? [] {
+            scene.adoptConstruct(construct)
         }
         return scene
     }

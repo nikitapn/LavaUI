@@ -422,8 +422,50 @@ public struct SceneNode: Equatable, Sendable {
 public struct Scene: Equatable, Sendable {
     public private(set) var nodes: [SceneNode] = []
     private var nextID: Int32 = 1
+    /// Modular build grids (`0.25 m` local constructs) anchored to world space or a voxel/planet node.
+    public var constructs: [Construct] = []
+    private var nextConstructID: UInt32 = 1
 
     public init() {}
+
+    @discardableResult
+    public mutating func addConstruct(
+        name: String = "Construct",
+        hostNodeId: Int32 = -1,
+        origin: SIMD3<Double> = .zero,
+        orientation: Quat = .identity,
+        cellSize: Float = kDefaultBuildCellSize
+    ) -> UInt32 {
+        let id = nextConstructID
+        nextConstructID += 1
+        constructs.append(Construct(
+            id: id,
+            name: name,
+            hostNodeId: hostNodeId,
+            origin: origin,
+            orientation: orientation,
+            cellSize: cellSize
+        ))
+        return id
+    }
+
+    public mutating func adoptConstruct(_ construct: Construct) {
+        constructs.append(construct)
+        nextConstructID = max(nextConstructID, construct.id + 1)
+    }
+
+    public func constructIndex(of id: UInt32) -> Int? {
+        constructs.firstIndex { $0.id == id }
+    }
+
+    public mutating func updateConstruct(_ id: UInt32, _ change: (inout Construct) -> Void) {
+        guard let i = constructIndex(of: id) else { return }
+        change(&constructs[i])
+    }
+
+    public mutating func removeConstruct(_ id: UInt32) {
+        constructs.removeAll { $0.id == id }
+    }
 
     @discardableResult
     public mutating func add(

@@ -1,0 +1,273 @@
+import Foundation
+import LavaForgeMath
+
+/// Registry of built-in and project-loaded buildable 3D parts.
+public struct PartCatalog: Sendable {
+    public private(set) var orderedIds: [String] = []
+    public private(set) var byId: [String: PartDef] = [:]
+
+    public init(parts: [PartDef] = Self.builtInParts) {
+        for part in parts {
+            register(part)
+        }
+    }
+
+    public static let `default` = PartCatalog()
+
+    public subscript(id: String) -> PartDef? {
+        byId[id]
+    }
+
+    public var allParts: [PartDef] {
+        orderedIds.compactMap { byId[$0] }
+    }
+
+    public func parts(in category: PartCategory) -> [PartDef] {
+        orderedIds.compactMap { id in
+            guard let p = byId[id], p.category == category else { return nil }
+            return p
+        }
+    }
+
+    public mutating func register(_ part: PartDef) {
+        if byId[part.id] == nil {
+            orderedIds.append(part.id)
+        }
+        byId[part.id] = part
+    }
+
+    /// Merge external part definitions decoded from a JSON catalog file.
+    public mutating func loadJSON(_ data: Data) throws {
+        let defs = try JSONDecoder().decode([PartDef].self, from: data)
+        for def in defs {
+            register(def)
+        }
+    }
+
+    /// The 14 built-in starter parts calibrated to the 0.25 m build grid.
+    public static let builtInParts: [PartDef] = [
+        // MARK: Pipes (Ø0.20 m inner, fits cleanly inside 1×1 = 0.25 m cross-section)
+        PartDef(
+            id: "pipe.straight.1",
+            displayName: "Pipe 0.25m",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 0), dir: .posZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .pipe(length: 0.25, diameter: 0.20, roughness: 0.00015),
+            mesh: .procedural("pipe.straight.1"),
+            defaultColor: [0.58, 0.64, 0.70, 1.0],
+            metallic: 0.55,
+            roughness: 0.35
+        ),
+        PartDef(
+            id: "pipe.straight.2",
+            displayName: "Pipe 0.5m",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0), Cell3(0, 0, 1)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 1), dir: .posZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .pipe(length: 0.50, diameter: 0.20, roughness: 0.00015),
+            mesh: .procedural("pipe.straight.2"),
+            defaultColor: [0.58, 0.64, 0.70, 1.0],
+            metallic: 0.55,
+            roughness: 0.35
+        ),
+        PartDef(
+            id: "pipe.straight.4",
+            displayName: "Pipe 1m",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0), Cell3(0, 0, 1), Cell3(0, 0, 2), Cell3(0, 0, 3)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 3), dir: .posZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .pipe(length: 1.00, diameter: 0.20, roughness: 0.00015),
+            mesh: .procedural("pipe.straight.4"),
+            defaultColor: [0.58, 0.64, 0.70, 1.0],
+            metallic: 0.55,
+            roughness: 0.35
+        ),
+        PartDef(
+            id: "pipe.elbow90",
+            displayName: "Elbow 90°",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 0), dir: .posX, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .junction(minorLossK: 0.9, diameter: 0.20),
+            mesh: .procedural("pipe.elbow90"),
+            defaultColor: [0.52, 0.58, 0.65, 1.0],
+            metallic: 0.55,
+            roughness: 0.38
+        ),
+        PartDef(
+            id: "pipe.tee",
+            displayName: "Tee Junction",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 0), dir: .posZ, kind: .water, diameter: 0.20),
+                PortDef(id: 2, cell: Cell3(0, 0, 0), dir: .posX, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .junction(minorLossK: 1.2, diameter: 0.20),
+            mesh: .procedural("pipe.tee"),
+            defaultColor: [0.52, 0.58, 0.65, 1.0],
+            metallic: 0.55,
+            roughness: 0.38
+        ),
+        PartDef(
+            id: "pipe.cross",
+            displayName: "Cross Junction",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 0), dir: .posZ, kind: .water, diameter: 0.20),
+                PortDef(id: 2, cell: Cell3(0, 0, 0), dir: .posX, kind: .water, diameter: 0.20),
+                PortDef(id: 3, cell: Cell3(0, 0, 0), dir: .negX, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .junction(minorLossK: 1.5, diameter: 0.20),
+            mesh: .procedural("pipe.cross"),
+            defaultColor: [0.52, 0.58, 0.65, 1.0],
+            metallic: 0.55,
+            roughness: 0.38
+        ),
+        PartDef(
+            id: "pipe.valve",
+            displayName: "Valve",
+            category: .pipe,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 0), dir: .posZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .valve(diameter: 0.20, checkValve: false),
+            mesh: .procedural("pipe.valve"),
+            defaultColor: [0.78, 0.26, 0.22, 1.0],
+            metallic: 0.35,
+            roughness: 0.42
+        ),
+
+        // MARK: Machines
+        PartDef(
+            id: "pipe.pump",
+            displayName: "Water Pump",
+            category: .machine,
+            footprint: PartDef.boxFootprint(2, 2, 3),
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(0, 0, 2), dir: .posZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .pump(maxHeadMeters: 30.0, maxFlowM3s: 1.5, diameter: 0.20),
+            mesh: .procedural("pipe.pump"),
+            defaultColor: [0.24, 0.48, 0.72, 1.0],
+            metallic: 0.45,
+            roughness: 0.38
+        ),
+        PartDef(
+            id: "pipe.intake",
+            displayName: "Water Intake",
+            category: .machine,
+            footprint: [Cell3(0, 0, 0), Cell3(0, 0, 1)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 1), dir: .posZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .intake(maxFlowM3s: 2.0, diameter: 0.20),
+            mesh: .procedural("pipe.intake"),
+            defaultColor: [0.34, 0.56, 0.52, 1.0],
+            metallic: 0.50,
+            roughness: 0.45,
+            allowsTerrainOverlap: true
+        ),
+        PartDef(
+            id: "pipe.outlet",
+            displayName: "Water Outlet",
+            category: .machine,
+            footprint: [Cell3(0, 0, 0), Cell3(0, 0, 1)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .outlet(nozzleDiameter: 0.18),
+            mesh: .procedural("pipe.outlet"),
+            defaultColor: [0.76, 0.54, 0.24, 1.0],
+            metallic: 0.55,
+            roughness: 0.35
+        ),
+
+        // MARK: Storage
+        PartDef(
+            id: "pipe.tank.small",
+            displayName: "Buffer Tank",
+            category: .storage,
+            footprint: PartDef.boxFootprint(4, 6, 4),
+            ports: [
+                PortDef(id: 0, cell: Cell3(1, 0, 0), dir: .negZ, kind: .water, diameter: 0.20),
+                PortDef(id: 1, cell: Cell3(1, 0, 3), dir: .posZ, kind: .water, diameter: 0.20),
+                PortDef(id: 2, cell: Cell3(0, 0, 1), dir: .negX, kind: .water, diameter: 0.20),
+                PortDef(id: 3, cell: Cell3(3, 0, 1), dir: .posX, kind: .water, diameter: 0.20),
+                PortDef(id: 4, cell: Cell3(1, 5, 1), dir: .posY, kind: .water, diameter: 0.20),
+            ],
+            hydraulic: .tank(capacityM3: 1.0, baseHeight: 0.0, topHeight: 1.5),
+            mesh: .procedural("pipe.tank.small"),
+            defaultColor: [0.74, 0.78, 0.82, 1.0],
+            metallic: 0.40,
+            roughness: 0.32
+        ),
+
+        // MARK: Structural & Small Props
+        PartDef(
+            id: "struct.foundation",
+            displayName: "Foundation 1m",
+            category: .structural,
+            footprint: PartDef.boxFootprint(4, 1, 4),
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 1), dir: .negX, kind: .structural, diameter: 0),
+                PortDef(id: 1, cell: Cell3(3, 0, 1), dir: .posX, kind: .structural, diameter: 0),
+                PortDef(id: 2, cell: Cell3(1, 0, 0), dir: .negZ, kind: .structural, diameter: 0),
+                PortDef(id: 3, cell: Cell3(1, 0, 3), dir: .posZ, kind: .structural, diameter: 0),
+            ],
+            hydraulic: nil,
+            mesh: .procedural("struct.foundation"),
+            defaultColor: [0.46, 0.48, 0.50, 1.0],
+            metallic: 0.10,
+            roughness: 0.78,
+            allowsTerrainOverlap: true
+        ),
+        PartDef(
+            id: "prop.gauge",
+            displayName: "Pressure Gauge",
+            category: .prop,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negY, kind: .structural, diameter: 0),
+            ],
+            hydraulic: nil,
+            mesh: .procedural("prop.gauge"),
+            defaultColor: [0.85, 0.78, 0.32, 1.0],
+            metallic: 0.60,
+            roughness: 0.28
+        ),
+        PartDef(
+            id: "prop.bracket",
+            displayName: "Pipe Bracket",
+            category: .prop,
+            footprint: [Cell3(0, 0, 0)],
+            ports: [
+                PortDef(id: 0, cell: Cell3(0, 0, 0), dir: .negY, kind: .structural, diameter: 0),
+            ],
+            hydraulic: nil,
+            mesh: .procedural("prop.bracket"),
+            defaultColor: [0.35, 0.38, 0.42, 1.0],
+            metallic: 0.65,
+            roughness: 0.48
+        ),
+    ]
+}
