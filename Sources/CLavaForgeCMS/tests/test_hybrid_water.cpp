@@ -1222,6 +1222,62 @@ TEST(CmsHybridWater, SplashesLandOnAPoolOnABigPlanet) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// A steady 90 m^3/s off a cliff into a pool on a 10 km planet. The splash
+// solver must have the terrain of every brick its particles are in, or they
+// pass through walls, and must not pay for more: with the whole ring around
+// each brick the cache sat full and ~80 bricks were sampled again each tick.
+TEST(CmsHybridWater, HeavyFallKeepsItsTerrainCached) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  constexpr float R = 10000.0f;
+  auto samples = std::make_shared<std::atomic<u64>>(0);
+  DensityFn planet = [samples](const vec3& p) {
+    samples->fetch_add(1, std::memory_order_relaxed);
+    const float r = float(hlslpp::length(p));
+    const float ang = std::acos(std::clamp(float(p.x) / r, -1.0f, 1.0f)) * R;
+    return (r - R) - (ang < 18.0f ? 15.0f : ang < 60.0f ? -6.0f : 0.0f);
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.planet = true;
+  s.planetRadius = R;
+  s.scanMinY = -32.0;
+  s.scanMaxY = 48.0;
+  HybridWater hw(planet, s, &test::headless().ctx);
+  const auto quanta = [](double m3) { return u64(m3 / HybridWater::kQuantum); };
+  for (int i = 0; i < 12; ++i) {
+    const float a = 39.0f / R, b = float(i) * 0.5236f;
+    const vec3 d = hlslpp::normalize(vec3(std::cos(a), std::sin(a) * std::sin(b), std::sin(a) * std::cos(b)));
+    hw.swe().depositFromMpm3D(d * (R - 2.0f), vec3(0.0f), quanta(700.0));
+  }
+  hw.advance(200);
+  u32 bare = 0, bricks = 0;
+  double ms = 0.0;
+  constexpr int kFill = 300, kSteady = 200;
+  u64 before = 0;
+  for (int i = 0; i < kFill + kSteady; ++i) {
+    if (i == kFill) before = samples->load();
+    const u64 stored = hw.storedQuanta();
+    hw.swe().depositFromMpm3D(vec3(R + 15.5f, 0.0f, 12.0f), vec3(0.0f), quanta(4.5));
+    hw.advance(1);
+    ASSERT_EQ(hw.storedQuanta(), stored + quanta(4.5)) << "tick " << i;
+    bare = std::max(bare, hw.mpm()->stats().bricksWithoutTerrain);
+    if (i < kFill) continue;
+    bricks = std::max(bricks, hw.mpm()->stats().activeBricks);
+    ms += hw.stats().totalMs;
+  }
+  const u64 perTick = (samples->load() - before) / kSteady;
+  std::printf("[Bench] 90 m^3/s fall on a big planet: %.2f ms/tick, %u particles in up to %u bricks, %llu terrain "
+              "samples a tick, %u of %u bricks cached, at most %u without terrain\n",
+              ms / kSteady, hw.stats().mpmParticles, bricks, static_cast<unsigned long long>(perTick),
+              hw.mpm()->sdfBrickCount(), s.mpmMaxSdfBricks, bare);
+  EXPECT_GT(hw.stats().mpmParticles, 2000u);
+  EXPECT_EQ(bare, 0u);
+  EXPECT_LT(perTick, u64(25000)); // ~46,000 with the full ring
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 TEST(CmsHybridWater, BenchmarkGpuDrawVersusCpuMeshing) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;

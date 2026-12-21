@@ -1639,6 +1639,22 @@ void LayeredFlow::syncWetTilesInRect(double loX, double loZ, double hiX, double 
   if (!ids.empty()) gpu_->download(*this, ids);
 }
 
+void LayeredFlow::syncTilesUnder(const std::vector<vec3>& points) const {
+  if (!gpu_) return;
+  std::vector<u32> ids;
+  for (const vec3& p : points) {
+    TileKey tk{};
+    i32 lx = 0, lz = 0;
+    double elev = 0.0;
+    if (!locateWorld(p, tk, lx, lz, elev)) continue;
+    const u32 id = findTile(tk);
+    if (id != kNone && tiles_[id].deviceOnly) ids.push_back(id);
+  }
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  if (!ids.empty()) gpu_->download(*this, ids);
+}
+
 bool LayeredFlow::isOnFaceBoundary(const TileKey& k) const {
   if (!isPlanet()) return false;
   const i32 n = i32(set_.planetFaceTiles);

@@ -2,7 +2,8 @@
 
 This review covers the held-water changes staged on top of `8e83af51`,
 and, in [Splash solver on a 10 km planet](#splash-solver-on-a-10-km-planet),
-the waterfall work in `5564e67b` and `f4c8a749`.
+the waterfall work in `5564e67b` and `f4c8a749` and the terrain cache and
+tile download follow-up after it.
 The measurements describe that revision. Both correctness findings are
 fixed, and so are the low-effort optimizations. The **Status** column and
 the notes under each heading record what was done; the rest stays a
@@ -34,6 +35,9 @@ levels without repeatedly reading entire basins or allocating a temporary map.
 | P3 | Reuse scratch storage and simplify buffer ownership | Reduce remaining allocation churn | Low to medium | Pool markers only |
 | P0 | Sample splash terrain only where particles are | A waterfall's 1.5 s step down to 10 ms | Medium | Done |
 | P1 | Heavier particles for heavy spouts | About 5× fewer particles in a big fall | Low | Done |
+| P1 | Sample only the neighbour bricks particles can reach, and never evict bricks in use | About 4× fewer terrain samples in a heavy fall | Low | Done |
+| P1 | Fetch the tiles landing water touches in one download | About 8 GPU round trips a tick down to 1 | Low | Done |
+| P3 | Merge the splash solver's submissions | Fewer GPU waits a tick; gain not measured | Medium | Proposed |
 | P2 | Splash terrain normals from the sampled grid, or sampling on the GPU | Fewer density samples per new brick | Medium to higher | Proposed |
 
 The deferred items speed up calls that cost microseconds once the early
@@ -380,7 +384,45 @@ on the GPU. A particle a metre under a pool's surface is absorbed at once.
 or more under the surface after 100 ticks: about 4,200 before, about 100
 after.
 
+### The full ring still filled the cache
+
+In a steady 90 m³/s fall into a pool, about 600 bricks held particles and
+the ring of 26 around each made that 3,200. The cache sat full at 4,096.
+Each spout's own request did not know which bricks were in use and evicted
+some, so about 80 bricks were sampled again every tick, and on some ticks
+up to 20 bricks with particles had no terrain: walls they could not feel.
+A larger cache only hid part of it.
+
+**Fixed.** G2P marks, per active brick, which of its 27 neighbours its
+particles can touch in the coming tick (`markReach` in `mpm_splash.comp`):
+the distance at their speed in any direction, and one cell to spare. The
+masks come back with the brick list, and only those bricks are sampled.
+Bricks in use are protected from every request, spouts' included. Evicting
+the least recently used brick instead of the oldest made no difference.
+
+### Landing water fetched tiles one at a time
+
+Each absorbed particle is deposited into its column on the CPU, and the
+first to touch a tile downloaded it: about 8 submissions with a wait each,
+0.8 ms a tick. **Fixed.** `LayeredFlow::syncTilesUnder` fetches every tile
+the tick's landings touch in one download.
+
+| Steady 90 m³/s fall, RTX 3060 | Before | After |
+|---|---:|---:|
+| Water step | ~7.3 ms | ~4.2 ms |
+| Terrain samples per tick | ~46,000 | ~10,000–12,000 |
+| Most bricks with particles and no terrain | 20 | 0 |
+
+The test terrain is a formula, much cheaper per sample than an edited
+planet, so the editor's step times differ; they were not measured again.
+`CmsHybridWater.HeavyFallKeepsItsTerrainCached` checks the sample count,
+the missing terrain and the exact volume. It fails with the full ring
+unprotected, and with no neighbours at all.
+
 ### Still open
+
+- The splash step still submits and waits about four times a tick (map,
+  advance, compaction, new terrain). Some could share a submission.
 
 - A new brick costs 512 density samples, and six more for each node near
   the surface for its normal: close to 1,400 for a brick on a wall.
@@ -412,7 +454,7 @@ after.
 The review run passed 40 focused tests with the following commands. After
 the fixes, the water suites (`CmsLayeredFlow`, `CmsHybridWater`,
 `CmsMpmSplash`, `CmsWater*`, `CmsFlood`, `CmsVolume*` and the pipe network)
-pass 134 tests, with the waterfall work. The GPU benchmarks among them
+pass 135 tests, with the waterfall work. The GPU benchmarks among them
 miss their limits while an editor shares the GPU; run them with it closed.
 
 ```sh

@@ -77,6 +77,9 @@ struct GpuMpmParams {
 };
 static_assert(sizeof(GpuMpmParams) == 192);
 
+// Byte offset of the bricks' reach masks in B_CTRL (mpm_splash.comp's kReachAt).
+constexpr VkDeviceSize kReachBytesAt = 16 * sizeof(u32);
+
 u32 packBrick(i32 bx, i32 by, i32 bz) {
   const i32 ux = bx + kCoordBias, uy = by + kCoordBias, uz = bz + kCoordBias;
   if (ux < 0 || ux >= 1024 || uy < 0 || uy >= 1024 || uz < 0 || uz >= 1024) return kEmptyKey;
@@ -199,7 +202,7 @@ GpuMpmSplash::GpuMpmSplash(const ComputeContext& ctx, Settings settings) : ctx_(
   make(device_[B_BRICK_COORD], VkDeviceSize(set_.maxBricks) * 16, storage, Memory::Resident);
   make(device_[B_GRID_ACC], VkDeviceSize(set_.maxBricks) * kBrickCells * 16, storage, Memory::Resident);
   make(device_[B_GRID_VEL], VkDeviceSize(set_.maxBricks) * kBrickCells * 16, storage, Memory::Resident);
-  make(device_[B_CTRL], 64, storage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Memory::Resident);
+  make(device_[B_CTRL], kReachBytesAt + VkDeviceSize(set_.maxBricks) * 4, storage | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT, Memory::Resident);
 
   // Placeholder minimal SDF buffers until setDensity() populates them.
   sdfHashKey_.assign(sdfHashSize_, kEmptyKey);
@@ -483,6 +486,7 @@ void GpuMpmSplash::clearSdfCache() {
     sdfSlotKey_[i] = kEmptyKey;
     freeSdfSlots_.push_back(i);
   }
+  sdfInUse_.clear();
   sdfEvictCursor_ = 0;
   sdfTableDirty_ = true;
 }
@@ -560,43 +564,48 @@ void GpuMpmSplash::setDensity(DensityFn density, const vec3& lo, const vec3& hi,
         const vec3 d = c - mid;
         cands.push_back({bx, by, bz, key, float(d.x * d.x + d.y * d.y + d.z * d.z)});
       }
-  sampleSdf(std::move(cands), {});
+  sampleSdf(std::move(cands), sdfInUse_);
 }
 
 void GpuMpmSplash::ensureSdfWhereParticles(DensityFn density) {
   density_ = std::move(density);
+  sdfInUse_.clear();
   if (!density_ || activeBricks_.empty()) return;
-  // The bricks particles stand in, and a ring around them: a particle moves
-  // under a metre a tick and P2G reaches one node past its cell, so the
-  // ring holds whatever it can reach before the next call. Sampling boxes
-  // around each spout instead asked for thousands of bricks of air and
-  // rock, more than the cache holds, so every tick evicted and re-sampled
-  // them (the whole of a 1.5 s step in a cave on a 10 km planet).
+  // The bricks particles stand in, and those around them that a particle can
+  // touch before the next call (markReach, from its speed). Asking for more
+  // than the cache holds re-samples terrain every tick: boxes around each
+  // spout were the whole of a 1.5 s step in a cave on a 10 km planet, and
+  // the full ring of 26 around every brick still filled it with air.
   HashMap<u32, u8> want;
   want.reserve(activeBricks_.size() * 4);
   for (const auto& b : activeBricks_) {
     for (i32 dz = -1; dz <= 1; ++dz)
       for (i32 dy = -1; dy <= 1; ++dy)
         for (i32 dx = -1; dx <= 1; ++dx) {
-          const u32 key = packBrick(b[0] + dx, b[1] + dy, b[2] + dz);
-          if (key == kEmptyKey) continue;
           const u8 ring = (dx | dy | dz) != 0 ? 1u : 0u;
+          const u32 bit = u32((dx + 1) + 3 * ((dy + 1) + 3 * (dz + 1)));
+          if (ring && !((b.reach >> bit) & 1u)) continue;
+          const u32 key = packBrick(b.x + dx, b.y + dy, b.z + dz);
+          if (key == kEmptyKey) continue;
           auto [it, fresh] = want.emplace(key, ring);
           if (!fresh) it->second = std::min(it->second, ring);
         }
   }
   std::vector<SdfCandidate> cands;
-  std::vector<u32> keep; // cached and wanted: never evicted for the others
   for (const auto& [key, ring] : want) {
     if (const auto it = sdfKeyToSlot_.find(key); it != sdfKeyToSlot_.end()) {
-      keep.push_back(it->second);
+      sdfInUse_.push_back(it->second);
       continue;
     }
     const i32 bx = i32(key & 1023u) - kCoordBias, by = i32((key >> 10) & 1023u) - kCoordBias,
               bz = i32((key >> 20) & 1023u) - kCoordBias;
     cands.push_back({bx, by, bz, key, float(ring)});
   }
-  sampleSdf(std::move(cands), keep);
+  sampleSdf(std::move(cands), sdfInUse_);
+  // The new ones too: the next spout's request must not evict them.
+  sdfInUse_.clear();
+  for (const auto& [key, ring] : want)
+    if (const auto it = sdfKeyToSlot_.find(key); it != sdfKeyToSlot_.end()) sdfInUse_.push_back(it->second);
 }
 
 void GpuMpmSplash::sampleSdf(std::vector<SdfCandidate> cands, const std::vector<u32>& keep) {
@@ -958,6 +967,7 @@ std::vector<GpuMpmSplash::GridBrickMass> GpuMpmSplash::downloadGridMass() {
 
 void GpuMpmSplash::clearParticles() {
   particleCount_ = 0;
+  sdfInUse_.clear();
   addedQ_ = 0;
   absorbed_.clear();
   stats_ = {};
@@ -966,9 +976,11 @@ void GpuMpmSplash::clearParticles() {
 void GpuMpmSplash::advance(u32 ticks) {
   if (!ticks || !particleCount_) {
     activeBricks_.clear();
+    sdfInUse_.clear();
     return;
   }
-  ensureReadback(kCoordsAt + VkDeviceSize(set_.maxBricks) * 16);
+  const VkDeviceSize reachAt = kCoordsAt + VkDeviceSize(set_.maxBricks) * 16; // in the readback
+  ensureReadback(reachAt + VkDeviceSize(set_.maxBricks) * 4);
   if (sdfTableDirty_) flushSdfTable();
   const auto start = std::chrono::steady_clock::now();
 
@@ -1028,6 +1040,7 @@ void GpuMpmSplash::advance(u32 ticks) {
     }
     gp.surfFrameC[3] = surfRadius_;
   }
+  gp.surfT1[3] = set_.tick;
   std::memcpy(params_.mapped, &gp, sizeof(gp));
 
   const u32 hashGroups = (set_.hashSize + 63u) / 64u;
@@ -1092,8 +1105,9 @@ void GpuMpmSplash::advance(u32 ticks) {
       vkCmdDispatch(cmd_, pGroups, 1, 1);
       barrier(cmd_, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
               VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
-      const VkBufferCopy cp{0, 0, 11 * sizeof(u32)};
-      vkCmdCopyBuffer(cmd_, device_[B_CTRL].buffer, readback_.buffer, 1, &cp);
+      const VkBufferCopy cp[2] = {{0, 0, 11 * sizeof(u32)},
+                                  {kReachBytesAt, reachAt, VkDeviceSize(set_.maxBricks) * 4}};
+      vkCmdCopyBuffer(cmd_, device_[B_CTRL].buffer, readback_.buffer, 2, cp);
       // The bricks particles stand in, for ensureSdfWhereParticles.
       const VkBufferCopy cc{0, kCoordsAt, VkDeviceSize(set_.maxBricks) * 16};
       vkCmdCopyBuffer(cmd_, device_[B_BRICK_COORD].buffer, readback_.buffer, 1, &cc);
@@ -1109,7 +1123,12 @@ void GpuMpmSplash::advance(u32 ticks) {
     const u32 n = std::min(c[3], set_.maxBricks);
     const auto* coords = reinterpret_cast<const i32*>(static_cast<const u8*>(readback_.mapped) + kCoordsAt);
     activeBricks_.resize(n);
-    for (u32 i = 0; i < n; ++i) activeBricks_[i] = {coords[4 * i], coords[4 * i + 1], coords[4 * i + 2]};
+    const auto* reach = reinterpret_cast<const u32*>(static_cast<const u8*>(readback_.mapped) + reachAt);
+    stats_.bricksWithoutTerrain = 0;
+    for (u32 i = 0; i < n; ++i) {
+      activeBricks_[i] = {coords[4 * i], coords[4 * i + 1], coords[4 * i + 2], reach[i]};
+      stats_.bricksWithoutTerrain += coords[4 * i + 3] < 0;
+    }
   }
   stats_.activeBricks = c[3];
   stats_.overflowBricks = c[4];

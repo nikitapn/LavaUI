@@ -225,6 +225,9 @@ public:
   void depositFromMpm(double x, double z, double nearY, u64 quanta,
                       double impulseVx = 0.0, double impulseVz = 0.0);
   void depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta);
+  // Bring back to the CPU, in one download, the tiles these points are over:
+  // before a run of deposits, each of which would fetch its own.
+  void syncTilesUnder(const std::vector<vec3>& points) const;
 
   // Ensure the tile under a PipeNetwork intake exists when it sits in an untouched
   // Tier-1 lake reservoir, so pipes can draw from lakes without prior carving/pouring.

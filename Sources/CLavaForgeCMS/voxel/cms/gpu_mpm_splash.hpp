@@ -70,6 +70,7 @@ public:
     u32    activeBricks = 0;
     u32    overflowBricks = 0;
     u32    substeps = 0;
+    u32    bricksWithoutTerrain = 0; // active bricks no terrain was cached for: walls they cannot feel
     u64    storedQuanta = 0;
     double storedVolume = 0.0; // m^3
     float  maxSpeed = 0.0f;
@@ -249,7 +250,13 @@ private:
   // The last advance's active bricks (brick coordinates), read back with
   // its counters at byte kCoordsAt of the readback buffer.
   static constexpr VkDeviceSize kCoordsAt = 64;
-  std::vector<std::array<i32, 3>> activeBricks_;
+  struct ActiveBrick {
+    i32 x, y, z;
+    u32 reach; // mpm_splash.comp's markReach: a bit per brick of the 27 around it
+  };
+  std::vector<ActiveBrick> activeBricks_;
+  // Terrain slots the particles in flight need, never evicted for others.
+  std::vector<u32> sdfInUse_;
 
   u32 particleCount_ = 0;
   u64 addedQ_ = 0;

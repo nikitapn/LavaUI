@@ -469,6 +469,11 @@ void HybridWater::updateMpmSurfaceProxy() {
 void HybridWater::absorbMpmToSwe() {
   if (!mpm_) return;
   auto absorbed = mpm_->takeAbsorbed();
+  if (absorbed.empty()) return;
+  std::vector<vec3> landed;
+  landed.reserve(absorbed.size());
+  for (const auto& ev : absorbed) landed.push_back(ev.pos);
+  swe_->syncTilesUnder(landed);
   for (const auto& ev : absorbed) {
     swe_->depositFromMpm3D(ev.pos, ev.vel, ev.waterQ);
   }
