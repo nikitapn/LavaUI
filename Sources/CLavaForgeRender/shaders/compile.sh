@@ -6,7 +6,7 @@ cd "$(dirname "$0")"
 mkdir -p ../spv
 for stage in mesh.vert mesh.frag mesh_rt.frag wax.frag wax_rt.frag \
              voxel.frag voxel_rt.frag ocean.vert ocean.frag \
-             lake.vert lake_tess.vert lake.tesc lake.tese lake.frag flood.frag \
+             lake.vert lake_tess.vert lake.tesc lake.tese lake.frag flood.frag river.vert river.frag \
              glass.frag glass_rt.frag \
              fullscreen.vert copy.frag overlay.vert overlay.frag \
              skybox.vert skybox.frag \

@@ -15,6 +15,7 @@
 #include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "voxel/cms/water_lattice.hpp"
+#include "voxel/cms/rivers.hpp"
 #include "voxel/cms/water_map.hpp"
 #include "voxel/cms/water_pages.hpp"
 #include "voxel/cms/surface_flow.hpp"
@@ -814,6 +815,38 @@ LFCmsGround* lf_cms_planet_ground(const LFCmsPlanet* planet, uint32_t level, cha
     writeError(error, error_capacity, e.what());
     return nullptr;
   }
+}
+
+struct LFCmsRivers {
+  cms::RiverNetwork network;
+  cms::RiverMesh mesh;
+};
+static_assert(sizeof(cms::RiverMesh::Vertex) == sizeof(LFCmsVertex));
+
+LFCmsRivers* lf_cms_planet_rivers(const LFCmsPlanet* planet, double sea_level, char* error, size_t error_capacity) {
+  try {
+    if (!planet) throw std::invalid_argument("missing planet");
+    if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
+    return new LFCmsRivers{cms::RiverNetwork(planet->asset, sea_level), {}};
+  } catch (const std::exception& e) {
+    writeError(error, error_capacity, e.what());
+    return nullptr;
+  }
+}
+
+void lf_cms_rivers_destroy(LFCmsRivers* rivers) { delete rivers; }
+
+void lf_cms_rivers_mesh(LFCmsRivers* rivers, const float eye[3], float reach, const LFCmsVertex** out_vertices,
+                        uint32_t* out_vertex_count, const uint32_t** out_indices, uint32_t* out_index_count) {
+  *out_vertices = nullptr;
+  *out_indices = nullptr;
+  *out_vertex_count = *out_index_count = 0;
+  if (!rivers || !eye) return;
+  rivers->mesh = rivers->network.mesh(vec3(eye[0], eye[1], eye[2]), reach);
+  *out_vertices = reinterpret_cast<const LFCmsVertex*>(rivers->mesh.vertices.data());
+  *out_vertex_count = u32(rivers->mesh.vertices.size());
+  *out_indices = rivers->mesh.indices.data();
+  *out_index_count = u32(rivers->mesh.indices.size());
 }
 
 LFCmsGround* lf_cms_ground_copy(const LFCmsGround* ground) {

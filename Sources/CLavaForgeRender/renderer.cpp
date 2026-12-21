@@ -32,6 +32,7 @@ LFRenderer::~LFRenderer() {
     if (lakePipeline) vkDestroyPipeline(gpu.device, lakePipeline, nullptr);
     if (lakeWirePipeline) vkDestroyPipeline(gpu.device, lakeWirePipeline, nullptr);
     if (floodPipeline) vkDestroyPipeline(gpu.device, floodPipeline, nullptr);
+    if (riverPipeline) vkDestroyPipeline(gpu.device, riverPipeline, nullptr);
     if (layout) vkDestroyPipelineLayout(gpu.device, layout, nullptr);
     if (descriptorPool) vkDestroyDescriptorPool(gpu.device, descriptorPool, nullptr);
     if (setLayout) vkDestroyDescriptorSetLayout(gpu.device, setLayout, nullptr);
@@ -319,6 +320,10 @@ int lf_renderer_draw_target(LFRenderer *r, uint32_t target, uint32_t index,
     tally(frame.seeThrough);
     if (r->oceanFramed()) {
       if (const Mesh *m = r->ocean.lakes ? r->meshes.find(r->ocean.lakes) : nullptr) {
+        tris += m->indexCount / 3;
+        calls += 1;
+      }
+      if (const Mesh *m = r->ocean.rivers ? r->meshes.find(r->ocean.rivers) : nullptr) {
         tris += m->indexCount / 3;
         calls += 1;
       }

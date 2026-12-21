@@ -755,7 +755,8 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
         const Mesh *lakes = ocean.lakes && lakePipeline ? meshes.find(ocean.lakes) : nullptr;
         const Mesh *flood = ocean.flood && floodPipeline ? meshes.find(ocean.flood) : nullptr;
         PushConstants planetPush = push;
-        if (lakes || flood) planetClip(planetPush.viewProj);
+        const Mesh *rivers = ocean.rivers && riverPipeline ? meshes.find(ocean.rivers) : nullptr;
+        if (lakes || flood || rivers) planetClip(planetPush.viewProj);
         const VkShaderStageFlags planetPushStages = gpu.pushStageFlags();
         const auto drawPlanetMesh = [&](VkPipeline pipe, const Mesh *mesh) {
           vkCmdBindPipeline(b.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
@@ -782,11 +783,15 @@ void LFRenderer::record(RenderTarget &t, Buffer &b, const LFCamera &camera, cons
             planetPush.debug[1] = 0.0f;
           }
         }
+        if (rivers) {
+          planetPush.debug[2] = std::max(ocean.river_reach, 1.0f);
+          drawPlanetMesh(riverPipeline, rivers);
+        }
         if (flood) {
           planetPush.debug[2] = 1.0f; // settled: no lift (lake.vert)
           drawPlanetMesh(floodPipeline, flood);
         }
-        if (lakes || flood) {
+        if (lakes || flood || rivers) {
           vkCmdPushConstants(b.cmd, layout, planetPushStages,
                              0, sizeof push, &push);
         }

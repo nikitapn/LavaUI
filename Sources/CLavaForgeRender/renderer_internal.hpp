@@ -408,6 +408,8 @@ enum GraphicsShaderIndex : size_t {
   kLakeTese,
   kLakeFrag,
   kFloodFrag,
+  kRiverVert,
+  kRiverFrag,
   kGraphicsShaderCount,
 };
 
@@ -419,7 +421,7 @@ struct EmbeddedShader {
 
 /// What `buildGraphicsPipelines` makes; the last two (mesh wireframe and
 /// lake wireframe) only where the device can draw polygons as lines.
-constexpr uint32_t kGraphicsPipelines = 16;
+constexpr uint32_t kGraphicsPipelines = 17;
 
 /// The shaders the binary carries, in shaders.cpp: the only file that
 /// includes their SPIR-V.
@@ -549,6 +551,8 @@ struct LFRenderer {
   VkPipeline lakeWirePipeline = VK_NULL_HANDLE;
   /// Volumetric water's surfaces (lake.vert / flood.frag), after the lakes.
   VkPipeline floodPipeline = VK_NULL_HANDLE;
+  /// Rivers at rest (river.vert / river.frag), between the two.
+  VkPipeline riverPipeline = VK_NULL_HANDLE;
 
   /// The same, blending and not writing depth: anything see-through,
   /// drawn after everything opaque and back to front.

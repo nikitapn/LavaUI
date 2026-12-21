@@ -701,6 +701,106 @@ final class Engine: @unchecked Sendable {
         if map.lakes != 0 { lf_renderer_destroy_mesh(renderer, map.lakes) }
     }
 
+    /// A planet's rivers at rest (lf_cms_planet_rivers) and the mesh of
+    /// those near the eye. Both are built off the loop thread, one job at a
+    /// time: the mesh is the network's until the next job.
+    private final class Rivers: @unchecked Sendable {
+        let handle: OpaquePointer
+        init(_ handle: OpaquePointer) { self.handle = handle }
+        deinit { lf_cms_rivers_destroy(handle) }
+    }
+    private struct NodeRivers {
+        let generation = UUID()
+        var planet: String
+        var seaLevel: Float
+        var network: Rivers?
+        var busy = false
+        var mesh: UInt32 = 0 // 0 without rivers near
+        /// The eye the mesh was built around, in planet space.
+        var center: Vec3?
+    }
+    private var rivers: [Int32: NodeRivers] = [:]
+    /// LAVA_FORGE_RIVERS=0 draws none.
+    private static let drawsRivers = ProcessInfo.processInfo.environment["LAVA_FORGE_RIVERS"] != "0"
+    /// How far from the eye rivers are drawn, metres: the widest is about
+    /// two pixels there. The mesh reaches further, so that it can be reused
+    /// until the eye has moved by the difference.
+    private static let riverReach: Float = 6000
+    private static let riverSlack: Float = 1000
+
+    private func destroyRivers(_ id: Int32) {
+        guard let old = rivers.removeValue(forKey: id), old.mesh != 0, let renderer else { return }
+        lf_renderer_destroy_mesh(renderer, old.mesh)
+    }
+
+    /// The mesh of the node's rivers near `eye` (planet space), or 0 until
+    /// there is one. Asks for the network and for a new mesh as needed.
+    private func riverMesh(for node: SceneNode, seaLevel: Float, eye: Vec3) -> UInt32 {
+        guard Self.drawsRivers, let path = node.voxel?.planetFile, let planet = planets[path] else { return 0 }
+        let id = node.id
+        if let old = rivers[id], old.planet != path || old.seaLevel != seaLevel { destroyRivers(id) }
+        let state = rivers[id] ?? NodeRivers(planet: path, seaLevel: seaLevel)
+        rivers[id] = state
+        guard !state.busy else { return state.mesh }
+        let generation = state.generation
+        if let network = state.network {
+            if let center = state.center, (center - eye).length < Self.riverSlack { return state.mesh }
+            rivers[id]?.busy = true
+            DispatchQueue.global(qos: .utility).async { [self] in
+                var vertices: UnsafePointer<LFCmsVertex>?
+                var indices: UnsafePointer<UInt32>?
+                var vertexCount: UInt32 = 0
+                var indexCount: UInt32 = 0
+                lf_cms_rivers_mesh(network.handle, [eye.x, eye.y, eye.z], Self.riverReach + Self.riverSlack,
+                                   &vertices, &vertexCount, &indices, &indexCount)
+                // Borrowed from `network`, which no other job touches while
+                // this one is `busy`.
+                nonisolated(unsafe) let (v, n) = (vertices, indices)
+                let (vCount, iCount) = (vertexCount, indexCount)
+                loop.post { [self] in
+                    guard rivers[id]?.generation == generation else { return }
+                    rivers[id]?.busy = false
+                    guard let renderer else { return }
+                    var mesh: UInt32 = 0
+                    if let v, let n, iCount > 0 {
+                        var error = [CChar](repeating: 0, count: 256)
+                        lf_renderer_begin_mesh_batch(renderer)
+                        mesh = v.withMemoryRebound(to: LFVertex.self, capacity: Int(vCount)) {
+                            lf_renderer_create_raster_mesh(renderer, $0, vCount, n, iCount, &error, error.count)
+                        }
+                        if lf_renderer_submit_mesh_batch(renderer) == 0 { mesh = 0 }
+                        if mesh == 0 { log("river upload: \(cText(error))") }
+                    }
+                    _ = network
+                    if let old = rivers[id]?.mesh, old != 0 { lf_renderer_destroy_mesh(renderer, old) }
+                    rivers[id]?.mesh = mesh
+                    rivers[id]?.center = eye
+                    dirty = true
+                }
+            }
+        } else {
+            rivers[id]?.busy = true
+            // `planet` stays alive while the closure holds it.
+            DispatchQueue.global(qos: .utility).async { [self] in
+                var error = [CChar](repeating: 0, count: 256)
+                let built = lf_cms_planet_rivers(planet.handle, Double(seaLevel), &error, error.count)
+                    .map { Rivers($0) }
+                let message = built == nil ? cText(error) : ""
+                loop.post { [self] in
+                    guard rivers[id]?.generation == generation else { return }
+                    guard let built else {
+                        log("rivers: \(message)") // stays busy: no use asking again
+                        return
+                    }
+                    rivers[id]?.busy = false
+                    rivers[id]?.network = built
+                    dirty = true
+                }
+            }
+        }
+        return state.mesh
+    }
+
     /// The node's water map for this frame: follows the volume's edits, asks
     /// for a new map when the planet, sea level or ground changed, and draws
     /// with whatever map it has.
@@ -982,6 +1082,10 @@ final class Engine: @unchecked Sendable {
         // Textures do not survive the old renderer: build the maps again.
         waterMaps = [:]
         wantedWaterMaps = [:]
+        for id in rivers.keys {
+            rivers[id]?.mesh = 0
+            rivers[id]?.center = nil
+        }
         scripts.renderer = fresh
         scripts.textures.adopt(scriptTextures)
         meshHandles = handles
@@ -1677,6 +1781,7 @@ final class Engine: @unchecked Sendable {
         for map in waterMaps.values { destroyWaterMap(map) }
         waterMaps.removeAll()
         wantedWaterMaps.removeAll()
+        for id in Array(rivers.keys) { destroyRivers(id) }
         grounds.removeAll()
         checkpoints = restored
         for id in Array(floods.keys) { dropFlood(id) }
@@ -3401,6 +3506,10 @@ final class Engine: @unchecked Sendable {
                         o.water_progress = map.progress(at: ProcessInfo.processInfo.systemUptime)
                         if o.water_progress < 1 { dirty = true }
                     }
+                    if let seaLevel, let localEye = w.inverse?.transformPoint(eye) {
+                        o.rivers = riverMesh(for: node, seaLevel: seaLevel, eye: localEye)
+                        o.river_reach = Self.riverReach * scale
+                    }
                     o.time = Float(ProcessInfo.processInfo.systemUptime.truncatingRemainder(dividingBy: 3600))
                     ocean = o
                     oceanNode = node.id
@@ -3550,6 +3659,7 @@ final class Engine: @unchecked Sendable {
         }
         for id in wantedWaterMaps.keys where id != oceanNode { wantedWaterMaps[id] = nil }
         for id in grounds.keys where id != oceanNode { grounds[id] = nil }
+        for id in Array(rivers.keys) where id != oceanNode { destroyRivers(id) }
         if var ocean {
             lf_renderer_set_ocean(renderer, &ocean)
         } else {

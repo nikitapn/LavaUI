@@ -46,6 +46,8 @@
 #include "spv/lake_tese.h"
 #include "spv/lake_frag.h"
 #include "spv/flood_frag.h"
+#include "spv/river_vert.h"
+#include "spv/river_frag.h"
 #include "spv/tonemap_frag.h"
 #include "spv/wax_frag.h"
 #include "spv/wax_rt_frag.h"
@@ -81,6 +83,8 @@ extern const EmbeddedShader kGraphicsShaders[kGraphicsShaderCount] = {
   {"lake.tese", lake_tese_spv, sizeof lake_tese_spv},
   {"lake.frag", lake_frag_spv, sizeof lake_frag_spv},
   {"flood.frag", flood_frag_spv, sizeof flood_frag_spv},
+  {"river.vert", river_vert_spv, sizeof river_vert_spv},
+  {"river.frag", river_frag_spv, sizeof river_frag_spv},
 };
 
 extern const EmbeddedShader kShadowShaders[3] = {

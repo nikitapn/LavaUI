@@ -350,7 +350,11 @@ WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const Wate
   for (size_t i = state.basins.size(); i-- > 0;) {
     auto& basin = state.basins[i];
     const double capacity = basin.capacity(basin.spill);
-    if (!previous) basin.volume = capacity;
+    if (!previous) {
+      double surface = 0;
+      for (const auto& c : basin.columns) surface += c.area;
+      basin.volume = surface < ground.smallestLake ? 0 : capacity;
+    }
     // Only the lake's own water spills on: the flood keeps what it holds.
     const double own = basin.volume - credit[i];
     double spilled = 0;

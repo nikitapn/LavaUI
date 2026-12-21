@@ -436,6 +436,10 @@ typedef struct {
   /// The lakes' surfaces: a mesh from lf_renderer_create_mesh in planet
   /// space (lf_cms_water_lakes), drawn shaded as the sea; 0 for none.
   uint32_t lakes;
+  /// The rivers' surfaces (lf_cms_rivers_mesh, planet space), or 0, and how
+  /// far from the eye the mesh reaches, in world units: they fade out there.
+  uint32_t rivers;
+  float river_reach;
   /// How far the water has changed from where it started to where it
   /// settles (lf_cms_ground_water with a previous water), eased, 0 to 1. At
   /// 1 or more only the map's first layer is read; below, `water_map` must

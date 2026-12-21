@@ -508,6 +508,33 @@ Uplift is below the default 5e-4 because river slopes grow with it. At level
 4 the default gave rivers that drain over 1 km² a median gradient of 0.14
 and peaks of 1600 m; this gives 0.07 and 820 m.
 
+### Rivers at rest
+
+A planet with stored channels and a sea shows its rivers without simulating
+them. [rivers.cpp](../Sources/CLavaForgeCMS/voxel/cms/rivers.cpp) builds the
+network and the mesh, and `river.frag` moves the pattern on it.
+
+- **Network.** Every lattice vertex that drains at least 0.05 km². The file
+  stores areas, not routes, so a Priority-Flood over those vertices alone,
+  from the mouths upstream, finds them again. The level 5 example has 4,510
+  rivers and streams, and takes about 5 s on a background thread.
+- **Water level.** Each cross-section stands 0.2 to 1.3 m over its lowest
+  ground, by drainage area, and never lower than the next one downstream, so
+  the river backs up behind a bump. Where no bank confines it, the water
+  thins to nothing instead of hanging in the air.
+- **Lakes.** On such a planet, basins under 5,000 m² start empty
+  (`WaterGround::smallestLake`). Most are dips in a channel, and the 15 m
+  water map drew them as blocks across the river.
+- **Drawing.** The mesh holds the rivers within 7 km of the eye and is
+  rebuilt when the eye has moved 1 km. Velocity comes from Manning's formula.
+  Foam grows with slope. The surface is pulled toward the eye by 3% of the
+  distance, about the terrain's own error at 32 px.
+- `LAVA_FORGE_RIVERS=0` draws none.
+
+Known limits: sculpting does not change a river, which stays where it was
+baked, and the flood solver does not know about it. Rivers are not drawn from
+further than 6 km.
+
 ### Level 3: gullies
 
 A `gullies` operation in a terrain recipe carves runnels that follow the

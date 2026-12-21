@@ -43,9 +43,11 @@ WaterGround::WaterGround(u32 cells, double radius, const LatticeHeight& height)
 WaterGround WaterGround::ofPlanet(const PlanetAsset& asset, u32 level) {
   const u32 l = std::min(level, asset.levels() - 1);
   const u32 cells = PlanetAsset::cells << l;
-  return WaterGround(cells, asset.radius(), [&](u32 face, u32 i, u32 j) {
+  WaterGround ground(cells, asset.radius(), [&](u32 face, u32 i, u32 j) {
     return asset.elevation(face, 2.0 * i / cells - 1, 2.0 * j / cells - 1, l);
   });
+  if (asset.hasChannels()) ground.smallestLake = 5000;
+  return ground;
 }
 
 float WaterGround::height(size_t slot) const {

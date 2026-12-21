@@ -69,6 +69,11 @@ public:
   // zero is none. Returns whether that changed anything.
   bool setDelta(size_t slot, float delta);
   void clearDeltas() { delta_.clear(); }
+  // Basins with less surface than this at their rim start empty, m². On a
+  // planet with rivers most are dips in a channel, where the river's own
+  // surface backs up (rivers.hpp); as lakes on this coarse lattice they cut
+  // it into blocks. ofPlanet sets it for those.
+  double smallestLake = 0;
 
 private:
   u32 cells_ = 0;

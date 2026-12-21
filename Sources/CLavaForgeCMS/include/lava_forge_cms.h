@@ -234,6 +234,22 @@ void lf_cms_water_lakes(const LFCmsWater *water,
                         const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
                         const uint32_t **out_indices, uint32_t *out_index_count);
 
+/// A planet's rivers at rest, from the channels its bake stored: a surface
+/// to draw, with nothing simulated (voxel/cms/rivers.hpp). Building reads
+/// the asset's finest level, some seconds at level 5: call it off the render
+/// thread. Empty for a planet baked without erosion; NULL on failure.
+typedef struct LFCmsRivers LFCmsRivers;
+LFCmsRivers *lf_cms_planet_rivers(const LFCmsPlanet *planet, double sea_level,
+                                  char *error, size_t error_capacity);
+void lf_cms_rivers_destroy(LFCmsRivers *rivers);
+/// The rivers within `reach` metres of `eye`, both in planet space. In each
+/// vertex `normal` holds the water's velocity in m/s, `uv[0]` its depth
+/// (negative under a bank) and `uv[1]` runs from -1 to 1 across the river.
+/// Borrowed until the next call or the rivers' end; one thread at a time.
+void lf_cms_rivers_mesh(LFCmsRivers *rivers, const float eye[3], float reach,
+                        const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
+                        const uint32_t **out_indices, uint32_t *out_index_count);
+
 /// Volumetric water in the volume's caves, tunnels and overhangs: W3's
 /// sparse MAC/VOF solver on cells of `spacing` metres in the volume's own
 /// frame, falling toward a planet's centre or down a flat volume's y. NULL

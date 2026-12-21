@@ -223,6 +223,7 @@ int LFRenderer::pollShaders() {
     changed.emplace("ocean.frag");
     changed.emplace("lake.frag");
     changed.emplace("flood.frag");
+    changed.emplace("river.frag");
   }
   if (changed.count("lake_waves.glsl")) {
     changed.emplace("lake.tese");
@@ -267,7 +268,7 @@ int LFRenderer::pollShaders() {
                              copyPipeline, linePipeline, overlayTriPipeline,
                              shadowPipeline, waxPipeline, skyboxPipeline,
                              voxelPipeline, depthLinePipeline, oceanPipeline,
-                             lakePipeline, floodPipeline, wirePipeline,
+                             lakePipeline, floodPipeline, riverPipeline, wirePipeline,
                              lakeWirePipeline}) {
           if (p) vkDestroyPipeline(gpu.device, p, nullptr);
         }
@@ -285,9 +286,10 @@ int LFRenderer::pollShaders() {
         oceanPipeline = made[11];
         lakePipeline = made[12];
         floodPipeline = made[13];
-        wirePipeline = made[14];
-        lakeWirePipeline = made[15];
-        reloaded += 16;
+        riverPipeline = made[14];
+        wirePipeline = made[15];
+        lakeWirePipeline = made[16];
+        reloaded += 17;
         fprintf(stderr, "LavaForgeRender: hot-reloaded graphics pipelines\n");
       } else {
         fprintf(stderr, "LavaForgeRender: graphics pipeline rebuild failed: %s\n",
