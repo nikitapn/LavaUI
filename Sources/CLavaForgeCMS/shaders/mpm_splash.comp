@@ -40,6 +40,12 @@ layout(std140, binding = 0) uniform MpmParams {
   // Phase H3: 2.5D surface coupling proxy (active when surfOrigin.w > 0.5).
   vec4  surfOrigin;     // x: ox, y: oz, z: spacing, w: enabled (> 0.5)
   vec4  surfParams;     // x: nx, y: nz, z: absorbTime (s), w: maxAbsorb
+  // A planet's map (surfFrameC.w > 0, the datum radius): cells in the
+  // gnomonic projection around the unit surfFrameC.xyz along surfT1/surfT2
+  // (GpuLayeredFlow::fillSurfaceMap's PlanetFrame), heights over the datum.
+  vec4  surfFrameC;
+  vec4  surfT1;
+  vec4  surfT2;
 };
 
 // Resolution-independent fixed-point scales for portable int32 atomicAdd in P2G:
@@ -155,6 +161,33 @@ void quadraticWeights(vec3 fx, out vec3 w[3]) {
 }
 
 // Look up the 2.5D surface map at world (x, z). Returns false outside window.
+// Where `p` falls on the surface map, how high it is there and which way is
+// up: x/z, y and +Y on a flat world; on a planet the map's projection, the
+// elevation over the datum and the radial direction (the planet's centre is
+// the origin). False past the planet map's horizon.
+bool surfFrame(vec3 p, out vec2 at, out float height, out vec3 up) {
+  if (surfFrameC.w <= 0.0) {
+    at = p.xz;
+    height = p.y;
+    up = vec3(0.0, 1.0, 0.0);
+    return true;
+  }
+  const float r = length(p);
+  up = r > 0.0 ? p / r : vec3(0.0, 1.0, 0.0);
+  height = r - surfFrameC.w;
+  const float w = dot(up, surfFrameC.xyz);
+  at = vec2(0.0);
+  if (!(w > 0.5)) return false;
+  at = surfFrameC.w * vec2(dot(up, surfT1.xyz), dot(up, surfT2.xyz)) / w;
+  return true;
+}
+
+// A map texel's flow (zw) as a world velocity.
+vec3 surfFlow(vec4 s) {
+  if (surfFrameC.w <= 0.0) return vec3(s.z, 0.0, s.w);
+  return surfT1.xyz * s.z + surfT2.xyz * s.w;
+}
+
 bool sampleSurf(vec2 xz, out vec4 s) {
   s = vec4(-1e9, -1e9, 0.0, 0.0);
   if (surfOrigin.w <= 0.5) return false;
@@ -330,16 +363,22 @@ void main() {
     // A fast downward jet plunging into a wet 2.5D pool experiences buoyancy &
     // upward/radial deflection at the water surface, creating a 3D splash crown!
     vec4 s;
-    if (sampleSurf(pos.xz, s) && s.y > s.x + 0.05) {
-      if (pos.y <= s.y + 0.5 * dx && pos.y >= s.x - 0.5 * dx) {
-        if (vel.y < -1.0) {
+    vec2 at;
+    float height;
+    vec3 up;
+    if (surfFrame(pos, at, height, up) && sampleSurf(at, s) && s.y > s.x + 0.05) {
+      if (height <= s.y + 0.5 * dx && height >= s.x - 0.5 * dx) {
+        float vUp = dot(vel, up);
+        if (vUp < -1.0) {
           // Deflect fast impact energy upward and damp vertical plunge inside the pool.
-          float plunge = -vel.y;
-          vel.y = mix(vel.y, 0.35 * plunge, clamp(dt * 12.0, 0.0, 0.6));
+          float plunge = -vUp;
+          vel += up * (mix(vUp, 0.35 * plunge, clamp(dt * 12.0, 0.0, 0.6)) - vUp);
         } else {
           // Buoyant damping toward the underlying 2.5D layer's horizontal flow.
-          vel.xz = mix(vel.xz, s.zw, clamp(dt * 2.5, 0.0, 0.3));
-          vel.y *= 1.0 / (1.0 + dt * 4.0);
+          vec3 across = vel - up * vUp;
+          vec3 flow = surfFlow(s);
+          flow -= up * dot(flow, up);
+          vel = mix(across, flow, clamp(dt * 2.5, 0.0, 0.3)) + up * (vUp / (1.0 + dt * 4.0));
         }
       }
     }
@@ -457,14 +496,23 @@ void main() {
     uint maxAbsorb = uint(surfParams.w);
     if (absorbTime > 0.0 && maxAbsorb > 0u) {
       bool calm = false;
+      bool deep = false;
       bool canAbsorb = false;
       vec4 s;
-      if (sampleSurf(newPos.xz, s)) {
+      vec2 at;
+      float height;
+      vec3 up;
+      if (surfFrame(newPos, at, height, up) && sampleSurf(at, s)) {
         canAbsorb = true;
-        bool inPool = (s.y > s.x + 0.05) && (newPos.y <= s.y + 0.4 * dx) &&
-                      (length(newV - vec3(s.z, 0.0, s.w)) < 3.0);
-        bool onGround = (newPos.y <= s.x + 0.8 * dx) && (abs(newV.y) < 1.2) && (length(newV.xz) < 4.5);
+        float vUp = dot(newV, up);
+        bool inPool = (s.y > s.x + 0.05) && (height <= s.y + 0.4 * dx) && (length(newV - surfFlow(s)) < 3.0);
+        bool onGround = (height <= s.x + 0.8 * dx) && (abs(vUp) < 1.2) && (length(newV - up * vUp) < 4.5);
         calm = inPool || onGround;
+        // A metre under a pool's surface it is the pool's water, whatever
+        // its speed: the 2.5D layer holds and draws it, and its velocity
+        // goes into the column. Waiting to be calm left a plunging fall's
+        // particles under the surface, meshed as blocks inside the water.
+        deep = s.y > s.x + 0.05 && height < s.y - 2.0 * dx && height > s.x - 0.5 * dx;
       } else if (gravity.w > 0.0 && sdfHashMask != 0u) {
         ivec3 nc = ivec3(floor((newPos - gridOrigin.xyz) * invDx + 0.5));
         int sb = findSdfBrick(packBrick(nc >> 3));
@@ -476,7 +524,8 @@ void main() {
         }
       }
       if (canAbsorb) {
-        if (calm) age += dt;
+        if (deep) age = absorbTime;
+        else if (calm) age += dt;
         else age = max(0.0, age - 2.0 * dt);
         if (age >= absorbTime) {
           uint idx = atomicAdd(ctrl[9], 1u);

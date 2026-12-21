@@ -1132,18 +1132,38 @@ std::unique_ptr<GpuFloodDraw> GpuLayeredFlow::draw(const LayeredFlow& flow, cons
   return out;
 }
 
-bool GpuLayeredFlow::fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i32 gx0, i32 gz0, u32 nx, u32 nz) {
-  if (flow.gpu_ != this || !uploaded_ || target == VK_NULL_HANDLE || !nx || !nz || flow.isPlanet()) return false;
+bool GpuLayeredFlow::fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i32 gx0, i32 gz0, u32 nx, u32 nz,
+                                    const PlanetFrame* frame) {
+  if (flow.gpu_ != this || !uploaded_ || target == VK_NULL_HANDLE || !nx || !nz) return false;
+  if (flow.isPlanet() != (frame != nullptr)) return false;
   // Every resident level-0 tile over the window, dry ones too: a dry column
   // still gives a landing particle its floor.
   std::vector<u32> tiles;
   const u32 resident = std::min<u32>(uploaded_, u32(flow.tiles_.size()));
   const i32 side = LayeredFlow::kTileSide;
+  const auto& set = flow.set_;
+  // A planet tile is over the window when its centre is within the
+  // window's half-diagonal and a tile's of the window's centre (in angle).
+  double cosReach = 1.0;
+  vec3 windowDir(0.0f);
+  if (frame) {
+    const double ma = (double(gx0) + 0.5 * double(nx)) * frame->cell / set.planetRadius;
+    const double mb = (double(gz0) + 0.5 * double(nz)) * frame->cell / set.planetRadius;
+    windowDir = hlslpp::normalize(frame->centre + frame->t1 * float(ma) + frame->t2 * float(mb));
+    const double reach = (0.75 * double(std::max(nx, nz)) * frame->cell + 2.0 * side * set.spacing) / set.planetRadius;
+    cosReach = std::cos(std::min(reach, 1.0));
+  }
   for (u32 id = 0; id < resident; ++id) {
     const auto& key = flow.tiles_[id].key;
     if (key.level != 0) continue;
-    const i32 x0 = key.tx * side, z0 = key.tz * side;
-    if (x0 + side <= gx0 || x0 >= gx0 + i32(nx) || z0 + side <= gz0 || z0 >= gz0 + i32(nz)) continue;
+    if (frame) {
+      vec3 datum, up;
+      flow.columnRay(key, 0.5 * side, 0.5 * side, datum, up);
+      if (double(hlslpp::dot(up, windowDir)) < cosReach) continue;
+    } else {
+      const i32 x0 = key.tx * side, z0 = key.tz * side;
+      if (x0 + side <= gx0 || x0 >= gx0 + i32(nx) || z0 + side <= gz0 || z0 >= gz0 + i32(nz)) continue;
+    }
     tiles.push_back(id);
   }
   if (tiles.size() > 65535) return false;
@@ -1165,6 +1185,18 @@ bool GpuLayeredFlow::fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i3
   mp.gridCells[2] = nz;
   mp.spacing = float(flow.set_.spacing);
   mp.quantum = float(LayeredFlow::kQuantum);
+  if (frame) {
+    mp.planet = 1u;
+    mp.radius = float(set.planetRadius);
+    mp.faceCells = set.planetFaceTiles * u32(side);
+    mp.gridCell[0] = frame->cell;
+    for (u32 i = 0; i < 3; ++i) {
+      mp.mapC[i] = frame->centre[i];
+      mp.mapT1[i] = frame->t1[i];
+      mp.mapT2[i] = frame->t2[i];
+    }
+    mp.mapC[3] = float(set.planetRadius);
+  }
   std::memcpy(meshParams_.mapped, &mp, sizeof(mp));
 
   VkDescriptorBufferInfo info[kMeshBindings]{};

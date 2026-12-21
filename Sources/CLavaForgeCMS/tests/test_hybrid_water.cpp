@@ -1143,6 +1143,85 @@ TEST(CmsHybridWater, SplashesFallOnABigPlanet) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// A fall into a pool on a 10 km planet: the splash solver has to see the
+// pool's surface, to splash on it and be absorbed into it. On planets it
+// had no surface map and only absorbed particles resting on rock, so a fall
+// sank through the pool to its floor and the splash surface meshed the
+// sunken particles as dark blocks inside the water.
+TEST(CmsHybridWater, SplashesLandOnAPoolOnABigPlanet) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  constexpr float R = 10000.0f;
+  // A 15 m plateau around +X, a sheer edge 18 m out, and a ring of basin
+  // 6 m deep from 18 to 60 m out.
+  DensityFn planet = [](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float ang = std::acos(std::clamp(float(p.x) / r, -1.0f, 1.0f)) * R;
+    return (r - R) - (ang < 18.0f ? 15.0f : ang < 60.0f ? -6.0f : 0.0f);
+  };
+  HybridWater::Settings s;
+  s.spacing = 1.0;
+  s.mpmDx = 0.5f;
+  s.planet = true;
+  s.planetRadius = R;
+  s.scanMinY = -32.0;
+  s.scanMaxY = 48.0;
+  s.meshLodNear = 0.0f;
+  HybridWater hw(planet, s, &test::headless().ctx);
+  // Fill the basin to 4 m (big pours go straight into the 2.5D water), let
+  // it settle, then pour onto the plateau.
+  for (int i = 0; i < 12; ++i) {
+    const float a = 39.0f / R, b = float(i) * 0.5236f;
+    const vec3 d = hlslpp::normalize(vec3(std::cos(a), std::sin(a) * std::sin(b), std::sin(a) * std::cos(b)));
+    hw.pourSphere(d * (R - 2.0f), 14.0f);
+  }
+  hw.advance(400);
+  std::printf("[pool] filled: %u particles left from the fill\n", hw.stats().mpmParticles);
+  hw.pourSphere(vec3(R + 16.0f, 0.0f, 0.0f), 8.0f);
+  // Particles a metre or more under the 2.5D water's surface in their own
+  // column, where the pool is deeper than that.
+  const auto countSunk = [&](size_t& inWater) {
+    std::vector<LayeredFlow::MeshTileView> tiles;
+    hw.swe().forEachTile([&](u32, const LayeredFlow::MeshTileView& v) { tiles.push_back(v); });
+    size_t sunk = 0;
+    inWater = 0;
+    for (const auto& p : hw.mpm()->downloadParticles()) {
+      if (!(p.flags & 1u)) continue;
+      LayeredFlow::TileKey tk;
+      i32 lx = 0, lz = 0;
+      double elev = 0.0;
+      if (!hw.swe().locateWorld(p.pos, tk, lx, lz, elev)) continue;
+      for (const auto& v : tiles) {
+        if (!(v.key == tk) || !v.hasWater) continue;
+        const u32 c = u32(lz * LayeredFlow::kTileSide + lx);
+        for (u32 k = 0; k < LayeredFlow::kMaxLayers; ++k) {
+          const auto& L = (*v.layers)[c * LayeredFlow::kMaxLayers + k];
+          if (!(L.flags & LayeredFlow::kLayerValid)) break;
+          const double d = double(L.waterQ) * HybridWater::kQuantum / double((*v.area)[c]);
+          if (elev < double(L.floorY) || elev > double(L.ceilY) || d < 1.5) continue;
+          const double surface = double(L.floorY) + d;
+          inWater += elev < surface;
+          sunk += elev < surface - 1.0;
+        }
+      }
+    }
+    return sunk;
+  };
+  size_t most = 0;
+  for (int i = 0; i < 100; ++i) {
+    hw.advance(1);
+    if (i % 25 != 24) continue;
+    size_t inWater = 0;
+    const size_t sunk = countSunk(inWater);
+    if (i >= 49) most = std::max(most, sunk);
+    std::printf("[pool] tick %d: %u particles, %zu in the pool, %zu a metre or more under its surface\n", i + 1,
+                hw.stats().mpmParticles, inWater, sunk);
+  }
+  EXPECT_LT(most, 400u); // ~100 now; over 4,000 with no map on planets
+  checkExactHybridBudget(hw);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 TEST(CmsHybridWater, BenchmarkGpuDrawVersusCpuMeshing) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;

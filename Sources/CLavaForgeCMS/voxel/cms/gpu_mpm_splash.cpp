@@ -72,8 +72,10 @@ struct GpuMpmParams {
   float boundsMax[4];  // xyz: max, w: wallFriction
   float surfOrigin[4]; // x: ox, y: oz, z: spacing, w: enabled (> 0.5)
   float surfParams[4]; // x: nx, y: nz, z: absorbTime, w: maxAbsorb
+  float surfFrameC[4]; // planet map: unit centre, w: datum radius (0: flat)
+  float surfT1[4], surfT2[4];
 };
-static_assert(sizeof(GpuMpmParams) == 144);
+static_assert(sizeof(GpuMpmParams) == 192);
 
 u32 packBrick(i32 bx, i32 by, i32 bz) {
   const i32 ux = bx + kCoordBias, uy = by + kCoordBias, uz = bz + kCoordBias;
@@ -903,6 +905,13 @@ VkBuffer GpuMpmSplash::surfaceMapTarget(float ox, float oz, float spacing, u32 n
   return device_[B_SURF_MAP].buffer;
 }
 
+void GpuMpmSplash::setSurfaceFrame(const vec3& centre, const vec3& t1, const vec3& t2, float radius) {
+  surfC_ = centre;
+  surfT1_ = t1;
+  surfT2_ = t2;
+  surfRadius_ = radius;
+}
+
 void GpuMpmSplash::clearSurfaceMap(float planetAbsorbTime) {
   hasSurf_ = false;
   surfNx_ = surfNz_ = 0;
@@ -1011,6 +1020,14 @@ void GpuMpmSplash::advance(u32 ticks) {
   gp.surfParams[1] = float(surfNz_);
   gp.surfParams[2] = absorbTime_;
   gp.surfParams[3] = float(kMaxAbsorb);
+  if (hasSurf_ && surfRadius_ > 0.0f) {
+    for (u32 i = 0; i < 3; ++i) {
+      gp.surfFrameC[i] = surfC_[i];
+      gp.surfT1[i] = surfT1_[i];
+      gp.surfT2[i] = surfT2_[i];
+    }
+    gp.surfFrameC[3] = surfRadius_;
+  }
   std::memcpy(params_.mapped, &gp, sizeof(gp));
 
   const u32 hashGroups = (set_.hashSize + 63u) / 64u;

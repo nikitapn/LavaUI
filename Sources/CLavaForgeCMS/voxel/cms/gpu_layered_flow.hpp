@@ -48,7 +48,17 @@ public:
   // VkDevice (GpuMpmSplash::surfaceMapTarget): nx x nz texels of (floor,
   // surface, vx, vz) from column (gx0, gz0). False when the tiles are not
   // resident: the caller samples them on the CPU instead.
-  bool fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i32 gx0, i32 gz0, u32 nx, u32 nz);
+  //
+  // On a planet `frame` places the window: cells of `cell` metres in the
+  // optical map's projection (gnomonic around the unit `centre`, axes
+  // `t1`, `t2`), from cell (gx0, gz0); floor and surface are elevations
+  // over the datum and the velocity is along t1 and t2.
+  struct PlanetFrame {
+    vec3 centre, t1, t2;
+    float cell = 1.0f;
+  };
+  bool fillSurfaceMap(const LayeredFlow& flow, VkBuffer target, i32 gx0, i32 gz0, u32 nx, u32 nz,
+                      const PlanetFrame* frame = nullptr);
   // Copies a publication back to the host, for tests and diagnostics.
   void readDraw(const GpuFloodDraw& draw, std::vector<SurfaceVertex>& vertices, std::vector<u32>& indices,
                 std::vector<u8>& grid);

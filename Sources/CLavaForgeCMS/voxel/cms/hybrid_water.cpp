@@ -374,7 +374,29 @@ void HybridWater::updateMpmSurfaceProxy() {
   const float absorbT = fill > 0.75f ? std::min(set_.absorbTime, 0.05f) : set_.absorbTime;
 
   if (swe_->isPlanet()) {
-    // Radial planet mode: MPM shader absorbs calm particles resting on terrain SDF directly.
+    // A window of the 2.5D water around the splash, in the optical map's
+    // projection (gnomonic around the splash's direction), written on the
+    // GPU from the resident tiles. Without it particles saw no water at all:
+    // a fall sank through a pool to its floor, the only place they were
+    // absorbed (the terrain SDF test in G2P, still the fallback past the
+    // window), and the splash surface meshed them inside the pool.
+    if (gpuSwe_ && float(splashLo_.x) <= float(splashHi_.x)) {
+      const vec3 mid = 0.5f * (splashLo_ + splashHi_);
+      const float len = float(hlslpp::length(mid));
+      if (len > 1e-3f) {
+        GpuLayeredFlow::PlanetFrame frame;
+        frame.centre = mid / len;
+        const vec3 ref = std::abs(float(frame.centre.y)) < 0.9f ? vec3(0.0f, 1.0f, 0.0f) : vec3(1.0f, 0.0f, 0.0f);
+        frame.t1 = hlslpp::normalize(hlslpp::cross(ref, frame.centre));
+        frame.t2 = hlslpp::cross(frame.centre, frame.t1);
+        frame.cell = float(set_.spacing);
+        constexpr i32 kHalf = 128;
+        const VkBuffer target = mpm_->surfaceMapTarget(float(-kHalf) * frame.cell, float(-kHalf) * frame.cell,
+                                                       frame.cell, 2 * kHalf, 2 * kHalf, absorbT);
+        mpm_->setSurfaceFrame(frame.centre, frame.t1, frame.t2, float(set_.planetRadius));
+        if (gpuSwe_->fillSurfaceMap(*swe_, target, -kHalf, -kHalf, 2 * kHalf, 2 * kHalf, &frame)) return;
+      }
+    }
     mpm_->clearSurfaceMap(absorbT);
     return;
   }

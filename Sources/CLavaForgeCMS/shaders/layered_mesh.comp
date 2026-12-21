@@ -502,6 +502,16 @@ void putMap(int ix, int iz, vec4 vals) {
 }
 
 
+void scatterPlanet(ivec4 key, int lx, int lz, vec4 vals, bool surf);
+
+void putSurf(int ix, int iz, vec4 v) {
+  const uint w = gridWord + (uint(iz) * gridCells.x + uint(ix)) * 4u;
+  drawWords[w + 0u] = floatBitsToUint(v.x);
+  drawWords[w + 1u] = floatBitsToUint(v.y);
+  drawWords[w + 2u] = floatBitsToUint(v.z);
+  drawWords[w + 3u] = floatBitsToUint(v.w);
+}
+
 void mapTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
@@ -529,6 +539,15 @@ void mapTile(int tid) {
     return;
   }
 
+  scatterPlanet(key, lx, lz, vals, false);
+}
+
+// The map cells of a planet column: those whose centres project (gnomonic,
+// around mapC, MapProjection) into it, found among the cells its corners'
+// box covers. One writer per cell, so no atomics. `surf`: the splash
+// solver's map (surfTile), with no header row and four floats a cell.
+void scatterPlanet(ivec4 key, int lx, int lz, vec4 vals, bool surf) {
+  const int nx = int(gridCells.x), nz = int(gridCells.z);
   const vec3 c = mapC.xyz;
   const float h = gridCell.x;
   vec2 lo = vec2(1e30), hi = vec2(-1e30);
@@ -563,7 +582,9 @@ void mapTile(int tid) {
       const float fv = clamp(d[(axis + 2) % 3] / m, -1.0, 1.0);
       const int cx = clamp(int(floor((fu + 1.0) * 0.5 * float(cells))), 0, cells - 1);
       const int cz = clamp(int(floor((fv + 1.0) * 0.5 * float(cells))), 0, cells - 1);
-      if (cx == gx && cz == gz) putMap(ix, iz, vals);
+      if (cx != gx || cz != gz) continue;
+      if (surf) putSurf(ix, iz, vals);
+      else putMap(ix, iz, vals);
     }
   }
 }
@@ -573,6 +594,11 @@ void mapTile(int tid) {
 // lowest valid layer when all are roofed). The window is gridOrigin.xz /
 // gridCells.xz in columns; the host prefills it with the CPU path's -1e9
 // so columns without a tile read as no water and no floor.
+//
+// On a planet the window is cells of the optical map's projection (mapC,
+// mapT1, mapT2, gridCell.x metres; gridOrigin the first cell), floor and
+// surface are elevations over the datum, the velocity is along mapT1 and
+// mapT2, and each column scatters into the cells it holds (scatterPlanet).
 void surfTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
@@ -581,7 +607,7 @@ void surfTile(int tid) {
   if (tm.key.w != 0) return;
   const int ix = tm.key.y * kSide + lx - gridOrigin.x;
   const int iz = tm.key.z * kSide + lz - gridOrigin.z;
-  if (ix < 0 || ix >= int(gridCells.x) || iz < 0 || iz >= int(gridCells.z)) return;
+  if (planet == 0u && (ix < 0 || ix >= int(gridCells.x) || iz < 0 || iz >= int(gridCells.z))) return;
   const float area = colArea[uint(tid) * kCols + uint(col)];
   vec4 best = vec4(0.0);
   bool any = false;
@@ -611,11 +637,17 @@ void surfTile(int tid) {
     any = true;
   }
   if (!any) return;
-  const uint w = gridWord + (uint(iz) * gridCells.x + uint(ix)) * 4u;
-  drawWords[w + 0u] = floatBitsToUint(best.x);
-  drawWords[w + 1u] = floatBitsToUint(best.y);
-  drawWords[w + 2u] = floatBitsToUint(best.z);
-  drawWords[w + 3u] = floatBitsToUint(best.w);
+  if (planet == 0u) {
+    putSurf(ix, iz, best);
+    return;
+  }
+  // The column's face velocity (along its +u and +v edges) into the map's frame.
+  const vec3 p0 = worldPos(tm.key, float(lx), float(lz) + 0.5, 0.0);
+  const vec3 pu = worldPos(tm.key, float(lx + 1), float(lz) + 0.5, 0.0);
+  const vec3 q0 = worldPos(tm.key, float(lx) + 0.5, float(lz), 0.0);
+  const vec3 qv = worldPos(tm.key, float(lx) + 0.5, float(lz + 1), 0.0);
+  const vec3 v = normalize(pu - p0) * best.z + normalize(qv - q0) * best.w;
+  scatterPlanet(tm.key, lx, lz, vec4(best.xy, dot(v, mapT1.xyz), dot(v, mapT2.xyz)), true);
 }
 
 void main() {

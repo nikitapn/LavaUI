@@ -150,6 +150,11 @@ public:
                      u32 indexBudget, u32 indexWord, const vec3* eye = nullptr);
   bool hasSurfaceBricks() const { return particleCount_ > 0 && stats_.activeBricks > 0; }
   void clearSurfaceMap(float planetAbsorbTime = 0.0f);
+  // A planet's map (GpuLayeredFlow::fillSurfaceMap's PlanetFrame): its
+  // texels are cells of the gnomonic projection around the unit `centre`,
+  // so surfaceMapTarget's ox/oz are map metres along t1/t2 and its heights
+  // are over the datum `radius`. A radius of 0 makes the map flat (x/z, y).
+  void setSurfaceFrame(const vec3& centre, const vec3& t1, const vec3& t2, float radius);
 
   // Take particles absorbed into 2.5D SWE since the last call (exact waterQ).
   std::vector<AbsorbEvent> takeAbsorbed();
@@ -252,6 +257,8 @@ private:
   // Phase H3 2.5D surface coupling state.
   bool hasSurf_ = false;
   float surfOx_ = 0.0f, surfOz_ = 0.0f, surfSpacing_ = 1.0f, absorbTime_ = 0.25f;
+  vec3 surfC_{}, surfT1_{}, surfT2_{};
+  float surfRadius_ = 0.0f; // > 0: the map is a planet's (setSurfaceFrame)
   u32 surfNx_ = 0, surfNz_ = 0;
   std::vector<AbsorbEvent> absorbed_;
   Stats stats_{};
