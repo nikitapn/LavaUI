@@ -200,6 +200,10 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
     override func loadSculptStamp(path: String, resolution: Int32) {
         engine.loadSculptStamp(path: path, resolution: resolution)
     }
+    override func setSpringFlow(flow: Float) { engine.setSpringFlow(flow) }
+    override func selectSpring(index: Int32) { engine.selectSpring(Int(index)) }
+    override func focusSpring(index: Int32) { engine.focusSpring(Int(index)) }
+    override func removeSpring(index: Int32) { engine.removeSpring(Int(index)) }
     override func sculptUndo(nodeId: Int32) { engine.sculptUndo(nodeID: nodeId) }
     override func setVoxelConfig(nodeId: Int32, seed: UInt32, extent: Float, brickDepth: Int32) {
         engine.setVoxelConfig(nodeID: nodeId, seed: seed, extent: extent, brickDepth: brickDepth)

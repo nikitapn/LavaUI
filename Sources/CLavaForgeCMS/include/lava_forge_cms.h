@@ -280,6 +280,17 @@ void lf_cms_flood_destroy(LFCmsFlood *flood);
 /// Fill the open space of a ball with water at the next step. The water is
 /// added to the balance as a source.
 void lf_cms_flood_pour(LFCmsFlood *flood, float x, float y, float z, float radius);
+/// Points that give a steady flow from the next step on, in the volume's
+/// frame and m³/s. The list replaces the last one, and is the caller's to
+/// keep: checkpoints do not hold it. A flood with springs never sleeps.
+/// Only a hybrid flood has them: returns 0 for a volumetric one.
+typedef struct LFCmsSpring {
+  float x, y, z;
+  float flow;
+} LFCmsSpring;
+int32_t lf_cms_flood_set_springs(LFCmsFlood *flood, const LFCmsSpring *springs, uint32_t count);
+/// The radius in m of the ground a spring of `flow` m³/s wells up over.
+float lf_cms_spring_radius(float flow);
 /// Start advancing `ticks` of 0.05 s on a worker thread, first following
 /// the volume's edits since the last step. 1 started; -1 busy (a step or a
 /// terrain cut in flight: try next frame); 0 nothing to do (never wet, or

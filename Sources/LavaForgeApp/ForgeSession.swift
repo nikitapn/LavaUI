@@ -98,10 +98,16 @@ final class ForgeSession: @unchecked Sendable {
     /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
     /// LAVA_FORGE_HYBRID_WATER=1 also Water, which pours volumetric water where
     /// the brush lands (the engine reads the same variables).
+    /// Hybrid water adds Spring, which places a steady source.
     static let sculptOps: UInt8 =
-        (ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" ||
-         ProcessInfo.processInfo.environment["LAVA_FORGE_HYBRID_WATER"] == "1") ? 4 : 3
-    static let sculptOpLabels = ["Carve", "Add", "Paint", "Water"]
+        ProcessInfo.processInfo.environment["LAVA_FORGE_HYBRID_WATER"] == "1" ? 5
+            : ProcessInfo.processInfo.environment["LAVA_FORGE_VOLUME_FLOW"] == "1" ? 4 : 3
+    static let sculptOpLabels = ["Carve", "Add", "Paint", "Water", "Spring"]
+    static let springOp: UInt8 = 4
+    var springBrush: Bool { sculptOp == Self.springOp }
+    /// The next spring's flow, m³/s; the engine's selected spring's while
+    /// one is selected.
+    var springFlow = WaterSpring.defaultFlow
     /// 0 = Sphere, 1 = Box, 2 = Stamp.
     var sculptShape: UInt8 = 0
     /// For a stamp, half its longest side once placed.
@@ -238,6 +244,10 @@ final class ForgeSession: @unchecked Sendable {
                 link.rayTracingEnabled = next.rayTracing
             }
             if changed && voxelSelected { reflectVoxel(next.selectedVoxel) }
+            let springs = next.selectedVoxel.springs
+            if springs.indices.contains(Int(next.selectedSpring)) {
+                springFlow = springs[Int(next.selectedSpring)].flow
+            }
         }
         link.onTransform = { [unowned self] node, transform in
             if scene.selected == node {
@@ -766,6 +776,25 @@ final class ForgeSession: @unchecked Sendable {
         if stampResetsSize { setSculpt(radius: size) }
     }
 
+    /// Sets the selected spring's flow, and that of the next one placed.
+    func setSpringFlow(_ flow: Float) {
+        springFlow = WaterSpring.clamped(flow)
+        let flow = springFlow
+        link.send("SetSpringFlow") { try await $0.setSpringFlow(flow: flow) }
+    }
+
+    /// Selects a spring and takes the camera to it.
+    func showSpring(_ index: Int) {
+        link.send("SelectSpring") {
+            try await $0.selectSpring(index: Int32(index))
+            try await $0.focusSpring(index: Int32(index))
+        }
+    }
+
+    func removeSpring(_ index: Int) {
+        link.send("RemoveSpring") { try await $0.removeSpring(index: Int32(index)) }
+    }
+
     func sculptUndo() {
         let id = scene.selected
         guard id >= 0 else { return }
@@ -977,6 +1006,7 @@ final class ForgeSession: @unchecked Sendable {
             // A new engine starts with no brush and no stamp; give it the
             // ones the toolbar shows.
             setSculpt()
+            setSpringFlow(springFlow)
             if let stampPath { loadStamp(stampPath, resetsSize: false) }
             if let path = scenePath, FileManager.default.fileExists(atPath: path) {
                 loadScene(from: path)

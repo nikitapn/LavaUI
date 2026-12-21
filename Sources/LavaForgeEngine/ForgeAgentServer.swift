@@ -471,7 +471,9 @@ extension Engine {
 
         // Sculpting, as the toolbar drives it. Values left out keep the
         // brush's current ones. Shape 0 sphere, 1 box, 2 stamp; op 0 carve,
-        // 1 add, 2 paint, 3 pour water (with LAVA_FORGE_VOLUME_FLOW=1).
+        // 1 add, 2 paint, 3 pour water (with LAVA_FORGE_VOLUME_FLOW=1),
+        // 4 place a spring (with LAVA_FORGE_HYBRID_WATER=1) of `flow` m³/s,
+        // which the selected spring takes too.
         case "set_sculpt_brush":
             let num = { (key: String) in (params[key] as? NSNumber)?.floatValue }
             setSculptBrush(
@@ -487,7 +489,13 @@ extension Engine {
                 distance: num("distance") ?? sculptDistance,
                 verticalOffset: num("verticalOffset") ?? sculptVerticalOffset
             )
+            if let flow = num("flow") { setSpringFlow(flow) }
             return ["ok": true]
+
+        case "remove_spring":
+            guard let index = params["index"] as? Int else { return ["ok": false, "error": "missing index"] }
+            removeSpring(index)
+            return ["ok": true, "springs": scene[selected]?.voxel?.springs.count ?? 0]
 
         // Starts a bake and returns; poll sculpt_status for the result.
         case "load_sculpt_stamp":
@@ -503,6 +511,8 @@ extension Engine {
                 "radius": sculptRadius, "yaw": sculptYaw, "pitch": sculptPitch, "roll": sculptRoll,
                 "placement": Int(sculptPlacement), "distance": sculptDistance,
                 "verticalOffset": sculptVerticalOffset, "generation": stampGeneration,
+                "springFlow": springFlow, "selectedSpring": selectedSpring,
+                "springs": (scene[selected]?.voxel?.springs ?? []).map { ["x": $0.x, "y": $0.y, "z": $0.z, "flow": $0.flow] },
             ]
             if let stamp = sculptStamp {
                 out["stamp"] = ["triangles": stamp.triangles, "halfSize": stamp.halfSize,

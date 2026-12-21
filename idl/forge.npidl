@@ -113,6 +113,14 @@ message ForgeLightConfig {
   outerAngleDegrees: f32;
 }
 
+/// A spring of a voxel node, in the node's space; `flow` in m³/s.
+message ForgeSpring {
+  x: f32;
+  y: f32;
+  z: f32;
+  flow: f32;
+}
+
 message ForgeScene {
   /// Parents before their children.
   nodes: vector<ForgeNode>;
@@ -138,6 +146,10 @@ message ForgeScene {
   /// above the planet's datum radius.
   voxelHasSea: boolean;
   voxelSeaLevel: f32;
+  /// The selected voxel node's springs, and which one the flow slider sets
+  /// (-1 for none).
+  voxelSprings: vector<ForgeSpring>;
+  selectedSpring: i32;
   /// Whether the editor's auxiliary studio light and ambient IBL are on.
   studioLight: boolean;
   /// Whether the renderer was made with hardware ray tracing asked for.
@@ -483,6 +495,16 @@ interface ForgeEngine {
   /// SculptStampLoaded reports the result. A newer load supersedes one still
   /// baking.
   void LoadSculptStamp(path: in string, resolution: in i32);
+
+  /// The flow of the selected spring, if there is one, and of the next the
+  /// Spring brush places (m³/s). `op` 4 of SetSculptBrush is that brush: a
+  /// click places a spring, or selects the one it lands on.
+  void SetSpringFlow(flow: in f32);
+  /// Selects a spring of the selected voxel node; -1 for none.
+  void SelectSpring(index: in i32);
+  /// Moves the camera to look at a spring of the selected voxel node.
+  void FocusSpring(index: in i32);
+  void RemoveSpring(index: in i32);
 
   /// Undoes the last CSG stroke on a Voxel node.
   void SculptUndo(nodeId: in i32);

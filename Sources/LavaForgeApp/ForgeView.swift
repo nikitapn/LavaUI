@@ -647,50 +647,65 @@ private struct Viewport: View {
                     }
                     if session.voxelSelected && session.sculptActive {
                         HStack(padding: 3, alignment: .center, spacing: 2) {
-                            let opLabel = ForgeSession.sculptOpLabels[Int(session.sculptOp) % 4]
+                            let opLabel = ForgeSession.sculptOpLabels[Int(session.sculptOp) % ForgeSession.sculptOpLabels.count]
                             let matLabels = ["Auto", "Rock", "Dirt", "Snow", "Ice"]
                             let matLabel = matLabels[Int(session.sculptMaterial) % matLabels.count]
                             Button(opLabel, style: gizmoActive) {
                                 session.setSculpt(op: (session.sculptOp + 1) % ForgeSession.sculptOps)
                             }
-                            Button(matLabel, style: gizmoBtn) {
-                                session.setSculpt(material: (session.sculptMaterial + 1) % 5)
-                            }
-                            Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: gizmoBtn) {
-                                session.setSculpt(shape: (session.sculptShape + 1) % 3)
-                            }
-                            .agentId("sculpt-shape")
-                            Button(session.sculptPlacement == 1 ? "Free" : "Surface",
-                                   style: session.sculptPlacement == 1 ? gizmoActive : gizmoBtn) {
-                                session.setSculpt(placement: (session.sculptPlacement + 1) % 2)
-                            }
-                            .agentId("sculpt-placement")
-                            if session.sculptShape == 2 {
-                                // Kept to two buttons: the toolbar shares the
-                                // viewport's top edge with the shading menu. The
-                                // panel has the yaw slider for anything finer.
-                                Button(session.stampLoading ? "Baking…" : Self.short(session.stampName) ?? "Load…",
-                                       style: session.stampPath == nil ? gizmoActive : gizmoBtn,
-                                       isEnabled: !session.stampLoading) {
-                                    session.loadStampDialog()
+                            if session.springBrush {
+                                Button("−", style: gizmoBtn) {
+                                    session.setSpringFlow(session.springFlow * 0.8)
                                 }
-                                .agentId("stamp-load")
-                                Button("↻ \(Int(session.sculptYaw.rounded()))°", style: gizmoBtn) {
-                                    session.setSculpt(yaw: session.sculptYaw + 15)
+                                Text(SpringSection.flowText(session.springFlow), color: Theme.current.textSecondary)
+                                    .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                                Button("+", style: gizmoBtn) {
+                                    session.setSpringFlow(session.springFlow * 1.25)
                                 }
-                                .agentId("stamp-yaw")
-                            }
-                            Button("−", style: gizmoBtn) {
-                                session.setSculpt(radius: session.sculptRadius * 0.8)
-                            }
-                            Text(String(format: session.sculptRadius >= 100 ? "%.0f" : "%.1f", session.sculptRadius),
-                                 color: Theme.current.textSecondary)
-                                .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
-                            Button("+", style: gizmoBtn) {
-                                session.setSculpt(radius: session.sculptRadius * 1.25)
-                            }
-                            Button("Undo", style: gizmoBtn) {
-                                session.sculptUndo()
+                                // Springs are the scene's: its undo, not the terrain's.
+                                Button("Undo", style: gizmoBtn) {
+                                    session.undo()
+                                }
+                            } else {
+                                Button(matLabel, style: gizmoBtn) {
+                                    session.setSculpt(material: (session.sculptMaterial + 1) % 5)
+                                }
+                                Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: gizmoBtn) {
+                                    session.setSculpt(shape: (session.sculptShape + 1) % 3)
+                                }
+                                .agentId("sculpt-shape")
+                                Button(session.sculptPlacement == 1 ? "Free" : "Surface",
+                                       style: session.sculptPlacement == 1 ? gizmoActive : gizmoBtn) {
+                                    session.setSculpt(placement: (session.sculptPlacement + 1) % 2)
+                                }
+                                .agentId("sculpt-placement")
+                                if session.sculptShape == 2 {
+                                    // Kept to two buttons: the toolbar shares the
+                                    // viewport's top edge with the shading menu. The
+                                    // panel has the yaw slider for anything finer.
+                                    Button(session.stampLoading ? "Baking…" : Self.short(session.stampName) ?? "Load…",
+                                           style: session.stampPath == nil ? gizmoActive : gizmoBtn,
+                                           isEnabled: !session.stampLoading) {
+                                        session.loadStampDialog()
+                                    }
+                                    .agentId("stamp-load")
+                                    Button("↻ \(Int(session.sculptYaw.rounded()))°", style: gizmoBtn) {
+                                        session.setSculpt(yaw: session.sculptYaw + 15)
+                                    }
+                                    .agentId("stamp-yaw")
+                                }
+                                Button("−", style: gizmoBtn) {
+                                    session.setSculpt(radius: session.sculptRadius * 0.8)
+                                }
+                                Text(String(format: session.sculptRadius >= 100 ? "%.0f" : "%.1f", session.sculptRadius),
+                                     color: Theme.current.textSecondary)
+                                    .padding(EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4))
+                                Button("+", style: gizmoBtn) {
+                                    session.setSculpt(radius: session.sculptRadius * 1.25)
+                                }
+                                Button("Undo", style: gizmoBtn) {
+                                    session.sculptUndo()
+                                }
                             }
                         }
                         .background(Theme.current.panel.opacity(0.88))
@@ -1586,6 +1601,48 @@ private struct FluidSlider: View {
     }
 }
 
+/// The Spring brush's controls: the flow, and the selected node's springs.
+private struct SpringSection: View {
+    let session: ForgeSession
+    let btn: ButtonStyle
+    let activeBtn: ButtonStyle
+
+    static func flowText(_ flow: Float) -> String {
+        String(format: flow < 10 ? "%.1f m³/s" : "%.0f m³/s", flow)
+    }
+
+    var body: some View {
+        let springs = session.scene.selectedVoxel.springs
+        let chosen = Int(session.scene.selectedSpring)
+        VStack(spacing: 6) {
+            FluidSlider(
+                label: springs.indices.contains(chosen) ? "Flow of Spring \(chosen + 1), m³/s" : "Flow, m³/s",
+                value: session.springFlow,
+                range: WaterSpring.flowRange,
+                decimals: 1,
+                logarithmic: true
+            ) { session.setSpringFlow($0) }
+            .agentId("spring-flow")
+            if springs.isEmpty {
+                Text("Click the ground to place a spring", color: Theme.current.textDim)
+            }
+            ForEach(Array(springs.enumerated()), id: \.offset) { pair in
+                let index = pair.offset
+                HStack(alignment: .center, spacing: 6) {
+                    Button("Spring \(index + 1)  \(Self.flowText(pair.element.flow))",
+                           style: index == chosen ? activeBtn : btn) {
+                        session.showSpring(index)
+                    }
+                    .agentId("spring-\(index)")
+                    Spacer()
+                    Button("Remove", style: btn) { session.removeSpring(index) }
+                        .agentId("spring-remove-\(index)")
+                }
+            }
+        }
+    }
+}
+
 private struct TransformSection: View {
     let title: String
     let x: Float
@@ -1804,118 +1861,124 @@ private struct VoxelSection: View {
                        style: session.sculptActive ? activeBtn : btn) {
                     session.setSculpt(active: !session.sculptActive)
                 }
-                Button(ForgeSession.sculptOpLabels[Int(session.sculptOp) % 4], style: btn) {
+                Button(ForgeSession.sculptOpLabels[Int(session.sculptOp) % ForgeSession.sculptOpLabels.count], style: btn) {
                     session.setSculpt(op: (session.sculptOp + 1) % ForgeSession.sculptOps)
                 }
-                Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: btn) {
-                    session.setSculpt(shape: (session.sculptShape + 1) % 3)
-                }
-            }
-            HStack(alignment: .center, spacing: 6) {
-                Text("Placement", color: Theme.current.textSecondary)
-                Spacer()
-                Button("Surface", style: session.sculptPlacement == 0 ? activeBtn : btn) {
-                    session.setSculpt(placement: 0)
-                }
-                Button("Free", style: session.sculptPlacement == 1 ? activeBtn : btn) {
-                    session.setSculpt(placement: 1)
-                }
-            }
-            if session.sculptShape == 2 {
-                HStack(alignment: .center, spacing: 6) {
-                    Text("Stamp", color: Theme.current.textSecondary)
-                    Spacer()
-                    Button(session.stampLoading ? "Baking…" : (session.stampName ?? "Load…"),
-                           style: btn, isEnabled: !session.stampLoading) {
-                        session.loadStampDialog()
+                if !session.springBrush {
+                    Button(ForgeView.shapeLabels[Int(session.sculptShape) % 3], style: btn) {
+                        session.setSculpt(shape: (session.sculptShape + 1) % 3)
                     }
                 }
             }
-            if session.sculptPlacement == 1 {
-                FluidSlider(
-                    label: "Distance",
-                    value: session.sculptDistance,
-                    range: 1.0...max(4096.0, session.sculptRadius * 8.0),
-                    decimals: 0
-                ) { session.setSculpt(distance: $0) }
-                FluidSlider(
-                    label: "Yaw",
-                    value: session.sculptYaw,
-                    range: 0...360,
-                    step: 5,
-                    decimals: 0
-                ) { session.setSculpt(yaw: $0) }
-                FluidSlider(
-                    label: "Pitch",
-                    value: session.sculptPitch,
-                    range: -180...180,
-                    step: 5,
-                    decimals: 0
-                ) { session.setSculpt(pitch: $0) }
-                FluidSlider(
-                    label: "Roll",
-                    value: session.sculptRoll,
-                    range: -180...180,
-                    step: 5,
-                    decimals: 0
-                ) { session.setSculpt(roll: $0) }
-                HStack(alignment: .center, spacing: 6) {
-                    Button("Reset Rotation", style: btn) {
-                        session.setSculpt(yaw: 0, pitch: 0, roll: 0)
-                    }
-                    Spacer()
-                }
+            if session.springBrush {
+                SpringSection(session: session, btn: btn, activeBtn: activeBtn)
             } else {
-                let offsetRange = max(1.0, session.sculptRadius)
                 HStack(alignment: .center, spacing: 6) {
-                    FluidSlider(
-                        label: "Vertical Offset",
-                        value: session.sculptVerticalOffset,
-                        range: -offsetRange...offsetRange,
-                        decimals: offsetRange >= 50 ? 0 : 1
-                    ) { session.setSculpt(verticalOffset: $0) }
-                    Button("0", style: btn) {
-                        session.setSculpt(verticalOffset: 0)
+                    Text("Placement", color: Theme.current.textSecondary)
+                    Spacer()
+                    Button("Surface", style: session.sculptPlacement == 0 ? activeBtn : btn) {
+                        session.setSculpt(placement: 0)
+                    }
+                    Button("Free", style: session.sculptPlacement == 1 ? activeBtn : btn) {
+                        session.setSculpt(placement: 1)
                     }
                 }
-                if session.sculptShape == 1 || session.sculptShape == 2 {
+                if session.sculptShape == 2 {
+                    HStack(alignment: .center, spacing: 6) {
+                        Text("Stamp", color: Theme.current.textSecondary)
+                        Spacer()
+                        Button(session.stampLoading ? "Baking…" : (session.stampName ?? "Load…"),
+                               style: btn, isEnabled: !session.stampLoading) {
+                            session.loadStampDialog()
+                        }
+                    }
+                }
+                if session.sculptPlacement == 1 {
                     FluidSlider(
-                        label: session.sculptShape == 2 ? "Stamp Yaw" : "Box Yaw",
+                        label: "Distance",
+                        value: session.sculptDistance,
+                        range: 1.0...max(4096.0, session.sculptRadius * 8.0),
+                        decimals: 0
+                    ) { session.setSculpt(distance: $0) }
+                    FluidSlider(
+                        label: "Yaw",
                         value: session.sculptYaw,
                         range: 0...360,
                         step: 5,
                         decimals: 0
                     ) { session.setSculpt(yaw: $0) }
+                    FluidSlider(
+                        label: "Pitch",
+                        value: session.sculptPitch,
+                        range: -180...180,
+                        step: 5,
+                        decimals: 0
+                    ) { session.setSculpt(pitch: $0) }
+                    FluidSlider(
+                        label: "Roll",
+                        value: session.sculptRoll,
+                        range: -180...180,
+                        step: 5,
+                        decimals: 0
+                    ) { session.setSculpt(roll: $0) }
+                    HStack(alignment: .center, spacing: 6) {
+                        Button("Reset Rotation", style: btn) {
+                            session.setSculpt(yaw: 0, pitch: 0, roll: 0)
+                        }
+                        Spacer()
+                    }
+                } else {
+                    let offsetRange = max(1.0, session.sculptRadius)
+                    HStack(alignment: .center, spacing: 6) {
+                        FluidSlider(
+                            label: "Vertical Offset",
+                            value: session.sculptVerticalOffset,
+                            range: -offsetRange...offsetRange,
+                            decimals: offsetRange >= 50 ? 0 : 1
+                        ) { session.setSculpt(verticalOffset: $0) }
+                        Button("0", style: btn) {
+                            session.setSculpt(verticalOffset: 0)
+                        }
+                    }
+                    if session.sculptShape == 1 || session.sculptShape == 2 {
+                        FluidSlider(
+                            label: session.sculptShape == 2 ? "Stamp Yaw" : "Box Yaw",
+                            value: session.sculptYaw,
+                            range: 0...360,
+                            step: 5,
+                            decimals: 0
+                        ) { session.setSculpt(yaw: $0) }
+                    }
                 }
-            }
-            HStack(alignment: .center, spacing: 6) {
-                Text("Material", color: Theme.current.textSecondary)
-                Spacer()
-                ComboBox(
-                    selection: materialBinding,
-                    items: [
-                        ComboBoxItem("Auto", tag: UInt8(0)),
-                        ComboBoxItem("Rock", tag: UInt8(1)),
-                        ComboBoxItem("Dirt", tag: UInt8(2)),
-                        ComboBoxItem("Snow", tag: UInt8(3)),
-                        ComboBoxItem("Ice", tag: UInt8(4)),
-                    ],
-                    width: .pt(130)
-                )
-            }
-            FluidSlider(
-                label: session.sculptShape == 2 ? "Stamp Size" : "Brush Radius",
-                value: session.sculptRadius,
-                // Up to 4096 so large features (volcanoes, mountain ranges) can
-                // be stamped onto a planet.
-                range: session.sculptShape == 2
-                    ? 1.0...4096.0
-                    : (session.planetSelected ? 1.0...4096.0 : 0.5...64.0),
-                decimals: session.sculptShape == 2 || session.planetSelected ? 0 : 1
-            ) { session.setSculpt(radius: $0) }
-            HStack(alignment: .center, spacing: 6) {
-                Button("Undo Stroke", style: btn) { session.sculptUndo() }
-                Spacer()
+                HStack(alignment: .center, spacing: 6) {
+                    Text("Material", color: Theme.current.textSecondary)
+                    Spacer()
+                    ComboBox(
+                        selection: materialBinding,
+                        items: [
+                            ComboBoxItem("Auto", tag: UInt8(0)),
+                            ComboBoxItem("Rock", tag: UInt8(1)),
+                            ComboBoxItem("Dirt", tag: UInt8(2)),
+                            ComboBoxItem("Snow", tag: UInt8(3)),
+                            ComboBoxItem("Ice", tag: UInt8(4)),
+                        ],
+                        width: .pt(130)
+                    )
+                }
+                FluidSlider(
+                    label: session.sculptShape == 2 ? "Stamp Size" : "Brush Radius",
+                    value: session.sculptRadius,
+                    // Up to 4096 so large features (volcanoes, mountain ranges) can
+                    // be stamped onto a planet.
+                    range: session.sculptShape == 2
+                        ? 1.0...4096.0
+                        : (session.planetSelected ? 1.0...4096.0 : 0.5...64.0),
+                    decimals: session.sculptShape == 2 || session.planetSelected ? 0 : 1
+                ) { session.setSculpt(radius: $0) }
+                HStack(alignment: .center, spacing: 6) {
+                    Button("Undo Stroke", style: btn) { session.sculptUndo() }
+                    Spacer()
+                }
             }
             Divider()
             if session.planetSelected {

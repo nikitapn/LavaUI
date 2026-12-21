@@ -231,6 +231,14 @@ public:
   void depositFromMpm(double x, double z, double nearY, u64 quanta,
                       double impulseVx = 0.0, double impulseVz = 0.0);
   void depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta);
+  // A spring at `pos` gives `quanta` this tick, counted as added(), spread
+  // over the columns within `radius` so a strong one is a pool, not a tower.
+  // Returns what it gave: 0 where it is buried, or where the space around it
+  // is sealed and already under kSpringHead of pressure.
+  static constexpr double kSpringHead = 10.0; // m above the spring
+  u64 addSpring(const vec3& pos, double radius, u64 quanta);
+  // The points a spring's columns lie under, for syncTilesUnder.
+  void springPoints(const vec3& pos, double radius, std::vector<vec3>& out) const;
   // Bring back to the CPU, in one download, the tiles these points are over:
   // before a run of deposits, each of which would fetch its own.
   void syncTilesUnder(const std::vector<vec3>& points) const;
@@ -491,6 +499,9 @@ private:
   void projectBoxToTiles(const std::array<double, 3>& lo, const std::array<double, 3>& hi, double pad,
                          const std::function<void(const TileKey&, i32 lx0, i32 lz0, i32 lx1, i32 lz1,
                                                   double elevLo, double elevHi)>& fn) const;
+  // The layer of a column that water arriving at `nearY` lands in, or
+  // kMaxLayers in solid rock.
+  u32 nearestLayer(const Tile& t, u32 c, double nearY) const;
   void depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 quanta,
                        double impulseVx, double impulseVz);
   void ensureHalos();

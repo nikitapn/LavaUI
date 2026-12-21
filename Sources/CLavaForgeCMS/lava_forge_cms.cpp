@@ -1206,6 +1206,7 @@ struct LFCmsFlood {
     float radius;
   };
   std::vector<Pour> pours;
+  std::vector<cms::HybridWater::Spring> springs; // copied into each job
   std::optional<cms::WaterPages> cold;
   cms::HashMap<u32,double> restored;
   u64 tick = 0;
@@ -1322,7 +1323,7 @@ void lf_cms_flood_set_aging(LFCmsFlood* f, int32_t enabled) {
 }
 
 int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
-  if (!f || (!f->flow && !f->hybrid) || f->busy() || f->job.valid() || !f->pours.empty() ||
+  if (!f || (!f->flow && !f->hybrid) || f->busy() || f->job.valid() || !f->pours.empty() || !f->springs.empty() ||
       !f->activations.empty() || f->cold)
     return 0;
   // A hybrid flood pages out only when every tile sleeps and nothing
@@ -1657,6 +1658,19 @@ void lf_cms_flood_pour(LFCmsFlood* flood, float x, float y, float z, float radiu
   if (flood && radius > 0) flood->pours.push_back({vec3(x, y, z), radius});
 }
 
+int32_t lf_cms_flood_set_springs(LFCmsFlood* flood, const LFCmsSpring* springs, uint32_t count) {
+  if (!flood || !flood->hybrid || (count && !springs)) return 0;
+  flood->springs.clear();
+  for (uint32_t i = 0; i < count; ++i) {
+    const auto& s = springs[i];
+    if (std::isfinite(s.x) && std::isfinite(s.y) && std::isfinite(s.z) && std::isfinite(s.flow) && s.flow > 0)
+      flood->springs.push_back({vec3(s.x, s.y, s.z), double(s.flow)});
+  }
+  return 1;
+}
+
+float lf_cms_spring_radius(float flow) { return float(cms::HybridWater::springRadius(flow)); }
+
 int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, float focus_y,
                           float focus_z) {
   if (!flood) return 0;
@@ -1670,7 +1684,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
     std::lock_guard<std::mutex> lock(flood->pipesMutex);
     hasPipes = flood->pipes && !flood->pipes->edges().empty();
   }
-  if (!flood->wet && flood->pours.empty() && flood->activations.empty() && !hasPipes) return 0;
+  if (!flood->wet && flood->pours.empty() && flood->activations.empty() && flood->springs.empty() && !hasPipes)
+    return 0;
 
   // The geometry the edits since the last step changed, read on this
   // thread; a new field changes all of it.
@@ -1693,7 +1708,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
                                                filmSeconds = flood->filmSeconds,
-                                               debugTiles = flood->debugTiles,
+                                               debugTiles = flood->debugTiles, springs = flood->springs,
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
@@ -1773,6 +1788,7 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           }
         }
         for (const auto& pour : pours) hw.pourSphere(pour.centre, pour.radius);
+        hw.setSprings(springs);
         hw.setFilmLifetime(aging ? (filmSeconds > 0.0 ? filmSeconds : 3.0) : 0.0);
         {
           std::lock_guard<std::mutex> lock(flood->pipesMutex);

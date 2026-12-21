@@ -204,6 +204,31 @@ double HybridWater::pourSphere(const vec3& center, float radius) {
   return added;
 }
 
+double HybridWater::springRadius(double flow, double tick) {
+  return std::sqrt(std::max(flow, 0.0) * tick / (0.05 * 3.14159265358979));
+}
+
+void HybridWater::setSprings(std::vector<Spring> springs) {
+  std::erase_if(springs, [](const Spring& s) { return !(s.flow > 0.0); });
+  for (auto& s : springs) s.flow = std::min(s.flow, kMaxSpringFlow);
+  if (springs == springs_) return;
+  springs_ = std::move(springs);
+  springCarry_.assign(springs_.size(), 0.0);
+  springPoints_.clear();
+  for (const auto& s : springs_) swe_->springPoints(s.pos, springRadius(s.flow, set_.tick), springPoints_);
+}
+
+void HybridWater::feedSprings() {
+  if (springs_.empty()) return;
+  swe_->syncTilesUnder(springPoints_);
+  for (size_t i = 0; i < springs_.size(); ++i) {
+    const double due = springs_[i].flow * set_.tick / kQuantum + springCarry_[i];
+    const u64 q = u64(due);
+    springCarry_[i] = due - double(q);
+    swe_->addSpring(springs_[i].pos, springRadius(springs_[i].flow, set_.tick), q);
+  }
+}
+
 void HybridWater::setDensity(DensityFn density, const std::array<double, 3>& lo,
                              const std::array<double, 3>& hi) {
   setDensity(std::move(density), {{lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]}});
@@ -489,6 +514,7 @@ void HybridWater::advance(u32 ticks) {
 
   for (u32 t = 0; t < ticks; ++t) {
     const auto tSwe0 = std::chrono::steady_clock::now();
+    feedSprings();
     swe_->advance(1);
     emitDropsToMpm();
     sweMsSum += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tSwe0).count();

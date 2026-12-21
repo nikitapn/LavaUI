@@ -889,14 +889,8 @@ double LayeredFlow::addVolume(const TileKey& key, i32 lx, i32 lz, u32 layerIdx, 
   return double(addQ) * kQuantum;
 }
 
-void LayeredFlow::depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 quanta,
-                                  double impulseVx, double impulseVz) {
-  auto& t = tiles_[tid];
-  if (t.deviceOnly && gpu_) gpu_->download(*this, {tid});
-  const u32 c = colIdx(lx, lz);
+u32 LayeredFlow::nearestLayer(const Tile& t, u32 c, double nearY) const {
   const double area = double(t.area[c]);
-  const double h = t.spacing;
-
   u32 bestK = kMaxLayers;
   double bestDist = 1e30;
   for (u32 k = 0; k < kMaxLayers; ++k) {
@@ -913,10 +907,76 @@ void LayeredFlow::depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 qua
       bestK = k;
     }
   }
+  return bestK;
+}
+
+void LayeredFlow::springPoints(const vec3& pos, double radius, std::vector<vec3>& out) const {
+  vec3 up(0.0f, 1.0f, 0.0f);
+  if (isPlanet()) up = pos / std::max(float(hlslpp::length(pos)), 1e-6f);
+  const vec3 ref = std::abs(float(up.x)) < 0.9f ? vec3(1.0f, 0.0f, 0.0f) : vec3(0.0f, 0.0f, 1.0f);
+  const vec3 a = hlslpp::normalize(hlslpp::cross(ref, up)), b = hlslpp::cross(up, a);
+  const i32 n = i32(std::floor(radius / set_.spacing));
+  for (i32 j = -n; j <= n; ++j)
+    for (i32 i = -n; i <= n; ++i)
+      if (double(i * i + j * j) * set_.spacing * set_.spacing <= radius * radius)
+        out.push_back(pos + a * float(i * set_.spacing) + b * float(j * set_.spacing));
+}
+
+u64 LayeredFlow::addSpring(const vec3& pos, double radius, u64 quanta) {
+  if (!quanta) return 0;
+  std::vector<vec3> points;
+  springPoints(pos, radius, points);
+  struct Column {
+    u32 tile;
+    i32 lx, lz;
+    double elev;
+  };
+  std::vector<Column> columns;
+  const double maxWave = set_.cfl * set_.spacing / (set_.tick / double(kMaxSubsteps));
+  for (const vec3& p : points) {
+    TileKey tk{};
+    i32 lx = 0, lz = 0;
+    double elev = 0.0;
+    if (!locateWorld(p, tk, lx, lz, elev)) continue;
+    const u32 id = ensureTile(tk, true, elev - 24.0, elev + 24.0);
+    const auto same = [&](const Column& o) { return o.tile == id && o.lx == lx && o.lz == lz; };
+    if (std::any_of(columns.begin(), columns.end(), same)) continue;
+    if (tiles_[id].deviceOnly && gpu_) gpu_->download(*this, {id});
+    const Tile& t = tiles_[id];
+    const u32 c = colIdx(lx, lz);
+    const u32 k = nearestLayer(t, c, elev);
+    if (k >= kMaxLayers) continue;
+    const Layer& L = t.layers[c * kMaxLayers + k];
+    if ((L.flags & kLayerRoofed) && !(L.flags & kLayerBoundary) &&
+        computeHead(L.floorY, L.ceilY, double(L.waterQ) * kQuantum / double(t.area[c]), set_.preissmannAlpha,
+                    set_.preissmannDelta, set_.gravity, maxWave) > elev + kSpringHead)
+      continue;
+    columns.push_back({id, lx, lz, elev});
+  }
+  if (columns.empty()) return 0;
+  addedQ_ += quanta;
+  u64 left = quanta;
+  for (size_t i = 0; i < columns.size(); ++i) {
+    const u64 share = left / (columns.size() - i);
+    left -= share;
+    if (share) depositToColumn(columns[i].tile, columns[i].lx, columns[i].lz, columns[i].elev, share, 0.0, 0.0);
+  }
+  return quanta;
+}
+
+void LayeredFlow::depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 quanta,
+                                  double impulseVx, double impulseVz) {
+  auto& t = tiles_[tid];
+  if (t.deviceOnly && gpu_) gpu_->download(*this, {tid});
+  const u32 c = colIdx(lx, lz);
+  const double area = double(t.area[c]);
+  const double h = t.spacing;
+
+  const u32 bestK = nearestLayer(t, c, nearY);
   if (bestK >= kMaxLayers) {
-    for (i32 r = 1; r <= 3 && bestK >= kMaxLayers; ++r)
-      for (i32 dz = -r; dz <= r && bestK >= kMaxLayers; ++dz)
-        for (i32 dx = -r; dx <= r && bestK >= kMaxLayers; ++dx) {
+    for (i32 r = 1; r <= 3; ++r)
+      for (i32 dz = -r; dz <= r; ++dz)
+        for (i32 dx = -r; dx <= r; ++dx) {
           const i32 nx = lx + dx, nz = lz + dz;
           if (nx < 0 || nx >= kTileSide || nz < 0 || nz >= kTileSide) continue;
           const u32 nc = colIdx(nx, nz);

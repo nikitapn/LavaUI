@@ -23,6 +23,33 @@ public enum Shape: UInt8, Sendable {
 }
 
 /// Configurable CMS voxel / CSG shape attached to a `SceneNode`.
+/// A point on a voxel node that gives a steady flow of water: where a river
+/// starts. Needs hybrid water (docs/forge-water-v2.md).
+public struct WaterSpring: Equatable, Codable, Sendable {
+    /// m³/s.
+    public static let flowRange: ClosedRange<Float> = 0.1...200
+    public static let defaultFlow: Float = 2
+
+    /// In the node's space.
+    public var x: Float
+    public var y: Float
+    public var z: Float
+    public var flow: Float
+
+    public init(x: Float, y: Float, z: Float, flow: Float) {
+        self.x = x
+        self.y = y
+        self.z = z
+        self.flow = Self.clamped(flow)
+    }
+
+    public static func clamped(_ flow: Float) -> Float {
+        flow.isFinite ? min(max(flow, flowRange.lowerBound), flowRange.upperBound) : defaultFlow
+    }
+
+    var isFinite: Bool { x.isFinite && y.isFinite && z.isFinite && flow.isFinite }
+}
+
 public struct VoxelConfig: Equatable, Codable, Sendable {
     /// Seed 9 is LF_CMS_SCENE_PLANET. Its mean radius is 10 km at this extent.
     public static let planet = VoxelConfig(seed: 9, extent: 16_384, brickDepth: 13)
@@ -51,13 +78,22 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     /// radius, or nil for no ocean. Only drawing reads it, so changing it
     /// never regenerates the volume (see `sameVolume`).
     public var seaLevel: Float?
+    /// Its springs, in the order they were placed. Like the sea level, they
+    /// never regenerate the volume. Saved only when there are any.
+    public var springs: [WaterSpring] {
+        get { springList ?? [] }
+        set { springList = newValue.isEmpty ? nil : newValue }
+    }
+    private var springList: [WaterSpring]?
 
     /// Whether two configurations generate the same volume: everything but
-    /// what is only drawn over it.
+    /// what is only drawn over it or flows on it.
     public func sameVolume(as other: VoxelConfig) -> Bool {
         var a = self, b = other
         a.seaLevel = nil
         b.seaLevel = nil
+        a.springs = []
+        b.springs = []
         return a == b
     }
 
@@ -66,6 +102,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case seed, extent, brickDepth, file, procedural, seaLevel, waterFile, waterEnd
         case planetFile = "planet"
+        case springList = "springs"
     }
 
     public init(
@@ -75,7 +112,8 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         file: String? = nil,
         planetFile: String? = nil,
         procedural: String? = nil,
-        seaLevel: Float? = nil
+        seaLevel: Float? = nil,
+        springs: [WaterSpring] = []
     ) {
         self.seed = planetFile == nil && procedural == nil ? seed : Self.planet.seed
         self.extent = extent
@@ -84,6 +122,7 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         self.planetFile = planetFile
         self.procedural = procedural
         self.seaLevel = seaLevel
+        self.springs = springs
     }
 
     public init(from decoder: Decoder) throws {
@@ -106,6 +145,12 @@ public struct VoxelConfig: Equatable, Codable, Sendable {
         if let seaLevel, !seaLevel.isFinite {
             throw DecodingError.dataCorruptedError(forKey: .seaLevel, in: c,
                 debugDescription: "Sea level must be finite")
+        }
+        let saved = try c.decodeIfPresent([WaterSpring].self, forKey: .springList) ?? []
+        springList = saved.isEmpty ? nil : saved
+        guard saved.allSatisfy(\.isFinite) else {
+            throw DecodingError.dataCorruptedError(forKey: .springList, in: c,
+                debugDescription: "Springs must be finite")
         }
         if planetFile != nil || procedural != nil {
             // External sources use the planet camera, gravity and sparse cut.

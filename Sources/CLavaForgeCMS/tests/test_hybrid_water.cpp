@@ -1278,6 +1278,76 @@ TEST(CmsHybridWater, HeavyFallKeepsItsTerrainCached) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// A spring on a valley's side of a 10 km planet: it gives its flow to the
+// quantum, the water runs down the valley, and a spring under rock or in a
+// full, sealed cave gives nothing. Turned off, it stops.
+TEST(CmsHybridWater, SpringsFeedAValleyExactly) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  constexpr float R = 10000.0f;
+  // A valley along +Y through +X, 4% steep, with a room 3 m high sealed 20 m
+  // under it at z = 200.
+  const auto ground = [](float y, float z) { return R + 0.06f * std::min(std::abs(z), 60.0f) - 0.04f * y; };
+  DensityFn planet = [=](const vec3& p) {
+    const float r = float(hlslpp::length(p));
+    const float y = float(p.y) * R / r, z = float(p.z) * R / r;
+    const float open = r - ground(y, z);
+    const float room = sdf::box(vec3(r - (R - 20.0f), y, z - 200.0f), vec3(0.0f), vec3(1.5f, 4.0f, 4.0f));
+    return std::max(open, -1e9f) < 0.0f ? std::max(open, -room) : open;
+  };
+  const auto at = [](float elev, float y, float z) {
+    return hlslpp::normalize(vec3(R, y, z)) * (R + elev);
+  };
+  for (const bool gpu : {true, false}) {
+    HybridWater::Settings s;
+    s.planet = true;
+    s.planetRadius = R;
+    s.scanMinY = -64.0;
+    s.scanMaxY = 64.0;
+    s.localSteps = true;
+    HybridWater hw(planet, s, gpu ? &test::headless().ctx : nullptr);
+    const double flow = 7.3;
+    const std::vector<HybridWater::Spring> valley{{at(2.4f, 0.0f, 30.0f), flow}};
+    hw.setSprings(valley);
+    const int ticks = gpu ? 400 : 100;
+    float ms = 0.0f;
+    for (int i = 0; i < ticks; ++i) {
+      hw.setSprings(valley); // as the host does, every step: it must keep the carry
+      hw.advance(1);
+      ms += hw.stats().totalMs / float(ticks);
+      checkExactHybridBudget(hw);
+    }
+    EXPECT_NEAR(hw.added(), flow * 0.05 * ticks, 2 * HybridWater::kQuantum);
+    // Downhill along the valley floor.
+    float lowest = 1e9f, highest = -1e9f;
+    for (const auto& b : hw.wetBoxes()) lowest = std::min(lowest, b[1]), highest = std::max(highest, b[4]);
+    std::printf("[spring] %s: %.1f m^3 after %.0f s, wet from y = %.0f to %.0f m, %.2f ms/tick, %u substeps, %zu tiles\n",
+                gpu ? "GPU" : "CPU", hw.added(), 0.05 * ticks, lowest, highest, ms, hw.stats().substeps,
+                hw.stats().sweTiles);
+    if (gpu) EXPECT_GT(highest, 25.0f);
+    const u64 before = hw.addedQuanta();
+    hw.setSprings({});
+    hw.advance(10);
+    EXPECT_EQ(hw.addedQuanta(), before) << "turned off";
+  }
+
+  HybridWater::Settings s;
+  s.planet = true;
+  s.planetRadius = R;
+  s.scanMinY = -64.0;
+  s.scanMaxY = 64.0;
+  HybridWater hw(planet, s, &test::headless().ctx);
+  hw.setSprings({{at(-20.0f, 0.0f, 200.0f), 20.0}});
+  hw.advance(400);
+  const double sealed = hw.added();
+  hw.advance(100);
+  std::printf("[spring] sealed room: %.1f m^3 after 20 s, %.1f after 25 s\n", sealed, hw.added());
+  EXPECT_GT(sealed, 180.0) << "8 x 8 x 3 m";
+  EXPECT_LT(hw.added(), 230.0) << "a full, sealed room takes no more";
+  checkExactHybridBudget(hw);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 // Water runs off a slope and the last of it soaks in: the ground is dry on
 // the GPU, while the CPU's copy is from when the water was poured. Digging
 // there brought that water back.
@@ -1294,7 +1364,9 @@ TEST(CmsHybridWater, DiggingWhereWaterDriedUpBringsNoneBack) {
   s.scanMaxY = 64.0;
   s.filmLifetime = 1.0;
   HybridWater hw(slope(-100.0f), s, &test::headless().ctx);
-  hw.fillBox({2.0, -2.0, 6.0}, {6.0, 1.0, 10.0});
+  hw.setSprings({{vec3(4.5f, -1.0f, 8.5f), 4.0}});
+  hw.advance(40);
+  hw.setSprings({});
   hw.advance(400);
   ASSERT_EQ(hw.storedQuanta(), 0u) << "dry again";
   checkExactHybridBudget(hw);

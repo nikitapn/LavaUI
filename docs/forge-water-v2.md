@@ -186,6 +186,27 @@ Runs 2–4 substeps per 50 ms tick (since bounded splashes/jets never build 50 m
 
 ---
 
+### 3.4 Springs
+
+A spring is a point that gives a steady flow (0.1 to 200 m³/s): where a
+river starts. In the editor, cycle the sculpt operation to **Spring** and
+click the ground. The slider sets the selected spring's flow, and that of
+the next one placed; clicking a spring selects it.
+
+- **Owner.** Springs are the scene's (`VoxelConfig.springs`), so undo and
+  `scene.json` cover them and water checkpoints do not. The engine compares
+  them with what each flood last got every tick (`syncSprings`).
+- **Solver.** `HybridWater::feedSprings` adds each tick's water straight to
+  the 2.5D layers, over a disc wide enough that no column rises more than
+  5 cm a tick. The part of a quantum left over is carried to the next tick.
+  It counts as poured water, so the volume balance stays exact.
+- **Limits.** A spring in solid rock gives nothing, and one in a sealed cave
+  stops at 10 m of pressure. A flood with springs never pages out.
+
+On open ground the water spreads into a sheet, and films thinner than 5 cm
+soak in (`LAVA_FORGE_FILM_SECONDS`), so a small spring ends in a wet patch.
+It takes a channel to carry a river down to a lake or the sea.
+
 ## 4. Terrain Integration (`BrickField`)
 
 - **2.5D Column Extraction (on tile wake or edit log cursor advance):**

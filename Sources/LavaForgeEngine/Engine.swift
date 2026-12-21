@@ -253,6 +253,8 @@ final class Engine: @unchecked Sendable {
         /// m³ the flood traded where no water could stand: it shows in
         /// neither balance, so it is logged.
         var lost: Double = 0
+        /// What the solver last got (lf_cms_flood_set_springs).
+        var springs: [WaterSpring] = []
         var restoreFrame = false
         var waitingForLakes = false
         var rest = FloodRest()
@@ -476,6 +478,23 @@ final class Engine: @unchecked Sendable {
         floods[id]?.sleeping = false
         floods[id]?.failed = false
         floods[id]?.rest = FloodRest()
+    }
+
+    /// Gives each voxel node's flood the springs its scene has now, making
+    /// the flood when a node first gets one. Compared every tick rather than
+    /// sent by each edit: undo, a loaded scene and a rebuilt volume all
+    /// change them too.
+    private func syncSprings() {
+        guard Self.hybridWater else { return }
+        for node in scene.nodes {
+            guard let springs = node.voxel?.springs, springs != floods[node.id]?.springs ?? [],
+                  cmsVolumes[node.id]?.loadFailed == false, let handle = ensureFlood(node.id) else { continue }
+            let list = springs.map { LFCmsSpring(x: $0.x, y: $0.y, z: $0.z, flow: $0.flow) }
+            _ = lf_cms_flood_set_springs(handle, list, UInt32(list.count))
+            floods[node.id]?.springs = springs
+            wakeFlood(node.id)
+            dirty = true
+        }
     }
 
     private func pour(nodeID: Int32, at point: Vec3, radius: Float) {
@@ -734,6 +753,14 @@ final class Engine: @unchecked Sendable {
     var sculptActive = false
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
+    /// SetSculptBrush's `op` that places springs.
+    static let springOp: UInt8 = 4
+    /// The flow of the next spring placed, m³/s.
+    private(set) var springFlow = WaterSpring.defaultFlow
+    /// Which of the selected node's springs the flow slider sets, or -1.
+    private(set) var selectedSpring = -1
+    /// The node `selectedSpring` is of.
+    private var springNode: Int32 = -1
     /// 0 = Sphere, 1 = Box, 2 = Stamp.
     var sculptShape: UInt8 = 0
     var sculptRadius: Float = 3.0
@@ -1762,6 +1789,11 @@ final class Engine: @unchecked Sendable {
                 sculptHitWorld = hit.world
                 sculptHitLocal = hit.local
                 sculptBaseLocal = hit.baseLocal
+                // One spring a click, as with a stamp below.
+                if sculptOp == Self.springOp {
+                    dirty = true
+                    return
+                }
                 // A stamp is a whole model: dragging one would smear copies of
                 // it along the path, so it lands once per click.
                 if sculptShape == 2 {
@@ -2154,9 +2186,13 @@ final class Engine: @unchecked Sendable {
             // A baked radius is absolute. Shrinking the volume cannot rescale the surface.
             clampedExtent = max(clampedExtent, Float(lf_cms_planet_outer_radius(asset.handle)).nextUp)
         }
+        // Springs stand on the ground they were placed on: other terrain,
+        // or another scale of it, drops them. More depth keeps them.
+        let before = scene[nodeID]?.voxel
+        let springs = before?.seed == seed && before?.extent == clampedExtent ? before?.springs ?? [] : []
         let cfg = VoxelConfig(seed: seed, extent: clampedExtent, brickDepth: clampedDepth,
                               planetFile: terrain, procedural: planet ? scene[nodeID]?.voxel?.procedural : nil,
-                              seaLevel: planet ? scene[nodeID]?.voxel?.seaLevel : nil)
+                              seaLevel: planet ? scene[nodeID]?.voxel?.seaLevel : nil, springs: springs)
         authored.update(nodeID) { $0.voxel = cfg }
         scene.update(nodeID) { $0.voxel = cfg }
         if planet && !wasPlanet { framePlanet(nodeID) }
@@ -2182,6 +2218,121 @@ final class Engine: @unchecked Sendable {
         }
         dirty = true
         if nodeID == selected { sendScene() }
+    }
+
+    // MARK: - Springs
+
+    /// `selectedSpring` if it still names a spring of the selected node:
+    /// undo, a deletion or another selection can take it away.
+    private var currentSpring: Int? {
+        guard springNode == selected, let springs = scene[selected]?.voxel?.springs,
+              springs.indices.contains(selectedSpring) else { return nil }
+        return selectedSpring
+    }
+
+    private func changeSprings(_ label: String, key: String? = nil, _ change: (inout [WaterSpring]) -> Void) {
+        guard var springs = scene[selected]?.voxel?.springs else { return }
+        change(&springs)
+        let node = selected
+        edit(label, key: key) {
+            scene.update(node) { $0.voxel?.springs = springs }
+            authored.update(node) { $0.voxel?.springs = springs }
+        }
+        dirty = true
+        sendScene()
+    }
+
+    /// How large a spring is drawn: its pool, but never too small to see
+    /// or click from where the camera is.
+    private func springMarkerRadius(_ spring: WaterSpring, world: Mat4) -> Float {
+        let eye = world.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
+        let away = (Vec3(spring.x, spring.y, spring.z) - eye).length
+        return max(lf_cms_spring_radius(spring.flow), 0.5, away * 0.015)
+    }
+
+    /// A click of the Spring brush: selects the spring it lands on, or
+    /// places a new one.
+    private func placeSpring(nodeID: Int32, at point: Vec3) {
+        guard Self.hybridWater, let springs = scene[nodeID]?.voxel?.springs,
+              let world = worldMatrix(of: nodeID) else { return }
+        let near = springs.indices
+            .map { (index: $0, distance: (Vec3(springs[$0].x, springs[$0].y, springs[$0].z) - point).length) }
+            .filter { $0.distance <= springMarkerRadius(springs[$0.index], world: world) }
+            .min { $0.distance < $1.distance }
+        springNode = nodeID
+        if let near {
+            selectSpring(near.index)
+            return
+        }
+        selectedSpring = springs.count
+        changeSprings("Add Spring") {
+            $0.append(WaterSpring(x: point.x, y: point.y, z: point.z, flow: springFlow))
+        }
+    }
+
+    func selectSpring(_ index: Int) {
+        springNode = selected
+        selectedSpring = index
+        if let current = currentSpring, let spring = scene[selected]?.voxel?.springs[current] {
+            springFlow = spring.flow
+        } else {
+            selectedSpring = -1
+        }
+        dirty = true
+        sendScene()
+    }
+
+    func setSpringFlow(_ flow: Float) {
+        springFlow = WaterSpring.clamped(flow)
+        guard let index = currentSpring else { return }
+        changeSprings("Spring Flow", key: "spring \(selected) \(index)") { $0[index].flow = springFlow }
+    }
+
+    func removeSpring(_ index: Int) {
+        guard scene[selected]?.voxel?.springs.indices.contains(index) == true else { return }
+        if springNode == selected {
+            if selectedSpring == index { selectedSpring = -1 }
+            if selectedSpring > index { selectedSpring -= 1 }
+        }
+        changeSprings("Remove Spring") { $0.remove(at: index) }
+    }
+
+    func focusSpring(_ index: Int) {
+        guard let springs = scene[selected]?.voxel?.springs, springs.indices.contains(index),
+              let world = worldMatrix(of: selected) else { return }
+        let p = world.transformPoint(Vec3(springs[index].x, springs[index].y, springs[index].z))
+        focusPoint(p, radius: max(10, 4 * lf_cms_spring_radius(springs[index].flow)))
+    }
+
+    /// Each spring as a ring around its pool with an arrow welling up.
+    private func appendSpringOverlay(nodeID: Int32, nodeWorld: Mat4, into lines: inout [LFOverlayVertex]) {
+        guard let springs = scene[nodeID]?.voxel?.springs else { return }
+        for (index, spring) in springs.enumerated() {
+            let chosen = index == currentSpring
+            let col: (Float, Float, Float, Float) = chosen ? (1.0, 0.85, 0.25, 1) : (0.25, 0.75, 1.0, 0.95)
+            let centre = Vec3(spring.x, spring.y, spring.z)
+            let up = sculptUpVector(nodeID: nodeID, localPoint: centre)
+            let ref = abs(up.z) < 0.99 ? Vec3(0, 0, 1) : Vec3(0, 1, 0)
+            let a = up.cross(ref).normalized
+            let b = up.cross(a)
+            let r = springMarkerRadius(spring, world: nodeWorld)
+            func seg(_ p: Vec3, _ q: Vec3) {
+                for v in [p, q] {
+                    let w = nodeWorld.transformPoint(v)
+                    lines.append(LFOverlayVertex(position: (w.x, w.y, w.z), color: col))
+                }
+            }
+            // Raised off the ground, which would hide half of the ring.
+            let base = centre + up * (0.25 * r)
+            let steps = 24
+            for i in 0..<steps {
+                let t0 = Float(i) * 2 * .pi / Float(steps), t1 = Float(i + 1) * 2 * .pi / Float(steps)
+                seg(base + a * (cos(t0) * r) + b * (sin(t0) * r), base + a * (cos(t1) * r) + b * (sin(t1) * r))
+            }
+            let tip = centre + up * (3 * r)
+            seg(centre, tip)
+            for side in [a, a * -1, b, b * -1] { seg(tip, tip - up * (0.7 * r) + side * (0.45 * r)) }
+        }
     }
 
     func setVoxelLod(nodeID: Int32, uniformLevel: Int32, adaptive: Bool,
@@ -2682,6 +2833,10 @@ final class Engine: @unchecked Sendable {
                 if Self.volumeFlow { pour(nodeID: nodeID, at: localPoint, radius: r) }
                 return
             }
+            if sculptOp == Self.springOp {
+                placeSpring(nodeID: nodeID, at: localPoint)
+                return
+            }
             let addFlag: Int32 = sculptOp == 1 ? 1 : 0
             let paintOnly: Int32 = sculptOp == 2 ? 1 : 0
             if sculptShape == 2 {
@@ -2891,6 +3046,7 @@ final class Engine: @unchecked Sendable {
             studioLight: studioLight, rayTracing: rayTracingEnabled, waterAging: waterAging,
             scriptProblems: scripts.report.problems,
             selectedScriptProblem: scripts.problem(for: selected) ?? "",
+            selectedSpring: Int32(currentSpring ?? -1),
             undoLabel: sentLabels.0, redoLabel: sentLabels.1
         ))
         outbox?.send("SceneChanged") { try await $0.sceneChanged(scene: scene) }
@@ -2970,6 +3126,7 @@ final class Engine: @unchecked Sendable {
             camera.fly(keys: flyKeys, speed: flySpeed, delta: Float(delta))
             dirty = true
         }
+        syncSprings()
         if !floods.isEmpty {
             stepFloods(delta: paused ? 0 : delta)
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }
@@ -3320,7 +3477,19 @@ final class Engine: @unchecked Sendable {
         if buildActive {
             appendBuildOverlay(into: &depthLines)
         } else if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
-            if sculptShape == 2 {
+            if sculptOp == Self.springOp {
+                if let world = worldMatrix(of: selected) {
+                    appendSpringOverlay(nodeID: selected, nodeWorld: world, into: &depthLines)
+                    if let hit = sculptHitWorld, let local = sculptHitLocal {
+                        let next = WaterSpring(x: local.x, y: local.y, z: local.z, flow: springFlow)
+                        let scale = abs(scene[selected]?.transform.scale.x ?? 1)
+                        appendSculptBrushOverlay(
+                            nodeID: selected, nodeWorld: world, localCenter: local, worldCenter: hit,
+                            radius: springMarkerRadius(next, world: world) * scale, isBox: false, op: 3,
+                            into: &depthLines)
+                    }
+                }
+            } else if sculptShape == 2 {
                 if let local = sculptHitLocal, let stamp = sculptStamp,
                    let world = worldMatrix(of: selected) {
                     appendStampOverlay(nodeID: selected, nodeWorld: world, hitLocal: local, stamp: stamp,

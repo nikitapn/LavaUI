@@ -163,10 +163,12 @@ def handle_tool(name: str, arguments: dict[str, Any]) -> dict:
             for k in ("op", "shape", "material", "placement"):
                 if k in arguments:
                     p[k] = int(arguments[k])
-            for k in ("radius", "yaw", "pitch", "roll", "distance", "verticalOffset"):
+            for k in ("radius", "yaw", "pitch", "roll", "distance", "verticalOffset", "flow"):
                 if k in arguments:
                     p[k] = float(arguments[k])
             r = engine_call("set_sculpt_brush", p)
+        elif name == "remove_spring":
+            r = engine_call("remove_spring", {"index": int(arguments["index"])})
         elif name == "load_sculpt_stamp":
             r = engine_call(
                 "load_sculpt_stamp",
@@ -466,7 +468,8 @@ TOOLS = [
         "name": "set_sculpt_brush",
         "description": (
             "Configure the CSG sculpt brush for the selected Voxel node; omitted values keep the current "
-            "ones. op: 0 carve, 1 add, 2 paint. shape: 0 sphere, 1 box, 2 stamp. material: 0 auto, "
+            "ones. op: 0 carve, 1 add, 2 paint, 3 pour water, 4 place a spring giving `flow` m³/s (also sets the "
+            "selected spring's flow). shape: 0 sphere, 1 box, 2 stamp. material: 0 auto, "
             "1 rock, 2 dirt, 3 snow, 4 ice. placement: 0 surface, 1 free. Angles in degrees."
         ),
         "inputSchema": {
@@ -483,7 +486,17 @@ TOOLS = [
                 "placement": {"type": "integer"},
                 "distance": {"type": "number"},
                 "verticalOffset": {"type": "number"},
+                "flow": {"type": "number"},
             },
+        },
+    },
+    {
+        "name": "remove_spring",
+        "description": "Remove a spring of the selected Voxel node by its index in sculpt_status's `springs`.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"index": {"type": "integer"}},
+            "required": ["index"],
         },
     },
     {

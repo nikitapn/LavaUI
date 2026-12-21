@@ -115,6 +115,22 @@ final class ForgeMathTests: XCTestCase {
         XCTAssertEqual(node.voxel?.seaLevel, -12.5)
     }
 
+    func testSpringsAreSavedButNeverRegenerateTheVolume() throws {
+        let dry = VoxelConfig.planet
+        let text = String(decoding: try JSONEncoder().encode(dry), as: UTF8.self)
+        XCTAssertFalse(text.contains("springs"), "a scene without springs is saved as before")
+        XCTAssertEqual(try JSONDecoder().decode(VoxelConfig.self, from: Data(text.utf8)), dry)
+
+        var wet = dry
+        wet.springs = [WaterSpring(x: 1, y: 10_000, z: -3, flow: 7.5), WaterSpring(x: 0, y: 0, z: 0, flow: 1e9)]
+        XCTAssertEqual(wet.springs[1].flow, WaterSpring.flowRange.upperBound)
+        XCTAssertTrue(wet.sameVolume(as: dry))
+        XCTAssertNotEqual(wet, dry)
+        XCTAssertEqual(try JSONDecoder().decode(VoxelConfig.self, from: JSONEncoder().encode(wet)), wet)
+        wet.springs = []
+        XCTAssertEqual(wet, dry, "removing the last one leaves no trace")
+    }
+
     func testPlanetAssetWithAndWithoutRecipe() throws {
         let example = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()

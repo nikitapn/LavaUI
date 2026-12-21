@@ -70,6 +70,22 @@ public:
   // up to budget, spilling excess bulk into 2.5D SWE so huge pours never stall.
   double pourSphere(const vec3& center, float radius);
 
+  // Points that give a steady flow of water, in m^3/s, for as long as they
+  // are set: rivers start here. The host owns the list (it is part of its
+  // scene, not of a checkpoint); every step replaces it. A spring that is
+  // buried, or whose sealed cave is full, gives nothing until that changes.
+  struct Spring {
+    vec3   pos{};
+    double flow = 0.0;
+    bool operator==(const Spring& o) const {
+      return pos.x == o.pos.x && pos.y == o.pos.y && pos.z == o.pos.z && flow == o.flow;
+    }
+  };
+  static constexpr double kMaxSpringFlow = 500.0; // m^3/s
+  void setSprings(std::vector<Spring> springs);
+  // The ground a spring wells up over (m): it adds at most 5 cm a tick.
+  static double springRadius(double flow, double tick = 0.05);
+
   // Update terrain density across edit box(es) in 2.5D SWE and lazily invalidate MLS-MPM SDF cache.
   void setDensity(DensityFn density, const std::array<double, 3>& lo, const std::array<double, 3>& hi);
   void setDensity(DensityFn density, const std::vector<std::array<double, 6>>& regions);
@@ -155,6 +171,11 @@ private:
   std::unique_ptr<LayeredFlow> swe_;
   std::unique_ptr<GpuLayeredFlow> gpuSwe_;
   std::unique_ptr<GpuMpmSplash> mpm_;
+
+  std::vector<Spring> springs_;
+  std::vector<double> springCarry_; // quanta short of a whole one, by spring
+  std::vector<vec3> springPoints_;  // under every spring, for one download a tick
+  void feedSprings();
 
   HashMap<u32, Emitter> emitters_;
   u64 emitterPendingQ_ = 0;

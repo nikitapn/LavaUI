@@ -201,6 +201,8 @@ LAVA_CLIENT=1 ./run-debug.sh LavaForge Examples/ForgeDemo
 - The engine agent drives sculpting with `set_sculpt_brush`,
   `load_sculpt_stamp` (poll `sculpt_status` until it reports a stamp), and
   `sculpt_at` (one click at a 0…1 viewport point on the selected Voxel node).
+  Op 4 places a [spring](../forge-water-v2.md#34-springs) of `flow` m³/s;
+  `sculpt_status` lists them and `remove_spring` takes an index.
   `LAVA_FILE_CHOOSER=<script>` can answer the Load… dialog headlessly by
   writing a path to the file named by `--output=`.
 - Run the C++ and Vulkan compute unit tests with `meson test -C build cms_tests`

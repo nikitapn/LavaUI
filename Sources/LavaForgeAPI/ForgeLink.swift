@@ -113,6 +113,8 @@ extension ForgeScene {
             voxelDepth: summary.selectedVoxel.brickDepth,
             voxelHasSea: summary.selectedVoxel.seaLevel != nil,
             voxelSeaLevel: summary.selectedVoxel.seaLevel ?? 0,
+            voxelSprings: summary.selectedVoxel.springs.map { ForgeSpring(x: $0.x, y: $0.y, z: $0.z, flow: $0.flow) },
+            selectedSpring: summary.selectedSpring,
             studioLight: summary.studioLight,
             rayTracing: summary.rayTracing, waterAging: summary.waterAging,
             selectedScriptParameters: summary.selectedScriptParameters,
@@ -148,7 +150,11 @@ extension SceneSummary {
             selectedLight: LightConfig(scene.selectedLight),
             selectedVoxel: VoxelConfig(seed: scene.voxelSeed, extent: scene.voxelExtent,
                                        brickDepth: scene.voxelDepth,
-                                       seaLevel: scene.voxelHasSea ? scene.voxelSeaLevel : nil),
+                                       seaLevel: scene.voxelHasSea ? scene.voxelSeaLevel : nil,
+                                       springs: scene.voxelSprings.map {
+                                           WaterSpring(x: $0.x, y: $0.y, z: $0.z, flow: $0.flow)
+                                       }),
+            selectedSpring: scene.selectedSpring,
             studioLight: scene.studioLight,
             rayTracing: scene.rayTracing, waterAging: scene.waterAging,
             selectedScriptParameters: scene.selectedScriptParameters,

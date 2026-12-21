@@ -37,6 +37,8 @@ public struct SceneSummary: Equatable, Sendable {
     /// Light config of `selected` (default when `selected` is not a light).
     public var selectedLight: LightConfig
     public var selectedVoxel: VoxelConfig
+    /// Which of `selectedVoxel.springs` the flow slider sets, or -1.
+    public var selectedSpring: Int32
     /// Whether the editor's auxiliary studio light and ambient IBL are active.
     public var studioLight: Bool
     /// Whether the engine's renderer asked for hardware ray tracing.
@@ -74,6 +76,7 @@ public struct SceneSummary: Equatable, Sendable {
         selectedCamera: CameraConfig = CameraConfig(),
         selectedLight: LightConfig = LightConfig(),
         selectedVoxel: VoxelConfig = VoxelConfig(),
+        selectedSpring: Int32 = -1,
         studioLight: Bool = true,
         rayTracing: Bool = true, waterAging: Bool = true,
         selectedScriptParameters: String = "",
@@ -99,6 +102,7 @@ public struct SceneSummary: Equatable, Sendable {
         self.selectedCamera = selectedCamera
         self.selectedLight = selectedLight
         self.selectedVoxel = selectedVoxel
+        self.selectedSpring = selectedSpring
         self.studioLight = studioLight
         self.rayTracing = rayTracing
         self.waterAging = waterAging
@@ -118,7 +122,7 @@ public struct SceneSummary: Equatable, Sendable {
         _ scene: Scene, selected: Int32, paused: Bool,
         gizmoMode: GizmoMode = .move, previewCamera: Int32 = -1,
         studioLight: Bool = true, rayTracing: Bool = true, waterAging: Bool = true,
-        scriptProblems: [String] = [], selectedScriptProblem: String = "",
+        scriptProblems: [String] = [], selectedScriptProblem: String = "", selectedSpring: Int32 = -1,
         undoLabel: String = "", redoLabel: String = ""
     ) {
         let sel = scene[selected]
@@ -136,6 +140,7 @@ public struct SceneSummary: Equatable, Sendable {
             selectedCamera: sel?.camera ?? CameraConfig(),
             selectedLight: sel?.light ?? LightConfig(),
             selectedVoxel: sel?.voxel ?? VoxelConfig(),
+            selectedSpring: selectedSpring,
             studioLight: studioLight,
             rayTracing: rayTracing, waterAging: waterAging,
             selectedScriptParameters: sel?.script?.parameters ?? "",
