@@ -83,6 +83,16 @@ final class ForgeSession: @unchecked Sendable {
     var dropTargeted = false
     /// Interactive CSG sculpt brush state for a selected Voxel node.
     var sculptActive = false
+    /// Modular 3D Build mode state (`0.25 m` construct grids).
+    var buildActive = false
+    /// 0 = Place, 1 = Route (Phase B3), 2 = Delete.
+    var buildMode: UInt8 = 0
+    var buildCategory: PartCategory = .pipe
+    var buildPartId: String = "pipe.straight.4"
+    /// Grid snap multiplier in 0.25 m cells (1 = 0.25 m, 2 = 0.5 m, 4 = 1.0 m).
+    var buildSnapCells: UInt8 = 1
+    var buildRot: Orientation24 = .identity
+    var buildPortIndex: UInt8 = 0
     /// 0 = Carve, 1 = Add, 2 = Paint (material only).
     var sculptOp: UInt8 = 0
     /// Carve, Add and Paint; with LAVA_FORGE_VOLUME_FLOW=1 or
@@ -681,6 +691,44 @@ final class ForgeSession: @unchecked Sendable {
             try await engine.setSculptBrush(
                 active: a, op: o, shape: sh, radius: r, material: m,
                 yaw: y, pitch: p, roll: rl, placement: pl, distance: d, verticalOffset: vo
+            )
+        }
+    }
+
+    func setBuild(
+        active: Bool? = nil,
+        mode: UInt8? = nil,
+        category: PartCategory? = nil,
+        partId: String? = nil,
+        snapCells: UInt8? = nil,
+        rot: Orientation24? = nil,
+        portIndex: UInt8? = nil
+    ) {
+        if let active {
+            buildActive = active
+            if active && sculptActive {
+                setSculpt(active: false)
+            }
+        }
+        if let mode { buildMode = min(mode, 2) }
+        if let category {
+            buildCategory = category
+            let inCat = PartCatalog.default.parts(in: category)
+            if let first = inCat.first, !inCat.contains(where: { $0.id == buildPartId }) {
+                buildPartId = first.id
+            }
+        }
+        if let partId, PartCatalog.default[partId] != nil {
+            buildPartId = partId
+        }
+        if let snapCells { buildSnapCells = max(1, min(snapCells, 8)) }
+        if let rot { buildRot = rot }
+        if let portIndex { buildPortIndex = portIndex }
+        let a = buildActive, m = buildMode, pid = buildPartId
+        let sc = buildSnapCells, r = buildRot.rawValue, pi = buildPortIndex
+        link.send("SetBuildTool") { engine in
+            try await engine.setBuildTool(
+                active: a, mode: m, partId: pid, snapCells: sc, rot: r, portIndex: pi
             )
         }
     }

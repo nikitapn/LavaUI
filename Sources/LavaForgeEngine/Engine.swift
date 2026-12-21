@@ -733,6 +733,19 @@ final class Engine: @unchecked Sendable {
     /// Last viewport cursor (0...1) seen during sculpt hover/drag, so Free mode sliders update live.
     var lastSculptCursor: (Float, Float)?
     var lastSculptLocal: Vec3?
+    /// Modular 3D Build mode state (`0.25 m` construct grids).
+    var buildCatalog = PartCatalog.default
+    var buildPartMeshIDs: [String: Int32] = [:]
+    var buildActive = false
+    /// 0 = Place, 1 = Route, 2 = Delete.
+    var buildMode: UInt8 = 0
+    var buildPartId: String = "pipe.straight.4"
+    var buildSnapCells: UInt8 = 1
+    var buildRot: Orientation24 = .identity
+    var buildPortIndex: UInt8 = 0
+    var buildPreview: BuildCandidate?
+    var buildDeleteHover: ConstructPartHit?
+    var lastBuildCursor: (Float, Float)?
     /// The baked stamp brush, its source, and the model's bounds in its own
     /// units (what the preview outlines).
     var sculptStamp: SculptStamp?
@@ -1655,6 +1668,10 @@ final class Engine: @unchecked Sendable {
 
     func hover(x: Float, y: Float) {
         guard activeDrag == nil else { return }
+        if buildActive {
+            updateBuildHover(x: x, y: y)
+            return
+        }
         if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
             lastSculptCursor = (x, y)
             let hit = sculptTarget(nodeID: selected, x: x, y: y)
@@ -1677,6 +1694,10 @@ final class Engine: @unchecked Sendable {
         activeDrag = nil
         sculptDragging = false
         lastSculptLocal = nil
+        if buildActive {
+            buildClick(x: x, y: y)
+            return
+        }
         if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
             lastSculptCursor = (x, y)
             if let hit = sculptTarget(nodeID: selected, x: x, y: y) {
@@ -1769,12 +1790,12 @@ final class Engine: @unchecked Sendable {
         }
     }
 
-    private func viewportRay(x: Float, y: Float) -> Ray? {
+    func viewportRay(x: Float, y: Float) -> Ray? {
         let aspect = Float(width) / Float(max(height, 1))
         return camera.ray(x: x, y: y, aspect: aspect)
     }
 
-    private func worldMatrix(of id: Int32) -> Mat4? {
+    func worldMatrix(of id: Int32) -> Mat4? {
         guard id >= 0, let idx = scene.index(of: id) else { return nil }
         return scene.worldMatrices()[idx]
     }
@@ -2581,7 +2602,7 @@ final class Engine: @unchecked Sendable {
         return Array(entry.chunkMeshes.values)
     }
 
-    private func raycastVoxel(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
+    func raycastVoxel(nodeID: Int32, x: Float, y: Float) -> (local: Vec3, world: Vec3)? {
         guard let entry = cmsVolumes[nodeID],
               let world = worldMatrix(of: nodeID),
               let inv = world.inverse,
@@ -3242,6 +3263,7 @@ final class Engine: @unchecked Sendable {
                                                    overrides: scripts.textures.overrides(for: node.id))
             instances.append(instance)
         }
+        appendConstructInstances(relative: relative, origin: origin, into: &instances)
         var depthLines: [LFOverlayVertex] = []
         var topLines: [LFOverlayVertex] = []
         var overlayTris: [LFOverlayVertex] = []
@@ -3263,7 +3285,9 @@ final class Engine: @unchecked Sendable {
                 }
             }
         }
-        if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
+        if buildActive {
+            appendBuildOverlay(into: &depthLines)
+        } else if sculptActive, selected >= 0, scene[selected]?.voxel != nil {
             if sculptShape == 2 {
                 if let local = sculptHitLocal, let stamp = sculptStamp,
                    let world = worldMatrix(of: selected) {

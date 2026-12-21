@@ -562,30 +562,88 @@ private struct Viewport: View {
                 // other corner, hiding Undo even before stamps added theirs.
                 VStack(alignment: .start, spacing: 4) {
                     HStack(padding: 3, alignment: .center, spacing: 2) {
-                        Button("Move", style: (!session.sculptActive && mode == .move) ? gizmoActive : gizmoBtn) {
+                        Button("Move", style: (!session.sculptActive && !session.buildActive && mode == .move) ? gizmoActive : gizmoBtn) {
                             if session.sculptActive { session.setSculpt(active: false) }
+                            if session.buildActive { session.setBuild(active: false) }
                             session.setGizmoMode(.move)
                         }
                         .agentId("mode-move")
-                        Button("Rotate", style: (!session.sculptActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
+                        Button("Rotate", style: (!session.sculptActive && !session.buildActive && mode == .rotate) ? gizmoActive : gizmoBtn) {
                             if session.sculptActive { session.setSculpt(active: false) }
+                            if session.buildActive { session.setBuild(active: false) }
                             session.setGizmoMode(.rotate)
                         }
                         .agentId("mode-rotate")
-                        Button("Scale", style: (!session.sculptActive && mode == .scale) ? gizmoActive : gizmoBtn) {
+                        Button("Scale", style: (!session.sculptActive && !session.buildActive && mode == .scale) ? gizmoActive : gizmoBtn) {
                             if session.sculptActive { session.setSculpt(active: false) }
+                            if session.buildActive { session.setBuild(active: false) }
                             session.setGizmoMode(.scale)
                         }
                         .agentId("mode-scale")
                         if session.voxelSelected {
                             Button("Sculpt", style: session.sculptActive ? gizmoActive : gizmoBtn) {
+                                if !session.sculptActive && session.buildActive { session.setBuild(active: false) }
                                 session.setSculpt(active: !session.sculptActive)
                             }
                             .agentId("mode-sculpt")
                         }
+                        Button("Build", style: session.buildActive ? gizmoActive : gizmoBtn) {
+                            session.setBuild(active: !session.buildActive)
+                        }
+                        .agentId("mode-build")
                     }
                     .background(Theme.current.panel.opacity(0.88))
                     .cornerRadius(7)
+                    if session.buildActive {
+                        HStack(padding: 3, alignment: .center, spacing: 2) {
+                            let modeLabel = session.buildMode == 2 ? "Delete" : "Place"
+                            Button(modeLabel, style: gizmoActive) {
+                                session.setBuild(mode: session.buildMode == 2 ? 0 : 2)
+                            }
+                            .agentId("build-mode")
+                            let cats = PartCategory.allCases
+                            let catIdx = cats.firstIndex(of: session.buildCategory) ?? 0
+                            Button(session.buildCategory.rawValue.capitalized, style: gizmoBtn) {
+                                let nextCat = cats[(catIdx + 1) % cats.count]
+                                session.setBuild(category: nextCat)
+                            }
+                            .agentId("build-category")
+                            let catParts = PartCatalog.default.parts(in: session.buildCategory)
+                            let partIdx = catParts.firstIndex(where: { $0.id == session.buildPartId }) ?? 0
+                            let partTitle = catParts.isEmpty ? session.buildPartId : catParts[partIdx].displayName
+                            Button(partTitle, style: gizmoBtn) {
+                                guard !catParts.isEmpty else { return }
+                                let next = catParts[(partIdx + 1) % catParts.count]
+                                session.setBuild(partId: next.id)
+                            }
+                            .agentId("build-part")
+                            let snapOptions: [UInt8] = [1, 2, 4]
+                            let snapIdx = snapOptions.firstIndex(of: session.buildSnapCells) ?? 0
+                            let snapText = String(format: "%.2fm", Float(session.buildSnapCells) * kDefaultBuildCellSize)
+                            Button(snapText, style: gizmoBtn) {
+                                session.setBuild(snapCells: snapOptions[(snapIdx + 1) % snapOptions.count])
+                            }
+                            .agentId("build-snap")
+                            Button("↻ Yaw", style: gizmoBtn) {
+                                session.setBuild(rot: session.buildRot.rotatedYaw90())
+                            }
+                            .agentId("build-yaw")
+                            Button("↻ Pitch", style: gizmoBtn) {
+                                session.setBuild(rot: session.buildRot.rotatedPitch90())
+                            }
+                            .agentId("build-pitch")
+                            Button("Port", style: gizmoBtn) {
+                                session.setBuild(portIndex: session.buildPortIndex &+ 1)
+                            }
+                            .agentId("build-port")
+                            Button("Undo", style: gizmoBtn) {
+                                session.undo()
+                            }
+                            .agentId("build-undo")
+                        }
+                        .background(Theme.current.panel.opacity(0.88))
+                        .cornerRadius(7)
+                    }
                     if session.voxelSelected && session.sculptActive {
                         HStack(padding: 3, alignment: .center, spacing: 2) {
                             let opLabel = ForgeSession.sculptOpLabels[Int(session.sculptOp) % 4]

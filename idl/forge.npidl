@@ -521,6 +521,15 @@ interface ForgeEngine {
   void SetRayTracing(enabled: in boolean) raises(EngineFailure);
   /// Switch exposed film cleanup at the next flood batch.
   [unreliable] void SetWaterAging(enabled: in boolean);
+
+  /// Configures the modular 3D Build mode (`0.25 m` construct grids).
+  /// `mode`: 0 = Place, 1 = Route, 2 = Delete.
+  /// `partId`: catalog part id (e.g. "pipe.straight.4", "pipe.pump").
+  /// `snapCells`: grid snap step in 0.25 m cells (1, 2, or 4).
+  /// `rot`: Orientation24 index (0...23).
+  /// `portIndex`: which port on the ghost part attaches during port-snap.
+  void SetBuildTool(active: in boolean, mode: in u8, partId: in string,
+                    snapCells: in u8, rot: in u8, portIndex: in u8);
 }
 
 // ─── Embeddable Scene Player (`BakedScene` ↔ `LavaForgeEngine --play`) ──────

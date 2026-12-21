@@ -157,4 +157,72 @@ final class BuildSystemTests: XCTestCase {
         XCTAssertEqual(rebuilt.constructs.count, 1)
         XCTAssertEqual(rebuilt.constructs[0], scene.constructs[0])
     }
+
+    func testBuildSnapperPortAndGridAndPlanetSnapping() {
+        let catalog = PartCatalog.default
+        var construct = Construct(id: 1, name: "Base")
+        // Place a 1m straight pipe at (0, 0, 0): occupies z = 0..3, open +Z water port at (0,0,3) face z = 1.0 m.
+        XCTAssertNotNil(construct.place(partId: "pipe.straight.4", at: Cell3(0, 0, 0), catalog: catalog))
+
+        // 1. Ray aimed right at the +Z port face (0.125, 0.125, 1.0) should port-snap an elbow to (0, 0, 4).
+        let rayOrigin = SIMD3<Double>(0.125, 2.125, 1.0)
+        let rayDir = SIMD3<Double>(0.0, -1.0, 0.0)
+        let portSnap = BuildSnapper.snap(
+            partId: "pipe.elbow90",
+            requestedRot: .identity,
+            portIndex: 0,
+            snapCells: 1,
+            rayOrigin: rayOrigin,
+            rayDir: rayDir,
+            constructs: [construct],
+            catalog: catalog
+        )
+        XCTAssertNotNil(portSnap)
+        XCTAssertTrue(portSnap?.isValid == true)
+        XCTAssertEqual(portSnap?.cell, Cell3(0, 0, 4))
+        if case .port = portSnap?.snapKind {
+            // Expected port snap!
+        } else {
+            XCTFail("Expected port snap, got \(String(describing: portSnap?.snapKind))")
+        }
+
+        // 2. Ray hitting the +Y top face of the pipe middle (z = 0.375 m, cell (0,0,1)) with a non-water prop
+        //    should construct-grid-snap on top at (0, 1, 1).
+        let gridSnap = BuildSnapper.snap(
+            partId: "prop.gauge",
+            requestedRot: .identity,
+            portIndex: 0,
+            snapCells: 1,
+            rayOrigin: SIMD3<Double>(0.125, 2.0, 0.375),
+            rayDir: SIMD3<Double>(0.0, -1.0, 0.0),
+            constructs: [construct],
+            catalog: catalog
+        )
+        XCTAssertNotNil(gridSnap)
+        XCTAssertEqual(gridSnap?.snapKind, .constructGrid)
+        XCTAssertEqual(gridSnap?.cell, Cell3(0, 1, 1))
+        XCTAssertTrue(gridSnap?.isValid == true)
+
+        // 3. Planet terrain hit away from existing constructs should propose a new gravity-aligned construct.
+        let planetHit = SIMD3<Double>(0.0, 10000.0, 0.0)
+        let planetSnap = BuildSnapper.snap(
+            partId: "struct.foundation",
+            requestedRot: .identity,
+            portIndex: 0,
+            snapCells: 4,
+            rayOrigin: SIMD3<Double>(0.0, 10020.0, 0.0),
+            rayDir: SIMD3<Double>(0.0, -1.0, 0.0),
+            constructs: [],
+            catalog: catalog,
+            terrainHit: (hostNodeId: 5, hostPoint: planetHit, isPlanet: true)
+        )
+        XCTAssertNotNil(planetSnap)
+        XCTAssertEqual(planetSnap?.snapKind, .terrain)
+        if case .newConstruct(let hostId, let origin, _) = planetSnap?.anchor {
+            XCTAssertEqual(hostId, 5)
+            XCTAssertEqual(origin, planetHit)
+        } else {
+            XCTFail("Expected newConstruct on planet terrain")
+        }
+    }
 }

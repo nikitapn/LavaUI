@@ -99,6 +99,12 @@ final class EngineServant: ForgeEngineServant, @unchecked Sendable {
 
     override func setWaterAging(enabled: Bool) { engine.setWaterAging(enabled) }
 
+    override func setBuildTool(active: Bool, mode: UInt8, partId: String,
+                               snapCells: UInt8, rot: UInt8, portIndex: UInt8) {
+        engine.setBuildTool(active: active, mode: mode, partId: partId,
+                            snapCells: snapCells, rot: rot, portIndex: portIndex)
+    }
+
     override func setRayTracing(enabled: Bool) throws {
         try engine.setRayTracing(enabled)
     }

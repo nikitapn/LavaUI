@@ -169,6 +169,75 @@ extension Engine {
             resetScene()
             return ["ok": true]
 
+        case "list_constructs":
+            let list: [[String: Any]] = authored.constructs.map { c in
+                let conns = c.portConnections(catalog: buildCatalog)
+                return [
+                    "id": Int(c.id),
+                    "name": c.name,
+                    "hostNodeId": Int(c.hostNodeId),
+                    "parts": c.parts.count,
+                    "connections": conns.count,
+                    "openPorts": c.openPorts(catalog: buildCatalog).count,
+                ]
+            }
+            return ["ok": true, "constructs": list]
+
+        case "place_part":
+            guard let partId = params["partId"] as? String, buildCatalog[partId] != nil else {
+                return ["ok": false, "error": "unknown or missing partId"]
+            }
+            let cx = Int32((params["x"] as? Int) ?? 0)
+            let cy = Int32((params["y"] as? Int) ?? 0)
+            let cz = Int32((params["z"] as? Int) ?? 0)
+            let rotRaw = UInt8(((params["rot"] as? Int) ?? 0) & 255)
+            let rot = Orientation24(rawValue: rotRaw % 24) ?? .identity
+            let before = Authoring(scene: authored, selected: selected)
+            let cid: UInt32
+            if let existingId = params["construct"] as? Int, authored.constructIndex(of: UInt32(existingId)) != nil {
+                cid = UInt32(existingId)
+            } else if let first = authored.constructs.first {
+                cid = first.id
+            } else {
+                cid = authored.addConstruct(name: "Construct 1", hostNodeId: Int32((params["hostNodeId"] as? Int) ?? -1))
+            }
+            var placedId: UInt32?
+            authored.updateConstruct(cid) { c in
+                placedId = c.place(partId: partId, at: Cell3(cx, cy, cz), rot: rot, catalog: buildCatalog)?.id
+            }
+            guard let placedId else {
+                return ["ok": false, "error": "placement collision at (\(cx),\(cy),\(cz))"]
+            }
+            scene.constructs = authored.constructs
+            history.record(
+                before: before,
+                after: Authoring(scene: authored, selected: selected),
+                label: "Place Part",
+                now: ProcessInfo.processInfo.systemUptime
+            )
+            dirty = true
+            return ["ok": true, "construct": Int(cid), "partInstanceId": Int(placedId)]
+
+        case "remove_part":
+            guard let cid = params["construct"] as? Int, let pid = params["partInstanceId"] as? Int else {
+                return ["ok": false, "error": "missing construct or partInstanceId"]
+            }
+            let before = Authoring(scene: authored, selected: selected)
+            var removed = false
+            authored.updateConstruct(UInt32(cid)) { c in
+                removed = c.remove(partInstanceId: UInt32(pid)) != nil
+            }
+            guard removed else { return ["ok": false, "error": "part not found"] }
+            scene.constructs = authored.constructs
+            history.record(
+                before: before,
+                after: Authoring(scene: authored, selected: selected),
+                label: "Place Part",
+                now: ProcessInfo.processInfo.systemUptime
+            )
+            dirty = true
+            return ["ok": true]
+
         case "undo", "redo":
             let label = cmd == "undo" ? history.undoLabel : history.redoLabel
             guard let label else { return ["ok": false, "error": "nothing to \(cmd)"] }
