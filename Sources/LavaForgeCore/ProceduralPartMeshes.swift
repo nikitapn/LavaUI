@@ -290,6 +290,9 @@ public enum ProceduralPartMeshes {
             min: Vec3(0.55 * cs, 1.00 * cs, 0.55 * cs),
             max: Vec3(1.30 * cs, 1.42 * cs, 1.45 * cs)
         )
+        // Flow-direction arrow on top of volute pointing from -Z (suction) to +Z (discharge)
+        b.addCylinder(from: Vec3(0, 0.72 * cs, 0.45 * cs), to: Vec3(0, 0.72 * cs, 1.25 * cs), radiusA: cs * 0.08, sides: 8)
+        b.addCylinder(from: Vec3(0, 0.72 * cs, 1.25 * cs), to: Vec3(0, 0.72 * cs, 1.65 * cs), radiusA: cs * 0.22, radiusB: cs * 0.01, sides: 8)
         return b.finish()
     }
 

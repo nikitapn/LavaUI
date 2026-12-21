@@ -1025,6 +1025,23 @@ void LayeredFlow::depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta)
   depositToColumn(tid, lx, lz, elev, quanta, vU, vV);
 }
 
+bool LayeredFlow::ensurePipeIntakeTile3D(const vec3& pos) {
+  TileKey tk{};
+  i32 lx = 0, lz = 0;
+  double elev = 0.0;
+  if (!locateWorld(pos, tk, lx, lz, elev)) return false;
+  if (findTile(tk) != kNone) return true;
+  if (!reservoir3D_) return false;
+  vec3 datumPos, upDir;
+  columnRay(tk, double(lx) + 0.5, double(lz) + 0.5, datumPos, upDir);
+  const auto st = reservoir3D_(datumPos, upDir);
+  if (!st || elev > st->level + 0.25) return false;
+  const double hintLo = std::min(elev, st->floor) - 8.0;
+  const double hintHi = std::max(elev, st->level) + 8.0;
+  ensureTile(tk, true, hintLo, hintHi);
+  return true;
+}
+
 bool LayeredFlow::queryWaterSurface3D(const vec3& pos, double& outSurfaceElev,
                                       u64& outAvailQuanta, bool& outIsBoundary) const {
   outSurfaceElev = isPlanet() ? (double(hlslpp::length(pos)) - set_.planetRadius) : double(pos.y);
@@ -1049,10 +1066,10 @@ bool LayeredFlow::queryWaterSurface3D(const vec3& pos, double& outSurfaceElev,
   for (u32 k = 0; k < kMaxLayers; ++k) {
     const auto& L = t.layers[c * kMaxLayers + k];
     if (!(L.flags & kLayerValid)) continue;
-    const double depth = double(L.waterQ) * kQuantum / area;
-    const double surf = double(L.floorY) + depth;
     const bool isBnd = (L.flags & kLayerBoundary) != 0;
-    if (elev >= double(L.floorY) - 0.5 && elev <= surf + 0.05 && (depth > 0.01 || isBnd)) {
+    const double depth = double(L.waterQ) * kQuantum / area;
+    const double surf = isBnd ? double(L.boundaryHead) : (double(L.floorY) + depth);
+    if (elev >= double(L.floorY) - 0.75 && elev <= surf + 0.15 && (depth > 0.01 || isBnd)) {
       outSurfaceElev = surf;
       outIsBoundary = isBnd;
       outAvailQuanta = isBnd ? (u64(1) << 40) : L.waterQ;
@@ -1082,10 +1099,10 @@ u64 LayeredFlow::withdrawToPipe3D(const vec3& pos, u64 maxQuanta) {
   for (u32 k = 0; k < kMaxLayers; ++k) {
     auto& L = t.layers[c * kMaxLayers + k];
     if (!(L.flags & kLayerValid)) continue;
-    const double depth = double(L.waterQ) * kQuantum / area;
-    const double surf = double(L.floorY) + depth;
     const bool isBnd = (L.flags & kLayerBoundary) != 0;
-    if (elev >= double(L.floorY) - 0.5 && elev <= surf + 0.05 && (L.waterQ > 0 || isBnd)) {
+    const double depth = double(L.waterQ) * kQuantum / area;
+    const double surf = isBnd ? double(L.boundaryHead) : (double(L.floorY) + depth);
+    if (elev >= double(L.floorY) - 0.75 && elev <= surf + 0.15 && (L.waterQ > 0 || isBnd)) {
       if (isBnd) {
         // Reservoir boundary supplies water via the exchange ledger (keeps global conservation exact).
         exchangedQ_ += i64(maxQuanta);

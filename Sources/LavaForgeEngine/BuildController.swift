@@ -604,18 +604,32 @@ extension Engine {
 
     // MARK: - Live PipeNetwork Coupling & Ballistic Stream Overlay
 
-    /// Compile constructs hosted on each active HybridWater flood node and push topology to `CLavaForgeCMS`.
+    /// Compile constructs hosted on each active or pipe-bearing voxel/planet node and push topology to `CLavaForgeCMS`.
     func syncConstructPipesToFloods() {
-        for (nodeId, flood) in floods {
+        var hostIds = Set(floods.keys)
+        for c in scene.constructs where c.hostNodeId >= 0 {
+            hostIds.insert(c.hostNodeId)
+        }
+        for nodeId in hostIds {
+            guard let entry = cmsVolumes[nodeId] else { continue }
             let hostConstructs = scene.constructs.filter { $0.hostNodeId == nodeId }
-            let isPlanet = scene[nodeId]?.voxel?.isPlanet ?? false
-            let planetRadius: Double = isPlanet ? Double(scene[nodeId]?.voxel?.extent ?? 0) * 0.6103515625 : 0.0
+            let planetRadius = lf_cms_planet_radius(entry.vol)
+            let isPlanet = planetRadius > 0.0
             let compiled = PipeNetworkCompiler.compile(
                 constructs: hostConstructs,
                 catalog: buildCatalog,
                 isPlanet: isPlanet,
                 planetRadius: planetRadius
             )
+            // Spin up and wake the flood automatically when a hydraulic pipe network exists.
+            let floodHandle: OpaquePointer
+            if let existing = floods[nodeId] {
+                floodHandle = existing.handle
+            } else if !compiled.isEmpty, let created = ensureFlood(nodeId) {
+                floodHandle = created
+            } else {
+                continue
+            }
             let cNodes: [LFCmsPipeNode] = compiled.nodes.map { n in
                 LFCmsPipeNode(
                     id: n.id,
@@ -649,11 +663,14 @@ extension Engine {
             cNodes.withUnsafeBufferPointer { nb in
                 cEdges.withUnsafeBufferPointer { eb in
                     lf_cms_flood_set_pipes(
-                        flood.handle,
+                        floodHandle,
                         nb.baseAddress, UInt32(nb.count),
                         eb.baseAddress, UInt32(eb.count)
                     )
                 }
+            }
+            if !compiled.isEmpty {
+                wakeFlood(nodeId)
             }
         }
     }

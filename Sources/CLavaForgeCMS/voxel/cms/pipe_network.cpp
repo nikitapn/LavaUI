@@ -218,6 +218,7 @@ void PipeNetwork::step(double dt, HybridWater& water, const DensityFn& density,
     n.submerged = false;
 
     if (n.kind == NodeKind::Intake) {
+      water.swe().ensurePipeIntakeTile3D(n.pos);
       double surfElev = n.elev;
       u64 availQ = 0;
       bool isBnd = false;

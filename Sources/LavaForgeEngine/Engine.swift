@@ -443,7 +443,7 @@ final class Engine: @unchecked Sendable {
     }
 
     /// The node's flood, made on first use with the lakes it trades with.
-    private func ensureFlood(_ nodeID: Int32) -> OpaquePointer? {
+    func ensureFlood(_ nodeID: Int32) -> OpaquePointer? {
         guard let entry = cmsVolumes[nodeID] else { return nil }
         if let flood = floods[nodeID], flood.vol != entry.vol { dropFlood(nodeID) }
         if let flood = floods[nodeID] { return flood.handle }
@@ -472,7 +472,7 @@ final class Engine: @unchecked Sendable {
         if lf_cms_flood_edits_reach_water(flood.handle) != 0 { wakeFlood(id) }
     }
 
-    private func wakeFlood(_ id: Int32) {
+    func wakeFlood(_ id: Int32) {
         floods[id]?.sleeping = false
         floods[id]?.failed = false
         floods[id]?.rest = FloodRest()
@@ -1979,7 +1979,9 @@ final class Engine: @unchecked Sendable {
                 playing.adopt(node)
             }
         }
+        playing.constructs = authored.constructs
         scene = playing
+        syncConstructPipesToFloods()
         func bindings(_ s: Scene) -> [Int32: ScriptBinding] {
             Dictionary(uniqueKeysWithValues: s.nodes.compactMap { n in n.script.map { (n.id, $0) } })
         }
@@ -2865,7 +2867,9 @@ final class Engine: @unchecked Sendable {
         for node in authored.nodes where playing.index(of: node.id) == nil {
             playing.adopt(node)
         }
+        playing.constructs = authored.constructs
         scene = playing
+        syncConstructPipesToFloods()
         scripts.bind(scene)
         dirty = true
         sendScene()

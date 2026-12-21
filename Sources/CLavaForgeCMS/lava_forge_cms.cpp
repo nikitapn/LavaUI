@@ -1661,7 +1661,12 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   if (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
     return -1;
   if (!vol->terrainError.empty() || vol->field.empty()) return 0;
-  if (!flood->wet && flood->pours.empty() && flood->activations.empty()) return 0;
+  bool hasPipes = false;
+  {
+    std::lock_guard<std::mutex> lock(flood->pipesMutex);
+    hasPipes = flood->pipes && !flood->pipes->edges().empty();
+  }
+  if (!flood->wet && flood->pours.empty() && flood->activations.empty() && !hasPipes) return 0;
 
   // The geometry the edits since the last step changed, read on this
   // thread; a new field changes all of it.

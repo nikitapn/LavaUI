@@ -226,6 +226,10 @@ public:
                       double impulseVx = 0.0, double impulseVz = 0.0);
   void depositFromMpm3D(const vec3& pos, const vec3& vel, u64 quanta);
 
+  // Ensure the tile under a PipeNetwork intake exists when it sits in an untouched
+  // Tier-1 lake reservoir, so pipes can draw from lakes without prior carving/pouring.
+  bool ensurePipeIntakeTile3D(const vec3& pos);
+
   // Query water surface elevation and available quanta at a 3D world point (flat or planet)
   // for PipeNetwork intakes/outlets. Returns true if `pos` is submerged in water (depth > 0.01 m).
   bool queryWaterSurface3D(const vec3& pos, double& outSurfaceElev, u64& outAvailQuanta,
