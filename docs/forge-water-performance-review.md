@@ -1,6 +1,8 @@
 # Forge water review — allocation churn, cache locality and lake accounting
 
-This review covers the held-water changes staged on top of `8e83af51`.
+This review covers the held-water changes staged on top of `8e83af51`,
+and, in [Splash solver on a 10 km planet](#splash-solver-on-a-10-km-planet),
+the waterfall work in `5564e67b` and `f4c8a749`.
 The measurements describe that revision. Both correctness findings are
 fixed, and so are the low-effort optimizations. The **Status** column and
 the notes under each heading record what was done; the rest stays a
@@ -30,6 +32,9 @@ levels without repeatedly reading entire basins or allocating a temporary map.
 | P2 | Store reservoir overlaps separately from tiles | Reduce memory use and skip unrelated columns | Medium | Reduced to a bitmask |
 | P2 | Gather or reduce held water on the GPU | Reduce readback bytes and CPU writes | Higher | Deferred |
 | P3 | Reuse scratch storage and simplify buffer ownership | Reduce remaining allocation churn | Low to medium | Pool markers only |
+| P0 | Sample splash terrain only where particles are | A waterfall's 1.5 s step down to 10 ms | Medium | Done |
+| P1 | Heavier particles for heavy spouts | About 5× fewer particles in a big fall | Low | Done |
+| P2 | Splash terrain normals from the sampled grid, or sampling on the GPU | Fewer density samples per new brick | Medium to higher | Proposed |
 
 The deferred items speed up calls that cost microseconds once the early
 checks are in, or a readback that runs about once a simulated second on
@@ -306,6 +311,90 @@ lowers the lake to 1 m. The pit drains back to it, and the measurement
 must fall to 16 m³, though the tiles were last read back at 6 m. With the
 measurement's own download removed, the GPU run fails.
 
+## Splash solver on a 10 km planet
+
+A pump pouring a lake into a cave on the editor's 10 km planet made the
+hybrid water step take **1.5–1.7 s** against its 50 ms budget, with the
+engine at about 1,200% CPU. Two scale problems hid behind it; the
+[hybrid water](forge-water-v2.md) tests used planets of 300 m.
+
+### Particles froze off the splash grid
+
+The MLS-MPM grid addresses bricks with 10 bits an axis around
+`Settings::gridOrigin`: ±512 bricks of 4 m, about ±2 km at dx 0.5. Nothing
+moved the origin from the planet's centre, 10 km from any surface. Every
+particle missed every brick, got zero velocity in G2P, and could not be
+absorbed, since on a planet that needs its terrain SDF brick. The
+engine log (`LAVA_FORGE_WATER_LOG=1`) showed 126,433 particles at speed 0,
+reaching the 131,072 cap; after that each fall bypassed the solver and was
+deposited 2 m under its lip, so nothing fell or was drawn.
+
+**Fixed.** `HybridWater::centreSplashOn` moves the origin to where a
+splash starts when it is more than half the reach away, and re-samples the
+terrain for live splashes. G2P hands a particle that is still off the
+grid back to the 2.5D water. `CmsHybridWater.SplashesFallOnABigPlanet`
+fails with the move disabled.
+
+### The terrain cache thrashed every tick
+
+With particles moving, `perf` on the release engine put **98%** of the
+step in `GpuMpmSplash::setDensity`: `BrickField::sample` through edit
+pages, the brick tree and the procedural planet, with 15% in a kernel
+spinlock from the sampling threads. `emitDropsToMpm` asked for a box
+around every spout (the lip, 16 m below it, 6 m of padding, merged up to
+48 m a side, about 3,000 bricks) from a cache of 1,024. Each request kept
+the nearest 1,024 and evicted the rest, so each tick re-sampled terrain
+that had not changed.
+
+**Fixed.** The advance reads back its active brick list with its counters
+(at most `maxBricks` × 16 bytes), and `ensureSdfWhereParticles` samples
+only those bricks and the ring around them that are not cached. A
+particle's own brick goes before its ring, and a cached brick still wanted
+is never evicted. Spouts sample only a small box around themselves. The
+cap is 4,096 bricks (32 MiB).
+
+| Big-planet test, steady fall | Before | After |
+|---|---:|---:|
+| Terrain samples per tick | ~694,000 | ~30,000 |
+| Terrain bricks cached | 1,024 (full) | ~1,250 |
+
+`SplashesFallOnABigPlanet` checks the steady rate stays under 150,000.
+
+### Heavy spouts made tens of thousands of particles
+
+The cave's fall carried about 90 m³/s. At 0.016 m³ a particle that is
+about 63,000 in flight. A spout now spawns at most two particles a tick,
+each up to 8× the usual water. Mass and volume both come from a
+particle's water, so the stream keeps its density. On the big-planet test
+the particles in flight fell from about 36,500 to 7,400. In the editor
+the water step went from 1.5 s to about 10 ms.
+
+### Falls sank through pools
+
+On planets the splash solver had no surface map, so a fall sank through a
+pool to its floor before it was absorbed, and the splash surface meshed
+the sunken particles as dark blocks inside the water. The map is now
+built on planets: a 256 m window in the optical map's projection, filled
+on the GPU. A particle a metre under a pool's surface is absorbed at once.
+`CmsHybridWater.SplashesLandOnAPoolOnABigPlanet` counts particles a metre
+or more under the surface after 100 ticks: about 4,200 before, about 100
+after.
+
+### Still open
+
+- A new brick costs 512 density samples, and six more for each node near
+  the surface for its normal: close to 1,400 for a brick on a wall.
+  Normals from the brick's own grid (sampling one node of border) would
+  cost about 1,000. Sampling on the GPU, as the renderer's bricks are
+  built, would take it off the CPU entirely.
+- `BrickField::sample` contends on a lock across sampling threads. A
+  per-thread page cache, or sampling in fewer and larger jobs, should
+  scale better when a splash spreads over new ground.
+- The splash map covers 256 m around a splash. Splashes further from it
+  fall back to absorbing on rock.
+- The streaks are drawn per particle each tick. Their count follows the
+  particle count, which the heavier particles keep down.
+
 ## Remaining allocation work
 
 | Source | Suggested change |
@@ -323,7 +412,8 @@ measurement's own download removed, the GPU run fails.
 The review run passed 40 focused tests with the following commands. After
 the fixes, the water suites (`CmsLayeredFlow`, `CmsHybridWater`,
 `CmsMpmSplash`, `CmsWater*`, `CmsFlood`, `CmsVolume*` and the pipe network)
-pass 131 tests.
+pass 134 tests, with the waterfall work. The GPU benchmarks among them
+miss their limits while an editor shares the GPU; run them with it closed.
 
 ```sh
 ninja -C build Sources/CLavaForgeCMS/cms_tests
@@ -342,6 +432,7 @@ in an optimized build. Record the work counts alongside timings.
 | Large dry region and dense lake coverage | Host bytes per tile, overlap density, boundary rebuild time and scratch capacity |
 | Resident pit and many overlapping tiles | Readback bytes, GPU waits, CPU copy time and held volume per cell |
 | Terrain edit during an asynchronous solve | Measurement used by drift and solve, per-pool volumes, accepted map and global error |
+| A waterfall on the 10 km planet | Water step time, particles in flight, terrain samples per tick (`perf` on the release engine), `LAVA_FORGE_WATER_LOG=1` lines |
 
 Use the existing Tracy zones `Engine: trade with lakes` and `CMS hybrid held`
 to connect the isolated measurements to editor behaviour. Check frame
