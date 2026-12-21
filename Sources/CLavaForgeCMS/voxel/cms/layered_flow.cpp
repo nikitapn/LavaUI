@@ -520,6 +520,17 @@ void LayeredFlow::rebuildBoundaryRange(u32 id, i32 lx0, i32 lz0, i32 lx1, i32 lz
           changed = true;
         }
       }
+      // Remember the reservoir over solver layers below its level: their
+      // water may lie in depth the reservoir counts too (heldByReservoirs).
+      bool under = false;
+      if (st) {
+        for (u32 k = 0; k < kMaxLayers; ++k) {
+          const Layer& L = t.layers[c * kMaxLayers + k];
+          if (!(L.flags & kLayerValid)) break;
+          if (!(L.flags & kLayerBoundary) && double(L.floorY) < st->level) under = true;
+        }
+      }
+      t.underLake[c] = under;
     }
   }
 
@@ -1534,6 +1545,43 @@ void LayeredFlow::useGpu(GpuLayeredFlow* gpu, bool resident) {
     t.dirtyState = true;
     t.dirtyFlux = true;
   }
+}
+
+std::vector<std::pair<u32, double>> LayeredFlow::heldByReservoirs() const {
+  std::vector<u32> ids, toDownload;
+  for (u32 id = 0; id < tiles_.size(); ++id) {
+    const auto& t = tiles_[id];
+    if (t.underLake.none()) continue;
+    ids.push_back(id);
+    if (gpu_ && t.deviceOnly && (t.hasWater || t.cpuHadWater)) toDownload.push_back(id);
+  }
+  if (!toDownload.empty()) gpu_->download(*this, toDownload);
+  HashMap<u32, double> held;
+  for (u32 id : ids) {
+    const auto& t = tiles_[id];
+    for (u32 c = 0; c < kTileCols; ++c) {
+      if (!t.underLake[c] || !reservoir3D_) continue;
+      // The reservoir as rebuildBoundaryRange saw it: the same function
+      // until the next setReservoir3D, which refreshes this mask.
+      vec3 datumPos, upDir;
+      columnRay(t.key, double(c % kTileSide) + 0.5, double(c / kTileSide) + 0.5, datumPos, upDir);
+      const auto st = reservoir3D_(datumPos, upDir);
+      if (!st) continue;
+      const double area = double(t.area[c]), level = st->level, bed = st->bed;
+      double v = 0;
+      for (u32 k = 0; k < kMaxLayers; ++k) {
+        const Layer& L = t.layers[c * kMaxLayers + k];
+        if (!(L.flags & kLayerValid)) break; // valid layers come first
+        if ((L.flags & kLayerBoundary) || !L.waterQ) continue;
+        const double floor = L.floorY, top = floor + double(L.waterQ) * kQuantum / area;
+        v += std::max(0.0, std::min(top, level) - std::max(floor, bed)) * area;
+      }
+      if (v > 0) held[st->key] += v;
+    }
+  }
+  std::vector<std::pair<u32, double>> out(held.begin(), held.end());
+  std::sort(out.begin(), out.end());
+  return out;
 }
 
 void LayeredFlow::syncToCpu() const {

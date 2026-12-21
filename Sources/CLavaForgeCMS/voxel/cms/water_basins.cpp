@@ -278,7 +278,8 @@ struct Drainage {
 
 } // namespace
 
-WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const WaterState* previous) {
+WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const WaterState* previous,
+                          const HeldWater* held) {
   WaterSnapshot result;
   auto& state = result.state;
   state.cells = ground.cells();
@@ -318,16 +319,46 @@ WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const Wate
     }
   }
 
+  // A flood's water in a lake's depth joins the lake for the solve, at the
+  // cell's lowest corner in a basin, and is taken out again after it.
+  std::vector<double> credit(state.basins.size(), 0.0);
+  std::vector<std::vector<std::pair<u32, double>>> credited(state.basins.size());
+  if (previous && held) {
+    const u32 n = graph.lat.n;
+    for (const auto& [cell, volume] : *held) {
+      if (!(volume > 0) || cell >= 6u * n * n) continue;
+      const u32 face = cell / (n * n), j = cell / n % n, i = cell % n;
+      u32 best = outside;
+      for (u32 c = 0; c < 4; ++c) {
+        const u32 s = u32(graph.lat.slot(face, i + (c & 1), j + (c >> 1)));
+        const u32 dest = graph.route[s];
+        if (graph.owner[s] == outside || dest == outside || graph.owner[dest] != graph.owner[s]) continue;
+        if (best == outside || graph.bed[s] < graph.bed[best]) best = s;
+      }
+      if (best == outside) continue;
+      const u32 b = graph.owner[best], k = graph.columnIndex.at(graph.route[best]);
+      state.basins[b].volume += volume;
+      state.basins[b].columns[k].volume += volume;
+      credit[b] += volume;
+      credited[b].emplace_back(k, volume);
+    }
+  }
+
   // Discovery order is downstream first. A spill can fill a lower lake
   // and spill again during this same equilibrium solve.
+  std::vector<double> poolCredit, poolTotal; // by pool, reused across basins
   for (size_t i = state.basins.size(); i-- > 0;) {
     auto& basin = state.basins[i];
     const double capacity = basin.capacity(basin.spill);
     if (!previous) basin.volume = capacity;
+    // Only the lake's own water spills on: the flood keeps what it holds.
+    const double own = basin.volume - credit[i];
+    double spilled = 0;
     if (basin.volume > capacity) {
-      basin.overflow = basin.volume - capacity;
+      spilled = std::min(own, basin.volume - capacity);
+      basin.overflow = spilled;
       basin.volume = capacity;
-      graph.pour(state, basin.outlet, basin.overflow);
+      graph.pour(state, basin.outlet, spilled);
     }
     const bool full = basin.volume == capacity;
     if (!full && basin.volume > 0) graph.fillPartial(basin);
@@ -337,6 +368,29 @@ WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const Wate
       forTwins(graph.lat, c.slot, [&](size_t s) {
         graph.level[s] = c.volume > 0 ? float(top) : WaterMap::kDry;
       });
+    }
+    if (credit[i] > 0) {
+      // Out of the pool each credit joined, as its level would fall: pools
+      // apart below a dry saddle each give back their own. Only credit the
+      // solve carried over a saddle comes back from where it went.
+      poolCredit.assign(basin.columns.size(), 0.0);
+      poolTotal.assign(basin.columns.size(), 0.0);
+      for (const auto& [k, v] : credited[i]) poolCredit[basin.columns[k].pool] += v;
+      for (const auto& c : basin.columns) poolTotal[c.pool] += c.volume;
+      double rest = 0;
+      for (size_t p = 0; p < poolCredit.size(); ++p) {
+        const double take = std::min(poolCredit[p], poolTotal[p]);
+        rest += poolCredit[p] - take;
+        poolCredit[p] = poolTotal[p] > 0 ? (poolTotal[p] - take) / poolTotal[p] : 1; // now the keep factor
+      }
+      for (auto& c : basin.columns) c.volume *= poolCredit[c.pool];
+      if (rest > 0) {
+        double others = 0;
+        for (const auto& c : basin.columns) others += c.volume;
+        const double keep = others > 0 ? std::max(0.0, others - rest) / others : 0;
+        for (auto& c : basin.columns) c.volume *= keep;
+      }
+      basin.volume = std::max(0.0, own - spilled);
     }
   }
   if (!previous) state.initial = state.stored();

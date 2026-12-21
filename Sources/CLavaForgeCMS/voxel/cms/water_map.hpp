@@ -123,7 +123,15 @@ struct WaterSnapshot {
 
 // With no previous state seed from the unedited terrain, then account for
 // any saved edits. A new sea level starts a fresh water state.
-WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const WaterState* previous = nullptr);
+//
+// `held`: m³ per map cell that a flood holds of its own in a lake's depth,
+// above the cell's bed (LayeredFlow::heldByReservoirs). The flood drew it
+// from the lake, yet it fills depth the lake counts as its own, such as a
+// pit dug at the shore: the levels are found with it in the lakes, and the
+// lakes keep only their own water. Ignored without `previous`.
+using HeldWater = std::vector<std::pair<u32, double>>;
+WaterSnapshot settleWater(const WaterGround& ground, double seaLevel, const WaterState* previous = nullptr,
+                          const HeldWater* held = nullptr);
 WaterMap flood(const WaterGround& ground, double seaLevel);
 
 // The asset's elevation at `level` (or its finest, if coarser) flooded,

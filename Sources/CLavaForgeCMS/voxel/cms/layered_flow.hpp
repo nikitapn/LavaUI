@@ -9,10 +9,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cmath>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <vector>
 
@@ -180,6 +182,10 @@ public:
     u32    key;
     double level; // water surface elevation (m, flat Y or above planetRadius)
     double floor; // basin bed floor below which water belongs to the solver (m)
+    // Where the reservoir's own depth begins (m). Solver water between it
+    // and the level is water the reservoir counts as its own too, as a lake
+    // map counts a pit's depth: heldByReservoirs reports it.
+    double bed = -std::numeric_limits<double>::infinity();
   };
   using ReservoirFn   = std::function<std::optional<Standing>(double x, double z)>;
   using Reservoir3DFn = std::function<std::optional<Standing>(const vec3& datumPos, const vec3& upDir)>;
@@ -280,6 +286,14 @@ public:
 
   // Advance `ticks` simulation ticks (runs on GPU if attached via useGpu).
   void advance(u32 ticks);
+
+  // Solver water standing within each reservoir's own depth (between
+  // Standing::bed and its level), in m³ by reservoir key, as the reservoirs
+  // stood at their last refresh. A reservoir that sets its level by its
+  // own volume would otherwise count that water twice: once as depth it
+  // fills, once as water it handed the solver. Reads back from the GPU only
+  // the tiles with solver water under a reservoir.
+  std::vector<std::pair<u32, double>> heldByReservoirs() const;
 
   // Exact snapshot for .water v2 checkpoint persistence (Phase H5).
   struct TileSnapshot {
@@ -396,6 +410,10 @@ private:
     // Lake columns lent to the solver (kLayerLive): 1 in the live zone.
     std::array<u8, kTileCols> liveLake{};
     bool hasLiveLake = false;
+    // Columns with solver layers under a reservoir's level at its last
+    // refresh, for heldByReservoirs, which asks the reservoir again: a bit
+    // each, so tiles nowhere near a lake pay 32 bytes.
+    std::bitset<kTileCols> underLake;
     float wave = 0.0f; // fastest wave the last tick found here (m/s): its substep demand
     bool dirtyGeo = true;
     bool dirtyState = true;

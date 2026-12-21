@@ -245,7 +245,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   ASSERT_TRUE(ground) << error;
 
   const auto lakeLevel = [&] {
-    LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
+    LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, 0, nullptr, nullptr, 0, error, sizeof error);
     EXPECT_TRUE(water) << error;
     WaterMap map;
     const u8* atlas = lf_cms_water_atlas(water, &map.cells, nullptr);
@@ -260,7 +260,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   };
   EXPECT_EQ(follow(ground, volume), 0) << "nothing edited yet";
   EXPECT_NEAR(lakeLevel(), 160.0f, 0.5f);
-  auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
+  auto* initial = lf_cms_ground_water(ground, 0, nullptr, 1, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(initial) << error;
   lf_cms_water_trim(initial);
   auto* still = lf_cms_ground_flow(ground, 0, nullptr, 4, error, sizeof error);
@@ -282,7 +282,7 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
   EXPECT_EQ(follow(ground, volume), 1);
   EXPECT_EQ(follow(ground, volume), 0) << "read once";
   EXPECT_NEAR(lakeLevel(), 100.0f, 0.5f);
-  auto* draining = lf_cms_ground_water(ground, 0, initial, 1, 0, error, sizeof error);
+  auto* draining = lf_cms_ground_water(ground, 0, initial, 1, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(draining) << error;
   lf_cms_water_destroy(initial);
   lf_cms_water_trim(draining);
@@ -320,10 +320,10 @@ TEST(CmsWaterMap, GroundFollowsAVolumesEditsAndUndo) {
 
   // Undo restores the rim and displaces any water left in the trench.
   // The result must be independent of how far the animation progressed.
-  auto* restored = lf_cms_ground_water(ground, 0, draining, 0, 0, error, sizeof error);
+  auto* restored = lf_cms_ground_water(ground, 0, draining, 0, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(restored) << error;
   const auto stats = lf_cms_water_stats(restored);
-  auto* settled = lf_cms_ground_water(ground, 0, draining, 1, 0, error, sizeof error);
+  auto* settled = lf_cms_ground_water(ground, 0, draining, 1, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(settled) << error;
   EXPECT_DOUBLE_EQ(stats.stored, lf_cms_water_stats(settled).stored);
   EXPECT_DOUBLE_EQ(stats.ocean_out, lf_cms_water_stats(settled).ocean_out);
@@ -431,6 +431,21 @@ TEST(CmsWaterMap, ALakeCutToTheSeaSinksIntoItsBed) {
   EXPECT_TRUE(std::any_of(lakes.lift.begin(), lakes.lift.end(), [](float l) { return l == 140.0f; }));
 }
 
+namespace {
+// The settled level at `direction` in the water's atlas (its first rows).
+float atlasLevel(LFCmsWater* water, const vec3& direction) {
+  uint32_t cells = 0, layers = 0;
+  const u8* atlas = lf_cms_water_atlas(water, &cells, &layers);
+  WaterMap map;
+  map.cells = cells;
+  const size_t c = map.cell(direction);
+  const u32 face = u32(c / (size_t(cells) * cells)), j = u32(c / cells % cells), i = u32(c % cells);
+  float level;
+  std::memcpy(&level, atlas + (size_t(j) * 6 * cells + face * cells + i) * 4, 4);
+  return level;
+}
+} // namespace
+
 // The engine solves the lakes again only once trades move a level by
 // sight (lf_cms_water_drift): a flood lapping at a shore trades in and out
 // every step, and counted by the cubic metre it re-solved the whole map
@@ -446,33 +461,46 @@ TEST(CmsWaterMap, TradesInAndOutOfALakeCancelInItsDrift) {
   ASSERT_TRUE(planet) << error;
   LFCmsGround* ground = lf_cms_planet_ground(planet, 1, error, sizeof error);
   ASSERT_TRUE(ground) << error;
-  LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
+  LFCmsWater* water = lf_cms_ground_water(ground, 0, nullptr, 1, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(water) << error;
   uint32_t cells = 0, layers = 0;
   ASSERT_TRUE(lf_cms_water_atlas(water, &cells, &layers));
   WaterMap probe;
   probe.cells = cells;
   const u32 lake = u32(probe.cell(kCrater));
-  EXPECT_EQ(lf_cms_water_drift(water), 0.0f);
+  EXPECT_EQ(lf_cms_water_drift(water, nullptr, nullptr, 0), 0.0f);
 
   // A wave lapping in and out of the shore.
   for (int k = 0; k < 40; ++k) ASSERT_EQ(lf_cms_water_exchange(water, ground, lake, k % 2 ? -3.0 : 3.0), 1);
-  EXPECT_NEAR(lf_cms_water_drift(water), 0.0f, 1e-9f);
+  EXPECT_NEAR(lf_cms_water_drift(water, nullptr, nullptr, 0), 0.0f, 1e-9f);
 
   // Drawn one way, the level falls by the volume over the lake's area:
   // twice the water, twice as far. The crater's lake is about 0.15 rad of
   // a 1000 m planet across, some 70 000 m².
   ASSERT_EQ(lf_cms_water_exchange(water, ground, lake, 700.0), 1);
-  const float once = lf_cms_water_drift(water);
+  const float once = lf_cms_water_drift(water, nullptr, nullptr, 0);
   EXPECT_GT(once, 0.005f);
   EXPECT_LT(once, 0.02f);
   ASSERT_EQ(lf_cms_water_exchange(water, ground, lake, 700.0), 1);
-  EXPECT_NEAR(lf_cms_water_drift(water), 2 * once, 1e-3f * once);
+  EXPECT_NEAR(lf_cms_water_drift(water, nullptr, nullptr, 0), 2 * once, 1e-3f * once);
 
-  // Solved again, the new water starts with no drift.
-  LFCmsWater* again = lf_cms_ground_water(ground, 0, water, 1, 0, error, sizeof error);
+  // Water the flood holds in the lake's depth (a pit at its shore it
+  // filled from the lake) still stands in the lake: drawn and held alike,
+  // the level does not move.
+  const double drawn = 1400.0;
+  EXPECT_NEAR(lf_cms_water_drift(water, &lake, &drawn, 1), 0.0f, 1e-6f);
+
+  // Solved again, the new water starts with no drift, and counts what the
+  // flood holds: held then let go, the lake falls by it.
+  LFCmsWater* again = lf_cms_ground_water(ground, 0, water, 1, 0, &lake, &drawn, 1, error, sizeof error);
   ASSERT_TRUE(again) << error;
-  EXPECT_EQ(lf_cms_water_drift(again), 0.0f);
+  EXPECT_NEAR(lf_cms_water_drift(again, &lake, &drawn, 1), 0.0f, 1e-6f);
+  EXPECT_NEAR(lf_cms_water_drift(again, nullptr, nullptr, 0), 2 * once, 1e-2f * once);
+  LFCmsWater* paid = lf_cms_ground_water(ground, 0, water, 1, 0, nullptr, nullptr, 0, error, sizeof error);
+  ASSERT_TRUE(paid) << error;
+  // The 1400 m³ over some 70 000 m²: about 2 cm.
+  EXPECT_NEAR(atlasLevel(again, kCrater) - atlasLevel(paid, kCrater), 0.02f, 0.01f);
+  lf_cms_water_destroy(paid);
 
   lf_cms_water_destroy(again);
   lf_cms_water_destroy(water);
@@ -555,6 +583,89 @@ TEST(CmsWaterBasins, ADeeperBedAndHigherRimDoNotCreateWater) {
   EXPECT_EQ(after.map.at(0, 3, 8), 7);
   EXPECT_EQ(settleWater(ground, 0).map.level, after.map.level) << "saved edits on first load";
   balanced(after.state);
+}
+
+// A flood's water in a lake's depth (a pit it filled from the lake) sets
+// the level as the lake's own would, yet stays the flood's: the lake keeps
+// only its own, and only its own spills when that is too much.
+TEST(CmsWaterBasins, HeldWaterSetsTheLevelButStaysTheFloods) {
+  const auto ground = section({-1, 10, 2, 2, 2, 2, 2});
+  auto half = settleWater(ground, 0).state;
+  ASSERT_EQ(half.basins.size(), 1u);
+  for (auto& c : half.basins[0].columns) c.volume *= 0.5;
+  half.basins[0].volume *= 0.5;
+  half.initial = half.stored();
+  const double own = half.stored();
+  const u32 cell = (0 * 16 + 8) * 16 + 4; // its corner (4, 8) is a lake vertex
+
+  const auto plain = settleWater(ground, 0, &half);
+  const HeldWater held{{cell, 0.25 * own}};
+  const auto credited = settleWater(ground, 0, &half, &held);
+  EXPECT_NEAR(credited.state.stored(), own, 1e-8 * own);
+  balanced(credited.state);
+  EXPECT_GT(credited.map.at(0, 4, 8), plain.map.at(0, 4, 8));
+  // As high as a quarter more water of the lake's own would stand.
+  auto more = half;
+  for (auto& c : more.basins[0].columns) c.volume *= 1.25;
+  more.basins[0].volume *= 1.25;
+  EXPECT_NEAR(credited.map.at(0, 4, 8), settleWater(ground, 0, &more).map.at(0, 4, 8), 1e-4);
+
+  // Too much for the basin: it stands full, and of the lake's own water
+  // only what the flood's leaves no room for runs on to the sea.
+  const double capacity = credited.state.basins[0].capacity(credited.state.basins[0].spill);
+  const HeldWater most{{cell, 0.75 * capacity}};
+  const auto full = settleWater(ground, 0, &half, &most);
+  EXPECT_FLOAT_EQ(full.map.at(0, 4, 8), 10);
+  EXPECT_NEAR(full.state.stored(), 0.25 * capacity, 1e-8 * capacity);
+  EXPECT_NEAR(full.state.oceanOut + full.state.runoff, own - 0.25 * capacity, 1e-8 * capacity);
+  balanced(full.state);
+}
+
+// Two pools apart below a dry saddle each keep their own water, whatever
+// the flood holds in each: solved again and again, neither drains into
+// the other. Over a submerged saddle they are one pool, and stay level.
+TEST(CmsWaterBasins, HeldWaterKeepsPoolsApartBelowADrySaddle) {
+  const auto ground = section({-1, 10, 2, 9, 2});
+  auto state = settleWater(ground, 0).state;
+  ASSERT_EQ(state.basins.size(), 1u);
+  const u32 left = 8 * 17 + 3, saddle = 8 * 17 + 4, right = 8 * 17 + 5;
+  auto at = [](const WaterState& st, u32 slot) {
+    for (const auto& c : st.basins[0].columns)
+      if (c.slot == slot) return c.volume;
+    return -1.0;
+  };
+  for (auto& c : state.basins[0].columns) c.volume = c.slot == left || c.slot == right ? 10000 : 0;
+  state.basins[0].volume = state.initial = 20000;
+  const HeldWater held{{8 * 16 + 2, 1000}, {8 * 16 + 5, 5000}};
+  for (int solve = 1; solve <= 4; ++solve) {
+    const auto next = settleWater(ground, 0, &state, &held);
+    ASSERT_EQ(next.state.basins.size(), 1u);
+    EXPECT_NEAR(at(next.state, left), 10000, 1e-6) << "solve " << solve;
+    EXPECT_NEAR(at(next.state, right), 10000, 1e-6) << "solve " << solve;
+    EXPECT_EQ(at(next.state, saddle), 0) << "solve " << solve;
+    EXPECT_LT(next.map.at(0, 3, 8), 9);
+    EXPECT_GT(next.map.at(0, 5, 8), next.map.at(0, 3, 8)) << "more held on the right";
+    balanced(next.state);
+    state = next.state;
+  }
+
+  // Deep enough to cover the saddle: one pool, one level, the same water.
+  auto deep = settleWater(ground, 0).state;
+  for (auto& c : deep.basins[0].columns) c.volume *= 0.9;
+  deep.basins[0].volume *= 0.9;
+  deep.initial = deep.stored();
+  const double own = deep.stored();
+  float level = 0;
+  for (int solve = 1; solve <= 4; ++solve) {
+    const auto next = settleWater(ground, 0, &deep, &held);
+    EXPECT_NEAR(next.state.stored(), own, 1e-8 * own) << "solve " << solve;
+    EXPECT_GT(next.map.at(0, 4, 8), 9) << "the saddle stays submerged";
+    EXPECT_EQ(next.map.at(0, 3, 8), next.map.at(0, 5, 8));
+    if (solve > 1) EXPECT_NEAR(next.map.at(0, 3, 8), level, 1e-4) << "solve " << solve;
+    level = next.map.at(0, 3, 8);
+    balanced(next.state);
+    deep = next.state;
+  }
 }
 
 TEST(CmsWaterBasins, DamSplitsAndRejoinsWithoutRefilling) {
@@ -727,7 +838,7 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   LFCmsGround* ground = lf_cms_planet_ground(planet, 1, error, sizeof error);
   ASSERT_TRUE(ground) << error;
   LFCmsWater* water = surface ? lf_cms_ground_flow(ground, 0, nullptr, 0, error, sizeof error)
-                               : lf_cms_ground_water(ground, 0, nullptr, 1, 0, error, sizeof error);
+                               : lf_cms_ground_water(ground, 0, nullptr, 1, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(water) << error;
   const auto initial = lf_cms_water_stats(water);
 
@@ -795,7 +906,7 @@ TEST_P(CmsWaterExchange, ALakeDrainsThroughAShaftIntoACave) {
   EXPECT_NEAR(initial.stored - drained.stored, st.exchanged, 1e-6);
   EXPECT_NEAR(drained.error, 0, 1e-6);
   LFCmsWater* again = surface ? lf_cms_ground_flow(ground, 0, water, 4, error, sizeof error)
-                               : lf_cms_ground_water(ground, 0, water, 1, 0, error, sizeof error);
+                               : lf_cms_ground_water(ground, 0, water, 1, 0, nullptr, nullptr, 0, error, sizeof error);
   ASSERT_TRUE(again) << error;
   const auto solved = lf_cms_water_stats(again);
   EXPECT_NEAR(solved.volumetric, st.exchanged, 1e-6);

@@ -243,6 +243,10 @@ final class Engine: @unchecked Sendable {
         /// Water traded with the lakes (lf_cms_flood_exchange) not yet handed
         /// to their snapshot: a solve in flight reads it. By map cell, m³.
         var queued: [UInt32: Double] = [:]
+        /// The flood's own water in the lakes' depth (lf_cms_flood_held), by
+        /// map cell, as last measured: the lakes' solve and drift count it.
+        var heldCells: [UInt32] = []
+        var heldVolumes: [Double] = []
         /// m³ handed over since the lakes were last solved, and when that was.
         var moved: Double = 0
         var solved: Double = 0
@@ -308,7 +312,11 @@ final class Engine: @unchecked Sendable {
         }
     }
 
-    private func requestWaterMap(node id: Int32, key: WaterMapKey) {
+    /// `held`: the flood's measurement (lf_cms_flood_held) when the caller
+    /// holds a newer one than `floods[id]`, as stepFloods does before it
+    /// writes its copy back.
+    private func requestWaterMap(node id: Int32, key: WaterMapKey,
+                                 held: (cells: [UInt32], volumes: [Double])? = nil) {
         wantedWaterMaps[id] = key
         guard !buildingWaterMaps.contains(id), let ground = grounds[id]?.ground,
               grounds[id]?.planet == key.planet else { return }
@@ -333,13 +341,18 @@ final class Engine: @unchecked Sendable {
         // as lake water it leaves the lakes to draw: rising from the bed
         // drew them emptier than they were for seconds.
         let flags: UInt32 = floods[id] != nil ? UInt32(LF_CMS_WATER_WET_AT_ONCE) : 0
+        // The flood's own water in the lakes' depth: a pit it filled from a
+        // lake is not paid for again by the lake's level.
+        let heldCells = held?.cells ?? floods[id]?.heldCells ?? []
+        let heldVolumes = held?.volumes ?? floods[id]?.heldVolumes ?? []
         buildingWaterMaps.insert(id)
         DispatchQueue.global(qos: .utility).async { [self] in
             var error = [CChar](repeating: 0, count: 256)
             // `previous` stays alive, and is only read, while the closure holds it.
             let handle = Self.surfaceFlow
                 ? lf_cms_ground_flow(copy.handle, Double(key.seaLevel), previous?.handle, ticks, &error, error.count)
-                : lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress, flags, &error, error.count)
+                : lf_cms_ground_water(copy.handle, Double(key.seaLevel), previous?.handle, progress, flags,
+                                      heldCells, heldVolumes, UInt32(heldCells.count), &error, error.count)
             let built = handle.map { BuiltWater($0) }
             let message = built == nil ? cText(error) : ""
             loop.post { [self] in
@@ -507,6 +520,13 @@ final class Engine: @unchecked Sendable {
                     if let cells, let volumes {
                         for k in 0..<count { flood.queued[cells[k], default: 0] += volumes[k] }
                     }
+                    var heldCells: UnsafePointer<UInt32>?
+                    var heldVolumes: UnsafePointer<Double>?
+                    let held = Int(lf_cms_flood_held(flood.handle, &heldCells, &heldVolumes))
+                    if held >= 0 {
+                        flood.heldCells = heldCells.map { Array(UnsafeBufferPointer(start: $0, count: held)) } ?? []
+                        flood.heldVolumes = heldVolumes.map { Array(UnsafeBufferPointer(start: $0, count: held)) } ?? []
+                    }
                     let st = lf_cms_flood_stats(flood.handle)
                     flood.lastStats = st
                     flood.lastStepSeconds = st.seconds
@@ -570,13 +590,19 @@ final class Engine: @unchecked Sendable {
         // step: counted by the cubic metre, that re-solved the whole map
         // every two seconds for as long as the flood was awake. Surface
         // flow has no pools to measure, and keeps the volume rule.
-        let drift = lf_cms_water_drift(water.handle)
+        // Within two seconds of the last solve nothing is asked for, so the
+        // drift (a scan of each changed pool) is not worth finding.
+        guard now - flood.solved > 2, let key = wantedWaterMaps[id] else { return }
+        let drift = lf_cms_water_drift(water.handle, flood.heldCells, flood.heldVolumes,
+                                       UInt32(flood.heldCells.count))
         let visible = drift >= 0 ? drift >= Self.lakeDriftToSolve : flood.moved >= 1.0
-        if visible, now - flood.solved > 2, let key = wantedWaterMaps[id] {
+        if visible {
             flood.moved = 0
             flood.solved = now
             flood.ownWaterRebuild = true
-            requestWaterMap(node: id, key: key)
+            // This step's measurement: `floods[id]` still holds the last one
+            // until stepFloods writes its copy back.
+            requestWaterMap(node: id, key: key, held: (flood.heldCells, flood.heldVolumes))
         }
     }
 

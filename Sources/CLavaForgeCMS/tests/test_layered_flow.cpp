@@ -556,6 +556,55 @@ TEST_F(CmsLayeredFlow, SheetDownASteepSlopeStaysSmoothCpuAndGpu) {
 // columns near the inlet are simulated while it flows (Settings::
 // liveLakeRadius), so the inflow raises a bulge there instead of vanishing
 // into a fixed level; once calm they go back to the lake and sleep.
+// A pit dug into a lake's bed deeper than the bed's margin is the solver's
+// to fill: it draws the water from the lake, and the part standing above
+// the lake's bed lies in depth the lake counts as its own too. The solver
+// reports that part (heldByReservoirs) so the lake does not pay twice.
+TEST_F(CmsLayeredFlow, PitUnderALakeReportsTheWaterInTheLakesDepthCpuAndGpu) {
+  // Ground at y = 0, a 4 m x 4 m pit 10 m deep.
+  auto bed = terrainWithBlocks({}, {{vec3(6, -10, 6), vec3(10, 0.5f, 10)}});
+  for (bool useGpu : {false, true}) {
+    if (useGpu && !test::headless().ok) continue;
+    LayeredFlow::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -16.0;
+    s.scanMaxY = 20.0;
+    s.liveLakeRadius = 0.0;
+    LayeredFlow flow(bed, s);
+    if (useGpu) flow.useGpu(&gpu(), true);
+    flow.activateBox(0, 0, 16, 16);
+    // A lake standing at 6 m over its bed at 0: the open ground is its
+    // boundary; the pit's floor, more than 4 m below the bed, is not.
+    flow.setReservoir([](double, double) -> std::optional<LayeredFlow::Standing> {
+      return LayeredFlow::Standing{7, 6.0, -4.0, 0.0};
+    });
+    flow.advance(400);
+    checkExactBudget(flow);
+    // Measured straight after the step: on the GPU it reads its own tiles
+    // back, as the engine's worker does, with nothing synchronised before.
+    const auto held = flow.heldByReservoirs();
+    ASSERT_EQ(held.size(), 1u) << "useGpu=" << useGpu;
+    EXPECT_EQ(held[0].first, 7u);
+    // 6 m above the bed over the pit's 16 m², of 256 m³ it drew.
+    EXPECT_NEAR(held[0].second, 6.0 * 16.0, 1.5) << "useGpu=" << useGpu;
+    EXPECT_NEAR(flow.stored(), 16.0 * 16.0, 3.0) << "useGpu=" << useGpu;
+
+    // The lake falls to 1 m: the pit drains back to it. Its tiles were read
+    // back when the lake changed, at 6 m; only the GPU knows the new level.
+    flow.setReservoir([](double, double) -> std::optional<LayeredFlow::Standing> {
+      return LayeredFlow::Standing{7, 1.0, -4.0, 0.0};
+    });
+    flow.advance(400);
+    checkExactBudget(flow);
+    const auto drained = flow.heldByReservoirs();
+    ASSERT_EQ(drained.size(), 1u) << "useGpu=" << useGpu;
+    EXPECT_NEAR(drained[0].second, 1.0 * 16.0, 1.0) << "useGpu=" << useGpu;
+    flow.syncToCpu();
+    EXPECT_NEAR(flow.surfaceAt(8.0, 8.0, -10.0), 1.0, 0.05) << "useGpu=" << useGpu;
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 TEST_F(CmsLayeredFlow, InflowIntoALakeLivesNearTheInletCpuAndGpu) {
   REQUIRE_GPU();
   test::gValidationErrors = 0;

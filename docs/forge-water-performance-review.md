@@ -1,0 +1,349 @@
+# Forge water review — allocation churn, cache locality and lake accounting
+
+This review covers the held-water changes staged on top of `8e83af51`.
+The measurements describe that revision. Both correctness findings are
+fixed, and so are the low-effort optimizations. The **Status** column and
+the notes under each heading record what was done; the rest stays a
+proposal until a profile shows the cost. See
+[water basins](forge-water.md#w1-implementation) and
+[hybrid water](forge-water-v2.md) for the two solvers involved.
+
+A flood can fill a pit from a lake. The flood owns that water, but the
+portion between the lake bed and surface still contributes to the lake's
+level. The solver calls that overlap **held water**. The engine estimates
+**drift**, the largest change in any pool's level since the last solve,
+to decide when to rebuild the water map.
+
+**Start by fixing two accounting errors.** Then skip drift work when the
+result cannot affect the engine. For active floods, keep the values needed
+for drift together in a small per-pool table. That lets the engine check
+levels without repeatedly reading entire basins or allocating a temporary map.
+
+## Implementation order
+
+| Priority | Change | Expected benefit | Effort | Status |
+|---|---|---|---|---|
+| P0 | Remove held credit per pool and pass the current measurement to the solve | Preserve water ownership and consistent levels | Medium | Done |
+| P1 | Check cancellation and the cooldown earlier | Avoid unnecessary basin scans on quiet frames | Low | Done |
+| P1 | Maintain a per-pool ledger | Eliminate repeated lookups and steady-state drift allocations | Medium | Deferred |
+| P1 | Batch compatible withdrawals by pool | Reduce repeated scans along active shorelines | Medium | Deferred |
+| P2 | Store reservoir overlaps separately from tiles | Reduce memory use and skip unrelated columns | Medium | Reduced to a bitmask |
+| P2 | Gather or reduce held water on the GPU | Reduce readback bytes and CPU writes | Higher | Deferred |
+| P3 | Reuse scratch storage and simplify buffer ownership | Reduce remaining allocation churn | Low to medium | Pool markers only |
+
+The deferred items speed up calls that cost microseconds once the early
+checks are in, or a readback that runs about once a simulated second on
+tiles with flood water under a lake. Revisit them if the Tracy zones
+`Engine: trade with lakes` or `CMS hybrid held` show up in frame times.
+
+## Correctness before optimization
+
+### Disconnected pools exchange water across a dry ridge
+
+In [`settleWater`](../Sources/CLavaForgeCMS/voxel/cms/water_basins.cpp),
+the solver records each credit's column and volume. After `fillPartial`
+assigns pool IDs, the removal pass uses only the IDs. It combines the
+volumes of all credited pools and scales them by one factor. Two isolated
+pools with different credit fractions then gain or lose water on every solve.
+
+The following case reproduced the problem using the
+[`section` fixture](../Sources/CLavaForgeCMS/tests/test_water_map.cpp).
+
+1. Build `section({-1, 10, 2, 9, 2})` at sea level 0. The saddle is 9 m high.
+2. Give each 2 m column 10,000 m³ and the saddle zero. Set the basin
+   volume and `state.initial` to 20,000 m³.
+3. Pass `HeldWater{{8 * 16 + 2, 1000}, {8 * 16 + 5, 5000}}` to each solve.
+   Feed the returned state into the next solve without edits or trades.
+
+| Solve | Left pool's own water (m³) | Right pool's own water (m³) | Global error (m³) |
+|---|---:|---:|---:|
+| Initial | 10,000 | 10,000 | 0 |
+| First | 8,462 | 11,538 | ≈0 |
+| Second | 7,278 | 12,722 | ≈0 |
+| Fourth | 5,668 | 14,332 | ≈0 |
+
+On the first solve the combined factor is 20,000 / 26,000. Applying it
+to the left pool's 11,000 m³ leaves just 8,462 m³. The other pool gains
+the difference despite both surfaces remaining below the saddle.
+
+**Fix and test.** Group credits by the resulting pool after filling. Remove
+each pool's own credit from its columns. Account for any excess through
+the actual spill path and avoid charging a disconnected neighbour. Keep
+the global balance assertion and add per-pool checks for 10,000 m³ each
+and stable levels across repeated solves. Also cover a submerged saddle
+where the pools really do join.
+
+**Fixed.** `settleWater` now removes each pool's credit from that pool's
+own columns. Only credit the solve carried over a saddle, which leaves the
+credited pool with less than its credit, comes back from the rest of the
+basin. `CmsWaterBasins.HeldWaterKeepsPoolsApartBelowADrySaddle` is the
+case above: each pool keeps exactly 10,000 m³ over four solves, and over a
+submerged saddle the joined pool keeps its water and a steady level. With
+the old single factor put back, the test fails.
+
+### The rebuild can use an older measurement than the drift check
+
+[`stepFloods`](../Sources/LavaForgeEngine/Engine.swift) reads a
+`Flood` value from the dictionary and updates its local arrays after a
+successful poll. [`tradeWithLakes`](../Sources/LavaForgeEngine/Engine.swift)
+can trigger a rebuild before that value is written back. The drift check
+sees the new arrays, while [`requestWaterMap`](../Sources/LavaForgeEngine/Engine.swift)
+reads the previous arrays from `floods[id]`. This finding follows from the
+call order and still needs an engine-level regression test.
+
+Pass the current measurement explicitly into the rebuild request or publish
+it before scheduling the job. Capture the immutable arrays for the lifetime
+of the asynchronous solve. Test a poll that changes the measurement and
+crosses the 2 cm drift threshold in the same tick. Check both a nonempty
+measurement and a transition to zero. The [C API](../Sources/CLavaForgeCMS/include/lava_forge_cms.h)
+uses `-1` to retain the last measurement and `0` to clear it.
+
+**Fixed.** `tradeWithLakes` passes the measurement it checked drift with
+to `requestWaterMap`, whose job captures the arrays by value. Other
+callers still read `floods[id]`, which is current when they run. The
+engine has no harness to drive `stepFloods`, so the same-tick regression
+test is still open; the change was checked by reading the call order.
+
+## Measured cost of scanning a basin after cancellation
+
+[`lf_cms_water_drift`](../Sources/CLavaForgeCMS/lava_forge_cms.cpp)
+computed the wet area before testing whether the net change is smaller
+than 1 cm³. Move the existing check to the top of the loop. **Done.**
+
+```cpp
+for (const auto& [key, change] : net) {
+  if (std::abs(change) < 1e-6) continue;
+  const auto& basin = water->state.basins[u32(key >> 32)];
+  // Compute the area only for a pool with a measurable change.
+}
+```
+
+A temporary C++ microbenchmark compared the staged function with a copy
+that moved only this check. Each call used one pool and one held cell.
+A withdrawal of 1 m³ was exactly offset by 1 m³ held. Both versions
+returned zero drift.
+
+| Basin | Staged time per call | Early check | Speedup |
+|---|---:|---:|---:|
+| 1,024 synthetic columns | 834 ns | 67 ns | 12× |
+| 1,891 columns, largest basin in ForgeTerrain's `Synthetic.planet` | 1.48 µs | 67 ns | 22× |
+| 65,536 synthetic columns | 50.3 µs | 67 ns | 750× |
+
+For the largest case, three runs of 20,000 calls gave these averages.
+The cache counters are totals per run. Allocation counts are per call.
+
+| Metric | Staged | Early check |
+|---|---:|---:|
+| L1 data-cache load misses | 657,343,340 | 577,640 |
+| Generic `cache-misses` event | 14,149,126 | 170,209 |
+| Calls to `operator new` | 2 | 2 |
+| Requested bytes | 368 | 368 |
+
+The test used an AMD Ryzen 7 5800H, GCC 16.2.1 and the Meson CMS test
+flags (`-O2`). It warmed the column index before timing, counted C++
+allocations in the loop and sampled user-space events with `perf stat`
+pinned to CPU 4. The temporary harness is outside the repository.
+
+This isolates the cancellation case. A nonzero change still requires the
+area scan. A larger allocation count or a larger pool can change the cost
+substantially. Full editor frame times and GPU readback latency remain
+unmeasured.
+
+## Reduce work on the engine thread
+
+### Check the cooldown before calculating drift
+
+[`tradeWithLakes`](../Sources/LavaForgeEngine/Engine.swift) runs even
+for sleeping floods. It checks the two-second cooldown after calculating
+drift. Keep applying queued trades as soon as the water snapshot is safe
+to mutate, then check whether a solve is eligible before calculating drift.
+
+**Done** for the cooldown: trades are still applied every frame, and the
+drift is only computed once a solve could be asked for. Caching the
+result, below, is not done.
+
+Track changes to trades, held measurements and accepted snapshots. Reuse
+the last drift result while those inputs are unchanged. Retain a pending
+check through the cooldown so a quiet flood can still trigger its rebuild
+when the deadline passes. Preserve the volume-based fallback for surface
+flow, which reports `-1` for drift.
+
+### Maintain a compact per-pool ledger
+
+Each drift call copies `traded`, merges `heldAtSolve`, looks up four
+corners per held cell and scans the enclosing basin for each affected pool.
+The existing [`cms::HashMap`](../Sources/CLavaForgeCMS/voxel/cms/types.hpp)
+uses `ankerl::unordered_dense`. Reducing how often the engine probes and
+copies it is the first optimization to try.
+
+Assign compact pool indices for the lifetime of one accepted solve.
+Keep a unique list of affected pools, including pools whose held water
+has just disappeared. A possible layout and drift loop follow.
+
+```cpp
+struct PoolLedger {
+  double wetArea;
+  double traded;
+  double heldAtSolve;
+  double heldNow;
+};
+
+std::vector<PoolLedger> pools;
+std::vector<u32> activePools;
+
+float most = 0;
+for (u32 id : activePools) {
+  const auto& p = pools[id];
+  const double change = p.traded + p.heldAtSolve - p.heldNow;
+  if (std::abs(change) < 1e-6) continue;
+  if (!(p.wetArea > 0)) return INFINITY;
+  most = std::max(most, float(std::abs(change) / p.wetArea));
+}
+```
+
+Compute the effective area during the solve and update it when a column
+wets or dries. Include pools whose entire visible depth belongs to the
+flood. Refresh held totals on a new measurement or a change in cell
+ownership. The wettest corner can change after a trade. Rebuild indices
+when the map changes because pool IDs are local to a solve.
+
+The target is zero allocations for steady-state drift and one contiguous
+pass over affected pools. Compare the result against the original area
+scan for partial pools, dry pools, held-only pits and cells on pool edges.
+
+### Batch compatible withdrawals
+
+[`lf_cms_water_exchange`](../Sources/CLavaForgeCMS/lava_forge_cms.cpp)
+scans the basin once to total the selected pool and again to scale its
+columns. A hundred withdrawals from one pool in a 50,000-column basin can
+visit 10 million columns.
+
+Group compatible withdrawals by pool and apply one scale factor per group.
+Keep deposits on their receiving columns. Preserve ordering when a deposit,
+a depletion or a change of corner ownership affects the next withdrawal.
+Compare with sequential execution for overdrafts, mixed trades and edits
+that split a lake.
+
+If scans still dominate, evaluate a lazy multiplier per pool. Materialize
+column volumes before remapping, checkpointing or any consumer that reads
+individual volumes. This adds bookkeeping to every such reader and needs
+separate validation.
+
+## Improve tile locality and reduce GPU readback
+
+### Store overlap data only where needed
+
+The [new tile fields](../Sources/CLavaForgeCMS/voxel/cms/layered_flow.hpp)
+add four 256-element arrays. The mask costs 256 bytes and the key, level
+and bed cost 1,024 bytes each. That is **3,328 bytes per tile**, or
+31.7 MiB across 10,000 tiles, excluding the flag and padding. Dry tiles
+pay the same cost.
+
+**Done, more simply.** Each tile now keeps only a `std::bitset` of the
+columns with solver water under a reservoir: 32 bytes. When measuring,
+`heldByReservoirs` asks the reservoir function for those columns again.
+It is the same function until the next `setReservoir3D`, which refreshes
+the mask. The sparse layout below stays an option if the boundary pass or
+the measurement shows up in profiles.
+
+Measure the fraction of tiles and columns that overlap a reservoir.
+For sparse coverage, keep records in tile and column order.
+
+```cpp
+struct LakeOverlap {
+  u32 column;
+  u32 key;
+  float level;
+  float bed;
+};
+
+struct LakeTile {
+  u32 tileId;
+  u32 firstOverlap;
+  u32 overlapCount;
+};
+
+std::vector<LakeTile> lakeTiles;
+std::vector<LakeOverlap> overlaps;
+```
+
+Iterate over these records during measurement. Update affected ranges
+when terrain or reservoir boundaries change. For dense coverage, compare
+with a fixed-size block allocated only for participating tiles.
+
+Two smaller changes can be tested independently.
+
+- Compute `under` inside the existing [boundary pass](../Sources/CLavaForgeCMS/voxel/cms/layered_flow.cpp)
+  once the layer's final boundary status is known. Include the early
+  `continue` for live lake layers.
+- In [`heldByReservoirs`](../Sources/CLavaForgeCMS/voxel/cms/layered_flow.cpp),
+  stop at the first invalid slot. Valid layers occupy a contiguous prefix,
+  as the GPU download path already assumes. **Done**, in the boundary
+  pass's mask loop too.
+
+### Gather only the quantities used by the measurement
+
+[`GpuLayeredFlow::download`](../Sources/CLavaForgeCMS/voxel/cms/gpu_layered_flow.cpp)
+copies 16 KiB of layer state and 8 KiB of portal flux per selected tile.
+That is **23.4 MiB per 1,000 tiles**, plus CPU writes into tile structures.
+The overlap calculation needs only `waterQ` from the dynamic state.
+
+First try gathering those quantities into a compact staging buffer.
+A dedicated measurement must leave the tile marked GPU-resident if its
+other CPU fields are still stale. For larger workloads, upload the overlap
+list, compute the intersecting volume on the GPU and reduce by reservoir
+key. Read back compact totals or partial sums. Check numerical agreement
+with the CPU and retain exact accounting for exchanged water.
+
+The [pit test](../Sources/CLavaForgeCMS/tests/test_layered_flow.cpp)
+calls `syncToCpu()` before measuring. Add a measurement immediately after
+`advance()`, before any helper that synchronizes tiles. Compare it with
+the fully synchronized result and the expected 96 m³. Include a dry
+transition to catch stale CPU state.
+
+**Done.** The test now measures straight after `advance()`. It then
+lowers the lake to 1 m. The pit drains back to it, and the measurement
+must fall to 16 m³, though the tiles were last read back at 6 m. With the
+measurement's own download removed, the GPU run fails.
+
+## Remaining allocation work
+
+| Source | Suggested change |
+|---|---|
+| [Basin credits](../Sources/CLavaForgeCMS/voxel/cms/water_basins.cpp) | Skip credit storage when there is no eligible input. Replace nested vectors with a flat list grouped by basin, then by resulting pool. |
+| [Pool markers](../Sources/CLavaForgeCMS/voxel/cms/water_basins.cpp) | Retain scratch capacity across basins. If clearing dominates, use generation counters with a reset on wraparound. **Done:** per-pool credit and totals reuse one pair of vectors across basins. |
+| [Held input](../Sources/CLavaForgeCMS/lava_forge_cms.cpp) | Reserve `held_count` before copying. A pair of read-only spans can remove the copy if the caller retains both arrays throughout the call. |
+| [Column lookup](../Sources/CLavaForgeCMS/lava_forge_cms.cpp) | Reserve the total column count before indexing. Compare lazy construction with building the index on the solve worker while ownership is available. |
+| [Measurement scratch](../Sources/CLavaForgeCMS/voxel/cms/layered_flow.cpp) | Reuse tile IDs, download IDs, aggregation storage and output capacity within the owning worker. |
+| [Queued trades](../Sources/LavaForgeEngine/Engine.swift) | Test `removeAll(keepingCapacity: true)`. Profile Swift copy-on-write because the dictionary also retains the original `Flood` value. |
+| [Held snapshots](../Sources/LavaForgeEngine/Engine.swift) | If copying is significant, share an immutable reference-counted snapshot across Swift and C++. The borrowed C pointers expire at the next step. |
+
+## Verification plan
+
+The review run passed 40 focused tests with the following commands. After
+the fixes, the water suites (`CmsLayeredFlow`, `CmsHybridWater`,
+`CmsMpmSplash`, `CmsWater*`, `CmsFlood`, `CmsVolume*` and the pipe network)
+pass 131 tests.
+
+```sh
+ninja -C build Sources/CLavaForgeCMS/cms_tests
+build/Sources/CLavaForgeCMS/cms_tests \
+  --gtest_filter='CmsWater*:CmsLayeredFlow.*Pit*:*CmsWaterExchange*'
+```
+
+The disconnected-pool and resident GPU cases are added. The same-tick
+snapshot case needs an engine harness. For each optimization, compare the same inputs before and after
+in an optimized build. Record the work counts alongside timings.
+
+| Workload | What to record |
+|---|---|
+| Sleeping flood and cancelling shoreline trades | Drift calls, allocations, columns visited, L1 load misses and rebuild count |
+| Sustained withdrawals from one lake | Exchanges, unique pools, full basin scans and engine-thread time |
+| Large dry region and dense lake coverage | Host bytes per tile, overlap density, boundary rebuild time and scratch capacity |
+| Resident pit and many overlapping tiles | Readback bytes, GPU waits, CPU copy time and held volume per cell |
+| Terrain edit during an asynchronous solve | Measurement used by drift and solve, per-pool volumes, accepted map and global error |
+
+Use the existing Tracy zones `Engine: trade with lakes` and `CMS hybrid held`
+to connect the isolated measurements to editor behaviour. Check frame
+time percentiles as well as average cost because held measurements occur
+about once per simulated second and immediately after lake changes.

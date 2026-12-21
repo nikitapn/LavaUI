@@ -772,6 +772,9 @@ struct LFCmsWater {
   // Net m³ each pool has traded since this water was solved, keyed by
   // basin << 32 | pool, for lf_cms_water_drift.
   cms::HashMap<u64, double> traded;
+  // m³ of the flood's water in each pool's depth that this solve counted
+  // (lf_cms_ground_water's held), by the same key.
+  cms::HashMap<u64, double> heldAtSolve;
   std::vector<u8> atlas;
   std::vector<LFCmsVertex> vertices;
   std::vector<u32> indices;
@@ -999,9 +1002,47 @@ int32_t lf_cms_water_moving(const LFCmsWater* water) {
   return water && water->flow && water->flow->moving();
 }
 
+namespace {
+// The column a map cell's water belongs to, as (basin, column): its wettest
+// corner's, which sets the cell's level (WaterMap::level), else any of its
+// corners' in a basin, to receive water. Null for the sea and dry land.
+const std::pair<u32, u32>* waterColumnAt(LFCmsWater& water, u32 cell, bool* wet = nullptr) {
+  const u32 n = water.change.cells;
+  if (!n || cell >= 6u * n * n) return nullptr;
+  auto& state = water.state;
+  if (!water.indexed) {
+    for (u32 b = 0; b < state.basins.size(); ++b)
+      for (u32 k = 0; k < state.basins[b].columns.size(); ++k)
+        water.columnOf.emplace(state.basins[b].columns[k].slot, std::pair{b, k});
+    water.indexed = true;
+  }
+  const cms::water::Lattice lat{n, n + 1};
+  const u32 face = cell / (n * n), j = cell / n % n, i = cell % n;
+  const std::pair<u32, u32>* best = nullptr;
+  double top = -INFINITY;
+  for (u32 c = 0; c < 4; ++c) {
+    const auto it = water.columnOf.find(u32(lat.slot(face, i + (c & 1), j + (c >> 1))));
+    if (it == water.columnOf.end()) continue;
+    const auto& col = state.basins[it->second.first].columns[it->second.second];
+    const double t = col.volume > 0 ? col.bed + col.volume / col.area : -1e30;
+    if (!best || t > top) best = &it->second, top = t;
+  }
+  if (wet) *wet = best && top > -1e30;
+  return best;
+}
+
+// lf_cms_water_drift's key for the pool a cell's water belongs to.
+std::optional<u64> waterPoolAt(LFCmsWater& water, u32 cell) {
+  const auto* at = waterColumnAt(water, cell);
+  if (!at) return std::nullopt;
+  return u64(at->first) << 32 | water.state.basins[at->first].columns[at->second].pool;
+}
+} // namespace
+
 LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
-                                const LFCmsWater* previous, float progress, uint32_t flags, char* error,
-                                size_t error_capacity) {
+                                const LFCmsWater* previous, float progress, uint32_t flags,
+                                const uint32_t* held_cells, const double* held_volumes, uint32_t held_count,
+                                char* error, size_t error_capacity) {
   try {
     if (!ground) throw std::invalid_argument("missing ground");
     if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
@@ -1009,10 +1050,17 @@ LFCmsWater* lf_cms_ground_water(const LFCmsGround* ground, double sea_level,
     water->planet = ground->planet;
     if (previous && (previous->planet != ground->planet || previous->state.seaLevel != float(sea_level) ||
                      previous->state.cells != ground->ground.cells())) previous = nullptr;
-    auto snapshot = cms::settleWater(ground->ground, sea_level, previous ? &previous->state : nullptr);
+    cms::HeldWater held;
+    if (held_cells && held_volumes)
+      for (u32 k = 0; k < held_count; ++k) held.emplace_back(held_cells[k], held_volumes[k]);
+    auto snapshot = cms::settleWater(ground->ground, sea_level, previous ? &previous->state : nullptr, &held);
     water->state = std::move(snapshot.state);
     water->change = cms::changeWater(previous && !previous->change.to.empty() ? &previous->change : nullptr, progress, std::move(snapshot.map),
                                      cms::cellBeds(ground->ground), !(flags & LF_CMS_WATER_WET_AT_ONCE));
+    // settleWater counts held water only against a previous state.
+    if (previous)
+      for (const auto& [cell, volume] : held)
+        if (const auto key = waterPoolAt(*water, cell)) water->heldAtSolve[*key] += volume;
     return publishWater(std::move(water), ground->ground.radius());
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
@@ -1043,27 +1091,10 @@ int32_t lf_cms_water_exchange(LFCmsWater* water, const LFCmsGround* ground, uint
     return water->flow->exchange(ground ? &ground->ground : nullptr, face, i, j, volume) ? 1 : 0;
   }
   auto& state = water->state;
-  if (!water->indexed) {
-    for (u32 b = 0; b < state.basins.size(); ++b)
-      for (u32 k = 0; k < state.basins[b].columns.size(); ++k)
-        water->columnOf.emplace(state.basins[b].columns[k].slot, std::pair{b, k});
-    water->indexed = true;
-  }
-  // The cell's water is its wettest corner's (WaterMap::level): the column
-  // standing highest, or any column of a basin to receive water.
-  const cms::water::Lattice lat{n, n + 1};
-  const u32 face = cell / (n * n), j = cell / n % n, i = cell % n;
-  const std::pair<u32, u32>* best = nullptr;
-  double top = -INFINITY;
-  for (u32 c = 0; c < 4; ++c) {
-    const auto it = water->columnOf.find(u32(lat.slot(face, i + (c & 1), j + (c >> 1))));
-    if (it == water->columnOf.end()) continue;
-    const auto& col = state.basins[it->second.first].columns[it->second.second];
-    const double t = col.volume > 0 ? col.bed + col.volume / col.area : -1e30;
-    if (!best || t > top) best = &it->second, top = t;
-  }
+  bool wet = false;
+  const std::pair<u32, u32>* best = waterColumnAt(*water, cell, &wet);
   const float level = water->change.to[cell];
-  if (!best || (top <= -1e30 && volume > 0)) {
+  if (!best || (!wet && volume > 0)) {
     if (std::isinf(level) || level != state.seaLevel) return 0;
     (volume > 0 ? state.oceanIn : state.oceanOut) += std::abs(volume);
     state.volumetric += volume;
@@ -1095,23 +1126,33 @@ int32_t lf_cms_water_exchange(LFCmsWater* water, const LFCmsGround* ground, uint
   return 1;
 }
 
-float lf_cms_water_drift(const LFCmsWater* water) {
+float lf_cms_water_drift(LFCmsWater* water, const uint32_t* held_cells, const double* held_volumes,
+                         uint32_t held_count) {
   if (!water) return 0;
   if (water->flow) return -1;
+  // A pool falls by what it traded away, and rises by water the flood came
+  // to hold in its depth since the solve: a pit at the shore filling from
+  // the lake moves both alike, and the level shown stays right.
+  cms::HashMap<u64, double> net = water->traded;
+  for (const auto& [key, volume] : water->heldAtSolve) net[key] += volume;
+  if (held_cells && held_volumes)
+    for (u32 k = 0; k < held_count; ++k)
+      if (const auto key = waterPoolAt(*water, held_cells[k])) net[*key] -= held_volumes[k];
   float most = 0;
-  for (const auto& [key, net] : water->traded) {
+  for (const auto& [key, change] : net) {
+    // Below a cubic centimetre is rounding, not a change: skip the scan.
+    if (std::abs(change) < 1e-6) continue;
     const auto& basin = water->state.basins[u32(key >> 32)];
     const u32 pool = u32(key);
     // The pool's surface: the columns it still wets. One left dry by the
-    // trade has moved as far as can be seen.
+    // trade has moved as far as can be seen. A pool all of whose water is
+    // the flood's (a pit) holds none of its own, yet stands at its level.
+    const bool held = water->heldAtSolve.contains(key);
     double area = 0;
     for (const auto& c : basin.columns)
-      if (c.pool == pool && c.volume > 0) area += c.area;
-    if (!(area > 0)) {
-      if (net != 0) return INFINITY;
-      continue;
-    }
-    most = std::max(most, float(std::abs(net) / area));
+      if (c.pool == pool && (c.volume > 0 || held)) area += c.area;
+    if (!(area > 0)) return INFINITY;
+    most = std::max(most, float(std::abs(change) / area));
   }
   return most;
 }
@@ -1227,6 +1268,12 @@ struct LFCmsFlood {
   std::unique_ptr<cms::GpuFloodDraw> draw;
   std::vector<u32> exchangeCells;
   std::vector<double> exchangeVolumes;
+  // The flood's own water in lakes' depth per map cell (lf_cms_flood_held),
+  // measured after new lakes and about once a second: it reads tiles back.
+  std::vector<u32> heldCells;
+  std::vector<double> heldVolumes;
+  bool heldMeasured = false;
+  u64 heldTick = 0;
 
   bool busy() const {
     return (job.valid() && job.wait_for(std::chrono::seconds(0)) != std::future_status::ready) ||
@@ -1689,7 +1736,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
               if (cell == ~size_t(0)) return std::nullopt;
               const float level = lakes->map.level[cell];
               if (!std::isfinite(level)) return std::nullopt;
-              return cms::LayeredFlow::Standing{u32(cell), double(level), double(lakes->bed[cell]) - kBedMargin};
+              const double bed = lakes->bed[cell];
+              return cms::LayeredFlow::Standing{u32(cell), double(level), bed - kBedMargin, bed};
             }, std::move(filter));
           } else {
             hw.setReservoir3D({});
@@ -1736,6 +1784,21 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           if (v == 0.0) continue;
           flood->exchangeCells.push_back(cell);
           flood->exchangeVolumes.push_back(v);
+        }
+        // What the flood holds in the lakes' depth moves only as fast as
+        // they fill a pit, and measuring reads tiles back: once a second,
+        // and at once when the lakes change under it.
+        const u64 heldEvery = std::max<u64>(1, u64(std::lround(1.0 / hw.settings().tick)));
+        flood->heldMeasured = lakes || flood->tick >= flood->heldTick + heldEvery;
+        if (flood->heldMeasured) {
+          ZoneScopedN("CMS hybrid held");
+          flood->heldTick = flood->tick;
+          flood->heldCells.clear();
+          flood->heldVolumes.clear();
+          for (const auto& [cell, v] : hw.swe().heldByReservoirs()) {
+            flood->heldCells.push_back(cell);
+            flood->heldVolumes.push_back(v);
+          }
         }
 
         // Mesh on the GPU when the renderer can take a publication; the CPU
@@ -2121,6 +2184,13 @@ int32_t lf_cms_flood_activate(LFCmsFlood* flood, const float lo[3], const float 
   flood->activations.push_back({vec3(lo[0] - margin, lo[1] - margin, lo[2] - margin),
                                 vec3(hi[0] + margin, hi[1] + margin, hi[2] + margin)});
   return 1;
+}
+
+int32_t lf_cms_flood_held(const LFCmsFlood* flood, const uint32_t** out_cells, const double** out_volumes) {
+  const bool ok = flood && !flood->busy() && flood->heldMeasured;
+  if (out_cells) *out_cells = ok ? flood->heldCells.data() : nullptr;
+  if (out_volumes) *out_volumes = ok ? flood->heldVolumes.data() : nullptr;
+  return ok ? int32_t(flood->heldCells.size()) : -1;
 }
 
 uint32_t lf_cms_flood_exchange(const LFCmsFlood* flood, const uint32_t** out_cells,

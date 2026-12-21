@@ -172,7 +172,10 @@ int32_t lf_cms_ground_follow(LFCmsGround *ground, LFCmsVolume *volume);
 /// redistribute finite volumes over edits. Pass the last accepted snapshot
 /// for the same planet, resolution and sea level to carry volumes forward.
 /// Only the visual transition starts at the interpolated progress (0..1).
-/// `flags` is 0 or LF_CMS_WATER_WET_AT_ONCE.
+/// `flags` is 0 or LF_CMS_WATER_WET_AT_ONCE. `held_cells`/`held_volumes`
+/// (may be NULL) are lf_cms_flood_held's last answer: m³ per map cell a
+/// flood holds of its own in the lakes' depth. The levels count it, so a
+/// pit dug at a shore and filled from the lake is not paid for twice.
 /// Reads both handles without modifying them. Call off the render thread.
 /// Returns NULL with a diagnostic in error on failure.
 typedef struct LFCmsWater LFCmsWater;
@@ -184,6 +187,7 @@ typedef struct LFCmsWater LFCmsWater;
 #define LF_CMS_WATER_WET_AT_ONCE 1u
 LFCmsWater *lf_cms_ground_water(const LFCmsGround *ground, double sea_level,
                                 const LFCmsWater *previous, float progress, uint32_t flags,
+                                const uint32_t *held_cells, const double *held_volumes, uint32_t held_count,
                                 char *error, size_t error_capacity);
 /// Experimental CPU surface solver. Carry volume and momentum forward from
 /// the last accepted flow snapshot. One tick is 50 ms. Zero applies terrain
@@ -368,6 +372,13 @@ int32_t lf_cms_flood_activate(LFCmsFlood *flood, const float lo[3], const float 
 /// lf_cms_water_exchange. Borrowed until the next step; 0 for none.
 uint32_t lf_cms_flood_exchange(const LFCmsFlood *flood, const uint32_t **out_cells,
                                const double **out_volumes);
+/// The flood's own water standing in the lakes' depth, per map cell in m³:
+/// between a lake cell's bed and its level, as in a pit dug at the shore
+/// that the flood filled from the lake. Keep the latest answer and pass it
+/// to lf_cms_ground_water and lf_cms_water_drift. Measured after new lakes
+/// and about once a second; -1 when the last step did not measure (keep the
+/// previous answer), else the count, possibly 0. Borrowed until the next step.
+int32_t lf_cms_flood_held(const LFCmsFlood *flood, const uint32_t **out_cells, const double **out_volumes);
 
 /// Hand `volume` m³ of the water standing over map cell `cell` (as
 /// lf_cms_water_atlas lays cells out: (face * cells + j) * cells + i) to the
@@ -384,9 +395,12 @@ int32_t lf_cms_water_exchange(LFCmsWater *water, const LFCmsGround *ground, uint
 /// solved have moved its lakes: the largest change in metres of any pool's
 /// level, by the net volume it traded over the area it covers. Trades in
 /// and out of one pool cancel, so a flood lapping at a shore asks for no
-/// new solve while one draining a pond does. -1 for surface flow (W2),
+/// new solve while one draining a pond does. Water the flood came to hold
+/// in a pool's depth since the solve (`held_*`, lf_cms_flood_held's latest
+/// answer, may be NULL) counts as still in it. -1 for surface flow (W2),
 /// which has no pools to measure.
-float lf_cms_water_drift(const LFCmsWater *water);
+float lf_cms_water_drift(LFCmsWater *water, const uint32_t *held_cells, const double *held_volumes,
+                         uint32_t held_count);
 
 typedef struct LFCmsRecipe LFCmsRecipe;
 LFCmsRecipe *lf_cms_recipe_load(const char *path, char *error, size_t error_capacity);
