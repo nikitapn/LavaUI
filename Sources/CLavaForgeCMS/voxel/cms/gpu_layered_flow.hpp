@@ -10,6 +10,7 @@
 #include "voxel/cms/layered_flow.hpp"
 #include "voxel/cms/volume_surface.hpp"
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <vector>
@@ -84,6 +85,10 @@ private:
   void bindAll();
   void submit(VkCommandBuffer cmd);
   void tick(LayeredFlow& flow);
+  static constexpr u32 kStrides = 4;      // local steps up to 1 << (kStrides - 1) substeps long
+  static constexpr u32 kStrideShift = 28; // layered_flow.comp's, in the awake flags
+  void planLocalSteps(const LayeredFlow& flow, std::vector<u32>& active, std::vector<u32>& awakeFlags, u32& substeps,
+                      std::array<u32, kStrides>& runCount) const;
   void initMesh();
   void submitSignal(VkCommandBuffer cmd, VkSemaphore signal);
 

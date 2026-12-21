@@ -1543,6 +1543,10 @@ LFCmsFlood* lf_cms_flood_create(LFCmsVolume* vol, double spacing, int32_t use_gp
     cms::HybridWater::Settings hs;
     hs.spacing = spacing;
     hs.mpmDx = float(std::clamp(0.5 * spacing, 0.25, 1.0));
+    // Calm water takes fewer, longer steps; LAVA_FORGE_WATER_LOCAL_STEPS=0
+    // steps it all alike, to compare.
+    const char* localSteps = std::getenv("LAVA_FORGE_WATER_LOCAL_STEPS");
+    hs.localSteps = !(localSteps && localSteps[0] == '0');
     hs.planet = vol->field.isPlanet();
     hs.planetRadius = vol->field.planetRadius();
     const float ext = vol->field.extent();

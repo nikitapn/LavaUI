@@ -61,6 +61,7 @@ HybridWater::HybridWater(DensityFn density, Settings settings, const ComputeCont
   ls.planetRadius = set_.planetRadius;
   ls.planetFaceTiles = set_.planetFaceTiles;
   ls.filmLifetime = set_.filmLifetime;
+  ls.localSteps = set_.localSteps;
   ls.emitDrops = (ctx != nullptr && ctx->device != VK_NULL_HANDLE);
   swe_ = std::make_unique<LayeredFlow>(density_, ls);
   initGpu(ctx);
@@ -78,6 +79,7 @@ HybridWater::HybridWater(LayeredFlow::ColumnFn columns, DensityFn sdfForMpm, Set
   ls.planetRadius = set_.planetRadius;
   ls.planetFaceTiles = set_.planetFaceTiles;
   ls.filmLifetime = set_.filmLifetime;
+  ls.localSteps = set_.localSteps;
   ls.emitDrops = (ctx != nullptr && ctx->device != VK_NULL_HANDLE);
   swe_ = std::make_unique<LayeredFlow>(std::move(columns), ls);
   initGpu(ctx);

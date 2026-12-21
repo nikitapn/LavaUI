@@ -21,6 +21,12 @@
 //   P_SEAM_ADVECT the same for seam faces, coloured so no two touch one layer
 //   P_SUMMARY     once a tick: films soak in, totals and sleep stats per tile
 //
+// Local steps (LayeredFlow::Settings::localSteps): a calm tile runs only every
+// 2nd, 4th... substep, with a step as many times longer. Active tiles are
+// listed fastest first, so each substep dispatches a prefix of the list.
+// A face between two tiles moves water only when both run (faceStep), over
+// the slower one's step, so both still book the same whole quanta.
+//
 // Every buffer layout here is mirrored by a struct in gpu_layered_flow.cpp.
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
@@ -162,8 +168,9 @@ layout(std430, binding = 4) buffer LayerStateBuf        { LayerState layerState[
 layout(std430, binding = 5) buffer BoundaryBuf          { Boundary boundary[]; };
 layout(std430, binding = 6) buffer PortalGeoBuf         { vec4 portalRaw[]; };
 layout(std430, binding = 7) buffer PortalFluxBuf        { float portalFlux[]; };
-// [0 .. activeTiles-1]: active tile ids; [totalTiles + tile]: 1 + its index in
-// the active list if awake, 0 if asleep.
+// [0 .. activeTiles-1]: active tile ids; [totalTiles + tile]: 0 if asleep, else
+// 1 + its index in the active list, with log2 of the substeps between its
+// steps from bit kStrideShift up.
 layout(std430, binding = 8) readonly buffer ActiveBuf   { uint activeList[]; };
 // The only thing read back each tick besides the drops.
 layout(std430, binding = 9) buffer SummaryBuf {
@@ -243,6 +250,20 @@ void countDispersed(uint q) {
 }
 
 // ---- Indexing ---------------------------------------------------------------
+
+const uint kStrideShift = 28u;
+const uint kSlotMask = (1u << kStrideShift) - 1u;
+
+// The step of the face being worked on (s): dt, or longer between calm tiles.
+float stepDt;
+
+// Whether the face between two awake tiles moves water this substep; sets its
+// step. Between tiles of different strides that is the slower one's.
+bool faceStep(uint a, uint b) {
+  uint k = max(activeList[totalTiles + a], activeList[totalTiles + b]) >> kStrideShift;
+  stepDt = dt * float(1u << k);
+  return (pc.substep & ((1u << k) - 1u)) == 0u;
+}
 
 bool tileAwake(int tile) {
   return tile >= 0 && activeList[totalTiles + uint(tile)] != 0u;
@@ -362,10 +383,10 @@ FaceOpening openFace(LayerGeo gA, float headA, LayerGeo gB, float headB, float s
 // gravity on the head difference, linear plus Manning drag, and a cap at
 // orifice speed. `area` is the wetted face area.
 float faceFlux(float qPrev, float area, float spacing, FaceOpening f) {
-  float qStar = qPrev + dt * gravity * area * (f.dH / spacing);
+  float qStar = qPrev + stepDt * gravity * area * (f.dH / spacing);
   float vEst = abs(qStar) / max(area, 1e-6);
   float quadDrag = manning2 * gravity * vEst / pow(max(f.hEff, 0.05), 4.0 / 3.0);
-  float qNew = qStar / (1.0 + dt * (drag + quadDrag));
+  float qNew = qStar / (1.0 + stepDt * (drag + quadDrag));
   float vCap = min(speedLimit, orificeCd * sqrt(2.0 * gravity * max(abs(f.dH), f.hEff)));
   float qCap = area * vCap;
   return clamp(qNew, -qCap, qCap);
@@ -432,7 +453,7 @@ float advectedFlux(float qPrev, float area, float h, uint axis, TileMeta tm, uin
     if ((fromLow ? portalLayerB(packed) : portalLayerA(packed)) != layer) continue;
     float d = layerDepth(uint(depthAt.tile), depthAt.col, layer);
     float uUp = clamp(portalPrev[pi] / (h * max(d, 0.05)), -speedLimit, speedLimit);
-    float a = min(abs(uF) * dt / h, 1.0);
+    float a = min(abs(uF) * stepDt / h, 1.0);
     return (uF - a * (uF - uUp)) * area;
   }
   return qPrev;
@@ -448,6 +469,7 @@ void fluxPass(uint tid, uint lx, uint lz, uint col) {
       for (uint p = 0u; p < kMaxPortals; ++p) portalFlux[portalIndex(tid, axis, col, p)] = 0.0;
       continue;
     }
+    if (!faceStep(tid, uint(across.tile))) continue;
     for (uint p = 0u; p < kMaxPortals; ++p) {
       uint pi = portalIndex(tid, axis, col, p);
       Portal portal = loadPortal(pi);
@@ -486,26 +508,26 @@ void scalePass(uint tid, uint lx, uint lz, uint col) {
   for (uint axis = 0u; axis < 2u; ++axis) {
     // Faces this column owns: it pays when the flux is positive.
     Column up = upperNeighbour(tm, tid, lx, lz, axis);
-    if (tileAwake(up.tile)) {
+    if (tileAwake(up.tile) && faceStep(tid, uint(up.tile))) {
       for (uint p = 0u; p < kMaxPortals; ++p) {
         uint pi = portalIndex(tid, axis, col, p);
         uint packed = portalPacked(pi);
         if (!portalValid(packed)) break;
         float q = portalFlux[pi];
-        if (q > 0.0) totalOut[portalLayerA(packed)] += q * dt * invQuantum;
+        if (q > 0.0) totalOut[portalLayerA(packed)] += q * stepDt * invQuantum;
       }
     }
   }
   for (uint axis = 0u; axis < 2u; ++axis) {
     // Faces the low neighbour owns: this column (side B) pays when negative.
     Column low = lowerNeighbour(tm, tid, lx, lz, axis);
-    if (!tileAwake(low.tile)) continue;
+    if (!tileAwake(low.tile) || !faceStep(tid, uint(low.tile))) continue;
     for (uint p = 0u; p < kMaxPortals; ++p) {
       uint pi = portalIndex(uint(low.tile), axis, low.col, p);
       uint packed = portalPacked(pi);
       if (!portalValid(packed)) break;
       float q = portalFlux[pi];
-      if (q < 0.0) totalOut[portalLayerB(packed)] += (-q) * dt * invQuantum;
+      if (q < 0.0) totalOut[portalLayerB(packed)] += (-q) * stepDt * invQuantum;
     }
   }
   for (uint k = 0u; k < kMaxLayers; ++k) {
@@ -540,7 +562,7 @@ Trade tradeFace(uint pi, Portal portal, bool sideA, uint mine, uint myLi, uint t
   if (q == 0.0) return t;
   uint flags = portalFlags(portal.packed);
   bool paying = sideA ? q > 0.0 : q < 0.0;
-  float units = abs(q) * dt * invQuantum;
+  float units = abs(q) * stepDt * invQuantum;
   uint myDrop = sideA ? kPortalDropA : kPortalDropB;
   uint theirDrop = sideA ? kPortalDropB : kPortalDropA;
   if (!paying) {
@@ -576,7 +598,7 @@ void advectPass(uint tid, uint lx, uint lz, uint col) {
   for (uint axis = 0u; axis < 2u; ++axis) {
     // Faces this column owns (side A).
     Column up = upperNeighbour(tm, tid, lx, lz, axis);
-    if (!tileAwake(up.tile)) continue;
+    if (!tileAwake(up.tile) || !faceStep(tid, uint(up.tile))) continue;
     for (uint p = 0u; p < kMaxPortals; ++p) {
       uint pi = portalIndex(tid, axis, col, p);
       Portal portal = loadPortal(pi);
@@ -591,7 +613,7 @@ void advectPass(uint tid, uint lx, uint lz, uint col) {
   for (uint axis = 0u; axis < 2u; ++axis) {
     // Faces the low neighbour owns (this column is side B).
     Column low = lowerNeighbour(tm, tid, lx, lz, axis);
-    if (!tileAwake(low.tile)) continue;
+    if (!tileAwake(low.tile) || !faceStep(tid, uint(low.tile))) continue;
     for (uint p = 0u; p < kMaxPortals; ++p) {
       uint pi = portalIndex(uint(low.tile), axis, low.col, p);
       Portal portal = loadPortal(pi);
@@ -626,11 +648,11 @@ void foldSeamFlux(SeamPortal sp) {
   uint fluxBits = floatBitsToUint(abs(sp.flux));
   if (fluxBits == 0u) return;
   if (sp.tileA >= 0 && uint(sp.tileA) < totalTiles) {
-    uint slot = activeList[totalTiles + uint(sp.tileA)];
+    uint slot = activeList[totalTiles + uint(sp.tileA)] & kSlotMask;
     if (slot != 0u) atomicMax(tiles[slot - 1u].maxFluxBits, fluxBits);
   }
   if (sp.tileB >= 0 && uint(sp.tileB) < totalTiles) {
-    uint slot = activeList[totalTiles + uint(sp.tileB)];
+    uint slot = activeList[totalTiles + uint(sp.tileB)] & kSlotMask;
     if (slot != 0u) atomicMax(tiles[slot - 1u].maxFluxBits, fluxBits);
   }
 }
@@ -646,6 +668,7 @@ void seamFluxPass(uint idx) {
     storeSeamFlux(idx, 0.0);
     return;
   }
+  if (!faceStep(uint(sp.tileA), uint(sp.tileB))) return;
   uint liA = layerIndex(uint(sp.tileA), sp.cols & 0xFFFFu, portalLayerA(sp.packed));
   uint liB = layerIndex(uint(sp.tileB), sp.cols >> 16u, portalLayerB(sp.packed));
   LayerGeo gA = loadLayerGeo(liA);
@@ -672,10 +695,11 @@ void seamAdvectPass(uint idx) {
   float q = sp.flux;
   if ((flags & kPortalValid) == 0u || q == 0.0) return;
   if (!tileAwake(sp.tileA) || !tileAwake(sp.tileB)) return;
+  if (!faceStep(uint(sp.tileA), uint(sp.tileB))) return;
 
   uint liA = layerIndex(uint(sp.tileA), sp.cols & 0xFFFFu, portalLayerA(sp.packed));
   uint liB = layerIndex(uint(sp.tileB), sp.cols >> 16u, portalLayerB(sp.packed));
-  uint want = uint(floor(abs(q) * dt * invQuantum));
+  uint want = uint(floor(abs(q) * stepDt * invQuantum));
   if (want == 0u) return;
 
   bool aToB = q > 0.0;
@@ -837,7 +861,9 @@ void summaryPass(uint tid, uint lx, uint lz, uint col, uint activeIdx) {
   ts.waveBits = floatBitsToUint(wave);
   ts.maxFluxBits = floatBitsToUint(tMaxFlux);
   ts.speedEst = speedEst;
-  ts.maxDh = sSpeeds[0].z;
+  // The change over the tile's last step, as a rate per substep: a calm tile's
+  // longer steps must not keep it awake.
+  ts.maxDh = sSpeeds[0].z / float(1u << (activeList[totalTiles + tid] >> kStrideShift));
   ts.hasTrade = (sMassWet[0].w >> 8u) & 1u;
   tiles[activeIdx] = ts;
   atomicMax(maxWaveBits, ts.waveBits);

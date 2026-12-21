@@ -86,6 +86,11 @@ public:
     double filmLifetime = 0.0;   // s
     double filmDepth = 0.05;     // m: 2 cm left a creeping 2-10 cm tail for minutes
     double filmSpeed = 0.1;      // m/s
+    // GPU only. The fastest water sets the substeps of the whole flood; with
+    // this, tiles whose own waves allow it (and their neighbours') take
+    // fewer, longer ones, up to 8 times. Volume stays exact, but the result
+    // differs a little from the CPU solver's.
+    bool   localSteps = false;
     // Carry each face's velocity from the face upstream of it before gravity
     // and friction act (semi-Lagrangian, along the face's axis). Without it
     // momentum stays on the faces while the water moves on, so water arriving
@@ -197,6 +202,7 @@ public:
     size_t sleepingTiles = 0;
     size_t wetColumns = 0;
     u32    substeps = 0;
+    double tileSteps = 0.0; // tile substeps run last tick over activeTiles * substeps
     double maxSpeed = 0.0;
     float  lastTickMs = 0.0f;
     size_t liveLakeColumns = 0; // lake columns simulated near inflows

@@ -726,6 +726,73 @@ TEST_F(CmsLayeredFlow, StillPondKeepsItsShallowRim) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// Local steps: a 40 m deep tank empties through a gate onto a wide, shallow,
+// calm sheet. The tank's waves set the flood's substeps; with local steps
+// the sheet takes fewer. Every quantum must still be there, and the water
+// must stand where it does without them.
+TEST_F(CmsLayeredFlow, LocalStepsKeepVolumeAndSurface) {
+  REQUIRE_GPU();
+  auto cols = [](const LayeredFlow::TileKey& tk, i32 lx, i32 lz,
+                 LayeredFlow::Interval out[LayeredFlow::kMaxLayers]) -> u32 {
+    const i32 x = tk.tx * LayeredFlow::kTileSide + lx, z = tk.tz * LayeredFlow::kTileSide + lz;
+    const bool tank = x >= 8 && x < 40 && z >= 8 && z < 40;
+    const bool gate = x >= 40 && x < 42 && z >= 20 && z < 28;
+    const bool wall = !tank && x >= 6 && x < 42 && z >= 6 && z < 42;
+    const bool rim = x < 0 || z < 0 || x >= 512 || z >= 512;
+    if (gate) {
+      out[0] = {0.0f, 3.0f};
+      out[1] = {60.0f, LayeredFlow::kSkyCeil};
+      return 2;
+    }
+    out[0] = {wall || rim ? 60.0f : 0.3f * std::sin(0.03f * float(x)) * std::sin(0.03f * float(z)), LayeredFlow::kSkyCeil};
+    return 1;
+  };
+  struct Run {
+    double ms = 0.0, share = 0.0, worst = 0.0, mean = 0.0, max = 0.0;
+    std::vector<double> surface;
+  };
+  Run runs[3]; // off, on, off for one tick more: how much a tick matters
+  for (int r = 0; r < 3; ++r) {
+    LayeredFlow::Settings s;
+    s.sleepTicks = 0;
+    s.localSteps = r == 1;
+    GpuLayeredFlow g(test::headless().ctx);
+    LayeredFlow flow(cols, s);
+    flow.useGpu(&g, true);
+    flow.activateBox(0, 0, 511, 511);
+    flow.fillBox({0, 0, 0}, {512, 1.0, 512});
+    flow.fillBox({8, 1, 8}, {40, 40, 40});
+    const u64 poured = flow.storedQuanta();
+    flow.advance(2);
+    const auto t0 = std::chrono::steady_clock::now();
+    const int ticks = 160 + (r == 2);
+    for (int i = 0; i < ticks; ++i) {
+      flow.advance(1);
+      runs[r].share += flow.stats().tileSteps / ticks;
+      ASSERT_EQ(flow.storedQuanta(), poured) << "tick " << i;
+    }
+    runs[r].ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / ticks;
+    flow.syncToCpu();
+    for (i32 z = 1; z < 512; z += 3)
+      for (i32 x = 1; x < 512; x += 3) runs[r].surface.push_back(flow.surfaceAt(x + 0.5, z + 0.5, 1.0));
+    if (r == 1)
+      std::printf("[local steps] %u substeps at the end, %zu tiles\n", flow.stats().substeps, flow.stats().activeTiles);
+  }
+  for (int r = 1; r < 3; ++r) {
+    for (size_t i = 0; i < runs[0].surface.size(); ++i) {
+      const double d = std::abs(runs[r].surface[i] - runs[0].surface[i]);
+      runs[r].mean += d / double(runs[0].surface.size());
+      runs[r].max = std::max(runs[r].max, d);
+    }
+  }
+  std::printf("[local steps] %.2f -> %.2f ms/tick running %.0f%% of the tile steps; surface off by %.4f m on average, "
+              "%.3f m at most (one tick of time: %.4f, %.3f)\n",
+              runs[0].ms, runs[1].ms, 100.0 * runs[1].share, runs[1].mean, runs[1].max, runs[2].mean, runs[2].max);
+  EXPECT_LT(runs[1].share, 0.7);
+  EXPECT_LT(runs[1].mean, 0.01);
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 TEST_F(CmsLayeredFlow, BenchmarkScreenshot2AndPlanetaryScaleGpu) {
   REQUIRE_GPU();
   // 1) Exact Screenshot 2 scale: 241,867 m^3 tank (110 m x 110 m x 20 m) with wall hole.

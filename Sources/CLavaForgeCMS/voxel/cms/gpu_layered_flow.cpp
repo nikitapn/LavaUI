@@ -513,6 +513,64 @@ void GpuLayeredFlow::advance(LayeredFlow& flow, u32 ticks) {
   flow.stats_.lastTickMs = lastGpuMs_ / float(std::max(ticks, 1u));
 }
 
+// Choose how many substeps apart each active tile runs (its stride, a power
+// of two), raise `substeps` to a multiple of the largest, order the tiles
+// fastest first and store the strides in their awake flags.
+void GpuLayeredFlow::planLocalSteps(const LayeredFlow& flow, std::vector<u32>& active, std::vector<u32>& awakeFlags,
+                                    u32& substeps, std::array<u32, kStrides>& runCount) const {
+  // What each tile needs on its own: from last tick's fastest wave there, a
+  // quarter to spare. Water the CPU has touched since has no such measure.
+  std::vector<u8> own(flow.tiles_.size(), 1u);
+  for (u32 id : active) {
+    const auto& t = flow.tiles_[id];
+    own[id] = u8(t.dirtyState || t.dirtyGeo || !(t.wave > 0.0f) ? substeps
+                                                                : std::min(substeps, flow.substepsFor(1.25 * t.wave)));
+  }
+  // And its neighbours': a wave crosses less than a tile in a tick.
+  std::vector<u8> need = own;
+  for (u32 id : active)
+    for (u32 nb : flow.tiles_[id].near)
+      if (nb != LayeredFlow::kNone) need[id] = std::max(need[id], own[nb]);
+  for (const auto& S : flow.seams_) {
+    if (S.tileA >= own.size() || S.tileB >= own.size()) continue;
+    need[S.tileA] = std::max(need[S.tileA], own[S.tileB]);
+    need[S.tileB] = std::max(need[S.tileB], own[S.tileA]);
+  }
+
+  std::array<u32, LayeredFlow::kMaxSubsteps + 1> tilesNeeding{};
+  for (u32 id : active) ++tilesNeeding[need[id]];
+  const auto strideFor = [](u32 steps, u32 needed, u32 maxLog) {
+    u32 k = 0;
+    while (k < maxLog && (steps >> (k + 1)) >= needed) ++k;
+    return k;
+  };
+  // A larger largest stride rounds the fast tiles' substeps up: take the
+  // cheapest. A substep is worth about 16 tiles in dispatches and barriers.
+  u32 bestSteps = substeps, bestLog = 0;
+  u64 bestCost = u64(active.size() + 16) * substeps;
+  for (u32 k = 1; k < kStrides; ++k) {
+    const u32 steps = (substeps + (1u << k) - 1u) >> k << k;
+    if (steps > LayeredFlow::kMaxSubsteps) break;
+    u64 cost = 16u * steps;
+    for (u32 n = 1; n <= LayeredFlow::kMaxSubsteps; ++n)
+      cost += u64(tilesNeeding[n]) * (steps >> strideFor(steps, n, k));
+    if (cost < bestCost) bestCost = cost, bestSteps = steps, bestLog = k;
+  }
+  if (!bestLog) return;
+  substeps = bestSteps;
+
+  std::array<std::vector<u32>, kStrides> byStride;
+  for (u32 id : active) byStride[strideFor(substeps, need[id], bestLog)].push_back(id);
+  active.clear();
+  for (u32 k = 0; k < kStrides; ++k) {
+    for (u32 id : byStride[k]) {
+      active.push_back(id);
+      awakeFlags[id] = u32(active.size()) | (k << kStrideShift);
+    }
+    runCount[k] = u32(active.size());
+  }
+}
+
 void GpuLayeredFlow::tick(LayeredFlow& flow) {
   flow.ensureHalos();
   const u32 count = u32(flow.tiles_.size());
@@ -585,7 +643,12 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
                     maxRoofH > 0.0 ? std::sqrt(set.gravity * maxRoofH / aEff) : 0.0);
   }
   const double dtMax = set.cfl * set.spacing / std::max(cMax, 1.0);
-  const u32 substeps = std::clamp(u32(std::ceil(set.tick / dtMax - 1e-9)), 1u, LayeredFlow::kMaxSubsteps);
+  u32 substeps = std::clamp(u32(std::ceil(set.tick / dtMax - 1e-9)), 1u, LayeredFlow::kMaxSubsteps);
+  // Active tiles that run on a substep divisible by 1 << k, and no higher
+  // power: the first runCount[k] of the list.
+  std::array<u32, kStrides> runCount;
+  runCount.fill(activeCount);
+  if (set.localSteps && substeps > 1) planLocalSteps(flow, active, awakeFlags, substeps, runCount);
   const double dt = set.tick / double(substeps);
 
   const u32 seamCount = u32(flow.seams_.size());
@@ -763,6 +826,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
   barrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 
+  u64 tileSteps = 0;
   if (activeCount) {
     vkCmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_COMPUTE, pipeLayout_, 0, 1, &set_, 0, nullptr);
     const auto dispatch = [&](u32 pass, u32 subIdx, u32 groups, u32 sStart = 0, u32 sEnd = 0) {
@@ -774,11 +838,14 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
     };
     for (u32 s = 0; s < substeps; ++s) {
-      dispatch(P_HEAD, s, activeCount);
-      dispatch(P_FLUX, s, activeCount);
+      const u32 running = runCount[s ? std::min(u32(std::countr_zero(s)), kStrides - 1u) : kStrides - 1u];
+      tileSteps += running;
+      if (!running) continue;
+      dispatch(P_HEAD, s, running);
+      dispatch(P_FLUX, s, running);
       if (seamCount) dispatch(P_SEAM_FLUX, s, (seamCount + 255u) / 256u, 0, seamCount);
-      dispatch(P_SCALE, s, activeCount);
-      dispatch(P_ADVECT, s, activeCount);
+      dispatch(P_SCALE, s, running);
+      dispatch(P_ADVECT, s, running);
       if (seamCount && flow.seamColorOffsets_.size() > 1) {
         const u32 numColors = u32(flow.seamColorOffsets_.size()) - 1u;
         for (u32 color = 0; color < numColors; ++color) {
@@ -821,6 +888,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     return;
   }
 
+  flow.stats_.tileSteps = double(tileSteps) / (double(activeCount) * double(substeps));
   const VkDeviceSize sBytes = summaryBytes(activeCount);
   lastReadbackBytes_ += sBytes;
   const auto* sum = static_cast<const u32*>(readback_.mapped);

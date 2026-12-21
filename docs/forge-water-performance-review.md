@@ -3,7 +3,8 @@
 This review covers the held-water changes staged on top of `8e83af51`,
 and, in [Splash solver on a 10 km planet](#splash-solver-on-a-10-km-planet),
 the waterfall work in `5564e67b` and `f4c8a749` and the terrain cache and
-tile download follow-up after it.
+tile download follow-up after it. [Substeps of the 2.5D
+solver](#substeps-of-the-25d-solver) covers the flood solver itself.
 The measurements describe that revision. Both correctness findings are
 fixed, and so are the low-effort optimizations. The **Status** column and
 the notes under each heading record what was done; the rest stays a
@@ -39,6 +40,8 @@ levels without repeatedly reading entire basins or allocating a temporary map.
 | P1 | Fetch the tiles landing water touches in one download | About 8 GPU round trips a tick down to 1 | Low | Done |
 | P1 | Grow the 2.5D solver's buffers by an eighth, not a half | 601 to 451 MiB for a million columns | Low | Done |
 | P1 | 2,048 splash grid bricks instead of 1,024 | Falls of 40 to 70 m stay on the grid; about 20 MiB more VRAM | Low | Done |
+| P1 | [Fewer, longer steps for calm water](#substeps-of-the-25d-solver) | 11.8 to 3.3 ms for a deep tank draining onto a calm sheet | Medium | Done |
+| P3 | Store extra water layers only where a column has them | Perhaps half the solver's VRAM (estimate) | High | Open |
 | P3 | Merge the splash solver's submissions | Fewer GPU waits a tick; gain not measured | Medium | Proposed |
 | P2 | Splash terrain normals from the sampled grid, or sampling on the GPU | Fewer density samples per new brick | Medium to higher | Proposed |
 
@@ -439,6 +442,53 @@ unprotected, and with no neighbours at all.
 - The streaks are drawn per particle each tick. Their count follows the
   particle count, which the heavier particles keep down.
 
+## Substeps of the 2.5D solver
+
+Allocation is not what costs time here. A tick makes about 190 small
+allocations, but all the CPU work around them takes 0.4 to 0.6 ms. The rest
+is submitting to the GPU and waiting for it (RTX 3060 Laptop, 1 m columns,
+before local steps, no lakes in the scenes):
+
+| Flood | Active tiles | Tick | GPU submit and wait | CPU |
+|---|---:|---:|---:|---:|
+| Flat sheet, 512 m | 1,378 | 7.6 ms | 6.9 ms | 0.6 ms |
+| Flat dam break | 180 | 2.6 ms | 2.0 ms | 0.6 ms |
+| Sheet on a planet | 392 | 2.6 ms | 2.1 ms | 0.4 ms |
+| Spreading on a planet | 77 | 1.5 ms | 1.1 ms | 0.4 ms |
+
+The fastest wave anywhere used to set the substeps of the whole flood, so
+one deep pit made a calm sheet elsewhere pay too. With
+`LayeredFlow::Settings::localSteps`, each tile runs every 1st, 2nd, 4th or
+8th substep, with a step as many times longer:
+
+- A tile's stride comes from last tick's fastest wave there and in its
+  neighbours, with a quarter to spare. Tiles the CPU changed since run
+  every substep.
+- Active tiles are listed fastest first, so each substep dispatches a
+  prefix of the list.
+- A face between two tiles moves water only when both run, over the slower
+  one's step. Both sides book the same whole quanta, so volume stays exact.
+
+| Scene | Same steps everywhere | Local steps |
+|---|---:|---:|
+| 40 m deep tank draining onto a calm 512 m sheet | 11.8 ms | 3.3 ms |
+| A million columns, half wet | 18.1 ms | 13.3 ms |
+| 10 km river | 1.8 to 2.0 ms | 1.5 ms |
+| 90 m³/s waterfall | 4.3 ms | 4.3 ms |
+
+A flood that is calm or fast everywhere gains nothing. In the tank scene the
+surface differs by 0.4 mm on average and 0.36 m at most from the run without
+local steps; one tick more of that run changes it by 0.3 mm and 0.25 m.
+`CmsLayeredFlow.LocalStepsKeepVolumeAndSurface` checks the volume every tick.
+
+The engine turns local steps on. The solver's own default is off, so tests
+that compare it with the CPU solver, which has no local steps, run the same
+scheme. `LAVA_FORGE_WATER_LOCAL_STEPS=0` turns them off to compare. If calm
+water beside fast water ever moves in visible jerks, lower `kStrides`.
+
+A shader change that stops at the first empty layer or portal gained nothing
+measurable and was dropped.
+
 ## Remaining allocation work
 
 | Source | Suggested change |
@@ -456,7 +506,7 @@ unprotected, and with no neighbours at all.
 The review run passed 40 focused tests with the following commands. After
 the fixes, the water suites (`CmsLayeredFlow`, `CmsHybridWater`,
 `CmsMpmSplash`, `CmsWater*`, `CmsFlood`, `CmsVolume*` and the pipe network)
-pass 135 tests, with the waterfall work. The GPU benchmarks among them
+pass 136 tests, with the waterfall work and local steps. The GPU benchmarks among them
 miss their limits while an editor shares the GPU; run them with it closed.
 
 ```sh

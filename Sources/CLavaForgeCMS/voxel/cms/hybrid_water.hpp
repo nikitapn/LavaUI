@@ -40,6 +40,7 @@ public:
     // Seconds a moving film on open ground lasts (LayeredFlow's
     // filmLifetime): 0 keeps every drop.
     double filmLifetime = 0.0;
+    bool   localSteps = false; // LayeredFlow::Settings::localSteps
   };
 
   struct Stats {
