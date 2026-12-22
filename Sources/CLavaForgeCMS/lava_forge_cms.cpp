@@ -15,6 +15,7 @@
 #include "voxel/cms/snapshot.hpp"
 #include "voxel/cms/stamp.hpp"
 #include "voxel/cms/water_lattice.hpp"
+#include "voxel/cms/live_rivers.hpp"
 #include "voxel/cms/rivers.hpp"
 #include "voxel/cms/water_map.hpp"
 #include "voxel/cms/water_pages.hpp"
@@ -820,6 +821,17 @@ LFCmsGround* lf_cms_planet_ground(const LFCmsPlanet* planet, uint32_t level, cha
 struct LFCmsRivers {
   cms::RiverNetwork network;
   cms::RiverMesh mesh;
+  // Its live stretches, on the caller's thread.
+  cms::LiveRivers live;
+  const LFCmsVolume* volume = nullptr; // whose edits they follow
+  u64 epoch = 0;
+  size_t edits = 0;
+  u64 flood = 0;    // the serial of the flood that runs them
+  bool due = false; // live.update()
+  // What the mesh, made on another thread, leaves out.
+  std::mutex changesMutex;
+  cms::RiverChanges changes;
+  LFCmsRivers(const cms::PlanetAsset& asset, double seaLevel) : network(asset, seaLevel), live(network) {}
 };
 static_assert(sizeof(cms::RiverMesh::Vertex) == sizeof(LFCmsVertex));
 
@@ -827,7 +839,7 @@ LFCmsRivers* lf_cms_planet_rivers(const LFCmsPlanet* planet, double sea_level, c
   try {
     if (!planet) throw std::invalid_argument("missing planet");
     if (!std::isfinite(sea_level)) throw std::invalid_argument("sea level must be finite");
-    return new LFCmsRivers{cms::RiverNetwork(planet->asset, sea_level), {}};
+    return new LFCmsRivers(planet->asset, sea_level);
   } catch (const std::exception& e) {
     writeError(error, error_capacity, e.what());
     return nullptr;
@@ -842,7 +854,12 @@ void lf_cms_rivers_mesh(LFCmsRivers* rivers, const float eye[3], float reach, co
   *out_indices = nullptr;
   *out_vertex_count = *out_index_count = 0;
   if (!rivers || !eye) return;
-  rivers->mesh = rivers->network.mesh(vec3(eye[0], eye[1], eye[2]), reach);
+  cms::RiverChanges changes;
+  {
+    std::lock_guard lock(rivers->changesMutex);
+    changes = rivers->changes;
+  }
+  rivers->mesh = rivers->network.mesh(vec3(eye[0], eye[1], eye[2]), reach, changes);
   *out_vertices = reinterpret_cast<const LFCmsVertex*>(rivers->mesh.vertices.data());
   *out_vertex_count = u32(rivers->mesh.vertices.size());
   *out_indices = rivers->mesh.indices.data();
@@ -1240,6 +1257,14 @@ struct LFCmsFlood {
   };
   std::vector<Pour> pours;
   std::vector<cms::HybridWater::Spring> springs; // copied into each job
+  // The live stretches of the planet's rivers (lf_cms_rivers_run): their
+  // springs go after the scene's, the orders to the next step, and its
+  // readings back.
+  static inline std::atomic<u64> serials{0};
+  const u64 serial = ++serials;
+  std::vector<cms::HybridWater::Spring> riverSprings;
+  std::optional<cms::LiveRivers::Orders> riverOrders;
+  cms::LiveRivers::Readings riverReadings;
   std::optional<cms::WaterPages> cold;
   cms::HashMap<u32,double> restored;
   u64 tick = 0;
@@ -1356,7 +1381,7 @@ void lf_cms_flood_set_aging(LFCmsFlood* f, int32_t enabled) {
 }
 
 int32_t lf_cms_flood_sleep(LFCmsFlood* f, char* error, size_t capacity) {
-  if (!f || (!f->flow && !f->hybrid) || f->busy() || f->job.valid() || !f->pours.empty() || !f->springs.empty() ||
+  if (!f || (!f->flow && !f->hybrid) || f->busy() || f->job.valid() || !f->pours.empty() || !f->springs.empty() || !f->riverSprings.empty() ||
       !f->activations.empty() || f->cold)
     return 0;
   // A hybrid flood pages out only when every tile sleeps and nothing
@@ -1717,7 +1742,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
     std::lock_guard<std::mutex> lock(flood->pipesMutex);
     hasPipes = flood->pipes && !flood->pipes->edges().empty();
   }
-  if (!flood->wet && flood->pours.empty() && flood->activations.empty() && flood->springs.empty() && !hasPipes)
+  if (!flood->wet && flood->pours.empty() && flood->activations.empty() && flood->springs.empty() && !flood->riverOrders &&
+      flood->riverSprings.empty() && !hasPipes)
     return 0;
 
   // The geometry the edits since the last step changed, read on this
@@ -1734,6 +1760,10 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->wet = true;
   auto pours = std::exchange(flood->pours, {});
   auto activations = std::exchange(flood->activations, {});
+  auto rivers = std::exchange(flood->riverOrders, std::nullopt);
+  if (rivers) flood->riverSprings = rivers->springs;
+  auto springs = flood->springs;
+  springs.insert(springs.end(), flood->riverSprings.begin(), flood->riverSprings.end());
   std::shared_ptr<const LFCmsFlood::Lakes> lakes;
   if (std::exchange(flood->lakesChanged, false)) lakes = flood->lakes;
 
@@ -1741,7 +1771,8 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   flood->job = std::async(std::launch::async, [flood, vol, regions = std::move(regions),
                                                pours = std::move(pours), ticks, focus, aging = flood->aging,
                                                filmSeconds = flood->filmSeconds,
-                                               debugTiles = flood->debugTiles, springs = flood->springs,
+                                               debugTiles = flood->debugTiles, springs = std::move(springs),
+                                               rivers = std::move(rivers), sceneSprings = flood->springs.size(),
                                                activations = std::move(activations),
                                                lakes = std::move(lakes)] {
     ZoneScopedN("CMS flood step");
@@ -1821,6 +1852,14 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
           }
         }
         for (const auto& pour : pours) hw.pourSphere(pour.centre, pour.radius);
+        if (rivers) {
+          ZoneScopedN("CMS hybrid rivers");
+          hw.drainAt(rivers->empty);
+          hw.fillTo(rivers->fill);
+          hw.setStreams(rivers->streams);
+          hw.setDrains(rivers->drains);
+          flood->riverReadings = {};
+        }
         hw.setSprings(springs);
         hw.setFilmLifetime(aging ? (filmSeconds > 0.0 ? filmSeconds : 3.0) : 0.0);
         {
@@ -1835,6 +1874,16 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
         }
         hw.advance(ticks);
         flood->tick += ticks;
+        if (springs.size() > sceneSprings) {
+          auto& r = flood->riverReadings;
+          r.seconds += ticks * hw.settings().tick;
+          r.levels.assign(hw.springLevels().begin() + sceneSprings, hw.springLevels().end());
+          const auto drained = hw.takeDrained();
+          r.drained.resize(drained.size());
+          for (size_t d = 0; d < drained.size(); ++d) r.drained[d] += drained[d];
+          r.tiles = hw.swe().tileWater();
+          r.splashing = hw.stats().mpmParticles > 0;
+        }
 
         flood->exchangeCells.clear();
         flood->exchangeVolumes.clear();
@@ -2160,6 +2209,85 @@ int32_t lf_cms_flood_step(LFCmsFlood* flood, uint32_t ticks, float focus_x, floa
   }).share();
   vol->floodJob = flood->job;
   return 1;
+}
+
+int32_t lf_cms_rivers_follow(LFCmsRivers* rivers, const LFCmsVolume* vol) {
+  if (!rivers || !vol) return 0;
+  if (rivers->volume == vol && rivers->epoch == vol->fieldEpoch && rivers->edits == vol->editLog.size()) return 0;
+  if (vol->floodBusy() ||
+      (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+    return -1;
+  if (!vol->terrainError.empty() || vol->field.empty() || !vol->field.isPlanet()) return 0;
+  std::vector<cms::BrickField::Bounds> regions;
+  if (rivers->volume != vol || rivers->epoch != vol->fieldEpoch || rivers->edits > vol->editLog.size()) {
+    // Another field: every edit it holds, saved ones included. The boxes of
+    // coarse nodes hold those of the finer ones that say where the edit is.
+    rivers->due |= rivers->live.active();
+    rivers->live.clear();
+    const auto all = vol->field.editedRegions();
+    for (const auto& r : all) {
+      const auto holds = [&](const auto& o) {
+        return &o != &r && hlslpp::all(r.lo <= o.lo) && hlslpp::all(o.hi <= r.hi) && hlslpp::any(o.hi - o.lo < r.hi - r.lo);
+      };
+      if (float(r.hi.x - r.lo.x) < 16 || std::none_of(all.begin(), all.end(), holds)) regions.push_back(r);
+    }
+    rivers->volume = vol;
+    rivers->epoch = vol->fieldEpoch;
+  } else {
+    regions.assign(vol->editLog.begin() + rivers->edits, vol->editLog.end());
+  }
+  rivers->edits = vol->editLog.size();
+  mergeBoxes(regions);
+  bool reached = false;
+  for (const auto& r : regions) {
+    const auto touch = rivers->live.edit(r.lo, r.hi);
+    reached |= touch != cms::LiveRivers::Touch::none;
+    rivers->due |= touch == cms::LiveRivers::Touch::fresh;
+  }
+  return reached || rivers->due;
+}
+
+void lf_cms_rivers_wake(LFCmsRivers* rivers) {
+  if (rivers) rivers->live.wake();
+}
+
+uint32_t lf_cms_rivers_run(LFCmsRivers* rivers, LFCmsFlood* flood) {
+  if (!rivers || !flood || !flood->hybrid) return 0;
+  auto& live = rivers->live;
+  const LFCmsVolume* vol = flood->vol;
+  const auto state = [&] {
+    return (live.active() ? LF_CMS_RIVERS_LIVE : 0u) | (live.active() && live.steady() ? LF_CMS_RIVERS_STEADY : 0u);
+  };
+  if (flood->busy() || flood->riverOrders || !flood->lakes || vol->floodBusy() ||
+      (vol->pending.valid() && vol->pending.wait_for(std::chrono::seconds(0)) != std::future_status::ready))
+    return live.active() ? LF_CMS_RIVERS_LIVE : 0u;
+  if (rivers->flood != flood->serial) {
+    rivers->flood = flood->serial;
+    if (live.active()) {
+      live.refill();
+      rivers->due = true;
+    }
+  } else if (flood->riverReadings.seconds > 0) {
+    rivers->due |= live.observe(std::exchange(flood->riverReadings, {}), [&](const vec3& p) {
+      // Stored distances are rounded: only a point that changed sides counts.
+      const float now = vol->field.sample(p), was = vol->field.sourceSample(p);
+      return (now < 0) != (was < 0) && std::abs(now - was) > 0.15f;
+    });
+  }
+  if (!rivers->due) return state();
+  rivers->due = false;
+  ZoneScopedN("CMS live rivers");
+  flood->riverOrders = live.update([lakes = flood->lakes](const vec3& p) {
+    const size_t cell = lakes->map.cell(p / float(hlslpp::length(p)));
+    if (cell == ~size_t(0) || lakes->map.level.empty()) return false;
+    const float level = lakes->map.level[cell];
+    return std::isfinite(level) && level > double(hlslpp::length(p)) - lakes->radius - 0.3;
+  });
+  {
+    std::lock_guard lock(rivers->changesMutex);
+    rivers->changes = live.changes();
+  }
+  return state() | LF_CMS_RIVERS_REDRAW;
 }
 
 int32_t lf_cms_flood_poll(LFCmsFlood* flood, char* error, size_t error_capacity) {

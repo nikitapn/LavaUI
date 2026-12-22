@@ -521,6 +521,12 @@ extension Engine {
             }
             return out
 
+        // Takes back the selected Voxel node's last stroke (undo is the scene's).
+        case "sculpt_undo":
+            guard cmsVolumes[selected] != nil else { return ["ok": false, "error": "no voxel node selected"] }
+            sculptUndo(nodeID: selected)
+            return ["ok": true]
+
         // One click of the brush at a viewport point (0...1 from the top
         // left) on the selected Voxel node. Reports where it landed, if it
         // hit the surface at all.

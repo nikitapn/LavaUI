@@ -93,7 +93,7 @@ layout(push_constant) uniform Push {
 
 struct TileMeta {
   ivec4 near;     // tile across +X, -X, +Z, -Z (-1 none)
-  ivec4 key;      // face, tx, tz, level
+  ivec4 key;      // face, tx, tz, level | 0x10000 where a stream runs (its films stay)
   float spacing;  // column width h (m)
   float colArea;
   float ox, oz;   // world position of the tile's corner
@@ -788,7 +788,7 @@ void summaryPass(uint tid, uint lx, uint lz, uint col, uint activeIdx) {
     if ((g.flags & kLayerValid) == 0u) continue;
     LayerState st = layerState[li];
     // Once a tick, in the same float arithmetic as LayeredFlow::disperseFilms.
-    if (filmRate > 0.0 && (g.flags & (kLayerBoundary | kLayerRoofed)) == 0u && st.water.y == 0u &&
+    if (filmRate > 0.0 && tm.key.w < 0x10000 && (g.flags & (kLayerBoundary | kLayerRoofed)) == 0u && st.water.y == 0u &&
         st.water.x != 0u) {
       uint q = disperseFilm(tid, lx, lz, col, k, st, area, tm);
       if (q != 0u) {

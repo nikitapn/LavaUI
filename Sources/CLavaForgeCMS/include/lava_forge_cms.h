@@ -239,6 +239,7 @@ void lf_cms_water_lakes(const LFCmsWater *water,
 /// the asset's finest level, some seconds at level 5: call it off the render
 /// thread. Empty for a planet baked without erosion; NULL on failure.
 typedef struct LFCmsRivers LFCmsRivers;
+typedef struct LFCmsFlood LFCmsFlood;
 LFCmsRivers *lf_cms_planet_rivers(const LFCmsPlanet *planet, double sea_level,
                                   char *error, size_t error_capacity);
 void lf_cms_rivers_destroy(LFCmsRivers *rivers);
@@ -250,13 +251,31 @@ void lf_cms_rivers_mesh(LFCmsRivers *rivers, const float eye[3], float reach,
                         const LFCmsVertex **out_vertices, uint32_t *out_vertex_count,
                         const uint32_t **out_indices, uint32_t *out_index_count);
 
+/// Where the volume's terrain was edited at a river, a hybrid flood simulates
+/// that stretch (voxel/cms/live_rivers.hpp) and lf_cms_rivers_mesh leaves it
+/// out. All of these on one thread; the mesh may be made on another.
+///
+/// Follows the edits since the last call. 1 when they reach a river: keep
+/// its flood awake and call lf_cms_rivers_run. 0 otherwise, -1 while the
+/// volume is busy (ask again).
+int32_t lf_cms_rivers_follow(LFCmsRivers *rivers, const LFCmsVolume *vol);
+/// Runs the live stretches on `flood`: call before every lf_cms_flood_step.
+/// Does nothing during a step, and before the flood has its lakes.
+enum {
+  LF_CMS_RIVERS_REDRAW = 1, ///< the rivers' mesh is to be made again
+  LF_CMS_RIVERS_LIVE = 2,   ///< some stretch is live
+  LF_CMS_RIVERS_STEADY = 4, ///< and settled: stepping on changes nothing
+};
+uint32_t lf_cms_rivers_run(LFCmsRivers *rivers, LFCmsFlood *flood);
+/// Something else disturbed the flood: it is not steady any more.
+void lf_cms_rivers_wake(LFCmsRivers *rivers);
+
 /// Volumetric water in the volume's caves, tunnels and overhangs: W3's
 /// sparse MAC/VOF solver on cells of `spacing` metres in the volume's own
 /// frame, falling toward a planet's centre or down a flat volume's y. NULL
 /// without terrain. Destroy it before its volume. With `use_gpu` its
 /// substeps run on the device lf_cms_set_shared_gpu_context gave the volume,
 /// if it has one (W6), else on the CPU.
-typedef struct LFCmsFlood LFCmsFlood;
 LFCmsFlood *lf_cms_flood_create(LFCmsVolume *vol, double spacing, int32_t use_gpu);
 /// W7. The scene publishes the edit path, water path and returned end
 /// offset together. Zero means the append failed. A previous root remains
@@ -366,7 +385,8 @@ int32_t lf_cms_flood_republished(const LFCmsFlood *flood);
 typedef struct LFCmsFloodStats {
   /// m³: poured in, held in cells, displaced by edits with nowhere to go,
   /// and stored + pending + dispersed - added - exchanged, which should stay at
-  /// rounding. `exchanged`: net m³ the lakes and sea have given.
+  /// rounding. `exchanged`: net m³ the lakes, the sea and the resting rivers
+  /// (lf_cms_rivers_run) have given.
   double added, stored, pending, error;
   uint32_t bricks, liquid, substeps, iterations, limited;
   double residual, max_speed, rms_speed;

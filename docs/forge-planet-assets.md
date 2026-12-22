@@ -531,9 +531,48 @@ network and the mesh, and `river.frag` moves the pattern on it.
   distance, about the terrain's own error at 32 px.
 - `LAVA_FORGE_RIVERS=0` draws none.
 
-Known limits: sculpting does not change a river, which stays where it was
-baked, and the flood solver does not know about it. Rivers are not drawn from
-further than 6 km.
+Rivers are not drawn from further than 6 km.
+
+### Live stretches
+
+With `LAVA_FORGE_HYBRID_WATER=1`, digging or filling at a river hands that
+part of it to the flood solver.
+[live_rivers.cpp](../Sources/CLavaForgeCMS/voxel/cms/live_rivers.cpp) decides
+which part, and the engine carries its orders to the solver
+(`lf_cms_rivers_run`).
+
+- **Start.** Every river within 120 m of the edit goes live. The solver gets
+  the channel's water, a spring where each river comes in, and a drain where
+  one leaves. The river mesh leaves these sections out. Flow is 8 m³/s per
+  km² drained, about what the drawn depths hold at running speed.
+- **A dam.** Water that backs up to a spring moves the spring 100 m upstream.
+  What a drain no longer gets is missing from the river below it, down to the
+  sea or the next live stretch, so its bed runs dry.
+- **Settling.** Every 5 s the water in each tile is compared with the last
+  look. The total would not do: while a pit fills from a channel that
+  empties, it stays the same. After three calm looks the flood stops
+  stepping, still drawn, until something disturbs it.
+- **End.** If the ground is by then as it was baked, after an undo for
+  example, the stretch goes back to rest.
+- **Lakes** give and take the flood's water themselves, so a live river ends
+  and starts at their shores.
+- **Thin films.** The solver dries thin moving water elsewhere, but not along
+  a live channel: small streams would vanish.
+- **Saving.** Nothing extra is stored. On loading, the saved edits bring
+  their stretches to life again.
+
+A 30 m dam on a river draining 9.4 km² cost about 1 ms of solver time per
+tick in the headless probe.
+
+Known limits:
+
+- A stretch with a waterfall that throws spray never counts as settled, so
+  it is simulated for as long as the scene is open.
+- Water led away from the river follows the ground, but does not join
+  another river's drawn flow.
+- The river below a dam dries at once all the way down, not as a wave.
+- Live water is drawn by the flood's shader, without the resting river's
+  foam and ripples, so the seam shows from close up.
 
 ### Level 3: gullies
 

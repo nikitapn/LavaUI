@@ -237,6 +237,18 @@ public:
   // is sealed and already under kSpringHead of pressure.
   static constexpr double kSpringHead = 10.0; // m above the spring
   u64 addSpring(const vec3& pos, double radius, u64 quanta);
+  // Fills the open column at each point up to the point itself, where the
+  // water stands lower. Returns the quanta added.
+  u64 fillTo(const std::vector<vec3>& points);
+  // Takes all the water of the layer at each point out of the flood, as lakes
+  // do (exchangedQuanta), but to no lake. Returns the quanta taken. Reservoir
+  // columns keep theirs.
+  u64 drainAt(const std::vector<vec3>& points);
+  // The water in each tile, m^3, in the order they were made.
+  std::vector<float> tileWater() const;
+  // The tiles under these points, and only they, keep their moving films
+  // (Settings::filmLifetime): a stream is one that is meant to stay.
+  void setStreams(const std::vector<vec3>& points);
   // The points a spring's columns lie under, for syncTilesUnder.
   void springPoints(const vec3& pos, double radius, std::vector<vec3>& out) const;
   // Bring back to the CPU, in one download, the tiles these points are over:
@@ -431,6 +443,7 @@ private:
     // Lake columns lent to the solver (kLayerLive): 1 in the live zone.
     std::array<u8, kTileCols> liveLake{};
     bool hasLiveLake = false;
+    bool stream = false; // setStreams
     // Columns with solver layers under a reservoir's level at its last
     // refresh, for heldByReservoirs, which asks the reservoir again: a bit
     // each, so tiles nowhere near a lake pay 32 bytes.
@@ -470,6 +483,7 @@ private:
   u64 pendingQ_ = 0;
   u64 droppedQ_ = 0;
   u64 dispersedQ_ = 0;
+  std::vector<u32> streams_; // tiles with `stream` set
   i64 exchangedQ_ = 0;
   HashMap<u32, i64> exchangeQ_;
   std::vector<DropEvent> drops_;

@@ -259,6 +259,9 @@ final class Engine: @unchecked Sendable {
         var waitingForLakes = false
         var rest = FloodRest()
         var sleeping = false
+        /// Sleeping with rivers running through it, so its water is still
+        /// in the solver, and where the eye was when it was last meshed.
+        var steadyEye: Vec3?
         /// A step failed (lf_cms_flood_poll): out of VRAM, say. Stepping
         /// would fail the same way every tick, so it waits for a pour.
         var failed = false
@@ -416,6 +419,8 @@ final class Engine: @unchecked Sendable {
                     if !flood.ownWaterRebuild {
                         flood.sleeping = false
                         flood.rest = FloodRest()
+                        flood.steadyEye = nil
+                        if let network = rivers[id]?.network { lf_cms_rivers_wake(network.handle) }
                     }
                     flood.ownWaterRebuild = false
                     floods[id] = flood
@@ -478,6 +483,20 @@ final class Engine: @unchecked Sendable {
         floods[id]?.sleeping = false
         floods[id]?.failed = false
         floods[id]?.rest = FloodRest()
+        floods[id]?.steadyEye = nil
+        if let network = rivers[id]?.network { lf_cms_rivers_wake(network.handle) }
+    }
+
+    /// Where the terrain of a planet with rivers was edited at one, its
+    /// flood takes over that stretch (lf_cms_rivers_run, in stepFloods).
+    private func followRivers() {
+        guard Self.hybridWater else { return }
+        for (id, state) in rivers {
+            guard let network = state.network, let entry = cmsVolumes[id], !entry.loadFailed,
+                  lf_cms_rivers_follow(network.handle, entry.vol) == 1, ensureFlood(id) != nil else { continue }
+            wakeFlood(id)
+            dirty = true
+        }
     }
 
     /// Gives each voxel node's flood the springs its scene has now, making
@@ -569,6 +588,25 @@ final class Engine: @unchecked Sendable {
                 default: break
                 }
                 traceZone("Engine: trade with lakes") { tradeWithLakes(id, &flood) }
+                let eye = worldMatrix(of: id)?.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
+                if delta > 0, !flood.sleeping, !flood.waitingForLakes, let network = rivers[id]?.network {
+                    let state = lf_cms_rivers_run(network.handle, flood.handle)
+                    if state & UInt32(LF_CMS_RIVERS_REDRAW) != 0 {
+                        rivers[id]?.stale = true
+                        dirty = true
+                    }
+                    if state & UInt32(LF_CMS_RIVERS_STEADY) != 0 {
+                        flood.sleeping = true
+                        flood.steadyEye = eye
+                        flood.owed = 0
+                        log("flood: its rivers run steadily, resting")
+                    }
+                }
+                // At rest it is still drawn finer near the eye.
+                if let last = flood.steadyEye, (eye - last).length > 40,
+                   lf_cms_flood_step(flood.handle, 0, eye.x, eye.y, eye.z) == 1 {
+                    flood.steadyEye = eye
+                }
                 if !flood.sleeping && !flood.failed && !flood.waitingForLakes {
                     flood.owed = min(flood.owed + delta, 2 * Self.floodTick)
                     var ticks = UInt32(flood.owed / Self.floodTick)
@@ -576,7 +614,6 @@ final class Engine: @unchecked Sendable {
                         ticks = min(ticks, 1)
                     }
                     // The grid of widespread water is sent around the eye.
-                    let eye = worldMatrix(of: id)?.inverse?.transformPoint(camera.eye) ?? Vec3(0, 0, 0)
                     if flood.restoreFrame { ticks = 0 }
                     if ticks > 0 || flood.restoreFrame, lf_cms_flood_step(flood.handle, ticks, eye.x, eye.y, eye.z) == 1 {
                         flood.restoreFrame = false
@@ -685,7 +722,7 @@ final class Engine: @unchecked Sendable {
             if flood.steps % 25 == 1 {
                 let st = lf_cms_flood_stats(flood.handle)
                 let levels = st.level_bricks
-                log(String(format: "flood (%@): %.3f m³ poured, %.3f from the lakes, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks (%u/%u/%u/%u by level, %u asleep in %u islands), %u substeps, residual %.1e, %.2f m/s peak at (%.0f %.0f %.0f), %u faces at the speed limit, %.3f m/s rms, step %.1f ms, %.1f KiB per wet cell",
+                log(String(format: "flood (%@): %.3f m³ poured, %.3f from lakes and rivers, %.3f held, %.3f pending, %.3f dispersed, error %.2e, %.3f traded where no water stands; %u bricks (%u/%u/%u/%u by level, %u asleep in %u islands), %u substeps, residual %.1e, %.2f m/s peak at (%.0f %.0f %.0f), %u faces at the speed limit, %.3f m/s rms, step %.1f ms, %.1f KiB per wet cell",
                            indirect ? "GPU, indirect" : (st.gpu != 0 ? "GPU" : "CPU"), st.added, st.exchanged, st.stored, st.pending, st.dispersed, st.error,
                            flood.lost, st.bricks, levels.0, levels.1, levels.2, levels.3,
                            st.sleeping_bricks, st.islands, st.substeps, st.residual, st.max_speed, st.fastest_at.0, st.fastest_at.1, st.fastest_at.2, st.limited, st.rms_speed, Double(st.seconds) * 1000,
@@ -718,6 +755,8 @@ final class Engine: @unchecked Sendable {
         var mesh: UInt32 = 0 // 0 without rivers near
         /// The eye the mesh was built around, in planet space.
         var center: Vec3?
+        /// A stretch went live or back to rest, or carries less water, since.
+        var stale = false
     }
     private var rivers: [Int32: NodeRivers] = [:]
     /// LAVA_FORGE_RIVERS=0 draws none.
@@ -744,8 +783,9 @@ final class Engine: @unchecked Sendable {
         guard !state.busy else { return state.mesh }
         let generation = state.generation
         if let network = state.network {
-            if let center = state.center, (center - eye).length < Self.riverSlack { return state.mesh }
+            if !state.stale, let center = state.center, (center - eye).length < Self.riverSlack { return state.mesh }
             rivers[id]?.busy = true
+            rivers[id]?.stale = false
             DispatchQueue.global(qos: .utility).async { [self] in
                 var vertices: UnsafePointer<LFCmsVertex>?
                 var indices: UnsafePointer<UInt32>?
@@ -3232,6 +3272,7 @@ final class Engine: @unchecked Sendable {
             dirty = true
         }
         syncSprings()
+        followRivers()
         if !floods.isEmpty {
             stepFloods(delta: paused ? 0 : delta)
             if floods.values.contains(where: { !$0.sleeping }) { dirty = true }

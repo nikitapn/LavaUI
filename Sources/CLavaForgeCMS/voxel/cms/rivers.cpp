@@ -296,6 +296,17 @@ RiverNetwork::RiverNetwork(const PlanetAsset& asset, double seaLevel, double min
     }
   });
 
+  // Even sections stand on the nodes, so a reach knows where it joins.
+  {
+    std::vector<std::pair<u32, u32>> onNode(nodes_.size(), {none, 0});
+    for (u32 v = 0, k = 0; v < nodes_.size(); ++v) {
+      if (nodes_[v].upstream != none || nodes_[v].downstream == none) continue;
+      for (u32 a = v, i = 0; i + 1 < reaches_[k].count; i += 2, a = nodes_[a].downstream) onNode[a] = {k, i};
+      ++k;
+    }
+    for (u32 k = 0; k < reaches_.size(); ++k) std::tie(reaches_[k].into, reaches_[k].at) = onNode[joins[k]];
+  }
+
   // The water stands `depth` over the lowest ground of its section, and at
   // least as high as it does downstream: it backs up behind a bump. A reach
   // waits until the one it joins has its levels.
@@ -339,6 +350,13 @@ RiverNetwork::RiverNetwork(const PlanetAsset& asset, double seaLevel, double min
     }
 }
 
+float RiverNetwork::drop(float area, float lost) {
+  if (!(lost > 0)) return 0;
+  // Depth goes with the 3/5 power of the flow in a wide channel (Manning).
+  const double left = std::max(0.0, 1 - lost / flow(area));
+  return left < 0.03 ? 1.05f * depth(area) : depth(area) * float(1 - std::pow(left, 0.6));
+}
+
 float RiverNetwork::surface(const Section& s, u32 k) {
   const int mid = samples / 2;
   // Level up to a bank. Where the ground on this side never rises out of the
@@ -350,14 +368,17 @@ float RiverNetwork::surface(const Section& s, u32 k) {
   return std::min(s.level, s.ground[k] + depth(s.area) * (1 - x * x));
 }
 
-RiverMesh RiverNetwork::mesh(const vec3& eye, double reach) const {
+RiverMesh RiverNetwork::mesh(const vec3& eye, double reach, const RiverChanges& changes) const {
   RiverMesh out;
   const Direction at{double(eye.x), double(eye.y), double(eye.z)};
   const auto near = [&](const Section& s) {
     const auto d = along(at, -(radius_ + s.level), s.direction);
     return dot(d, d) < reach * reach;
   };
+  HashMap<u32, std::vector<const RiverChanges::Span*>> changed;
+  for (const auto& span : changes.spans) changed[span.reach].push_back(&span);
   for (const Reach& r : reaches_) {
+    const auto spans = changed.empty() ? changed.end() : changed.find(u32(&r - reaches_.data()));
     bool open = false; // the previous section is in the mesh
     for (u32 i = 0; i < r.count; ++i) {
       const Section& s = sections_[r.first + i];
@@ -365,6 +386,20 @@ RiverMesh RiverNetwork::mesh(const vec3& eye, double reach) const {
         open = false;
         continue;
       }
+      float lost = 0;
+      bool ends = false, hidden = false; // the flood draws from here on, or here
+      if (spans != changed.end())
+        for (const auto* span : spans->second) {
+          if (i < span->first || i > span->last) continue;
+          lost += span->lost;
+          hidden |= span->hidden && i > span->first && i < span->last;
+          ends |= span->hidden && i == span->first;
+        }
+      if (hidden) {
+        open = false;
+        continue;
+      }
+      const float drop = RiverNetwork::drop(s.area, lost);
       const Direction side{double(s.side.x), double(s.side.y), double(s.side.z)};
       // Downstream and downhill. Manning's formula, for a bouldery bed.
       const auto flow = unit(along(cross(s.direction, side), -s.slope, s.direction));
@@ -373,7 +408,7 @@ RiverMesh RiverNetwork::mesh(const vec3& eye, double reach) const {
       const bool last = i + 1 == r.count;
       const u32 base = u32(out.vertices.size());
       for (u32 k = 0; k < samples; ++k) {
-        const float x = 2.0f * k / (samples - 1) - 1, h = surface(s, k);
+        const float x = 2.0f * k / (samples - 1) - 1, h = surface(s, k) - drop;
         const auto p = along(s.direction, x * s.half / radius_, side);
         const double height = radius_ + h;
         const double l = height / std::sqrt(dot(p, p));
@@ -386,7 +421,7 @@ RiverMesh RiverNetwork::mesh(const vec3& eye, double reach) const {
           const u32 a = base - samples + k, b = base + k;
           for (const u32 v : {a, a + 1, b, b, a + 1, b + 1}) out.indices.push_back(v);
         }
-      open = true;
+      open = !ends;
     }
   }
   return out;

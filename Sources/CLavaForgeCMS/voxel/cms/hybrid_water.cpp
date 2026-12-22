@@ -214,8 +214,28 @@ void HybridWater::setSprings(std::vector<Spring> springs) {
   if (springs == springs_) return;
   springs_ = std::move(springs);
   springCarry_.assign(springs_.size(), 0.0);
+  springLevels_.assign(springs_.size(), std::numeric_limits<double>::quiet_NaN());
   springPoints_.clear();
   for (const auto& s : springs_) swe_->springPoints(s.pos, springRadius(s.flow, set_.tick), springPoints_);
+}
+
+void HybridWater::setDrains(std::vector<Drain> drains) {
+  drains_ = std::move(drains);
+  drainedQ_.assign(drains_.size(), 0);
+  drainPoints_.clear();
+  for (const auto& d : drains_) drainPoints_.insert(drainPoints_.end(), d.begin(), d.end());
+}
+
+std::vector<double> HybridWater::takeDrained() {
+  std::vector<double> out;
+  for (u64& q : drainedQ_) out.push_back(double(std::exchange(q, 0)) * kQuantum);
+  return out;
+}
+
+void HybridWater::runDrains() {
+  if (drains_.empty()) return;
+  swe_->syncTilesUnder(drainPoints_);
+  for (size_t i = 0; i < drains_.size(); ++i) drainedQ_[i] += swe_->drainAt(drains_[i]);
 }
 
 void HybridWater::feedSprings() {
@@ -226,6 +246,11 @@ void HybridWater::feedSprings() {
     const u64 q = u64(due);
     springCarry_[i] = due - double(q);
     swe_->addSpring(springs_[i].pos, springRadius(springs_[i].flow, set_.tick), q);
+    double level = 0.0;
+    u64 quanta = 0;
+    bool lake = false;
+    springLevels_[i] = swe_->queryWaterSurface3D(springs_[i].pos, level, quanta, lake)
+                           ? level : std::numeric_limits<double>::quiet_NaN();
   }
 }
 
@@ -516,6 +541,7 @@ void HybridWater::advance(u32 ticks) {
     const auto tSwe0 = std::chrono::steady_clock::now();
     feedSprings();
     swe_->advance(1);
+    runDrains();
     emitDropsToMpm();
     sweMsSum += std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - tSwe0).count();
     totalSubsteps += swe_->stats().substeps;

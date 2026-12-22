@@ -964,6 +964,104 @@ u64 LayeredFlow::addSpring(const vec3& pos, double radius, u64 quanta) {
   return quanta;
 }
 
+u64 LayeredFlow::fillTo(const std::vector<vec3>& points) {
+  syncTilesUnder(points);
+  u64 added = 0;
+  for (const vec3& p : points) {
+    TileKey tk{};
+    i32 lx = 0, lz = 0;
+    double elev = 0.0;
+    if (!locateWorld(p, tk, lx, lz, elev)) continue;
+    const u32 id = ensureTile(tk, true, elev - 24.0, elev + 24.0);
+    if (tiles_[id].deviceOnly && gpu_) gpu_->download(*this, {id});
+    const Tile& t = tiles_[id];
+    const u32 c = colIdx(lx, lz);
+    const u32 k = nearestLayer(t, c, elev);
+    if (k >= kMaxLayers) continue;
+    const Layer& L = t.layers[c * kMaxLayers + k];
+    if (L.flags & kLayerBoundary) continue;
+    const double area = double(t.area[c]);
+    const double lack = std::min(elev, double(L.ceilY)) - double(L.floorY) - double(L.waterQ) * kQuantum / area;
+    if (lack <= 1e-3) continue;
+    const u64 before = addedQ_;
+    addVolume(tk, lx, lz, k, lack * area);
+    added += addedQ_ - before;
+  }
+  return added;
+}
+
+std::vector<float> LayeredFlow::tileWater() const {
+  std::vector<float> out(tiles_.size());
+  for (size_t i = 0; i < out.size(); ++i) out[i] = tiles_[i].hasWater ? float(double(tiles_[i].cachedMassQ) * kQuantum) : 0;
+  return out;
+}
+
+void LayeredFlow::setStreams(const std::vector<vec3>& points) {
+  std::vector<u32> ids;
+  for (const vec3& p : points) {
+    TileKey tk{};
+    i32 lx = 0, lz = 0;
+    double elev = 0.0;
+    if (!locateWorld(p, tk, lx, lz, elev)) continue;
+    const u32 id = findTile(tk);
+    if (id != kNone && (ids.empty() || ids.back() != id)) ids.push_back(id);
+  }
+  std::sort(ids.begin(), ids.end());
+  ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+  const auto set = [&](u32 id, bool stream) {
+    if (id >= tiles_.size() || tiles_[id].stream == stream) return;
+    tiles_[id].stream = stream;
+    tiles_[id].dirtyGeo = true;
+  };
+  for (const u32 id : streams_)
+    if (!std::binary_search(ids.begin(), ids.end(), id)) set(id, false);
+  for (const u32 id : ids) set(id, true);
+  streams_ = std::move(ids);
+}
+
+u64 LayeredFlow::drainAt(const std::vector<vec3>& points) {
+  syncTilesUnder(points);
+  const double maxWave = set_.cfl * set_.spacing / (set_.tick / double(kMaxSubsteps));
+  u64 taken = 0;
+  std::vector<u32> touched;
+  for (const vec3& p : points) {
+    TileKey tk{};
+    i32 lx = 0, lz = 0;
+    double elev = 0.0;
+    if (!locateWorld(p, tk, lx, lz, elev)) continue;
+    const u32 id = findTile(tk);
+    if (id == kNone) continue;
+    Tile& t = tiles_[id];
+    const u32 c = colIdx(lx, lz);
+    const u32 k = nearestLayer(t, c, elev);
+    if (k >= kMaxLayers) continue;
+    Layer& L = t.layers[c * kMaxLayers + k];
+    if ((L.flags & kLayerBoundary) || !L.waterQ) continue;
+    taken += L.waterQ;
+    L.waterQ = 0;
+    L.head = L.prevHead = float(computeHead(L.floorY, L.ceilY, 0.0, set_.preissmannAlpha, set_.preissmannDelta,
+                                            set_.gravity, maxWave));
+    touched.push_back(id);
+  }
+  std::sort(touched.begin(), touched.end());
+  touched.erase(std::unique(touched.begin(), touched.end()), touched.end());
+  for (const u32 id : touched) {
+    Tile& t = tiles_[id];
+    u64 sum = 0;
+    for (const Layer& L : t.layers)
+      if ((L.flags & kLayerValid) && !(L.flags & kLayerBoundary)) sum += L.waterQ;
+    t.cachedMassQ = sum;
+    t.hasWater = sum > 0;
+    t.awake = true;
+    t.calmTicks = 0;
+    t.dirtyState = true;
+    ++t.gen;
+    summarized_ = false;
+  }
+  exchangedQ_ -= i64(taken);
+  return taken;
+}
+
 void LayeredFlow::depositToColumn(u32 tid, i32 lx, i32 lz, double nearY, u64 quanta,
                                   double impulseVx, double impulseVz) {
   auto& t = tiles_[tid];
@@ -2555,7 +2653,7 @@ void LayeredFlow::disperseFilms() {
   const float quantum = float(kQuantum);
   std::vector<u32> awake;
   for (u32 id = 0; id < tiles_.size(); ++id)
-    if (tiles_[id].awake && tiles_[id].hasWater) awake.push_back(id);
+    if (tiles_[id].awake && tiles_[id].hasWater && !tiles_[id].stream) awake.push_back(id);
   std::vector<u64> lost(awake.size(), 0);
   parallelFor(awake.size(), [&](size_t i) {
     auto& t = tiles_[awake[i]];
@@ -3078,6 +3176,7 @@ LayeredFlow::Snapshot LayeredFlow::exportSnapshot() const {
 
 void LayeredFlow::evict() {
   tiles_.clear();
+  streams_.clear();
   tileIndex_.clear();
   if (!planetTileDir_.empty()) std::fill(planetTileDir_.begin(), planetTileDir_.end(), kNone);
   seams_.clear();
@@ -3095,6 +3194,7 @@ void LayeredFlow::evict() {
 void LayeredFlow::importSnapshot(const Snapshot& snap) {
   if (gpu_) syncToCpu();
   tiles_.clear();
+  streams_.clear();
   tileIndex_.clear();
   if (!planetTileDir_.empty()) std::fill(planetTileDir_.begin(), planetTileDir_.end(), kNone);
   seams_.clear();

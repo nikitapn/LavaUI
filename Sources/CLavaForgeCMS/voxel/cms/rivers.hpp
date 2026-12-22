@@ -16,6 +16,17 @@
 
 namespace cms {
 
+// How a river differs from its resting self, by reach: the part of it the
+// flood simulates is not drawn, and below a dam less water flows.
+struct RiverChanges {
+  struct Span {
+    u32 reach, first, last; // sections, both included
+    float lost = 0;         // m³/s that no longer arrive
+    bool hidden = false;    // or drawn by the flood
+  };
+  std::vector<Span> spans;
+};
+
 struct RiverMesh {
   struct Vertex {
     float position[3]; // planet space
@@ -34,7 +45,7 @@ public:
   RiverNetwork(const PlanetAsset& asset, double seaLevel, double minArea = 5e4);
 
   // The rivers within `reach` metres of `eye` (planet space).
-  RiverMesh mesh(const vec3& eye, double reach) const;
+  RiverMesh mesh(const vec3& eye, double reach, const RiverChanges& changes = {}) const;
 
   // One lattice vertex of a river. Nodes are ordered downstream first.
   static constexpr u32 none = ~u32(0);
@@ -62,15 +73,24 @@ public:
   // it, and how deep it stands there, by drainage area.
   static float halfWidth(float area);
   static float depth(float area);
+  // The water a river carries, m³/s: about what the depths above hold at
+  // running speed. In proportion to its area, so that what
+  // flows into a confluence flows out of it.
+  static double flow(float area) { return 8e-6 * area; }
+  // How far the water stands under its resting level with `lost` m³/s less.
+  static float drop(float area, float lost);
   // The water's surface at sample `k`, metres above the datum.
   static float surface(const Section& section, u32 k);
 
   // One river from its source to its mouth or to the river it joins.
   struct Reach {
     u32 first, count; // sections
+    u32 into = none;  // the reach it joins, none at the sea
+    u32 at = 0;       // and the section of that reach it joins at
   };
   const std::vector<Reach>& reaches() const { return reaches_; }
   const std::vector<Section>& sections() const { return sections_; }
+  double radius() const { return radius_; }
 
 private:
   double radius_;

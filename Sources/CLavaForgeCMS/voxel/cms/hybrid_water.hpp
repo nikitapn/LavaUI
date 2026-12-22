@@ -83,6 +83,19 @@ public:
   };
   static constexpr double kMaxSpringFlow = 500.0; // m^3/s
   void setSprings(std::vector<Spring> springs);
+  // The highest water at each spring's middle as the last tick fed it, metres
+  // above the datum (y on flat ground); NaN where there is none.
+  const std::vector<double>& springLevels() const { return springLevels_; }
+  // Where a river leaves the flood: every tick takes all the water in the
+  // columns under a drain's points. Replaced like the springs.
+  using Drain = std::vector<vec3>;
+  void setDrains(std::vector<Drain> drains);
+  // m^3 each drain took since the last call.
+  std::vector<double> takeDrained();
+  // LayeredFlow's, for starting and ending a river's live stretch.
+  void fillTo(const std::vector<vec3>& points) { swe_->fillTo(points); }
+  void drainAt(const std::vector<vec3>& points) { swe_->drainAt(points); }
+  void setStreams(const std::vector<vec3>& points) { swe_->setStreams(points); }
   // The ground a spring wells up over (m): it adds at most 5 cm a tick.
   static double springRadius(double flow, double tick = 0.05);
 
@@ -175,7 +188,12 @@ private:
   std::vector<Spring> springs_;
   std::vector<double> springCarry_; // quanta short of a whole one, by spring
   std::vector<vec3> springPoints_;  // under every spring, for one download a tick
+  std::vector<double> springLevels_;
+  std::vector<Drain> drains_;
+  std::vector<vec3> drainPoints_; // of every drain, for one download a tick
+  std::vector<u64> drainedQ_;
   void feedSprings();
+  void runDrains();
 
   HashMap<u32, Emitter> emitters_;
   u64 emitterPendingQ_ = 0;

@@ -684,7 +684,7 @@ void GpuLayeredFlow::tick(LayeredFlow& flow) {
     m->key[0] = t.key.face;
     m->key[1] = t.key.tx;
     m->key[2] = t.key.tz;
-    m->key[3] = t.key.level;
+    m->key[3] = t.key.level | (t.stream ? 0x10000 : 0);
     m->metric[0] = float(t.spacing);
     m->metric[1] = float(t.colArea);
     m->metric[2] = float(double(t.key.tx * LayeredFlow::kTileSide) * t.spacing);
