@@ -225,6 +225,10 @@ int LFRenderer::pollShaders() {
     changed.emplace("flood.frag");
     changed.emplace("river.frag");
   }
+  if (changed.count("stream.glsl")) {
+    changed.emplace("flood.frag");
+    changed.emplace("river.frag");
+  }
   if (changed.count("lake_waves.glsl")) {
     changed.emplace("lake.tese");
     changed.emplace("lake.frag");

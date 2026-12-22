@@ -1,8 +1,8 @@
 #version 450
 
 // A lake's surface: the flat quads lf_cms_water_lakes built, in planet
-// space; also volumetric water's surface for flood.frag, whose `inUv.x` is
-// 0. For this draw the push's viewProj is the planet's own clip transform
+// space; also the flood's surface for flood.frag, whose `inUv` is a velocity
+// where `inUv.y` is far below 0, else 0 in x. For this draw the push's viewProj is the planet's own clip transform
 // (frame.cpp), because the Lights buffer that holds the planet's frame is
 // bound to fragments only; lake.frag rebuilds the world position.
 // While the water changes, a quad starts `inUv.x` above where it settles,
@@ -21,10 +21,10 @@ layout(push_constant) uniform Push {
 layout(location = 0) out vec3 vLocal;
 layout(location = 1) out vec3 vNormal;   // planet space, for flood.frag
 layout(location = 2) out vec2 vWaveInfo; // fallback for lake.frag (y = 0: non-tessellated)
-layout(location = 3) out vec2 vUv;       // for flood.frag: y > 0.5 marks a falling streak
+layout(location = 3) out vec2 vUv;       // for flood.frag: a falling streak or a velocity
 
 void main() {
-  vec3 p = inPosition + inNormal * (inUv.x * (1.0 - clamp(pc.debug.z, 0.0, 1.0)));
+  vec3 p = inPosition + inNormal * ((inUv.y < -50.0 ? 0.0 : inUv.x) * (1.0 - clamp(pc.debug.z, 0.0, 1.0)));
   vLocal = p;
   vNormal = inNormal;
   vWaveInfo = vec2(1.0, 0.0);

@@ -558,6 +558,11 @@ which part, and the engine carries its orders to the solver
   and starts at their shores.
 - **Thin films.** The solver dries thin moving water elsewhere, but not along
   a live channel: small streams would vanish.
+- **Look.** The flood's mesh carries the solver's velocity (`packFlow` in
+  layered_mesh.comp), so where water runs `flood.frag` gives it the resting
+  river's ripples, foam and colour from the shared `stream.glsl`. This holds
+  for any flood, not only a river's. Foam counts a slope of 0.2 at most:
+  a drop within one row of cells was a solid white line.
 - **Saving.** Nothing extra is stored. On loading, the saved edits bring
   their stretches to life again.
 
@@ -571,8 +576,8 @@ Known limits:
 - Water led away from the river follows the ground, but does not join
   another river's drawn flow.
 - The river below a dam dries at once all the way down, not as a wave.
-- Live water is drawn by the flood's shader, without the resting river's
-  foam and ripples, so the seam shows from close up.
+- Pulled toward the eye like the resting river, live water can show through
+  a dam or bank thinner than 3% of the distance to it.
 
 ### Level 3: gullies
 

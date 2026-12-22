@@ -1002,6 +1002,68 @@ TEST(CmsHybridWater, GpuMeshAndGridMatchCpuReference) {
   EXPECT_EQ(test::gValidationErrors, 0);
 }
 
+// The mesh carries the solver's velocity for flood.frag's running water, along
+// the optical map's axes: a mound let go runs away from its middle.
+TEST(CmsHybridWater, GpuMeshCarriesTheWatersVelocity) {
+  REQUIRE_GPU();
+  test::gValidationErrors = 0;
+  constexpr float R = 300.0f;
+  for (const bool planet : {false, true}) {
+    HybridWater::Settings s;
+    s.spacing = 1.0;
+    s.scanMinY = -4.0;
+    s.scanMaxY = 24.0;
+    s.meshLodNear = 0.0f;
+    s.planet = planet;
+    s.planetRadius = R;
+    const auto ground = [planet](const vec3& p) {
+      return planet ? float(hlslpp::length(p)) - R : float(p.y);
+    };
+    HybridWater hw(ground, s, &test::headless().ctx);
+    const vec3 middle = planet ? vec3(R, 0, 0) : vec3(16, 0, 16);
+    if (planet)
+      hw.pourSphere(middle, 8.0f);
+    else
+      hw.fillBox({10, 0, 10}, {22, 3, 22});
+    hw.advance(8);
+    auto draw = hw.buildDraw(middle, VK_QUEUE_FAMILY_IGNORED);
+    ASSERT_TRUE(draw);
+    std::vector<SurfaceVertex> verts;
+    std::vector<u32> idx;
+    std::vector<u8> bytes;
+    hw.gpuSwe()->readDraw(*draw, verts, idx, bytes);
+    const auto& h = draw->grid.header;
+    vec3 t1(1, 0, 0), t2(0, 0, 1);
+    if (planet) {
+      t1 = hlslpp::normalize(vec3(h[4], h[5], h[6]));
+      t2 = hlslpp::normalize(vec3(h[7], h[8], h[9]));
+    }
+    size_t moving = 0, outward = 0, open = 0, sheets = 0;
+    float fastest = 0.0f;
+    for (const auto& v : verts) {
+      if (v.uv[1] > -50.0f) continue; // a streak or a curtain
+      ++sheets;
+      const bool sky = v.uv[1] < -200.0f;
+      open += sky;
+      const vec3 flow = t1 * v.uv[0] + t2 * (v.uv[1] + (sky ? 300.0f : 100.0f));
+      const float speed = float(hlslpp::length(flow));
+      fastest = std::max(fastest, speed);
+      const vec3 off = vec3(v.position[0], v.position[1], v.position[2]) - middle;
+      const float out = float(hlslpp::dot(off, flow));
+      if (speed < 0.5f || std::hypot(float(hlslpp::dot(off, t1)), float(hlslpp::dot(off, t2))) < 3.0f) continue;
+      ++moving;
+      outward += out > 0.0f;
+    }
+    std::printf("[velocity] %s: %zu of %zu moving vertices run outward, fastest %.1f m/s\n",
+                planet ? "planet" : "flat", outward, moving, fastest);
+    ASSERT_GT(moving, 100u);
+    EXPECT_GT(outward, moving * 95 / 100);
+    EXPECT_EQ(open, sheets); // nothing overhead
+    EXPECT_LT(fastest, 12.1f);
+  }
+  EXPECT_EQ(test::gValidationErrors, 0);
+}
+
 // Water pouring off a 6 m cliff: the fall is the splash particles', each
 // drawn as a streak facing the eye, since a stream thinner than the splash
 // grid's cells never shows in its surface. The lip keeps only the front of

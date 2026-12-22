@@ -4,12 +4,14 @@
 // Volumetric water's surface (lf_cms_flood_mesh), drawn with lake.vert: in
 // planet space, shaded as the lakes but facing along its own normal, so a
 // tunnel's flood is lit as the wall it is; a falling particle's streak (uv.y
-// past 0.5) is shaded as white water instead.
+// past 0.5) is shaded as white water instead. Where the solver's velocity
+// comes with it (uv.y far below 0), running water looks as a river does.
 // The ground behind it is already tinted by the water in between
 // (voxel_body.glsl's floodPath).
 
 #include "lighting.glsl"
 #include "water.glsl"
+#include "stream.glsl"
 
 layout(push_constant) uniform Push {
   mat4 viewProj; // planet space to clip (lake.vert)
@@ -19,7 +21,7 @@ layout(push_constant) uniform Push {
 
 layout(location = 0) in vec3 vLocal;
 layout(location = 1) in vec3 vNormal;
-layout(location = 3) in vec2 vUv; // y: 0 a surface, 1..2 across a falling streak
+layout(location = 3) in vec2 vUv; // y: 0 a surface, 1..2 across a falling streak, < -50: velocity (floodFlow)
 layout(location = 0) out vec4 outColor;
 
 // A falling splash particle's streak (CLavaForgeCMS mpm_surface.comp's
@@ -95,5 +97,27 @@ void main() {
   // thin sheet does not z-fight it.
   gl_FragDepth = max(gl_FragCoord.z - 3.0 / 16777216.0, 0.0);
   float footprint = max(length(dFdx(vLocal)), length(dFdy(vLocal))) * oceanMap.w;
-  outColor = waterSurfaceAlong(hit, q, facing, d, below, footprint, mix(0.5, 0.35, shore), max(pc.eye.w, 0.0));
+  float ambient = max(pc.eye.w, 0.0);
+  outColor = waterSurfaceAlong(hit, q, facing, d, below, footprint, mix(0.5, 0.35, shore), ambient);
+  if (vUv.y > -50.0 || below || !floodOn() || !floodMap()) return;
+  vec3 level = floodFlow(vUv, vLocal);
+  float running = smoothstep(0.15, 0.8, length(level)) * shore;
+  if (running <= 0.0) return;
+  // Along the surface: the level velocity, falling or rising with it.
+  // Not a cave's stream, which would show through its roof, nor a flat
+  // volume's, whose ground is not drawn coarser.
+  if (floodOpen(vUv) && !oceanFlat())
+    gl_FragDepth = min(gl_FragDepth, streamDepth(length(hit - pc.eye.xyz), running));
+  vec3 normal = normalize(vNormal), up = oceanUpLocal(vLocal);
+  vec3 velocity = level - up * (dot(level, normal) / max(dot(up, normal), 0.2));
+  // A drop within one row of cells is as steep as the row is short: uncapped,
+  // it was a solid white line along the grid.
+  vec4 ripples = streamRipples(vLocal, velocity, normal, footprint / oceanMap.w, 0.2);
+  float depth = floodMapColumn(vLocal);
+  ripples.w *= smoothstep(0.05, 0.25, depth); // a film on the banks does not foam
+  vec3 N = normalize(oceanWorldOffset(ripples.xyz));
+  vec4 stream = waterShadeNormal(hit, q, N, d, false, ambient);
+  stream = streamBody(stream, q, d, depth, ambient);
+  stream = streamFoam(stream, ripples.w, hit, N, ambient);
+  outColor = mix(outColor, stream, running);
 }

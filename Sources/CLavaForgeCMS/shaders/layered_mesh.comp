@@ -64,7 +64,7 @@ layout(std140, binding = 0) uniform MeshParams {
 
 struct TileMeta {
   ivec4 near;   // +X, -X, +Z, -Z tile IDs (-1 none)
-  ivec4 key;    // face, tx, tz, level
+  ivec4 key;    // face, tx, tz, level | 0x10000 under a stream (read it with tileKey)
   vec4  metric; // spacing, colArea, ox, oz
 };
 
@@ -77,6 +77,7 @@ layout(std430, binding = 6) readonly buffer PortalFluxBuf { float portalFlux[]; 
 layout(std430, binding = 7) readonly buffer WetListBuf    { uint wetList[]; };
 layout(std430, binding = 8) buffer DrawBuf                { uint drawWords[]; };
 
+ivec4 tileKey(int tid) { return meta[tid].key & ivec4(-1, -1, -1, 0xFFFF); }
 float u64ToFloat(uvec2 a) { return float(a.y) * 4294967296.0 + float(a.x); }
 uint layerIndex(int tid, int col, uint k) { return (uint(tid) * kCols + uint(col)) * kMaxLayers + k; }
 uint portalIndex(int tid, uint axis, int col, uint p) {
@@ -222,6 +223,57 @@ bool curtain(int tid, int lx, int lz, uint axis, uint p, out float y0, out float
   return y1 > y0 + 0.02;
 }
 
+// The mean velocity of the sheet nearest refY in a column (sampleSurf's), m/s
+// along the tile's u and v; kNoFlow where it has none.
+const vec2 kNoFlow = vec2(1e9);
+
+vec2 columnFlow(int tid, int lx, int lz, float refY) {
+  if (!resolve(tid, lx, lz)) return kNoFlow;
+  const int col = lz * kSide + lx;
+  const float area = colArea[uint(tid) * kCols + uint(col)];
+  float depth = 0.0, bestDist = 2.0;
+  uint sheet = kMaxLayers;
+  for (uint k = 0u; k < kMaxLayers; ++k) {
+    const uint li = layerIndex(tid, col, k);
+    const vec4 g = layerGeo[li];
+    if ((floatBitsToUint(g.w) & kLayerValid) == 0u) break;
+    const float d = u64ToFloat(layerState[li].xy) * quantum / area;
+    const float dist = abs(min(g.x + d, g.y) - refY);
+    if (d < kVisDepth || dist >= bestDist) continue;
+    bestDist = dist;
+    depth = d;
+    sheet = k;
+  }
+  if (sheet == kMaxLayers) return kNoFlow;
+  vec2 through = vec2(0.0);
+  for (uint axis = 0u; axis < 2u; ++axis)
+    for (int side = 0; side < 2; ++side) { // this column's own faces, then its lower neighbours'
+      int nt = tid, nx = lx - (axis == 0u ? side : 0), nz = lz - (axis == 1u ? side : 0);
+      if (!resolve(nt, nx, nz)) continue;
+      for (uint p = 0u; p < kMaxPortals; ++p) {
+        const uint pi = portalIndex(nt, axis, nz * kSide + nx, p);
+        const uint packed = floatBitsToUint(portalGeo[pi].w);
+        if ((((packed >> 8u) & 0xFFu) & kPortalValid) == 0u) break;
+        if (((packed >> (side == 0 ? 0u : 4u)) & 0xFu) == sheet) through[axis] += portalFlux[pi];
+      }
+    }
+  const vec2 v = 0.5 * through / (meta[tid].metric.x * max(depth, 0.1));
+  return v * min(1.0, 12.0 / max(length(v), 1e-3));
+}
+
+// A velocity as a vertex carries it, for flood.frag: along the optical map's
+// axes, which both know, y less 100 to tell it from a streak's (1 to 2) and
+// from none (0); less 300 under the open sky.
+vec2 packFlow(vec3 v, bool open) {
+  const vec2 f = planet == 0u ? v.xz : vec2(dot(v, mapT1.xyz), dot(v, mapT2.xyz));
+  return vec2(f.x, f.y - (open ? 300.0 : 100.0));
+}
+
+void putFlow(uint v, vec2 uv) {
+  drawWords[8u + v * 8u + 6u] = floatBitsToUint(uv.x);
+  drawWords[8u + v * 8u + 7u] = floatBitsToUint(uv.y);
+}
+
 void putVertex(uint v, vec3 p, vec3 n) {
   const uint w = 8u + v * 8u;
   drawWords[w + 0u] = floatBitsToUint(p.x);
@@ -250,6 +302,8 @@ shared uint sTotal;
 shared uint sBaseV;
 shared uint sBaseI;
 shared float sSurf[256];   // a column's surface when it holds exactly one sheet
+shared vec2 sFlow[256];   // that sheet's velocity (columnFlow)
+shared uint sOpen[256];    // 1: under the open sky
 shared uint sSimple[256];  // 1: one sheet, no rock wall beside it
 shared uint sBlockOk[64];  // per LOD block: drawn as one quad
 shared uint sBlock;        // LOD block side in columns (1: full detail)
@@ -269,12 +323,35 @@ vec3 cornerNormal(ivec4 key, float cx, float cz, float a, float b, float c, floa
   return normalize(up - ((cu1 - cu0) / lu) * dhdu - ((cv1 - cv0) / lv) * dhdv);
 }
 
+// columnFlow, from the tile's own columns where they hold the sheet.
+vec2 flowNear(int tid, int lx, int lz, float refY) {
+  if (lx < 0 || lz < 0 || lx >= kSide || lz >= kSide) return columnFlow(tid, lx, lz, refY);
+  const int i = lz * kSide + lx;
+  return abs(sSurf[i] - refY) < 2.0 ? sFlow[i] : kNoFlow;
+}
+
+// A corner's velocity from the four columns around it, in planet space.
+vec2 cornerFlow(int tid, ivec4 key, int cx, int cz, float refY, bool open) {
+  vec2 sum = vec2(0.0);
+  float count = 0.0;
+  for (int i = 0; i < 4; ++i) {
+    const vec2 f = flowNear(tid, cx - (i & 1), cz - (i >> 1), refY);
+    if (f.x > 1e8) continue;
+    sum += f;
+    count += 1.0;
+  }
+  sum /= max(count, 1.0);
+  const vec3 u = worldPos(key, float(cx) + 0.5, float(cz), 0.0) - worldPos(key, float(cx) - 0.5, float(cz), 0.0);
+  const vec3 v = worldPos(key, float(cx), float(cz) + 0.5, 0.0) - worldPos(key, float(cx), float(cz) - 0.5, 0.0);
+  return packFlow(normalize(u) * sum.x + normalize(v) * sum.y, open);
+}
+
 void meshTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
   const int col = lz * kSide + lx;
   const uint lane = gl_LocalInvocationIndex;
-  const ivec4 key = meta[tid].key;
+  const ivec4 key = tileKey(tid);
   const float area = colArea[uint(tid) * kCols + uint(col)];
 
   // Level of detail. Far from the eye, a block of B x B columns of plain
@@ -291,9 +368,11 @@ void meshTile(int tid) {
       if (surfaceQuad(tid, col, k, area, h)) {
         ++sheets;
         hS = h;
+        sOpen[lane] = layerGeo[layerIndex(tid, col, k)].y >= kSkyCeil ? 1u : 0u;
       }
     }
     sSurf[lane] = hS;
+    sFlow[lane] = sheets > 0u ? columnFlow(tid, lx, lz, hS) : kNoFlow;
     sSimple[lane] = (sheets == 1u && !isRockWall(tid, lx - 1, lz, hS) && !isRockWall(tid, lx + 1, lz, hS) &&
                      !isRockWall(tid, lx, lz - 1, hS) && !isRockWall(tid, lx, lz + 1, hS))
                         ? 1u
@@ -384,7 +463,10 @@ void meshTile(int tid) {
     columnRay(key, float(lx) + 0.5 * float(b), float(lz) + 0.5 * float(b), datumB, upB);
     const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upB) >= 0.0;
     const uint v = sBaseV + q * 4u;
-    for (int i = 0; i < 4; ++i) putVertex(v + uint(i), p[i], n[i]);
+    for (int i = 0; i < 4; ++i) {
+      putVertex(v + uint(i), p[i], n[i]);
+      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x * b, lz + corner[i].y * b, hC, sOpen[lane] != 0u));
+    }
     putQuad(sBaseI + q * 6u, v, ccw);
     ++q;
   }
@@ -427,7 +509,11 @@ void meshTile(int tid) {
     }
     const bool ccw = dot(cross(p[1] - p[0], p[3] - p[0]), upC) >= 0.0;
     const uint v = sBaseV + q * 4u;
-    for (int i = 0; i < 4; ++i) putVertex(v + uint(i), p[i], n[i]);
+    for (int i = 0; i < 4; ++i) {
+      putVertex(v + uint(i), p[i], n[i]);
+      putFlow(v + uint(i), cornerFlow(tid, key, lx + corner[i].x, lz + corner[i].y, hC,
+                                        layerGeo[layerIndex(tid, col, k)].y >= kSkyCeil));
+    }
     putQuad(sBaseI + q * 6u, v, ccw);
     ++q;
   }
@@ -516,7 +602,7 @@ void mapTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
   const int col = lz * kSide + lx;
-  const ivec4 key = meta[tid].key;
+  const ivec4 key = tileKey(tid);
   const float area = colArea[uint(tid) * kCols + uint(col)];
   vec4 vals;
   mapValues(tid, col, area, planet != 0u ? radius : 0.0, vals);
@@ -603,7 +689,8 @@ void surfTile(int tid) {
   const int lx = int(gl_LocalInvocationID.x);
   const int lz = int(gl_LocalInvocationID.y);
   const int col = lz * kSide + lx;
-  const TileMeta tm = meta[tid];
+  TileMeta tm = meta[tid];
+  tm.key = tileKey(tid);
   if (tm.key.w != 0) return;
   const int ix = tm.key.y * kSide + lx - gridOrigin.x;
   const int iz = tm.key.z * kSide + lz - gridOrigin.z;

@@ -211,6 +211,44 @@ float floodMapDepth(vec3 p) {
   return mix(mix(d00, d10, f.x), mix(d01, d11, f.x), f.y);
 }
 
+// How deep the sheet is whose surface `p` lies on, bilinear between cells.
+float floodMapColumn(vec3 p) {
+  vec3 m;
+  if (!floodMapCoord(p, m)) return 0.0;
+  vec2 c = (m.xy - floodOrigin.xz) / floodOrigin.w - 0.5;
+  ivec2 i = ivec2(floor(c));
+  vec2 f = c - vec2(i);
+  float sum = 0.0;
+  for (int k = 0; k < 4; ++k) {
+    ivec2 o = ivec2(k & 1, k >> 1), n = i + o;
+    if (any(lessThan(n, ivec2(0))) || n.x >= int(floodCells.x) || n.y >= int(floodCells.z)) continue;
+    ivec2 at = ivec2(4 * n.x, n.y + 1);
+    float s0 = floodTexel(at + ivec2(1, 0)), s1 = floodTexel(at + ivec2(3, 0));
+    bool lower = abs(s1 - m.z) < abs(s0 - m.z);
+    float top = lower ? s1 : s0;
+    if (abs(top - m.z) > 2.0) continue; // another sheet, or none
+    vec2 w = mix(1.0 - f, f, vec2(o));
+    sum += w.x * w.y * (top - floodTexel(at + ivec2(lower ? 2 : 0, 0)));
+  }
+  return sum;
+}
+
+// Whether a sheet with packFlow's `uv` lies under the open sky.
+bool floodOpen(vec2 uv) { return uv.y < -200.0; }
+
+// A velocity packed by layered_mesh.comp's packFlow, back in planet space:
+// level at `p`, which the flat map's is anyway.
+vec3 floodFlow(vec2 uv, vec3 p) {
+  vec2 f = vec2(uv.x, uv.y + (floodOpen(uv) ? 300.0 : 100.0));
+  if (floodTexel(ivec2(0, 0)) < 1.5) return vec3(f.x, 0.0, f.y);
+  vec3 c = normalize(vec3(floodTexel(ivec2(1, 0)), floodTexel(ivec2(2, 0)), floodTexel(ivec2(3, 0))));
+  vec3 t1 = normalize(vec3(floodTexel(ivec2(4, 0)), floodTexel(ivec2(5, 0)), floodTexel(ivec2(6, 0))));
+  vec3 t2 = normalize(vec3(floodTexel(ivec2(7, 0)), floodTexel(ivec2(8, 0)), floodTexel(ivec2(9, 0))));
+  vec3 v = t1 * f.x + t2 * f.y;
+  vec3 up = normalize(p);
+  return v - c * (dot(v, up) / max(dot(c, up), 0.1));
+}
+
 // Whether `p` is in the water, from its own cell: the eye's test.
 bool floodMapInside(vec3 p) {
   vec3 m;
